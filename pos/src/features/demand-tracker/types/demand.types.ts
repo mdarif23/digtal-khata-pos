@@ -41,6 +41,8 @@ export interface DemandSummary {
   productId: number | null;
   variantId: number | null;
   linkedPurchaseId: number | null;
+  /** Set when this demand was folded into a survivor (merge). */
+  mergedIntoId?: number | null;
   requestCount: number;
   uniqueCustomerCount: number;
   anonymousRequestCount: number;
@@ -141,6 +143,7 @@ export interface DemandListRow {
   estimatedBudgetMax: number | null;
   firstRequestedAt: string | null;
   lastRequestedAt: string | null;
+  locationsCount: number;
   level: DemandLevel;
 }
 
@@ -149,4 +152,63 @@ export interface PageMeta {
   pageSize: number;
   total: number;
   totalPages: number;
+}
+
+export interface DemandDashboardStats {
+  totalDemands: number;
+  totalRequests: number;
+  totalPotentialQuantity: number;
+  uniqueCustomers: number;
+  highDemand: number;
+  awaitingReview: number;
+  approved: number;
+  ordered: number;
+  partiallyReceived: number;
+  available: number;
+}
+
+export interface DemandRequestRow {
+  id: number;
+  quantity: number;
+  customerId: number | null;
+  customerName: string | null;
+  customerPhone: string | null;
+  anonymousName: string | null;
+  contactPhone: string | null;
+  estimatedBudget: number | null;
+  notes: string | null;
+  interestStatus: InterestStatus;
+  source: string;
+  locationId: number;
+  locationName: string | null;
+  recordedByName: string | null;
+  createdAt: string | null;
+}
+
+export interface DemandStatusHistoryRow {
+  id: number;
+  fromStatus: string | null;
+  toStatus: string;
+  reason: string | null;
+  changedByName: string | null;
+  createdAt: string | null;
+}
+
+export interface DemandDetail {
+  demand: DemandSummary;
+  requests: DemandRequestRow[];
+  requestsTotal: number;
+  history: DemandStatusHistoryRow[];
+  stockByLocation:
+    | { locationId: number; locationName: string; quantity: number }[]
+    | null;
+}
+
+export interface DemandSettings {
+  businessId: number;
+  potentialThreshold: number;
+  highThreshold: number;
+  veryHighThreshold: number;
+  ownerNotificationsEnabled: boolean;
+  staleReviewDays: number;
 }

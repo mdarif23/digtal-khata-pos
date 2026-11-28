@@ -85,6 +85,9 @@ const PromotionsPage = lazy(() =>
 const CampaignsPage = lazy(() =>
   import("@/features/pricing/pages/CampaignsPage").then((m2) => ({ default: m2.CampaignsPage })),
 );
+const DemandTrackerPage = lazy(() =>
+  import("@/features/demand-tracker/pages/DemandTrackerPage").then((m2) => ({ default: m2.DemandTrackerPage })),
+);
 const PriceHistoryPage = lazy(() =>
   import("@/features/pricing/pages/PriceHistoryPage").then((m2) => ({ default: m2.PriceHistoryPage })),
 );
@@ -746,6 +749,14 @@ const routes = [
         element: (
           <RequirePermission permission="promotions.view">
             <PromotionsPage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/demand-tracker",
+        element: (
+          <RequirePermission permission="demand.view">
+            <DemandTrackerPage />
           </RequirePermission>
         ),
       },

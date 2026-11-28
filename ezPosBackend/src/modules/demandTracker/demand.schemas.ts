@@ -88,6 +88,14 @@ export const demandListQuerySchema = z.object({
   status: z.union([z.enum(DEMAND_STATUSES), z.literal("all")]).default("all"),
   categoryId: optionalIdSchema,
   brandId: optionalIdSchema,
+  /** Computed at read time from product_demand_settings thresholds. */
+  level: z.union([z.enum(DEMAND_LEVELS), z.literal("all")]).default("all"),
+  availability: z
+    .union([z.enum(AVAILABILITY_CLASSES), z.literal("all")])
+    .default("all"),
+  /** Window over last_requested_at (inclusive day bounds, ISO dates). */
+  dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
   sortBy: z
@@ -147,11 +155,21 @@ export const demandCreatePurchaseOrderSchema = z.object({
   notes: z.string().trim().max(300).optional(),
 });
 
-export const demandSettingsPatchSchema = z.object({
-  potentialThreshold: z.coerce.number().int().min(1),
-  highThreshold: z.coerce.number().int().min(1),
-  veryHighThreshold: z.coerce.number().int().min(1),
-  ownerNotificationsEnabled: z.boolean(),
-  staleReviewDays: z.coerce.number().int().min(0).max(365),
-});
+export const demandSettingsPatchSchema = z
+  .object({
+    potentialThreshold: z.coerce.number().int().min(1),
+    highThreshold: z.coerce.number().int().min(1),
+    veryHighThreshold: z.coerce.number().int().min(1),
+    ownerNotificationsEnabled: z.boolean(),
+    staleReviewDays: z.coerce.number().int().min(0).max(365),
+  })
+  .refine(
+    (s) =>
+      s.potentialThreshold < s.highThreshold &&
+      s.highThreshold < s.veryHighThreshold,
+    {
+      message:
+        "Thresholds must ascend: potential < high < very high requests.",
+    },
+  );
 export type DemandSettingsPatch = z.infer<typeof demandSettingsPatchSchema>;

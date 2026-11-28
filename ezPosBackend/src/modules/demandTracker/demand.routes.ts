@@ -47,16 +47,52 @@ router.get(
   demandController.suggestDemandNames,
 );
 
+// Dashboard stats (static segment — before /:id).
+router.get(
+  "/api/product-demands/dashboard",
+  ...read,
+  requirePermission("demand.view"),
+  demandController.getDemandDashboard,
+);
+
+// Per-business thresholds & notification prefs (static segment — /:id).
+router.get(
+  "/api/product-demands/settings",
+  ...read,
+  requirePermission("demand.view"),
+  demandController.getDemandSettings,
+);
+
+router.patch(
+  "/api/product-demands/settings",
+  ...write,
+  requirePermission("demand.settings.manage"),
+  demandController.patchDemandSettings,
+);
+
 // ---------------------------------------------------------------------------
-// Workflow transition (review/approve/reject/dismiss; re-open). Later
-// phases add /merge, /link-product, /create-product, /create-purchase-order
-// with the same chain + their own permission keys.
+// Workflow: transitions + duplicate merge. Later phases add /link-product,
+// /create-product, /create-purchase-order with their own permission keys.
 // ---------------------------------------------------------------------------
 router.patch(
   "/api/product-demands/:id/status",
   ...write,
   requirePermission("demand.manage"),
   demandController.patchDemandStatus,
+);
+
+router.get(
+  "/api/product-demands/:id",
+  ...read,
+  requirePermission("demand.view"),
+  demandController.getDemandDetail,
+);
+
+router.post(
+  "/api/product-demands/:id/merge",
+  ...write,
+  requirePermission("demand.manage"),
+  demandController.mergeDemand,
 );
 
 export default router;

@@ -8,6 +8,8 @@ import * as workflowService from "./demandWorkflow.service.js";
 import {
   createDemandRequestSchema,
   demandListQuerySchema,
+  demandMergeSchema,
+  demandSettingsPatchSchema,
   demandStatusPatchSchema,
   demandSuggestQuerySchema,
 } from "./demand.schemas.js";
@@ -116,5 +118,92 @@ export async function patchDemandStatus(req: Request, res: Response) {
     res.json({ success: true, data: { id: demandId, status: parsed.data.status } });
   } catch (error) {
     sendSafeError(res, error, "Unable to update the demand status.");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/product-demands/dashboard — stat cards for the tracker page
+// ---------------------------------------------------------------------------
+export async function getDemandDashboard(req: Request, res: Response) {
+  try {
+    const businessId = getBusinessId(req);
+    const stats = await demandService.getDashboardStats(businessId);
+    res.json({ success: true, data: stats });
+  } catch (error) {
+    sendSafeError(res, error, "Unable to load demand statistics.");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/product-demands/:id — detail: requests, history, live stock
+// ---------------------------------------------------------------------------
+export async function getDemandDetail(req: Request, res: Response) {
+  try {
+    const businessId = getBusinessId(req);
+    const demandId = Number(req.params.id);
+    const detail = await demandService.getDemandDetail(businessId, demandId);
+    res.json({ success: true, data: detail });
+  } catch (error) {
+    sendSafeError(res, error, "Unable to load the demand detail.");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/product-demands/:id/merge — fold a duplicate into a survivor
+// ---------------------------------------------------------------------------
+export async function mergeDemand(req: Request, res: Response) {
+  try {
+    const businessId = getBusinessId(req);
+    const actorUserId = getActorUserId(req);
+    const sourceId = Number(req.params.id);
+    const parsed = demandMergeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return validationError(res, "Invalid merge request", parsed.error.flatten());
+    }
+    const data = await workflowService.mergeDemands(
+      businessId,
+      sourceId,
+      parsed.data.targetDemandId,
+      actorUserId,
+      parsed.data.reason ?? null,
+    );
+    res.json({ success: true, data });
+  } catch (error) {
+    sendSafeError(res, error, "Unable to merge the demands.");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/product-demands/settings — thresholds & notification prefs
+// ---------------------------------------------------------------------------
+export async function getDemandSettings(req: Request, res: Response) {
+  try {
+    const businessId = getBusinessId(req);
+    const settings = await demandService.getOrCreateSettings(businessId);
+    res.json({ success: true, data: settings });
+  } catch (error) {
+    sendSafeError(res, error, "Unable to load demand settings.");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PATCH /api/product-demands/settings — configurable thresholds (admin)
+// ---------------------------------------------------------------------------
+export async function patchDemandSettings(req: Request, res: Response) {
+  try {
+    const businessId = getBusinessId(req);
+    const actorUserId = getActorUserId(req);
+    const parsed = demandSettingsPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return validationError(res, "Invalid demand settings", parsed.error.flatten());
+    }
+    const settings = await demandService.updateDemandSettings(
+      businessId,
+      parsed.data,
+      actorUserId,
+    );
+    res.json({ success: true, data: settings });
+  } catch (error) {
+    sendSafeError(res, error, "Unable to save demand settings.");
   }
 }

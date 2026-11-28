@@ -193,6 +193,12 @@ export const navigation: NavItem[] = [
     ],
   },
   {
+    title: "Demand Tracker",
+    icon: TrendingUp,
+    url: "/demand-tracker",
+    permission: "demand.view",
+  },
+  {
     title: "Contacts",
     icon: ContactRound,
     anyPermission: ["customers.view", "suppliers.view"],

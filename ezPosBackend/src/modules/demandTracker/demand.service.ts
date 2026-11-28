@@ -2,6 +2,11 @@ import { and, count, desc, eq, ilike, isNull, ne, or, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { brands } from "../../db/schema/brands.js";
 import { categories } from "../../db/schema/categories.js";
+import { customers } from "../../db/schema/customers.js";
+import { inventoryStock } from "../../db/schema/inventoryStock.js";
+import { locations } from "../../db/schema/locations.js";
+import { productVariants } from "../../db/schema/productVariants.js";
+import { users } from "../../db/schema/users.js";
 import {
   productDemands,
   productDemandRequests,
@@ -10,7 +15,8 @@ import {
 } from "../../db/schema/productDemands.js";
 import { recordAuditInTx } from "../../services/audit.js";
 import type { Tx as AuditTx } from "../../services/audit.js";
-import { BadRequestError } from "../../utils/handleError.js";
+import { BadRequestError, NotFoundError } from "../../utils/handleError.js";
+import { notifyDemandLevelReached } from "./demandNotifications.js";
 import {
   classifyAvailability,
   type AvailabilityResult,
@@ -25,6 +31,7 @@ import type {
   CreateDemandRequest,
   DemandLevel,
   DemandListQuery,
+  DemandSettingsPatch,
 } from "./demand.schemas.js";
 import { updateDemandStatusInTx } from "./demandWorkflow.service.js";
 
@@ -86,6 +93,40 @@ export async function getOrCreateSettings(
   return db.transaction((tx) => getOrCreateSettingsInTx(tx, businessId));
 }
 
+/** PATCH /settings — validated upstream (zod refine), audited here. */
+export async function updateDemandSettings(
+  businessId: number,
+  patch: DemandSettingsPatch,
+  updatedBy: number,
+): Promise<DemandSettingsRow> {
+  return db.transaction(async (tx) => {
+    await getOrCreateSettingsInTx(tx, businessId);
+    const [updated] = await tx
+      .update(productDemandSettings)
+      .set({
+        potentialThreshold: patch.potentialThreshold,
+        highThreshold: patch.highThreshold,
+        veryHighThreshold: patch.veryHighThreshold,
+        ownerNotificationsEnabled: patch.ownerNotificationsEnabled,
+        staleReviewDays: patch.staleReviewDays,
+        updatedBy,
+        updatedAt: new Date(),
+      })
+      .where(eq(productDemandSettings.businessId, businessId))
+      .returning();
+    if (!updated) throw new Error("Demand settings row disappeared.");
+    await recordAuditInTx(tx, {
+      businessId,
+      actorUserId: updatedBy,
+      action: "demand.settings.updated",
+      entityType: "product_demand_settings",
+      entityId: businessId,
+      metadata: { ...patch },
+    });
+    return updated;
+  });
+}
+
 export function computeDemandLevel(
   requestCount: number,
   settings: Pick<
@@ -125,6 +166,7 @@ export function toDemandSummary(row: typeof productDemands.$inferSelect, level: 
     productId: row.productId,
     variantId: row.variantId,
     linkedPurchaseId: row.linkedPurchaseId,
+    mergedIntoId: row.mergedIntoId,
     requestCount: row.requestCount,
     uniqueCustomerCount: row.uniqueCustomerCount,
     anonymousRequestCount: row.anonymousRequestCount,
@@ -371,6 +413,9 @@ export async function createDemandRequest(
     }
     const request = inserted[0]!;
 
+    const settings = await getOrCreateSettingsInTx(tx, businessId);
+    const previousLevel = computeDemandLevel(demand.requestCount, settings);
+
     await recomputeDemandMetricsInTx(tx, businessId, demand.id);
 
     const updated = (
@@ -381,6 +426,22 @@ export async function createDemandRequest(
         .limit(1)
     )[0];
     if (!updated) throw new Error("Demand row disappeared after recompute.");
+
+    const newLevel = computeDemandLevel(updated.requestCount, settings);
+
+    // Owner signal (Phase 2): a demand CROSSED into high/very-high — once
+    // per level per day (notifyInTx per-day dedupe), opt-out via settings.
+    if (newLevel !== previousLevel) {
+      await notifyDemandLevelReached(tx, {
+        businessId,
+        demandId: updated.id,
+        demandName: updated.name,
+        level: newLevel,
+        requestCount: updated.requestCount,
+        uniqueCustomers: updated.uniqueCustomerCount,
+        enabled: settings.ownerNotificationsEnabled,
+      });
+    }
 
     await recordAuditInTx(tx, {
       businessId,
@@ -393,15 +454,15 @@ export async function createDemandRequest(
         requestId: request.id,
         aggregated: !upserted.insertedNew,
         name: data.name,
+        level: newLevel,
       },
     });
 
-    const settings = await getOrCreateSettingsInTx(tx, businessId);
     return {
       request,
       demand: updated,
       aggregated: !upserted.insertedNew,
-      level: computeDemandLevel(updated.requestCount, settings),
+      level: newLevel,
     };
   });
 
@@ -476,6 +537,7 @@ export async function listDemands(
   businessId: number,
   query: DemandListQuery,
 ): Promise<{ rows: Record<string, unknown>[]; total: number }> {
+  const settings = await getOrCreateSettings(businessId);
   const conditions = [
     eq(productDemands.businessId, businessId),
     isNull(productDemands.mergedIntoId),
@@ -491,6 +553,31 @@ export async function listDemands(
   }
   if (query.brandId) {
     conditions.push(eq(productDemands.brandId, query.brandId));
+  }
+  if (query.availability !== "all") {
+    conditions.push(eq(productDemands.availabilityClass, query.availability));
+  }
+  if (query.dateFrom) {
+    conditions.push(
+      sql`${productDemands.lastRequestedAt} >= ${query.dateFrom}::date`,
+    );
+  }
+  if (query.dateTo) {
+    conditions.push(
+      sql`${productDemands.lastRequestedAt} < (${query.dateTo}::date + INTERVAL '1 day')`,
+    );
+  }
+  if (query.level !== "all") {
+    // Level is computed from thresholds at read time — mirror
+    // computeDemandLevel in SQL so the filter matches what rows display.
+    conditions.push(
+      sql`CASE
+        WHEN ${productDemands.requestCount} >= ${settings.veryHighThreshold} THEN 'very_high'
+        WHEN ${productDemands.requestCount} >= ${settings.highThreshold} THEN 'high'
+        WHEN ${productDemands.requestCount} >= ${settings.potentialThreshold} THEN 'potential'
+        ELSE 'new'
+      END = ${query.level}`,
+    );
   }
   const where = and(...conditions);
 
@@ -522,6 +609,11 @@ export async function listDemands(
       estimatedBudgetMax: productDemands.estimatedBudgetMax,
       firstRequestedAt: productDemands.firstRequestedAt,
       lastRequestedAt: productDemands.lastRequestedAt,
+      locationsCount: sql<number>`(
+        SELECT COUNT(DISTINCT r.location_id)
+        FROM product_demand_requests r
+        WHERE r.demand_id = ${productDemands.id}
+      )`,
     })
     .from(productDemands)
     .leftJoin(
@@ -548,16 +640,243 @@ export async function listDemands(
     .from(productDemands)
     .where(where);
 
-  const settings = await getOrCreateSettings(businessId);
   return {
     rows: rows.map((row) => ({
       ...row,
+      locationsCount: Number(row.locationsCount),
       estimatedBudgetMax: toNumberOrNull(row.estimatedBudgetMax),
       firstRequestedAt: toDateOrIso(row.firstRequestedAt),
       lastRequestedAt: toDateOrIso(row.lastRequestedAt),
       level: computeDemandLevel(row.requestCount, settings),
     })),
     total: Number(totalRow?.total ?? 0),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard stats (GET /api/product-demands/dashboard)
+// ---------------------------------------------------------------------------
+
+export async function getDashboardStats(businessId: number) {
+  const settings = await getOrCreateSettings(businessId);
+  const scope = and(
+    eq(productDemands.businessId, businessId),
+    isNull(productDemands.mergedIntoId),
+  );
+
+  const [agg] = await db
+    .select({
+      totalDemands: count(),
+      totalRequests: sql<number>`COALESCE(SUM(${productDemands.requestCount}), 0)`,
+      totalPotentialQuantity: sql<number>`COALESCE(SUM(${productDemands.totalRequestedQuantity}), 0)`,
+      awaitingReview: sql<number>`COUNT(*) FILTER (WHERE ${productDemands.status} IN ('new', 'under_review'))`,
+      approved: sql<number>`COUNT(*) FILTER (WHERE ${productDemands.status} = 'approved')`,
+      ordered: sql<number>`COUNT(*) FILTER (WHERE ${productDemands.status} = 'ordered')`,
+      partiallyReceived: sql<number>`COUNT(*) FILTER (WHERE ${productDemands.status} = 'partially_received')`,
+      available: sql<number>`COUNT(*) FILTER (WHERE ${productDemands.status} = 'available')`,
+    })
+    .from(productDemands)
+    .where(scope);
+
+  const [highAgg] = await db
+    .select({ highDemand: count() })
+    .from(productDemands)
+    .where(
+      and(
+        scope,
+        sql`${productDemands.requestCount} >= ${settings.highThreshold}`,
+      ),
+    );
+
+  // Accurate unique customers across all live demands (a customer may
+  // appear under several demands).
+  const [customerAgg] = await db
+    .select({ uniqueCustomers: sql<number>`COUNT(DISTINCT ${productDemandRequests.customerId})` })
+    .from(productDemandRequests)
+    .innerJoin(
+      productDemands,
+      and(
+        eq(productDemands.id, productDemandRequests.demandId),
+        eq(productDemands.businessId, businessId),
+        isNull(productDemands.mergedIntoId),
+      ),
+    );
+
+  return {
+    totalDemands: Number(agg?.totalDemands ?? 0),
+    totalRequests: Number(agg?.totalRequests ?? 0),
+    totalPotentialQuantity: Number(agg?.totalPotentialQuantity ?? 0),
+    uniqueCustomers: Number(customerAgg?.uniqueCustomers ?? 0),
+    highDemand: Number(highAgg?.highDemand ?? 0),
+    awaitingReview: Number(agg?.awaitingReview ?? 0),
+    approved: Number(agg?.approved ?? 0),
+    ordered: Number(agg?.ordered ?? 0),
+    partiallyReceived: Number(agg?.partiallyReceived ?? 0),
+    available: Number(agg?.available ?? 0),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Demand detail (GET /api/product-demands/:id)
+// ---------------------------------------------------------------------------
+
+export interface DemandDetailResult {
+  demand: ReturnType<typeof toDemandSummary>;
+  requests: Record<string, unknown>[];
+  requestsTotal: number;
+  history: Record<string, unknown>[];
+  /** Per-location stock for the linked variant (null when unlinked). */
+  stockByLocation: { locationId: number; locationName: string; quantity: number }[] | null;
+}
+
+export async function getDemandDetail(
+  businessId: number,
+  demandId: number,
+): Promise<DemandDetailResult> {
+  const [demand] = await db
+    .select()
+    .from(productDemands)
+    .where(
+      and(
+        eq(productDemands.id, demandId),
+        eq(productDemands.businessId, businessId),
+      ),
+    )
+    .limit(1);
+  if (!demand) {
+    throw new NotFoundError("Demand not found.");
+  }
+  const settings = await getOrCreateSettings(businessId);
+
+  const requests = await db
+    .select({
+      id: productDemandRequests.id,
+      quantity: productDemandRequests.quantity,
+      customerId: productDemandRequests.customerId,
+      customerName: customers.name,
+      customerPhone: customers.phone,
+      anonymousName: productDemandRequests.customerName,
+      contactPhone: productDemandRequests.contactPhone,
+      estimatedBudget: productDemandRequests.estimatedBudget,
+      notes: productDemandRequests.notes,
+      interestStatus: productDemandRequests.interestStatus,
+      source: productDemandRequests.source,
+      locationId: productDemandRequests.locationId,
+      locationName: locations.name,
+      recordedByName: users.fullName,
+      createdAt: productDemandRequests.createdAt,
+    })
+    .from(productDemandRequests)
+    .leftJoin(
+      customers,
+      and(
+        eq(customers.id, productDemandRequests.customerId),
+        eq(customers.businessId, businessId),
+      ),
+    )
+    .leftJoin(
+      locations,
+      and(
+        eq(locations.id, productDemandRequests.locationId),
+        eq(locations.businessId, businessId),
+      ),
+    )
+    .innerJoin(users, eq(users.id, productDemandRequests.recordedBy))
+    .where(
+      and(
+        eq(productDemandRequests.businessId, businessId),
+        eq(productDemandRequests.demandId, demandId),
+      ),
+    )
+    .orderBy(desc(productDemandRequests.createdAt))
+    .limit(50);
+
+  const [requestsTotalRow] = await db
+    .select({ total: count() })
+    .from(productDemandRequests)
+    .where(
+      and(
+        eq(productDemandRequests.businessId, businessId),
+        eq(productDemandRequests.demandId, demandId),
+      ),
+    );
+
+  const history = await db
+    .select({
+      id: productDemandStatusHistory.id,
+      fromStatus: productDemandStatusHistory.fromStatus,
+      toStatus: productDemandStatusHistory.toStatus,
+      reason: productDemandStatusHistory.reason,
+      changedByName: users.fullName,
+      createdAt: productDemandStatusHistory.createdAt,
+    })
+    .from(productDemandStatusHistory)
+    .leftJoin(users, eq(users.id, productDemandStatusHistory.changedBy))
+    .where(
+      and(
+        eq(productDemandStatusHistory.businessId, businessId),
+        eq(productDemandStatusHistory.demandId, demandId),
+      ),
+    )
+    .orderBy(desc(productDemandStatusHistory.createdAt))
+    .limit(30);
+
+  // Live stock for the linked product: variant id wins, else the product's
+  // default variant (a linked product always has one).
+  let stockByLocation: DemandDetailResult["stockByLocation"] = null;
+  let variantId = demand.variantId;
+  if (!variantId && demand.productId) {
+    const [defaultVariant] = await db
+      .select({ id: productVariants.id })
+      .from(productVariants)
+      .where(
+        and(
+          eq(productVariants.businessId, businessId),
+          eq(productVariants.productId, demand.productId),
+          eq(productVariants.isDefault, true),
+        ),
+      )
+      .limit(1);
+    variantId = defaultVariant?.id ?? null;
+  }
+  if (variantId) {
+    const stockRows = await db
+      .select({
+        locationId: locations.id,
+        locationName: locations.name,
+        quantity: inventoryStock.quantity,
+      })
+      .from(inventoryStock)
+      .innerJoin(
+        locations,
+        and(
+          eq(locations.id, inventoryStock.locationId),
+          eq(locations.businessId, businessId),
+        ),
+      )
+      .where(
+        and(
+          eq(inventoryStock.businessId, businessId),
+          eq(inventoryStock.variantId, variantId),
+        ),
+      );
+    stockByLocation = stockRows.map((row) => ({
+      locationId: row.locationId,
+      locationName: row.locationName,
+      quantity: Number(row.quantity),
+    }));
+  }
+
+  return {
+    demand: toDemandSummary(demand, computeDemandLevel(demand.requestCount, settings)),
+    requests: requests.map((row) => ({
+      ...row,
+      estimatedBudget: toNumberOrNull(row.estimatedBudget),
+      createdAt: toDateOrIso(row.createdAt),
+    })),
+    requestsTotal: Number(requestsTotalRow?.total ?? 0),
+    history: history.map((row) => ({ ...row, createdAt: toDateOrIso(row.createdAt) })),
+    stockByLocation,
   };
 }
 

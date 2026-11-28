@@ -1,12 +1,16 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { productDemands } from "../../db/schema/productDemands.js";
-import { productDemandStatusHistory } from "../../db/schema/productDemands.js";
+import {
+  productDemandRequests,
+  productDemandStatusHistory,
+} from "../../db/schema/productDemands.js";
 import { recordAuditInTx } from "../../services/audit.js";
 import type { Tx as AuditTx } from "../../services/audit.js";
 import { BadRequestError, NotFoundError } from "../../utils/handleError.js";
 import type { DemandStatus } from "./demand.schemas.js";
 import { DEMAND_STATUSES } from "./demand.schemas.js";
+import { recomputeDemandMetricsInTx as recomputeDemandMetrics } from "./demand.service.js";
 
 /**
  * Demand workflow: the explicit status state machine (separate from demand
@@ -144,4 +148,116 @@ export async function transitionDemandStatus(
       metadata: { from: demand.status, to: toStatus, reason: reason ?? null },
     });
   });
+}
+
+/**
+ * Merge a duplicate demand into a surviving target (POST /:id/merge).
+ * Requests MOVE (demand_id repointed) — they are never deleted and keep
+ * their original requester, timestamps and location. The source row stays
+ * forever with merged_into_id set (lists exclude it); its history records
+ * the merge. Only the target's metrics are recomputed — the source keeps
+ * its last metrics as a historical snapshot.
+ */
+export async function mergeDemands(
+  businessId: number,
+  sourceId: number,
+  targetId: number,
+  changedBy: number,
+  reason?: string | null,
+): Promise<{ targetId: number }> {
+  if (sourceId === targetId) {
+    throw new BadRequestError("Cannot merge a demand into itself.");
+  }
+  await db.transaction(async (tx) => {
+    const [source] = await tx
+      .select({
+        id: productDemands.id,
+        businessId: productDemands.businessId,
+        status: productDemands.status,
+        name: productDemands.name,
+        mergedIntoId: productDemands.mergedIntoId,
+      })
+      .from(productDemands)
+      .where(
+        and(
+          eq(productDemands.id, sourceId),
+          eq(productDemands.businessId, businessId),
+        ),
+      )
+      .limit(1);
+    if (!source) throw new NotFoundError("Demand not found.");
+    if (source.mergedIntoId) {
+      throw new BadRequestError("This demand is already merged.");
+    }
+
+    const [target] = await tx
+      .select({
+        id: productDemands.id,
+        businessId: productDemands.businessId,
+        status: productDemands.status,
+        name: productDemands.name,
+        mergedIntoId: productDemands.mergedIntoId,
+      })
+      .from(productDemands)
+      .where(
+        and(
+          eq(productDemands.id, targetId),
+          eq(productDemands.businessId, businessId),
+        ),
+      )
+      .limit(1);
+    if (!target) throw new NotFoundError("Target demand not found.");
+    if (target.mergedIntoId) {
+      throw new BadRequestError("The target demand is already merged.");
+    }
+
+    await tx
+      .update(productDemandRequests)
+      .set({ demandId: targetId })
+      .where(
+        and(
+          eq(productDemandRequests.businessId, businessId),
+          eq(productDemandRequests.demandId, sourceId),
+        ),
+      );
+
+    await tx
+      .update(productDemands)
+      .set({ mergedIntoId: targetId, updatedAt: new Date() })
+      .where(
+        and(
+          eq(productDemands.id, sourceId),
+          eq(productDemands.businessId, businessId),
+        ),
+      );
+
+    await tx.insert(productDemandStatusHistory).values({
+      businessId,
+      demandId: sourceId,
+      fromStatus: source.status,
+      toStatus: "merged",
+      changedBy,
+      reason: reason
+        ? `Merged into "${target.name}" (#${targetId}): ${reason}`
+        : `Merged into "${target.name}" (#${targetId})`,
+    });
+
+    await recomputeDemandMetrics(tx, businessId, targetId);
+
+    await recordAuditInTx(tx, {
+      businessId,
+      actorUserId: changedBy,
+      action: "demand.merged",
+      entityType: "product_demand",
+      entityId: targetId,
+      metadata: {
+        sourceId,
+        sourceName: source.name,
+        targetId,
+        targetName: target.name,
+        reason: reason ?? null,
+      },
+    });
+  });
+  return { targetId };
 }
