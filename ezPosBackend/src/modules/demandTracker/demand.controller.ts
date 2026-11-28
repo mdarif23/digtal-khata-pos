@@ -6,6 +6,7 @@ import { UnauthorizedError } from "../../utils/handleError.js";
 import * as demandService from "./demand.service.js";
 import * as workflowService from "./demandWorkflow.service.js";
 import * as bridgeService from "./demandPurchaseBridge.js";
+import * as notificationService from "./demandNotifications.js";
 import {
   createDemandRequestSchema,
   demandCreateProductSchema,
@@ -13,6 +14,8 @@ import {
   demandLinkProductSchema,
   demandListQuerySchema,
   demandMergeSchema,
+  demandNotifySchema,
+  demandRequestPatchSchema,
   demandSettingsPatchSchema,
   demandStatusPatchSchema,
   demandSuggestQuerySchema,
@@ -295,5 +298,58 @@ export async function createDemandPurchaseOrder(req: Request, res: Response) {
     res.status(201).json({ success: true, data });
   } catch (error) {
     sendSafeError(res, error, "Unable to create the purchase order.");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PATCH /api/product-demands/:id/requests/:requestId — interest + contact
+// ---------------------------------------------------------------------------
+export async function patchDemandRequest(req: Request, res: Response) {
+  try {
+    const businessId = getBusinessId(req);
+    const actorUserId = getActorUserId(req);
+    const demandId = Number(req.params.id);
+    const requestId = Number(req.params.requestId);
+    const parsed = demandRequestPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return validationError(res, "Invalid request update", parsed.error.flatten());
+    }
+    await workflowService.updateRequestInterest(
+      businessId,
+      demandId,
+      requestId,
+      parsed.data,
+      actorUserId,
+    );
+    res.json({
+      success: true,
+      data: { id: requestId, interestStatus: parsed.data.interestStatus },
+    });
+  } catch (error) {
+    sendSafeError(res, error, "Unable to update the request.");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/product-demands/:id/notify-customers — "product arrived" comms
+// ---------------------------------------------------------------------------
+export async function notifyDemandCustomers(req: Request, res: Response) {
+  try {
+    const businessId = getBusinessId(req);
+    const actorUserId = getActorUserId(req);
+    const demandId = Number(req.params.id);
+    const parsed = demandNotifySchema.safeParse(req.body);
+    if (!parsed.success) {
+      return validationError(res, "Invalid notification request", parsed.error.flatten());
+    }
+    const data = await notificationService.notifyDemandCustomers(
+      businessId,
+      demandId,
+      parsed.data.channel,
+      actorUserId,
+    );
+    res.json({ success: true, data });
+  } catch (error) {
+    sendSafeError(res, error, "Unable to notify the customers.");
   }
 }

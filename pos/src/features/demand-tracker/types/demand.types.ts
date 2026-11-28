@@ -68,6 +68,7 @@ export interface DemandRequestDto {
   interestStatus: InterestStatus;
   source: string;
   recordedBy: number;
+  notificationSentAt: string | null;
   createdAt: string | null;
 }
 
@@ -238,4 +239,20 @@ export interface LinkedPurchase {
   purchaseOrderNumber: string;
   status: string;
   supplierName: string | null;
+}
+
+export interface NotifyCustomersOutcome {
+  requestId: number;
+  customerId: number | null;
+  recipient: string | null;
+  status: "sent" | "failed" | "skipped";
+  reason: string | null;
+  marked: boolean;
+}
+
+export interface NotifyCustomersResult {
+  outcomes: NotifyCustomersOutcome[];
+  sent: number;
+  failed: number;
+  skipped: number;
 }

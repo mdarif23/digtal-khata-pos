@@ -7,6 +7,7 @@ import type {
   DemandListRow,
   DemandMatchSuggestion,
   DemandSettings,
+  NotifyCustomersResult,
   PageMeta,
 } from "../types/demand.types.js";
 
@@ -156,4 +157,26 @@ export async function createDemandPurchaseOrderApi(
     payload,
   );
   return res.data.data;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4 — interest updates + "product arrived" notifications
+// ---------------------------------------------------------------------------
+
+export async function patchDemandRequestApi(
+  id: number,
+  requestId: number,
+  patch: { interestStatus: string; contactPhone?: string; contactEmail?: string },
+): Promise<void> {
+  await api.patch(`/product-demands/${id}/requests/${requestId}`, patch);
+}
+
+export async function notifyDemandCustomersApi(
+  id: number,
+  channel: "sms" | "whatsapp" | "email",
+): Promise<NotifyCustomersResult> {
+  const res = await api.post(`/product-demands/${id}/notify-customers`, {
+    channel,
+  });
+  return res.data.data as NotifyCustomersResult;
 }

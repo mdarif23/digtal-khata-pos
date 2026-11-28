@@ -11,6 +11,8 @@ import {
   getDemandsApi,
   linkDemandProductApi,
   mergeDemandApi,
+  notifyDemandCustomersApi,
+  patchDemandRequestApi,
   patchDemandSettingsApi,
   patchDemandStatusApi,
   suggestDemandNamesApi,
@@ -163,6 +165,42 @@ export function useCreateDemandPurchaseOrder() {
       id: number;
       payload: CreateDemandPurchaseOrderPayload;
     }) => createDemandPurchaseOrderApi(id, payload),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: demandKeys.all });
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4 — interest updates + customer notifications
+// ---------------------------------------------------------------------------
+
+export function usePatchDemandRequest() {
+  return useMutation({
+    mutationFn: ({
+      demandId,
+      requestId,
+      interestStatus,
+    }: {
+      demandId: number;
+      requestId: number;
+      interestStatus: string;
+    }) => patchDemandRequestApi(demandId, requestId, { interestStatus }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: demandKeys.all });
+    },
+  });
+}
+
+export function useNotifyDemandCustomers() {
+  return useMutation({
+    mutationFn: ({
+      id,
+      channel,
+    }: {
+      id: number;
+      channel: "sms" | "whatsapp" | "email";
+    }) => notifyDemandCustomersApi(id, channel),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: demandKeys.all });
     },

@@ -124,4 +124,21 @@ router.post(
   demandController.createDemandPurchaseOrder,
 );
 
+// ---------------------------------------------------------------------------
+// Phase 4 — customer interest + "product arrived" notifications.
+// ---------------------------------------------------------------------------
+router.patch(
+  "/api/product-demands/:id/requests/:requestId",
+  ...write,
+  requirePermission("demand.manage"),
+  demandController.patchDemandRequest,
+);
+
+router.post(
+  "/api/product-demands/:id/notify-customers",
+  ...write,
+  requirePermission("demand.notify.manage"),
+  demandController.notifyDemandCustomers,
+);
+
 export default router;

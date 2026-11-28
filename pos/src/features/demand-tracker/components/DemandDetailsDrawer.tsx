@@ -14,8 +14,10 @@ import { Label } from "@/components/ui/label";
 import { toast } from "@/components/ui/toast";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { formatCurrency, formatDateTime } from "@/lib/format";
+import { BellRing } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
-import { usePatchDemandStatus, useDemandDetail } from "../hooks/useDemand.js";
+import { usePatchDemandStatus, usePatchDemandRequest, useDemandDetail } from "../hooks/useDemand.js";
+import { DemandNotifyDialog } from "./DemandNotifyDialog.js";
 import { DemandLevelBadge, DemandStatusBadge } from "./DemandBadges.js";
 import { DemandLinkProductDialog } from "./DemandLinkProductDialog.js";
 import { DemandPurchaseOrderDialog } from "./DemandPurchaseOrderDialog.js";
@@ -53,9 +55,12 @@ export function DemandDetailsDrawer({
   const navigate = useNavigate();
   const [reason, setReason] = useState("");
   const [linkOpen, setLinkOpen] = useState(false);
+  const [notifyOpen, setNotifyOpen] = useState(false);
   const [poOpen, setPoOpen] = useState(false);
   const canManage = hasPermission("demand.manage");
   const canPurchase = hasPermission("demand.purchase.manage");
+  const canNotify = hasPermission("demand.notify.manage");
+  const patchRequest = usePatchDemandRequest();
   const canCreateProduct = hasPermission("products.create");
 
   const closeAndReset = () => {
@@ -216,6 +221,15 @@ export function DemandDetailsDrawer({
                     Create purchase order
                   </Button>
                 ) : null}
+                {/* Customer notifications (Phase 4): only once stock is real. */}
+                {canNotify &&
+                detail.demand.status === "available" &&
+                detail.demand.confirmedInterestCount > 0 ? (
+                  <Button size="sm" variant="outline" onClick={() => setNotifyOpen(true)}>
+                    <BellRing className="size-4" aria-hidden="true" />
+                    Notify customers
+                  </Button>
+                ) : null}
                 <div className="space-y-1">
                   <Label htmlFor="demand-transition-reason" className="text-xs text-muted-foreground">
                     Reason (optional, recorded in history)
@@ -316,7 +330,37 @@ export function DemandDetailsDrawer({
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
                       <span>×{request.quantity}</span>
                       <span>{request.locationName ?? "—"}</span>
-                      <span>{INTEREST_LABELS[request.interestStatus] ?? request.interestStatus}</span>
+                      {canManage ? (
+                        <select
+                          aria-label="Interest status"
+                          value={request.interestStatus}
+                          disabled={patchRequest.isPending}
+                          onChange={(event) => {
+                            patchRequest.mutate({
+                              demandId: detail.demand.id,
+                              requestId: request.id,
+                              interestStatus: event.target.value,
+                            });
+                          }}
+                          className="rounded border border-border bg-background px-1.5 py-0.5 text-xs"
+                        >
+                          {Object.entries(INTEREST_LABELS).map(([value, label]) => (
+                            <option key={value} value={value}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span>
+                          {INTEREST_LABELS[request.interestStatus] ??
+                            request.interestStatus}
+                        </span>
+                      )}
+                      {request.notificationSentAt ? (
+                        <span className="rounded bg-success/10 px-1.5 py-0.5 text-success">
+                          Notified {formatDateTime(request.notificationSentAt)}
+                        </span>
+                      ) : null}
                       {request.estimatedBudget !== null ? (
                         <span>budget {formatCurrency(request.estimatedBudget)}</span>
                       ) : null}
@@ -371,6 +415,12 @@ export function DemandDetailsDrawer({
             demand={demand}
             open={poOpen}
             onOpenChange={setPoOpen}
+          />
+        
+          <DemandNotifyDialog
+            demand={demand}
+            open={notifyOpen}
+            onOpenChange={setNotifyOpen}
           />
         </>
       ) : null}

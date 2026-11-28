@@ -155,6 +155,18 @@ export const demandCreatePurchaseOrderSchema = z.object({
   notes: z.string().trim().max(300).optional(),
 });
 
+export const demandRequestPatchSchema = z.object({
+  interestStatus: z.enum(INTEREST_STATUSES),
+  contactPhone: z.string().trim().max(20).optional(),
+  contactEmail: z.string().trim().max(255).optional(),
+});
+export type DemandRequestPatch = z.infer<typeof demandRequestPatchSchema>;
+
+export const demandNotifySchema = z.object({
+  channel: z.enum(["sms", "whatsapp", "email"]),
+});
+export type DemandNotifyInput = z.infer<typeof demandNotifySchema>;
+
 export const demandSettingsPatchSchema = z
   .object({
     potentialThreshold: z.coerce.number().int().min(1),

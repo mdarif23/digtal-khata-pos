@@ -8,7 +8,7 @@ import {
 import { recordAuditInTx } from "../../services/audit.js";
 import type { Tx as AuditTx } from "../../services/audit.js";
 import { BadRequestError, NotFoundError } from "../../utils/handleError.js";
-import type { DemandStatus } from "./demand.schemas.js";
+import type { DemandStatus, InterestStatus } from "./demand.schemas.js";
 import { DEMAND_STATUSES } from "./demand.schemas.js";
 import { recomputeDemandMetricsInTx as recomputeDemandMetrics } from "./demand.service.js";
 
@@ -146,6 +146,73 @@ export async function transitionDemandStatus(
       entityType: "product_demand",
       entityId: demandId,
       metadata: { from: demand.status, to: toStatus, reason: reason ?? null },
+    });
+  });
+}
+
+/**
+ * Update one request's interest status (and optionally correct its typed
+ * contact details) — PATCH /:id/requests/:requestId. The demand's
+ * confirmed-interest metric recomputes in the same transaction. Requests
+ * are never deleted; edits are audited.
+ */
+export async function updateRequestInterest(
+  businessId: number,
+  demandId: number,
+  requestId: number,
+  patch: {
+    interestStatus: InterestStatus;
+    contactPhone?: string | null | undefined;
+    contactEmail?: string | null | undefined;
+  },
+  changedBy: number,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [demand] = await tx
+      .select({ id: productDemands.id, mergedIntoId: productDemands.mergedIntoId })
+      .from(productDemands)
+      .where(
+        and(
+          eq(productDemands.id, demandId),
+          eq(productDemands.businessId, businessId),
+        ),
+      )
+      .limit(1);
+    if (!demand) throw new NotFoundError("Demand not found.");
+    if (demand.mergedIntoId) {
+      throw new BadRequestError("This demand is already merged.");
+    }
+    const [request] = await tx
+      .select({ id: productDemandRequests.id })
+      .from(productDemandRequests)
+      .where(
+        and(
+          eq(productDemandRequests.id, requestId),
+          eq(productDemandRequests.businessId, businessId),
+          eq(productDemandRequests.demandId, demandId),
+        ),
+      )
+      .limit(1);
+    if (!request) throw new NotFoundError("Request not found.");
+
+    await tx
+      .update(productDemandRequests)
+      .set({
+        interestStatus: patch.interestStatus,
+        contactPhone: patch.contactPhone !== undefined ? patch.contactPhone : undefined,
+        contactEmail: patch.contactEmail !== undefined ? patch.contactEmail : undefined,
+      })
+      .where(eq(productDemandRequests.id, requestId));
+
+    await recomputeDemandMetrics(tx, businessId, demandId);
+
+    await recordAuditInTx(tx, {
+      businessId,
+      actorUserId: changedBy,
+      action: "demand.request.interest_changed",
+      entityType: "product_demand",
+      entityId: demandId,
+      metadata: { requestId, interestStatus: patch.interestStatus },
     });
   });
 }
