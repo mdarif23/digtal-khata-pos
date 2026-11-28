@@ -1,12 +1,16 @@
 import type { Request, Response } from "express";
 import { getBusinessId } from "../../middleware/business.js";
-import { getLocationId } from "../../middleware/location.js";
+import { getLocationId, getOptionalLocationId } from "../../middleware/location.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { UnauthorizedError } from "../../utils/handleError.js";
 import * as demandService from "./demand.service.js";
 import * as workflowService from "./demandWorkflow.service.js";
+import * as bridgeService from "./demandPurchaseBridge.js";
 import {
   createDemandRequestSchema,
+  demandCreateProductSchema,
+  demandCreatePurchaseOrderSchema,
+  demandLinkProductSchema,
   demandListQuerySchema,
   demandMergeSchema,
   demandSettingsPatchSchema,
@@ -205,5 +209,91 @@ export async function patchDemandSettings(req: Request, res: Response) {
     res.json({ success: true, data: settings });
   } catch (error) {
     sendSafeError(res, error, "Unable to save demand settings.");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/product-demands/:id/link-product — link an existing product
+// ---------------------------------------------------------------------------
+export async function linkDemandProduct(req: Request, res: Response) {
+  try {
+    const businessId = getBusinessId(req);
+    const actorUserId = getActorUserId(req);
+    const demandId = Number(req.params.id);
+    const parsed = demandLinkProductSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return validationError(res, "Invalid product link", parsed.error.flatten());
+    }
+    const data = await bridgeService.linkProductToDemand(
+      businessId,
+      demandId,
+      parsed.data.productId,
+      parsed.data.variantId,
+      actorUserId,
+    );
+    res.json({ success: true, data });
+  } catch (error) {
+    sendSafeError(res, error, "Unable to link the product.");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/product-demands/:id/create-product — guided quick creation
+// ---------------------------------------------------------------------------
+export async function createDemandProduct(req: Request, res: Response) {
+  try {
+    const businessId = getBusinessId(req);
+    const actorUserId = getActorUserId(req);
+    const demandId = Number(req.params.id);
+    const parsed = demandCreateProductSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return validationError(res, "Invalid product creation", parsed.error.flatten());
+    }
+    const data = await bridgeService.createProductFromDemand(
+      businessId,
+      demandId,
+      {
+        unitId: parsed.data.unitId,
+        sellingPrice: parsed.data.sellingPrice,
+        name: parsed.data.name,
+        categoryId: parsed.data.categoryId ?? undefined,
+        brandId: parsed.data.brandId ?? undefined,
+        locationId: getOptionalLocationId(req),
+      },
+      actorUserId,
+    );
+    res.status(201).json({ success: true, data });
+  } catch (error) {
+    sendSafeError(res, error, "Unable to create the product.");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/product-demands/:id/create-purchase-order — atomic claim + PO
+// ---------------------------------------------------------------------------
+export async function createDemandPurchaseOrder(req: Request, res: Response) {
+  try {
+    const businessId = getBusinessId(req);
+    const actorUserId = getActorUserId(req);
+    const demandId = Number(req.params.id);
+    const parsed = demandCreatePurchaseOrderSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return validationError(res, "Invalid purchase order", parsed.error.flatten());
+    }
+    const data = await bridgeService.createPurchaseOrderFromDemand(
+      businessId,
+      demandId,
+      {
+        variantId: parsed.data.variantId,
+        supplierId: parsed.data.supplierId ?? null,
+        quantity: parsed.data.quantity,
+        purchasePrice: parsed.data.purchasePrice,
+        notes: parsed.data.notes,
+      },
+      actorUserId,
+    );
+    res.status(201).json({ success: true, data });
+  } catch (error) {
+    sendSafeError(res, error, "Unable to create the purchase order.");
   }
 }

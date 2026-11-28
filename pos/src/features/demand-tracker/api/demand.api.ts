@@ -106,3 +106,54 @@ export async function patchDemandSettingsApi(
   const res = await api.patch("/product-demands/settings", patch);
   return res.data.data as DemandSettings;
 }
+
+// ---------------------------------------------------------------------------
+// Phase 3 — catalog + purchase bridge
+// ---------------------------------------------------------------------------
+
+export async function linkDemandProductApi(
+  id: number,
+  productId: number,
+  variantId?: number,
+): Promise<{ productId: number; variantId: number | null }> {
+  const res = await api.post(`/product-demands/${id}/link-product`, {
+    productId,
+    variantId,
+  });
+  return res.data.data;
+}
+
+export interface CreateDemandProductPayload {
+  unitId: number;
+  sellingPrice?: number;
+  name?: string;
+  categoryId?: number | null;
+  brandId?: number | null;
+}
+
+export async function createDemandProductApi(
+  id: number,
+  payload: CreateDemandProductPayload,
+): Promise<{ productId: number; variantId: number | null }> {
+  const res = await api.post(`/product-demands/${id}/create-product`, payload);
+  return res.data.data;
+}
+
+export interface CreateDemandPurchaseOrderPayload {
+  variantId: number;
+  supplierId?: number | null;
+  quantity: number;
+  purchasePrice: number;
+  notes?: string;
+}
+
+export async function createDemandPurchaseOrderApi(
+  id: number,
+  payload: CreateDemandPurchaseOrderPayload,
+): Promise<{ purchaseId: number; purchaseOrderNumber: string }> {
+  const res = await api.post(
+    `/product-demands/${id}/create-purchase-order`,
+    payload,
+  );
+  return res.data.data;
+}

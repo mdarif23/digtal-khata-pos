@@ -95,4 +95,33 @@ router.post(
   demandController.mergeDemand,
 );
 
+// ---------------------------------------------------------------------------
+// Phase 3 — catalog + purchase bridge. create-product also needs the
+// products.create permission (it calls the real creation service).
+// ---------------------------------------------------------------------------
+router.post(
+  "/api/product-demands/:id/link-product",
+  ...write,
+  requirePermission("demand.manage"),
+  demandController.linkDemandProduct,
+);
+
+router.post(
+  "/api/product-demands/:id/create-product",
+  ...write,
+  // Product creation inserts opening stock rows keyed by location — the
+  // same requirement as POST /api/product.
+  requireLocationAccess(),
+  requirePermission("demand.manage"),
+  requirePermission("products.create"),
+  demandController.createDemandProduct,
+);
+
+router.post(
+  "/api/product-demands/:id/create-purchase-order",
+  ...write,
+  requirePermission("demand.purchase.manage"),
+  demandController.createDemandPurchaseOrder,
+);
+
 export default router;

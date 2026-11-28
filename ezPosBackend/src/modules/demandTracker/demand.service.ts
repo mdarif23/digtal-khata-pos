@@ -18,6 +18,11 @@ import type { Tx as AuditTx } from "../../services/audit.js";
 import { BadRequestError, NotFoundError } from "../../utils/handleError.js";
 import { notifyDemandLevelReached } from "./demandNotifications.js";
 import {
+  buildPurchaseSuggestion,
+  fetchLinkedPurchase,
+  fetchSupplierHints,
+} from "./demandPurchaseBridge.js";
+import {
   classifyAvailability,
   type AvailabilityResult,
 } from "./demandClassification.js";
@@ -727,6 +732,12 @@ export interface DemandDetailResult {
   history: Record<string, unknown>[];
   /** Per-location stock for the linked variant (null when unlinked). */
   stockByLocation: { locationId: number; locationName: string; quantity: number }[] | null;
+  /** Advisory purchase inputs (null until a variant is linked). */
+  purchaseSuggestion: Awaited<ReturnType<typeof buildPurchaseSuggestion>> | null;
+  /** Derived received-price history per supplier (null until linked). */
+  supplierHints: Awaited<ReturnType<typeof fetchSupplierHints>> | null;
+  /** The PO created from this demand, when present. */
+  linkedPurchase: Awaited<ReturnType<typeof fetchLinkedPurchase>>;
 }
 
 export async function getDemandDetail(
@@ -867,6 +878,17 @@ export async function getDemandDetail(
     }));
   }
 
+  // Phase 3 additions — all advisory/read-only, none of them order anything.
+  const purchaseSuggestion = variantId
+    ? await buildPurchaseSuggestion(businessId, demandId, variantId)
+    : null;
+  const supplierHints = variantId
+    ? await fetchSupplierHints(businessId, variantId)
+    : null;
+  const linkedPurchase = demand.linkedPurchaseId
+    ? await fetchLinkedPurchase(businessId, demand.linkedPurchaseId)
+    : null;
+
   return {
     demand: toDemandSummary(demand, computeDemandLevel(demand.requestCount, settings)),
     requests: requests.map((row) => ({
@@ -877,6 +899,9 @@ export async function getDemandDetail(
     requestsTotal: Number(requestsTotalRow?.total ?? 0),
     history: history.map((row) => ({ ...row, createdAt: toDateOrIso(row.createdAt) })),
     stockByLocation,
+    purchaseSuggestion,
+    supplierHints,
+    linkedPurchase,
   };
 }
 

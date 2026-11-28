@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useNavigate } from "react-router";
 import {
   Sheet,
   SheetContent,
@@ -16,6 +17,8 @@ import { formatCurrency, formatDateTime } from "@/lib/format";
 import { usePermissions } from "@/hooks/usePermissions";
 import { usePatchDemandStatus, useDemandDetail } from "../hooks/useDemand.js";
 import { DemandLevelBadge, DemandStatusBadge } from "./DemandBadges.js";
+import { DemandLinkProductDialog } from "./DemandLinkProductDialog.js";
+import { DemandPurchaseOrderDialog } from "./DemandPurchaseOrderDialog.js";
 import { availabilityLabel, availableTransitions, demandStatusLabel } from "../lib/demand-format.js";
 import type { DemandListRow } from "../types/demand.types.js";
 
@@ -47,8 +50,13 @@ export function DemandDetailsDrawer({
   const detailQuery = useDemandDetail(demand?.id ?? 0, open && demand !== null);
   const patchStatus = usePatchDemandStatus();
   const { hasPermission } = usePermissions();
+  const navigate = useNavigate();
   const [reason, setReason] = useState("");
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [poOpen, setPoOpen] = useState(false);
   const canManage = hasPermission("demand.manage");
+  const canPurchase = hasPermission("demand.purchase.manage");
+  const canCreateProduct = hasPermission("products.create");
 
   const closeAndReset = () => {
     setReason("");
@@ -165,6 +173,49 @@ export function DemandDetailsDrawer({
                     Merge…
                   </Button>
                 </div>
+                {/* Catalog bridge (Phase 3): link an existing product or
+                    open the Add Product page prefilled from this demand. */}
+                {!detail.demand.productId ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setLinkOpen(true)}
+                    >
+                      Link product
+                    </Button>
+                    {canCreateProduct && demand ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          onOpenChange(false);
+                          navigate("/product/addproduct", {
+                            state: {
+                              demandPrefill: {
+                                demandId: demand.id,
+                                name: demand.name,
+                                categoryId: demand.categoryId,
+                                brandId: demand.brandId,
+                                modelSpec: demand.modelSpec,
+                              },
+                            },
+                          });
+                        }}
+                      >
+                        Add to catalog
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+                {/* Purchase bridge (Phase 3): advisory-only order creation. */}
+                {canPurchase &&
+                detail.demand.status === "approved" &&
+                detail.demand.productId ? (
+                  <Button size="sm" onClick={() => setPoOpen(true)}>
+                    Create purchase order
+                  </Button>
+                ) : null}
                 <div className="space-y-1">
                   <Label htmlFor="demand-transition-reason" className="text-xs text-muted-foreground">
                     Reason (optional, recorded in history)
@@ -178,6 +229,47 @@ export function DemandDetailsDrawer({
                     placeholder="e.g. supplier confirmed availability"
                   />
                 </div>
+              </div>
+            ) : null}
+
+            {/* Purchase order summary once one is created. */}
+            {detail.linkedPurchase ? (
+              <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-sm">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Purchase order
+                </p>
+                <p className="mt-0.5 font-medium">
+                  {detail.linkedPurchase.purchaseOrderNumber}{" "}
+                  <span className="font-normal text-muted-foreground">
+                    · {detail.linkedPurchase.status.replace(/_/g, " ")}
+                    {detail.linkedPurchase.supplierName
+                      ? ` · ${detail.linkedPurchase.supplierName}`
+                      : ""}
+                  </span>
+                </p>
+              </div>
+            ) : null}
+
+            {/* Supplier purchase history (derived, read-only hints). */}
+            {detail.supplierHints && detail.supplierHints.length > 0 ? (
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Supplier history
+                </p>
+                <ul className="divide-y divide-border overflow-hidden rounded-lg border">
+                  {detail.supplierHints.map((hint) => (
+                    <li
+                      key={hint.supplierId ?? hint.supplierName}
+                      className="flex items-center justify-between gap-2 px-3 py-2 text-sm"
+                    >
+                      <span className="truncate">{hint.supplierName ?? "—"}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        last {formatCurrency(hint.lastPurchasePrice)}
+                        {hint.leadTimeDays !== null ? ` · ~${hint.leadTimeDays}d` : ""}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
               </div>
             ) : null}
 
@@ -268,6 +360,20 @@ export function DemandDetailsDrawer({
           </div>
         )}
       </SheetContent>
+      {demand ? (
+        <>
+          <DemandLinkProductDialog
+            demand={demand}
+            open={linkOpen}
+            onOpenChange={setLinkOpen}
+          />
+          <DemandPurchaseOrderDialog
+            demand={demand}
+            open={poOpen}
+            onOpenChange={setPoOpen}
+          />
+        </>
+      ) : null}
     </Sheet>
   );
 }

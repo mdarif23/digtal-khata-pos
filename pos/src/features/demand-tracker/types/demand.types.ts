@@ -202,6 +202,9 @@ export interface DemandDetail {
   stockByLocation:
     | { locationId: number; locationName: string; quantity: number }[]
     | null;
+  purchaseSuggestion: PurchaseSuggestion | null;
+  supplierHints: SupplierHint[] | null;
+  linkedPurchase: LinkedPurchase | null;
 }
 
 export interface DemandSettings {
@@ -211,4 +214,28 @@ export interface DemandSettings {
   veryHighThreshold: number;
   ownerNotificationsEnabled: boolean;
   staleReviewDays: number;
+}
+
+export interface PurchaseSuggestion {
+  potentialQuantity: number;
+  stockNow: number;
+  outstandingOnOrder: number;
+  soldLast30Days: number;
+  suggestedQuantity: number;
+}
+
+export interface SupplierHint {
+  supplierId: number | null;
+  supplierName: string | null;
+  lastPurchasePrice: number;
+  lastPurchaseDate: string | null;
+  totalReceived: number;
+  leadTimeDays: number | null;
+}
+
+export interface LinkedPurchase {
+  id: number;
+  purchaseOrderNumber: string;
+  status: string;
+  supplierName: string | null;
 }

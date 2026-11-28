@@ -17,6 +17,7 @@ import {
   lockDocumentForPurchaseInTx,
 } from "../landed-cost/landed-cost.lifecycle.js";
 import { calculatePurchaseStatus } from "./receive/receive.calculations.js";
+import { updateDemandsOnPurchaseReceive } from "../demandTracker/demandReceiveHook.js";
 import type {
   ResolveOutstandingInput,
   ResolveDiscrepancyInput,
@@ -56,6 +57,7 @@ export async function resolveOutstandingQuantities(
         supplierId: purchases.supplierId,
         paidAmount: purchases.paidAmount,
         dueAmount: purchases.dueAmount,
+        purchaseOrderNumber: purchases.purchaseOrderNumber,
       })
       .from(purchases)
       .where(
@@ -276,6 +278,18 @@ export async function resolveOutstandingQuantities(
       .where(
         and(eq(purchases.id, purchaseId), eq(purchases.businessId, businessId)),
       );
+
+    // Demand tracker bridge: a cancel/short-receive resolution can complete
+    // a purchase — flip the linked demand's workflow status in the same
+    // transaction (no-op unless a demand links this purchase).
+    await updateDemandsOnPurchaseReceive(
+      tx,
+      businessId,
+      purchaseId,
+      newStatus,
+      actorUserId,
+      purchase.purchaseOrderNumber,
+    );
 
     return {
       success: true,

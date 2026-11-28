@@ -2,15 +2,20 @@ import { useEffect, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryClient } from "@/lib/queryClient.js";
 import {
+  createDemandProductApi,
+  createDemandPurchaseOrderApi,
   createDemandRequestApi,
   getDemandDashboardApi,
   getDemandDetailApi,
   getDemandSettingsApi,
   getDemandsApi,
+  linkDemandProductApi,
   mergeDemandApi,
   patchDemandSettingsApi,
   patchDemandStatusApi,
   suggestDemandNamesApi,
+  type CreateDemandProductPayload,
+  type CreateDemandPurchaseOrderPayload,
   type DemandListFilters,
 } from "../api/demand.api.js";
 import type {
@@ -114,6 +119,50 @@ export function useUpdateDemandSettings() {
     mutationFn: (
       patch: Omit<DemandSettings, "businessId">,
     ) => patchDemandSettingsApi(patch),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: demandKeys.all });
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3 — catalog + purchase bridge
+// ---------------------------------------------------------------------------
+
+export function useLinkDemandProduct() {
+  return useMutation({
+    mutationFn: ({ id, productId, variantId }: { id: number; productId: number; variantId?: number }) =>
+      linkDemandProductApi(id, productId, variantId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: demandKeys.all });
+    },
+  });
+}
+
+export function useCreateDemandProduct() {
+  return useMutation({
+    mutationFn: ({
+      id,
+      payload,
+    }: {
+      id: number;
+      payload: CreateDemandProductPayload;
+    }) => createDemandProductApi(id, payload),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: demandKeys.all });
+    },
+  });
+}
+
+export function useCreateDemandPurchaseOrder() {
+  return useMutation({
+    mutationFn: ({
+      id,
+      payload,
+    }: {
+      id: number;
+      payload: CreateDemandPurchaseOrderPayload;
+    }) => createDemandPurchaseOrderApi(id, payload),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: demandKeys.all });
     },

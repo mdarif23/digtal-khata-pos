@@ -490,11 +490,32 @@ export async function createProduct(
   try {
     // Propagate the transaction result so the API response can carry the new
     // product's id (the controller exposes it as data.productId).
-    return await db.transaction(async (tx) => {
-      // Plan limit: active products vs the subscription plan's maxProducts,
-      // checked inside the insert transaction (advisory-locked).
-      await assertWithinProductLimit(businessId, tx);
-      await validateProductReferences(tx, businessId, data);
+    return await db.transaction(async (tx) =>
+      createProductInTx(tx, businessId, locationId, data),
+    );
+  } catch (err) {
+    console.error(err);
+    throw mapVariantUniqueViolation(err);
+  }
+}
+
+/**
+ * Transaction-scoped core of createProduct — same logic, callable from
+ * another module's transaction (demand tracker: the quick product creation
+ * and its demand link land together). The HTTP wrapper above keeps the
+ * PG-23505 → 409 mapping; transaction-scoped callers map their own.
+ */
+export async function createProductInTx(
+  tx: Tx,
+  businessId: number,
+  locationId: number,
+  data: ProductType,
+) {
+  {
+    // Plan limit: active products vs the subscription plan's maxProducts,
+    // checked inside the insert transaction (advisory-locked).
+    await assertWithinProductLimit(businessId, tx);
+    await validateProductReferences(tx, businessId, data);
 
       validateProductRules(data);
 
@@ -555,10 +576,6 @@ export async function createProduct(
         }
       }
       return { productId: product.id };
-    });
-  } catch (err) {
-    console.error(err);
-    throw mapVariantUniqueViolation(err);
   }
 }
 
