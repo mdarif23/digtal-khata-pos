@@ -1,0 +1,593 @@
+import { and, count, desc, eq, ilike, isNull, ne, or, sql } from "drizzle-orm";
+import { db } from "../../db/schema/index.js";
+import { brands } from "../../db/schema/brands.js";
+import { categories } from "../../db/schema/categories.js";
+import {
+  productDemands,
+  productDemandRequests,
+  productDemandSettings,
+  productDemandStatusHistory,
+} from "../../db/schema/productDemands.js";
+import { recordAuditInTx } from "../../services/audit.js";
+import type { Tx as AuditTx } from "../../services/audit.js";
+import { BadRequestError } from "../../utils/handleError.js";
+import {
+  classifyAvailability,
+  type AvailabilityResult,
+} from "./demandClassification.js";
+import {
+  nameTokens,
+  normalizeDemandKey,
+  rankCandidates,
+  type SuggestableDemand,
+} from "./demandMatching.js";
+import type {
+  CreateDemandRequest,
+  DemandLevel,
+  DemandListQuery,
+} from "./demand.schemas.js";
+import { updateDemandStatusInTx } from "./demandWorkflow.service.js";
+
+/**
+ * Demand tracker core: record a customer request (aggregating repeats into
+ * one canonical demand), list demands for the tracker page, and suggest
+ * previously requested names at the POS.
+ *
+ * Aggregation is serialized by upserting ON CONFLICT (business_id,
+ * normalized_key) DO UPDATE: a new name inserts; an existing name takes a
+ * row lock (concurrent recorders line up behind it) and returns the
+ * existing demand. `xmax = 0` in RETURNING distinguishes insert from
+ * update, which is what "aggregated" reports to the UI. Nothing fuzzy is
+ * ever auto-merged — fuzzy matches ride along as suggestions only.
+ */
+
+type Tx = AuditTx | typeof db;
+
+// ---------------------------------------------------------------------------
+// Settings + demand level
+// ---------------------------------------------------------------------------
+
+export interface DemandSettingsRow {
+  businessId: number;
+  potentialThreshold: number;
+  highThreshold: number;
+  veryHighThreshold: number;
+  ownerNotificationsEnabled: boolean;
+  staleReviewDays: number;
+}
+
+async function getOrCreateSettingsInTx(
+  tx: Tx,
+  businessId: number,
+): Promise<DemandSettingsRow> {
+  const [existing] = await tx
+    .select()
+    .from(productDemandSettings)
+    .where(eq(productDemandSettings.businessId, businessId))
+    .limit(1);
+  if (existing) return existing;
+  const [created] = await tx
+    .insert(productDemandSettings)
+    .values({ businessId })
+    .onConflictDoNothing()
+    .returning();
+  if (created) return created;
+  const [raced] = await tx
+    .select()
+    .from(productDemandSettings)
+    .where(eq(productDemandSettings.businessId, businessId))
+    .limit(1);
+  return raced!;
+}
+
+export async function getOrCreateSettings(
+  businessId: number,
+): Promise<DemandSettingsRow> {
+  return db.transaction((tx) => getOrCreateSettingsInTx(tx, businessId));
+}
+
+export function computeDemandLevel(
+  requestCount: number,
+  settings: Pick<
+    DemandSettingsRow,
+    "potentialThreshold" | "highThreshold" | "veryHighThreshold"
+  >,
+): DemandLevel {
+  if (requestCount >= settings.veryHighThreshold) return "very_high";
+  if (requestCount >= settings.highThreshold) return "high";
+  if (requestCount >= settings.potentialThreshold) return "potential";
+  return "new";
+}
+
+// ---------------------------------------------------------------------------
+// Response mappers
+// ---------------------------------------------------------------------------
+
+function toNumberOrNull(value: string | null): number | null {
+  return value === null ? null : Number(value);
+}
+
+function toDateOrIso(value: Date | string | null): string | null {
+  if (!value) return null;
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+export function toDemandSummary(row: typeof productDemands.$inferSelect, level: DemandLevel) {
+  return {
+    id: row.id,
+    name: row.name,
+    status: row.status,
+    level,
+    availabilityClass: row.availabilityClass,
+    categoryId: row.categoryId,
+    brandId: row.brandId,
+    modelSpec: row.modelSpec,
+    productId: row.productId,
+    variantId: row.variantId,
+    linkedPurchaseId: row.linkedPurchaseId,
+    requestCount: row.requestCount,
+    uniqueCustomerCount: row.uniqueCustomerCount,
+    anonymousRequestCount: row.anonymousRequestCount,
+    totalRequestedQuantity: row.totalRequestedQuantity,
+    confirmedInterestCount: row.confirmedInterestCount,
+    estimatedBudgetMax: toNumberOrNull(row.estimatedBudgetMax),
+    firstRequestedAt: toDateOrIso(row.firstRequestedAt),
+    lastRequestedAt: toDateOrIso(row.lastRequestedAt),
+    createdAt: toDateOrIso(row.createdAt),
+  };
+}
+
+function toRequestDto(row: typeof productDemandRequests.$inferSelect) {
+  return {
+    id: row.id,
+    demandId: row.demandId,
+    locationId: row.locationId,
+    customerId: row.customerId,
+    customerName: row.customerName,
+    contactPhone: row.contactPhone,
+    contactEmail: row.contactEmail,
+    quantity: row.quantity,
+    estimatedBudget: toNumberOrNull(row.estimatedBudget),
+    notes: row.notes,
+    interestStatus: row.interestStatus,
+    source: row.source,
+    recordedBy: row.recordedBy,
+    createdAt: toDateOrIso(row.createdAt),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Record a customer request (POST /api/product-demands/requests)
+// ---------------------------------------------------------------------------
+
+export interface CreateRequestResult {
+  request: ReturnType<typeof toRequestDto>;
+  demand: ReturnType<typeof toDemandSummary>;
+  aggregated: boolean;
+  replayed: boolean;
+  availability: {
+    class: AvailabilityResult["class"];
+    matched: AvailabilityResult["matched"];
+    candidates: AvailabilityResult["candidates"];
+  };
+  suggestions: ReturnType<typeof rankCandidates>;
+}
+
+async function findRequestByClientToken(
+  businessId: number,
+  clientToken: string,
+) {
+  const [row] = await db
+    .select()
+    .from(productDemandRequests)
+    .where(
+      and(
+        eq(productDemandRequests.businessId, businessId),
+        eq(productDemandRequests.clientToken, clientToken),
+      ),
+    )
+    .limit(1);
+  if (!row) return null;
+  const [demand] = await db
+    .select()
+    .from(productDemands)
+    .where(
+      and(
+        eq(productDemands.id, row.demandId),
+        eq(productDemands.businessId, businessId),
+      ),
+    )
+    .limit(1);
+  if (!demand) return null;
+  const settings = await getOrCreateSettings(businessId);
+  return {
+    request: toRequestDto(row),
+    demand: toDemandSummary(demand, computeDemandLevel(demand.requestCount, settings)),
+    aggregated: true,
+    replayed: true,
+  };
+}
+
+async function fetchFuzzyCandidates(
+  businessId: number,
+  normalizedKey: string,
+  rawName: string,
+): Promise<SuggestableDemand[]> {
+  const tokens = nameTokens(rawName);
+  if (tokens.length === 0) return [];
+  return db
+    .select({
+      id: productDemands.id,
+      name: productDemands.name,
+      status: productDemands.status,
+      requestCount: productDemands.requestCount,
+    })
+    .from(productDemands)
+    .where(
+      and(
+        eq(productDemands.businessId, businessId),
+        isNull(productDemands.mergedIntoId),
+        ne(productDemands.normalizedKey, normalizedKey),
+        or(...tokens.map((token) => ilike(productDemands.name, `%${token}%`))),
+      ),
+    )
+    .orderBy(desc(productDemands.lastRequestedAt))
+    .limit(50);
+}
+
+export async function createDemandRequest(
+  businessId: number,
+  locationId: number | null,
+  data: CreateDemandRequest,
+  actorUserId: number,
+): Promise<CreateRequestResult> {
+  const normalizedKey = normalizeDemandKey(data.name);
+  if (normalizedKey.length === 0) {
+    throw new BadRequestError("Product name is required.");
+  }
+  if (locationId === null) {
+    throw new BadRequestError("A location is required to record a request.");
+  }
+
+  // Duplicate-submission guard: a replayed client token returns the
+  // original request instead of recording a second one.
+  if (data.clientToken) {
+    const replay = await findRequestByClientToken(businessId, data.clientToken);
+    if (replay) {
+      return { ...replay, replayed: true, availability: { class: "catalog_missing", matched: null, candidates: [] }, suggestions: [] };
+    }
+  }
+
+  // Read-only classification + fuzzy suggestions run outside the write
+  // transaction; the tx only writes.
+  const availability = await classifyAvailability(businessId, locationId, data.name);
+  const fuzzyCandidates = await fetchFuzzyCandidates(businessId, normalizedKey, data.name);
+  const suggestions = rankCandidates(data.name, fuzzyCandidates, 3);
+  const budget = data.estimatedBudget != null ? data.estimatedBudget.toFixed(2) : null;
+
+  const outcome = await db.transaction(async (tx) => {
+    // Upsert-lock: new names insert; existing names lock the row and
+    // return it, so concurrent recorders of the same product aggregate
+    // behind one lock instead of racing two demands into existence.
+    const [upserted] = await tx
+      .insert(productDemands)
+      .values({
+        businessId,
+        name: data.name,
+        normalizedKey,
+        categoryId: data.categoryId ?? null,
+        brandId: data.brandId ?? null,
+        modelSpec: data.modelSpec ?? null,
+        availabilityClass: availability.class,
+        createdBy: actorUserId,
+      })
+      .onConflictDoUpdate({
+        target: [productDemands.businessId, productDemands.normalizedKey],
+        set: { updatedAt: new Date(), availabilityClass: availability.class },
+      })
+      .returning({
+        id: productDemands.id,
+        insertedNew: sql<boolean>`xmax = 0`,
+      });
+    // DO UPDATE always returns the conflicting-or-inserted row.
+    if (!upserted) throw new Error("Demand upsert returned no row.");
+
+    // Opening history row for a brand-new demand (from_status NULL).
+    if (upserted.insertedNew) {
+      await tx.insert(productDemandStatusHistory).values({
+        businessId,
+        demandId: upserted.id,
+        fromStatus: null,
+        toStatus: "new",
+        changedBy: actorUserId,
+      });
+    }
+
+    let demand: typeof productDemands.$inferSelect | undefined = (
+      await tx
+        .select()
+        .from(productDemands)
+        .where(eq(productDemands.id, upserted.id))
+        .limit(1)
+    )[0];
+
+    // Follow merges: a re-recorded name whose row was folded into another
+    // demand lands on the survivor.
+    if (demand?.mergedIntoId) {
+      const [target] = await tx
+        .select()
+        .from(productDemands)
+        .where(eq(productDemands.id, demand.mergedIntoId))
+        .limit(1);
+      if (target) demand = target;
+    }
+    if (!demand) throw new Error("Demand row disappeared during aggregation.");
+
+    // Fresh customer interest re-opens rejected/dismissed demands.
+    if (demand.status === "rejected" || demand.status === "dismissed") {
+      await updateDemandStatusInTx(tx, demand, {
+        toStatus: "new",
+        changedBy: actorUserId,
+        reason: "New customer request received",
+      });
+      demand.status = "new";
+    }
+
+    let inserted = await tx
+      .insert(productDemandRequests)
+      .values({
+        businessId,
+        demandId: demand.id,
+        locationId,
+        customerId: data.customerId ?? null,
+        customerName: data.customerName ?? null,
+        contactPhone: data.contactPhone ?? null,
+        contactEmail: data.contactEmail ?? null,
+        quantity: data.quantity,
+        estimatedBudget: budget,
+        notes: data.notes ?? null,
+        interestStatus: data.interestStatus,
+        source: data.source,
+        recordedBy: actorUserId,
+        clientToken: data.clientToken ?? null,
+      })
+      .onConflictDoNothing({
+        target: [productDemandRequests.businessId, productDemandRequests.clientToken],
+      })
+      .returning();
+
+    if (inserted.length === 0 && data.clientToken) {
+      // Lost a replay race — the original request already exists.
+      inserted = await tx
+        .select()
+        .from(productDemandRequests)
+        .where(
+          and(
+            eq(productDemandRequests.businessId, businessId),
+            eq(productDemandRequests.clientToken, data.clientToken),
+          ),
+        )
+        .limit(1);
+    }
+    const request = inserted[0]!;
+
+    await recomputeDemandMetricsInTx(tx, businessId, demand.id);
+
+    const updated = (
+      await tx
+        .select()
+        .from(productDemands)
+        .where(eq(productDemands.id, demand.id))
+        .limit(1)
+    )[0];
+    if (!updated) throw new Error("Demand row disappeared after recompute.");
+
+    await recordAuditInTx(tx, {
+      businessId,
+      actorUserId,
+      action: "demand.request.recorded",
+      entityType: "product_demand",
+      entityId: demand.id,
+      locationId,
+      metadata: {
+        requestId: request.id,
+        aggregated: !upserted.insertedNew,
+        name: data.name,
+      },
+    });
+
+    const settings = await getOrCreateSettingsInTx(tx, businessId);
+    return {
+      request,
+      demand: updated,
+      aggregated: !upserted.insertedNew,
+      level: computeDemandLevel(updated.requestCount, settings),
+    };
+  });
+
+  return {
+    request: toRequestDto(outcome.request),
+    demand: toDemandSummary(outcome.demand, outcome.level),
+    aggregated: outcome.aggregated,
+    replayed: false,
+    availability: {
+      class: availability.class,
+      matched: availability.matched,
+      candidates: availability.candidates,
+    },
+    suggestions,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Metrics recompute (shared with workflow + later phases)
+// ---------------------------------------------------------------------------
+
+export async function recomputeDemandMetricsInTx(
+  tx: Tx,
+  businessId: number,
+  demandId: number,
+): Promise<void> {
+  const [metrics] = await tx
+    .select({
+      requestCount: count(),
+      uniqueCustomerCount: sql<number>`COUNT(DISTINCT ${productDemandRequests.customerId})`,
+      anonymousRequestCount: sql<number>`COUNT(*) FILTER (WHERE ${productDemandRequests.customerId} IS NULL)`,
+      totalRequestedQuantity: sql<number>`COALESCE(SUM(${productDemandRequests.quantity}), 0)`,
+      confirmedInterestCount: sql<number>`COUNT(*) FILTER (WHERE ${productDemandRequests.interestStatus} IN ('interested', 'wants_notification'))`,
+      firstRequestedAt: sql<string | null>`MIN(${productDemandRequests.createdAt})`,
+      lastRequestedAt: sql<string | null>`MAX(${productDemandRequests.createdAt})`,
+      estimatedBudgetMax: sql<string | null>`MAX(${productDemandRequests.estimatedBudget})`,
+    })
+    .from(productDemandRequests)
+    .where(
+      and(
+        eq(productDemandRequests.businessId, businessId),
+        eq(productDemandRequests.demandId, demandId),
+      ),
+    );
+
+  await tx
+    .update(productDemands)
+    .set({
+      requestCount: Number(metrics?.requestCount ?? 0),
+      uniqueCustomerCount: Number(metrics?.uniqueCustomerCount ?? 0),
+      anonymousRequestCount: Number(metrics?.anonymousRequestCount ?? 0),
+      totalRequestedQuantity: Number(metrics?.totalRequestedQuantity ?? 0),
+      confirmedInterestCount: Number(metrics?.confirmedInterestCount ?? 0),
+      estimatedBudgetMax: metrics?.estimatedBudgetMax ?? null,
+      firstRequestedAt: metrics?.firstRequestedAt ? new Date(metrics.firstRequestedAt) : null,
+      lastRequestedAt: metrics?.lastRequestedAt ? new Date(metrics.lastRequestedAt) : null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(productDemands.id, demandId),
+        eq(productDemands.businessId, businessId),
+      ),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// List demands (GET /api/product-demands) — server-side pagination
+// ---------------------------------------------------------------------------
+
+export async function listDemands(
+  businessId: number,
+  query: DemandListQuery,
+): Promise<{ rows: Record<string, unknown>[]; total: number }> {
+  const conditions = [
+    eq(productDemands.businessId, businessId),
+    isNull(productDemands.mergedIntoId),
+  ];
+  if (query.search) {
+    conditions.push(ilike(productDemands.name, `%${query.search}%`));
+  }
+  if (query.status !== "all") {
+    conditions.push(eq(productDemands.status, query.status));
+  }
+  if (query.categoryId) {
+    conditions.push(eq(productDemands.categoryId, query.categoryId));
+  }
+  if (query.brandId) {
+    conditions.push(eq(productDemands.brandId, query.brandId));
+  }
+  const where = and(...conditions);
+
+  const orderBy =
+    query.sortBy === "request_count"
+      ? desc(productDemands.requestCount)
+      : query.sortBy === "quantity"
+        ? desc(productDemands.totalRequestedQuantity)
+        : desc(productDemands.lastRequestedAt);
+
+  const rows = await db
+    .select({
+      id: productDemands.id,
+      name: productDemands.name,
+      status: productDemands.status,
+      availabilityClass: productDemands.availabilityClass,
+      categoryId: productDemands.categoryId,
+      categoryName: categories.name,
+      brandId: productDemands.brandId,
+      brandName: brands.name,
+      modelSpec: productDemands.modelSpec,
+      productId: productDemands.productId,
+      variantId: productDemands.variantId,
+      requestCount: productDemands.requestCount,
+      uniqueCustomerCount: productDemands.uniqueCustomerCount,
+      anonymousRequestCount: productDemands.anonymousRequestCount,
+      totalRequestedQuantity: productDemands.totalRequestedQuantity,
+      confirmedInterestCount: productDemands.confirmedInterestCount,
+      estimatedBudgetMax: productDemands.estimatedBudgetMax,
+      firstRequestedAt: productDemands.firstRequestedAt,
+      lastRequestedAt: productDemands.lastRequestedAt,
+    })
+    .from(productDemands)
+    .leftJoin(
+      categories,
+      and(
+        eq(categories.id, productDemands.categoryId),
+        eq(categories.businessId, productDemands.businessId),
+      ),
+    )
+    .leftJoin(
+      brands,
+      and(
+        eq(brands.id, productDemands.brandId),
+        eq(brands.businessId, productDemands.businessId),
+      ),
+    )
+    .where(where)
+    .orderBy(orderBy)
+    .limit(query.pageSize)
+    .offset((query.page - 1) * query.pageSize);
+
+  const [totalRow] = await db
+    .select({ total: count() })
+    .from(productDemands)
+    .where(where);
+
+  const settings = await getOrCreateSettings(businessId);
+  return {
+    rows: rows.map((row) => ({
+      ...row,
+      estimatedBudgetMax: toNumberOrNull(row.estimatedBudgetMax),
+      firstRequestedAt: toDateOrIso(row.firstRequestedAt),
+      lastRequestedAt: toDateOrIso(row.lastRequestedAt),
+      level: computeDemandLevel(row.requestCount, settings),
+    })),
+    total: Number(totalRow?.total ?? 0),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Autocomplete of previously requested names (GET …/suggest)
+// ---------------------------------------------------------------------------
+
+export async function suggestDemandNames(
+  businessId: number,
+  q: string,
+  limit: number,
+): Promise<ReturnType<typeof rankCandidates>> {
+  const tokens = nameTokens(q);
+  if (tokens.length === 0) return [];
+  const candidates = await db
+    .select({
+      id: productDemands.id,
+      name: productDemands.name,
+      status: productDemands.status,
+      requestCount: productDemands.requestCount,
+    })
+    .from(productDemands)
+    .where(
+      and(
+        eq(productDemands.businessId, businessId),
+        isNull(productDemands.mergedIntoId),
+        or(...tokens.map((token) => ilike(productDemands.name, `%${token}%`))),
+      ),
+    )
+    .orderBy(desc(productDemands.lastRequestedAt))
+    .limit(50);
+  return rankCandidates(q, candidates, limit);
+}

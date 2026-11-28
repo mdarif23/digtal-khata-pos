@@ -692,6 +692,13 @@
       "when": 1796083200000,
       "tag": "0098_promotion_campaigns",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1795874463009,
+      "tag": "0099_product_demand_tracker",
+      "breakpoints": true
     }
   ]
 }

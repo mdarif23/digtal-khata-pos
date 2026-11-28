@@ -50,6 +50,7 @@ import offlineRouter from "./modules/offline/offline.routes.js";
 import barcodesRouter from "./modules/barcodes/barcodes.routes.js";
 import backupsRouter from "./modules/backups/backups.routes.js";
 import warrantyRouter from "./modules/warranty/warranty.routes.js";
+import demandRouter from "./modules/demandTracker/demand.routes.js";
 import supportRouter from "./modules/support/support.routes.js";
 import supportPortalRouter from "./modules/support/supportPortal.routes.js";
 import subscriptionsPortalRouter from "./modules/subscriptions/subscriptions.routes.js";
@@ -210,6 +211,7 @@ export function buildApp() {
   app.use("/", barcodesRouter);
   app.use("/", backupsRouter);
   app.use("/", warrantyRouter);
+  app.use("/", demandRouter);
   app.use("/", supportRouter);
   app.use("/", supportPortalRouter);
   app.use("/", subscriptionsPortalRouter);
