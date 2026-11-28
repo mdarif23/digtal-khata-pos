@@ -27,6 +27,7 @@ import { DemandLevelBadge, DemandStatusBadge } from "../components/DemandBadges.
 import { DemandDetailsDrawer } from "../components/DemandDetailsDrawer.js";
 import { DemandMergeDialog } from "../components/DemandMergeDialog.js";
 import { DemandSettingsDialog } from "../components/DemandSettingsDialog.js";
+import { DemandAnalyticsTab } from "../components/DemandAnalyticsTab.js";
 import {
   AVAILABILITY_OPTIONS,
   DEMAND_LEVEL_OPTIONS,
@@ -59,6 +60,7 @@ export function DemandTrackerPage() {
   const [selected, setSelected] = useState<DemandListRow | null>(null);
   const [mergeSource, setMergeSource] = useState<DemandListRow | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tab, setTab] = useState<"dashboard" | "analytics">("dashboard");
 
   const { hasPermission } = usePermissions();
   const debouncedSearch = useDebouncedValue(search.trim());
@@ -239,6 +241,38 @@ export function DemandTrackerPage() {
         }
       />
 
+      {/* Dashboard | Analytics tabs (Phase 5) */}
+      <div className="flex gap-1.5" role="tablist" aria-label="Demand tracker views">
+        {(
+          [
+            { value: "dashboard", label: "Dashboard" },
+            { value: "analytics", label: "Analytics" },
+          ] as const
+        ).map((entry) => {
+          const active = tab === entry.value;
+          return (
+            <button
+              key={entry.value}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setTab(entry.value)}
+              className={`inline-flex items-center rounded-lg px-3 py-1.5 text-xs font-medium transition-all ${
+                active
+                  ? "bg-primary text-primary-foreground shadow-xs"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
+              }`}
+            >
+              {entry.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {tab === "analytics" ? (
+        <DemandAnalyticsTab />
+      ) : (
+      <>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {statCards.map((card) => (
           <Card key={card.label}>
@@ -338,6 +372,8 @@ export function DemandTrackerPage() {
         onPageSizeChange={setPageSize}
         onRowClick={(row) => setSelected(row)}
       />
+      </>
+      )}
 
       <DemandDetailsDrawer
         demand={selected}

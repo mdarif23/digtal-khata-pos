@@ -256,3 +256,19 @@ export interface NotifyCustomersResult {
   failed: number;
   skipped: number;
 }
+
+export interface DemandAnalyticsResult {
+  totals: { requests: number; uniqueDemands: number; uniqueCustomers: number; potentialQuantity: number; confirmedInterest: number };
+  topProducts: { demandId: number; name: string; status: string; requests: number; uniqueCustomers: number; quantity: number }[];
+  topCategories: { categoryId: number | null; categoryName: string | null; requests: number }[];
+  topBrands: { brandId: number | null; brandName: string | null; requests: number }[];
+  byLocation: { locationId: number; locationName: string; requests: number; quantity: number }[];
+  timeline: { bucket: string; requests: number; quantity: number }[];
+  workflow: { new: number; underReview: number; approvedNotOrdered: number; orderedNotReceived: number; partiallyReceived: number; available: number; rejected: number; dismissed: number };
+  conversion: {
+    everApproved: number; introduced: number; introducedRate: number;
+    requestsBeforeIntroduction: number; interestedCustomers: number; customersWhoPurchased: number; requestToPurchaseRate: number;
+    unitsReceived: number; unitsSold: number; revenue: number; cost: number; grossProfit: number; remainingStock: number; sellThroughRate: number;
+    perProduct: { demandId: number; productName: string; requests: number; interestedCustomers: number; unitsReceived: number; unitsSold: number; revenue: number; cost: number; grossProfit: number; remainingStock: number; sellThroughRate: number }[];
+  };
+}

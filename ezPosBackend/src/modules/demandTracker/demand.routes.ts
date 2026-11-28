@@ -47,6 +47,15 @@ router.get(
   demandController.suggestDemandNames,
 );
 
+// Analytics (static segment — before /:id). Exposes cost/profit data,
+// so it follows the financial-report audience.
+router.get(
+  "/api/product-demands/analytics",
+  ...read,
+  requirePermission("demand.analytics.view"),
+  demandController.getDemandAnalytics,
+);
+
 // Dashboard stats (static segment — before /:id).
 router.get(
   "/api/product-demands/dashboard",

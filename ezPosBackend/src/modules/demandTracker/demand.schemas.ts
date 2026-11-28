@@ -167,6 +167,13 @@ export const demandNotifySchema = z.object({
 });
 export type DemandNotifyInput = z.infer<typeof demandNotifySchema>;
 
+export const demandAnalyticsQuerySchema = z.object({
+  dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  granularity: z.enum(["week", "month"]).default("week"),
+});
+export type DemandAnalyticsQuery = z.infer<typeof demandAnalyticsQuerySchema>;
+
 export const demandSettingsPatchSchema = z
   .object({
     potentialThreshold: z.coerce.number().int().min(1),

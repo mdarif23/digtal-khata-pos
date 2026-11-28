@@ -8,6 +8,7 @@ import type {
   DemandMatchSuggestion,
   DemandSettings,
   NotifyCustomersResult,
+  DemandAnalyticsResult,
   PageMeta,
 } from "../types/demand.types.js";
 
@@ -179,4 +180,14 @@ export async function notifyDemandCustomersApi(
     channel,
   });
   return res.data.data as NotifyCustomersResult;
+}
+
+export async function getDemandAnalyticsApi(params: {
+  dateFrom?: string;
+  dateTo?: string;
+  locationId?: number;
+  granularity?: "week" | "month";
+}): Promise<DemandAnalyticsResult> {
+  const res = await api.get("/product-demands/analytics", { params: toParams(params) });
+  return res.data.data as DemandAnalyticsResult;
 }

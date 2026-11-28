@@ -1,12 +1,14 @@
 import type { Request, Response } from "express";
 import { getBusinessId } from "../../middleware/business.js";
 import { getLocationId, getOptionalLocationId } from "../../middleware/location.js";
+import { resolveOptionalLocationParam as resolveLocationFilter } from "../../middleware/location.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { UnauthorizedError } from "../../utils/handleError.js";
 import * as demandService from "./demand.service.js";
 import * as workflowService from "./demandWorkflow.service.js";
 import * as bridgeService from "./demandPurchaseBridge.js";
 import * as notificationService from "./demandNotifications.js";
+import * as analyticsService from "./demandAnalytics.service.js";
 import {
   createDemandRequestSchema,
   demandCreateProductSchema,
@@ -14,6 +16,7 @@ import {
   demandLinkProductSchema,
   demandListQuerySchema,
   demandMergeSchema,
+  demandAnalyticsQuerySchema,
   demandNotifySchema,
   demandRequestPatchSchema,
   demandSettingsPatchSchema,
@@ -351,5 +354,30 @@ export async function notifyDemandCustomers(req: Request, res: Response) {
     res.json({ success: true, data });
   } catch (error) {
     sendSafeError(res, error, "Unable to notify the customers.");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/product-demands/analytics — volume + funnel + actual profitability
+// ---------------------------------------------------------------------------
+export async function getDemandAnalytics(req: Request, res: Response) {
+  try {
+    const businessId = getBusinessId(req);
+    const parsed = demandAnalyticsQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      return validationError(res, "Invalid analytics filters", parsed.error.flatten());
+    }
+    // ?locationId= validated against the caller's accessible locations
+    // (reports convention); absent/'all' = business-wide.
+    const locationId = await resolveLocationFilter(req);
+    const data = await analyticsService.getDemandAnalytics(businessId, {
+      dateFrom: parsed.data.dateFrom,
+      dateTo: parsed.data.dateTo,
+      locationId,
+      granularity: parsed.data.granularity,
+    });
+    res.json({ success: true, data });
+  } catch (error) {
+    sendSafeError(res, error, "Unable to load demand analytics.");
   }
 }

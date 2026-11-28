@@ -8,6 +8,7 @@ import {
   getDemandDashboardApi,
   getDemandDetailApi,
   getDemandSettingsApi,
+  getDemandAnalyticsApi,
   getDemandsApi,
   linkDemandProductApi,
   mergeDemandApi,
@@ -215,4 +216,17 @@ export function useDebouncedValue<T>(value: T, delayMs = 300): T {
     return () => clearTimeout(timer);
   }, [value, delayMs]);
   return debounced;
+}
+
+export function useDemandAnalytics(params: {
+  dateFrom?: string;
+  dateTo?: string;
+  locationId?: number;
+  granularity?: "week" | "month";
+}) {
+  return useQuery({
+    queryKey: [...demandKeys.all, "analytics", params] as const,
+    queryFn: () => getDemandAnalyticsApi(params),
+    placeholderData: keepPreviousData,
+  });
 }
