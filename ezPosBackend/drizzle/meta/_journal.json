@@ -699,6 +699,13 @@
       "when": 1795874463009,
       "tag": "0099_product_demand_tracker",
       "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1795886141067,
+      "tag": "0100_demand_analytics_indexes",
+      "breakpoints": true
     }
   ]
 }

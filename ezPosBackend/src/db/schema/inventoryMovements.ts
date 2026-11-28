@@ -60,6 +60,8 @@ export const inventoryMovements = pgTable(
   },
   (table) => [
     index("inventory_movements_business_id_idx").on(table.businessId),
+    // Stock-arrival trails read movements by variant (phase 6, migration 0100).
+    index("inventory_movements_business_variant_idx").on(table.businessId, table.variantId),
     foreignKey({
       columns: [table.variantId, table.businessId],
       foreignColumns: [productVariants.id, productVariants.businessId],

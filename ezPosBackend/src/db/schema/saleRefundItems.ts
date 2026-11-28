@@ -32,6 +32,8 @@ export const saleRefundItems = pgTable(
   },
   (table) => [
     index("sale_refund_items_business_id_idx").on(table.businessId),
+    // Refund-netting CTEs join by sale_item (phase 6, migration 0100).
+    index("sale_refund_items_sale_item_idx").on(table.saleItemId),
     foreignKey({
       columns: [table.refundId, table.businessId],
       foreignColumns: [saleRefunds.id, saleRefunds.businessId],

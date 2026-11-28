@@ -1,9 +1,10 @@
 import type {
   AvailabilityClass,
+  DemandTrend,
   DemandLevel,
   DemandStatus,
 } from "../types/demand.types.js";
-import type { StatusTone } from "@/components/common/StatusBadge";
+import type { StatusTone } from "@/components/common/StatusBadge"; // eslint-disable-line
 
 /**
  * Label/tone maps for the demand tracker — the warranty-format house
@@ -133,5 +134,38 @@ export function availableTransitions(status: DemandStatus): DemandStatus[] {
       return ["new"];
     default:
       return [];
+  }
+}
+
+export function trendLabel(trend: DemandTrend): string {
+  switch (trend) {
+    case "increasing":
+      return "Rising";
+    case "decreasing":
+      return "Cooling";
+    default:
+      return "Steady";
+  }
+}
+
+export function trendGlyph(trend: DemandTrend): string {
+  switch (trend) {
+    case "increasing":
+      return "↑";
+    case "decreasing":
+      return "↓";
+    default:
+      return "→";
+  }
+}
+
+export function trendTone(trend: DemandTrend): StatusTone {
+  switch (trend) {
+    case "increasing":
+      return "warning";
+    case "decreasing":
+      return "neutral";
+    default:
+      return "info";
   }
 }

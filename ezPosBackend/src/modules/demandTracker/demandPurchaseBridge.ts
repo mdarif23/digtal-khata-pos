@@ -1,5 +1,6 @@
 import { and, desc, eq, gte, ne, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
+import { inventoryBatches } from "../../db/schema/inventoryBatches.js";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { products } from "../../db/schema/products.js";
@@ -533,36 +534,39 @@ export interface SupplierHint {
   lastPurchaseDate: string | null;
   totalReceived: number;
   leadTimeDays: number | null;
+  /** Phase 6: last received unit costs for this supplier, oldest → newest
+   *  (max 5) — a mini trend the owner can eyeball when comparing suppliers. */
+  priceHistory: number[];
 }
 
 /**
  * Derived purchase history for the linked variant (same read-time approach
  * as the procurement price history — no supplier_products table exists and
- * none is introduced). Received lines only, grouped per supplier.
+ * none is introduced). Received lines only; assembled in JS from one
+ * bounded query so each supplier also gets its recent price series.
  */
 export async function fetchSupplierHints(
   businessId: number,
   variantId: number,
 ): Promise<SupplierHint[]> {
-  const rows = await db
+  const lines = await db
     .select({
       supplierId: purchases.supplierId,
       supplierName: suppliers.name,
-      lastPurchaseDate: sql<string>`MAX(${purchases.purchaseDate})`,
-      lastPurchasePrice: sql<string>`(
-        SELECT pi2.unit_cost FROM purchase_items pi2
-        JOIN purchases p2 ON p2.id = pi2.purchase_id AND p2.business_id = ${businessId}
-        WHERE pi2.business_id = ${businessId}
-          AND pi2.variant_id = ${variantId}
-          AND pi2.received_quantity > 0
-          AND p2.supplier_id = ${purchases.supplierId}
-        ORDER BY p2.purchase_date DESC, pi2.id DESC
-        LIMIT 1
-      )`,
-      totalReceived: sql<number>`COALESCE(SUM(${purchaseItems.receivedQuantity}), 0)`,
+      // The per-SESSION received cost lives on the batch (the PO line keeps
+      // the order cost); multi-partial receives create one batch per session.
+      sessionCost: inventoryBatches.purchasePrice,
+      landedCost: inventoryBatches.landedCostPerUnit,
+      receivedQuantity: inventoryBatches.quantityReceived,
+      purchaseDate: purchases.purchaseDate,
+      batchId: inventoryBatches.id,
       leadTimeDays: supplierLeadTimes.leadTimeDays,
     })
-    .from(purchaseItems)
+    .from(inventoryBatches)
+    .innerJoin(
+      purchaseItems,
+      eq(purchaseItems.id, inventoryBatches.purchaseItemId),
+    )
     .innerJoin(
       purchases,
       and(
@@ -587,24 +591,51 @@ export async function fetchSupplierHints(
     )
     .where(
       and(
-        eq(purchaseItems.businessId, businessId),
-        eq(purchaseItems.variantId, variantId),
-        sql`${purchaseItems.receivedQuantity} > 0`,
+        eq(inventoryBatches.businessId, businessId),
+        eq(inventoryBatches.variantId, variantId),
+        sql`${inventoryBatches.quantityRemaining} + ${inventoryBatches.quantityReceived} > 0`,
       ),
     )
-    .groupBy(purchases.supplierId, suppliers.name, supplierLeadTimes.leadTimeDays)
-    .orderBy(desc(sql`MAX(${purchases.purchaseDate})`))
-    .limit(5);
+    .orderBy(desc(inventoryBatches.id))
+    .limit(60);
 
-  return rows
-    .filter((row) => row.supplierId !== null)
-    .map((row) => ({
-      supplierId: row.supplierId,
-      supplierName: row.supplierName,
-      lastPurchasePrice: Number(row.lastPurchasePrice ?? 0),
-      lastPurchaseDate: row.lastPurchaseDate ? String(row.lastPurchaseDate) : null,
-      totalReceived: Number(row.totalReceived),
-      leadTimeDays: row.leadTimeDays === null ? null : Number(row.leadTimeDays),
+  const bySupplier = new Map<
+    number,
+    {
+      supplierName: string | null;
+      lastPurchasePrice: number;
+      lastPurchaseDate: string | null;
+      totalReceived: number;
+      leadTimeDays: number | null;
+      prices: number[];
+    }
+  >();
+  for (const line of lines) {
+    if (line.supplierId === null) continue;
+    const entry = bySupplier.get(line.supplierId) ?? {
+      supplierName: line.supplierName,
+      lastPurchasePrice: Number(line.landedCost ?? line.sessionCost),
+      lastPurchaseDate: line.purchaseDate ? String(line.purchaseDate) : null,
+      totalReceived: 0,
+      leadTimeDays: line.leadTimeDays === null ? null : Number(line.leadTimeDays),
+      prices: [] as number[],
+    };
+    entry.totalReceived += Number(line.receivedQuantity);
+    if (entry.prices.length < 5) entry.prices.push(Number(line.sessionCost));
+    bySupplier.set(line.supplierId, entry);
+  }
+
+  return [...bySupplier.entries()]
+    .slice(0, 5)
+    .map(([supplierId, entry]) => ({
+      supplierId,
+      supplierName: entry.supplierName,
+      lastPurchasePrice: entry.lastPurchasePrice,
+      lastPurchaseDate: entry.lastPurchaseDate,
+      totalReceived: entry.totalReceived,
+      leadTimeDays: entry.leadTimeDays,
+      // Lines arrive newest-first; flip so history reads oldest → newest.
+      priceHistory: [...entry.prices].reverse(),
     }));
 }
 

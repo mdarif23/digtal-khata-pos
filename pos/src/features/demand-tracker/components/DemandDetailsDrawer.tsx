@@ -18,7 +18,7 @@ import { BellRing } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { usePatchDemandStatus, usePatchDemandRequest, useDemandDetail } from "../hooks/useDemand.js";
 import { DemandNotifyDialog } from "./DemandNotifyDialog.js";
-import { DemandLevelBadge, DemandStatusBadge } from "./DemandBadges.js";
+import { DemandLevelBadge, DemandStatusBadge, TrendBadge } from "./DemandBadges.js";
 import { DemandLinkProductDialog } from "./DemandLinkProductDialog.js";
 import { DemandPurchaseOrderDialog } from "./DemandPurchaseOrderDialog.js";
 import { availabilityLabel, availableTransitions, demandStatusLabel } from "../lib/demand-format.js";
@@ -119,6 +119,7 @@ export function DemandDetailsDrawer({
             {/* Headline: level + status are separate concepts. */}
             <div className="flex flex-wrap items-center gap-2">
               <DemandLevelBadge level={detail.demand.level} />
+              {detail.trend ? <TrendBadge trend={detail.trend} /> : null}
               <DemandStatusBadge status={detail.demand.status} />
               <span className="text-xs text-muted-foreground">
                 {availabilityLabel(detail.demand.availabilityClass)}
@@ -281,6 +282,11 @@ export function DemandDetailsDrawer({
                         last {formatCurrency(hint.lastPurchasePrice)}
                         {hint.leadTimeDays !== null ? ` · ~${hint.leadTimeDays}d` : ""}
                       </span>
+                        {hint.priceHistory.length > 1 ? (
+                          <span className="block text-right">
+                            prices: {hint.priceHistory.map((price) => formatCurrency(price)).join(" → ")}
+                          </span>
+                        ) : null}
                     </li>
                   ))}
                 </ul>

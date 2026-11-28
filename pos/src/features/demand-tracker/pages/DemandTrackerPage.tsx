@@ -23,7 +23,7 @@ import {
   useDemandsQuery,
 } from "../hooks/useDemand.js";
 import { DemandDataTable } from "../components/table/DemandDataTable.js";
-import { DemandLevelBadge, DemandStatusBadge } from "../components/DemandBadges.js";
+import { DemandLevelBadge, DemandStatusBadge, TrendBadge } from "../components/DemandBadges.js";
 import { DemandDetailsDrawer } from "../components/DemandDetailsDrawer.js";
 import { DemandMergeDialog } from "../components/DemandMergeDialog.js";
 import { DemandSettingsDialog } from "../components/DemandSettingsDialog.js";
@@ -156,6 +156,11 @@ export function DemandTrackerPage() {
           id: "level",
           header: "Level",
           cell: ({ row }) => <DemandLevelBadge level={row.original.level} />,
+        }),
+        columnHelper.accessor("trend", {
+          id: "trend",
+          header: "Trend",
+          cell: ({ row }) => <TrendBadge trend={row.original.trend} />,
         }),
         columnHelper.accessor("status", {
           id: "status",

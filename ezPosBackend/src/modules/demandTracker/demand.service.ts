@@ -146,6 +146,44 @@ export function computeDemandLevel(
 }
 
 // ---------------------------------------------------------------------------
+// Demand trend (Phase 6) — pure function over two trailing windows
+// ---------------------------------------------------------------------------
+
+export type DemandTrend = "increasing" | "decreasing" | "stable";
+
+/** Trailing window for the trend read (documented v1 constant). */
+export const TREND_WINDOW_DAYS = 14;
+
+/**
+ * Compare the last 14 days of requests against the prior 14 days. Strict
+ * inequality keeps it explainable: more requests recently = increasing,
+ * fewer = decreasing, same = stable. Both windows empty = stable (no
+ * signal, no fake arrow).
+ */
+export function computeDemandTrend(recent: number, prior: number): DemandTrend {
+  if (recent > prior) return "increasing";
+  if (recent < prior) return "decreasing";
+  return "stable";
+}
+
+/** The two windowed request counts feeding computeDemandTrend. */
+function trendCountsSql(demandColumn: unknown) {
+  return {
+    recent: sql<number>`(
+      SELECT COUNT(*)::int FROM product_demand_requests tr
+      WHERE tr.demand_id = ${demandColumn}
+        AND tr.created_at >= now() - INTERVAL '${sql.raw(String(TREND_WINDOW_DAYS))} days'
+    )`,
+    prior: sql<number>`(
+      SELECT COUNT(*)::int FROM product_demand_requests tr
+      WHERE tr.demand_id = ${demandColumn}
+        AND tr.created_at >= now() - INTERVAL '${sql.raw(String(TREND_WINDOW_DAYS * 2))} days'
+        AND tr.created_at < now() - INTERVAL '${sql.raw(String(TREND_WINDOW_DAYS))} days'
+    )`,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Response mappers
 // ---------------------------------------------------------------------------
 
@@ -619,6 +657,9 @@ export async function listDemands(
         FROM product_demand_requests r
         WHERE r.demand_id = ${productDemands.id}
       )`,
+      // Phase 6 trend read: trailing 14d vs prior 14d (bounded — one page
+      // of rows per query, correlated by the (demand_id, created_at) index).
+      ...trendCountsSql(productDemands.id),
     })
     .from(productDemands)
     .leftJoin(
@@ -653,6 +694,7 @@ export async function listDemands(
       firstRequestedAt: toDateOrIso(row.firstRequestedAt),
       lastRequestedAt: toDateOrIso(row.lastRequestedAt),
       level: computeDemandLevel(row.requestCount, settings),
+      trend: computeDemandTrend(Number(row.recent), Number(row.prior)),
     })),
     total: Number(totalRow?.total ?? 0),
   };
@@ -732,6 +774,8 @@ export interface DemandDetailResult {
   history: Record<string, unknown>[];
   /** Per-location stock for the linked variant (null when unlinked). */
   stockByLocation: { locationId: number; locationName: string; quantity: number }[] | null;
+  /** Phase 6 read: trailing 14d vs prior 14d request direction. */
+  trend: import("./demand.service.js").DemandTrend;
   /** Advisory purchase inputs (null until a variant is linked). */
   purchaseSuggestion: Awaited<ReturnType<typeof buildPurchaseSuggestion>> | null;
   /** Derived received-price history per supplier (null until linked). */
@@ -901,6 +945,26 @@ export async function getDemandDetail(
     requestsTotal: Number(requestsTotalRow?.total ?? 0),
     history: history.map((row) => ({ ...row, createdAt: toDateOrIso(row.createdAt) })),
     stockByLocation,
+    trend: computeDemandTrend(
+      Number(
+        (
+          await db.execute(sql`
+            SELECT COUNT(*)::int AS n FROM product_demand_requests
+            WHERE demand_id = ${demandId} AND created_at >= now() - INTERVAL '14 days'
+          `)
+        ).rows[0]?.n ?? 0,
+      ),
+      Number(
+        (
+          await db.execute(sql`
+            SELECT COUNT(*)::int AS n FROM product_demand_requests
+            WHERE demand_id = ${demandId}
+              AND created_at >= now() - INTERVAL '28 days'
+              AND created_at < now() - INTERVAL '14 days'
+          `)
+        ).rows[0]?.n ?? 0,
+      ),
+    ),
     purchaseSuggestion,
     supplierHints,
     linkedPurchase,

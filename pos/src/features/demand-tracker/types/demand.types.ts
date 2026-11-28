@@ -14,6 +14,8 @@ export type DemandStatus =
   | "rejected"
   | "dismissed";
 
+export type DemandTrend = "increasing" | "decreasing" | "stable";
+
 export type DemandLevel = "new" | "potential" | "high" | "very_high";
 
 export type AvailabilityClass =
@@ -146,6 +148,7 @@ export interface DemandListRow {
   lastRequestedAt: string | null;
   locationsCount: number;
   level: DemandLevel;
+  trend: DemandTrend;
 }
 
 export interface PageMeta {
@@ -203,6 +206,7 @@ export interface DemandDetail {
   stockByLocation:
     | { locationId: number; locationName: string; quantity: number }[]
     | null;
+  trend: DemandTrend;
   purchaseSuggestion: PurchaseSuggestion | null;
   supplierHints: SupplierHint[] | null;
   linkedPurchase: LinkedPurchase | null;
@@ -232,6 +236,7 @@ export interface SupplierHint {
   lastPurchaseDate: string | null;
   totalReceived: number;
   leadTimeDays: number | null;
+  priceHistory: number[];
 }
 
 export interface LinkedPurchase {
