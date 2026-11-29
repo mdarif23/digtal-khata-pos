@@ -28,6 +28,7 @@ import productImportRouter from "./modules/productImport/productImport.routes.js
 import productImagesRouter from "./modules/productImages/productImages.routes.js";
 import purchasesRouter from "./modules/purchases/purchases.routes.js";
 import purchasesReturnRouter from "./modules/purchaseReturn/purchaseReturn.routes.js";
+import purchaseCommsRouter from "./modules/purchaseComms/purchaseComms.routes.js";
 import procurementRouter from "./modules/procurement/procurement.routes.js";
 import addProductRouter from "./modules/addProduct/product.routes.js";
 import uomRouter from "./modules/uom/uom.routes.js";
@@ -190,6 +191,7 @@ export function buildApp() {
   app.use("/", productImagesRouter);
   app.use("/", purchasesRouter);
   app.use("/", purchasesReturnRouter);
+  app.use("/", purchaseCommsRouter);
   app.use("/", procurementRouter);
   app.use("/", addProductRouter);
   app.use("/", contactRouter);

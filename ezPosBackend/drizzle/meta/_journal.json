@@ -1,711 +1,718 @@
 {
-  "entries": [
-    {
-      "idx": 0,
-      "version": "7",
-      "when": 1790000000000,
-      "tag": "0000_fine_shadow_king",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "7",
-      "when": 1790001000000,
-      "tag": "0001_multitenancy",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1790002000000,
-      "tag": "0002_rbac_user_roles",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "7",
-      "when": 1790003000000,
-      "tag": "0003_locations_foundation",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "7",
-      "when": 1790004000000,
-      "tag": "0004_stock_transfers",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "7",
-      "when": 1790005000000,
-      "tag": "0005_cash_registers",
-      "breakpoints": true
-    },
-    {
-      "idx": 6,
-      "version": "7",
-      "when": 1790006000000,
-      "tag": "0006_support_tickets",
-      "breakpoints": true
-    },
-    {
-      "idx": 7,
-      "version": "7",
-      "when": 1790007000000,
-      "tag": "0007_saas_subscription_core",
-      "breakpoints": true
-    },
-    {
-      "idx": 8,
-      "version": "7",
-      "when": 1790008000000,
-      "tag": "0008_business_profile",
-      "breakpoints": true
-    },
-    {
-      "idx": 9,
-      "version": "7",
-      "when": 1790009000000,
-      "tag": "0009_saas_admin_audit",
-      "breakpoints": true
-    },
-    {
-      "idx": 10,
-      "version": "7",
-      "when": 1790010000000,
-      "tag": "0010_commerce_core",
-      "breakpoints": true
-    },
-    {
-      "idx": 11,
-      "version": "7",
-      "when": 1790011000000,
-      "tag": "0011_sale_idempotency_key",
-      "breakpoints": true
-    },
-    {
-      "idx": 12,
-      "version": "7",
-      "when": 1790012000000,
-      "tag": "0012_storefront_api_keys",
-      "breakpoints": true
-    },
-    {
-      "idx": 13,
-      "version": "7",
-      "when": 1790013000000,
-      "tag": "0013_integration_sync",
-      "breakpoints": true
-    },
-    {
-      "idx": 14,
-      "version": "7",
-      "when": 1790014000000,
-      "tag": "0014_outbound_webhooks",
-      "breakpoints": true
-    },
-    {
-      "idx": 15,
-      "version": "7",
-      "when": 1790015000000,
-      "tag": "0015_sale_idempotency_business_scope",
-      "breakpoints": true
-    },
-    {
-      "idx": 16,
-      "version": "7",
-      "when": 1790016000000,
-      "tag": "0016_sale_payment_reference_business_scope",
-      "breakpoints": true
-    },
-    {
-      "idx": 17,
-      "version": "7",
-      "when": 1790017000000,
-      "tag": "0017_audit_log",
-      "breakpoints": true
-    },
-    {
-      "idx": 18,
-      "version": "7",
-      "when": 1790018000000,
-      "tag": "0018_sale_payment_intents",
-      "breakpoints": true
-    },
-    {
-      "idx": 19,
-      "version": "7",
-      "when": 1790019000000,
-      "tag": "0019_tax_engine",
-      "breakpoints": true
-    },
-    {
-      "idx": 20,
-      "version": "7",
-      "when": 1790020000000,
-      "tag": "0020_exchanges_refund_methods",
-      "breakpoints": true
-    },
-    {
-      "idx": 21,
-      "version": "7",
-      "when": 1790021000000,
-      "tag": "0021_customer_credit_ledger",
-      "breakpoints": true
-    },
-    {
-      "idx": 22,
-      "version": "7",
-      "when": 1790022000000,
-      "tag": "0022_held_sales",
-      "breakpoints": true
-    },
-    {
-      "idx": 23,
-      "version": "7",
-      "when": 1790023000000,
-      "tag": "0023_stock_count_sessions",
-      "breakpoints": true
-    },
-    {
-      "idx": 24,
-      "version": "7",
-      "when": 1790024000000,
-      "tag": "0024_variant_reorder_config",
-      "breakpoints": true
-    },
-    {
-      "idx": 25,
-      "version": "7",
-      "when": 1790025000000,
-      "tag": "0025_inventory_batches_created_at",
-      "breakpoints": true
-    },
-    {
-      "idx": 26,
-      "version": "7",
-      "when": 1790026000000,
-      "tag": "0026_loyalty_program",
-      "breakpoints": true
-    },
-    {
-      "idx": 27,
-      "version": "7",
-      "when": 1790027000000,
-      "tag": "0027_gift_cards",
-      "breakpoints": true
-    },
-    {
-      "idx": 28,
-      "version": "7",
-      "when": 1790028000000,
-      "tag": "0028_coupons",
-      "breakpoints": true
-    },
-    {
-      "idx": 29,
-      "version": "7",
-      "when": 1790029000000,
-      "tag": "0029_attendance",
-      "breakpoints": true
-    },
-    {
-      "idx": 30,
-      "version": "7",
-      "when": 1790030000000,
-      "tag": "0030_notifications",
-      "breakpoints": true
-    },
-    {
-      "idx": 31,
-      "version": "7",
-      "when": 1790031000000,
-      "tag": "0031_customer_sync",
-      "breakpoints": true
-    },
-    {
-      "idx": 32,
-      "version": "7",
-      "when": 1790032000000,
-      "tag": "0032_sales_cashier_analytics",
-      "breakpoints": true
-    },
-    {
-      "idx": 33,
-      "version": "7",
-      "when": 1790033000000,
-      "tag": "0033_restore_portal_columns",
-      "breakpoints": true
-    },
-    {
-      "idx": 34,
-      "version": "7",
-      "when": 1790034000000,
-      "tag": "0034_storefront_platform",
-      "breakpoints": true
-    },
-    {
-      "idx": 35,
-      "version": "7",
-      "when": 1790035000000,
-      "tag": "0035_order_payments_shoppers",
-      "breakpoints": true
-    },
-    {
-      "idx": 36,
-      "version": "7",
-      "when": 1790036000000,
-      "tag": "0036_smart_procurement",
-      "breakpoints": true
-    },
-    {
-      "idx": 37,
-      "version": "7",
-      "when": 1790037000000,
-      "tag": "0037_online_order_fulfillment",
-      "breakpoints": true
-    },
-    {
-      "idx": 38,
-      "version": "7",
-      "when": 1790038000000,
-      "tag": "0038_receipt_invoice_customization",
-      "breakpoints": true
-    },
-    {
-      "idx": 39,
-      "version": "7",
-      "when": 1790039000000,
-      "tag": "0039_expense_payments_foundation",
-      "breakpoints": true
-    },
-    {
-      "idx": 40,
-      "version": "7",
-      "when": 1790040000000,
-      "tag": "0040_expense_attachments",
-      "breakpoints": true
-    },
-    {
-      "idx": 41,
-      "version": "7",
-      "when": 1790041000000,
-      "tag": "0041_expense_recurring_budgets",
-      "breakpoints": true
-    },
-    {
-      "idx": 42,
-      "version": "7",
-      "when": 1790042000000,
-      "tag": "0042_register_cash_management",
-      "breakpoints": true
-    },
-    {
-      "idx": 43,
-      "version": "7",
-      "when": 1790043000000,
-      "tag": "0043_pos_terminals",
-      "breakpoints": true
-    },
-    {
-      "idx": 44,
-      "version": "7",
-      "when": 1790044000000,
-      "tag": "0044_spotty_roulette",
-      "breakpoints": true
-    },
-    {
-      "idx": 45,
-      "version": "7",
-      "when": 1790045000000,
-      "tag": "0045_lush_sunset_bain",
-      "breakpoints": true
-    },
-    {
-      "idx": 46,
-      "version": "7",
-      "when": 1794000000000,
-      "tag": "0046_product_barcode_aliases",
-      "breakpoints": true
-    },
-    {
-      "idx": 47,
-      "version": "7",
-      "when": 1794050000000,
-      "tag": "0047_product_import_sessions",
-      "breakpoints": true
-    },
-    {
-      "idx": 48,
-      "version": "7",
-      "when": 1794200000000,
-      "tag": "0048_backup_restore",
-      "breakpoints": true
-    },
-    {
-      "idx": 49,
-      "version": "7",
-      "when": 1794300000000,
-      "tag": "0049_multi_terminal_attribution",
-      "breakpoints": true
-    },
-    {
-      "idx": 50,
-      "version": "7",
-      "when": 1794400000000,
-      "tag": "0050_lan_sync",
-      "breakpoints": true
-    },
-    {
-      "idx": 51,
-      "version": "7",
-      "when": 1794500000000,
-      "tag": "0051_offline_terminals",
-      "breakpoints": true
-    },
-    {
-      "idx": 52,
-      "version": "7",
-      "when": 1794500001000,
-      "tag": "0052_purchase_discrepancies",
-      "breakpoints": true
-    },
-    {
-      "idx": 53,
-      "version": "7",
-      "when": 1794500002000,
-      "tag": "0053_finance_ledger_foundation",
-      "breakpoints": true
-    },
-    {
-      "idx": 54,
-      "version": "7",
-      "when": 1794500003000,
-      "tag": "0054_owner_finance",
-      "breakpoints": true
-    },
-    {
-      "idx": 55,
-      "version": "7",
-      "when": 1794500004000,
-      "tag": "0055_payroll",
-      "breakpoints": true
-    },
-    {
-      "idx": 56,
-      "version": "7",
-      "when": 1794500005000,
-      "tag": "0056_budget_periods",
-      "breakpoints": true
-    },
-    {
-      "idx": 57,
-      "version": "7",
-      "when": 1794500006000,
-      "tag": "0057_loans_assets",
-      "breakpoints": true
-    },
-    {
-      "idx": 58,
-      "version": "7",
-      "when": 1794500007000,
-      "tag": "0058_landed_cost_expense_sources",
-      "breakpoints": true
-    },
-    {
-      "idx": 59,
-      "version": "7",
-      "when": 1794500008000,
-      "tag": "0059_landed_cost_equal_method",
-      "breakpoints": true
-    },
-    {
-      "idx": 60,
-      "version": "7",
-      "when": 1794500009000,
-      "tag": "0060_landed_cost_posting_sources",
-      "breakpoints": true
-    },
-    {
-      "idx": 61,
-      "version": "7",
-      "when": 1794500010000,
-      "tag": "0061_product_unit_conversions",
-      "breakpoints": true
-    },
-    {
-      "idx": 62,
-      "version": "7",
-      "when": 1794500011000,
-      "tag": "0062_uom_transaction_snapshots",
-      "breakpoints": true
-    },
-    {
-      "idx": 63,
-      "version": "7",
-      "when": 1794500012000,
-      "tag": "0063_pricing_foundation",
-      "breakpoints": true
-    },
-    {
-      "idx": 64,
-      "version": "7",
-      "when": 1794500013000,
-      "tag": "0064_warranty_management",
-      "breakpoints": true
-    },
-    {
-      "idx": 65,
-      "version": "7",
-      "when": 1794500014000,
-      "tag": "0065_phase1_operational_foundation",
-      "breakpoints": true
-    },
-    {
-      "idx": 66,
-      "version": "7",
-      "when": 1794500015000,
-      "tag": "0066_import_entity_type",
-      "breakpoints": true
-    },
-    {
-      "idx": 67,
-      "version": "7",
-      "when": 1794500016000,
-      "tag": "0067_loyalty_engine",
-      "breakpoints": true
-    },
-    {
-      "idx": 68,
-      "version": "7",
-      "when": 1794500017000,
-      "tag": "0068_quotations",
-      "breakpoints": true
-    },
-    {
-      "idx": 69,
-      "version": "7",
-      "when": 1794500018000,
-      "tag": "0069_comms_foundation",
-      "breakpoints": true
-    },
-    {
-      "idx": 70,
-      "version": "7",
-      "when": 1794500019000,
-      "tag": "0070_phase3_checkout_speed",
-      "breakpoints": true
-    },
-    {
-      "idx": 71,
-      "version": "7",
-      "when": 1794500020000,
-      "tag": "0071_phase4_advanced_inventory",
-      "breakpoints": true
-    },
-    {
-      "idx": 72,
-      "version": "7",
-      "when": 1794500021000,
-      "tag": "0072_stock_precision",
-      "breakpoints": true
-    },
-    {
-      "idx": 73,
-      "version": "7",
-      "when": 1794500022000,
-      "tag": "0073_sale_movement_precision",
-      "breakpoints": true
-    },
-    {
-      "idx": 74,
-      "version": "7",
-      "when": 1794500023000,
-      "tag": "0074_consumption_precision",
-      "breakpoints": true
-    },
-    {
-      "idx": 75,
-      "version": "7",
-      "when": 1794500024000,
-      "tag": "0075_stock_precision_float",
-      "breakpoints": true
-    },
-    {
-      "idx": 76,
-      "version": "7",
-      "when": 1794500025000,
-      "tag": "0076_sales_team_bi",
-      "breakpoints": true
-    },
-    {
-      "idx": 77,
-      "version": "7",
-      "when": 1794500026000,
-      "tag": "0077_commission_reversal_unique",
-      "breakpoints": true
-    },
-    {
-      "idx": 78,
-      "version": "7",
-      "when": 1794500027000,
-      "tag": "0078_refund_quantity_precision",
-      "breakpoints": true
-    },
-    {
-      "idx": 79,
-      "version": "7",
-      "when": 1794500028000,
-      "tag": "0079_serial_in_transit",
-      "breakpoints": true
-    },
-    {
-      "idx": 80,
-      "version": "7",
-      "when": 1794500030000,
-      "tag": "0080_sale_charges",
-      "breakpoints": true
-    },
-    {
-      "idx": 81,
-      "version": "7",
-      "when": 1794500031000,
-      "tag": "0081_customer_credit_limit",
-      "breakpoints": true
-    },
-    {
-      "idx": 82,
-      "version": "7",
-      "when": 1794500032000,
-      "tag": "0082_gift_card_reload",
-      "breakpoints": true
-    },
-    {
-      "idx": 83,
-      "version": "7",
-      "when": 1794500033000,
-      "tag": "0083_store_credit_expiry",
-      "breakpoints": true
-    },
-    {
-      "idx": 84,
-      "version": "7",
-      "when": 1794500034000,
-      "tag": "0084_pos_store_credit_expiry_setting",
-      "breakpoints": true
-    },
-    {
-      "idx": 85,
-      "version": "7",
-      "when": 1794500035000,
-      "tag": "0085_pos_batch_policy",
-      "breakpoints": true
-    },
-    {
-      "idx": 86,
-      "version": "7",
-      "when": 1794500036000,
-      "tag": "0086_sale_void",
-      "breakpoints": true
-    },
-    {
-      "idx": 87,
-      "version": "7",
-      "when": 1794500037000,
-      "tag": "0087_receipt_share_tokens",
-      "breakpoints": true
-    },
-    {
-      "idx": 88,
-      "version": "7",
-      "when": 1794849307774,
-      "tag": "0088_online_order_assignment",
-      "breakpoints": true
-    },
-    {
-      "idx": 89,
-      "version": "7",
-      "when": 1794849308774,
-      "tag": "0089_exports_entitlement_backfill",
-      "breakpoints": true
-    },
-    {
-      "idx": 90,
-      "version": "7",
-      "when": 1794930000000,
-      "tag": "0090_woocommerce_payment_method",
-      "breakpoints": true
-    },
-    {
-      "idx": 91,
-      "version": "7",
-      "when": 1795016000000,
-      "tag": "0091_register_session_reopened_at",
-      "breakpoints": true
-    },
-    {
-      "idx": 92,
-      "version": "7",
-      "when": 1795101000000,
-      "tag": "0092_quotation_converting_claim",
-      "breakpoints": true
-    },
-    {
-      "idx": 93,
-      "version": "7",
-      "when": 1795188000000,
-      "tag": "0093_walkin_purchase_returns",
-      "breakpoints": true
-    },
-    {
-      "idx": 94,
-      "version": "7",
-      "when": 1795274000000,
-      "tag": "0094_terminal_pairing_codes_terminal_id",
-      "breakpoints": true
-    },
-    {
-      "idx": 95,
-      "version": "7",
-      "when": 1795824000000,
-      "tag": "0095_promotion_bundle_components",
-      "breakpoints": true
-    },
-    {
-      "idx": 96,
-      "version": "7",
-      "when": 1795910400000,
-      "tag": "0096_promotion_bundle_kind_check",
-      "breakpoints": true
-    },
-    {
-      "idx": 97,
-      "version": "7",
-      "when": 1795996800000,
-      "tag": "0097_promotion_spend_get_kind",
-      "breakpoints": true
-    },
-    {
-      "idx": 98,
-      "version": "7",
-      "when": 1796083200000,
-      "tag": "0098_promotion_campaigns",
-      "breakpoints": true
-    },
-    {
-      "idx": 99,
-      "version": "7",
-      "when": 1795874463009,
-      "tag": "0099_product_demand_tracker",
-      "breakpoints": true
-    },
-    {
-      "idx": 100,
-      "version": "7",
-      "when": 1795886141067,
-      "tag": "0100_demand_analytics_indexes",
-      "breakpoints": true
-    }
-  ]
+	"entries": [
+		{
+			"idx": 0,
+			"version": "7",
+			"when": 1790000000000,
+			"tag": "0000_fine_shadow_king",
+			"breakpoints": true
+		},
+		{
+			"idx": 1,
+			"version": "7",
+			"when": 1790001000000,
+			"tag": "0001_multitenancy",
+			"breakpoints": true
+		},
+		{
+			"idx": 2,
+			"version": "7",
+			"when": 1790002000000,
+			"tag": "0002_rbac_user_roles",
+			"breakpoints": true
+		},
+		{
+			"idx": 3,
+			"version": "7",
+			"when": 1790003000000,
+			"tag": "0003_locations_foundation",
+			"breakpoints": true
+		},
+		{
+			"idx": 4,
+			"version": "7",
+			"when": 1790004000000,
+			"tag": "0004_stock_transfers",
+			"breakpoints": true
+		},
+		{
+			"idx": 5,
+			"version": "7",
+			"when": 1790005000000,
+			"tag": "0005_cash_registers",
+			"breakpoints": true
+		},
+		{
+			"idx": 6,
+			"version": "7",
+			"when": 1790006000000,
+			"tag": "0006_support_tickets",
+			"breakpoints": true
+		},
+		{
+			"idx": 7,
+			"version": "7",
+			"when": 1790007000000,
+			"tag": "0007_saas_subscription_core",
+			"breakpoints": true
+		},
+		{
+			"idx": 8,
+			"version": "7",
+			"when": 1790008000000,
+			"tag": "0008_business_profile",
+			"breakpoints": true
+		},
+		{
+			"idx": 9,
+			"version": "7",
+			"when": 1790009000000,
+			"tag": "0009_saas_admin_audit",
+			"breakpoints": true
+		},
+		{
+			"idx": 10,
+			"version": "7",
+			"when": 1790010000000,
+			"tag": "0010_commerce_core",
+			"breakpoints": true
+		},
+		{
+			"idx": 11,
+			"version": "7",
+			"when": 1790011000000,
+			"tag": "0011_sale_idempotency_key",
+			"breakpoints": true
+		},
+		{
+			"idx": 12,
+			"version": "7",
+			"when": 1790012000000,
+			"tag": "0012_storefront_api_keys",
+			"breakpoints": true
+		},
+		{
+			"idx": 13,
+			"version": "7",
+			"when": 1790013000000,
+			"tag": "0013_integration_sync",
+			"breakpoints": true
+		},
+		{
+			"idx": 14,
+			"version": "7",
+			"when": 1790014000000,
+			"tag": "0014_outbound_webhooks",
+			"breakpoints": true
+		},
+		{
+			"idx": 15,
+			"version": "7",
+			"when": 1790015000000,
+			"tag": "0015_sale_idempotency_business_scope",
+			"breakpoints": true
+		},
+		{
+			"idx": 16,
+			"version": "7",
+			"when": 1790016000000,
+			"tag": "0016_sale_payment_reference_business_scope",
+			"breakpoints": true
+		},
+		{
+			"idx": 17,
+			"version": "7",
+			"when": 1790017000000,
+			"tag": "0017_audit_log",
+			"breakpoints": true
+		},
+		{
+			"idx": 18,
+			"version": "7",
+			"when": 1790018000000,
+			"tag": "0018_sale_payment_intents",
+			"breakpoints": true
+		},
+		{
+			"idx": 19,
+			"version": "7",
+			"when": 1790019000000,
+			"tag": "0019_tax_engine",
+			"breakpoints": true
+		},
+		{
+			"idx": 20,
+			"version": "7",
+			"when": 1790020000000,
+			"tag": "0020_exchanges_refund_methods",
+			"breakpoints": true
+		},
+		{
+			"idx": 21,
+			"version": "7",
+			"when": 1790021000000,
+			"tag": "0021_customer_credit_ledger",
+			"breakpoints": true
+		},
+		{
+			"idx": 22,
+			"version": "7",
+			"when": 1790022000000,
+			"tag": "0022_held_sales",
+			"breakpoints": true
+		},
+		{
+			"idx": 23,
+			"version": "7",
+			"when": 1790023000000,
+			"tag": "0023_stock_count_sessions",
+			"breakpoints": true
+		},
+		{
+			"idx": 24,
+			"version": "7",
+			"when": 1790024000000,
+			"tag": "0024_variant_reorder_config",
+			"breakpoints": true
+		},
+		{
+			"idx": 25,
+			"version": "7",
+			"when": 1790025000000,
+			"tag": "0025_inventory_batches_created_at",
+			"breakpoints": true
+		},
+		{
+			"idx": 26,
+			"version": "7",
+			"when": 1790026000000,
+			"tag": "0026_loyalty_program",
+			"breakpoints": true
+		},
+		{
+			"idx": 27,
+			"version": "7",
+			"when": 1790027000000,
+			"tag": "0027_gift_cards",
+			"breakpoints": true
+		},
+		{
+			"idx": 28,
+			"version": "7",
+			"when": 1790028000000,
+			"tag": "0028_coupons",
+			"breakpoints": true
+		},
+		{
+			"idx": 29,
+			"version": "7",
+			"when": 1790029000000,
+			"tag": "0029_attendance",
+			"breakpoints": true
+		},
+		{
+			"idx": 30,
+			"version": "7",
+			"when": 1790030000000,
+			"tag": "0030_notifications",
+			"breakpoints": true
+		},
+		{
+			"idx": 31,
+			"version": "7",
+			"when": 1790031000000,
+			"tag": "0031_customer_sync",
+			"breakpoints": true
+		},
+		{
+			"idx": 32,
+			"version": "7",
+			"when": 1790032000000,
+			"tag": "0032_sales_cashier_analytics",
+			"breakpoints": true
+		},
+		{
+			"idx": 33,
+			"version": "7",
+			"when": 1790033000000,
+			"tag": "0033_restore_portal_columns",
+			"breakpoints": true
+		},
+		{
+			"idx": 34,
+			"version": "7",
+			"when": 1790034000000,
+			"tag": "0034_storefront_platform",
+			"breakpoints": true
+		},
+		{
+			"idx": 35,
+			"version": "7",
+			"when": 1790035000000,
+			"tag": "0035_order_payments_shoppers",
+			"breakpoints": true
+		},
+		{
+			"idx": 36,
+			"version": "7",
+			"when": 1790036000000,
+			"tag": "0036_smart_procurement",
+			"breakpoints": true
+		},
+		{
+			"idx": 37,
+			"version": "7",
+			"when": 1790037000000,
+			"tag": "0037_online_order_fulfillment",
+			"breakpoints": true
+		},
+		{
+			"idx": 38,
+			"version": "7",
+			"when": 1790038000000,
+			"tag": "0038_receipt_invoice_customization",
+			"breakpoints": true
+		},
+		{
+			"idx": 39,
+			"version": "7",
+			"when": 1790039000000,
+			"tag": "0039_expense_payments_foundation",
+			"breakpoints": true
+		},
+		{
+			"idx": 40,
+			"version": "7",
+			"when": 1790040000000,
+			"tag": "0040_expense_attachments",
+			"breakpoints": true
+		},
+		{
+			"idx": 41,
+			"version": "7",
+			"when": 1790041000000,
+			"tag": "0041_expense_recurring_budgets",
+			"breakpoints": true
+		},
+		{
+			"idx": 42,
+			"version": "7",
+			"when": 1790042000000,
+			"tag": "0042_register_cash_management",
+			"breakpoints": true
+		},
+		{
+			"idx": 43,
+			"version": "7",
+			"when": 1790043000000,
+			"tag": "0043_pos_terminals",
+			"breakpoints": true
+		},
+		{
+			"idx": 44,
+			"version": "7",
+			"when": 1790044000000,
+			"tag": "0044_spotty_roulette",
+			"breakpoints": true
+		},
+		{
+			"idx": 45,
+			"version": "7",
+			"when": 1790045000000,
+			"tag": "0045_lush_sunset_bain",
+			"breakpoints": true
+		},
+		{
+			"idx": 46,
+			"version": "7",
+			"when": 1794000000000,
+			"tag": "0046_product_barcode_aliases",
+			"breakpoints": true
+		},
+		{
+			"idx": 47,
+			"version": "7",
+			"when": 1794050000000,
+			"tag": "0047_product_import_sessions",
+			"breakpoints": true
+		},
+		{
+			"idx": 48,
+			"version": "7",
+			"when": 1794200000000,
+			"tag": "0048_backup_restore",
+			"breakpoints": true
+		},
+		{
+			"idx": 49,
+			"version": "7",
+			"when": 1794300000000,
+			"tag": "0049_multi_terminal_attribution",
+			"breakpoints": true
+		},
+		{
+			"idx": 50,
+			"version": "7",
+			"when": 1794400000000,
+			"tag": "0050_lan_sync",
+			"breakpoints": true
+		},
+		{
+			"idx": 51,
+			"version": "7",
+			"when": 1794500000000,
+			"tag": "0051_offline_terminals",
+			"breakpoints": true
+		},
+		{
+			"idx": 52,
+			"version": "7",
+			"when": 1794500001000,
+			"tag": "0052_purchase_discrepancies",
+			"breakpoints": true
+		},
+		{
+			"idx": 53,
+			"version": "7",
+			"when": 1794500002000,
+			"tag": "0053_finance_ledger_foundation",
+			"breakpoints": true
+		},
+		{
+			"idx": 54,
+			"version": "7",
+			"when": 1794500003000,
+			"tag": "0054_owner_finance",
+			"breakpoints": true
+		},
+		{
+			"idx": 55,
+			"version": "7",
+			"when": 1794500004000,
+			"tag": "0055_payroll",
+			"breakpoints": true
+		},
+		{
+			"idx": 56,
+			"version": "7",
+			"when": 1794500005000,
+			"tag": "0056_budget_periods",
+			"breakpoints": true
+		},
+		{
+			"idx": 57,
+			"version": "7",
+			"when": 1794500006000,
+			"tag": "0057_loans_assets",
+			"breakpoints": true
+		},
+		{
+			"idx": 58,
+			"version": "7",
+			"when": 1794500007000,
+			"tag": "0058_landed_cost_expense_sources",
+			"breakpoints": true
+		},
+		{
+			"idx": 59,
+			"version": "7",
+			"when": 1794500008000,
+			"tag": "0059_landed_cost_equal_method",
+			"breakpoints": true
+		},
+		{
+			"idx": 60,
+			"version": "7",
+			"when": 1794500009000,
+			"tag": "0060_landed_cost_posting_sources",
+			"breakpoints": true
+		},
+		{
+			"idx": 61,
+			"version": "7",
+			"when": 1794500010000,
+			"tag": "0061_product_unit_conversions",
+			"breakpoints": true
+		},
+		{
+			"idx": 62,
+			"version": "7",
+			"when": 1794500011000,
+			"tag": "0062_uom_transaction_snapshots",
+			"breakpoints": true
+		},
+		{
+			"idx": 63,
+			"version": "7",
+			"when": 1794500012000,
+			"tag": "0063_pricing_foundation",
+			"breakpoints": true
+		},
+		{
+			"idx": 64,
+			"version": "7",
+			"when": 1794500013000,
+			"tag": "0064_warranty_management",
+			"breakpoints": true
+		},
+		{
+			"idx": 65,
+			"version": "7",
+			"when": 1794500014000,
+			"tag": "0065_phase1_operational_foundation",
+			"breakpoints": true
+		},
+		{
+			"idx": 66,
+			"version": "7",
+			"when": 1794500015000,
+			"tag": "0066_import_entity_type",
+			"breakpoints": true
+		},
+		{
+			"idx": 67,
+			"version": "7",
+			"when": 1794500016000,
+			"tag": "0067_loyalty_engine",
+			"breakpoints": true
+		},
+		{
+			"idx": 68,
+			"version": "7",
+			"when": 1794500017000,
+			"tag": "0068_quotations",
+			"breakpoints": true
+		},
+		{
+			"idx": 69,
+			"version": "7",
+			"when": 1794500018000,
+			"tag": "0069_comms_foundation",
+			"breakpoints": true
+		},
+		{
+			"idx": 70,
+			"version": "7",
+			"when": 1794500019000,
+			"tag": "0070_phase3_checkout_speed",
+			"breakpoints": true
+		},
+		{
+			"idx": 71,
+			"version": "7",
+			"when": 1794500020000,
+			"tag": "0071_phase4_advanced_inventory",
+			"breakpoints": true
+		},
+		{
+			"idx": 72,
+			"version": "7",
+			"when": 1794500021000,
+			"tag": "0072_stock_precision",
+			"breakpoints": true
+		},
+		{
+			"idx": 73,
+			"version": "7",
+			"when": 1794500022000,
+			"tag": "0073_sale_movement_precision",
+			"breakpoints": true
+		},
+		{
+			"idx": 74,
+			"version": "7",
+			"when": 1794500023000,
+			"tag": "0074_consumption_precision",
+			"breakpoints": true
+		},
+		{
+			"idx": 75,
+			"version": "7",
+			"when": 1794500024000,
+			"tag": "0075_stock_precision_float",
+			"breakpoints": true
+		},
+		{
+			"idx": 76,
+			"version": "7",
+			"when": 1794500025000,
+			"tag": "0076_sales_team_bi",
+			"breakpoints": true
+		},
+		{
+			"idx": 77,
+			"version": "7",
+			"when": 1794500026000,
+			"tag": "0077_commission_reversal_unique",
+			"breakpoints": true
+		},
+		{
+			"idx": 78,
+			"version": "7",
+			"when": 1794500027000,
+			"tag": "0078_refund_quantity_precision",
+			"breakpoints": true
+		},
+		{
+			"idx": 79,
+			"version": "7",
+			"when": 1794500028000,
+			"tag": "0079_serial_in_transit",
+			"breakpoints": true
+		},
+		{
+			"idx": 80,
+			"version": "7",
+			"when": 1794500030000,
+			"tag": "0080_sale_charges",
+			"breakpoints": true
+		},
+		{
+			"idx": 81,
+			"version": "7",
+			"when": 1794500031000,
+			"tag": "0081_customer_credit_limit",
+			"breakpoints": true
+		},
+		{
+			"idx": 82,
+			"version": "7",
+			"when": 1794500032000,
+			"tag": "0082_gift_card_reload",
+			"breakpoints": true
+		},
+		{
+			"idx": 83,
+			"version": "7",
+			"when": 1794500033000,
+			"tag": "0083_store_credit_expiry",
+			"breakpoints": true
+		},
+		{
+			"idx": 84,
+			"version": "7",
+			"when": 1794500034000,
+			"tag": "0084_pos_store_credit_expiry_setting",
+			"breakpoints": true
+		},
+		{
+			"idx": 85,
+			"version": "7",
+			"when": 1794500035000,
+			"tag": "0085_pos_batch_policy",
+			"breakpoints": true
+		},
+		{
+			"idx": 86,
+			"version": "7",
+			"when": 1794500036000,
+			"tag": "0086_sale_void",
+			"breakpoints": true
+		},
+		{
+			"idx": 87,
+			"version": "7",
+			"when": 1794500037000,
+			"tag": "0087_receipt_share_tokens",
+			"breakpoints": true
+		},
+		{
+			"idx": 88,
+			"version": "7",
+			"when": 1794849307774,
+			"tag": "0088_online_order_assignment",
+			"breakpoints": true
+		},
+		{
+			"idx": 89,
+			"version": "7",
+			"when": 1794849308774,
+			"tag": "0089_exports_entitlement_backfill",
+			"breakpoints": true
+		},
+		{
+			"idx": 90,
+			"version": "7",
+			"when": 1794930000000,
+			"tag": "0090_woocommerce_payment_method",
+			"breakpoints": true
+		},
+		{
+			"idx": 91,
+			"version": "7",
+			"when": 1795016000000,
+			"tag": "0091_register_session_reopened_at",
+			"breakpoints": true
+		},
+		{
+			"idx": 92,
+			"version": "7",
+			"when": 1795101000000,
+			"tag": "0092_quotation_converting_claim",
+			"breakpoints": true
+		},
+		{
+			"idx": 93,
+			"version": "7",
+			"when": 1795188000000,
+			"tag": "0093_walkin_purchase_returns",
+			"breakpoints": true
+		},
+		{
+			"idx": 94,
+			"version": "7",
+			"when": 1795274000000,
+			"tag": "0094_terminal_pairing_codes_terminal_id",
+			"breakpoints": true
+		},
+		{
+			"idx": 95,
+			"version": "7",
+			"when": 1795824000000,
+			"tag": "0095_promotion_bundle_components",
+			"breakpoints": true
+		},
+		{
+			"idx": 96,
+			"version": "7",
+			"when": 1795910400000,
+			"tag": "0096_promotion_bundle_kind_check",
+			"breakpoints": true
+		},
+		{
+			"idx": 97,
+			"version": "7",
+			"when": 1795996800000,
+			"tag": "0097_promotion_spend_get_kind",
+			"breakpoints": true
+		},
+		{
+			"idx": 98,
+			"version": "7",
+			"when": 1796083200000,
+			"tag": "0098_promotion_campaigns",
+			"breakpoints": true
+		},
+		{
+			"idx": 99,
+			"version": "7",
+			"when": 1795874463009,
+			"tag": "0099_product_demand_tracker",
+			"breakpoints": true
+		},
+		{
+			"idx": 100,
+			"version": "7",
+			"when": 1795886141067,
+			"tag": "0100_demand_analytics_indexes",
+			"breakpoints": true
+		},
+		{
+			"idx": 101,
+			"version": "7",
+			"when": 1795962103407,
+			"tag": "0101_purchase_order_communication",
+			"breakpoints": true
+		}
+	]
 }

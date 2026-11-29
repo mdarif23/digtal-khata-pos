@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -10,9 +10,11 @@ import {
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
+import { FileText } from "lucide-react";
 import { formatCurrency, formatDate } from "@/features/reports/utils/reportUtils";
 import { formatQty } from "../../utils/uom";
 import { useLandedCostDocument } from "@/features/landed-cost/hooks/useLandedCost";
+import { PurchaseDocumentDialog } from "./PurchaseDocumentDialog";
 import { PurchaseCostSummary } from "../purchases/PurchaseCostSummary";
 import {
   usePurchaseDetail,
@@ -95,6 +97,9 @@ export function PurchaseDetailsDrawer({
   const accounting = landedDoc.data?.accounting;
   const doc = landedDoc.data?.document;
 
+  // Phase P1 (PO communication): the document preview/print/download entry.
+  const [documentOpen, setDocumentOpen] = useState(false);
+
   // UOM (migration 0062): unit names for the entered-figure lines. Only
   // the variants of lines actually ordered in a packaging unit are fetched
   // — a drawer over legacy purchases fires no purchase-units request.
@@ -134,6 +139,21 @@ export function PurchaseDetailsDrawer({
               : "Loading…"}
           </SheetDescription>
         </SheetHeader>
+
+        {purchase && (
+          <div className="px-4 pb-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setDocumentOpen(true)}
+              data-testid="purchase-document-open"
+            >
+              <FileText />
+              Print / PDF
+            </Button>
+          </div>
+        )}
 
         {detail.isLoading || !purchase ? (
           <div className="space-y-3 px-4 pb-6">
@@ -439,6 +459,13 @@ export function PurchaseDetailsDrawer({
             )}
           </div>
         )}
+
+        <PurchaseDocumentDialog
+          purchaseId={purchase?.id ?? null}
+          purchaseOrderNumber={purchase?.purchaseOrderNumber ?? ""}
+          open={documentOpen}
+          onOpenChange={setDocumentOpen}
+        />
       </SheetContent>
     </Sheet>
   );
