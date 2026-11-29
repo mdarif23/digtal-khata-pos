@@ -150,6 +150,7 @@ describe("purchase order email integration", { skip: !runIntegration }, () => {
     assert.match(draft.subject, new RegExp(`Purchase Order ${poNumber}`));
     assert.match(draft.message, new RegExp(`purchase order ${poNumber}`));
     assert.equal(draft.attachmentFilename, `${poNumber}.pdf`);
+    assert.equal(draft.purchaseRevision, 1);
   });
 
   it("sends with the PDF attached, records sent, and captures the provider message id", async () => {

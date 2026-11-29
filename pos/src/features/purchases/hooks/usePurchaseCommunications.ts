@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   confirmWhatsAppSentApi,
   getPurchaseCommunicationsApi,
@@ -16,11 +16,26 @@ export const purchaseCommsKeys = {
   list: (purchaseId: number) => ["purchases", "communications", purchaseId] as const,
 };
 
-/** Bounded communication history for the drawer timeline (latest first). */
-export function usePurchaseCommunications(purchaseId: number | null, limit = 20) {
-  return useQuery({
+const HISTORY_PAGE_SIZE = 20;
+
+/**
+ * Paged communication history for the drawer timeline (latest first).
+ * Offset pagination with a "load more" affordance — the server's `total`
+ * bounds the pages, so the history is never silently truncated.
+ */
+export function usePurchaseCommunications(purchaseId: number | null) {
+  return useInfiniteQuery({
     queryKey: purchaseCommsKeys.list(purchaseId ?? 0),
-    queryFn: () => getPurchaseCommunicationsApi(purchaseId!, limit),
+    queryFn: ({ pageParam }) =>
+      getPurchaseCommunicationsApi(purchaseId!, HISTORY_PAGE_SIZE, pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, allPages) => {
+      const loaded = allPages.reduce(
+        (sum, page) => sum + page.communications.length,
+        0,
+      );
+      return loaded < lastPage.total ? loaded : undefined;
+    },
     enabled: purchaseId !== null,
     staleTime: 15_000,
   });

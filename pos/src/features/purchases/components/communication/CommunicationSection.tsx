@@ -5,13 +5,18 @@ import { toast } from "@/components/ui/toast";
 import { usePermissions } from "@/hooks/usePermissions";
 import { formatDate } from "@/features/reports/utils/reportUtils";
 import {
+  Check,
+  ChevronDown,
+  ChevronUp,
   FileDown,
   Mail,
   MessageCircle,
   Printer,
   RotateCcw,
+  Send,
 } from "lucide-react";
 import {
+  useConfirmWhatsAppSent,
   usePurchaseCommunications,
   useRetryPurchaseEmail,
 } from "../../hooks/usePurchaseCommunications.js";
@@ -53,25 +58,48 @@ function statusToneClass(status: string): string {
 
 function CommunicationRow({
   item,
-  canRetry,
+  canCommunicate,
+  onConfirmSent,
+  confirming,
   onRetry,
   retrying,
+  onSendAgain,
 }: {
   item: PurchaseCommunication;
-  canRetry: boolean;
+  canCommunicate: boolean;
+  onConfirmSent: (id: number) => void;
+  confirming: boolean;
   onRetry: (id: number) => void;
   retrying: boolean;
+  onSendAgain: (channel: "whatsapp" | "email") => void;
 }) {
   const channel = CHANNEL_LABELS[item.channel] ?? {
     label: item.channel,
     icon: MessageCircle,
   };
   const Icon = channel.icon;
-  // Failed emails are retryable as a NEW attempt (Phase P3); WhatsApp
-  // records have nothing to retry (they cannot fail server-side).
-  const retryable = canRetry && item.channel === "email" && item.status === "failed";
+  const [expanded, setExpanded] = useState(false);
+  const hasSnapshot = Boolean(item.messageSnapshot);
+
+  // Row-level evidence actions, gated by purchases.communicate. Each new
+  // attempt is a separate record (master §5.4); "Send again" opens the
+  // fresh draft for review before anything is recorded.
+  const canConfirmSent =
+    canCommunicate &&
+    item.channel === "whatsapp" &&
+    (item.status === "prepared" || item.status === "opened");
+  const canRetry =
+    canCommunicate && item.channel === "email" && item.status === "failed";
+  const canSendAgain =
+    canCommunicate &&
+    ((item.channel === "whatsapp" && item.status === "confirmed") ||
+      (item.channel === "email" && item.status === "sent"));
+
   return (
-    <li className="flex items-start gap-2 text-sm" data-testid={`purchase-comm-${item.id}`}>
+    <li
+      className="flex items-start gap-2 text-sm"
+      data-testid={`purchase-comm-${item.id}`}
+    >
       <Icon className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">
         <p className="flex flex-wrap items-center gap-2">
@@ -81,43 +109,102 @@ function CommunicationRow({
           >
             {STATUS_LABELS[item.status] ?? item.status}
           </span>
+          {item.purchaseRevision > 1 && (
+            <span className="text-xs text-muted-foreground">
+              Revision {item.purchaseRevision}
+            </span>
+          )}
           {item.recipient && (
             <span className="font-mono text-xs text-muted-foreground">
               {item.channel === "email" ? item.recipient : `+${item.recipient}`}
             </span>
           )}
         </p>
+        {item.subject && (
+          <p className="truncate text-xs text-muted-foreground">
+            {item.subject}
+          </p>
+        )}
         <p className="text-xs text-muted-foreground">
           {formatDate(item.createdAt)}
+          {item.sentAt ? ` · sent ${formatDate(item.sentAt)}` : ""}
           {item.actorName ? ` · by ${item.actorName}` : ""}
         </p>
         {item.errorMessage && (
           <p className="text-xs text-destructive">{item.errorMessage}</p>
         )}
+        {hasSnapshot && (
+          <div className="mt-1">
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+              onClick={() => setExpanded((prev) => !prev)}
+              data-testid={`purchase-comm-expand-${item.id}`}
+            >
+              {expanded ? <ChevronUp /> : <ChevronDown />}
+              {expanded ? "Hide message" : "View message"}
+            </button>
+            {expanded && (
+              <pre className="mt-1 whitespace-pre-wrap rounded-md bg-muted/60 p-2 font-mono text-xs">
+                {item.messageSnapshot}
+              </pre>
+            )}
+          </div>
+        )}
       </div>
-      {retryable && (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={retrying}
-          onClick={() => onRetry(item.id)}
-          data-testid={`purchase-comm-retry-${item.id}`}
-        >
-          <RotateCcw />
-          {retrying ? "Retrying…" : "Retry"}
-        </Button>
+      {(canConfirmSent || canRetry || canSendAgain) && (
+        <div className="flex shrink-0 gap-1">
+          {canConfirmSent && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={confirming}
+              onClick={() => onConfirmSent(item.id)}
+              data-testid={`purchase-comm-confirm-${item.id}`}
+            >
+              <Check />
+              {confirming ? "Recording…" : "Mark as sent"}
+            </Button>
+          )}
+          {canRetry && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={retrying}
+              onClick={() => onRetry(item.id)}
+              data-testid={`purchase-comm-retry-${item.id}`}
+            >
+              <RotateCcw />
+              {retrying ? "Retrying…" : "Retry"}
+            </Button>
+          )}
+          {canSendAgain && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => onSendAgain(item.channel as "whatsapp" | "email")}
+              data-testid={`purchase-comm-send-again-${item.id}`}
+            >
+              <Send />
+              Send again
+            </Button>
+          )}
+        </div>
       )}
     </li>
   );
 }
 
 /**
- * Communication panel on the purchase details drawer (Phase P2): the
- * WhatsApp Click-to-Chat entry point plus the evidence-based history
- * timeline (prepared → opened → confirmed — never "delivered"). History is
- * visible to everyone with purchases.view; sending requires
- * purchases.communicate.
+ * Communication panel on the purchase details drawer (Phases P2-P4): the
+ * WhatsApp Click-to-Chat and email entry points plus the evidence-based
+ * history timeline (prepared → opened → confirmed — never "delivered"),
+ * with per-row actions, expandable message snapshots, and offset-paged
+ * load-more. History is visible to everyone with purchases.view; all
+ * actions require purchases.communicate.
  */
 export function CommunicationSection({
   purchaseId,
@@ -132,6 +219,7 @@ export function CommunicationSection({
   const [emailOpen, setEmailOpen] = useState(false);
   const history = usePurchaseCommunications(purchaseId);
   const retryEmail = useRetryPurchaseEmail(purchaseId);
+  const confirmSent = useConfirmWhatsAppSent(purchaseId);
 
   const handleRetry = (communicationId: number) => {
     retryEmail.mutate(communicationId, {
@@ -160,6 +248,36 @@ export function CommunicationSection({
       },
     });
   };
+
+  const handleConfirmSent = (communicationId: number) => {
+    confirmSent.mutate(communicationId, {
+      onSuccess: () => {
+        toast.add({
+          type: "success",
+          title: "Recorded as sent",
+          description:
+            "Marked confirmed because you said you sent it — delivery is not verified by ezPos.",
+        });
+      },
+      onError: () => {
+        toast.add({
+          type: "error",
+          title: "Confirmation failed",
+          description: "Could not confirm the send. Please try again.",
+        });
+      },
+    });
+  };
+
+  const handleSendAgain = (channel: "whatsapp" | "email") => {
+    if (channel === "whatsapp") setWhatsappOpen(true);
+    else setEmailOpen(true);
+  };
+
+  const communications =
+    history.data?.pages.flatMap((page) => page.communications) ?? [];
+  const total = history.data?.pages[0]?.total ?? 0;
+  const loaded = communications.length;
 
   return (
     <section>
@@ -193,23 +311,43 @@ export function CommunicationSection({
 
       {history.isLoading ? (
         <Skeleton className="h-16 w-full" />
-      ) : (history.data?.communications.length ?? 0) === 0 ? (
+      ) : communications.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           No communication recorded yet
           {supplierName ? ` with ${supplierName}` : ""}.
         </p>
       ) : (
-        <ul className="space-y-2 rounded-lg border p-3">
-          {history.data!.communications.map((item) => (
-            <CommunicationRow
-              key={item.id}
-              item={item}
-              canRetry={canCommunicate}
-              onRetry={handleRetry}
-              retrying={retryEmail.isPending}
-            />
-          ))}
-        </ul>
+        <>
+          <ul className="space-y-2 rounded-lg border p-3">
+            {communications.map((item) => (
+              <CommunicationRow
+                key={item.id}
+                item={item}
+                canCommunicate={canCommunicate}
+                onConfirmSent={handleConfirmSent}
+                confirming={confirmSent.isPending}
+                onRetry={handleRetry}
+                retrying={retryEmail.isPending}
+                onSendAgain={handleSendAgain}
+              />
+            ))}
+          </ul>
+          {history.hasNextPage && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="mt-2 w-full"
+              disabled={history.isFetchingNextPage}
+              onClick={() => void history.fetchNextPage()}
+              data-testid="purchase-comm-load-more"
+            >
+              {history.isFetchingNextPage
+                ? "Loading…"
+                : `Load older communications (${loaded} of ${total})`}
+            </Button>
+          )}
+        </>
       )}
 
       <SendWhatsAppDialog

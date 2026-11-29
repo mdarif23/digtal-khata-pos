@@ -201,6 +201,7 @@ export async function listPurchaseCommunications(req: Request, res: Response) {
       getBusinessId(req),
       purchaseId,
       parsed.data.limit,
+      parsed.data.offset,
     );
     res.status(200).json({ success: true, data: result });
   } catch (err) {

@@ -21,6 +21,7 @@ const draft = {
   message: "Dear Acme Traders,\n\nPlease find attached our purchase order.",
   attachmentFilename: "PO-2026-000011.pdf",
   itemCount: 2,
+  purchaseRevision: 1,
 };
 
 // The dialog uses the send mutation hook (real TanStack Query over the
@@ -159,6 +160,14 @@ describe("SendEmailDialog", () => {
       await screen.findByText(/no supplier to email/),
     ).toBeInTheDocument();
     expect(screen.getByTestId("po-email-send")).toBeDisabled();
+  });
+
+  it("shows the revision being sent when past revision 1", async () => {
+    mockedDraft.mockResolvedValue({ ...draft, purchaseRevision: 3 });
+    renderDialog();
+    expect(
+      await screen.findByText(/Sending revision 3/),
+    ).toBeInTheDocument();
   });
 
   it("does not fetch the draft while closed", () => {

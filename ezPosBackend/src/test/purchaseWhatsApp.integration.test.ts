@@ -132,6 +132,7 @@ describe("purchase WhatsApp communication integration", { skip: !runIntegration 
     assert.equal(draft.alternativePhone, "8801711000000");
     assert.match(draft.message, new RegExp(`Purchase Order: ${poNumber}`));
     assert.match(draft.message, /Hello WA Supplier/);
+    assert.equal(draft.purchaseRevision, 1);
   });
 
   it("records a prepared communication and returns the wa.me link", async () => {
@@ -348,6 +349,40 @@ describe("purchase WhatsApp communication integration", { skip: !runIntegration 
       { message: "hi" },
     );
     assert.equal(cancelledPrepare.status, 409);
+  });
+
+  it("paginates the history with limit and offset (latest first)", async () => {
+    await postJson(
+      baseUrl,
+      owner,
+      `/api/purchases/${purchaseId}/communications/whatsapp-prepared`,
+      { message: "pagination extra 1" },
+    );
+    await postJson(
+      baseUrl,
+      owner,
+      `/api/purchases/${purchaseId}/communications/whatsapp-prepared`,
+      { message: "pagination extra 2" },
+    );
+    const page1 = await getJson(
+      baseUrl,
+      owner,
+      `/api/purchases/${purchaseId}/communications?limit=2&offset=0`,
+    );
+    assert.equal(page1.body.data.total, 3);
+    assert.equal(page1.body.data.communications.length, 2);
+    const page2 = await getJson(
+      baseUrl,
+      owner,
+      `/api/purchases/${purchaseId}/communications?limit=2&offset=2`,
+    );
+    assert.equal(page2.body.data.communications.length, 1);
+    // Latest first: pages never repeat a record.
+    const ids = [
+      ...page1.body.data.communications.map((c: { id: number }) => c.id),
+      ...page2.body.data.communications.map((c: { id: number }) => c.id),
+    ];
+    assert.equal(new Set(ids).size, 3);
   });
 
   it("requires authentication", async () => {

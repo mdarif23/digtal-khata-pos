@@ -186,6 +186,11 @@ export function SendWhatsAppDialog({
                 <span className="font-mono">
                   +{prepared?.recipientPhone ?? effectiveRecipient ?? "—"}
                 </span>
+                {draft.purchaseRevision > 1 && (
+                  <span className="ml-2 inline-flex rounded-full border px-2 py-0.5 text-xs">
+                    Revision {draft.purchaseRevision}
+                  </span>
+                )}
               </p>
               {draft.alternativePhone && !prepared && (
                 <div className="mt-2 flex gap-2 text-xs">

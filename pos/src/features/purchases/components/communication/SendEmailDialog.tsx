@@ -142,6 +142,9 @@ export function SendEmailDialog({
             The purchase order PDF (
             {draft?.attachmentFilename ?? "generated on send"}) is attached
             automatically. Only a provider-accepted email is recorded as sent.
+            {draft && draft.purchaseRevision > 1
+              ? ` Sending revision ${draft.purchaseRevision}.`
+              : ""}
           </DialogDescription>
         </DialogHeader>
 

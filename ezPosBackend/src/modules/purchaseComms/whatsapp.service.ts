@@ -216,6 +216,8 @@ export interface WhatsAppDraft {
   itemCount: number;
   totalAmount: number | string;
   expectedDeliveryDate: string | null;
+  /** Shown to the user before resending (master §5.4 revision confirmation). */
+  purchaseRevision: number;
 }
 
 /**
@@ -293,6 +295,7 @@ export async function getWhatsAppDraft(
     itemCount: ctx.itemCount,
     totalAmount: ctx.purchase.totalAmount,
     expectedDeliveryDate: ctx.purchase.expectedDeliveryDate,
+    purchaseRevision: ctx.purchase.purchaseRevision,
   };
 }
 
@@ -499,11 +502,12 @@ export interface PurchaseCommunicationRow {
   actorName: string | null;
 }
 
-/** GET .../communications — bounded history (latest first). */
+/** GET .../communications — bounded history (latest first, offset paging). */
 export async function listCommunications(
   businessId: number,
   purchaseId: number,
   limit: number,
+  offset: number,
 ): Promise<{ communications: PurchaseCommunicationRow[]; total: number }> {
   const [communications, [countRow]] = await Promise.all([
     db
@@ -530,7 +534,8 @@ export async function listCommunications(
         ),
       )
       .orderBy(desc(purchaseCommunications.createdAt), asc(purchaseCommunications.id))
-      .limit(limit),
+      .limit(limit)
+      .offset(offset),
     db
       .select({ total: sql<number>`COUNT(*)::int` })
       .from(purchaseCommunications)

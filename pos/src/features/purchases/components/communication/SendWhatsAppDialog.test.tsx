@@ -34,6 +34,7 @@ const draft = {
   itemCount: 2,
   totalAmount: 1080,
   expectedDeliveryDate: null,
+  purchaseRevision: 1,
 };
 
 function renderDialog(open = true) {

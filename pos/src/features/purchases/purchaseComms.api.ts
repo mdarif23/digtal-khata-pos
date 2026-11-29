@@ -60,6 +60,8 @@ export interface WhatsAppDraft {
   itemCount: number;
   totalAmount: number;
   expectedDeliveryDate: string | null;
+  /** Shown before resending (revision confirmation). */
+  purchaseRevision: number;
 }
 
 export interface PreparedWhatsAppCommunication {
@@ -128,9 +130,10 @@ export interface PurchaseCommunication {
 export async function getPurchaseCommunicationsApi(
   purchaseId: number,
   limit = 20,
+  offset = 0,
 ): Promise<{ communications: PurchaseCommunication[]; total: number }> {
   const { data } = await axios.get(`/purchases/${purchaseId}/communications`, {
-    params: { limit },
+    params: { limit, offset },
   });
   return data.data as { communications: PurchaseCommunication[]; total: number };
 }
@@ -151,6 +154,8 @@ export interface EmailDraft {
   message: string;
   attachmentFilename: string;
   itemCount: number;
+  /** Shown before resending (revision confirmation). */
+  purchaseRevision: number;
 }
 
 export interface SentPurchaseEmail {

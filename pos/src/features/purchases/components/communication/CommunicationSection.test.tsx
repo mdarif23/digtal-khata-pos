@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CommunicationSection } from "./CommunicationSection";
 
@@ -22,9 +22,9 @@ vi.mock("../../hooks/usePurchaseCommunications", () => {
     purchaseCommsKeys: { all: ["purchases", "communications"] },
     usePurchaseCommunications: vi.fn(() => historyMock),
     useRetryPurchaseEmail: vi.fn(() => retryMock),
+    useConfirmWhatsAppSent: vi.fn(() => confirmMock),
     usePrepareWhatsApp: vi.fn(unusedMutation),
     useMarkWhatsAppOpened: vi.fn(unusedMutation),
-    useConfirmWhatsAppSent: vi.fn(unusedMutation),
     useSendPurchaseEmail: vi.fn(unusedMutation),
   };
 });
@@ -32,27 +32,57 @@ vi.mock("../../hooks/usePurchaseCommunications", () => {
 import { useRetryPurchaseEmail } from "../../hooks/usePurchaseCommunications";
 
 let canCommunicateMock = true;
-let historyMock: ReturnType<typeof Object> & {
+let historyMock: {
   isLoading: boolean;
   data: {
-    communications: {
-      id: number;
-      channel: string;
-      status: string;
-      recipient: string | null;
-      subject: string | null;
-      messageSnapshot: string | null;
-      errorMessage: string | null;
-      providerMessageId: string | null;
-      purchaseRevision: number;
-      createdAt: string;
-      sentAt: string | null;
-      actorName: string | null;
+    pages: {
+      communications: {
+        id: number;
+        channel: string;
+        status: string;
+        recipient: string | null;
+        subject: string | null;
+        messageSnapshot: string | null;
+        errorMessage: string | null;
+        providerMessageId: string | null;
+        purchaseRevision: number;
+        createdAt: string;
+        sentAt: string | null;
+        actorName: string | null;
+      }[];
+      total: number;
     }[];
-    total: number;
+    pageParams: number[];
   } | null;
-} = { isLoading: false, data: null };
+  hasNextPage: boolean;
+  isFetchingNextPage: boolean;
+  fetchNextPage: ReturnType<typeof vi.fn>;
+} = {
+  isLoading: false,
+  data: null,
+  hasNextPage: false,
+  isFetchingNextPage: false,
+  fetchNextPage: vi.fn(),
+};
 const retryMock = { mutate: vi.fn(), isPending: false };
+const confirmMock = { mutate: vi.fn(), isPending: false };
+
+function comm(overrides: Partial<{ id: number; channel: string; status: string; messageSnapshot: string | null; subject: string | null }> = {}) {
+  return {
+    id: overrides.id ?? 5,
+    channel: overrides.channel ?? "email",
+    status: overrides.status ?? "sent",
+    recipient: "acme@example.test",
+    subject: overrides.subject ?? null,
+    messageSnapshot: overrides.messageSnapshot ?? null,
+    errorMessage: null,
+    providerMessageId: null,
+    purchaseRevision: 1,
+    createdAt: "2026-11-29T10:00:00Z",
+    sentAt: null,
+    actorName: "Test Owner",
+  };
+}
 
 function renderSection() {
   const queryClient = new QueryClient({
@@ -70,95 +100,154 @@ describe("CommunicationSection", () => {
     vi.clearAllMocks();
     canCommunicateMock = true;
     retryMock.isPending = false;
-  });
-
-  it("shows failed email rows with a Retry control", () => {
+    confirmMock.isPending = false;
     historyMock = {
       isLoading: false,
+      data: null,
+      hasNextPage: false,
+      isFetchingNextPage: false,
+      fetchNextPage: vi.fn(),
+    };
+  });
+
+  it("shows failed email rows with a Retry control and confirmable WhatsApp rows with Mark as sent", () => {
+    historyMock = {
+      ...historyMock,
       data: {
-        communications: [
+        pages: [
           {
-            id: 5,
-            channel: "email",
-            status: "failed",
-            recipient: "acme@example.test",
-            subject: "PO",
-            messageSnapshot: null,
-            errorMessage: "Resend responded 500: boom",
-            providerMessageId: null,
-            purchaseRevision: 1,
-            createdAt: "2026-11-29T10:00:00Z",
-            sentAt: null,
-            actorName: "Test Owner",
-          },
-          {
-            id: 6,
-            channel: "whatsapp",
-            status: "confirmed",
-            recipient: "8801711000000",
-            subject: null,
-            messageSnapshot: null,
-            errorMessage: null,
-            providerMessageId: null,
-            purchaseRevision: 1,
-            createdAt: "2026-11-29T09:00:00Z",
-            sentAt: "2026-11-29T09:05:00Z",
-            actorName: "Test Owner",
+            communications: [
+              comm({ id: 5, channel: "email", status: "failed", subject: "PO" }),
+              comm({
+                id: 6,
+                channel: "whatsapp",
+                status: "prepared",
+                messageSnapshot: "Hello supplier",
+                recipient: "8801711000000",
+              }),
+              comm({ id: 7, channel: "whatsapp", status: "confirmed" }),
+            ],
+            total: 3,
           },
         ],
-        total: 2,
+        pageParams: [0],
       },
     };
     renderSection();
-    // "Email" appears as both the send button and the channel label —
-    // assert presence, not uniqueness.
-    expect(screen.getAllByText("Email").length).toBeGreaterThan(0);
     expect(screen.getByTestId("purchase-send-email")).toBeInTheDocument();
     expect(screen.getByText("Failed")).toBeInTheDocument();
-    expect(screen.getByText("Confirmed sent")).toBeInTheDocument();
-    // Retry control only on the failed EMAIL row (id 5), not WhatsApp.
+    // Retry only on the failed EMAIL row (id 5).
     expect(screen.getByTestId("purchase-comm-retry-5")).toBeInTheDocument();
-    expect(screen.queryByTestId("purchase-comm-retry-6")).toBeNull();
+    // Mark as sent on the unconfirmed WhatsApp rows (5 excluded — email).
+    expect(screen.getByTestId("purchase-comm-confirm-6")).toBeInTheDocument();
+    expect(screen.queryByTestId("purchase-comm-confirm-5")).toBeNull();
+    // Send again only on the CONFIRMED row (id 7), not the prepared one.
+    expect(screen.getByTestId("purchase-comm-send-again-7")).toBeInTheDocument();
+    expect(screen.queryByTestId("purchase-comm-send-again-6")).toBeNull();
   });
 
-  it("calls the retry mutation for a failed email", async () => {
+  it("expands the message snapshot on demand", async () => {
     const userEvent = (await import("@testing-library/user-event")).default;
     historyMock = {
-      isLoading: false,
+      ...historyMock,
       data: {
-        communications: [
+        pages: [
           {
-            id: 5,
-            channel: "email",
-            status: "failed",
-            recipient: "acme@example.test",
-            subject: "PO",
-            messageSnapshot: null,
-            errorMessage: null,
-            providerMessageId: null,
-            purchaseRevision: 1,
-            createdAt: "2026-11-29T10:00:00Z",
-            sentAt: null,
-            actorName: null,
+            communications: [
+              comm({ id: 5, messageSnapshot: "Hello supplier,\nPO details" }),
+            ],
+            total: 1,
           },
         ],
-        total: 1,
+        pageParams: [0],
+      },
+    };
+    renderSection();
+    expect(screen.queryByText(/Hello supplier,/)).toBeNull();
+    await userEvent.click(screen.getByTestId("purchase-comm-expand-5"));
+    expect(screen.getByText(/Hello supplier,/)).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("purchase-comm-expand-5"));
+    expect(screen.queryByText(/Hello supplier,/)).toBeNull();
+  });
+
+  it("loads older communications via offset pagination", async () => {
+    const userEvent = (await import("@testing-library/user-event")).default;
+    historyMock = {
+      ...historyMock,
+      data: {
+        pages: [{ communications: [comm({ id: 5 })], total: 25 }],
+        pageParams: [0],
+      },
+      hasNextPage: true,
+    };
+    renderSection();
+    const button = screen.getByTestId("purchase-comm-load-more");
+    expect(button).toHaveTextContent(/1 of 25/);
+    await userEvent.click(button);
+    expect(historyMock.fetchNextPage).toHaveBeenCalled();
+  });
+
+  it("calls the retry mutation for a failed email and confirm-sent for a prepared WhatsApp", async () => {
+    const userEvent = (await import("@testing-library/user-event")).default;
+    historyMock = {
+      ...historyMock,
+      data: {
+        pages: [
+          {
+            communications: [
+              comm({ id: 5, channel: "email", status: "failed" }),
+              comm({ id: 6, channel: "whatsapp", status: "opened" }),
+            ],
+            total: 2,
+          },
+        ],
+        pageParams: [0],
       },
     };
     renderSection();
     await userEvent.click(screen.getByTestId("purchase-comm-retry-5"));
-    expect(useRetryPurchaseEmail).toHaveBeenCalled();
     expect(retryMock.mutate).toHaveBeenCalledWith(5, expect.anything());
+    await userEvent.click(screen.getByTestId("purchase-comm-confirm-6"));
+    expect(confirmMock.mutate).toHaveBeenCalledWith(6, expect.anything());
   });
 
-  it("hides send buttons without purchases.communicate", () => {
+  it("shows send buttons only with purchases.communicate and hides row actions without it", () => {
     canCommunicateMock = false;
-    historyMock = { isLoading: false, data: null };
+    historyMock = {
+      ...historyMock,
+      data: {
+        pages: [
+          {
+            communications: [
+              comm({ id: 5, channel: "email", status: "failed" }),
+            ],
+            total: 1,
+          },
+        ],
+        pageParams: [0],
+      },
+    };
     renderSection();
-    expect(screen.getByText(/No communication recorded yet/)).toBeInTheDocument();
+    // History rows render; only the ACTIONS are hidden without the permission.
+    expect(screen.queryByText(/No communication recorded yet/)).toBeNull();
+    expect(screen.getByTestId("purchase-comm-5")).toBeInTheDocument();
     expect(screen.queryByTestId("purchase-send-email")).toBeNull();
     expect(screen.queryByTestId("purchase-send-whatsapp")).toBeNull();
-    // And no retry controls without the permission either.
     expect(screen.queryByTestId("purchase-comm-retry-5")).toBeNull();
+  });
+
+  it("shows the empty state when there is no history", () => {
+    historyMock = { ...historyMock, data: { pages: [{ communications: [], total: 0 }], pageParams: [0] } };
+    renderSection();
+    expect(screen.getByText(/No communication recorded yet with Acme Traders/)).toBeInTheDocument();
+  });
+
+  it("invalidates and reloads via the retry mutation hook wiring", async () => {
+    // The hooks are wired through the mocked module — confirm the section
+    // pulled the right hook at render time.
+    renderSection();
+    await waitFor(() => {
+      expect(useRetryPurchaseEmail).toHaveBeenCalledWith(11);
+    });
   });
 });

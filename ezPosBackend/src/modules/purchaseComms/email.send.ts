@@ -261,6 +261,8 @@ export interface EmailDraft {
   message: string;
   attachmentFilename: string;
   itemCount: number;
+  /** Shown to the user before resending (master §5.4 revision confirmation). */
+  purchaseRevision: number;
 }
 
 /** GET .../communications/email-draft — the compose flow's starting point. */
@@ -301,6 +303,7 @@ export async function getEmailDraft(
     message: content.message,
     attachmentFilename: `${ctx.purchase.purchaseOrderNumber}.pdf`,
     itemCount: ctx.itemCount,
+    purchaseRevision: ctx.purchase.purchaseRevision,
   };
 }
 
