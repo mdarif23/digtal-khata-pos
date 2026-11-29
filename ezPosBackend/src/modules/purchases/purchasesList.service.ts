@@ -40,6 +40,13 @@ export interface PurchaseListItem {
     | "rejected"
     | "changes_requested"
     | "partially_accepted";
+  // UX follow-up: the latest communication (any channel) so the list can
+  // show a sent indicator without opening the drawer. Null = nothing sent.
+  lastCommunication: {
+    channel: "whatsapp" | "email" | "pdf_download" | "print";
+    status: string;
+    at: string;
+  } | null;
   fullyCancelled: boolean;
 
   totalItems: number;
@@ -216,6 +223,9 @@ export async function listPurchases(
       p.payment_status,
       p.supplier_response_status,
       p.notes,
+      last_comm.channel AS last_comm_channel,
+      last_comm.status AS last_comm_status,
+      last_comm.created_at AS last_comm_at,
       p.created_at,
       p.updated_at,
       lc.status AS landed_cost_doc_status,
@@ -250,8 +260,19 @@ export async function listPurchases(
       WHERE pri.business_id = ${businessId}
       GROUP BY pri.purchase_item_id
     ) ret ON ret.purchase_item_id = pi.id
+    -- UX follow-up: latest communication per purchase. LATERAL keeps this
+    -- a 1-row-per-purchase probe on the (purchase_id, created_at) index —
+    -- it cannot fan out the purchase_items aggregates.
+    LEFT JOIN LATERAL (
+      SELECT pc.channel, pc.status, pc.created_at
+      FROM purchase_communications pc
+      WHERE pc.purchase_id = p.id AND pc.business_id = ${businessId}
+      ORDER BY pc.created_at DESC, pc.id DESC
+      LIMIT 1
+    ) last_comm ON true
     ${baseWhere}
-    GROUP BY p.id, s.name, s.phone, lc.status, lc.pending_allocation_amount
+    GROUP BY p.id, s.name, s.phone, lc.status, lc.pending_allocation_amount,
+             last_comm.channel, last_comm.status, last_comm.created_at
     ${having}
     ${orderBy}
     ${limitOffset}
@@ -354,6 +375,14 @@ function mapListRow(row: Record<string, unknown>): PurchaseListItem {
     receivingStatus: row.receiving_status as PurchaseListItem["receivingStatus"],
     returnStatus: (row.return_status as PurchaseListItem["returnStatus"]) ?? null,
     supplierResponseStatus: (row.supplier_response_status as PurchaseListItem["supplierResponseStatus"]) ?? "awaiting_response",
+    lastCommunication:
+      row.last_comm_channel != null
+        ? {
+            channel: row.last_comm_channel as NonNullable<PurchaseListItem["lastCommunication"]>["channel"],
+            status: String(row.last_comm_status),
+            at: String(row.last_comm_at),
+          }
+        : null,
     fullyCancelled: Boolean(row.fully_cancelled),
 
     totalItems: Number(row.total_items),

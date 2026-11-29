@@ -205,6 +205,20 @@ export function PurchaseDetailsDrawer({
               )}
             </div>
 
+            {/* ---- Communication (Phase P2: WhatsApp Click-to-Chat + history) ---- */}
+            <CommunicationSection
+              purchaseId={purchase.id}
+              supplierName={purchase.supplierName}
+            />
+
+            {/* ---- Supplier response (Phase P5) — SEPARATE from communication
+                 and from the receiving status: bookkeeping only. ---- */}
+            <SupplierResponseSection
+              purchaseId={purchase.id}
+              currentStatus={purchase.supplierResponseStatus}
+              supplierResponseAt={purchase.supplierResponseAt}
+              hasSupplier={purchase.supplierId !== null}
+            />
             {/* ---- Authoritative cost summary (same block as creation) ---- */}
             <section>
               <h3 className="mb-2 text-sm font-semibold">Cost summary</h3>
@@ -327,20 +341,6 @@ export function PurchaseDetailsDrawer({
               </div>
             </section>
 
-            {/* ---- Communication (Phase P2: WhatsApp Click-to-Chat + history) ---- */}
-            <CommunicationSection
-              purchaseId={purchase.id}
-              supplierName={purchase.supplierName}
-            />
-
-            {/* ---- Supplier response (Phase P5) — SEPARATE from communication
-                 and from the receiving status: bookkeeping only. ---- */}
-            <SupplierResponseSection
-              purchaseId={purchase.id}
-              currentStatus={purchase.supplierResponseStatus}
-              supplierResponseAt={purchase.supplierResponseAt}
-              hasSupplier={purchase.supplierId !== null}
-            />
 
             {/* ---- Landed-cost accounting panel ---- */}
             <section>

@@ -172,6 +172,12 @@ export interface PurchaseListItem {
   receivingStatus: "ordered" | "partially_received" | "received";
   returnStatus: "Returned" | "Partially returned" | null;
   supplierResponseStatus: SupplierResponseStatus;
+  /** UX follow-up: latest communication (any channel); null = nothing sent. */
+  lastCommunication: {
+    channel: "whatsapp" | "email" | "pdf_download" | "print";
+    status: string;
+    at: string;
+  } | null;
   fullyCancelled: boolean;
 
   totalItems: number;

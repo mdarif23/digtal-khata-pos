@@ -6,10 +6,15 @@ import {
   ArrowRight,
   ArrowUpRight,
   ClipboardList,
+  FileDown,
   FilterX,
+  Mail,
+  MessageCircle,
   PackageCheck,
   Plus,
+  Printer,
   Search,
+  Send,
   Wallet,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -28,6 +33,7 @@ import {
 } from "../utils/purchaseListFilters";
 import { usePurchaseList } from "../hooks/usePurchaseList";
 import { StatusBadge, type StatusTone } from "@/components/common/StatusBadge";
+import { COMMUNICATION_STATUS_LABELS } from "../components/communication/CommunicationSection";
 import {
   SUPPLIER_RESPONSE_LABELS,
   SUPPLIER_RESPONSE_TONE_CLASS,
@@ -722,6 +728,40 @@ const PurchaseOrderRow = memo(function PurchaseOrderRow({
         <p className="mt-0.5 text-xs text-muted-foreground">
           Updated {formatDate(purchase.updatedAt)}
         </p>
+        {/* UX follow-up: sent indicator — the state owners hunt for ("which
+            POs have I not sent yet?") without opening the drawer. */}
+        {purchase.lastCommunication ? (
+          <p
+            className="mt-1 flex items-center gap-1 text-xs text-muted-foreground"
+            data-testid={`purchase-sent-${purchase.id}`}
+          >
+            {purchase.lastCommunication.channel === "whatsapp" && (
+              <MessageCircle className="h-3 w-3" />
+            )}
+            {purchase.lastCommunication.channel === "email" && (
+              <Mail className="h-3 w-3" />
+            )}
+            {purchase.lastCommunication.channel === "pdf_download" && (
+              <FileDown className="h-3 w-3" />
+            )}
+            {purchase.lastCommunication.channel === "print" && (
+              <Printer className="h-3 w-3" />
+            )}
+            <span>
+              {COMMUNICATION_STATUS_LABELS[purchase.lastCommunication.status] ??
+                purchase.lastCommunication.status}
+            </span>
+          </p>
+        ) : purchase.supplierId !== null &&
+          purchase.receivingStatus !== "received" &&
+          !purchase.fullyCancelled ? (
+          <p
+            className="mt-1 flex items-center gap-1 text-xs text-muted-foreground"
+            data-testid={`purchase-not-sent-${purchase.id}`}
+          >
+            Not sent
+          </p>
+        ) : null}
       </td>
       <td className="px-4 py-4">
         <span className="font-medium">
@@ -795,6 +835,23 @@ const PurchaseOrderRow = memo(function PurchaseOrderRow({
       </td>
       <td className="px-5 py-4">
         <div className="flex justify-end gap-2">
+          {/* UX follow-up: the discoverable entry to sending — opens the
+              details drawer, whose top section is Communication. Sendable =
+              has supplier, not fully received, not fully cancelled (the
+              backend's own send guards). */}
+          {purchase.supplierId !== null &&
+            purchase.receivingStatus !== "received" &&
+            !purchase.fullyCancelled && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => onOpenDetails(purchase.id)}
+                data-testid={`purchase-send-quick-${purchase.id}`}
+              >
+                <Send /> Send
+              </Button>
+            )}
           {purchase.receivingStatus !== "received" && (
             <Button
               nativeButton={false}

@@ -34,7 +34,7 @@ const CHANNEL_LABELS: Record<
   print: { label: "Print", icon: Printer },
 };
 
-const STATUS_LABELS: Record<string, string> = {
+export const COMMUNICATION_STATUS_LABELS: Record<string, string> = {
   prepared: "Prepared",
   opened: "WhatsApp opened",
   confirmed: "Confirmed sent",
@@ -107,7 +107,7 @@ function CommunicationRow({
           <span
             className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${statusToneClass(item.status)}`}
           >
-            {STATUS_LABELS[item.status] ?? item.status}
+            {COMMUNICATION_STATUS_LABELS[item.status] ?? item.status}
           </span>
           {item.purchaseRevision > 1 && (
             <span className="text-xs text-muted-foreground">
