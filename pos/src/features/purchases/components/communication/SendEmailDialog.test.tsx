@@ -6,10 +6,13 @@ import { SendEmailDialog } from "./SendEmailDialog";
 
 vi.mock("../../purchaseComms.api", () => ({
   getEmailDraftApi: vi.fn(),
+  savePoTemplateApi: vi.fn(),
+  resetPoTemplateApi: vi.fn(),
 }));
-import { getEmailDraftApi } from "../../purchaseComms.api";
+import { getEmailDraftApi, savePoTemplateApi } from "../../purchaseComms.api";
 
 const mockedDraft = vi.mocked(getEmailDraftApi);
+const mockedSaveTemplate = vi.mocked(savePoTemplateApi);
 
 const draft = {
   canSend: true,
@@ -22,6 +25,7 @@ const draft = {
   attachmentFilename: "PO-2026-000011.pdf",
   itemCount: 2,
   purchaseRevision: 1,
+  usesCustomTemplate: false,
 };
 
 // The dialog uses the send mutation hook (real TanStack Query over the
@@ -160,6 +164,17 @@ describe("SendEmailDialog", () => {
       await screen.findByText(/no supplier to email/),
     ).toBeInTheDocument();
     expect(screen.getByTestId("po-email-send")).toBeDisabled();
+  });
+
+  it("saves the composed email as the business default", async () => {
+    mockedDraft.mockResolvedValue(draft);
+    mockedSaveTemplate.mockResolvedValue(undefined);
+    renderDialog();
+    await screen.findByTestId("po-email-to");
+    await userEvent.click(screen.getByTestId("po-email-save-default"));
+    await waitFor(() => {
+      expect(mockedSaveTemplate).toHaveBeenCalledWith("email", draft.message);
+    });
   });
 
   it("shows the revision being sent when past revision 1", async () => {

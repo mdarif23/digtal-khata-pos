@@ -15,7 +15,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { Mail, Send, TriangleAlert } from "lucide-react";
 import { getEmailDraftApi } from "../../purchaseComms.api.js";
-import { useSendPurchaseEmail } from "../../hooks/usePurchaseCommunications.js";
+import {
+  useResetPoTemplate,
+  useSavePoTemplate,
+  useSendPurchaseEmail,
+} from "../../hooks/usePurchaseCommunications.js";
 
 interface SendEmailDialogProps {
   purchaseId: number;
@@ -50,6 +54,8 @@ export function SendEmailDialog({
   });
   const draft = draftQuery.data ?? null;
   const send = useSendPurchaseEmail(purchaseId);
+  const saveTemplate = useSavePoTemplate();
+  const resetPoTemplate = useResetPoTemplate();
 
   const [to, setTo] = useState("");
   const [subject, setSubject] = useState("");
@@ -205,6 +211,25 @@ export function SendEmailDialog({
                 className="font-mono text-xs"
                 data-testid="po-email-message"
               />
+              <p className="text-xs text-muted-foreground">
+                Variables: {"{{supplier_name}} {{po_number}} {{business_name}} {{total_amount}} {{item_count}} {{expected_delivery}}"}
+              </p>
+              {draft.usesCustomTemplate && (
+                <p className="text-xs text-muted-foreground">
+                  Custom default in use ·{" "}
+                  <button
+                    type="button"
+                    className="underline underline-offset-2 hover:text-foreground"
+                    onClick={() => resetPoTemplate.mutate("email")}
+                    disabled={resetPoTemplate.isPending}
+                    data-testid="po-email-reset-default"
+                  >
+                    {resetPoTemplate.isPending
+                      ? "Resetting…"
+                      : "Reset to built-in"}
+                  </button>
+                </p>
+              )}
             </div>
 
             {duplicateWarning && (
@@ -231,6 +256,34 @@ export function SendEmailDialog({
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!message.trim() || saveTemplate.isPending}
+            onClick={() =>
+              saveTemplate.mutate(
+                { channel: "email", body: message },
+                {
+                  onSuccess: () =>
+                    toast.add({
+                      type: "success",
+                      title: "Default message saved",
+                      description:
+                        "This business's PO emails will prefill with it from now on.",
+                    }),
+                  onError: () =>
+                    toast.add({
+                      type: "error",
+                      title: "Could not save the default",
+                      description: "Please try again.",
+                    }),
+                },
+              )
+            }
+            data-testid="po-email-save-default"
+          >
+            {saveTemplate.isPending ? "Saving…" : "Save as default"}
           </Button>
           <Button
             type="button"

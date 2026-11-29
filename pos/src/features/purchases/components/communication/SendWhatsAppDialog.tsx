@@ -18,6 +18,8 @@ import {
   useConfirmWhatsAppSent,
   useMarkWhatsAppOpened,
   usePrepareWhatsApp,
+  useResetPoTemplate,
+  useSavePoTemplate,
 } from "../../hooks/usePurchaseCommunications.js";
 
 interface SendWhatsAppDialogProps {
@@ -58,6 +60,8 @@ export function SendWhatsAppDialog({
   const prepare = usePrepareWhatsApp(purchaseId);
   const markOpened = useMarkWhatsAppOpened(purchaseId);
   const confirmSent = useConfirmWhatsAppSent(purchaseId);
+  const saveTemplate = useSavePoTemplate();
+  const resetPoTemplate = useResetPoTemplate();
 
   const [editedMessage, setEditedMessage] = useState<string | null>(null);
   const [useWhatsAppNumber, setUseWhatsAppNumber] = useState<boolean | undefined>(
@@ -233,6 +237,25 @@ export function SendWhatsAppDialog({
                 className="font-mono text-xs"
                 disabled={prepared !== null}
               />
+              <p className="text-xs text-muted-foreground">
+                Variables: {"{{supplier_name}} {{po_number}} {{business_name}} {{total_amount}} {{item_count}} {{expected_delivery}}"}
+              </p>
+              {draft.usesCustomTemplate && !prepared && (
+                <p className="text-xs text-muted-foreground">
+                  Custom default in use ·{" "}
+                  <button
+                    type="button"
+                    className="underline underline-offset-2 hover:text-foreground"
+                    onClick={() => resetPoTemplate.mutate("whatsapp")}
+                    disabled={resetPoTemplate.isPending}
+                    data-testid="whatsapp-reset-default"
+                  >
+                    {resetPoTemplate.isPending
+                      ? "Resetting…"
+                      : "Reset to built-in"}
+                  </button>
+                </p>
+              )}
             </div>
           </div>
         )}
@@ -243,6 +266,34 @@ export function SendWhatsAppDialog({
               <Button type="button" variant="outline" onClick={() => void handleCopy()}>
                 {copied ? <Check /> : <Copy />}
                 {copied ? "Copied" : "Copy message"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!message.trim() || saveTemplate.isPending}
+                onClick={() =>
+                  saveTemplate.mutate(
+                    { channel: "whatsapp", body: message },
+                    {
+                      onSuccess: () =>
+                        toast.add({
+                          type: "success",
+                          title: "Default message saved",
+                          description:
+                            "This business's PO messages will prefill with it from now on.",
+                        }),
+                      onError: () =>
+                        toast.add({
+                          type: "error",
+                          title: "Could not save the default",
+                          description: "Please try again.",
+                        }),
+                    },
+                  )
+                }
+                data-testid="whatsapp-save-default"
+              >
+                {saveTemplate.isPending ? "Saving…" : "Save as default"}
               </Button>
               <Button
                 type="button"

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  buildWhatsAppDraftMessage,
   buildWhatsAppUrl,
   normalizeWhatsAppNumber,
 } from "./whatsapp.service.js";
@@ -48,36 +47,3 @@ describe("buildWhatsAppUrl", () => {
   });
 });
 
-describe("buildWhatsAppDraftMessage", () => {
-  const base = {
-    businessName: "Acme Traders",
-    supplierName: "Rahim & Sons",
-    purchaseOrderNumber: "PO-2026-000042",
-    totalAmount: "12266.17",
-    currency: "BDT",
-    itemCount: 3,
-    expectedDeliveryDate: "2026-12-01",
-  };
-
-  it("follows the master-prompt template with the verified PO data", () => {
-    const message = buildWhatsAppDraftMessage(base);
-    assert.match(message, /Hello Rahim & Sons,/);
-    assert.match(message, /Purchase Order: PO-2026-000042/);
-    assert.match(message, /Business: Acme Traders/);
-    assert.match(message, new RegExp(`Total Amount: ৳${(12266.17).toLocaleString("en-BD", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`));
-    assert.match(message, /Items: 3/);
-    assert.match(message, new RegExp(`Expected Delivery: ${(new Date("2026-12-01")).toLocaleDateString("en-GB", { dateStyle: "medium" })}`));
-    assert.match(message, /Please review the purchase order and confirm availability/);
-    assert.match(message, /Thank you,\nAcme Traders/);
-  });
-
-  it("falls back gracefully without a supplier or expected date", () => {
-    const message = buildWhatsAppDraftMessage({
-      ...base,
-      supplierName: null,
-      expectedDeliveryDate: null,
-    });
-    assert.match(message, /^Hello,/);
-    assert.match(message, /Expected Delivery: Not specified/);
-  });
-});

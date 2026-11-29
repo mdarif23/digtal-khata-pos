@@ -6,7 +6,9 @@ import {
   markWhatsAppOpenedApi,
   prepareWhatsAppApi,
   recordSupplierResponseApi,
+  resetPoTemplateApi,
   retryPurchaseEmailApi,
+  savePoTemplateApi,
   sendPurchaseEmailApi,
   type PreparedWhatsAppCommunication,
   type RecordedSupplierResponse,
@@ -143,6 +145,35 @@ export function useRecordSupplierResponse(purchaseId: number) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["purchases"] });
     },
+  });
+}
+
+// ---- Phase P5 follow-up: default PO message ---------------------------------
+
+function useInvalidatePoDrafts() {
+  const queryClient = useQueryClient();
+  return () => {
+    void queryClient.invalidateQueries({ queryKey: ["purchases", "whatsapp-draft"] });
+    void queryClient.invalidateQueries({ queryKey: ["purchases", "email-draft"] });
+  };
+}
+
+/** Saves the edited text as the business's default for the channel. */
+export function useSavePoTemplate() {
+  const invalidate = useInvalidatePoDrafts();
+  return useMutation({
+    mutationFn: (input: { channel: "whatsapp" | "email"; body: string }) =>
+      savePoTemplateApi(input.channel, input.body),
+    onSuccess: () => invalidate(),
+  });
+}
+
+/** Removes the business default — the Bangla built-in takes over. */
+export function useResetPoTemplate() {
+  const invalidate = useInvalidatePoDrafts();
+  return useMutation({
+    mutationFn: (channel: "whatsapp" | "email") => resetPoTemplateApi(channel),
+    onSuccess: () => invalidate(),
   });
 }
 

@@ -13,6 +13,7 @@ import {
   NotFoundError,
 } from "../../utils/handleError.js";
 import { formatDocumentDate, formatMoney } from "./docFormat.js";
+import { resolvePoMessage } from "./poTemplates.js";
 import type { PrepareWhatsAppInput } from "./communication.schema.js";
 
 /**
@@ -61,40 +62,6 @@ export function buildWhatsAppUrl(
   message: string,
 ): string {
   return `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
-}
-
-/** The default Click-to-Chat message (master prompt §4.3 template). */
-export function buildWhatsAppDraftMessage(input: {
-  businessName: string;
-  supplierName: string | null;
-  purchaseOrderNumber: string;
-  totalAmount: number | string;
-  currency: string | null;
-  itemCount: number;
-  expectedDeliveryDate: string | Date | null;
-}): string {
-  const supplierGreeting = input.supplierName
-    ? `Hello ${input.supplierName},`
-    : "Hello,";
-  const expectedDelivery = input.expectedDeliveryDate
-    ? formatDocumentDate(input.expectedDeliveryDate)
-    : "Not specified";
-  return [
-    supplierGreeting,
-    "",
-    "Please find our purchase order details.",
-    "",
-    `Purchase Order: ${input.purchaseOrderNumber}`,
-    `Business: ${input.businessName}`,
-    `Total Amount: ${formatMoney(input.totalAmount, input.currency)}`,
-    `Items: ${input.itemCount}`,
-    `Expected Delivery: ${expectedDelivery}`,
-    "",
-    "Please review the purchase order and confirm availability and expected delivery.",
-    "",
-    "Thank you,",
-    input.businessName,
-  ].join("\n");
 }
 
 /** Shared send-guard data for one purchase. */
@@ -218,6 +185,8 @@ export interface WhatsAppDraft {
   expectedDeliveryDate: string | null;
   /** Shown to the user before resending (master §5.4 revision confirmation). */
   purchaseRevision: number;
+  /** True when the business's saved template produced this message. */
+  usesCustomTemplate: boolean;
 }
 
 /**
@@ -275,6 +244,16 @@ export async function getWhatsAppDraft(
       "No usable WhatsApp/phone number on file for this supplier. Add one on the supplier record first.";
   }
 
+  const { message: resolvedMessage, usesCustomTemplate: usesCustom } =
+    await resolvePoMessage(businessId, "whatsapp", {
+      supplier_name: ctx.supplier?.name ?? "",
+      po_number: ctx.purchase.purchaseOrderNumber,
+      business_name: business?.name ?? "",
+      total_amount: formatMoney(ctx.purchase.totalAmount, business?.currency ?? null),
+      item_count: ctx.itemCount,
+      expected_delivery: formatDocumentDate(ctx.purchase.expectedDeliveryDate),
+    });
+
   return {
     canSend: reason === null,
     reason,
@@ -283,19 +262,12 @@ export async function getWhatsAppDraft(
     recipientPhone: recipient.phone,
     recipientSource: recipient.source,
     alternativePhone: recipient.alternative,
-    message: buildWhatsAppDraftMessage({
-      businessName: business?.name ?? "",
-      supplierName: ctx.supplier?.name ?? null,
-      purchaseOrderNumber: ctx.purchase.purchaseOrderNumber,
-      totalAmount: ctx.purchase.totalAmount,
-      currency: business?.currency ?? null,
-      itemCount: ctx.itemCount,
-      expectedDeliveryDate: ctx.purchase.expectedDeliveryDate,
-    }),
+    message: resolvedMessage,
     itemCount: ctx.itemCount,
     totalAmount: ctx.purchase.totalAmount,
     expectedDeliveryDate: ctx.purchase.expectedDeliveryDate,
     purchaseRevision: ctx.purchase.purchaseRevision,
+    usesCustomTemplate: usesCustom,
   };
 }
 

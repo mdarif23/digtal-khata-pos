@@ -61,3 +61,18 @@ export const supplierResponseListSchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
   offset: z.coerce.number().int().min(0).max(100_000).default(0),
 });
+
+// ---- Phase P5 follow-up: the business's default PO message ------------------
+// Stored in comm_templates under the `purchase_order` key (Bangla-first
+// built-ins live in poTemplates.ts). Save/reset from the compose dialogs,
+// gated like the other send actions.
+
+export const poTemplateSchema = z.object({
+  channel: z.enum(["whatsapp", "email"]),
+  body: z.string().trim().min(1, "Message is required.").max(8000),
+});
+export type PoTemplateInput = z.infer<typeof poTemplateSchema>;
+
+export const poTemplateChannelParamSchema = z.object({
+  channel: z.enum(["whatsapp", "email"]),
+});

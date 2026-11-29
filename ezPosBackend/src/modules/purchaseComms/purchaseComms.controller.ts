@@ -10,10 +10,16 @@ import {
   communicationsListSchema,
   prepareWhatsAppSchema,
   retryPurchaseEmailSchema,
+  poTemplateChannelParamSchema,
+  poTemplateSchema,
   sendPurchaseEmailSchema,
   supplierResponseListSchema,
   supplierResponseSchema,
 } from "./communication.schema.js";
+import {
+  resetPoTemplate,
+  savePoTemplate,
+} from "./poTemplates.js";
 import * as supplierResponseService from "./supplierResponse.service.js";
 
 /**
@@ -334,5 +340,43 @@ export async function listSupplierResponses(req: Request, res: Response) {
     res.status(200).json({ success: true, data: result });
   } catch (err) {
     return sendSafeError(res, err, "Unable to load the supplier response history.");
+  }
+}
+// ---- Phase P5 follow-up: the business's default PO message ------------------
+// Same storage as the Comms settings page (comm_templates, key
+// `purchase_order`) but gated by purchases.communicate so the staff who
+// send POs can save their own default right from the compose dialog.
+
+export async function savePurchaseMessageTemplate(req: Request, res: Response) {
+  try {
+    const parsed = poTemplateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid default message.",
+        errors: parsed.error.flatten(),
+      });
+    }
+    await savePoTemplate(getBusinessId(req), parsed.data.channel, parsed.data.body);
+    res.status(200).json({ success: true, data: { usesCustomTemplate: true } });
+  } catch (err) {
+    return sendSafeError(res, err, "Unable to save the default message.");
+  }
+}
+
+export async function resetPurchaseMessageTemplate(req: Request, res: Response) {
+  try {
+    const parsed = poTemplateChannelParamSchema.safeParse(req.params);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid channel.",
+        errors: parsed.error.flatten(),
+      });
+    }
+    await resetPoTemplate(getBusinessId(req), parsed.data.channel);
+    res.status(200).json({ success: true, data: { usesCustomTemplate: false } });
+  } catch (err) {
+    return sendSafeError(res, err, "Unable to reset the default message.");
   }
 }

@@ -26,6 +26,8 @@ vi.mock("../../hooks/usePurchaseCommunications", () => {
     usePrepareWhatsApp: vi.fn(unusedMutation),
     useMarkWhatsAppOpened: vi.fn(unusedMutation),
     useSendPurchaseEmail: vi.fn(unusedMutation),
+    useSavePoTemplate: vi.fn(unusedMutation),
+    useResetPoTemplate: vi.fn(unusedMutation),
   };
 });
 

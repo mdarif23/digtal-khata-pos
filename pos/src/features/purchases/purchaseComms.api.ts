@@ -62,6 +62,8 @@ export interface WhatsAppDraft {
   expectedDeliveryDate: string | null;
   /** Shown before resending (revision confirmation). */
   purchaseRevision: number;
+  /** True when the business's saved default message produced this draft. */
+  usesCustomTemplate: boolean;
 }
 
 export interface PreparedWhatsAppCommunication {
@@ -156,6 +158,8 @@ export interface EmailDraft {
   itemCount: number;
   /** Shown before resending (revision confirmation). */
   purchaseRevision: number;
+  /** True when the business's saved default message produced this draft. */
+  usesCustomTemplate: boolean;
 }
 
 export interface SentPurchaseEmail {
@@ -238,6 +242,21 @@ export async function recordSupplierResponseApi(
     input,
   );
   return data.data as RecordedSupplierResponse;
+}
+
+// ---- Phase P5 follow-up: the business's default PO message ------------------
+// Bangla-first built-ins live on the server; a business-saved template
+// (comm_templates key `purchase_order`, one per channel) overrides them.
+
+export async function savePoTemplateApi(
+  channel: "whatsapp" | "email",
+  body: string,
+): Promise<void> {
+  await axios.put("/purchases/communication-templates", { channel, body });
+}
+
+export async function resetPoTemplateApi(channel: "whatsapp" | "email"): Promise<void> {
+  await axios.delete(`/purchases/communication-templates/${channel}`);
 }
 
 export async function getSupplierResponsesApi(

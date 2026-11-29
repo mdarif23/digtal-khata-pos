@@ -9,18 +9,24 @@ vi.mock("../../purchaseComms.api", () => ({
   prepareWhatsAppApi: vi.fn(),
   markWhatsAppOpenedApi: vi.fn(),
   confirmWhatsAppSentApi: vi.fn(),
+  savePoTemplateApi: vi.fn(),
+  resetPoTemplateApi: vi.fn(),
 }));
 import {
   confirmWhatsAppSentApi,
   getWhatsAppDraftApi,
   markWhatsAppOpenedApi,
   prepareWhatsAppApi,
+  resetPoTemplateApi,
+  savePoTemplateApi,
 } from "../../purchaseComms.api";
 
 const mockedDraft = vi.mocked(getWhatsAppDraftApi);
 const mockedPrepare = vi.mocked(prepareWhatsAppApi);
 const mockedMarkOpened = vi.mocked(markWhatsAppOpenedApi);
 const mockedConfirm = vi.mocked(confirmWhatsAppSentApi);
+const mockedSaveTemplate = vi.mocked(savePoTemplateApi);
+const mockedResetTemplate = vi.mocked(resetPoTemplateApi);
 
 const draft = {
   canSend: true,
@@ -35,6 +41,7 @@ const draft = {
   totalAmount: 1080,
   expectedDeliveryDate: null,
   purchaseRevision: 1,
+  usesCustomTemplate: false,
 };
 
 function renderDialog(open = true) {
@@ -128,6 +135,22 @@ describe("SendWhatsAppDialog", () => {
         message: draft.message,
         useWhatsAppNumber: false,
       });
+    });
+  });
+
+  it("saves the edited message as the business default and shows the reset affordance", async () => {
+    mockedDraft.mockResolvedValue({ ...draft, usesCustomTemplate: true });
+    mockedSaveTemplate.mockResolvedValue(undefined);
+    mockedResetTemplate.mockResolvedValue(undefined);
+    renderDialog();
+    await screen.findByText(/Purchase Order: PO-2026-000011/);
+    await userEvent.click(screen.getByTestId("whatsapp-save-default"));
+    await waitFor(() => {
+      expect(mockedSaveTemplate).toHaveBeenCalledWith("whatsapp", draft.message);
+    });
+    await userEvent.click(screen.getByTestId("whatsapp-reset-default"));
+    await waitFor(() => {
+      expect(mockedResetTemplate).toHaveBeenCalledWith("whatsapp");
     });
   });
 

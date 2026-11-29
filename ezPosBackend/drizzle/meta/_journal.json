@@ -720,6 +720,13 @@
 			"when": 1795964146822,
 			"tag": "0102_purchase_communicate_permission",
 			"breakpoints": true
+		},
+		{
+			"idx": 103,
+			"version": "7",
+			"when": 1795971053713,
+			"tag": "0103_po_message_template_key",
+			"breakpoints": true
 		}
 	]
 }

@@ -147,8 +147,11 @@ describe("purchase order email integration", { skip: !runIntegration }, () => {
     const draft = body.data;
     assert.equal(draft.canSend, true);
     assert.equal(draft.to, supplierEmail);
-    assert.match(draft.subject, new RegExp(`Purchase Order ${poNumber}`));
-    assert.match(draft.message, new RegExp(`purchase order ${poNumber}`));
+    // Bangla-first built-in (owner decision).
+    assert.match(draft.subject, new RegExp(`ক্রয়াদেশ ${poNumber}`));
+    assert.match(draft.message, new RegExp(`ক্রয়াদেশ ${poNumber} সংযুক্ত করা হলো`));
+    assert.match(draft.message, /PDF সংযুক্ত আছে/);
+    assert.equal(draft.usesCustomTemplate, false);
     assert.equal(draft.attachmentFilename, `${poNumber}.pdf`);
     assert.equal(draft.purchaseRevision, 1);
   });
@@ -353,6 +356,46 @@ describe("purchase order email integration", { skip: !runIntegration }, () => {
         [owner.businessId],
       );
     }
+  });
+
+  it("uses the business's saved default email body and resets to the built-in", async () => {
+    const customBody = "Dear {{supplier_name}}, attached PO {{po_number}}. Please confirm.";
+    const save = await fetch(`${baseUrl}/api/purchases/communication-templates`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${owner.token}`,
+        "X-Business-Id": String(owner.businessId),
+      },
+      body: JSON.stringify({ channel: "email", body: customBody }),
+    });
+    assert.equal(save.status, 200, await save.text());
+
+    const draft = await getJson(
+      baseUrl,
+      owner,
+      `/api/purchases/${purchaseId}/communications/email-draft`,
+    );
+    assert.equal(draft.body.data.usesCustomTemplate, true);
+    assert.match(draft.body.data.message, new RegExp(`attached PO ${poNumber}`));
+    // The subject stays the Bangla-first built-in (no custom subject key).
+    assert.match(draft.body.data.subject, /ক্রয়াদেশ/);
+
+    const reset = await fetch(`${baseUrl}/api/purchases/communication-templates/email`, {
+      method: "DELETE",
+      headers: {
+        Authorization: `Bearer ${owner.token}`,
+        "X-Business-Id": String(owner.businessId),
+      },
+    });
+    assert.equal(reset.status, 200);
+    const draft2 = await getJson(
+      baseUrl,
+      owner,
+      `/api/purchases/${purchaseId}/communications/email-draft`,
+    );
+    assert.equal(draft2.body.data.usesCustomTemplate, false);
+    assert.match(draft2.body.data.message, /PDF সংযুক্ত আছে/);
   });
 
   it("blocks cross-business access with 404", async () => {

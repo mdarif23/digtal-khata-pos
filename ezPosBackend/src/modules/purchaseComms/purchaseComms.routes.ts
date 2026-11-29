@@ -202,4 +202,30 @@ router.get(
     return purchaseCommsController.listSupplierResponses(req, res);
   },
 );
+
+// ---- Phase P5 follow-up: the business's default PO message ------------------
+// Business-level (not purchase-scoped): one template per channel, stored in
+// comm_templates under the `purchase_order` key. Same gate as the send
+// actions so the people who send POs can maintain their own default.
+
+router.put(
+  "/api/purchases/communication-templates",
+  ...write,
+  requirePermission("purchases.communicate"),
+  purchaseCommsController.savePurchaseMessageTemplate,
+);
+
+router.delete(
+  "/api/purchases/communication-templates/:channel",
+  ...write,
+  requirePermission("purchases.communicate"),
+  (req, res, next) => {
+    if (!/^(whatsapp|email)$/.test(String(req.params.channel))) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid channel." });
+    }
+    return purchaseCommsController.resetPurchaseMessageTemplate(req, res);
+  },
+);
 export default router;

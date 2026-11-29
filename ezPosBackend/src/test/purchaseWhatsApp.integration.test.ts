@@ -130,8 +130,11 @@ describe("purchase WhatsApp communication integration", { skip: !runIntegration 
     assert.equal(draft.recipientPhone, "8801882000000");
     assert.equal(draft.recipientSource, "whatsapp_number");
     assert.equal(draft.alternativePhone, "8801711000000");
-    assert.match(draft.message, new RegExp(`Purchase Order: ${poNumber}`));
-    assert.match(draft.message, /Hello WA Supplier/);
+    // Bangla-first built-in (owner decision) with the PO variables filled.
+    assert.match(draft.message, /আসসালামু আলাইকুম WA Supplier/);
+    assert.match(draft.message, new RegExp(`ক্রয়াদেশ নম্বর: ${poNumber}`));
+    assert.match(draft.message, /ধন্যবাদ,/);
+    assert.equal(draft.usesCustomTemplate, false);
     assert.equal(draft.purchaseRevision, 1);
   });
 
@@ -349,6 +352,70 @@ describe("purchase WhatsApp communication integration", { skip: !runIntegration 
       { message: "hi" },
     );
     assert.equal(cancelledPrepare.status, 409);
+  });
+
+  it("uses the business's saved default message and resets to the built-in", async () => {
+    const customBody = "প্রিয় {{supplier_name}}, ক্রয়াদেশ {{po_number}} পাঠানো হলো। রুমাল দয়া করে নিশ্চিত করুন।";
+    const save = await fetch(`${baseUrl}/api/purchases/communication-templates`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${owner.token}`,
+        "X-Business-Id": String(owner.businessId),
+      },
+      body: JSON.stringify({ channel: "whatsapp", body: customBody }),
+    });
+    assert.equal(save.status, 200, await save.text());
+
+    const draft = await getJson(
+      baseUrl,
+      owner,
+      `/api/purchases/${purchaseId}/communications/whatsapp-draft`,
+    );
+    assert.equal(draft.body.data.usesCustomTemplate, true);
+    assert.match(draft.body.data.message, new RegExp(`ক্রয়াদেশ ${poNumber} পাঠানো হলো`));
+    assert.match(draft.body.data.message, /প্রিয় WA Supplier/, "variables substituted");
+
+    // The Comms settings endpoint accepts the same key (shared storage).
+    const commsSave = await fetch(`${baseUrl}/api/comms/templates`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${owner.token}`,
+        "X-Business-Id": String(owner.businessId),
+      },
+      body: JSON.stringify({
+        templateKey: "purchase_order",
+        channel: "whatsapp",
+        name: "Purchase order message",
+        body: "কমস সেটিংস থেকে সম্পাদিত {{po_number}}",
+        isActive: true,
+      }),
+    });
+    assert.equal(commsSave.status, 200, await commsSave.text());
+    const draft2 = await getJson(
+      baseUrl,
+      owner,
+      `/api/purchases/${purchaseId}/communications/whatsapp-draft`,
+    );
+    assert.match(draft2.body.data.message, /কমস সেটিংস থেকে সম্পাদিত/);
+
+    // Reset → built-in Bangla returns.
+    const reset = await fetch(`${baseUrl}/api/purchases/communication-templates/whatsapp`, {
+      method: "DELETE",
+      headers: {
+        Authorization: `Bearer ${owner.token}`,
+        "X-Business-Id": String(owner.businessId),
+      },
+    });
+    assert.equal(reset.status, 200);
+    const draft3 = await getJson(
+      baseUrl,
+      owner,
+      `/api/purchases/${purchaseId}/communications/whatsapp-draft`,
+    );
+    assert.equal(draft3.body.data.usesCustomTemplate, false);
+    assert.match(draft3.body.data.message, /আসসালামু আলাইকুম/);
   });
 
   it("paginates the history with limit and offset (latest first)", async () => {

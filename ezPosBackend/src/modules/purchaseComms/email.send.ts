@@ -11,7 +11,8 @@ import {
   ConflictError,
   NotFoundError,
 } from "../../utils/handleError.js";
-import { escapeHtml } from "./docFormat.js";
+import { escapeHtml, formatDocumentDate, formatMoney } from "./docFormat.js";
+import { resolvePoEmailSubject, resolvePoMessage } from "./poTemplates.js";
 import { getPurchaseDocumentPdf } from "./purchaseComms.service.js";
 import {
   getPurchaseSendContext,
@@ -164,33 +165,6 @@ export function setEmailDelivererForTests(fn: EmailDeliverer | null): void {
   deliverer = fn ?? defaultDeliverer;
 }
 
-export function buildPurchaseEmailDraftContent(input: {
-  businessName: string;
-  supplierName: string | null;
-  purchaseOrderNumber: string;
-  itemCount: number;
-  totalAmount: number | string;
-  currency: string | null;
-  expectedDeliveryDate: string | null;
-}): { subject: string; message: string } {
-  const supplierName = input.supplierName ?? "Supplier";
-  return {
-    subject: `Purchase Order ${input.purchaseOrderNumber} - ${input.businessName}`,
-    message: [
-      `Dear ${supplierName},`,
-      "",
-      `Please find attached our purchase order ${input.purchaseOrderNumber}.`,
-      "",
-      "Kindly review the requested products, quantities, and prices. Please confirm availability and the expected delivery date.",
-      "",
-      "If any product is unavailable or any price differs from the agreed price, please contact us before processing the order.",
-      "",
-      "Thank you,",
-      input.businessName,
-    ].join("\n"),
-  };
-}
-
 /** Escaped, paragraph-split HTML body + the plain text fallback. */
 export function buildEmailBodies(message: string): { html: string; text: string } {
   const paragraphs = message
@@ -263,6 +237,8 @@ export interface EmailDraft {
   itemCount: number;
   /** Shown to the user before resending (master §5.4 revision confirmation). */
   purchaseRevision: number;
+  /** True when the business's saved template produced this message. */
+  usesCustomTemplate: boolean;
 }
 
 /** GET .../communications/email-draft — the compose flow's starting point. */
@@ -283,15 +259,20 @@ export async function getEmailDraft(
     reason = "This purchase has no supplier to email.";
   }
 
-  const content = buildPurchaseEmailDraftContent({
-    businessName: business?.name ?? "",
-    supplierName: ctx.supplier?.name ?? null,
-    purchaseOrderNumber: ctx.purchase.purchaseOrderNumber,
-    itemCount: ctx.itemCount,
-    totalAmount: ctx.purchase.totalAmount,
-    currency: business?.currency ?? null,
-    expectedDeliveryDate: ctx.purchase.expectedDeliveryDate,
-  });
+  const variables = {
+    supplier_name: ctx.supplier?.name ?? "",
+    po_number: ctx.purchase.purchaseOrderNumber,
+    business_name: business?.name ?? "",
+    total_amount: formatMoney(ctx.purchase.totalAmount, business?.currency ?? null),
+    item_count: ctx.itemCount,
+    expected_delivery: formatDocumentDate(ctx.purchase.expectedDeliveryDate),
+  };
+  const { message, usesCustomTemplate } = await resolvePoMessage(
+    businessId,
+    "email",
+    variables,
+  );
+  const subject = resolvePoEmailSubject(variables);
 
   return {
     canSend: reason === null,
@@ -299,11 +280,12 @@ export async function getEmailDraft(
     purchaseOrderNumber: ctx.purchase.purchaseOrderNumber,
     supplierName: ctx.supplier?.name ?? null,
     to: ctx.supplier?.id != null ? (ctx.supplier.email ?? null) : null,
-    subject: content.subject,
-    message: content.message,
+    subject,
+    message,
     attachmentFilename: `${ctx.purchase.purchaseOrderNumber}.pdf`,
     itemCount: ctx.itemCount,
     purchaseRevision: ctx.purchase.purchaseRevision,
+    usesCustomTemplate,
   };
 }
 
