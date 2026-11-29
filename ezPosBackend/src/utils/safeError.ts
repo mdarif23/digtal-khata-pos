@@ -43,9 +43,11 @@ export function sendSafeError(
     });
   }
   if (err instanceof ConflictError) {
-    return res
-      .status(409)
-      .json({ success: false, message: err.message });
+    return res.status(409).json({
+      success: false,
+      message: err.message,
+      ...(err.code ? { code: err.code } : {}),
+    });
   }
   console.error(err);
   return res

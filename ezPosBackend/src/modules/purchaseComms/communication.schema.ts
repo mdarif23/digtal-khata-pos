@@ -22,3 +22,19 @@ export const communicationStatusSchema = z.object({
 export const communicationsListSchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
 });
+
+/** POST .../communications/email (Phase P3). The recipient IS the user's
+ * input here (emails are editable — suppliers may hand over another
+ * address), so the format is validated strictly. */
+export const sendPurchaseEmailSchema = z.object({
+  to: z.string().trim().min(1, "Email address is required.").email().max(255),
+  subject: z.string().trim().min(1, "Subject is required.").max(200),
+  message: z.string().trim().min(1, "Message is required.").max(10000),
+  /** Set after the duplicate-send 409 to resend deliberately. */
+  confirmDuplicate: z.boolean().optional(),
+});
+
+export const retryPurchaseEmailSchema = z.object({
+  /** Set after the duplicate-send 409 to retry deliberately. */
+  confirmDuplicate: z.boolean().optional(),
+});

@@ -134,3 +134,64 @@ export async function getPurchaseCommunicationsApi(
   });
   return data.data as { communications: PurchaseCommunication[]; total: number };
 }
+
+// ---- Phase P3: email with PDF attachment ------------------------------------
+// The PDF attached server-side is the SAME document preview/print serve.
+// The recipient IS user-editable here (suppliers may hand over another
+// address), validated by the backend.
+
+export interface EmailDraft {
+  canSend: boolean;
+  reason: string | null;
+  purchaseOrderNumber: string;
+  supplierName: string | null;
+  /** Supplier's stored email — null when the user must type one. */
+  to: string | null;
+  subject: string;
+  message: string;
+  attachmentFilename: string;
+  itemCount: number;
+}
+
+export interface SentPurchaseEmail {
+  id: number;
+  status: "sent" | "failed";
+  to: string;
+  subject: string;
+  provider: string;
+  providerMessageId: string | null;
+  errorMessage: string | null;
+  attachmentFilename: string;
+  /** True when the platform console provider dry-ran the message (dev). */
+  dryRun: boolean;
+}
+
+export async function getEmailDraftApi(purchaseId: number): Promise<EmailDraft> {
+  const { data } = await axios.get(
+    `/purchases/${purchaseId}/communications/email-draft`,
+  );
+  return data.data as EmailDraft;
+}
+
+export async function sendPurchaseEmailApi(
+  purchaseId: number,
+  input: { to: string; subject: string; message: string; confirmDuplicate?: boolean },
+): Promise<SentPurchaseEmail> {
+  const { data } = await axios.post(
+    `/purchases/${purchaseId}/communications/email`,
+    input,
+  );
+  return data.data as SentPurchaseEmail;
+}
+
+export async function retryPurchaseEmailApi(
+  purchaseId: number,
+  communicationId: number,
+  input: { confirmDuplicate?: boolean } = {},
+): Promise<SentPurchaseEmail> {
+  const { data } = await axios.post(
+    `/purchases/${purchaseId}/communications/${communicationId}/retry`,
+    input,
+  );
+  return data.data as SentPurchaseEmail;
+}

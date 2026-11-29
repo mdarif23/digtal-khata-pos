@@ -4,10 +4,13 @@ import { getLocationId } from "../../middleware/location.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import * as purchaseCommsService from "./purchaseComms.service.js";
 import * as whatsappService from "./whatsapp.service.js";
+import * as emailService from "./email.send.js";
 import {
   communicationStatusSchema,
   communicationsListSchema,
   prepareWhatsAppSchema,
+  retryPurchaseEmailSchema,
+  sendPurchaseEmailSchema,
 } from "./communication.schema.js";
 
 /**
@@ -206,5 +209,73 @@ export async function listPurchaseCommunications(req: Request, res: Response) {
       err,
       "Unable to load the communication history.",
     );
+  }
+}
+
+// ---- Phase P3: email with PDF attachment -----------------------------------
+
+export async function getEmailDraft(req: Request, res: Response) {
+  try {
+    const purchaseId = numericGuard(req, res);
+    if (purchaseId === null) return;
+    const draft = await emailService.getEmailDraft(
+      getBusinessId(req),
+      purchaseId,
+    );
+    res.status(200).json({ success: true, data: draft });
+  } catch (err) {
+    return sendSafeError(res, err, "Unable to prepare the email draft.");
+  }
+}
+
+export async function sendPurchaseEmail(req: Request, res: Response) {
+  try {
+    const purchaseId = numericGuard(req, res);
+    if (purchaseId === null) return;
+    const parsed = sendPurchaseEmailSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid email data.",
+        errors: parsed.error.flatten(),
+      });
+    }
+    const result = await emailService.sendPurchaseOrderEmail(
+      getBusinessId(req),
+      purchaseId,
+      getLocationId(req),
+      req.user!.id,
+      parsed.data,
+    );
+    res.status(201).json({ success: true, data: result });
+  } catch (err) {
+    return sendSafeError(res, err, "Unable to send the purchase order email.");
+  }
+}
+
+export async function retryPurchaseEmail(req: Request, res: Response) {
+  try {
+    const purchaseId = numericGuard(req, res);
+    const communicationId = numericCommGuard(req, res);
+    if (purchaseId === null || communicationId === null) return;
+    const parsed = retryPurchaseEmailSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid retry data.",
+        errors: parsed.error.flatten(),
+      });
+    }
+    const result = await emailService.retryFailedPurchaseEmail(
+      getBusinessId(req),
+      purchaseId,
+      communicationId,
+      getLocationId(req),
+      req.user!.id,
+      parsed.data.confirmDuplicate === true,
+    );
+    res.status(201).json({ success: true, data: result });
+  } catch (err) {
+    return sendSafeError(res, err, "Unable to retry the email.");
   }
 }

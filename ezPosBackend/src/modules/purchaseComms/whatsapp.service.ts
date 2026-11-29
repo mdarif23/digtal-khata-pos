@@ -98,7 +98,7 @@ export function buildWhatsAppDraftMessage(input: {
 }
 
 /** Shared send-guard data for one purchase. */
-interface PurchaseSendContext {
+export interface PurchaseSendContext {
   purchase: {
     id: number;
     supplierId: number | null;
@@ -113,13 +113,15 @@ interface PurchaseSendContext {
     name: string;
     phone: string | null;
     whatsappNumber: string | null;
+    /** Used by the email channel (Phase P3) for the draft "to". */
+    email: string | null;
   } | null;
   itemCount: number;
   receivedQuantity: number;
   cancelledQuantity: number;
 }
 
-async function getPurchaseSendContext(
+export async function getPurchaseSendContext(
   businessId: number,
   purchaseId: number,
 ): Promise<PurchaseSendContext> {
@@ -162,6 +164,7 @@ async function getPurchaseSendContext(
         name: suppliers.name,
         phone: suppliers.phone,
         whatsappNumber: suppliers.whatsappNumber,
+        email: suppliers.email,
       })
       .from(suppliers)
       .where(

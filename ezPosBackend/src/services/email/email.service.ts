@@ -18,11 +18,18 @@ export interface EmailMessage {
   subject: string;
   html: string;
   text: string;
+  /**
+   * Base64 attachment for providers that support it (Resend). Optional so
+   * every existing transactional caller stays unchanged.
+   */
+  attachments?: { filename: string; content: string }[];
 }
 
 export interface EmailDeliveryResult {
   ok: boolean;
   provider: string;
+  /** Provider message id when the provider returned one (Resend). */
+  messageId?: string | null;
   error?: string;
 }
 
@@ -46,6 +53,9 @@ async function sendWithResend(message: EmailMessage): Promise<EmailDeliveryResul
         subject: message.subject,
         html: message.html,
         text: message.text,
+        ...(message.attachments?.length
+          ? { attachments: message.attachments }
+          : {}),
       }),
     });
     if (!response.ok) {
@@ -56,7 +66,12 @@ async function sendWithResend(message: EmailMessage): Promise<EmailDeliveryResul
         error: `Resend responded ${response.status}: ${body.slice(0, 300)}`,
       };
     }
-    return { ok: true, provider: "resend" };
+    // Resend answers { data: { id } } — captured so callers can log/track
+    // the provider message id.
+    const payload = (await response.json().catch(() => null)) as {
+      data?: { id?: string };
+    } | null;
+    return { ok: true, provider: "resend", messageId: payload?.data?.id ?? null };
   } catch (err) {
     return {
       ok: false,
@@ -75,10 +90,11 @@ function sendWithConsole(message: EmailMessage): EmailDeliveryResult {
       `To: ${message.to}`,
       `Subject: ${message.subject}`,
       `Text: ${message.text}`,
+      `Attachments: ${message.attachments?.length ?? 0}`,
       "-------------------------------------------",
     ].join("\n"),
   );
-  return { ok: true, provider: "console" };
+  return { ok: true, provider: "console", messageId: null };
 }
 
 export async function sendEmail(

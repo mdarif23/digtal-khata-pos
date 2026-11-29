@@ -4,7 +4,10 @@ import {
   getPurchaseCommunicationsApi,
   markWhatsAppOpenedApi,
   prepareWhatsAppApi,
+  retryPurchaseEmailApi,
+  sendPurchaseEmailApi,
   type PreparedWhatsAppCommunication,
+  type SentPurchaseEmail,
 } from "../purchaseComms.api.js";
 
 /** Query keys for the purchase communication history (Phase P2). */
@@ -66,4 +69,32 @@ export function useConfirmWhatsAppSent(purchaseId: number) {
   });
 }
 
-export type { PreparedWhatsAppCommunication };
+/**
+ * Sends the PO email with the PDF attached and records the provider's
+ * actual result. Errors (including the DUPLICATE_SEND 409) surface to the
+ * caller — the dialog keeps the composed email so nothing is lost.
+ */
+export function useSendPurchaseEmail(purchaseId: number) {
+  const invalidate = useInvalidateCommunications();
+  return useMutation({
+    mutationFn: (input: {
+      to: string;
+      subject: string;
+      message: string;
+      confirmDuplicate?: boolean;
+    }) => sendPurchaseEmailApi(purchaseId, input),
+    onSuccess: () => invalidate(purchaseId),
+  });
+}
+
+/** Retries a FAILED email as a NEW history record (each attempt separate). */
+export function useRetryPurchaseEmail(purchaseId: number) {
+  const invalidate = useInvalidateCommunications();
+  return useMutation({
+    mutationFn: (communicationId: number) =>
+      retryPurchaseEmailApi(purchaseId, communicationId),
+    onSuccess: () => invalidate(purchaseId),
+  });
+}
+
+export type { PreparedWhatsAppCommunication, SentPurchaseEmail };

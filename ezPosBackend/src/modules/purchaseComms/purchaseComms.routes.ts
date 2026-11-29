@@ -6,7 +6,7 @@ import {
 } from "../../middleware/business.js";
 import { requireLocationAccess } from "../../middleware/location.js";
 import { requirePermission } from "../../middleware/permissions.js";
-import { commsSendRateLimit, purchasePdfRateLimit } from "../../middleware/rateLimit.js";
+import { commsSendRateLimit, purchaseEmailRateLimit, purchasePdfRateLimit } from "../../middleware/rateLimit.js";
 import * as purchaseCommsController from "./purchaseComms.controller.js";
 
 const router = express.Router();
@@ -125,6 +125,52 @@ router.get(
       return next("route");
     }
     return purchaseCommsController.listPurchaseCommunications(req, res);
+  },
+);
+
+// ---- Phase P3: email with PDF attachment -----------------------------------
+// Sender resolution: the business's comms `resend` provider row (its own
+// verified domain) → platform EMAIL_PROVIDER fallback (console = loud dry
+// run in dev). The PDF attached is the SAME document preview/print serve.
+
+// Draft: subject/message template + supplier email + guards.
+router.get(
+  "/api/purchases/:id/communications/email-draft",
+  ...read,
+  requirePermission("purchases.view"),
+  (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) {
+      return next("route");
+    }
+    return purchaseCommsController.getEmailDraft(req, res);
+  },
+);
+
+// Send + record the provider's actual result (sent|failed, never "delivered").
+router.post(
+  "/api/purchases/:id/communications/email",
+  ...write,
+  purchaseEmailRateLimit,
+  requirePermission("purchases.communicate"),
+  (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) {
+      return next("route");
+    }
+    return purchaseCommsController.sendPurchaseEmail(req, res);
+  },
+);
+
+// Retry a FAILED email as a NEW record (each attempt is separate history).
+router.post(
+  "/api/purchases/:id/communications/:commId/retry",
+  ...write,
+  purchaseEmailRateLimit,
+  requirePermission("purchases.communicate"),
+  (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id)) || !/^\d+$/.test(String(req.params.commId))) {
+      return next("route");
+    }
+    return purchaseCommsController.retryPurchaseEmail(req, res);
   },
 );
 
