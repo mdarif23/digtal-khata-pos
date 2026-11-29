@@ -3,6 +3,12 @@ import { getBusinessId } from "../../middleware/business.js";
 import { getLocationId } from "../../middleware/location.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import * as purchaseCommsService from "./purchaseComms.service.js";
+import * as whatsappService from "./whatsapp.service.js";
+import {
+  communicationStatusSchema,
+  communicationsListSchema,
+  prepareWhatsAppSchema,
+} from "./communication.schema.js";
 
 /**
  * Purchase order document endpoints (Phase P1). Both are READ-ONLY
@@ -65,6 +71,140 @@ export async function getPurchaseDocumentPdf(req: Request, res: Response) {
       res,
       err,
       "Unable to generate the purchase order PDF.",
+    );
+  }
+}
+
+/** Numeric guard for the communication record id path segment. */
+function numericCommGuard(req: Request, res: Response): number | null {
+  const communicationId = Number(req.params.commId);
+  if (!Number.isInteger(communicationId) || communicationId <= 0) {
+    res
+      .status(400)
+      .json({ success: false, message: "Invalid communication id." });
+    return null;
+  }
+  return communicationId;
+}
+
+export async function getWhatsAppDraft(req: Request, res: Response) {
+  try {
+    const purchaseId = numericGuard(req, res);
+    if (purchaseId === null) return;
+    const draft = await whatsappService.getWhatsAppDraft(
+      getBusinessId(req),
+      purchaseId,
+    );
+    res.status(200).json({ success: true, data: draft });
+  } catch (err) {
+    return sendSafeError(
+      res,
+      err,
+      "Unable to prepare the WhatsApp message.",
+    );
+  }
+}
+
+export async function prepareWhatsApp(req: Request, res: Response) {
+  try {
+    const purchaseId = numericGuard(req, res);
+    if (purchaseId === null) return;
+    const parsed = prepareWhatsAppSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid WhatsApp message.",
+        errors: parsed.error.flatten(),
+      });
+    }
+    const prepared = await whatsappService.prepareWhatsAppCommunication(
+      getBusinessId(req),
+      purchaseId,
+      req.user!.id,
+      parsed.data,
+    );
+    res.status(201).json({ success: true, data: prepared });
+  } catch (err) {
+    return sendSafeError(
+      res,
+      err,
+      "Unable to record the WhatsApp communication.",
+    );
+  }
+}
+
+export async function markCommunicationOpened(req: Request, res: Response) {
+  try {
+    const purchaseId = numericGuard(req, res);
+    const communicationId = numericCommGuard(req, res);
+    if (purchaseId === null || communicationId === null) return;
+    const parsed = communicationStatusSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid communication status.",
+        errors: parsed.error.flatten(),
+      });
+    }
+    const updated = await whatsappService.markWhatsAppOpened(
+      getBusinessId(req),
+      purchaseId,
+      communicationId,
+    );
+    res.status(200).json({ success: true, data: updated });
+  } catch (err) {
+    return sendSafeError(
+      res,
+      err,
+      "Unable to update the communication.",
+    );
+  }
+}
+
+export async function confirmCommunicationSent(req: Request, res: Response) {
+  try {
+    const purchaseId = numericGuard(req, res);
+    const communicationId = numericCommGuard(req, res);
+    if (purchaseId === null || communicationId === null) return;
+    const confirmed = await whatsappService.confirmWhatsAppSent(
+      getBusinessId(req),
+      purchaseId,
+      communicationId,
+      req.user!.id,
+    );
+    res.status(200).json({ success: true, data: confirmed });
+  } catch (err) {
+    return sendSafeError(
+      res,
+      err,
+      "Unable to confirm the communication.",
+    );
+  }
+}
+
+export async function listPurchaseCommunications(req: Request, res: Response) {
+  try {
+    const purchaseId = numericGuard(req, res);
+    if (purchaseId === null) return;
+    const parsed = communicationsListSchema.safeParse(req.query);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid query parameters.",
+        errors: parsed.error.flatten(),
+      });
+    }
+    const result = await whatsappService.listCommunications(
+      getBusinessId(req),
+      purchaseId,
+      parsed.data.limit,
+    );
+    res.status(200).json({ success: true, data: result });
+  } catch (err) {
+    return sendSafeError(
+      res,
+      err,
+      "Unable to load the communication history.",
     );
   }
 }

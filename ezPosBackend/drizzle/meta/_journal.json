@@ -713,6 +713,13 @@
 			"when": 1795962103407,
 			"tag": "0101_purchase_order_communication",
 			"breakpoints": true
+		},
+		{
+			"idx": 102,
+			"version": "7",
+			"when": 1795964146822,
+			"tag": "0102_purchase_communicate_permission",
+			"breakpoints": true
 		}
 	]
 }

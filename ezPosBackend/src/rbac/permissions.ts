@@ -72,6 +72,9 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { key: "purchases.return", module: "purchases", description: "Create and manage purchase returns" },
   { key: "purchases.price_check", module: "purchases", description: "Record, edit and delete market price check observations" },
   { key: "purchases.manage_price_alerts", module: "purchases", description: "Configure price increase alert thresholds" },
+  // Purchase Order Communication (migration 0102): supplier-facing sends +
+  // communication evidence. Read-only document access stays purchases.view.
+  { key: "purchases.communicate", module: "purchases", description: "Send purchase orders to suppliers (WhatsApp, email) and record the communication history" },
   // Landed Cost Management (Part J)
   { key: "landed_cost.view", module: "landed_cost", description: "View landed-cost documents and allocations" },
   { key: "landed_cost.create", module: "landed_cost", description: "Create landed-cost documents" },
@@ -289,6 +292,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<
     "purchases.create",
     "purchases.edit",
     "purchases.receive",
+    "purchases.communicate",
     "landed_cost.view",
     "landed_cost.calculate",
     "purchases.return",

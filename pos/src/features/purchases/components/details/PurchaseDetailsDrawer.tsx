@@ -15,6 +15,7 @@ import { formatCurrency, formatDate } from "@/features/reports/utils/reportUtils
 import { formatQty } from "../../utils/uom";
 import { useLandedCostDocument } from "@/features/landed-cost/hooks/useLandedCost";
 import { PurchaseDocumentDialog } from "./PurchaseDocumentDialog";
+import { CommunicationSection } from "../communication/CommunicationSection";
 import { PurchaseCostSummary } from "../purchases/PurchaseCostSummary";
 import {
   usePurchaseDetail,
@@ -324,6 +325,12 @@ export function PurchaseDetailsDrawer({
                 </table>
               </div>
             </section>
+
+            {/* ---- Communication (Phase P2: WhatsApp Click-to-Chat + history) ---- */}
+            <CommunicationSection
+              purchaseId={purchase.id}
+              supplierName={purchase.supplierName}
+            />
 
             {/* ---- Landed-cost accounting panel ---- */}
             <section>
