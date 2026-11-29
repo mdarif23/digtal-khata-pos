@@ -257,21 +257,25 @@ export function PurchaseDetailsDrawer({
               <h3 className="mb-2 text-sm font-semibold">
                 Items ({items.length})
               </h3>
-              <div className="overflow-hidden rounded-lg border">
+              {/* overflow-x-auto (not hidden): the Line total column must
+                  never be clipped when long names + non-wrapping amounts
+                  exceed the drawer width — it wraps by column shrink and
+                  scrolls only as a last resort. */}
+              <div className="overflow-x-auto rounded-lg border">
                 <table className="w-full text-sm">
                   <thead className="bg-muted/40 text-xs uppercase text-muted-foreground">
                     <tr>
-                      <th className="px-3 py-2 text-left font-medium">Item</th>
-                      <th className="px-3 py-2 text-right font-medium">
+                      <th className="px-2 py-2 text-left font-medium">Item</th>
+                      <th className="whitespace-nowrap px-2 py-2 text-right font-medium">
                         Ordered
                       </th>
-                      <th className="px-3 py-2 text-right font-medium">
+                      <th className="whitespace-nowrap px-2 py-2 text-right font-medium">
                         Received
                       </th>
-                      <th className="px-3 py-2 text-right font-medium">
+                      <th className="whitespace-nowrap px-2 py-2 text-right font-medium">
                         Unit cost
                       </th>
-                      <th className="px-3 py-2 text-right font-medium">
+                      <th className="whitespace-nowrap px-2 py-2 text-right font-medium">
                         Line total
                       </th>
                     </tr>
@@ -283,15 +287,15 @@ export function PurchaseDetailsDrawer({
                       const baseUnitName = item.productUnit ?? "units";
                       return (
                         <tr key={item.id} className="border-t">
-                          <td className="px-3 py-2">
+                          <td className="break-words px-2 py-2">
                             <p className="font-medium">{item.productName}</p>
                             {item.variantSku && (
-                              <p className="text-xs text-muted-foreground">
+                              <p className="break-words text-xs text-muted-foreground">
                                 {item.variantSku}
                               </p>
                             )}
                           </td>
-                          <td className="px-3 py-2 text-right">
+                          <td className="whitespace-nowrap px-2 py-2 text-right">
                             {enteredLine ? (
                               <>
                                 <span data-testid="entered-order">
@@ -305,10 +309,10 @@ export function PurchaseDetailsDrawer({
                               formatQty(item.quantity)
                             )}
                           </td>
-                          <td className="px-3 py-2 text-right">
+                          <td className="whitespace-nowrap px-2 py-2 text-right">
                             {formatQty(item.receivedQuantity)}
                           </td>
-                          <td className="px-3 py-2 text-right">
+                          <td className="whitespace-nowrap px-2 py-2 text-right">
                             {enteredLine ? (
                               <>
                                 <span data-testid="entered-unit-price">
@@ -326,7 +330,7 @@ export function PurchaseDetailsDrawer({
                               formatCurrency(item.unitCost)
                             )}
                           </td>
-                          <td className="px-3 py-2 text-right font-medium">
+                          <td className="whitespace-nowrap px-2 py-2 text-right font-medium">
                             {formatCurrency(
                               item.quantity * item.unitCost -
                                 item.discount +
