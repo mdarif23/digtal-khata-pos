@@ -71,6 +71,8 @@ export function PosHotkeyManager() {
             return "print-receipt";
           case "F8":
             return "barcode-focus";
+          case "F9":
+            return "customer-request";
           case "?":
             return "shortcuts-help";
           default:

@@ -236,6 +236,10 @@ export const DEFAULT_TEMPLATES: Record<string, string> = {
     "Dear {{customerName}}, a friendly reminder: your invoice {{invoiceNumber}} has ৳{{due}} outstanding. Please pay at your convenience.",
   payment_received:
     "Payment received: ৳{{amount}} for invoice {{invoiceNumber}}. Thank you!",
+  // Demand Tracker (phase 4): sent transactionally when a requested
+  // product is received into stock and the customer asked to be told.
+  product_arrived:
+    "Good news! The product you asked for — {{productName}} — is now in stock. Visit us to pick it up.",
   custom: "{{body}}",
 };
 

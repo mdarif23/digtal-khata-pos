@@ -12,6 +12,7 @@ import { runLoyaltyExpirySweep } from "../services/loyalty.js";
 import { runStoreCreditExpirySweep } from "../services/storeCredit.js";
 import { runQuotationExpirySweep } from "../modules/quotations/quotations.service.js";
 import { runCommsRetrySweep, runDueReminderSweep } from "../services/comms.js";
+import { runDemandStaleSweep } from "../modules/demandTracker/demandNotifications.js";
 
 /**
  * In-process scheduler: sweeps subscription lifecycle jobs on a fixed
@@ -45,6 +46,7 @@ export function startScheduler(): void {
       runQuotationExpirySweep(),
       runDueReminderSweep(),
       runCommsRetrySweep(),
+      runDemandStaleSweep(),
     ])
       .then(([sub, commerce, integrations, deliveries, expenses, backups, warranty]) => {
         const total =

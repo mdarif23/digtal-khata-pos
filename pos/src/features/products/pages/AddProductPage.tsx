@@ -42,14 +42,40 @@ import { getProductForEditApi,
   attachProductImageIfAny,
 } from "../product.api.js";
 import { getErrorMessage } from "@/utils/getErrorMessage.js";
+import { toast } from "@/components/ui/toast.js";
+import { linkDemandProductApi } from "@/features/demand-tracker/api/demand.api.js";
 
 const ProductStockForm = () => {
   const { id: productId } = useParams();
   const isEditing = productId !== undefined;
   const navigate = useNavigate();
   const location = useLocation();
+  // Demand Tracker (Phase 3): "Add to catalog" from a demand lands here
+  // with the requested product's known fields prefilled. Applied as the
+  // form's INITIAL defaults so the dirty guard treats it as pristine, and
+  // the created product is linked back to the demand after success.
+  const demandPrefill = (
+    location.state as {
+      demandPrefill?: {
+        demandId: number;
+        name?: string;
+        categoryId?: number | null;
+        brandId?: number | null;
+        modelSpec?: string | null;
+      };
+    } | null
+  )?.demandPrefill ?? null;
+  const initialDefaults = demandPrefill
+    ? {
+        ...defaultValues,
+        name: demandPrefill.name?.slice(0, 100) ?? "",
+        categoryId: demandPrefill.categoryId ?? null,
+        brandId: demandPrefill.brandId ?? null,
+        description: demandPrefill.modelSpec?.slice(0, 120) ?? "",
+      }
+    : defaultValues;
   const form = useForm<ProductTypeInput, unknown, ProductTypeOutput>({
-    defaultValues,
+    defaultValues: initialDefaults,
     resolver: zodResolver(productSchema),
     mode: "onBlur",
   });
@@ -190,6 +216,22 @@ const ProductStockForm = () => {
           ?.productId ?? null;
       if (newProductId !== null && data.imageFile) {
         await attachProductImageIfAny(newProductId, data.imageFile);
+      }
+      // Demand Tracker bridge: link the fresh product back to the demand
+      // that asked for it. Non-fatal — the drawer's Link dialog can always
+      // link manually.
+      if (newProductId !== null && demandPrefill) {
+        try {
+          await linkDemandProductApi(demandPrefill.demandId, newProductId);
+          toast.add({
+            type: "success",
+            title: "Linked to demand",
+            description:
+              "This product is now linked to the customer demand that requested it.",
+          });
+        } catch {
+          // Keep the product-creation success intact if the link fails.
+        }
       }
       form.reset(defaultValues);
     } catch (error: unknown) {

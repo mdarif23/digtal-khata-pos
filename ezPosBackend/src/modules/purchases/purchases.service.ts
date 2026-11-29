@@ -26,6 +26,7 @@ import {
   NotFoundError,
 } from "../../utils/handleError.js";
 import type { CreatePurchaseInput } from "./schemas/purchase.schema.js";
+import type { DbTransaction } from "./purchase.types.js";
 import {
   calculatePurchaseFinancials,
 } from "./purchaseFinancials.service.js";
@@ -37,6 +38,7 @@ import { normalizeReceiveItemsToBase } from "./receive/receive.uom.js";
 import { resolveUomContext, convertEnteredLine } from "../uom/uom.service.js";
 import { checkPriceIncreasesInTx } from "../procurement/priceAlerts.service.js";
 import { applyReceiveDeltaInTx, lockDocumentForPurchaseInTx } from "../landed-cost/landed-cost.lifecycle.js";
+import { updateDemandsOnPurchaseReceive } from "../demandTracker/demandReceiveHook.js";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
 import { locations } from "../../db/schema/locations.js";
 import {
@@ -88,7 +90,22 @@ export async function createPurchase(
   businessId: number,
   data: CreatePurchaseInput,
 ) {
-  return db.transaction(async (tx) => {
+  return db.transaction(async (tx) => createPurchaseInTx(tx, businessId, data));
+}
+
+/**
+ * Transaction-scoped core of createPurchase — same logic, but callable from
+ * another module's transaction so multi-step documents land atomically
+ * (demand tracker: the duplicate-PO claim on product_demands and the PO
+ * itself must commit together; the reorder module keeps using the
+ * self-transactional wrapper).
+ */
+export async function createPurchaseInTx(
+  tx: DbTransaction,
+  businessId: number,
+  data: CreatePurchaseInput,
+) {
+  {
     const {
       supplierId,
       items,
@@ -274,7 +291,7 @@ export async function createPurchase(
       id: newPurchase.id,
       purchaseOrderNumber: newPurchase.purchaseOrderNumber,
     };
-  });
+  }
 }
 // Landed-cost status for the purchases list indicator. Only applicable
 // states are surfaced: draft/posted docs with unallocated capitalizable
@@ -1017,6 +1034,19 @@ export async function createReceivePurchase(
       paymentStatus,
       businessId,
       purchaseId,
+    );
+
+    // Demand tracker bridge: a purchase created from a demand flips the
+    // demand's workflow status with the real stock arrival (no-op unless a
+    // demand links this purchase). Same transaction — availability is
+    // never asserted ahead of the stock write above.
+    await updateDemandsOnPurchaseReceive(
+      tx,
+      businessId,
+      purchaseId,
+      newStatus,
+      actorUserId ?? null,
+      purchase.purchaseOrderNumber,
     );
 
     // =========================================================

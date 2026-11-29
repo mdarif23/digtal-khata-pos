@@ -21,6 +21,7 @@ import {
 } from "../schemas/cart.schema.js";
 import { useHotkeyAction } from "../hotkeys/hotkeyBus";
 import { PosHotkeyManager } from "../hotkeys/PosHotkeyManager";
+import { QuickRequestToolbarButton } from "@/features/demand-tracker/components/QuickRequestToolbarButton.js";
 import { usePrintReceipt } from "../hooks/usePrintReceipt";
 import { CfdManageDialog } from "../cfd/CfdManageDialog";
 import { SalespersonSelect } from "../components/pos/SalespersonSelect";
@@ -414,6 +415,9 @@ function Pos() {
             </div>
             <div className="hidden h-5 w-px bg-border sm:block" />
             <div className="flex items-center gap-2">
+              {/* Demand Tracker Phase 1: record what customers ask for when
+                  the shop doesn't have it — F9, never blocks checkout. */}
+              <QuickRequestToolbarButton />
               <RegisterDialog />
               <SalespersonSelect
                 value={salespersonUserId}

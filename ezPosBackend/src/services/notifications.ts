@@ -31,6 +31,7 @@ export type NotificationKind =
   | "price_increase"
   | "budget_alert"
   | "store_credit_expired"
+  | "product_demand"
   | "system"
   | "backup"
   | "restore";

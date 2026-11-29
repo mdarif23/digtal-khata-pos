@@ -231,6 +231,13 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { key: "warranty.config.manage", module: "warranty", description: "Manage product and variant warranty configuration" },
   { key: "audit.view", module: "audit", description: "View the business audit log (search, filters, event detail)" },
   { key: "audit.export", module: "audit", description: "Export the business audit log to CSV" },
+  { key: "demand.view", module: "demand", description: "View the demand tracker: list, dashboard and demand details" },
+  { key: "demand.request.create", module: "demand", description: "Record a customer product request (POS quick request)" },
+  { key: "demand.manage", module: "demand", description: "Manage demands: edit, merge duplicates, link products, status transitions (review/approve/reject/dismiss)" },
+  { key: "demand.purchase.manage", module: "demand", description: "Create purchase orders from approved demands" },
+  { key: "demand.notify.manage", module: "demand", description: "Notify interested customers when a requested product arrives" },
+  { key: "demand.analytics.view", module: "demand", description: "View demand analytics incl. demand-to-sales profitability" },
+  { key: "demand.settings.manage", module: "demand", description: "Configure demand thresholds and notification preferences" },
 ];
 
 export const ALL_PERMISSION_KEYS: string[] = PERMISSION_CATALOG.map((p) => p.key);
@@ -369,6 +376,14 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<
     // Phase 1: managers are the audit audience (view + export).
     "audit.view",
     "audit.export",
+    // Demand tracker: managers run the program end to end.
+    "demand.view",
+    "demand.request.create",
+    "demand.manage",
+    "demand.purchase.manage",
+    "demand.notify.manage",
+    "demand.analytics.view",
+    "demand.settings.manage",
   ],
 
   cashier: [
@@ -393,6 +408,10 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<
     // Warranty: cashiers see warranty info and can register claims.
     "warranty.view",
     "warranty.claim.create",
+    // Demand tracker: cashiers record requests at the register and see
+    // what has been requested.
+    "demand.view",
+    "demand.request.create",
   ],
 
   accountant: [
@@ -450,6 +469,10 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<
     "warranty.view",
     "warranty.supplier.view",
     "warranty.reports.view",
+    // Demand tracker: accountant sees requests and demand analytics
+    // (profit exposure follows the financial-report audience).
+    "demand.view",
+    "demand.analytics.view",
   ],
 };
 

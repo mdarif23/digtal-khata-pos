@@ -13,6 +13,7 @@ export type PosHotkeyAction =
   | "retrieve-held"
   | "discount"
   | "customer"
+  | "customer-request"
   | "payment"
   | "print-receipt"
   | "shortcuts-help";
@@ -121,6 +122,14 @@ export const SHORTCUT_GROUPS: {
         labelKey: "pos:hotkeys.selectCustomer",
         description: "Focus the customer selector",
         descriptionKey: "pos:hotkeys.selectCustomerDesc",
+      },
+      {
+        keys: ["F9"],
+        action: "customer-request",
+        label: "Customer requested product",
+        labelKey: "pos:hotkeys.customerRequest",
+        description: "Record a product a customer asked for (out of stock)",
+        descriptionKey: "pos:hotkeys.customerRequestDesc",
       },
       {
         keys: ["F2"],

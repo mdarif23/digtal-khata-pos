@@ -109,6 +109,8 @@ export const saleItems = pgTable(
   },
   (table) => [
     index("sale_items_business_id_idx").on(table.businessId),
+    // Demand analytics/conversion reads sale_items by variant (phase 6, migration 0100).
+    index("sale_items_business_variant_idx").on(table.businessId, table.variantId),
     unique("sale_items_id_business_uq").on(table.id, table.businessId),
     foreignKey({
       columns: [table.saleId, table.businessId],
