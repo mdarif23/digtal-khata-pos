@@ -212,7 +212,7 @@ export function SendEmailDialog({
                 data-testid="po-email-message"
               />
               <p className="text-xs text-muted-foreground">
-                Variables: {"{{supplier_name}} {{po_number}} {{business_name}} {{total_amount}} {{item_count}} {{expected_delivery}}"}
+                Variables: {"{{items_list}} {{supplier_name}} {{po_number}} {{business_name}} {{total_amount}} {{item_count}} {{expected_delivery}}"}
               </p>
               {draft.usesCustomTemplate && (
                 <p className="text-xs text-muted-foreground">

@@ -13,7 +13,7 @@ import {
   NotFoundError,
 } from "../../utils/handleError.js";
 import { formatDocumentDate, formatMoney } from "./docFormat.js";
-import { resolvePoMessage } from "./poTemplates.js";
+import { getPoItemsListBlock, resolvePoMessage } from "./poTemplates.js";
 import type { PrepareWhatsAppInput } from "./communication.schema.js";
 
 /**
@@ -250,6 +250,7 @@ export async function getWhatsAppDraft(
       po_number: ctx.purchase.purchaseOrderNumber,
       business_name: business?.name ?? "",
       total_amount: formatMoney(ctx.purchase.totalAmount, business?.currency ?? null),
+      items_list: await getPoItemsListBlock(businessId, purchaseId),
       item_count: ctx.itemCount,
       expected_delivery: formatDocumentDate(ctx.purchase.expectedDeliveryDate),
     });

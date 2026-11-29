@@ -12,7 +12,11 @@ import {
   NotFoundError,
 } from "../../utils/handleError.js";
 import { escapeHtml, formatDocumentDate, formatMoney } from "./docFormat.js";
-import { resolvePoEmailSubject, resolvePoMessage } from "./poTemplates.js";
+import {
+  getPoItemsListBlock,
+  resolvePoEmailSubject,
+  resolvePoMessage,
+} from "./poTemplates.js";
 import { getPurchaseDocumentPdf } from "./purchaseComms.service.js";
 import {
   getPurchaseSendContext,
@@ -264,6 +268,7 @@ export async function getEmailDraft(
     po_number: ctx.purchase.purchaseOrderNumber,
     business_name: business?.name ?? "",
     total_amount: formatMoney(ctx.purchase.totalAmount, business?.currency ?? null),
+    items_list: await getPoItemsListBlock(businessId, purchaseId),
     item_count: ctx.itemCount,
     expected_delivery: formatDocumentDate(ctx.purchase.expectedDeliveryDate),
   };

@@ -133,6 +133,8 @@ describe("purchase WhatsApp communication integration", { skip: !runIntegration 
     // Bangla-first built-in (owner decision) with the PO variables filled.
     assert.match(draft.message, /আসসালামু আলাইকুম WA Supplier/);
     assert.match(draft.message, new RegExp(`ক্রয়াদেশ নম্বর: ${poNumber}`));
+    assert.match(draft.message, /পণ্য তালিকা:/);
+    assert.match(draft.message, / × /, "per-line breakdown present");
     assert.match(draft.message, /ধন্যবাদ,/);
     assert.equal(draft.usesCustomTemplate, false);
     assert.equal(draft.purchaseRevision, 1);

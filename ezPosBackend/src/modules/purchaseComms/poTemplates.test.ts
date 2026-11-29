@@ -38,8 +38,10 @@ describe("built-in Bangla templates", () => {
     po_number: "PO-2026-000042",
     business_name: "একমি ট্রেডার্স",
     total_amount: "৳12,266.17",
-    item_count: 3,
+    item_count: 2,
     expected_delivery: "1 Dec 2026",
+    items_list:
+      "1. Rod (ROD-1) — 60 Pcs × ৳100.00 = ৳6,000.00\n2. Cement — 10 Bag × ৳500.00 = ৳5,000.00",
   };
 
   it("WhatsApp body renders every variable with Bangla labels", () => {
@@ -47,7 +49,9 @@ describe("built-in Bangla templates", () => {
     assert.match(out, /আসসালামু আলাইকুম রহিম এন্ড সন্স,/);
     assert.match(out, /ক্রয়াদেশ নম্বর: PO-2026-000042/);
     assert.match(out, /সর্বমোট: ৳12,266\.17/);
-    assert.match(out, /পণ্য: 3 আইটেম/);
+    assert.match(out, /পণ্য তালিকা:/);
+    assert.match(out, /1\. Rod \(ROD-1\)/);
+    assert.match(out, /সর্বমোট: ৳12,266\.17 \(2 আইটেম\)/);
     assert.match(out, /ধন্যবাদ,\nএকমি ট্রেডার্স/);
     assert.ok(!out.includes("{{"), "no unsubstituted variables remain");
   });
@@ -57,6 +61,8 @@ describe("built-in Bangla templates", () => {
     assert.match(out, /প্রিয় রহিম এন্ড সন্স,/);
     assert.match(out, /PDF সংযুক্ত আছে/);
     assert.match(out, /PO-2026-000042/);
+    assert.match(out, /পণ্য তালিকা:/);
+    assert.match(out, /2\. Cement/);
     assert.ok(!out.includes("{{"));
   });
 
@@ -70,6 +76,7 @@ describe("built-in Bangla templates", () => {
       "business_name",
       "expected_delivery",
       "item_count",
+      "items_list",
       "po_number",
       "supplier_name",
       "total_amount",
