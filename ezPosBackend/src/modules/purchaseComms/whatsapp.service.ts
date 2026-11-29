@@ -509,6 +509,9 @@ export async function listCommunications(
   limit: number,
   offset: number,
 ): Promise<{ communications: PurchaseCommunicationRow[]; total: number }> {
+  // Uniform 404 for a foreign purchase — the scoped query alone would
+  // silently return an empty list for another business's purchase.
+  await getPurchaseSendContext(businessId, purchaseId);
   const [communications, [countRow]] = await Promise.all([
     db
       .select({

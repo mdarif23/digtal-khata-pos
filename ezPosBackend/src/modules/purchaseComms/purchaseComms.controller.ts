@@ -11,7 +11,10 @@ import {
   prepareWhatsAppSchema,
   retryPurchaseEmailSchema,
   sendPurchaseEmailSchema,
+  supplierResponseListSchema,
+  supplierResponseSchema,
 } from "./communication.schema.js";
+import * as supplierResponseService from "./supplierResponse.service.js";
 
 /**
  * Purchase order document endpoints (Phase P1). Both are READ-ONLY
@@ -278,5 +281,58 @@ export async function retryPurchaseEmail(req: Request, res: Response) {
     res.status(201).json({ success: true, data: result });
   } catch (err) {
     return sendSafeError(res, err, "Unable to retry the email.");
+  }
+}
+// ---- Phase P5: manual supplier response ------------------------------------
+// A response is a SEPARATE status concept from the purchase lifecycle:
+// recording one writes ONLY the response history + current-status columns.
+// Supplier acceptance never marks goods received; a rejection never alters
+// the purchase. Gated purchases.edit (same gravity as outstanding-res).
+
+export async function recordSupplierResponse(req: Request, res: Response) {
+  try {
+    const purchaseId = numericGuard(req, res);
+    if (purchaseId === null) return;
+    const parsed = supplierResponseSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid supplier response.",
+        errors: parsed.error.flatten(),
+      });
+    }
+    const result = await supplierResponseService.recordSupplierResponse(
+      getBusinessId(req),
+      purchaseId,
+      req.user!.id,
+      parsed.data,
+    );
+    res.status(201).json({ success: true, data: result });
+  } catch (err) {
+    return sendSafeError(res, err, "Unable to record the supplier response.");
+  }
+}
+
+export async function listSupplierResponses(req: Request, res: Response) {
+  try {
+    const purchaseId = numericGuard(req, res);
+    if (purchaseId === null) return;
+    const parsed = supplierResponseListSchema.safeParse(req.query);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid query parameters.",
+        errors: parsed.error.flatten(),
+      });
+    }
+    const result = await supplierResponseService.listSupplierResponses(
+      getBusinessId(req),
+      purchaseId,
+      parsed.data.limit,
+      parsed.data.offset,
+    );
+    res.status(200).json({ success: true, data: result });
+  } catch (err) {
+    return sendSafeError(res, err, "Unable to load the supplier response history.");
   }
 }

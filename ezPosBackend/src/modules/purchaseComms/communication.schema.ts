@@ -39,3 +39,25 @@ export const retryPurchaseEmailSchema = z.object({
   /** Set after the duplicate-send 409 to retry deliberately. */
   confirmDuplicate: z.boolean().optional(),
 });
+
+// ---- Phase P5: manual supplier response ------------------------------------
+// 'awaiting_response' is the default absence of a response and is never a
+// history row. Recording a response never touches receiving/stock/payments.
+
+export const supplierResponseSchema = z.object({
+  responseStatus: z.enum([
+    "accepted",
+    "rejected",
+    "changes_requested",
+    "partially_accepted",
+  ]),
+  notes: z.string().trim().max(2000).optional(),
+  /** The user-entered date/time the supplier actually responded. */
+  respondedAt: z.coerce.date().optional(),
+});
+export type SupplierResponseInput = z.infer<typeof supplierResponseSchema>;
+
+export const supplierResponseListSchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  offset: z.coerce.number().int().min(0).max(100_000).default(0),
+});

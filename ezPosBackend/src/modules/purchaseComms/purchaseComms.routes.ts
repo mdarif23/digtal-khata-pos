@@ -174,4 +174,32 @@ router.post(
   },
 );
 
+// ---- Phase P5: manual supplier response ------------------------------------
+// Response updates reuse purchases.edit (same gravity as the
+// outstanding-resolution decisions); the history is readable with
+// purchases.view. The lifecycle status of the purchase is NEVER touched.
+
+router.post(
+  "/api/purchases/:id/supplier-response",
+  ...write,
+  requirePermission("purchases.edit"),
+  (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) {
+      return next("route");
+    }
+    return purchaseCommsController.recordSupplierResponse(req, res);
+  },
+);
+
+router.get(
+  "/api/purchases/:id/supplier-responses",
+  ...read,
+  requirePermission("purchases.view"),
+  (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) {
+      return next("route");
+    }
+    return purchaseCommsController.listSupplierResponses(req, res);
+  },
+);
 export default router;

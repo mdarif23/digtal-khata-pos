@@ -1,12 +1,15 @@
-import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   confirmWhatsAppSentApi,
   getPurchaseCommunicationsApi,
+  getSupplierResponsesApi,
   markWhatsAppOpenedApi,
   prepareWhatsAppApi,
+  recordSupplierResponseApi,
   retryPurchaseEmailApi,
   sendPurchaseEmailApi,
   type PreparedWhatsAppCommunication,
+  type RecordedSupplierResponse,
   type SentPurchaseEmail,
 } from "../purchaseComms.api.js";
 
@@ -112,4 +115,35 @@ export function useRetryPurchaseEmail(purchaseId: number) {
   });
 }
 
-export type { PreparedWhatsAppCommunication, SentPurchaseEmail };
+// ---- Phase P5: manual supplier response -------------------------------------
+
+/** Bounded response history (latest first); responses are rare — no pager. */
+export function useSupplierResponses(purchaseId: number | null) {
+  return useQuery({
+    queryKey: ["purchases", "supplier-responses", purchaseId ?? 0],
+    queryFn: () => getSupplierResponsesApi(purchaseId!),
+    enabled: purchaseId !== null,
+    staleTime: 15_000,
+  });
+}
+
+/**
+ * Records a supplier response and refreshes the purchase detail (current
+ * status), the response history and the list badges. Never touches
+ * receiving — the backend guarantees it.
+ */
+export function useRecordSupplierResponse(purchaseId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      responseStatus: "accepted" | "rejected" | "changes_requested" | "partially_accepted";
+      notes?: string;
+      respondedAt?: string;
+    }) => recordSupplierResponseApi(purchaseId, input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["purchases"] });
+    },
+  });
+}
+
+export type { PreparedWhatsAppCommunication, SentPurchaseEmail, RecordedSupplierResponse };

@@ -31,6 +31,15 @@ export interface PurchaseListItem {
   supplierPhone: string | null;
   receivingStatus: "ordered" | "partially_received" | "received";
   returnStatus: "Returned" | "Partially returned" | null;
+  // Phase P5 (PO communication): current supplier response — a SEPARATE
+  // status concept from receivingStatus; never mutated by sending/recording
+  // a communication.
+  supplierResponseStatus:
+    | "awaiting_response"
+    | "accepted"
+    | "rejected"
+    | "changes_requested"
+    | "partially_accepted";
   fullyCancelled: boolean;
 
   totalItems: number;
@@ -205,6 +214,7 @@ export async function listPurchases(
       p.paid_amount,
       p.due_amount,
       p.payment_status,
+      p.supplier_response_status,
       p.notes,
       p.created_at,
       p.updated_at,
@@ -343,6 +353,7 @@ function mapListRow(row: Record<string, unknown>): PurchaseListItem {
     supplierPhone: (row.supplier_phone as string | null) ?? null,
     receivingStatus: row.receiving_status as PurchaseListItem["receivingStatus"],
     returnStatus: (row.return_status as PurchaseListItem["returnStatus"]) ?? null,
+    supplierResponseStatus: (row.supplier_response_status as PurchaseListItem["supplierResponseStatus"]) ?? "awaiting_response",
     fullyCancelled: Boolean(row.fully_cancelled),
 
     totalItems: Number(row.total_items),

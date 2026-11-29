@@ -28,6 +28,10 @@ import {
 } from "../utils/purchaseListFilters";
 import { usePurchaseList } from "../hooks/usePurchaseList";
 import { StatusBadge, type StatusTone } from "@/components/common/StatusBadge";
+import {
+  SUPPLIER_RESPONSE_LABELS,
+  SUPPLIER_RESPONSE_TONE_CLASS,
+} from "../utils/supplierResponse";
 import { PurchaseDetailsDrawer } from "../components/details/PurchaseDetailsDrawer";
 import { useProductSelectOptionsQuery } from "@/features/products/hooks/useProductOptions.js";
 import type { PurchaseListItem } from "../purchase.types";
@@ -759,6 +763,17 @@ const PurchaseOrderRow = memo(function PurchaseOrderRow({
             ? "cancelled"
             : purchase.receivingStatus.replace("_", " ")}
         </StatusBadge>
+        {/* Phase P5: the supplier's response — a SEPARATE status concept,
+            shown only once the supplier actually answered. */}
+        {purchase.supplierResponseStatus !== "awaiting_response" && (
+          <p className="mt-1 text-xs">
+            <span
+              className={`inline-flex rounded-full px-2 py-0.5 font-medium ${SUPPLIER_RESPONSE_TONE_CLASS[purchase.supplierResponseStatus]}`}
+            >
+              {SUPPLIER_RESPONSE_LABELS[purchase.supplierResponseStatus]}
+            </span>
+          </p>
+        )}
         {/* Landed-cost indicator — only shown when a document exists and
             hasn't been fully reversed (backend sends null otherwise). */}
         {purchase.landedCostStatus && (

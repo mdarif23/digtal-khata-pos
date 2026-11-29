@@ -200,3 +200,54 @@ export async function retryPurchaseEmailApi(
   );
   return data.data as SentPurchaseEmail;
 }
+
+// ---- Phase P5: manual supplier response -------------------------------------
+// A response is a SEPARATE status concept from the purchase lifecycle:
+// recording one never touches receiving, stock, or payments.
+
+export type SupplierResponseStatus =
+  | "awaiting_response"
+  | "accepted"
+  | "rejected"
+  | "changes_requested"
+  | "partially_accepted";
+
+export interface RecordedSupplierResponse {
+  id: number;
+  purchaseId: number;
+  responseStatus: Exclude<SupplierResponseStatus, "awaiting_response">;
+  notes: string | null;
+  respondedAt: string | null;
+  createdAt: string;
+}
+
+export interface SupplierResponseRow extends RecordedSupplierResponse {
+  actorName: string | null;
+}
+
+export async function recordSupplierResponseApi(
+  purchaseId: number,
+  input: {
+    responseStatus: Exclude<SupplierResponseStatus, "awaiting_response">;
+    notes?: string;
+    respondedAt?: string;
+  },
+): Promise<RecordedSupplierResponse> {
+  const { data } = await axios.post(
+    `/purchases/${purchaseId}/supplier-response`,
+    input,
+  );
+  return data.data as RecordedSupplierResponse;
+}
+
+export async function getSupplierResponsesApi(
+  purchaseId: number,
+  limit = 20,
+  offset = 0,
+): Promise<{ responses: SupplierResponseRow[]; total: number }> {
+  const { data } = await axios.get(
+    `/purchases/${purchaseId}/supplier-responses`,
+    { params: { limit, offset } },
+  );
+  return data.data as { responses: SupplierResponseRow[]; total: number };
+}

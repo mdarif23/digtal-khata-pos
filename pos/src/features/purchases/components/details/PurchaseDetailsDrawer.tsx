@@ -16,6 +16,7 @@ import { formatQty } from "../../utils/uom";
 import { useLandedCostDocument } from "@/features/landed-cost/hooks/useLandedCost";
 import { PurchaseDocumentDialog } from "./PurchaseDocumentDialog";
 import { CommunicationSection } from "../communication/CommunicationSection";
+import { SupplierResponseSection } from "../communication/SupplierResponseSection";
 import { PurchaseCostSummary } from "../purchases/PurchaseCostSummary";
 import {
   usePurchaseDetail,
@@ -330,6 +331,15 @@ export function PurchaseDetailsDrawer({
             <CommunicationSection
               purchaseId={purchase.id}
               supplierName={purchase.supplierName}
+            />
+
+            {/* ---- Supplier response (Phase P5) — SEPARATE from communication
+                 and from the receiving status: bookkeeping only. ---- */}
+            <SupplierResponseSection
+              purchaseId={purchase.id}
+              currentStatus={purchase.supplierResponseStatus}
+              supplierResponseAt={purchase.supplierResponseAt}
+              hasSupplier={purchase.supplierId !== null}
             />
 
             {/* ---- Landed-cost accounting panel ---- */}

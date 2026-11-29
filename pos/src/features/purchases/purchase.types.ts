@@ -154,6 +154,14 @@ export interface PurchaseDiscrepancy {
   createdAt: string;
 }
 
+/** Phase P5: the supplier's response — SEPARATE from the receiving status. */
+export type SupplierResponseStatus =
+  | "awaiting_response"
+  | "accepted"
+  | "rejected"
+  | "changes_requested"
+  | "partially_accepted";
+
 export interface PurchaseListItem {
   id: number;
   purchaseOrderNumber: string;
@@ -163,6 +171,7 @@ export interface PurchaseListItem {
   supplierPhone: string | null;
   receivingStatus: "ordered" | "partially_received" | "received";
   returnStatus: "Returned" | "Partially returned" | null;
+  supplierResponseStatus: SupplierResponseStatus;
   fullyCancelled: boolean;
 
   totalItems: number;
@@ -265,6 +274,9 @@ export interface PurchaseDetail {
     supplierPhone: string | null;
     status: "ordered" | "partially_received" | "received";
     returnStatus: "Returned" | "Partially returned" | null;
+    /** Phase P5: current supplier response (never mutated by comms). */
+    supplierResponseStatus: SupplierResponseStatus;
+    supplierResponseAt: string | null;
     landedCostStatus: "pending" | "allocated" | null;
     subtotal: number;
     discount: number;
