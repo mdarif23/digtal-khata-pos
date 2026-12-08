@@ -10,6 +10,7 @@ import { DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, SETTLEMENT_HEADERS, STEADFAS
 import { nativeSettlementMapping, normalizeNativeSettlement, readNativeSettlement } from "./sslcommerzNativeSettlement.js";
 import { normalizeSteadfastPayout, steadfastNativeMapping, steadfastPayoutReference, suggestSteadfastPayoutMapping } from "./steadfastNativePayout.js";
 import { postSteadfastReversal, setSteadfastReversalApproval } from "./steadfastPayoutReversals.js";
+import { listSteadfastCodRefundQueue } from "./steadfastCodRefundQueue.js";
 import {
   claimSteadfastCodRefund, postSteadfastCodRefund, postSteadfastCodRefundReversal, releaseSteadfastCodRefund,
   setSteadfastCodRefundApproval, setSteadfastCodRefundReversalApproval,
@@ -149,6 +150,14 @@ export async function list(req: Request, res: Response, provider: PayoutProvider
     return res.json(await listPayouts(getBusinessId(req), positiveInt(req.query.page ?? "1", 10_000), provider));
   } catch (error) {
     return sendSafeError(res, error, "Unable to load payouts.");
+  }
+}
+
+export async function listCodRefundQueue(req: Request, res: Response) {
+  try {
+    return res.json(await listSteadfastCodRefundQueue(getBusinessId(req), positiveInt(req.query.page ?? "1", 10_000)));
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to load outstanding Steadfast COD refunds.");
   }
 }
 

@@ -196,6 +196,7 @@ const JournalPage = lazy(() =>
 );
 const CardCheckoutReviewPage = lazy(() => import("@/features/finance/pages/CardCheckoutReviewPage"));
 const SslcommerzPayoutsPage = lazy(() => import("@/features/finance/pages/SslcommerzPayoutsPage"));
+const SteadfastCodRefundQueuePage = lazy(() => import("@/features/finance/pages/SteadfastCodRefundQueuePage"));
 const WarrantyOverviewPage = lazy(() =>
   import("@/features/warranty/pages/WarrantyOverviewPage").then((m2) => ({ default: m2.WarrantyOverviewPage })),
 );
@@ -480,6 +481,14 @@ const routes = [
         element: (
           <RequirePermission permission="finance.reconcile.manage">
             <SslcommerzPayoutsPage key="steadfast" provider="steadfast" />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/finance/steadfast-cod-refunds",
+        element: (
+          <RequirePermission permission="finance.reconcile.manage">
+            <SteadfastCodRefundQueuePage />
           </RequirePermission>
         ),
       },

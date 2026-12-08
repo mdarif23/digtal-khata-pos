@@ -137,6 +137,8 @@ The reversal debits the original cash or bank account and credits **Steadfast Cu
 
 Apply migration `0127_steadfast_partial_cod_refund_reversals` to record partial returns. In **Review refund reversal**, enter the returned amount, its bank return or cash receipt reference, the accounting date, and the reason. If the return arrives in parts, approve and post each amount with its own reference. Each posting restores only that amount to refunds payable. The payout shows the remaining paid amount, individual reversal journals, and the amount available for a replacement refund. Return references cannot be reused on the same account, and total reversals cannot exceed the original refund. Existing posted reversals keep their journal history. Reopen any pre-migration reversal approval to add its return reference before posting.
 
+Open **Finance & Growth → Steadfast COD Refund Queue** to see outstanding refunds across posted remittances. The queue shows the current amount payable, including balances restored by full or partial reversals, and identifies refunds that need approval, are approved, or are in progress. A remittance with an approved reversal stays visible until posting clears its liability. **Open refund** takes staff to the original remittance line, where the existing approval, payment, and audit workflow applies.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |

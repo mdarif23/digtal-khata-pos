@@ -73,6 +73,7 @@ describe("finance frontend wiring", () => {
       "/finance/loans",
       "/finance/assets",
       "/finance/journal",
+      "/finance/steadfast-cod-refunds",
     ]) {
       expect(urls.has(url), `nav missing route: ${url}`).toBe(true);
     }

@@ -274,6 +274,7 @@ export const navigation: NavItem[] = [
       { title: "Payment Review", url: "/finance/card-checkout-reviews", permission: "finance.reconcile.manage" },
       { title: "SSLCommerz Payouts", url: "/finance/sslcommerz-payouts", permission: "finance.reconcile.manage" },
       { title: "Steadfast COD Remittances", url: "/finance/steadfast-payouts", permission: "finance.reconcile.manage" },
+      { title: "Steadfast COD Refund Queue", url: "/finance/steadfast-cod-refunds", permission: "finance.reconcile.manage" },
     ],
   },
   {

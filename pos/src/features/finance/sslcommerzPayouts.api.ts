@@ -8,6 +8,26 @@ export type PayoutLineStatus = "matched" | "reported_fee" | "reported_adjustment
 export type PayoutLineKind = "payment" | "refund" | "fee" | "return_fee" | "adjustment_debit" | "adjustment_credit" | "chargeback" | "chargeback_reversal" | "balance_offset";
 export type NonBankApproval = { kind: "zero_net"; settlementDate: string } | { kind: "carry_forward"; settlementDate: string; reference: string };
 export type CodRefundMethod = "cash" | "bank";
+export const steadfastCodRefundQueueKey = ["finance", "steadfast-cod-refunds"] as const;
+export const steadfastCodRefundQueuePath = "/finance/steadfast-cod-refunds";
+export function steadfastCodRefundLink(payoutId: number, lineId: number) {
+  return `${payoutPath("steadfast")}?payoutId=${payoutId}&refundLineId=${lineId}`;
+}
+
+type CodRefundQueueRow = {
+  lineId: number; saleId: number; payoutId: number; payoutReference: string;
+  consignment: string; invoice: string | null; payoutPostedAt: string;
+  payablePoisha: number; restoredByReversal: boolean; approvedPoisha: number | null; method: CodRefundMethod | null;
+  status: "needs_approval" | "approved" | "in_progress" | "payout_reversal_approved";
+};
+
+export async function listSteadfastCodRefundQueue(page: number) {
+  const { data } = await axios.get<{ rows: CodRefundQueueRow[]; page: number; hasNext: boolean; count: number; payablePoisha: number }>(
+    steadfastCodRefundQueuePath, { params: { page } },
+  );
+  return data;
+}
+
 export type CodRefundAction =
   | { action: "approval"; approved: true; previousRefundId: number | null; reason: string; expectedAmountPoisha: number } &
     ({ method: "cash" } | { method: "bank"; bankAccountId: number })

@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { isAxiosError } from "axios";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
 import { EmptyState } from "@/components/common/EmptyState";
@@ -21,6 +21,7 @@ import {
   changeSteadfastCodRefund, getSteadfastRefundAccounts, type CodRefundAction, type CodRefundMethod, type SteadfastCodRefund,
   downloadPayoutTemplate, getPayout, getPayoutPostingAccounts, importNativeSettlement, importPayout, inspectNativeSettlement,
   listPayouts, postPayout, postSteadfastReversal, rematchPayout, setPayoutApproval, setSteadfastReversalApproval,
+  steadfastCodRefundQueueKey, steadfastCodRefundQueuePath,
   type NonBankApproval, type PayoutImportKind, type PayoutLineKind, type PayoutLineStatus, type PayoutProvider, type PayoutStatus, type SslcommerzPayoutDetail,
 } from "../sslcommerzPayouts.api";
 
@@ -101,7 +102,10 @@ function PayoutApprovalActions({ payout, provider }: { payout: SslcommerzPayoutD
     mutationFn: () => postPayout(payout.id, payout.deposits.map(({ id }) => ({ depositId: id, bankAccountId: Number(banks[id]) })), provider),
     onSuccess: (result) => {
       toast.add({ type: "success", title: "Payout posted" });
-      if (provider === "steadfast") void queryClient.invalidateQueries({ queryKey: ["online-orders"] });
+      if (provider === "steadfast") {
+        void queryClient.invalidateQueries({ queryKey: ["online-orders"] });
+        void queryClient.invalidateQueries({ queryKey: steadfastCodRefundQueueKey });
+      }
       return refresh(result);
     },
     onError: (error) => showError(error, "Unable to post the payout."),
@@ -207,6 +211,7 @@ function SteadfastReversalActions({ payout }: { payout: SslcommerzPayoutDetail }
   const refresh = (result: SslcommerzPayoutDetail) => {
     const key = payoutQueryKey("steadfast");
     queryClient.setQueryData([...key, "detail", result.id], result);
+    void queryClient.invalidateQueries({ queryKey: steadfastCodRefundQueueKey });
     return queryClient.invalidateQueries({ queryKey: [...key, "list"] });
   };
   const approval = useMutation({
@@ -381,6 +386,7 @@ function SteadfastCodRefundLine({ payoutId, line, canEdit }: {
         toast.add({ type: "success", title: request.action === "post" ? "Customer COD refund recorded" : "Refund reversed and payable restored" });
         void queryClient.invalidateQueries({ queryKey: ["online-orders"] });
       }
+      void queryClient.invalidateQueries({ queryKey: steadfastCodRefundQueueKey });
       await queryClient.invalidateQueries({ queryKey: [...payoutQueryKey("steadfast"), "detail", payoutId] });
     },
     onError: (error) => {
@@ -391,7 +397,7 @@ function SteadfastCodRefundLine({ payoutId, line, canEdit }: {
   const transferId = `cod-refund-transfer-${line.id}`;
   const reasonId = `cod-refund-reason-${line.id}`;
   return (
-    <div className="space-y-2 border-t pt-3">
+    <div id={`cod-refund-line-${line.id}`} tabIndex={-1} className="scroll-mt-4 space-y-2 border-t pt-3">
       <p className="font-medium">
         {line.saleId && hasPermission("orders.view")
           ? <Link className="underline underline-offset-2" to={`/online-orders/${line.saleId}`}>Sale #{line.saleId}</Link>
@@ -648,13 +654,33 @@ function NativeSettlementImport({ provider, onImported }: {
   );
 }
 
+function readPayoutLinkId(value: string | null) {
+  if (!value || !/^[1-9]\d*$/.test(value)) return null;
+  const id = Number(value);
+  return id <= 2_147_483_647 ? id : null;
+}
+
 export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: PayoutProvider }) {
   const queryClient = useQueryClient();
   const payoutKey = payoutQueryKey(provider);
   const steadfast = provider === "steadfast";
   const label = steadfast ? "Steadfast COD Remittances" : "SSLCommerz Payouts";
   const [page, setPage] = useState(1);
-  const [selected, setSelected] = useState<number | null>(null);
+  const [selectedLocal, setSelectedLocal] = useState<number | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const selected = steadfast ? readPayoutLinkId(searchParams.get("payoutId")) : selectedLocal;
+  const refundLineId = steadfast ? readPayoutLinkId(searchParams.get("refundLineId")) : null;
+  const selectPayout = (id: number | null) => {
+    if (!steadfast) {
+      setSelectedLocal(id);
+      return;
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete("refundLineId");
+    if (id === null) next.delete("payoutId");
+    else next.set("payoutId", String(id));
+    setSearchParams(next, { preventScrollReset: true });
+  };
   const [kind, setKind] = useState<PayoutImportKind | "native">("native");
   const [file, setFile] = useState<File | null>(null);
   const [fileInputVersion, setFileInputVersion] = useState(0);
@@ -664,6 +690,13 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
     queryFn: () => getPayout(selected!, provider),
     enabled: selected !== null,
   });
+  const loadedPayoutId = detail.data?.id;
+  useEffect(() => {
+    if (!refundLineId || !loadedPayoutId || loadedPayoutId !== selected) return;
+    const target = document.getElementById(`cod-refund-line-${refundLineId}`) ?? document.getElementById("payout-details");
+    target?.scrollIntoView({ block: "start" });
+    target?.focus({ preventScroll: true });
+  }, [loadedPayoutId, refundLineId, selected]);
   const onImported = (result: Awaited<ReturnType<typeof importPayout>>) => {
       toast.add({
         type: "success",
@@ -696,7 +729,8 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
     <PageContainer>
       <PageHeader title={label} description={steadfast
         ? "Match delivered COD orders and courier fees against Steadfast bank deposits."
-        : "Reconcile card and Bangla QR settlements against merchant bank deposits."} />
+        : "Reconcile card and Bangla QR settlements against merchant bank deposits."}
+        actions={steadfast && <Button variant="outline" render={<Link to={steadfastCodRefundQueuePath} />}>Open refund queue</Button>} />
       <Card>
         <CardHeader><CardTitle>Import payout evidence</CardTitle></CardHeader>
         <CardContent className="space-y-3">
@@ -751,7 +785,7 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
                   <TableRow key={payout.id} data-state={selected === payout.id ? "selected" : undefined}>
                     <TableCell>
                       <Button variant="link" className="h-auto p-0 font-mono" aria-expanded={selected === payout.id}
-                        onClick={() => setSelected(selected === payout.id ? null : payout.id)}>{payout.reference}</Button>
+                        onClick={() => selectPayout(selected === payout.id ? null : payout.id)}>{payout.reference}</Button>
                     </TableCell>
                     <TableCell>
                       <StatusBadge tone={["review", "partial_deposit", "partial_debit", "awaiting_debit"].includes(payout.status) ? "warning" : payout.status === "matched" ? "success" : "neutral"}>
@@ -783,7 +817,7 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
         detail.isPending ? <p role="status" className="text-sm text-muted-foreground">Loading settlement entries…</p>
           : detail.isError ? <p role="alert" className="text-sm text-destructive">Unable to load this payout.</p>
           : (
-            <Card>
+            <Card id="payout-details" tabIndex={-1} className="scroll-mt-4">
               <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <CardTitle>Settlement details · {detail.data.reference}</CardTitle>
                 {detail.data.settlementImportId !== null && detail.data.approvedAt === null && (

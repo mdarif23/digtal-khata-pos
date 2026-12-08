@@ -616,6 +616,12 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const { invoice } = order;
 
     const path = "/api/finance/steadfast-payouts";
+    const queuePath = "/api/finance/steadfast-cod-refunds";
+    const refundQueue = async (suffix = "") => {
+      const response = await api(owner, "GET", `${queuePath}${suffix}`);
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      return response.body;
+    };
     const importCsv = (kind: string, csv: string) => api(owner, "POST", `${path}/imports`, { kind, filename: `${kind}.csv`, csv });
     const statementHeader = "payout_reference,consignment_id,merchant_invoice,cod_bdt,fee_bdt,currency";
     const depositHeader = "payout_reference,deposit_reference,amount_bdt,deposit_date,currency";
@@ -634,6 +640,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal((await action(payoutId, "rematch")).status, 200);
     const heldLine = (await get(payoutId)).lines[0];
     assert.equal(heldLine.unexpectedCod, true);
+    assert.equal((await refundQueue()).count, 0);
     const refundAction = (id: number, lineId: number, op: string, body: unknown) => action(id, `lines/${lineId}/refund/${op}`, body);
     const cashApproval = { approved: true, method: "cash", reason: "Return reported customer COD", previousRefundId: null };
     assert.equal((await refundAction(payoutId, heldLine.id, "approval", cashApproval)).status, 409);
@@ -655,16 +662,33 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
       assert.equal(results[0]!.body.journal.id, results[1]!.body.journal.id);
     };
     await approveAndPost(payoutId, reference, 75);
+    const queued = await refundQueue();
+    assert.equal(queued.count, 1);
+    assert.equal(queued.payablePoisha, 8_000);
+    assert.deepEqual(queued.rows[0], {
+      lineId: heldLine.id, saleId: order.saleId, payoutId, payoutReference: reference, consignment, invoice,
+      payoutPostedAt: (await get(payoutId)).completedAt, payablePoisha: 8_000, restoredByReversal: false,
+      approvedPoisha: null, method: null, status: "needs_approval",
+    });
+    assert.deepEqual(await refundQueue("?page=2"), { rows: [], page: 2, hasNext: false, count: 1, payablePoisha: 8_000 });
+    assert.equal((await api(owner, "GET", `${queuePath}?page=0`)).status, 400);
+    const otherOwner = await createOwnerCtx(baseUrl, "Other COD refunds business");
+    const otherQueue = await api(otherOwner, "GET", queuePath);
+    assert.equal(otherQueue.status, 200, JSON.stringify(otherQueue.body));
+    assert.deepEqual(otherQueue.body, { rows: [], page: 1, hasNext: false, count: 0, payablePoisha: 0 });
     const reverseApproval = { approved: true, reason: "Reverse test statement", entryDate: date!.entry_date };
     const pendingCash = await refundAction(payoutId, heldLine.id, "approval", cashApproval);
     assert.equal(pendingCash.status, 200, JSON.stringify(pendingCash.body));
     assert.equal(pendingCash.body.lines[0].codRefund.amountPoisha, 8_000);
+    assert.equal((await refundQueue()).rows[0].status, "approved");
+    assert.equal((await refundQueue()).rows[0].approvedPoisha, 8_000);
     const pendingId = pendingCash.body.lines[0].codRefund.id;
     assert.equal((await action(payoutId, "reversal/approval", reverseApproval)).status, 409);
     assert.equal((await refundAction(payoutId, heldLine.id, "post", { refundId: pendingId, method: "cash" })).status, 409);
     const cashClaim = await refundAction(payoutId, heldLine.id, "claim", { refundId: pendingId, method: "cash" });
     assert.equal(cashClaim.status, 200, JSON.stringify(cashClaim.body));
     assert.equal(cashClaim.body.lines[0].codRefund.claimedBy, owner.userId);
+    assert.equal((await refundQueue()).rows[0].status, "in_progress");
     assert.equal((await refundAction(payoutId, heldLine.id, "approval", { refundId: pendingId, approved: false })).status, 409);
     assert.equal((await refundAction(payoutId, heldLine.id, "release", {})).status, 400);
     assert.equal((await refundAction(payoutId, heldLine.id, "release", { refundId: pendingId, unpaid: true })).status, 200);
@@ -706,11 +730,13 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
       [feePayoutId, { shipping_cost: "0.00", return_shipping_cost: "0.00" }],
     ] as const) {
       assert.equal((await action(id, "reversal/approval", reverseApproval)).status, 200);
+      if (id === payoutId) assert.equal((await refundQueue()).rows[0].status, "payout_reversal_approved");
       assert.equal((await action(id, "reversal/post")).status, 200);
       assert.deepEqual(await costs(), expectedCosts);
     }
     assert.equal((await get(payoutId)).journal.status, "reversed");
     assert.equal((await get(feePayoutId)).journal.status, "reversed");
+    assert.equal((await refundQueue()).count, 0);
 
     const replacementReference = `DUP-${reference}`;
     const replacementId = await idFor(replacementReference);
@@ -731,6 +757,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const firstRefund = refunds[0]!.body.lines[0].codRefund;
     assert.ok(firstRefund.journalEntryNo);
     assert.equal(firstRefund.bankReference, "TRANSFER-9041");
+    assert.equal((await refundQueue()).count, 0);
     assert.equal(refunds[1]!.body.lines[0].codRefund.journalId, firstRefund.journalId);
     assert.equal((await record("DIFFERENT-TRANSFER")).status, 409);
     assert.equal((await action(replacementId, "reversal/approval", reverseApproval)).status, 409);
@@ -827,6 +854,13 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const bankPartialId = partialBankApproval.body.lines[0].codRefund.recoveries[0].id;
     assert.equal((await refund("reversal/post", { ...bankReversal, refundId: reissueId, recoveryId: bankPartialId })).status, 200);
     assert.equal(await payableBalance(), 12.34);
+    const restoredQueue = await refundQueue();
+    assert.equal(restoredQueue.payablePoisha, 1_234);
+    assert.equal(restoredQueue.count, 1);
+    assert.equal(restoredQueue.rows[0].payoutId, replacementId);
+    assert.equal(restoredQueue.rows[0].lineId, replacementLine.id);
+    assert.equal(restoredQueue.rows[0].restoredByReversal, true);
+    assert.equal(restoredQueue.rows[0].status, "needs_approval");
     assert.deepEqual((await entryLines("steadfast_cod_refund_reversal", bankPartialId)).toSorted((a, b) => b.debit - a.debit), [
       { code: bankGl!.code, debit: 12.34, credit: 0 },
       { code: "2086-SFC", debit: 0, credit: 12.34 },
@@ -838,10 +872,12 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(partialReplacement.status, 200, JSON.stringify(partialReplacement.body));
     const partialReplacementAttempt = partialReplacement.body.lines[0].codRefund;
     assert.equal(partialReplacementAttempt.amountPoisha, 1_234);
+    assert.equal((await refundQueue()).rows[0].approvedPoisha, 1_234);
     const replacementBankTransfer = { refundId: partialReplacementAttempt.id, method: "bank" };
     assert.equal((await refund("claim", replacementBankTransfer)).status, 200);
     assert.equal((await refund("post", { ...replacementBankTransfer, bankReference: "replacement-portion-9041" })).status, 200);
     assert.equal(await payableBalance(), 0);
+    assert.equal((await refundQueue()).count, 0);
     assert.equal((await action(replacementId, "reversal/approval", reverseApproval)).status, 409);
 
     const secondConsignment = "9042";
