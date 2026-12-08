@@ -2,6 +2,8 @@ import { z } from "zod";
 import { SSL_SETTLEMENT_KINDS, type SettlementLineKind } from "../../db/schema/sslcommerzPayouts.js";
 import { BadRequestError } from "../../utils/handleError.js";
 import { sha256OfJson } from "../../utils/canonicalJson.js";
+import { safeCsvCell } from "../../utils/csv.js";
+import { poishaToMoneyString } from "../../utils/money.js";
 import { FileParseError, parseCsv } from "../productImport/fileParser.service.js";
 
 export const MAX_SETTLEMENT_CSV_CHARS = 60_000;
@@ -15,6 +17,7 @@ export const STEADFAST_RETURN_FEE_HEADER = "return_fee_bdt";
 export const STEADFAST_REFUND_CONFIRMATION_HEADERS = [
   "payout_id", "line_id", "refund_id", "consignment_id", "bank_account_id", "amount_bdt", "bank_reference",
 ] as const;
+const REFUND_REJECTION_HEADERS = ["source_record", "rejection_status", "rejection_reason"] as const;
 export const bankTransferReference = z.string().trim().min(1).max(120).regex(/^[A-Za-z0-9 ._/-]+$/);
 export const normalizeBankTransferReference = (value: string) => value.replace(/\s+/g, " ").toUpperCase();
 
@@ -73,7 +76,7 @@ function poisha(value: string, name: string, row: number) {
 }
 
 export function parseSteadfastRefundConfirmations(csv: string) {
-  const records = readRows(csv, STEADFAST_REFUND_CONFIRMATION_HEADERS, MAX_SETTLEMENT_CSV_CHARS, [], 25).map(({ row, fields }) => {
+  const records = readRows(csv, STEADFAST_REFUND_CONFIRMATION_HEADERS, MAX_SETTLEMENT_CSV_CHARS, REFUND_REJECTION_HEADERS, 25).map(({ row, fields }) => {
     const id = (name: "payout_id" | "line_id" | "refund_id" | "bank_account_id") => {
       const value = fields[name];
       if (!/^[1-9]\d{0,9}$/.test(value) || Number(value) > 2_147_483_647) {
@@ -89,7 +92,8 @@ export function parseSteadfastRefundConfirmations(csv: string) {
     if (!/^[1-9]\d{0,38}$/.test(consignment)) throw new BadRequestError(`CSV record ${row} needs a Steadfast consignment ID.`);
     const amountPoisha = poisha(fields.amount_bdt, "transfer amount", row);
     if (!amountPoisha) throw new BadRequestError(`CSV record ${row} needs a positive transfer amount.`);
-    const parsedReference = bankTransferReference.safeParse(fields.bank_reference);
+    // Restore the spreadsheet guard emitted for references beginning with a hyphen.
+    const parsedReference = bankTransferReference.safeParse(fields.bank_reference.replace(/^'(?=-)/, ""));
     if (!parsedReference.success) throw new BadRequestError(`CSV record ${row} has an invalid bank transfer reference.`);
     const bankReference = normalizeBankTransferReference(parsedReference.data);
     return { row, payoutId, lineId, refundId, consignment, bankAccountId, amountPoisha, bankReference };
@@ -107,6 +111,19 @@ export function parseSteadfastRefundConfirmations(csv: string) {
 }
 
 export type RefundConfirmationRecord = ReturnType<typeof parseSteadfastRefundConfirmations>[number];
+
+export function exportSteadfastRefundConfirmationRejections(
+  results: (Omit<RefundConfirmationRecord, "duplicate"> & { status: string; message?: string })[],
+) {
+  const rows = results.filter(({ status }) => status === "mismatch" || status === "duplicate");
+  if (!rows.length) return null;
+  const header = [...STEADFAST_REFUND_CONFIRMATION_HEADERS, ...REFUND_REJECTION_HEADERS].join(",");
+  const records = rows.map((record) => [
+    record.payoutId, record.lineId, record.refundId, record.consignment, record.bankAccountId,
+    poishaToMoneyString(record.amountPoisha), record.bankReference, record.row, record.status, record.message,
+  ].map(safeCsvCell).join(","));
+  return [header, ...records].join("\r\n") + "\r\n";
+}
 
 export function parseSettlementCsv(csv: string, maxChars?: number): SettlementEntry[] {
   const seen = new Set<string>();

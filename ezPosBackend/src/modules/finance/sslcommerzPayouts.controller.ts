@@ -10,7 +10,7 @@ import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from ".
 import { callerHasPermission } from "../../middleware/permissions.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import {
-  bankTransferReference, DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, parseSteadfastRefundConfirmations,
+  bankTransferReference, DEPOSIT_HEADERS, exportSteadfastRefundConfirmationRejections, MAX_SETTLEMENT_CSV_CHARS, parseSteadfastRefundConfirmations,
   SETTLEMENT_HEADERS, STEADFAST_OFFSET_HEADERS, STEADFAST_PAYOUT_HEADERS,
 } from "./sslcommerzSettlementCsv.js";
 import { nativeSettlementMapping, normalizeNativeSettlement, readNativeSettlement } from "./sslcommerzNativeSettlement.js";
@@ -138,7 +138,11 @@ export async function previewCodRefundConfirmations(req: Request, res: Response)
     const results = await previewSteadfastRefundConfirmations(
       { businessId: getBusinessId(req), actorUserId: req.user!.id }, rows,
     );
-    return res.json({ results, hasFileDuplicates: rows.some(({ duplicate }) => duplicate !== null) });
+    return res.json({
+      results,
+      hasFileDuplicates: rows.some(({ duplicate }) => duplicate !== null),
+      rejectedCsv: exportSteadfastRefundConfirmationRejections(results),
+    });
   } catch (error) {
     return sendSafeError(res, error, "Unable to preview the Steadfast COD refund confirmations.");
   }

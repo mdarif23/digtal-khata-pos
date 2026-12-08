@@ -8,7 +8,8 @@ import { Label } from "@/components/ui/label";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { formatCurrency } from "@/lib/format";
 import {
-  downloadSteadfastRefundConfirmationTemplate, importSteadfastRefundConfirmations, payoutQueryKey, steadfastCodRefundQueueKey,
+  downloadSteadfastRefundConfirmationRejections, downloadSteadfastRefundConfirmationTemplate,
+  importSteadfastRefundConfirmations, payoutQueryKey, steadfastCodRefundQueueKey,
   previewSteadfastRefundConfirmations, type CodRefundQueueRow, type RefundConfirmationPreviewRow,
 } from "../sslcommerzPayouts.api";
 
@@ -45,6 +46,7 @@ export function SteadfastRefundConfirmationImport({ templateRows, onClose }: {
       : "Unable to preview this CSV.")
     : failure?.message;
   const postingResults = new Map(upload.data?.map((result) => [result.row, result]));
+  const rejectedCsv = preview.data?.rejectedCsv;
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !pending) onClose(); }}>
@@ -91,6 +93,13 @@ export function SteadfastRefundConfirmationImport({ templateRows, onClose }: {
             {preview.data.hasFileDuplicates && <p role="alert" className="text-sm text-destructive">
               Remove duplicate records from the CSV and preview the corrected file before posting.
             </p>}
+            {rejectedCsv && <div className="space-y-1">
+              <Button type="button" variant="outline" disabled={pending}
+                onClick={() => downloadSteadfastRefundConfirmationRejections(rejectedCsv)}>Download rejected rows CSV</Button>
+              <p className="text-sm text-muted-foreground">
+                Correct the rejected rows, then upload and preview them again. You can keep the rejection columns.
+              </p>
+            </div>}
             {upload.data && <p role="status" className="text-sm font-medium">
               {recorded} recorded or already posted · {upload.data.length - recorded} need review
             </p>}

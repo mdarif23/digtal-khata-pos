@@ -266,7 +266,9 @@ const refundConfirmationPath = `${steadfastCodRefundQueuePath}/bulk/bank-confirm
 
 export async function previewSteadfastRefundConfirmations(file: File) {
   const csv = await readPayoutCsv(file);
-  const { data } = await axios.post<{ results: RefundConfirmationPreviewRow[]; hasFileDuplicates: boolean }>(
+  const { data } = await axios.post<{
+    results: RefundConfirmationPreviewRow[]; hasFileDuplicates: boolean; rejectedCsv: string | null;
+  }>(
     `${refundConfirmationPath}/preview`, { csv },
   );
   return { ...data, csv };
@@ -277,6 +279,10 @@ export async function importSteadfastRefundConfirmations({ csv, records }: { csv
     refundConfirmationPath, { csv, records, fundsPaid: true },
   );
   return data.results;
+}
+
+export function downloadSteadfastRefundConfirmationRejections(csv: string) {
+  downloadBlob(new Blob([csv], { type: "text/csv" }), "steadfast-refund-confirmation-rejections.csv");
 }
 
 export function downloadSteadfastRefundConfirmationTemplate(rows: CodRefundQueueRow[]) {

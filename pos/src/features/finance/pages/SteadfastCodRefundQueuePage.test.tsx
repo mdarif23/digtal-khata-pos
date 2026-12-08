@@ -7,6 +7,7 @@ import { expect, it, vi } from "vitest";
 import { useSessionStore } from "@/auth/sessionStore";
 import { server } from "@/test/msw/server";
 import { payoutQueryKey, type SteadfastCodRefund } from "../sslcommerzPayouts.api";
+import * as payoutsApi from "../sslcommerzPayouts.api";
 import SteadfastCodRefundQueuePage from "./SteadfastCodRefundQueuePage";
 
 it("approves, claims, and records a refund from the completed queue using the remittance endpoints", async () => {
@@ -153,7 +154,7 @@ it("posts selected bank refunds and retries only the failed row", async () => {
   }
 });
 
-it("previews bank confirmation rows and posts only matches after confirmation", async () => {
+it("posts only matched confirmations and lets Finance download and re-import a rejected row", async () => {
   const originalSession = useSessionStore.getState();
   useSessionStore.setState({ businessId: 9, user: { id: 4 }, permissions: ["finance.reconcile.manage", "finance.journal.post"] });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -163,6 +164,14 @@ it("previews bank confirmation rows and posts only matches after confirmation", 
   ].join("\n");
   const file = new File([csv], "confirmations.csv", { type: "text/csv" });
   Object.defineProperty(file, "text", { value: async () => csv });
+  const rejectedCsv = [
+    csv.split("\n")[0] + ",source_record,rejection_status,rejection_reason",
+    "40,19,99,9019,7,15.00,REF-19,3,mismatch,The CSV amount differs from the approved refund.",
+  ].join("\n");
+  const correctedCsv = rejectedCsv.replace(",15.00,", ",14.00,");
+  const correctedFile = new File([correctedCsv], "corrected-confirmations.csv", { type: "text/csv" });
+  Object.defineProperty(correctedFile, "text", { value: async () => correctedCsv });
+  const download = vi.spyOn(payoutsApi, "downloadSteadfastRefundConfirmationRejections").mockImplementation(() => {});
   const calls = vi.fn();
   const previews = vi.fn();
   server.use(
@@ -170,8 +179,12 @@ it("previews bank confirmation rows and posts only matches after confirmation", 
       rows: [], page: 1, asOfDate: "2026-12-08", hasNext: false, count: 0, payablePoisha: 0,
     })),
     http.post("*/api/finance/steadfast-cod-refunds/bulk/bank-confirmations/preview", async ({ request }) => {
-      previews(await request.json());
-      return HttpResponse.json({ hasFileDuplicates: false, results: [
+      const body = await request.json() as { csv: string };
+      previews(body);
+      if (body.csv === correctedCsv) return HttpResponse.json({ hasFileDuplicates: false, rejectedCsv: null, results: [
+        { row: 2, consignment: "9019", bankReference: "REF-19", amountPoisha: 1400, status: "matched" },
+      ] });
+      return HttpResponse.json({ hasFileDuplicates: false, rejectedCsv, results: [
         { row: 2, consignment: "9018", bankReference: "REF-18", amountPoisha: 1234, status: "matched" },
         { row: 3, consignment: "9019", bankReference: "REF-19", amountPoisha: 1500, status: "mismatch",
           message: "The CSV amount differs from the approved refund." },
@@ -180,9 +193,12 @@ it("previews bank confirmation rows and posts only matches after confirmation", 
       ] });
     }),
     http.post("*/api/finance/steadfast-cod-refunds/bulk/bank-confirmations", async ({ request }) => {
-      calls(await request.json());
+      const body = await request.json() as { csv: string };
+      calls(body);
       return HttpResponse.json({ results: [
-        { row: 2, payoutId: 40, lineId: 18, consignment: "9018", bankReference: "REF-18", success: true },
+        body.csv === correctedCsv
+          ? { row: 2, payoutId: 40, lineId: 19, consignment: "9019", bankReference: "REF-19", success: true }
+          : { row: 2, payoutId: 40, lineId: 18, consignment: "9018", bankReference: "REF-18", success: true },
       ] });
     }),
   );
@@ -201,6 +217,8 @@ it("previews bank confirmation rows and posts only matches after confirmation", 
     expect(dialog.getByText("Record 3 · Consignment 9019")).toBeVisible();
     expect(dialog.getByText(/differs from the approved refund/)).toBeVisible();
     expect(dialog.getByText("Already posted", { exact: true })).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "Download rejected rows CSV" }));
+    expect(download).toHaveBeenCalledExactlyOnceWith(rejectedCsv);
     expect(previews).toHaveBeenCalledExactlyOnceWith({ csv });
     expect(calls).not.toHaveBeenCalled();
     const submit = dialog.getByRole("button", { name: "Post matched refunds (1)" });
@@ -209,7 +227,20 @@ it("previews bank confirmation rows and posts only matches after confirmation", 
     await user.click(submit);
     expect(await dialog.findByText("1 recorded or already posted · 0 need review")).toBeVisible();
     expect(calls).toHaveBeenCalledExactlyOnceWith({ csv, records: [2], fundsPaid: true });
+    await user.upload(dialog.getByLabelText("Bank confirmation CSV"), correctedFile);
+    expect(dialog.queryByRole("button", { name: "Download rejected rows CSV" })).not.toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "Preview CSV" }));
+    expect(await dialog.findByText("1 matched · 0 skipped")).toBeVisible();
+    expect(dialog.getByText("Record 2 · Consignment 9019")).toBeVisible();
+    expect(previews).toHaveBeenLastCalledWith({ csv: correctedCsv });
+    const postCorrection = dialog.getByRole("button", { name: "Post matched refunds (1)" });
+    expect(postCorrection).toBeDisabled();
+    await user.click(dialog.getByRole("checkbox", { name: "I confirm these bank transfers were sent." }));
+    await user.click(postCorrection);
+    expect(await dialog.findByText("1 recorded or already posted · 0 need review")).toBeVisible();
+    expect(calls).toHaveBeenLastCalledWith({ csv: correctedCsv, records: [2], fundsPaid: true });
   } finally {
+    download.mockRestore();
     cleanup();
     client.clear();
     useSessionStore.setState(originalSession);

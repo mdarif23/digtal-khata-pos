@@ -157,6 +157,8 @@ Use **Import bank confirmations** in **Completed, awaiting payment** to record u
 
 Select **Preview CSV** to review matched refunds, mismatches, duplicate references, and already-posted transfers without changing the ledger. Correct repeated refunds or repeated references within the CSV and preview it again. Confirm the transfers were sent to post the matched rows. Mismatches and previously posted transfers are skipped. Posting rechecks the selected records against the current refund state and records successful payments in the existing audit trail.
 
+Select **Download rejected rows CSV** to export mismatches and duplicates with their original record number, rejection status, and reason. Correct the confirmation fields and upload the file through **Preview CSV**. You can keep the rejection columns, which are ignored when matching and posting. Keep consignment IDs and bank references as text when editing. If duplicates blocked the entire original file, apply the corrections to the original file to process its other matched rows in the same batch.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |
