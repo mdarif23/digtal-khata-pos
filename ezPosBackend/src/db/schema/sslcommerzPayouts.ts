@@ -30,10 +30,6 @@ export const sslcommerzPayouts = pgTable("sslcommerz_payouts", {
   reference: varchar({ length: 120 }).notNull(),
   settlementImportId: integer("settlement_import_id"),
   settlementFingerprint: varchar("settlement_fingerprint", { length: 64 }),
-  depositImportId: integer("deposit_import_id"),
-  depositReference: varchar("deposit_reference", { length: 120 }),
-  depositPoisha: bigint("deposit_poisha", { mode: "number" }),
-  depositDate: date("deposit_date"),
   approvedAt: timestamp("approved_at", { withTimezone: true }),
   approvedBy: integer("approved_by").references(() => users.id),
   postedJournalId: integer("posted_journal_id"),
@@ -42,7 +38,6 @@ export const sslcommerzPayouts = pgTable("sslcommerz_payouts", {
 }, (t) => [
   unique().on(t.id, t.businessId),
   unique().on(t.businessId, t.reference),
-  unique().on(t.businessId, t.depositReference),
   unique("sslcommerz_payouts_journal_uq").on(t.postedJournalId),
   check("sslcommerz_payouts_approval_pair", sql`(${t.approvedAt} is null) = (${t.approvedBy} is null)`),
   check("sslcommerz_payouts_posting_pair", sql`(${t.postedJournalId} is null) = (${t.postedBankAccountId} is null)
@@ -50,8 +45,29 @@ export const sslcommerzPayouts = pgTable("sslcommerz_payouts", {
   foreignKey({ name: "sslcommerz_payouts_journal_business_fk", columns: [t.postedJournalId, t.businessId], foreignColumns: [journalEntries.id, journalEntries.businessId] }),
   foreignKey({ name: "sslcommerz_payouts_bank_business_fk", columns: [t.postedBankAccountId, t.businessId], foreignColumns: [paymentAccounts.id, paymentAccounts.businessId] }),
   foreignKey({ columns: [t.settlementImportId, t.businessId], foreignColumns: [sslcommerzPayoutImports.id, sslcommerzPayoutImports.businessId] }),
-  foreignKey({ columns: [t.depositImportId, t.businessId], foreignColumns: [sslcommerzPayoutImports.id, sslcommerzPayoutImports.businessId] }),
   index("sslcommerz_payouts_list_idx").on(t.businessId, t.updatedAt.desc(), t.id.desc()),
+]);
+
+export const sslcommerzPayoutDeposits = pgTable("sslcommerz_payout_deposits", {
+  id: serial().primaryKey(),
+  businessId: integer("business_id").notNull(),
+  payoutId: integer("payout_id").notNull(),
+  importId: integer("import_id").notNull(),
+  reference: varchar({ length: 120 }).notNull(),
+  amountPoisha: bigint("amount_poisha", { mode: "number" }).notNull(),
+  depositDate: date("deposit_date").notNull(),
+  journalId: integer("journal_id"),
+  bankAccountId: integer("bank_account_id"),
+}, (t) => [
+  unique().on(t.businessId, t.reference),
+  unique().on(t.journalId),
+  check("sslcommerz_payout_deposits_amount_poisha_check", sql`${t.amountPoisha} > 0`),
+  check("sslcommerz_payout_deposits_check", sql`(${t.journalId} is null) = (${t.bankAccountId} is null)`),
+  foreignKey({ columns: [t.payoutId, t.businessId], foreignColumns: [sslcommerzPayouts.id, sslcommerzPayouts.businessId] }),
+  foreignKey({ columns: [t.importId, t.businessId], foreignColumns: [sslcommerzPayoutImports.id, sslcommerzPayoutImports.businessId] }),
+  foreignKey({ columns: [t.journalId, t.businessId], foreignColumns: [journalEntries.id, journalEntries.businessId] }),
+  foreignKey({ columns: [t.bankAccountId, t.businessId], foreignColumns: [paymentAccounts.id, paymentAccounts.businessId] }),
+  index("sslcommerz_payout_deposits_payout_idx").on(t.payoutId),
 ]);
 
 export const sslcommerzSettlementLines = pgTable("sslcommerz_settlement_lines", {

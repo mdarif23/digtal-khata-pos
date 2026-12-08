@@ -762,6 +762,13 @@
 			"when": 1796707755000,
 			"tag": "0108_sslcommerz_payout_approval_and_ledger",
 			"breakpoints": true
+		},
+		{
+			"idx": 109,
+			"version": "7",
+			"when": 1796709120000,
+			"tag": "0109_sslcommerz_split_deposits",
+			"breakpoints": true
 		}
 	]
 }

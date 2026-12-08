@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { raw, Router } from "express";
 import { requireAuth } from "../../middleware/auth.js";
 import { requireBusinessContext } from "../../middleware/business.js";
 import { requireFullAccess } from "../../middleware/business.js";
@@ -14,6 +14,7 @@ import * as toolsCtrl from "./finance.tools.controller.js";
 import * as reportsCtrl from "./finance.reports.controller.js";
 import * as cardReview from "./cardCheckoutReview.controller.js";
 import * as sslcommerzPayouts from "./sslcommerzPayouts.controller.js";
+import { MAX_NATIVE_SETTLEMENT_BYTES } from "./sslcommerzNativeSettlement.js";
 
 /**
  * Finance & Growth routes (Stage 3: ledger foundation). Business-scoped via
@@ -32,6 +33,8 @@ router.get("/api/finance/sslcommerz-payouts/posting-accounts", ...read, reconcil
 router.get("/api/finance/sslcommerz-payouts/templates/:kind", ...read, reconcile, sslcommerzPayouts.template);
 router.get("/api/finance/sslcommerz-payouts/:id", ...read, reconcile, sslcommerzPayouts.detail);
 router.post("/api/finance/sslcommerz-payouts/imports", ...write, reconcile, sslcommerzPayouts.importCsv);
+router.post("/api/finance/sslcommerz-payouts/native-settlement", ...write, reconcile,
+  raw({ type: "application/octet-stream", limit: MAX_NATIVE_SETTLEMENT_BYTES, inflate: false }), sslcommerzPayouts.importNativeSettlement);
 router.post("/api/finance/sslcommerz-payouts/:id/rematch", ...write, reconcile, sslcommerzPayouts.rematch);
 router.post("/api/finance/sslcommerz-payouts/:id/approval", ...write, reconcile, sslcommerzPayouts.setApproval);
 router.post("/api/finance/sslcommerz-payouts/:id/post", ...write, reconcile, postPayoutJournal, sslcommerzPayouts.post);

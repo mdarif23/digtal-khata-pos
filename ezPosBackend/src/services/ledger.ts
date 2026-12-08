@@ -60,6 +60,7 @@ export const FINANCE_SOURCE_TYPES = [
   "sale_void_landed_cost",
   "sale_due_collection",
   "sslcommerz_payout",
+  "sslcommerz_payout_deposit",
   "gift_card_issue",
   "gift_card_reload",
   "purchase_receive",

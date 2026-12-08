@@ -23,8 +23,8 @@ export interface MerchantDeposit {
   depositDate: string;
 }
 
-function readRows<K extends string>(csv: string, required: readonly K[]) {
-  if (csv.length > MAX_SETTLEMENT_CSV_CHARS) throw new BadRequestError("The file exceeds the 60,000-character CSV limit.");
+function readRows<K extends string>(csv: string, required: readonly K[], maxChars = MAX_SETTLEMENT_CSV_CHARS) {
+  if (csv.length > maxChars) throw new BadRequestError("The file exceeds the settlement CSV size limit.");
   let matrix: string[][];
   try {
     matrix = parseCsv(csv, true);
@@ -60,9 +60,9 @@ function poisha(value: string, name: string, row: number) {
   return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
 }
 
-export function parseSettlementCsv(csv: string): SettlementEntry[] {
+export function parseSettlementCsv(csv: string, maxChars?: number): SettlementEntry[] {
   const seen = new Set<string>();
-  return readRows(csv, SETTLEMENT_HEADERS).map(({ row, fields }) => {
+  return readRows(csv, SETTLEMENT_HEADERS, maxChars).map(({ row, fields }) => {
     const kind = fields.type.toLowerCase();
     if (kind !== "payment" && kind !== "refund" && kind !== "fee") {
       throw new BadRequestError(`CSV record ${row} must have type payment, refund, or fee.`);
@@ -83,7 +83,6 @@ export function parseSettlementCsv(csv: string): SettlementEntry[] {
 }
 
 export function parseDepositCsv(csv: string): MerchantDeposit[] {
-  const payoutRefs = new Set<string>();
   const depositRefs = new Set<string>();
   return readRows(csv, DEPOSIT_HEADERS).map(({ row, fields }) => {
     if (fields.currency.toUpperCase() !== "BDT") throw new BadRequestError(`CSV record ${row} must use BDT.`);
@@ -94,10 +93,9 @@ export function parseDepositCsv(csv: string): MerchantDeposit[] {
     if (depositPoisha <= 0 || !depositDate.success) {
       throw new BadRequestError(`CSV record ${row} needs a positive deposit and a date in YYYY-MM-DD format.`);
     }
-    if (payoutRefs.has(payoutReference) || depositRefs.has(depositReference)) {
-      throw new BadRequestError(`CSV record ${row} repeats a payout or deposit reference. Use one deposit per payout.`);
+    if (depositRefs.has(depositReference)) {
+      throw new BadRequestError(`CSV record ${row} repeats a bank deposit reference.`);
     }
-    payoutRefs.add(payoutReference);
     depositRefs.add(depositReference);
     return { payoutReference, depositReference, depositPoisha, depositDate: depositDate.data };
   });

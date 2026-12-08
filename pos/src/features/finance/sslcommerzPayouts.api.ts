@@ -2,7 +2,7 @@ import axios from "@/api/axios.js";
 
 const path = "/finance/sslcommerz-payouts";
 export type PayoutImportKind = "settlement" | "deposit";
-export type PayoutStatus = "awaiting_settlement" | "awaiting_deposit" | "review" | "matched" | "zero_net";
+export type PayoutStatus = "awaiting_settlement" | "awaiting_deposit" | "partial_deposit" | "review" | "matched" | "zero_net";
 export type PayoutLineStatus = "matched" | "reported_fee" | "missing" | "amount_mismatch" | "ambiguous" | "duplicate";
 
 export interface SslcommerzPayout {
@@ -12,6 +12,7 @@ export interface SslcommerzPayout {
   depositReference: string | null;
   depositDate: string | null;
   depositPoisha: number | null;
+  depositCount: number;
   settlementImportId: number | null;
   depositImportId: number | null;
   paymentsPoisha: number;
@@ -30,6 +31,15 @@ export interface SslcommerzPayout {
 export interface SslcommerzPayoutDetail extends SslcommerzPayout {
   journal: { entryNo: string; status: "posted" | "reversed"; postedAt: string | null; postedBy: number | null } | null;
   bankAccountName: string | null;
+  deposits: {
+    id: number;
+    reference: string;
+    amountPoisha: number;
+    depositDate: string;
+    journalId: number | null;
+    journal: { entryNo: string; status: "posted" | "reversed"; postedAt: string | null } | null;
+    bankAccountName: string | null;
+  }[];
   lines: {
     id: number;
     kind: "payment" | "refund" | "fee";
@@ -40,6 +50,29 @@ export interface SslcommerzPayoutDetail extends SslcommerzPayout {
     saleId: number | null;
     localPoisha: number | null;
   }[];
+}
+
+type ImportResult = { duplicate: boolean; importedPayouts: number; unchangedPayouts: number };
+type NativeOptions = { headerRow: number; worksheet?: string };
+
+async function uploadNativeSettlement<T>(file: File, options: NativeOptions & { lastRow?: number; mapping?: string }) {
+  if (!/\.(csv|xlsx)$/i.test(file.name) || file.size === 0 || file.size > 1_000_000) {
+    throw new Error("Select a nonempty CSV or XLSX settlement report of at most 1 MB.");
+  }
+  const { data } = await axios.post<T>(`${path}/native-settlement`, file, {
+    params: { filename: file.name, ...options }, headers: { "Content-Type": "application/octet-stream" },
+  });
+  return data;
+}
+
+export function inspectNativeSettlement(file: File, options: NativeOptions) {
+  return uploadNativeSettlement<{ headers: string[]; worksheet: string; worksheets: string[] }>(file, options);
+}
+
+export function importNativeSettlement(file: File, options: NativeOptions, mapping: Record<string, string>, lastRow?: number) {
+  return uploadNativeSettlement<ImportResult>(file, {
+    ...options, mapping: JSON.stringify(mapping), ...(lastRow !== undefined && { lastRow }),
+  });
 }
 
 export async function listSslcommerzPayouts(page: number) {
@@ -56,7 +89,7 @@ export async function importSslcommerzPayout(kind: PayoutImportKind, file: File)
   if (!file.name.toLowerCase().endsWith(".csv") || file.size === 0 || file.size > 60_000) {
     throw new Error("Select a nonempty CSV file of at most 60 KB.");
   }
-  const { data } = await axios.post<{ duplicate: boolean; importedPayouts: number; unchangedPayouts: number }>(
+  const { data } = await axios.post<ImportResult>(
     `${path}/imports`, { kind, filename: file.name, csv: await file.text() },
   );
   return data;
@@ -77,8 +110,8 @@ export async function getSslcommerzPostingAccounts() {
   return data;
 }
 
-export async function postSslcommerzPayout(id: number, bankAccountId: number) {
-  const { data } = await axios.post<SslcommerzPayoutDetail>(`${path}/${id}/post`, { bankAccountId });
+export async function postSslcommerzPayout(id: number, deposits: { depositId: number; bankAccountId: number }[]) {
+  const { data } = await axios.post<SslcommerzPayoutDetail>(`${path}/${id}/post`, { deposits });
   return data;
 }
 

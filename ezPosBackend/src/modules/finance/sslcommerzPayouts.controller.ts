@@ -1,9 +1,11 @@
 import type { Request, Response } from "express";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { getBusinessId } from "../../middleware/business.js";
 import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, SETTLEMENT_HEADERS } from "./sslcommerzSettlementCsv.js";
+import { nativeSettlementMapping, normalizeNativeSettlement, readNativeSettlement } from "./sslcommerzNativeSettlement.js";
 import {
   getSslcommerzPayout, importSslcommerzPayoutCsv, listSslcommerzBankAccounts, listSslcommerzPayouts,
   postSslcommerzPayout, rematchSslcommerzPayout, setSslcommerzPayoutApproval,
@@ -51,6 +53,37 @@ export async function importCsv(req: Request, res: Response) {
   }
 }
 
+export async function importNativeSettlement(req: Request, res: Response) {
+  try {
+    const options = z.object({
+      filename: z.string().trim().max(200).regex(/^[^/\\\x00-\x1f]+\.(csv|xlsx)$/i),
+      worksheet: z.string().min(1).max(31).optional(),
+      headerRow: z.coerce.number().int().min(1).max(100).default(1),
+      lastRow: z.coerce.number().int().min(2).max(100_000).optional(),
+      mapping: z.string().max(1600).optional(),
+    }).safeParse(req.query);
+    if (!options.success || !Buffer.isBuffer(req.body)) throw new BadRequestError("Select a CSV or XLSX settlement file and a valid header row.");
+    const { filename, worksheet, headerRow, lastRow } = options.data;
+    const sheet = await readNativeSettlement(req.body, filename, headerRow, worksheet);
+    if (options.data.mapping === undefined) {
+      return res.json({ headers: sheet.headers, worksheet: sheet.worksheet, worksheets: sheet.availableWorksheets });
+    }
+    let value: unknown;
+    try { value = JSON.parse(options.data.mapping); }
+    catch { throw new BadRequestError("Invalid settlement column mapping."); }
+    const mapping = nativeSettlementMapping.safeParse(value);
+    if (!mapping.success) throw new BadRequestError("Map the report columns before importing.");
+    const csv = normalizeNativeSettlement(sheet, mapping.data, lastRow);
+    const result = await importSslcommerzPayoutCsv({
+      businessId: getBusinessId(req), actorUserId: req.user!.id, kind: "settlement", filename, csv,
+      nativeFileHash: createHash("sha256").update(req.body).digest("hex"),
+    });
+    return res.status(result.duplicate ? 200 : 201).json(result);
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to import the SSLCommerz settlement report.");
+  }
+}
+
 export async function rematch(req: Request, res: Response) {
   try {
     return res.json(await rematchSslcommerzPayout(getBusinessId(req), positiveInt(req.params.id, 2_147_483_647), req.user!.id));
@@ -81,10 +114,14 @@ export async function postingAccounts(req: Request, res: Response) {
 
 export async function post(req: Request, res: Response) {
   try {
-    const parsed = z.object({ bankAccountId: z.number().int().positive().max(2_147_483_647) }).safeParse(req.body);
-    if (!parsed.success) throw new BadRequestError("Select a bank account for the merchant deposit.");
+    const id = z.number().int().positive().max(2_147_483_647);
+    const parsed = z.union([
+      z.strictObject({ bankAccountId: id }),
+      z.strictObject({ deposits: z.array(z.object({ depositId: id, bankAccountId: id })).min(1).max(500) }),
+    ]).safeParse(req.body);
+    if (!parsed.success) throw new BadRequestError("Select a bank account for each merchant deposit.");
     return res.json(await postSslcommerzPayout(
-      getBusinessId(req), positiveInt(req.params.id, 2_147_483_647), parsed.data.bankAccountId, req.user!.id,
+      getBusinessId(req), positiveInt(req.params.id, 2_147_483_647), "deposits" in parsed.data ? parsed.data.deposits : parsed.data.bankAccountId, req.user!.id,
     ));
   } catch (error) {
     return sendSafeError(res, error, "Unable to post the SSLCommerz payout.");
@@ -101,7 +138,8 @@ export function template(req: Request, res: Response) {
     "PAYOUT-001,fee,FEE-001,0.00,5.00,BDT",
   ] : [
     DEPOSIT_HEADERS.join(","),
-    "PAYOUT-001,DEPOSIT-001,880.00,2026-12-08,BDT",
+    "PAYOUT-001,DEPOSIT-001,500.00,2026-12-07,BDT",
+    "PAYOUT-001,DEPOSIT-002,380.00,2026-12-08,BDT",
   ];
   return res.attachment(`sslcommerz-${kind.data}-template.csv`).type("text/csv").send(rows.join("\r\n") + "\r\n");
 }

@@ -15,7 +15,7 @@ import { toast } from "@/components/ui/toast";
 import { formatCurrency, formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import { usePermissions } from "@/hooks/usePermissions";
 import {
-  downloadPayoutTemplate, getSslcommerzPayout, getSslcommerzPostingAccounts, importSslcommerzPayout,
+  downloadPayoutTemplate, getSslcommerzPayout, getSslcommerzPostingAccounts, importNativeSettlement, importSslcommerzPayout, inspectNativeSettlement,
   listSslcommerzPayouts, postSslcommerzPayout, rematchSslcommerzPayout, setSslcommerzPayoutApproval,
   type PayoutImportKind, type PayoutLineStatus, type PayoutStatus, type SslcommerzPayoutDetail,
 } from "../sslcommerzPayouts.api";
@@ -24,6 +24,7 @@ const payoutKey = ["finance", "sslcommerz-payouts"] as const;
 const payoutLabels: Record<PayoutStatus, string> = {
   awaiting_settlement: "Awaiting settlement",
   awaiting_deposit: "Awaiting deposit",
+  partial_deposit: "Partially deposited",
   review: "Needs review",
   matched: "Matched",
   zero_net: "Zero net",
@@ -48,7 +49,7 @@ function PayoutApprovalActions({ payout }: { payout: SslcommerzPayoutDetail }) {
   const queryClient = useQueryClient();
   const { hasPermission } = usePermissions();
   const canPost = hasPermission("finance.journal.post");
-  const [bankAccountId, setBankAccountId] = useState<string | null>(null);
+  const [banks, setBanks] = useState<Record<number, string | null>>({});
   const accounts = useQuery({
     queryKey: [...payoutKey, "bank-accounts"],
     queryFn: getSslcommerzPostingAccounts,
@@ -67,28 +68,21 @@ function PayoutApprovalActions({ payout }: { payout: SslcommerzPayoutDetail }) {
     onError: (error) => showError(error, "Unable to change payout approval."),
   });
   const post = useMutation({
-    mutationFn: (accountId: number) => postSslcommerzPayout(payout.id, accountId),
+    mutationFn: () => postSslcommerzPayout(payout.id, payout.deposits.map(({ id }) => ({ depositId: id, bankAccountId: Number(banks[id]) }))),
     onSuccess: (result) => {
-      toast.add({ type: "success", title: "Payout journal recorded" });
+      toast.add({ type: "success", title: "Payout posted" });
       return refresh(result);
     },
     onError: (error) => showError(error, "Unable to post the payout."),
   });
 
-  if (payout.journal) {
-    return (
-      <p className="rounded-md border px-3 py-2 text-sm">
-        Journal <strong>{payout.journal.entryNo}</strong> · {payout.journal.status === "reversed" ? "Reversed" : "Posted"}
-        {payout.bankAccountName && ` · ${payout.bankAccountName}`}
-        {payout.journal.postedAt && ` · ${formatDateTime(payout.journal.postedAt)}`}
-      </p>
-    );
-  }
+  if (payout.postedJournalId !== null) return null;
   if (!payout.approvedAt) {
     return payout.status === "matched"
       ? <Button type="button" onClick={() => approval.mutate(true)} disabled={approval.isPending}>Approve payout</Button>
       : null;
   }
+  const canSubmit = payout.deposits.length > 0 && payout.deposits.every(({ id }) => banks[id]);
   return (
     <section className="space-y-3 rounded-md border px-3 py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -97,24 +91,29 @@ function PayoutApprovalActions({ payout }: { payout: SslcommerzPayoutDetail }) {
           onClick={() => approval.mutate(false)}>Reopen approval</Button>
       </div>
       {canPost && (
-        <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
+        <form className="space-y-3" onSubmit={(event) => {
           event.preventDefault();
-          if (bankAccountId && !post.isPending && !approval.isPending) post.mutate(Number(bankAccountId));
+          if (canSubmit && !post.isPending && !approval.isPending) post.mutate();
         }}>
-          <div className="space-y-1">
-            <Label htmlFor="payout-bank-account">Deposit bank account</Label>
-            <Select value={bankAccountId} onValueChange={setBankAccountId}>
-              <SelectTrigger id="payout-bank-account" className="min-w-52">
-                <SelectValue placeholder="Select a BDT bank account" />
-              </SelectTrigger>
-              <SelectContent>
-                {accounts.data?.map((account) => (
-                  <SelectItem key={account.id} value={String(account.id)}>{account.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {payout.deposits.map((deposit) => (
+              <div key={deposit.id} className="space-y-1">
+                <Label htmlFor={`payout-bank-${deposit.id}`}>{deposit.reference} · {money(deposit.amountPoisha)}</Label>
+                <Select value={banks[deposit.id] ?? null} disabled={post.isPending}
+                  onValueChange={(value) => setBanks((previous) => ({ ...previous, [deposit.id]: value }))}>
+                  <SelectTrigger id={`payout-bank-${deposit.id}`} className="w-full">
+                    <SelectValue placeholder="Select a BDT bank account" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {accounts.data?.map((account) => (
+                      <SelectItem key={account.id} value={String(account.id)}>{account.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ))}
           </div>
-          <Button type="submit" disabled={!bankAccountId || post.isPending || approval.isPending}>Post payout</Button>
+          <Button type="submit" disabled={!canSubmit || post.isPending || approval.isPending}>Post payout</Button>
           {accounts.isError && <p role="alert" className="text-sm text-destructive">Unable to load bank accounts.</p>}
           {accounts.data?.length === 0 && <p className="text-sm text-muted-foreground">Add an active BDT bank account in Finance to post.</p>}
         </form>
@@ -123,11 +122,101 @@ function PayoutApprovalActions({ payout }: { payout: SslcommerzPayoutDetail }) {
   );
 }
 
+const nativeFields = [
+  { key: "payout", label: "Payout reference", required: true },
+  { key: "type", label: "Payment, refund, or fee type", required: true },
+  { key: "reference", label: "Transaction or fee reference", required: true },
+  { key: "gross", label: "Gross amount", required: true },
+  { key: "fee", label: "Fee amount", required: true },
+  { key: "refundReference", label: "Separate refund reference", required: false },
+  { key: "currency", label: "Currency", required: false },
+] as const;
+
+function NativeSettlementImport({ onImported }: { onImported: (result: Awaited<ReturnType<typeof importNativeSettlement>>) => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [headerRow, setHeaderRow] = useState("1");
+  const [lastRow, setLastRow] = useState("");
+  const [worksheet, setWorksheet] = useState("");
+  const [mapping, setMapping] = useState<Record<string, string>>({});
+  const options = { headerRow: Number(headerRow), ...(worksheet && { worksheet }) };
+  const inspect = useMutation({
+    mutationFn: () => inspectNativeSettlement(file!, options),
+    onSuccess: (result) => setWorksheet(result.worksheet),
+    onError: (error) => showError(error, "Unable to read the report columns."),
+  });
+  const upload = useMutation({
+    mutationFn: () => importNativeSettlement(file!, options, mapping, lastRow ? Number(lastRow) : undefined),
+    onSuccess: onImported,
+    onError: (error) => showError(error, "Unable to import the settlement report."),
+  });
+  const busy = inspect.isPending || upload.isPending;
+  const report = inspect.data?.worksheet === worksheet ? inspect.data : undefined;
+  const validMapping = nativeFields.every(({ key, required }) => !required || mapping[key]);
+  return (
+    <form className="space-y-4" onSubmit={(event) => {
+      event.preventDefault();
+      if (busy || !file) return;
+      if (report && validMapping) upload.mutate();
+      if (!report) inspect.mutate();
+    }}>
+      <p className="text-sm text-muted-foreground">Upload a transaction-detail report from the SSLCommerz merchant panel. The report must include each payout’s payments, refunds, and fees.</p>
+      <div className="grid items-end gap-3 sm:grid-cols-3">
+        <div className="space-y-1">
+          <Label htmlFor="ssl-native-file">Settlement report</Label>
+          <Input id="ssl-native-file" type="file" accept=".csv,.xlsx" disabled={busy}
+            onChange={(event) => { setFile(event.target.files?.[0] ?? null); setWorksheet(""); setMapping({}); inspect.reset(); }} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="ssl-native-header">Header row</Label>
+          <Input id="ssl-native-header" type="number" min="1" max="100" required value={headerRow} disabled={busy}
+            onChange={(event) => { setHeaderRow(event.target.value); setMapping({}); inspect.reset(); }} />
+        </div>
+        {file?.name.toLowerCase().endsWith(".xlsx") && (
+          <div className="space-y-1">
+            <Label htmlFor="ssl-native-worksheet">Worksheet</Label>
+            <Input id="ssl-native-worksheet" list="ssl-native-sheets" value={worksheet} disabled={busy} placeholder="First worksheet"
+              onChange={(event) => { setWorksheet(event.target.value); setMapping({}); }} />
+            <datalist id="ssl-native-sheets">
+              {inspect.data?.worksheets.map((name) => <option key={name} value={name} />)}
+            </datalist>
+          </div>
+        )}
+      </div>
+      {report && (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {nativeFields.map(({ key, label, required }) => (
+            <div className="space-y-1" key={key}>
+              <Label htmlFor={`ssl-native-${key}`}>{label}</Label>
+              <select id={`ssl-native-${key}`} required={required} value={mapping[key] ?? ""} disabled={busy}
+                className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                onChange={(event) => {
+                  const { value } = event.target;
+                  setMapping((previous) => Object.fromEntries([...Object.entries(previous).filter(([name]) => name !== key), ...(value ? [[key, value]] : [])]));
+                }}>
+                <option value="">{required ? "Select column" : key === "currency" ? "Use BDT" : "Use transaction reference"}</option>
+                {report.headers.map((name) => <option key={name}>{name}</option>)}
+              </select>
+            </div>
+          ))}
+          <div className="space-y-1">
+            <Label htmlFor="ssl-native-last">Last transaction row (optional)</Label>
+            <Input id="ssl-native-last" type="number" min={Number(headerRow) + 1} value={lastRow} disabled={busy}
+              onChange={(event) => setLastRow(event.target.value)} />
+          </div>
+        </div>
+      )}
+      <Button type="submit" disabled={!file || busy || Boolean(report && !validMapping)}>
+        {upload.isPending ? "Importing…" : inspect.isPending ? "Reading report…" : report ? "Import settlement" : "Read columns"}
+      </Button>
+    </form>
+  );
+}
+
 export default function SslcommerzPayoutsPage() {
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<number | null>(null);
-  const [kind, setKind] = useState<PayoutImportKind>("settlement");
+  const [kind, setKind] = useState<PayoutImportKind | "native">("native");
   const [file, setFile] = useState<File | null>(null);
   const [fileInputVersion, setFileInputVersion] = useState(0);
   const payouts = useQuery({ queryKey: [...payoutKey, "list", page], queryFn: () => listSslcommerzPayouts(page) });
@@ -136,9 +225,7 @@ export default function SslcommerzPayoutsPage() {
     queryFn: () => getSslcommerzPayout(selected!),
     enabled: selected !== null,
   });
-  const importFile = useMutation({
-    mutationFn: ({ type, csv }: { type: PayoutImportKind; csv: File }) => importSslcommerzPayout(type, csv),
-    onSuccess: (result) => {
+  const onImported = (result: Awaited<ReturnType<typeof importSslcommerzPayout>>) => {
       toast.add({
         type: "success",
         title: result.duplicate ? "File already imported" : "Payout file imported",
@@ -150,7 +237,10 @@ export default function SslcommerzPayoutsPage() {
       setFileInputVersion((value) => value + 1);
       setPage(1);
       return queryClient.invalidateQueries({ queryKey: payoutKey });
-    },
+  };
+  const importFile = useMutation({
+    mutationFn: ({ type, csv }: { type: PayoutImportKind; csv: File }) => importSslcommerzPayout(type, csv),
+    onSuccess: onImported,
     onError: (error) => showError(error, "Unable to import the file."),
   });
   const download = useMutation({
@@ -170,18 +260,19 @@ export default function SslcommerzPayoutsPage() {
         <CardHeader><CardTitle>Import payout evidence</CardTitle></CardHeader>
         <CardContent className="space-y-3">
           <div className="flex flex-wrap gap-2" aria-label="Import type">
-            {(["settlement", "deposit"] as const).map((type) => (
+            {(["native", "settlement", "deposit"] as const).map((type) => (
               <Button key={type} type="button" size="sm" aria-pressed={kind === type}
                 variant={kind === type ? "default" : "outline"} disabled={importFile.isPending}
                 onClick={() => { if (type !== kind) { setKind(type); setFile(null); } }}>
-                {type === "settlement" ? "Settlement details" : "Merchant deposits"}
+                {type === "native" ? "SSLCommerz report" : type === "settlement" ? "Settlement template" : "Merchant deposits"}
               </Button>
             ))}
           </div>
+          {kind === "native" ? <NativeSettlementImport key={fileInputVersion} onImported={onImported} /> : <>
           <p className="text-sm text-muted-foreground">
             {kind === "settlement"
               ? "Copy payment, refund, and fee rows from the settlement report into the template. Include all rows for each payout."
-              : "Copy bank deposits into the template. Use the corresponding SSLCommerz payout reference to link each deposit."}
+              : "Enter one row per bank credit. Use the same SSLCommerz payout reference for deposits belonging to the same payout."}
           </p>
           <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
             event.preventDefault();
@@ -195,6 +286,7 @@ export default function SslcommerzPayoutsPage() {
             <Button type="submit" disabled={!file || importFile.isPending}>{importFile.isPending ? "Importing…" : "Import CSV"}</Button>
             <Button type="button" variant="outline" disabled={download.isPending} onClick={() => download.mutate(kind)}>Download template</Button>
           </form>
+          </>}
         </CardContent>
       </Card>
       {payouts.isPending ? <p role="status" className="text-sm text-muted-foreground">Loading payouts…</p>
@@ -207,7 +299,7 @@ export default function SslcommerzPayoutsPage() {
                 <TableHead>Payout reference</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead className="text-right">Expected deposit</TableHead>
-                <TableHead className="text-right">Bank deposit</TableHead>
+                <TableHead className="text-right">Bank deposits</TableHead>
                 <TableHead className="text-right">Difference</TableHead>
               </TableRow></TableHeader>
               <TableBody>
@@ -218,7 +310,7 @@ export default function SslcommerzPayoutsPage() {
                         onClick={() => setSelected(selected === payout.id ? null : payout.id)}>{payout.reference}</Button>
                     </TableCell>
                     <TableCell>
-                      <StatusBadge tone={payout.status === "review" ? "warning" : payout.status === "matched" ? "success" : "neutral"}>
+                      <StatusBadge tone={payout.status === "review" || payout.status === "partial_deposit" ? "warning" : payout.status === "matched" ? "success" : "neutral"}>
                         {payoutLabels[payout.status]}
                       </StatusBadge>
                       {payout.postedJournalId !== null
@@ -261,11 +353,25 @@ export default function SslcommerzPayoutsPage() {
                   <div><dt className="text-muted-foreground">Expected deposit</dt><dd>{money(detail.data.expectedPoisha)}</dd></div>
                   <div><dt className="text-muted-foreground">Bank deposit</dt><dd>{money(detail.data.depositPoisha)}</dd></div>
                 </dl>
-                {detail.data.depositReference && (
-                  <p className="text-sm text-muted-foreground">
-                    Bank reference {detail.data.depositReference} · {formatDate(detail.data.depositDate)}
-                    {detail.data.differencePoisha !== null && ` · Deposit minus expected: ${money(detail.data.differencePoisha)}`}
-                  </p>
+                {detail.data.deposits.length > 0 && (
+                  <Table>
+                    <TableHeader><TableRow>
+                      <TableHead>Bank deposit reference</TableHead>
+                      <TableHead>Date</TableHead>
+                      <TableHead className="text-right">Amount</TableHead>
+                      <TableHead>Bank account</TableHead>
+                      <TableHead>Journal</TableHead>
+                    </TableRow></TableHeader>
+                    <TableBody>{detail.data.deposits.map((deposit) => (
+                      <TableRow key={deposit.id}>
+                        <TableCell className="font-mono text-xs">{deposit.reference}</TableCell>
+                        <TableCell>{formatDate(deposit.depositDate)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{money(deposit.amountPoisha)}</TableCell>
+                        <TableCell>{deposit.bankAccountName ?? "—"}</TableCell>
+                        <TableCell>{deposit.journal ? `${deposit.journal.entryNo} · ${deposit.journal.status === "reversed" ? "Reversed" : "Posted"}` : "—"}</TableCell>
+                      </TableRow>
+                    ))}</TableBody>
+                  </Table>
                 )}
                 <PayoutApprovalActions key={detail.data.id} payout={detail.data} />
                 {detail.data.lines.length ? (

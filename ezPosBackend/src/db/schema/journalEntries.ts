@@ -105,6 +105,9 @@ export const journalEntries = pgTable(
     uniqueIndex("journal_entries_sslcommerz_payout_source_uq")
       .on(table.businessId, table.sourceId)
       .where(sql`${table.sourceType} = 'sslcommerz_payout' and ${table.sourceId} is not null`),
+    uniqueIndex("journal_entries_sslcommerz_deposit_source_uq")
+      .on(table.businessId, table.sourceId)
+      .where(sql`${table.sourceType} = 'sslcommerz_payout_deposit' and ${table.sourceId} is not null`),
     index("journal_entries_business_status_idx").on(
       table.businessId,
       table.status,

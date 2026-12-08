@@ -253,8 +253,8 @@ function buildSheet(
   };
 }
 
-export function parseCsvUpload(bytes: Buffer, headerRow: number): ParsedSheet {
-  const matrix = parseCsv(bytes.toString("utf8"));
+export function parseCsvUpload(bytes: Buffer, headerRow: number, strict = false): ParsedSheet {
+  const matrix = parseCsv(bytes.toString("utf8"), strict);
   return buildSheet("CSV", matrix, headerRow, ["CSV"]);
 }
 
@@ -262,6 +262,7 @@ export async function parseXlsxUpload(
   bytes: Buffer,
   worksheetName: string | null,
   headerRow: number,
+  limits?: { maxRows: number; maxColumns: number },
 ): Promise<ParsedSheet> {
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(bytes as unknown as Parameters<typeof workbook.xlsx.load>[0]);
@@ -275,6 +276,9 @@ export async function parseXlsxUpload(
   ) as ExcelJS.Worksheet;
   if (!target) {
     throw new FileParseError("empty_workbook", "The workbook has no worksheets.");
+  }
+  if (limits && (target.rowCount > limits.maxRows || target.columnCount > limits.maxColumns)) {
+    throw new FileParseError("sheet_too_large", `The worksheet must have at most ${limits.maxRows} rows and ${limits.maxColumns} columns.`);
   }
   const matrix: string[][] = [];
   target.eachRow({ includeEmpty: true }, (row: ExcelJS.Row) => {
