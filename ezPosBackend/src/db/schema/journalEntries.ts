@@ -116,6 +116,9 @@ export const journalEntries = pgTable(
       table.status,
     ),
     index("journal_entries_reversal_of_idx").on(table.reversalOfEntryId),
+    uniqueIndex("journal_entries_steadfast_reversal_original_uq")
+      .on(table.businessId, table.reversalOfEntryId)
+      .where(sql`${table.sourceType} = 'steadfast_remittance_reversal'`),
     check(
       "journal_entries_reversal_reason_check",
       sql`${table.reversalOfEntryId} IS NULL OR ${table.reversalReason} IS NOT NULL`,

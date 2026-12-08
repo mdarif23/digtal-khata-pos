@@ -825,6 +825,13 @@
 			"when": 1796736600000,
 			"tag": "0117_steadfast_settlement_payable",
 			"breakpoints": true
+		},
+		{
+			"idx": 118,
+			"version": "7",
+			"when": 1796740200000,
+			"tag": "0118_steadfast_payout_reversals",
+			"breakpoints": true
 		}
 	]
 }

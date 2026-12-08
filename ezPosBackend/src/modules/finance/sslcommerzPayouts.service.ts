@@ -3,7 +3,8 @@ import { db } from "../../db/schema/index.js";
 import { journalEntries } from "../../db/schema/journalEntries.js";
 import { paymentAccounts } from "../../db/schema/paymentAccounts.js";
 import {
-  SSL_SETTLEMENT_EVENTS, sslcommerzPayoutDeposits, sslcommerzPayoutImports, sslcommerzPayouts, sslcommerzSettlementLines, type PayoutImportKind, type PayoutProvider,
+  SSL_SETTLEMENT_EVENTS, sslcommerzPayoutDeposits, sslcommerzPayoutImports, sslcommerzPayouts, sslcommerzSettlementLines,
+  steadfastPayoutReversals, type PayoutImportKind, type PayoutProvider,
 } from "../../db/schema/sslcommerzPayouts.js";
 import { recordAuditInTx, type Tx } from "../../services/audit.js";
 import { ensureOpenPeriodInTx, isLedgerActivatedInTx, lockPayoutReconciliation, postJournalEntry, requireSslcommerzClearingAccount, type DbOrTx } from "../../services/ledger.js";
@@ -215,7 +216,19 @@ export async function listPayouts(businessId: number, page: number, provider: Pa
       eq(sslcommerzPayoutDeposits.businessId, businessId), inArray(sslcommerzPayoutDeposits.payoutId, visible.map((payout) => payout.id)),
     ));
     const depositsByPayout = Map.groupBy(deposits, (deposit) => deposit.payoutId);
-    return { rows: visible.map((payout) => viewPayout(payout, byPayout.get(payout.id), depositsByPayout.get(payout.id))), hasNext: payouts.length > PAGE_SIZE };
+    const reversalStates = provider === "steadfast" ? await tx.select({
+      payoutId: steadfastPayoutReversals.payoutId, postedAt: steadfastPayoutReversals.postedAt,
+    }).from(steadfastPayoutReversals).where(and(eq(steadfastPayoutReversals.businessId, businessId),
+      inArray(steadfastPayoutReversals.payoutId, visible.map((payout) => payout.id)))) : [];
+    const reversalsByPayout = new Map(reversalStates.map((item) => [item.payoutId, item]));
+    return {
+      rows: visible.map((payout) => ({
+        ...viewPayout(payout, byPayout.get(payout.id), depositsByPayout.get(payout.id)),
+        ...(provider === "steadfast" && { reversalStatus: reversalsByPayout.get(payout.id)?.postedAt ? "posted"
+          : reversalsByPayout.has(payout.id) ? "approved" : null }),
+      })),
+      hasNext: payouts.length > PAGE_SIZE,
+    };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
@@ -276,9 +289,18 @@ export async function getPayout(businessId: number, payoutId: number, provider: 
       id: journalEntries.id, entryNo: journalEntries.entryNo, entryDate: journalEntries.entryDate,
     }).from(journalEntries).where(and(eq(journalEntries.businessId, businessId),
       eq(journalEntries.sourceType, "steadfast_payout_reclassification"), eq(journalEntries.sourceId, payoutId))).limit(1) : [];
+    const [reversal] = provider === "steadfast" && summary.completedAt !== null ? await tx.select().from(steadfastPayoutReversals)
+      .where(and(eq(steadfastPayoutReversals.businessId, businessId), eq(steadfastPayoutReversals.payoutId, payoutId))) : [];
     return {
       ...summary, journal, bankAccountName,
-      ...(provider === "steadfast" && { reclassificationJournal: reclassificationJournal ?? null }),
+      ...(provider === "steadfast" && {
+        reclassificationJournal: reclassificationJournal ?? null,
+        reversal: reversal ? {
+          reason: reversal.reason, entryDate: reversal.entryDate, approvedAt: reversal.approvedAt, approvedBy: reversal.approvedBy,
+          postedAt: reversal.postedAt, postedBy: reversal.postedBy,
+          journals: reversal.result?.journals ?? [], restoredOrders: reversal.result?.restoredOrders ?? [],
+        } : null,
+      }),
       deposits: deposits.map(({ deposit: { id, reference, amountPoisha, depositDate, importId, journalId, bankAccountId }, journal, bankAccountName }) => ({
         id, reference, amountPoisha, depositDate, importId, journalId, bankAccountId, journal, bankAccountName,
       })),
@@ -376,6 +398,11 @@ export async function postPayout(businessId: number, payoutId: number, assignmen
       throw new ConflictError("Choose a bank account for each bank movement in this settlement.");
     }
     if (payout.completedAt !== null) {
+      if (provider === "steadfast") {
+        const [reversed] = await tx.select({ postedAt: steadfastPayoutReversals.postedAt }).from(steadfastPayoutReversals)
+          .where(and(eq(steadfastPayoutReversals.businessId, businessId), eq(steadfastPayoutReversals.payoutId, payoutId)));
+        if (reversed?.postedAt) throw new ConflictError("This Steadfast remittance has been reversed.");
+      }
       if (deposits.some(({ deposit }) => deposit.bankAccountId !== bankByDeposit.get(deposit.id))) {
         throw new ConflictError("This payout was already posted with different bank accounts.");
       }

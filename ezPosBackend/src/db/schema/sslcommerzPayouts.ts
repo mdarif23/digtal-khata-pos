@@ -100,6 +100,30 @@ export const sslcommerzPayoutDeposits = pgTable("sslcommerz_payout_deposits", {
   index("sslcommerz_payout_deposits_payout_idx").on(t.payoutId),
 ]);
 
+export interface SteadfastReversalResult {
+  journals: { originalJournalId: number; reversalJournalId: number; entryNo: string }[];
+  archivedPayments: unknown[];
+  restoredOrders: { saleId: number; restoredDuePoisha: number; manualPaymentIds: number[]; shippingCostPoisha: number }[];
+}
+
+export const steadfastPayoutReversals = pgTable("steadfast_payout_reversals", {
+  payoutId: integer("payout_id").primaryKey(),
+  businessId: integer("business_id").notNull(),
+  entryDate: date("entry_date").notNull(),
+  reason: text().notNull(),
+  evidenceHash: varchar("evidence_hash", { length: 64 }).notNull(),
+  approvedAt: timestamp("approved_at", { withTimezone: true }).notNull().defaultNow(),
+  approvedBy: integer("approved_by").notNull().references(() => users.id),
+  postedAt: timestamp("posted_at", { withTimezone: true }),
+  postedBy: integer("posted_by").references(() => users.id),
+  result: jsonb().$type<SteadfastReversalResult>(),
+}, (t) => [
+  foreignKey({ columns: [t.payoutId, t.businessId], foreignColumns: [sslcommerzPayouts.id, sslcommerzPayouts.businessId],
+    name: "steadfast_payout_reversals_payout_fk" }),
+  check("steadfast_payout_reversals_posting_check", sql`(${t.postedAt} IS NULL AND ${t.postedBy} IS NULL AND ${t.result} IS NULL)
+    OR (${t.postedAt} IS NOT NULL AND ${t.postedBy} IS NOT NULL AND ${t.result} IS NOT NULL)`),
+]);
+
 export const sslcommerzSettlementLines = pgTable("sslcommerz_settlement_lines", {
   id: serial().primaryKey(),
   businessId: integer("business_id").notNull(),
@@ -115,6 +139,7 @@ export const sslcommerzSettlementLines = pgTable("sslcommerz_settlement_lines", 
   saleId: integer("sale_id"),
   localPoisha: bigint("local_poisha", { mode: "number" }),
   steadfastManualCollections: jsonb("steadfast_manual_collections").$type<SteadfastManualCollection[]>(),
+  steadfastShippingCostBeforePoisha: bigint("steadfast_shipping_cost_before_poisha", { mode: "number" }),
 }, (t) => [
   unique().on(t.businessId, t.matchKey),
   unique("settlement_lines_id_business_uq").on(t.id, t.businessId),

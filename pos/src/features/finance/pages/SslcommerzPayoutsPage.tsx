@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
@@ -16,7 +17,7 @@ import { formatCurrency, formatDate, formatDateTime, formatNumber } from "@/lib/
 import { usePermissions } from "@/hooks/usePermissions";
 import {
   downloadPayoutTemplate, getPayout, getPayoutPostingAccounts, importNativeSettlement, importPayout, inspectNativeSettlement,
-  listPayouts, postPayout, rematchPayout, setPayoutApproval,
+  listPayouts, postPayout, postSteadfastReversal, rematchPayout, setPayoutApproval, setSteadfastReversalApproval,
   type NonBankApproval, type PayoutImportKind, type PayoutLineKind, type PayoutLineStatus, type PayoutProvider, type PayoutStatus, type SslcommerzPayoutDetail,
 } from "../sslcommerzPayouts.api";
 
@@ -181,6 +182,85 @@ function PayoutApprovalActions({ payout, provider }: { payout: SslcommerzPayoutD
         </form>
       )}
     </section>
+  );
+}
+
+function SteadfastReversalActions({ payout }: { payout: SslcommerzPayoutDetail }) {
+  const queryClient = useQueryClient();
+  const { hasPermission } = usePermissions();
+  const [editing, setEditing] = useState(false);
+  const [entryDate, setEntryDate] = useState("");
+  const [reason, setReason] = useState("");
+  const reversal = payout.reversal;
+  const refresh = (result: SslcommerzPayoutDetail) => {
+    const key = payoutQueryKey("steadfast");
+    queryClient.setQueryData([...key, "detail", result.id], result);
+    return queryClient.invalidateQueries({ queryKey: [...key, "list"] });
+  };
+  const approval = useMutation({
+    mutationFn: (approved: boolean) => setSteadfastReversalApproval(payout.id, approved
+      ? { approved: true, entryDate, reason: reason.trim() } : { approved: false }),
+    onSuccess: (result) => {
+      setEditing(false);
+      return refresh(result);
+    },
+    onError: (error) => showError(error, "Unable to change reversal approval."),
+  });
+  const post = useMutation({
+    mutationFn: () => postSteadfastReversal(payout.id),
+    onSuccess: (result) => {
+      toast.add({ type: "success", title: "Remittance reversed" });
+      void queryClient.invalidateQueries({ queryKey: ["online-orders"] });
+      return refresh(result);
+    },
+    onError: (error) => showError(error, "Unable to post the reversal."),
+  });
+  if (!payout.completedAt) return null;
+  if (reversal?.postedAt) return (
+    <section className="space-y-1 rounded-md border p-3 text-sm">
+      <p className="font-medium">Reversal posted · {formatDate(reversal.entryDate)}</p>
+      <p>{reversal.reason}</p>
+      <p>Reversal journals {reversal.journals.map(({ entryNo }) => entryNo).join(", ")}</p>
+      {reversal.restoredOrders.filter(({ restoredDuePoisha }) => restoredDuePoisha > 0).map(({ saleId, restoredDuePoisha }) => (
+        <p key={saleId}>Sale #{saleId} · {money(restoredDuePoisha)} restored to amount due</p>
+      ))}
+    </section>
+  );
+  if (reversal) return (
+    <section className="space-y-3 rounded-md border p-3 text-sm">
+      <p>Reversal approved for {formatDate(reversal.entryDate)}</p>
+      <p>{reversal.reason}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" size="sm" variant="outline" disabled={approval.isPending || post.isPending}
+          onClick={() => approval.mutate(false)}>Reopen reversal approval</Button>
+        {hasPermission("finance.journal.reverse") && <Button type="button" size="sm" disabled={approval.isPending || post.isPending}
+          onClick={() => post.mutate()}>Post coordinated reversal</Button>}
+      </div>
+    </section>
+  );
+  if (!editing) return <Button type="button" size="sm" variant="outline" onClick={() => setEditing(true)}>Review reversal</Button>;
+  const earliestDate = [payout.settlementDate, payout.reclassificationJournal?.entryDate, ...payout.deposits.map(({ depositDate }) => depositDate)]
+    .filter((date): date is string => Boolean(date)).sort().at(-1);
+  return (
+    <form className="space-y-3 rounded-md border p-3" onSubmit={(event) => {
+      event.preventDefault();
+      if (entryDate && reason.trim()) approval.mutate(true);
+    }}>
+      <p className="text-sm">Posting this reversal will reverse the linked journals and restore any COD balance collected by the payout.</p>
+      <div className="space-y-1">
+        <Label htmlFor="steadfast-reversal-date">Reversal date</Label>
+        <Input id="steadfast-reversal-date" type="date" min={earliestDate} value={entryDate}
+          onChange={(event) => setEntryDate(event.target.value)} required />
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor="steadfast-reversal-reason">Reason</Label>
+        <Textarea id="steadfast-reversal-reason" value={reason} maxLength={500} required onChange={(event) => setReason(event.target.value)} />
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" size="sm" variant="outline" disabled={approval.isPending} onClick={() => setEditing(false)}>Cancel</Button>
+        <Button type="submit" size="sm" disabled={approval.isPending || !entryDate || !reason.trim()}>Approve reversal</Button>
+      </div>
+    </form>
   );
 }
 
@@ -445,9 +525,10 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
                     </TableCell>
                     <TableCell>
                       <StatusBadge tone={["review", "partial_deposit", "partial_debit", "awaiting_debit"].includes(payout.status) ? "warning" : payout.status === "matched" ? "success" : "neutral"}>
-                        {payoutLabels[payout.status]}
+                        {payout.reversalStatus === "posted" ? "Reversed" : payoutLabels[payout.status]}
                       </StatusBadge>
-                      {payout.completedAt !== null
+                      {payout.reversalStatus === "approved" ? <p className="text-xs text-muted-foreground">Reversal approved</p>
+                        : payout.reversalStatus === "posted" ? null : payout.completedAt !== null
                         ? <p className="text-xs text-muted-foreground">{payout.postedJournalId ? "Journal linked" : "Completed"}</p>
                         : payout.approvedAt && <p className="text-xs text-muted-foreground">Approved</p>}
                       {payout.exceptions > 0 && <p className="text-xs text-muted-foreground">{formatNumber(payout.exceptions)} entries need review</p>}
@@ -517,6 +598,7 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
                   </Table>
                 )}
                 <PayoutApprovalActions key={detail.data.id} payout={detail.data} provider={provider} />
+                {steadfast && <SteadfastReversalActions key={`reversal-${detail.data.id}`} payout={detail.data} />}
                 {detail.data.reclassificationJournal && <p className="text-sm text-muted-foreground">
                   COD reclassification journal {detail.data.reclassificationJournal.entryNo} · {formatDate(detail.data.reclassificationJournal.entryDate)}
                 </p>}

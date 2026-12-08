@@ -8,6 +8,7 @@ import { sendSafeError } from "../../utils/safeError.js";
 import { DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, SETTLEMENT_HEADERS, STEADFAST_OFFSET_HEADERS, STEADFAST_PAYOUT_HEADERS } from "./sslcommerzSettlementCsv.js";
 import { nativeSettlementMapping, normalizeNativeSettlement, readNativeSettlement } from "./sslcommerzNativeSettlement.js";
 import { normalizeSteadfastPayout, steadfastNativeMapping, steadfastPayoutReference, suggestSteadfastPayoutMapping } from "./steadfastNativePayout.js";
+import { postSteadfastReversal, setSteadfastReversalApproval } from "./steadfastPayoutReversals.js";
 import {
   getPayout, importPayoutCsv, listPayoutBankAccounts, listPayouts,
   postPayout, rematchPayout, setPayoutApproval,
@@ -24,6 +25,35 @@ function positiveInt(value: unknown, max: number) {
   const parsed = z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.number().int().max(max)).safeParse(value);
   if (!parsed.success) throw new BadRequestError("Invalid payout ID or page.");
   return parsed.data;
+}
+
+export async function setReversalApproval(req: Request, res: Response) {
+  try {
+    const parsed = z.discriminatedUnion("approved", [
+      z.strictObject({ approved: z.literal(false) }),
+      z.strictObject({ approved: z.literal(true), entryDate: z.iso.date(), reason: z.string().trim().min(1).max(500) }),
+    ]).safeParse(req.body);
+    if (!parsed.success) throw new BadRequestError("Enter a reversal date and a reason.");
+    const businessId = getBusinessId(req);
+    const id = positiveInt(req.params.id, 2_147_483_647);
+    await setSteadfastReversalApproval(businessId, id, req.user!.id, parsed.data.approved ? {
+      entryDate: parsed.data.entryDate, reason: parsed.data.reason,
+    } : null);
+    return res.json(await getPayout(businessId, id, "steadfast"));
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to change the reversal approval.");
+  }
+}
+
+export async function postReversal(req: Request, res: Response) {
+  try {
+    const businessId = getBusinessId(req);
+    const id = positiveInt(req.params.id, 2_147_483_647);
+    await postSteadfastReversal(businessId, id, req.user!.id);
+    return res.json(await getPayout(businessId, id, "steadfast"));
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to post the remittance reversal.");
+  }
 }
 
 export async function list(req: Request, res: Response, provider: PayoutProvider) {

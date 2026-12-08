@@ -39,9 +39,16 @@ export interface SslcommerzPayout {
   nonBankDisposition: "zero_net" | "carry_forward" | null;
   carryForwardReference: string | null;
   carriedPoisha: number | null;
+  reversalStatus?: "approved" | "posted" | null;
 }
 
 export interface SslcommerzPayoutDetail extends SslcommerzPayout {
+  reversal?: {
+    reason: string; entryDate: string; approvedAt: string; approvedBy: number;
+    postedAt: string | null; postedBy: number | null;
+    journals: { originalJournalId: number; reversalJournalId: number; entryNo: string }[];
+    restoredOrders: { saleId: number; restoredDuePoisha: number }[];
+  } | null;
   reclassificationJournal?: { id: number; entryNo: string; entryDate: string } | null;
   journal: { entryNo: string; status: "posted" | "reversed"; postedAt: string | null; postedBy: number | null } | null;
   bankAccountName: string | null;
@@ -102,6 +109,16 @@ export async function listPayouts(page: number, provider: PayoutProvider) {
 
 export async function getPayout(id: number, provider: PayoutProvider) {
   const { data } = await axios.get<SslcommerzPayoutDetail>(`${payoutPath(provider)}/${id}`);
+  return data;
+}
+
+export async function setSteadfastReversalApproval(id: number, approval: { approved: true; entryDate: string; reason: string } | { approved: false }) {
+  const { data } = await axios.post<SslcommerzPayoutDetail>(`${payoutPath("steadfast")}/${id}/reversal/approval`, approval);
+  return data;
+}
+
+export async function postSteadfastReversal(id: number) {
+  const { data } = await axios.post<SslcommerzPayoutDetail>(`${payoutPath("steadfast")}/${id}/reversal/post`);
   return data;
 }
 

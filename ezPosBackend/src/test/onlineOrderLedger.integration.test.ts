@@ -421,7 +421,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const zeroOrder = await makeShipment("zero", "106", true);
     const negativeOrder = await makeShipment("negative", "107", true);
     const feeOnlyOrder = await makeShipment("cancelled-fee", "108", false);
-    await pg!.query("UPDATE sale_shipments SET status = 'failed', courier_status = 'cancelled' WHERE sale_id = $1", [feeOnlyOrder.id]);
+    await pg!.query("UPDATE sale_shipments SET status = 'failed', courier_status = 'cancelled', shipping_cost = 12.34 WHERE sale_id = $1", [feeOnlyOrder.id]);
     const movingStatement = [
       statementHeader, row("SFC-ZERO", zeroOrder, 100, 100),
       row("SFC-DEBIT", negativeOrder, 100, 125), row("SFC-CARRY", feeOnlyOrder, 0, 45),
@@ -431,6 +431,11 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const action = (id: number, operation: "approval" | "post" | "rematch", body?: unknown) =>
       api(owner, "POST", `${path}/${id}/${operation}`, body);
     const get = async (id: number) => (await api(owner, "GET", `${path}/${id}`)).body;
+    const reversalApproval = (id: number, approval: { approved: false } | { approved: true; entryDate: string; reason: string }) =>
+      api(owner, "POST", `${path}/${id}/reversal/approval`, approval);
+    const approveReversal = (id: number, entryDate = dates.second) =>
+      reversalApproval(id, { approved: true, entryDate, reason: "Correct the imported Steadfast statement" });
+    const postReversal = (id: number) => api(owner, "POST", `${path}/${id}/reversal/post`);
     const bankAccountId = accounts.body[0].id;
     const zero = await payoutId("SFC-ZERO");
     assert.equal((await get(zero)).status, "zero_net");
@@ -475,6 +480,8 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(untouched.payment_status, "unpaid");
     assert.equal(Number(untouched.due_amount), 100);
     assert.equal((await pg!.query("SELECT 1 FROM sale_payments WHERE sale_id = $1", [feeOnlyOrder.id])).rowCount, 0);
+    assert.equal((await postReversal(carry)).status, 409);
+    assert.equal((await approveReversal(carry)).status, 200);
 
     const offsetsHeader = `${statementHeader},prior_payout_reference,balance_offset_bdt`;
     const offset = (reference: string) => `${reference},,,0,0,BDT,SFC-CARRY,45.00`;
@@ -507,6 +514,73 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const reuse = await payoutId("SFC-REUSE");
     assert.equal((await get(reuse)).lines[0].matchStatus, "amount_mismatch");
     assert.equal((await reverse(carried.body.postedJournalId)).status, 409);
+
+    const afterApproval = await postReversal(carry);
+    assert.equal(afterApproval.status, 409);
+    assert.match(afterApproval.body.message, /SFC-LATER/);
+    assert.equal((await get(carry)).journal.status, "posted");
+    assert.equal((await reversalApproval(carry, { approved: false })).status, 200);
+    const dependent = await approveReversal(carry);
+    assert.equal(dependent.status, 409);
+    assert.match(dependent.body.message, /SFC-LATER/);
+    assert.equal((await approveReversal(later)).status, 200);
+    const reversedOffset = await postReversal(later);
+    assert.equal(reversedOffset.status, 200, JSON.stringify(reversedOffset.body));
+    assert.equal((await action(reuse, "rematch")).body.lines[0].matchStatus, "matched");
+    assert.equal((await approveReversal(carry)).status, 200);
+    const reversedCarry = await postReversal(carry);
+    assert.equal(reversedCarry.status, 200, JSON.stringify(reversedCarry.body));
+    assert.equal((await action(reuse, "rematch")).body.lines[0].matchStatus, "missing");
+    assert.equal((await pg!.query("SELECT due_amount FROM sales WHERE id = $1", [feeOnlyOrder.id])).rows[0]!.due_amount, "100.00");
+    assert.equal((await pg!.query("SELECT shipping_cost FROM sale_shipments WHERE sale_id = $1", [feeOnlyOrder.id])).rows[0]!.shipping_cost, "12.34");
+
+    assert.equal((await approveReversal(changed.id)).status, 409, "reclassification journal is dated after the bank movement");
+    const reclassificationDate = changedPosts[0]!.body.reclassificationJournal.entryDate;
+    assert.equal((await approveReversal(changed.id, reclassificationDate)).status, 200);
+    assert.equal((await reversalApproval(changed.id, { approved: false })).status, 200);
+    assert.equal((await postReversal(changed.id)).status, 409);
+    assert.equal((await approveReversal(changed.id, reclassificationDate)).status, 200);
+    const reversalPosts = await Promise.all([postReversal(changed.id), postReversal(changed.id)]);
+    assert.ok(reversalPosts.every(({ status }) => status === 200), JSON.stringify(reversalPosts));
+    const coordinated = reversalPosts[0]!.body.reversal;
+    assert.deepEqual(coordinated.journals, reversalPosts[1]!.body.reversal.journals);
+    assert.equal(coordinated.journals.length, 2);
+    assert.equal((await reverse(coordinated.journals[0].reversalJournalId)).status, 409);
+    assert.equal((await postChanged()).status, 409, "a reversed payout cannot post again");
+    const { rows: restoredSales } = await pg!.query(
+      `SELECT s.payment_status, s.due_amount, p.id AS payment_id, p.steadfast_reconciled_line_id, sh.shipping_cost
+        FROM sales s JOIN sale_payments p ON p.sale_id = s.id JOIN sale_shipments sh ON sh.sale_id = s.id
+        WHERE s.id IN ($1, $2) ORDER BY s.id`, [collectedAfterApproval.id, fullyCollected.id],
+    );
+    assert.deepEqual(restoredSales.map((row) => [row.payment_status, Number(row.due_amount), row.payment_id,
+      row.steadfast_reconciled_line_id, Number(row.shipping_cost)]), [
+      ["partial", 60, partialPayment!.payment_id, null, 0], ["paid", 0, fullPayment!.payment_id, null, 0],
+    ]);
+    const { rows: [archive] } = await pg!.query("SELECT result FROM steadfast_payout_reversals WHERE payout_id = $1", [changed.id]);
+    assert.deepEqual(archive.result.archivedPayments.map(({ amount }: { amount: number }) => amount), [60]);
+    assert.equal((await reversalApproval(changed.id, { approved: false })).status, 409);
+
+    assert.equal((await approveReversal(negative)).status, 200);
+    const reversedDebit = await postReversal(negative);
+    assert.equal(reversedDebit.status, 200, JSON.stringify(reversedDebit.body));
+    assert.equal(reversedDebit.body.reversal.journals.length, 2);
+    assert.ok(reversedDebit.body.deposits.every(({ journal }: { journal: { status: string } }) => journal.status === "reversed"));
+    const { rows: [bankReversal] } = await pg!.query(
+      `SELECT sum(l.debit - l.credit)::numeric AS bank_total FROM journal_entry_lines l
+        JOIN chart_of_accounts c ON c.id = l.account_id WHERE c.code LIKE '1020%' AND l.entry_id = ANY($1::int[])`,
+      [reversedDebit.body.reversal.journals.map(({ reversalJournalId }: { reversalJournalId: number }) => reversalJournalId)],
+    );
+    assert.equal(Number(bankReversal.bank_total), 25);
+    assert.equal((await approveReversal(zero)).status, 200);
+    assert.equal((await postReversal(zero)).body.reversal.journals.length, 1);
+    assert.equal((await pg!.query("SELECT 1 FROM sale_payments WHERE sale_id = $1", [zeroOrder.id])).rowCount, 0);
+    assert.equal((await pg!.query("SELECT due_amount FROM sales WHERE id = $1", [zeroOrder.id])).rows[0]!.due_amount, "100.00");
+    assert.equal((await importCsv("settlement", `${statementHeader}\n${row("SFC-ZERO-CORRECTED", zeroOrder, 100, 100)}`)).status, 201);
+    const corrected = await payoutId("SFC-ZERO-CORRECTED");
+    assert.equal((await action(corrected, "approval", { approved: true, nonBank: { kind: "zero_net", settlementDate: dates.second } })).status, 200);
+    assert.equal((await action(corrected, "post", { deposits: [] })).status, 200);
+    assert.equal((await postReversal(zero)).status, 200);
+    assert.equal((await pg!.query("SELECT 1 FROM sale_payments WHERE sale_id = $1", [zeroOrder.id])).rowCount, 1);
   });
 
   it("settles COD at delivery into cash net of the gateway fee (fee → 5080)", async () => {

@@ -72,6 +72,7 @@ export const FINANCE_SOURCE_TYPES = [
   "steadfast_payout",
   "steadfast_payout_deposit",
   "steadfast_payout_reclassification",
+  "steadfast_remittance_reversal",
   "gift_card_issue",
   "gift_card_reload",
   "purchase_receive",
@@ -651,16 +652,24 @@ export async function postJournalEntry(
  * edited. Reversal entries have no source idempotency key (sourceId NULL) so
  * they can never collide with the source-posted unique index.
  */
-export async function reverseEntry(
-  tx: Tx,
-  params: {
+interface JournalReversalInput {
     businessId: number;
     entryId: number;
     reason: string;
     actorUserId?: number | null;
     entryDate?: string;
-  },
-): Promise<{
+}
+
+export function reverseEntry(tx: Tx, params: JournalReversalInput) {
+  return reverseJournalInTx(tx, params, false);
+}
+
+/** Only the approved Steadfast workflow may reverse a remittance journal. */
+export function reverseSteadfastJournalInTx(tx: Tx, params: JournalReversalInput & { entryDate: string }) {
+  return reverseJournalInTx(tx, params, true);
+}
+
+async function reverseJournalInTx(tx: Tx, params: JournalReversalInput, coordinated: boolean): Promise<{
   entry: PostedEntry;
   lines: PostedLine[];
   reversedEntry: PostedEntry;
@@ -690,8 +699,10 @@ export async function reverseEntry(
       `Only posted entries can be reversed (entry ${original.entryNo} is ${original.status}).`,
     );
   }
-  if (original.sourceType === "steadfast_payout" || original.sourceType === "steadfast_payout_deposit"
-    || original.sourceType === "steadfast_payout_reclassification") {
+  const isSteadfastJournal = original.sourceType === "steadfast_payout" || original.sourceType === "steadfast_payout_deposit"
+    || original.sourceType === "steadfast_payout_reclassification";
+  if (coordinated && !isSteadfastJournal) throw new ConflictError("This journal is outside the Steadfast remittance.");
+  if ((!coordinated && isSteadfastJournal) || original.sourceType === "steadfast_remittance_reversal") {
     throw new ConflictError("Steadfast remittance journals are linked to order payments and cannot be reversed individually.");
   }
   if (original.sourceType === "sale_due_collection" && original.sourceId !== null) {
@@ -705,7 +716,8 @@ export async function reverseEntry(
     const [remittance] = await tx.select({ reference: sslcommerzPayouts.reference })
       .from(sslcommerzSettlementLines).innerJoin(sslcommerzPayouts, eq(sslcommerzPayouts.id, sslcommerzSettlementLines.payoutId))
       .where(and(eq(sslcommerzSettlementLines.businessId, businessId), eq(sslcommerzSettlementLines.saleId, original.sourceId),
-        eq(sslcommerzPayouts.provider, "steadfast"), sql`${sslcommerzPayouts.completedAt} is not null`)).limit(1);
+        eq(sslcommerzPayouts.provider, "steadfast"), sql`${sslcommerzPayouts.completedAt} is not null`,
+        sql`${sslcommerzSettlementLines.matchKey} is not null`)).limit(1);
     if (remittance) throw new ConflictError(`The sale receivable was settled in Steadfast remittance ${remittance.reference}.`);
   }
   if (original.sourceType === "sslcommerz_payout" && original.sourceId !== null) {
@@ -764,7 +776,7 @@ export async function reverseEntry(
       entryNo: formatJournalEntryNumber(year, docNumber),
       entryDate,
       memo: `Reversal of ${original.entryNo}: ${params.reason.trim()}`,
-      sourceType: "reversal" as FinanceSourceType,
+      sourceType: coordinated ? "steadfast_remittance_reversal" : "reversal",
       cashFlowCategory: original.cashFlowCategory,
       status: "posted",
       reversalOfEntryId: original.id,

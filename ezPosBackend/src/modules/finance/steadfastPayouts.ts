@@ -26,6 +26,7 @@ async function readOrders(tx: Tx, businessId: number, lines: Line[]) {
     invoice: saleShipments.courierInvoice, bookedCod: saleShipments.courierCodAmount, shipmentStatus: saleShipments.status,
     courierStatus: saleShipments.courierStatus, returnStatus: saleShipments.courierReturnStatus,
     shipmentDate: saleShipments.shipmentDate,
+    shippingCost: saleShipments.shippingCost,
   }).from(sales).innerJoin(saleShipments, and(eq(saleShipments.saleId, sales.id), eq(saleShipments.businessId, sales.businessId)))
     .where(and(eq(sales.businessId, businessId), eq(saleShipments.courierProvider, "steadfast"),
       eq(saleShipments.courierBookingState, "booked"), inArray(saleShipments.courierInvoice, invoices)))
@@ -212,6 +213,8 @@ export async function recordSteadfastRemittanceInTx(tx: Tx, input: {
         .returning({ id: salePayments.id });
       if (linked.length !== collections.length) throw new ConflictError(`The manual payment links for consignment ${line.reference} changed.`);
     }
+    await tx.update(settlementLines).set({ steadfastShippingCostBeforePoisha: toPoisha(Number(order.shippingCost ?? 0)) })
+      .where(and(eq(settlementLines.businessId, businessId), eq(settlementLines.id, line.id)));
     await tx.update(saleShipments).set({ shippingCost: line.feePoisha / 100, updatedAt: new Date() })
       .where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.saleId, order.id)));
     await recordOrderEventInTx(tx, {

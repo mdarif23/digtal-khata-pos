@@ -42,6 +42,8 @@ for (const provider of ["sslcommerz", "steadfast"] as const) {
   router.post(`${path}/:id/approval`, ...write, reconcile, (req, res) => sslcommerzPayouts.setApproval(req, res, provider));
   router.post(`${path}/:id/post`, ...write, reconcile, postPayoutJournal, (req, res) => sslcommerzPayouts.post(req, res, provider));
 }
+router.post("/api/finance/steadfast-payouts/:id/reversal/approval", ...write, reconcile, sslcommerzPayouts.setReversalApproval);
+router.post("/api/finance/steadfast-payouts/:id/reversal/post", ...write, reconcile, requirePermission("finance.journal.reverse"), sslcommerzPayouts.postReversal);
 router.get("/api/finance/card-checkout-reviews", ...read, reconcile, cardReview.list);
 router.post("/api/finance/card-checkout-reviews/:checkoutId/retry", ...write, reconcile, cardReview.retry);
 router.post("/api/finance/card-checkout-reviews/:checkoutId/external-refund", ...write, reconcile, cardReview.recordRefund);
