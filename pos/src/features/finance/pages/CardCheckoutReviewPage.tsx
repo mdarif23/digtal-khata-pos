@@ -72,7 +72,7 @@ export default function CardCheckoutReviewPage() {
   return (
     <PageContainer>
       <PageHeader
-        title="Card Payment Review"
+        title="Payment Review"
         description="Review SSLCommerz payments that were verified without a completed sale."
         actions={<Button variant="outline" onClick={() => void queue.refetch()} disabled={queue.isFetching}>Refresh</Button>}
       />
@@ -105,6 +105,8 @@ export default function CardCheckoutReviewPage() {
                   <TableRow key={row.checkoutId}>
                     <TableCell>
                       <p className="font-mono text-xs">{row.transactionId}</p>
+                      <p className="text-xs text-muted-foreground">{row.paymentMethod === "bangla_qr" ? "Bangla QR" : "Card"}</p>
+                      {row.providerInvoiceId && <p className="text-xs text-muted-foreground">Invoice ref {row.providerInvoiceId}</p>}
                       {row.providerReference && <p className="text-xs text-muted-foreground">Bank ref {row.providerReference}</p>}
                       <p className="text-xs text-muted-foreground">{formatDateTime(row.verifiedAt ?? row.createdAt)}</p>
                     </TableCell>

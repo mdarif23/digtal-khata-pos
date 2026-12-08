@@ -1,8 +1,10 @@
 import { sql } from "drizzle-orm";
-import { doublePrecision, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid, varchar } from "drizzle-orm/pg-core";
+import { check, doublePrecision, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid, varchar } from "drizzle-orm/pg-core";
 import type { CreateSalePayload } from "../../modules/sales/schemas/sales.schema.js";
 import { businesses } from "./businesses.js";
 import { inventoryStock } from "./inventoryStock.js";
+
+export type VerifiedCheckoutMethod = "card" | "bangla_qr";
 
 export const posCardCheckouts = pgTable("pos_card_checkouts", {
   businessId: integer("business_id").notNull().references(() => businesses.id),
@@ -17,6 +19,9 @@ export const posCardCheckouts = pgTable("pos_card_checkouts", {
   amount: numeric({ precision: 10, scale: 2, mode: "number" }).notNull(),
   status: varchar({ length: 20 }).$type<"pending" | "failed" | "cancelled" | "review" | "completed" | "refunded">().notNull().default("pending"),
   gatewayUrl: text("gateway_url"),
+  paymentMethod: varchar("payment_method", { length: 20 }).$type<VerifiedCheckoutMethod>().notNull().default("card"),
+  providerInvoiceId: varchar("provider_invoice_id", { length: 50 }),
+  qrPayload: varchar("qr_payload", { length: 500 }),
   providerReference: varchar("provider_reference", { length: 100 }),
   saleId: integer("sale_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -30,6 +35,7 @@ export const posCardCheckouts = pgTable("pos_card_checkouts", {
   refundNote: text("refund_note"),
 }, (t) => [
   unique("pos_card_checkouts_business_checkout_key").on(t.businessId, t.checkoutId),
+  check("pos_card_checkouts_payment_method_check", sql`${t.paymentMethod} in ('card','bangla_qr')`),
   index("pos_card_checkouts_review_idx").on(t.businessId, t.createdAt.desc()).where(sql`${t.status} = 'review'`),
   uniqueIndex("pos_card_checkouts_refund_reference_uq").on(t.businessId, t.refundReference)
     .where(sql`${t.refundReference} is not null`),

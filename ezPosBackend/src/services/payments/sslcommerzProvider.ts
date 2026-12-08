@@ -1,4 +1,5 @@
 import { env } from "../../config/env.js";
+import { createSslcommerzBanglaQr, lookupSslcommerzBanglaQr } from "./sslcommerzBanglaQr.js";
 import type {
   GatewaySession,
   GatewaySessionInput,
@@ -26,6 +27,7 @@ export interface SslcommerzCredentials {
   storeId: string;
   storePassword: string;
   sandbox: boolean;
+  invoiceRefer?: string | undefined;
 }
 
 function baseUrl(sandbox: boolean): string {
@@ -66,9 +68,16 @@ interface ValidationResponse {
 export function sslcommerzProviderFor(
   creds: SslcommerzCredentials,
 ): PaymentProvider {
+  const invoice = creds.storeId && creds.storePassword && creds.invoiceRefer && creds.invoiceRefer.length <= 30 ? {
+    baseUrl: baseUrl(creds.sandbox), storeId: creds.storeId, storePassword: creds.storePassword, refer: creds.invoiceRefer,
+  } : null;
   return {
     name: "sslcommerz",
     supportsRefund: true,
+    ...(invoice ? {
+      initiateBanglaQr: (input: GatewaySessionInput) => createSslcommerzBanglaQr(invoice, input),
+      lookupBanglaQr: (invoiceId: string, tranId: string) => lookupSslcommerzBanglaQr(invoice, invoiceId, tranId),
+    } : {}),
 
     async initiateSession(input: GatewaySessionInput): Promise<GatewaySession> {
       assertConfigured(creds);
@@ -135,8 +144,8 @@ export function sslcommerzProviderFor(
       url.searchParams.set("store_passwd", creds.storePassword);
       url.searchParams.set("format", "json");
 
-      const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
-      const body = (await response.json().catch(() => null)) as
+      const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10_000) });
+      const body = (response.ok ? await response.json().catch(() => null) : null) as
         | ValidationResponse
         | ValidationResponse[]
         | null;

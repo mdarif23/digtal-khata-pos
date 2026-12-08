@@ -25,6 +25,11 @@ export interface GatewaySession {
   sessionId: string;
 }
 
+export interface BanglaQrSession {
+  invoiceId: string;
+  qrPayload: string;
+}
+
 export interface VerificationInput {
   /** Provider's validation id (val_id for SSLCommerz), from the IPN or the
    * success redirect's query — verified SERVER-side either way. */
@@ -46,8 +51,10 @@ export interface PaymentProvider {
   /** Whether the provider can push money back to the original instrument. */
   readonly supportsRefund?: boolean;
   initiateSession(input: GatewaySessionInput): Promise<GatewaySession>;
+  initiateBanglaQr?(input: GatewaySessionInput): Promise<BanglaQrSession>;
   verifyPayment(input: VerificationInput): Promise<VerificationResult>;
   lookupPayment?(tranId: string): Promise<{ validationId?: string; status?: "failed" | "cancelled" }>;
+  lookupBanglaQr?(invoiceId: string, tranId: string): Promise<{ validationId?: string; status?: "failed" }>;
   /**
    * Refunds to the original payment instrument. Only called when
    * supportsRefund is true; `transactionId` is the provider transaction id

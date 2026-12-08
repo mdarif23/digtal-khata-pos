@@ -670,4 +670,143 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     assert.equal(historyRows.find((row: { checkoutId: string }) => row.checkoutId === refundKey)?.status, "refunded");
     assert.equal(historyRows.find((row: { checkoutId: string }) => row.checkoutId === expiredKey)?.status, "completed");
   });
+
+  it("verifies native Bangla QR invoices and sends late captures to the shared review", async (t) => {
+    const merchant = await registerAndCreateBusiness(uniqueEmail(), "Bangla QR Pilot");
+    const sourceSale = await createDueSale(merchant.token, merchant.businessId, "Bangla QR item", 100);
+    const { pool } = await import("../db/schema/index.js");
+    const { encryptSecret } = await import("../utils/encryption.js");
+    const { env } = await import("../config/env.js");
+    const { rows: variants } = await pool.query<{ variant_id: number }>(
+      "SELECT variant_id FROM sale_items WHERE sale_id = $1", [sourceSale],
+    );
+    const credentials = {
+      storeId: "test", storePassword: "test", posBanglaQrEnabled: "true",
+      posBanglaQrInvoiceRefer: "TEST-BANGLA-QR", posCheckoutPhone: "01700000000",
+      posCheckoutEmail: "qr@example.test",
+    };
+    await pool.query(
+      "INSERT INTO payment_provider_configs (business_id, provider, credentials_encrypted) VALUES ($1, 'sslcommerz', $2)",
+      [merchant.businessId, encryptSecret(JSON.stringify(credentials))],
+    );
+
+    const makeQr = (amount: string) => `000201010212530305054${String(amount.length).padStart(2, "0")}${amount}5802BD63049D32`;
+    const realFetch = globalThis.fetch;
+    let transactionId = "";
+    let invoiceId = "";
+    let invoiceCount = 0;
+    let completed = false;
+    let correctAmount = false;
+    let wrongInvoice = false;
+    t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname !== "sandbox.sslcommerz.com") return realFetch(input, init);
+      const form = new URLSearchParams(String(init?.body));
+      if (url.pathname === "/gwprocess/v4/invoice.php") {
+        assert.equal(form.get("refer"), credentials.posBanglaQrInvoiceRefer);
+        assert.equal(form.get("total_amount"), "100.00");
+        assert.equal(form.get("currency"), "BDT");
+        assert.equal(form.get("is_bangla_qr_enabled"), "YES");
+        assert.equal(form.get("ipn_url")?.endsWith("/api/sales/card-checkout/callback"), true);
+        transactionId = form.get("tran_id")!;
+        invoiceId = `TEST-QR-${++invoiceCount}`;
+        return Response.json({
+          status: "success", invoice_refer: credentials.posBanglaQrInvoiceRefer, invoice_id: invoiceId,
+          qr_image_pay_url: "https://sandbox.sslcommerz.com/hosted-payment-link",
+          bangla_qr_code: makeQr(correctAmount ? "100.00" : "99.00"),
+        });
+      }
+      if (url.pathname === "/validator/api/v4/") {
+        assert.equal(form.get("action"), "invoicePaymentStatus");
+        assert.equal(form.get("invoice_id"), invoiceId);
+        return Response.json({
+          APIConnect: "DONE", status: "success", refer: credentials.posBanglaQrInvoiceRefer,
+          invoice_id: wrongInvoice ? "ANOTHER-INVOICE" : invoiceId,
+          payment_status: completed ? "VALID" : "PENDING",
+          transaction: completed ? [{ status: "VALID", tran_id: transactionId, val_id: "QR-VALID" }] : [],
+        });
+      }
+      assert.equal(url.pathname, "/validator/api/validationserverAPI.php");
+      return Response.json({
+        status: "VALID",
+        tran_id: url.searchParams.get("val_id") === "OTHER-TRANSACTION" ? "another-txn" : transactionId,
+        val_id: "QR-VALID", amount: "100.00", currency: "BDT", risk_level: "0",
+        card_brand: "MOBILE BANKING", bank_tran_id: `BANK${transactionId}`,
+      });
+    });
+
+    const path = "/api/sales/card-checkout";
+    const availability = await api(merchant.token, merchant.businessId, "GET", path);
+    assert.deepEqual(await availability.json(), { enabled: false, banglaQr: true });
+    const start = (key: string) => fetch(`${baseUrl}${path}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${merchant.token}`, "X-Business-Id": String(merchant.businessId),
+        "Content-Type": "application/json", Origin: env.corsOrigins[0]!,
+      },
+      body: JSON.stringify({
+        idempotencyKey: key, saleDate: new Date().toISOString(), customerId: null,
+        payments: [{ method: "bangla_qr", amount: 100 }], discount: null, vatPercent: 0,
+        items: [{ variantId: variants[0]!.variant_id, quantity: 1, unitPrice: 100, discount: null }],
+      }),
+    });
+    const refresh = async (key: string) => {
+      const response = await api(merchant.token, merchant.businessId, "POST", `${path}/${key}/status`);
+      assert.equal(response.status, 200, await response.clone().text());
+      return response.json();
+    };
+    const notify = (validationId: string) => fetch(`${baseUrl}${path}/callback`, {
+      method: "POST", body: new URLSearchParams({ tran_id: transactionId, val_id: validationId }),
+    });
+    const badQrKey = randomUUID();
+    const failed = await start(badQrKey);
+    assert.equal(failed.status, 200);
+    const badQr = await failed.json();
+    assert.equal(badQr.status, "failed");
+    assert.equal(badQr.qrPayload, null);
+    assert.equal((await pool.query("SELECT 1 FROM pos_card_stock_holds WHERE checkout_id = $1", [badQrKey])).rowCount, 0);
+
+    correctAmount = true;
+    const key = randomUUID();
+    const started = await start(key);
+    assert.equal(started.status, 200, await started.clone().text());
+    const pending = await started.json();
+    assert.equal(pending.status, "pending");
+    assert.equal(pending.qrPayload, makeQr("100.00"));
+    assert.equal(pending.gatewayUrl, null);
+    assert.equal((await pool.query("SELECT 1 FROM pos_card_stock_holds WHERE checkout_id = $1", [key])).rowCount, 1);
+    assert.equal((await notify("OTHER-TRANSACTION")).status, 200);
+    assert.equal((await refresh(key)).status, "pending");
+    completed = wrongInvoice = true;
+    assert.equal((await refresh(key)).status, "pending");
+    wrongInvoice = false;
+    // Invoice polling and a concurrent IPN share the same transactional
+    // finalization and cannot create two sales from the same payment.
+    const [, notification] = await Promise.all([refresh(key), notify("QR-VALID")]);
+    assert.equal(notification.status, 200);
+    const status = await refresh(key);
+    assert.equal(status.status, "completed");
+    assert.equal(status.qrPayload, null);
+    const capture = await pool.query(
+      "SELECT method, provider_txn_id, provider_session_id FROM sale_payment_intents WHERE business_id = $1 AND idempotency_key = $2",
+      [merchant.businessId, transactionId],
+    );
+    assert.deepEqual(capture.rows, [{ method: "bangla_qr", provider_txn_id: `BANK${transactionId}`, provider_session_id: invoiceId }]);
+    assert.equal((await pool.query("SELECT 1 FROM pos_card_stock_holds WHERE checkout_id = $1", [key])).rowCount, 0);
+
+    const lateKey = randomUUID();
+    assert.equal((await start(lateKey)).status, 200);
+    await pool.query("UPDATE pos_card_checkouts SET hold_expires_at = now() - interval '1 minute' WHERE checkout_id = $1", [lateKey]);
+    await pool.query("UPDATE pos_card_stock_holds SET expires_at = now() - interval '1 minute' WHERE checkout_id = $1", [lateKey]);
+    const late = await refresh(lateKey);
+    assert.equal(late.status, "review");
+    assert.equal(late.qrPayload, null);
+    const review = await api(merchant.token, merchant.businessId, "GET", "/api/finance/card-checkout-reviews");
+    assert.equal(review.status, 200);
+    const [reviewItem] = (await review.json()).rows;
+    assert.equal(reviewItem.checkoutId, lateKey);
+    assert.equal(reviewItem.reason, "hold_expired");
+    assert.equal(reviewItem.paymentMethod, "bangla_qr");
+    assert.equal(reviewItem.providerInvoiceId, invoiceId);
+  });
 });

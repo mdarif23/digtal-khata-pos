@@ -14,7 +14,10 @@ import { createSalePayloadSchema } from "./schemas/sales.schema.js";
 export async function availability(req: Request, res: Response) {
   try {
     const resolved = await resolveIntentProvider(getBusinessId(req), "sslcommerz");
-    return res.json({ enabled: !("error" in resolved) && resolved.posHostedCard === true });
+    return res.json({
+      enabled: !("error" in resolved) && resolved.posHostedCard === true,
+      banglaQr: !("error" in resolved) && resolved.posBanglaQr === true,
+    });
   } catch (error) {
     return sendSafeError(res, error, "Unable to load card checkout availability.");
   }
@@ -27,8 +30,9 @@ export async function start(req: Request, res: Response) {
     const payload = parsed.data;
     const payment = payload?.payments[0];
     if (!payload || !key.success || payload.payments.length !== 1
-      || payment?.method !== "card" || !payment.amount || payment.reference || payment.tendered !== undefined) {
-      throw new BadRequestError("Verified checkout requires one card payment for the cart total.");
+      || (payment?.method !== "card" && payment?.method !== "bangla_qr")
+      || !payment.amount || payment.reference || payment.tendered !== undefined) {
+      throw new BadRequestError("Verified checkout requires one card or Bangla QR payment for the cart total.");
     }
     if (((payload.discount?.value ?? 0) > 0 || payload.items.some((item) => (item.discount?.value ?? 0) > 0))
         && !callerHasPermission(req, "pos.apply_discount")) {
@@ -47,6 +51,7 @@ export async function start(req: Request, res: Response) {
       origin,
       checkoutId: key.data,
       payload,
+      paymentMethod: payment.method,
       allowBelowMinimum: callerHasPermission(req, "pricing.below_minimum_override"),
     });
     return res.json(await checkout.cardCheckoutView(result));

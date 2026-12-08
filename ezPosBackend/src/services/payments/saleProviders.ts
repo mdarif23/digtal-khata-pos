@@ -54,6 +54,7 @@ export function getSalePaymentProvider(
         storeId: config.credentials.storeId ?? "",
         storePassword: config.credentials.storePassword ?? "",
         sandbox: config.mode === "sandbox",
+        invoiceRefer: config.credentials.posBanglaQrInvoiceRefer?.trim(),
       });
     case "bkash":
     case "nagad":
@@ -76,6 +77,7 @@ export async function resolveIntentProvider(
 ): Promise<{
   provider: PaymentProvider;
   posHostedCard?: boolean;
+  posBanglaQr?: boolean;
   posCheckoutEmail?: string | undefined;
   posCheckoutPhone?: string | undefined;
 } | { error: string }> {
@@ -119,6 +121,7 @@ export async function resolveIntentProvider(
   return {
     provider,
     posHostedCard: credentials.posHostedCard === "true",
+    posBanglaQr: credentials.posBanglaQrEnabled === "true" && !!provider.initiateBanglaQr,
     posCheckoutEmail: credentials.posCheckoutEmail,
     posCheckoutPhone: credentials.posCheckoutPhone,
   };

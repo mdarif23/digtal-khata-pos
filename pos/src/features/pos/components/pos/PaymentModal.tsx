@@ -61,12 +61,14 @@ export function PaymentModal({
   isPaymentDialogOpen,
   setIsPaymentDialogOpen,
   onVerifiedCard,
+  onVerifiedBanglaQr,
 }: {
   finalTotal: number;
   form: UseFormReturn<CartSchemaType>;
   isPaymentDialogOpen: boolean;
   setIsPaymentDialogOpen: React.Dispatch<React.SetStateAction<boolean>>;
   onVerifiedCard?: (() => void) | undefined;
+  onVerifiedBanglaQr?: (() => void) | undefined;
 }) {
   const { t } = useTranslation();
   const cart = useCartStore((state) => state.cart);
@@ -202,6 +204,11 @@ export function PaymentModal({
           {mode === "card" && onVerifiedCard && (
             <Button type="button" disabled={isSubmitting || finalTotal <= 0} onClick={onVerifiedCard}>
               {t("payment:verifiedCard", { defaultValue: "Pay with SSLCommerz" })}
+            </Button>
+          )}
+          {mode === "bangla_qr" && onVerifiedBanglaQr && (
+            <Button type="button" disabled={isSubmitting || finalTotal < 10 || finalTotal > 500_000} onClick={onVerifiedBanglaQr}>
+              {t("payment:verifiedBanglaQr", { defaultValue: "Generate verified Bangla QR" })}
             </Button>
           )}
           <Button

@@ -65,7 +65,7 @@ import { getCustomerOutstandingInTx } from "../customers/customers.service.js";
 import { recordAuditInTx, recordAudit } from "../../services/audit.js";
 import { recordOrderEventInTx } from "../commerce/orderTimeline.service.js";
 import { salePaymentIntents } from "../../db/schema/salePaymentIntents.js";
-import { posCardCheckouts } from "../../db/schema/posCardCheckouts.js";
+import { posCardCheckouts, type VerifiedCheckoutMethod } from "../../db/schema/posCardCheckouts.js";
 import { releaseCardStockInTx } from "./posCardStockHolds.js";
 import { receiptShareTokens } from "../../db/schema/receiptShare.js";
 import { resolveIntentProvider } from "../../services/payments/saleProviders.js";
@@ -1114,6 +1114,8 @@ export interface CreateSaleOptions {
     amount: number;
     bankReference: string;
     transactionId: string;
+    paymentMethod: VerifiedCheckoutMethod;
+    providerInvoiceId: string | null;
     reviewActorId?: number;
   };
   checkCardTotal?: (total: number, stockDemand: ReadonlyMap<number, number>) => never;
@@ -1175,6 +1177,7 @@ export async function createSale(
     if (options.hostedCard) {
       const [checkout] = await tx.select({
         reference: posCardCheckouts.providerReference,
+        method: posCardCheckouts.paymentMethod,
         expired: sql<boolean>`coalesce(${posCardCheckouts.holdExpiresAt} <= clock_timestamp(), false)`,
         reviewReason: posCardCheckouts.reviewReason,
       })
@@ -1185,8 +1188,8 @@ export async function createSale(
           eq(posCardCheckouts.status, "review"),
         ))
         .for("update");
-      if (checkout?.reference !== options.hostedCard.bankReference) {
-        throw new ConflictError("The verified card checkout is no longer available.");
+      if (checkout?.reference !== options.hostedCard.bankReference || checkout.method !== options.hostedCard.paymentMethod) {
+        throw new ConflictError("The verified checkout is no longer available.");
       }
       if (!options.hostedCard.reviewActorId && (checkout.expired || checkout.reviewReason)) {
         throw new ConflictError("The payment needs finance review.", "POS_CARD_HOLD_EXPIRED");
@@ -2106,16 +2109,17 @@ export async function createSale(
             businessId,
             saleId,
             provider: "sslcommerz",
-            method: "card",
+            method: card.paymentMethod,
             amount: card.amount,
             status: "captured",
             idempotencyKey: card.transactionId,
             providerTxnId: card.bankReference,
+            providerSessionId: card.providerInvoiceId,
             capturedSalePaymentId: payment.id,
           });
           await tx.update(posCardCheckouts)
             .set({
-              saleId, status: "completed", gatewayUrl: null,
+              saleId, status: "completed", gatewayUrl: null, qrPayload: null,
               ...(card.reviewActorId ? { reviewedBy: card.reviewActorId, reviewedAt: new Date() } : {}),
             })
             .where(and(

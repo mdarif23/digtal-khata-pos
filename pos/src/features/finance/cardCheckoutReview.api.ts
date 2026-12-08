@@ -6,6 +6,8 @@ export type ReviewView = "open" | "resolved";
 export interface CardCheckoutReview {
   checkoutId: string;
   transactionId: string;
+  paymentMethod: "card" | "bangla_qr";
+  providerInvoiceId: string | null;
   providerReference: string | null;
   providerAmount: number | null;
   amount: number;

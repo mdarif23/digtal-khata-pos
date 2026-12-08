@@ -64,12 +64,13 @@ import { isAxiosError } from "axios";
 import {
   getCardCheckoutAvailability, refreshCardCheckout, startCardCheckout, type CardCheckout,
 } from "../cardCheckout.api.js";
+import { BanglaQrPaymentCode } from "../components/pos/BanglaQrPaymentCode.js";
 
 function Pos() {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
   const cardCheckoutId = params.get("cardCheckout");
-  const [cardAvailable, setCardAvailable] = useState(false);
+  const [verifiedMethods, setVerifiedMethods] = useState({ enabled: false, banglaQr: false });
   const [cardCheckout, setCardCheckout] = useState<CardCheckout | null>(null);
   const [cardError, setCardError] = useState("");
   const [cardInProgress, setCardInProgress] = useState(false);
@@ -208,8 +209,8 @@ function Pos() {
 
   useEffect(() => {
     let active = true;
-    void getCardCheckoutAvailability().then((enabled) => {
-      if (active) setCardAvailable(enabled);
+    void getCardCheckoutAvailability().then((methods) => {
+      if (active) setVerifiedMethods(methods);
     }).catch(() => undefined);
     return () => { active = false; };
   }, []);
@@ -265,6 +266,13 @@ function Pos() {
   }, [cardCheckoutId, checkCardPayment]);
 
   useEffect(() => {
+    if (!cardCheckoutId || cardInProgress || cardCheckout?.paymentMethod !== "bangla_qr"
+      || cardCheckout.status !== "pending" || cardCheckout.holdExpired) return;
+    const poll = window.setTimeout(() => void checkCardPayment(cardCheckoutId), 6_000);
+    return () => window.clearTimeout(poll);
+  }, [cardCheckoutId, cardCheckout, cardInProgress, checkCardPayment]);
+
+  useEffect(() => {
     const recoverAfterBack = (event: PageTransitionEvent) => {
       const restored = new URLSearchParams(window.location.search);
       if (event.persisted && restored.has("cardCheckout")) setParams(restored, { replace: true });
@@ -273,7 +281,7 @@ function Pos() {
     return () => window.removeEventListener("pageshow", recoverAfterBack);
   }, [setParams]);
 
-  async function onSubmit(data: CartSchemaType, verifiedCard = false) {
+  async function onSubmit(data: CartSchemaType, verifiedCheckout = false) {
     if (cardCheckoutId || cardInProgress || new URLSearchParams(window.location.search).has("cardCheckout")) return;
     // Claim the checkout key before anything else: every retry of THIS
     // checkout (double-click, network failure, resubmit) reuses it, so the
@@ -318,7 +326,7 @@ function Pos() {
     }
 
     const payload: CreateSalePayload = result.data;
-    if (verifiedCard) {
+    if (verifiedCheckout) {
       setCardInProgress(true);
       setIsPaymentDialogOpen(false);
       // Persist recovery in the address bar before the network request.
@@ -338,7 +346,7 @@ function Pos() {
       } catch (error) {
         if (isAxiosError<{ message?: string }>(error) && [400, 403, 409].includes(error.response?.status ?? 0)) {
           clearCardCheckout();
-          toast.add({ type: "error", title: error.response?.data.message ?? "Unable to start card checkout." });
+          toast.add({ type: "error", title: error.response?.data.message ?? "Unable to start verified checkout." });
         } else {
           setParams(location.searchParams, { replace: true });
         }
@@ -576,15 +584,18 @@ function Pos() {
                 <div role="status" className="space-y-2 rounded-md border bg-background p-3 text-sm">
                   <p>
                     {cardError || (cardCheckout?.status === "refunded"
-                      ? t("payment:cardRefundRecorded", { defaultValue: "Finance recorded a completed refund for this card payment." })
+                      ? t("payment:cardRefundRecorded", { defaultValue: "Finance recorded a completed refund for this payment." })
                       : cardCheckout?.status === "review"
                       ? t("payment:cardReview", { defaultValue: "SSLCommerz reported a payment that needs review. Do not charge again." })
                       : cardCheckout?.status === "failed" || cardCheckout?.status === "cancelled"
-                        ? t("payment:cardStopped", { defaultValue: "The card payment did not complete." })
+                        ? t("payment:cardStopped", { defaultValue: "The payment did not complete." })
                         : cardCheckout?.holdExpired
                           ? t("payment:cardHoldExpired", { defaultValue: "The stock hold expired. Check the existing payment before charging again." })
-                          : t("payment:cardPending", { defaultValue: "Waiting for SSLCommerz to verify the card payment." }))}
+                          : t("payment:cardPending", { defaultValue: "Waiting for SSLCommerz to verify the payment." }))}
                   </p>
+                  {cardCheckout?.qrPayload && (
+                    <BanglaQrPaymentCode key={cardCheckout.qrPayload} payload={cardCheckout.qrPayload} amount={cardCheckout.amount} />
+                  )}
                   {cardCheckout && <p className="font-mono text-xs">{cardCheckout.transactionId}</p>}
                   <div className="flex flex-wrap gap-2">
                     <Button type="button" size="sm" variant="outline" disabled={cardInProgress}
@@ -619,10 +630,16 @@ function Pos() {
                   setIsPaymentDialogOpen={setIsPaymentDialogOpen}
                   form={form}
                   totals={totals}
-                  onVerifiedCard={cardAvailable && !cardCheckoutId && !cardInProgress
+                  onVerifiedCard={verifiedMethods.enabled && !cardCheckoutId && !cardInProgress
                     ? () => void onSubmit({
                       ...form.getValues(),
                       payments: [{ method: "card", amount: Math.round(totals.finalTotal * 100) / 100 }],
+                    }, true)
+                    : undefined}
+                  onVerifiedBanglaQr={verifiedMethods.banglaQr && !cardCheckoutId && !cardInProgress
+                    ? () => void onSubmit({
+                      ...form.getValues(),
+                      payments: [{ method: "bangla_qr", amount: Math.round(totals.finalTotal * 100) / 100 }],
                     }, true)
                     : undefined}
                 />

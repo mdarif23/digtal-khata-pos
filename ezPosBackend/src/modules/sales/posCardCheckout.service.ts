@@ -3,7 +3,8 @@ import { and, eq, inArray, isNull, lt, type SQL } from "drizzle-orm";
 import { env } from "../../config/env.js";
 import { customers } from "../../db/schema/customers.js";
 import { db } from "../../db/schema/index.js";
-import { posCardCheckouts } from "../../db/schema/posCardCheckouts.js";
+import { posCardCheckouts, type VerifiedCheckoutMethod } from "../../db/schema/posCardCheckouts.js";
+import type { GatewaySessionInput } from "../../services/payments/provider.js";
 import { resolveIntentProvider } from "../../services/payments/saleProviders.js";
 import { BadRequestError, ConflictError, NotFoundError } from "../../utils/handleError.js";
 import { isCardStockHoldConflict } from "../../utils/safeError.js";
@@ -24,7 +25,7 @@ export async function getCardCheckout(businessId: number, locationId: number, ch
     checkoutScope(businessId, checkoutId),
     eq(posCardCheckouts.locationId, locationId),
   )).limit(1);
-  if (!checkout) throw new NotFoundError("Card checkout not found at this location.");
+  if (!checkout) throw new NotFoundError("Verified checkout not found at this location.");
   return checkout;
 }
 
@@ -32,9 +33,12 @@ export async function cardCheckoutView(checkout: Checkout) {
   const holdExpired = checkout.holdExpiresAt !== null && checkout.holdExpiresAt.getTime() <= Date.now();
   return {
     checkoutId: checkout.checkoutId,
+    paymentMethod: checkout.paymentMethod,
+    amount: checkout.amount,
     status: checkout.status,
     transactionId: checkout.transactionId,
     gatewayUrl: checkout.status === "pending" && !holdExpired ? checkout.gatewayUrl : null,
+    qrPayload: checkout.status === "pending" && !holdExpired ? checkout.qrPayload : null,
     holdExpiresAt: checkout.holdExpiresAt,
     holdExpired,
     receipt: checkout.saleId ? await getSaleReceipt(checkout.businessId, checkout.saleId) : null,
@@ -48,17 +52,26 @@ export async function startCardCheckout(input: {
   terminalId: number | null;
   origin: string;
   checkoutId: string;
+  paymentMethod: VerifiedCheckoutMethod;
   payload: CreateSalePayload;
   allowBelowMinimum: boolean;
 }) {
-  const { businessId, locationId, cashierId, terminalId, checkoutId, payload, origin, allowBelowMinimum } = input;
+  const { businessId, locationId, cashierId, terminalId, checkoutId, payload, origin, allowBelowMinimum, paymentMethod } = input;
   const scope = checkoutScope(businessId, checkoutId);
+  const replay = async () => {
+    const previous = await getCardCheckout(businessId, locationId, checkoutId);
+    if (previous.paymentMethod !== paymentMethod) {
+      throw new ConflictError("Check the existing payment before changing the payment method.");
+    }
+    return previous;
+  };
   const [existing] = await db.select().from(posCardCheckouts).where(scope);
-  if (existing) return getCardCheckout(businessId, locationId, checkoutId);
+  if (existing) return replay();
 
   const resolved = await resolveIntentProvider(businessId, "sslcommerz");
-  if ("error" in resolved || !resolved.posHostedCard) {
-    throw new BadRequestError("Verified card checkout is unavailable for this business.");
+  const isBanglaQr = paymentMethod === "bangla_qr";
+  if ("error" in resolved || !(isBanglaQr ? resolved.posBanglaQr : resolved.posHostedCard)) {
+    throw new BadRequestError("This verified payment method is unavailable for this business.");
   }
 
   // Reuse the sale engine's pricing and pre-insert checks. The sentinel rolls
@@ -78,16 +91,31 @@ export async function startCardCheckout(input: {
   } catch (error) {
     if (error !== stopAfterPricing) throw error;
   }
-  if (amount <= 0) throw new ConflictError("Card checkout requires an unpaid cart with a positive total.");
+  if (amount <= 0) throw new ConflictError("Verified checkout requires an unpaid cart with a positive total.");
   if (payload.payments[0]?.amount !== amount) {
     throw new ConflictError("The cart total changed. Review the new total before paying.");
+  }
+  if (isBanglaQr && (amount < 10 || amount > 500_000)) {
+    throw new BadRequestError("SSLCommerz Bangla QR supports amounts from ৳10 to ৳500,000.");
+  }
+
+  const buyer = payload.customerId === null ? undefined : (await db.select({
+    name: customers.name, email: customers.email, phone: customers.phone,
+  }).from(customers).where(and(eq(customers.businessId, businessId), eq(customers.id, payload.customerId))))[0];
+  const customer = {
+    name: buyer?.name ?? "Walk-in customer",
+    email: buyer?.email || resolved.posCheckoutEmail || "pos@ezpos.local",
+    phone: buyer?.phone || resolved.posCheckoutPhone || null,
+  };
+  if (isBanglaQr && (!customer.phone || (!buyer?.email && !resolved.posCheckoutEmail))) {
+    throw new BadRequestError("Bangla QR needs a customer or configured merchant contact email and phone.");
   }
 
   const transactionId = `POS${randomBytes(12).toString("hex")}`;
   const checkout = await db.transaction(async (tx) => {
     const expiresAt = new Date(Date.now() + CARD_HOLD_MS);
     const [created] = await tx.insert(posCardCheckouts).values({
-      businessId, locationId, cashierId, terminalId, checkoutId, transactionId, payload, origin, amount,
+      businessId, locationId, cashierId, terminalId, checkoutId, transactionId, payload, origin, amount, paymentMethod,
       allowBelowMinimum: allowBelowMinimum ? 1 : 0, holdExpiresAt: expiresAt,
     }).onConflictDoNothing({ target: [posCardCheckouts.businessId, posCardCheckouts.checkoutId] }).returning();
     if (!created) return null;
@@ -95,38 +123,39 @@ export async function startCardCheckout(input: {
     return created;
   });
   // Only the request that inserted the row can start a provider session.
-  if (!checkout) return getCardCheckout(businessId, locationId, checkoutId);
+  if (!checkout) return replay();
 
   const callback = new URL(cardCallbackPath, env.backendUrl);
   const callbackWithId = new URL(callback);
   callbackWithId.searchParams.set("tran", transactionId);
   try {
-    const buyer = payload.customerId === null ? undefined : (await db.select({
-      name: customers.name, email: customers.email, phone: customers.phone,
-    }).from(customers).where(and(eq(customers.businessId, businessId), eq(customers.id, payload.customerId))))[0];
-    const session = await resolved.provider.initiateSession({
+    const gatewayInput: GatewaySessionInput = {
       tranId: transactionId,
       amount,
       currency: "BDT",
-      cardOnly: true,
-      customer: {
-        name: buyer?.name ?? "Walk-in customer",
-        email: buyer?.email || resolved.posCheckoutEmail || "pos@ezpos.local",
-        phone: buyer?.phone || resolved.posCheckoutPhone || null,
-      },
-      description: "Point-of-sale card purchase",
+      cardOnly: !isBanglaQr,
+      customer,
+      description: isBanglaQr ? "Point-of-sale Bangla QR purchase" : "Point-of-sale card purchase",
       urls: { success: callbackWithId.href, fail: callbackWithId.href, cancel: callbackWithId.href },
       ipnUrl: callback.href,
-    });
-    const gateway = new URL(session.gatewayUrl);
-    if (gateway.protocol !== "https:" || !["sandbox.sslcommerz.com", "securepay.sslcommerz.com"].includes(gateway.host)) {
-      throw new Error("Unexpected SSLCommerz checkout URL.");
+    };
+    if (isBanglaQr) {
+      const session = await resolved.provider.initiateBanglaQr?.(gatewayInput);
+      if (!session) throw new Error("SSLCommerz Bangla QR invoice is unavailable.");
+      await db.update(posCardCheckouts).set({ qrPayload: session.qrPayload, providerInvoiceId: session.invoiceId })
+        .where(and(scope, eq(posCardCheckouts.status, "pending")));
+    } else {
+      const session = await resolved.provider.initiateSession(gatewayInput);
+      const gateway = new URL(session.gatewayUrl);
+      if (gateway.protocol !== "https:" || !["sandbox.sslcommerz.com", "securepay.sslcommerz.com"].includes(gateway.host)) {
+        throw new Error("Unexpected SSLCommerz checkout URL.");
+      }
+      await db.update(posCardCheckouts).set({ gatewayUrl: gateway.href })
+        .where(and(scope, eq(posCardCheckouts.status, "pending")));
     }
-    await db.update(posCardCheckouts).set({ gatewayUrl: gateway.href })
-      .where(and(scope, eq(posCardCheckouts.status, "pending")));
   } catch {
     // No usable payment URL was returned to the register for this attempt.
-    await closeUnpaidCheckout(checkout, "failed", isNull(posCardCheckouts.gatewayUrl));
+    await closeUnpaidCheckout(checkout, "failed", isNull(posCardCheckouts.gatewayUrl), isNull(posCardCheckouts.providerInvoiceId));
   }
   return getCardCheckout(businessId, locationId, checkoutId);
 }
@@ -146,15 +175,18 @@ export async function reconcileCardCheckout(checkout: Checkout, validationId?: s
   const { provider } = resolved;
 
   if (!validationId) {
-    const lookup = await provider.lookupPayment?.(transactionId);
+    const lookup = checkout.paymentMethod === "bangla_qr"
+      ? (checkout.providerInvoiceId ? await provider.lookupBanglaQr?.(checkout.providerInvoiceId, transactionId) : undefined)
+      : await provider.lookupPayment?.(transactionId);
     validationId = lookup?.validationId;
     if (!validationId && lookup?.status) {
       await closeUnpaidCheckout(checkout, lookup.status);
-    } else if (!validationId && !checkout.gatewayUrl) {
+    } else if (!validationId && !checkout.gatewayUrl && !checkout.providerInvoiceId) {
       // A worker may have stopped before publishing the hosted payment URL.
       // Only fail an old attempt that never exposed a gateway session.
       await closeUnpaidCheckout(checkout, "failed",
         isNull(posCardCheckouts.gatewayUrl),
+        isNull(posCardCheckouts.providerInvoiceId),
         lt(posCardCheckouts.createdAt, new Date(Date.now() - 60_000)),
       );
     }
@@ -171,7 +203,8 @@ export async function reconcileCardCheckout(checkout: Checkout, validationId?: s
     && typeof bankReference === "string" && bankReference.trim().length >= 6 && bankReference.length <= 100;
   const supportedCard = ["VISA", "MASTER", "MASTERCARD", "AMEX"].includes(String(payment.raw.card_brand).toUpperCase());
   const clearRisk = String(payment.raw.risk_level) === "0";
-  const verifiedReference = matchesCheckout && supportedCard && clearRisk ? bankReference.trim() : null;
+  const verifiedReference = matchesCheckout && (checkout.paymentMethod === "bangla_qr" || supportedCard) && clearRisk
+    ? bankReference.trim() : null;
   const blockedReason = verifiedReference ? null : "provider_details";
 
   // Keep a confirmed provider outcome recoverable even if sale finalization
@@ -179,7 +212,7 @@ export async function reconcileCardCheckout(checkout: Checkout, validationId?: s
   const recorded = await db.transaction(async (tx) => {
     const [updated] = await tx.update(posCardCheckouts)
       .set({
-        status: "review", providerReference: verifiedReference, gatewayUrl: null,
+        status: "review", providerReference: verifiedReference, gatewayUrl: null, qrPayload: null,
         verifiedAt: new Date(), reviewReason: blockedReason,
         providerAmount: payment.amount !== null && Number.isFinite(payment.amount)
           && Math.abs(payment.amount) <= 99_999_999.99 ? payment.amount : null,
@@ -198,7 +231,7 @@ export async function reconcileCardCheckout(checkout: Checkout, validationId?: s
 
 async function closeUnpaidCheckout(checkout: Checkout, status: "failed" | "cancelled", ...conditions: SQL[]) {
   await db.transaction(async (tx) => {
-    const [updated] = await tx.update(posCardCheckouts).set({ status, gatewayUrl: null })
+    const [updated] = await tx.update(posCardCheckouts).set({ status, gatewayUrl: null, qrPayload: null })
       .where(and(checkoutScope(checkout.businessId, checkout.checkoutId),
         eq(posCardCheckouts.status, "pending"), ...conditions))
       .returning({ id: posCardCheckouts.checkoutId });
@@ -215,13 +248,14 @@ export async function finalizeVerifiedCardCheckout(checkout: Checkout, reviewAct
     await createSale(businessId, checkout.locationId, checkout.cashierId,
       createSalePayloadSchema.parse({
         ...checkout.payload,
-        payments: [{ method: "card", amount: checkout.amount, reference: providerReference }],
+        payments: [{ method: checkout.paymentMethod, amount: checkout.amount, reference: providerReference }],
       }),
       checkout.terminalId,
       {
         allowBelowMinimum: checkout.allowBelowMinimum === 1,
         hostedCard: {
           checkoutId, amount: checkout.amount, bankReference: providerReference, transactionId,
+          paymentMethod: checkout.paymentMethod, providerInvoiceId: checkout.providerInvoiceId,
           ...(reviewActorId === undefined ? {} : { reviewActorId }),
         },
       });

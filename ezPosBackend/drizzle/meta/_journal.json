@@ -741,6 +741,13 @@
 			"when": 1796705408000,
 			"tag": "0105_pos_card_stock_holds_and_review",
 			"breakpoints": true
+		},
+		{
+			"idx": 106,
+			"version": "7",
+			"when": 1796706365000,
+			"tag": "0106_pos_verified_bangla_qr",
+			"breakpoints": true
 		}
 	]
 }

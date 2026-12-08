@@ -31,6 +31,8 @@ export async function list(req: Request, res: Response) {
     const rows = await db.select({
       checkoutId: posCardCheckouts.checkoutId,
       transactionId: posCardCheckouts.transactionId,
+      paymentMethod: posCardCheckouts.paymentMethod,
+      providerInvoiceId: posCardCheckouts.providerInvoiceId,
       providerReference: posCardCheckouts.providerReference,
       providerAmount: posCardCheckouts.providerAmount,
       amount: posCardCheckouts.amount,
@@ -53,7 +55,7 @@ export async function list(req: Request, res: Response) {
       desc(posCardCheckouts.checkoutId)).limit(PAGE_SIZE + 1).offset((page - 1) * PAGE_SIZE);
     return res.json({ rows: rows.slice(0, PAGE_SIZE), hasNext: rows.length > PAGE_SIZE });
   } catch (error) {
-    return sendSafeError(res, error, "Unable to load card payment reviews.");
+    return sendSafeError(res, error, "Unable to load payment reviews.");
   }
 }
 
