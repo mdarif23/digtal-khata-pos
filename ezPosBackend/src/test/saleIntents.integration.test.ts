@@ -9,6 +9,7 @@
  * DATABASE_URL pointing at ezpos_test. Plain `npm test` never runs this.
  */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
 import { buildApp } from "../app.js";
@@ -506,5 +507,97 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
       }).toString(),
     });
     assert.equal(ipnRes.status, 200); // answered, state unchanged
+  });
+
+  it("creates one paid sale for a verified hosted card checkout after parallel callbacks", async (t) => {
+    const merchant = await registerAndCreateBusiness(uniqueEmail(), "Hosted Card Pilot");
+    const sourceSale = await createDueSale(merchant.token, merchant.businessId, "Hosted card item", 100);
+    const { pool } = await import("../db/schema/index.js");
+    const { encryptSecret } = await import("../utils/encryption.js");
+    const { env } = await import("../config/env.js");
+    const variant = await pool.query<{ variant_id: number }>(
+      "SELECT variant_id FROM sale_items WHERE sale_id = $1",
+      [sourceSale],
+    );
+    await pool.query(
+      "INSERT INTO payment_provider_configs (business_id, provider, credentials_encrypted) VALUES ($1, 'sslcommerz', $2)",
+      [merchant.businessId, encryptSecret(JSON.stringify({ storeId: "test", storePassword: "test", posHostedCard: "true" }))],
+    );
+
+    const realFetch = globalThis.fetch;
+    let gatewayStarts = 0;
+    let transactionId = "";
+    t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname !== "sandbox.sslcommerz.com") return realFetch(input, init);
+      if (url.pathname === "/gwprocess/v4/api.php") {
+        gatewayStarts += 1;
+        const form = new URLSearchParams(String(init?.body));
+        assert.equal(form.get("total_amount"), "100.00");
+        assert.equal(form.get("multi_card_name"), "mastercard,visacard,amexcard");
+        transactionId = form.get("tran_id")!;
+        return Response.json({ status: "SUCCESS", GatewayPageURL: "https://sandbox.sslcommerz.com/checkout" });
+      }
+      assert.equal(url.pathname, "/validator/api/validationserverAPI.php");
+      const wrongTransaction = url.searchParams.get("val_id") === "wrong-transaction";
+      return Response.json({
+        status: "VALID", tran_id: wrongTransaction ? "some-other-transaction" : transactionId,
+        amount: "100.00", currency: "BDT", card_brand: "VISA", risk_level: "0", bank_tran_id: `BANK${transactionId}`,
+      });
+    });
+
+    const key = randomUUID();
+    const path = `${baseUrl}/api/sales/card-checkout`;
+    const start = (amount: number) => fetch(path, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${merchant.token}`, "X-Business-Id": String(merchant.businessId),
+        "Content-Type": "application/json", Origin: env.corsOrigins[0]!,
+      },
+      body: JSON.stringify({
+        idempotencyKey: key, saleDate: new Date().toISOString(), customerId: null,
+        payments: [{ method: "card", amount }], discount: null, vatPercent: 0,
+        items: [{ variantId: variant.rows[0]!.variant_id, quantity: 1, unitPrice: 100, discount: null }],
+      }),
+    });
+    const staleQuote = await start(99);
+    assert.equal(staleQuote.status, 409, await staleQuote.text());
+    const attempt = await start(100);
+    assert.equal(attempt.status, 200, await attempt.clone().text());
+    assert.equal((await attempt.json()).status, "pending");
+    assert.equal((await start(100)).status, 200);
+    assert.equal(gatewayStarts, 1);
+    const callback = (validationId: string) => fetch(`${path}/callback`, {
+      method: "POST",
+      body: new URLSearchParams({ tran_id: transactionId, val_id: validationId }),
+    });
+    const findSales = () => pool.query<{ id: number }>(
+      "SELECT id FROM sales WHERE business_id = $1 AND idempotency_key = $2",
+      [merchant.businessId, key],
+    );
+    assert.equal((await callback("wrong-transaction")).status, 200);
+    assert.equal((await findSales()).rows.length, 0);
+    const [ipn, browserReturn] = await Promise.all([
+      callback("verified"),
+      fetch(`${path}/callback?tran=${transactionId}`, {
+        method: "POST",
+        redirect: "manual",
+        body: new URLSearchParams({ tran_id: transactionId, val_id: "verified" }),
+      }),
+    ]);
+    assert.equal(ipn.status, 200);
+    assert.equal(browserReturn.status, 303);
+    assert.equal(new URL(browserReturn.headers.get("location")!).searchParams.get("cardCheckout"), key);
+    const { rows } = await findSales();
+    assert.equal(rows.length, 1);
+    assert.equal((await saleRow(rows[0]!.id)).payment_status, "paid");
+    const payments = await pool.query(
+      "SELECT reference FROM sale_payments WHERE sale_id = $1",
+      [rows[0]!.id],
+    );
+    assert.deepEqual(payments.rows, [{ reference: `BANK${transactionId}` }]);
+    const recovered = await api(merchant.token, merchant.businessId, "POST", `/api/sales/card-checkout/${key}/status`);
+    assert.equal(recovered.status, 200);
+    assert.equal((await recovered.json()).status, "completed");
   });
 });

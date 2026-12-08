@@ -60,11 +60,13 @@ export function PaymentModal({
   form,
   isPaymentDialogOpen,
   setIsPaymentDialogOpen,
+  onVerifiedCard,
 }: {
   finalTotal: number;
   form: UseFormReturn<CartSchemaType>;
   isPaymentDialogOpen: boolean;
   setIsPaymentDialogOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  onVerifiedCard?: (() => void) | undefined;
 }) {
   const { t } = useTranslation();
   const cart = useCartStore((state) => state.cart);
@@ -197,6 +199,11 @@ export function PaymentModal({
               </Button>
             }
           />
+          {mode === "card" && onVerifiedCard && (
+            <Button type="button" disabled={isSubmitting || finalTotal <= 0} onClick={onVerifiedCard}>
+              {t("payment:verifiedCard", { defaultValue: "Pay with SSLCommerz" })}
+            </Button>
+          )}
           <Button
             form="cart-form"
             type="submit"

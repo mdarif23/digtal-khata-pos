@@ -15,6 +15,7 @@ export interface GatewaySessionInput {
   urls: { success: string; fail: string; cancel: string };
   /** Server-to-server callback (IPN) the gateway posts payment results to. */
   ipnUrl: string;
+  cardOnly?: boolean;
 }
 
 export interface GatewaySession {
@@ -46,6 +47,7 @@ export interface PaymentProvider {
   readonly supportsRefund?: boolean;
   initiateSession(input: GatewaySessionInput): Promise<GatewaySession>;
   verifyPayment(input: VerificationInput): Promise<VerificationResult>;
+  lookupPayment?(tranId: string): Promise<{ validationId?: string; status?: "failed" | "cancelled" }>;
   /**
    * Refunds to the original payment instrument. Only called when
    * supportsRefund is true; `transactionId` is the provider transaction id

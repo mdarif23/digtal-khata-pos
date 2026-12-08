@@ -937,7 +937,8 @@ export function CartCalculation({
   isPaymentDialogOpen,
   setIsPaymentDialogOpen,
   totals,
-}: ShowCustomerInfoProps & { totals: CartTotalsView }) {
+  onVerifiedCard,
+}: ShowCustomerInfoProps & { totals: CartTotalsView; onVerifiedCard?: (() => void) | undefined }) {
   // Quotation button gates on cart emptiness — the selector was missing, so
   // any user with quotations.create hit a ReferenceError on render.
   const cart = useCartStore((state) => state.cart);
@@ -997,6 +998,7 @@ export function CartCalculation({
             setIsPaymentDialogOpen={setIsPaymentDialogOpen}
             form={form}
             finalTotal={totals.finalTotal}
+            onVerifiedCard={onVerifiedCard}
           />
         </div>
       </div>

@@ -96,6 +96,9 @@ export function sslcommerzProviderFor(
         cus_country: "Bangladesh",
         value_a: input.tranId,
       });
+      if (input.cardOnly) {
+        form.set("multi_card_name", "mastercard,visacard,amexcard");
+      }
 
       const response = await fetch(
         `${baseUrl(creds.sandbox)}/gwprocess/v4/api.php`,
@@ -103,6 +106,7 @@ export function sslcommerzProviderFor(
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: form.toString(),
+          signal: AbortSignal.timeout(15_000),
         },
       );
       const body = (await response
@@ -131,7 +135,7 @@ export function sslcommerzProviderFor(
       url.searchParams.set("store_passwd", creds.storePassword);
       url.searchParams.set("format", "json");
 
-      const response = await fetch(url, { method: "GET" });
+      const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
       const body = (await response.json().catch(() => null)) as
         | ValidationResponse
         | ValidationResponse[]
@@ -161,6 +165,28 @@ export function sslcommerzProviderFor(
         transactionId: result.val_id ?? null,
         raw: result as Record<string, unknown>,
       };
+    },
+
+    async lookupPayment(tranId) {
+      assertConfigured(creds);
+      const url = new URL(`${baseUrl(creds.sandbox)}/validator/api/merchantTransIDvalidationAPI.php`);
+      url.search = new URLSearchParams({
+        tran_id: tranId, store_id: creds.storeId, store_passwd: creds.storePassword, format: "json",
+      }).toString();
+      const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+      if (!response.ok) return {};
+      const result = await response.json() as { APIConnect?: string; element?: ValidationResponse[] };
+      if (result.APIConnect !== "DONE" || !Array.isArray(result.element)) return {};
+      const transactions = result.element.filter((entry) => entry.tran_id === tranId);
+      const valid = transactions.filter((entry) => entry.status === "VALID" || entry.status === "VALIDATED");
+      if (valid.length === 1 && valid[0]?.val_id) return { validationId: valid[0].val_id };
+      if (transactions.length === 1) {
+        if (transactions[0]?.status === "FAILED") return { status: "failed" };
+        if (transactions[0]?.status === "CANCEL" || transactions[0]?.status === "CANCELLED") {
+          return { status: "cancelled" };
+        }
+      }
+      return {};
     },
 
     /**

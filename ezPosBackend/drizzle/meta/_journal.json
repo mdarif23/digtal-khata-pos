@@ -727,6 +727,13 @@
 			"when": 1795971053713,
 			"tag": "0103_po_message_template_key",
 			"breakpoints": true
+		},
+		{
+			"idx": 104,
+			"version": "7",
+			"when": 1796704775245,
+			"tag": "0104_pos_card_checkouts",
+			"breakpoints": true
 		}
 	]
 }

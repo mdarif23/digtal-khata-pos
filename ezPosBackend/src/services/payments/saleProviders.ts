@@ -73,7 +73,12 @@ export function getSalePaymentProvider(
 export async function resolveIntentProvider(
   businessId: number,
   providerName: string,
-): Promise<{ provider: PaymentProvider } | { error: string }> {
+): Promise<{
+  provider: PaymentProvider;
+  posHostedCard?: boolean;
+  posCheckoutEmail?: string | undefined;
+  posCheckoutPhone?: string | undefined;
+} | { error: string }> {
   const [config] = await db
     .select({
       provider: paymentProviderConfigs.provider,
@@ -105,13 +110,16 @@ export async function resolveIntentProvider(
       error: `The ${providerName} payment provider is not configured or is disabled.`,
     };
   }
-  const credentials = decryptSecret(
-    config.credentialsEncrypted,
-  ) as unknown as Record<string, string>;
+  const credentials = JSON.parse(decryptSecret(config.credentialsEncrypted)) as Record<string, string>;
   const provider = getSalePaymentProvider({
     provider: config.provider as SalePaymentProviderName,
     mode: config.mode as "sandbox" | "live",
     credentials,
   });
-  return { provider };
+  return {
+    provider,
+    posHostedCard: credentials.posHostedCard === "true",
+    posCheckoutEmail: credentials.posCheckoutEmail,
+    posCheckoutPhone: credentials.posCheckoutPhone,
+  };
 }

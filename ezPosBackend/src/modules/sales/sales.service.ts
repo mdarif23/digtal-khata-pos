@@ -65,6 +65,7 @@ import { getCustomerOutstandingInTx } from "../customers/customers.service.js";
 import { recordAuditInTx, recordAudit } from "../../services/audit.js";
 import { recordOrderEventInTx } from "../commerce/orderTimeline.service.js";
 import { salePaymentIntents } from "../../db/schema/salePaymentIntents.js";
+import { posCardCheckouts } from "../../db/schema/posCardCheckouts.js";
 import { receiptShareTokens } from "../../db/schema/receiptShare.js";
 import { resolveIntentProvider } from "../../services/payments/saleProviders.js";
 import {
@@ -1107,6 +1108,13 @@ export interface CreateSaleOptions {
    * reason recorded on the line snapshots and the audit log.
    */
   allowBelowMinimum?: boolean;
+  hostedCard?: {
+    checkoutId: string;
+    amount: number;
+    bankReference: string;
+    transactionId: string;
+  };
+  checkCardTotal?: (total: number) => never;
 }
 
 export async function createSale(
@@ -1156,7 +1164,33 @@ export async function createSale(
         idempotencyKey,
         payloadHash,
       );
-      if (replay) return replay;
+      if (replay) {
+        if (options.checkCardTotal) throw new ConflictError("This checkout already produced a sale.");
+        return replay;
+      }
+    }
+
+    if (options.hostedCard) {
+      const [checkout] = await tx.select({ reference: posCardCheckouts.providerReference })
+        .from(posCardCheckouts)
+        .where(and(
+          eq(posCardCheckouts.businessId, businessId),
+          eq(posCardCheckouts.checkoutId, options.hostedCard.checkoutId),
+          eq(posCardCheckouts.status, "review"),
+        ))
+        .for("update");
+      if (checkout?.reference !== options.hostedCard.bankReference) {
+        throw new ConflictError("The verified card checkout is no longer available.");
+      }
+    } else if (idempotencyKey && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(idempotencyKey)) {
+      const [activeCard] = await tx.select({ id: posCardCheckouts.checkoutId })
+        .from(posCardCheckouts)
+        .where(and(
+          eq(posCardCheckouts.businessId, businessId),
+          eq(posCardCheckouts.checkoutId, idempotencyKey),
+          inArray(posCardCheckouts.status, ["pending", "review", "completed"]),
+        ));
+      if (activeCard) throw new ConflictError("Check the existing card payment before charging this cart again.");
     }
 
     // 1. Validate customer (same business only).
@@ -1478,6 +1512,10 @@ export async function createSale(
       Math.max(0, roundMoney(totals.finalTotal - chargesTotal) - couponDiscount) +
         chargesTotal,
     );
+    if (options.hostedCard && options.hostedCard.amount !== finalTotalWithCoupon) {
+      throw new ConflictError("The cart total changed after the card payment.");
+    }
+    options.checkCardTotal?.(finalTotalWithCoupon);
 
     // Header discount keeps its conflated meaning (line + manual cart) and
     // now also carries the automatic group + promotion layers; per-line
@@ -2005,7 +2043,7 @@ export async function createSale(
 
     if (receivedPayments.length > 0) {
       try {
-        await tx.insert(salePayments).values(
+        const paymentInsert = tx.insert(salePayments).values(
           receivedPayments.map((payment) => {
             if (payment.amount === undefined) {
               throw new NotFoundError("payment amount not found");
@@ -2025,6 +2063,39 @@ export async function createSale(
             };
           }),
         );
+
+        if (options.hostedCard) {
+          const card = options.hostedCard;
+          const [payment] = await paymentInsert.returning({ id: salePayments.id });
+          if (!payment) throw new ConflictError("The verified card payment could not be recorded.");
+          await tx.insert(salePaymentIntents).values({
+            businessId,
+            saleId,
+            provider: "sslcommerz",
+            method: "card",
+            amount: card.amount,
+            status: "captured",
+            idempotencyKey: card.transactionId,
+            providerTxnId: card.bankReference,
+            capturedSalePaymentId: payment.id,
+          });
+          await tx.update(posCardCheckouts)
+            .set({ saleId, status: "completed", gatewayUrl: null })
+            .where(and(
+              eq(posCardCheckouts.businessId, businessId),
+              eq(posCardCheckouts.checkoutId, card.checkoutId),
+            ));
+          await recordAuditInTx(tx, {
+            businessId,
+            actorUserId: cashierUserId,
+            action: "sale.card_checkout_completed",
+            entityType: "sale",
+            entityId: saleId,
+            metadata: { checkoutId: card.checkoutId, transactionId: card.transactionId, amount: card.amount },
+          });
+        } else {
+          await paymentInsert;
+        }
 
         // Store credit spends: locked against the customer's ledger inside
         // this transaction — insufficient balance aborts the whole sale.

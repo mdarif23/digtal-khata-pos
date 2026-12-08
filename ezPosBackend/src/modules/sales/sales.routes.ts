@@ -1,6 +1,9 @@
 import express from "express";
 import * as salesController from "./sales.controller.js";
 import * as salesExchangeController from "./salesExchange.controller.js";
+import * as posCardCheckout from "./posCardCheckout.controller.js";
+import { cardCallbackPath } from "./posCardCheckout.service.js";
+import { ipnRateLimit } from "../../middleware/rateLimit.js";
 import { requireAuth } from "../../middleware/auth.js";
 import {
   requireBusinessContext,
@@ -27,6 +30,13 @@ const read = [
 // Writes additionally resolve the optional X-Terminal-Id header (terminal
 // attribution + revocation enforcement; strict mode via pos_settings).
 const write = [...read, requireTerminalContext(), requireFullAccess] as const;
+const cardCheckoutPermission = requirePermission("pos.create_sale");
+router.post(cardCallbackPath, ipnRateLimit, posCardCheckout.callback);
+router.get("/api/sales/card-checkout", ...read, cardCheckoutPermission, posCardCheckout.availability);
+router.post("/api/sales/card-checkout", ...write,
+  requireSurfaceModes([...PHYSICAL_SURFACE_MODES], "Counter sales are not active for this business."),
+  cardCheckoutPermission, posCardCheckout.start);
+router.post("/api/sales/card-checkout/:checkoutId/status", ...write, cardCheckoutPermission, posCardCheckout.refresh);
 // The dashboard is meaningful without any physical counter (online-only
 // businesses): location resolves when one exists, stays absent otherwise,
 // and the service already treats the location scope as optional.
