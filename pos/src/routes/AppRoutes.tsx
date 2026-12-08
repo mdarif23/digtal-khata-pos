@@ -481,6 +481,14 @@ const routes = [
         ),
       },
       {
+        path: "/finance/steadfast-payouts",
+        element: (
+          <RequirePermission permission="finance.reconcile.manage">
+            <SslcommerzPayoutsPage key="steadfast" provider="steadfast" />
+          </RequirePermission>
+        ),
+      },
+      {
         path: "/finance/card-checkout-reviews",
         element: (
           <RequirePermission permission="finance.reconcile.manage">

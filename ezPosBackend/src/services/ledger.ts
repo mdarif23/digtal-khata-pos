@@ -32,8 +32,9 @@ import { nextDocumentNumber } from "../utils/documentSequence.js";
 export type DbOrTx = Tx | typeof db;
 export type ChartAccount = typeof chartOfAccounts.$inferSelect;
 export const SSLCOMMERZ_CLEARING_CODE = "1048-SSL";
+export const STEADFAST_CLEARING_CODE = "1048-SFC";
 
-export async function lockSslcommerzReconciliation(tx: Tx, businessId: number) {
+export async function lockPayoutReconciliation(tx: Tx, businessId: number) {
   await tx.execute(sql`select pg_advisory_xact_lock(20261007, ${businessId}::int)`);
 }
 
@@ -67,6 +68,8 @@ export const FINANCE_SOURCE_TYPES = [
   "sale_due_collection",
   "sslcommerz_payout",
   "sslcommerz_payout_deposit",
+  "steadfast_payout",
+  "steadfast_payout_deposit",
   "gift_card_issue",
   "gift_card_reload",
   "purchase_receive",
@@ -685,8 +688,19 @@ export async function reverseEntry(
       `Only posted entries can be reversed (entry ${original.entryNo} is ${original.status}).`,
     );
   }
+  if (original.sourceType === "steadfast_payout" || original.sourceType === "steadfast_payout_deposit") {
+    throw new ConflictError("Steadfast remittance journals are linked to order payments and cannot be reversed individually.");
+  }
+  if (original.sourceType === "sale" && original.sourceId !== null) {
+    await lockPayoutReconciliation(tx, businessId);
+    const [remittance] = await tx.select({ reference: sslcommerzPayouts.reference })
+      .from(sslcommerzSettlementLines).innerJoin(sslcommerzPayouts, eq(sslcommerzPayouts.id, sslcommerzSettlementLines.payoutId))
+      .where(and(eq(sslcommerzSettlementLines.businessId, businessId), eq(sslcommerzSettlementLines.saleId, original.sourceId),
+        eq(sslcommerzPayouts.provider, "steadfast"), sql`${sslcommerzPayouts.completedAt} is not null`)).limit(1);
+    if (remittance) throw new ConflictError(`The sale receivable was settled in Steadfast remittance ${remittance.reference}.`);
+  }
   if (original.sourceType === "sslcommerz_payout" && original.sourceId !== null) {
-    await lockSslcommerzReconciliation(tx, businessId);
+    await lockPayoutReconciliation(tx, businessId);
     const chargeback = alias(sslcommerzSettlementLines, "original_chargeback");
     const recovery = sslcommerzSettlementLines;
     const [dependency] = await tx.select({ reference: sslcommerzPayouts.reference }).from(chargeback)

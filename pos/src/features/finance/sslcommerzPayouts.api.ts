@@ -1,9 +1,11 @@
 import axios from "@/api/axios.js";
 
 const path = "/finance/sslcommerz-payouts";
+export type PayoutProvider = "sslcommerz" | "steadfast";
+const payoutPath = (provider: PayoutProvider) => `/finance/${provider}-payouts`;
 export type PayoutImportKind = "settlement" | "deposit";
 export type PayoutStatus = "awaiting_settlement" | "awaiting_deposit" | "partial_deposit" | "awaiting_debit" | "partial_debit" | "review" | "matched" | "zero_net" | "carry_forward";
-export type PayoutLineStatus = "matched" | "reported_fee" | "reported_adjustment" | "missing" | "amount_mismatch" | "ambiguous" | "duplicate";
+export type PayoutLineStatus = "matched" | "reported_fee" | "reported_adjustment" | "missing" | "amount_mismatch" | "ambiguous" | "duplicate" | "order_not_delivered" | "already_collected";
 export type PayoutLineKind = "payment" | "refund" | "fee" | "adjustment_debit" | "adjustment_credit" | "chargeback" | "chargeback_reversal" | "balance_offset";
 export type NonBankApproval = { kind: "zero_net"; settlementDate: string } | { kind: "carry_forward"; settlementDate: string; reference: string };
 
@@ -88,52 +90,52 @@ export function importNativeSettlement(file: File, options: NativeOptions, mappi
   });
 }
 
-export async function listSslcommerzPayouts(page: number) {
-  const { data } = await axios.get<{ rows: SslcommerzPayout[]; hasNext: boolean }>(path, { params: { page } });
+export async function listPayouts(page: number, provider: PayoutProvider) {
+  const { data } = await axios.get<{ rows: SslcommerzPayout[]; hasNext: boolean }>(payoutPath(provider), { params: { page } });
   return data;
 }
 
-export async function getSslcommerzPayout(id: number) {
-  const { data } = await axios.get<SslcommerzPayoutDetail>(`${path}/${id}`);
+export async function getPayout(id: number, provider: PayoutProvider) {
+  const { data } = await axios.get<SslcommerzPayoutDetail>(`${payoutPath(provider)}/${id}`);
   return data;
 }
 
-export async function importSslcommerzPayout(kind: PayoutImportKind, file: File) {
+export async function importPayout(kind: PayoutImportKind, file: File, provider: PayoutProvider) {
   if (!file.name.toLowerCase().endsWith(".csv") || file.size === 0 || file.size > 60_000) {
     throw new Error("Select a nonempty CSV file of at most 60 KB.");
   }
   const { data } = await axios.post<ImportResult>(
-    `${path}/imports`, { kind, filename: file.name, csv: await file.text() },
+    `${payoutPath(provider)}/imports`, { kind, filename: file.name, csv: await file.text() },
   );
   return data;
 }
 
-export async function rematchSslcommerzPayout(id: number) {
-  const { data } = await axios.post<SslcommerzPayoutDetail>(`${path}/${id}/rematch`);
+export async function rematchPayout(id: number, provider: PayoutProvider) {
+  const { data } = await axios.post<SslcommerzPayoutDetail>(`${payoutPath(provider)}/${id}/rematch`);
   return data;
 }
 
-export async function setSslcommerzPayoutApproval(id: number, approved: boolean, nonBank?: NonBankApproval) {
-  const { data } = await axios.post<SslcommerzPayoutDetail>(`${path}/${id}/approval`, { approved, ...(nonBank && { nonBank }) });
+export async function setPayoutApproval(id: number, approved: boolean, provider: PayoutProvider, nonBank?: NonBankApproval) {
+  const { data } = await axios.post<SslcommerzPayoutDetail>(`${payoutPath(provider)}/${id}/approval`, { approved, ...(nonBank && { nonBank }) });
   return data;
 }
 
-export async function getSslcommerzPostingAccounts() {
-  const { data } = await axios.get<{ id: number; name: string }[]>(`${path}/posting-accounts`);
+export async function getPayoutPostingAccounts(provider: PayoutProvider) {
+  const { data } = await axios.get<{ id: number; name: string }[]>(`${payoutPath(provider)}/posting-accounts`);
   return data;
 }
 
-export async function postSslcommerzPayout(id: number, deposits: { depositId: number; bankAccountId: number }[]) {
-  const { data } = await axios.post<SslcommerzPayoutDetail>(`${path}/${id}/post`, { deposits });
+export async function postPayout(id: number, deposits: { depositId: number; bankAccountId: number }[], provider: PayoutProvider) {
+  const { data } = await axios.post<SslcommerzPayoutDetail>(`${payoutPath(provider)}/${id}/post`, { deposits });
   return data;
 }
 
-export async function downloadPayoutTemplate(kind: PayoutImportKind) {
-  const { data } = await axios.get<Blob>(`${path}/templates/${kind}`, { responseType: "blob" });
+export async function downloadPayoutTemplate(kind: PayoutImportKind, provider: PayoutProvider) {
+  const { data } = await axios.get<Blob>(`${payoutPath(provider)}/templates/${kind}`, { responseType: "blob" });
   const url = URL.createObjectURL(data);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = `sslcommerz-${kind}-template.csv`;
+  anchor.download = `${provider}-${kind}-template.csv`;
   anchor.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }

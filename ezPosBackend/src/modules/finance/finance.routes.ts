@@ -28,16 +28,19 @@ const read = [requireAuth, requireBusinessContext()] as const;
 const write = [...read, requireFullAccess] as const;
 const reconcile = requirePermission("finance.reconcile.manage");
 const postPayoutJournal = requirePermission("finance.journal.post");
-router.get("/api/finance/sslcommerz-payouts", ...read, reconcile, sslcommerzPayouts.list);
-router.get("/api/finance/sslcommerz-payouts/posting-accounts", ...read, reconcile, postPayoutJournal, sslcommerzPayouts.postingAccounts);
-router.get("/api/finance/sslcommerz-payouts/templates/:kind", ...read, reconcile, sslcommerzPayouts.template);
-router.get("/api/finance/sslcommerz-payouts/:id", ...read, reconcile, sslcommerzPayouts.detail);
-router.post("/api/finance/sslcommerz-payouts/imports", ...write, reconcile, sslcommerzPayouts.importCsv);
+for (const provider of ["sslcommerz", "steadfast"] as const) {
+  const path = `/api/finance/${provider}-payouts`;
+  router.get(path, ...read, reconcile, (req, res) => sslcommerzPayouts.list(req, res, provider));
+  router.get(`${path}/posting-accounts`, ...read, reconcile, postPayoutJournal, sslcommerzPayouts.postingAccounts);
+  router.get(`${path}/templates/:kind`, ...read, reconcile, (req, res) => sslcommerzPayouts.template(req, res, provider));
+  router.get(`${path}/:id`, ...read, reconcile, (req, res) => sslcommerzPayouts.detail(req, res, provider));
+  router.post(`${path}/imports`, ...write, reconcile, (req, res) => sslcommerzPayouts.importCsv(req, res, provider));
+  router.post(`${path}/:id/rematch`, ...write, reconcile, (req, res) => sslcommerzPayouts.rematch(req, res, provider));
+  router.post(`${path}/:id/approval`, ...write, reconcile, (req, res) => sslcommerzPayouts.setApproval(req, res, provider));
+  router.post(`${path}/:id/post`, ...write, reconcile, postPayoutJournal, (req, res) => sslcommerzPayouts.post(req, res, provider));
+}
 router.post("/api/finance/sslcommerz-payouts/native-settlement", ...write, reconcile,
   raw({ type: "application/octet-stream", limit: MAX_NATIVE_SETTLEMENT_BYTES, inflate: false }), sslcommerzPayouts.importNativeSettlement);
-router.post("/api/finance/sslcommerz-payouts/:id/rematch", ...write, reconcile, sslcommerzPayouts.rematch);
-router.post("/api/finance/sslcommerz-payouts/:id/approval", ...write, reconcile, sslcommerzPayouts.setApproval);
-router.post("/api/finance/sslcommerz-payouts/:id/post", ...write, reconcile, postPayoutJournal, sslcommerzPayouts.post);
 router.get("/api/finance/card-checkout-reviews", ...read, reconcile, cardReview.list);
 router.post("/api/finance/card-checkout-reviews/:checkoutId/retry", ...write, reconcile, cardReview.retry);
 router.post("/api/finance/card-checkout-reviews/:checkoutId/external-refund", ...write, reconcile, cardReview.recordRefund);

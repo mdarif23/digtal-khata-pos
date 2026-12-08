@@ -15,12 +15,12 @@ import { toast } from "@/components/ui/toast";
 import { formatCurrency, formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import { usePermissions } from "@/hooks/usePermissions";
 import {
-  downloadPayoutTemplate, getSslcommerzPayout, getSslcommerzPostingAccounts, importNativeSettlement, importSslcommerzPayout, inspectNativeSettlement,
-  listSslcommerzPayouts, postSslcommerzPayout, rematchSslcommerzPayout, setSslcommerzPayoutApproval,
-  type NonBankApproval, type PayoutImportKind, type PayoutLineKind, type PayoutLineStatus, type PayoutStatus, type SslcommerzPayoutDetail,
+  downloadPayoutTemplate, getPayout, getPayoutPostingAccounts, importNativeSettlement, importPayout, inspectNativeSettlement,
+  listPayouts, postPayout, rematchPayout, setPayoutApproval,
+  type NonBankApproval, type PayoutImportKind, type PayoutLineKind, type PayoutLineStatus, type PayoutProvider, type PayoutStatus, type SslcommerzPayoutDetail,
 } from "../sslcommerzPayouts.api";
 
-const payoutKey = ["finance", "sslcommerz-payouts"] as const;
+const payoutQueryKey = (provider: PayoutProvider) => ["finance", `${provider}-payouts`] as const;
 const payoutLabels: Record<PayoutStatus, string> = {
   awaiting_settlement: "Awaiting settlement",
   awaiting_deposit: "Awaiting deposit",
@@ -40,6 +40,8 @@ const lineLabels: Record<PayoutLineStatus, string> = {
   amount_mismatch: "Amount differs",
   ambiguous: "Multiple local matches",
   duplicate: "Already matched",
+  order_not_delivered: "Order needs delivery review",
+  already_collected: "COD already collected",
 };
 const lineKinds: Record<PayoutLineKind, string> = {
   payment: "Payment", refund: "Refund", fee: "Fee", adjustment_debit: "Adjustment deduction", adjustment_credit: "Adjustment credit",
@@ -53,8 +55,9 @@ function showError(error: unknown, fallback: string) {
   toast.add({ type: "error", title: message || fallback });
 }
 
-function PayoutApprovalActions({ payout }: { payout: SslcommerzPayoutDetail }) {
+function PayoutApprovalActions({ payout, provider }: { payout: SslcommerzPayoutDetail; provider: PayoutProvider }) {
   const queryClient = useQueryClient();
+  const payoutKey = payoutQueryKey(provider);
   const { hasPermission } = usePermissions();
   const canPost = hasPermission("finance.journal.post");
   const [banks, setBanks] = useState<Record<number, string | null>>({});
@@ -62,7 +65,7 @@ function PayoutApprovalActions({ payout }: { payout: SslcommerzPayoutDetail }) {
   const [carryReference, setCarryReference] = useState("");
   const accounts = useQuery({
     queryKey: [...payoutKey, "bank-accounts"],
-    queryFn: getSslcommerzPostingAccounts,
+    queryFn: () => getPayoutPostingAccounts(provider),
     enabled: canPost && payout.approvedAt !== null && payout.completedAt === null && payout.nonBankDisposition === null,
   });
   const refresh = (result: SslcommerzPayoutDetail) => {
@@ -70,7 +73,7 @@ function PayoutApprovalActions({ payout }: { payout: SslcommerzPayoutDetail }) {
     return queryClient.invalidateQueries({ queryKey: [...payoutKey, "list"] });
   };
   const approval = useMutation({
-    mutationFn: ({ approved, nonBank }: { approved: boolean; nonBank?: NonBankApproval }) => setSslcommerzPayoutApproval(payout.id, approved, nonBank),
+    mutationFn: ({ approved, nonBank }: { approved: boolean; nonBank?: NonBankApproval }) => setPayoutApproval(payout.id, approved, provider, nonBank),
     onSuccess: (result) => {
       toast.add({ type: "success", title: result.approvedAt ? "Payout approved" : "Payout approval reopened" });
       return refresh(result);
@@ -78,9 +81,10 @@ function PayoutApprovalActions({ payout }: { payout: SslcommerzPayoutDetail }) {
     onError: (error) => showError(error, "Unable to change payout approval."),
   });
   const post = useMutation({
-    mutationFn: () => postSslcommerzPayout(payout.id, payout.deposits.map(({ id }) => ({ depositId: id, bankAccountId: Number(banks[id]) }))),
+    mutationFn: () => postPayout(payout.id, payout.deposits.map(({ id }) => ({ depositId: id, bankAccountId: Number(banks[id]) })), provider),
     onSuccess: (result) => {
       toast.add({ type: "success", title: "Payout posted" });
+      if (provider === "steadfast") void queryClient.invalidateQueries({ queryKey: ["online-orders"] });
       return refresh(result);
     },
     onError: (error) => showError(error, "Unable to post the payout."),
@@ -263,20 +267,23 @@ function NativeSettlementImport({ onImported }: { onImported: (result: Awaited<R
   );
 }
 
-export default function SslcommerzPayoutsPage() {
+export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: PayoutProvider }) {
   const queryClient = useQueryClient();
+  const payoutKey = payoutQueryKey(provider);
+  const steadfast = provider === "steadfast";
+  const label = steadfast ? "Steadfast COD Remittances" : "SSLCommerz Payouts";
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<number | null>(null);
-  const [kind, setKind] = useState<PayoutImportKind | "native">("native");
+  const [kind, setKind] = useState<PayoutImportKind | "native">(steadfast ? "settlement" : "native");
   const [file, setFile] = useState<File | null>(null);
   const [fileInputVersion, setFileInputVersion] = useState(0);
-  const payouts = useQuery({ queryKey: [...payoutKey, "list", page], queryFn: () => listSslcommerzPayouts(page) });
+  const payouts = useQuery({ queryKey: [...payoutKey, "list", page], queryFn: () => listPayouts(page, provider) });
   const detail = useQuery({
     queryKey: [...payoutKey, "detail", selected],
-    queryFn: () => getSslcommerzPayout(selected!),
+    queryFn: () => getPayout(selected!, provider),
     enabled: selected !== null,
   });
-  const onImported = (result: Awaited<ReturnType<typeof importSslcommerzPayout>>) => {
+  const onImported = (result: Awaited<ReturnType<typeof importPayout>>) => {
       toast.add({
         type: "success",
         title: result.duplicate ? "File already imported" : "Payout file imported",
@@ -290,38 +297,43 @@ export default function SslcommerzPayoutsPage() {
       return queryClient.invalidateQueries({ queryKey: payoutKey });
   };
   const importFile = useMutation({
-    mutationFn: ({ type, csv }: { type: PayoutImportKind; csv: File }) => importSslcommerzPayout(type, csv),
+    mutationFn: ({ type, csv }: { type: PayoutImportKind; csv: File }) => importPayout(type, csv, provider),
     onSuccess: onImported,
     onError: (error) => showError(error, "Unable to import the file."),
   });
   const download = useMutation({
-    mutationFn: downloadPayoutTemplate,
+    mutationFn: (type: PayoutImportKind) => downloadPayoutTemplate(type, provider),
     onError: (error) => showError(error, "Unable to download the template."),
   });
   const rematch = useMutation({
-    mutationFn: rematchSslcommerzPayout,
+    mutationFn: (id: number) => rematchPayout(id, provider),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: payoutKey }),
     onError: (error) => showError(error, "Unable to rematch the payout."),
   });
 
   return (
     <PageContainer>
-      <PageHeader title="SSLCommerz Payouts" description="Reconcile card and Bangla QR settlements against merchant bank deposits." />
+      <PageHeader title={label} description={steadfast
+        ? "Match delivered COD orders and courier fees against Steadfast bank deposits."
+        : "Reconcile card and Bangla QR settlements against merchant bank deposits."} />
       <Card>
         <CardHeader><CardTitle>Import payout evidence</CardTitle></CardHeader>
         <CardContent className="space-y-3">
           <div className="flex flex-wrap gap-2" aria-label="Import type">
-            {(["native", "settlement", "deposit"] as const).map((type) => (
+            {(["native", "settlement", "deposit"] as const).filter((type) => !steadfast || type !== "native").map((type) => (
               <Button key={type} type="button" size="sm" aria-pressed={kind === type}
                 variant={kind === type ? "default" : "outline"} disabled={importFile.isPending}
                 onClick={() => { if (type !== kind) { setKind(type); setFile(null); } }}>
-                {type === "native" ? "SSLCommerz report" : type === "settlement" ? "Settlement template" : "Bank movements"}
+                {type === "native" ? "SSLCommerz report" : type === "settlement" ? (steadfast ? "COD statement" : "Settlement template") : "Bank movements"}
               </Button>
             ))}
           </div>
           {kind === "native" ? <NativeSettlementImport key={fileInputVersion} onImported={onImported} /> : <>
           <p className="text-sm text-muted-foreground">
-            {kind === "settlement"
+            {steadfast ? (kind === "settlement"
+              ? "Use one row per delivered consignment. Enter the gross COD and the total fees deducted by Steadfast."
+              : "Enter one row per bank credit and use the matching Steadfast payout reference.")
+              : kind === "settlement"
               ? "Copy settlement rows into the template. Include original references for chargebacks and recoveries."
               : "Enter one row per bank movement. Use positive amounts for credits and negative amounts for debits."}
           </p>
@@ -330,8 +342,8 @@ export default function SslcommerzPayoutsPage() {
             if (file && !importFile.isPending) importFile.mutate({ type: kind, csv: file });
           }}>
             <div className="space-y-1">
-              <Label htmlFor="sslcommerz-payout-file">BDT CSV file</Label>
-              <Input key={`${kind}-${fileInputVersion}`} id="sslcommerz-payout-file" type="file" accept=".csv,text/csv"
+              <Label htmlFor="payout-file">BDT CSV file</Label>
+              <Input key={`${kind}-${fileInputVersion}`} id="payout-file" type="file" accept=".csv,text/csv"
                 disabled={importFile.isPending} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
             </div>
             <Button type="submit" disabled={!file || importFile.isPending}>{importFile.isPending ? "Importing…" : "Import CSV"}</Button>
@@ -341,8 +353,8 @@ export default function SslcommerzPayoutsPage() {
         </CardContent>
       </Card>
       {payouts.isPending ? <p role="status" className="text-sm text-muted-foreground">Loading payouts…</p>
-        : payouts.isError ? <p role="alert" className="text-sm text-destructive">Unable to load SSLCommerz payouts.</p>
-        : payouts.data.rows.length === 0 ? <EmptyState title="No SSLCommerz payouts on this page" />
+        : payouts.isError ? <p role="alert" className="text-sm text-destructive">Unable to load payouts.</p>
+        : payouts.data.rows.length === 0 ? <EmptyState title={steadfast ? "No Steadfast remittances on this page" : "No SSLCommerz payouts on this page"} />
         : (
           <div className="rounded-lg border bg-card">
             <Table>
@@ -398,8 +410,8 @@ export default function SslcommerzPayoutsPage() {
               </CardHeader>
               <CardContent className="space-y-4">
                 <dl className="grid gap-3 text-sm sm:grid-cols-3 lg:grid-cols-5">
-                  <div><dt className="text-muted-foreground">Payments</dt><dd>{money(detail.data.paymentsPoisha)}</dd></div>
-                  <div><dt className="text-muted-foreground">Refunds deducted</dt><dd>{money(detail.data.refundsPoisha)}</dd></div>
+                  <div><dt className="text-muted-foreground">{steadfast ? "Gross COD" : "Payments"}</dt><dd>{money(detail.data.paymentsPoisha)}</dd></div>
+                  {!steadfast && <div><dt className="text-muted-foreground">Refunds deducted</dt><dd>{money(detail.data.refundsPoisha)}</dd></div>}
                   <div><dt className="text-muted-foreground">Reported fees</dt><dd>{money(detail.data.feesPoisha)}</dd></div>
                   <div><dt className="text-muted-foreground">Expected net</dt><dd>{money(detail.data.expectedPoisha)}</dd></div>
                   <div><dt className="text-muted-foreground">Bank net</dt><dd>{money(detail.data.depositPoisha)}</dd></div>
@@ -433,7 +445,7 @@ export default function SslcommerzPayoutsPage() {
                     ))}</TableBody>
                   </Table>
                 )}
-                <PayoutApprovalActions key={detail.data.id} payout={detail.data} />
+                <PayoutApprovalActions key={detail.data.id} payout={detail.data} provider={provider} />
                 {detail.data.lines.length ? (
                   <Table>
                     <TableHeader><TableRow>
@@ -447,8 +459,8 @@ export default function SslcommerzPayoutsPage() {
                         <TableRow key={line.id}>
                           <TableCell>
                             <p className="font-mono text-xs">{line.reference}</p>
-                            <p className="text-xs text-muted-foreground">{lineKinds[line.kind]}</p>
-                            {line.relatedReference && <p className="text-xs text-muted-foreground">Original reference {line.relatedReference}</p>}
+                            <p className="text-xs text-muted-foreground">{steadfast ? "Consignment" : lineKinds[line.kind]}</p>
+                            {line.relatedReference && <p className="text-xs text-muted-foreground">{steadfast ? "Merchant invoice" : "Original reference"} {line.relatedReference}</p>}
                           </TableCell>
                           <TableCell className="text-right tabular-nums">{money(line.grossPoisha)}</TableCell>
                           <TableCell className="text-right tabular-nums">{money(line.feePoisha)}</TableCell>

@@ -18,7 +18,7 @@ const settlementAccounts = [
     debitLabel: "SSLCommerz chargebacks", creditLabel: "SSLCommerz chargeback recoveries" },
 ] as const;
 
-export function getSslcommerzPostingAccounts(tx: DbOrTx, businessId: number) {
+export function getPayoutPostingAccounts(tx: DbOrTx, businessId: number) {
   return tx.select({ id: paymentAccounts.id, name: paymentAccounts.name, glAccountId: paymentAccounts.glAccountId })
     .from(paymentAccounts).innerJoin(chartOfAccounts, and(
       eq(chartOfAccounts.id, paymentAccounts.glAccountId),

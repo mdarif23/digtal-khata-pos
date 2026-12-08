@@ -3,7 +3,7 @@ import { chartOfAccounts } from "../../db/schema/chartOfAccounts.js";
 import { paymentAccounts as paymentAccountsTable } from "../../db/schema/paymentAccounts.js";
 import { SSL_ADJUSTMENT_ACCOUNT, SSL_CHARGEBACK_ACCOUNT, SSL_SETTLEMENT_PAYABLE_ACCOUNT } from "../../db/schema/sslcommerzPayouts.js";
 import type { Tx } from "../../services/audit.js";
-import { SSLCOMMERZ_CLEARING_CODE } from "../../services/ledger.js";
+import { SSLCOMMERZ_CLEARING_CODE, STEADFAST_CLEARING_CODE } from "../../services/ledger.js";
 
 /**
  * System chart of accounts (approved architecture §7.4). Seeded per
@@ -32,6 +32,7 @@ export const SYSTEM_ACCOUNTS: SystemAccountDefinition[] = [
   { code: "1040", name: "Accounts Receivable", type: "asset", normalBalance: "debit" },
   { code: "1045", name: "VAT Input", type: "asset", normalBalance: "debit" },
   { code: SSLCOMMERZ_CLEARING_CODE, name: "SSLCommerz Clearing", type: "asset", normalBalance: "debit" },
+  { code: STEADFAST_CLEARING_CODE, name: "Steadfast COD Clearing", type: "asset", normalBalance: "debit" },
   { code: SSL_ADJUSTMENT_ACCOUNT, name: "SSLCommerz Adjustment Suspense", type: "asset", normalBalance: "debit" },
   { code: "1050", name: "Inventory", type: "asset", normalBalance: "debit" },
   { code: "1060", name: "Employee Salary Advances", type: "asset", normalBalance: "debit" },

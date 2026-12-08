@@ -1,14 +1,15 @@
 import type { Request, Response } from "express";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import type { PayoutProvider } from "../../db/schema/sslcommerzPayouts.js";
 import { getBusinessId } from "../../middleware/business.js";
 import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
-import { DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, SETTLEMENT_HEADERS } from "./sslcommerzSettlementCsv.js";
+import { DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, SETTLEMENT_HEADERS, STEADFAST_PAYOUT_HEADERS } from "./sslcommerzSettlementCsv.js";
 import { nativeSettlementMapping, normalizeNativeSettlement, readNativeSettlement } from "./sslcommerzNativeSettlement.js";
 import {
-  getSslcommerzPayout, importSslcommerzPayoutCsv, listSslcommerzBankAccounts, listSslcommerzPayouts,
-  postSslcommerzPayout, rematchSslcommerzPayout, setSslcommerzPayoutApproval,
+  getPayout, importPayoutCsv, listPayoutBankAccounts, listPayouts,
+  postPayout, rematchPayout, setPayoutApproval,
 } from "./sslcommerzPayouts.service.js";
 
 const importKind = z.enum(["settlement", "deposit"]);
@@ -24,32 +25,32 @@ function positiveInt(value: unknown, max: number) {
   return parsed.data;
 }
 
-export async function list(req: Request, res: Response) {
+export async function list(req: Request, res: Response, provider: PayoutProvider) {
   try {
-    return res.json(await listSslcommerzPayouts(getBusinessId(req), positiveInt(req.query.page ?? "1", 10_000)));
+    return res.json(await listPayouts(getBusinessId(req), positiveInt(req.query.page ?? "1", 10_000), provider));
   } catch (error) {
-    return sendSafeError(res, error, "Unable to load SSLCommerz payouts.");
+    return sendSafeError(res, error, "Unable to load payouts.");
   }
 }
 
-export async function detail(req: Request, res: Response) {
+export async function detail(req: Request, res: Response, provider: PayoutProvider) {
   try {
-    return res.json(await getSslcommerzPayout(getBusinessId(req), positiveInt(req.params.id, 2_147_483_647)));
+    return res.json(await getPayout(getBusinessId(req), positiveInt(req.params.id, 2_147_483_647), provider));
   } catch (error) {
-    return sendSafeError(res, error, "Unable to load the SSLCommerz payout.");
+    return sendSafeError(res, error, "Unable to load the payout.");
   }
 }
 
-export async function importCsv(req: Request, res: Response) {
+export async function importCsv(req: Request, res: Response, provider: PayoutProvider) {
   try {
     const parsed = fileInput.safeParse(req.body);
     if (!parsed.success) throw new BadRequestError("Select a settlement or merchant deposit CSV of at most 60,000 characters.");
-    const result = await importSslcommerzPayoutCsv({
-      ...parsed.data, businessId: getBusinessId(req), actorUserId: req.user!.id,
+    const result = await importPayoutCsv({
+      ...parsed.data, provider, businessId: getBusinessId(req), actorUserId: req.user!.id,
     });
     return res.status(result.duplicate ? 200 : 201).json(result);
   } catch (error) {
-    return sendSafeError(res, error, "Unable to import the SSLCommerz payout file.");
+    return sendSafeError(res, error, "Unable to import the payout file.");
   }
 }
 
@@ -74,8 +75,8 @@ export async function importNativeSettlement(req: Request, res: Response) {
     const mapping = nativeSettlementMapping.safeParse(value);
     if (!mapping.success) throw new BadRequestError("Map the report columns before importing.");
     const csv = normalizeNativeSettlement(sheet, mapping.data, lastRow);
-    const result = await importSslcommerzPayoutCsv({
-      businessId: getBusinessId(req), actorUserId: req.user!.id, kind: "settlement", filename, csv,
+    const result = await importPayoutCsv({
+      businessId: getBusinessId(req), actorUserId: req.user!.id, provider: "sslcommerz", kind: "settlement", filename, csv,
       nativeFileHash: createHash("sha256").update(req.body).digest("hex"),
     });
     return res.status(result.duplicate ? 200 : 201).json(result);
@@ -84,15 +85,15 @@ export async function importNativeSettlement(req: Request, res: Response) {
   }
 }
 
-export async function rematch(req: Request, res: Response) {
+export async function rematch(req: Request, res: Response, provider: PayoutProvider) {
   try {
-    return res.json(await rematchSslcommerzPayout(getBusinessId(req), positiveInt(req.params.id, 2_147_483_647), req.user!.id));
+    return res.json(await rematchPayout(getBusinessId(req), positiveInt(req.params.id, 2_147_483_647), req.user!.id, provider));
   } catch (error) {
-    return sendSafeError(res, error, "Unable to rematch the SSLCommerz payout.");
+    return sendSafeError(res, error, "Unable to rematch the payout.");
   }
 }
 
-export async function setApproval(req: Request, res: Response) {
+export async function setApproval(req: Request, res: Response, provider: PayoutProvider) {
   try {
     const parsed = z.union([
       z.strictObject({ approved: z.literal(false) }),
@@ -102,8 +103,8 @@ export async function setApproval(req: Request, res: Response) {
       ]).optional() }),
     ]).safeParse(req.body);
     if (!parsed.success) throw new BadRequestError("Enter a valid settlement date and provider reference when required.");
-    return res.json(await setSslcommerzPayoutApproval(
-      getBusinessId(req), positiveInt(req.params.id, 2_147_483_647), req.user!.id, parsed.data.approved,
+    return res.json(await setPayoutApproval(
+      getBusinessId(req), positiveInt(req.params.id, 2_147_483_647), req.user!.id, parsed.data.approved, provider,
       parsed.data.approved ? parsed.data.nonBank : undefined,
     ));
   } catch (error) {
@@ -113,13 +114,13 @@ export async function setApproval(req: Request, res: Response) {
 
 export async function postingAccounts(req: Request, res: Response) {
   try {
-    return res.json(await listSslcommerzBankAccounts(getBusinessId(req)));
+    return res.json(await listPayoutBankAccounts(getBusinessId(req)));
   } catch (error) {
     return sendSafeError(res, error, "Unable to load bank accounts for payout posting.");
   }
 }
 
-export async function post(req: Request, res: Response) {
+export async function post(req: Request, res: Response, provider: PayoutProvider) {
   try {
     const id = z.number().int().positive().max(2_147_483_647);
     const parsed = z.union([
@@ -127,18 +128,25 @@ export async function post(req: Request, res: Response) {
       z.strictObject({ deposits: z.array(z.object({ depositId: id, bankAccountId: id })).max(500) }),
     ]).safeParse(req.body);
     if (!parsed.success) throw new BadRequestError("Select a bank account for each bank movement.");
-    return res.json(await postSslcommerzPayout(
-      getBusinessId(req), positiveInt(req.params.id, 2_147_483_647), "deposits" in parsed.data ? parsed.data.deposits : parsed.data.bankAccountId, req.user!.id,
+    return res.json(await postPayout(
+      getBusinessId(req), positiveInt(req.params.id, 2_147_483_647), "deposits" in parsed.data ? parsed.data.deposits : parsed.data.bankAccountId, req.user!.id, provider,
     ));
   } catch (error) {
-    return sendSafeError(res, error, "Unable to post the SSLCommerz payout.");
+    return sendSafeError(res, error, "Unable to post the payout.");
   }
 }
 
-export function template(req: Request, res: Response) {
+export function template(req: Request, res: Response, provider: PayoutProvider) {
   const kind = importKind.safeParse(req.params.kind);
   if (!kind.success) return res.sendStatus(404);
-  const rows = kind.data === "settlement" ? [
+  const rows = provider === "steadfast" ? kind.data === "settlement" ? [
+    STEADFAST_PAYOUT_HEADERS.join(","),
+    "SFC-001,12345678,EZ-5-15-abcd123456,1000.00,70.00,BDT",
+    "SFC-001,12345679,EZ-5-16-123456abcd,500.00,60.00,BDT",
+  ] : [
+    DEPOSIT_HEADERS.join(","),
+    "SFC-001,BANK-001,1370.00,2026-12-08,BDT",
+  ] : kind.data === "settlement" ? [
     SETTLEMENT_HEADERS.join(","),
     "PAYOUT-001,payment,BANK-TXN-001,1000.00,15.00,BDT,",
     "PAYOUT-001,refund,REFUND-001,100.00,0.00,BDT,",
@@ -154,5 +162,5 @@ export function template(req: Request, res: Response) {
     "PAYOUT-001,DEPOSIT-002,345.00,2026-12-08,BDT",
     "PAYOUT-002,DEBIT-001,-45.00,2026-12-08,BDT",
   ];
-  return res.attachment(`sslcommerz-${kind.data}-template.csv`).type("text/csv").send(rows.join("\r\n") + "\r\n");
+  return res.attachment(`${provider}-${kind.data}-template.csv`).type("text/csv").send(rows.join("\r\n") + "\r\n");
 }

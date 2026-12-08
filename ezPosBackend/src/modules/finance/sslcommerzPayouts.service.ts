@@ -3,15 +3,17 @@ import { db } from "../../db/schema/index.js";
 import { journalEntries } from "../../db/schema/journalEntries.js";
 import { paymentAccounts } from "../../db/schema/paymentAccounts.js";
 import {
-  SSL_SETTLEMENT_EVENTS, sslcommerzPayoutDeposits, sslcommerzPayoutImports, sslcommerzPayouts, sslcommerzSettlementLines, type PayoutImportKind,
+  SSL_SETTLEMENT_EVENTS, sslcommerzPayoutDeposits, sslcommerzPayoutImports, sslcommerzPayouts, sslcommerzSettlementLines, type PayoutImportKind, type PayoutProvider,
 } from "../../db/schema/sslcommerzPayouts.js";
-import { recordAuditInTx } from "../../services/audit.js";
-import { ensureOpenPeriodInTx, isLedgerActivatedInTx, lockSslcommerzReconciliation, postJournalEntry, requireSslcommerzClearingAccount, type DbOrTx } from "../../services/ledger.js";
+import { recordAuditInTx, type Tx } from "../../services/audit.js";
+import { ensureOpenPeriodInTx, isLedgerActivatedInTx, lockPayoutReconciliation, postJournalEntry, requireSslcommerzClearingAccount, type DbOrTx } from "../../services/ledger.js";
 import { sha256OfJson } from "../../utils/canonicalJson.js";
 import { ConflictError, NotFoundError } from "../../utils/handleError.js";
-import { parseDepositCsv, parseSettlementCsv, type SettlementEntry } from "./sslcommerzSettlementCsv.js";
+import { publishRealtime } from "../realtime/realtime.service.js";
+import { parseDepositCsv, parseSettlementCsv, parseSteadfastPayoutCsv, type SettlementEntry } from "./sslcommerzSettlementCsv.js";
 import { assertSslcommerzRelatedEventsStillMatch, matchSslcommerzPayoutInTx } from "./sslcommerzSettlementMatching.js";
-import { buildSslcommerzBankMovementLines, buildSslcommerzPostingLines, getSslcommerzPostingAccounts } from "./sslcommerzPayoutLedger.js";
+import { buildSslcommerzBankMovementLines, buildSslcommerzPostingLines, getPayoutPostingAccounts } from "./sslcommerzPayoutLedger.js";
+import { buildSteadfastPostingLines, matchSteadfastPayoutInTx, prepareSteadfastPosting, recordSteadfastRemittanceInTx, requireCurrentSteadfastMatches } from "./steadfastPayouts.js";
 
 const PAGE_SIZE = 25;
 type Payout = typeof sslcommerzPayouts.$inferSelect;
@@ -31,25 +33,38 @@ function groupSettlementRows(entries: SettlementEntry[]) {
   return payouts;
 }
 
-export async function importSslcommerzPayoutCsv(input: {
+function auditEntity(provider: PayoutProvider) {
+  return `${provider}_payout`;
+}
+
+function matchPayoutInTx(tx: Tx, provider: PayoutProvider, businessId: number, payoutId: number) {
+  const match = provider === "steadfast" ? matchSteadfastPayoutInTx : matchSslcommerzPayoutInTx;
+  return match(tx, businessId, payoutId);
+}
+
+export async function importPayoutCsv(input: {
   businessId: number; actorUserId: number; kind: PayoutImportKind; filename: string; csv: string;
+  provider: PayoutProvider;
   nativeFileHash?: string;
 }) {
-  const { businessId, actorUserId, kind, filename, csv } = input;
-  const settlements = kind === "settlement" ? groupSettlementRows(parseSettlementCsv(csv, input.nativeFileHash ? 240_000 : undefined)) : null;
-  const deposits = kind === "deposit" ? parseDepositCsv(csv) : null;
+  const { businessId, actorUserId, kind, filename, csv, provider } = input;
+  const steadfast = provider === "steadfast";
+  const settlements = kind === "settlement"
+    ? groupSettlementRows(steadfast ? parseSteadfastPayoutCsv(csv) : parseSettlementCsv(csv, input.nativeFileHash ? 240_000 : undefined))
+    : null;
+  const deposits = kind === "deposit" ? parseDepositCsv(csv, steadfast) : null;
   return db.transaction(async (tx) => {
-    await lockSslcommerzReconciliation(tx, businessId);
+    await lockPayoutReconciliation(tx, businessId);
     const [source] = await tx.insert(sslcommerzPayoutImports).values({
-      businessId, kind, filename, fingerprint: sha256OfJson(csv), csvText: csv, importedBy: actorUserId,
+      businessId, provider, kind, filename, fingerprint: sha256OfJson(csv), csvText: csv, importedBy: actorUserId,
     }).onConflictDoNothing({ target: [
-      sslcommerzPayoutImports.businessId, sslcommerzPayoutImports.kind, sslcommerzPayoutImports.fingerprint,
+      sslcommerzPayoutImports.businessId, sslcommerzPayoutImports.provider, sslcommerzPayoutImports.kind, sslcommerzPayoutImports.fingerprint,
     ] }).returning({ id: sslcommerzPayoutImports.id });
     if (!source) return { duplicate: true, importedPayouts: 0, unchangedPayouts: 0 };
 
     const references = settlements ? [...settlements.keys()] : [...new Set(deposits!.map((deposit) => deposit.payoutReference))];
     const existing = await tx.select().from(sslcommerzPayouts).where(and(
-      eq(sslcommerzPayouts.businessId, businessId), inArray(sslcommerzPayouts.reference, references),
+      eq(sslcommerzPayouts.businessId, businessId), eq(sslcommerzPayouts.provider, provider), inArray(sslcommerzPayouts.reference, references),
     ));
     const byReference = new Map(existing.map((payout) => [payout.reference, payout]));
     let importedPayouts = 0;
@@ -81,14 +96,14 @@ export async function importSslcommerzPayoutCsv(input: {
         const fields = { settlementImportId: source.id, settlementFingerprint: fingerprint, updatedAt: new Date() };
         const [payout] = existingPayout
           ? await tx.update(sslcommerzPayouts).set(fields).where(eq(sslcommerzPayouts.id, existingPayout.id)).returning({ id: sslcommerzPayouts.id })
-          : await tx.insert(sslcommerzPayouts).values({ businessId, reference, ...fields }).returning({ id: sslcommerzPayouts.id });
+          : await tx.insert(sslcommerzPayouts).values({ businessId, provider, reference, ...fields }).returning({ id: sslcommerzPayouts.id });
         if (!payout) throw new Error("Settlement payout could not be stored.");
         await tx.insert(sslcommerzSettlementLines).values(entries.map<typeof sslcommerzSettlementLines.$inferInsert>((entry) => ({
           businessId, payoutId: payout.id, kind: entry.kind, reference: entry.reference,
           grossPoisha: entry.grossPoisha, feePoisha: entry.feePoisha, relatedReference: entry.relatedReference ?? null,
           matchStatus: entry.kind === "fee" ? "reported_fee" : "missing",
         })));
-        await matchSslcommerzPayoutInTx(tx, businessId, payout.id);
+        await matchPayoutInTx(tx, provider, businessId, payout.id);
         importedPayouts++;
       }
     } else if (deposits) {
@@ -113,7 +128,7 @@ export async function importSslcommerzPayoutCsv(input: {
         }
         if (existingPayout?.completedAt) throw new ConflictError(`Payout ${reference} is posted. Its bank evidence is locked.`);
         if (existingPayout?.approvedAt) throw new ConflictError(`Payout ${reference} is approved. Reopen its approval before adding bank movements.`);
-        const payout = existingPayout ?? (await tx.insert(sslcommerzPayouts).values({ businessId, reference }).returning())[0]!;
+        const payout = existingPayout ?? (await tx.insert(sslcommerzPayouts).values({ businessId, provider, reference }).returning())[0]!;
         const [{ count } = { count: 0 }] = await tx.select({ count: sql<number>`count(*)`.mapWith(Number) })
           .from(sslcommerzPayoutDeposits).where(eq(sslcommerzPayoutDeposits.payoutId, payout.id));
         if (count + additions.length > 500) throw new ConflictError(`Payout ${reference} exceeds the 500-movement limit.`);
@@ -126,8 +141,8 @@ export async function importSslcommerzPayoutCsv(input: {
       }
     }
     await recordAuditInTx(tx, {
-      businessId, actorUserId, action: "finance.sslcommerz_payout_import",
-      entityType: "sslcommerz_payout_import", entityId: source.id,
+      businessId, actorUserId, action: `finance.${auditEntity(provider)}_import`,
+      entityType: `${auditEntity(provider)}_import`, entityId: source.id,
       metadata: { kind, importedPayouts, unchangedPayouts, ...(input.nativeFileHash && { nativeFileHash: input.nativeFileHash }) },
     });
     return { duplicate: false, importedPayouts, unchangedPayouts };
@@ -158,7 +173,8 @@ function viewPayout(payout: Payout, totals = emptyTotals, deposits: Deposit[] = 
     - totals.adjustmentDebitsPoisha + totals.adjustmentCreditsPoisha - totals.chargebacksPoisha + totals.recoveriesPoisha - totals.balanceOffsetsPoisha;
   const depositPoisha = deposits.length ? deposits.reduce((sum, deposit) => sum + deposit.amountPoisha, 0) : null;
   const differencePoisha = expectedPoisha !== null && depositPoisha !== null ? depositPoisha - expectedPoisha : null;
-  const status = payoutStatus(expectedPoisha, depositPoisha, totals.exceptions, payout.nonBankDisposition);
+  const status = payout.provider === "steadfast" && expectedPoisha !== null && expectedPoisha <= 0
+    ? "review" : payoutStatus(expectedPoisha, depositPoisha, totals.exceptions, payout.nonBankDisposition);
   const single = deposits.length === 1 ? deposits[0] : undefined;
   return {
     id: payout.id, reference: payout.reference, updatedAt: payout.updatedAt,
@@ -172,9 +188,9 @@ function viewPayout(payout: Payout, totals = emptyTotals, deposits: Deposit[] = 
   };
 }
 
-export async function listSslcommerzPayouts(businessId: number, page: number) {
+export async function listPayouts(businessId: number, page: number, provider: PayoutProvider) {
   return db.transaction(async (tx) => {
-    const payouts = await tx.select().from(sslcommerzPayouts).where(eq(sslcommerzPayouts.businessId, businessId))
+    const payouts = await tx.select().from(sslcommerzPayouts).where(and(eq(sslcommerzPayouts.businessId, businessId), eq(sslcommerzPayouts.provider, provider)))
       .orderBy(desc(sslcommerzPayouts.updatedAt), desc(sslcommerzPayouts.id))
       .limit(PAGE_SIZE + 1).offset((page - 1) * PAGE_SIZE);
     const visible = payouts.slice(0, PAGE_SIZE);
@@ -203,7 +219,7 @@ export async function listSslcommerzPayouts(businessId: number, page: number) {
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
-async function readPayout(tx: DbOrTx, businessId: number, payoutId: number) {
+async function readPayout(tx: DbOrTx, businessId: number, payoutId: number, provider: PayoutProvider) {
   const result = await tx.select({
     payout: sslcommerzPayouts, line: sslcommerzSettlementLines,
     journal: {
@@ -221,10 +237,10 @@ async function readPayout(tx: DbOrTx, businessId: number, payoutId: number) {
     )).leftJoin(paymentAccounts, and(
       eq(paymentAccounts.businessId, sslcommerzPayouts.businessId),
       eq(paymentAccounts.id, sslcommerzPayouts.postedBankAccountId),
-    )).where(and(eq(sslcommerzPayouts.businessId, businessId), eq(sslcommerzPayouts.id, payoutId)))
+    )).where(and(eq(sslcommerzPayouts.businessId, businessId), eq(sslcommerzPayouts.id, payoutId), eq(sslcommerzPayouts.provider, provider)))
     .orderBy(sslcommerzSettlementLines.id);
   const first = result[0];
-  if (!first) throw new NotFoundError("SSLCommerz payout not found.");
+  if (!first) throw new NotFoundError("Payout not found.");
   const deposits = await tx.select({
     deposit: sslcommerzPayoutDeposits,
     journal: { entryNo: journalEntries.entryNo, status: journalEntries.status, postedAt: journalEntries.postedAt },
@@ -253,9 +269,9 @@ async function readPayout(tx: DbOrTx, businessId: number, payoutId: number) {
   };
 }
 
-export async function getSslcommerzPayout(businessId: number, payoutId: number) {
+export async function getPayout(businessId: number, payoutId: number, provider: PayoutProvider) {
   return db.transaction(async (tx) => {
-    const { summary, lines, journal, bankAccountName, deposits } = await readPayout(tx, businessId, payoutId);
+    const { summary, lines, journal, bankAccountName, deposits } = await readPayout(tx, businessId, payoutId, provider);
     return {
       ...summary, journal, bankAccountName,
       deposits: deposits.map(({ deposit: { id, reference, amountPoisha, depositDate, importId, journalId, bankAccountId }, journal, bankAccountName }) => ({
@@ -268,31 +284,32 @@ export async function getSslcommerzPayout(businessId: number, payoutId: number) 
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
-export async function rematchSslcommerzPayout(businessId: number, payoutId: number, actorUserId: number) {
+export async function rematchPayout(businessId: number, payoutId: number, actorUserId: number, provider: PayoutProvider) {
   await db.transaction(async (tx) => {
-    await lockSslcommerzReconciliation(tx, businessId);
+    await lockPayoutReconciliation(tx, businessId);
     const [payout] = await tx.select({
       id: sslcommerzPayouts.id, settlementImportId: sslcommerzPayouts.settlementImportId, approvedAt: sslcommerzPayouts.approvedAt,
     }).from(sslcommerzPayouts)
-      .where(and(eq(sslcommerzPayouts.businessId, businessId), eq(sslcommerzPayouts.id, payoutId)))
+      .where(and(eq(sslcommerzPayouts.businessId, businessId), eq(sslcommerzPayouts.id, payoutId), eq(sslcommerzPayouts.provider, provider)))
       .limit(1);
-    if (!payout) throw new NotFoundError("SSLCommerz payout not found.");
+    if (!payout) throw new NotFoundError("Payout not found.");
     if (payout.approvedAt) throw new ConflictError("Reopen the payout approval before rematching its entries.");
     if (payout.settlementImportId === null) throw new ConflictError("Import the settlement details before rematching this payout.");
-    await matchSslcommerzPayoutInTx(tx, businessId, payoutId);
+    await matchPayoutInTx(tx, provider, businessId, payoutId);
     await tx.update(sslcommerzPayouts).set({ updatedAt: new Date() }).where(eq(sslcommerzPayouts.id, payoutId));
     await recordAuditInTx(tx, {
-      businessId, actorUserId, action: "finance.sslcommerz_payout_rematch",
-      entityType: "sslcommerz_payout", entityId: payoutId,
+      businessId, actorUserId, action: `finance.${auditEntity(provider)}_rematch`,
+      entityType: auditEntity(provider), entityId: payoutId,
     });
   });
-  return getSslcommerzPayout(businessId, payoutId);
+  return getPayout(businessId, payoutId, provider);
 }
 
-export async function setSslcommerzPayoutApproval(businessId: number, payoutId: number, actorUserId: number, approved: boolean, nonBank?: NonBankApproval) {
+export async function setPayoutApproval(businessId: number, payoutId: number, actorUserId: number, approved: boolean, provider: PayoutProvider, nonBank?: NonBankApproval) {
   await db.transaction(async (tx) => {
-    await lockSslcommerzReconciliation(tx, businessId);
-    const { payout, summary, deposits, lines } = await readPayout(tx, businessId, payoutId);
+    await lockPayoutReconciliation(tx, businessId);
+    const { payout, summary, deposits, lines } = await readPayout(tx, businessId, payoutId, provider);
+    if (provider === "steadfast" && nonBank) throw new ConflictError("Match positive bank deposits before approving a Steadfast remittance.");
     const carryForwardReference = nonBank?.kind === "carry_forward" ? nonBank.reference : null;
     if (approved === Boolean(payout.approvedAt)) {
       if (approved && ((nonBank?.kind ?? null) !== payout.nonBankDisposition || (nonBank?.settlementDate ?? null) !== payout.settlementDate
@@ -304,7 +321,8 @@ export async function setSslcommerzPayoutApproval(businessId: number, payoutId: 
       const eligible = nonBank?.kind === "zero_net" ? summary.status === "zero_net"
         : nonBank?.kind === "carry_forward" ? summary.status === "awaiting_debit" : summary.status === "matched";
       if (!eligible) throw new ConflictError("Confirm the settlement date and disposition, or match its bank movements before approving.");
-      await assertSslcommerzRelatedEventsStillMatch(tx, businessId, payoutId, lines);
+      if (provider === "steadfast") await requireCurrentSteadfastMatches(tx, businessId, lines);
+      else await assertSslcommerzRelatedEventsStillMatch(tx, businessId, payoutId, lines);
     }
     const now = new Date();
     await tx.update(sslcommerzPayouts).set({
@@ -312,8 +330,8 @@ export async function setSslcommerzPayoutApproval(businessId: number, payoutId: 
       nonBankDisposition: nonBank?.kind ?? null, settlementDate: nonBank?.settlementDate ?? null, carryForwardReference,
     }).where(and(eq(sslcommerzPayouts.businessId, businessId), eq(sslcommerzPayouts.id, payoutId)));
     await recordAuditInTx(tx, {
-      businessId, actorUserId, entityType: "sslcommerz_payout", entityId: payoutId,
-      action: approved ? "finance.sslcommerz_payout_approved" : "finance.sslcommerz_payout_approval_reopened",
+      businessId, actorUserId, entityType: auditEntity(provider), entityId: payoutId,
+      action: `finance.${auditEntity(provider)}_${approved ? "approved" : "approval_reopened"}`,
       metadata: {
         settlementImportId: payout.settlementImportId, depositIds: deposits.map(({ deposit }) => deposit.id),
         depositPoisha: summary.depositPoisha, feesPoisha: summary.feesPoisha,
@@ -325,18 +343,18 @@ export async function setSslcommerzPayoutApproval(businessId: number, payoutId: 
       },
     });
   });
-  return getSslcommerzPayout(businessId, payoutId);
+  return getPayout(businessId, payoutId, provider);
 }
 
-export async function listSslcommerzBankAccounts(businessId: number) {
-  const accounts = await getSslcommerzPostingAccounts(db, businessId);
+export async function listPayoutBankAccounts(businessId: number) {
+  const accounts = await getPayoutPostingAccounts(db, businessId);
   return accounts.map(({ id, name }) => ({ id, name }));
 }
 
-export async function postSslcommerzPayout(businessId: number, payoutId: number, assignment: number | DepositAssignment[], actorUserId: number) {
-  await db.transaction(async (tx) => {
-    await lockSslcommerzReconciliation(tx, businessId);
-    const { payout, summary, lines, deposits } = await readPayout(tx, businessId, payoutId);
+export async function postPayout(businessId: number, payoutId: number, assignment: number | DepositAssignment[], actorUserId: number, provider: PayoutProvider) {
+  const paidSales = await db.transaction(async (tx) => {
+    await lockPayoutReconciliation(tx, businessId);
+    const { payout, summary, lines, deposits } = await readPayout(tx, businessId, payoutId, provider);
     const bankByDeposit = new Map(typeof assignment === "number"
       ? deposits.map(({ deposit }) => [deposit.id, assignment] as const)
       : assignment.map(({ depositId, bankAccountId }) => [depositId, bankAccountId] as const));
@@ -356,34 +374,39 @@ export async function postSslcommerzPayout(businessId: number, payoutId: number,
     if (nonBank ? summary.status !== nonBank || deposits.length !== 0 || !payout.settlementDate : summary.status !== "matched") {
       throw new ConflictError("The settlement must still match its approved disposition or bank movements.");
     }
-    await assertSslcommerzRelatedEventsStillMatch(tx, businessId, payoutId, lines);
     if (!(await isLedgerActivatedInTx(tx, businessId))) throw new ConflictError("Activate the Finance ledger before posting a payout.");
-    const accounts = nonBank ? [] : await getSslcommerzPostingAccounts(tx, businessId);
+    const accounts = nonBank ? [] : await getPayoutPostingAccounts(tx, businessId);
     const bankAccounts = new Map(accounts.map((account) => [account.id, account]));
     const posting = deposits.map(({ deposit }) => {
       const bank = bankAccounts.get(bankByDeposit.get(deposit.id)!);
       if (!bank) throw new ConflictError("Choose an active BDT bank account for each bank movement.");
       return { deposit, bank, entryDate: deposit.depositDate };
     });
-    const clearing = await requireSslcommerzClearingAccount(tx, businessId);
+    const steadfastMatches = provider === "steadfast" ? await requireCurrentSteadfastMatches(tx, businessId, lines) : null;
+    if (!steadfastMatches) await assertSslcommerzRelatedEventsStillMatch(tx, businessId, payoutId, lines);
+    const steadfastAccounts = steadfastMatches ? await prepareSteadfastPosting(tx, businessId, steadfastMatches, posting[0]!.entryDate) : null;
+    const clearingId = steadfastAccounts?.clearingId ?? (await requireSslcommerzClearingAccount(tx, businessId)).id;
     const carriedPoisha = nonBank === "carry_forward" ? -summary.expectedPoisha! : null;
     const entries = nonBank ? [{ deposit: null, bank: null, entryDate: payout.settlementDate! }] : posting;
     const journals: { depositId: number | null; journalEntryId: number; bankAccountId: number | null; entryDate: string; amountPoisha: number }[] = [];
     for (const [index, { deposit, bank, entryDate }] of entries.entries()) {
       const first = index === 0;
-      const journalLines = first ? await buildSslcommerzPostingLines(tx, {
+      const journalLines = steadfastMatches && steadfastAccounts ? buildSteadfastPostingLines({
+        ...steadfastAccounts, matches: steadfastMatches, expectedPoisha: summary.expectedPoisha!,
+        bankGlId: bank!.glAccountId, depositPoisha: deposit!.amountPoisha, first,
+      }) : first ? await buildSslcommerzPostingLines(tx, {
         businessId, feesPoisha: summary.feesPoisha, lines, allowNoSaleOffset: summary.expectedPoisha === 0,
         ...(deposit && bank && { bankMovement: { bankGlId: bank.glAccountId, amountPoisha: deposit.amountPoisha } }),
         ...(carriedPoisha !== null && { carriedPoisha }),
-      }) : buildSslcommerzBankMovementLines(clearing.id, bank!.glAccountId, deposit!.amountPoisha);
+      }) : buildSslcommerzBankMovementLines(clearingId, bank!.glAccountId, deposit!.amountPoisha);
       if (!journalLines.length && nonBank === "zero_net") {
         await ensureOpenPeriodInTx(tx, businessId, entryDate);
         continue;
       }
       const { entry, reused } = await postJournalEntry(tx, {
         businessId, actorUserId, entryDate, cashFlowCategory: "operating",
-        sourceType: first ? "sslcommerz_payout" : "sslcommerz_payout_deposit", sourceId: first ? payoutId : deposit!.id,
-        memo: `SSLCommerz settlement ${payout.reference}${deposit ? ` · ${deposit.reference}` : ""}`, lines: journalLines,
+        sourceType: first ? `${provider}_payout` : `${provider}_payout_deposit`, sourceId: first ? payoutId : deposit!.id,
+        memo: `${provider === "steadfast" ? "Steadfast remittance" : "SSLCommerz settlement"} ${payout.reference}${deposit ? ` · ${deposit.reference}` : ""}`, lines: journalLines,
       });
       if (reused) throw new ConflictError("A journal already exists for this payout. Review the original posting.");
       if (deposit && bank) await tx.update(sslcommerzPayoutDeposits).set({ journalId: entry.id, bankAccountId: bank.id })
@@ -391,14 +414,17 @@ export async function postSslcommerzPayout(businessId: number, payoutId: number,
       journals.push({ depositId: deposit?.id ?? null, journalEntryId: entry.id, bankAccountId: bank?.id ?? null, entryDate, amountPoisha: deposit?.amountPoisha ?? 0 });
     }
     const first = journals[0];
+    if (steadfastMatches) await recordSteadfastRemittanceInTx(tx, {
+      businessId, actorUserId, payoutId, reference: payout.reference, paymentDate: posting.at(-1)!.entryDate, matches: steadfastMatches,
+    });
     const now = new Date();
     await tx.update(sslcommerzPayouts).set({
       postedJournalId: first?.journalEntryId ?? null, postedBankAccountId: first?.bankAccountId ?? null, carriedPoisha,
       completedAt: now, updatedAt: now,
     }).where(and(eq(sslcommerzPayouts.businessId, businessId), eq(sslcommerzPayouts.id, payoutId)));
     await recordAuditInTx(tx, {
-      businessId, actorUserId, action: "finance.sslcommerz_payout_posted",
-      entityType: "sslcommerz_payout", entityId: payoutId,
+      businessId, actorUserId, action: `finance.${auditEntity(provider)}_posted`,
+      entityType: auditEntity(provider), entityId: payoutId,
       metadata: {
         journals, approvedBy: payout.approvedBy, depositPoisha: summary.depositPoisha, feesPoisha: summary.feesPoisha,
         chargebacksPoisha: summary.chargebacksPoisha, recoveriesPoisha: summary.recoveriesPoisha,
@@ -407,6 +433,8 @@ export async function postSslcommerzPayout(businessId: number, payoutId: number,
         nonBankDisposition: nonBank, settlementDate: payout.settlementDate, carryForwardReference: payout.carryForwardReference,
       },
     });
+    return steadfastMatches?.map(({ order }) => order.id);
   });
-  return getSslcommerzPayout(businessId, payoutId);
+  paidSales?.forEach((saleId) => publishRealtime(businessId, null, { kind: "order.updated", saleId }));
+  return getPayout(businessId, payoutId, provider);
 }

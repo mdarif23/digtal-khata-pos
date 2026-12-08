@@ -7,6 +7,7 @@ import { sales } from "./sales.js";
 import { users } from "./users.js";
 
 export type PayoutImportKind = "settlement" | "deposit";
+export type PayoutProvider = "sslcommerz" | "steadfast";
 export const SSL_SETTLEMENT_EVENTS = ["adjustment_debit", "adjustment_credit", "chargeback", "chargeback_reversal", "balance_offset"] as const;
 export const SSL_SETTLEMENT_KINDS = ["payment", "refund", "fee", ...SSL_SETTLEMENT_EVENTS] as const;
 export const SSL_ADJUSTMENT_ACCOUNT = "1049-SSL";
@@ -14,11 +15,12 @@ export const SSL_CHARGEBACK_ACCOUNT = "5081-SSL";
 export const SSL_SETTLEMENT_PAYABLE_ACCOUNT = "2085-SSL";
 export type NonBankDisposition = "zero_net" | "carry_forward";
 export type SettlementLineKind = typeof SSL_SETTLEMENT_KINDS[number];
-export type SettlementMatch = "matched" | "reported_fee" | "reported_adjustment" | "missing" | "amount_mismatch" | "ambiguous" | "duplicate";
+export type SettlementMatch = "matched" | "reported_fee" | "reported_adjustment" | "missing" | "amount_mismatch" | "ambiguous" | "duplicate" | "order_not_delivered" | "already_collected";
 
 export const sslcommerzPayoutImports = pgTable("sslcommerz_payout_imports", {
   id: serial().primaryKey(),
   businessId: integer("business_id").notNull().references(() => businesses.id),
+  provider: varchar({ length: 16 }).$type<PayoutProvider>().notNull().default("sslcommerz"),
   kind: varchar({ length: 12 }).$type<PayoutImportKind>().notNull(),
   filename: varchar({ length: 200 }).notNull(),
   fingerprint: varchar({ length: 64 }).notNull(),
@@ -27,12 +29,14 @@ export const sslcommerzPayoutImports = pgTable("sslcommerz_payout_imports", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique().on(t.id, t.businessId),
-  unique().on(t.businessId, t.kind, t.fingerprint),
+  unique().on(t.businessId, t.provider, t.kind, t.fingerprint),
+  check("payout_imports_provider_check", sql`${t.provider} in ('sslcommerz', 'steadfast')`),
 ]);
 
 export const sslcommerzPayouts = pgTable("sslcommerz_payouts", {
   id: serial().primaryKey(),
   businessId: integer("business_id").notNull().references(() => businesses.id),
+  provider: varchar({ length: 16 }).$type<PayoutProvider>().notNull().default("sslcommerz"),
   reference: varchar({ length: 120 }).notNull(),
   settlementImportId: integer("settlement_import_id"),
   settlementFingerprint: varchar("settlement_fingerprint", { length: 64 }),
@@ -48,7 +52,8 @@ export const sslcommerzPayouts = pgTable("sslcommerz_payouts", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique().on(t.id, t.businessId),
-  unique().on(t.businessId, t.reference),
+  unique().on(t.businessId, t.provider, t.reference),
+  check("payouts_provider_check", sql`${t.provider} in ('sslcommerz', 'steadfast')`),
   unique("sslcommerz_payouts_journal_uq").on(t.postedJournalId),
   check("sslcommerz_payouts_approval_pair", sql`(${t.approvedAt} is null) = (${t.approvedBy} is null)`),
   check("sslcommerz_payouts_disposition_check", sql`(${t.nonBankDisposition} IS NULL AND ${t.settlementDate} IS NULL AND ${t.carryForwardReference} IS NULL)
@@ -62,7 +67,7 @@ export const sslcommerzPayouts = pgTable("sslcommerz_payouts", {
   foreignKey({ name: "sslcommerz_payouts_journal_business_fk", columns: [t.postedJournalId, t.businessId], foreignColumns: [journalEntries.id, journalEntries.businessId] }),
   foreignKey({ name: "sslcommerz_payouts_bank_business_fk", columns: [t.postedBankAccountId, t.businessId], foreignColumns: [paymentAccounts.id, paymentAccounts.businessId] }),
   foreignKey({ columns: [t.settlementImportId, t.businessId], foreignColumns: [sslcommerzPayoutImports.id, sslcommerzPayoutImports.businessId] }),
-  index("sslcommerz_payouts_list_idx").on(t.businessId, t.updatedAt.desc(), t.id.desc()),
+  index("sslcommerz_payouts_list_idx").on(t.businessId, t.provider, t.updatedAt.desc(), t.id.desc()),
 ]);
 
 export const sslcommerzPayoutDeposits = pgTable("sslcommerz_payout_deposits", {

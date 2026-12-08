@@ -50,7 +50,7 @@ export const salePayments = pgTable(
     // (confirmWooPaidOrder — money already taken in Woo before sync).
     check(
       "sale_payments_method_valid",
-      sql`${t.paymentMethod} in ('cash','bangla_qr','card','store_credit','loyalty_points','gift_card','sslcommerz','woocommerce')`,
+      sql`${t.paymentMethod} in ('cash','bangla_qr','card','store_credit','loyalty_points','gift_card','sslcommerz','woocommerce','steadfast')`,
     ),
     foreignKey({
       columns: [t.saleId, t.businessId],
