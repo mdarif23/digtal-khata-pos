@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router";
 import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
 import {
@@ -10,6 +11,9 @@ import {
 } from "@/components/ui/dialog.js";
 import { Skeleton } from "@/components/ui/skeleton.js";
 import axios from "@/api/axios";
+import { useSessionStore } from "@/auth/sessionStore";
+import { usePermissions } from "@/hooks/usePermissions";
+import { steadfastCodRefundLink } from "@/features/finance/sslcommerzPayouts.api";
 
 /**
  * Notification center bell (Module 14): unread badge refreshed on the
@@ -26,9 +30,18 @@ interface NotificationRow {
   body: string | null;
   createdAt: string;
   readAt: string | null;
+  payload?: { payoutId?: number; lineId?: number; saleId?: number } | null;
 }
 
-export function NotificationBell({ revision }: { revision: number }) {
+export function NotificationBell({ revision = 0 }: { revision?: number }) {
+  const businessId = useSessionStore((state) => state.businessId);
+  const userId = useSessionStore((state) => state.user?.id);
+  if (!businessId || !userId) return null;
+  return <NotificationBellPanel key={`${businessId}:${userId}`} revision={revision} />;
+}
+
+function NotificationBellPanel({ revision }: { revision: number }) {
+  const { hasPermission } = usePermissions();
   const [unread, setUnread] = useState(0);
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<NotificationRow[] | null>(null);
@@ -59,7 +72,21 @@ export function NotificationBell({ revision }: { revision: number }) {
 
   useEffect(() => {
     if (open) void loadList();
-  }, [open, loadList]);
+  }, [open, loadList, revision]);
+
+  useEffect(() => {
+    const refresh = () => {
+      if (document.hidden) return;
+      void loadUnread();
+      if (open) void loadList();
+    };
+    const interval = window.setInterval(refresh, 60_000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [loadUnread, loadList, open]);
 
   async function markRead(id: number) {
     await axios.post("/notifications/read", { ids: [id] }).catch(() => null);
@@ -93,8 +120,7 @@ export function NotificationBell({ revision }: { revision: number }) {
           <DialogHeader>
             <DialogTitle>Notifications</DialogTitle>
             <DialogDescription>
-              Generated from real events — stock, expiring inventory, register
-              discrepancies, integration failures. Muted kinds are hidden.
+              Business alerts and reminders assigned to you.
             </DialogDescription>
           </DialogHeader>
           <div className="flex justify-end">
@@ -110,41 +136,40 @@ export function NotificationBell({ revision }: { revision: number }) {
             </p>
           ) : (
             <div className="space-y-1">
-              {rows.map((row) => (
-                <div
-                  key={row.id}
-                  className={`rounded-md border p-2 text-sm ${
-                    row.readAt === null ? "border-primary/40" : "opacity-70"
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
+              {rows.map((row) => {
+                const payload = row.kind === "steadfast_cod_refund_follow_up" ? row.payload : null;
+                const refundLink = payload?.payoutId && payload.lineId && hasPermission("finance.reconcile.manage")
+                  ? steadfastCodRefundLink(payload.payoutId, payload.lineId) : null;
+                const orderLink = !refundLink && payload?.saleId && hasPermission("orders.view") ? `/online-orders/${payload.saleId}` : null;
+                const link = refundLink ?? orderLink;
+                return (
+                  <div
+                    key={row.id}
+                    className={`flex items-start justify-between gap-2 rounded-md border p-2 text-sm ${
+                      row.readAt === null ? "border-primary/40" : "opacity-70"
+                    }`}
+                  >
                     <div>
                       <div className="font-medium">
                         {row.severity === "critical" && "🔴 "}
                         {row.severity === "warning" && "🟠 "}
                         {row.title}
                       </div>
-                      {row.body && (
-                        <div className="mt-0.5 text-xs text-muted-foreground">
-                          {row.body}
-                        </div>
-                      )}
+                      {row.body && <div className="mt-0.5 text-xs text-muted-foreground">{row.body}</div>}
                       <div className="mt-0.5 text-xs text-muted-foreground">
                         {new Date(row.createdAt).toLocaleString()}
                       </div>
                     </div>
-                    {row.readAt === null && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => void markRead(row.id)}
-                      >
-                        Mark read
-                      </Button>
-                    )}
+                    <div className="flex shrink-0 flex-col gap-1">
+                      {link && <Button size="sm" variant="outline" render={<Link to={link} />} onClick={() => {
+                        setOpen(false);
+                        if (row.readAt === null) void markRead(row.id);
+                      }}>{refundLink ? "Open refund" : "Open order"}</Button>}
+                      {row.readAt === null && <Button size="sm" variant="ghost" onClick={() => void markRead(row.id)}>Mark read</Button>}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </DialogContent>

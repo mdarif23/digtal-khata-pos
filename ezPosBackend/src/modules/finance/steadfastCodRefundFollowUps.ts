@@ -1,15 +1,16 @@
-import { and, asc, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, lt } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { businessMemberships } from "../../db/schema/businessMemberships.js";
 import { journalEntries } from "../../db/schema/journalEntries.js";
 import {
-  sslcommerzPayouts as payouts, sslcommerzSettlementLines as lines, steadfastCodRefunds as refunds,
+  sslcommerzPayouts as payouts, sslcommerzSettlementLines as lines,
   steadfastCodRefundFollowUps as followUps, steadfastCodRefundFollowUpNotes as notes,
 } from "../../db/schema/sslcommerzPayouts.js";
 import { users } from "../../db/schema/users.js";
 import { recordAuditInTx, type Tx } from "../../services/audit.js";
 import { lockPayoutReconciliation } from "../../services/ledger.js";
 import { BadRequestError, ConflictError, NotFoundError } from "../../utils/handleError.js";
+import { codRefundPayablePoisha, createDueSteadfastRefundRemindersInTx } from "./steadfastCodRefundReminders.js";
 
 const NOTES_PAGE_SIZE = 20;
 type FollowUpChange = { version: number; assigneeUserId: number | null; nextFollowUpDate: string | null; note?: string | undefined };
@@ -29,10 +30,7 @@ async function readFollowUpInTx(tx: Tx, businessId: number, lineId: number) {
     payoutId: payouts.id, saleId: lines.saleId, matchKey: lines.matchKey, matchStatus: lines.matchStatus, journalStatus: journalEntries.status,
     assigneeUserId: followUps.assigneeUserId, assigneeName: users.fullName,
     nextFollowUpDate: followUps.nextFollowUpDate, version: followUps.version,
-    payablePoisha: sql<number>`${lines.grossPoisha} - coalesce((
-      select sum(${refunds.amountPoisha} - ${refunds.reversedPoisha}) from ${refunds}
-      where ${refunds.businessId} = ${lines.businessId} and ${refunds.lineId} = ${lines.id} and ${refunds.postedAt} is not null
-    ), 0)`.mapWith(Number),
+    payablePoisha: codRefundPayablePoisha,
   }).from(lines)
     .innerJoin(payouts, and(eq(payouts.businessId, lines.businessId), eq(payouts.id, lines.payoutId)))
     .leftJoin(journalEntries, and(eq(journalEntries.businessId, payouts.businessId), eq(journalEntries.id, payouts.postedJournalId)))
@@ -77,8 +75,9 @@ export async function updateSteadfastRefundFollowUp(
         .where(and(eligibleStaff(businessId), eq(users.id, after.assigneeUserId)));
       if (!member) throw new BadRequestError("Choose an active staff member from this business.");
     }
-    if (before.assigneeUserId === after.assigneeUserId && before.nextFollowUpDate === after.nextFollowUpDate && !change.note) return;
-    const values = { ...after, version: current.version + 1 };
+    const scheduleChanged = before.assigneeUserId !== after.assigneeUserId || before.nextFollowUpDate !== after.nextFollowUpDate;
+    if (!scheduleChanged && !change.note) return;
+    const values = { ...after, version: current.version + 1, ...(scheduleChanged && { reminderNotificationId: null }) };
     await tx.insert(followUps).values({ ...values, lineId, businessId })
       .onConflictDoUpdate({ target: followUps.lineId, set: values });
     let noteId: number | null = null;
@@ -92,5 +91,8 @@ export async function updateSteadfastRefundFollowUp(
       entityType: "steadfast_cod_refund", entityId: lineId,
       beforeState: before, afterState: after, metadata: { payoutId: current.payoutId, saleId: current.saleId, noteId },
     });
+    if (scheduleChanged && after.assigneeUserId !== null && after.nextFollowUpDate !== null) {
+      await createDueSteadfastRefundRemindersInTx(tx, businessId, [lineId]);
+    }
   });
 }

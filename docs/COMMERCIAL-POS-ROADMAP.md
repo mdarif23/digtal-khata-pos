@@ -143,6 +143,8 @@ The queue sorts by the oldest amount still payable and displays age in business-
 
 Apply migration `0128_steadfast_cod_refund_follow_ups`. Select **Follow-up** in the refund queue to assign an outstanding balance to active staff, set or clear the next follow-up date, and append a note. The queue highlights overdue dates and exports the assignee and next date. After the balance is paid, notes remain available from the remittance. If a reversal restores the balance on that remittance line, its assignment, date, and notes return with it. The finance audit logs the editor, assignment and date changes, and the note ID. Note text is visible in the refund follow-up history.
 
+Apply migration `0129_steadfast_cod_refund_reminders`. Assigned staff receive a private notification when the follow-up date is due or overdue in the business time zone. The scheduler checks on startup and at its regular interval. The notification bell links to the refund where the staff member has Finance access. A reminder appears once for the current assignment and date. Editing notes or marking the reminder read keeps that reminder. Settlement, clearing the schedule, or reassignment removes the previous reminder. If a reversal makes a settled balance payable again, an existing due follow-up can send a fresh reminder.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |

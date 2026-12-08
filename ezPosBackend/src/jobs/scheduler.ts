@@ -13,6 +13,7 @@ import { runStoreCreditExpirySweep } from "../services/storeCredit.js";
 import { runQuotationExpirySweep } from "../modules/quotations/quotations.service.js";
 import { runCommsRetrySweep, runDueReminderSweep } from "../services/comms.js";
 import { runDemandStaleSweep } from "../modules/demandTracker/demandNotifications.js";
+import { runSteadfastRefundReminderSweep } from "../modules/finance/steadfastCodRefundReminders.js";
 
 /**
  * In-process scheduler: sweeps subscription lifecycle jobs on a fixed
@@ -47,6 +48,7 @@ export function startScheduler(): void {
       runDueReminderSweep(),
       runCommsRetrySweep(),
       runDemandStaleSweep(),
+      runSteadfastRefundReminderSweep(),
     ])
       .then(([sub, commerce, integrations, deliveries, expenses, backups, warranty]) => {
         const total =
@@ -78,6 +80,9 @@ export function startScheduler(): void {
   // generated immediately (idempotent — safe across restarts).
   void generateDueExpensesForAllBusinesses().catch((err) =>
     console.error("Expense template boot catch-up failed:", err),
+  );
+  void runSteadfastRefundReminderSweep().catch((err) =>
+    console.error("Steadfast refund reminder boot catch-up failed:", err),
   );
   console.info(
     `Background jobs scheduled every ${env.jobsIntervalMinutes} minute(s).`,

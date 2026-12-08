@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { bigint, boolean, check, date, foreignKey, index, integer, jsonb, pgTable, serial, text, timestamp, unique, uniqueIndex, varchar } from "drizzle-orm/pg-core";
 import { businesses } from "./businesses.js";
 import { journalEntries } from "./journalEntries.js";
+import { notifications } from "./notifications.js";
 import { paymentAccounts } from "./paymentAccounts.js";
 import { sales } from "./sales.js";
 import { users } from "./users.js";
@@ -238,11 +239,15 @@ export const steadfastCodRefundFollowUps = pgTable("steadfast_cod_refund_follow_
   businessId: integer("business_id").notNull(),
   assigneeUserId: integer("assignee_user_id").references(() => users.id, { onDelete: "set null" }),
   nextFollowUpDate: date("next_follow_up_date"),
+  reminderNotificationId: integer("reminder_notification_id").references(() => notifications.id, { onDelete: "set null" }),
   version: integer().notNull(),
 }, (t) => [
   unique("steadfast_cod_follow_up_id_business_uq").on(t.lineId, t.businessId),
   foreignKey({ columns: [t.lineId, t.businessId], foreignColumns: [sslcommerzSettlementLines.id, sslcommerzSettlementLines.businessId], name: "steadfast_cod_follow_up_line_fk" }),
   check("steadfast_cod_refund_follow_ups_version_check", sql`${t.version} > 0`),
+  uniqueIndex("steadfast_cod_follow_up_reminder_uq").on(t.reminderNotificationId),
+  index("steadfast_cod_follow_up_reminder_due_idx").on(t.nextFollowUpDate, t.lineId)
+    .where(sql`${t.reminderNotificationId} IS NULL AND ${t.assigneeUserId} IS NOT NULL AND ${t.nextFollowUpDate} IS NOT NULL`),
 ]);
 
 export const steadfastCodRefundFollowUpNotes = pgTable("steadfast_cod_refund_follow_up_notes", {

@@ -14,6 +14,7 @@ import {
 import { recordAuditInTx, type Tx } from "../../services/audit.js";
 import { ensureOpenPeriodInTx, lockPayoutReconciliation, reverseSteadfastJournalInTx } from "../../services/ledger.js";
 import { sha256OfJson } from "../../utils/canonicalJson.js";
+import { clearSteadfastRefundRemindersInTx } from "./steadfastCodRefundReminders.js";
 import { ConflictError, NotFoundError } from "../../utils/handleError.js";
 import { toPoisha } from "../../utils/money.js";
 import { recordOrderEventInTx } from "../commerce/orderTimeline.service.js";
@@ -234,6 +235,8 @@ export async function postSteadfastReversal(businessId: number, payoutId: number
     }
     await tx.update(lines).set({ matchKey: null })
       .where(and(eq(lines.businessId, businessId), eq(lines.payoutId, payoutId)));
+    await clearSteadfastRefundRemindersInTx(tx, businessId, orderEffects.filter((effect) => effect.unexpectedCodPoisha !== undefined)
+      .map(({ lineId }) => lineId));
     const postedAt = new Date();
     await tx.update(reversals).set({ postedAt, postedBy: actorUserId, result })
       .where(and(eq(reversals.businessId, businessId), eq(reversals.payoutId, payoutId)));

@@ -16,6 +16,7 @@ import { recordOrderEventInTx } from "../commerce/orderTimeline.service.js";
 import { getRequireOpenDrawer } from "../posSettings/posSettings.service.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
 import { getPayoutPostingAccounts } from "./sslcommerzPayoutLedger.js";
+import { clearSettledSteadfastRefundReminderInTx, createDueSteadfastRefundRemindersInTx } from "./steadfastCodRefundReminders.js";
 
 type RefundScope = { businessId: number; payoutId: number; lineId: number; actorUserId: number };
 type RefundAttempt = RefundScope & { refundId: number };
@@ -186,6 +187,7 @@ export async function postSteadfastCodRefund(
     });
     if (reused) throw new ConflictError("A journal already exists for this customer COD refund.");
     await tx.update(refunds).set({ postedAt: new Date(), journalId: entry.id, bankReference }).where(eq(refunds.id, refund.id));
+    await clearSettledSteadfastRefundReminderInTx(tx, input.businessId, input.lineId);
     await recordOrderEventInTx(tx, {
       businessId: input.businessId, saleId: line.saleId, actorUserId: input.actorUserId,
       eventType: "courier_unexpected_cod_refunded", note: "Unexpected Steadfast COD refunded to the customer",
@@ -308,6 +310,7 @@ export async function postSteadfastCodRefundReversal(input: RefundAttempt, recov
     await tx.update(recoveries).set({ postedAt, postedBy: input.actorUserId, journalId: entry.id }).where(eq(recoveries.id, recoveryId));
     await tx.update(refunds).set({ reversedPoisha, reversalPostedAt: reversedPoisha === refund.amountPoisha ? postedAt : null })
       .where(eq(refunds.id, refund.id));
+    await createDueSteadfastRefundRemindersInTx(tx, input.businessId, [input.lineId], postedAt);
     const metadata = {
       payoutId: input.payoutId, lineId: input.lineId, refundId: refund.id, originalJournalId: refund.journalId,
       recoveryId, reversalJournalId: entry.id, amountPoisha: recovery.amountPoisha, reversedPoisha, method: refund.method,

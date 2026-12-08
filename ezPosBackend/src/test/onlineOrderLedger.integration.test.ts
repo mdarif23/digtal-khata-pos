@@ -20,6 +20,7 @@ import {
   markOnlineOrderPaid,
 } from "../modules/commerce/orders.service.js";
 import { deliverOrder } from "../modules/commerce/fulfillment.service.js";
+import { runSteadfastRefundReminderSweep } from "../modules/finance/steadfastCodRefundReminders.js";
 import { createOwnerCtx } from "./helpers/fixtures.js";
 
 const runIntegration =
@@ -797,7 +798,9 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const changeFollowUp = (payload: unknown) => api(owner, "PATCH", followUpPath, payload);
     assert.equal((await readFollowUp()).body.version, 0);
     assert.equal((await api(otherOwner, "GET", followUpPath)).status, 404);
-    const assignment = { version: 0, assigneeUserId: otherOwner.userId, nextFollowUpDate: asOfDate, note: "Confirm customer's preferred refund method." };
+    const futureSweep = new Date(Date.parse(asOfDate) + 2 * 86_400_000);
+    const nextDate = new Date(Date.parse(asOfDate) + 86_400_000).toISOString().slice(0, 10);
+    const assignment = { version: 0, assigneeUserId: otherOwner.userId, nextFollowUpDate: nextDate, note: "Confirm customer's preferred refund method." };
     assert.equal((await api(otherOwner, "PATCH", followUpPath, assignment)).status, 404);
     assert.equal((await changeFollowUp(assignment)).status, 400);
     const membership = await pg!.query(`INSERT INTO business_memberships (business_id, user_id, role_id)
@@ -813,21 +816,48 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(assigned.body.notes[0].note, assignment.note);
     assert.equal(assigned.body.version, 1);
     assert.equal((await changeFollowUp(assignment)).status, 409);
-    const update = { version: 1, assigneeUserId: owner.userId, nextFollowUpDate: asOfDate, note: "Customer confirmed bank transfer." };
+    const staffCtx = { ...otherOwner, businessId: owner.businessId };
+    const refundReminders = async (ctx: OwnerCtx) => {
+      const response = await api(ctx, "GET", "/api/notifications");
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      return response.body.data.filter((item: { kind: string }) => item.kind === "steadfast_cod_refund_follow_up");
+    };
+    assert.equal((await refundReminders(staffCtx)).length, 0);
+    const previousUnread = (await api(staffCtx, "GET", "/api/notifications/unread-count")).body.data.count;
+    await Promise.all([runSteadfastRefundReminderSweep(futureSweep), runSteadfastRefundReminderSweep(futureSweep)]);
+    const staffReminders = await refundReminders(staffCtx);
+    assert.equal(staffReminders.length, 1);
+    assert.deepEqual(staffReminders[0].payload, { payoutId: replacementId, lineId: replacementLine.id, saleId: order.saleId, dueDate: nextDate });
+    assert.equal((await refundReminders(owner)).length, 0);
+    assert.equal((await api(owner, "POST", "/api/notifications/read", { ids: [staffReminders[0].id] })).status, 400);
+    assert.equal((await api(owner, "POST", "/api/notifications/read-all")).status, 200);
+    assert.equal((await api(staffCtx, "GET", "/api/notifications/unread-count")).body.data.count, previousUnread + 1);
+    assert.equal((await api(staffCtx, "POST", "/api/notifications/read", { ids: [staffReminders[0].id] })).status, 200);
+    const noteOnly = await changeFollowUp({ ...assignment, version: 1, note: "Waiting for the customer's confirmation." });
+    assert.equal(noteOnly.status, 200, JSON.stringify(noteOnly.body));
+    await runSteadfastRefundReminderSweep(new Date(futureSweep.getTime() + 86_400_000));
+    const afterNote = await refundReminders(staffCtx);
+    assert.equal(afterNote.length, 1);
+    assert.equal(afterNote[0].id, staffReminders[0].id);
+    assert.ok(afterNote[0].readAt);
+    const update = { version: 2, assigneeUserId: owner.userId, nextFollowUpDate: asOfDate, note: "Customer confirmed bank transfer." };
     const updated = await changeFollowUp(update);
     assert.equal(updated.status, 200, JSON.stringify(updated.body));
-    assert.equal(updated.body.version, 2);
-    assert.deepEqual(updated.body.notes.map(({ note }: { note: string }) => note), [update.note, assignment.note]);
+    assert.equal(updated.body.version, 3);
+    assert.deepEqual(updated.body.notes.map(({ note }: { note: string }) => note), [update.note, "Waiting for the customer's confirmation.", assignment.note]);
+    assert.equal((await refundReminders(staffCtx)).length, 0);
+    const dueReminder = (await refundReminders(owner))[0];
+    assert.equal(dueReminder.payload.dueDate, asOfDate);
     assert.equal((await refundQueue()).rows[0].assigneeUserId, owner.userId);
     assert.equal((await refundQueue()).rows[0].nextFollowUpDate, asOfDate);
     const followUpAudit = await pg!.query(`SELECT before_state, after_state, metadata
       FROM audit_log WHERE business_id = $1 AND entity_id = $2 AND action = 'finance.steadfast_cod_refund_follow_up_updated'
       ORDER BY id`, [owner.businessId, replacementLine.id]);
-    assert.equal(followUpAudit.rows.length, 2);
-    assert.equal(followUpAudit.rows[1]!.before_state.assigneeUserId, otherOwner.userId);
-    assert.equal(followUpAudit.rows[1]!.after_state.assigneeUserId, owner.userId);
-    assert.equal(followUpAudit.rows[1]!.metadata.noteId, updated.body.notes[0].id);
-    assert.equal(Object.hasOwn(followUpAudit.rows[1]!.metadata, "note"), false);
+    assert.equal(followUpAudit.rows.length, 3);
+    assert.equal(followUpAudit.rows[2]!.before_state.assigneeUserId, otherOwner.userId);
+    assert.equal(followUpAudit.rows[2]!.after_state.assigneeUserId, owner.userId);
+    assert.equal(followUpAudit.rows[2]!.metadata.noteId, updated.body.notes[0].id);
+    assert.equal(Object.hasOwn(followUpAudit.rows[2]!.metadata, "note"), false);
     const refund = (op: string, payload: unknown) => refundAction(replacementId, replacementLine.id, op, payload);
     const bankApproval = { approved: true, method: "bank", reason: "Return reported customer COD", bankAccountId, previousRefundId: null };
     assert.equal((await refund("claim", { refundId: pendingId, method: "bank" })).status, 404);
@@ -844,8 +874,9 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(firstRefund.bankReference, "TRANSFER-9041");
     assert.equal((await refundQueue()).count, 0);
     assert.equal((await readFollowUp()).body.outstanding, false);
-    assert.equal((await readFollowUp()).body.notes.length, 2);
-    assert.equal((await changeFollowUp({ ...update, version: 2 })).status, 409);
+    assert.equal((await readFollowUp()).body.notes.length, 3);
+    assert.equal((await changeFollowUp({ ...update, version: 3 })).status, 409);
+    assert.equal((await refundReminders(owner)).length, 0);
     assert.equal(refunds[1]!.body.lines[0].codRefund.journalId, firstRefund.journalId);
     assert.equal((await record("DIFFERENT-TRANSFER")).status, 409);
     assert.equal((await action(replacementId, "reversal/approval", reverseApproval)).status, 409);
@@ -955,11 +986,15 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(restoredQueue.rows[0].status, "needs_approval");
     assert.equal(restoredQueue.rows[0].assigneeUserId, owner.userId);
     assert.equal(restoredQueue.rows[0].nextFollowUpDate, asOfDate);
-    const cleared = await changeFollowUp({ version: 2, assigneeUserId: null, nextFollowUpDate: null });
+    const restoredReminder = (await refundReminders(owner))[0];
+    assert.ok(restoredReminder);
+    assert.notEqual(restoredReminder.id, dueReminder.id);
+    const cleared = await changeFollowUp({ version: 3, assigneeUserId: null, nextFollowUpDate: null });
     assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
     assert.equal(cleared.body.assigneeUserId, null);
     assert.equal(cleared.body.nextFollowUpDate, null);
-    assert.equal(cleared.body.notes.length, 2);
+    assert.equal(cleared.body.notes.length, 3);
+    assert.equal((await refundReminders(owner)).length, 0);
     assert.equal(restoredQueue.rows[0].ageDays, 0);
     assert.equal(restoredQueue.rows[0].outstandingSince, restoredQueue.asOfDate);
     assert.equal((await refundQueue("?minAgeDays=30")).count, 0);
