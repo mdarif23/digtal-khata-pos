@@ -19,14 +19,31 @@ export function steadfastCodRefundLink(payoutId: number, lineId: number) {
 export type CodRefundQueueStatus = "needs_approval" | "approved" | "in_progress" | "payout_reversal_approved";
 export type CodRefundFollowUpWindow = "due_today" | "overdue" | "completed";
 export type CodRefundQueueFilters = { status?: CodRefundQueueStatus; minAgeDays?: number; followUp?: CodRefundFollowUpWindow };
-type CodRefundQueueRow = {
+export type CodRefundQueueRow = {
   lineId: number; saleId: number; payoutId: number; payoutReference: string;
   consignment: string; invoice: string | null; payoutPostedAt: string;
   payablePoisha: number; restoredByReversal: boolean; approvedPoisha: number | null; method: CodRefundMethod | null;
   status: CodRefundQueueStatus; outstandingSince: string; ageDays: number;
   assigneeUserId: number | null; assigneeName: string | null; nextFollowUpDate: string | null; followUpCompletedAt: string | null;
   followUpCompletedBy: string | null;
+  latestRefundId?: number | null; approvedRefundId?: number | null; refundClaimedBy?: number | null;
+  refundBankAccountId?: number | null; refundBankAccountName?: string | null;
 };
+
+type BatchLine = { payoutId: number; lineId: number };
+type BatchAttempt = BatchLine & { refundId: number };
+export type BulkCodRefundAction = "approval" | "claim" | "post";
+export type BulkCodRefundRequest =
+  | { action: "approval"; approval: { reason: string } & ({ method: "cash" } | { method: "bank"; bankAccountId: number });
+      items: (BatchLine & { previousRefundId: number | null; expectedAmountPoisha: number })[] }
+  | { action: "claim"; items: (BatchAttempt & { method: CodRefundMethod })[] }
+  | { action: "post"; fundsPaid: true; items: (BatchAttempt & ({ method: "cash" } | { method: "bank"; bankReference: string }))[] };
+export type BulkCodRefundResult = BatchLine & ({ success: true } | { success: false; message: string });
+
+export async function changeSteadfastCodRefundBatch({ action, ...request }: BulkCodRefundRequest) {
+  const { data } = await axios.post<{ results: BulkCodRefundResult[] }>(`${steadfastCodRefundQueuePath}/bulk/${action}`, request);
+  return data.results;
+}
 
 export type CodRefundFollowUp = {
   version: number; outstanding: boolean; assigneeUserId: number | null; assigneeName: string | null; nextFollowUpDate: string | null;

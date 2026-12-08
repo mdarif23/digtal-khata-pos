@@ -81,3 +81,74 @@ it("approves, claims, and records a refund from the completed queue using the re
     useSessionStore.setState(originalSession);
   }
 });
+
+it("posts selected bank refunds and retries only the failed row", async () => {
+  const originalSession = useSessionStore.getState();
+  useSessionStore.setState({ businessId: 9, user: { id: 4 }, permissions: ["finance.reconcile.manage", "finance.journal.post"] });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const calls = vi.fn();
+  const posted = new Set<number>();
+  const now = "2026-12-08T10:00:00Z";
+  server.use(
+    http.get("*/api/finance/steadfast-cod-refunds", () => {
+      const rows = [18, 19, 20].filter((id) => !posted.has(id)).map((id) => ({
+        lineId: id, saleId: id + 500, payoutId: 40, payoutReference: "PAYOUT-40", consignment: String(id + 9000),
+        invoice: null, payoutPostedAt: now, payablePoisha: 8_000, restoredByReversal: false,
+        approvedPoisha: 8_000, method: "bank", approvedRefundId: id + 80, refundClaimedBy: id === 20 ? 5 : 4,
+        refundBankAccountId: 7, refundBankAccountName: "Main bank", status: "in_progress",
+        outstandingSince: "2026-12-08", ageDays: 0, assigneeUserId: 4, assigneeName: "Finance",
+        nextFollowUpDate: null, followUpCompletedAt: now, followUpCompletedBy: "Staff",
+      }));
+      return HttpResponse.json({ rows, page: 1, asOfDate: "2026-12-08", hasNext: false, count: rows.length, payablePoisha: rows.length * 8_000 });
+    }),
+    http.post("*/api/finance/steadfast-cod-refunds/bulk/post", async ({ request }) => {
+      const body = await request.json() as { items: { lineId: number; payoutId: number; bankReference: string }[] };
+      calls(body);
+      return HttpResponse.json({ results: body.items.map(({ lineId, payoutId, bankReference }) => {
+        const success = bankReference !== "ALREADY-USED";
+        if (success) posted.add(lineId);
+        return { lineId, payoutId, success, ...(success ? {} : { message: "Transfer reference already recorded." }) };
+      }) });
+    }),
+  );
+  try {
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={client}><MemoryRouter><SteadfastCodRefundQueuePage /></MemoryRouter></QueryClientProvider>);
+    expect(screen.queryByRole("combobox", { name: "Bulk refund action" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("combobox", { name: "Follow-up filter" }));
+    await user.click(await screen.findByRole("option", { name: "Completed, awaiting payment" }));
+    await user.click(await screen.findByRole("combobox", { name: "Bulk refund action" }));
+    await user.click(await screen.findByRole("option", { name: "Post refund payments" }));
+    expect(screen.getByRole("checkbox", { name: "Select refund for consignment 9020" })).toBeDisabled();
+    await user.click(screen.getByRole("checkbox", { name: "Select all eligible refunds on this page" }));
+    await user.click(screen.getByRole("button", { name: "Post refund payments (2)" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Post refund payments" }));
+    const first = dialog.getByLabelText("Transfer reference for 9018");
+    const second = dialog.getByLabelText("Transfer reference for 9019");
+    const submit = dialog.getByRole("button", { name: "Post refund payments" });
+    await user.type(first, "REF-18");
+    await user.type(second, "ref-18");
+    expect(submit).toBeDisabled();
+    await user.click(dialog.getByRole("checkbox", { name: "I confirm the selected customers have been paid." }));
+    expect(submit).toBeDisabled();
+    await user.clear(second);
+    await user.type(second, "ALREADY-USED");
+    await user.click(submit);
+    expect(await dialog.findByText("Transfer reference already recorded.")).toBeVisible();
+    expect(dialog.queryByLabelText("Transfer reference for 9018")).not.toBeInTheDocument();
+    await user.clear(second);
+    await user.type(second, "REF-19");
+    await user.click(dialog.getByRole("button", { name: "Post refund payments" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    const firstItem = { payoutId: 40, lineId: 18, refundId: 98, method: "bank", bankReference: "REF-18" };
+    const secondItem = { payoutId: 40, lineId: 19, refundId: 99, method: "bank", bankReference: "REF-19" };
+    expect(calls.mock.calls).toEqual([
+      [{ fundsPaid: true, items: [firstItem, { ...secondItem, bankReference: "ALREADY-USED" }] }],
+      [{ fundsPaid: true, items: [secondItem] }],
+    ]);
+  } finally {
+    cleanup();
+    client.clear();
+    useSessionStore.setState(originalSession);
+  }
+});

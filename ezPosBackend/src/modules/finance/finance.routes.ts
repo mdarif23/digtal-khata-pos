@@ -29,6 +29,12 @@ const write = [...read, requireFullAccess] as const;
 const reconcile = requirePermission("finance.reconcile.manage");
 const postPayoutJournal = requirePermission("finance.journal.post");
 router.get("/api/finance/steadfast-cod-refunds", ...read, reconcile, sslcommerzPayouts.listCodRefundQueue);
+const bulkCodRefundPath = "/api/finance/steadfast-cod-refunds/bulk";
+router.post(`${bulkCodRefundPath}/approval`, ...write, reconcile, (req, res) => sslcommerzPayouts.changeCodRefundBatch(req, res, "approval"));
+for (const action of ["claim", "post"] as const) {
+  router.post(`${bulkCodRefundPath}/${action}`, ...write, reconcile, postPayoutJournal,
+    (req, res) => sslcommerzPayouts.changeCodRefundBatch(req, res, action));
+}
 router.get("/api/finance/steadfast-cod-refunds/my-follow-ups", ...read, sslcommerzPayouts.listMyCodRefundQueue);
 router.get("/api/finance/steadfast-cod-refunds/my-follow-ups/:lineId", ...read, sslcommerzPayouts.getMyCodRefundFollowUp);
 router.patch("/api/finance/steadfast-cod-refunds/my-follow-ups/:lineId", ...write, sslcommerzPayouts.updateMyCodRefundFollowUp);

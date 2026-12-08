@@ -14,10 +14,11 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { formatCurrency, formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import { SteadfastRefundFollowUp } from "../components/SteadfastRefundFollowUp";
 import { SteadfastRefundPaymentDialog } from "../components/SteadfastRefundPaymentDialog";
+import { bulkRefundLabels, canIncludeRefund, SteadfastBulkRefundDialog } from "../components/SteadfastBulkRefundDialog";
 import {
   exportSteadfastCodRefundQueue, listSteadfastCodRefundQueue, steadfastCodRefundLink, steadfastCodRefundQueueKey,
   mySteadfastCodRefundQueuePath, steadfastCodRefundQueuePath,
-  type CodRefundFollowUpWindow, type CodRefundQueueFilters, type CodRefundQueueStatus,
+  type BulkCodRefundAction, type CodRefundFollowUpWindow, type CodRefundQueueFilters, type CodRefundQueueRow, type CodRefundQueueStatus,
 } from "../sslcommerzPayouts.api";
 
 const statuses: Record<CodRefundQueueStatus, string> = {
@@ -34,8 +35,12 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
   const [minAge, setMinAge] = useState("0");
   const [followUp, setFollowUp] = useState<CodRefundFollowUpWindow | "all">("all");
   const [payment, setPayment] = useState<{ payoutId: number; lineId: number; consignment: string } | null>(null);
+  const [bulkAction, setBulkAction] = useState<BulkCodRefundAction>("approval");
+  const [selected, setSelected] = useState<Set<number>>(() => new Set());
+  const [batch, setBatch] = useState<{ action: BulkCodRefundAction; rows: CodRefundQueueRow[] } | null>(null);
   const { hasPermission } = usePermissions();
   const canManage = hasPermission("finance.reconcile.manage");
+  const canPost = hasPermission("finance.journal.post");
   const businessId = useSessionStore((state) => state.businessId);
   const userId = useSessionStore((state) => state.user?.id);
   const filters: CodRefundQueueFilters = {
@@ -53,6 +58,12 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
       exportSteadfastCodRefundQueue(activeFilters, asOfDate, mine),
     onError: () => toast.add({ type: "error", title: "Unable to export outstanding refunds" }),
   });
+  const showBulk = canManage && !mine && followUp === "completed";
+  const eligibleRows = showBulk && (bulkAction === "approval" || canPost)
+    ? (queue.data?.rows ?? []).filter((row) => canIncludeRefund(row, bulkAction, userId)) : [];
+  const selectedRows = eligibleRows.filter(({ lineId }) => selected.has(lineId));
+  const allSelected = eligibleRows.length > 0 && selectedRows.length === eligibleRows.length;
+  const goToPage = (nextPage: number) => { setPage(nextPage); setSelected(new Set()); };
 
   return (
     <PageContainer>
@@ -71,7 +82,7 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
       <div className="flex flex-wrap items-end gap-3">
         {(mine || canManage) && <Select value={followUp} onValueChange={(value) => {
           setFollowUp((value ?? "all") as CodRefundFollowUpWindow | "all");
-          setPage(1);
+          goToPage(1);
         }}>
           <SelectTrigger aria-label="Follow-up filter" className="min-w-40"><SelectValue /></SelectTrigger>
           <SelectContent>
@@ -83,7 +94,7 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
         </Select>}
         <Select value={status} onValueChange={(value) => {
           setStatus((value ?? "all") as CodRefundQueueStatus | "all");
-          setPage(1);
+          goToPage(1);
         }}>
           <SelectTrigger aria-label="Refund status" className="min-w-48"><SelectValue /></SelectTrigger>
           <SelectContent>
@@ -91,14 +102,14 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
             {Object.entries(statuses).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
           </SelectContent>
         </Select>
-        <Select value={minAge} onValueChange={(value) => { setMinAge(value ?? "0"); setPage(1); }}>
+        <Select value={minAge} onValueChange={(value) => { setMinAge(value ?? "0"); goToPage(1); }}>
           <SelectTrigger aria-label="Minimum outstanding age" className="min-w-36"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="0">All ages</SelectItem>
             {[7, 14, 30, 60, 90].map((age) => <SelectItem key={age} value={String(age)}>{age}+ days</SelectItem>)}
           </SelectContent>
         </Select>
-        {isFiltered && <Button variant="ghost" onClick={() => { setStatus("all"); setMinAge("0"); setFollowUp("all"); setPage(1); }}>Clear filters</Button>}
+        {isFiltered && <Button variant="ghost" onClick={() => { setStatus("all"); setMinAge("0"); setFollowUp("all"); goToPage(1); }}>Clear filters</Button>}
       </div>
       {queue.isPending ? <p role="status" className="text-sm text-muted-foreground">Loading outstanding refunds…</p>
         : queue.isError ? <div className="flex items-center gap-3 text-sm">
@@ -111,12 +122,36 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
             <div><dt className="text-sm text-muted-foreground">{isFiltered ? "Matching consignments" : "Outstanding consignments"}</dt>
               <dd className="text-lg font-semibold tabular-nums">{formatNumber(queue.data.count)}</dd></div>
           </dl>
+          {showBulk && queue.data.rows.length > 0 && <div className="flex flex-wrap items-center gap-3">
+            <Select value={bulkAction} onValueChange={(value) => {
+              if (value === "approval" || (canPost && (value === "claim" || value === "post"))) {
+                setBulkAction(value);
+                setSelected(new Set());
+              }
+            }}>
+              <SelectTrigger aria-label="Bulk refund action" className="min-w-44"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="approval">Approve refunds</SelectItem>
+                {canPost && <SelectItem value="claim">Claim refunds</SelectItem>}
+                {canPost && <SelectItem value="post">Post refund payments</SelectItem>}
+              </SelectContent>
+            </Select>
+            <Button size="sm" disabled={!selectedRows.length || queue.isFetching}
+              onClick={() => setBatch({ action: bulkAction, rows: selectedRows })}>
+              {bulkRefundLabels[bulkAction]} ({selectedRows.length})
+            </Button>
+          </div>}
           {!queue.data.rows.length ? <EmptyState title={queue.data.count > 0 ? "No refunds on this page"
             : followUp === "completed" ? "No completed follow-ups match these filters"
             : isFiltered ? "No refunds match these filters" : mine ? "No outstanding refunds assigned to you" : "No outstanding Steadfast COD refunds"} /> : (
             <div className="rounded-lg border bg-card">
               <Table>
                 <TableHeader><TableRow>
+                  {showBulk && <TableHead>
+                    <input type="checkbox" aria-label="Select all eligible refunds on this page"
+                      checked={allSelected} disabled={!eligibleRows.length} onChange={(event) =>
+                        setSelected(event.target.checked ? new Set(eligibleRows.map(({ lineId }) => lineId)) : new Set())} />
+                  </TableHead>}
                   <TableHead>Order</TableHead>
                   <TableHead>Remittance</TableHead>
                   <TableHead>Age</TableHead>
@@ -127,6 +162,20 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
                 </TableRow></TableHeader>
                 <TableBody>{queue.data.rows.map((row) => (
                   <TableRow key={row.lineId}>
+                    {showBulk && <TableCell>
+                      <input type="checkbox" aria-label={`Select refund for consignment ${row.consignment}`}
+                        checked={selectedRows.some(({ lineId }) => lineId === row.lineId)}
+                        disabled={!eligibleRows.some(({ lineId }) => lineId === row.lineId)}
+                        onChange={(event) => {
+                          const checked = event.target.checked;
+                          setSelected((current) => {
+                            const next = new Set(current);
+                            if (checked) next.add(row.lineId);
+                            else next.delete(row.lineId);
+                            return next;
+                          });
+                        }} />
+                    </TableCell>}
                     <TableCell>
                       {hasPermission("orders.view") ? <Link className="underline underline-offset-2" to={`/online-orders/${row.saleId}`}>Sale #{row.saleId}</Link>
                         : `Sale #${row.saleId}`}
@@ -175,12 +224,16 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
             </div>
           )}
           {(page > 1 || queue.data.hasNext) && <div className="flex items-center gap-3 text-sm">
-            <Button size="sm" variant="outline" disabled={page === 1 || queue.isFetching} onClick={() => setPage(page - 1)}>Previous</Button>
+            <Button size="sm" variant="outline" disabled={page === 1 || queue.isFetching} onClick={() => goToPage(page - 1)}>Previous</Button>
             <span>Page {formatNumber(page)}</span>
-            <Button size="sm" variant="outline" disabled={!queue.data.hasNext || queue.isFetching} onClick={() => setPage(page + 1)}>Next</Button>
+            <Button size="sm" variant="outline" disabled={!queue.data.hasNext || queue.isFetching} onClick={() => goToPage(page + 1)}>Next</Button>
           </div>}
         </>}
       {canManage && payment && <SteadfastRefundPaymentDialog {...payment} onClose={() => setPayment(null)} />}
+      {showBulk && batch && (batch.action === "approval" || canPost) && <SteadfastBulkRefundDialog {...batch} onClose={() => {
+        setBatch(null);
+        setSelected(new Set());
+      }} />}
     </PageContainer>
   );
 }

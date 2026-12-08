@@ -618,6 +618,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
 
     const path = "/api/finance/steadfast-payouts";
     const queuePath = "/api/finance/steadfast-cod-refunds";
+    const bulkRefund = (op: string, body: unknown, actor = owner) => api(actor, "POST", `${queuePath}/bulk/${op}`, body);
     const refundQueue = async (suffix = "") => {
       const response = await api(owner, "GET", `${queuePath}${suffix}`);
       assert.equal(response.status, 200, JSON.stringify(response.body));
@@ -684,6 +685,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
       payoutPostedAt: (await get(payoutId)).completedAt, payablePoisha: 8_000, restoredByReversal: false,
       approvedPoisha: null, method: null, status: "needs_approval", ageDays: 45, outstandingSince: agedPayout!.outstanding_since,
       assigneeUserId: null, assigneeName: null, nextFollowUpDate: null, followUpCompletedAt: null, followUpCompletedBy: null,
+      latestRefundId: null, approvedRefundId: null, refundClaimedBy: null, refundBankAccountId: null, refundBankAccountName: null,
     });
     assert.deepEqual(await refundQueue("?page=2"), { rows: [], page: 2, hasNext: false, count: 1, payablePoisha: 8_000, asOfDate });
     assert.equal((await api(owner, "GET", `${queuePath}?page=0`)).status, 400);
@@ -1104,6 +1106,15 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(restoredQueue.rows[0].status, "needs_approval");
     assert.equal(restoredQueue.rows[0].assigneeUserId, owner.userId);
     assert.equal(restoredQueue.rows[0].nextFollowUpDate, asOfDate);
+    const bulkBankApproval = { method: "bank", bankAccountId, reason: "Follow-up confirmed payment details" };
+    const replacementItem = {
+      payoutId: replacementId, lineId: replacementLine.id, previousRefundId: reissueId, expectedAmountPoisha: 1_234,
+    };
+    const replacementApproval = { approval: bulkBankApproval, items: [replacementItem] };
+    const beforeCompletion = await bulkRefund("approval", replacementApproval);
+    assert.equal(beforeCompletion.status, 200, JSON.stringify(beforeCompletion.body));
+    assert.equal(beforeCompletion.body.results[0].success, false);
+    assert.match(beforeCompletion.body.results[0].message, /follow-up/i);
     const restoredReminder = (await refundReminders(owner))[0];
     assert.ok(restoredReminder);
     assert.notEqual(restoredReminder.id, dueReminder.id);
@@ -1130,6 +1141,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(stillPayable.rows[0].followUpCompletedBy, movedToOverdue.body.assigneeName);
     assert.notEqual(stillPayable.rows[0].followUpCompletedBy, completerName);
     assert.equal(stillPayable.rows[0].followUpCompletedAt, completedAgain.body.completedAt);
+    assert.equal(stillPayable.rows[0].latestRefundId, reissueId);
     assert.equal(restoredQueue.rows[0].ageDays, 0);
     assert.equal(restoredQueue.rows[0].outstandingSince, restoredQueue.asOfDate);
     assert.equal((await refundQueue("?minAgeDays=30")).count, 0);
@@ -1141,19 +1153,36 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal((await refund("reversal/approval", { ...bankPartial, amountPoisha: 6_767, recoveryReference: "TOO-MUCH" })).status, 409);
     assert.equal((await refund("reversal/approval", bankPartial)).status, 409);
     assert.equal((await refund("approval", { ...bankApproval, previousRefundId: reissueId, expectedAmountPoisha: 8_000 })).status, 409);
-    const partialReplacement = await refund("approval", { ...bankApproval, previousRefundId: reissueId, expectedAmountPoisha: 1_234 });
+    assert.equal((await bulkRefund("approval", replacementApproval, staffCtx)).status, 403);
+    assert.equal((await bulkRefund("approval", { ...replacementApproval, items: [replacementItem, replacementItem] })).status, 400);
+    const partialReplacement = await bulkRefund("approval", { ...replacementApproval, items: [
+      replacementItem, { ...replacementItem, payoutId, lineId: heldLine.id },
+    ] });
     assert.equal(partialReplacement.status, 200, JSON.stringify(partialReplacement.body));
-    const partialReplacementAttempt = partialReplacement.body.lines[0].codRefund;
+    assert.deepEqual(partialReplacement.body.results.map((row: { success: boolean }) => row.success), [true, false]);
+    const partialReplacementAttempt = (await get(replacementId)).lines[0].codRefund;
     assert.equal(partialReplacementAttempt.amountPoisha, 1_234);
     assert.equal((await refundQueue()).rows[0].approvedPoisha, 1_234);
     assert.equal((await refundQueue("?followUp=completed&status=approved")).count, 1);
-    const replacementBankTransfer = { refundId: partialReplacementAttempt.id, method: "bank" };
-    assert.equal((await refund("claim", replacementBankTransfer)).status, 200);
-    const postFromCompletedQueue = () => refund("post", { ...replacementBankTransfer, bankReference: "replacement-portion-9041" });
+    const replacementBankTransfer = {
+      payoutId: replacementId, lineId: replacementLine.id, refundId: partialReplacementAttempt.id, method: "bank",
+    };
+    const claimBatch = { items: [replacementBankTransfer] };
+    assert.equal((await bulkRefund("claim", claimBatch, staffCtx)).status, 403);
+    assert.equal((await bulkRefund("claim", claimBatch)).body.results[0].success, true);
+    assert.equal((await refundQueue("?followUp=completed&status=in_progress")).rows[0].refundClaimedBy, owner.userId);
+    const postBatch = { fundsPaid: true, items: [{ ...replacementBankTransfer, bankReference: "replacement-portion-9041" }] };
+    assert.equal((await bulkRefund("post", postBatch, staffCtx)).status, 403);
+    assert.equal((await bulkRefund("post", { ...postBatch, fundsPaid: false })).status, 400);
+    const duplicateBankReference = await bulkRefund("post", { ...postBatch, items: [{ ...replacementBankTransfer, bankReference: "retry-9041" }] });
+    assert.equal(duplicateBankReference.body.results[0].success, false);
+    const postFromCompletedQueue = () => bulkRefund("post", postBatch);
     const [queuePost, repeatedPost] = await Promise.all([postFromCompletedQueue(), postFromCompletedQueue()]);
-    for (const result of [queuePost, repeatedPost]) assert.equal(result.status, 200, JSON.stringify(result.body));
-    assert.ok(queuePost.body.lines[0].codRefund.journalId);
-    assert.equal(queuePost.body.lines[0].codRefund.journalId, repeatedPost.body.lines[0].codRefund.journalId);
+    for (const result of [queuePost, repeatedPost]) {
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      assert.equal(result.body.results[0].success, true, JSON.stringify(result.body));
+    }
+    assert.ok((await get(replacementId)).lines[0].codRefund.journalId);
     const { rows: [completedPaymentAudit] } = await pg!.query(
       `SELECT count(*)::int AS payments FROM audit_log
        WHERE business_id = $1 AND entity_id = $2 AND action = 'finance.steadfast_cod_refund_posted'

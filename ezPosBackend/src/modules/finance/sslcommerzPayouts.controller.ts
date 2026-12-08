@@ -6,7 +6,7 @@ import { getBusinessId } from "../../middleware/business.js";
 import { safeCsvCell } from "../../utils/csv.js";
 import { poishaToMoneyString } from "../../utils/money.js";
 import { resolveRequestLocation } from "../../middleware/location.js";
-import { BadRequestError, ForbiddenError } from "../../utils/handleError.js";
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "../../utils/handleError.js";
 import { callerHasPermission } from "../../middleware/permissions.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, SETTLEMENT_HEADERS, STEADFAST_OFFSET_HEADERS, STEADFAST_PAYOUT_HEADERS } from "./sslcommerzSettlementCsv.js";
@@ -43,6 +43,7 @@ const refundMethod = z.enum(["cash", "bank"]);
 const refundReason = z.string().trim().min(1).max(500);
 const refundId = z.number().int().positive().max(2_147_483_647);
 const positivePoisha = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const bankTransferReference = z.string().trim().min(1).max(120).regex(/^[A-Za-z0-9 ._/-]+$/);
 const refundApprovalDetails = {
   approved: z.literal(true), reason: refundReason, previousRefundId: refundId.nullable(), expectedAmountPoisha: positivePoisha.optional(),
 };
@@ -53,8 +54,73 @@ const refundApproval = z.union([
 ]);
 const refundPayment = z.discriminatedUnion("method", [
   z.strictObject({ method: z.literal("cash"), refundId }),
-  z.strictObject({ method: z.literal("bank"), refundId, bankReference: z.string().trim().min(1).max(120).regex(/^[A-Za-z0-9 ._/-]+$/) }),
+  z.strictObject({ method: z.literal("bank"), refundId, bankReference: bankTransferReference }),
 ]);
+
+const bulkLine = { payoutId: refundId, lineId: refundId };
+const bulkApprovalItem = z.strictObject({ ...bulkLine, previousRefundId: refundId.nullable(), expectedAmountPoisha: positivePoisha });
+const bulkClaimItem = z.strictObject({ ...bulkLine, refundId, method: refundMethod });
+const bulkPostItem = z.discriminatedUnion("method", [
+  z.strictObject({ ...bulkLine, refundId, method: z.literal("cash") }),
+  z.strictObject({ ...bulkLine, refundId, method: z.literal("bank"), bankReference: bankTransferReference }),
+]);
+const bulkApprovalMethod = z.discriminatedUnion("method", [
+  z.strictObject({ method: z.literal("cash"), reason: refundReason }),
+  z.strictObject({ method: z.literal("bank"), reason: refundReason, bankAccountId: refundId }),
+]);
+const bulkRefund = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("approval"), approval: bulkApprovalMethod, items: z.array(bulkApprovalItem).min(1).max(25) }),
+  z.strictObject({ action: z.literal("claim"), items: z.array(bulkClaimItem).min(1).max(25) }),
+  z.strictObject({ action: z.literal("post"), fundsPaid: z.literal(true), items: z.array(bulkPostItem).min(1).max(25) }),
+]).refine(({ items }) => new Set(items.map(({ lineId }) => lineId)).size === items.length);
+
+async function processRefundBatch<Item extends { payoutId: number; lineId: number }>(
+  items: Item[], run: (item: Item) => Promise<unknown>,
+) {
+  const results = [];
+  // Each refund uses its usual transaction and business reconciliation lock.
+  // A conflict on one row leaves the successful rows committed and retryable by ID.
+  for (const item of items) {
+    const { payoutId, lineId } = item;
+    try {
+      await run(item);
+      results.push({ payoutId, lineId, success: true as const });
+    } catch (error) {
+      const expected = error instanceof BadRequestError || error instanceof ConflictError
+        || error instanceof ForbiddenError || error instanceof NotFoundError;
+      if (!expected) console.error("Bulk Steadfast refund failed", { payoutId, lineId, error });
+      results.push({ payoutId, lineId, success: false as const,
+        message: expected ? error.message : "Unable to update this refund. Refresh and check its status before retrying." });
+    }
+  }
+  return results;
+}
+
+export async function changeCodRefundBatch(req: Request, res: Response, action: "approval" | "claim" | "post") {
+  try {
+    const parsed = bulkRefund.safeParse({ ...req.body, action });
+    if (!parsed.success) throw new BadRequestError("Select up to 25 distinct refunds and provide the required approval or payment details.");
+    const batch = parsed.data;
+    const scope = { businessId: getBusinessId(req), actorUserId: req.user!.id, completedFollowUpOnly: true };
+    let cashLocation: ReturnType<typeof resolveRequestLocation> | undefined;
+    const getCashLocation = () => cashLocation ??= resolveRequestLocation(req);
+    switch (batch.action) {
+      case "approval":
+        return res.json({ results: await processRefundBatch(batch.items, ({ payoutId, lineId, ...decision }) =>
+          setSteadfastCodRefundApproval({ ...scope, payoutId, lineId }, { ...decision, approval: batch.approval })) });
+      case "claim":
+        return res.json({ results: await processRefundBatch(batch.items, async ({ payoutId, lineId, refundId: id, method }) =>
+          claimSteadfastCodRefund({ ...scope, payoutId, lineId, refundId: id }, method,
+            method === "cash" ? (await getCashLocation()).locationId : undefined)) });
+      case "post":
+        return res.json({ results: await processRefundBatch(batch.items, async ({ payoutId, lineId, refundId: id, ...payment }) =>
+          postSteadfastCodRefund({ ...scope, payoutId, lineId, refundId: id }, payment.method === "bank" ? payment
+            : { method: "cash", staffLocationId: (await getCashLocation()).locationId })) });
+    }
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to process these Steadfast COD refunds.");
+  }
+}
 
 export async function changeCodRefund(req: Request, res: Response, action: "approval" | "claim" | "release" | "post" | "reversal/approval" | "reversal/post") {
   try {

@@ -4,6 +4,7 @@ import { journalEntries, journalEntryLines } from "../../db/schema/journalEntrie
 import { sales } from "../../db/schema/sales.js";
 import {
   sslcommerzPayouts as payouts, sslcommerzSettlementLines as lines, steadfastCodRefunds as refunds,
+  steadfastCodRefundFollowUps as followUps,
   steadfastCodRefundRecoveries as recoveries,
   steadfastPayoutReversals as reversals, STEADFAST_CUSTOMER_REFUNDS_PAYABLE_ACCOUNT,
 } from "../../db/schema/sslcommerzPayouts.js";
@@ -18,7 +19,7 @@ import { publishRealtime } from "../realtime/realtime.service.js";
 import { getPayoutPostingAccounts } from "./sslcommerzPayoutLedger.js";
 import { clearSettledSteadfastRefundReminderInTx, createDueSteadfastRefundRemindersInTx } from "./steadfastCodRefundReminders.js";
 
-type RefundScope = { businessId: number; payoutId: number; lineId: number; actorUserId: number };
+type RefundScope = { businessId: number; payoutId: number; lineId: number; actorUserId: number; completedFollowUpOnly?: boolean };
 type RefundAttempt = RefundScope & { refundId: number };
 type Method = typeof refunds.$inferSelect.method;
 type ReversalApproval = { entryDate: string; reason: string; amountPoisha: number; recoveryReference: string };
@@ -32,14 +33,19 @@ async function loadRefundInTx(tx: Tx, input: RefundScope & { refundId?: number }
     matchKey: lines.matchKey,
     completedAt: payouts.completedAt, journalStatus: journalEntries.status,
     reversalApprovedAt: reversals.approvedAt,
+    followUpCompletedAt: followUps.completedAt,
   }).from(lines)
     .innerJoin(payouts, and(eq(payouts.id, lines.payoutId), eq(payouts.businessId, lines.businessId)))
     .innerJoin(sales, and(eq(sales.id, lines.saleId), eq(sales.businessId, lines.businessId)))
     .leftJoin(journalEntries, and(eq(journalEntries.id, payouts.postedJournalId), eq(journalEntries.businessId, payouts.businessId)))
     .leftJoin(reversals, and(eq(reversals.payoutId, payouts.id), eq(reversals.businessId, payouts.businessId)))
+    .leftJoin(followUps, and(eq(followUps.lineId, lines.id), eq(followUps.businessId, lines.businessId)))
     .where(and(eq(lines.id, lineId), eq(lines.businessId, businessId), eq(lines.payoutId, payoutId),
       eq(payouts.provider, "steadfast"), eq(lines.steadfastUnexpectedCod, true), eq(lines.kind, "payment"), eq(lines.matchStatus, "matched")));
   if (!line) throw new NotFoundError("Unexpected Steadfast COD entry not found.");
+  if (input.completedFollowUpOnly && !line.followUpCompletedAt) {
+    throw new ConflictError("This refund no longer has a completed follow-up.");
+  }
   if (!line.completedAt || line.journalStatus !== "posted" || !line.matchKey) {
     throw new ConflictError("Post the Steadfast payout before refunding its COD. A reversed payout cannot be refunded.");
   }

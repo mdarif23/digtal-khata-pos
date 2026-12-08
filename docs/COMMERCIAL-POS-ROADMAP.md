@@ -151,6 +151,8 @@ Apply migration `0130_steadfast_cod_refund_follow_up_completion`. In **My Follow
 
 In the Finance refund queue, select **Completed, awaiting payment** to find completed follow-ups with a positive payable balance. The queue shows who completed each follow-up from the audit trail and sorts by the oldest completion first. Select **Process refund** to approve, claim, and record the payment directly from the queue. Both the queue and the remittance use the same refund record, permissions, and posting audit trail. The CSV includes the completion details, and refunds leave the view after Finance posts the full outstanding payment.
 
+Finance can also select up to 25 eligible refunds on the current page and approve, claim, or post them together. Bulk approval uses one payment method, bank account if applicable, and approval reason. Claim the approved refunds before issuing payment. To post, confirm that customers have already received the funds and enter each bank transfer's reference. Each refund uses the existing journal and audit trail. The batch shows which rows failed and lets Finance retry those rows. The existing claim, payment replay, and bank reference checks prevent duplicate postings.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |

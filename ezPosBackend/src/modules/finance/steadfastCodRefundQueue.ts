@@ -3,6 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { db } from "../../db/schema/index.js";
 import { auditLog } from "../../db/schema/auditLog.js";
 import { journalEntries } from "../../db/schema/journalEntries.js";
+import { paymentAccounts } from "../../db/schema/paymentAccounts.js";
 import {
   sslcommerzPayouts as payouts, sslcommerzSettlementLines as lines,
   steadfastCodRefunds as refunds, steadfastCodRefundRecoveries as recoveries, steadfastPayoutReversals as reversals,
@@ -28,6 +29,7 @@ export async function listSteadfastCodRefundQueue(businessId: number, page: numb
     const refundTotals = tx.$with("cod_refund_totals").as(
       tx.select({
         lineId: refunds.lineId,
+        latestRefundId: sql<number>`max(${refunds.id})`.mapWith(Number).as("latest_refund_id"),
         netPaidPoisha: sql<number>`coalesce(sum(${refunds.amountPoisha} - ${refunds.reversedPoisha}) filter (where ${refunds.postedAt} is not null), 0)`.as("net_paid_poisha"),
         recoveredPoisha: sql<number>`sum(${refunds.reversedPoisha})`.as("recovered_poisha"),
       }).from(refunds).where(eq(refunds.businessId, businessId)).groupBy(refunds.lineId),
@@ -73,6 +75,8 @@ export async function listSteadfastCodRefundQueue(businessId: number, page: numb
         payablePoisha: payable.as("payable_poisha"),
         restoredByReversal: sql<boolean>`coalesce(${refundTotals.recoveredPoisha}, 0) > 0`.as("restored_by_reversal"),
         approvedPoisha: refunds.amountPoisha, method: refunds.method,
+        latestRefundId: refundTotals.latestRefundId, approvedRefundId: sql<number | null>`${refunds.id}`.as("approved_refund_id"),
+        refundClaimedBy: refunds.claimedBy, refundBankAccountId: refunds.bankAccountId, refundBankAccountName: paymentAccounts.name,
         assigneeUserId: followUps.assigneeUserId, assigneeName: users.fullName, nextFollowUpDate: followUps.nextFollowUpDate,
         followUpCompletedAt: sql`${followUps.completedAt}`.mapWith(followUps.completedAt).as("follow_up_completed_at"),
         followUpCompletedBy: sql<string | null>`(${latestCompletionActor})`.as("follow_up_completed_by"),
@@ -87,6 +91,7 @@ export async function listSteadfastCodRefundQueue(businessId: number, page: numb
         .innerJoin(journalEntries, and(eq(journalEntries.businessId, payouts.businessId), eq(journalEntries.id, payouts.postedJournalId)))
         .leftJoin(refundTotals, eq(refundTotals.lineId, lines.id))
         .leftJoin(refunds, and(eq(refunds.businessId, lines.businessId), eq(refunds.lineId, lines.id), isNull(refunds.postedAt)))
+        .leftJoin(paymentAccounts, and(eq(paymentAccounts.businessId, refunds.businessId), eq(paymentAccounts.id, refunds.bankAccountId)))
         .leftJoin(reversals, and(eq(reversals.businessId, payouts.businessId), eq(reversals.payoutId, payouts.id)))
         .leftJoin(followUps, and(eq(followUps.businessId, lines.businessId), eq(followUps.lineId, lines.id)))
         .leftJoin(users, eq(users.id, followUps.assigneeUserId))
@@ -117,8 +122,11 @@ export async function listSteadfastCodRefundQueue(businessId: number, page: numb
       );
     const rows = page === null ? await query : await query.limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE);
     return {
-      rows: rows.map((row) => ({
+      rows: rows.map(({ latestRefundId, approvedRefundId, refundClaimedBy, refundBankAccountId, refundBankAccountName, ...row }) => ({
         ...row, ageDays: Math.max(0, (Date.parse(asOfDate) - Date.parse(row.outstandingSince)) / 86_400_000),
+        ...(assigneeUserId === undefined && {
+          latestRefundId: latestRefundId ?? null, approvedRefundId, refundClaimedBy, refundBankAccountId, refundBankAccountName,
+        }),
       })),
       asOfDate, page, hasNext: page !== null && (summary?.count ?? 0) > page * PAGE_SIZE,
       count: summary?.count ?? rows.length,
