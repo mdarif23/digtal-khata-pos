@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { isAxiosError } from "axios";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router";
 import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
 import { EmptyState } from "@/components/common/EmptyState";
@@ -15,7 +16,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { toast } from "@/components/ui/toast";
 import { formatCurrency, formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import { usePermissions } from "@/hooks/usePermissions";
+import { useSessionStore } from "@/auth/sessionStore";
 import {
+  changeSteadfastCodRefund, getSteadfastRefundAccounts, type CodRefundAction, type CodRefundMethod,
   downloadPayoutTemplate, getPayout, getPayoutPostingAccounts, importNativeSettlement, importPayout, inspectNativeSettlement,
   listPayouts, postPayout, postSteadfastReversal, rematchPayout, setPayoutApproval, setSteadfastReversalApproval,
   type NonBankApproval, type PayoutImportKind, type PayoutLineKind, type PayoutLineStatus, type PayoutProvider, type PayoutStatus, type SslcommerzPayoutDetail,
@@ -69,7 +72,7 @@ function PayoutApprovalActions({ payout, provider }: { payout: SslcommerzPayoutD
   const unexpectedCod = payout.lines.reduce((total, line) => total + (line.unexpectedCod ? line.grossPoisha : 0), 0);
   const returnedOrderReview = unexpectedCod > 0 && (
     <p className="text-sm text-muted-foreground">
-      This payout holds {money(unexpectedCod)} of unexpected COD in Customer Refunds Payable. Order balances stay as recorded.
+      Posting this payout records {money(unexpectedCod)} of unexpected COD in Customer Refunds Payable.
     </p>
   );
   const { hasPermission } = usePermissions();
@@ -247,6 +250,13 @@ function SteadfastReversalActions({ payout }: { payout: SslcommerzPayoutDetail }
       </div>
     </section>
   );
+  if (payout.lines.some(({ codRefund }) => codRefund)) return (
+    <p className="text-sm text-muted-foreground">
+      {payout.lines.some(({ codRefund }) => codRefund?.postedAt)
+        ? "A recorded customer refund prevents reversal of this remittance."
+        : "Reopen the customer refund approvals before reviewing a remittance reversal."}
+    </p>
+  );
   if (!editing) return <Button type="button" size="sm" variant="outline" onClick={() => setEditing(true)}>Review reversal</Button>;
   const earliestDate = [payout.settlementDate, payout.reclassificationJournal?.entryDate, ...payout.deposits.map(({ depositDate }) => depositDate)]
     .filter((date): date is string => Boolean(date)).sort().at(-1);
@@ -270,6 +280,129 @@ function SteadfastReversalActions({ payout }: { payout: SslcommerzPayoutDetail }
         <Button type="submit" size="sm" disabled={approval.isPending || !entryDate || !reason.trim()}>Approve reversal</Button>
       </div>
     </form>
+  );
+}
+
+function SteadfastCodRefundLine({ payoutId, line }: { payoutId: number; line: SslcommerzPayoutDetail["lines"][number] }) {
+  const queryClient = useQueryClient();
+  const { hasPermission } = usePermissions();
+  const userId = useSessionStore((state) => state.user?.id);
+  const [method, setMethod] = useState<CodRefundMethod>("cash");
+  const [bankId, setBankId] = useState("");
+  const [reason, setReason] = useState("");
+  const [bankReference, setBankReference] = useState("");
+  const [unpaid, setUnpaid] = useState(false);
+  const refund = line.codRefund;
+  const canPost = hasPermission("finance.journal.post");
+  const accounts = useQuery({
+    queryKey: [...payoutQueryKey("steadfast"), "refund-accounts"],
+    queryFn: getSteadfastRefundAccounts,
+    enabled: !refund && method === "bank",
+  });
+  const change = useMutation({
+    mutationFn: (request: CodRefundAction) => changeSteadfastCodRefund(payoutId, line.id, request),
+    onSuccess: async (_, request) => {
+      setUnpaid(false);
+      if (request.action === "post") {
+        toast.add({ type: "success", title: "Customer COD refund recorded" });
+        void queryClient.invalidateQueries({ queryKey: ["online-orders"] });
+      }
+      await queryClient.invalidateQueries({ queryKey: [...payoutQueryKey("steadfast"), "detail", payoutId] });
+    },
+    onError: (error) => {
+      showError(error, "Unable to update the COD refund.");
+      void queryClient.invalidateQueries({ queryKey: [...payoutQueryKey("steadfast"), "detail", payoutId] });
+    },
+  });
+  const transferId = `cod-refund-transfer-${line.id}`;
+  const reasonId = `cod-refund-reason-${line.id}`;
+  return (
+    <div className="space-y-2 border-t pt-3">
+      <p className="font-medium">
+        {line.saleId && hasPermission("orders.view")
+          ? <Link className="underline underline-offset-2" to={`/online-orders/${line.saleId}`}>Sale #{line.saleId}</Link>
+          : `Sale #${line.saleId}`}
+        {" · "}Consignment {line.reference} · {money(line.grossPoisha)}
+      </p>
+      {!refund ? (
+        <form className="space-y-2" onSubmit={(event) => {
+          event.preventDefault();
+          change.mutate(method === "cash" ? { action: "approval", approved: true, method, reason: reason.trim() }
+            : { action: "approval", approved: true, method, reason: reason.trim(), bankAccountId: Number(bankId) });
+        }}>
+          <Select value={method} onValueChange={(value) => { if (value === "cash" || value === "bank") setMethod(value); }}>
+            <SelectTrigger aria-label="Refund method" className="w-56"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="cash">Cash</SelectItem>
+              <SelectItem value="bank">Bank transfer</SelectItem>
+            </SelectContent>
+          </Select>
+          {method === "bank" && (
+            <Select value={bankId} onValueChange={(value) => setBankId(value ?? "")}>
+              <SelectTrigger aria-label="Refund bank account" className="w-56"><SelectValue placeholder="Choose bank account" /></SelectTrigger>
+              <SelectContent>{accounts.data?.map(({ id, name }) => <SelectItem key={id} value={String(id)}>{name}</SelectItem>)}</SelectContent>
+            </Select>
+          )}
+          {method === "bank" && accounts.isError && <p>Unable to load refund bank accounts.</p>}
+          {method === "bank" && accounts.data?.length === 0 && <p>No active BDT bank accounts are available.</p>}
+          <Label htmlFor={reasonId}>Approval reason</Label>
+          <Textarea id={reasonId} value={reason} maxLength={500} required onChange={(event) => setReason(event.target.value)} />
+          <Button type="submit" size="sm" disabled={change.isPending || !reason.trim() || (method === "bank" && !bankId)}>Approve refund</Button>
+        </form>
+      ) : (
+        <>
+          <p>{refund.postedAt ? "Refund recorded" : refund.claimedAt ? "Refund in progress" : "Refund approved"}
+            {" · "}{refund.method === "cash" ? "Cash" : refund.bankAccountName || "Bank transfer"}</p>
+          <p className="text-muted-foreground">{refund.reason}</p>
+          {refund.postedAt ? (
+            <p>{formatDateTime(refund.postedAt)} · Journal {refund.journalEntryNo}{refund.bankReference && ` · Transfer ${refund.bankReference}`}</p>
+          ) : refund.claimedBy === null ? (
+            <div className="flex flex-wrap gap-2">
+              {canPost && <Button size="sm" disabled={change.isPending}
+                onClick={() => change.mutate({ action: "claim", method: refund.method })}>Start refund</Button>}
+              <Button size="sm" variant="outline" disabled={change.isPending}
+                onClick={() => change.mutate({ action: "approval", approved: false })}>Reopen approval</Button>
+            </div>
+          ) : canPost && refund.claimedBy === userId ? (
+            <form className="space-y-2" onSubmit={(event) => {
+              event.preventDefault();
+              change.mutate(refund.method === "cash" ? { action: "post", method: "cash" }
+                : { action: "post", method: "bank", bankReference: bankReference.trim() });
+            }}>
+              <p>{refund.method === "cash" ? "Hand the approved amount to the customer, then record the refund."
+                : "Send the approved amount from the bank account shown above, then record the transfer."}</p>
+              {refund.method === "bank" && <>
+                <Label htmlFor={transferId}>Bank transfer reference</Label>
+                <Input id={transferId} maxLength={120} required value={bankReference} onChange={(event) => setBankReference(event.target.value)} />
+              </>}
+              <Button type="submit" size="sm" disabled={change.isPending || unpaid || (refund.method === "bank" && !bankReference.trim())}>Record refund payment</Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={unpaid} onChange={(event) => setUnpaid(event.target.checked)} />
+                  The customer has not been paid
+                </label>
+                <Button type="button" size="sm" variant="outline" disabled={change.isPending || !unpaid}
+                  onClick={() => change.mutate({ action: "release", unpaid: true })}>Release claim</Button>
+              </div>
+            </form>
+          ) : <p>The staff member who started this refund can record the payment or release the unpaid claim.</p>}
+        </>
+      )}
+    </div>
+  );
+}
+
+function SteadfastCodRefunds({ payout }: { payout: SslcommerzPayoutDetail }) {
+  if (!payout.completedAt || payout.reversal || payout.journal?.status !== "posted") return null;
+  const lines = payout.lines.filter(({ unexpectedCod }) => unexpectedCod);
+  if (!lines.length) return null;
+  const outstanding = lines.reduce((total, line) => total + (line.codRefund?.postedAt ? 0 : line.grossPoisha), 0);
+  return (
+    <section className="space-y-3 rounded-md border p-3 text-sm">
+      <h3 className="font-semibold">Customer COD refunds</h3>
+      <p>Refunds payable · {money(outstanding)}</p>
+      {lines.map((line) => <SteadfastCodRefundLine key={line.id} payoutId={payout.id} line={line} />)}
+    </section>
   );
 }
 
@@ -608,6 +741,7 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
                   </Table>
                 )}
                 <PayoutApprovalActions key={detail.data.id} payout={detail.data} provider={provider} />
+                {steadfast && <SteadfastCodRefunds payout={detail.data} />}
                 {steadfast && <SteadfastReversalActions key={`reversal-${detail.data.id}`} payout={detail.data} />}
                 {detail.data.reclassificationJournal && <p className="text-sm text-muted-foreground">
                   COD reclassification journal {detail.data.reclassificationJournal.entryNo} · {formatDate(detail.data.reclassificationJournal.entryDate)}
@@ -634,7 +768,8 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
                           <TableCell className="text-right tabular-nums">{money(line.feePoisha)}</TableCell>
                           <TableCell>
                             {lineLabels[line.matchStatus]}
-                            {line.unexpectedCod && <p className="text-xs text-muted-foreground">Customer Refunds Payable</p>}
+                            {line.unexpectedCod && <p className="text-xs text-muted-foreground">
+                              {line.codRefund?.postedAt ? "Customer refund recorded" : "Customer Refunds Payable"}</p>}
                             {line.saleId !== null && <p className="text-xs text-muted-foreground">Sale #{line.saleId}</p>}
                             {line.manualCollections?.map(({ paymentId, grossPoisha }) => (
                               <p key={paymentId} className="text-xs text-muted-foreground">Manual payment #{paymentId} · {money(grossPoisha)}</p>

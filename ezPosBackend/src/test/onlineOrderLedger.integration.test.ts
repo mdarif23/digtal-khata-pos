@@ -584,22 +584,36 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal((await pg!.query("SELECT 1 FROM sale_payments WHERE sale_id = $1", [zeroOrder.id])).rowCount, 1);
   });
 
-  it("holds unexpected returned COD and posts and reverses return fees independently", async () => {
-    const returnedVariant = await seedVariant(owner.businessId, 2);
-    const order = await createOnlineOrder({
-      businessId: owner.businessId, channel: "custom_storefront", integrationId: null, locationId: null,
-      customer: { name: "Returned COD customer" }, lines: [{ variantId: returnedVariant, quantity: 1 }],
-      idempotencyKey: randomUUID(), paymentMethod: "cod",
-    });
-    await confirmOnlineOrder(owner.businessId, order.saleId, { paymentMode: "cod" });
-    const invoice = `RETURNED-${order.saleId}`;
+  it("holds and refunds unexpected returned COD and reverses return fees independently", async () => {
+    const seedReturnedCod = async (consignment: string) => {
+      const returnedVariant = await seedVariant(owner.businessId, 2);
+      const { saleId } = await createOnlineOrder({
+        businessId: owner.businessId, channel: "custom_storefront", integrationId: null, locationId: null,
+        customer: { name: "Returned COD customer" }, lines: [{ variantId: returnedVariant, quantity: 1 }],
+        idempotencyKey: randomUUID(), paymentMethod: "cod",
+      });
+      await confirmOnlineOrder(owner.businessId, saleId, { paymentMode: "cod" });
+      const invoice = `RETURNED-${saleId}`;
+      await pg!.query(`INSERT INTO sale_shipments
+        (business_id, sale_id, courier_name, shipment_date, status, courier_provider, courier_booking_state,
+         courier_invoice, courier_consignment_id, courier_cod_amount, courier_status, courier_return_status)
+        VALUES ($1, $2, 'Steadfast', now(), 'failed', 'steadfast', 'booked', $3, $4, 100, 'cancelled', 'cancelled_return_received')`,
+        [owner.businessId, saleId, invoice, consignment]);
+      await pg!.query("UPDATE sales SET fulfillment_status = 'shipped' WHERE id = $1", [saleId]);
+      return { saleId, invoice };
+    };
+    const inspectReturn = async (saleId: number) => {
+      const { rows: [item] } = await pg!.query("SELECT id FROM sale_items WHERE sale_id = $1", [saleId]);
+      const result = await api(owner, "POST", `/api/businesses/${owner.businessId}/orders/${saleId}/couriers/steadfast/return`, {
+        requestKey: randomUUID(), reason: "other", disposition: "restock",
+        quantities: [{ saleItemId: item!.id, quantity: 1 }],
+      });
+      assert.equal(result.status, 201, JSON.stringify(result.body));
+      return result;
+    };
     const consignment = "9041";
-    await pg!.query(`INSERT INTO sale_shipments
-      (business_id, sale_id, courier_name, shipment_date, status, courier_provider, courier_booking_state,
-       courier_invoice, courier_consignment_id, courier_cod_amount, courier_status, courier_return_status)
-      VALUES ($1, $2, 'Steadfast', now(), 'failed', 'steadfast', 'booked', $3, $4, 100, 'cancelled', 'cancelled_return_received')`,
-      [owner.businessId, order.saleId, invoice, consignment]);
-    await pg!.query("UPDATE sales SET fulfillment_status = 'shipped' WHERE id = $1", [order.saleId]);
+    const order = await seedReturnedCod(consignment);
+    const { invoice } = order;
 
     const path = "/api/finance/steadfast-payouts";
     const importCsv = (kind: string, csv: string) => api(owner, "POST", `${path}/imports`, { kind, filename: `${kind}.csv`, csv });
@@ -615,20 +629,20 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal((await get(payoutId)).lines[0].matchStatus, "order_not_delivered");
     assert.equal((await action(payoutId, "approval", { approved: true })).status, 409);
 
-    const { rows: [item] } = await pg!.query("SELECT id FROM sale_items WHERE sale_id = $1", [order.saleId]);
-    const inspected = await api(owner, "POST", `/api/businesses/${owner.businessId}/orders/${order.saleId}/couriers/steadfast/return`, {
-      requestKey: randomUUID(), reason: "other", disposition: "restock",
-      quantities: [{ saleItemId: item!.id, quantity: 1 }],
-    });
-    assert.equal(inspected.status, 201, JSON.stringify(inspected.body));
+    const inspected = await inspectReturn(order.saleId);
     assert.equal(inspected.body.data.receivableReduction, 100);
     assert.equal((await action(payoutId, "rematch")).status, 200);
-    assert.equal((await get(payoutId)).lines[0].unexpectedCod, true);
+    const heldLine = (await get(payoutId)).lines[0];
+    assert.equal(heldLine.unexpectedCod, true);
+    const refundAction = (id: number, lineId: number, op: string, body: unknown) => action(id, `lines/${lineId}/refund/${op}`, body);
+    const cashApproval = { approved: true, method: "cash", reason: "Return reported customer COD" };
+    assert.equal((await refundAction(payoutId, heldLine.id, "approval", cashApproval)).status, 409);
     const { rows: [date] } = await pg!.query(
       "SELECT entry_date::text FROM journal_entries WHERE business_id = $1 AND source_type = 'sale_refund' AND source_id = $2",
       [owner.businessId, inspected.body.data.refundId],
     );
     const bankAccountId = (await api(owner, "GET", `${path}/posting-accounts`)).body[0].id;
+    assert.equal((await api(owner, "GET", `${path}/refund-accounts`)).body[0].id, bankAccountId);
     const approveAndPost = async (id: number, ref: string, net: number) => {
       const deposit = `${depositHeader}\n${ref},BANK-${ref},${net},${date!.entry_date},BDT`;
       assert.equal((await importCsv("deposit", deposit)).status, 201);
@@ -641,6 +655,19 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
       assert.equal(results[0]!.body.journal.id, results[1]!.body.journal.id);
     };
     await approveAndPost(payoutId, reference, 75);
+    const reverseApproval = { approved: true, reason: "Reverse test statement", entryDate: date!.entry_date };
+    const pendingCash = await refundAction(payoutId, heldLine.id, "approval", cashApproval);
+    assert.equal(pendingCash.status, 200, JSON.stringify(pendingCash.body));
+    assert.equal(pendingCash.body.lines[0].codRefund.amountPoisha, 8_000);
+    assert.equal((await action(payoutId, "reversal/approval", reverseApproval)).status, 409);
+    assert.equal((await refundAction(payoutId, heldLine.id, "post", { method: "cash" })).status, 409);
+    const cashClaim = await refundAction(payoutId, heldLine.id, "claim", { method: "cash" });
+    assert.equal(cashClaim.status, 200, JSON.stringify(cashClaim.body));
+    assert.equal(cashClaim.body.lines[0].codRefund.claimedBy, owner.userId);
+    assert.equal((await refundAction(payoutId, heldLine.id, "approval", { approved: false })).status, 409);
+    assert.equal((await refundAction(payoutId, heldLine.id, "release", {})).status, 400);
+    assert.equal((await refundAction(payoutId, heldLine.id, "release", { unpaid: true })).status, 200);
+    assert.equal((await refundAction(payoutId, heldLine.id, "approval", { approved: false })).status, 200);
     const posted = await entryLines("steadfast_payout", payoutId);
     assert.deepEqual(posted.find(({ code }) => code === "2086-SFC"), { code: "2086-SFC", credit: 80, debit: 0 });
     assert.ok(!posted.some(({ code }) => code === "1040"));
@@ -677,12 +704,97 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
       [payoutId, { shipping_cost: "0.00", return_shipping_cost: "12.00" }],
       [feePayoutId, { shipping_cost: "0.00", return_shipping_cost: "0.00" }],
     ] as const) {
-      assert.equal((await action(id, "reversal/approval", { approved: true, reason: "Reverse test statement", entryDate: date!.entry_date })).status, 200);
+      assert.equal((await action(id, "reversal/approval", reverseApproval)).status, 200);
       assert.equal((await action(id, "reversal/post")).status, 200);
       assert.deepEqual(await costs(), expectedCosts);
     }
     assert.equal((await get(payoutId)).journal.status, "reversed");
     assert.equal((await get(feePayoutId)).journal.status, "reversed");
+
+    const replacementReference = `DUP-${reference}`;
+    const replacementId = await idFor(replacementReference);
+    assert.equal((await action(replacementId, "rematch")).status, 200);
+    await approveAndPost(replacementId, replacementReference, 75);
+    const replacementLine = (await get(replacementId)).lines[0];
+    const refund = (op: string, payload: unknown) => refundAction(replacementId, replacementLine.id, op, payload);
+    const bankApproval = { approved: true, method: "bank", reason: "Return reported customer COD", bankAccountId };
+    assert.equal((await refund("claim", { method: "bank" })).status, 409);
+    assert.equal((await refund("approval", bankApproval)).status, 200);
+    assert.equal((await refund("claim", { method: "cash" })).status, 409);
+    assert.equal((await refund("claim", { method: "bank" })).status, 200);
+    const record = (bankReference: string) => refund("post", { method: "bank", bankReference });
+    const refunds = await Promise.all([record(" transfer-9041 "), record("TRANSFER-9041")]);
+    for (const result of refunds) assert.equal(result.status, 200, JSON.stringify(result.body));
+    const firstRefund = refunds[0]!.body.lines[0].codRefund;
+    assert.ok(firstRefund.journalEntryNo);
+    assert.equal(firstRefund.bankReference, "TRANSFER-9041");
+    assert.equal(refunds[1]!.body.lines[0].codRefund.journalId, firstRefund.journalId);
+    assert.equal((await record("DIFFERENT-TRANSFER")).status, 409);
+    assert.equal((await action(replacementId, "reversal/approval", reverseApproval)).status, 409);
+    assert.equal((await api(owner, "POST", `/api/finance/journal-entries/${firstRefund.journalId}/reverse`, { reason: "Independent reversal" })).status, 409);
+    const { rows: [bankGl] } = await pg!.query("SELECT c.code FROM payment_accounts p JOIN chart_of_accounts c ON c.id = p.gl_account_id WHERE p.id = $1", [bankAccountId]);
+    const refundLines = await entryLines("steadfast_cod_refund", replacementLine.id);
+    assert.deepEqual(refundLines.toSorted((a, b) => a.debit - b.debit), [
+      { code: bankGl!.code, debit: 0, credit: 80 },
+      { code: "2086-SFC", debit: 80, credit: 0 },
+    ]);
+    const { rows: [audit] } = await pg!.query(
+      `SELECT count(*)::int AS payments FROM audit_log
+       WHERE business_id = $1 AND entity_id = $2 AND action = 'finance.steadfast_cod_refund_posted'`,
+      [owner.businessId, replacementLine.id],
+    );
+    assert.equal(audit!.payments, 1);
+    const { rows: [timeline] } = await pg!.query(
+      `SELECT count(*)::int AS refunds FROM sale_order_events
+       WHERE business_id = $1 AND sale_id = $2 AND event_type = 'courier_unexpected_cod_refunded'`,
+      [owner.businessId, order.saleId],
+    );
+    assert.equal(timeline!.refunds, 1);
+    const { rows: [balance] } = await pg!.query(
+      `SELECT coalesce(sum(l.credit - l.debit), 0)::float8 AS payable
+       FROM journal_entry_lines l JOIN chart_of_accounts c ON c.id = l.account_id
+       WHERE c.business_id = $1 AND c.code = '2086-SFC'`,
+      [owner.businessId],
+    );
+    assert.equal(balance!.payable, 0);
+    const { rows: [sale] } = await pg!.query(`SELECT status, due_amount, fulfillment_status,
+      (SELECT count(*)::int FROM sale_payments WHERE sale_id = s.id) AS payments
+      FROM sales s WHERE id = $1`, [order.saleId]);
+    assert.deepEqual(sale, unchanged.rows[0]);
+
+    const secondConsignment = "9042";
+    const secondOrder = await seedReturnedCod(secondConsignment);
+    await inspectReturn(secondOrder.saleId);
+    const cashReference = `CASH-${secondOrder.saleId}`;
+    assert.equal((await importCsv("settlement", `${statementHeader}\n${cashReference},${secondConsignment},${secondOrder.invoice},65,0,BDT`)).status, 201);
+    const cashPayoutId = await idFor(cashReference);
+    await approveAndPost(cashPayoutId, cashReference, 65);
+    const cashLine = (await get(cashPayoutId)).lines[0];
+    const cashRefund = (op: string, payload: unknown) => refundAction(cashPayoutId, cashLine.id, op, payload);
+    assert.equal((await cashRefund("approval", bankApproval)).status, 200);
+    assert.equal((await cashRefund("claim", { method: "bank" })).status, 200);
+    assert.equal((await cashRefund("post", { method: "bank", bankReference: "transfer-9041" })).status, 409);
+    assert.equal((await get(cashPayoutId)).lines[0].codRefund.postedAt, null);
+    assert.equal((await cashRefund("release", { unpaid: true })).status, 200);
+    assert.equal((await cashRefund("approval", { approved: false })).status, 200);
+    const register = await api(owner, "POST", "/api/registers", { name: "COD refund drawer" });
+    assert.equal(register.status, 201, JSON.stringify(register.body));
+    const drawer = await api(owner, "POST", `/api/registers/${register.body.data.id}/open`, { openingCash: 100 });
+    assert.equal(drawer.status, 201, JSON.stringify(drawer.body));
+    assert.equal((await cashRefund("approval", cashApproval)).status, 200);
+    assert.equal((await cashRefund("claim", { method: "cash" })).status, 200);
+    const cashPayments = await Promise.all([cashRefund("post", { method: "cash" }), cashRefund("post", { method: "cash" })]);
+    for (const result of cashPayments) assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(cashPayments[0]!.body.lines[0].codRefund.journalId, cashPayments[1]!.body.lines[0].codRefund.journalId);
+    const { rows: cashMovements } = await pg!.query(
+      `SELECT amount, type FROM register_transactions
+       WHERE business_id = $1 AND session_id = $2 AND reference_type = 'steadfast_cod_refund' AND reference_id = $3`,
+      [owner.businessId, drawer.body.data.id, cashLine.id],
+    );
+    assert.deepEqual(cashMovements, [{ amount: "65.00", type: "cash_refund" }]);
+    const cashJournal = await entryLines("steadfast_cod_refund", cashLine.id);
+    assert.deepEqual(cashJournal.find(({ code }) => code === "2086-SFC"), { code: "2086-SFC", debit: 65, credit: 0 });
+    assert.equal(cashJournal.find(({ credit }) => credit > 0)?.credit, 65);
   });
 
   it("settles COD at delivery into cash net of the gateway fee (fee → 5080)", async () => {

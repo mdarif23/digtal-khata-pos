@@ -7,6 +7,15 @@ export type PayoutStatus = "awaiting_settlement" | "awaiting_deposit" | "partial
 export type PayoutLineStatus = "matched" | "reported_fee" | "reported_adjustment" | "missing" | "amount_mismatch" | "ambiguous" | "duplicate" | "order_not_delivered" | "already_collected" | "unverified_collection";
 export type PayoutLineKind = "payment" | "refund" | "fee" | "return_fee" | "adjustment_debit" | "adjustment_credit" | "chargeback" | "chargeback_reversal" | "balance_offset";
 export type NonBankApproval = { kind: "zero_net"; settlementDate: string } | { kind: "carry_forward"; settlementDate: string; reference: string };
+export type CodRefundMethod = "cash" | "bank";
+export type CodRefundAction =
+  | { action: "approval"; approved: false }
+  | { action: "approval"; approved: true; method: "cash"; reason: string }
+  | { action: "approval"; approved: true; method: "bank"; reason: string; bankAccountId: number }
+  | { action: "claim"; method: CodRefundMethod }
+  | { action: "release"; unpaid: true }
+  | { action: "post"; method: "cash" }
+  | { action: "post"; method: "bank"; bankReference: string };
 
 export interface SslcommerzPayout {
   id: number;
@@ -73,6 +82,12 @@ export interface SslcommerzPayoutDetail extends SslcommerzPayout {
     localPoisha: number | null;
     manualCollections?: { paymentId: number; journalId: number; grossPoisha: number }[];
     unexpectedCod?: boolean;
+    codRefund?: {
+      amountPoisha: number; method: CodRefundMethod; reason: string;
+      bankAccountId: number | null; bankAccountName: string | null; bankReference: string | null;
+      approvedAt: string; approvedBy: number; claimedAt: string | null; claimedBy: number | null;
+      postedAt: string | null; journalId: number | null; journalEntryNo: string | null;
+    } | null;
   }[];
 }
 
@@ -120,6 +135,16 @@ export async function setSteadfastReversalApproval(id: number, approval: { appro
 
 export async function postSteadfastReversal(id: number) {
   const { data } = await axios.post<SslcommerzPayoutDetail>(`${payoutPath("steadfast")}/${id}/reversal/post`);
+  return data;
+}
+
+export async function getSteadfastRefundAccounts() {
+  const { data } = await axios.get<{ id: number; name: string }[]>(`${payoutPath("steadfast")}/refund-accounts`);
+  return data;
+}
+
+export async function changeSteadfastCodRefund(payoutId: number, lineId: number, { action, ...body }: CodRefundAction) {
+  const { data } = await axios.post<SslcommerzPayoutDetail>(`${payoutPath("steadfast")}/${payoutId}/lines/${lineId}/refund/${action}`, body);
   return data;
 }
 

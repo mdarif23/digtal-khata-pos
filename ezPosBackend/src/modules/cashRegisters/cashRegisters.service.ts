@@ -1371,7 +1371,7 @@ export async function recordCashRefundInTx(
   cashAmount: number,
   refundId: number,
   terminalId: number | null = null,
-  referenceType: "sale_refund" | "sale_delivery_fee_refund" = "sale_refund",
+  referenceType: "sale_refund" | "sale_delivery_fee_refund" | "steadfast_cod_refund" = "sale_refund",
 ): Promise<void> {
   if (cashAmount <= 0 || userId === null || locationId === null) return;
   const session = await findOpenSessionForAttribution(
@@ -1541,7 +1541,7 @@ export async function recordGiftCardReloadCashInTx(
  * location must never absorb this business's cash). Row-locks the session
  * so concurrent attributions serialize on the drawer.
  */
-async function findOpenSessionForAttribution(
+export async function findOpenSessionForAttribution(
   tx: Tx,
   businessId: number,
   userId: number,

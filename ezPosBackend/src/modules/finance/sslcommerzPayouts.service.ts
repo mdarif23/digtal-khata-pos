@@ -4,7 +4,7 @@ import { journalEntries } from "../../db/schema/journalEntries.js";
 import { paymentAccounts } from "../../db/schema/paymentAccounts.js";
 import {
   SSL_SETTLEMENT_EVENTS, sslcommerzPayoutDeposits, sslcommerzPayoutImports, sslcommerzPayouts, sslcommerzSettlementLines,
-  steadfastPayoutReversals, type PayoutImportKind, type PayoutProvider,
+  steadfastCodRefunds, steadfastPayoutReversals, type PayoutImportKind, type PayoutProvider,
 } from "../../db/schema/sslcommerzPayouts.js";
 import { recordAuditInTx, type Tx } from "../../services/audit.js";
 import { ensureOpenPeriodInTx, isLedgerActivatedInTx, lockPayoutReconciliation, postJournalEntry, requireSslcommerzClearingAccount, type DbOrTx } from "../../services/ledger.js";
@@ -291,6 +291,15 @@ export async function getPayout(businessId: number, payoutId: number, provider: 
       eq(journalEntries.sourceType, "steadfast_payout_reclassification"), eq(journalEntries.sourceId, payoutId))).limit(1) : [];
     const [reversal] = provider === "steadfast" && summary.completedAt !== null ? await tx.select().from(steadfastPayoutReversals)
       .where(and(eq(steadfastPayoutReversals.businessId, businessId), eq(steadfastPayoutReversals.payoutId, payoutId))) : [];
+    const refundLineIds = provider === "steadfast" ? lines.filter((line) => line.steadfastUnexpectedCod).map((line) => line.id) : [];
+    const codRefunds = refundLineIds.length ? await tx.select({
+      refund: steadfastCodRefunds, journalEntryNo: journalEntries.entryNo, bankAccountName: paymentAccounts.name,
+    }).from(steadfastCodRefunds)
+      .leftJoin(journalEntries, and(eq(journalEntries.id, steadfastCodRefunds.journalId), eq(journalEntries.businessId, steadfastCodRefunds.businessId)))
+      .leftJoin(paymentAccounts, and(eq(paymentAccounts.id, steadfastCodRefunds.bankAccountId), eq(paymentAccounts.businessId, steadfastCodRefunds.businessId)))
+      .where(and(eq(steadfastCodRefunds.businessId, businessId), inArray(steadfastCodRefunds.lineId, refundLineIds))) : [];
+    const refundsByLine = new Map(codRefunds.map(({ refund: { lineId, businessId: _businessId, ...refund }, journalEntryNo, bankAccountName }) =>
+      [lineId, { ...refund, journalEntryNo, bankAccountName }]));
     return {
       ...summary, journal, bankAccountName,
       ...(provider === "steadfast" && {
@@ -306,7 +315,7 @@ export async function getPayout(businessId: number, payoutId: number, provider: 
       })),
       lines: lines.map(({ id, kind, reference, relatedReference, grossPoisha, feePoisha, matchStatus, saleId, localPoisha, steadfastManualCollections, steadfastUnexpectedCod }) => ({
         id, kind, reference, relatedReference, grossPoisha, feePoisha, matchStatus, saleId, localPoisha,
-        ...(steadfastUnexpectedCod && { unexpectedCod: true }),
+        ...(steadfastUnexpectedCod && { unexpectedCod: true, codRefund: refundsByLine.get(id) ?? null }),
         ...(steadfastManualCollections && { manualCollections: steadfastManualCollections.map(({ paymentId, journalId, grossPoisha }) => ({
           paymentId, journalId, grossPoisha,
         })) }),

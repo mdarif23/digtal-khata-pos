@@ -3,12 +3,14 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { PayoutProvider } from "../../db/schema/sslcommerzPayouts.js";
 import { getBusinessId } from "../../middleware/business.js";
+import { resolveRequestLocation } from "../../middleware/location.js";
 import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, SETTLEMENT_HEADERS, STEADFAST_OFFSET_HEADERS, STEADFAST_PAYOUT_HEADERS } from "./sslcommerzSettlementCsv.js";
 import { nativeSettlementMapping, normalizeNativeSettlement, readNativeSettlement } from "./sslcommerzNativeSettlement.js";
 import { normalizeSteadfastPayout, steadfastNativeMapping, steadfastPayoutReference, suggestSteadfastPayoutMapping } from "./steadfastNativePayout.js";
 import { postSteadfastReversal, setSteadfastReversalApproval } from "./steadfastPayoutReversals.js";
+import { claimSteadfastCodRefund, postSteadfastCodRefund, releaseSteadfastCodRefund, setSteadfastCodRefundApproval } from "./steadfastCodRefunds.js";
 import {
   getPayout, importPayoutCsv, listPayoutBankAccounts, listPayouts,
   postPayout, rematchPayout, setPayoutApproval,
@@ -25,6 +27,60 @@ function positiveInt(value: unknown, max: number) {
   const parsed = z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.number().int().max(max)).safeParse(value);
   if (!parsed.success) throw new BadRequestError("Invalid payout ID or page.");
   return parsed.data;
+}
+
+const refundMethod = z.enum(["cash", "bank"]);
+const refundReason = z.string().trim().min(1).max(500);
+const refundApproval = z.union([
+  z.strictObject({ approved: z.literal(false) }),
+  z.strictObject({ approved: z.literal(true), method: z.literal("cash"), reason: refundReason }),
+  z.strictObject({ approved: z.literal(true), method: z.literal("bank"), reason: refundReason, bankAccountId: z.number().int().positive().max(2_147_483_647) }),
+]);
+const refundPayment = z.discriminatedUnion("method", [
+  z.strictObject({ method: z.literal("cash") }),
+  z.strictObject({ method: z.literal("bank"), bankReference: z.string().trim().min(1).max(120).regex(/^[A-Za-z0-9 ._/-]+$/) }),
+]);
+
+export async function changeCodRefund(req: Request, res: Response, action: "approval" | "claim" | "release" | "post") {
+  try {
+    const input = {
+      businessId: getBusinessId(req), actorUserId: req.user!.id,
+      payoutId: positiveInt(req.params.id, 2_147_483_647),
+      lineId: positiveInt(req.params.lineId, 2_147_483_647),
+    };
+    switch (action) {
+      case "approval": {
+        const parsed = refundApproval.safeParse(req.body);
+        if (!parsed.success) throw new BadRequestError("Choose a refund method and enter a reason.");
+        await setSteadfastCodRefundApproval(input, parsed.data.approved ? parsed.data : null);
+        break;
+      }
+      case "claim": {
+        const parsed = z.strictObject({ method: refundMethod }).safeParse(req.body);
+        if (!parsed.success) throw new BadRequestError("Choose the approved refund method.");
+        const location = parsed.data.method === "cash" ? await resolveRequestLocation(req) : undefined;
+        await claimSteadfastCodRefund(input, parsed.data.method, location?.locationId);
+        break;
+      }
+      case "release": {
+        if (!z.strictObject({ unpaid: z.literal(true) }).safeParse(req.body).success) {
+          throw new BadRequestError("Confirm that the customer has not been paid before releasing the claim.");
+        }
+        await releaseSteadfastCodRefund(input);
+        break;
+      }
+      case "post": {
+        const parsed = refundPayment.safeParse(req.body);
+        if (!parsed.success) throw new BadRequestError("Enter the refund method and, for bank transfers, the transfer reference.");
+        await postSteadfastCodRefund(input, parsed.data.method === "bank" ? parsed.data
+          : { method: "cash", staffLocationId: (await resolveRequestLocation(req)).locationId });
+        break;
+      }
+    }
+    return res.json(await getPayout(input.businessId, input.payoutId, "steadfast"));
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to update the customer COD refund.");
+  }
 }
 
 export async function setReversalApproval(req: Request, res: Response) {

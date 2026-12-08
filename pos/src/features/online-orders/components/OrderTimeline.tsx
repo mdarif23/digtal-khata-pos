@@ -27,6 +27,7 @@ const EVENT_LABELS: Record<string, string> = {
   courier_fee_reconciled: "Courier fee reconciled",
   courier_return_fee_reconciled: "Courier return fee reconciled",
   courier_unexpected_cod_held: "Unexpected COD held for refund",
+  courier_unexpected_cod_refunded: "Unexpected COD refunded to customer",
   courier_remittance_reversed: "Courier remittance reversed",
   cancelled: "Order cancelled",
   partially_returned: "Partially returned",

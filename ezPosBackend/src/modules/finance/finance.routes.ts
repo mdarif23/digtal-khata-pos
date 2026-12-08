@@ -28,6 +28,7 @@ const read = [requireAuth, requireBusinessContext()] as const;
 const write = [...read, requireFullAccess] as const;
 const reconcile = requirePermission("finance.reconcile.manage");
 const postPayoutJournal = requirePermission("finance.journal.post");
+router.get("/api/finance/steadfast-payouts/refund-accounts", ...read, reconcile, sslcommerzPayouts.postingAccounts);
 for (const provider of ["sslcommerz", "steadfast"] as const) {
   const path = `/api/finance/${provider}-payouts`;
   router.get(path, ...read, reconcile, (req, res) => sslcommerzPayouts.list(req, res, provider));
@@ -44,6 +45,11 @@ for (const provider of ["sslcommerz", "steadfast"] as const) {
 }
 router.post("/api/finance/steadfast-payouts/:id/reversal/approval", ...write, reconcile, sslcommerzPayouts.setReversalApproval);
 router.post("/api/finance/steadfast-payouts/:id/reversal/post", ...write, reconcile, requirePermission("finance.journal.reverse"), sslcommerzPayouts.postReversal);
+const codRefundPath = "/api/finance/steadfast-payouts/:id/lines/:lineId/refund";
+router.post(`${codRefundPath}/approval`, ...write, reconcile, (req, res) => sslcommerzPayouts.changeCodRefund(req, res, "approval"));
+for (const action of ["claim", "release", "post"] as const) {
+  router.post(`${codRefundPath}/${action}`, ...write, reconcile, postPayoutJournal, (req, res) => sslcommerzPayouts.changeCodRefund(req, res, action));
+}
 router.get("/api/finance/card-checkout-reviews", ...read, reconcile, cardReview.list);
 router.post("/api/finance/card-checkout-reviews/:checkoutId/retry", ...write, reconcile, cardReview.retry);
 router.post("/api/finance/card-checkout-reviews/:checkoutId/external-refund", ...write, reconcile, cardReview.recordRefund);

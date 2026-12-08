@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
+import type { DbLike } from "../../services/audit.js";
 import {
   posSettings,
   type ApprovalRequiredConfig,
@@ -262,8 +263,9 @@ export async function getAllowMultipleDrawerSessions(
 /** Phase 1 gate input: does this business demand an open drawer for cash sales? */
 export async function getRequireOpenDrawer(
   businessId: number,
+  tx: DbLike = db,
 ): Promise<boolean> {
-  const [row] = await db
+  const [row] = await tx
     .select({ requireOpenDrawer: posSettings.requireOpenDrawer })
     .from(posSettings)
     .where(eq(posSettings.businessId, businessId))

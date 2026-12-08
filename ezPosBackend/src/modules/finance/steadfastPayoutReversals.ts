@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, ne, or } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { journalEntries } from "../../db/schema/journalEntries.js";
 import { salePaymentIntents } from "../../db/schema/salePaymentIntents.js";
@@ -9,6 +9,7 @@ import { saleShipments } from "../../db/schema/saleShipments.js";
 import {
   sslcommerzPayouts as payouts, sslcommerzPayoutDeposits as bankMovements, sslcommerzSettlementLines as lines,
   steadfastPayoutReversals as reversals, type SteadfastReversalResult,
+  steadfastCodRefunds,
 } from "../../db/schema/sslcommerzPayouts.js";
 import { recordAuditInTx, type Tx } from "../../services/audit.js";
 import { ensureOpenPeriodInTx, lockPayoutReconciliation, reverseSteadfastJournalInTx } from "../../services/ledger.js";
@@ -34,6 +35,16 @@ async function loadReversal(tx: Tx, businessId: number, payoutId: number) {
 
 async function prepareReversal(tx: Tx, payout: Payout, entryDate: string) {
   const { id: payoutId, businessId } = payout;
+  const [refund] = await tx.select({ postedAt: steadfastCodRefunds.postedAt })
+    .from(steadfastCodRefunds).innerJoin(lines, and(eq(lines.businessId, steadfastCodRefunds.businessId),
+      eq(lines.id, steadfastCodRefunds.lineId)))
+    .where(and(eq(lines.businessId, businessId), eq(lines.payoutId, payoutId)))
+    .orderBy(sql`${steadfastCodRefunds.postedAt} DESC NULLS LAST`).limit(1);
+  if (refund) {
+    throw new ConflictError(refund.postedAt
+      ? "This payout includes COD already refunded to a customer."
+      : "Reopen the customer COD refund approval before reversing the payout.");
+  }
   if (payout.nonBankDisposition === "carry_forward") {
     const [dependent] = await tx.select({ reference: payouts.reference }).from(lines)
       .innerJoin(payouts, eq(payouts.id, lines.payoutId))

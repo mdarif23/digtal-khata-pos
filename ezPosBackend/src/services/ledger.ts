@@ -75,6 +75,7 @@ export const FINANCE_SOURCE_TYPES = [
   "steadfast_payout_deposit",
   "steadfast_payout_reclassification",
   "steadfast_remittance_reversal",
+  "steadfast_cod_refund",
   "gift_card_issue",
   "gift_card_reload",
   "purchase_receive",
@@ -712,6 +713,9 @@ async function reverseJournalInTx(tx: Tx, params: JournalReversalInput, workflow
   if (coordinated && !isSteadfastJournal) throw new ConflictError("This journal is outside the Steadfast remittance.");
   if ((!coordinated && isSteadfastJournal) || original.sourceType === "steadfast_remittance_reversal") {
     throw new ConflictError("Steadfast remittance journals are linked to order payments and cannot be reversed individually.");
+  }
+  if (original.sourceType === "steadfast_cod_refund") {
+    throw new ConflictError("The customer COD refund journal cannot be reversed independently.");
   }
   if ((workflow === "delivery_fee") !== (original.sourceType === "sale_delivery_fee_adjustment")) {
     throw new ConflictError("A delivery fee adjustment can only be reversed when voiding its sale.");

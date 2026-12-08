@@ -243,7 +243,7 @@ export function JournalPage() {
                           >
                             Lines
                           </Button>
-                          {entry.status === "posted" && entry.sourceType !== "sale_delivery_fee_adjustment" && (
+                          {entry.status === "posted" && entry.sourceType !== "sale_delivery_fee_adjustment" && entry.sourceType !== "steadfast_cod_refund" && (
                             <Button
                               variant="outline"
                               size="sm"

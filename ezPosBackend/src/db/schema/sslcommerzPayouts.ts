@@ -160,3 +160,34 @@ export const sslcommerzSettlementLines = pgTable("sslcommerz_settlement_lines", 
   foreignKey({ columns: [t.payoutId, t.businessId], foreignColumns: [sslcommerzPayouts.id, sslcommerzPayouts.businessId] }),
   foreignKey({ columns: [t.saleId, t.businessId], foreignColumns: [sales.id, sales.businessId] }),
 ]);
+
+export const steadfastCodRefunds = pgTable("steadfast_cod_refunds", {
+  lineId: integer("line_id").primaryKey(),
+  businessId: integer("business_id").notNull(),
+  amountPoisha: bigint("amount_poisha", { mode: "number" }).notNull(),
+  method: varchar({ length: 10 }).$type<"cash" | "bank">().notNull(),
+  bankAccountId: integer("bank_account_id"),
+  reason: text().notNull(),
+  approvedBy: integer("approved_by").notNull().references(() => users.id),
+  approvedAt: timestamp("approved_at", { withTimezone: true }).notNull().defaultNow(),
+  claimedBy: integer("claimed_by").references(() => users.id),
+  claimedAt: timestamp("claimed_at", { withTimezone: true }),
+  postedAt: timestamp("posted_at", { withTimezone: true }),
+  journalId: integer("journal_id"),
+  bankReference: varchar("bank_reference", { length: 120 }),
+}, (t) => [
+  foreignKey({ columns: [t.lineId, t.businessId], foreignColumns: [sslcommerzSettlementLines.id, sslcommerzSettlementLines.businessId], name: "steadfast_cod_refund_line_fk" }),
+  foreignKey({ columns: [t.bankAccountId, t.businessId], foreignColumns: [paymentAccounts.id, paymentAccounts.businessId], name: "steadfast_cod_refund_account_fk" }),
+  foreignKey({ columns: [t.journalId, t.businessId], foreignColumns: [journalEntries.id, journalEntries.businessId], name: "steadfast_cod_refund_journal_fk" }),
+  unique("steadfast_cod_refund_bank_reference_uq").on(t.businessId, t.bankAccountId, t.bankReference),
+  check("steadfast_cod_refunds_amount_poisha_check", sql`${t.amountPoisha} > 0`),
+  check("steadfast_cod_refund_method_check", sql`
+    (${t.method} = 'cash' AND ${t.bankAccountId} IS NULL AND ${t.bankReference} IS NULL)
+    OR (${t.method} = 'bank' AND ${t.bankAccountId} IS NOT NULL AND (${t.postedAt} IS NULL OR ${t.bankReference} IS NOT NULL))
+  `),
+  check("steadfast_cod_refund_claim_check", sql`(${t.claimedBy} IS NULL) = (${t.claimedAt} IS NULL)`),
+  check("steadfast_cod_refund_post_check", sql`
+    (${t.postedAt} IS NULL AND ${t.journalId} IS NULL AND ${t.bankReference} IS NULL)
+    OR (${t.postedAt} IS NOT NULL AND ${t.journalId} IS NOT NULL AND ${t.claimedBy} IS NOT NULL)
+  `),
+]);

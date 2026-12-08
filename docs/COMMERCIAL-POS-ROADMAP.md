@@ -127,6 +127,10 @@ Apply migration `0124_steadfast_returned_payouts`. For an inspected return with 
 
 Upload separately reported return charges in the optional `return_fee_bdt` CSV column. Keep that amount out of `fee_bdt`. In a native merchant export, map **Return fee** separately. A mapped total-fee column includes the return fee, while mapped delivery, COD, and other fee components exclude it. One separately reported return fee can match each confirmed returned consignment, including after the original payout. Posting expenses the fee as courier cost and records it separately on the shipment. Coordinated reversal restores the affected cost and reverses any customer liability from the payout.
 
+Apply migration `0125_steadfast_cod_refunds`. In a posted **Steadfast payout**, open **Customer COD refunds** and approve the full unexpected COD amount for cash or a transfer from a selected BDT bank account. Staff with journal posting access select **Start refund** to claim the payment. Hand over the cash at the order's location or send the bank transfer from the approved account, then select **Record refund payment**. Enter the transfer reference for bank refunds. Cash uses the active drawer when available and requires one if the business enables that policy.
+
+Recording the payment debits **Steadfast Customer Refunds Payable** and credits cash or the approved bank account. The payout shows the outstanding amount, refund status, and posted journal. Finance logs the approval, claim, any release or reopened approval, and the payment. The order timeline records the completed refund. Only the staff member who claimed the refund can record it or release the unpaid claim. Release a claim only before paying the customer. A recorded refund blocks reversal of its payout, and an unclaimed approval must be reopened before a payout reversal can proceed.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |
