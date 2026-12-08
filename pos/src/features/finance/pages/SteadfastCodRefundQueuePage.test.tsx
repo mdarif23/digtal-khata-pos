@@ -153,24 +153,36 @@ it("posts selected bank refunds and retries only the failed row", async () => {
   }
 });
 
-it("requires confirmation before importing bank transfers and displays each result", async () => {
+it("previews bank confirmation rows and posts only matches after confirmation", async () => {
   const originalSession = useSessionStore.getState();
   useSessionStore.setState({ businessId: 9, user: { id: 4 }, permissions: ["finance.reconcile.manage", "finance.journal.post"] });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const csv = "payout_id,line_id,refund_id,consignment_id,bank_account_id,amount_bdt,bank_reference\n40,18,98,9018,7,12.34,REF-18";
+  const csv = [
+    "payout_id,line_id,refund_id,consignment_id,bank_account_id,amount_bdt,bank_reference",
+    "40,18,98,9018,7,12.34,REF-18", "40,19,99,9019,7,15.00,REF-19", "40,20,100,9020,7,15.00,REF-20",
+  ].join("\n");
   const file = new File([csv], "confirmations.csv", { type: "text/csv" });
   Object.defineProperty(file, "text", { value: async () => csv });
   const calls = vi.fn();
+  const previews = vi.fn();
   server.use(
     http.get("*/api/finance/steadfast-cod-refunds", () => HttpResponse.json({
       rows: [], page: 1, asOfDate: "2026-12-08", hasNext: false, count: 0, payablePoisha: 0,
     })),
+    http.post("*/api/finance/steadfast-cod-refunds/bulk/bank-confirmations/preview", async ({ request }) => {
+      previews(await request.json());
+      return HttpResponse.json({ hasFileDuplicates: false, results: [
+        { row: 2, consignment: "9018", bankReference: "REF-18", amountPoisha: 1234, status: "matched" },
+        { row: 3, consignment: "9019", bankReference: "REF-19", amountPoisha: 1500, status: "mismatch",
+          message: "The CSV amount differs from the approved refund." },
+        { row: 4, consignment: "9020", bankReference: "REF-20", amountPoisha: 1500, status: "already_posted",
+          message: "This transfer is already posted for this refund." },
+      ] });
+    }),
     http.post("*/api/finance/steadfast-cod-refunds/bulk/bank-confirmations", async ({ request }) => {
       calls(await request.json());
       return HttpResponse.json({ results: [
         { row: 2, payoutId: 40, lineId: 18, consignment: "9018", bankReference: "REF-18", success: true },
-        { row: 3, payoutId: 40, lineId: 19, consignment: "9019", bankReference: "REF-19", success: false,
-          message: "The CSV consignment, bank account, or amount differs from the approved refund." },
       ] });
     }),
   );
@@ -182,15 +194,21 @@ it("requires confirmation before importing bank transfers and displays each resu
     await user.click(await screen.findByRole("option", { name: "Completed, awaiting payment" }));
     await user.click(screen.getByRole("button", { name: "Import bank confirmations" }));
     const dialog = within(await screen.findByRole("dialog", { name: "Import bank confirmations" }));
-    const submit = dialog.getByRole("button", { name: "Import and post refunds" });
     await user.upload(dialog.getByLabelText("Bank confirmation CSV"), file);
+    expect(dialog.queryByRole("button", { name: /Post matched refunds/ })).not.toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "Preview CSV" }));
+    expect(await dialog.findByText("1 matched · 2 skipped")).toBeVisible();
+    expect(dialog.getByText("Record 3 · Consignment 9019")).toBeVisible();
+    expect(dialog.getByText(/differs from the approved refund/)).toBeVisible();
+    expect(dialog.getByText("Already posted", { exact: true })).toBeVisible();
+    expect(previews).toHaveBeenCalledExactlyOnceWith({ csv });
+    expect(calls).not.toHaveBeenCalled();
+    const submit = dialog.getByRole("button", { name: "Post matched refunds (1)" });
     expect(submit).toBeDisabled();
     await user.click(dialog.getByRole("checkbox", { name: "I confirm these bank transfers were sent." }));
     await user.click(submit);
-    expect(await dialog.findByText("1 recorded or already posted · 1 need review")).toBeVisible();
-    expect(dialog.getByText("Record 3 · Consignment 9019")).toBeVisible();
-    expect(dialog.getByText(/differs from the approved refund/)).toBeVisible();
-    expect(calls).toHaveBeenCalledExactlyOnceWith({ csv, fundsPaid: true });
+    expect(await dialog.findByText("1 recorded or already posted · 0 need review")).toBeVisible();
+    expect(calls).toHaveBeenCalledExactlyOnceWith({ csv, records: [2], fundsPaid: true });
   } finally {
     cleanup();
     client.clear();

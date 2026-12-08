@@ -73,10 +73,7 @@ function poisha(value: string, name: string, row: number) {
 }
 
 export function parseSteadfastRefundConfirmations(csv: string) {
-  const lines = new Set<number>();
-  const attempts = new Set<number>();
-  const referenceKeys = new Set<string>();
-  return readRows(csv, STEADFAST_REFUND_CONFIRMATION_HEADERS, MAX_SETTLEMENT_CSV_CHARS, [], 25).map(({ row, fields }) => {
+  const records = readRows(csv, STEADFAST_REFUND_CONFIRMATION_HEADERS, MAX_SETTLEMENT_CSV_CHARS, [], 25).map(({ row, fields }) => {
     const id = (name: "payout_id" | "line_id" | "refund_id" | "bank_account_id") => {
       const value = fields[name];
       if (!/^[1-9]\d{0,9}$/.test(value) || Number(value) > 2_147_483_647) {
@@ -95,15 +92,21 @@ export function parseSteadfastRefundConfirmations(csv: string) {
     const parsedReference = bankTransferReference.safeParse(fields.bank_reference);
     if (!parsedReference.success) throw new BadRequestError(`CSV record ${row} has an invalid bank transfer reference.`);
     const bankReference = normalizeBankTransferReference(parsedReference.data);
-    const referenceKey = `${bankAccountId}:${bankReference}`;
-    if (lines.has(lineId) || attempts.has(refundId)) throw new BadRequestError(`CSV record ${row} repeats a refund.`);
-    if (referenceKeys.has(referenceKey)) throw new BadRequestError(`CSV record ${row} repeats a transfer reference for the same bank account.`);
-    lines.add(lineId);
-    attempts.add(refundId);
-    referenceKeys.add(referenceKey);
     return { row, payoutId, lineId, refundId, consignment, bankAccountId, amountPoisha, bankReference };
   });
+  // Files are limited to 25 records. Flag every occurrence of a duplicate for review.
+  return records.map((record) => {
+    const others = records.filter(({ row }) => row !== record.row);
+    const duplicate = others.some(({ lineId, refundId }) => lineId === record.lineId || refundId === record.refundId)
+      ? "This refund appears more than once in the CSV."
+      : others.some(({ bankAccountId, bankReference }) => bankAccountId === record.bankAccountId && bankReference === record.bankReference)
+        ? "This transfer reference appears more than once for the same bank account in the CSV."
+        : null;
+    return { ...record, duplicate };
+  });
 }
+
+export type RefundConfirmationRecord = ReturnType<typeof parseSteadfastRefundConfirmations>[number];
 
 export function parseSettlementCsv(csv: string, maxChars?: number): SettlementEntry[] {
   const seen = new Set<string>();

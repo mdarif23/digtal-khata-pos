@@ -40,6 +40,9 @@ export type BulkCodRefundRequest =
   | { action: "post"; fundsPaid: true; items: (BatchAttempt & ({ method: "cash" } | { method: "bank"; bankReference: string }))[] };
 export type BulkCodRefundResult = BatchLine & ({ success: true } | { success: false; message: string });
 export type RefundConfirmationResult = BulkCodRefundResult & { row: number; consignment: string; bankReference: string };
+export type RefundConfirmationPreviewRow = {
+  row: number; consignment: string; bankReference: string; amountPoisha: number;
+} & ({ status: "matched" } | { status: "mismatch" | "duplicate" | "already_posted"; message: string });
 
 export async function changeSteadfastCodRefundBatch({ action, ...request }: BulkCodRefundRequest) {
   const { data } = await axios.post<{ results: BulkCodRefundResult[] }>(`${steadfastCodRefundQueuePath}/bulk/${action}`, request);
@@ -259,9 +262,19 @@ async function readPayoutCsv(file: File) {
   return file.text();
 }
 
-export async function importSteadfastRefundConfirmations(file: File) {
+const refundConfirmationPath = `${steadfastCodRefundQueuePath}/bulk/bank-confirmations`;
+
+export async function previewSteadfastRefundConfirmations(file: File) {
+  const csv = await readPayoutCsv(file);
+  const { data } = await axios.post<{ results: RefundConfirmationPreviewRow[]; hasFileDuplicates: boolean }>(
+    `${refundConfirmationPath}/preview`, { csv },
+  );
+  return { ...data, csv };
+}
+
+export async function importSteadfastRefundConfirmations({ csv, records }: { csv: string; records: number[] }) {
   const { data } = await axios.post<{ results: RefundConfirmationResult[] }>(
-    `${steadfastCodRefundQueuePath}/bulk/bank-confirmations`, { csv: await readPayoutCsv(file), fundsPaid: true },
+    refundConfirmationPath, { csv, records, fundsPaid: true },
   );
   return data.results;
 }

@@ -17,7 +17,7 @@ import { recordOrderEventInTx } from "../commerce/orderTimeline.service.js";
 import { getRequireOpenDrawer } from "../posSettings/posSettings.service.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
 import { getPayoutPostingAccounts } from "./sslcommerzPayoutLedger.js";
-import { normalizeBankTransferReference } from "./sslcommerzSettlementCsv.js";
+import { normalizeBankTransferReference, type RefundConfirmationRecord } from "./sslcommerzSettlementCsv.js";
 import { clearSettledSteadfastRefundReminderInTx, createDueSteadfastRefundRemindersInTx } from "./steadfastCodRefundReminders.js";
 
 type RefundScope = { businessId: number; payoutId: number; lineId: number; actorUserId: number; completedFollowUpOnly?: boolean };
@@ -26,9 +26,9 @@ type Method = typeof refunds.$inferSelect.method;
 type ReversalApproval = { entryDate: string; reason: string; amountPoisha: number; recoveryReference: string };
 export type CodRefundApproval = { reason: string } & ({ method: "cash" } | { method: "bank"; bankAccountId: number });
 
-async function loadRefundInTx(tx: Tx, input: RefundScope & { refundId?: number }) {
+async function loadRefundInTx(tx: Tx, input: RefundScope & { refundId?: number }, preview = false) {
   const { businessId, payoutId, lineId } = input;
-  await lockPayoutReconciliation(tx, businessId);
+  if (!preview) await lockPayoutReconciliation(tx, businessId);
   const [line] = await tx.select({
     saleId: sales.id, locationId: sales.locationId, grossPoisha: lines.grossPoisha,
     matchKey: lines.matchKey, consignment: lines.reference,
@@ -155,41 +155,87 @@ export async function releaseSteadfastCodRefund(input: RefundAttempt) {
   });
 }
 
-export async function postSteadfastCodRefund(
-  input: RefundAttempt,
-  payment: { method: "cash"; staffLocationId: number } | {
-    method: "bank"; bankReference: string;
-    confirmation?: { consignment: string; bankAccountId: number; amountPoisha: number };
-  },
+type BankRefundPayment = {
+  method: "bank"; bankReference: string;
+  confirmation?: Pick<RefundConfirmationRecord, "consignment" | "bankAccountId" | "amountPoisha">;
+};
+
+function requireClaimedRefund(refund: typeof refunds.$inferSelect | undefined, actorUserId: number, method: Method) {
+  if (!refund || refund.method !== method || refund.claimedBy !== actorUserId) {
+    throw new ConflictError("Start the approved refund before recording the payment.");
+  }
+  if (refund.postedAt && refund.reversalPostedAt) {
+    throw new ConflictError("This refund attempt was reversed. Start the newly approved refund.");
+  }
+  return refund;
+}
+
+async function checkBankRefundPayment(
+  tx: Tx, businessId: number, refund: typeof refunds.$inferSelect, consignment: string, payment: BankRefundPayment,
 ) {
-  const saleId = await db.transaction(async (tx) => {
-    const { line, refund } = await loadRefundInTx(tx, input);
-    if (!refund || refund.method !== payment.method || refund.claimedBy !== input.actorUserId) {
-      throw new ConflictError("Start the approved refund before recording the payment.");
-    }
-    if (payment.method === "bank" && payment.confirmation) {
-      const { consignment, amountPoisha, bankAccountId } = payment.confirmation;
-      if (consignment !== line.consignment || bankAccountId !== refund.bankAccountId || amountPoisha !== refund.amountPoisha) {
-        throw new ConflictError("The CSV consignment, bank account, or amount differs from the approved refund.");
+  if (payment.confirmation) {
+    if (payment.confirmation.consignment !== consignment) throw new ConflictError("The CSV consignment differs from the approved refund.");
+    if (payment.confirmation.bankAccountId !== refund.bankAccountId) throw new ConflictError("The CSV bank account differs from the approved refund.");
+    if (payment.confirmation.amountPoisha !== refund.amountPoisha) throw new ConflictError("The CSV amount differs from the approved refund.");
+  }
+  const bankReference = normalizeBankTransferReference(payment.bankReference);
+  if (refund.postedAt) {
+    return refund.bankReference === bankReference
+      ? { status: "already_posted" as const, message: "This transfer is already posted for this refund." }
+      : { status: "duplicate" as const, message: "This customer refund was already recorded with a different reference." };
+  }
+  if (!bankReference) throw new BadRequestError("Enter the bank transfer reference.");
+  const account = refund.bankAccountId!;
+  const accountId = await activeBankAccount(tx, businessId, account);
+  const [duplicate] = await tx.select({ id: refunds.id }).from(refunds).where(and(
+    eq(refunds.businessId, businessId), eq(refunds.bankAccountId, account), eq(refunds.bankReference, bankReference),
+  )).limit(1);
+  if (duplicate) return { status: "duplicate" as const, message: "This bank transfer is already recorded as a COD refund." };
+  return { status: "matched" as const, accountId, bankReference };
+}
+
+export async function previewSteadfastRefundConfirmations(
+  scope: Pick<RefundScope, "businessId" | "actorUserId">, records: RefundConfirmationRecord[],
+) {
+  return db.transaction(async (tx) => {
+    const results = [];
+    for (const { duplicate, ...record } of records) {
+      if (duplicate) {
+        results.push({ ...record, status: "duplicate" as const, message: duplicate });
+        continue;
+      }
+      try {
+        const { line, refund } = await loadRefundInTx(tx, { ...scope, ...record, completedFollowUpOnly: true }, true);
+        const claimed = requireClaimedRefund(refund, scope.actorUserId, "bank");
+        const result = await checkBankRefundPayment(tx, scope.businessId, claimed, line.consignment, {
+          method: "bank", bankReference: record.bankReference, confirmation: record,
+        });
+        results.push(result.status === "matched" ? { ...record, status: result.status }
+          : { ...record, status: result.status, message: result.message });
+      } catch (error) {
+        if (!(error instanceof BadRequestError || error instanceof ConflictError || error instanceof NotFoundError)) throw error;
+        results.push({ ...record, status: "mismatch" as const, message: error.message });
       }
     }
-    const bankReference = payment.method === "bank" ? normalizeBankTransferReference(payment.bankReference) : null;
-    if (refund.postedAt) {
-      if (refund.reversalPostedAt) throw new ConflictError("This refund attempt was reversed. Start the newly approved refund.");
-      if (refund.bankReference === bankReference) return null;
-      throw new ConflictError("This customer refund was already recorded with a different reference.");
-    }
+    return results;
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
+}
+
+export async function postSteadfastCodRefund(input: RefundAttempt, payment: { method: "cash"; staffLocationId: number } | BankRefundPayment) {
+  const saleId = await db.transaction(async (tx) => {
+    const loaded = await loadRefundInTx(tx, input);
+    const { line } = loaded;
+    const refund = requireClaimedRefund(loaded.refund, input.actorUserId, payment.method);
     const amount = refund.amountPoisha / 100;
     let accountId: number;
+    let bankReference: string | null = null;
     if (payment.method === "bank") {
-      if (!bankReference) throw new BadRequestError("Enter the bank transfer reference.");
-      const account = refund.bankAccountId!;
-      accountId = await activeBankAccount(tx, input.businessId, account);
-      const [duplicate] = await tx.select({ id: refunds.lineId }).from(refunds).where(and(
-        eq(refunds.businessId, input.businessId), eq(refunds.bankAccountId, account), eq(refunds.bankReference, bankReference),
-      )).limit(1);
-      if (duplicate) throw new ConflictError("This bank transfer is already recorded as a COD refund.");
+      const bank = await checkBankRefundPayment(tx, input.businessId, refund, line.consignment, payment);
+      if (bank.status === "already_posted") return null;
+      if (bank.status === "duplicate") throw new ConflictError(bank.message);
+      ({ accountId, bankReference } = bank);
     } else {
+      if (refund.postedAt) return null;
       ({ accountId } = await resolveCashRefund(tx, input, line.locationId, payment.staffLocationId));
       await recordCashRefundInTx(tx, input.businessId, input.actorUserId, line.locationId, amount, refund.id, null, "steadfast_cod_refund");
     }

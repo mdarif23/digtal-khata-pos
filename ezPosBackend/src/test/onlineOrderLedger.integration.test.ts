@@ -1179,14 +1179,25 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const confirmationHeader = "payout_id,line_id,refund_id,consignment_id,bank_account_id,amount_bdt,bank_reference";
     const csvRecord = (reference: string, amount = "12.34", accountId = bankAccountId, shipment = consignment) =>
       `${replacementId},${replacementLine.id},${partialReplacementAttempt.id},${shipment},${accountId},${amount},${reference}`;
-    const bankConfirmation = (records: string[], fundsPaid = true, actor = owner) => bulkRefund("bank-confirmations", {
-      csv: "\uFEFF" + [confirmationHeader, ...records].join("\r\n"), fundsPaid,
+    const confirmationCsv = (records: string[]) => "\uFEFF" + [confirmationHeader, ...records].join("\r\n");
+    const bankConfirmation = (records: string[], fundsPaid = true, actor = owner, selection?: number[]) => bulkRefund("bank-confirmations", {
+      csv: confirmationCsv(records), fundsPaid, ...(selection && { records: selection }),
+    }, actor);
+    const previewConfirmation = (records: string[], actor = owner) => bulkRefund("bank-confirmations/preview", {
+      csv: confirmationCsv(records),
     }, actor);
     const confirmedRecord = csvRecord('"replacement-portion-9041"');
+    assert.equal((await previewConfirmation([confirmedRecord], staffCtx)).status, 403);
     assert.equal((await bankConfirmation([confirmedRecord], true, staffCtx)).status, 403);
     assert.equal((await bankConfirmation([confirmedRecord], false)).status, 400);
     assert.equal((await bankConfirmation([confirmedRecord, confirmedRecord])).status, 400);
     const invalidRecord = `${payoutId},${heldLine.id},${bankRefundId},${consignment},${bankAccountId},80.00`;
+    for (const repeated of [confirmedRecord, `${invalidRecord},REPLACEMENT-PORTION-9041`]) {
+      const duplicates = await previewConfirmation([confirmedRecord, repeated]);
+      assert.equal(duplicates.status, 200, JSON.stringify(duplicates.body));
+      assert.equal(duplicates.body.hasFileDuplicates, true);
+      assert.deepEqual(duplicates.body.results.map(({ status }: { status: string }) => status), ["duplicate", "duplicate"]);
+    }
     assert.equal((await bankConfirmation([confirmedRecord, `${invalidRecord},REPLACEMENT-PORTION-9041`])).status, 400);
     assert.equal((await bankConfirmation([confirmedRecord, "broken,row"])).status, 400);
     for (const mismatched of [
@@ -1197,16 +1208,39 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
       assert.equal(failure.status, 200, JSON.stringify(failure.body));
       assert.equal(failure.body.results[0].success, false);
     }
-    assert.equal((await get(replacementId)).lines[0].codRefund.postedAt, null);
     const confirmationRows = [confirmedRecord, `${invalidRecord},INELIGIBLE-9041`];
-    const [queuePost, repeatedPost] = await Promise.all([bankConfirmation(confirmationRows), bankConfirmation(confirmationRows)]);
+    const preview = await previewConfirmation(confirmationRows);
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
+    assert.equal(preview.body.hasFileDuplicates, false);
+    assert.deepEqual(preview.body.results.map(({ row, status }: { row: number; status: string }) => [row, status]), [[2, "matched"], [3, "mismatch"]]);
+    assert.equal(preview.body.results[0].amountPoisha, 1_234);
+    const mismatch = await previewConfirmation([csvRecord("NEW-REF", "12.35")]);
+    assert.equal(mismatch.body.results[0].status, "mismatch");
+    assert.match(mismatch.body.results[0].message, /amount/);
+    const existingTransfer = await previewConfirmation([csvRecord("retry-9041")]);
+    assert.equal(existingTransfer.body.results[0].status, "duplicate");
+    assert.equal(existingTransfer.body.hasFileDuplicates, false);
+    const afterPreview = (await get(replacementId)).lines[0].codRefund;
+    assert.equal(afterPreview.postedAt, null);
+    assert.equal(afterPreview.journalId, null);
+    assert.equal(await payableBalance(), 12.34);
+    assert.equal((await bankConfirmation(confirmationRows, true, owner, [2, 2])).status, 400);
+    assert.equal((await bankConfirmation(confirmationRows, true, owner, [2, 5])).status, 400);
+    assert.equal((await refund("release", { refundId: partialReplacementAttempt.id, unpaid: true })).status, 200);
+    const stalePreview = await bankConfirmation(confirmationRows, true, owner, [2]);
+    assert.equal(stalePreview.body.results[0].success, false);
+    assert.equal((await bulkRefund("claim", claimBatch)).body.results[0].success, true);
+    const postPreviewSelection = () => bankConfirmation(confirmationRows, true, owner, [2]);
+    const [queuePost, repeatedPost] = await Promise.all([postPreviewSelection(), postPreviewSelection()]);
     for (const result of [queuePost, repeatedPost]) {
       assert.equal(result.status, 200, JSON.stringify(result.body));
       assert.deepEqual(result.body.results.map(({ row, success }: { row: number; success: boolean }) => [row, success]), [
-        [2, true], [3, false],
+        [2, true],
       ]);
       assert.equal(result.body.results[0].bankReference, "REPLACEMENT-PORTION-9041");
     }
+    const replayPreview = await previewConfirmation(confirmationRows);
+    assert.equal(replayPreview.body.results[0].status, "already_posted");
     assert.equal((await bulkRefund("post", postBatch)).body.results[0].success, true);
     assert.ok((await get(replacementId)).lines[0].codRefund.journalId);
     const { rows: [completedPaymentAudit] } = await pg!.query(

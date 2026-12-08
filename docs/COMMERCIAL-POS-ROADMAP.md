@@ -155,6 +155,8 @@ Finance can also select up to 25 eligible refunds on the current page and approv
 
 Use **Import bank confirmations** in **Completed, awaiting payment** to record up to 25 bank transfers per CSV. Download the template with bank refunds you claimed on the current page. Keep the payout, line, refund, consignment, and bank account IDs. Fill in the actual BDT transfer amount and bank reference from the bank confirmation, remove unpaid transfers, and confirm the funds were sent before importing. The full file is checked for format errors and repeated refunds or transfer references for the same bank account before any payment is posted. Each record then goes through the existing posting checks, including ownership of the claim and an exact match to the approved amount and bank account. The import reports each result, records CSV posting in the refund audit trail, and allows the same file to be retried without posting successful transfers twice.
 
+Select **Preview CSV** to review matched refunds, mismatches, duplicate references, and already-posted transfers without changing the ledger. Correct repeated refunds or repeated references within the CSV and preview it again. Confirm the transfers were sent to post the matched rows. Mismatches and previously posted transfers are skipped. Posting rechecks the selected records against the current refund state and records successful payments in the existing audit trail.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |

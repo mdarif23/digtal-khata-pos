@@ -21,7 +21,7 @@ import {
   completeAssignedSteadfastRefundFollowUp, getSteadfastRefundFollowUp, listSteadfastRefundStaff, updateSteadfastRefundFollowUp,
 } from "./steadfastCodRefundFollowUps.js";
 import {
-  claimSteadfastCodRefund, postSteadfastCodRefund, postSteadfastCodRefundReversal, releaseSteadfastCodRefund,
+  claimSteadfastCodRefund, postSteadfastCodRefund, postSteadfastCodRefundReversal, previewSteadfastRefundConfirmations, releaseSteadfastCodRefund,
   setSteadfastCodRefundApproval, setSteadfastCodRefundReversalApproval,
 } from "./steadfastCodRefunds.js";
 import {
@@ -124,19 +124,43 @@ export async function changeCodRefundBatch(req: Request, res: Response, action: 
   }
 }
 
-const refundConfirmationFile = z.strictObject({
+const refundConfirmationPreview = z.strictObject({ csv: z.string().min(1).max(MAX_SETTLEMENT_CSV_CHARS) });
+const refundConfirmationFile = refundConfirmationPreview.extend({
   fundsPaid: z.literal(true),
-  csv: z.string().min(1).max(MAX_SETTLEMENT_CSV_CHARS),
+  records: z.array(z.number().int().min(2).max(MAX_SETTLEMENT_CSV_CHARS + 1)).min(1).max(25).optional(),
 });
+
+export async function previewCodRefundConfirmations(req: Request, res: Response) {
+  try {
+    const parsed = refundConfirmationPreview.safeParse(req.body);
+    if (!parsed.success) throw new BadRequestError("Select a CSV of at most 60 KB.");
+    const rows = parseSteadfastRefundConfirmations(parsed.data.csv);
+    const results = await previewSteadfastRefundConfirmations(
+      { businessId: getBusinessId(req), actorUserId: req.user!.id }, rows,
+    );
+    return res.json({ results, hasFileDuplicates: rows.some(({ duplicate }) => duplicate !== null) });
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to preview the Steadfast COD refund confirmations.");
+  }
+}
 
 export async function importCodRefundConfirmations(req: Request, res: Response) {
   try {
     const parsed = refundConfirmationFile.safeParse(req.body);
     if (!parsed.success) throw new BadRequestError("Select a CSV of at most 60 KB and confirm the bank transfers were sent.");
-    const rows = parseSteadfastRefundConfirmations(parsed.data.csv);
+    let rows = parseSteadfastRefundConfirmations(parsed.data.csv);
+    const repeated = rows.find(({ duplicate }) => duplicate !== null);
+    if (repeated) throw new BadRequestError(`CSV record ${repeated.row}: ${repeated.duplicate}`);
+    if (parsed.data.records) {
+      const requested = new Set(parsed.data.records);
+      rows = rows.filter(({ row }) => requested.has(row));
+      if (rows.length !== parsed.data.records.length) throw new BadRequestError("The selected records do not match the CSV. Preview the file again.");
+    }
     const scope = { businessId: getBusinessId(req), actorUserId: req.user!.id, completedFollowUpOnly: true };
-    const results = await processRefundBatch(rows, ({ row: _row, payoutId, lineId, refundId, bankReference, ...confirmation }) =>
-      postSteadfastCodRefund({ ...scope, payoutId, lineId, refundId }, { method: "bank", bankReference, confirmation }));
+    const results = await processRefundBatch(rows, ({ payoutId, lineId, refundId, bankReference, consignment, amountPoisha, bankAccountId }) =>
+      postSteadfastCodRefund({ ...scope, payoutId, lineId, refundId }, {
+        method: "bank", bankReference, confirmation: { consignment, amountPoisha, bankAccountId },
+      }));
     return res.json({ results: results.map((result, index) => ({
       ...result, row: rows[index]!.row, consignment: rows[index]!.consignment, bankReference: rows[index]!.bankReference,
     })) });
