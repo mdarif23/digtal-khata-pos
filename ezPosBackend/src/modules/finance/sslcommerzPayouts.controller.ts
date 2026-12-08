@@ -211,28 +211,58 @@ export async function listCodRefundStaff(req: Request, res: Response) {
 }
 
 export async function getCodRefundFollowUp(req: Request, res: Response) {
+  return sendCodRefundFollowUp(req, res);
+}
+
+export async function getMyCodRefundFollowUp(req: Request, res: Response) {
+  return sendCodRefundFollowUp(req, res, req.user!.id);
+}
+
+async function sendCodRefundFollowUp(req: Request, res: Response, assignedToUserId?: number) {
   try {
     const lineId = positiveInt(req.params.lineId, 2_147_483_647);
     const beforeNoteId = req.query.beforeNoteId === undefined ? undefined : positiveInt(req.query.beforeNoteId, 2_147_483_647);
-    return res.json(await getSteadfastRefundFollowUp(getBusinessId(req), lineId, beforeNoteId));
+    const detail = await getSteadfastRefundFollowUp(getBusinessId(req), lineId, beforeNoteId, assignedToUserId);
+    if (assignedToUserId !== undefined) res.setHeader("Cache-Control", "private, no-store");
+    return res.json(detail);
   } catch (error) {
     return sendSafeError(res, error, "Unable to load this refund follow-up.");
   }
 }
 
+const followUpFields = {
+  version: z.number().int().min(0).max(2_147_483_647),
+  note: z.string().trim().min(1).max(2000).optional(),
+};
+
 export async function updateCodRefundFollowUp(req: Request, res: Response) {
   try {
     const parsed = z.strictObject({
-      version: z.number().int().min(0).max(2_147_483_647),
+      ...followUpFields,
       assigneeUserId: refundId.nullable(),
       nextFollowUpDate: z.iso.date().nullable(),
-      note: z.string().trim().min(1).max(2000).optional(),
     }).safeParse(req.body);
     if (!parsed.success) throw new BadRequestError("Enter a valid assignee, follow-up date, and note of at most 2,000 characters.");
     const businessId = getBusinessId(req);
     const lineId = positiveInt(req.params.lineId, 2_147_483_647);
-    await updateSteadfastRefundFollowUp(businessId, lineId, req.user!.id, parsed.data);
-    return res.json(await getSteadfastRefundFollowUp(businessId, lineId));
+    return res.json(await updateSteadfastRefundFollowUp(businessId, lineId, req.user!.id, { scope: "finance", ...parsed.data }));
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to save this refund follow-up.");
+  }
+}
+
+export async function updateMyCodRefundFollowUp(req: Request, res: Response) {
+  try {
+    const parsed = z.strictObject({
+      ...followUpFields,
+      nextFollowUpDate: z.iso.date().optional(),
+    }).refine(({ note, nextFollowUpDate }) => note !== undefined || nextFollowUpDate !== undefined).safeParse(req.body);
+    if (!parsed.success) throw new BadRequestError("Enter a follow-up date or a note of at most 2,000 characters.");
+    const businessId = getBusinessId(req);
+    const lineId = positiveInt(req.params.lineId, 2_147_483_647);
+    const detail = await updateSteadfastRefundFollowUp(businessId, lineId, req.user!.id, { scope: "assigned", ...parsed.data });
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.json(detail);
   } catch (error) {
     return sendSafeError(res, error, "Unable to save this refund follow-up.");
   }

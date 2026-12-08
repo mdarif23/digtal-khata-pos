@@ -119,7 +119,7 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
                   <TableHead>Status</TableHead>
                   <TableHead>Follow-up</TableHead>
                   <TableHead className="text-right">Payable</TableHead>
-                  {canManage && <TableHead><span className="sr-only">Action</span></TableHead>}
+                  {(canManage || mine) && <TableHead><span className="sr-only">Action</span></TableHead>}
                 </TableRow></TableHeader>
                 <TableBody>{queue.data.rows.map((row) => (
                   <TableRow key={row.lineId}>
@@ -152,12 +152,12 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
                       {money(row.payablePoisha)}
                       {row.restoredByReversal && <p className="text-xs text-muted-foreground">Restored by reversal</p>}
                     </TableCell>
-                    {canManage && <TableCell className="text-right">
+                    {(canManage || mine) && <TableCell className="text-right">
                       <div className="flex flex-wrap justify-end gap-2">
-                        <SteadfastRefundFollowUp lineId={row.lineId} reference={row.consignment} />
-                        <Button size="sm" variant="outline" render={<Link to={steadfastCodRefundLink(row.payoutId, row.lineId)} />}>
+                        <SteadfastRefundFollowUp lineId={row.lineId} reference={row.consignment} assignedOnly={mine} />
+                        {canManage && <Button size="sm" variant="outline" render={<Link to={steadfastCodRefundLink(row.payoutId, row.lineId)} />}>
                           {row.status === "payout_reversal_approved" ? "Review remittance" : "Open refund"}
-                        </Button>
+                        </Button>}
                       </div>
                     </TableCell>}
                   </TableRow>

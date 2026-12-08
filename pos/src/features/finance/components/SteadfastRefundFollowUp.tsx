@@ -15,41 +15,61 @@ import {
   type CodRefundFollowUp, type CodRefundFollowUpChange,
 } from "../sslcommerzPayouts.api";
 
-const followUpKey = (businessId: number | null, lineId: number) => ["finance", "steadfast-refund-follow-up", businessId, lineId] as const;
+function useFollowUpKey(lineId: number) {
+  const businessId = useSessionStore((state) => state.businessId);
+  const userId = useSessionStore((state) => state.user?.id);
+  return ["finance", "steadfast-refund-follow-up", businessId, userId, lineId] as const;
+}
 
-function FollowUpForm({ lineId, followUp, onSaved, refresh }: {
-  lineId: number; followUp: CodRefundFollowUp; onSaved: () => void; refresh: () => Promise<unknown>;
+function FollowUpForm({ lineId, followUp, assignedOnly, onSaved, refresh }: {
+  lineId: number; followUp: CodRefundFollowUp; assignedOnly: boolean; onSaved: () => void; refresh: () => Promise<unknown>;
 }) {
   const queryClient = useQueryClient();
   const businessId = useSessionStore((state) => state.businessId);
+  const queryKey = useFollowUpKey(lineId);
   const [version] = useState(followUp.version);
   const [assignee, setAssignee] = useState(followUp.assigneeUserId?.toString() ?? "none");
   const [date, setDate] = useState(followUp.nextFollowUpDate ?? "");
   const [note, setNote] = useState("");
-  const staff = useQuery({ queryKey: ["finance", "steadfast-refund-staff", businessId], queryFn: listSteadfastRefundStaff });
+  const staff = useQuery({
+    queryKey: ["finance", "steadfast-refund-staff", businessId],
+    queryFn: listSteadfastRefundStaff,
+    enabled: !assignedOnly,
+  });
   const save = useMutation({
     mutationFn: (change: CodRefundFollowUpChange) => updateSteadfastRefundFollowUp(lineId, change),
     onSuccess: (result) => {
-      queryClient.setQueryData(followUpKey(businessId, lineId), { pages: [result], pageParams: [null] });
+      queryClient.setQueryData([...queryKey, assignedOnly], { pages: [result], pageParams: [null] });
+      void queryClient.invalidateQueries({ queryKey, refetchType: "none" });
       void queryClient.invalidateQueries({ queryKey: steadfastCodRefundQueueKey });
       toast.add({ type: "success", title: "Refund follow-up saved" });
       onSaved();
+    },
+    onError: (error) => {
+      if (assignedOnly && isAxiosError(error) && error.response?.status === 404) {
+        void queryClient.invalidateQueries({ queryKey });
+        void queryClient.invalidateQueries({ queryKey: steadfastCodRefundQueueKey });
+      }
     },
   });
   const error = isAxiosError<{ message?: string }>(save.error) ? save.error.response?.data?.message : undefined;
   const stale = version !== followUp.version || (isAxiosError(save.error) && save.error.response?.status === 409);
   const currentAssigneeMissing = followUp.assigneeUserId !== null && !staff.data?.some(({ id }) => id === followUp.assigneeUserId);
-  const changed = assignee !== (followUp.assigneeUserId?.toString() ?? "none") || date !== (followUp.nextFollowUpDate ?? "") || Boolean(note.trim());
+  const dateChanged = date !== (followUp.nextFollowUpDate ?? "");
+  const dateCleared = assignedOnly && dateChanged && !date;
+  const changed = (!assignedOnly && assignee !== (followUp.assigneeUserId?.toString() ?? "none")) || dateChanged || Boolean(note.trim());
 
   return (
     <form className="space-y-3" onSubmit={(event) => {
       event.preventDefault();
-      if (stale || !changed) return;
-      save.mutate({ version, assigneeUserId: assignee === "none" ? null : Number(assignee),
-        nextFollowUpDate: date || null, ...(note.trim() && { note: note.trim() }) });
+      if (stale || !changed || dateCleared) return;
+      const fields = { version, ...(note.trim() && { note: note.trim() }) };
+      save.mutate(assignedOnly
+        ? { ...fields, scope: "assigned", ...(dateChanged && { nextFollowUpDate: date }) }
+        : { ...fields, scope: "finance", assigneeUserId: assignee === "none" ? null : Number(assignee), nextFollowUpDate: date || null });
     }}>
       <div className="grid gap-3 sm:grid-cols-2">
-        <div className="space-y-1">
+        {!assignedOnly && <div className="space-y-1">
           <Label htmlFor={`refund-staff-${lineId}`}>Assigned to</Label>
           <Select value={assignee} onValueChange={(value) => setAssignee(value ?? "none")}>
             <SelectTrigger id={`refund-staff-${lineId}`} className="w-full"><SelectValue /></SelectTrigger>
@@ -62,10 +82,12 @@ function FollowUpForm({ lineId, followUp, onSaved, refresh }: {
             </SelectContent>
           </Select>
           {staff.isError && <p role="alert" className="text-xs text-destructive">Unable to load staff.</p>}
-        </div>
+        </div>}
         <div className="space-y-1">
           <Label htmlFor={`refund-next-follow-up-${lineId}`}>Next follow-up</Label>
-          <Input id={`refund-next-follow-up-${lineId}`} type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+          <Input id={`refund-next-follow-up-${lineId}`} type="date" value={date} required={assignedOnly && followUp.nextFollowUpDate !== null}
+            onChange={(event) => setDate(event.target.value)} />
+          {dateCleared && <p className="text-xs text-destructive">Choose a new date to reschedule this follow-up.</p>}
         </div>
       </div>
       <div className="space-y-1">
@@ -74,20 +96,24 @@ function FollowUpForm({ lineId, followUp, onSaved, refresh }: {
       </div>
       {save.isError && <p role="alert" className="text-sm text-destructive">{error ?? "Unable to save this follow-up."}</p>}
       {stale && <Button variant="outline" type="button" onClick={() => void refresh()}>Reload saved follow-up</Button>}
-      <Button type="submit" disabled={save.isPending || !changed || stale}>{save.isPending ? "Saving…" : "Save follow-up"}</Button>
+      <Button type="submit" disabled={save.isPending || !changed || stale || dateCleared}>{save.isPending ? "Saving…" : "Save follow-up"}</Button>
     </form>
   );
 }
 
-function FollowUpDetails({ lineId, onSaved }: { lineId: number; onSaved: () => void }) {
+function FollowUpDetails({ lineId, assignedOnly, onSaved }: { lineId: number; assignedOnly: boolean; onSaved: () => void }) {
   const [formKey, setFormKey] = useState(0);
-  const businessId = useSessionStore((state) => state.businessId);
+  const queryKey = useFollowUpKey(lineId);
   const history = useInfiniteQuery({
-    queryKey: followUpKey(businessId, lineId),
-    queryFn: ({ pageParam }) => getSteadfastRefundFollowUp(lineId, pageParam),
+    queryKey: [...queryKey, assignedOnly],
+    queryFn: ({ pageParam }) => getSteadfastRefundFollowUp(lineId, pageParam, assignedOnly),
+    ...(assignedOnly && { gcTime: 0 }),
     initialPageParam: null as number | null,
     getNextPageParam: (page) => page.nextNoteCursor,
   });
+  if (assignedOnly && isAxiosError(history.error) && history.error.response?.status === 404) {
+    return <p role="alert">This refund is no longer in your assigned follow-ups.</p>;
+  }
   const followUp = history.data?.pages[0];
   if (!followUp) return history.isError
     ? <div className="space-y-2"><p role="alert">Unable to load this follow-up.</p>
@@ -96,7 +122,8 @@ function FollowUpDetails({ lineId, onSaved }: { lineId: number; onSaved: () => v
   const notes = history.data?.pages.flatMap((page) => page.notes) ?? [];
   return (
     <>
-      {followUp.outstanding ? <FollowUpForm key={formKey} lineId={lineId} followUp={followUp} onSaved={onSaved} refresh={async () => {
+      {followUp.outstanding ? <FollowUpForm key={formKey} lineId={lineId} followUp={followUp} assignedOnly={assignedOnly}
+        onSaved={onSaved} refresh={async () => {
         const result = await history.refetch();
         if (!result.isError) setFormKey((value) => value + 1);
       }} /> : <dl className="grid grid-cols-2 gap-2 text-sm">
@@ -119,7 +146,7 @@ function FollowUpDetails({ lineId, onSaved }: { lineId: number; onSaved: () => v
   );
 }
 
-export function SteadfastRefundFollowUp({ lineId, reference }: { lineId: number; reference: string }) {
+export function SteadfastRefundFollowUp({ lineId, reference, assignedOnly = false }: { lineId: number; reference: string; assignedOnly?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -129,7 +156,7 @@ export function SteadfastRefundFollowUp({ lineId, reference }: { lineId: number;
           <DialogTitle>Refund follow-up</DialogTitle>
           <DialogDescription>Consignment {reference}</DialogDescription>
         </DialogHeader>
-        {open && <FollowUpDetails lineId={lineId} onSaved={() => setOpen(false)} />}
+        {open && <FollowUpDetails lineId={lineId} assignedOnly={assignedOnly} onSaved={() => setOpen(false)} />}
       </DialogContent>
     </Dialog>
   );

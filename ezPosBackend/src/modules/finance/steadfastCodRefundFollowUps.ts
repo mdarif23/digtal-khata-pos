@@ -13,7 +13,10 @@ import { BadRequestError, ConflictError, NotFoundError } from "../../utils/handl
 import { codRefundPayablePoisha, createDueSteadfastRefundRemindersInTx } from "./steadfastCodRefundReminders.js";
 
 const NOTES_PAGE_SIZE = 20;
-type FollowUpChange = { version: number; assigneeUserId: number | null; nextFollowUpDate: string | null; note?: string | undefined };
+type FollowUpChange = { version: number; note?: string | undefined } & (
+  | { scope: "finance"; assigneeUserId: number | null; nextFollowUpDate: string | null }
+  | { scope: "assigned"; nextFollowUpDate?: string | undefined }
+);
 
 function eligibleStaff(businessId: number) {
   return and(eq(businessMemberships.businessId, businessId), eq(businessMemberships.status, "active"), eq(users.isActive, true));
@@ -25,7 +28,7 @@ export function listSteadfastRefundStaff(businessId: number) {
     .orderBy(asc(users.fullName), asc(users.id));
 }
 
-async function readFollowUpInTx(tx: Tx, businessId: number, lineId: number) {
+async function readFollowUpInTx(tx: Tx, businessId: number, lineId: number, assignedToUserId?: number) {
   const [row] = await tx.select({
     payoutId: payouts.id, saleId: lines.saleId, matchKey: lines.matchKey, matchStatus: lines.matchStatus, journalStatus: journalEntries.status,
     assigneeUserId: followUps.assigneeUserId, assigneeName: users.fullName,
@@ -37,7 +40,8 @@ async function readFollowUpInTx(tx: Tx, businessId: number, lineId: number) {
     .leftJoin(followUps, and(eq(followUps.businessId, lines.businessId), eq(followUps.lineId, lines.id)))
     .leftJoin(users, eq(users.id, followUps.assigneeUserId))
     .where(and(eq(lines.businessId, businessId), eq(lines.id, lineId), eq(payouts.provider, "steadfast"),
-      isNotNull(payouts.completedAt), eq(lines.kind, "payment"), eq(lines.steadfastUnexpectedCod, true)));
+      isNotNull(payouts.completedAt), eq(lines.kind, "payment"), eq(lines.steadfastUnexpectedCod, true),
+      assignedToUserId === undefined ? undefined : eq(followUps.assigneeUserId, assignedToUserId)));
   if (!row) throw new NotFoundError("Steadfast COD refund follow-up not found.");
   const outstanding = row.journalStatus === "posted" && row.matchStatus === "matched" && row.matchKey !== null
     && row.saleId !== null && row.payablePoisha > 0;
@@ -47,28 +51,37 @@ async function readFollowUpInTx(tx: Tx, businessId: number, lineId: number) {
   };
 }
 
-export async function getSteadfastRefundFollowUp(businessId: number, lineId: number, beforeNoteId?: number) {
-  return db.transaction(async (tx) => {
-    const followUp = await readFollowUpInTx(tx, businessId, lineId);
-    const noteRows = await tx.select({ id: notes.id, authorName: users.fullName, note: notes.note, createdAt: notes.createdAt })
-      .from(notes).leftJoin(users, eq(users.id, notes.authorUserId))
-      .where(and(eq(notes.businessId, businessId), eq(notes.lineId, lineId), beforeNoteId ? lt(notes.id, beforeNoteId) : undefined))
-      .orderBy(desc(notes.id)).limit(NOTES_PAGE_SIZE + 1);
-    const visible = noteRows.slice(0, NOTES_PAGE_SIZE);
-    return { ...followUp, notes: visible, nextNoteCursor: noteRows.length > NOTES_PAGE_SIZE ? visible.at(-1)!.id : null };
-  }, { accessMode: "read only", isolationLevel: "repeatable read" });
+async function viewFollowUpInTx(tx: Tx, businessId: number, lineId: number, beforeNoteId?: number, assignedToUserId?: number) {
+  const followUp = await readFollowUpInTx(tx, businessId, lineId, assignedToUserId);
+  if (assignedToUserId !== undefined && !followUp.outstanding) throw new NotFoundError("Steadfast COD refund follow-up not found.");
+  const noteRows = await tx.select({ id: notes.id, authorName: users.fullName, note: notes.note, createdAt: notes.createdAt })
+    .from(notes).leftJoin(users, eq(users.id, notes.authorUserId))
+    .where(and(eq(notes.businessId, businessId), eq(notes.lineId, lineId), beforeNoteId ? lt(notes.id, beforeNoteId) : undefined))
+    .orderBy(desc(notes.id)).limit(NOTES_PAGE_SIZE + 1);
+  const visible = noteRows.slice(0, NOTES_PAGE_SIZE);
+  return { ...followUp, notes: visible, nextNoteCursor: noteRows.length > NOTES_PAGE_SIZE ? visible.at(-1)!.id : null };
+}
+
+export async function getSteadfastRefundFollowUp(businessId: number, lineId: number, beforeNoteId?: number, assignedToUserId?: number) {
+  return db.transaction(
+    (tx) => viewFollowUpInTx(tx, businessId, lineId, beforeNoteId, assignedToUserId),
+    { accessMode: "read only", isolationLevel: "repeatable read" },
+  );
 }
 
 export async function updateSteadfastRefundFollowUp(
   businessId: number, lineId: number, actorUserId: number, change: FollowUpChange,
 ) {
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     await lockPayoutReconciliation(tx, businessId);
-    const current = await readFollowUpInTx(tx, businessId, lineId);
+    const assignedToUserId = change.scope === "assigned" ? actorUserId : undefined;
+    const current = await readFollowUpInTx(tx, businessId, lineId, assignedToUserId);
     if (!current.outstanding) throw new ConflictError("This refund no longer has an outstanding balance.");
     if (current.version !== change.version) throw new ConflictError("This follow-up changed. Refresh its details before saving.");
     const before = { assigneeUserId: current.assigneeUserId, nextFollowUpDate: current.nextFollowUpDate };
-    const after = { assigneeUserId: change.assigneeUserId, nextFollowUpDate: change.nextFollowUpDate };
+    const after = change.scope === "finance"
+      ? { assigneeUserId: change.assigneeUserId, nextFollowUpDate: change.nextFollowUpDate }
+      : { assigneeUserId: current.assigneeUserId, nextFollowUpDate: change.nextFollowUpDate ?? current.nextFollowUpDate };
     if (after.assigneeUserId !== null && after.assigneeUserId !== before.assigneeUserId) {
       const [member] = await tx.select({ id: users.id }).from(businessMemberships)
         .innerJoin(users, eq(users.id, businessMemberships.userId))
@@ -76,7 +89,7 @@ export async function updateSteadfastRefundFollowUp(
       if (!member) throw new BadRequestError("Choose an active staff member from this business.");
     }
     const scheduleChanged = before.assigneeUserId !== after.assigneeUserId || before.nextFollowUpDate !== after.nextFollowUpDate;
-    if (!scheduleChanged && !change.note) return;
+    if (!scheduleChanged && !change.note) return viewFollowUpInTx(tx, businessId, lineId, undefined, assignedToUserId);
     const values = { ...after, version: current.version + 1, ...(scheduleChanged && { reminderNotificationId: null }) };
     await tx.insert(followUps).values({ ...values, lineId, businessId })
       .onConflictDoUpdate({ target: followUps.lineId, set: values });
@@ -94,5 +107,6 @@ export async function updateSteadfastRefundFollowUp(
     if (scheduleChanged && after.assigneeUserId !== null && after.nextFollowUpDate !== null) {
       await createDueSteadfastRefundRemindersInTx(tx, businessId, [lineId]);
     }
+    return viewFollowUpInTx(tx, businessId, lineId, undefined, assignedToUserId);
   });
 }

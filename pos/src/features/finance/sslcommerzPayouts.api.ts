@@ -32,24 +32,29 @@ export type CodRefundFollowUp = {
   nextNoteCursor: number | null;
 };
 
-export type CodRefundFollowUpChange = {
-  version: number; assigneeUserId: number | null; nextFollowUpDate: string | null; note?: string;
-};
+export type CodRefundFollowUpChange = { version: number; note?: string } & (
+  | { scope: "finance"; assigneeUserId: number | null; nextFollowUpDate: string | null }
+  | { scope: "assigned"; nextFollowUpDate?: string }
+);
 
 export async function listSteadfastRefundStaff() {
   const { data } = await axios.get<{ id: number; name: string }[]>(`${steadfastCodRefundQueuePath}/staff`);
   return data;
 }
 
-export async function getSteadfastRefundFollowUp(lineId: number, beforeNoteId: number | null) {
-  const { data } = await axios.get<CodRefundFollowUp>(`${steadfastCodRefundQueuePath}/${lineId}/follow-up`, {
+function steadfastRefundFollowUpPath(lineId: number, assignedOnly: boolean) {
+  return assignedOnly ? `${mySteadfastCodRefundQueuePath}/${lineId}` : `${steadfastCodRefundQueuePath}/${lineId}/follow-up`;
+}
+
+export async function getSteadfastRefundFollowUp(lineId: number, beforeNoteId: number | null, assignedOnly: boolean) {
+  const { data } = await axios.get<CodRefundFollowUp>(steadfastRefundFollowUpPath(lineId, assignedOnly), {
     params: { beforeNoteId },
   });
   return data;
 }
 
-export async function updateSteadfastRefundFollowUp(lineId: number, change: CodRefundFollowUpChange) {
-  const { data } = await axios.patch<CodRefundFollowUp>(`${steadfastCodRefundQueuePath}/${lineId}/follow-up`, change);
+export async function updateSteadfastRefundFollowUp(lineId: number, { scope, ...change }: CodRefundFollowUpChange) {
+  const { data } = await axios.patch<CodRefundFollowUp>(steadfastRefundFollowUpPath(lineId, scope === "assigned"), change);
   return data;
 }
 
