@@ -697,6 +697,15 @@ export async function reverseEntry(
         ne(recovery.payoutId, chargeback.payoutId), eq(recovery.kind, "chargeback_reversal"), eq(journalEntries.status, "posted")))
       .limit(1);
     if (dependency) throw new ConflictError(`Reverse the chargeback recovery in payout ${dependency.reference} first.`);
+    const origin = alias(sslcommerzPayouts, "carried_settlement");
+    const [offset] = await tx.select({ reference: sslcommerzPayouts.reference }).from(origin)
+      .innerJoin(recovery, and(eq(recovery.businessId, origin.businessId), eq(recovery.relatedReference, origin.reference)))
+      .innerJoin(sslcommerzPayouts, eq(sslcommerzPayouts.id, recovery.payoutId))
+      .innerJoin(journalEntries, eq(journalEntries.id, sslcommerzPayouts.postedJournalId))
+      .where(and(eq(origin.businessId, businessId), eq(origin.id, original.sourceId), eq(origin.nonBankDisposition, "carry_forward"),
+        eq(recovery.kind, "balance_offset"), eq(journalEntries.status, "posted")))
+      .limit(1);
+    if (offset) throw new ConflictError(`Reverse the applied balance in payout ${offset.reference} first.`);
   }
   const [existingReversal] = await tx
     .select({ id: journalEntries.id })

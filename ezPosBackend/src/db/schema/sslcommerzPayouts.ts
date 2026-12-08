@@ -7,10 +7,12 @@ import { sales } from "./sales.js";
 import { users } from "./users.js";
 
 export type PayoutImportKind = "settlement" | "deposit";
-export const SSL_SETTLEMENT_EVENTS = ["adjustment_debit", "adjustment_credit", "chargeback", "chargeback_reversal"] as const;
+export const SSL_SETTLEMENT_EVENTS = ["adjustment_debit", "adjustment_credit", "chargeback", "chargeback_reversal", "balance_offset"] as const;
 export const SSL_SETTLEMENT_KINDS = ["payment", "refund", "fee", ...SSL_SETTLEMENT_EVENTS] as const;
 export const SSL_ADJUSTMENT_ACCOUNT = "1049-SSL";
 export const SSL_CHARGEBACK_ACCOUNT = "5081-SSL";
+export const SSL_SETTLEMENT_PAYABLE_ACCOUNT = "2085-SSL";
+export type NonBankDisposition = "zero_net" | "carry_forward";
 export type SettlementLineKind = typeof SSL_SETTLEMENT_KINDS[number];
 export type SettlementMatch = "matched" | "reported_fee" | "reported_adjustment" | "missing" | "amount_mismatch" | "ambiguous" | "duplicate";
 
@@ -38,14 +40,25 @@ export const sslcommerzPayouts = pgTable("sslcommerz_payouts", {
   approvedBy: integer("approved_by").references(() => users.id),
   postedJournalId: integer("posted_journal_id"),
   postedBankAccountId: integer("posted_bank_account_id"),
+  nonBankDisposition: varchar("non_bank_disposition", { length: 16 }).$type<NonBankDisposition>(),
+  settlementDate: date("settlement_date"),
+  carryForwardReference: varchar("carry_forward_reference", { length: 120 }),
+  carriedPoisha: bigint("carried_poisha", { mode: "number" }),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique().on(t.id, t.businessId),
   unique().on(t.businessId, t.reference),
   unique("sslcommerz_payouts_journal_uq").on(t.postedJournalId),
   check("sslcommerz_payouts_approval_pair", sql`(${t.approvedAt} is null) = (${t.approvedBy} is null)`),
-  check("sslcommerz_payouts_posting_pair", sql`(${t.postedJournalId} is null) = (${t.postedBankAccountId} is null)
-    and (${t.postedJournalId} is null or ${t.approvedAt} is not null)`),
+  check("sslcommerz_payouts_disposition_check", sql`(${t.nonBankDisposition} IS NULL AND ${t.settlementDate} IS NULL AND ${t.carryForwardReference} IS NULL)
+    OR (${t.nonBankDisposition} IS NOT NULL AND ${t.nonBankDisposition} IN ('zero_net', 'carry_forward') AND ${t.settlementDate} IS NOT NULL
+      AND ${t.approvedAt} IS NOT NULL AND (${t.carryForwardReference} IS NOT NULL) = (${t.nonBankDisposition} = 'carry_forward'))`),
+  check("sslcommerz_payouts_completion_check", sql`CASE WHEN ${t.completedAt} IS NULL THEN ${t.postedJournalId} IS NULL AND ${t.postedBankAccountId} IS NULL AND ${t.carriedPoisha} IS NULL
+    ELSE ${t.approvedAt} IS NOT NULL AND CASE coalesce(${t.nonBankDisposition}, 'bank')
+      WHEN 'bank' THEN ${t.postedJournalId} IS NOT NULL AND ${t.postedBankAccountId} IS NOT NULL AND ${t.carriedPoisha} IS NULL
+      WHEN 'carry_forward' THEN ${t.postedJournalId} IS NOT NULL AND ${t.postedBankAccountId} IS NULL AND ${t.carriedPoisha} IS NOT NULL AND ${t.carriedPoisha} > 0
+      ELSE ${t.postedBankAccountId} IS NULL AND ${t.carriedPoisha} IS NULL END END`),
   foreignKey({ name: "sslcommerz_payouts_journal_business_fk", columns: [t.postedJournalId, t.businessId], foreignColumns: [journalEntries.id, journalEntries.businessId] }),
   foreignKey({ name: "sslcommerz_payouts_bank_business_fk", columns: [t.postedBankAccountId, t.businessId], foreignColumns: [paymentAccounts.id, paymentAccounts.businessId] }),
   foreignKey({ columns: [t.settlementImportId, t.businessId], foreignColumns: [sslcommerzPayoutImports.id, sslcommerzPayoutImports.businessId] }),
@@ -65,7 +78,7 @@ export const sslcommerzPayoutDeposits = pgTable("sslcommerz_payout_deposits", {
 }, (t) => [
   unique().on(t.businessId, t.reference),
   unique().on(t.journalId),
-  check("sslcommerz_payout_deposits_amount_poisha_check", sql`${t.amountPoisha} > 0`),
+  check("sslcommerz_payout_deposits_amount_poisha_check", sql`${t.amountPoisha} <> 0`),
   check("sslcommerz_payout_deposits_check", sql`(${t.journalId} is null) = (${t.bankAccountId} is null)`),
   foreignKey({ columns: [t.payoutId, t.businessId], foreignColumns: [sslcommerzPayouts.id, sslcommerzPayouts.businessId] }),
   foreignKey({ columns: [t.importId, t.businessId], foreignColumns: [sslcommerzPayoutImports.id, sslcommerzPayoutImports.businessId] }),
@@ -92,11 +105,12 @@ export const sslcommerzSettlementLines = pgTable("sslcommerz_settlement_lines", 
   unique().on(t.businessId, t.matchKey),
   unique().on(t.payoutId, t.kind, t.reference),
   uniqueIndex("sslcommerz_settlement_lines_provider_event_uq").on(t.businessId, t.kind, t.reference)
-    .where(sql`${t.kind} IN ('adjustment_debit', 'adjustment_credit', 'chargeback', 'chargeback_reversal')`),
+    .where(sql`${t.kind} IN ('adjustment_debit', 'adjustment_credit', 'chargeback', 'chargeback_reversal', 'balance_offset')`),
   index("sslcommerz_settlement_lines_related_payment_idx").on(t.businessId, t.relatedPaymentKey).where(sql`${t.relatedPaymentKey} IS NOT NULL`),
   index("sslcommerz_settlement_lines_chargeback_reversal_idx").on(t.businessId, t.relatedReference).where(sql`${t.kind} = 'chargeback_reversal'`),
-  check("sslcommerz_settlement_lines_event_details_check", sql`(${t.kind} NOT IN ('chargeback', 'chargeback_reversal') OR ${t.relatedReference} IS NOT NULL)
-    AND (${t.kind} NOT IN ('adjustment_debit', 'adjustment_credit', 'chargeback', 'chargeback_reversal') OR ${t.grossPoisha} > 0)`),
+  index("sslcommerz_settlement_lines_balance_offset_idx").on(t.businessId, t.relatedReference).where(sql`${t.kind} = 'balance_offset'`),
+  check("sslcommerz_settlement_lines_event_details_check", sql`(${t.kind} NOT IN ('chargeback', 'chargeback_reversal', 'balance_offset') OR ${t.relatedReference} IS NOT NULL)
+    AND (${t.kind} NOT IN ('adjustment_debit', 'adjustment_credit', 'chargeback', 'chargeback_reversal', 'balance_offset') OR ${t.grossPoisha} > 0)`),
   foreignKey({ columns: [t.payoutId, t.businessId], foreignColumns: [sslcommerzPayouts.id, sslcommerzPayouts.businessId] }),
   foreignKey({ columns: [t.saleId, t.businessId], foreignColumns: [sales.id, sales.businessId] }),
 ]);

@@ -94,10 +94,17 @@ export async function rematch(req: Request, res: Response) {
 
 export async function setApproval(req: Request, res: Response) {
   try {
-    const parsed = z.object({ approved: z.boolean() }).safeParse(req.body);
-    if (!parsed.success) throw new BadRequestError("Select whether the payout is approved.");
+    const parsed = z.union([
+      z.strictObject({ approved: z.literal(false) }),
+      z.strictObject({ approved: z.literal(true), nonBank: z.discriminatedUnion("kind", [
+        z.strictObject({ kind: z.literal("zero_net"), settlementDate: z.iso.date() }),
+        z.strictObject({ kind: z.literal("carry_forward"), settlementDate: z.iso.date(), reference: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._:/ -]{0,119}$/) }),
+      ]).optional() }),
+    ]).safeParse(req.body);
+    if (!parsed.success) throw new BadRequestError("Enter a valid settlement date and provider reference when required.");
     return res.json(await setSslcommerzPayoutApproval(
       getBusinessId(req), positiveInt(req.params.id, 2_147_483_647), req.user!.id, parsed.data.approved,
+      parsed.data.approved ? parsed.data.nonBank : undefined,
     ));
   } catch (error) {
     return sendSafeError(res, error, "Unable to change the payout approval.");
@@ -117,9 +124,9 @@ export async function post(req: Request, res: Response) {
     const id = z.number().int().positive().max(2_147_483_647);
     const parsed = z.union([
       z.strictObject({ bankAccountId: id }),
-      z.strictObject({ deposits: z.array(z.object({ depositId: id, bankAccountId: id })).min(1).max(500) }),
+      z.strictObject({ deposits: z.array(z.object({ depositId: id, bankAccountId: id })).max(500) }),
     ]).safeParse(req.body);
-    if (!parsed.success) throw new BadRequestError("Select a bank account for each merchant deposit.");
+    if (!parsed.success) throw new BadRequestError("Select a bank account for each bank movement.");
     return res.json(await postSslcommerzPayout(
       getBusinessId(req), positiveInt(req.params.id, 2_147_483_647), "deposits" in parsed.data ? parsed.data.deposits : parsed.data.bankAccountId, req.user!.id,
     ));
@@ -140,10 +147,12 @@ export function template(req: Request, res: Response) {
     "PAYOUT-001,adjustment_credit,ADJ-002,10.00,0.00,BDT,",
     "PAYOUT-001,chargeback,CB-001,50.00,0.00,BDT,BANK-TXN-001",
     "PAYOUT-001,chargeback_reversal,CB-REV-001,25.00,0.00,BDT,CB-001",
+    "PAYOUT-002,adjustment_debit,ADJ-003,45.00,0.00,BDT,",
   ] : [
     DEPOSIT_HEADERS.join(","),
     "PAYOUT-001,DEPOSIT-001,500.00,2026-12-07,BDT",
     "PAYOUT-001,DEPOSIT-002,345.00,2026-12-08,BDT",
+    "PAYOUT-002,DEBIT-001,-45.00,2026-12-08,BDT",
   ];
   return res.attachment(`sslcommerz-${kind.data}-template.csv`).type("text/csv").send(rows.join("\r\n") + "\r\n");
 }

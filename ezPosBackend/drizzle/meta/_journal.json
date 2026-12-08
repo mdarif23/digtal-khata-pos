@@ -776,6 +776,13 @@
 			"when": 1796711400000,
 			"tag": "0110_sslcommerz_settlement_events",
 			"breakpoints": true
+		},
+		{
+			"idx": 111,
+			"version": "7",
+			"when": 1796715000000,
+			"tag": "0111_sslcommerz_nonpositive_settlements",
+			"breakpoints": true
 		}
 	]
 }

@@ -2,9 +2,10 @@ import axios from "@/api/axios.js";
 
 const path = "/finance/sslcommerz-payouts";
 export type PayoutImportKind = "settlement" | "deposit";
-export type PayoutStatus = "awaiting_settlement" | "awaiting_deposit" | "partial_deposit" | "review" | "matched" | "zero_net";
+export type PayoutStatus = "awaiting_settlement" | "awaiting_deposit" | "partial_deposit" | "awaiting_debit" | "partial_debit" | "review" | "matched" | "zero_net" | "carry_forward";
 export type PayoutLineStatus = "matched" | "reported_fee" | "reported_adjustment" | "missing" | "amount_mismatch" | "ambiguous" | "duplicate";
-export type PayoutLineKind = "payment" | "refund" | "fee" | "adjustment_debit" | "adjustment_credit" | "chargeback" | "chargeback_reversal";
+export type PayoutLineKind = "payment" | "refund" | "fee" | "adjustment_debit" | "adjustment_credit" | "chargeback" | "chargeback_reversal" | "balance_offset";
+export type NonBankApproval = { kind: "zero_net"; settlementDate: string } | { kind: "carry_forward"; settlementDate: string; reference: string };
 
 export interface SslcommerzPayout {
   id: number;
@@ -23,6 +24,7 @@ export interface SslcommerzPayout {
   adjustmentCreditsPoisha: number;
   chargebacksPoisha: number;
   recoveriesPoisha: number;
+  balanceOffsetsPoisha: number;
   expectedPoisha: number | null;
   differencePoisha: number | null;
   exceptions: number;
@@ -31,6 +33,11 @@ export interface SslcommerzPayout {
   approvedBy: number | null;
   postedJournalId: number | null;
   postedBankAccountId: number | null;
+  completedAt: string | null;
+  settlementDate: string | null;
+  nonBankDisposition: "zero_net" | "carry_forward" | null;
+  carryForwardReference: string | null;
+  carriedPoisha: number | null;
 }
 
 export interface SslcommerzPayoutDetail extends SslcommerzPayout {
@@ -106,8 +113,8 @@ export async function rematchSslcommerzPayout(id: number) {
   return data;
 }
 
-export async function setSslcommerzPayoutApproval(id: number, approved: boolean) {
-  const { data } = await axios.post<SslcommerzPayoutDetail>(`${path}/${id}/approval`, { approved });
+export async function setSslcommerzPayoutApproval(id: number, approved: boolean, nonBank?: NonBankApproval) {
+  const { data } = await axios.post<SslcommerzPayoutDetail>(`${path}/${id}/approval`, { approved, ...(nonBank && { nonBank }) });
   return data;
 }
 

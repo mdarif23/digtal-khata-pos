@@ -75,10 +75,11 @@ export function parseSettlementCsv(csv: string, maxChars?: number): SettlementEn
     const entryReference = reference(fields.reference, "entry reference", row);
     const grossPoisha = poisha(fields.gross_bdt, "gross amount", row);
     const feePoisha = poisha(fields.fee_bdt, "fee amount", row);
-    const needsRelated = kind === "chargeback" || kind === "chargeback_reversal";
+    const relatedName = kind === "chargeback" ? "original payment" : kind === "chargeback_reversal" ? "original chargeback"
+      : kind === "balance_offset" ? "carried-forward payout" : null;
     const related = fields.related_reference?.trim();
-    if (needsRelated && !related) throw new BadRequestError(`CSV record ${row} requires the ${kind === "chargeback" ? "original payment" : "original chargeback"} reference.`);
-    if (related && !needsRelated) throw new BadRequestError(`CSV record ${row} must leave the related reference blank for this type.`);
+    if (relatedName && !related) throw new BadRequestError(`CSV record ${row} requires the ${relatedName} reference.`);
+    if (related && !relatedName) throw new BadRequestError(`CSV record ${row} must leave the related reference blank for this type.`);
     if (kind === "fee" ? grossPoisha !== 0 || feePoisha <= 0 : grossPoisha <= 0) {
       throw new BadRequestError(`CSV record ${row} needs a positive gross amount, or zero gross and a positive fee for a fee row.`);
     }
@@ -96,10 +97,12 @@ export function parseDepositCsv(csv: string): MerchantDeposit[] {
     if (fields.currency.toUpperCase() !== "BDT") throw new BadRequestError(`CSV record ${row} must use BDT.`);
     const payoutReference = reference(fields.payout_reference, "payout reference", row);
     const depositReference = reference(fields.deposit_reference, "deposit reference", row);
-    const depositPoisha = poisha(fields.amount_bdt, "deposit amount", row);
+    const debit = fields.amount_bdt.startsWith("-");
+    const amount = poisha(debit ? fields.amount_bdt.slice(1) : fields.amount_bdt, "bank movement amount", row);
+    const depositPoisha = debit ? -amount : amount;
     const depositDate = z.iso.date().safeParse(fields.deposit_date);
-    if (depositPoisha <= 0 || !depositDate.success) {
-      throw new BadRequestError(`CSV record ${row} needs a positive deposit and a date in YYYY-MM-DD format.`);
+    if (depositPoisha === 0 || !depositDate.success) {
+      throw new BadRequestError(`CSV record ${row} needs a nonzero bank movement and a date in YYYY-MM-DD format. Use a negative amount for a debit.`);
     }
     if (depositRefs.has(depositReference)) {
       throw new BadRequestError(`CSV record ${row} repeats a bank deposit reference.`);

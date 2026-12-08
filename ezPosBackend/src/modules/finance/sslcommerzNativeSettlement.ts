@@ -17,6 +17,7 @@ export const nativeSettlementMapping = z.object({
   chargebackReference: column.optional(),
   relatedReference: column.optional(),
   originalChargebackReference: column.optional(),
+  carriedPayoutReference: column.optional(),
   gross: column,
   fee: column,
   currency: column.optional(),
@@ -72,6 +73,7 @@ const entryTypes = new Map([
   ["adjustment_credit", "adjustment_credit"], ["credit_adjustment", "adjustment_credit"],
   ["chargeback", "chargeback"], ["charge_back", "chargeback"],
   ["chargeback_reversal", "chargeback_reversal"], ["charge_back_reversal", "chargeback_reversal"],
+  ["balance_offset", "balance_offset"], ["carry_forward_offset", "balance_offset"],
 ]);
 const csvCell = (value: string) => `"${value.replaceAll('"', '""')}"`;
 
@@ -94,10 +96,11 @@ export function normalizeNativeSettlement(sheet: ParsedSheet, mapping: Mapping, 
     const reference = value(type === "refund" && mapping.refundReference ? mapping.refundReference
       : type === "chargeback" && mapping.chargebackReference ? mapping.chargebackReference : mapping.reference);
     const relatedColumn = type === "chargeback" ? mapping.relatedReference
-      : type === "chargeback_reversal" ? (mapping.originalChargebackReference ?? mapping.relatedReference) : undefined;
+      : type === "chargeback_reversal" ? (mapping.originalChargebackReference ?? mapping.relatedReference)
+        : type === "balance_offset" ? (mapping.carriedPayoutReference ?? mapping.relatedReference) : undefined;
     const gross = rawGross || (type === "fee" ? "0" : "");
     const fee = value(mapping.fee) || "0";
-    const deduction = type === "refund" || type === "chargeback" || type === "adjustment_debit";
+    const deduction = type === "refund" || type === "chargeback" || type === "adjustment_debit" || type === "balance_offset";
     return [value(mapping.payout), type, reference, amount(gross, deduction, row), amount(fee, false, row),
       mapping.currency ? value(mapping.currency) : "BDT", relatedColumn ? value(relatedColumn) : ""].map(csvCell).join(",");
   });

@@ -3,7 +3,7 @@ import { chartOfAccounts } from "../../db/schema/chartOfAccounts.js";
 import { journalEntries, journalEntryLines } from "../../db/schema/journalEntries.js";
 import { paymentAccounts } from "../../db/schema/paymentAccounts.js";
 import { posCardCheckouts } from "../../db/schema/posCardCheckouts.js";
-import { SSL_ADJUSTMENT_ACCOUNT, SSL_CHARGEBACK_ACCOUNT, type sslcommerzSettlementLines } from "../../db/schema/sslcommerzPayouts.js";
+import { SSL_ADJUSTMENT_ACCOUNT, SSL_CHARGEBACK_ACCOUNT, SSL_SETTLEMENT_PAYABLE_ACCOUNT, type sslcommerzSettlementLines } from "../../db/schema/sslcommerzPayouts.js";
 import { requireAccountByCode, requireSslcommerzClearingAccount, type DbOrTx, type JournalLineInput } from "../../services/ledger.js";
 import { ConflictError } from "../../utils/handleError.js";
 import { toPoisha } from "../../utils/money.js";
@@ -31,14 +31,26 @@ export function getSslcommerzPostingAccounts(tx: DbOrTx, businessId: number) {
     )).orderBy(paymentAccounts.name, paymentAccounts.id);
 }
 
+export function buildSslcommerzBankMovementLines(clearingId: number, bankGlId: number, amountPoisha: number): JournalLineInput[] {
+  if (amountPoisha > 0) return [
+    { accountId: bankGlId, debit: amountPoisha / 100, description: "SSLCommerz merchant deposit" },
+    { accountId: clearingId, credit: amountPoisha / 100, description: "SSLCommerz payout clears funds in transit" },
+  ];
+  return [
+    { accountId: clearingId, debit: -amountPoisha / 100, description: "SSLCommerz bank debit settles funds owed" },
+    { accountId: bankGlId, credit: -amountPoisha / 100, description: "SSLCommerz merchant bank debit" },
+  ];
+}
+
 export async function buildSslcommerzPostingLines(tx: DbOrTx, input: {
   businessId: number;
-  bankGlId: number;
-  depositPoisha: number;
+  bankMovement?: { bankGlId: number; amountPoisha: number };
+  carriedPoisha?: number;
+  allowNoSaleOffset?: boolean;
   feesPoisha: number;
   lines: Line[];
 }): Promise<JournalLineInput[]> {
-  const { businessId, bankGlId, depositPoisha, feesPoisha, lines } = input;
+  const { businessId, bankMovement, carriedPoisha, feesPoisha, lines } = input;
   const clearing = await requireSslcommerzClearingAccount(tx, businessId);
   const hasJournal = (line: Line) => new ConflictError(
     `Cannot verify the original ledger line for ${line.kind} ${line.reference}. Review its accounting before posting this payout.`,
@@ -47,15 +59,37 @@ export async function buildSslcommerzPostingLines(tx: DbOrTx, input: {
   const checkoutIds = paymentsAndRefunds.flatMap((line) => line.matchKey?.startsWith("checkout:") && line.saleId === null
     ? [line.matchKey.slice("checkout:".length)] : []);
   const checkouts = checkoutIds.length ? await tx.select({
-    checkoutId: posCardCheckouts.checkoutId, saleId: posCardCheckouts.saleId,
+    checkoutId: posCardCheckouts.checkoutId, saleId: posCardCheckouts.saleId, status: posCardCheckouts.status,
+    refundReference: posCardCheckouts.refundReference, providerReference: posCardCheckouts.providerReference,
+    transactionId: posCardCheckouts.transactionId, amount: posCardCheckouts.amount, providerAmount: posCardCheckouts.providerAmount,
   }).from(posCardCheckouts).where(and(eq(posCardCheckouts.businessId, businessId), inArray(posCardCheckouts.checkoutId, checkoutIds))) : [];
-  const saleByCheckout = new Map(checkouts.map((row) => [row.checkoutId, row.saleId]));
+  const byCheckout = new Map(checkouts.map((row) => [row.checkoutId, row]));
+  const nonLedgerPairs = new Set<number>();
+  if (input.allowNoSaleOffset) {
+    const externalRefunds = new Map(paymentsAndRefunds.filter((line) => line.matchKey?.startsWith("review:"))
+      .map((line) => [line.matchKey!.slice("review:".length), line]));
+    for (const payment of paymentsAndRefunds) {
+      if (!payment.matchKey?.startsWith("checkout:") || payment.saleId !== null) continue;
+      const checkoutId = payment.matchKey.slice("checkout:".length);
+      const checkout = byCheckout.get(checkoutId);
+      const refund = externalRefunds.get(checkoutId);
+      // A verified capture and full refund on the same checkout can offset
+      // without creating a sale or posting either side to the ledger.
+      if (checkout?.status === "refunded" && checkout.saleId === null && refund && checkout.refundReference === refund.reference
+        && (checkout.providerReference === payment.reference || checkout.transactionId === payment.reference)
+        && toPoisha(checkout.amount) === payment.grossPoisha && toPoisha(checkout.providerAmount ?? checkout.amount) === refund.grossPoisha
+        && payment.grossPoisha === refund.grossPoisha) {
+        nonLedgerPairs.add(payment.id);
+        nonLedgerPairs.add(refund.id);
+      }
+    }
+  }
   const sources = new Map<SourceType, Set<number>>();
-  const expected = paymentsAndRefunds.map((line) => {
+  const expected = paymentsAndRefunds.filter((line) => !nonLedgerPairs.has(line.id)).map((line) => {
     const [kind, key] = line.matchKey?.split(":") ?? [];
     const sourceType: SourceType | null = kind === "checkout" ? "sale"
       : kind === "payment" ? "sale_due_collection" : kind === "refund" ? "sale_refund" : null;
-    const id = kind === "checkout" ? (line.saleId ?? saleByCheckout.get(key ?? "")) : Number(key);
+    const id = kind === "checkout" ? (line.saleId ?? byCheckout.get(key ?? "")?.saleId) : Number(key);
     if (!sourceType || !id || !Number.isInteger(id)) throw hasJournal(line);
     const ids = sources.get(sourceType) ?? new Set();
     ids.add(id);
@@ -122,8 +156,25 @@ export async function buildSslcommerzPostingLines(tx: DbOrTx, input: {
     );
   }
 
-  posting.push({ accountId: bankGlId, debit: depositPoisha / 100, description: "SSLCommerz merchant deposit" });
-  if (feesPoisha > 0) posting.push({ accountCode: "5080", debit: feesPoisha / 100, description: "SSLCommerz settlement fees" });
-  posting.push({ accountId: clearing.id, credit: (depositPoisha + feesPoisha) / 100, description: "SSLCommerz payout clears funds in transit" });
+  const appliedPoisha = lines.filter((line) => line.kind === "balance_offset").reduce((sum, line) => sum + line.grossPoisha, 0);
+  if (carriedPoisha || appliedPoisha) {
+    const payable = await requireAccountByCode(tx, businessId, SSL_SETTLEMENT_PAYABLE_ACCOUNT);
+    if (!payable.isSystem || payable.type !== "liability" || payable.normalBalance !== "credit" || payable.isCash || payable.archivedAt) {
+      throw new ConflictError("The system SSLCommerz settlement payable must be an active noncash liability.");
+    }
+    if (carriedPoisha) posting.push(
+      { accountId: clearing.id, debit: carriedPoisha / 100, description: "SSLCommerz settlement balance carried forward" },
+      { accountId: payable.id, credit: carriedPoisha / 100, description: "SSLCommerz settlement balance carried forward" },
+    );
+    if (appliedPoisha) posting.push(
+      { accountId: payable.id, debit: appliedPoisha / 100, description: "SSLCommerz applied prior settlement balance" },
+      { accountId: clearing.id, credit: appliedPoisha / 100, description: "SSLCommerz applied prior settlement balance" },
+    );
+  }
+  if (bankMovement) posting.push(...buildSslcommerzBankMovementLines(clearing.id, bankMovement.bankGlId, bankMovement.amountPoisha));
+  if (feesPoisha > 0) posting.push(
+    { accountCode: "5080", debit: feesPoisha / 100, description: "SSLCommerz settlement fees" },
+    { accountId: clearing.id, credit: feesPoisha / 100, description: "SSLCommerz settlement fees" },
+  );
   return posting;
 }

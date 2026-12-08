@@ -1111,10 +1111,123 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     assert.equal(zeroDetail.status, "zero_net");
     assert.equal(zeroDetail.expectedPoisha, 0);
     assert.deepEqual(zeroDetail.lines.map((line: { matchStatus: string }) => line.matchStatus), ["matched", "matched"]);
+    assert.equal((await action(zero.id, "approval", { approved: true })).status, 409);
+    const zeroApproval = { approved: true, nonBank: { kind: "zero_net", settlementDate: "2026-12-08" } };
+    assert.equal((await action(zero.id, "approval", zeroApproval)).status, 200);
+    assert.equal((await action(zero.id, "post", { bankAccountId: bank.id })).status, 409);
+    const zeroPosts = await Promise.all([action(zero.id, "post", { deposits: [] }), action(zero.id, "post", { deposits: [] })]);
+    assert.deepEqual(zeroPosts.map((result) => result.status), [200, 200]);
+    const completedZero = await detail(zero.id);
+    assert.ok(completedZero.completedAt);
+    assert.equal(completedZero.postedJournalId, null);
+    assert.equal((await action(zero.id, "approval", { approved: false })).status, 409);
+    assert.equal((await pool.query("SELECT 1 FROM audit_log WHERE business_id = $1 AND entity_id = $2 AND action = 'finance.sslcommerz_payout_posted'", [businessId, zero.id])).rowCount, 1);
 
     const foreign = await registerAndCreateBusiness(uniqueEmail(), "Other Payout Merchant");
     assert.equal((await api(foreign.token, foreign.businessId, "GET", `${path}/${payoutId}`)).status, 404);
     const otherPayouts = await api(foreign.token, foreign.businessId, "GET", path);
     assert.deepEqual((await otherPayouts.json()).rows, []);
+  });
+
+  it("posts negative bank movements and carries a confirmed deficit through later settlements", async () => {
+    const { token, businessId } = await registerAndCreateBusiness(uniqueEmail(), "SSLCommerz Negative Settlement Merchant");
+    const { pool } = await import("../db/schema/index.js");
+    const base = "/api/finance/sslcommerz-payouts";
+    const request = (method: string, route: string, body?: unknown) => api(token, businessId, method, route, body);
+    const activation = await request("POST", "/api/finance/activation", {
+      accounts: [{ name: "Merchant settlement bank", type: "bank", openingBalance: 0 }], inventoryValue: 1,
+    });
+    assert.equal(activation.status, 201, await activation.text());
+    const [bank] = await (await request("GET", `${base}/posting-accounts`)).json();
+    const settlementHeader = "payout_reference,type,reference,gross_bdt,fee_bdt,currency,related_reference";
+    const bankHeader = "payout_reference,deposit_reference,amount_bdt,deposit_date,currency";
+    const importRows = (kind: "settlement" | "deposit", ...rows: string[]) => request("POST", `${base}/imports`, {
+      kind, filename: `${kind}.csv`, csv: [kind === "settlement" ? settlementHeader : bankHeader, ...rows].join("\n"),
+    });
+    const payouts = async () => (await (await request("GET", base)).json()).rows as { id: number; reference: string }[];
+    const get = async (reference: string) => {
+      const payout = (await payouts()).find((row) => row.reference === reference)!;
+      return (await request("GET", `${base}/${payout.id}`)).json();
+    };
+    const approve = (id: number, nonBank?: object) => request("POST", `${base}/${id}/approval`, { approved: true, ...(nonBank && { nonBank }) });
+    const post = (payout: { id: number; deposits: { id: number }[] }) => request("POST", `${base}/${payout.id}/post`, {
+      deposits: payout.deposits.map(({ id }) => ({ depositId: id, bankAccountId: bank.id })),
+    });
+
+    assert.equal((await importRows("settlement", "NEG-01,adjustment_debit,ADJ-N1,80.00,5.00,BDT,")).status, 201);
+    let debit = await get("NEG-01");
+    assert.equal(debit.status, "awaiting_debit");
+    assert.equal(debit.expectedPoisha, -8500);
+    assert.equal((await approve(debit.id)).status, 409);
+    assert.equal((await importRows("deposit", "NEG-01,ZERO-BANK,0,2026-12-08,BDT")).status, 400);
+    assert.equal((await importRows("deposit", "NEG-01,DEBIT-N1,-30.00,2026-12-07,BDT")).status, 201);
+    assert.equal((await get("NEG-01")).status, "partial_debit");
+    assert.equal((await approve(debit.id, { kind: "carry_forward", settlementDate: "2026-12-08", reference: "CONF-N1" })).status, 409);
+    assert.equal((await importRows("deposit", "NEG-01,DEBIT-N2,-55.00,2026-12-08,BDT")).status, 201);
+    debit = await get("NEG-01");
+    assert.equal(debit.status, "matched");
+    assert.equal(debit.depositPoisha, -8500);
+    assert.equal((await approve(debit.id)).status, 200);
+    const [debitPost, retry] = await Promise.all([post(debit), post(debit)]);
+    assert.deepEqual([debitPost.status, retry.status], [200, 200]);
+    const posted = await debitPost.json();
+    assert.deepEqual((await retry.json()).deposits, posted.deposits);
+    const bankLines = await pool.query(
+      `SELECT j.entry_date::text AS date, sum(l.credit - l.debit)::text AS amount FROM journal_entries j
+        JOIN journal_entry_lines l ON l.entry_id = j.id JOIN chart_of_accounts a ON a.id = l.account_id
+        WHERE j.business_id = $1 AND j.id = ANY($2::int[]) AND a.is_cash GROUP BY date ORDER BY date`,
+      [businessId, posted.deposits.map((row: { journalId: number }) => row.journalId)],
+    );
+    assert.deepEqual(bankLines.rows, [{ date: "2026-12-07", amount: "30.00" }, { date: "2026-12-08", amount: "55.00" }]);
+
+    assert.equal((await importRows("settlement", "CARRY-01,adjustment_debit,ADJ-C1,40.00,0,BDT,")).status, 201);
+    assert.equal((await importRows("settlement", "OFFSET-01,adjustment_credit,ADJ-C2,35.00,0,BDT,", "OFFSET-01,balance_offset,OFFSET-EVENT-01,15.00,0,BDT,CARRY-01")).status, 201);
+    assert.equal((await importRows("deposit", "OFFSET-01,BANK-O1,20.00,2026-12-08,BDT")).status, 201);
+    const offset = await get("OFFSET-01");
+    assert.equal(offset.status, "review");
+    assert.equal(offset.lines[1].matchStatus, "missing");
+    const carry = await get("CARRY-01");
+    const disposition = { kind: "carry_forward", settlementDate: "2026-12-08", reference: "SSL-CONFIRM-01" };
+    assert.equal((await approve(carry.id, disposition)).status, 200);
+    assert.equal((await approve(carry.id, { ...disposition, reference: "CHANGED" })).status, 409);
+    assert.equal((await importRows("deposit", "CARRY-01,CARRY-DEBIT,-40.00,2026-12-08,BDT")).status, 409);
+    const carryResult = await post(carry);
+    assert.equal(carryResult.status, 200, await carryResult.clone().text());
+    const carried = await carryResult.json();
+    assert.equal(carried.carriedPoisha, 4000);
+    assert.equal(carried.postedBankAccountId, null);
+
+    assert.equal((await request("POST", `${base}/${offset.id}/rematch`)).status, 200);
+    assert.equal((await approve(offset.id)).status, 200);
+    const applied = await post(offset);
+    assert.equal(applied.status, 200, await applied.clone().text());
+    assert.equal((await importRows("settlement", "EXCESS-01,balance_offset,OFFSET-EXCESS,26.00,0,BDT,CARRY-01")).status, 201);
+    assert.equal((await get("EXCESS-01")).lines[0].matchStatus, "amount_mismatch");
+    assert.equal((await get("EXCESS-01")).lines[0].localPoisha, 2500);
+    assert.equal((await importRows("settlement", "OFFSET-02,adjustment_credit,ADJ-C3,25.00,0,BDT,", "OFFSET-02,balance_offset,OFFSET-EVENT-02,25.00,0,BDT,CARRY-01")).status, 201);
+    const balance = await get("OFFSET-02");
+    assert.equal(balance.status, "zero_net");
+    assert.equal((await approve(balance.id, { kind: "zero_net", settlementDate: "2026-12-08" })).status, 200);
+    const zero = await post(balance);
+    assert.equal(zero.status, 200, await zero.clone().text());
+    assert.ok((await zero.json()).postedJournalId);
+    const payable = await pool.query(
+      `SELECT sum(l.credit - l.debit)::text AS balance FROM journal_entry_lines l JOIN chart_of_accounts a ON a.id = l.account_id
+        WHERE l.business_id = $1 AND a.code = '2085-SSL'`, [businessId],
+    );
+    assert.equal(payable.rows[0]!.balance, "0.00");
+    assert.equal((await request("POST", `/api/finance/journal-entries/${carried.postedJournalId}/reverse`, { reason: "Test dependent offset" })).status, 409);
+
+    assert.equal((await importRows("settlement", "BANK-ZERO,adjustment_credit,ADJ-Z1,12,0,BDT,", "BANK-ZERO,adjustment_debit,ADJ-Z2,12,0,BDT,")).status, 201);
+    assert.equal((await importRows("deposit", "BANK-ZERO,BANK-ZERO-CREDIT,12,2026-12-07,BDT")).status, 201);
+    assert.equal((await get("BANK-ZERO")).status, "review");
+    assert.equal((await importRows("deposit", "BANK-ZERO,BANK-ZERO-DEBIT,-12,2026-12-08,BDT")).status, 201);
+    const netZero = await get("BANK-ZERO");
+    assert.equal(netZero.status, "matched");
+    assert.equal(netZero.depositPoisha, 0);
+    assert.equal((await approve(netZero.id)).status, 200);
+    const postedNetZero = await post(netZero);
+    assert.equal(postedNetZero.status, 200, await postedNetZero.clone().text());
+    assert.equal((await postedNetZero.json()).deposits.filter((row: { journalId: number | null }) => row.journalId !== null).length, 2);
   });
 });

@@ -17,7 +17,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import {
   downloadPayoutTemplate, getSslcommerzPayout, getSslcommerzPostingAccounts, importNativeSettlement, importSslcommerzPayout, inspectNativeSettlement,
   listSslcommerzPayouts, postSslcommerzPayout, rematchSslcommerzPayout, setSslcommerzPayoutApproval,
-  type PayoutImportKind, type PayoutLineKind, type PayoutLineStatus, type PayoutStatus, type SslcommerzPayoutDetail,
+  type NonBankApproval, type PayoutImportKind, type PayoutLineKind, type PayoutLineStatus, type PayoutStatus, type SslcommerzPayoutDetail,
 } from "../sslcommerzPayouts.api";
 
 const payoutKey = ["finance", "sslcommerz-payouts"] as const;
@@ -25,9 +25,12 @@ const payoutLabels: Record<PayoutStatus, string> = {
   awaiting_settlement: "Awaiting settlement",
   awaiting_deposit: "Awaiting deposit",
   partial_deposit: "Partially deposited",
+  awaiting_debit: "Awaiting bank debit",
+  partial_debit: "Partially debited",
   review: "Needs review",
   matched: "Matched",
   zero_net: "Zero net",
+  carry_forward: "Carry forward",
 };
 const lineLabels: Record<PayoutLineStatus, string> = {
   matched: "Matched",
@@ -40,7 +43,7 @@ const lineLabels: Record<PayoutLineStatus, string> = {
 };
 const lineKinds: Record<PayoutLineKind, string> = {
   payment: "Payment", refund: "Refund", fee: "Fee", adjustment_debit: "Adjustment deduction", adjustment_credit: "Adjustment credit",
-  chargeback: "Chargeback", chargeback_reversal: "Chargeback recovery",
+  chargeback: "Chargeback", chargeback_reversal: "Chargeback recovery", balance_offset: "Prior balance applied",
 };
 const money = (poisha: number | null) => poisha === null ? "—" : formatCurrency(poisha / 100);
 
@@ -55,17 +58,19 @@ function PayoutApprovalActions({ payout }: { payout: SslcommerzPayoutDetail }) {
   const { hasPermission } = usePermissions();
   const canPost = hasPermission("finance.journal.post");
   const [banks, setBanks] = useState<Record<number, string | null>>({});
+  const [settlementDate, setSettlementDate] = useState("");
+  const [carryReference, setCarryReference] = useState("");
   const accounts = useQuery({
     queryKey: [...payoutKey, "bank-accounts"],
     queryFn: getSslcommerzPostingAccounts,
-    enabled: canPost && payout.approvedAt !== null && payout.postedJournalId === null,
+    enabled: canPost && payout.approvedAt !== null && payout.completedAt === null && payout.nonBankDisposition === null,
   });
   const refresh = (result: SslcommerzPayoutDetail) => {
     queryClient.setQueryData([...payoutKey, "detail", result.id], result);
     return queryClient.invalidateQueries({ queryKey: [...payoutKey, "list"] });
   };
   const approval = useMutation({
-    mutationFn: (approved: boolean) => setSslcommerzPayoutApproval(payout.id, approved),
+    mutationFn: ({ approved, nonBank }: { approved: boolean; nonBank?: NonBankApproval }) => setSslcommerzPayoutApproval(payout.id, approved, nonBank),
     onSuccess: (result) => {
       toast.add({ type: "success", title: result.approvedAt ? "Payout approved" : "Payout approval reopened" });
       return refresh(result);
@@ -81,11 +86,43 @@ function PayoutApprovalActions({ payout }: { payout: SslcommerzPayoutDetail }) {
     onError: (error) => showError(error, "Unable to post the payout."),
   });
 
-  if (payout.postedJournalId !== null) return null;
+  if (payout.completedAt !== null) {
+    if (!payout.nonBankDisposition) return null;
+    return (
+      <div className="rounded-md border p-3 text-sm">
+        <p>{payout.nonBankDisposition === "carry_forward" ? `Carried forward ${money(payout.carriedPoisha)}` : "Completed without bank movement"} · {formatDate(payout.settlementDate)}</p>
+        {payout.carryForwardReference && <p>Provider reference {payout.carryForwardReference}</p>}
+        {payout.journal && <p>Journal {payout.journal.entryNo} · {payout.journal.status === "reversed" ? "Reversed" : "Posted"}</p>}
+      </div>
+    );
+  }
   if (!payout.approvedAt) {
-    return payout.status === "matched"
-      ? <Button type="button" onClick={() => approval.mutate(true)} disabled={approval.isPending}>Approve payout</Button>
-      : null;
+    if (payout.status === "matched") {
+      return <Button type="button" onClick={() => approval.mutate({ approved: true })} disabled={approval.isPending}>Approve payout</Button>;
+    }
+    if (payout.status !== "zero_net" && payout.status !== "awaiting_debit") return null;
+    const carry = payout.status === "awaiting_debit";
+    return (
+      <form className="space-y-3 rounded-md border p-3" onSubmit={(event) => {
+        event.preventDefault();
+        if (approval.isPending || !settlementDate || (carry && !carryReference.trim())) return;
+        const nonBank: NonBankApproval = carry ? { kind: "carry_forward", settlementDate, reference: carryReference.trim() } : { kind: "zero_net", settlementDate };
+        approval.mutate({ approved: true, nonBank });
+      }}>
+        <p className="text-sm">{carry ? "Import the bank debit, or approve a carry-forward confirmed by SSLCommerz." : "Confirm the settlement date to approve without a bank movement."}</p>
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="space-y-1">
+            <Label htmlFor="payout-settlement-date">Settlement date</Label>
+            <Input id="payout-settlement-date" type="date" value={settlementDate} onChange={(event) => setSettlementDate(event.target.value)} required />
+          </div>
+          {carry && <div className="space-y-1">
+            <Label htmlFor="payout-carry-reference">Provider confirmation reference</Label>
+            <Input id="payout-carry-reference" value={carryReference} onChange={(event) => setCarryReference(event.target.value)} maxLength={120} required />
+          </div>}
+          <Button type="submit" disabled={approval.isPending}>{carry ? "Approve carry-forward" : "Approve zero-net settlement"}</Button>
+        </div>
+      </form>
+    );
   }
   const canSubmit = payout.deposits.length > 0 && payout.deposits.every(({ id }) => banks[id]);
   return (
@@ -93,9 +130,14 @@ function PayoutApprovalActions({ payout }: { payout: SslcommerzPayoutDetail }) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm">Approved {formatDateTime(payout.approvedAt)}</p>
         <Button type="button" size="sm" variant="outline" disabled={approval.isPending || post.isPending}
-          onClick={() => approval.mutate(false)}>Reopen approval</Button>
+          onClick={() => approval.mutate({ approved: false })}>Reopen approval</Button>
       </div>
-      {canPost && (
+      {payout.nonBankDisposition && <p className="text-sm">{payout.nonBankDisposition === "carry_forward" ? "Carry forward to SSLCommerz payable" : "Zero net without bank movement"} · {formatDate(payout.settlementDate)}
+        {payout.carryForwardReference && ` · ${payout.carryForwardReference}`}</p>}
+      {canPost && payout.nonBankDisposition && (
+        <Button type="button" disabled={post.isPending || approval.isPending} onClick={() => post.mutate()}>Post settlement</Button>
+      )}
+      {canPost && !payout.nonBankDisposition && (
         <form className="space-y-3" onSubmit={(event) => {
           event.preventDefault();
           if (canSubmit && !post.isPending && !approval.isPending) post.mutate();
@@ -137,6 +179,7 @@ const nativeFields = [
   { key: "chargebackReference", label: "Separate chargeback event reference", required: false },
   { key: "relatedReference", label: "Original transaction for chargebacks", required: false },
   { key: "originalChargebackReference", label: "Original chargeback for recoveries", required: false },
+  { key: "carriedPayoutReference", label: "Carried payout reference for offsets", required: false },
   { key: "currency", label: "Currency", required: false },
 ] as const;
 
@@ -272,7 +315,7 @@ export default function SslcommerzPayoutsPage() {
               <Button key={type} type="button" size="sm" aria-pressed={kind === type}
                 variant={kind === type ? "default" : "outline"} disabled={importFile.isPending}
                 onClick={() => { if (type !== kind) { setKind(type); setFile(null); } }}>
-                {type === "native" ? "SSLCommerz report" : type === "settlement" ? "Settlement template" : "Merchant deposits"}
+                {type === "native" ? "SSLCommerz report" : type === "settlement" ? "Settlement template" : "Bank movements"}
               </Button>
             ))}
           </div>
@@ -280,7 +323,7 @@ export default function SslcommerzPayoutsPage() {
           <p className="text-sm text-muted-foreground">
             {kind === "settlement"
               ? "Copy settlement rows into the template. Include original references for chargebacks and recoveries."
-              : "Enter one row per bank credit. Use the same SSLCommerz payout reference for deposits belonging to the same payout."}
+              : "Enter one row per bank movement. Use positive amounts for credits and negative amounts for debits."}
           </p>
           <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
             event.preventDefault();
@@ -306,8 +349,8 @@ export default function SslcommerzPayoutsPage() {
               <TableHeader><TableRow>
                 <TableHead>Payout reference</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead className="text-right">Expected deposit</TableHead>
-                <TableHead className="text-right">Bank deposits</TableHead>
+                <TableHead className="text-right">Expected net</TableHead>
+                <TableHead className="text-right">Bank net</TableHead>
                 <TableHead className="text-right">Difference</TableHead>
               </TableRow></TableHeader>
               <TableBody>
@@ -318,11 +361,11 @@ export default function SslcommerzPayoutsPage() {
                         onClick={() => setSelected(selected === payout.id ? null : payout.id)}>{payout.reference}</Button>
                     </TableCell>
                     <TableCell>
-                      <StatusBadge tone={payout.status === "review" || payout.status === "partial_deposit" ? "warning" : payout.status === "matched" ? "success" : "neutral"}>
+                      <StatusBadge tone={["review", "partial_deposit", "partial_debit", "awaiting_debit"].includes(payout.status) ? "warning" : payout.status === "matched" ? "success" : "neutral"}>
                         {payoutLabels[payout.status]}
                       </StatusBadge>
-                      {payout.postedJournalId !== null
-                        ? <p className="text-xs text-muted-foreground">Journal linked</p>
+                      {payout.completedAt !== null
+                        ? <p className="text-xs text-muted-foreground">{payout.postedJournalId ? "Journal linked" : "Completed"}</p>
                         : payout.approvedAt && <p className="text-xs text-muted-foreground">Approved</p>}
                       {payout.exceptions > 0 && <p className="text-xs text-muted-foreground">{formatNumber(payout.exceptions)} entries need review</p>}
                     </TableCell>
@@ -358,21 +401,22 @@ export default function SslcommerzPayoutsPage() {
                   <div><dt className="text-muted-foreground">Payments</dt><dd>{money(detail.data.paymentsPoisha)}</dd></div>
                   <div><dt className="text-muted-foreground">Refunds deducted</dt><dd>{money(detail.data.refundsPoisha)}</dd></div>
                   <div><dt className="text-muted-foreground">Reported fees</dt><dd>{money(detail.data.feesPoisha)}</dd></div>
-                  <div><dt className="text-muted-foreground">Expected deposit</dt><dd>{money(detail.data.expectedPoisha)}</dd></div>
-                  <div><dt className="text-muted-foreground">Bank deposit</dt><dd>{money(detail.data.depositPoisha)}</dd></div>
+                  <div><dt className="text-muted-foreground">Expected net</dt><dd>{money(detail.data.expectedPoisha)}</dd></div>
+                  <div><dt className="text-muted-foreground">Bank net</dt><dd>{money(detail.data.depositPoisha)}</dd></div>
                 </dl>
-                {Boolean(detail.data.adjustmentDebitsPoisha || detail.data.adjustmentCreditsPoisha || detail.data.chargebacksPoisha || detail.data.recoveriesPoisha) && (
+                {Boolean(detail.data.adjustmentDebitsPoisha || detail.data.adjustmentCreditsPoisha || detail.data.chargebacksPoisha || detail.data.recoveriesPoisha || detail.data.balanceOffsetsPoisha) && (
                   <dl className="grid gap-3 text-sm sm:grid-cols-4">
                     <div><dt className="text-muted-foreground">Adjustment deductions</dt><dd>{money(detail.data.adjustmentDebitsPoisha)}</dd></div>
                     <div><dt className="text-muted-foreground">Adjustment credits</dt><dd>{money(detail.data.adjustmentCreditsPoisha)}</dd></div>
                     <div><dt className="text-muted-foreground">Chargebacks</dt><dd>{money(detail.data.chargebacksPoisha)}</dd></div>
                     <div><dt className="text-muted-foreground">Chargeback recoveries</dt><dd>{money(detail.data.recoveriesPoisha)}</dd></div>
+                    {detail.data.balanceOffsetsPoisha > 0 && <div><dt className="text-muted-foreground">Prior balances applied</dt><dd>{money(detail.data.balanceOffsetsPoisha)}</dd></div>}
                   </dl>
                 )}
                 {detail.data.deposits.length > 0 && (
                   <Table>
                     <TableHeader><TableRow>
-                      <TableHead>Bank deposit reference</TableHead>
+                      <TableHead>Bank reference</TableHead>
                       <TableHead>Date</TableHead>
                       <TableHead className="text-right">Amount</TableHead>
                       <TableHead>Bank account</TableHead>
@@ -412,7 +456,7 @@ export default function SslcommerzPayoutsPage() {
                             {lineLabels[line.matchStatus]}
                             {line.saleId !== null && <p className="text-xs text-muted-foreground">Sale #{line.saleId}</p>}
                             {line.matchStatus === "amount_mismatch" && <p className="text-xs text-muted-foreground">
-                              {line.kind === "chargeback" || line.kind === "chargeback_reversal" ? "Available" : "Recorded"} {money(line.localPoisha)}
+                              {line.kind === "chargeback" || line.kind === "chargeback_reversal" || line.kind === "balance_offset" ? "Available" : "Recorded"} {money(line.localPoisha)}
                             </p>}
                           </TableCell>
                         </TableRow>
