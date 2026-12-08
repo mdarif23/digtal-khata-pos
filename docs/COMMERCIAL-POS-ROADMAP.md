@@ -159,6 +159,8 @@ Select **Preview CSV** to review matched refunds, mismatches, duplicate referenc
 
 Select **Download rejected rows CSV** to export mismatches and duplicates with their original record number, rejection status, and reason. Correct the confirmation fields and upload the file through **Preview CSV**. You can keep the rejection columns, which are ignored when matching and posting. Keep consignment IDs and bank references as text when editing. If duplicates blocked the entire original file, apply the corrections to the original file to process its other matched rows in the same batch.
 
+Open **Bank confirmation import history** from the Finance refund queue to see who submitted each batch and when. Expand a batch for its posted refunds and journals, rejected rows and reasons, and transfers skipped as duplicates. The batch entry and its posted refunds commit together in the existing audit trail. History starts with batches submitted after this update. Earlier CSV payments remain in the individual refund audit trail.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |

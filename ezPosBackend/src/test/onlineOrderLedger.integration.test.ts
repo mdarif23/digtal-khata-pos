@@ -1187,6 +1187,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
       csv: confirmationCsv(records),
     }, actor);
     const previewCorrection = (csv: string) => bulkRefund("bank-confirmations/preview", { csv });
+    const historyPath = `${queuePath}/bulk/bank-confirmations/history`;
     const confirmedRecord = csvRecord('"replacement-portion-9041"');
     assert.equal((await previewConfirmation([confirmedRecord], staffCtx)).status, 403);
     assert.equal((await bankConfirmation([confirmedRecord], true, staffCtx)).status, 403);
@@ -1207,6 +1208,8 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     }
     assert.equal((await bankConfirmation([confirmedRecord, `${invalidRecord},REPLACEMENT-PORTION-9041`])).status, 400);
     assert.equal((await bankConfirmation([confirmedRecord, "broken,row"])).status, 400);
+    assert.deepEqual((await api(owner, "GET", historyPath)).body, { rows: [], hasNext: false });
+    assert.equal((await api(staffCtx, "GET", historyPath)).status, 403);
     for (const mismatched of [
       csvRecord("NEW-REF", "12.35"), csvRecord("NEW-REF", "12.34", bankAccountId + 1),
       csvRecord("NEW-REF", "12.34", bankAccountId, "9999"), csvRecord("retry-9041"),
@@ -1252,15 +1255,14 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const stalePreview = await bankConfirmation(confirmationRows, true, owner, [2]);
     assert.equal(stalePreview.body.results[0].success, false);
     assert.equal((await bulkRefund("claim", claimBatch)).body.results[0].success, true);
-    const postPreviewSelection = () => bankConfirmation(confirmationRows, true, owner, [2]);
     const [queuePost, repeatedPost] = await Promise.all([
       bulkRefund("bank-confirmations", { csv: corrected, fundsPaid: true, records: [2] }),
-      postPreviewSelection(),
+      bankConfirmation(confirmationRows, true, owner, [2, 3]),
     ]);
     for (const result of [queuePost, repeatedPost]) {
       assert.equal(result.status, 200, JSON.stringify(result.body));
       assert.deepEqual(result.body.results.map(({ row, success }: { row: number; success: boolean }) => [row, success]), [
-        [2, true],
+        [2, true], ...(result === repeatedPost ? [[3, false]] : []),
       ]);
       assert.equal(result.body.results[0].bankReference, "REPLACEMENT-PORTION-9041");
     }
@@ -1279,6 +1281,32 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     );
     assert.equal(completedPaymentAudit!.payments, 1);
     assert.equal(completedPaymentAudit!.source, "bank_confirmation_csv");
+    const history = await api(owner, "GET", historyPath);
+    assert.equal(history.status, 200, JSON.stringify(history.body));
+    assert.equal(history.body.rows.length, 7);
+    assert.equal(history.body.hasNext, false);
+    type HistoryOutcome = { row: number; status: string; refundId: number; journalId?: number; message?: string };
+    type HistoryBatch = { id: number; actorUserId: number; actorName: string; submittedAt: string; outcomes: HistoryOutcome[] };
+    const historyBatches = history.body.rows as HistoryBatch[];
+    assert.ok(historyBatches.every((batch) => batch.actorUserId === owner.userId && batch.actorName && Number.isFinite(Date.parse(batch.submittedAt))));
+    const [postedBatch] = historyBatches.filter((batch) => batch.outcomes.some(({ status }) => status === "posted"));
+    assert.ok(postedBatch);
+    const postedOutcomes = historyBatches.flatMap((batch) => batch.outcomes).filter(({ status }) => status === "posted");
+    assert.deepEqual(postedOutcomes.map(({ refundId, journalId }) => [refundId, journalId]), [
+      [partialReplacementAttempt.id, (await get(replacementId)).lines[0].codRefund.journalId],
+    ]);
+    const mixedBatch = historyBatches.find((batch) => batch.outcomes.length === 2);
+    assert.equal(mixedBatch?.outcomes[1]?.status, "rejected");
+    assert.ok(mixedBatch?.outcomes[1]?.message);
+    assert.equal(historyBatches.filter((batch) => batch.outcomes.some(({ status }) => status === "duplicate")).length, 2);
+    assert.ok(historyBatches.every((batch) => batch.outcomes.every((outcome) => !("bankReference" in outcome))));
+    const { rows: [correlatedAudit] } = await pg!.query(
+      `SELECT p.action FROM audit_log b JOIN audit_log p ON p.business_id = b.business_id AND p.request_id = b.request_id
+       WHERE b.id = $1 AND p.action = 'finance.steadfast_cod_refund_posted'`, [postedBatch.id],
+    );
+    assert.equal(correlatedAudit?.action, "finance.steadfast_cod_refund_posted");
+    assert.deepEqual((await api(otherOwner, "GET", historyPath)).body, { rows: [], hasNext: false });
+    assert.equal((await api(owner, "GET", `${historyPath}?page=0`)).status, 400);
     assert.equal(await payableBalance(), 0);
     assert.equal((await refundQueue()).count, 0);
     assert.equal((await refundQueue("?followUp=completed")).count, 0);

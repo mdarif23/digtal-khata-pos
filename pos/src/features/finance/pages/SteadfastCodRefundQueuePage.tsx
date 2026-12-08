@@ -13,6 +13,7 @@ import { toast } from "@/components/ui/toast";
 import { usePermissions } from "@/hooks/usePermissions";
 import { formatCurrency, formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import { SteadfastRefundFollowUp } from "../components/SteadfastRefundFollowUp";
+import { SteadfastRefundConfirmationHistory } from "../components/SteadfastRefundConfirmationHistory";
 import { SteadfastRefundConfirmationImport } from "../components/SteadfastRefundConfirmationImport";
 import { SteadfastRefundPaymentDialog } from "../components/SteadfastRefundPaymentDialog";
 import { bulkRefundLabels, canIncludeRefund, SteadfastBulkRefundDialog } from "../components/SteadfastBulkRefundDialog";
@@ -40,6 +41,7 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [batch, setBatch] = useState<{ action: BulkCodRefundAction; rows: CodRefundQueueRow[] } | null>(null);
   const [importConfirmations, setImportConfirmations] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const { hasPermission } = usePermissions();
   const canManage = hasPermission("finance.reconcile.manage");
   const canPost = hasPermission("finance.journal.post");
@@ -71,10 +73,12 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
     <PageContainer>
       <PageHeader title={mine ? "My Follow-ups" : "Steadfast COD Refund Queue"} actions={canManage && <>
         <Button variant="outline" nativeButton={false} render={<Link to="/finance/steadfast-payouts" />}>View remittances</Button>
+        {!mine && <Button variant="outline" onClick={() => setShowHistory(true)}>Bank confirmation import history</Button>}
         <Button variant="outline" disabled={exportCsv.isPending || !queue.data?.count} onClick={() => {
           if (queue.data) exportCsv.mutate({ ...filters, asOfDate: queue.data.asOfDate });
         }}>{exportCsv.isPending ? "Exporting…" : "Export CSV"}</Button>
       </>} />
+      {canManage && !mine && showHistory && <SteadfastRefundConfirmationHistory onClose={() => setShowHistory(false)} />}
       {canManage && <nav className="flex flex-wrap gap-2" aria-label="Refund queue views">
         <Button size="sm" variant={mine ? "outline" : "default"} nativeButton={false} render={<Link to={steadfastCodRefundQueuePath} />}
           aria-current={mine ? undefined : "page"}>All refunds</Button>

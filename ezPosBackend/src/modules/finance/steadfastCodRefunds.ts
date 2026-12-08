@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { journalEntries, journalEntryLines } from "../../db/schema/journalEntries.js";
@@ -19,6 +20,7 @@ import { publishRealtime } from "../realtime/realtime.service.js";
 import { getPayoutPostingAccounts } from "./sslcommerzPayoutLedger.js";
 import { normalizeBankTransferReference, type RefundConfirmationRecord } from "./sslcommerzSettlementCsv.js";
 import { clearSettledSteadfastRefundReminderInTx, createDueSteadfastRefundRemindersInTx } from "./steadfastCodRefundReminders.js";
+import { recordRefundConfirmationBatch, type RefundConfirmationOutcome } from "./steadfastRefundConfirmationHistory.js";
 
 type RefundScope = { businessId: number; payoutId: number; lineId: number; actorUserId: number; completedFollowUpOnly?: boolean };
 type RefundAttempt = RefundScope & { refundId: number };
@@ -60,10 +62,11 @@ async function loadRefundInTx(tx: Tx, input: RefundScope & { refundId?: number }
   return { line, refund };
 }
 
-function auditRefund(tx: Tx, input: RefundScope, saleId: number, action: string, metadata: Record<string, unknown>) {
+function auditRefund(tx: Tx, input: RefundScope, saleId: number, action: string, metadata: Record<string, unknown>, requestId?: string) {
   return recordAuditInTx(tx, {
     businessId: input.businessId, actorUserId: input.actorUserId, action,
     entityType: "steadfast_cod_refund", entityId: input.lineId,
+    requestId: requestId ?? null,
     metadata: { payoutId: input.payoutId, saleId, ...metadata },
   });
 }
@@ -194,76 +197,133 @@ async function checkBankRefundPayment(
   return { status: "matched" as const, accountId, bankReference };
 }
 
-export async function previewSteadfastRefundConfirmations(
-  scope: Pick<RefundScope, "businessId" | "actorUserId">, records: RefundConfirmationRecord[],
-) {
+type RefundConfirmationScope = Pick<RefundScope, "businessId" | "actorUserId">;
+
+function isRefundRejection(error: unknown) {
+  return error instanceof BadRequestError || error instanceof ConflictError || error instanceof NotFoundError || error instanceof ForbiddenError;
+}
+
+async function previewRefundConfirmationInTx(tx: Tx, scope: RefundConfirmationScope, { duplicate, ...record }: RefundConfirmationRecord) {
+  if (duplicate) return { ...record, status: "duplicate" as const, message: duplicate };
+  try {
+    const { line, refund } = await loadRefundInTx(tx, { ...scope, ...record, completedFollowUpOnly: true }, true);
+    const claimed = requireClaimedRefund(refund, scope.actorUserId, "bank");
+    const result = await checkBankRefundPayment(tx, scope.businessId, claimed, line.consignment, {
+      method: "bank", bankReference: record.bankReference, confirmation: record,
+    });
+    return result.status === "matched" ? { ...record, status: result.status }
+      : { ...record, status: result.status, message: result.message };
+  } catch (error) {
+    if (!isRefundRejection(error)) throw error;
+    return { ...record, status: "mismatch" as const, message: error.message };
+  }
+}
+
+export async function previewSteadfastRefundConfirmations(scope: RefundConfirmationScope, records: RefundConfirmationRecord[]) {
   return db.transaction(async (tx) => {
     const results = [];
-    for (const { duplicate, ...record } of records) {
-      if (duplicate) {
-        results.push({ ...record, status: "duplicate" as const, message: duplicate });
-        continue;
-      }
-      try {
-        const { line, refund } = await loadRefundInTx(tx, { ...scope, ...record, completedFollowUpOnly: true }, true);
-        const claimed = requireClaimedRefund(refund, scope.actorUserId, "bank");
-        const result = await checkBankRefundPayment(tx, scope.businessId, claimed, line.consignment, {
-          method: "bank", bankReference: record.bankReference, confirmation: record,
-        });
-        results.push(result.status === "matched" ? { ...record, status: result.status }
-          : { ...record, status: result.status, message: result.message });
-      } catch (error) {
-        if (!(error instanceof BadRequestError || error instanceof ConflictError || error instanceof NotFoundError)) throw error;
-        results.push({ ...record, status: "mismatch" as const, message: error.message });
-      }
-    }
+    for (const record of records) results.push(await previewRefundConfirmationInTx(tx, scope, record));
     return results;
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
-export async function postSteadfastCodRefund(input: RefundAttempt, payment: { method: "cash"; staffLocationId: number } | BankRefundPayment) {
-  const saleId = await db.transaction(async (tx) => {
-    const loaded = await loadRefundInTx(tx, input);
-    const { line } = loaded;
-    const refund = requireClaimedRefund(loaded.refund, input.actorUserId, payment.method);
-    const amount = refund.amountPoisha / 100;
-    let accountId: number;
-    let bankReference: string | null = null;
-    if (payment.method === "bank") {
-      const bank = await checkBankRefundPayment(tx, input.businessId, refund, line.consignment, payment);
-      if (bank.status === "already_posted") return null;
-      if (bank.status === "duplicate") throw new ConflictError(bank.message);
-      ({ accountId, bankReference } = bank);
-    } else {
-      if (refund.postedAt) return null;
-      ({ accountId } = await resolveCashRefund(tx, input, line.locationId, payment.staffLocationId));
-      await recordCashRefundInTx(tx, input.businessId, input.actorUserId, line.locationId, amount, refund.id, null, "steadfast_cod_refund");
-    }
-    const { entry, reused } = await postJournalEntry(tx, {
-      businessId: input.businessId, actorUserId: input.actorUserId, sourceType: "steadfast_cod_refund", sourceId: refund.id,
-      cashFlowCategory: "operating", memo: `Steadfast COD refund for sale ${line.saleId}`,
-      lines: [
-        { accountCode: STEADFAST_CUSTOMER_REFUNDS_PAYABLE_ACCOUNT, debit: amount, locationId: line.locationId },
-        { accountId, credit: amount, locationId: line.locationId },
-      ],
-    });
-    if (reused) throw new ConflictError("A journal already exists for this customer COD refund.");
-    await tx.update(refunds).set({ postedAt: new Date(), journalId: entry.id, bankReference }).where(eq(refunds.id, refund.id));
-    await clearSettledSteadfastRefundReminderInTx(tx, input.businessId, input.lineId);
-    await recordOrderEventInTx(tx, {
-      businessId: input.businessId, saleId: line.saleId, actorUserId: input.actorUserId,
-      eventType: "courier_unexpected_cod_refunded", note: "Unexpected Steadfast COD refunded to the customer",
-      metadata: { payoutId: input.payoutId, lineId: input.lineId, refundId: refund.id, journalId: entry.id, amountPoisha: refund.amountPoisha, method: refund.method },
-    });
-    await auditRefund(tx, input, line.saleId, "finance.steadfast_cod_refund_posted",
-      {
-        refundId: refund.id, amountPoisha: refund.amountPoisha, method: refund.method, approvedBy: refund.approvedBy,
-        journalId: entry.id, accountId,
-        ...(payment.method === "bank" && payment.confirmation && { source: "bank_confirmation_csv", bankReference }),
-      });
-    return line.saleId;
+type RefundPayment = { method: "cash"; staffLocationId: number } | BankRefundPayment;
+
+async function postSteadfastCodRefundInTx(tx: Tx, input: RefundAttempt, payment: RefundPayment, requestId?: string) {
+  const loaded = await loadRefundInTx(tx, input);
+  const { line } = loaded;
+  const refund = requireClaimedRefund(loaded.refund, input.actorUserId, payment.method);
+  const amount = refund.amountPoisha / 100;
+  let accountId: number;
+  let bankReference: string | null = null;
+  if (payment.method === "bank") {
+    const bank = await checkBankRefundPayment(tx, input.businessId, refund, line.consignment, payment);
+    if (bank.status !== "matched") return { status: bank.status, message: bank.message };
+    ({ accountId, bankReference } = bank);
+  } else {
+    if (refund.postedAt) return { status: "already_posted" as const, message: "This refund payment is already recorded." };
+    ({ accountId } = await resolveCashRefund(tx, input, line.locationId, payment.staffLocationId));
+    await recordCashRefundInTx(tx, input.businessId, input.actorUserId, line.locationId, amount, refund.id, null, "steadfast_cod_refund");
+  }
+  const { entry, reused } = await postJournalEntry(tx, {
+    businessId: input.businessId, actorUserId: input.actorUserId, sourceType: "steadfast_cod_refund", sourceId: refund.id,
+    cashFlowCategory: "operating", memo: `Steadfast COD refund for sale ${line.saleId}`,
+    lines: [
+      { accountCode: STEADFAST_CUSTOMER_REFUNDS_PAYABLE_ACCOUNT, debit: amount, locationId: line.locationId },
+      { accountId, credit: amount, locationId: line.locationId },
+    ],
   });
-  if (saleId !== null) publishRealtime(input.businessId, null, { kind: "order.updated", saleId });
+  if (reused) throw new ConflictError("A journal already exists for this customer COD refund.");
+  await tx.update(refunds).set({ postedAt: new Date(), journalId: entry.id, bankReference }).where(eq(refunds.id, refund.id));
+  await clearSettledSteadfastRefundReminderInTx(tx, input.businessId, input.lineId);
+  await recordOrderEventInTx(tx, {
+    businessId: input.businessId, saleId: line.saleId, actorUserId: input.actorUserId,
+    eventType: "courier_unexpected_cod_refunded", note: "Unexpected Steadfast COD refunded to the customer",
+    metadata: { payoutId: input.payoutId, lineId: input.lineId, refundId: refund.id, journalId: entry.id, amountPoisha: refund.amountPoisha, method: refund.method },
+  });
+  await auditRefund(tx, input, line.saleId, "finance.steadfast_cod_refund_posted",
+    {
+      refundId: refund.id, amountPoisha: refund.amountPoisha, method: refund.method, approvedBy: refund.approvedBy,
+      journalId: entry.id, accountId,
+      ...(payment.method === "bank" && payment.confirmation && { source: "bank_confirmation_csv" }),
+    }, requestId);
+  return { status: "posted" as const, saleId: line.saleId, journalId: entry.id };
+}
+
+export async function postSteadfastCodRefund(input: RefundAttempt, payment: RefundPayment) {
+  const result = await db.transaction((tx) => postSteadfastCodRefundInTx(tx, input, payment));
+  if (result.status === "duplicate") throw new ConflictError(result.message);
+  if (result.status === "posted") publishRealtime(input.businessId, null, { kind: "order.updated", saleId: result.saleId });
+}
+
+export async function importSteadfastRefundConfirmations(
+  scope: RefundConfirmationScope, records: RefundConfirmationRecord[], selected: ReadonlySet<number>,
+) {
+  const requestId = randomUUID();
+  const { results, postedSales } = await db.transaction(async (tx) => {
+    await lockPayoutReconciliation(tx, scope.businessId);
+    const results = [];
+    const outcomes: RefundConfirmationOutcome[] = [];
+    const postedSales = new Set<number>();
+    for (const record of records) {
+      const { row, payoutId, lineId, refundId, consignment, amountPoisha, bankReference } = record;
+      const auditFields = { row, payoutId, lineId, refundId, consignment, amountPoisha };
+      if (!selected.has(row)) {
+        const preview = await previewRefundConfirmationInTx(tx, scope, record);
+        if (preview.status === "matched") {
+          outcomes.push({ ...auditFields, status: "skipped", message: "This record was not selected for posting." });
+        } else {
+          outcomes.push({ ...auditFields, status: preview.status === "mismatch" ? "rejected" : "duplicate", message: preview.message });
+        }
+        continue;
+      }
+      const responseFields = { row, payoutId, lineId, consignment, bankReference };
+      try {
+        // A rejected row rolls back to a savepoint. Posted rows and the batch audit commit together.
+        const result = await tx.transaction((savepoint) => postSteadfastCodRefundInTx(
+          savepoint, { ...scope, payoutId, lineId, refundId, completedFollowUpOnly: true },
+          { method: "bank", bankReference, confirmation: record }, requestId,
+        ));
+        if (result.status === "posted") {
+          postedSales.add(result.saleId);
+          outcomes.push({ ...auditFields, status: "posted", journalId: result.journalId });
+          results.push({ ...responseFields, success: true as const });
+        } else {
+          outcomes.push({ ...auditFields, status: "duplicate", message: result.message });
+          results.push(result.status === "already_posted" ? { ...responseFields, success: true as const }
+            : { ...responseFields, success: false as const, message: result.message });
+        }
+      } catch (error) {
+        if (!isRefundRejection(error)) throw error;
+        outcomes.push({ ...auditFields, status: "rejected", message: error.message });
+        results.push({ ...responseFields, success: false as const, message: error.message });
+      }
+    }
+    await recordRefundConfirmationBatch(tx, scope, requestId, outcomes);
+    return { results, postedSales };
+  });
+  for (const saleId of postedSales) publishRealtime(scope.businessId, null, { kind: "order.updated", saleId });
+  return results;
 }
 
 async function originalRefundAccount(tx: Tx, input: RefundAttempt, journalId: number, amountPoisha: number, entryDate: string) {

@@ -246,3 +246,46 @@ it("posts only matched confirmations and lets Finance download and re-import a r
     useSessionStore.setState(originalSession);
   }
 });
+
+it("shows bank confirmation import history with the submitter, timestamp, and refund outcomes", async () => {
+  const originalSession = useSessionStore.getState();
+  useSessionStore.setState({ businessId: 9, user: { id: 4 }, permissions: ["finance.reconcile.manage"] });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const submittedAt = "2026-12-08T10:00:00Z";
+  server.use(
+    http.get("*/api/finance/steadfast-cod-refunds", () => HttpResponse.json({
+      rows: [], page: 1, asOfDate: "2026-12-08", hasNext: false, count: 0, payablePoisha: 0,
+    })),
+    http.get("*/api/finance/steadfast-cod-refunds/bulk/bank-confirmations/history", ({ request }) => {
+      if (new URL(request.url).searchParams.get("page") === "2") return HttpResponse.json({ rows: [], hasNext: false });
+      return HttpResponse.json({ hasNext: true, rows: [{
+        id: 120, actorUserId: 7, actorName: "Finance Manager", submittedAt,
+        outcomes: [
+          { row: 2, payoutId: 40, lineId: 18, refundId: 98, consignment: "9018", amountPoisha: 1234, status: "posted", journalId: 234 },
+          { row: 3, payoutId: 40, lineId: 19, refundId: 99, consignment: "9019", amountPoisha: 1500, status: "rejected",
+            message: "The CSV amount differs from the approved refund." },
+          { row: 4, payoutId: 40, lineId: 20, refundId: 100, consignment: "9020", amountPoisha: 1600, status: "duplicate",
+            message: "This transfer is already posted for this refund." },
+        ],
+      }] });
+    }),
+  );
+  try {
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={client}><MemoryRouter><SteadfastCodRefundQueuePage /></MemoryRouter></QueryClientProvider>);
+    await user.click(screen.getByRole("button", { name: "Bank confirmation import history" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Bank confirmation import history" }));
+    await user.click(await dialog.findByText(/Batch #120 · Finance Manager/));
+    expect(dialog.getByRole("time")).toHaveAttribute("datetime", submittedAt);
+    expect(dialog.getByText("1 posted · 1 rejected · 1 duplicate")).toBeVisible();
+    expect(dialog.getByRole("link", { name: "View refund · Journal #234" })).toBeVisible();
+    expect(dialog.getByText("Skipped as duplicate")).toBeVisible();
+    expect(dialog.getByText("The CSV amount differs from the approved refund.")).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "Next" }));
+    expect(await dialog.findByText("No bank confirmation batches on this page.")).toBeVisible();
+  } finally {
+    cleanup();
+    client.clear();
+    useSessionStore.setState(originalSession);
+  }
+});

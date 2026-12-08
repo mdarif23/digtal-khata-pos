@@ -21,9 +21,11 @@ import {
   completeAssignedSteadfastRefundFollowUp, getSteadfastRefundFollowUp, listSteadfastRefundStaff, updateSteadfastRefundFollowUp,
 } from "./steadfastCodRefundFollowUps.js";
 import {
-  claimSteadfastCodRefund, postSteadfastCodRefund, postSteadfastCodRefundReversal, previewSteadfastRefundConfirmations, releaseSteadfastCodRefund,
+  claimSteadfastCodRefund, importSteadfastRefundConfirmations, postSteadfastCodRefund, postSteadfastCodRefundReversal,
+  previewSteadfastRefundConfirmations, releaseSteadfastCodRefund,
   setSteadfastCodRefundApproval, setSteadfastCodRefundReversalApproval,
 } from "./steadfastCodRefunds.js";
+import { listRefundConfirmationHistory } from "./steadfastRefundConfirmationHistory.js";
 import {
   getPayout, importPayoutCsv, listPayoutBankAccounts, listPayouts,
   postPayout, rematchPayout, setPayoutApproval,
@@ -152,24 +154,26 @@ export async function importCodRefundConfirmations(req: Request, res: Response) 
   try {
     const parsed = refundConfirmationFile.safeParse(req.body);
     if (!parsed.success) throw new BadRequestError("Select a CSV of at most 60 KB and confirm the bank transfers were sent.");
-    let rows = parseSteadfastRefundConfirmations(parsed.data.csv);
+    const rows = parseSteadfastRefundConfirmations(parsed.data.csv);
     const repeated = rows.find(({ duplicate }) => duplicate !== null);
     if (repeated) throw new BadRequestError(`CSV record ${repeated.row}: ${repeated.duplicate}`);
-    if (parsed.data.records) {
-      const requested = new Set(parsed.data.records);
-      rows = rows.filter(({ row }) => requested.has(row));
-      if (rows.length !== parsed.data.records.length) throw new BadRequestError("The selected records do not match the CSV. Preview the file again.");
+    const selected = new Set(parsed.data.records ?? rows.map(({ row }) => row));
+    if (parsed.data.records && rows.filter(({ row }) => selected.has(row)).length !== parsed.data.records.length) {
+      throw new BadRequestError("The selected records do not match the CSV. Preview the file again.");
     }
-    const scope = { businessId: getBusinessId(req), actorUserId: req.user!.id, completedFollowUpOnly: true };
-    const results = await processRefundBatch(rows, ({ payoutId, lineId, refundId, bankReference, consignment, amountPoisha, bankAccountId }) =>
-      postSteadfastCodRefund({ ...scope, payoutId, lineId, refundId }, {
-        method: "bank", bankReference, confirmation: { consignment, amountPoisha, bankAccountId },
-      }));
-    return res.json({ results: results.map((result, index) => ({
-      ...result, row: rows[index]!.row, consignment: rows[index]!.consignment, bankReference: rows[index]!.bankReference,
-    })) });
+    const scope = { businessId: getBusinessId(req), actorUserId: req.user!.id };
+    return res.json({ results: await importSteadfastRefundConfirmations(scope, rows, selected) });
   } catch (error) {
     return sendSafeError(res, error, "Unable to import the Steadfast COD refund confirmations.");
+  }
+}
+
+export async function listCodRefundConfirmationImports(req: Request, res: Response) {
+  try {
+    const page = positiveInt(req.query.page ?? "1", 10_000);
+    return res.json(await listRefundConfirmationHistory(getBusinessId(req), page));
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to load Steadfast COD bank confirmation import history.");
   }
 }
 

@@ -9,7 +9,7 @@ import { StatusBadge } from "@/components/common/StatusBadge";
 import { formatCurrency } from "@/lib/format";
 import {
   downloadSteadfastRefundConfirmationRejections, downloadSteadfastRefundConfirmationTemplate,
-  importSteadfastRefundConfirmations, payoutQueryKey, steadfastCodRefundQueueKey,
+  importSteadfastRefundConfirmations, payoutQueryKey, steadfastCodRefundQueueKey, steadfastRefundConfirmationHistoryKey,
   previewSteadfastRefundConfirmations, type CodRefundQueueRow, type RefundConfirmationPreviewRow,
 } from "../sslcommerzPayouts.api";
 
@@ -31,6 +31,7 @@ export function SteadfastRefundConfirmationImport({ templateRows, onClose }: {
     mutationFn: importSteadfastRefundConfirmations,
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: steadfastCodRefundQueueKey });
+      void queryClient.invalidateQueries({ queryKey: steadfastRefundConfirmationHistoryKey });
       void queryClient.invalidateQueries({ queryKey: payoutQueryKey("steadfast") });
       void queryClient.invalidateQueries({ queryKey: ["online-orders"] });
     },

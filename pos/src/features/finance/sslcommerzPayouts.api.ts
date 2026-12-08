@@ -263,6 +263,22 @@ async function readPayoutCsv(file: File) {
 }
 
 const refundConfirmationPath = `${steadfastCodRefundQueuePath}/bulk/bank-confirmations`;
+export const steadfastRefundConfirmationHistoryKey = ["steadfast-refund-confirmation-history"] as const;
+
+type RefundConfirmationHistoryOutcome = {
+  row: number; payoutId: number; lineId: number; refundId: number; consignment: string; amountPoisha: number;
+} & ({ status: "posted"; journalId: number } | { status: "rejected" | "duplicate" | "skipped"; message: string });
+
+export type RefundConfirmationHistoryBatch = {
+  id: number; actorUserId: number | null; actorName: string | null; submittedAt: string; outcomes: RefundConfirmationHistoryOutcome[];
+};
+
+export async function listSteadfastRefundConfirmationHistory(page: number) {
+  const { data } = await axios.get<{ rows: RefundConfirmationHistoryBatch[]; hasNext: boolean }>(
+    `${refundConfirmationPath}/history`, { params: { page } },
+  );
+  return data;
+}
 
 export async function previewSteadfastRefundConfirmations(file: File) {
   const csv = await readPayoutCsv(file);
