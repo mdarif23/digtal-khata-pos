@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, gte, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "../../db/schema/index.js";
 import { journalEntries } from "../../db/schema/journalEntries.js";
@@ -13,10 +13,14 @@ import { businessLocalDate } from "../../utils/money.js";
 
 const PAGE_SIZE = 25;
 export const codRefundQueueStatuses = ["needs_approval", "approved", "in_progress", "payout_reversal_approved"] as const;
+export const codRefundFollowUpWindows = ["due_today", "overdue"] as const;
 type QueueStatus = (typeof codRefundQueueStatuses)[number];
-type QueueFilters = { status?: QueueStatus | undefined; minAgeDays?: number | undefined };
+type QueueFilters = {
+  status?: QueueStatus | undefined; minAgeDays?: number | undefined;
+  followUp?: (typeof codRefundFollowUpWindows)[number] | undefined;
+};
 
-export async function listSteadfastCodRefundQueue(businessId: number, page: number | null, filters: QueueFilters) {
+export async function listSteadfastCodRefundQueue(businessId: number, page: number | null, filters: QueueFilters, assigneeUserId?: number) {
   return db.transaction(async (tx) => {
     const timezone = await getBusinessTimezone(tx, businessId);
     const asOfDate = businessLocalDate(new Date(), timezone);
@@ -77,20 +81,27 @@ export async function listSteadfastCodRefundQueue(businessId: number, page: numb
         .leftJoin(users, eq(users.id, followUps.assigneeUserId))
         .where(and(eq(lines.businessId, businessId), eq(payouts.provider, "steadfast"), isNotNull(payouts.completedAt),
           eq(journalEntries.status, "posted"), eq(lines.kind, "payment"), eq(lines.matchStatus, "matched"),
-          eq(lines.steadfastUnexpectedCod, true), isNotNull(lines.matchKey), isNotNull(lines.saleId), gt(payable, 0))),
+          eq(lines.steadfastUnexpectedCod, true), isNotNull(lines.matchKey), isNotNull(lines.saleId), gt(payable, 0),
+          assigneeUserId === undefined ? undefined : eq(followUps.assigneeUserId, assigneeUserId))),
     );
     const minAgeDays = filters.minAgeDays ?? 0;
     const ageDays = sql<number>`greatest(0, ${asOfDate}::date - ${outstanding.outstandingSince}::date)`;
+    const followUpFilter = filters.followUp === "due_today" ? eq(outstanding.nextFollowUpDate, asOfDate)
+      : filters.followUp === "overdue" ? lt(outstanding.nextFollowUpDate, asOfDate) : undefined;
     const where = and(
       filters.status ? eq(outstanding.status, filters.status) : undefined,
       minAgeDays > 0 ? gte(ageDays, minAgeDays) : undefined,
+      followUpFilter,
     );
     const [summary] = page === null ? [] : await tx.with(refundTotals, outstanding).select({
       count: sql<number>`count(*)`.mapWith(Number),
       payablePoisha: sql<number>`coalesce(sum(${outstanding.payablePoisha}), 0)`.mapWith(Number),
     }).from(outstanding).where(where);
     const query = tx.with(refundTotals, outstanding).select().from(outstanding).where(where)
-      .orderBy(asc(outstanding.outstandingSince), asc(outstanding.lineId));
+      .orderBy(
+        ...(assigneeUserId === undefined ? [] : [asc(outstanding.nextFollowUpDate)]),
+        asc(outstanding.outstandingSince), asc(outstanding.lineId),
+      );
     const rows = page === null ? await query : await query.limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE);
     return {
       rows: rows.map((row) => ({

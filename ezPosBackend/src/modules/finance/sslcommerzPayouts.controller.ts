@@ -6,13 +6,14 @@ import { getBusinessId } from "../../middleware/business.js";
 import { safeCsvCell } from "../../utils/csv.js";
 import { poishaToMoneyString } from "../../utils/money.js";
 import { resolveRequestLocation } from "../../middleware/location.js";
-import { BadRequestError } from "../../utils/handleError.js";
+import { BadRequestError, ForbiddenError } from "../../utils/handleError.js";
+import { callerHasPermission } from "../../middleware/permissions.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, SETTLEMENT_HEADERS, STEADFAST_OFFSET_HEADERS, STEADFAST_PAYOUT_HEADERS } from "./sslcommerzSettlementCsv.js";
 import { nativeSettlementMapping, normalizeNativeSettlement, readNativeSettlement } from "./sslcommerzNativeSettlement.js";
 import { normalizeSteadfastPayout, steadfastNativeMapping, steadfastPayoutReference, suggestSteadfastPayoutMapping } from "./steadfastNativePayout.js";
 import { postSteadfastReversal, setSteadfastReversalApproval } from "./steadfastPayoutReversals.js";
-import { codRefundQueueStatuses, listSteadfastCodRefundQueue } from "./steadfastCodRefundQueue.js";
+import { codRefundFollowUpWindows, codRefundQueueStatuses, listSteadfastCodRefundQueue } from "./steadfastCodRefundQueue.js";
 import { getSteadfastRefundFollowUp, listSteadfastRefundStaff, updateSteadfastRefundFollowUp } from "./steadfastCodRefundFollowUps.js";
 import {
   claimSteadfastCodRefund, postSteadfastCodRefund, postSteadfastCodRefundReversal, releaseSteadfastCodRefund,
@@ -157,16 +158,29 @@ export async function list(req: Request, res: Response, provider: PayoutProvider
 }
 
 export async function listCodRefundQueue(req: Request, res: Response) {
+  return sendCodRefundQueue(req, res);
+}
+
+export async function listMyCodRefundQueue(req: Request, res: Response) {
+  return sendCodRefundQueue(req, res, req.user!.id);
+}
+
+async function sendCodRefundQueue(req: Request, res: Response, assigneeUserId?: number) {
   try {
     const parsed = z.object({
       status: z.enum(codRefundQueueStatuses).optional(),
       minAgeDays: z.string().regex(/^\d{1,5}$/).transform(Number).pipe(z.number().max(36_500)).optional(),
+      followUp: z.enum(codRefundFollowUpWindows).optional(),
       format: z.literal("csv").optional(),
     }).safeParse(req.query);
-    if (!parsed.success) throw new BadRequestError("Choose a valid refund status and minimum age.");
+    if (!parsed.success) throw new BadRequestError("Choose valid refund queue filters.");
     const { format, ...filters } = parsed.data;
+    if (format === "csv" && !callerHasPermission(req, "finance.reconcile.manage")) {
+      throw new ForbiddenError("Finance access is required to export refunds.");
+    }
     const page = format === "csv" ? null : positiveInt(req.query.page ?? "1", 10_000);
-    const queue = await listSteadfastCodRefundQueue(getBusinessId(req), page, filters);
+    const queue = await listSteadfastCodRefundQueue(getBusinessId(req), page, filters, assigneeUserId);
+    if (assigneeUserId !== undefined) res.setHeader("Cache-Control", "private, no-store");
     if (format !== "csv") return res.json(queue);
 
     const rows = [

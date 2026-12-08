@@ -10,12 +10,14 @@ export type NonBankApproval = { kind: "zero_net"; settlementDate: string } | { k
 export type CodRefundMethod = "cash" | "bank";
 export const steadfastCodRefundQueueKey = ["finance", "steadfast-cod-refunds"] as const;
 export const steadfastCodRefundQueuePath = "/finance/steadfast-cod-refunds";
+export const mySteadfastCodRefundQueuePath = `${steadfastCodRefundQueuePath}/my-follow-ups`;
 export function steadfastCodRefundLink(payoutId: number, lineId: number) {
   return `${payoutPath("steadfast")}?payoutId=${payoutId}&refundLineId=${lineId}`;
 }
 
 export type CodRefundQueueStatus = "needs_approval" | "approved" | "in_progress" | "payout_reversal_approved";
-export type CodRefundQueueFilters = { status?: CodRefundQueueStatus; minAgeDays?: number };
+export type CodRefundFollowUpWindow = "due_today" | "overdue";
+export type CodRefundQueueFilters = { status?: CodRefundQueueStatus; minAgeDays?: number; followUp?: CodRefundFollowUpWindow };
 type CodRefundQueueRow = {
   lineId: number; saleId: number; payoutId: number; payoutReference: string;
   consignment: string; invoice: string | null; payoutPostedAt: string;
@@ -51,15 +53,15 @@ export async function updateSteadfastRefundFollowUp(lineId: number, change: CodR
   return data;
 }
 
-export async function listSteadfastCodRefundQueue(page: number, filters: CodRefundQueueFilters) {
+export async function listSteadfastCodRefundQueue(page: number, filters: CodRefundQueueFilters, mine: boolean) {
   const { data } = await axios.get<{ rows: CodRefundQueueRow[]; page: number; hasNext: boolean; count: number; payablePoisha: number; asOfDate: string }>(
-    steadfastCodRefundQueuePath, { params: { page, ...filters } },
+    mine ? mySteadfastCodRefundQueuePath : steadfastCodRefundQueuePath, { params: { page, ...filters } },
   );
   return data;
 }
 
-export async function exportSteadfastCodRefundQueue(filters: CodRefundQueueFilters, asOfDate: string) {
-  const { data } = await axios.get<Blob>(steadfastCodRefundQueuePath, {
+export async function exportSteadfastCodRefundQueue(filters: CodRefundQueueFilters, asOfDate: string, mine: boolean) {
+  const { data } = await axios.get<Blob>(mine ? mySteadfastCodRefundQueuePath : steadfastCodRefundQueuePath, {
     params: { ...filters, format: "csv" }, responseType: "blob",
   });
   downloadBlob(data, `steadfast-cod-refunds-${asOfDate}.csv`);

@@ -13,7 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton.js";
 import axios from "@/api/axios";
 import { useSessionStore } from "@/auth/sessionStore";
 import { usePermissions } from "@/hooks/usePermissions";
-import { steadfastCodRefundLink } from "@/features/finance/sslcommerzPayouts.api";
+import { mySteadfastCodRefundQueuePath, steadfastCodRefundLink } from "@/features/finance/sslcommerzPayouts.api";
 
 /**
  * Notification center bell (Module 14): unread badge refreshed on the
@@ -123,7 +123,10 @@ function NotificationBellPanel({ revision }: { revision: number }) {
               Business alerts and reminders assigned to you.
             </DialogDescription>
           </DialogHeader>
-          <div className="flex justify-end">
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button size="sm" variant="outline" render={<Link to={mySteadfastCodRefundQueuePath} />} onClick={() => setOpen(false)}>
+              My Follow-ups
+            </Button>
             <Button size="sm" variant="outline" onClick={() => void markAll()}>
               Mark all read
             </Button>
@@ -140,8 +143,7 @@ function NotificationBellPanel({ revision }: { revision: number }) {
                 const payload = row.kind === "steadfast_cod_refund_follow_up" ? row.payload : null;
                 const refundLink = payload?.payoutId && payload.lineId && hasPermission("finance.reconcile.manage")
                   ? steadfastCodRefundLink(payload.payoutId, payload.lineId) : null;
-                const orderLink = !refundLink && payload?.saleId && hasPermission("orders.view") ? `/online-orders/${payload.saleId}` : null;
-                const link = refundLink ?? orderLink;
+                const link = refundLink ?? (payload ? mySteadfastCodRefundQueuePath : null);
                 return (
                   <div
                     key={row.id}
@@ -164,7 +166,7 @@ function NotificationBellPanel({ revision }: { revision: number }) {
                       {link && <Button size="sm" variant="outline" render={<Link to={link} />} onClick={() => {
                         setOpen(false);
                         if (row.readAt === null) void markRead(row.id);
-                      }}>{refundLink ? "Open refund" : "Open order"}</Button>}
+                      }}>{refundLink ? "Open refund" : "My Follow-ups"}</Button>}
                       {row.readAt === null && <Button size="sm" variant="ghost" onClick={() => void markRead(row.id)}>Mark read</Button>}
                     </div>
                   </div>

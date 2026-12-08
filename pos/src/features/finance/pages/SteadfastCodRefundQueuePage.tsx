@@ -15,7 +15,8 @@ import { formatCurrency, formatDate, formatNumber } from "@/lib/format";
 import { SteadfastRefundFollowUp } from "../components/SteadfastRefundFollowUp";
 import {
   exportSteadfastCodRefundQueue, listSteadfastCodRefundQueue, steadfastCodRefundLink, steadfastCodRefundQueueKey,
-  type CodRefundQueueFilters, type CodRefundQueueStatus,
+  mySteadfastCodRefundQueuePath, steadfastCodRefundQueuePath,
+  type CodRefundFollowUpWindow, type CodRefundQueueFilters, type CodRefundQueueStatus,
 } from "../sslcommerzPayouts.api";
 
 const statuses: Record<CodRefundQueueStatus, string> = {
@@ -26,36 +27,57 @@ const statuses: Record<CodRefundQueueStatus, string> = {
 };
 const money = (poisha: number) => formatCurrency(poisha / 100);
 
-export default function SteadfastCodRefundQueuePage() {
+export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: boolean }) {
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState<CodRefundQueueStatus | "all">("all");
   const [minAge, setMinAge] = useState("0");
+  const [followUp, setFollowUp] = useState<CodRefundFollowUpWindow | "all">("all");
   const { hasPermission } = usePermissions();
+  const canManage = hasPermission("finance.reconcile.manage");
   const businessId = useSessionStore((state) => state.businessId);
+  const userId = useSessionStore((state) => state.user?.id);
   const filters: CodRefundQueueFilters = {
     ...(status === "all" ? {} : { status }),
     ...(minAge === "0" ? {} : { minAgeDays: Number(minAge) }),
+    ...(mine && followUp !== "all" ? { followUp } : {}),
   };
-  const isFiltered = status !== "all" || minAge !== "0";
+  const isFiltered = status !== "all" || minAge !== "0" || (mine && followUp !== "all");
   const queue = useQuery({
-    queryKey: [...steadfastCodRefundQueueKey, businessId, page, filters],
-    queryFn: () => listSteadfastCodRefundQueue(page, filters),
+    queryKey: [...steadfastCodRefundQueueKey, businessId, userId, mine, page, filters],
+    queryFn: () => listSteadfastCodRefundQueue(page, filters, mine),
   });
   const exportCsv = useMutation({
     mutationFn: ({ asOfDate, ...activeFilters }: CodRefundQueueFilters & { asOfDate: string }) =>
-      exportSteadfastCodRefundQueue(activeFilters, asOfDate),
+      exportSteadfastCodRefundQueue(activeFilters, asOfDate, mine),
     onError: () => toast.add({ type: "error", title: "Unable to export outstanding refunds" }),
   });
 
   return (
     <PageContainer>
-      <PageHeader title="Steadfast COD Refund Queue" actions={<>
+      <PageHeader title={mine ? "My Follow-ups" : "Steadfast COD Refund Queue"} actions={canManage && <>
         <Button variant="outline" render={<Link to="/finance/steadfast-payouts" />}>View remittances</Button>
         <Button variant="outline" disabled={exportCsv.isPending || !queue.data?.count} onClick={() => {
           if (queue.data) exportCsv.mutate({ ...filters, asOfDate: queue.data.asOfDate });
         }}>{exportCsv.isPending ? "Exporting…" : "Export CSV"}</Button>
       </>} />
+      {canManage && <nav className="flex flex-wrap gap-2" aria-label="Refund queue views">
+        <Button size="sm" variant={mine ? "outline" : "default"} render={<Link to={steadfastCodRefundQueuePath} />}
+          aria-current={mine ? undefined : "page"}>All refunds</Button>
+        <Button size="sm" variant={mine ? "default" : "outline"} render={<Link to={mySteadfastCodRefundQueuePath} />}
+          aria-current={mine ? "page" : undefined}>My Follow-ups</Button>
+      </nav>}
       <div className="flex flex-wrap items-end gap-3">
+        {mine && <Select value={followUp} onValueChange={(value) => {
+          setFollowUp((value ?? "all") as CodRefundFollowUpWindow | "all");
+          setPage(1);
+        }}>
+          <SelectTrigger aria-label="Follow-up date" className="min-w-40"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All assigned</SelectItem>
+            <SelectItem value="due_today">Due today</SelectItem>
+            <SelectItem value="overdue">Overdue</SelectItem>
+          </SelectContent>
+        </Select>}
         <Select value={status} onValueChange={(value) => {
           setStatus((value ?? "all") as CodRefundQueueStatus | "all");
           setPage(1);
@@ -73,7 +95,7 @@ export default function SteadfastCodRefundQueuePage() {
             {[7, 14, 30, 60, 90].map((age) => <SelectItem key={age} value={String(age)}>{age}+ days</SelectItem>)}
           </SelectContent>
         </Select>
-        {isFiltered && <Button variant="ghost" onClick={() => { setStatus("all"); setMinAge("0"); setPage(1); }}>Clear filters</Button>}
+        {isFiltered && <Button variant="ghost" onClick={() => { setStatus("all"); setMinAge("0"); setFollowUp("all"); setPage(1); }}>Clear filters</Button>}
       </div>
       {queue.isPending ? <p role="status" className="text-sm text-muted-foreground">Loading outstanding refunds…</p>
         : queue.isError ? <div className="flex items-center gap-3 text-sm">
@@ -87,7 +109,7 @@ export default function SteadfastCodRefundQueuePage() {
               <dd className="text-lg font-semibold tabular-nums">{formatNumber(queue.data.count)}</dd></div>
           </dl>
           {!queue.data.rows.length ? <EmptyState title={queue.data.count > 0 ? "No refunds on this page"
-            : isFiltered ? "No refunds match these filters" : "No outstanding Steadfast COD refunds"} /> : (
+            : isFiltered ? "No refunds match these filters" : mine ? "No outstanding refunds assigned to you" : "No outstanding Steadfast COD refunds"} /> : (
             <div className="rounded-lg border bg-card">
               <Table>
                 <TableHeader><TableRow>
@@ -97,7 +119,7 @@ export default function SteadfastCodRefundQueuePage() {
                   <TableHead>Status</TableHead>
                   <TableHead>Follow-up</TableHead>
                   <TableHead className="text-right">Payable</TableHead>
-                  <TableHead><span className="sr-only">Action</span></TableHead>
+                  {canManage && <TableHead><span className="sr-only">Action</span></TableHead>}
                 </TableRow></TableHeader>
                 <TableBody>{queue.data.rows.map((row) => (
                   <TableRow key={row.lineId}>
@@ -121,22 +143,23 @@ export default function SteadfastCodRefundQueuePage() {
                     </TableCell>
                     <TableCell>
                       {row.assigneeName ?? "Unassigned"}
-                      {row.nextFollowUpDate && <p className={row.nextFollowUpDate < queue.data.asOfDate ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-                        {row.nextFollowUpDate < queue.data.asOfDate ? "Overdue · " : ""}{formatDate(`${row.nextFollowUpDate}T00:00:00`)}
-                      </p>}
+                      {row.nextFollowUpDate ? <p className={row.nextFollowUpDate < queue.data.asOfDate ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+                        {row.nextFollowUpDate < queue.data.asOfDate ? "Overdue · " : row.nextFollowUpDate === queue.data.asOfDate ? "Due today · " : ""}
+                        {formatDate(`${row.nextFollowUpDate}T00:00:00`)}
+                      </p> : mine && <p className="text-xs text-muted-foreground">No date scheduled</p>}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
                       {money(row.payablePoisha)}
                       {row.restoredByReversal && <p className="text-xs text-muted-foreground">Restored by reversal</p>}
                     </TableCell>
-                    <TableCell className="text-right">
+                    {canManage && <TableCell className="text-right">
                       <div className="flex flex-wrap justify-end gap-2">
                         <SteadfastRefundFollowUp lineId={row.lineId} reference={row.consignment} />
                         <Button size="sm" variant="outline" render={<Link to={steadfastCodRefundLink(row.payoutId, row.lineId)} />}>
                           {row.status === "payout_reversal_approved" ? "Review remittance" : "Open refund"}
                         </Button>
                       </div>
-                    </TableCell>
+                    </TableCell>}
                   </TableRow>
                 ))}</TableBody>
               </Table>

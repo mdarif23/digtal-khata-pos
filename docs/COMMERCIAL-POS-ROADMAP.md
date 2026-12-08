@@ -145,6 +145,8 @@ Apply migration `0128_steadfast_cod_refund_follow_ups`. Select **Follow-up** in 
 
 Apply migration `0129_steadfast_cod_refund_reminders`. Assigned staff receive a private notification when the follow-up date is due or overdue in the business time zone. The scheduler checks on startup and at its regular interval. The notification bell links to the refund where the staff member has Finance access. A reminder appears once for the current assignment and date. Editing notes or marking the reminder read keeps that reminder. Settlement, clearing the schedule, or reassignment removes the previous reminder. If a reversal makes a settled balance payable again, an existing due follow-up can send a fresh reminder.
 
+Open **My Follow-ups** from the refund queue or the notification bell to see outstanding refunds assigned to the signed-in staff member. Use **Due today** or **Overdue** to filter by the business-local calendar date. **All assigned** also includes upcoming and unscheduled follow-ups. Staff can view their assignments. Queue-wide access, follow-up edits, and CSV export still require Finance access.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |

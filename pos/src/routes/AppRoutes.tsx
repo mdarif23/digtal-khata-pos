@@ -493,6 +493,10 @@ const routes = [
         ),
       },
       {
+        path: "/finance/steadfast-cod-refunds/my-follow-ups",
+        element: <SteadfastCodRefundQueuePage key="my-follow-ups" mine />,
+      },
+      {
         path: "/finance/card-checkout-reviews",
         element: (
           <RequirePermission permission="finance.reconcile.manage">

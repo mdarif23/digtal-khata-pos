@@ -623,8 +623,8 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
       assert.equal(response.status, 200, JSON.stringify(response.body));
       return response.body;
     };
-    const queueCsv = async (query: string) => {
-      const response = await fetch(`${baseUrl}${queuePath}?format=csv&${query}`, {
+    const queueCsv = async (query: string, path = queuePath) => {
+      const response = await fetch(`${baseUrl}${path}?format=csv&${query}`, {
         headers: { Authorization: `Bearer ${owner.token}`, "X-Business-Id": String(owner.businessId) },
       });
       assert.equal(response.status, 200);
@@ -817,6 +817,23 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(assigned.body.version, 1);
     assert.equal((await changeFollowUp(assignment)).status, 409);
     const staffCtx = { ...otherOwner, businessId: owner.businessId };
+    const myQueuePath = `${queuePath}/my-follow-ups`;
+    const myQueue = async (ctx: OwnerCtx, suffix = "") => {
+      const response = await api(ctx, "GET", `${myQueuePath}${suffix}`);
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      return response.body;
+    };
+    assert.equal((await api(staffCtx, "GET", queuePath)).status, 403);
+    assert.equal((await api(staffCtx, "GET", `${myQueuePath}?format=csv`)).status, 403);
+    assert.equal((await api(staffCtx, "GET", `${myQueuePath}?followUp=tomorrow`)).status, 400);
+    assert.equal((await myQueue(otherOwner)).count, 0);
+    assert.equal((await myQueue(owner)).count, 0);
+    const assignedQueue = await myQueue(staffCtx);
+    assert.equal(assignedQueue.count, 1);
+    assert.equal(assignedQueue.payablePoisha, 8_000);
+    assert.equal(assignedQueue.rows[0].lineId, replacementLine.id);
+    assert.equal((await myQueue(staffCtx, "?followUp=due_today")).count, 0);
+    assert.equal((await myQueue(staffCtx, "?followUp=overdue")).count, 0);
     const refundReminders = async (ctx: OwnerCtx) => {
       const response = await api(ctx, "GET", "/api/notifications");
       assert.equal(response.status, 200, JSON.stringify(response.body));
@@ -850,6 +867,16 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(dueReminder.payload.dueDate, asOfDate);
     assert.equal((await refundQueue()).rows[0].assigneeUserId, owner.userId);
     assert.equal((await refundQueue()).rows[0].nextFollowUpDate, asOfDate);
+    const dueTodayQueue = await myQueue(owner, "?followUp=due_today&status=needs_approval&minAgeDays=30");
+    assert.equal(dueTodayQueue.count, 1);
+    assert.equal(dueTodayQueue.asOfDate, asOfDate);
+    assert.equal(dueTodayQueue.rows[0].nextFollowUpDate, asOfDate);
+    assert.equal((await myQueue(owner, "?followUp=overdue")).count, 0);
+    assert.equal((await myQueue(staffCtx, `?assigneeUserId=${owner.userId}&followUp=due_today`)).count, 0);
+    const dueTodayCsv = await queueCsv("followUp=due_today", myQueuePath);
+    assert.equal(dueTodayCsv.length, 2);
+    assert.ok(dueTodayCsv[1]!.includes(replacementReference));
+    assert.equal((await queueCsv("followUp=overdue", myQueuePath)).length, 1);
     const followUpAudit = await pg!.query(`SELECT before_state, after_state, metadata
       FROM audit_log WHERE business_id = $1 AND entity_id = $2 AND action = 'finance.steadfast_cod_refund_follow_up_updated'
       ORDER BY id`, [owner.businessId, replacementLine.id]);
@@ -877,6 +904,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal((await readFollowUp()).body.notes.length, 3);
     assert.equal((await changeFollowUp({ ...update, version: 3 })).status, 409);
     assert.equal((await refundReminders(owner)).length, 0);
+    assert.equal((await myQueue(owner, "?followUp=due_today")).count, 0);
     assert.equal(refunds[1]!.body.lines[0].codRefund.journalId, firstRefund.journalId);
     assert.equal((await record("DIFFERENT-TRANSFER")).status, 409);
     assert.equal((await action(replacementId, "reversal/approval", reverseApproval)).status, 409);
@@ -989,11 +1017,20 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const restoredReminder = (await refundReminders(owner))[0];
     assert.ok(restoredReminder);
     assert.notEqual(restoredReminder.id, dueReminder.id);
-    const cleared = await changeFollowUp({ version: 3, assigneeUserId: null, nextFollowUpDate: null });
+    const overdueDate = new Date(Date.parse(asOfDate) - 86_400_000).toISOString().slice(0, 10);
+    const movedToOverdue = await changeFollowUp({ version: 3, assigneeUserId: owner.userId, nextFollowUpDate: overdueDate });
+    assert.equal(movedToOverdue.status, 200, JSON.stringify(movedToOverdue.body));
+    const overdueQueue = await myQueue(owner, "?followUp=overdue");
+    assert.equal(overdueQueue.count, 1);
+    assert.equal(overdueQueue.payablePoisha, 1_234);
+    assert.equal(overdueQueue.rows[0].nextFollowUpDate, overdueDate);
+    assert.equal((await myQueue(owner, "?followUp=due_today")).count, 0);
+    const cleared = await changeFollowUp({ version: 4, assigneeUserId: null, nextFollowUpDate: null });
     assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
     assert.equal(cleared.body.assigneeUserId, null);
     assert.equal(cleared.body.nextFollowUpDate, null);
     assert.equal(cleared.body.notes.length, 3);
+    assert.equal((await myQueue(owner)).count, 0);
     assert.equal((await refundReminders(owner)).length, 0);
     assert.equal(restoredQueue.rows[0].ageDays, 0);
     assert.equal(restoredQueue.rows[0].outstandingSince, restoredQueue.asOfDate);
