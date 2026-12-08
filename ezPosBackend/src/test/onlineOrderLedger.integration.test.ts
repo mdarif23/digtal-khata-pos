@@ -683,7 +683,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
       lineId: heldLine.id, saleId: order.saleId, payoutId, payoutReference: reference, consignment, invoice,
       payoutPostedAt: (await get(payoutId)).completedAt, payablePoisha: 8_000, restoredByReversal: false,
       approvedPoisha: null, method: null, status: "needs_approval", ageDays: 45, outstandingSince: agedPayout!.outstanding_since,
-      assigneeUserId: null, assigneeName: null, nextFollowUpDate: null,
+      assigneeUserId: null, assigneeName: null, nextFollowUpDate: null, followUpCompletedAt: null,
     });
     assert.deepEqual(await refundQueue("?page=2"), { rows: [], page: 2, hasNext: false, count: 1, payablePoisha: 8_000, asOfDate });
     assert.equal((await api(owner, "GET", `${queuePath}?page=0`)).status, 400);
@@ -819,6 +819,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const staffCtx = { ...otherOwner, businessId: owner.businessId };
     const myQueuePath = `${queuePath}/my-follow-ups`;
     const myFollowUpPath = `${myQueuePath}/${replacementLine.id}`;
+    const completionPath = `${myFollowUpPath}/complete`;
     const staffFollowUp = (payload: unknown) => api(staffCtx, "PATCH", myFollowUpPath, payload);
     const myQueue = async (ctx: OwnerCtx, suffix = "") => {
       const response = await api(ctx, "GET", `${myQueuePath}${suffix}`);
@@ -881,11 +882,50 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const rescheduledReminders = await refundReminders(staffCtx);
     assert.equal(rescheduledReminders.length, 1);
     assert.notEqual(rescheduledReminders[0].id, staffReminders[0].id);
-    const update = { version: 3, assigneeUserId: owner.userId, nextFollowUpDate: asOfDate, note: "Customer confirmed bank transfer." };
+    const completion = { version: rescheduled.body.version, note: "Called the customer and confirmed refund details." };
+    assert.equal((await api(otherOwner, "POST", completionPath, completion)).status, 404);
+    assert.equal((await api(owner, "POST", completionPath, completion)).status, 404);
+    assert.equal((await api(staffCtx, "POST", completionPath, { version: 1 })).status, 409);
+    const completions = await Promise.all([api(staffCtx, "POST", completionPath, completion), api(staffCtx, "POST", completionPath, completion)]);
+    for (const result of completions) assert.equal(result.status, 200, JSON.stringify(result.body));
+    const completed = completions[0]!.body;
+    assert.equal(completions[1]!.body.version, completed.version);
+    assert.equal(completions[1]!.body.completedAt, completed.completedAt);
+    assert.ok(completed.completedAt);
+    assert.equal(completed.outstanding, true);
+    assert.equal(completed.assigneeUserId, staffCtx.userId);
+    assert.equal(completed.nextFollowUpDate, null);
+    assert.equal(completed.notes.length, 3);
+    assert.equal(completed.notes[0].note, completion.note);
+    const completedQueue = await myQueue(staffCtx);
+    assert.equal(completedQueue.payablePoisha, 8_000);
+    assert.equal(completedQueue.rows[0].followUpCompletedAt, completed.completedAt);
+    assert.equal((await myQueue(staffCtx, "?followUp=due_today")).count, 0);
+    assert.equal((await myQueue(staffCtx, "?followUp=overdue")).count, 0);
+    await runSteadfastRefundReminderSweep(futureSweep);
+    assert.equal((await refundReminders(staffCtx)).length, 0);
+    const { rows: completionAudit } = await pg!.query(`SELECT actor_user_id, before_state, after_state, metadata
+      FROM audit_log WHERE business_id = $1 AND entity_id = $2 AND action = 'finance.steadfast_cod_refund_follow_up_completed'`,
+    [owner.businessId, replacementLine.id]);
+    assert.equal(completionAudit.length, 1);
+    assert.equal(completionAudit[0]!.actor_user_id, staffCtx.userId);
+    assert.equal(completionAudit[0]!.before_state.nextFollowUpDate, asOfDate);
+    assert.equal(completionAudit[0]!.after_state.completedAt, completed.completedAt);
+    assert.equal(completionAudit[0]!.metadata.noteId, completed.notes[0].id);
+    assert.equal((await get(replacementId)).lines[0].codRefundPayablePoisha, 8_000);
+    const nextFollowUp = await staffFollowUp({ version: completed.version, nextFollowUpDate: asOfDate });
+    assert.equal(nextFollowUp.status, 200, JSON.stringify(nextFollowUp.body));
+    assert.equal(nextFollowUp.body.completedAt, null);
+    assert.equal((await myQueue(staffCtx, "?followUp=due_today")).count, 1);
+    const reopenedReminders = await refundReminders(staffCtx);
+    assert.equal(reopenedReminders.length, 1);
+    assert.notEqual(reopenedReminders[0].id, rescheduledReminders[0].id);
+    assert.equal((await api(staffCtx, "POST", completionPath, completion)).status, 409);
+    const update = { version: nextFollowUp.body.version, assigneeUserId: owner.userId, nextFollowUpDate: asOfDate, note: "Customer confirmed bank transfer." };
     const updated = await changeFollowUp(update);
     assert.equal(updated.status, 200, JSON.stringify(updated.body));
-    assert.equal(updated.body.version, 4);
-    assert.deepEqual(updated.body.notes.map(({ note }: { note: string }) => note), [update.note, staffNote, assignment.note]);
+    assert.equal(updated.body.version, update.version + 1);
+    assert.deepEqual(updated.body.notes.map(({ note }: { note: string }) => note), [update.note, completion.note, staffNote, assignment.note]);
     assert.equal((await api(staffCtx, "GET", myFollowUpPath)).status, 404);
     assert.equal((await staffFollowUp({ version: updated.body.version, note: "Assignment was lost" })).status, 404);
     assert.equal((await refundReminders(staffCtx)).length, 0);
@@ -906,15 +946,15 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const followUpAudit = await pg!.query(`SELECT actor_user_id, before_state, after_state, metadata
       FROM audit_log WHERE business_id = $1 AND entity_id = $2 AND action = 'finance.steadfast_cod_refund_follow_up_updated'
       ORDER BY id`, [owner.businessId, replacementLine.id]);
-    assert.equal(followUpAudit.rows.length, 4);
+    assert.equal(followUpAudit.rows.length, 5);
     assert.equal(followUpAudit.rows[1]!.actor_user_id, staffCtx.userId);
     assert.equal(followUpAudit.rows[1]!.metadata.noteId, noteOnly.body.notes[0].id);
     assert.equal(Object.hasOwn(followUpAudit.rows[1]!.metadata, "note"), false);
     assert.equal(followUpAudit.rows[2]!.actor_user_id, staffCtx.userId);
     assert.equal(followUpAudit.rows[2]!.before_state.nextFollowUpDate, nextDate);
     assert.equal(followUpAudit.rows[2]!.after_state.nextFollowUpDate, asOfDate);
-    assert.equal(followUpAudit.rows[3]!.before_state.assigneeUserId, otherOwner.userId);
-    assert.equal(followUpAudit.rows[3]!.after_state.assigneeUserId, owner.userId);
+    assert.equal(followUpAudit.rows[4]!.before_state.assigneeUserId, otherOwner.userId);
+    assert.equal(followUpAudit.rows[4]!.after_state.assigneeUserId, owner.userId);
     const refund = (op: string, payload: unknown) => refundAction(replacementId, replacementLine.id, op, payload);
     const bankApproval = { approved: true, method: "bank", reason: "Return reported customer COD", bankAccountId, previousRefundId: null };
     const refundPath = `${path}/${replacementId}/lines/${replacementLine.id}/refund`;
@@ -934,10 +974,11 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(firstRefund.bankReference, "TRANSFER-9041");
     assert.equal((await refundQueue()).count, 0);
     assert.equal((await readFollowUp()).body.outstanding, false);
-    assert.equal((await readFollowUp()).body.notes.length, 3);
+    assert.equal((await readFollowUp()).body.notes.length, 4);
     assert.equal((await changeFollowUp({ ...update, version: updated.body.version })).status, 409);
     assert.equal((await api(owner, "GET", myFollowUpPath)).status, 404);
     assert.equal((await api(owner, "PATCH", myFollowUpPath, { version: updated.body.version, note: "Already settled" })).status, 409);
+    assert.equal((await api(owner, "POST", completionPath, { version: updated.body.version })).status, 409);
     assert.equal((await refundReminders(owner)).length, 0);
     assert.equal((await myQueue(owner, "?followUp=due_today")).count, 0);
     assert.equal(refunds[1]!.body.lines[0].codRefund.journalId, firstRefund.journalId);
@@ -1064,7 +1105,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
     assert.equal(cleared.body.assigneeUserId, null);
     assert.equal(cleared.body.nextFollowUpDate, null);
-    assert.equal(cleared.body.notes.length, 3);
+    assert.equal(cleared.body.notes.length, 4);
     assert.equal((await myQueue(owner)).count, 0);
     assert.equal((await refundReminders(owner)).length, 0);
     assert.equal(restoredQueue.rows[0].ageDays, 0);

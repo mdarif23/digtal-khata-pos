@@ -147,6 +147,8 @@ Apply migration `0129_steadfast_cod_refund_reminders`. Assigned staff receive a 
 
 Open **My Follow-ups** from the refund queue or the notification bell to see outstanding refunds assigned to the signed-in staff member. Use **Due today** or **Overdue** to filter by the business-local calendar date. **All assigned** also includes upcoming and unscheduled follow-ups. Select **Follow-up** to add a note or choose a new date. The existing Finance audit records the editor and links to each note. Changing the date updates the reminder. Queue-wide access, reassignment, clearing a scheduled date, and CSV export require Finance access. Refund approval and posting keep their existing Finance permissions.
 
+Apply migration `0130_steadfast_cod_refund_follow_up_completion`. In **My Follow-ups**, staff can select **Mark follow-up complete** after finishing the assigned work. The action saves any note, records the completion in the Finance audit trail, clears the scheduled date and reminder, and removes the follow-up from **Due today** and **Overdue**. The refund stays payable until Finance posts payment. **All assigned** shows the completed follow-up alongside its outstanding amount. Setting a new follow-up date reopens the follow-up and restarts reminder scheduling.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |

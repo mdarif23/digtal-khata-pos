@@ -146,7 +146,8 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
                       {row.nextFollowUpDate ? <p className={row.nextFollowUpDate < queue.data.asOfDate ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
                         {row.nextFollowUpDate < queue.data.asOfDate ? "Overdue · " : row.nextFollowUpDate === queue.data.asOfDate ? "Due today · " : ""}
                         {formatDate(`${row.nextFollowUpDate}T00:00:00`)}
-                      </p> : mine && <p className="text-xs text-muted-foreground">No date scheduled</p>}
+                      </p> : row.followUpCompletedAt ? <p className="text-xs text-muted-foreground">Follow-up complete</p>
+                        : mine && <p className="text-xs text-muted-foreground">No date scheduled</p>}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
                       {money(row.payablePoisha)}

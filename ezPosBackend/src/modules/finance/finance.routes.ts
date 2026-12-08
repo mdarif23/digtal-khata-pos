@@ -32,6 +32,7 @@ router.get("/api/finance/steadfast-cod-refunds", ...read, reconcile, sslcommerzP
 router.get("/api/finance/steadfast-cod-refunds/my-follow-ups", ...read, sslcommerzPayouts.listMyCodRefundQueue);
 router.get("/api/finance/steadfast-cod-refunds/my-follow-ups/:lineId", ...read, sslcommerzPayouts.getMyCodRefundFollowUp);
 router.patch("/api/finance/steadfast-cod-refunds/my-follow-ups/:lineId", ...write, sslcommerzPayouts.updateMyCodRefundFollowUp);
+router.post("/api/finance/steadfast-cod-refunds/my-follow-ups/:lineId/complete", ...write, sslcommerzPayouts.completeMyCodRefundFollowUp);
 router.get("/api/finance/steadfast-cod-refunds/staff", ...read, reconcile, sslcommerzPayouts.listCodRefundStaff);
 router.get("/api/finance/steadfast-cod-refunds/:lineId/follow-up", ...read, reconcile, sslcommerzPayouts.getCodRefundFollowUp);
 router.patch("/api/finance/steadfast-cod-refunds/:lineId/follow-up", ...write, reconcile, sslcommerzPayouts.updateCodRefundFollowUp);

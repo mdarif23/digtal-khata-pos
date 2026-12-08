@@ -10,7 +10,7 @@ it("edits a personal follow-up through the assigned staff endpoint", async () =>
   const endpoint = "*/api/finance/steadfast-cod-refunds/my-follow-ups/18";
   const initial = {
     version: 3, outstanding: true, assigneeUserId: 4, assigneeName: "Assigned staff",
-    nextFollowUpDate: "2026-12-08", notes: [], nextNoteCursor: null,
+    nextFollowUpDate: "2026-12-08", completedAt: null, notes: [], nextNoteCursor: null,
   };
   const saved = vi.fn();
   server.use(
@@ -36,4 +36,29 @@ it("edits a personal follow-up through the assigned staff endpoint", async () =>
   await waitFor(() => expect(saved).toHaveBeenCalledExactlyOnceWith({
     version: 3, nextFollowUpDate: "2026-12-10", note: "Customer asked for a callback.",
   }));
+});
+
+it("completes the follow-up with its note through the personal endpoint", async () => {
+  const endpoint = "*/api/finance/steadfast-cod-refunds/my-follow-ups/18";
+  const initial = {
+    version: 3, outstanding: true, assigneeUserId: 4, assigneeName: "Assigned staff",
+    nextFollowUpDate: "2026-12-08", completedAt: null, notes: [], nextNoteCursor: null,
+  };
+  const completed = vi.fn();
+  server.use(
+    http.get(endpoint, () => HttpResponse.json(initial)),
+    http.post(`${endpoint}/complete`, async ({ request }) => {
+      completed(await request.json());
+      return HttpResponse.json({ ...initial, version: 4, nextFollowUpDate: null, completedAt: "2026-12-08T05:00:00Z" });
+    }),
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const user = userEvent.setup();
+  render(<QueryClientProvider client={client}>
+    <SteadfastRefundFollowUp lineId={18} reference="1234" assignedOnly />
+  </QueryClientProvider>);
+  await user.click(screen.getByRole("button", { name: "Follow-up for consignment 1234" }));
+  await user.type(await screen.findByLabelText("Add follow-up note"), "Customer contacted.");
+  await user.click(screen.getByRole("button", { name: "Mark follow-up complete" }));
+  await waitFor(() => expect(completed).toHaveBeenCalledExactlyOnceWith({ version: 3, note: "Customer contacted." }));
 });

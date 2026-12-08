@@ -23,11 +23,12 @@ type CodRefundQueueRow = {
   consignment: string; invoice: string | null; payoutPostedAt: string;
   payablePoisha: number; restoredByReversal: boolean; approvedPoisha: number | null; method: CodRefundMethod | null;
   status: CodRefundQueueStatus; outstandingSince: string; ageDays: number;
-  assigneeUserId: number | null; assigneeName: string | null; nextFollowUpDate: string | null;
+  assigneeUserId: number | null; assigneeName: string | null; nextFollowUpDate: string | null; followUpCompletedAt: string | null;
 };
 
 export type CodRefundFollowUp = {
   version: number; outstanding: boolean; assigneeUserId: number | null; assigneeName: string | null; nextFollowUpDate: string | null;
+  completedAt: string | null;
   notes: { id: number; authorName: string | null; note: string; createdAt: string }[];
   nextNoteCursor: number | null;
 };
@@ -55,6 +56,11 @@ export async function getSteadfastRefundFollowUp(lineId: number, beforeNoteId: n
 
 export async function updateSteadfastRefundFollowUp(lineId: number, { scope, ...change }: CodRefundFollowUpChange) {
   const { data } = await axios.patch<CodRefundFollowUp>(steadfastRefundFollowUpPath(lineId, scope === "assigned"), change);
+  return data;
+}
+
+export async function completeSteadfastRefundFollowUp(lineId: number, change: { version: number; note?: string }) {
+  const { data } = await axios.post<CodRefundFollowUp>(`${steadfastRefundFollowUpPath(lineId, true)}/complete`, change);
   return data;
 }
 

@@ -32,7 +32,7 @@ async function readFollowUpInTx(tx: Tx, businessId: number, lineId: number, assi
   const [row] = await tx.select({
     payoutId: payouts.id, saleId: lines.saleId, matchKey: lines.matchKey, matchStatus: lines.matchStatus, journalStatus: journalEntries.status,
     assigneeUserId: followUps.assigneeUserId, assigneeName: users.fullName,
-    nextFollowUpDate: followUps.nextFollowUpDate, version: followUps.version,
+    nextFollowUpDate: followUps.nextFollowUpDate, completedAt: followUps.completedAt, version: followUps.version,
     payablePoisha: codRefundPayablePoisha,
   }).from(lines)
     .innerJoin(payouts, and(eq(payouts.businessId, lines.businessId), eq(payouts.id, lines.payoutId)))
@@ -47,7 +47,7 @@ async function readFollowUpInTx(tx: Tx, businessId: number, lineId: number, assi
     && row.saleId !== null && row.payablePoisha > 0;
   return {
     payoutId: row.payoutId, saleId: row.saleId, outstanding, version: row.version ?? 0,
-    assigneeUserId: row.assigneeUserId, assigneeName: row.assigneeName, nextFollowUpDate: row.nextFollowUpDate,
+    assigneeUserId: row.assigneeUserId, assigneeName: row.assigneeName, nextFollowUpDate: row.nextFollowUpDate, completedAt: row.completedAt,
   };
 }
 
@@ -67,6 +67,13 @@ export async function getSteadfastRefundFollowUp(businessId: number, lineId: num
     (tx) => viewFollowUpInTx(tx, businessId, lineId, beforeNoteId, assignedToUserId),
     { accessMode: "read only", isolationLevel: "repeatable read" },
   );
+}
+
+async function appendFollowUpNoteInTx(tx: Tx, businessId: number, lineId: number, actorUserId: number, note?: string) {
+  if (!note) return null;
+  const [added] = await tx.insert(notes).values({ businessId, lineId, authorUserId: actorUserId, note })
+    .returning({ id: notes.id });
+  return added!.id;
 }
 
 export async function updateSteadfastRefundFollowUp(
@@ -90,23 +97,49 @@ export async function updateSteadfastRefundFollowUp(
     }
     const scheduleChanged = before.assigneeUserId !== after.assigneeUserId || before.nextFollowUpDate !== after.nextFollowUpDate;
     if (!scheduleChanged && !change.note) return viewFollowUpInTx(tx, businessId, lineId, undefined, assignedToUserId);
-    const values = { ...after, version: current.version + 1, ...(scheduleChanged && { reminderNotificationId: null }) };
+    const values = { ...after, version: current.version + 1,
+      ...(scheduleChanged && { reminderNotificationId: null }),
+      ...(after.nextFollowUpDate !== null && { completedAt: null }),
+    };
     await tx.insert(followUps).values({ ...values, lineId, businessId })
       .onConflictDoUpdate({ target: followUps.lineId, set: values });
-    let noteId: number | null = null;
-    if (change.note) {
-      const [added] = await tx.insert(notes).values({ businessId, lineId, authorUserId: actorUserId, note: change.note })
-        .returning({ id: notes.id });
-      noteId = added!.id;
-    }
+    const noteId = await appendFollowUpNoteInTx(tx, businessId, lineId, actorUserId, change.note);
     await recordAuditInTx(tx, {
       businessId, actorUserId, action: "finance.steadfast_cod_refund_follow_up_updated",
       entityType: "steadfast_cod_refund", entityId: lineId,
-      beforeState: before, afterState: after, metadata: { payoutId: current.payoutId, saleId: current.saleId, noteId },
+      beforeState: { ...before, completedAt: current.completedAt?.toISOString() ?? null },
+      afterState: { ...after, completedAt: after.nextFollowUpDate === null ? current.completedAt?.toISOString() ?? null : null },
+      metadata: { payoutId: current.payoutId, saleId: current.saleId, noteId },
     });
     if (scheduleChanged && after.assigneeUserId !== null && after.nextFollowUpDate !== null) {
       await createDueSteadfastRefundRemindersInTx(tx, businessId, [lineId]);
     }
     return viewFollowUpInTx(tx, businessId, lineId, undefined, assignedToUserId);
+  });
+}
+
+export async function completeAssignedSteadfastRefundFollowUp(
+  businessId: number, lineId: number, actorUserId: number, change: { version: number; note?: string | undefined },
+) {
+  return db.transaction(async (tx) => {
+    await lockPayoutReconciliation(tx, businessId);
+    const current = await readFollowUpInTx(tx, businessId, lineId, actorUserId);
+    if (!current.outstanding) throw new ConflictError("This refund no longer has an outstanding balance.");
+    if (current.completedAt) return viewFollowUpInTx(tx, businessId, lineId, undefined, actorUserId);
+    if (current.version !== change.version) throw new ConflictError("This follow-up changed. Refresh its details before completing it.");
+
+    const completedAt = new Date();
+    await tx.update(followUps).set({
+      completedAt, nextFollowUpDate: null, reminderNotificationId: null, version: current.version + 1,
+    }).where(and(eq(followUps.businessId, businessId), eq(followUps.lineId, lineId)));
+    const noteId = await appendFollowUpNoteInTx(tx, businessId, lineId, actorUserId, change.note);
+    await recordAuditInTx(tx, {
+      businessId, actorUserId, action: "finance.steadfast_cod_refund_follow_up_completed",
+      entityType: "steadfast_cod_refund", entityId: lineId,
+      beforeState: { nextFollowUpDate: current.nextFollowUpDate, completedAt: null },
+      afterState: { nextFollowUpDate: null, completedAt: completedAt.toISOString() },
+      metadata: { payoutId: current.payoutId, saleId: current.saleId, noteId },
+    });
+    return viewFollowUpInTx(tx, businessId, lineId, undefined, actorUserId);
   });
 }

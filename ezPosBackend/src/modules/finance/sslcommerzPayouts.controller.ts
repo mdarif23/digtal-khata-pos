@@ -14,7 +14,9 @@ import { nativeSettlementMapping, normalizeNativeSettlement, readNativeSettlemen
 import { normalizeSteadfastPayout, steadfastNativeMapping, steadfastPayoutReference, suggestSteadfastPayoutMapping } from "./steadfastNativePayout.js";
 import { postSteadfastReversal, setSteadfastReversalApproval } from "./steadfastPayoutReversals.js";
 import { codRefundFollowUpWindows, codRefundQueueStatuses, listSteadfastCodRefundQueue } from "./steadfastCodRefundQueue.js";
-import { getSteadfastRefundFollowUp, listSteadfastRefundStaff, updateSteadfastRefundFollowUp } from "./steadfastCodRefundFollowUps.js";
+import {
+  completeAssignedSteadfastRefundFollowUp, getSteadfastRefundFollowUp, listSteadfastRefundStaff, updateSteadfastRefundFollowUp,
+} from "./steadfastCodRefundFollowUps.js";
 import {
   claimSteadfastCodRefund, postSteadfastCodRefund, postSteadfastCodRefundReversal, releaseSteadfastCodRefund,
   setSteadfastCodRefundApproval, setSteadfastCodRefundReversalApproval,
@@ -265,6 +267,19 @@ export async function updateMyCodRefundFollowUp(req: Request, res: Response) {
     return res.json(detail);
   } catch (error) {
     return sendSafeError(res, error, "Unable to save this refund follow-up.");
+  }
+}
+
+export async function completeMyCodRefundFollowUp(req: Request, res: Response) {
+  try {
+    const parsed = z.strictObject(followUpFields).safeParse(req.body);
+    if (!parsed.success) throw new BadRequestError("Provide the current follow-up version and an optional note of at most 2,000 characters.");
+    const lineId = positiveInt(req.params.lineId, 2_147_483_647);
+    const detail = await completeAssignedSteadfastRefundFollowUp(getBusinessId(req), lineId, req.user!.id, parsed.data);
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.json(detail);
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to complete this refund follow-up.");
   }
 }
 

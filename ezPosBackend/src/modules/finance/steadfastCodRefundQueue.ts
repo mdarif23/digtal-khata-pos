@@ -65,6 +65,7 @@ export async function listSteadfastCodRefundQueue(businessId: number, page: numb
         restoredByReversal: sql<boolean>`coalesce(${refundTotals.recoveredPoisha}, 0) > 0`.as("restored_by_reversal"),
         approvedPoisha: refunds.amountPoisha, method: refunds.method,
         assigneeUserId: followUps.assigneeUserId, assigneeName: users.fullName, nextFollowUpDate: followUps.nextFollowUpDate,
+        followUpCompletedAt: sql`${followUps.completedAt}`.mapWith(followUps.completedAt).as("follow_up_completed_at"),
         status: sql<QueueStatus>`case
           when ${reversals.approvedAt} is not null then 'payout_reversal_approved'
           when ${refunds.claimedBy} is not null then 'in_progress'

@@ -11,7 +11,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { formatDate, formatDateTime } from "@/lib/format";
 import {
-  getSteadfastRefundFollowUp, listSteadfastRefundStaff, steadfastCodRefundQueueKey, updateSteadfastRefundFollowUp,
+  completeSteadfastRefundFollowUp, getSteadfastRefundFollowUp, listSteadfastRefundStaff,
+  steadfastCodRefundQueueKey, updateSteadfastRefundFollowUp,
   type CodRefundFollowUp, type CodRefundFollowUpChange,
 } from "../sslcommerzPayouts.api";
 
@@ -37,12 +38,15 @@ function FollowUpForm({ lineId, followUp, assignedOnly, onSaved, refresh }: {
     enabled: !assignedOnly,
   });
   const save = useMutation({
-    mutationFn: (change: CodRefundFollowUpChange) => updateSteadfastRefundFollowUp(lineId, change),
-    onSuccess: (result) => {
+    mutationFn: (change: CodRefundFollowUpChange | { complete: true; version: number; note?: string }) =>
+      "complete" in change
+        ? completeSteadfastRefundFollowUp(lineId, { version: change.version, ...(change.note && { note: change.note }) })
+        : updateSteadfastRefundFollowUp(lineId, change),
+    onSuccess: (result, change) => {
       queryClient.setQueryData([...queryKey, assignedOnly], { pages: [result], pageParams: [null] });
       void queryClient.invalidateQueries({ queryKey, refetchType: "none" });
       void queryClient.invalidateQueries({ queryKey: steadfastCodRefundQueueKey });
-      toast.add({ type: "success", title: "Refund follow-up saved" });
+      toast.add({ type: "success", title: "complete" in change ? "Follow-up completed" : "Refund follow-up saved" });
       onSaved();
     },
     onError: (error) => {
@@ -58,12 +62,12 @@ function FollowUpForm({ lineId, followUp, assignedOnly, onSaved, refresh }: {
   const dateChanged = date !== (followUp.nextFollowUpDate ?? "");
   const dateCleared = assignedOnly && dateChanged && !date;
   const changed = (!assignedOnly && assignee !== (followUp.assigneeUserId?.toString() ?? "none")) || dateChanged || Boolean(note.trim());
+  const fields = { version, ...(note.trim() && { note: note.trim() }) };
 
   return (
     <form className="space-y-3" onSubmit={(event) => {
       event.preventDefault();
       if (stale || !changed || dateCleared) return;
-      const fields = { version, ...(note.trim() && { note: note.trim() }) };
       save.mutate(assignedOnly
         ? { ...fields, scope: "assigned", ...(dateChanged && { nextFollowUpDate: date }) }
         : { ...fields, scope: "finance", assigneeUserId: assignee === "none" ? null : Number(assignee), nextFollowUpDate: date || null });
@@ -96,7 +100,15 @@ function FollowUpForm({ lineId, followUp, assignedOnly, onSaved, refresh }: {
       </div>
       {save.isError && <p role="alert" className="text-sm text-destructive">{error ?? "Unable to save this follow-up."}</p>}
       {stale && <Button variant="outline" type="button" onClick={() => void refresh()}>Reload saved follow-up</Button>}
-      <Button type="submit" disabled={save.isPending || !changed || stale || dateCleared}>{save.isPending ? "Saving…" : "Save follow-up"}</Button>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" disabled={save.isPending || !changed || stale || dateCleared}>
+          {save.isPending && save.variables && !("complete" in save.variables) ? "Saving…" : "Save follow-up"}
+        </Button>
+        {assignedOnly && !followUp.completedAt && <Button type="button" variant="outline" disabled={save.isPending || stale || dateChanged}
+          onClick={() => save.mutate({ ...fields, complete: true })}>
+          {save.isPending && save.variables && "complete" in save.variables ? "Completing…" : "Mark follow-up complete"}
+        </Button>}
+      </div>
     </form>
   );
 }
@@ -122,6 +134,9 @@ function FollowUpDetails({ lineId, assignedOnly, onSaved }: { lineId: number; as
   const notes = history.data?.pages.flatMap((page) => page.notes) ?? [];
   return (
     <>
+      {followUp.completedAt && <p className="text-sm text-muted-foreground">
+        Follow-up completed {formatDateTime(followUp.completedAt)}
+      </p>}
       {followUp.outstanding ? <FollowUpForm key={formKey} lineId={lineId} followUp={followUp} assignedOnly={assignedOnly}
         onSaved={onSaved} refresh={async () => {
         const result = await history.refetch();
