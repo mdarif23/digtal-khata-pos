@@ -224,6 +224,9 @@ export function renderInvoiceHtml(input: InvoiceRenderInput): InvoiceHtml {
       ? `<tr><td>VAT / Tax</td><td class="text-right">${money(receipt.vat)}</td></tr>`
       : "",
     ...chargeRows,
+    receipt.deliveryFee === undefined
+      ? ""
+      : `<tr><td>Delivery fee</td><td class="text-right">${money(receipt.deliveryFee)}</td></tr>`,
     v.grandTotal
       ? `<tr class="grand"><td>Grand Total</td><td class="text-right">${money(receipt.finalTotal)}</td></tr>`
       : "",

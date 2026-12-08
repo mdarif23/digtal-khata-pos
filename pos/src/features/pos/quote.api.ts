@@ -31,6 +31,7 @@ export interface QuoteTotals {
   /** P3 Phase 1 (F1): named sale-level charges echo + total. */
   charges?: { label: string; amount: number }[];
   chargesTotal?: number;
+  deliveryFee?: number;
   finalTotal: number;
   usesTaxRules: boolean;
   perLine: QuoteLineTax[];
@@ -69,6 +70,7 @@ export async function quoteSaleApi(payload: {
   vatPercent: number | null;
   couponCode?: string | null;
   customerId?: number | null;
+  deliveryZoneId?: number | undefined;
   /** P3 Phase 1 (F1): priced identically to checkout. */
   charges?: { label: string; amount: number }[];
 }): Promise<QuoteTotals> {

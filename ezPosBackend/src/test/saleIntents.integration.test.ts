@@ -511,6 +511,15 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     const merchant = await registerAndCreateBusiness(uniqueEmail(), "Hosted Card Pilot");
     const sourceSale = await createDueSale(merchant.token, merchant.businessId, "Hosted card item", 100);
     const { pool } = await import("../db/schema/index.js");
+    const { rows: [zone] } = await pool.query(
+      `WITH storefront AS (
+        INSERT INTO storefronts (business_id, name, subdomain, theme_id)
+        VALUES ($1, 'Card delivery store', $2, 'fashion-aura') RETURNING id
+      )
+      INSERT INTO storefront_delivery_zones (storefront_id, name, areas, rate)
+      SELECT id, 'Dhaka', '{Dhaka}', 30 FROM storefront RETURNING id`,
+      [merchant.businessId, `card-zone-${merchant.businessId}`],
+    );
     const { encryptSecret } = await import("../utils/encryption.js");
     const { env } = await import("../config/env.js");
     const variant = await pool.query<{ variant_id: number }>(
@@ -525,13 +534,15 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     const realFetch = globalThis.fetch;
     let gatewayStarts = 0;
     let transactionId = "";
+    let gatewayAmount = "100.00";
     t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input);
       if (url.hostname !== "sandbox.sslcommerz.com") return realFetch(input, init);
       if (url.pathname === "/gwprocess/v4/api.php") {
         gatewayStarts += 1;
         const form = new URLSearchParams(String(init?.body));
-        assert.equal(form.get("total_amount"), "100.00");
+        gatewayAmount = gatewayStarts === 1 ? "130.00" : "100.00";
+        assert.equal(form.get("total_amount"), gatewayAmount);
         assert.equal(form.get("multi_card_name"), "mastercard,visacard,amexcard");
         transactionId = form.get("tran_id")!;
         return Response.json({ status: "SUCCESS", GatewayPageURL: "https://sandbox.sslcommerz.com/checkout" });
@@ -543,7 +554,7 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
       const wrongTransaction = url.searchParams.get("val_id") === "wrong-transaction";
       return Response.json({
         status: "VALID", tran_id: wrongTransaction ? "some-other-transaction" : transactionId,
-        amount: url.searchParams.get("val_id") === "wrong-amount" ? "101.00" : "100.00",
+        amount: url.searchParams.get("val_id") === "wrong-amount" ? "101.00" : gatewayAmount,
         currency: "BDT", card_brand: "VISA", risk_level: "0", bank_tran_id: `BANK${transactionId}`,
       });
     });
@@ -559,16 +570,18 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
       body: JSON.stringify({
         idempotencyKey: checkoutId, saleDate: new Date().toISOString(), customerId: null,
         payments: [{ method: "card", amount }], discount: null, vatPercent: 0,
-        delivery: { name: "Card delivery test", phone: "01700000001", address: "12/A Road, Dhaka" },
+        ...(checkoutId === key && {
+          delivery: { zoneId: zone!.id, name: "Card delivery test", phone: "01700000001", address: "12/A Road, Dhaka" },
+        }),
         items: [{ variantId: variant.rows[0]!.variant_id, quantity, unitPrice: 100, discount: null }],
       }),
     });
-    const staleQuote = await start(99);
+    const staleQuote = await start(100);
     assert.equal(staleQuote.status, 409, await staleQuote.text());
-    const attempt = await start(100);
+    const attempt = await start(130);
     assert.equal(attempt.status, 200, await attempt.clone().text());
     assert.equal((await attempt.json()).status, "pending");
-    assert.equal((await start(100)).status, 200);
+    assert.equal((await start(130)).status, 200);
     const holdCount = async (id: string) => (await pool.query(
       "SELECT 1 FROM pos_card_stock_holds WHERE business_id = $1 AND checkout_id = $2",
       [merchant.businessId, id],
@@ -593,6 +606,7 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     );
     assert.equal((await callback("wrong-transaction")).status, 200);
     assert.equal((await findSales()).rows.length, 0);
+    await pool.query("UPDATE storefront_delivery_zones SET rate = 50 WHERE id = $1", [zone!.id]);
     const [ipn, browserReturn] = await Promise.all([
       callback("verified"),
       fetch(`${path}/callback?tran=${transactionId}`, {
@@ -612,6 +626,7 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     const { data: order } = await shipping.json();
     assert.equal(order.shippingAddress, "12/A Road, Dhaka");
     assert.equal(order.fulfillmentStatus, "confirmed");
+    assert.equal(order.deliveryFee, 30);
     const payments = await pool.query(
       "SELECT reference FROM sale_payments WHERE sale_id = $1",
       [rows[0]!.id],
@@ -619,7 +634,10 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     assert.deepEqual(payments.rows, [{ reference: `BANK${transactionId}` }]);
     const recovered = await api(merchant.token, merchant.businessId, "POST", `/api/sales/card-checkout/${key}/status`);
     assert.equal(recovered.status, 200);
-    assert.equal((await recovered.json()).status, "completed");
+    const recoveredCheckout = await recovered.json();
+    assert.equal(recoveredCheckout.status, "completed");
+    assert.equal(recoveredCheckout.receipt.deliveryFee, 30);
+    assert.equal(recoveredCheckout.receipt.finalTotal, 130);
     assert.equal(await holdCount(key), 0);
 
     const expiredKey = randomUUID();

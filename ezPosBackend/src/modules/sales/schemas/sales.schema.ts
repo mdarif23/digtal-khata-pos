@@ -93,6 +93,7 @@ const cartItemPayloadSchema = z
 
 // 2. Define the full Payload schema
 const counterDeliverySchema = z.object({
+  zoneId: z.number().int().positive().optional(),
   name: z.string().trim().min(1, "Enter the delivery recipient").max(100),
   phone: z.string().trim().max(30).transform((phone) => phone.replace(/[\s()-]/g, "").replace(/^(?:\+?88)(?=01)/, ""))
     .pipe(z.string().regex(/^01\d{9}$/, "Enter a valid Bangladeshi mobile number")),

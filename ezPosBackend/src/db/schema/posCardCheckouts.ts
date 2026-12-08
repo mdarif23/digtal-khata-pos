@@ -14,7 +14,7 @@ export const posCardCheckouts = pgTable("pos_card_checkouts", {
   cashierId: integer("cashier_id").notNull(),
   terminalId: integer("terminal_id"),
   origin: text().notNull(),
-  payload: jsonb().$type<CreateSalePayload>().notNull(),
+  payload: jsonb().$type<CreateSalePayload & { confirmedDeliveryFee?: number }>().notNull(),
   allowBelowMinimum: integer("allow_below_minimum").notNull().default(0),
   amount: numeric({ precision: 10, scale: 2, mode: "number" }).notNull(),
   status: varchar({ length: 20 }).$type<"pending" | "failed" | "cancelled" | "review" | "completed" | "refunded">().notNull().default("pending"),

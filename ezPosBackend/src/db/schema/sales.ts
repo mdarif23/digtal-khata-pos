@@ -157,7 +157,7 @@ export const sales = pgTable(
       mode: "number",
     }),
     paymentStatus: paymentStatusEnum("payment_status").default("paid").notNull(),
-    /** Storefront delivery charge, included in final_total (stage 5). */
+    /** Delivery charge, included in final_total. */
     deliveryFee: numeric("delivery_fee", {
       precision: 10,
       scale: 2,

@@ -79,6 +79,12 @@ router.post(
   salesExchangeController.quote,
 );
 router.get(
+  "/api/sales/delivery-zones",
+  ...read,
+  requirePermission("pos.view"),
+  salesExchangeController.counterDeliveryZones,
+);
+router.get(
   "/api/sales/:id/receipt",
   ...read,
   requirePermission("sales.view"),

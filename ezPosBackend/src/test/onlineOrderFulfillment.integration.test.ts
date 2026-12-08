@@ -552,48 +552,87 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     const [location] = (await pg!.query("SELECT id FROM locations WHERE business_id = $1 AND is_default", [owner.businessId])).rows;
     const [customer] = (await pg!.query("INSERT INTO customers (business_id, name) VALUES ($1, 'Counter customer') RETURNING id",
       [owner.businessId])).rows;
-    const delivery = { name: "Delivery Recipient", phone: "+880 (1700) 000001", address: "12/A Road, Banani, Dhaka", instructions: "Call first" };
+    const seedZone = async (businessId: number, active: boolean) => {
+      const { rows: [storefront] } = await pg!.query(
+        "INSERT INTO storefronts (business_id, name, subdomain, theme_id) VALUES ($1, 'Counter store', $2, 'fashion-aura') RETURNING id",
+        [businessId, `counter-${businessId}-${active}`],
+      );
+      const { rows: [zone] } = await pg!.query(
+        "INSERT INTO storefront_delivery_zones (storefront_id, name, areas, rate, free_threshold, is_active) VALUES ($1, 'Dhaka', '{Banani}', 60, 400, $2) RETURNING id",
+        [storefront!.id, active],
+      );
+      return Number(zone!.id);
+    };
+    const zoneId = await seedZone(owner.businessId, true);
+    const inactiveZone = await seedZone(owner.businessId, false);
+    const foreignZone = await seedZone(outsider.businessId, true);
+    const delivery = { zoneId, name: "Delivery Recipient", phone: "+880 (1700) 000001", address: "12/A Road, Banani, Dhaka", instructions: "Call first" };
     const base = {
       saleDate: new Date(), customerId: customer!.id, payments: [{ method: "cash" as const, amount: 200 }],
       discount: null, vatPercent: 0, items: [{ variantId, quantity: 1, unitPrice: 200, discount: null }],
     };
     const submit = (payload: object) => api(owner, "POST", "/api/sales", payload);
+    const available = await api(owner, "GET", "/api/sales/delivery-zones");
+    assert.equal(available.status, 200);
+    assert.deepEqual(available.body.data.map((zone: { id: number }) => zone.id), [zoneId]);
+    const quote = (id: number, quantity = 1) => api(owner, "POST", "/api/sales/quote", {
+      deliveryZoneId: id, items: [{ variantId, quantity }],
+    });
+    const priced = await quote(zoneId);
+    assert.equal(priced.body.data.deliveryFee, 60);
+    assert.equal(priced.body.data.finalTotal, 260);
+    const free = await quote(zoneId, 2);
+    assert.equal(free.body.data.deliveryFee, 0);
+    assert.equal(free.body.data.finalTotal, 400);
+    assert.equal((await quote(inactiveZone)).status, 400);
+    assert.equal((await quote(foreignZone)).status, 400);
+    assert.equal((await submit({ ...base, delivery: { ...delivery, zoneId: foreignZone } })).status, 400);
+    assert.equal((await submit({ ...base, delivery: { ...delivery, zoneId: undefined } })).status, 400);
+    assert.equal((await submit({ ...base, delivery: { ...delivery, fee: 0 } })).status, 400);
     const bad = await submit({ ...base, delivery: { ...delivery, phone: "not-a-phone" } });
     assert.equal(bad.status, 400);
     const walkIn = await submit(base);
     assert.equal(walkIn.status, 201, JSON.stringify(walkIn.body));
     const walkInId = walkIn.body.data.sale.id;
+    assert.equal(walkIn.body.data.receipt.deliveryFee, undefined);
     assert.equal((await api(owner, "GET", `${path}/${walkInId}`)).status, 404);
     assert.equal((await api(owner, "POST", `${path}/${walkInId}/start-processing`)).status, 400);
 
-    const paidPayload = { ...base, customerId: null, delivery, idempotencyKey: `counter-delivery-${owner.businessId}-paid` };
+    const paidPayload = { ...base, customerId: null, delivery, payments: [{ method: "cash", amount: 260 }], idempotencyKey: `counter-delivery-${owner.businessId}-paid` };
     const paid = await submit(paidPayload);
     assert.equal(paid.status, 201, JSON.stringify(paid.body));
     const paidId = paid.body.data.sale.id;
     assert.equal(paid.body.data.receipt.counterDelivery, true);
+    assert.equal(paid.body.data.receipt.deliveryFee, 60);
+    assert.equal(paid.body.data.receipt.finalTotal, 260);
     assert.equal((await submit(paidPayload)).body.data.sale.id, paidId);
     assert.equal((await submit({ ...paidPayload, delivery: { ...delivery, address: "Changed shipping address" } })).status, 409);
-    const due = await submit({ ...base, delivery, payments: [{ method: "due", amount: 200 }] });
+    const due = await submit({ ...base, delivery, payments: [{ method: "cash", amount: 50 }, { method: "due", amount: 210 }] });
     assert.equal(due.status, 201, JSON.stringify(due.body));
     const dueId = due.body.data.sale.id;
-    const offline = await createSale(owner.businessId, location!.id, owner.userId, { ...base, delivery }, null, { channel: "offline" });
+    const offline = await createSale(owner.businessId, location!.id, owner.userId, {
+      ...base, delivery: { ...delivery, zoneId: undefined },
+    }, null, { channel: "offline" });
+    await pg!.query("UPDATE storefront_delivery_zones SET rate = 75 WHERE id = $1", [zoneId]);
+    assert.equal((await submit(paidPayload)).body.data.receipt.deliveryFee, 60);
 
     const filtered = await api(owner, "GET", `${path}?channel=counter_delivery`);
     assert.equal(filtered.status, 200, JSON.stringify(filtered.body));
     assert.deepEqual(new Set(filtered.body.orders.map(({ id }: { id: number }) => id)), new Set([paidId, dueId, offline.sale.id]));
     assert.equal((await api(owner, "GET", `${path}/summary?channel=counter_delivery`)).body.data.confirmed, 3);
-    assert.equal((await saleRow(owner.businessId, dueId))?.payment_status, "unpaid");
+    assert.equal((await saleRow(owner.businessId, dueId))?.payment_status, "partial");
     const saved = await api(owner, "GET", `${path}/${paidId}`);
     assert.equal(saved.body.data.channel, "pos");
     assert.equal(saved.body.data.shippingPhone, "01700000001");
     assert.equal(saved.body.data.shippingAddress, delivery.address);
+    assert.equal(saved.body.data.deliveryFee, 60);
     assert.equal((await api(outsider, "GET", `${ordersPath(outsider.businessId)}/${paidId}`)).status, 404);
 
     const credentials = { apiKey: "test-counter-api", secretKey: "test-counter-secret" };
     assert.equal((await api(owner, "PUT", `${path}/couriers/steadfast`, credentials)).status, 200);
     const { token, callbackPath } = (await api(owner, "POST", `${path}/couriers/steadfast/webhook-token`)).body.data;
     const realFetch = globalThis.fetch;
-    const expectations = [0, 200];
+    const expectations = [0, 210];
     t.mock.method(globalThis, "fetch", async (input: string | URL | Request, options?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input);
       if (url.hostname !== "portal.packzy.com") return realFetch(input, options);
@@ -633,8 +672,8 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     assert.equal(delivered.status, 200, await delivered.text());
     const received = await saleRow(owner.businessId, dueId);
     assert.equal(received?.fulfillment_status, "delivered");
-    assert.equal(received?.payment_status, "unpaid");
-    assert.equal(Number(received?.due_amount), 200);
+    assert.equal(received?.payment_status, "partial");
+    assert.equal(Number(received?.due_amount), 210);
     const collect = () => api(owner, "POST", `${path}/${dueId}/deliver`, { codCollected: true, codMethod: "cash" });
     assert.equal((await collect()).status, 200);
     assert.equal((await collect()).status, 409);

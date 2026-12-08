@@ -189,6 +189,7 @@ function Pos() {
     totals.coupon?.discountAmount ?? 0,
     totals.vat,
     totals.chargesTotal ?? 0,
+    totals.deliveryFee ?? 0,
     totals.finalTotal,
   ].join("|");
   useEffect(() => {
@@ -283,6 +284,10 @@ function Pos() {
 
   async function onSubmit(data: CartSchemaType, verifiedCheckout = false) {
     if (cardCheckoutId || cardInProgress || new URLSearchParams(window.location.search).has("cardCheckout")) return;
+    if (data.delivery && (!navigator.onLine || totals.deliveryFee === undefined)) {
+      toast.add({ type: "error", title: t("payment:delivery.connectionRequired") });
+      return;
+    }
     // Claim the checkout key before anything else: every retry of THIS
     // checkout (double-click, network failure, resubmit) reuses it, so the
     // backend replays the original sale instead of creating a duplicate.
@@ -346,6 +351,7 @@ function Pos() {
       } catch (error) {
         if (isAxiosError<{ message?: string }>(error) && [400, 403, 409].includes(error.response?.status ?? 0)) {
           clearCardCheckout();
+          if (payload.delivery) totals.retryDeliveryQuote?.();
           toast.add({ type: "error", title: error.response?.data.message ?? "Unable to start verified checkout." });
         } else {
           setParams(location.searchParams, { replace: true });
@@ -358,7 +364,7 @@ function Pos() {
     // Offline sales (Module 10): cash and due sales can be recorded without
     // connectivity — the payload (with its claimed idempotency key) goes to
     // the durable outbox and replays safely when the connection returns.
-    const offlineEligible = payload.payments.every(
+    const offlineEligible = !payload.delivery && payload.payments.every(
       (payment) => payment.method === "cash" || payment.method === "due",
     );
     const recordOffline = async () => {
@@ -496,6 +502,7 @@ function Pos() {
         await recordOffline();
         return;
       }
+      if (payload.delivery && !isNetworkError) totals.retryDeliveryQuote?.();
       console.error("Sale submission error:", error);
       // Phase 1: surface server rejections (e.g. require_open_drawer 409,
       // payment validation) — previously this was console-only.

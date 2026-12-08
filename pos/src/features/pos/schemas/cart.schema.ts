@@ -29,6 +29,7 @@ export const saleChargeSchema = z.object({
 export type SaleCharge = z.infer<typeof saleChargeSchema>;
 
 const counterDeliverySchema = z.object({
+  zoneId: z.number({ error: "Choose a delivery zone" }).int().positive(),
   name: z.string().trim().min(1, "Enter the delivery recipient").max(100, "Use 100 characters or fewer"),
   phone: z.string().trim().refine((phone) => /^01\d{9}$/.test(phone.replace(/[\s()-]/g, "").replace(/^(?:\+?88)(?=01)/, "")),
     "Enter a valid Bangladeshi mobile number"),

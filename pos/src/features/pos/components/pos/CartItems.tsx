@@ -46,6 +46,7 @@ import { EmptyState } from "@/components/common/EmptyState.js";
 import { ShortcutsHint } from "../../hotkeys/ShortcutsHint.js";
 import { formatCurrency, formatNumber } from "@/lib/format.js";
 import { usePermissions } from "@/hooks/usePermissions.js";
+import { useSessionStore } from "@/auth/sessionStore.js";
 import {
   useSellUnits,
   type SellUnitOption,
@@ -74,6 +75,9 @@ export interface CartTotalsView {
   /** P3 Phase 1 (F1): named sale-level charges (post-VAT additive). */
   charges: { label: string; amount: number }[];
   chargesTotal: number;
+  deliveryFee?: number | undefined;
+  deliveryQuoteError?: boolean;
+  retryDeliveryQuote?: () => void;
   finalTotal: number;
   usesTaxRules?: boolean;
   coupon?: { code: string; discountAmount: number; description: string | null } | null;
@@ -101,11 +105,13 @@ export function useCartTotals(
   const vatPercent =
     useWatch({ control: form.control, name: "vatPercent" }) ?? 0;
   const couponCode = useWatch({ control: form.control, name: "couponCode" });
+  const delivery = useWatch({ control: form.control, name: "delivery" });
+  const deliveryZoneId = delivery?.zoneId || undefined;
+  const sessionVersion = useSessionStore((state) => state.version);
   // P3 Phase 1 (F1): named sale-level charges ride on the quote so the
   // displayed total is exactly what checkout will charge.
-  const charges =
-    useWatch({ control: form.control, name: "charges" }) ?? [];
-  const chargesTotal = charges.reduce(
+  const charges = useWatch({ control: form.control, name: "charges" });
+  const chargesTotal = (charges ?? []).reduce(
     (sum, c) => sum + (Number(c.amount) || 0),
     0,
   );
@@ -123,50 +129,63 @@ export function useCartTotals(
     [cart, discount, vatPercent, chargesTotal],
   );
 
-  const [quoted, setQuoted] = useState<QuoteTotals | null>(null);
+  const [quoteAttempt, setQuoteAttempt] = useState(0);
+  const request = useMemo(() => ({
+    items: cart.map((item) => ({
+      variantId: item.variants[0]?.id ?? 0,
+      quantity: item.quantity,
+      discount: item.discount ?? null,
+      uomConversionId: item.uomConversionId ?? null,
+      priceOverride: item.priceOverride ?? null,
+      batchId: item.batchId ?? null,
+    })),
+    cartDiscount: discount,
+    vatPercent: Number(vatPercent),
+    couponCode: couponCode?.trim() || null,
+    customerId,
+    charges: charges ?? [],
+    deliveryZoneId,
+  }), [cart, discount, vatPercent, couponCode, customerId, charges, deliveryZoneId]);
+  const retryDeliveryQuote = () => setQuoteAttempt((attempt) => attempt + 1);
+  const [quote, setQuote] = useState<{
+    request: typeof request;
+    attempt: number;
+    sessionVersion: number;
+    totals: QuoteTotals | null;
+  } | null>(null);
 
   useEffect(() => {
-    if (cart.length === 0) {
-      setQuoted(null);
-      return;
-    }
+    if (request.items.length === 0) return;
     let ignore = false;
     const timer = setTimeout(() => {
-      quoteSaleApi({
-        items: cart.map((item) => ({
-          variantId: item.variants[0]?.id ?? 0,
-          quantity: item.quantity,
-          discount: item.discount ?? null,
-          uomConversionId: item.uomConversionId ?? null,
-          priceOverride: item.priceOverride ?? null,
-          // P3 Phase 2: batch selection never changes pricing; accepted for
-          // payload parity with checkout.
-          batchId: item.batchId ?? null,
-        })),
-        cartDiscount: discount,
-        vatPercent: vatPercent === null ? null : Number(vatPercent),
-        couponCode: couponCode?.trim() || null,
-        customerId,
-        charges,
-      })
+      quoteSaleApi(request)
         .then((totals) => {
-          if (!ignore) setQuoted(totals);
+          if (!ignore) setQuote({ request, attempt: quoteAttempt, sessionVersion, totals });
         })
         .catch(() => {
-          if (!ignore) setQuoted(null); // fall back to local math
+          if (!ignore) setQuote({ request, attempt: quoteAttempt, sessionVersion, totals: null });
         });
     }, 250);
     return () => {
       ignore = true;
       clearTimeout(timer);
     };
-  }, [cart, discount, vatPercent, couponCode, customerId, charges]);
+  }, [request, quoteAttempt, sessionVersion]);
 
+  const isCurrentQuote = quote?.request === request && quote.attempt === quoteAttempt && quote.sessionVersion === sessionVersion;
+  const hasZoneQuote = deliveryZoneId !== undefined || quote?.request.deliveryZoneId !== undefined;
+  const quoted = cart.length > 0 && quote?.sessionVersion === sessionVersion && (isCurrentQuote || !hasZoneQuote)
+    ? quote.totals
+    : null;
   if (quoted === null)
     return {
       ...localTotals,
-      charges,
+      charges: charges ?? [],
       chargesTotal: localTotals.chargesTotal,
+      ...(deliveryZoneId !== undefined && {
+        deliveryQuoteError: isCurrentQuote,
+        retryDeliveryQuote,
+      }),
     };
   // Trust the server quote for every money field; keep the client shape.
   return {
@@ -177,8 +196,13 @@ export function useCartTotals(
     afterDiscount: quoted.afterDiscount,
     vatPercent: quoted.usesTaxRules ? 0 : quoted.vatPercent,
     vat: quoted.vat,
-    charges: quoted.charges ?? charges,
+    charges: quoted.charges ?? charges ?? [],
     chargesTotal: quoted.chargesTotal ?? chargesTotal,
+    deliveryFee: quoted.deliveryFee,
+    ...(deliveryZoneId !== undefined && {
+      deliveryQuoteError: quoted.deliveryFee === undefined,
+      retryDeliveryQuote,
+    }),
     finalTotal: quoted.finalTotal,
     usesTaxRules: quoted.usesTaxRules,
     coupon: quoted.coupon ?? null,
@@ -1003,6 +1027,9 @@ export function CartCalculation({
             setIsPaymentDialogOpen={setIsPaymentDialogOpen}
             form={form}
             finalTotal={totals.finalTotal}
+            deliveryFee={totals.deliveryFee}
+            deliveryQuoteError={totals.deliveryQuoteError}
+            retryDeliveryQuote={totals.retryDeliveryQuote}
             onVerifiedCard={onVerifiedCard}
             onVerifiedBanglaQr={onVerifiedBanglaQr}
           />
@@ -1045,6 +1072,12 @@ function CartTextModal({
         <span>{t("common:subtotal", { defaultValue: "Subtotal" })}</span>
         <span>{tk(totals.itemsBase)}</span>
       </div>
+      {totals.deliveryFee !== undefined && (
+        <div className="flex justify-between py-1 text-sm">
+          <span>{t("payment:delivery.fee")}</span>
+          <span>{tk(totals.deliveryFee)}</span>
+        </div>
+      )}
       {totals.itemDiscount > 0 && (
         <div className="flex justify-between py-1 text-sm text-success">
           <span>{t("pos:itemDiscounts", { defaultValue: "Item discounts" })}</span>

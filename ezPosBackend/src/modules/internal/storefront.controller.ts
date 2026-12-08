@@ -11,6 +11,7 @@ import { saleShipments } from "../../db/schema/saleShipments.js";
 import { STEADFAST_TRACKING_PAGE } from "../commerce/steadfast.client.js";
 import { storefronts } from "../../db/schema/storefronts.js";
 import { storefrontDeliveryZones } from "../../db/schema/storefrontDeliveryZones.js";
+import { calculateDeliveryFee } from "../commerce/deliveryZones.service.js";
 import { storefrontPages } from "../../db/schema/storefrontPages.js";
 import { storefrontPaymentMethods } from "../../db/schema/storefrontPaymentMethods.js";
 import { storefrontPublishVersions } from "../../db/schema/storefrontPublishVersions.js";
@@ -364,10 +365,7 @@ export async function createCheckoutOrder(req: Request, res: Response) {
         (sum, line) => sum + (priceById.get(line.variantId) ?? 0) * line.quantity,
         0,
       );
-      const threshold =
-        zone.freeThreshold !== null ? Number(zone.freeThreshold) : null;
-      deliveryFee =
-        threshold !== null && subtotal >= threshold ? 0 : Number(zone.rate);
+      deliveryFee = calculateDeliveryFee(zone, subtotal);
       deliveryLabel = zone.name;
     }
 

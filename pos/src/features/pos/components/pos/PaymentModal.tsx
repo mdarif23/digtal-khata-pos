@@ -58,6 +58,9 @@ import { CounterDeliveryFields } from "./CounterDeliveryFields.js";
 
 export function PaymentModal({
   finalTotal: quotedFinalTotal,
+  deliveryFee,
+  deliveryQuoteError,
+  retryDeliveryQuote,
   form,
   isPaymentDialogOpen,
   setIsPaymentDialogOpen,
@@ -65,6 +68,9 @@ export function PaymentModal({
   onVerifiedBanglaQr,
 }: {
   finalTotal: number;
+  deliveryFee?: number | undefined;
+  deliveryQuoteError?: boolean | undefined;
+  retryDeliveryQuote?: (() => void) | undefined;
   form: UseFormReturn<CartSchemaType>;
   isPaymentDialogOpen: boolean;
   setIsPaymentDialogOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -80,6 +86,8 @@ export function PaymentModal({
   const finalTotal = money(quotedFinalTotal);
 
   const payments = useWatch({ control: form.control, name: "payments" });
+  const delivery = useWatch({ control: form.control, name: "delivery" });
+  const waitingForDeliveryFee = Boolean(delivery && deliveryFee === undefined);
   const customerId = useWatch({ control: form.control, name: "customerId" });
 
   // Balance tenders need the customer's live store-credit / loyalty numbers.
@@ -88,6 +96,17 @@ export function PaymentModal({
   const mode = getMode(payments);
   const valid = isPaymentValid(payments ?? [], finalTotal, customerId, tender);
   const isSubmitting = form.formState.isSubmitting;
+  useEffect(() => {
+    if (!isPaymentDialogOpen || waitingForDeliveryFee) return;
+    const rows = form.getValues("payments");
+    if (rows.length !== 1 || rows[0]!.amount === finalTotal) return;
+    const row = rows[0]!;
+    form.setValue("payments.0", {
+      ...row,
+      amount: finalTotal,
+      ...((row.method === "card" || row.method === "bangla_qr") && { reference: "" }),
+    });
+  }, [finalTotal, form, isPaymentDialogOpen, waitingForDeliveryFee]);
   async function verifyPayment(start: () => void) {
     if (await form.trigger("delivery", { shouldFocus: true })) start();
   }
@@ -113,7 +132,7 @@ export function PaymentModal({
               })}
               <Kbd keys={["F6"]} className="opacity-70" />
             </span>
-            <span className="tabular-nums">{formatCurrency(finalTotal)}</span>
+            <span className="tabular-nums">{waitingForDeliveryFee ? "—" : formatCurrency(finalTotal)}</span>
           </Button>
         }
       />
@@ -124,8 +143,14 @@ export function PaymentModal({
           </DialogTitle>
           <DialogDescription className="text-base font-semibold text-foreground">
             {t("payment:totalDue", { defaultValue: "Total due:" })}{" "}
-            <span className="tabular-nums">{formatCurrency(finalTotal)}</span>
+            <span className="tabular-nums">{waitingForDeliveryFee ? "—" : formatCurrency(finalTotal)}</span>
           </DialogDescription>
+          {deliveryFee !== undefined && (
+            <div className="flex justify-between text-sm">
+              <span>{t("payment:delivery.fee")}</span>
+              <span>{formatCurrency(deliveryFee)}</span>
+            </div>
+          )}
         </DialogHeader>
 
         <div className="flex flex-col gap-5 sm:flex-row sm:justify-between">
@@ -198,6 +223,13 @@ export function PaymentModal({
         </div>
 
         <CounterDeliveryFields form={form} />
+        {waitingForDeliveryFee && delivery && delivery.zoneId > 0 && (
+          deliveryQuoteError ? (
+            <button type="button" className="text-sm text-destructive underline" onClick={retryDeliveryQuote}>
+              {t("payment:delivery.quoteError")}
+            </button>
+          ) : <p role="status" className="text-sm text-muted-foreground">{t("payment:delivery.quoting")}</p>
+        )}
         <DialogFooter>
           <DialogClose
             render={
@@ -207,19 +239,19 @@ export function PaymentModal({
             }
           />
           {mode === "card" && onVerifiedCard && (
-            <Button type="button" disabled={isSubmitting || finalTotal <= 0} onClick={() => void verifyPayment(onVerifiedCard)}>
+            <Button type="button" disabled={isSubmitting || waitingForDeliveryFee || finalTotal <= 0} onClick={() => void verifyPayment(onVerifiedCard)}>
               {t("payment:verifiedCard", { defaultValue: "Pay with SSLCommerz" })}
             </Button>
           )}
           {mode === "bangla_qr" && onVerifiedBanglaQr && (
-            <Button type="button" disabled={isSubmitting || finalTotal < 10 || finalTotal > 500_000} onClick={() => void verifyPayment(onVerifiedBanglaQr)}>
+            <Button type="button" disabled={isSubmitting || waitingForDeliveryFee || finalTotal < 10 || finalTotal > 500_000} onClick={() => void verifyPayment(onVerifiedBanglaQr)}>
               {t("payment:verifiedBanglaQr", { defaultValue: "Generate verified Bangla QR" })}
             </Button>
           )}
           <Button
             form="cart-form"
             type="submit"
-            disabled={!valid || isSubmitting}
+            disabled={!valid || isSubmitting || waitingForDeliveryFee}
           >
             {t("payment:confirmPayment", { defaultValue: "Confirm Payment" })}
           </Button>

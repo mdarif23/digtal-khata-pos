@@ -171,6 +171,7 @@ import { inventoryStock } from "../../db/schema/inventoryStock.js";
 import { pushRefundStatusAfterCommit } from "../../modules/integrations/integrations.service.js";
 import { inventoryMovements } from "../../db/schema/inventoryMovements.js";
 import type { DbTransaction } from "../purchases/purchase.types.js";
+import { quoteCounterDeliveryFee } from "../commerce/deliveryZones.service.js";
 import { inventoryBatches } from "../../db/schema/inventoryBatches.js";
 import { serialNumbers } from "../../db/schema/serialNumbers.js";
 import {
@@ -728,6 +729,7 @@ export async function getSaleReceipt(businessId: number, saleId: number) {
       id: sales.id,
       invoiceNumber: sales.invoiceNumber,
       counterDelivery: sales.counterDelivery,
+      deliveryFee: sales.deliveryFee,
       saleDate: sales.saleDate,
       createdAt: sales.createdAt,
       subtotal: sales.subtotal,
@@ -951,6 +953,9 @@ export async function getSaleReceipt(businessId: number, saleId: number) {
     subtotal: Number(sale.subtotal ?? 0),
     discount: Number(sale.discount ?? 0),
     vat: Number(sale.vat ?? 0),
+    ...(sale.counterDelivery || Number(sale.deliveryFee) > 0
+      ? { deliveryFee: Number(sale.deliveryFee ?? 0) }
+      : {}),
     charges: chargeRows.map((c) => ({
       id: c.id,
       label: c.label,
@@ -1119,9 +1124,10 @@ export interface CreateSaleOptions {
     transactionId: string;
     paymentMethod: VerifiedCheckoutMethod;
     providerInvoiceId: string | null;
+    deliveryFee?: number | undefined;
     reviewActorId?: number;
   };
-  checkCardTotal?: (total: number, stockDemand: ReadonlyMap<number, number>) => never;
+  checkCardTotal?: (total: number, stockDemand: ReadonlyMap<number, number>, deliveryFee: number) => never;
 }
 
 export async function createSale(
@@ -1409,6 +1415,13 @@ export async function createSale(
     const totals = usesTaxRules
       ? getCartTotalsWithTaxRules(trustedItems, discount, taxRulesByVariant, groupInput, promoInput, chargesTotal)
       : getCartTotals(trustedItems, discount, Number(vatPercent ?? 0), groupInput, promoInput, chargesTotal);
+    // Older hosted checkouts and offline outbox entries may have been created
+    // before zone pricing. Their recorded payment amounts must remain valid.
+    if (delivery && !delivery.zoneId && options.channel !== "offline" && !options.hostedCard) {
+      throw new BadRequestError("Choose an active delivery zone.");
+    }
+    const deliveryFee = options.hostedCard?.deliveryFee
+      ?? (delivery?.zoneId ? await quoteCounterDeliveryFee(tx, businessId, delivery.zoneId, totals.itemsBase) : 0);
     const lineTaxes = "perLine" in totals ? totals.perLine : null;
     // Self-describing snapshots: promotion names by id for price_adjustments.
     const promoNameById = new Map(
@@ -1534,7 +1547,7 @@ export async function createSale(
     // agree bit for bit.
     const finalTotalWithCoupon = roundMoney(
       Math.max(0, roundMoney(totals.finalTotal - chargesTotal) - couponDiscount) +
-        chargesTotal,
+        chargesTotal + deliveryFee,
     );
     if (options.hostedCard && options.hostedCard.amount !== finalTotalWithCoupon) {
       throw new ConflictError("The cart total changed after the card payment.", "POS_CARD_TOTAL_CHANGED");
@@ -1554,7 +1567,7 @@ export async function createSale(
           addDemand(component.componentVariantId, roundMoney(item.quantity * component.quantity * (1 + component.wastePercent / 100)));
         }
       }
-      options.checkCardTotal(finalTotalWithCoupon, demand);
+      options.checkCardTotal(finalTotalWithCoupon, demand, deliveryFee);
     }
 
     // Header discount keeps its conflated meaning (line + manual cart) and
@@ -1616,6 +1629,7 @@ export async function createSale(
           counterDelivery: true, fulfillmentStatus: "confirmed" as const,
           shippingName: delivery.name, shippingPhone: delivery.phone, shippingAddress: delivery.address,
           deliveryInstructions: delivery.instructions || null,
+          deliveryFee,
         }),
         // Customer group AT SALE TIME (Phase 4 snapshot, no FK by design).
         customerGroupId: groupPricing.groupId,
@@ -2261,6 +2275,7 @@ export async function createSale(
         paymentStatus: newSale.paymentStatus,
         itemCount: items.length,
         ...(chargesInput.length > 0 ? { chargesTotal } : {}),
+        ...(delivery?.zoneId && { deliveryZoneId: delivery.zoneId, deliveryFee }),
         ...(belowMinimumApprovedBy !== null ? { belowMinimumApprovedBy } : {}),
         ...(expiredBatchApprovedBy !== null
           ? { expiredBatchApprovedBy }
@@ -4312,6 +4327,7 @@ export interface SaleQuotePayload {
   vatPercent?: number | null | undefined;
   couponCode?: string | null | undefined;
   customerId?: number | null | undefined;
+  deliveryZoneId?: number | undefined;
   /** P3 Phase 1 (F1): sale-level charges priced identically to checkout. */
   charges?: { label: string; amount: number }[] | null | undefined;
 }
@@ -4481,30 +4497,15 @@ export async function quoteSaleTotals(
     // Coupon preview: same evaluation rules as createSale (no lock), same
     // v1 stacking rule — a coupon excludes the MANUAL cart-level discount
     // but stacks with the automatic customer-group discount.
+    const deliveryFee = payload.deliveryZoneId === undefined
+      ? undefined
+      : await quoteCounterDeliveryFee(tx, businessId, payload.deliveryZoneId, totals.itemsBase);
     let coupon: { code: string; discountAmount: number; description: string | null } | null = null;
+    let couponError: string | undefined;
     const couponCode = payload.couponCode?.trim();
     if (couponCode && payload.cartDiscount !== null && payload.cartDiscount !== undefined) {
-      return {
-        itemsBase: totals.itemsBase,
-        itemDiscount: totals.itemDiscount,
-        itemsTotal: totals.itemsTotal,
-        cartDiscountAmount: totals.cartDiscountAmount,
-        afterDiscount: totals.afterDiscount,
-        vatPercent: "vatPercent" in totals ? totals.vatPercent : 0,
-        vat: totals.vat,
-        charges: chargesInput,
-        chargesTotal,
-        finalTotal: totals.finalTotal,
-        usesTaxRules,
-        perLine: "perLine" in totals ? totals.perLine : [],
-        ...groupBlock,
-        ...promotionsBlock,
-        ...warningsBlock,
-        couponError:
-          "Use either a cart discount or a coupon — not both.",
-      };
-    }
-    if (couponCode) {
+      couponError = "Use either a cart discount or a coupon — not both.";
+    } else if (couponCode) {
       try {
         const evaluation = await evaluateCouponInTx(tx, {
           businessId,
@@ -4518,25 +4519,7 @@ export async function quoteSaleTotals(
           description: evaluation.description,
         };
       } catch (err) {
-        return {
-          itemsBase: totals.itemsBase,
-          itemDiscount: totals.itemDiscount,
-          itemsTotal: totals.itemsTotal,
-          cartDiscountAmount: totals.cartDiscountAmount,
-          afterDiscount: totals.afterDiscount,
-          vatPercent: "vatPercent" in totals ? totals.vatPercent : 0,
-          vat: totals.vat,
-          charges: chargesInput,
-          chargesTotal,
-          finalTotal: totals.finalTotal,
-          usesTaxRules,
-          perLine: "perLine" in totals ? totals.perLine : [],
-          ...groupBlock,
-          ...promotionsBlock,
-          ...warningsBlock,
-          couponError:
-            err instanceof Error ? err.message : "Coupon is not valid.",
-        };
+        couponError = err instanceof Error ? err.message : "Coupon is not valid.";
       }
     }
     const couponDiscount = coupon?.discountAmount ?? 0;
@@ -4551,11 +4534,12 @@ export async function quoteSaleTotals(
       vat: totals.vat,
       charges: chargesInput,
       chargesTotal,
+      ...(deliveryFee === undefined ? {} : { deliveryFee }),
       // Charges are coupon-immune (D1): the coupon reduces the product
       // portion only — identical math to createSale.
       finalTotal: roundMoney(
         Math.max(0, roundMoney(totals.finalTotal - chargesTotal) - couponDiscount) +
-          chargesTotal,
+          chargesTotal + (deliveryFee ?? 0),
       ),
       usesTaxRules,
       perLine,
@@ -4563,9 +4547,7 @@ export async function quoteSaleTotals(
       ...promotionsBlock,
       ...warningsBlock,
       ...(coupon ? { coupon } : {}),
-      ...(coupon === null && couponCode
-        ? { couponError: "Coupon is not valid." }
-        : {}),
+      ...(couponError ? { couponError } : {}),
     };
   });
 }

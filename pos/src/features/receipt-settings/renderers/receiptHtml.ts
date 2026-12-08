@@ -196,6 +196,7 @@ export async function renderReceiptHtml(input: ReceiptRenderInput): Promise<Rece
     ${v.overallDiscount && receipt.discount > 0 ? `<div class="row"><span>Discount:</span><span>-${money(receipt.discount)}</span></div>` : ""}
     ${v.vat && receipt.vat > 0 ? `<div class="row"><span>VAT / Tax:</span><span>+${money(receipt.vat)}</span></div>` : ""}
     ${chargeRows}
+    ${receipt.deliveryFee === undefined ? "" : `<div class="row"><span>Delivery fee:</span><span>${money(receipt.deliveryFee)}</span></div>`}
     ${v.grandTotal ? `<div class="total-row"><span>FINAL PAYABLE:</span><span>${money(receipt.finalTotal)}</span></div>` : ""}`;
 
   // ---- payments -----------------------------------------------------

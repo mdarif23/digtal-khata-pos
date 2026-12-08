@@ -173,6 +173,12 @@ export function SaleSuccessDialog({
                 </span>
               </div>
 
+              {receipt.deliveryFee !== undefined && (
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span>{t("payment:delivery.fee")}</span>
+                  <span className="font-mono">৳{receipt.deliveryFee.toFixed(2)}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between text-xs text-muted-foreground pt-1 border-t">
                 <span>
                   {t("saleSuccess:amountPaid", { defaultValue: "Amount Paid:" })}

@@ -68,10 +68,12 @@ function Harness({
   finalTotal = 100,
   customerId = null,
   onVerifiedCard,
+  deliveryFee,
 }: {
   finalTotal?: number;
   customerId?: number | null;
   onVerifiedCard?: () => void;
+  deliveryFee?: number;
 }) {
   const form = useForm<CartSchemaType>({
     resolver: zodResolver(cartSchema),
@@ -95,6 +97,7 @@ function Harness({
         isPaymentDialogOpen
         setIsPaymentDialogOpen={() => {}}
         onVerifiedCard={onVerifiedCard}
+        deliveryFee={deliveryFee}
       />
     </QueryClientProvider>
   );
@@ -110,10 +113,21 @@ describe("PaymentModal", () => {
   it("validates delivery details before verified checkout and clears them when delivery is turned off", async () => {
     const user = userEvent.setup();
     const start = vi.fn();
-    render(<Harness onVerifiedCard={start} />);
+    mockedGet.mockResolvedValueOnce({ data: { data: [
+      { id: 12, name: "Dhaka", areas: ["Banani"], storefrontName: "Main Store" },
+    ] } });
+    const { rerender } = render(<Harness onVerifiedCard={start} />);
     const toggle = screen.getByRole("checkbox", { name: "Deliver this sale" });
     await user.click(toggle);
     await user.click(screen.getByRole("button", { name: "Card" }));
+    const zone = await screen.findByRole("option", { name: /Dhaka/ });
+    await user.selectOptions(screen.getByLabelText("Delivery zone"), zone);
+    expect(screen.getByRole("button", { name: "Pay with SSLCommerz" })).toBeDisabled();
+    expect(confirm()).toBeDisabled();
+    rerender(<Harness onVerifiedCard={start} finalTotal={160} deliveryFee={60} />);
+    expect(screen.getByText("Delivery fee")).toBeInTheDocument();
+    const form = (window as unknown as { __cartForm: ReturnType<typeof useForm<CartSchemaType>> }).__cartForm;
+    expect(form.getValues("payments.0.amount")).toBe(160);
     await user.click(screen.getByRole("button", { name: "Pay with SSLCommerz" }));
     expect(await screen.findByText("Enter the full delivery address")).toBeInTheDocument();
     expect(start).not.toHaveBeenCalled();
@@ -124,6 +138,8 @@ describe("PaymentModal", () => {
     await waitFor(() => expect(start).toHaveBeenCalledOnce());
     await user.click(toggle);
     expect(screen.queryByLabelText("Shipping address")).not.toBeInTheDocument();
+    rerender(<Harness onVerifiedCard={start} />);
+    expect(form.getValues("payments.0.amount")).toBe(100);
     await user.click(toggle);
     expect(screen.getByLabelText("Shipping address")).toHaveValue("");
   });

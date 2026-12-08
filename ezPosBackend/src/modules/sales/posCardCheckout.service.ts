@@ -77,13 +77,15 @@ export async function startCardCheckout(input: {
   // Reuse the sale engine's pricing and pre-insert checks. The sentinel rolls
   // back any in-transaction changes, including a consumed manager approval.
   let amount = 0;
+  let deliveryFee = 0;
   let demand: ReadonlyMap<number, number> = new Map();
   const stopAfterPricing = new Error("Card checkout preflight complete.");
   try {
     await createSale(businessId, locationId, cashierId, payload, terminalId, {
       allowBelowMinimum,
-      checkCardTotal: (total, stockDemand) => {
+      checkCardTotal: (total, stockDemand, fee) => {
         amount = total;
+        deliveryFee = fee;
         demand = stockDemand;
         throw stopAfterPricing;
       },
@@ -115,7 +117,9 @@ export async function startCardCheckout(input: {
   const checkout = await db.transaction(async (tx) => {
     const expiresAt = new Date(Date.now() + CARD_HOLD_MS);
     const [created] = await tx.insert(posCardCheckouts).values({
-      businessId, locationId, cashierId, terminalId, checkoutId, transactionId, payload, origin, amount, paymentMethod,
+      businessId, locationId, cashierId, terminalId, checkoutId, transactionId,
+      payload: { ...payload, ...(payload.delivery?.zoneId && { confirmedDeliveryFee: deliveryFee }) },
+      origin, amount, paymentMethod,
       allowBelowMinimum: allowBelowMinimum ? 1 : 0, holdExpiresAt: expiresAt,
     }).onConflictDoNothing({ target: [posCardCheckouts.businessId, posCardCheckouts.checkoutId] }).returning();
     if (!created) return null;
@@ -256,6 +260,7 @@ export async function finalizeVerifiedCardCheckout(checkout: Checkout, reviewAct
         hostedCard: {
           checkoutId, amount: checkout.amount, bankReference: providerReference, transactionId,
           paymentMethod: checkout.paymentMethod, providerInvoiceId: checkout.providerInvoiceId,
+          deliveryFee: checkout.payload.confirmedDeliveryFee,
           ...(reviewActorId === undefined ? {} : { reviewActorId }),
         },
       });

@@ -103,9 +103,11 @@ Reverse a later payout before reversing a deficit that it used. Reversing an off
 
 ### Phase 2 · Counter-sale delivery
 
-Apply migration `0119_counter_delivery`. At POS checkout, select **Deliver this sale** and enter the recipient, Bangladeshi mobile number, and full shipping address. Delivery instructions are optional. Checkout records the sale, tenders, and stock consumption as usual and keeps the recipient as a snapshot on the sale. Offline cash and due checkouts appear in the fulfillment queue after sync.
+Apply migration `0119_counter_delivery`. At POS checkout, select **Deliver this sale**, choose an active delivery zone, and enter the recipient, Bangladeshi mobile number, and full shipping address. Delivery instructions are optional. Checkout records the sale, tenders, and stock consumption and keeps the recipient as a snapshot on the sale.
 
-Open **Orders & Delivery** from the sale confirmation or navigation, and use the **Counter delivery** filter. Staff process and pack the order, mark it ready, book with Steadfast, print the label, and record courier handoff. Steadfast booking uses the outstanding sale balance as COD. Delivery is confirmed by a verified carrier callback or the existing manual confirmation action. Courier COD remains due until staff record receipt or Finance posts the remittance.
+Counter checkout uses the business's existing storefront zones. The server applies the zone rate and waives it when the merchandise subtotal reaches the zone's free-delivery threshold. The quoted fee is included in the payment total and itemized on receipts and invoices. Verified SSLCommerz payments keep the delivery fee quoted when the payment session started. New counter deliveries require an online fee quote. Previously queued offline deliveries can still sync and appear in the fulfillment queue.
+
+Open **Orders & Delivery** from the sale confirmation or navigation, and use the **Counter delivery** filter. Staff process and pack the order, mark it ready, book with Steadfast, print the label, and record courier handoff. Steadfast booking uses the outstanding balance, including any unpaid delivery fee, as COD. Delivery is confirmed by a verified carrier callback or the existing manual confirmation action. Courier COD remains due until staff record receipt or Finance posts the remittance.
 
 The queue includes counter deliveries alongside online orders and store pickups. Ordinary counter sales remain in sales history. An active courier booking must be resolved before voiding a counter delivery. Staff use returns for dispatched sales.
 
