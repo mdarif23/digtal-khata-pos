@@ -1,17 +1,22 @@
 import { useState } from "react";
 import { Link } from "react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { EmptyState } from "@/components/common/EmptyState";
 import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { toast } from "@/components/ui/toast";
 import { usePermissions } from "@/hooks/usePermissions";
 import { formatCurrency, formatDate, formatNumber } from "@/lib/format";
-import { listSteadfastCodRefundQueue, steadfastCodRefundLink, steadfastCodRefundQueueKey } from "../sslcommerzPayouts.api";
+import {
+  exportSteadfastCodRefundQueue, listSteadfastCodRefundQueue, steadfastCodRefundLink, steadfastCodRefundQueueKey,
+  type CodRefundQueueFilters, type CodRefundQueueStatus,
+} from "../sslcommerzPayouts.api";
 
-const statuses = {
+const statuses: Record<CodRefundQueueStatus, string> = {
   needs_approval: "Needs approval",
   approved: "Approved",
   in_progress: "In progress",
@@ -21,34 +26,71 @@ const money = (poisha: number) => formatCurrency(poisha / 100);
 
 export default function SteadfastCodRefundQueuePage() {
   const [page, setPage] = useState(1);
+  const [status, setStatus] = useState<CodRefundQueueStatus | "all">("all");
+  const [minAge, setMinAge] = useState("0");
   const { hasPermission } = usePermissions();
+  const filters: CodRefundQueueFilters = {
+    ...(status === "all" ? {} : { status }),
+    ...(minAge === "0" ? {} : { minAgeDays: Number(minAge) }),
+  };
+  const isFiltered = status !== "all" || minAge !== "0";
   const queue = useQuery({
-    queryKey: [...steadfastCodRefundQueueKey, page],
-    queryFn: () => listSteadfastCodRefundQueue(page),
+    queryKey: [...steadfastCodRefundQueueKey, page, filters],
+    queryFn: () => listSteadfastCodRefundQueue(page, filters),
+  });
+  const exportCsv = useMutation({
+    mutationFn: ({ asOfDate, ...activeFilters }: CodRefundQueueFilters & { asOfDate: string }) =>
+      exportSteadfastCodRefundQueue(activeFilters, asOfDate),
+    onError: () => toast.add({ type: "error", title: "Unable to export outstanding refunds" }),
   });
 
   return (
     <PageContainer>
-      <PageHeader title="Steadfast COD Refund Queue" actions={
+      <PageHeader title="Steadfast COD Refund Queue" actions={<>
         <Button variant="outline" render={<Link to="/finance/steadfast-payouts" />}>View remittances</Button>
-      } />
+        <Button variant="outline" disabled={exportCsv.isPending || !queue.data?.count} onClick={() => {
+          if (queue.data) exportCsv.mutate({ ...filters, asOfDate: queue.data.asOfDate });
+        }}>{exportCsv.isPending ? "Exporting…" : "Export CSV"}</Button>
+      </>} />
+      <div className="flex flex-wrap items-end gap-3">
+        <Select value={status} onValueChange={(value) => {
+          setStatus((value ?? "all") as CodRefundQueueStatus | "all");
+          setPage(1);
+        }}>
+          <SelectTrigger aria-label="Refund status" className="min-w-48"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All statuses</SelectItem>
+            {Object.entries(statuses).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={minAge} onValueChange={(value) => { setMinAge(value ?? "0"); setPage(1); }}>
+          <SelectTrigger aria-label="Minimum outstanding age" className="min-w-36"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="0">All ages</SelectItem>
+            {[7, 14, 30, 60, 90].map((age) => <SelectItem key={age} value={String(age)}>{age}+ days</SelectItem>)}
+          </SelectContent>
+        </Select>
+        {isFiltered && <Button variant="ghost" onClick={() => { setStatus("all"); setMinAge("0"); setPage(1); }}>Clear filters</Button>}
+      </div>
       {queue.isPending ? <p role="status" className="text-sm text-muted-foreground">Loading outstanding refunds…</p>
         : queue.isError ? <div className="flex items-center gap-3 text-sm">
           <p role="alert" className="text-destructive">Unable to load outstanding refunds.</p>
           <Button size="sm" variant="outline" onClick={() => void queue.refetch()}>Retry</Button>
         </div> : <>
           <dl className="flex flex-wrap gap-8 rounded-lg border bg-card p-4">
-            <div><dt className="text-sm text-muted-foreground">Total refunds payable</dt>
+            <div><dt className="text-sm text-muted-foreground">{isFiltered ? "Filtered refunds payable" : "Total refunds payable"}</dt>
               <dd className="text-lg font-semibold tabular-nums">{money(queue.data.payablePoisha)}</dd></div>
-            <div><dt className="text-sm text-muted-foreground">Outstanding consignments</dt>
+            <div><dt className="text-sm text-muted-foreground">{isFiltered ? "Matching consignments" : "Outstanding consignments"}</dt>
               <dd className="text-lg font-semibold tabular-nums">{formatNumber(queue.data.count)}</dd></div>
           </dl>
-          {!queue.data.rows.length ? <EmptyState title={queue.data.count > 0 ? "No refunds on this page" : "No outstanding Steadfast COD refunds"} /> : (
+          {!queue.data.rows.length ? <EmptyState title={queue.data.count > 0 ? "No refunds on this page"
+            : isFiltered ? "No refunds match these filters" : "No outstanding Steadfast COD refunds"} /> : (
             <div className="rounded-lg border bg-card">
               <Table>
                 <TableHeader><TableRow>
                   <TableHead>Order</TableHead>
                   <TableHead>Remittance</TableHead>
+                  <TableHead>Age</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead className="text-right">Payable</TableHead>
                   <TableHead><span className="sr-only">Action</span></TableHead>
@@ -61,6 +103,10 @@ export default function SteadfastCodRefundQueuePage() {
                       <p className="text-xs text-muted-foreground">Consignment {row.consignment}{row.invoice && ` · Invoice ${row.invoice}`}</p>
                     </TableCell>
                     <TableCell>{row.payoutReference}<p className="text-xs text-muted-foreground">{formatDate(row.payoutPostedAt)}</p></TableCell>
+                    <TableCell className="tabular-nums">
+                      {formatNumber(row.ageDays)} {row.ageDays === 1 ? "day" : "days"}
+                      <p className="text-xs text-muted-foreground">Since {formatDate(`${row.outstandingSince}T00:00:00`)}</p>
+                    </TableCell>
                     <TableCell>
                       <StatusBadge tone={row.status === "needs_approval" || row.status === "payout_reversal_approved" ? "warning" : "neutral"}>
                         {statuses[row.status]}

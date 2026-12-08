@@ -139,6 +139,8 @@ Apply migration `0127_steadfast_partial_cod_refund_reversals` to record partial 
 
 Open **Finance & Growth → Steadfast COD Refund Queue** to see outstanding refunds across posted remittances. The queue shows the current amount payable, including balances restored by full or partial reversals, and identifies refunds that need approval, are approved, or are in progress. A remittance with an approved reversal stays visible until posting clears its liability. **Open refund** takes staff to the original remittance line, where the existing approval, payment, and audit workflow applies.
 
+The queue sorts by the oldest amount still payable and displays age in business-local calendar days. Original amounts age from remittance posting and restored amounts age from their reversal posting. Replacement refunds count against the oldest payable amount first for aging. Filter by refund status or minimum age, and use **Export CSV** to download all matching consignments across pages with their amounts, statuses, and aging dates.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |

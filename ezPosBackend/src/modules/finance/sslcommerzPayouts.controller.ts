@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { PayoutProvider } from "../../db/schema/sslcommerzPayouts.js";
 import { getBusinessId } from "../../middleware/business.js";
+import { safeCsvCell } from "../../utils/csv.js";
+import { poishaToMoneyString } from "../../utils/money.js";
 import { resolveRequestLocation } from "../../middleware/location.js";
 import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
@@ -10,7 +12,7 @@ import { DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, SETTLEMENT_HEADERS, STEADFAS
 import { nativeSettlementMapping, normalizeNativeSettlement, readNativeSettlement } from "./sslcommerzNativeSettlement.js";
 import { normalizeSteadfastPayout, steadfastNativeMapping, steadfastPayoutReference, suggestSteadfastPayoutMapping } from "./steadfastNativePayout.js";
 import { postSteadfastReversal, setSteadfastReversalApproval } from "./steadfastPayoutReversals.js";
-import { listSteadfastCodRefundQueue } from "./steadfastCodRefundQueue.js";
+import { codRefundQueueStatuses, listSteadfastCodRefundQueue } from "./steadfastCodRefundQueue.js";
 import {
   claimSteadfastCodRefund, postSteadfastCodRefund, postSteadfastCodRefundReversal, releaseSteadfastCodRefund,
   setSteadfastCodRefundApproval, setSteadfastCodRefundReversalApproval,
@@ -155,7 +157,30 @@ export async function list(req: Request, res: Response, provider: PayoutProvider
 
 export async function listCodRefundQueue(req: Request, res: Response) {
   try {
-    return res.json(await listSteadfastCodRefundQueue(getBusinessId(req), positiveInt(req.query.page ?? "1", 10_000)));
+    const parsed = z.object({
+      status: z.enum(codRefundQueueStatuses).optional(),
+      minAgeDays: z.string().regex(/^\d{1,5}$/).transform(Number).pipe(z.number().max(36_500)).optional(),
+      format: z.literal("csv").optional(),
+    }).safeParse(req.query);
+    if (!parsed.success) throw new BadRequestError("Choose a valid refund status and minimum age.");
+    const { format, ...filters } = parsed.data;
+    const page = format === "csv" ? null : positiveInt(req.query.page ?? "1", 10_000);
+    const queue = await listSteadfastCodRefundQueue(getBusinessId(req), page, filters);
+    if (format !== "csv") return res.json(queue);
+
+    const rows = [
+      ["Sale ID", "Payout reference", "Consignment", "Merchant invoice", "Status", "Payable (BDT)", "Approved (BDT)",
+        "Refund method", "Restored by reversal", "Outstanding since", "Age (days)", "As of date"],
+      ...queue.rows.map((row) => [
+        row.saleId, row.payoutReference, row.consignment, row.invoice, row.status,
+        poishaToMoneyString(row.payablePoisha), row.approvedPoisha === null ? null : poishaToMoneyString(row.approvedPoisha),
+        row.method, row.restoredByReversal ? "Yes" : "No", row.outstandingSince, row.ageDays, queue.asOfDate,
+      ]),
+    ];
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="steadfast-cod-refunds-${queue.asOfDate}.csv"`);
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.send(`\uFEFF${rows.map((row) => row.map(safeCsvCell).join(",")).join("\r\n")}`);
   } catch (error) {
     return sendSafeError(res, error, "Unable to load outstanding Steadfast COD refunds.");
   }

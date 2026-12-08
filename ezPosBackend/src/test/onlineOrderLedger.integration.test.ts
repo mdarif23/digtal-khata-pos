@@ -622,6 +622,15 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
       assert.equal(response.status, 200, JSON.stringify(response.body));
       return response.body;
     };
+    const queueCsv = async (query: string) => {
+      const response = await fetch(`${baseUrl}${queuePath}?format=csv&${query}`, {
+        headers: { Authorization: `Bearer ${owner.token}`, "X-Business-Id": String(owner.businessId) },
+      });
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get("content-type") ?? "", /^text\/csv/);
+      assert.match(response.headers.get("content-disposition") ?? "", /attachment; filename="steadfast-cod-refunds-\d{4}-\d{2}-\d{2}\.csv"/);
+      return (await response.text()).split("\r\n");
+    };
     const importCsv = (kind: string, csv: string) => api(owner, "POST", `${path}/imports`, { kind, filename: `${kind}.csv`, csv });
     const statementHeader = "payout_reference,consignment_id,merchant_invoice,cod_bdt,fee_bdt,currency";
     const depositHeader = "payout_reference,deposit_reference,amount_bdt,deposit_date,currency";
@@ -662,26 +671,62 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
       assert.equal(results[0]!.body.journal.id, results[1]!.body.journal.id);
     };
     await approveAndPost(payoutId, reference, 75);
+    const { asOfDate } = await refundQueue();
+    const { rows: [agedPayout] } = await pg!.query(`
+      UPDATE sslcommerz_payouts SET completed_at = (($2::date - 45) + time '12:00') AT TIME ZONE 'Asia/Dhaka'
+      WHERE id = $1 RETURNING ($2::date - 45)::text AS outstanding_since`, [payoutId, asOfDate]);
     const queued = await refundQueue();
     assert.equal(queued.count, 1);
     assert.equal(queued.payablePoisha, 8_000);
     assert.deepEqual(queued.rows[0], {
       lineId: heldLine.id, saleId: order.saleId, payoutId, payoutReference: reference, consignment, invoice,
       payoutPostedAt: (await get(payoutId)).completedAt, payablePoisha: 8_000, restoredByReversal: false,
-      approvedPoisha: null, method: null, status: "needs_approval",
+      approvedPoisha: null, method: null, status: "needs_approval", ageDays: 45, outstandingSince: agedPayout!.outstanding_since,
     });
-    assert.deepEqual(await refundQueue("?page=2"), { rows: [], page: 2, hasNext: false, count: 1, payablePoisha: 8_000 });
+    assert.deepEqual(await refundQueue("?page=2"), { rows: [], page: 2, hasNext: false, count: 1, payablePoisha: 8_000, asOfDate });
     assert.equal((await api(owner, "GET", `${queuePath}?page=0`)).status, 400);
+    assert.equal((await api(owner, "GET", `${queuePath}?status=unknown`)).status, 400);
+    assert.equal((await api(owner, "GET", `${queuePath}?minAgeDays=-1`)).status, 400);
+    assert.equal((await refundQueue("?status=needs_approval&minAgeDays=45")).count, 1);
+    assert.equal((await refundQueue("?status=needs_approval&minAgeDays=46")).count, 0);
+    assert.equal((await refundQueue("?status=approved&minAgeDays=45")).count, 0);
+    const firstCsv = await queueCsv("status=needs_approval&minAgeDays=45");
+    assert.match(firstCsv[0]!, /Outstanding since,Age \(days\),As of date/);
+    assert.equal(firstCsv[1], [
+      order.saleId, reference, consignment, invoice, "needs_approval", "80.00", "", "", "No", agedPayout!.outstanding_since, 45, asOfDate,
+    ].join(","));
+    assert.equal((await queueCsv("status=approved&minAgeDays=45")).length, 1);
+
+    const { rows: extraLines } = await pg!.query(`
+      INSERT INTO sslcommerz_settlement_lines
+        (business_id, payout_id, kind, reference, related_reference, gross_poisha, fee_poisha,
+         match_status, match_key, sale_id, steadfast_unexpected_cod)
+      SELECT $1, $2, 'payment', 'queue-page-' || n, '=1+1', 100, 0,
+        'matched', 'queue-export-fixture-' || n, $3, true
+      FROM generate_series(1, 25) n RETURNING id`, [owner.businessId, payoutId, order.saleId]);
+    try {
+      const pageOne = await refundQueue("?status=needs_approval&minAgeDays=45");
+      assert.equal(pageOne.rows.length, 25);
+      assert.equal(pageOne.payablePoisha, 10_500);
+      assert.equal(pageOne.hasNext, true);
+      const csv = await queueCsv("page=2&status=needs_approval&minAgeDays=45");
+      assert.equal(csv.length, 27);
+      assert.ok(csv.some((row) => row.includes(",queue-page-25,'=1+1,")));
+    } finally {
+      await pg!.query("DELETE FROM sslcommerz_settlement_lines WHERE business_id = $1 AND id = ANY($2::int[])",
+        [owner.businessId, extraLines.map(({ id }) => id)]);
+    }
     const otherOwner = await createOwnerCtx(baseUrl, "Other COD refunds business");
     const otherQueue = await api(otherOwner, "GET", queuePath);
     assert.equal(otherQueue.status, 200, JSON.stringify(otherQueue.body));
-    assert.deepEqual(otherQueue.body, { rows: [], page: 1, hasNext: false, count: 0, payablePoisha: 0 });
+    assert.deepEqual(otherQueue.body, { rows: [], page: 1, hasNext: false, count: 0, payablePoisha: 0, asOfDate });
     const reverseApproval = { approved: true, reason: "Reverse test statement", entryDate: date!.entry_date };
     const pendingCash = await refundAction(payoutId, heldLine.id, "approval", cashApproval);
     assert.equal(pendingCash.status, 200, JSON.stringify(pendingCash.body));
     assert.equal(pendingCash.body.lines[0].codRefund.amountPoisha, 8_000);
     assert.equal((await refundQueue()).rows[0].status, "approved");
     assert.equal((await refundQueue()).rows[0].approvedPoisha, 8_000);
+    assert.equal((await refundQueue("?status=approved&minAgeDays=45")).count, 1);
     const pendingId = pendingCash.body.lines[0].codRefund.id;
     assert.equal((await action(payoutId, "reversal/approval", reverseApproval)).status, 409);
     assert.equal((await refundAction(payoutId, heldLine.id, "post", { refundId: pendingId, method: "cash" })).status, 409);
@@ -742,6 +787,9 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const replacementId = await idFor(replacementReference);
     assert.equal((await action(replacementId, "rematch")).status, 200);
     await approveAndPost(replacementId, replacementReference, 75);
+    await pg!.query(`UPDATE sslcommerz_payouts
+      SET completed_at = (($2::date - 60) + time '12:00') AT TIME ZONE 'Asia/Dhaka' WHERE id = $1`,
+    [replacementId, asOfDate]);
     const replacementLine = (await get(replacementId)).lines[0];
     const refund = (op: string, payload: unknown) => refundAction(replacementId, replacementLine.id, op, payload);
     const bankApproval = { approved: true, method: "bank", reason: "Return reported customer COD", bankAccountId, previousRefundId: null };
@@ -813,6 +861,10 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(reversedBank.journalId, reversals[1]!.body.lines[0].codRefund.recoveries[0].journalId);
     assert.ok(reversedBank.journalEntryNo);
     assert.equal(await payableBalance(), 80);
+    await pg!.query(`UPDATE steadfast_cod_refund_recoveries
+      SET posted_at = (($2::date - 30) + time '12:00') AT TIME ZONE 'Asia/Dhaka' WHERE id = $1`,
+    [bankReversal.recoveryId, asOfDate]);
+    assert.equal((await refundQueue()).rows[0].ageDays, 30);
     const { rows: reversedBankJournal } = await pg!.query(
       `SELECT j.status, r.reversal_of_entry_id, c.code, l.debit, l.credit
        FROM journal_entries j JOIN journal_entries r ON r.reversal_of_entry_id = j.id
@@ -861,6 +913,10 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(restoredQueue.rows[0].lineId, replacementLine.id);
     assert.equal(restoredQueue.rows[0].restoredByReversal, true);
     assert.equal(restoredQueue.rows[0].status, "needs_approval");
+    assert.equal(restoredQueue.rows[0].ageDays, 0);
+    assert.equal(restoredQueue.rows[0].outstandingSince, restoredQueue.asOfDate);
+    assert.equal((await refundQueue("?minAgeDays=30")).count, 0);
+    assert.ok((await queueCsv("status=needs_approval")).some((row) => row.includes(",12.34,,,Yes,")));
     assert.deepEqual((await entryLines("steadfast_cod_refund_reversal", bankPartialId)).toSorted((a, b) => b.debit - a.debit), [
       { code: bankGl!.code, debit: 12.34, credit: 0 },
       { code: "2086-SFC", debit: 0, credit: 12.34 },
@@ -887,6 +943,9 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal((await importCsv("settlement", `${statementHeader}\n${cashReference},${secondConsignment},${secondOrder.invoice},65,0,BDT`)).status, 201);
     const cashPayoutId = await idFor(cashReference);
     await approveAndPost(cashPayoutId, cashReference, 65);
+    await pg!.query(`UPDATE sslcommerz_payouts
+      SET completed_at = (($2::date - 40) + time '12:00') AT TIME ZONE 'Asia/Dhaka' WHERE id = $1`,
+    [cashPayoutId, asOfDate]);
     const cashLine = (await get(cashPayoutId)).lines[0];
     const cashRefund = (op: string, payload: unknown) => refundAction(cashPayoutId, cashLine.id, op, payload);
     const bankOnCashLine = await cashRefund("approval", bankApproval);
@@ -937,6 +996,9 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     );
     assert.deepEqual(returnMovements, [{ amount: "15.00", type: "cash_in" }]);
     assert.equal(await payableBalance(), 15);
+    await pg!.query(`UPDATE steadfast_cod_refund_recoveries
+      SET posted_at = (($2::date - 20) + time '12:00') AT TIME ZONE 'Asia/Dhaka' WHERE id = $1`,
+    [cashRecoveryId, asOfDate]);
     const { rows: partialAudit } = await pg!.query(
       `SELECT (metadata->>'amountPoisha')::int AS amount FROM audit_log
        WHERE business_id = $1 AND entity_id = $2 AND action = 'finance.steadfast_cod_refund_reversal_posted'`,
@@ -953,6 +1015,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(await payableBalance(), 15);
     assert.equal((await confirmCashReturn(remainingCashId)).status, 200);
     assert.equal(await payableBalance(), 65);
+    assert.equal((await refundQueue("?minAgeDays=20")).rows[0].ageDays, 20);
     assert.equal((await action(cashPayoutId, "reversal/approval", reverseApproval)).status, 200);
     assert.equal((await action(cashPayoutId, "reversal/post")).status, 200);
     assert.equal(await payableBalance(), 0);

@@ -1,15 +1,23 @@
-import { and, asc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, gte, isNotNull, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db } from "../../db/schema/index.js";
 import { journalEntries } from "../../db/schema/journalEntries.js";
 import {
   sslcommerzPayouts as payouts, sslcommerzSettlementLines as lines,
-  steadfastCodRefunds as refunds, steadfastPayoutReversals as reversals,
+  steadfastCodRefunds as refunds, steadfastCodRefundRecoveries as recoveries, steadfastPayoutReversals as reversals,
 } from "../../db/schema/sslcommerzPayouts.js";
+import { getBusinessTimezone } from "../../services/ledger.js";
+import { businessLocalDate } from "../../utils/money.js";
 
 const PAGE_SIZE = 25;
+export const codRefundQueueStatuses = ["needs_approval", "approved", "in_progress", "payout_reversal_approved"] as const;
+type QueueStatus = (typeof codRefundQueueStatuses)[number];
+type QueueFilters = { status?: QueueStatus | undefined; minAgeDays?: number | undefined };
 
-export async function listSteadfastCodRefundQueue(businessId: number, page: number) {
+export async function listSteadfastCodRefundQueue(businessId: number, page: number | null, filters: QueueFilters) {
   return db.transaction(async (tx) => {
+    const timezone = await getBusinessTimezone(tx, businessId);
+    const asOfDate = businessLocalDate(new Date(), timezone);
     const refundTotals = tx.$with("cod_refund_totals").as(
       tx.select({
         lineId: refunds.lineId,
@@ -18,16 +26,39 @@ export async function listSteadfastCodRefundQueue(businessId: number, page: numb
       }).from(refunds).where(eq(refunds.businessId, businessId)).groupBy(refunds.lineId),
     );
     const payable = sql<number>`${lines.grossPoisha} - coalesce(${refundTotals.netPaidPoisha}, 0)`.mapWith(Number);
+    const recoveredRefund = alias(refunds, "recovered_refund");
+    // Refund payments consume the oldest payable first. Walk liability credits
+    // from newest to oldest and stop at the oldest date still represented in the balance.
+    const outstandingSince = sql<string>`(
+      select min(origin_date)::text
+      from (
+        select origin_date, sum(amount) over (
+          order by origin_date desc groups between unbounded preceding and 1 preceding
+        ) as newer_amount
+        from (
+          select (${payouts.completedAt} at time zone ${timezone})::date as origin_date, ${lines.grossPoisha} as amount
+          union all
+          select (${recoveries.postedAt} at time zone ${timezone})::date, ${recoveries.amountPoisha}
+          from ${recoveries}
+          join ${refunds} as ${sql.identifier("recovered_refund")} on ${recoveredRefund.id} = ${recoveries.refundId}
+            and ${recoveredRefund.businessId} = ${recoveries.businessId}
+          where ${recoveries.businessId} = ${businessId} and ${recoveredRefund.lineId} = ${lines.id}
+            and ${recoveries.postedAt} is not null
+        ) origins
+      ) dated_origins
+      where coalesce(newer_amount, 0) < (${payable})
+    )`.as("outstanding_since");
     const outstanding = tx.$with("outstanding_cod_refunds").as(
       tx.select({
         lineId: sql<number>`${lines.id}`.as("line_id"), saleId: lines.saleId,
         payoutId: sql<number>`${payouts.id}`.as("payout_id"),
         payoutReference: sql<string>`${payouts.reference}`.as("payout_reference"),
         consignment: lines.reference, invoice: lines.relatedReference, payoutPostedAt: payouts.completedAt,
+        outstandingSince,
         payablePoisha: payable.as("payable_poisha"),
         restoredByReversal: sql<boolean>`coalesce(${refundTotals.recoveredPoisha}, 0) > 0`.as("restored_by_reversal"),
         approvedPoisha: refunds.amountPoisha, method: refunds.method,
-        status: sql<"needs_approval" | "approved" | "in_progress" | "payout_reversal_approved">`case
+        status: sql<QueueStatus>`case
           when ${reversals.approvedAt} is not null then 'payout_reversal_approved'
           when ${refunds.claimedBy} is not null then 'in_progress'
           when ${refunds.id} is not null then 'approved'
@@ -43,15 +74,26 @@ export async function listSteadfastCodRefundQueue(businessId: number, page: numb
           eq(journalEntries.status, "posted"), eq(lines.kind, "payment"), eq(lines.matchStatus, "matched"),
           eq(lines.steadfastUnexpectedCod, true), isNotNull(lines.matchKey), isNotNull(lines.saleId), gt(payable, 0))),
     );
-    const [summary] = await tx.with(refundTotals, outstanding).select({
+    const minAgeDays = filters.minAgeDays ?? 0;
+    const ageDays = sql<number>`greatest(0, ${asOfDate}::date - ${outstanding.outstandingSince}::date)`;
+    const where = and(
+      filters.status ? eq(outstanding.status, filters.status) : undefined,
+      minAgeDays > 0 ? gte(ageDays, minAgeDays) : undefined,
+    );
+    const [summary] = page === null ? [] : await tx.with(refundTotals, outstanding).select({
       count: sql<number>`count(*)`.mapWith(Number),
       payablePoisha: sql<number>`coalesce(sum(${outstanding.payablePoisha}), 0)`.mapWith(Number),
-    }).from(outstanding);
-    const rows = await tx.with(refundTotals, outstanding).select().from(outstanding)
-      .orderBy(asc(outstanding.payoutPostedAt), asc(outstanding.lineId)).limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE);
+    }).from(outstanding).where(where);
+    const query = tx.with(refundTotals, outstanding).select().from(outstanding).where(where)
+      .orderBy(asc(outstanding.outstandingSince), asc(outstanding.lineId));
+    const rows = page === null ? await query : await query.limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE);
     return {
-      rows, page, hasNext: (summary?.count ?? 0) > page * PAGE_SIZE,
-      count: summary?.count ?? 0, payablePoisha: summary?.payablePoisha ?? 0,
+      rows: rows.map((row) => ({
+        ...row, ageDays: Math.max(0, (Date.parse(asOfDate) - Date.parse(row.outstandingSince)) / 86_400_000),
+      })),
+      asOfDate, page, hasNext: page !== null && (summary?.count ?? 0) > page * PAGE_SIZE,
+      count: summary?.count ?? rows.length,
+      payablePoisha: summary?.payablePoisha ?? rows.reduce((total, row) => total + row.payablePoisha, 0),
     };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }

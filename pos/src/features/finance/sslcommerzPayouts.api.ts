@@ -14,18 +14,27 @@ export function steadfastCodRefundLink(payoutId: number, lineId: number) {
   return `${payoutPath("steadfast")}?payoutId=${payoutId}&refundLineId=${lineId}`;
 }
 
+export type CodRefundQueueStatus = "needs_approval" | "approved" | "in_progress" | "payout_reversal_approved";
+export type CodRefundQueueFilters = { status?: CodRefundQueueStatus; minAgeDays?: number };
 type CodRefundQueueRow = {
   lineId: number; saleId: number; payoutId: number; payoutReference: string;
   consignment: string; invoice: string | null; payoutPostedAt: string;
   payablePoisha: number; restoredByReversal: boolean; approvedPoisha: number | null; method: CodRefundMethod | null;
-  status: "needs_approval" | "approved" | "in_progress" | "payout_reversal_approved";
+  status: CodRefundQueueStatus; outstandingSince: string; ageDays: number;
 };
 
-export async function listSteadfastCodRefundQueue(page: number) {
-  const { data } = await axios.get<{ rows: CodRefundQueueRow[]; page: number; hasNext: boolean; count: number; payablePoisha: number }>(
-    steadfastCodRefundQueuePath, { params: { page } },
+export async function listSteadfastCodRefundQueue(page: number, filters: CodRefundQueueFilters) {
+  const { data } = await axios.get<{ rows: CodRefundQueueRow[]; page: number; hasNext: boolean; count: number; payablePoisha: number; asOfDate: string }>(
+    steadfastCodRefundQueuePath, { params: { page, ...filters } },
   );
   return data;
+}
+
+export async function exportSteadfastCodRefundQueue(filters: CodRefundQueueFilters, asOfDate: string) {
+  const { data } = await axios.get<Blob>(steadfastCodRefundQueuePath, {
+    params: { ...filters, format: "csv" }, responseType: "blob",
+  });
+  downloadBlob(data, `steadfast-cod-refunds-${asOfDate}.csv`);
 }
 
 export type CodRefundAction =
@@ -214,10 +223,14 @@ export async function postPayout(id: number, deposits: { depositId: number; bank
 
 export async function downloadPayoutTemplate(kind: PayoutImportKind, provider: PayoutProvider) {
   const { data } = await axios.get<Blob>(`${payoutPath(provider)}/templates/${kind}`, { responseType: "blob" });
+  downloadBlob(data, `${provider}-${kind}-template.csv`);
+}
+
+function downloadBlob(data: Blob, filename: string) {
   const url = URL.createObjectURL(data);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = `${provider}-${kind}-template.csv`;
+  anchor.download = filename;
   anchor.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
