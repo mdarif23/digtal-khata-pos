@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { useSessionStore } from "@/auth/sessionStore";
 import { EmptyState } from "@/components/common/EmptyState";
 import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
@@ -11,6 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { toast } from "@/components/ui/toast";
 import { usePermissions } from "@/hooks/usePermissions";
 import { formatCurrency, formatDate, formatNumber } from "@/lib/format";
+import { SteadfastRefundFollowUp } from "../components/SteadfastRefundFollowUp";
 import {
   exportSteadfastCodRefundQueue, listSteadfastCodRefundQueue, steadfastCodRefundLink, steadfastCodRefundQueueKey,
   type CodRefundQueueFilters, type CodRefundQueueStatus,
@@ -29,13 +31,14 @@ export default function SteadfastCodRefundQueuePage() {
   const [status, setStatus] = useState<CodRefundQueueStatus | "all">("all");
   const [minAge, setMinAge] = useState("0");
   const { hasPermission } = usePermissions();
+  const businessId = useSessionStore((state) => state.businessId);
   const filters: CodRefundQueueFilters = {
     ...(status === "all" ? {} : { status }),
     ...(minAge === "0" ? {} : { minAgeDays: Number(minAge) }),
   };
   const isFiltered = status !== "all" || minAge !== "0";
   const queue = useQuery({
-    queryKey: [...steadfastCodRefundQueueKey, page, filters],
+    queryKey: [...steadfastCodRefundQueueKey, businessId, page, filters],
     queryFn: () => listSteadfastCodRefundQueue(page, filters),
   });
   const exportCsv = useMutation({
@@ -92,6 +95,7 @@ export default function SteadfastCodRefundQueuePage() {
                   <TableHead>Remittance</TableHead>
                   <TableHead>Age</TableHead>
                   <TableHead>Status</TableHead>
+                  <TableHead>Follow-up</TableHead>
                   <TableHead className="text-right">Payable</TableHead>
                   <TableHead><span className="sr-only">Action</span></TableHead>
                 </TableRow></TableHeader>
@@ -115,14 +119,23 @@ export default function SteadfastCodRefundQueuePage() {
                         {money(row.approvedPoisha)} approved · {row.method === "bank" ? "Bank transfer" : "Cash"}
                       </p>}
                     </TableCell>
+                    <TableCell>
+                      {row.assigneeName ?? "Unassigned"}
+                      {row.nextFollowUpDate && <p className={row.nextFollowUpDate < queue.data.asOfDate ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+                        {row.nextFollowUpDate < queue.data.asOfDate ? "Overdue · " : ""}{formatDate(`${row.nextFollowUpDate}T00:00:00`)}
+                      </p>}
+                    </TableCell>
                     <TableCell className="text-right tabular-nums">
                       {money(row.payablePoisha)}
                       {row.restoredByReversal && <p className="text-xs text-muted-foreground">Restored by reversal</p>}
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button size="sm" variant="outline" render={<Link to={steadfastCodRefundLink(row.payoutId, row.lineId)} />}>
-                        {row.status === "payout_reversal_approved" ? "Review remittance" : "Open refund"}
-                      </Button>
+                      <div className="flex flex-wrap justify-end gap-2">
+                        <SteadfastRefundFollowUp lineId={row.lineId} reference={row.consignment} />
+                        <Button size="sm" variant="outline" render={<Link to={steadfastCodRefundLink(row.payoutId, row.lineId)} />}>
+                          {row.status === "payout_reversal_approved" ? "Review remittance" : "Open refund"}
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}</TableBody>

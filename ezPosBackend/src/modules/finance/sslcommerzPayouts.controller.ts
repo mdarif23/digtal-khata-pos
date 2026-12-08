@@ -13,6 +13,7 @@ import { nativeSettlementMapping, normalizeNativeSettlement, readNativeSettlemen
 import { normalizeSteadfastPayout, steadfastNativeMapping, steadfastPayoutReference, suggestSteadfastPayoutMapping } from "./steadfastNativePayout.js";
 import { postSteadfastReversal, setSteadfastReversalApproval } from "./steadfastPayoutReversals.js";
 import { codRefundQueueStatuses, listSteadfastCodRefundQueue } from "./steadfastCodRefundQueue.js";
+import { getSteadfastRefundFollowUp, listSteadfastRefundStaff, updateSteadfastRefundFollowUp } from "./steadfastCodRefundFollowUps.js";
 import {
   claimSteadfastCodRefund, postSteadfastCodRefund, postSteadfastCodRefundReversal, releaseSteadfastCodRefund,
   setSteadfastCodRefundApproval, setSteadfastCodRefundReversalApproval,
@@ -170,11 +171,12 @@ export async function listCodRefundQueue(req: Request, res: Response) {
 
     const rows = [
       ["Sale ID", "Payout reference", "Consignment", "Merchant invoice", "Status", "Payable (BDT)", "Approved (BDT)",
-        "Refund method", "Restored by reversal", "Outstanding since", "Age (days)", "As of date"],
+        "Refund method", "Restored by reversal", "Outstanding since", "Age (days)", "As of date", "Assigned to", "Next follow-up"],
       ...queue.rows.map((row) => [
         row.saleId, row.payoutReference, row.consignment, row.invoice, row.status,
         poishaToMoneyString(row.payablePoisha), row.approvedPoisha === null ? null : poishaToMoneyString(row.approvedPoisha),
         row.method, row.restoredByReversal ? "Yes" : "No", row.outstandingSince, row.ageDays, queue.asOfDate,
+        row.assigneeName, row.nextFollowUpDate,
       ]),
     ];
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
@@ -183,6 +185,42 @@ export async function listCodRefundQueue(req: Request, res: Response) {
     return res.send(`\uFEFF${rows.map((row) => row.map(safeCsvCell).join(",")).join("\r\n")}`);
   } catch (error) {
     return sendSafeError(res, error, "Unable to load outstanding Steadfast COD refunds.");
+  }
+}
+
+export async function listCodRefundStaff(req: Request, res: Response) {
+  try {
+    return res.json(await listSteadfastRefundStaff(getBusinessId(req)));
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to load staff for this business.");
+  }
+}
+
+export async function getCodRefundFollowUp(req: Request, res: Response) {
+  try {
+    const lineId = positiveInt(req.params.lineId, 2_147_483_647);
+    const beforeNoteId = req.query.beforeNoteId === undefined ? undefined : positiveInt(req.query.beforeNoteId, 2_147_483_647);
+    return res.json(await getSteadfastRefundFollowUp(getBusinessId(req), lineId, beforeNoteId));
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to load this refund follow-up.");
+  }
+}
+
+export async function updateCodRefundFollowUp(req: Request, res: Response) {
+  try {
+    const parsed = z.strictObject({
+      version: z.number().int().min(0).max(2_147_483_647),
+      assigneeUserId: refundId.nullable(),
+      nextFollowUpDate: z.iso.date().nullable(),
+      note: z.string().trim().min(1).max(2000).optional(),
+    }).safeParse(req.body);
+    if (!parsed.success) throw new BadRequestError("Enter a valid assignee, follow-up date, and note of at most 2,000 characters.");
+    const businessId = getBusinessId(req);
+    const lineId = positiveInt(req.params.lineId, 2_147_483_647);
+    await updateSteadfastRefundFollowUp(businessId, lineId, req.user!.id, parsed.data);
+    return res.json(await getSteadfastRefundFollowUp(businessId, lineId));
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to save this refund follow-up.");
   }
 }
 

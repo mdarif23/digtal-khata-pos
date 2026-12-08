@@ -141,6 +141,8 @@ Open **Finance & Growth → Steadfast COD Refund Queue** to see outstanding refu
 
 The queue sorts by the oldest amount still payable and displays age in business-local calendar days. Original amounts age from remittance posting and restored amounts age from their reversal posting. Replacement refunds count against the oldest payable amount first for aging. Filter by refund status or minimum age, and use **Export CSV** to download all matching consignments across pages with their amounts, statuses, and aging dates.
 
+Apply migration `0128_steadfast_cod_refund_follow_ups`. Select **Follow-up** in the refund queue to assign an outstanding balance to active staff, set or clear the next follow-up date, and append a note. The queue highlights overdue dates and exports the assignee and next date. After the balance is paid, notes remain available from the remittance. If a reversal restores the balance on that remittance line, its assignment, date, and notes return with it. The finance audit logs the editor, assignment and date changes, and the note ID. Note text is visible in the refund follow-up history.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |

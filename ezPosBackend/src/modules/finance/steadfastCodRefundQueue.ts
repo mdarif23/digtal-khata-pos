@@ -5,7 +5,9 @@ import { journalEntries } from "../../db/schema/journalEntries.js";
 import {
   sslcommerzPayouts as payouts, sslcommerzSettlementLines as lines,
   steadfastCodRefunds as refunds, steadfastCodRefundRecoveries as recoveries, steadfastPayoutReversals as reversals,
+  steadfastCodRefundFollowUps as followUps,
 } from "../../db/schema/sslcommerzPayouts.js";
+import { users } from "../../db/schema/users.js";
 import { getBusinessTimezone } from "../../services/ledger.js";
 import { businessLocalDate } from "../../utils/money.js";
 
@@ -58,6 +60,7 @@ export async function listSteadfastCodRefundQueue(businessId: number, page: numb
         payablePoisha: payable.as("payable_poisha"),
         restoredByReversal: sql<boolean>`coalesce(${refundTotals.recoveredPoisha}, 0) > 0`.as("restored_by_reversal"),
         approvedPoisha: refunds.amountPoisha, method: refunds.method,
+        assigneeUserId: followUps.assigneeUserId, assigneeName: users.fullName, nextFollowUpDate: followUps.nextFollowUpDate,
         status: sql<QueueStatus>`case
           when ${reversals.approvedAt} is not null then 'payout_reversal_approved'
           when ${refunds.claimedBy} is not null then 'in_progress'
@@ -70,6 +73,8 @@ export async function listSteadfastCodRefundQueue(businessId: number, page: numb
         .leftJoin(refundTotals, eq(refundTotals.lineId, lines.id))
         .leftJoin(refunds, and(eq(refunds.businessId, lines.businessId), eq(refunds.lineId, lines.id), isNull(refunds.postedAt)))
         .leftJoin(reversals, and(eq(reversals.businessId, payouts.businessId), eq(reversals.payoutId, payouts.id)))
+        .leftJoin(followUps, and(eq(followUps.businessId, lines.businessId), eq(followUps.lineId, lines.id)))
+        .leftJoin(users, eq(users.id, followUps.assigneeUserId))
         .where(and(eq(lines.businessId, businessId), eq(payouts.provider, "steadfast"), isNotNull(payouts.completedAt),
           eq(journalEntries.status, "posted"), eq(lines.kind, "payment"), eq(lines.matchStatus, "matched"),
           eq(lines.steadfastUnexpectedCod, true), isNotNull(lines.matchKey), isNotNull(lines.saleId), gt(payable, 0))),

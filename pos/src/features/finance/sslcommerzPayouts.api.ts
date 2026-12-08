@@ -21,7 +21,35 @@ type CodRefundQueueRow = {
   consignment: string; invoice: string | null; payoutPostedAt: string;
   payablePoisha: number; restoredByReversal: boolean; approvedPoisha: number | null; method: CodRefundMethod | null;
   status: CodRefundQueueStatus; outstandingSince: string; ageDays: number;
+  assigneeUserId: number | null; assigneeName: string | null; nextFollowUpDate: string | null;
 };
+
+export type CodRefundFollowUp = {
+  version: number; outstanding: boolean; assigneeUserId: number | null; assigneeName: string | null; nextFollowUpDate: string | null;
+  notes: { id: number; authorName: string | null; note: string; createdAt: string }[];
+  nextNoteCursor: number | null;
+};
+
+export type CodRefundFollowUpChange = {
+  version: number; assigneeUserId: number | null; nextFollowUpDate: string | null; note?: string;
+};
+
+export async function listSteadfastRefundStaff() {
+  const { data } = await axios.get<{ id: number; name: string }[]>(`${steadfastCodRefundQueuePath}/staff`);
+  return data;
+}
+
+export async function getSteadfastRefundFollowUp(lineId: number, beforeNoteId: number | null) {
+  const { data } = await axios.get<CodRefundFollowUp>(`${steadfastCodRefundQueuePath}/${lineId}/follow-up`, {
+    params: { beforeNoteId },
+  });
+  return data;
+}
+
+export async function updateSteadfastRefundFollowUp(lineId: number, change: CodRefundFollowUpChange) {
+  const { data } = await axios.patch<CodRefundFollowUp>(`${steadfastCodRefundQueuePath}/${lineId}/follow-up`, change);
+  return data;
+}
 
 export async function listSteadfastCodRefundQueue(page: number, filters: CodRefundQueueFilters) {
   const { data } = await axios.get<{ rows: CodRefundQueueRow[]; page: number; hasNext: boolean; count: number; payablePoisha: number; asOfDate: string }>(

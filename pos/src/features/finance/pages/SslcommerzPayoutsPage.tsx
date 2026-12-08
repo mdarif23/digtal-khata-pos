@@ -17,6 +17,7 @@ import { toast } from "@/components/ui/toast";
 import { formatCurrency, formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useSessionStore } from "@/auth/sessionStore";
+import { SteadfastRefundFollowUp } from "../components/SteadfastRefundFollowUp";
 import {
   changeSteadfastCodRefund, getSteadfastRefundAccounts, type CodRefundAction, type CodRefundMethod, type SteadfastCodRefund,
   downloadPayoutTemplate, getPayout, getPayoutPostingAccounts, importNativeSettlement, importPayout, inspectNativeSettlement,
@@ -892,6 +893,9 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
                             {line.unexpectedCod && <p className="text-xs text-muted-foreground">
                               {detail.data.reversal?.postedAt ? "Remittance reversed" : line.codRefund?.postedAt && !line.codRefundPayablePoisha
                                 ? "Customer refund recorded" : "Customer Refunds Payable"}</p>}
+                            {steadfast && line.unexpectedCod && detail.data.completedAt && (
+                              <div className="mt-1"><SteadfastRefundFollowUp lineId={line.id} reference={line.reference} /></div>
+                            )}
                             {line.saleId !== null && <p className="text-xs text-muted-foreground">Sale #{line.saleId}</p>}
                             {line.manualCollections?.map(({ paymentId, grossPoisha }) => (
                               <p key={paymentId} className="text-xs text-muted-foreground">Manual payment #{paymentId} · {money(grossPoisha)}</p>

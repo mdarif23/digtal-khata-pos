@@ -232,3 +232,28 @@ export const steadfastCodRefundRecoveries = pgTable("steadfast_cod_refund_recove
   uniqueIndex("steadfast_cod_recovery_reference_uq").on(t.businessId, t.accountId, t.recoveryReference)
     .where(sql`${t.reopenedAt} IS NULL AND ${t.recoveryReference} IS NOT NULL`),
 ]);
+
+export const steadfastCodRefundFollowUps = pgTable("steadfast_cod_refund_follow_ups", {
+  lineId: integer("line_id").primaryKey(),
+  businessId: integer("business_id").notNull(),
+  assigneeUserId: integer("assignee_user_id").references(() => users.id, { onDelete: "set null" }),
+  nextFollowUpDate: date("next_follow_up_date"),
+  version: integer().notNull(),
+}, (t) => [
+  unique("steadfast_cod_follow_up_id_business_uq").on(t.lineId, t.businessId),
+  foreignKey({ columns: [t.lineId, t.businessId], foreignColumns: [sslcommerzSettlementLines.id, sslcommerzSettlementLines.businessId], name: "steadfast_cod_follow_up_line_fk" }),
+  check("steadfast_cod_refund_follow_ups_version_check", sql`${t.version} > 0`),
+]);
+
+export const steadfastCodRefundFollowUpNotes = pgTable("steadfast_cod_refund_follow_up_notes", {
+  id: serial().primaryKey(),
+  lineId: integer("line_id").notNull(),
+  businessId: integer("business_id").notNull(),
+  authorUserId: integer("author_user_id").references(() => users.id, { onDelete: "set null" }),
+  note: varchar({ length: 2000 }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  foreignKey({ columns: [t.lineId, t.businessId], foreignColumns: [steadfastCodRefundFollowUps.lineId, steadfastCodRefundFollowUps.businessId], name: "steadfast_cod_follow_up_note_line_fk" }),
+  check("steadfast_cod_refund_follow_up_notes_note_check", sql`length(trim(${t.note})) > 0`),
+  index("steadfast_cod_follow_up_notes_idx").on(t.businessId, t.lineId, t.id.desc()),
+]);
