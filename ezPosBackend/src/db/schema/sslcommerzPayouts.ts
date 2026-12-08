@@ -13,6 +13,7 @@ export const SSL_SETTLEMENT_KINDS = ["payment", "refund", "fee", ...SSL_SETTLEME
 export const SSL_ADJUSTMENT_ACCOUNT = "1049-SSL";
 export const SSL_CHARGEBACK_ACCOUNT = "5081-SSL";
 export const SSL_SETTLEMENT_PAYABLE_ACCOUNT = "2085-SSL";
+export const STEADFAST_SETTLEMENT_PAYABLE_ACCOUNT = "2085-SFC";
 export type NonBankDisposition = "zero_net" | "carry_forward";
 export type SettlementLineKind = typeof SSL_SETTLEMENT_KINDS[number];
 export type SettlementMatch = "matched" | "reported_fee" | "reported_adjustment" | "missing" | "amount_mismatch" | "ambiguous" | "duplicate" | "order_not_delivered" | "already_collected" | "unverified_collection";

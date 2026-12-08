@@ -53,7 +53,7 @@ export async function importPayoutCsv(input: {
   const settlements = kind === "settlement"
     ? groupSettlementRows(steadfast ? parseSteadfastPayoutCsv(csv, maxSettlementChars) : parseSettlementCsv(csv, maxSettlementChars))
     : null;
-  const deposits = kind === "deposit" ? parseDepositCsv(csv, steadfast) : null;
+  const deposits = kind === "deposit" ? parseDepositCsv(csv) : null;
   return db.transaction(async (tx) => {
     await lockPayoutReconciliation(tx, businessId);
     const [source] = await tx.insert(sslcommerzPayoutImports).values({
@@ -174,8 +174,7 @@ function viewPayout(payout: Payout, totals = emptyTotals, deposits: Deposit[] = 
     - totals.adjustmentDebitsPoisha + totals.adjustmentCreditsPoisha - totals.chargebacksPoisha + totals.recoveriesPoisha - totals.balanceOffsetsPoisha;
   const depositPoisha = deposits.length ? deposits.reduce((sum, deposit) => sum + deposit.amountPoisha, 0) : null;
   const differencePoisha = expectedPoisha !== null && depositPoisha !== null ? depositPoisha - expectedPoisha : null;
-  const status = payout.provider === "steadfast" && expectedPoisha !== null && expectedPoisha <= 0
-    ? "review" : payoutStatus(expectedPoisha, depositPoisha, totals.exceptions, payout.nonBankDisposition);
+  const status = payoutStatus(expectedPoisha, depositPoisha, totals.exceptions, payout.nonBankDisposition);
   const single = deposits.length === 1 ? deposits[0] : undefined;
   return {
     id: payout.id, reference: payout.reference, updatedAt: payout.updatedAt,
@@ -318,7 +317,6 @@ export async function setPayoutApproval(businessId: number, payoutId: number, ac
   await db.transaction(async (tx) => {
     await lockPayoutReconciliation(tx, businessId);
     const { payout, summary, deposits, lines } = await readPayout(tx, businessId, payoutId, provider);
-    if (provider === "steadfast" && nonBank) throw new ConflictError("Match positive bank deposits before approving a Steadfast remittance.");
     const carryForwardReference = nonBank?.kind === "carry_forward" ? nonBank.reference : null;
     if (approved === Boolean(payout.approvedAt)) {
       if (approved && ((nonBank?.kind ?? null) !== payout.nonBankDisposition || (nonBank?.settlementDate ?? null) !== payout.settlementDate
@@ -330,7 +328,9 @@ export async function setPayoutApproval(businessId: number, payoutId: number, ac
       const eligible = nonBank?.kind === "zero_net" ? summary.status === "zero_net"
         : nonBank?.kind === "carry_forward" ? summary.status === "awaiting_debit" : summary.status === "matched";
       if (!eligible) throw new ConflictError("Confirm the settlement date and disposition, or match its bank movements before approving.");
-      if (provider === "steadfast") await requireCurrentSteadfastMatches(tx, businessId, lines);
+      if (provider === "steadfast") {
+        await requireCurrentSteadfastMatches(tx, businessId, payoutId, lines, nonBank?.settlementDate ?? deposits[0]?.deposit.depositDate);
+      }
       else await assertSslcommerzRelatedEventsStillMatch(tx, businessId, payoutId, lines);
     }
     const now = new Date();
@@ -394,18 +394,21 @@ export async function postPayout(businessId: number, payoutId: number, assignmen
       if (!bank) throw new ConflictError("Choose an active BDT bank account for each bank movement.");
       return { deposit, bank, entryDate: deposit.depositDate };
     });
-    const steadfastMatches = provider === "steadfast" ? await requireCurrentSteadfastMatches(tx, businessId, lines) : null;
-    if (!steadfastMatches) await assertSslcommerzRelatedEventsStillMatch(tx, businessId, payoutId, lines);
-    const steadfastAccounts = steadfastMatches ? await prepareSteadfastPosting(tx, businessId, steadfastMatches, posting[0]!.entryDate) : null;
-    const clearingId = steadfastAccounts?.clearingId ?? (await requireSslcommerzClearingAccount(tx, businessId)).id;
     const carriedPoisha = nonBank === "carry_forward" ? -summary.expectedPoisha! : null;
     const entries = nonBank ? [{ deposit: null, bank: null, entryDate: payout.settlementDate! }] : posting;
+    const settlementDate = entries[0]!.entryDate;
+    const steadfastMatches = provider === "steadfast" ? await requireCurrentSteadfastMatches(tx, businessId, payoutId, lines, settlementDate) : null;
+    if (!steadfastMatches) await assertSslcommerzRelatedEventsStillMatch(tx, businessId, payoutId, lines);
+    const steadfastAccounts = steadfastMatches ? await prepareSteadfastPosting(tx, businessId, steadfastMatches, settlementDate,
+      carriedPoisha !== null || summary.balanceOffsetsPoisha > 0) : null;
+    const clearingId = steadfastAccounts?.clearingId ?? (await requireSslcommerzClearingAccount(tx, businessId)).id;
     const journals: { depositId: number | null; journalEntryId: number; bankAccountId: number | null; entryDate: string; amountPoisha: number }[] = [];
     for (const [index, { deposit, bank, entryDate }] of entries.entries()) {
       const first = index === 0;
       const journalLines = steadfastMatches && steadfastAccounts ? buildSteadfastPostingLines({
         ...steadfastAccounts, matches: steadfastMatches, expectedPoisha: summary.expectedPoisha!,
-        bankGlId: bank!.glAccountId, depositPoisha: deposit!.amountPoisha, first,
+        ...(deposit && bank && { bankMovement: { accountId: bank.glAccountId, amountPoisha: deposit.amountPoisha } }),
+        carriedPoisha: carriedPoisha ?? 0, appliedPoisha: summary.balanceOffsetsPoisha, first,
       }) : first ? await buildSslcommerzPostingLines(tx, {
         businessId, feesPoisha: summary.feesPoisha, lines, allowNoSaleOffset: summary.expectedPoisha === 0,
         ...(deposit && bank && { bankMovement: { bankGlId: bank.glAccountId, amountPoisha: deposit.amountPoisha } }),
@@ -436,7 +439,7 @@ export async function postPayout(businessId: number, payoutId: number, assignmen
       reclassificationJournalId = entry.id;
     }
     if (steadfastMatches) await recordSteadfastRemittanceInTx(tx, {
-      businessId, actorUserId, payoutId, reference: payout.reference, paymentDate: posting.at(-1)!.entryDate, matches: steadfastMatches,
+      businessId, actorUserId, payoutId, reference: payout.reference, paymentDate: entries.at(-1)!.entryDate, matches: steadfastMatches,
     });
     const now = new Date();
     await tx.update(sslcommerzPayouts).set({

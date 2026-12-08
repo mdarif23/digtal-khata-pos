@@ -5,7 +5,7 @@ import type { PayoutProvider } from "../../db/schema/sslcommerzPayouts.js";
 import { getBusinessId } from "../../middleware/business.js";
 import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
-import { DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, SETTLEMENT_HEADERS, STEADFAST_PAYOUT_HEADERS } from "./sslcommerzSettlementCsv.js";
+import { DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, SETTLEMENT_HEADERS, STEADFAST_OFFSET_HEADERS, STEADFAST_PAYOUT_HEADERS } from "./sslcommerzSettlementCsv.js";
 import { nativeSettlementMapping, normalizeNativeSettlement, readNativeSettlement } from "./sslcommerzNativeSettlement.js";
 import { normalizeSteadfastPayout, steadfastNativeMapping, steadfastPayoutReference, suggestSteadfastPayoutMapping } from "./steadfastNativePayout.js";
 import {
@@ -152,12 +152,14 @@ export function template(req: Request, res: Response, provider: PayoutProvider) 
   const kind = importKind.safeParse(req.params.kind);
   if (!kind.success) return res.sendStatus(404);
   const rows = provider === "steadfast" ? kind.data === "settlement" ? [
-    STEADFAST_PAYOUT_HEADERS.join(","),
-    "SFC-001,12345678,EZ-5-15-abcd123456,1000.00,70.00,BDT",
-    "SFC-001,12345679,EZ-5-16-123456abcd,500.00,60.00,BDT",
+    [...STEADFAST_PAYOUT_HEADERS, ...STEADFAST_OFFSET_HEADERS].join(","),
+    "SFC-001,12345678,EZ-5-15-abcd123456,1000.00,70.00,BDT,,",
+    "SFC-001,12345679,EZ-5-16-123456abcd,500.00,60.00,BDT,,",
+    "SFC-002,12345680,EZ-5-17-abcd123456,0.00,45.00,BDT,,",
   ] : [
     DEPOSIT_HEADERS.join(","),
     "SFC-001,BANK-001,1370.00,2026-12-08,BDT",
+    "SFC-002,DEBIT-001,-45.00,2026-12-08,BDT",
   ] : kind.data === "settlement" ? [
     SETTLEMENT_HEADERS.join(","),
     "PAYOUT-001,payment,BANK-TXN-001,1000.00,15.00,BDT,",

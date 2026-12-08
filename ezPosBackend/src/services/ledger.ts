@@ -726,7 +726,7 @@ export async function reverseEntry(
       .innerJoin(sslcommerzPayouts, eq(sslcommerzPayouts.id, recovery.payoutId))
       .innerJoin(journalEntries, eq(journalEntries.id, sslcommerzPayouts.postedJournalId))
       .where(and(eq(origin.businessId, businessId), eq(origin.id, original.sourceId), eq(origin.nonBankDisposition, "carry_forward"),
-        eq(recovery.kind, "balance_offset"), eq(journalEntries.status, "posted")))
+        eq(sslcommerzPayouts.provider, "sslcommerz"), eq(recovery.kind, "balance_offset"), eq(journalEntries.status, "posted")))
       .limit(1);
     if (offset) throw new ConflictError(`Reverse the applied balance in payout ${offset.reference} first.`);
   }

@@ -59,6 +59,12 @@ function showError(error: unknown, fallback: string) {
 function PayoutApprovalActions({ payout, provider }: { payout: SslcommerzPayoutDetail; provider: PayoutProvider }) {
   const queryClient = useQueryClient();
   const payoutKey = payoutQueryKey(provider);
+  const providerName = provider === "steadfast" ? "Steadfast" : "SSLCommerz";
+  const manualReview = payout.lines.some(({ manualCollections }) => manualCollections?.length) && (
+    <p className="text-sm text-muted-foreground">
+      Confirm that the listed manual payments represent COD from this Steadfast payout before approving.
+    </p>
+  );
   const { hasPermission } = usePermissions();
   const canPost = hasPermission("finance.journal.post");
   const [banks, setBanks] = useState<Record<number, string | null>>({});
@@ -104,9 +110,7 @@ function PayoutApprovalActions({ payout, provider }: { payout: SslcommerzPayoutD
   if (!payout.approvedAt) {
     if (payout.status === "matched") {
       return <div className="space-y-2">
-        {payout.lines.some(({ manualCollections }) => manualCollections?.length) && <p className="text-sm text-muted-foreground">
-          Confirm that the listed manual payments represent COD from this Steadfast payout before approving.
-        </p>}
+        {manualReview}
         <Button type="button" onClick={() => approval.mutate({ approved: true })} disabled={approval.isPending}>Approve payout</Button>
       </div>;
     }
@@ -119,7 +123,8 @@ function PayoutApprovalActions({ payout, provider }: { payout: SslcommerzPayoutD
         const nonBank: NonBankApproval = carry ? { kind: "carry_forward", settlementDate, reference: carryReference.trim() } : { kind: "zero_net", settlementDate };
         approval.mutate({ approved: true, nonBank });
       }}>
-        <p className="text-sm">{carry ? "Import the bank debit, or approve a carry-forward confirmed by SSLCommerz." : "Confirm the settlement date to approve without a bank movement."}</p>
+        <p className="text-sm">{carry ? `Import the bank debit, or approve a carry-forward confirmed by ${providerName}.` : "Confirm the settlement date to approve without a bank movement."}</p>
+        {manualReview}
         <div className="flex flex-wrap items-end gap-3">
           <div className="space-y-1">
             <Label htmlFor="payout-settlement-date">Settlement date</Label>
@@ -142,7 +147,7 @@ function PayoutApprovalActions({ payout, provider }: { payout: SslcommerzPayoutD
         <Button type="button" size="sm" variant="outline" disabled={approval.isPending || post.isPending}
           onClick={() => approval.mutate({ approved: false })}>Reopen approval</Button>
       </div>
-      {payout.nonBankDisposition && <p className="text-sm">{payout.nonBankDisposition === "carry_forward" ? "Carry forward to SSLCommerz payable" : "Zero net without bank movement"} · {formatDate(payout.settlementDate)}
+      {payout.nonBankDisposition && <p className="text-sm">{payout.nonBankDisposition === "carry_forward" ? `Carry forward to ${providerName} payable` : "Zero net without bank movement"} · {formatDate(payout.settlementDate)}
         {payout.carryForwardReference && ` · ${payout.carryForwardReference}`}</p>}
       {canPost && payout.nonBankDisposition && (
         <Button type="button" disabled={post.isPending || approval.isPending} onClick={() => post.mutate()}>Post settlement</Button>
@@ -203,6 +208,8 @@ const steadfastNativeFields = [
   { key: "codFee", label: "COD collection charge", required: false },
   { key: "otherFee", label: "Other fees", required: false },
   { key: "net", label: "Net COD per consignment", required: false },
+  { key: "priorPayout", label: "Prior payout reference", required: false },
+  { key: "balanceOffset", label: "Prior balance applied", required: false },
   { key: "currency", label: "Currency", required: false },
 ] as const;
 
@@ -240,11 +247,12 @@ function NativeSettlementImport({ provider, onImported }: {
   const report = inspect.data?.worksheet === worksheet ? inspect.data : undefined;
   const hasComponentFees = Boolean(mapping.deliveryFee || mapping.codFee || mapping.otherFee);
   const conflictingFees = Boolean(steadfast && mapping.fee && hasComponentFees);
+  const incompleteOffset = steadfast && Boolean(mapping.priorPayout) !== Boolean(mapping.balanceOffset);
   const needsReference = steadfast && !mapping.payout;
   const validMapping = fields.every(({ key, required }) => !required || mapping[key])
     && (!needsReference || payoutReference.trim())
     && (!steadfast || Boolean(mapping.fee || mapping.net || hasComponentFees))
-    && !conflictingFees;
+    && !conflictingFees && !incompleteOffset;
   return (
     <form className="space-y-4" onSubmit={(event) => {
       event.preventDefault();
@@ -316,6 +324,9 @@ function NativeSettlementImport({ provider, onImported }: {
           </div>
           {conflictingFees && <p role="alert" className="col-span-full text-sm text-destructive">
             Choose either total courier fees or individual fee columns.
+          </p>}
+          {incompleteOffset && <p role="alert" className="col-span-full text-sm text-destructive">
+            Map both the prior payout reference and the balance applied.
           </p>}
         </div>
       )}
@@ -391,8 +402,8 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
           {kind === "native" ? <NativeSettlementImport key={fileInputVersion} provider={provider} onImported={onImported} /> : <>
           <p className="text-sm text-muted-foreground">
             {steadfast ? (kind === "settlement"
-              ? "Use one row per delivered consignment. Enter the gross COD and the total fees deducted by Steadfast."
-              : "Enter one row per bank credit and use the matching Steadfast payout reference.")
+              ? "Enter gross COD and courier fees for each consignment. Use a separate row to apply a prior payout balance."
+              : "Use the matching Steadfast payout reference. Enter credits as positive amounts and debits as negative amounts.")
               : kind === "settlement"
               ? "Copy settlement rows into the template. Include original references for chargebacks and recoveries."
               : "Enter one row per bank movement. Use positive amounts for credits and negative amounts for debits."}
@@ -521,9 +532,11 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
                       {detail.data.lines.map((line) => (
                         <TableRow key={line.id}>
                           <TableCell>
-                            <p className="font-mono text-xs">{line.reference}</p>
-                            <p className="text-xs text-muted-foreground">{steadfast ? "Consignment" : lineKinds[line.kind]}</p>
-                            {line.relatedReference && <p className="text-xs text-muted-foreground">{steadfast ? "Merchant invoice" : "Original reference"} {line.relatedReference}</p>}
+                            <p className="font-mono text-xs">{steadfast && line.kind === "balance_offset" ? line.relatedReference : line.reference}</p>
+                            <p className="text-xs text-muted-foreground">{steadfast && line.kind === "payment" ? "Consignment" : lineKinds[line.kind]}</p>
+                            {line.relatedReference && !(steadfast && line.kind === "balance_offset") && (
+                              <p className="text-xs text-muted-foreground">{steadfast ? "Merchant invoice" : "Original reference"} {line.relatedReference}</p>
+                            )}
                           </TableCell>
                           <TableCell className="text-right tabular-nums">{money(line.grossPoisha)}</TableCell>
                           <TableCell className="text-right tabular-nums">{money(line.feePoisha)}</TableCell>

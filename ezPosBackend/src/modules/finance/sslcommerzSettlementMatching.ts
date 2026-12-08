@@ -7,6 +7,7 @@ import { saleRefunds } from "../../db/schema/saleRefunds.js";
 import { sslcommerzPayouts, sslcommerzSettlementLines, type SettlementMatch } from "../../db/schema/sslcommerzPayouts.js";
 import type { Tx } from "../../services/audit.js";
 import { ConflictError } from "../../utils/handleError.js";
+import { matchPayoutBalanceOffsets } from "./payoutBalanceOffsets.js";
 
 interface Candidate {
   key: string;
@@ -182,7 +183,7 @@ async function matchDisputes(tx: Tx, businessId: number, payoutId: number, lines
 
 export async function assertSslcommerzRelatedEventsStillMatch(tx: Tx, businessId: number, payoutId: number, lines: Line[]) {
   const disputes = await matchDisputes(tx, businessId, payoutId, lines);
-  const offsets = await matchBalanceOffsets(tx, businessId, payoutId, lines);
+  const offsets = await matchPayoutBalanceOffsets(tx, businessId, payoutId, "sslcommerz", lines);
   for (const line of lines) {
     const result = disputes.get(line.id);
     if ((result && (result.status !== "matched" || result.paymentKey !== line.relatedPaymentKey))
@@ -190,34 +191,6 @@ export async function assertSslcommerzRelatedEventsStillMatch(tx: Tx, businessId
       throw new ConflictError(`The evidence for ${line.reference} changed. Reopen approval if needed and rematch the payout.`);
     }
   }
-}
-
-async function matchBalanceOffsets(tx: Tx, businessId: number, payoutId: number, lines: Line[]) {
-  const offsets = lines.filter((line) => line.kind === "balance_offset");
-  const results = new Map<number, DisputeMatch>();
-  if (!offsets.length) return results;
-  const references = [...new Set(offsets.map((line) => line.relatedReference!))];
-  const origins = await tx.select({ reference: sslcommerzPayouts.reference, amount: sslcommerzPayouts.carriedPoisha })
-    .from(sslcommerzPayouts).innerJoin(journalEntries, eq(journalEntries.id, sslcommerzPayouts.postedJournalId))
-    .where(and(eq(sslcommerzPayouts.businessId, businessId), eq(sslcommerzPayouts.nonBankDisposition, "carry_forward"),
-      inArray(sslcommerzPayouts.reference, references), ne(sslcommerzPayouts.id, payoutId), eq(journalEntries.status, "posted")));
-  const records = sslcommerzSettlementLines;
-  const prior = await tx.select({ reference: records.relatedReference, amount: sql<number>`sum(${records.grossPoisha})`.mapWith(Number) })
-    .from(records).innerJoin(sslcommerzPayouts, eq(sslcommerzPayouts.id, records.payoutId))
-    .innerJoin(journalEntries, eq(journalEntries.id, sslcommerzPayouts.postedJournalId))
-    .where(and(eq(records.businessId, businessId), eq(records.kind, "balance_offset"), eq(records.matchStatus, "matched"),
-      inArray(records.relatedReference, references), ne(records.payoutId, payoutId), eq(journalEntries.status, "posted")))
-    .groupBy(records.relatedReference);
-  const used = new Map(prior.map((row) => [row.reference, row.amount]));
-  const remaining = new Map(origins.map((row) => [row.reference, Math.max(0, row.amount! - (used.get(row.reference) ?? 0))]));
-  for (const line of offsets) {
-    const reference = line.relatedReference!;
-    const available = remaining.get(reference);
-    const status = available === undefined ? "missing" : line.grossPoisha > available ? "amount_mismatch" : "matched";
-    if (status === "matched") remaining.set(reference, available! - line.grossPoisha);
-    results.set(line.id, { status, paymentKey: null, saleId: null, localPoisha: available ?? null });
-  }
-  return results;
 }
 
 export async function matchSslcommerzPayoutInTx(tx: Tx, businessId: number, payoutId: number) {
@@ -228,7 +201,7 @@ export async function matchSslcommerzPayoutInTx(tx: Tx, businessId: number, payo
     lines.filter((line) => line.kind === "payment").map((line) => line.reference),
     lines.filter((line) => line.kind === "refund").map((line) => line.reference));
   const disputes = await matchDisputes(tx, businessId, payoutId, lines);
-  const offsets = await matchBalanceOffsets(tx, businessId, payoutId, lines);
+  const offsets = await matchPayoutBalanceOffsets(tx, businessId, payoutId, "sslcommerz", lines);
   const keys = [...new Set([...candidates.values()].flatMap((entries) => [...entries.keys()]))];
   const used = keys.length ? await tx.select({ key: sslcommerzSettlementLines.matchKey })
     .from(sslcommerzSettlementLines).where(and(
@@ -238,7 +211,10 @@ export async function matchSslcommerzPayoutInTx(tx: Tx, businessId: number, payo
     )) : [];
   const claimed = new Set(used.map((row) => row.key));
   const updates = lines.map((line) => {
-    const dispute = disputes.get(line.id) ?? offsets.get(line.id);
+    const offset = offsets.get(line.id);
+    if (offset) return { id: line.id, match_status: offset.status, match_key: null, sale_id: null,
+      local_poisha: offset.localPoisha, related_payment_key: null };
+    const dispute = disputes.get(line.id);
     if (dispute) return { id: line.id, match_status: dispute.status, match_key: null, sale_id: dispute.saleId,
       local_poisha: dispute.localPoisha, related_payment_key: dispute.paymentKey };
     const matches = [...(candidates.get(`${line.kind}:${line.reference}`)?.values() ?? [])];

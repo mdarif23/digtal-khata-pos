@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { SSL_SETTLEMENT_KINDS, type SettlementLineKind } from "../../db/schema/sslcommerzPayouts.js";
 import { BadRequestError } from "../../utils/handleError.js";
+import { sha256OfJson } from "../../utils/canonicalJson.js";
 import { FileParseError, parseCsv } from "../productImport/fileParser.service.js";
 
 export const MAX_SETTLEMENT_CSV_CHARS = 60_000;
@@ -9,6 +10,7 @@ const BASE_SETTLEMENT_HEADERS = ["payout_reference", "type", "reference", "gross
 export const SETTLEMENT_HEADERS = [...BASE_SETTLEMENT_HEADERS, "related_reference"] as const;
 export const DEPOSIT_HEADERS = ["payout_reference", "deposit_reference", "amount_bdt", "deposit_date", "currency"] as const;
 export const STEADFAST_PAYOUT_HEADERS = ["payout_reference", "consignment_id", "merchant_invoice", "cod_bdt", "fee_bdt", "currency"] as const;
+export const STEADFAST_OFFSET_HEADERS = ["prior_payout_reference", "balance_offset_bdt"] as const;
 
 export interface SettlementEntry {
   payoutReference: string;
@@ -26,7 +28,7 @@ export interface MerchantDeposit {
   depositDate: string;
 }
 
-function readRows<K extends string>(csv: string, required: readonly K[], maxChars = MAX_SETTLEMENT_CSV_CHARS, optional?: K) {
+function readRows<K extends string>(csv: string, required: readonly K[], maxChars = MAX_SETTLEMENT_CSV_CHARS, optional: readonly K[] = []) {
   if (csv.length > maxChars) throw new BadRequestError("The file exceeds the settlement CSV size limit.");
   let matrix: string[][];
   try {
@@ -36,7 +38,7 @@ function readRows<K extends string>(csv: string, required: readonly K[], maxChar
     throw error;
   }
   const header = matrix[0]?.map((cell) => cell.trim().toLowerCase()) ?? [];
-  const accepted = optional && header.includes(optional) ? [...required, optional] : required;
+  const accepted = [...required, ...optional.filter((name) => header.includes(name))];
   if (header.length !== accepted.length || accepted.some((name) => !header.includes(name))) {
     throw new BadRequestError(`Use the template with these columns: ${required.join(", ")}.`);
   }
@@ -67,7 +69,7 @@ function poisha(value: string, name: string, row: number) {
 export function parseSettlementCsv(csv: string, maxChars?: number): SettlementEntry[] {
   const seen = new Set<string>();
   const kinds = z.enum(SSL_SETTLEMENT_KINDS);
-  return readRows(csv, BASE_SETTLEMENT_HEADERS, maxChars, "related_reference").map(({ row, fields }) => {
+  return readRows(csv, BASE_SETTLEMENT_HEADERS, maxChars, ["related_reference"]).map(({ row, fields }) => {
     const parsedKind = kinds.safeParse(fields.type.toLowerCase());
     if (!parsedKind.success) throw new BadRequestError(`CSV record ${row} has an unsupported settlement type.`);
     const kind = parsedKind.data;
@@ -94,34 +96,47 @@ export function parseSettlementCsv(csv: string, maxChars?: number): SettlementEn
 
 export function parseSteadfastPayoutCsv(csv: string, maxChars?: number): SettlementEntry[] {
   const consignments = new Set<string>();
-  return readRows(csv, STEADFAST_PAYOUT_HEADERS, maxChars).map(({ row, fields }) => {
+  const offsets = new Set<string>();
+  return readRows(csv, STEADFAST_PAYOUT_HEADERS, maxChars, STEADFAST_OFFSET_HEADERS).map(({ row, fields }) => {
     if (fields.currency.toUpperCase() !== "BDT") throw new BadRequestError(`CSV record ${row} must use BDT.`);
+    const payoutReference = reference(fields.payout_reference, "payout reference", row);
+    const amount = fields.balance_offset_bdt ? poisha(fields.balance_offset_bdt, "prior balance applied", row) : 0;
+    if (fields.prior_payout_reference || amount > 0) {
+      const prior = reference(fields.prior_payout_reference ?? "", "prior payout reference", row);
+      if (payoutReference === prior || amount === 0 || fields.consignment_id || fields.merchant_invoice
+        || poisha(fields.cod_bdt || "0", "COD amount", row) !== 0 || poisha(fields.fee_bdt || "0", "courier fees", row) !== 0) {
+        throw new BadRequestError(`CSV record ${row} needs a separate balance-offset row with a positive amount and a different prior payout reference.`);
+      }
+      const key = sha256OfJson([payoutReference, prior]);
+      if (offsets.has(key)) throw new BadRequestError(`CSV record ${row} repeats a prior balance for this payout.`);
+      offsets.add(key);
+      return { payoutReference, kind: "balance_offset", reference: `SFC-OFFSET-${key}`, relatedReference: prior, grossPoisha: amount, feePoisha: 0 };
+    }
     if (!/^[1-9]\d{0,38}$/.test(fields.consignment_id)) throw new BadRequestError(`CSV record ${row} needs a Steadfast consignment ID.`);
     if (consignments.has(fields.consignment_id)) throw new BadRequestError(`CSV record ${row} repeats a consignment.`);
     consignments.add(fields.consignment_id);
     const grossPoisha = poisha(fields.cod_bdt, "COD amount", row);
     const feePoisha = poisha(fields.fee_bdt, "courier fees", row);
-    if (grossPoisha === 0) throw new BadRequestError(`CSV record ${row} needs a positive COD amount.`);
+    if (grossPoisha === 0 && feePoisha === 0) throw new BadRequestError(`CSV record ${row} needs a positive COD amount or courier fee.`);
     // Booked COD, the order balance and the shipment expense are numeric(10,2).
     if (Math.max(grossPoisha, feePoisha) > 9_999_999_999) {
       throw new BadRequestError(`CSV record ${row} exceeds the maximum courier amount per order.`);
     }
     return {
-      payoutReference: reference(fields.payout_reference, "payout reference", row), kind: "payment",
+      payoutReference, kind: grossPoisha > 0 ? "payment" : "fee",
       reference: fields.consignment_id, relatedReference: reference(fields.merchant_invoice, "merchant invoice", row),
       grossPoisha, feePoisha,
     };
   });
 }
 
-export function parseDepositCsv(csv: string, creditsOnly = false): MerchantDeposit[] {
+export function parseDepositCsv(csv: string): MerchantDeposit[] {
   const depositRefs = new Set<string>();
   return readRows(csv, DEPOSIT_HEADERS).map(({ row, fields }) => {
     if (fields.currency.toUpperCase() !== "BDT") throw new BadRequestError(`CSV record ${row} must use BDT.`);
     const payoutReference = reference(fields.payout_reference, "payout reference", row);
     const depositReference = reference(fields.deposit_reference, "deposit reference", row);
     const debit = fields.amount_bdt.startsWith("-");
-    if (creditsOnly && debit) throw new BadRequestError(`CSV record ${row} must be a positive Steadfast bank deposit.`);
     const amount = poisha(debit ? fields.amount_bdt.slice(1) : fields.amount_bdt, "bank movement amount", row);
     const depositPoisha = debit ? -amount : amount;
     const depositDate = z.iso.date().safeParse(fields.deposit_date);

@@ -296,7 +296,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     );
     const bankRow = (reference: string, amount: number, date: string, payoutRef = "SFC-001") =>
       `${payoutRef},${reference},${amount},${date},BDT`;
-    assert.equal((await importCsv("deposit", `${depositHeader}\n${bankRow("BAD", -1, dates.first)}`)).status, 400);
+    assert.equal((await importCsv("deposit", `${depositHeader}\n${bankRow("BAD", 0, dates.first)}`)).status, 400);
     assert.equal((await importCsv("deposit", `${depositHeader}\n${bankRow("BANK-001", 90, dates.first)}`)).status, 201);
     assert.equal((await approval()).status, 409);
     await deliverOrder(owner.businessId, second.id, null);
@@ -417,6 +417,96 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(profitability.status, 200);
     assert.equal(profitability.body.data.gatewayFees, 0);
     assert.equal(profitability.body.data.courierExpense, 58);
+
+    const zeroOrder = await makeShipment("zero", "106", true);
+    const negativeOrder = await makeShipment("negative", "107", true);
+    const feeOnlyOrder = await makeShipment("cancelled-fee", "108", false);
+    await pg!.query("UPDATE sale_shipments SET status = 'failed', courier_status = 'cancelled' WHERE sale_id = $1", [feeOnlyOrder.id]);
+    const movingStatement = [
+      statementHeader, row("SFC-ZERO", zeroOrder, 100, 100),
+      row("SFC-DEBIT", negativeOrder, 100, 125), row("SFC-CARRY", feeOnlyOrder, 0, 45),
+    ].join("\n");
+    assert.equal((await importCsv("settlement", movingStatement)).status, 201);
+    const payoutId = async (reference: string) => (await list()).find((record) => record.reference === reference)!.id;
+    const action = (id: number, operation: "approval" | "post" | "rematch", body?: unknown) =>
+      api(owner, "POST", `${path}/${id}/${operation}`, body);
+    const get = async (id: number) => (await api(owner, "GET", `${path}/${id}`)).body;
+    const bankAccountId = accounts.body[0].id;
+    const zero = await payoutId("SFC-ZERO");
+    assert.equal((await get(zero)).status, "zero_net");
+    assert.equal((await action(zero, "approval", { approved: true })).status, 409);
+    assert.equal((await action(zero, "approval", { approved: true, nonBank: { kind: "zero_net", settlementDate: dates.second } })).status, 200);
+    assert.equal((await action(zero, "post", { bankAccountId })).status, 409);
+    const zeroPosts = await Promise.all([action(zero, "post", { deposits: [] }), action(zero, "post", { deposits: [] })]);
+    assert.ok(zeroPosts.every(({ status }) => status === 200), JSON.stringify(zeroPosts));
+    assert.equal(zeroPosts[0]!.body.postedJournalId, zeroPosts[1]!.body.postedJournalId);
+    assert.equal(zeroPosts[0]!.body.postedBankAccountId, null);
+    assert.deepEqual((await entryLines("steadfast_payout", zero)).sort((a, b) => a.code.localeCompare(b.code)), [
+      { code: "1040", debit: 0, credit: 100 }, { code: "5060", debit: 100, credit: 0 },
+    ]);
+    assert.equal((await pg!.query("SELECT * FROM sale_payments WHERE sale_id = $1 AND payment_method = 'steadfast'", [zeroOrder.id])).rowCount, 1);
+
+    const negative = await payoutId("SFC-DEBIT");
+    assert.equal((await get(negative)).status, "awaiting_debit");
+    assert.equal((await importCsv("deposit", `${depositHeader}\n${bankRow("DEBIT-001", -10, dates.first, "SFC-DEBIT")}`)).status, 201);
+    assert.equal((await get(negative)).status, "partial_debit");
+    assert.equal((await action(negative, "approval", { approved: true })).status, 409);
+    assert.equal((await importCsv("deposit", `${depositHeader}\n${bankRow("DEBIT-002", -15, dates.second, "SFC-DEBIT")}`)).status, 201);
+    assert.equal((await get(negative)).status, "matched");
+    assert.equal((await action(negative, "approval", { approved: true })).status, 200);
+    const debited = await action(negative, "post", { bankAccountId });
+    assert.equal(debited.status, 200, JSON.stringify(debited.body));
+    const debitLines = await entryLines("steadfast_payout", negative);
+    assert.equal(debitLines.find(({ code }) => code.startsWith("1020"))?.credit, 10);
+    assert.deepEqual(debitLines.find(({ code }) => code === "1048-SFC"), { code: "1048-SFC", debit: 0, credit: 15 });
+    assert.deepEqual((await entryLines("steadfast_payout_deposit", debited.body.deposits[1].id)).find(({ code }) => code === "1048-SFC"),
+      { code: "1048-SFC", debit: 15, credit: 0 });
+
+    const carry = await payoutId("SFC-CARRY");
+    assert.equal((await get(carry)).lines[0].kind, "fee");
+    assert.equal((await action(carry, "approval", {
+      approved: true, nonBank: { kind: "carry_forward", settlementDate: dates.second, reference: "SFC-CARRY-PROOF" },
+    })).status, 200);
+    const carried = await action(carry, "post", { deposits: [] });
+    assert.equal(carried.status, 200, JSON.stringify(carried.body));
+    assert.equal(carried.body.carriedPoisha, 4500);
+    assert.deepEqual((await entryLines("steadfast_payout", carry)).find(({ code }) => code === "2085-SFC"), { code: "2085-SFC", debit: 0, credit: 45 });
+    const untouched = (await pg!.query("SELECT payment_status, due_amount FROM sales WHERE id = $1", [feeOnlyOrder.id])).rows[0]!;
+    assert.equal(untouched.payment_status, "unpaid");
+    assert.equal(Number(untouched.due_amount), 100);
+    assert.equal((await pg!.query("SELECT 1 FROM sale_payments WHERE sale_id = $1", [feeOnlyOrder.id])).rowCount, 0);
+
+    const offsetsHeader = `${statementHeader},prior_payout_reference,balance_offset_bdt`;
+    const offset = (reference: string) => `${reference},,,0,0,BDT,SFC-CARRY,45.00`;
+    const sslPath = "/api/finance/sslcommerz-payouts";
+    assert.equal((await importCsv("settlement",
+      "payout_reference,type,reference,gross_bdt,fee_bdt,currency,related_reference\nSSL-ISOLATED,balance_offset,OFFSET-SFC,45,0,BDT,SFC-CARRY", sslPath)).status, 201);
+    const isolated = (await api(owner, "GET", sslPath)).body.rows.find(({ reference }: { reference: string }) => reference === "SSL-ISOLATED");
+    assert.equal((await api(owner, "GET", `${sslPath}/${isolated.id}`)).body.lines[0].matchStatus, "missing");
+
+    assert.equal((await importCsv("settlement", `${offsetsHeader}\n${offset("SFC-TOO-EARLY")}`)).status, 201);
+    const early = await payoutId("SFC-TOO-EARLY");
+    assert.equal((await importCsv("deposit", `${depositHeader}\n${bankRow("EARLY-DEBIT", -45, dates.first, "SFC-TOO-EARLY")}`)).status, 201);
+    assert.equal((await action(early, "approval", { approved: true })).status, 409);
+    const laterOrder = await makeShipment("later", "109", true);
+    const offsetReport = new TextEncoder().encode([
+      "Consignment ID,Invoice,Gross COD,Total Fees,Net COD,Prior Payout Reference,Balance Offset",
+      `${laterOrder.consignmentId},${laterOrder.invoice},100,10,90,,`,
+      ",,0,0,-45,SFC-CARRY,45",
+    ].join("\n"));
+    const laterReport = { filename: "offsets.csv", payoutReference: "SFC-LATER" };
+    const offsetMapping = (await (await nativeReport(offsetReport, { filename: laterReport.filename })).json()).suggestedMapping;
+    assert.equal((await nativeReport(offsetReport, laterReport, offsetMapping)).status, 201);
+    assert.equal((await importCsv("deposit", `${depositHeader}\n${bankRow("LATER-BANK", 45, dates.second, "SFC-LATER")}`)).status, 201);
+    const later = await payoutId("SFC-LATER");
+    assert.equal((await get(later)).balanceOffsetsPoisha, 4500);
+    assert.equal((await action(later, "approval", { approved: true })).status, 200);
+    assert.equal((await action(later, "post", { bankAccountId })).status, 200);
+    assert.deepEqual((await entryLines("steadfast_payout", later)).find(({ code }) => code === "2085-SFC"), { code: "2085-SFC", debit: 45, credit: 0 });
+    assert.equal((await importCsv("settlement", `${offsetsHeader}\n${offset("SFC-REUSE")}`)).status, 201);
+    const reuse = await payoutId("SFC-REUSE");
+    assert.equal((await get(reuse)).lines[0].matchStatus, "amount_mismatch");
+    assert.equal((await reverse(carried.body.postedJournalId)).status, 409);
   });
 
   it("settles COD at delivery into cash net of the gateway fee (fee → 5080)", async () => {
