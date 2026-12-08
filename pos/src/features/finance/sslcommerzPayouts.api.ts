@@ -2,6 +2,7 @@ import axios from "@/api/axios.js";
 
 export type PayoutProvider = "sslcommerz" | "steadfast";
 const payoutPath = (provider: PayoutProvider) => `/finance/${provider}-payouts`;
+export const payoutQueryKey = (provider: PayoutProvider) => ["finance", `${provider}-payouts`] as const;
 export type PayoutImportKind = "settlement" | "deposit";
 export type PayoutStatus = "awaiting_settlement" | "awaiting_deposit" | "partial_deposit" | "awaiting_debit" | "partial_debit" | "review" | "matched" | "zero_net" | "carry_forward";
 export type PayoutLineStatus = "matched" | "reported_fee" | "reported_adjustment" | "missing" | "amount_mismatch" | "ambiguous" | "duplicate" | "order_not_delivered" | "already_collected" | "unverified_collection";

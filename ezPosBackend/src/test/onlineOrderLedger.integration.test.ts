@@ -1149,7 +1149,18 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal((await refundQueue("?followUp=completed&status=approved")).count, 1);
     const replacementBankTransfer = { refundId: partialReplacementAttempt.id, method: "bank" };
     assert.equal((await refund("claim", replacementBankTransfer)).status, 200);
-    assert.equal((await refund("post", { ...replacementBankTransfer, bankReference: "replacement-portion-9041" })).status, 200);
+    const postFromCompletedQueue = () => refund("post", { ...replacementBankTransfer, bankReference: "replacement-portion-9041" });
+    const [queuePost, repeatedPost] = await Promise.all([postFromCompletedQueue(), postFromCompletedQueue()]);
+    for (const result of [queuePost, repeatedPost]) assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.ok(queuePost.body.lines[0].codRefund.journalId);
+    assert.equal(queuePost.body.lines[0].codRefund.journalId, repeatedPost.body.lines[0].codRefund.journalId);
+    const { rows: [completedPaymentAudit] } = await pg!.query(
+      `SELECT count(*)::int AS payments FROM audit_log
+       WHERE business_id = $1 AND entity_id = $2 AND action = 'finance.steadfast_cod_refund_posted'
+         AND metadata->>'refundId' = $3`,
+      [owner.businessId, replacementLine.id, String(partialReplacementAttempt.id)],
+    );
+    assert.equal(completedPaymentAudit!.payments, 1);
     assert.equal(await payableBalance(), 0);
     assert.equal((await refundQueue()).count, 0);
     assert.equal((await refundQueue("?followUp=completed")).count, 0);

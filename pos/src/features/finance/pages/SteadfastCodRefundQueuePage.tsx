@@ -13,6 +13,7 @@ import { toast } from "@/components/ui/toast";
 import { usePermissions } from "@/hooks/usePermissions";
 import { formatCurrency, formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import { SteadfastRefundFollowUp } from "../components/SteadfastRefundFollowUp";
+import { SteadfastRefundPaymentDialog } from "../components/SteadfastRefundPaymentDialog";
 import {
   exportSteadfastCodRefundQueue, listSteadfastCodRefundQueue, steadfastCodRefundLink, steadfastCodRefundQueueKey,
   mySteadfastCodRefundQueuePath, steadfastCodRefundQueuePath,
@@ -32,6 +33,7 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
   const [status, setStatus] = useState<CodRefundQueueStatus | "all">("all");
   const [minAge, setMinAge] = useState("0");
   const [followUp, setFollowUp] = useState<CodRefundFollowUpWindow | "all">("all");
+  const [payment, setPayment] = useState<{ payoutId: number; lineId: number; consignment: string } | null>(null);
   const { hasPermission } = usePermissions();
   const canManage = hasPermission("finance.reconcile.manage");
   const businessId = useSessionStore((state) => state.businessId);
@@ -55,15 +57,15 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
   return (
     <PageContainer>
       <PageHeader title={mine ? "My Follow-ups" : "Steadfast COD Refund Queue"} actions={canManage && <>
-        <Button variant="outline" render={<Link to="/finance/steadfast-payouts" />}>View remittances</Button>
+        <Button variant="outline" nativeButton={false} render={<Link to="/finance/steadfast-payouts" />}>View remittances</Button>
         <Button variant="outline" disabled={exportCsv.isPending || !queue.data?.count} onClick={() => {
           if (queue.data) exportCsv.mutate({ ...filters, asOfDate: queue.data.asOfDate });
         }}>{exportCsv.isPending ? "Exporting…" : "Export CSV"}</Button>
       </>} />
       {canManage && <nav className="flex flex-wrap gap-2" aria-label="Refund queue views">
-        <Button size="sm" variant={mine ? "outline" : "default"} render={<Link to={steadfastCodRefundQueuePath} />}
+        <Button size="sm" variant={mine ? "outline" : "default"} nativeButton={false} render={<Link to={steadfastCodRefundQueuePath} />}
           aria-current={mine ? undefined : "page"}>All refunds</Button>
-        <Button size="sm" variant={mine ? "default" : "outline"} render={<Link to={mySteadfastCodRefundQueuePath} />}
+        <Button size="sm" variant={mine ? "default" : "outline"} nativeButton={false} render={<Link to={mySteadfastCodRefundQueuePath} />}
           aria-current={mine ? "page" : undefined}>My Follow-ups</Button>
       </nav>}
       <div className="flex flex-wrap items-end gap-3">
@@ -160,9 +162,11 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
                     {(canManage || mine) && <TableCell className="text-right">
                       <div className="flex flex-wrap justify-end gap-2">
                         <SteadfastRefundFollowUp lineId={row.lineId} reference={row.consignment} assignedOnly={mine} />
-                        {canManage && <Button size="sm" variant="outline" render={<Link to={steadfastCodRefundLink(row.payoutId, row.lineId)} />}>
-                          {row.status === "payout_reversal_approved" ? "Review remittance" : "Open refund"}
-                        </Button>}
+                        {canManage && (followUp === "completed" && row.status !== "payout_reversal_approved"
+                          ? <Button size="sm" onClick={() => setPayment({ payoutId: row.payoutId, lineId: row.lineId, consignment: row.consignment })}>Process refund</Button>
+                          : <Button size="sm" variant="outline" nativeButton={false} render={<Link to={steadfastCodRefundLink(row.payoutId, row.lineId)} />}>
+                            {row.status === "payout_reversal_approved" ? "Review remittance" : "Open refund"}
+                          </Button>)}
                       </div>
                     </TableCell>}
                   </TableRow>
@@ -176,6 +180,7 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
             <Button size="sm" variant="outline" disabled={!queue.data.hasNext || queue.isFetching} onClick={() => setPage(page + 1)}>Next</Button>
           </div>}
         </>}
+      {canManage && payment && <SteadfastRefundPaymentDialog {...payment} onClose={() => setPayment(null)} />}
     </PageContainer>
   );
 }
