@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db } from "../../db/schema/index.js";
 import { journalEntries } from "../../db/schema/journalEntries.js";
 import { paymentAccounts } from "../../db/schema/paymentAccounts.js";
@@ -292,14 +293,18 @@ export async function getPayout(businessId: number, payoutId: number, provider: 
     const [reversal] = provider === "steadfast" && summary.completedAt !== null ? await tx.select().from(steadfastPayoutReversals)
       .where(and(eq(steadfastPayoutReversals.businessId, businessId), eq(steadfastPayoutReversals.payoutId, payoutId))) : [];
     const refundLineIds = provider === "steadfast" ? lines.filter((line) => line.steadfastUnexpectedCod).map((line) => line.id) : [];
+    const refundReversalJournal = alias(journalEntries, "cod_refund_reversal_journal");
     const codRefunds = refundLineIds.length ? await tx.select({
-      refund: steadfastCodRefunds, journalEntryNo: journalEntries.entryNo, bankAccountName: paymentAccounts.name,
+      refund: steadfastCodRefunds, journalEntryNo: journalEntries.entryNo, journalEntryDate: journalEntries.entryDate,
+      bankAccountName: paymentAccounts.name, reversalJournalEntryNo: refundReversalJournal.entryNo,
     }).from(steadfastCodRefunds)
       .leftJoin(journalEntries, and(eq(journalEntries.id, steadfastCodRefunds.journalId), eq(journalEntries.businessId, steadfastCodRefunds.businessId)))
+      .leftJoin(refundReversalJournal, and(eq(refundReversalJournal.id, steadfastCodRefunds.reversalJournalId), eq(refundReversalJournal.businessId, steadfastCodRefunds.businessId)))
       .leftJoin(paymentAccounts, and(eq(paymentAccounts.id, steadfastCodRefunds.bankAccountId), eq(paymentAccounts.businessId, steadfastCodRefunds.businessId)))
-      .where(and(eq(steadfastCodRefunds.businessId, businessId), inArray(steadfastCodRefunds.lineId, refundLineIds))) : [];
-    const refundsByLine = new Map(codRefunds.map(({ refund: { lineId, businessId: _businessId, ...refund }, journalEntryNo, bankAccountName }) =>
-      [lineId, { ...refund, journalEntryNo, bankAccountName }]));
+      .where(and(eq(steadfastCodRefunds.businessId, businessId), inArray(steadfastCodRefunds.lineId, refundLineIds)))
+      .orderBy(desc(steadfastCodRefunds.id)) : [];
+    const refundsByLine = Map.groupBy(codRefunds.map(({ refund: { businessId: _businessId, ...refund }, ...journal }) =>
+      ({ ...refund, ...journal })), ({ lineId }) => lineId);
     return {
       ...summary, journal, bankAccountName,
       ...(provider === "steadfast" && {
@@ -315,7 +320,7 @@ export async function getPayout(businessId: number, payoutId: number, provider: 
       })),
       lines: lines.map(({ id, kind, reference, relatedReference, grossPoisha, feePoisha, matchStatus, saleId, localPoisha, steadfastManualCollections, steadfastUnexpectedCod }) => ({
         id, kind, reference, relatedReference, grossPoisha, feePoisha, matchStatus, saleId, localPoisha,
-        ...(steadfastUnexpectedCod && { unexpectedCod: true, codRefund: refundsByLine.get(id) ?? null }),
+        ...(steadfastUnexpectedCod && { unexpectedCod: true, codRefund: refundsByLine.get(id)?.[0] ?? null, codRefundHistory: refundsByLine.get(id)?.slice(1) ?? [] }),
         ...(steadfastManualCollections && { manualCollections: steadfastManualCollections.map(({ paymentId, journalId, grossPoisha }) => ({
           paymentId, journalId, grossPoisha,
         })) }),

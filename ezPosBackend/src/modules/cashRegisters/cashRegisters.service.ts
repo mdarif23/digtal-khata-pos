@@ -1393,6 +1393,17 @@ export async function recordCashRefundInTx(
   });
 }
 
+export async function recordSteadfastCodCashReturnInTx(
+  tx: Tx,
+  input: { businessId: number; sessionId: number; userId: number; refundId: number; amount: number },
+) {
+  await tx.insert(registerTransactions).values({
+    businessId: input.businessId, sessionId: input.sessionId, userId: input.userId,
+    type: "cash_in", amount: roundMoney(input.amount),
+    referenceType: "steadfast_cod_refund_reversal", referenceId: input.refundId,
+  });
+}
+
 /**
  * P3 Phase 3 (E1-003): the cash portion of a VOIDED sale leaves the drawer
  * — same attribution rules as refunds (no-op without an open session; the

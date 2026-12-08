@@ -47,6 +47,9 @@ router.post("/api/finance/steadfast-payouts/:id/reversal/approval", ...write, re
 router.post("/api/finance/steadfast-payouts/:id/reversal/post", ...write, reconcile, requirePermission("finance.journal.reverse"), sslcommerzPayouts.postReversal);
 const codRefundPath = "/api/finance/steadfast-payouts/:id/lines/:lineId/refund";
 router.post(`${codRefundPath}/approval`, ...write, reconcile, (req, res) => sslcommerzPayouts.changeCodRefund(req, res, "approval"));
+router.post(`${codRefundPath}/reversal/approval`, ...write, reconcile, (req, res) => sslcommerzPayouts.changeCodRefund(req, res, "reversal/approval"));
+router.post(`${codRefundPath}/reversal/post`, ...write, reconcile, requirePermission("finance.journal.reverse"),
+  (req, res) => sslcommerzPayouts.changeCodRefund(req, res, "reversal/post"));
 for (const action of ["claim", "release", "post"] as const) {
   router.post(`${codRefundPath}/${action}`, ...write, reconcile, postPayoutJournal, (req, res) => sslcommerzPayouts.changeCodRefund(req, res, action));
 }

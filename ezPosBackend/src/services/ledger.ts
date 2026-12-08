@@ -76,6 +76,7 @@ export const FINANCE_SOURCE_TYPES = [
   "steadfast_payout_reclassification",
   "steadfast_remittance_reversal",
   "steadfast_cod_refund",
+  "steadfast_cod_refund_reversal",
   "gift_card_issue",
   "gift_card_reload",
   "purchase_receive",
@@ -672,12 +673,16 @@ export function reverseSteadfastJournalInTx(tx: Tx, params: JournalReversalInput
   return reverseJournalInTx(tx, params, "steadfast");
 }
 
+export function reverseSteadfastCodRefundJournalInTx(tx: Tx, params: JournalReversalInput & { entryDate: string }) {
+  return reverseJournalInTx(tx, params, "steadfast_cod_refund");
+}
+
 /** Voiding the sale reverses its receivable and the linked fee adjustment. */
 export function reverseSaleDeliveryFeeJournalInTx(tx: Tx, params: JournalReversalInput) {
   return reverseJournalInTx(tx, params, "delivery_fee");
 }
 
-async function reverseJournalInTx(tx: Tx, params: JournalReversalInput, workflow: "standard" | "steadfast" | "delivery_fee"): Promise<{
+async function reverseJournalInTx(tx: Tx, params: JournalReversalInput, workflow: "standard" | "steadfast" | "delivery_fee" | "steadfast_cod_refund"): Promise<{
   entry: PostedEntry;
   lines: PostedLine[];
   reversedEntry: PostedEntry;
@@ -714,7 +719,8 @@ async function reverseJournalInTx(tx: Tx, params: JournalReversalInput, workflow
   if ((!coordinated && isSteadfastJournal) || original.sourceType === "steadfast_remittance_reversal") {
     throw new ConflictError("Steadfast remittance journals are linked to order payments and cannot be reversed individually.");
   }
-  if (original.sourceType === "steadfast_cod_refund") {
+  const codRefundReversal = workflow === "steadfast_cod_refund";
+  if (codRefundReversal !== (original.sourceType === "steadfast_cod_refund") || original.sourceType === "steadfast_cod_refund_reversal") {
     throw new ConflictError("The customer COD refund journal cannot be reversed independently.");
   }
   if ((workflow === "delivery_fee") !== (original.sourceType === "sale_delivery_fee_adjustment")) {
@@ -800,7 +806,7 @@ async function reverseJournalInTx(tx: Tx, params: JournalReversalInput, workflow
       entryNo: formatJournalEntryNumber(year, docNumber),
       entryDate,
       memo: `Reversal of ${original.entryNo}: ${params.reason.trim()}`,
-      sourceType: coordinated ? "steadfast_remittance_reversal" : "reversal",
+      sourceType: coordinated ? "steadfast_remittance_reversal" : codRefundReversal ? "steadfast_cod_refund_reversal" : "reversal",
       cashFlowCategory: original.cashFlowCategory,
       status: "posted",
       reversalOfEntryId: original.id,

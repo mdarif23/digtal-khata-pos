@@ -9,13 +9,27 @@ export type PayoutLineKind = "payment" | "refund" | "fee" | "return_fee" | "adju
 export type NonBankApproval = { kind: "zero_net"; settlementDate: string } | { kind: "carry_forward"; settlementDate: string; reference: string };
 export type CodRefundMethod = "cash" | "bank";
 export type CodRefundAction =
-  | { action: "approval"; approved: false }
-  | { action: "approval"; approved: true; method: "cash"; reason: string }
-  | { action: "approval"; approved: true; method: "bank"; reason: string; bankAccountId: number }
-  | { action: "claim"; method: CodRefundMethod }
-  | { action: "release"; unpaid: true }
-  | { action: "post"; method: "cash" }
-  | { action: "post"; method: "bank"; bankReference: string };
+  | { action: "approval"; approved: true; previousRefundId: number | null; reason: string } &
+    ({ method: "cash" } | { method: "bank"; bankAccountId: number })
+  | ({ refundId: number } & (
+    | { action: "approval"; approved: false }
+    | { action: "claim"; method: CodRefundMethod }
+    | { action: "release"; unpaid: true }
+    | { action: "post"; method: "cash" }
+    | { action: "post"; method: "bank"; bankReference: string }
+    | { action: "reversal/approval"; approved: false }
+    | { action: "reversal/approval"; approved: true; entryDate: string; reason: string }
+    | { action: "reversal/post"; method: CodRefundMethod; fundsRecovered: true }
+  ));
+
+export type SteadfastCodRefund = {
+  id: number; amountPoisha: number; method: CodRefundMethod; reason: string;
+  bankAccountId: number | null; bankAccountName: string | null; bankReference: string | null;
+  approvedAt: string; approvedBy: number; claimedAt: string | null; claimedBy: number | null;
+  postedAt: string | null; journalId: number | null; journalEntryNo: string | null; journalEntryDate: string | null;
+  reversalEntryDate: string | null; reversalReason: string | null; reversalApprovedAt: string | null;
+  reversalPostedAt: string | null; reversalJournalEntryNo: string | null;
+};
 
 export interface SslcommerzPayout {
   id: number;
@@ -82,12 +96,8 @@ export interface SslcommerzPayoutDetail extends SslcommerzPayout {
     localPoisha: number | null;
     manualCollections?: { paymentId: number; journalId: number; grossPoisha: number }[];
     unexpectedCod?: boolean;
-    codRefund?: {
-      amountPoisha: number; method: CodRefundMethod; reason: string;
-      bankAccountId: number | null; bankAccountName: string | null; bankReference: string | null;
-      approvedAt: string; approvedBy: number; claimedAt: string | null; claimedBy: number | null;
-      postedAt: string | null; journalId: number | null; journalEntryNo: string | null;
-    } | null;
+    codRefund?: SteadfastCodRefund | null;
+    codRefundHistory?: SteadfastCodRefund[];
   }[];
 }
 

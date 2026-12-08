@@ -10,7 +10,10 @@ import { DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, SETTLEMENT_HEADERS, STEADFAS
 import { nativeSettlementMapping, normalizeNativeSettlement, readNativeSettlement } from "./sslcommerzNativeSettlement.js";
 import { normalizeSteadfastPayout, steadfastNativeMapping, steadfastPayoutReference, suggestSteadfastPayoutMapping } from "./steadfastNativePayout.js";
 import { postSteadfastReversal, setSteadfastReversalApproval } from "./steadfastPayoutReversals.js";
-import { claimSteadfastCodRefund, postSteadfastCodRefund, releaseSteadfastCodRefund, setSteadfastCodRefundApproval } from "./steadfastCodRefunds.js";
+import {
+  claimSteadfastCodRefund, postSteadfastCodRefund, postSteadfastCodRefundReversal, releaseSteadfastCodRefund,
+  setSteadfastCodRefundApproval, setSteadfastCodRefundReversalApproval,
+} from "./steadfastCodRefunds.js";
 import {
   getPayout, importPayoutCsv, listPayoutBankAccounts, listPayouts,
   postPayout, rematchPayout, setPayoutApproval,
@@ -31,17 +34,18 @@ function positiveInt(value: unknown, max: number) {
 
 const refundMethod = z.enum(["cash", "bank"]);
 const refundReason = z.string().trim().min(1).max(500);
+const refundId = z.number().int().positive().max(2_147_483_647);
 const refundApproval = z.union([
-  z.strictObject({ approved: z.literal(false) }),
-  z.strictObject({ approved: z.literal(true), method: z.literal("cash"), reason: refundReason }),
-  z.strictObject({ approved: z.literal(true), method: z.literal("bank"), reason: refundReason, bankAccountId: z.number().int().positive().max(2_147_483_647) }),
+  z.strictObject({ approved: z.literal(false), refundId }),
+  z.strictObject({ approved: z.literal(true), method: z.literal("cash"), reason: refundReason, previousRefundId: refundId.nullable() }),
+  z.strictObject({ approved: z.literal(true), method: z.literal("bank"), reason: refundReason, bankAccountId: refundId, previousRefundId: refundId.nullable() }),
 ]);
 const refundPayment = z.discriminatedUnion("method", [
-  z.strictObject({ method: z.literal("cash") }),
-  z.strictObject({ method: z.literal("bank"), bankReference: z.string().trim().min(1).max(120).regex(/^[A-Za-z0-9 ._/-]+$/) }),
+  z.strictObject({ method: z.literal("cash"), refundId }),
+  z.strictObject({ method: z.literal("bank"), refundId, bankReference: z.string().trim().min(1).max(120).regex(/^[A-Za-z0-9 ._/-]+$/) }),
 ]);
 
-export async function changeCodRefund(req: Request, res: Response, action: "approval" | "claim" | "release" | "post") {
+export async function changeCodRefund(req: Request, res: Response, action: "approval" | "claim" | "release" | "post" | "reversal/approval" | "reversal/post") {
   try {
     const input = {
       businessId: getBusinessId(req), actorUserId: req.user!.id,
@@ -52,28 +56,46 @@ export async function changeCodRefund(req: Request, res: Response, action: "appr
       case "approval": {
         const parsed = refundApproval.safeParse(req.body);
         if (!parsed.success) throw new BadRequestError("Choose a refund method and enter a reason.");
-        await setSteadfastCodRefundApproval(input, parsed.data.approved ? parsed.data : null);
+        await setSteadfastCodRefundApproval(input, parsed.data.approved
+          ? { approval: parsed.data, previousRefundId: parsed.data.previousRefundId } : { refundId: parsed.data.refundId });
         break;
       }
       case "claim": {
-        const parsed = z.strictObject({ method: refundMethod }).safeParse(req.body);
+        const parsed = z.strictObject({ method: refundMethod, refundId }).safeParse(req.body);
         if (!parsed.success) throw new BadRequestError("Choose the approved refund method.");
         const location = parsed.data.method === "cash" ? await resolveRequestLocation(req) : undefined;
-        await claimSteadfastCodRefund(input, parsed.data.method, location?.locationId);
+        await claimSteadfastCodRefund({ ...input, refundId: parsed.data.refundId }, parsed.data.method, location?.locationId);
         break;
       }
       case "release": {
-        if (!z.strictObject({ unpaid: z.literal(true) }).safeParse(req.body).success) {
+        const parsed = z.strictObject({ unpaid: z.literal(true), refundId }).safeParse(req.body);
+        if (!parsed.success) {
           throw new BadRequestError("Confirm that the customer has not been paid before releasing the claim.");
         }
-        await releaseSteadfastCodRefund(input);
+        await releaseSteadfastCodRefund({ ...input, refundId: parsed.data.refundId });
         break;
       }
       case "post": {
         const parsed = refundPayment.safeParse(req.body);
         if (!parsed.success) throw new BadRequestError("Enter the refund method and, for bank transfers, the transfer reference.");
-        await postSteadfastCodRefund(input, parsed.data.method === "bank" ? parsed.data
+        await postSteadfastCodRefund({ ...input, refundId: parsed.data.refundId }, parsed.data.method === "bank" ? parsed.data
           : { method: "cash", staffLocationId: (await resolveRequestLocation(req)).locationId });
+        break;
+      }
+      case "reversal/approval": {
+        const parsed = z.discriminatedUnion("approved", [
+          z.strictObject({ approved: z.literal(false), refundId }),
+          z.strictObject({ approved: z.literal(true), refundId, entryDate: z.iso.date(), reason: refundReason }),
+        ]).safeParse(req.body);
+        if (!parsed.success) throw new BadRequestError("Enter a refund reversal date and reason.");
+        await setSteadfastCodRefundReversalApproval({ ...input, refundId: parsed.data.refundId }, parsed.data.approved ? parsed.data : null);
+        break;
+      }
+      case "reversal/post": {
+        const parsed = z.strictObject({ refundId, method: refundMethod, fundsRecovered: z.literal(true) }).safeParse(req.body);
+        if (!parsed.success) throw new BadRequestError("Confirm the transfer failed or the cash was returned.");
+        const location = parsed.data.method === "cash" ? await resolveRequestLocation(req) : undefined;
+        await postSteadfastCodRefundReversal({ ...input, refundId: parsed.data.refundId }, parsed.data.method, location?.locationId);
         break;
       }
     }

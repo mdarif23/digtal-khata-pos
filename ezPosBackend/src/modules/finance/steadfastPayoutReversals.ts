@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { journalEntries } from "../../db/schema/journalEntries.js";
 import { salePaymentIntents } from "../../db/schema/salePaymentIntents.js";
@@ -38,7 +38,7 @@ async function prepareReversal(tx: Tx, payout: Payout, entryDate: string) {
   const [refund] = await tx.select({ postedAt: steadfastCodRefunds.postedAt })
     .from(steadfastCodRefunds).innerJoin(lines, and(eq(lines.businessId, steadfastCodRefunds.businessId),
       eq(lines.id, steadfastCodRefunds.lineId)))
-    .where(and(eq(lines.businessId, businessId), eq(lines.payoutId, payoutId)))
+    .where(and(eq(lines.businessId, businessId), eq(lines.payoutId, payoutId), isNull(steadfastCodRefunds.reversalPostedAt)))
     .orderBy(sql`${steadfastCodRefunds.postedAt} DESC NULLS LAST`).limit(1);
   if (refund) {
     throw new ConflictError(refund.postedAt
