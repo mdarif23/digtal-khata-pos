@@ -39,6 +39,17 @@ Apply migration `0106_pos_verified_bangla_qr`. For a merchant enabled by SSLComm
 
 The register renders the native, amount-bound QR returned by the Invoice API. It polls the invoice while the stock hold is active and can check again after expiry. SSLCommerz notifications and invoice lookup lead to order validation before the sale is finalized. Late or blocked captures use the same finance queue. Merchant activation and the end-to-end payment pilot remain pending. [SSLCommerz Invoice API](https://developer.sslcommerz.com/doc/v4/invoice.html)
 
+### Phase 1C implementation status
+
+Apply migration `0107_sslcommerz_payout_imports`. Open **Finance & Growth → SSLCommerz Payouts** with the `finance.reconcile.manage` permission. Download the two CSV templates from the screen. The first slice accepts normalized BDT CSVs with up to 500 records and 60 KB per file. A merchant export can be copied into these templates. SSLCommerz makes the source settlement reports available in its merchant panel. [SSLCommerz merchant FAQ](https://sslcommerz.com/faq/)
+
+- **Settlement details** · `payout_reference,type,reference,gross_bdt,fee_bdt,currency`. Include all lines for a payout in one file. Use the merchant transaction or bank transaction ID for `payment`, the provider refund reference for `refund`, and a distinct report reference for a standalone `fee`. Enter positive payment and refund amounts. A standalone fee has zero gross and a positive fee. Record each fee once.
+- **Merchant deposits** · `payout_reference,deposit_reference,amount_bdt,deposit_date,currency`. Enter the associated payout reference and one positive bank credit per payout. Use `YYYY-MM-DD` dates. Import either file first. Keep references as text to preserve leading zeros.
+- **Review** · ezPos matches verified SSLCommerz card and Bangla QR captures and recorded provider refunds by reference and compares gross BDT in poisha. Expected deposit is gross payments less refunds and reported fees. A payout is marked matched when its entries match and its bank deposit equals the expected total. Zero-net settlements are shown separately. Use **Rematch entries** after missing local records become available.
+- **Import history** · Source CSVs and audit entries are saved. Re-importing identical data is safe. A conflicting re-import for the same payout is rejected so it cannot silently replace existing evidence. Use the templates to omit cardholder data and any fields the matcher does not require.
+
+The initial workflow assumes a single bank deposit per payout reference. Native portal export mapping, split deposits, adjustments, approval, and clearing-account journal postings remain follow-up work. Importing settlement evidence does not move funds or update the general ledger.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |

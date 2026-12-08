@@ -13,6 +13,7 @@ import * as overviewCtrl from "./finance.overview.controller.js";
 import * as toolsCtrl from "./finance.tools.controller.js";
 import * as reportsCtrl from "./finance.reports.controller.js";
 import * as cardReview from "./cardCheckoutReview.controller.js";
+import * as sslcommerzPayouts from "./sslcommerzPayouts.controller.js";
 
 /**
  * Finance & Growth routes (Stage 3: ledger foundation). Business-scoped via
@@ -25,6 +26,11 @@ const router = Router();
 const read = [requireAuth, requireBusinessContext()] as const;
 const write = [...read, requireFullAccess] as const;
 const reconcile = requirePermission("finance.reconcile.manage");
+router.get("/api/finance/sslcommerz-payouts", ...read, reconcile, sslcommerzPayouts.list);
+router.get("/api/finance/sslcommerz-payouts/templates/:kind", ...read, reconcile, sslcommerzPayouts.template);
+router.get("/api/finance/sslcommerz-payouts/:id", ...read, reconcile, sslcommerzPayouts.detail);
+router.post("/api/finance/sslcommerz-payouts/imports", ...write, reconcile, sslcommerzPayouts.importCsv);
+router.post("/api/finance/sslcommerz-payouts/:id/rematch", ...write, reconcile, sslcommerzPayouts.rematch);
 router.get("/api/finance/card-checkout-reviews", ...read, reconcile, cardReview.list);
 router.post("/api/finance/card-checkout-reviews/:checkoutId/retry", ...write, reconcile, cardReview.retry);
 router.post("/api/finance/card-checkout-reviews/:checkoutId/external-refund", ...write, reconcile, cardReview.recordRefund);

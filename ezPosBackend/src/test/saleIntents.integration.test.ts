@@ -809,4 +809,120 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     assert.equal(reviewItem.paymentMethod, "bangla_qr");
     assert.equal(reviewItem.providerInvoiceId, invoiceId);
   });
+
+  it("reconciles SSLCommerz capture, refund and fee imports to bank deposits without duplicate matches", async () => {
+    const merchant = await registerAndCreateBusiness(uniqueEmail(), "SSLCommerz Payout Merchant");
+    const { pool } = await import("../db/schema/index.js");
+    const cardSale = await createDueSale(merchant.token, merchant.businessId, "Card settlement item", 1000);
+    const qrSale = await createDueSale(merchant.token, merchant.businessId, "QR settlement item", 500);
+    async function seedCapture(saleId: number, method: "card" | "bangla_qr", amount: number, merchantRef: string, bankRef: string) {
+      const { rows } = await pool.query<{ id: number }>(
+        "INSERT INTO sale_payments (business_id, sale_id, amount, payment_method, reference) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        [merchant.businessId, saleId, amount, method, bankRef],
+      );
+      await pool.query(
+        "INSERT INTO sale_payment_intents (business_id, sale_id, provider, method, amount, idempotency_key, status, provider_txn_id, captured_sale_payment_id) VALUES ($1,$2,'sslcommerz',$3,$4,$5,'captured',$6,$7)",
+        [merchant.businessId, saleId, method, amount, merchantRef, bankRef, rows[0]!.id],
+      );
+      await pool.query("UPDATE sales SET due_amount = 0, payment_status = 'paid' WHERE business_id = $1 AND id = $2", [merchant.businessId, saleId]);
+    }
+    await seedCapture(cardSale, "card", 1000, "CARD-GATEWAY-01", "CARD-BANK-01");
+    await seedCapture(qrSale, "bangla_qr", 500, "QR-GATEWAY-01", "QR-BANK-01");
+    await pool.query(
+      "INSERT INTO sale_refunds (business_id, sale_id, refund_total, refund_method, provider_refund_id) VALUES ($1,$2,100,'original_payment','REFUND-01')",
+      [merchant.businessId, cardSale],
+    );
+
+    const path = "/api/finance/sslcommerz-payouts";
+    const settlementHeader = "payout_reference,type,reference,gross_bdt,fee_bdt,currency";
+    const depositHeader = "payout_reference,deposit_reference,amount_bdt,deposit_date,currency";
+    const importFile = (kind: "settlement" | "deposit", csv: string) => api(merchant.token, merchant.businessId, "POST", `${path}/imports`, {
+      kind, filename: `${kind}.csv`, csv,
+    });
+    const listPayouts = async () => {
+      const res = await api(merchant.token, merchant.businessId, "GET", path);
+      assert.equal(res.status, 200);
+      return (await res.json()).rows as { id: number; reference: string; status: string }[];
+    };
+    const detail = async (id: number) => {
+      const res = await api(merchant.token, merchant.businessId, "GET", `${path}/${id}`);
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+    const settlementRows = [
+      "PAYOUT-01,payment,CARD-BANK-01,1000.00,20.00,BDT",
+      "PAYOUT-01,payment,QR-GATEWAY-01,500.00,10.00,BDT",
+      "PAYOUT-01,refund,REFUND-01,100.00,0.00,BDT",
+      "PAYOUT-01,fee,BATCH-FEE-01,0.00,5.00,BDT",
+    ];
+
+    assert.equal((await importFile("settlement", `${settlementHeader}\nPAYOUT-01,payment,CARD-BANK-01,1000,0,"BDT`)).status, 400);
+    assert.equal((await importFile("deposit", `${depositHeader}\nPAYOUT-01,DEPOSIT-01,1365,2026-12-08,USD`)).status, 400);
+    assert.deepEqual(await listPayouts(), []);
+    assert.equal((await importFile("deposit", `${depositHeader}\nPAYOUT-01,DEPOSIT-01,1365.00,2026-12-08,BDT`)).status, 201);
+    const [unmatched] = await listPayouts();
+    assert.equal(unmatched?.status, "awaiting_settlement");
+    const settlement = [settlementHeader, ...settlementRows].join("\r\n");
+    const uploads = await Promise.all([importFile("settlement", settlement), importFile("settlement", settlement)]);
+    assert.deepEqual(uploads.map((res) => res.status).sort(), [200, 201]);
+
+    const payoutId = unmatched!.id;
+    const reconciled = await detail(payoutId);
+    assert.equal(reconciled.status, "matched");
+    assert.equal(reconciled.paymentsPoisha, 150_000);
+    assert.equal(reconciled.refundsPoisha, 10_000);
+    assert.equal(reconciled.feesPoisha, 3_500);
+    assert.equal(reconciled.expectedPoisha, 136_500);
+    assert.equal(reconciled.depositPoisha, 136_500);
+    assert.equal(reconciled.differencePoisha, 0);
+    assert.deepEqual(reconciled.lines.map((line: { matchStatus: string }) => line.matchStatus),
+      ["matched", "matched", "matched", "reported_fee"]);
+    const reordered = await importFile("settlement", [settlementHeader, ...settlementRows.toReversed()].join("\n"));
+    assert.equal((await reordered.json()).unchangedPayouts, 1);
+    assert.equal((await importFile("settlement", `${settlementHeader}\nPAYOUT-01,payment,CARD-BANK-01,999.00,20.00,BDT`)).status, 409);
+    assert.equal((await importFile("deposit", `${depositHeader}\nPAYOUT-02,DEPOSIT-01,1365.00,2026-12-08,BDT`)).status, 409);
+
+    assert.equal((await importFile("settlement", `${settlementHeader}\nPAYOUT-02,payment,CARD-GATEWAY-01,1000.00,0.00,BDT`)).status, 201);
+    const duplicate = (await listPayouts()).find((row) => row.reference === "PAYOUT-02")!;
+    assert.equal((await detail(duplicate.id)).lines[0].matchStatus, "duplicate");
+
+    const lateSale = await createDueSale(merchant.token, merchant.businessId, "Late match settlement item", 80);
+    assert.equal((await importFile("settlement", `${settlementHeader}\nPAYOUT-03,payment,LATE-BANK-01,80.00,2.00,BDT`)).status, 201);
+    const late = (await listPayouts()).find((row) => row.reference === "PAYOUT-03")!;
+    assert.equal((await detail(late.id)).lines[0].matchStatus, "missing");
+    await seedCapture(lateSale, "bangla_qr", 80, "LATE-GATEWAY-01", "LATE-BANK-01");
+    const retried = await api(merchant.token, merchant.businessId, "POST", `${path}/${late.id}/rematch`);
+    assert.equal(retried.status, 200);
+    assert.equal((await retried.json()).status, "awaiting_deposit");
+    assert.equal((await importFile("deposit", `${depositHeader}\nPAYOUT-03,DEPOSIT-03,77.50,2026-12-08,BDT`)).status, 201);
+    const discrepancy = await detail(late.id);
+    assert.equal(discrepancy.status, "review");
+    assert.equal(discrepancy.differencePoisha, -50);
+
+    // A late verified payment can be refunded without creating a sale.
+    await pool.query(
+      `INSERT INTO pos_card_checkouts (
+        business_id, checkout_id, transaction_id, location_id, cashier_id, origin, payload,
+        amount, status, payment_method, provider_reference, provider_amount, refund_reference
+      ) SELECT business_id, $1, $2, location_id, cashier_user_id, 'http://localhost', '{}',
+        50, 'refunded', 'bangla_qr', 'REVIEW-BANK-01', 50, 'REVIEW-REFUND-01'
+      FROM sales WHERE business_id = $3 AND id = $4`,
+      [randomUUID(), `TEST${randomUUID().replaceAll("-", "").slice(0, 23)}`, merchant.businessId, qrSale],
+    );
+    assert.equal((await importFile("settlement", [
+      settlementHeader,
+      "ZERO-01,payment,REVIEW-BANK-01,50.00,0.00,BDT",
+      "ZERO-01,refund,REVIEW-REFUND-01,50.00,0.00,BDT",
+    ].join("\n"))).status, 201);
+    const zero = (await listPayouts()).find((row) => row.reference === "ZERO-01")!;
+    const zeroDetail = await detail(zero.id);
+    assert.equal(zeroDetail.status, "zero_net");
+    assert.equal(zeroDetail.expectedPoisha, 0);
+    assert.deepEqual(zeroDetail.lines.map((line: { matchStatus: string }) => line.matchStatus), ["matched", "matched"]);
+
+    const foreign = await registerAndCreateBusiness(uniqueEmail(), "Other Payout Merchant");
+    assert.equal((await api(foreign.token, foreign.businessId, "GET", `${path}/${payoutId}`)).status, 404);
+    const otherPayouts = await api(foreign.token, foreign.businessId, "GET", path);
+    assert.deepEqual((await otherPayouts.json()).rows, []);
+  });
 });

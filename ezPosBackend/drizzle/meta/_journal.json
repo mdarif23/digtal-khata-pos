@@ -748,6 +748,13 @@
 			"when": 1796706365000,
 			"tag": "0106_pos_verified_bangla_qr",
 			"breakpoints": true
+		},
+		{
+			"idx": 107,
+			"version": "7",
+			"when": 1796706948000,
+			"tag": "0107_sslcommerz_payout_imports",
+			"breakpoints": true
 		}
 	]
 }
