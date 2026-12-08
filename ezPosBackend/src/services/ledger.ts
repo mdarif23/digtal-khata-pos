@@ -29,6 +29,7 @@ import { nextDocumentNumber } from "../utils/documentSequence.js";
 
 export type DbOrTx = Tx | typeof db;
 export type ChartAccount = typeof chartOfAccounts.$inferSelect;
+export const SSLCOMMERZ_CLEARING_CODE = "1048-SSL";
 
 /**
  * THE DOUBLE-ENTRY POSTING GATEWAY (Finance & Growth foundation).
@@ -58,6 +59,7 @@ export const FINANCE_SOURCE_TYPES = [
   "sale_refund",
   "sale_void_landed_cost",
   "sale_due_collection",
+  "sslcommerz_payout",
   "gift_card_issue",
   "gift_card_reload",
   "purchase_receive",
@@ -200,6 +202,14 @@ export async function requireAccountByCode(
     throw new NotFoundError(
       `Chart of accounts is missing system account ${code} for this business.`,
     );
+  }
+  return account;
+}
+
+export async function requireSslcommerzClearingAccount(tx: DbOrTx, businessId: number) {
+  const account = await requireAccountByCode(tx, businessId, SSLCOMMERZ_CLEARING_CODE);
+  if (!account.isSystem || account.type !== "asset" || account.normalBalance !== "debit" || account.isCash || account.archivedAt) {
+    throw new ConflictError("The system SSLCommerz clearing account must be an active noncash asset.");
   }
   return account;
 }

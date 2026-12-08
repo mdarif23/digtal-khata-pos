@@ -5,7 +5,8 @@ import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, SETTLEMENT_HEADERS } from "./sslcommerzSettlementCsv.js";
 import {
-  getSslcommerzPayout, importSslcommerzPayoutCsv, listSslcommerzPayouts, rematchSslcommerzPayout,
+  getSslcommerzPayout, importSslcommerzPayoutCsv, listSslcommerzBankAccounts, listSslcommerzPayouts,
+  postSslcommerzPayout, rematchSslcommerzPayout, setSslcommerzPayoutApproval,
 } from "./sslcommerzPayouts.service.js";
 
 const importKind = z.enum(["settlement", "deposit"]);
@@ -55,6 +56,38 @@ export async function rematch(req: Request, res: Response) {
     return res.json(await rematchSslcommerzPayout(getBusinessId(req), positiveInt(req.params.id, 2_147_483_647), req.user!.id));
   } catch (error) {
     return sendSafeError(res, error, "Unable to rematch the SSLCommerz payout.");
+  }
+}
+
+export async function setApproval(req: Request, res: Response) {
+  try {
+    const parsed = z.object({ approved: z.boolean() }).safeParse(req.body);
+    if (!parsed.success) throw new BadRequestError("Select whether the payout is approved.");
+    return res.json(await setSslcommerzPayoutApproval(
+      getBusinessId(req), positiveInt(req.params.id, 2_147_483_647), req.user!.id, parsed.data.approved,
+    ));
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to change the payout approval.");
+  }
+}
+
+export async function postingAccounts(req: Request, res: Response) {
+  try {
+    return res.json(await listSslcommerzBankAccounts(getBusinessId(req)));
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to load bank accounts for payout posting.");
+  }
+}
+
+export async function post(req: Request, res: Response) {
+  try {
+    const parsed = z.object({ bankAccountId: z.number().int().positive().max(2_147_483_647) }).safeParse(req.body);
+    if (!parsed.success) throw new BadRequestError("Select a bank account for the merchant deposit.");
+    return res.json(await postSslcommerzPayout(
+      getBusinessId(req), positiveInt(req.params.id, 2_147_483_647), parsed.data.bankAccountId, req.user!.id,
+    ));
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to post the SSLCommerz payout.");
   }
 }
 

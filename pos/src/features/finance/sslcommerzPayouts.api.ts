@@ -21,9 +21,15 @@ export interface SslcommerzPayout {
   differencePoisha: number | null;
   exceptions: number;
   entries: number;
+  approvedAt: string | null;
+  approvedBy: number | null;
+  postedJournalId: number | null;
+  postedBankAccountId: number | null;
 }
 
 export interface SslcommerzPayoutDetail extends SslcommerzPayout {
+  journal: { entryNo: string; status: "posted" | "reversed"; postedAt: string | null; postedBy: number | null } | null;
+  bankAccountName: string | null;
   lines: {
     id: number;
     kind: "payment" | "refund" | "fee";
@@ -58,6 +64,21 @@ export async function importSslcommerzPayout(kind: PayoutImportKind, file: File)
 
 export async function rematchSslcommerzPayout(id: number) {
   const { data } = await axios.post<SslcommerzPayoutDetail>(`${path}/${id}/rematch`);
+  return data;
+}
+
+export async function setSslcommerzPayoutApproval(id: number, approved: boolean) {
+  const { data } = await axios.post<SslcommerzPayoutDetail>(`${path}/${id}/approval`, { approved });
+  return data;
+}
+
+export async function getSslcommerzPostingAccounts() {
+  const { data } = await axios.get<{ id: number; name: string }[]>(`${path}/posting-accounts`);
+  return data;
+}
+
+export async function postSslcommerzPayout(id: number, bankAccountId: number) {
+  const { data } = await axios.post<SslcommerzPayoutDetail>(`${path}/${id}/post`, { bankAccountId });
   return data;
 }
 

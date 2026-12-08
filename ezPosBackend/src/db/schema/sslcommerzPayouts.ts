@@ -1,6 +1,10 @@
-import { bigint, date, foreignKey, index, integer, pgTable, serial, text, timestamp, unique, varchar } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { bigint, check, date, foreignKey, index, integer, pgTable, serial, text, timestamp, unique, varchar } from "drizzle-orm/pg-core";
 import { businesses } from "./businesses.js";
+import { journalEntries } from "./journalEntries.js";
+import { paymentAccounts } from "./paymentAccounts.js";
 import { sales } from "./sales.js";
+import { users } from "./users.js";
 
 export type PayoutImportKind = "settlement" | "deposit";
 export type SettlementLineKind = "payment" | "refund" | "fee";
@@ -30,11 +34,21 @@ export const sslcommerzPayouts = pgTable("sslcommerz_payouts", {
   depositReference: varchar("deposit_reference", { length: 120 }),
   depositPoisha: bigint("deposit_poisha", { mode: "number" }),
   depositDate: date("deposit_date"),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  approvedBy: integer("approved_by").references(() => users.id),
+  postedJournalId: integer("posted_journal_id"),
+  postedBankAccountId: integer("posted_bank_account_id"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique().on(t.id, t.businessId),
   unique().on(t.businessId, t.reference),
   unique().on(t.businessId, t.depositReference),
+  unique("sslcommerz_payouts_journal_uq").on(t.postedJournalId),
+  check("sslcommerz_payouts_approval_pair", sql`(${t.approvedAt} is null) = (${t.approvedBy} is null)`),
+  check("sslcommerz_payouts_posting_pair", sql`(${t.postedJournalId} is null) = (${t.postedBankAccountId} is null)
+    and (${t.postedJournalId} is null or ${t.approvedAt} is not null)`),
+  foreignKey({ name: "sslcommerz_payouts_journal_business_fk", columns: [t.postedJournalId, t.businessId], foreignColumns: [journalEntries.id, journalEntries.businessId] }),
+  foreignKey({ name: "sslcommerz_payouts_bank_business_fk", columns: [t.postedBankAccountId, t.businessId], foreignColumns: [paymentAccounts.id, paymentAccounts.businessId] }),
   foreignKey({ columns: [t.settlementImportId, t.businessId], foreignColumns: [sslcommerzPayoutImports.id, sslcommerzPayoutImports.businessId] }),
   foreignKey({ columns: [t.depositImportId, t.businessId], foreignColumns: [sslcommerzPayoutImports.id, sslcommerzPayoutImports.businessId] }),
   index("sslcommerz_payouts_list_idx").on(t.businessId, t.updatedAt.desc(), t.id.desc()),

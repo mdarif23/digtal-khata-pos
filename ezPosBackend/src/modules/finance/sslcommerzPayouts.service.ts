@@ -1,13 +1,17 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
+import { journalEntries } from "../../db/schema/journalEntries.js";
+import { paymentAccounts } from "../../db/schema/paymentAccounts.js";
 import {
   sslcommerzPayoutImports, sslcommerzPayouts, sslcommerzSettlementLines, type PayoutImportKind,
 } from "../../db/schema/sslcommerzPayouts.js";
 import { recordAuditInTx, type Tx } from "../../services/audit.js";
+import { isLedgerActivatedInTx, postJournalEntry, type DbOrTx } from "../../services/ledger.js";
 import { sha256OfJson } from "../../utils/canonicalJson.js";
 import { ConflictError, NotFoundError } from "../../utils/handleError.js";
 import { parseDepositCsv, parseSettlementCsv, type SettlementEntry } from "./sslcommerzSettlementCsv.js";
 import { matchSslcommerzPayoutInTx } from "./sslcommerzSettlementMatching.js";
+import { buildSslcommerzPostingLines, getSslcommerzPostingAccounts } from "./sslcommerzPayoutLedger.js";
 
 const PAGE_SIZE = 25;
 type Payout = typeof sslcommerzPayouts.$inferSelect;
@@ -126,6 +130,8 @@ function viewPayout(payout: Payout, totals = emptyTotals) {
     id: payout.id, reference: payout.reference, updatedAt: payout.updatedAt,
     depositReference: payout.depositReference, depositDate: payout.depositDate, depositPoisha: payout.depositPoisha,
     settlementImportId: payout.settlementImportId, depositImportId: payout.depositImportId,
+    approvedAt: payout.approvedAt, approvedBy: payout.approvedBy,
+    postedJournalId: payout.postedJournalId, postedBankAccountId: payout.postedBankAccountId,
     ...totals, expectedPoisha, differencePoisha, status,
   };
 }
@@ -152,15 +158,28 @@ export async function listSslcommerzPayouts(businessId: number, page: number) {
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
-export async function getSslcommerzPayout(businessId: number, payoutId: number) {
-  const result = await db.select({ payout: sslcommerzPayouts, line: sslcommerzSettlementLines })
+async function readPayout(tx: DbOrTx, businessId: number, payoutId: number) {
+  const result = await tx.select({
+    payout: sslcommerzPayouts, line: sslcommerzSettlementLines,
+    journal: {
+      entryNo: journalEntries.entryNo, status: journalEntries.status,
+      postedAt: journalEntries.postedAt, postedBy: journalEntries.postedByUserId,
+    },
+    bankAccountName: paymentAccounts.name,
+  })
     .from(sslcommerzPayouts).leftJoin(sslcommerzSettlementLines, and(
       eq(sslcommerzSettlementLines.businessId, sslcommerzPayouts.businessId),
       eq(sslcommerzSettlementLines.payoutId, sslcommerzPayouts.id),
+    )).leftJoin(journalEntries, and(
+      eq(journalEntries.businessId, sslcommerzPayouts.businessId),
+      eq(journalEntries.id, sslcommerzPayouts.postedJournalId),
+    )).leftJoin(paymentAccounts, and(
+      eq(paymentAccounts.businessId, sslcommerzPayouts.businessId),
+      eq(paymentAccounts.id, sslcommerzPayouts.postedBankAccountId),
     )).where(and(eq(sslcommerzPayouts.businessId, businessId), eq(sslcommerzPayouts.id, payoutId)))
     .orderBy(sslcommerzSettlementLines.id);
-  const payout = result[0]?.payout;
-  if (!payout) throw new NotFoundError("SSLCommerz payout not found.");
+  const first = result[0];
+  if (!first) throw new NotFoundError("SSLCommerz payout not found.");
   const lines: Line[] = result.flatMap(({ line }) => line ? [line] : []);
   const totals = { ...emptyTotals, entries: lines.length };
   for (const line of lines) {
@@ -170,7 +189,15 @@ export async function getSslcommerzPayout(businessId: number, payoutId: number) 
     if (line.matchStatus !== "matched" && line.matchStatus !== "reported_fee") totals.exceptions++;
   }
   return {
-    ...viewPayout(payout, totals),
+    payout: first.payout, summary: viewPayout(first.payout, totals),
+    journal: first.journal, bankAccountName: first.bankAccountName, lines,
+  };
+}
+
+export async function getSslcommerzPayout(businessId: number, payoutId: number) {
+  const { summary, lines, journal, bankAccountName } = await readPayout(db, businessId, payoutId);
+  return {
+    ...summary, journal, bankAccountName,
     lines: lines.map(({ id, kind, reference, grossPoisha, feePoisha, matchStatus, saleId, localPoisha }) => ({
       id, kind, reference, grossPoisha, feePoisha, matchStatus, saleId, localPoisha,
     })),
@@ -180,15 +207,87 @@ export async function getSslcommerzPayout(businessId: number, payoutId: number) 
 export async function rematchSslcommerzPayout(businessId: number, payoutId: number, actorUserId: number) {
   await db.transaction(async (tx) => {
     await lockReconciliation(tx, businessId);
-    const [payout] = await tx.update(sslcommerzPayouts).set({ updatedAt: new Date() })
+    const [payout] = await tx.select({
+      id: sslcommerzPayouts.id, settlementImportId: sslcommerzPayouts.settlementImportId, approvedAt: sslcommerzPayouts.approvedAt,
+    }).from(sslcommerzPayouts)
       .where(and(eq(sslcommerzPayouts.businessId, businessId), eq(sslcommerzPayouts.id, payoutId)))
-      .returning({ id: sslcommerzPayouts.id, settlementImportId: sslcommerzPayouts.settlementImportId });
+      .limit(1);
     if (!payout) throw new NotFoundError("SSLCommerz payout not found.");
+    if (payout.approvedAt) throw new ConflictError("Reopen the payout approval before rematching its entries.");
     if (payout.settlementImportId === null) throw new ConflictError("Import the settlement details before rematching this payout.");
     await matchSslcommerzPayoutInTx(tx, businessId, payoutId);
+    await tx.update(sslcommerzPayouts).set({ updatedAt: new Date() }).where(eq(sslcommerzPayouts.id, payoutId));
     await recordAuditInTx(tx, {
       businessId, actorUserId, action: "finance.sslcommerz_payout_rematch",
       entityType: "sslcommerz_payout", entityId: payoutId,
+    });
+  });
+  return getSslcommerzPayout(businessId, payoutId);
+}
+
+export async function setSslcommerzPayoutApproval(businessId: number, payoutId: number, actorUserId: number, approved: boolean) {
+  await db.transaction(async (tx) => {
+    await lockReconciliation(tx, businessId);
+    const { payout, summary } = await readPayout(tx, businessId, payoutId);
+    if (approved === Boolean(payout.approvedAt)) return;
+    if (payout.postedJournalId !== null) throw new ConflictError("A posted payout approval cannot be reopened.");
+    if (approved && summary.status !== "matched") throw new ConflictError("Only payouts matched to a merchant deposit can be approved.");
+    const now = new Date();
+    await tx.update(sslcommerzPayouts).set({
+      approvedAt: approved ? now : null, approvedBy: approved ? actorUserId : null, updatedAt: now,
+    }).where(and(eq(sslcommerzPayouts.businessId, businessId), eq(sslcommerzPayouts.id, payoutId)));
+    await recordAuditInTx(tx, {
+      businessId, actorUserId, entityType: "sslcommerz_payout", entityId: payoutId,
+      action: approved ? "finance.sslcommerz_payout_approved" : "finance.sslcommerz_payout_approval_reopened",
+      metadata: {
+        settlementImportId: payout.settlementImportId, depositImportId: payout.depositImportId,
+        depositPoisha: payout.depositPoisha, feesPoisha: summary.feesPoisha,
+      },
+    });
+  });
+  return getSslcommerzPayout(businessId, payoutId);
+}
+
+export async function listSslcommerzBankAccounts(businessId: number) {
+  const accounts = await getSslcommerzPostingAccounts(db, businessId);
+  return accounts.map(({ id, name }) => ({ id, name }));
+}
+
+export async function postSslcommerzPayout(businessId: number, payoutId: number, bankAccountId: number, actorUserId: number) {
+  await db.transaction(async (tx) => {
+    await lockReconciliation(tx, businessId);
+    const { payout, summary, lines } = await readPayout(tx, businessId, payoutId);
+    if (payout.postedJournalId !== null) {
+      if (payout.postedBankAccountId !== bankAccountId) throw new ConflictError("This payout was already posted to another bank account.");
+      return;
+    }
+    if (payout.approvedAt === null) throw new ConflictError("Approve the payout before posting it.");
+    if (summary.status !== "matched" || payout.depositPoisha === null || payout.depositDate === null) {
+      throw new ConflictError("The payout must still match its merchant deposit.");
+    }
+    if (!(await isLedgerActivatedInTx(tx, businessId))) throw new ConflictError("Activate the Finance ledger before posting a payout.");
+    const accounts = await getSslcommerzPostingAccounts(tx, businessId);
+    const bank = accounts.find((account) => account.id === bankAccountId);
+    if (!bank) throw new ConflictError("Choose an active BDT bank account for this business.");
+    const journalLines = await buildSslcommerzPostingLines(tx, {
+      businessId, bankGlId: bank.glAccountId, depositPoisha: payout.depositPoisha, feesPoisha: summary.feesPoisha, lines,
+    });
+    const { entry, reused } = await postJournalEntry(tx, {
+      businessId, actorUserId, entryDate: payout.depositDate,
+      sourceType: "sslcommerz_payout", sourceId: payoutId, cashFlowCategory: "operating",
+      memo: `SSLCommerz payout ${payout.reference}`, lines: journalLines,
+    });
+    if (reused) throw new ConflictError("A journal already exists for this payout. Review the original posting.");
+    await tx.update(sslcommerzPayouts).set({
+      postedJournalId: entry.id, postedBankAccountId: bank.id, updatedAt: new Date(),
+    }).where(and(eq(sslcommerzPayouts.businessId, businessId), eq(sslcommerzPayouts.id, payoutId)));
+    await recordAuditInTx(tx, {
+      businessId, actorUserId, action: "finance.sslcommerz_payout_posted",
+      entityType: "sslcommerz_payout", entityId: payoutId,
+      metadata: {
+        journalEntryId: entry.id, bankAccountId: bank.id, approvedBy: payout.approvedBy,
+        depositPoisha: payout.depositPoisha, feesPoisha: summary.feesPoisha, entryDate: payout.depositDate,
+      },
     });
   });
   return getSslcommerzPayout(businessId, payoutId);

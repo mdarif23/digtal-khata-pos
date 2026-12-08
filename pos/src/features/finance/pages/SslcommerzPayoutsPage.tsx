@@ -9,12 +9,15 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
-import { formatCurrency, formatDate, formatNumber } from "@/lib/format";
+import { formatCurrency, formatDate, formatDateTime, formatNumber } from "@/lib/format";
+import { usePermissions } from "@/hooks/usePermissions";
 import {
-  downloadPayoutTemplate, getSslcommerzPayout, importSslcommerzPayout, listSslcommerzPayouts, rematchSslcommerzPayout,
-  type PayoutImportKind, type PayoutLineStatus, type PayoutStatus,
+  downloadPayoutTemplate, getSslcommerzPayout, getSslcommerzPostingAccounts, importSslcommerzPayout,
+  listSslcommerzPayouts, postSslcommerzPayout, rematchSslcommerzPayout, setSslcommerzPayoutApproval,
+  type PayoutImportKind, type PayoutLineStatus, type PayoutStatus, type SslcommerzPayoutDetail,
 } from "../sslcommerzPayouts.api";
 
 const payoutKey = ["finance", "sslcommerz-payouts"] as const;
@@ -39,6 +42,85 @@ function showError(error: unknown, fallback: string) {
   const message = isAxiosError<{ message?: string }>(error) ? error.response?.data?.message
     : error instanceof Error ? error.message : undefined;
   toast.add({ type: "error", title: message || fallback });
+}
+
+function PayoutApprovalActions({ payout }: { payout: SslcommerzPayoutDetail }) {
+  const queryClient = useQueryClient();
+  const { hasPermission } = usePermissions();
+  const canPost = hasPermission("finance.journal.post");
+  const [bankAccountId, setBankAccountId] = useState<string | null>(null);
+  const accounts = useQuery({
+    queryKey: [...payoutKey, "bank-accounts"],
+    queryFn: getSslcommerzPostingAccounts,
+    enabled: canPost && payout.approvedAt !== null && payout.postedJournalId === null,
+  });
+  const refresh = (result: SslcommerzPayoutDetail) => {
+    queryClient.setQueryData([...payoutKey, "detail", result.id], result);
+    return queryClient.invalidateQueries({ queryKey: [...payoutKey, "list"] });
+  };
+  const approval = useMutation({
+    mutationFn: (approved: boolean) => setSslcommerzPayoutApproval(payout.id, approved),
+    onSuccess: (result) => {
+      toast.add({ type: "success", title: result.approvedAt ? "Payout approved" : "Payout approval reopened" });
+      return refresh(result);
+    },
+    onError: (error) => showError(error, "Unable to change payout approval."),
+  });
+  const post = useMutation({
+    mutationFn: (accountId: number) => postSslcommerzPayout(payout.id, accountId),
+    onSuccess: (result) => {
+      toast.add({ type: "success", title: "Payout journal recorded" });
+      return refresh(result);
+    },
+    onError: (error) => showError(error, "Unable to post the payout."),
+  });
+
+  if (payout.journal) {
+    return (
+      <p className="rounded-md border px-3 py-2 text-sm">
+        Journal <strong>{payout.journal.entryNo}</strong> · {payout.journal.status === "reversed" ? "Reversed" : "Posted"}
+        {payout.bankAccountName && ` · ${payout.bankAccountName}`}
+        {payout.journal.postedAt && ` · ${formatDateTime(payout.journal.postedAt)}`}
+      </p>
+    );
+  }
+  if (!payout.approvedAt) {
+    return payout.status === "matched"
+      ? <Button type="button" onClick={() => approval.mutate(true)} disabled={approval.isPending}>Approve payout</Button>
+      : null;
+  }
+  return (
+    <section className="space-y-3 rounded-md border px-3 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm">Approved {formatDateTime(payout.approvedAt)}</p>
+        <Button type="button" size="sm" variant="outline" disabled={approval.isPending || post.isPending}
+          onClick={() => approval.mutate(false)}>Reopen approval</Button>
+      </div>
+      {canPost && (
+        <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
+          event.preventDefault();
+          if (bankAccountId && !post.isPending && !approval.isPending) post.mutate(Number(bankAccountId));
+        }}>
+          <div className="space-y-1">
+            <Label htmlFor="payout-bank-account">Deposit bank account</Label>
+            <Select value={bankAccountId} onValueChange={setBankAccountId}>
+              <SelectTrigger id="payout-bank-account" className="min-w-52">
+                <SelectValue placeholder="Select a BDT bank account" />
+              </SelectTrigger>
+              <SelectContent>
+                {accounts.data?.map((account) => (
+                  <SelectItem key={account.id} value={String(account.id)}>{account.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <Button type="submit" disabled={!bankAccountId || post.isPending || approval.isPending}>Post payout</Button>
+          {accounts.isError && <p role="alert" className="text-sm text-destructive">Unable to load bank accounts.</p>}
+          {accounts.data?.length === 0 && <p className="text-sm text-muted-foreground">Add an active BDT bank account in Finance to post.</p>}
+        </form>
+      )}
+    </section>
+  );
 }
 
 export default function SslcommerzPayoutsPage() {
@@ -139,6 +221,9 @@ export default function SslcommerzPayoutsPage() {
                       <StatusBadge tone={payout.status === "review" ? "warning" : payout.status === "matched" ? "success" : "neutral"}>
                         {payoutLabels[payout.status]}
                       </StatusBadge>
+                      {payout.postedJournalId !== null
+                        ? <p className="text-xs text-muted-foreground">Journal linked</p>
+                        : payout.approvedAt && <p className="text-xs text-muted-foreground">Approved</p>}
                       {payout.exceptions > 0 && <p className="text-xs text-muted-foreground">{formatNumber(payout.exceptions)} entries need review</p>}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">{money(payout.expectedPoisha)}</TableCell>
@@ -164,7 +249,7 @@ export default function SslcommerzPayoutsPage() {
             <Card>
               <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <CardTitle>Settlement details · {detail.data.reference}</CardTitle>
-                {detail.data.settlementImportId !== null && (
+                {detail.data.settlementImportId !== null && detail.data.approvedAt === null && (
                   <Button size="sm" variant="outline" disabled={rematch.isPending} onClick={() => rematch.mutate(detail.data.id)}>Rematch entries</Button>
                 )}
               </CardHeader>
@@ -182,6 +267,7 @@ export default function SslcommerzPayoutsPage() {
                     {detail.data.differencePoisha !== null && ` · Deposit minus expected: ${money(detail.data.differencePoisha)}`}
                   </p>
                 )}
+                <PayoutApprovalActions key={detail.data.id} payout={detail.data} />
                 {detail.data.lines.length ? (
                   <Table>
                     <TableHeader><TableRow>

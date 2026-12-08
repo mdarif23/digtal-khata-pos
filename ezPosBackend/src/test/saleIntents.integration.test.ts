@@ -673,6 +673,10 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
 
   it("verifies native Bangla QR invoices and sends late captures to the shared review", async (t) => {
     const merchant = await registerAndCreateBusiness(uniqueEmail(), "Bangla QR Pilot");
+    const activation = await api(merchant.token, merchant.businessId, "POST", "/api/finance/activation", {
+      accounts: [{ name: "Cash Drawer", type: "cash", openingBalance: 1 }],
+    });
+    assert.equal(activation.status, 201, await activation.text());
     const sourceSale = await createDueSale(merchant.token, merchant.businessId, "Bangla QR item", 100);
     const { pool } = await import("../db/schema/index.js");
     const { encryptSecret } = await import("../utils/encryption.js");
@@ -792,6 +796,16 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
       [merchant.businessId, transactionId],
     );
     assert.deepEqual(capture.rows, [{ method: "bangla_qr", provider_txn_id: `BANK${transactionId}`, provider_session_id: invoiceId }]);
+    const clearing = await pool.query(
+      `SELECT account.code, line.debit::text FROM pos_card_checkouts checkout
+       JOIN journal_entries entry ON entry.business_id = checkout.business_id AND entry.source_id = checkout.sale_id
+       JOIN journal_entry_lines line ON line.entry_id = entry.id
+       JOIN chart_of_accounts account ON account.id = line.account_id
+       WHERE checkout.business_id = $1 AND checkout.checkout_id = $2 AND entry.source_type = 'sale'
+         AND line.description = 'Sale payment (bangla_qr)'`,
+      [merchant.businessId, key],
+    );
+    assert.deepEqual(clearing.rows, [{ code: "1048-SSL", debit: "100.00" }]);
     assert.equal((await pool.query("SELECT 1 FROM pos_card_stock_holds WHERE checkout_id = $1", [key])).rowCount, 0);
 
     const lateKey = randomUUID();
@@ -810,9 +824,16 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     assert.equal(reviewItem.providerInvoiceId, invoiceId);
   });
 
-  it("reconciles SSLCommerz capture, refund and fee imports to bank deposits without duplicate matches", async () => {
+  it("reconciles SSLCommerz payouts and posts one audited clearing journal after approval", async () => {
     const merchant = await registerAndCreateBusiness(uniqueEmail(), "SSLCommerz Payout Merchant");
-    const { pool } = await import("../db/schema/index.js");
+    const { db, pool } = await import("../db/schema/index.js");
+    const { postDueCollectionLedgerEntry, postRefundLedgerEntry } = await import("../modules/sales/sales.ledger.js");
+    const { businessId } = merchant;
+    const activation = await api(merchant.token, businessId, "POST", "/api/finance/activation", {
+      accounts: [{ name: "Merchant Bank", type: "bank", openingBalance: 0 }],
+      inventoryValue: 1,
+    });
+    assert.equal(activation.status, 201, await activation.text());
     const cardSale = await createDueSale(merchant.token, merchant.businessId, "Card settlement item", 1000);
     const qrSale = await createDueSale(merchant.token, merchant.businessId, "QR settlement item", 500);
     async function seedCapture(saleId: number, method: "card" | "bangla_qr", amount: number, merchantRef: string, bankRef: string) {
@@ -825,13 +846,23 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
         [merchant.businessId, saleId, method, amount, merchantRef, bankRef, rows[0]!.id],
       );
       await pool.query("UPDATE sales SET due_amount = 0, payment_status = 'paid' WHERE business_id = $1 AND id = $2", [merchant.businessId, saleId]);
+      return rows[0]!.id;
     }
-    await seedCapture(cardSale, "card", 1000, "CARD-GATEWAY-01", "CARD-BANK-01");
-    await seedCapture(qrSale, "bangla_qr", 500, "QR-GATEWAY-01", "QR-BANK-01");
-    await pool.query(
-      "INSERT INTO sale_refunds (business_id, sale_id, refund_total, refund_method, provider_refund_id) VALUES ($1,$2,100,'original_payment','REFUND-01')",
+    const cardPayment = await seedCapture(cardSale, "card", 1000, "CARD-GATEWAY-01", "CARD-BANK-01");
+    const qrPayment = await seedCapture(qrSale, "bangla_qr", 500, "QR-GATEWAY-01", "QR-BANK-01");
+    const refund = await pool.query<{ id: number }>(
+      "INSERT INTO sale_refunds (business_id, sale_id, refund_total, refund_method, provider_refund_id) VALUES ($1,$2,100,'original_payment','REFUND-01') RETURNING id",
       [merchant.businessId, cardSale],
     );
+    await db.transaction(async (tx) => {
+      await postDueCollectionLedgerEntry(tx, {
+        businessId, paymentId: cardPayment, amount: 1000, method: "card", locationId: null, actorUserId: null,
+      });
+      await postRefundLedgerEntry(tx, {
+        businessId, saleId: cardSale, refundId: refund.rows[0]!.id, refundTotal: 100, cashOut: 0,
+        nonCashMethod: "original_payment", restockedCost: 0, locationId: null, actorUserId: null,
+      });
+    });
 
     const path = "/api/finance/sslcommerz-payouts";
     const settlementHeader = "payout_reference,type,reference,gross_bdt,fee_bdt,currency";
@@ -882,6 +913,70 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     assert.equal((await importFile("settlement", `${settlementHeader}\nPAYOUT-01,payment,CARD-BANK-01,999.00,20.00,BDT`)).status, 409);
     assert.equal((await importFile("deposit", `${depositHeader}\nPAYOUT-02,DEPOSIT-01,1365.00,2026-12-08,BDT`)).status, 409);
 
+    const action = (id: number, operation: string, body?: unknown) => api(merchant.token, businessId, "POST", `${path}/${id}/${operation}`, body);
+    const postingAccounts = await api(merchant.token, businessId, "GET", `${path}/posting-accounts`);
+    assert.equal(postingAccounts.status, 200);
+    const [bank] = await postingAccounts.json();
+    assert.equal(bank?.name, "Merchant Bank");
+    const post = () => action(payoutId, "post", { bankAccountId: bank.id });
+    assert.equal((await post()).status, 409);
+    assert.equal((await action(payoutId, "approval", { approved: true })).status, 200);
+    assert.ok((await detail(payoutId)).approvedBy);
+    assert.equal((await action(payoutId, "rematch")).status, 409);
+    assert.equal((await action(payoutId, "approval", { approved: false })).status, 200);
+    assert.equal((await action(payoutId, "rematch")).status, 200);
+    const approvals = await Promise.all([action(payoutId, "approval", { approved: true }), action(payoutId, "approval", { approved: true })]);
+    assert.deepEqual(approvals.map((res) => res.status), [200, 200]);
+    const missingJournal = await post();
+    assert.equal(missingJournal.status, 409);
+    assert.match(await missingJournal.text(), /Cannot verify the original ledger line/);
+    assert.equal((await detail(payoutId)).postedJournalId, null);
+
+    await db.transaction((tx) => postDueCollectionLedgerEntry(tx, {
+      businessId, paymentId: qrPayment, amount: 500, method: "bangla_qr", sslcommerzClearing: true,
+      locationId: null, actorUserId: null,
+    }));
+    const postings = await Promise.all([post(), post()]);
+    const posted = await Promise.all(postings.map(async (res) => {
+      assert.equal(res.status, 200, await res.clone().text());
+      return res.json();
+    }));
+    const journalId = posted[0].postedJournalId;
+    assert.ok(journalId);
+    assert.equal(posted[1].postedJournalId, journalId);
+    assert.equal((await action(payoutId, "approval", { approved: false })).status, 409);
+    const journal = await pool.query(
+      "SELECT id, entry_date::text FROM journal_entries WHERE business_id = $1 AND source_type = 'sslcommerz_payout' AND source_id = $2",
+      [businessId, payoutId],
+    );
+    assert.deepEqual(journal.rows, [{ id: journalId, entry_date: "2026-12-08" }]);
+    const balances = await pool.query(
+      `SELECT coa.code, SUM(line.debit - line.credit)::text AS net FROM journal_entry_lines line
+       JOIN chart_of_accounts coa ON coa.id = line.account_id
+       JOIN journal_entries entry ON entry.id = line.entry_id
+       WHERE line.business_id = $1 AND entry.status = 'posted'
+         AND (coa.code IN ('1048-SSL', '5080') OR coa.id = (SELECT gl_account_id FROM payment_accounts WHERE id = $2))
+       GROUP BY coa.code ORDER BY coa.code`,
+      [businessId, bank.id],
+    );
+    assert.equal(Number(balances.rows.find((row) => row.code === "1048-SSL")?.net), 0);
+    assert.equal(Number(balances.rows.find((row) => row.code === "5080")?.net), 35);
+    assert.equal(Number(balances.rows.find((row) => !["1048-SSL", "5080"].includes(row.code))?.net), 1365);
+    const audit = await pool.query(
+      `SELECT action FROM audit_log WHERE business_id = $1 AND entity_type = 'sslcommerz_payout' AND entity_id = $2
+       AND action IN ('finance.sslcommerz_payout_approved', 'finance.sslcommerz_payout_approval_reopened', 'finance.sslcommerz_payout_posted') ORDER BY id`,
+      [businessId, payoutId],
+    );
+    assert.deepEqual(audit.rows.map((row) => row.action), [
+      "finance.sslcommerz_payout_approved", "finance.sslcommerz_payout_approval_reopened",
+      "finance.sslcommerz_payout_approved", "finance.sslcommerz_payout_posted",
+    ]);
+    const reversed = await api(merchant.token, businessId, "POST", `/api/finance/journal-entries/${journalId}/reverse`, { reason: "Test correction" });
+    assert.equal(reversed.status, 201, await reversed.text());
+    const afterReversal = await post();
+    assert.equal(afterReversal.status, 200);
+    assert.equal((await afterReversal.json()).postedJournalId, journalId);
+
     assert.equal((await importFile("settlement", `${settlementHeader}\nPAYOUT-02,payment,CARD-GATEWAY-01,1000.00,0.00,BDT`)).status, 201);
     const duplicate = (await listPayouts()).find((row) => row.reference === "PAYOUT-02")!;
     assert.equal((await detail(duplicate.id)).lines[0].matchStatus, "duplicate");
@@ -898,6 +993,7 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     const discrepancy = await detail(late.id);
     assert.equal(discrepancy.status, "review");
     assert.equal(discrepancy.differencePoisha, -50);
+    assert.equal((await action(late.id, "approval", { approved: true })).status, 409);
 
     // A late verified payment can be refunded without creating a sale.
     await pool.query(

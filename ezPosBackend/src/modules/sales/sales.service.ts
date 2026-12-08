@@ -2380,6 +2380,7 @@ export async function createSale(
       payments: receivedPayments.map((payment) => ({
         method: payment.method,
         amount: Number(payment.amount ?? 0),
+        sslcommerzClearing: options.hostedCard !== undefined,
       })),
       actorUserId: cashierUserId,
     });

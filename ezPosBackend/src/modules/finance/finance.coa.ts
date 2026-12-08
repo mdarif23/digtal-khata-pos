@@ -2,6 +2,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { chartOfAccounts } from "../../db/schema/chartOfAccounts.js";
 import { paymentAccounts as paymentAccountsTable } from "../../db/schema/paymentAccounts.js";
 import type { Tx } from "../../services/audit.js";
+import { SSLCOMMERZ_CLEARING_CODE } from "../../services/ledger.js";
 
 /**
  * System chart of accounts (approved architecture §7.4). Seeded per
@@ -29,6 +30,7 @@ export const SYSTEM_ACCOUNTS: SystemAccountDefinition[] = [
   { code: "1030", name: "MFS Wallets", type: "asset", normalBalance: "debit", isCash: true },
   { code: "1040", name: "Accounts Receivable", type: "asset", normalBalance: "debit" },
   { code: "1045", name: "VAT Input", type: "asset", normalBalance: "debit" },
+  { code: SSLCOMMERZ_CLEARING_CODE, name: "SSLCommerz Clearing", type: "asset", normalBalance: "debit" },
   { code: "1050", name: "Inventory", type: "asset", normalBalance: "debit" },
   { code: "1060", name: "Employee Salary Advances", type: "asset", normalBalance: "debit" },
   { code: "1070", name: "Prepaid Expenses", type: "asset", normalBalance: "debit" },

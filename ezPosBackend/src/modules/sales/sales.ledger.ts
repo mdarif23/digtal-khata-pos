@@ -1,11 +1,13 @@
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { sales } from "../../db/schema/sales.js";
 import { salePayments } from "../../db/schema/salePayments.js";
+import { salePaymentIntents } from "../../db/schema/salePaymentIntents.js";
 import { saleItems as saleItemsForCost } from "../../db/schema/saleItems.js";
 import type { Tx } from "../../services/audit.js";
 import {
   isLedgerActivatedInTx,
   postJournalEntry,
+  requireSslcommerzClearingAccount,
   resolveCashAccountForMethod,
 } from "../../services/ledger.js";
 import { roundMoney } from "../../utils/roundMoney.js";
@@ -42,6 +44,7 @@ const CASH_LIKE_METHODS = new Set([
 export interface SaleLedgerPayment {
   method: string;
   amount: number;
+  sslcommerzClearing?: boolean;
   /**
    * Processor/gateway fee captured on this payment (Flexible Operating Model
    * Phase 4). The GL books cash NET of the fee and sends the fee to 5080
@@ -100,7 +103,7 @@ export async function postSaleLedgerEntry(
     paidPoisha += Math.round(amount * 100);
     // Cash lands NET of the processor fee; the fee itself is an expense
     // (5080) so debits still total the gross amount.
-    const gatewayFee = Math.min(
+    const gatewayFee = payment.sslcommerzClearing ? 0 : Math.min(
       roundMoney(Number(payment.gatewayFee ?? 0)),
       amount,
     );
@@ -112,6 +115,12 @@ export async function postSaleLedgerEntry(
         debit: netAmount,
         locationId: params.locationId,
         description: `${payment.method.replace("_", " ")} redeemed`,
+      });
+    } else if (payment.sslcommerzClearing) {
+      const account = await requireSslcommerzClearingAccount(tx, params.businessId);
+      lines.push({
+        accountId: account.id, debit: amount, locationId: params.locationId,
+        description: `Sale payment (${payment.method})`,
       });
     } else if (CASH_LIKE_METHODS.has(payment.method)) {
       const { account, paymentAccountId } = await resolveCashAccountForMethod(
@@ -336,7 +345,17 @@ export async function postRefundLedgerEntry(
         description: "Refund settled as store credit",
       });
     } else if (params.nonCashMethod === "original_payment") {
-      const { account } = await resolveCashAccountForMethod(tx, params.businessId, "card");
+      const [capture] = await tx.select({ provider: salePaymentIntents.provider, method: salePaymentIntents.method })
+        .from(salePaymentIntents).where(and(
+          eq(salePaymentIntents.businessId, params.businessId),
+          eq(salePaymentIntents.saleId, params.saleId),
+          eq(salePaymentIntents.status, "captured"),
+        )).orderBy(desc(salePaymentIntents.id)).limit(1);
+      // Match the same latest captured intent chosen by the provider refund
+      // path. Manual and other-provider refunds retain their existing GL.
+      const account = capture?.provider === "sslcommerz" && (capture.method === "card" || capture.method === "bangla_qr")
+        ? await requireSslcommerzClearingAccount(tx, params.businessId)
+        : (await resolveCashAccountForMethod(tx, params.businessId, "card")).account;
       lines.push({
         accountId: account.id,
         credit: remainder,
@@ -393,6 +412,7 @@ export async function postDueCollectionLedgerEntry(
     paymentId: number;
     amount: number;
     method: string;
+    sslcommerzClearing?: boolean;
     /** Processor fee on this collection — cash NET, fee to 5080 (Phase 4). */
     gatewayFee?: number | null | undefined;
     locationId: number | null;
@@ -402,14 +422,16 @@ export async function postDueCollectionLedgerEntry(
   if (!(await isLedgerActivatedInTx(tx, params.businessId))) return;
 
   const amount = roundMoney(params.amount);
-  const gatewayFee = Math.min(
+  const gatewayFee = params.sslcommerzClearing ? 0 : Math.min(
     roundMoney(Number(params.gatewayFee ?? 0)),
     amount,
   );
   const netAmount = roundMoney(amount - gatewayFee);
   const isCashLike = CASH_LIKE_METHODS.has(params.method);
   let accountId: number | null = null;
-  if (isCashLike) {
+  if (params.sslcommerzClearing) {
+    accountId = (await requireSslcommerzClearingAccount(tx, params.businessId)).id;
+  } else if (isCashLike) {
     const { account, paymentAccountId } = await resolveCashAccountForMethod(
       tx,
       params.businessId,

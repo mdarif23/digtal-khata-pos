@@ -48,7 +48,13 @@ Apply migration `0107_sslcommerz_payout_imports`. Open **Finance & Growth → SS
 - **Review** · ezPos matches verified SSLCommerz card and Bangla QR captures and recorded provider refunds by reference and compares gross BDT in poisha. Expected deposit is gross payments less refunds and reported fees. A payout is marked matched when its entries match and its bank deposit equals the expected total. Zero-net settlements are shown separately. Use **Rematch entries** after missing local records become available.
 - **Import history** · Source CSVs and audit entries are saved. Re-importing identical data is safe. A conflicting re-import for the same payout is rejected so it cannot silently replace existing evidence. Use the templates to omit cardholder data and any fields the matcher does not require.
 
-The initial workflow assumes a single bank deposit per payout reference. Native portal export mapping, split deposits, adjustments, approval, and clearing-account journal postings remain follow-up work. Importing settlement evidence does not move funds or update the general ledger.
+The workflow assumes a single bank deposit per payout reference. Native portal export mapping, split deposits, and adjustments remain follow-up work. Imports record evidence for finance review.
+
+Finance staff with `finance.reconcile.manage` can approve a matched payout with a positive bank deposit. Approval freezes matching and can be reopened before posting. Posting also requires `finance.journal.post`, an active Finance ledger, and an active BDT bank account. The journal uses the imported deposit date and respects closed accounting periods.
+
+Migration `0108_sslcommerz_payout_approval_and_ledger` adds the SSLCommerz clearing account (`1048-SSL`) and the payout’s journal link. Verified SSLCommerz captures debit clearing and original-payment refunds credit it. A payout debits the selected bank for the deposit and processing fees (`5080`) for reported fees, then credits clearing for both amounts. If an older capture or refund was booked directly to cash or bank, the payout reclassifies the confirmed original journal line in the same entry. Items without verifiable original journal lines require finance review before posting. The same applies to external refunds recorded without a sale journal.
+
+Approval, reopening, and posting record the acting user in the audit log. A posted payout keeps its journal link after reversal, and retries return that original journal without creating another. Posting updates the ledger and records a deposit already received.
 
 ## Subsequent phases
 
