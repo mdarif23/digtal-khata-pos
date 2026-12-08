@@ -16,10 +16,11 @@
  */
 
 const DB_NAME = "ezpos-offline";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 export const STORE_PRODUCTS = "catalog_products";
 export const STORE_CUSTOMERS = "catalog_customers";
+export const STORE_DELIVERY_ZONES = "catalog_delivery_zones";
 export const STORE_OUTBOX = "outbox";
 export const STORE_CART = "active_cart";
 export const STORE_SYNC_LOG = "sync_log";
@@ -59,6 +60,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_CUSTOMERS)) {
         db.createObjectStore(STORE_CUSTOMERS, { keyPath: "scope" });
+      }
+      if (!db.objectStoreNames.contains(STORE_DELIVERY_ZONES)) {
+        db.createObjectStore(STORE_DELIVERY_ZONES, { keyPath: "scope" });
       }
       if (!db.objectStoreNames.contains(STORE_CART)) {
         db.createObjectStore(STORE_CART, { keyPath: "scope" });

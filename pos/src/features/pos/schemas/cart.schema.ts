@@ -134,7 +134,9 @@ const cartItemPayloadSchema = z.object({
 export const createSalePayloadSchema = z.object({
   saleDate: z.date(),
   customerId: z.number().nullable(),
-  delivery: counterDeliverySchema.optional(),
+  delivery: counterDeliverySchema.extend({
+    quotedFee: z.number().min(0).max(99_999_999.99).multipleOf(0.01).optional(),
+  }).optional(),
   /** Phase 5 (Feature 13): the attributed salesperson (null = cashier fallback). */
   salespersonUserId: z.number().nullable().optional(),
   payments: z.array(paymentSchema).min(1, "Select a payment method"),

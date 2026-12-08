@@ -4,26 +4,15 @@ import { Textarea } from "@/components/ui/textarea";
 import { useCustomerStore } from "@/store/useCustomerStore";
 import { useWatch, type UseFormReturn } from "react-hook-form";
 import { useTranslation } from "react-i18next";
-import { useQuery } from "@tanstack/react-query";
-import axios from "@/api/axios.js";
-import { useSessionStore } from "@/auth/sessionStore.js";
+import { useCounterDeliveryZones } from "../../offline/deliveryZones.js";
 import type { CartSchemaType } from "../../schemas/cart.schema";
 
 export function CounterDeliveryFields({ form }: { form: UseFormReturn<CartSchemaType> }) {
   const { t } = useTranslation("payment");
   const delivery = useWatch({ control: form.control, name: "delivery" });
   const errors = form.formState.errors.delivery;
-  const businessId = useSessionStore((state) => state.businessId);
-  const zones = useQuery({
-    queryKey: ["pos", "delivery-zones", businessId],
-    enabled: Boolean(delivery),
-    queryFn: async () => {
-      const { data } = await axios.get<{ data: {
-        id: number; name: string; storefrontName: string; areas: string[];
-      }[] }>("/sales/delivery-zones");
-      return data.data;
-    },
-  });
+  const zones = useCounterDeliveryZones(Boolean(delivery));
+  const availableZones = zones.isError ? [] : zones.data?.zones ?? [];
 
   return (
     <fieldset className="space-y-3 rounded-lg border border-border p-3">
@@ -48,11 +37,11 @@ export function CounterDeliveryFields({ form }: { form: UseFormReturn<CartSchema
             <Label htmlFor="checkout-delivery-zone">{t("delivery.zone")}</Label>
             <select id="checkout-delivery-zone"
               className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-              disabled={!zones.data?.length}
+              disabled={!availableZones.length}
               aria-invalid={Boolean(errors?.zoneId)}
               {...form.register("delivery.zoneId", { valueAsNumber: true })}>
               <option value="0">{t("delivery.chooseZone")}</option>
-              {zones.data?.map((zone) => (
+              {availableZones.map((zone) => (
                 <option key={zone.id} value={zone.id}>
                   {[zone.name, zone.areas.join(", "), zone.storefrontName].filter(Boolean).join(" · ")}
                 </option>
@@ -64,8 +53,10 @@ export function CounterDeliveryFields({ form }: { form: UseFormReturn<CartSchema
               </button>
             ) : zones.isPending ? (
               <p role="status" className="text-xs text-muted-foreground">{t("delivery.loadingZones")}</p>
-            ) : zones.data?.length === 0 && (
-              <p className="text-xs text-muted-foreground">{t("delivery.noZones")}</p>
+            ) : availableZones.length === 0 && (
+              <p className="text-xs text-muted-foreground">
+                {t(zones.data?.fromCache ? "delivery.noCachedZones" : "delivery.noZones")}
+              </p>
             )}
           </div>
           <div className="space-y-1">

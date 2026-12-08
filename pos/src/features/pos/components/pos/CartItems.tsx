@@ -47,6 +47,9 @@ import { ShortcutsHint } from "../../hotkeys/ShortcutsHint.js";
 import { formatCurrency, formatNumber } from "@/lib/format.js";
 import { usePermissions } from "@/hooks/usePermissions.js";
 import { useSessionStore } from "@/auth/sessionStore.js";
+import { isAxiosError } from "axios";
+import { useCounterDeliveryZones } from "../../offline/deliveryZones.js";
+import { useOfflineStore } from "../../offline/offlineStore.js";
 import {
   useSellUnits,
   type SellUnitOption,
@@ -76,6 +79,7 @@ export interface CartTotalsView {
   charges: { label: string; amount: number }[];
   chargesTotal: number;
   deliveryFee?: number | undefined;
+  cachedDeliveryFee?: boolean;
   deliveryQuoteError?: boolean;
   retryDeliveryQuote?: () => void;
   finalTotal: number;
@@ -107,6 +111,8 @@ export function useCartTotals(
   const couponCode = useWatch({ control: form.control, name: "couponCode" });
   const delivery = useWatch({ control: form.control, name: "delivery" });
   const deliveryZoneId = delivery?.zoneId || undefined;
+  const online = useOfflineStore((state) => state.online);
+  const zones = useCounterDeliveryZones();
   const sessionVersion = useSessionStore((state) => state.version);
   // P3 Phase 1 (F1): named sale-level charges ride on the quote so the
   // displayed total is exactly what checkout will charge.
@@ -152,41 +158,56 @@ export function useCartTotals(
     attempt: number;
     sessionVersion: number;
     totals: QuoteTotals | null;
+    networkError?: boolean;
   } | null>(null);
 
   useEffect(() => {
-    if (request.items.length === 0) return;
+    if (request.items.length === 0 || !online) return;
     let ignore = false;
     const timer = setTimeout(() => {
       quoteSaleApi(request)
         .then((totals) => {
           if (!ignore) setQuote({ request, attempt: quoteAttempt, sessionVersion, totals });
         })
-        .catch(() => {
-          if (!ignore) setQuote({ request, attempt: quoteAttempt, sessionVersion, totals: null });
+        .catch((error: unknown) => {
+          if (!ignore) setQuote({
+            request, attempt: quoteAttempt, sessionVersion, totals: null,
+            networkError: isAxiosError(error) && !error.response,
+          });
         });
     }, 250);
     return () => {
       ignore = true;
       clearTimeout(timer);
     };
-  }, [request, quoteAttempt, sessionVersion]);
+  }, [request, quoteAttempt, sessionVersion, online]);
 
   const isCurrentQuote = quote?.request === request && quote.attempt === quoteAttempt && quote.sessionVersion === sessionVersion;
   const hasZoneQuote = deliveryZoneId !== undefined || quote?.request.deliveryZoneId !== undefined;
-  const quoted = cart.length > 0 && quote?.sessionVersion === sessionVersion && (isCurrentQuote || !hasZoneQuote)
+  const useCachedFee = !online || (isCurrentQuote && quote.networkError);
+  const quoted = online && cart.length > 0 && quote?.sessionVersion === sessionVersion && (isCurrentQuote || !hasZoneQuote)
     ? quote.totals
     : null;
-  if (quoted === null)
+  if (quoted === null) {
+    const zone = useCachedFee && !zones.isError
+      ? zones.data?.zones.find(({ id }) => id === deliveryZoneId)
+      : undefined;
+    const deliveryFee = zone
+      ? (zone.freeThreshold !== null && localTotals.itemsBase >= zone.freeThreshold ? 0 : zone.rate)
+      : undefined;
     return {
       ...localTotals,
       charges: charges ?? [],
       chargesTotal: localTotals.chargesTotal,
+      deliveryFee,
+      finalTotal: money(localTotals.finalTotal + (deliveryFee ?? 0)),
+      ...(deliveryFee !== undefined && { cachedDeliveryFee: true }),
       ...(deliveryZoneId !== undefined && {
-        deliveryQuoteError: isCurrentQuote,
+        deliveryQuoteError: isCurrentQuote || (!online && !zones.isPending),
         retryDeliveryQuote,
       }),
     };
+  }
   // Trust the server quote for every money field; keep the client shape.
   return {
     itemsBase: quoted.itemsBase,
@@ -1028,6 +1049,7 @@ export function CartCalculation({
             form={form}
             finalTotal={totals.finalTotal}
             deliveryFee={totals.deliveryFee}
+            cachedDeliveryFee={totals.cachedDeliveryFee}
             deliveryQuoteError={totals.deliveryQuoteError}
             retryDeliveryQuote={totals.retryDeliveryQuote}
             onVerifiedCard={onVerifiedCard}

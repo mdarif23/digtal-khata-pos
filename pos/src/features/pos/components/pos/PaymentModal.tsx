@@ -59,6 +59,7 @@ import { CounterDeliveryFields } from "./CounterDeliveryFields.js";
 export function PaymentModal({
   finalTotal: quotedFinalTotal,
   deliveryFee,
+  cachedDeliveryFee,
   deliveryQuoteError,
   retryDeliveryQuote,
   form,
@@ -69,6 +70,7 @@ export function PaymentModal({
 }: {
   finalTotal: number;
   deliveryFee?: number | undefined;
+  cachedDeliveryFee?: boolean | undefined;
   deliveryQuoteError?: boolean | undefined;
   retryDeliveryQuote?: (() => void) | undefined;
   form: UseFormReturn<CartSchemaType>;
@@ -95,6 +97,8 @@ export function PaymentModal({
 
   const mode = getMode(payments);
   const valid = isPaymentValid(payments ?? [], finalTotal, customerId, tender);
+  const unsupportedOfflineTender = cachedDeliveryFee
+    && payments?.some(({ method }) => method !== "cash" && method !== "due");
   const isSubmitting = form.formState.isSubmitting;
   useEffect(() => {
     if (!isPaymentDialogOpen || waitingForDeliveryFee) return;
@@ -223,6 +227,11 @@ export function PaymentModal({
         </div>
 
         <CounterDeliveryFields form={form} />
+        {cachedDeliveryFee && (
+          <p role="status" className="text-sm text-muted-foreground">
+            {t("payment:delivery.cachedFee")} {t("payment:delivery.offlineTenders")}
+          </p>
+        )}
         {waitingForDeliveryFee && delivery && delivery.zoneId > 0 && (
           deliveryQuoteError ? (
             <button type="button" className="text-sm text-destructive underline" onClick={retryDeliveryQuote}>
@@ -239,19 +248,19 @@ export function PaymentModal({
             }
           />
           {mode === "card" && onVerifiedCard && (
-            <Button type="button" disabled={isSubmitting || waitingForDeliveryFee || finalTotal <= 0} onClick={() => void verifyPayment(onVerifiedCard)}>
+            <Button type="button" disabled={isSubmitting || waitingForDeliveryFee || cachedDeliveryFee || finalTotal <= 0} onClick={() => void verifyPayment(onVerifiedCard)}>
               {t("payment:verifiedCard", { defaultValue: "Pay with SSLCommerz" })}
             </Button>
           )}
           {mode === "bangla_qr" && onVerifiedBanglaQr && (
-            <Button type="button" disabled={isSubmitting || waitingForDeliveryFee || finalTotal < 10 || finalTotal > 500_000} onClick={() => void verifyPayment(onVerifiedBanglaQr)}>
+            <Button type="button" disabled={isSubmitting || waitingForDeliveryFee || cachedDeliveryFee || finalTotal < 10 || finalTotal > 500_000} onClick={() => void verifyPayment(onVerifiedBanglaQr)}>
               {t("payment:verifiedBanglaQr", { defaultValue: "Generate verified Bangla QR" })}
             </Button>
           )}
           <Button
             form="cart-form"
             type="submit"
-            disabled={!valid || isSubmitting || waitingForDeliveryFee}
+            disabled={!valid || isSubmitting || waitingForDeliveryFee || unsupportedOfflineTender}
           >
             {t("payment:confirmPayment", { defaultValue: "Confirm Payment" })}
           </Button>

@@ -96,6 +96,7 @@ export const syncConflicts = pgTable(
 );
 
 export type OfflineConflictReason =
+  | "delivery_fee_mismatch"
   | "negative_stock_open_mode"
   | "allocation_exceeded"
   | "batch_shortfall"

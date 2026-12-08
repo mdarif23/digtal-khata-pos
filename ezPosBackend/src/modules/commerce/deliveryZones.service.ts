@@ -35,13 +35,20 @@ export function listCounterDeliveryZones(businessId: number) {
   return counterZones(businessId, db).orderBy(asc(zones.name), asc(zones.id));
 }
 
-export async function quoteCounterDeliveryFee(
+export async function findCounterDeliveryFee(
   tx: DbTransaction,
   businessId: number,
   zoneId: number,
   subtotal: number,
 ) {
   const [zone] = await counterZones(businessId, tx, zoneId).limit(1);
-  if (!zone) throw new BadRequestError("Choose an active delivery zone.");
-  return calculateDeliveryFee(zone, subtotal);
+  return zone ? calculateDeliveryFee(zone, subtotal) : null;
+}
+
+export async function quoteCounterDeliveryFee(
+  ...args: Parameters<typeof findCounterDeliveryFee>
+) {
+  const fee = await findCounterDeliveryFee(...args);
+  if (fee === null) throw new BadRequestError("Choose an active delivery zone.");
+  return fee;
 }

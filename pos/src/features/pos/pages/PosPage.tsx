@@ -284,9 +284,19 @@ function Pos() {
 
   async function onSubmit(data: CartSchemaType, verifiedCheckout = false) {
     if (cardCheckoutId || cardInProgress || new URLSearchParams(window.location.search).has("cardCheckout")) return;
-    if (data.delivery && (!navigator.onLine || totals.deliveryFee === undefined)) {
-      toast.add({ type: "error", title: t("payment:delivery.connectionRequired") });
-      return;
+    const offline = !navigator.onLine || !useOfflineStore.getState().online || totals.cachedDeliveryFee;
+    const offlineEligible = data.payments.every(
+      (payment) => payment.method === "cash" || payment.method === "due",
+    );
+    if (data.delivery) {
+      if (totals.deliveryFee === undefined) {
+        toast.add({ type: "error", title: t("payment:delivery.feeRequired") });
+        return;
+      }
+      if (offline && (verifiedCheckout || !offlineEligible)) {
+        toast.add({ type: "error", title: t("payment:delivery.offlineTenders") });
+        return;
+      }
     }
     // Claim the checkout key before anything else: every retry of THIS
     // checkout (double-click, network failure, resubmit) reuses it, so the
@@ -295,6 +305,7 @@ function Pos() {
     const cartState = useCartStore.getState();
     const rawPayload = {
       ...data,
+      ...(data.delivery && { delivery: { ...data.delivery, quotedFee: totals.deliveryFee } }),
       idempotencyKey,
       // Phase 6: mandatory approval reason when a line lands below its floor.
       belowMinimumReason: cartState.belowMinimumReason.trim() || undefined,
@@ -364,9 +375,6 @@ function Pos() {
     // Offline sales (Module 10): cash and due sales can be recorded without
     // connectivity — the payload (with its claimed idempotency key) goes to
     // the durable outbox and replays safely when the connection returns.
-    const offlineEligible = !payload.delivery && payload.payments.every(
-      (payment) => payment.method === "cash" || payment.method === "due",
-    );
     const recordOffline = async () => {
       const total = payload.payments.reduce(
         (sum, payment) => sum + Number(payment.amount ?? 0),
@@ -375,6 +383,7 @@ function Pos() {
       const clientSaleId = await useOfflineStore
         .getState()
         .recordOfflineSale({
+          opId: idempotencyKey,
           payload,
           summary: {
             total,
@@ -422,7 +431,7 @@ function Pos() {
       form.reset();
     };
 
-    if (!navigator.onLine && offlineEligible) {
+    if (offline && offlineEligible) {
       await recordOffline();
       return;
     }
@@ -493,11 +502,7 @@ function Pos() {
       // Connection dropped mid-checkout: cash/due sales fall back to the
       // outbox instead of losing the cart; everything else keeps the cart
       // (electronic payments genuinely need connectivity).
-      const isNetworkError =
-        Boolean(error) &&
-        typeof error === "object" &&
-        "response" in error &&
-        (error as { response?: unknown }).response === undefined;
+      const isNetworkError = isAxiosError(error) && !error.response;
       if (isNetworkError && offlineEligible) {
         await recordOffline();
         return;

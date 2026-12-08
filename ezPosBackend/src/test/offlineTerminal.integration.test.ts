@@ -319,6 +319,69 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
     assert.equal(Number(stock.rows[0].quantity), 2);
   });
 
+  it("preserves offline delivery fees and flags changed or unavailable zones once", async () => {
+    const variantId = await createProduct("Off Delivery", 60, 10, "none");
+    await dbClient.query("UPDATE products SET offline_policy = 'open' WHERE name = 'Off Delivery' AND business_id = $1", [businessId]);
+    const { rows: [zone] } = await dbClient.query(
+      `WITH storefront AS (
+        INSERT INTO storefronts (business_id, name, subdomain, theme_id)
+        VALUES ($1, 'Offline delivery store', $2, 'fashion-aura') RETURNING id
+      )
+      INSERT INTO storefront_delivery_zones (storefront_id, name, areas, rate, free_threshold)
+      SELECT id, 'Dhaka', '{Dhaka}', 40, 120 FROM storefront RETURNING id`,
+      [businessId, `offline-zone-${businessId}`],
+    );
+    const unchangedOp = (key: string, quotedFee: number, quantity: number) => ({
+      opId: key,
+      type: "sale.create",
+      payload: saleOpPayload(key, variantId, quantity, {
+        customerId,
+        payments: [{ method: "cash", amount: 20 }, { method: "due", amount: 60 * quantity + quotedFee - 20 }],
+        delivery: { zoneId: zone.id, quotedFee, name: "Offline Buyer", phone: "01700000001", address: "12/A Road, Dhaka" },
+      }),
+    });
+    const unchanged = unchangedOp(`delivery-free-${businessId}`, 0, 2);
+    const [free] = (await syncOps(terminalA, [unchanged])).results;
+    assert.equal(free.status, "applied", JSON.stringify(free));
+    assert.equal(free.conflictId, undefined);
+
+    await dbClient.query("UPDATE storefront_delivery_zones SET rate = 55 WHERE id = $1", [zone.id]);
+    const changed = unchangedOp(`delivery-changed-${businessId}`, 40, 1);
+    const staleOnline = await api("POST", "/api/sales", changed.payload.sale);
+    assert.equal(staleOnline.status, 409, JSON.stringify(staleOnline.json));
+    const [recorded] = (await syncOps(terminalA, [changed])).results;
+    assert.equal(recorded.status, "applied", JSON.stringify(recorded));
+    assert.ok(recorded.conflictId);
+    assert.match(recorded.conflictMessage, /৳40\.00.*৳55\.00/);
+    const sale = (await dbClient.query(
+      "SELECT channel, fulfillment_status, delivery_fee, final_total, due_amount FROM sales WHERE id = $1",
+      [recorded.saleId],
+    )).rows[0];
+    assert.equal(sale.channel, "offline");
+    assert.equal(sale.fulfillment_status, "confirmed");
+    assert.equal(Number(sale.delivery_fee), 40);
+    assert.equal(Number(sale.final_total), 100);
+    assert.equal(Number(sale.due_amount), 80);
+    const receipt = await api("GET", `/api/sales/${recorded.saleId}/receipt`);
+    assert.equal(receipt.json.deliveryFee, 40);
+
+    await dbClient.query("UPDATE storefront_delivery_zones SET is_active = false WHERE id = $1", [zone.id]);
+    const [replay, unavailable] = (await syncOps(terminalA, [changed, unchangedOp(`delivery-unavailable-${businessId}`, 55, 1)])).results;
+    assert.equal(replay.saleId, recorded.saleId);
+    assert.equal(replay.conflictId, recorded.conflictId);
+    assert.equal(replay.conflictMessage, recorded.conflictMessage);
+    assert.equal(unavailable.status, "applied", JSON.stringify(unavailable));
+    assert.match(unavailable.conflictMessage, /no longer available/);
+    const conflicts = await api("GET", "/api/offline/conflicts", undefined, { "X-Terminal-Id": String(terminalA) });
+    const feeConflicts = conflicts.json.data.filter(({ reason }: { reason: string }) => reason === "delivery_fee_mismatch");
+    assert.equal(feeConflicts.filter(({ opId }: { opId: string }) => opId === changed.opId).length, 1);
+    assert.deepEqual(feeConflicts.find(({ id }: { id: number }) => id === recorded.conflictId).payload,
+      { saleId: recorded.saleId, zoneId: zone.id, recordedFee: 40, currentFee: 55 });
+    assert.equal(feeConflicts.find(({ id }: { id: number }) => id === unavailable.conflictId).payload.currentFee, null);
+    const stock = await dbClient.query("SELECT quantity FROM inventory_stock WHERE variant_id = $1", [variantId]);
+    assert.equal(Number(stock.rows[0].quantity), 6, "replaying the same sale must not decrement stock twice");
+  });
+
   it("open mode: selling beyond stock applies with negative stock + conflict", async () => {
     // Stock is 2; terminal B has no allocation gate on 'open' products.
     const grantB = await api(

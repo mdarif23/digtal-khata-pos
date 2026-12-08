@@ -171,7 +171,8 @@ import { inventoryStock } from "../../db/schema/inventoryStock.js";
 import { pushRefundStatusAfterCommit } from "../../modules/integrations/integrations.service.js";
 import { inventoryMovements } from "../../db/schema/inventoryMovements.js";
 import type { DbTransaction } from "../purchases/purchase.types.js";
-import { quoteCounterDeliveryFee } from "../commerce/deliveryZones.service.js";
+import { findCounterDeliveryFee, quoteCounterDeliveryFee } from "../commerce/deliveryZones.service.js";
+import { syncConflicts } from "../../db/schema/offline.js";
 import { inventoryBatches } from "../../db/schema/inventoryBatches.js";
 import { serialNumbers } from "../../db/schema/serialNumbers.js";
 import {
@@ -1110,6 +1111,7 @@ export interface CreateSaleOptions {
    * allocation gates, not here.
    */
   allowNegativeStock?: boolean;
+  offlineOpId?: string;
   /**
    * Phase 6: the controller passes callerHasPermission(req,
    * 'pricing.below_minimum_override'). False (default) blocks sales whose
@@ -1179,7 +1181,7 @@ export async function createSale(
       );
       if (replay) {
         if (options.checkCardTotal) throw new ConflictError("This checkout already produced a sale.");
-        return replay;
+        return { ...replay, replayed: true as const };
       }
     }
 
@@ -1420,8 +1422,20 @@ export async function createSale(
     if (delivery && !delivery.zoneId && options.channel !== "offline" && !options.hostedCard) {
       throw new BadRequestError("Choose an active delivery zone.");
     }
-    const deliveryFee = options.hostedCard?.deliveryFee
-      ?? (delivery?.zoneId ? await quoteCounterDeliveryFee(tx, businessId, delivery.zoneId, totals.itemsBase) : 0);
+    const offlineQuotedFee = options.offlineOpId && delivery?.zoneId !== undefined
+      ? delivery.quotedFee
+      : undefined;
+    let currentDeliveryFee: number | null = options.hostedCard?.deliveryFee ?? 0;
+    if (delivery?.zoneId !== undefined && options.hostedCard?.deliveryFee === undefined) {
+      currentDeliveryFee = offlineQuotedFee === undefined
+        ? await quoteCounterDeliveryFee(tx, businessId, delivery.zoneId, totals.itemsBase)
+        : await findCounterDeliveryFee(tx, businessId, delivery.zoneId, totals.itemsBase);
+    }
+    if (offlineQuotedFee === undefined && !options.hostedCard && delivery?.quotedFee !== undefined
+      && delivery.quotedFee !== currentDeliveryFee) {
+      throw new ConflictError("The delivery fee changed. Review the new total before paying.");
+    }
+    const deliveryFee = offlineQuotedFee ?? currentDeliveryFee ?? 0;
     const lineTaxes = "perLine" in totals ? totals.perLine : null;
     // Self-describing snapshots: promotion names by id for price_adjustments.
     const promoNameById = new Map(
@@ -1672,7 +1686,7 @@ export async function createSale(
       if (!replay) {
         throw new ConflictError("Sale insert returned no row.");
       }
-      return replay;
+      return { ...replay, replayed: true as const };
     }
 
     const saleId = newSale.id;
@@ -1680,6 +1694,20 @@ export async function createSale(
       businessId, saleId, actorUserId: cashierUserId, eventType: "counter_delivery_created",
       newStatus: "confirmed", note: "Delivery recorded at counter checkout",
     });
+    if (options.offlineOpId && offlineQuotedFee !== undefined && offlineQuotedFee !== currentDeliveryFee) {
+      const recorded = `Offline sale ${invoiceNumber} recorded a delivery fee of ৳${offlineQuotedFee.toFixed(2)}.`;
+      await tx.insert(syncConflicts).values({
+        businessId,
+        terminalId,
+        opId: options.offlineOpId,
+        opType: "sale.create",
+        reason: "delivery_fee_mismatch",
+        message: currentDeliveryFee === null
+          ? `${recorded} The delivery zone is no longer available.`
+          : `${recorded} The current delivery fee is ৳${currentDeliveryFee.toFixed(2)}.`,
+        payload: { saleId, zoneId: delivery?.zoneId, recordedFee: offlineQuotedFee, currentFee: currentDeliveryFee },
+      });
+    }
 
     // P3 Phase 1 (F1): persist the named charges as first-class child rows —
     // receipt rendering, refund pro-rata context and audit all read them.
@@ -2422,6 +2450,7 @@ export async function createSale(
   });
 
   const receipt = await getSaleReceipt(businessId, result.sale.id);
+  if ("replayed" in result) return { ...result, receipt };
   // Real-time register updates (Module 11): other registers at this
   // location refresh their stock views. Signal only — they refetch through
   // the normal APIs and the backend re-validates everything.

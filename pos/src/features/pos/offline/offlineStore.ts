@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import axios, { getBoundTerminalId } from "../../../api/axios.js";
+import { isAxiosError } from "axios";
+import axios, { bootstrapSession, getBoundTerminalId } from "../../../api/axios.js";
 import { refreshStockAfterTransaction } from "../stores/useSalesStore.js";
 import {
   appendSyncLog,
@@ -29,6 +30,7 @@ import {
  */
 
 export interface OfflineSaleInput {
+  opId?: string;
   payload: unknown; // CreateSalePayload
   summary: OutboxEntry["summary"];
 }
@@ -66,16 +68,6 @@ let backoffTimer: ReturnType<typeof setTimeout> | null = null;
 // 401 recovery, permission refresh) — one loop per page load, ever.
 let watchersStarted = false;
 
-function isNetworkError(err: unknown): boolean {
-  return (
-    // axios: no response = network/DNS/offline
-    Boolean(err) &&
-    typeof err === "object" &&
-    "response" in err &&
-    (err as { response?: unknown }).response === undefined
-  );
-}
-
 function currentBackoff(): number {
   const value = backoffMs;
   backoffMs = Math.min(backoffMs * 2, 5 * 60_000);
@@ -107,6 +99,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
     // allocation-aware, conflict-recorded — never dropped for oversell.
     return get().recordOfflineOp({
       kind: "sale",
+      ...(input.opId && { opId: input.opId }),
       payload: input.payload,
       summary: input.summary,
     });
@@ -159,11 +152,16 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
   },
 
   syncNow: async () => {
-    if (get().syncing) return { synced: 0, failed: 0 };
+    if (get().syncing || !navigator.onLine) return { synced: 0, failed: 0 };
     set({ syncing: true });
     let synced = 0;
     let failed = 0;
     try {
+      const sessionReady = await bootstrapSession().then(() => true, () => false);
+      if (!sessionReady) {
+        set({ online: false, offlineMode: true });
+        return { synced, failed };
+      }
       const entries = (await listOutbox()).filter((e) => e.status === "pending");
       // Sequential replay preserves the order the sales were recorded in —
       // stock consumption on the server must match the register's history.
@@ -171,6 +169,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
         try {
           let invoiceNumber: string | null = null;
           let conflictId: number | undefined;
+          let conflictMessage: string | undefined;
           if (entry.offlineOrigin) {
             // Offline-originated op (Phase 3): allocation-aware application,
             // per-op results, conflicts recorded server-side for review.
@@ -183,6 +182,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
                   status: string;
                   saleId?: number;
                   conflictId?: number;
+                  conflictMessage?: string;
                   error?: string;
                 }[];
               };
@@ -209,6 +209,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
               throw error;
             }
             conflictId = result.conflictId;
+            conflictMessage = result.conflictMessage;
             void invoiceNumber;
           } else {
             const res = await axios.post<{
@@ -237,12 +238,12 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
               at: new Date().toISOString(),
               kind: "conflict",
               clientSaleId: entry.clientSaleId,
-              detail: "Applied, but flagged for manager review (stock/conflict).",
+              detail: conflictMessage ?? "Applied, but flagged for manager review.",
             });
           }
         } catch (err) {
           entry.attempts += 1;
-          if (isNetworkError(err)) {
+          if (isAxiosError(err) && !err.response) {
             // Network down again mid-sync — keep pending for the next round.
             entry.lastError = "Network unavailable during sync.";
             await putOutboxEntry(entry);
@@ -281,6 +282,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
       // Synced sales decremented server-side stock; the grid and the
       // sell-units cache won't reflect it until refreshed (best-effort).
       if (synced > 0) {
+        set({ online: true, offlineMode: false });
         void refreshStockAfterTransaction();
       }
     } finally {
@@ -388,16 +390,15 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
     window.addEventListener("online", () => {
       set({ online: true });
       backoffTimer !== null && clearTimeout(backoffTimer);
-      void get().syncNow();
-      void refreshGrants();
+      void get().syncNow().then(() => refreshGrants());
     });
     window.addEventListener("offline", () => set({ online: false, offlineMode: true }));
     if (get().online) void refreshGrants();
     const tick = () => {
-      if (get().online && get().pendingCount > 0 && !get().syncing) {
+      if (navigator.onLine && get().pendingCount > 0 && !get().syncing) {
         void get().syncNow();
       }
-      if (get().online) {
+      if (navigator.onLine) {
         backoffTimer = setTimeout(tick, currentBackoff());
       } else {
         backoffTimer = setTimeout(tick, 15_000);

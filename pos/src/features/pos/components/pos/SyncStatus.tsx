@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Cloud } from "lucide-react";
 import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
 import {
@@ -35,7 +36,11 @@ export function SyncStatusIndicator() {
         onClick={() => setOpen(true)}
         className="flex items-center gap-1"
         aria-label="Synchronization status"
+        title="Synchronization status"
       >
+        {!isOffline && !syncing && pendingCount === 0 && failedCount === 0 && (
+          <Cloud aria-hidden="true" className="size-4 text-muted-foreground" />
+        )}
         {isOffline && (
           <Badge variant="outline" className="border-amber-500 text-amber-600">
             ● Offline mode
@@ -269,6 +274,7 @@ interface ConflictRow {
 function ConflictSection() {
   const [conflicts, setConflicts] = useState<ConflictRow[] | null>(null);
   const [tick, setTick] = useState(0);
+  const lastSyncAt = useOfflineStore((s) => s.lastSyncAt);
 
   useEffect(() => {
     let cancelled = false;
@@ -283,7 +289,7 @@ function ConflictSection() {
     return () => {
       cancelled = true;
     };
-  }, [tick]);
+  }, [tick, lastSyncAt]);
 
   const openConflicts = (conflicts ?? []).filter((c) => c.status === "open");
   if (conflicts === null || openConflicts.length === 0) return null;
@@ -299,7 +305,9 @@ function ConflictSection() {
             key={conflict.id}
             className="rounded-md border border-amber-200 bg-white p-2 text-sm"
           >
-            <div className="font-medium">{conflict.reason}</div>
+            <div className="font-medium">
+              {conflict.reason === "delivery_fee_mismatch" ? "Delivery fee mismatch" : conflict.reason}
+            </div>
             <div className="text-slate-600">{conflict.message}</div>
             <div className="mt-1 flex gap-2">
               <Button

@@ -253,6 +253,7 @@ export interface OfflineOpResult {
   customerId?: number;
   sessionId?: number;
   conflictId?: number;
+  conflictMessage?: string;
   error?: string;
 }
 
@@ -466,6 +467,15 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
     throw new BadRequestError(`Invalid sale payload: ${JSON.stringify(parsed.error.flatten())}`);
   }
   const sale = parsed.data;
+  if (sale.delivery?.quotedFee !== undefined) {
+    if (sale.delivery.zoneId === undefined) {
+      throw new BadRequestError("A quoted delivery fee requires a delivery zone.");
+    }
+    if (sale.payments.some(({ method }) => method !== "cash" && method !== "due")) {
+      throw new BadRequestError("Offline delivery checkout supports cash and due payments.");
+    }
+    sale.idempotencyKey ??= op.opId;
+  }
 
   // A3-006/K3-001: the online path gates sale creation AND discounts /
   // price overrides on permissions — replay must not become a bypass.
@@ -527,7 +537,7 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
       ctx.userId,
       sale,
       ctx.terminalId,
-      { channel: "offline", allowNegativeStock: true },
+      { channel: "offline", allowNegativeStock: true, offlineOpId: op.opId },
     );
   } catch (err) {
     if (err instanceof ExpiredBatchError) {
@@ -547,6 +557,19 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
       };
     }
     throw err;
+  }
+
+  const [deliveryConflict] = sale.delivery?.quotedFee === undefined ? [] : await db
+    .select({ conflictId: syncConflicts.id, conflictMessage: syncConflicts.message })
+    .from(syncConflicts)
+    .where(and(
+      eq(syncConflicts.businessId, ctx.businessId),
+      eq(syncConflicts.reason, "delivery_fee_mismatch"),
+      sql`${syncConflicts.payload}->>'saleId' = ${String(result.sale.id)}`,
+    ))
+    .limit(1);
+  if ("replayed" in result) {
+    return { ...deliveryConflict, opId: op.opId, status: "applied", saleId: result.sale.id };
   }
 
   // Batch ledger gaps (batches could not cover the sale) — the sale stands,
@@ -629,16 +652,17 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
         opId: op.opId,
         status: "applied",
         saleId: result.sale.id,
-        conflictId,
+        conflictId: deliveryConflict?.conflictId ?? conflictId,
+        ...(deliveryConflict && { conflictMessage: deliveryConflict.conflictMessage }),
       };
     }
   }
-  if (shortfallConflictId !== undefined) {
+  if (deliveryConflict || shortfallConflictId !== undefined) {
     return {
       opId: op.opId,
       status: "applied",
       saleId: result.sale.id,
-      conflictId: shortfallConflictId,
+      ...(deliveryConflict ?? { conflictId: shortfallConflictId! }),
     };
   }
   return { opId: op.opId, status: "applied", saleId: result.sale.id };
