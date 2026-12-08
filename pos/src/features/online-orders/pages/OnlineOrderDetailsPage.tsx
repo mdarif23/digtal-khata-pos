@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { isAxiosError } from "axios";
 import { Link, useParams } from "react-router";
 import {
   AlertTriangle,
@@ -9,6 +10,8 @@ import {
 } from "lucide-react";
 import { toast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
@@ -43,6 +46,7 @@ import {
   useAssignableStaff,
   useCancelOrder,
   useConfirmOrder,
+  useConfirmPickup,
   useDeliverOrder,
   useDeliveryFailed,
   useMarkOrderPaid,
@@ -50,6 +54,7 @@ import {
   useOrderFulfillment,
   useOrderTimeline,
   useReadyToShip,
+  useReadyForPickup,
   useStartProcessing,
   useUnassignOrder,
 } from "../hooks/useOnlineOrders";
@@ -85,6 +90,8 @@ export function OnlineOrderDetailsPage() {
   const startProcessing = useStartProcessing();
   const cancelOrder = useCancelOrder();
   const readyToShip = useReadyToShip();
+  const readyPickup = useReadyForPickup();
+  const collectPickup = useConfirmPickup();
   const deliverOrder = useDeliverOrder();
   const markPaid = useMarkOrderPaid();
   const assignOrder = useAssignOrder();
@@ -96,6 +103,7 @@ export function OnlineOrderDetailsPage() {
   const [codOpen, setCodOpen] = useState(false);
   const [codMethod, setCodMethod] = useState<(typeof COD_METHODS)[number]>("cash");
   const [pickedAssignee, setPickedAssignee] = useState<string>("");
+  const [pickupCode, setPickupCode] = useState("");
 
   const canAssign = hasPermission("orders.assign");
   const staffQuery = useAssignableStaff(canAssign);
@@ -144,6 +152,8 @@ export function OnlineOrderDetailsPage() {
   const isCompleted = status === "completed";
   const isCancelled = status === "cancelled";
   const unpaid = order.paymentStatus !== "paid" && isCompleted;
+  const isPickup = Boolean(order.pickupExpiresAt);
+  const pickupHoldActive = order.pickupExpiresAt ? new Date(order.pickupExpiresAt).getTime() > Date.now() : false;
 
   const onAction = async (
     label: string,
@@ -157,7 +167,8 @@ export function OnlineOrderDetailsPage() {
         type: "error",
         title: `Could not ${label.toLowerCase()}`,
         description:
-          err instanceof Error ? err.message : "Unexpected error. Try again.",
+          (isAxiosError<{ message?: string }>(err) && err.response?.data?.message)
+          || (err instanceof Error ? err.message : "Unexpected error. Try again."),
       });
     }
   };
@@ -198,7 +209,7 @@ export function OnlineOrderDetailsPage() {
       {/* Workflow actions */}
       {!isCancelled ? (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-4 py-3">
-          {isPending && hasPermission("orders.confirm") ? (
+          {isPending && !isPickup && hasPermission("orders.confirm") ? (
             <Button
               type="button"
               disabled={confirmOrder.isPending}
@@ -210,6 +221,31 @@ export function OnlineOrderDetailsPage() {
             >
               Confirm order
             </Button>
+          ) : null}
+          {isPickup && isPending && fulfillment === "unfulfilled" && hasPermission("orders.ready_to_ship") ? (
+            <Button type="button" disabled={readyPickup.isPending || !pickupHoldActive}
+              onClick={() => void onAction("Order ready for pickup", () => readyPickup.mutateAsync(orderId))}>
+              Mark ready for pickup
+            </Button>
+          ) : null}
+          {isPickup && isPending && fulfillment === "ready_for_pickup" && hasPermission("orders.deliver") && hasPermission("orders.mark_paid") ? (
+            <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+              event.preventDefault();
+              if (!pickupHoldActive || collectPickup.isPending) return;
+              void onAction("Pickup confirmed", async () => {
+                await collectPickup.mutateAsync({ orderId, code: pickupCode.trim() });
+                setPickupCode("");
+              });
+            }}>
+              <div className="space-y-1">
+                <Label htmlFor="pickup-code">Customer pickup code</Label>
+                <Input id="pickup-code" value={pickupCode} onChange={(event) => setPickupCode(event.target.value.toUpperCase())}
+                  autoComplete="off" maxLength={12} pattern="[A-Fa-f0-9]{12}" required />
+              </div>
+              <Button type="submit" disabled={collectPickup.isPending || !pickupHoldActive || !/^[A-F0-9]{12}$/.test(pickupCode)}>
+                {Number(order.dueAmount) > 0 ? `Confirm pickup and collect ${formatCurrency(Number(order.dueAmount))} cash` : "Confirm pickup"}
+              </Button>
+            </form>
           ) : null}
           {isPending && hasPermission("orders.cancel") ? (
             <Button
@@ -326,7 +362,7 @@ export function OnlineOrderDetailsPage() {
 
       {/* Assignment (Flexible Operating Model Phase 3) — who owns this order's
        * fulfillment. Visible to everyone; controls require orders.assign. */}
-      {isCompleted && !isCancelled ? (
+      {isCompleted && !isCancelled && !isPickup ? (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3">
           <UserRound aria-hidden="true" className="size-4 text-muted-foreground" />
           <div className="min-w-0">
@@ -409,6 +445,8 @@ export function OnlineOrderDetailsPage() {
               />
               <DetailRow label="Order date" value={formatDateTime(order.createdAt)} />
               <DetailRow label="Location" value={order.locationName ?? "—"} />
+              {isPickup && <DetailRow label="Fulfillment method" value="Store pickup" />}
+              {isPickup && isPending && <DetailRow label={pickupHoldActive ? "Stock held until" : "Stock hold expired"} value={formatDateTime(order.pickupExpiresAt)} />}
               <DetailRow
                 label="Assignee"
                 value={order.assignedToName ?? <span className="italic text-muted-foreground">Unassigned</span>}
@@ -538,19 +576,19 @@ export function OnlineOrderDetailsPage() {
             </Table>
           </section>
 
-          <PackagingSection
+          {!isPickup && <PackagingSection
             orderId={orderId}
             fulfillmentStatus={fulfillment}
             snapshot={snapshot}
             canPack={hasPermission("orders.pack")}
-          />
+          />}
 
-          <ShippingSection
+          {!isPickup && <ShippingSection
             orderId={orderId}
             fulfillmentStatus={fulfillment}
             snapshot={snapshot}
             canShip={hasPermission("orders.ship")}
-          />
+          />}
         </div>
 
         {/* Right column: timeline */}

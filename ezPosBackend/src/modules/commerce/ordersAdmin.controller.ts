@@ -26,6 +26,9 @@ import {
 } from "../commerce/fulfillment.service.js";
 import { getOrderTimeline } from "../commerce/orderTimeline.service.js";
 import { getBusinessId } from "../../middleware/business.js";
+import { resolveRequestLocation } from "../../middleware/location.js";
+import { confirmPickup, markPickupReady } from "./pickup.service.js";
+import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
 
 const listSchema = z.object({
@@ -266,6 +269,7 @@ export async function cancelOrder(req: Request, res: Response) {
       getBusinessId(req),
       orderId,
       parsed.data.reason ?? null,
+      req.user?.id ?? null,
     );
     res.status(200).json({
       success: true,
@@ -273,6 +277,32 @@ export async function cancelOrder(req: Request, res: Response) {
     });
   } catch (err) {
     sendSafeError(res, err, "Unable to cancel the order right now.");
+  }
+}
+
+export async function readyForPickup(req: Request, res: Response) {
+  try {
+    const orderId = parseOrderId(req);
+    if (orderId === null) throw new BadRequestError("A valid order ID is required.");
+    const { locationId } = await resolveRequestLocation(req);
+    await markPickupReady(getBusinessId(req), orderId, locationId, req.user!.id);
+    res.json({ success: true, message: "Order marked ready for pickup." });
+  } catch (err) {
+    sendSafeError(res, err, "Unable to mark the order ready for pickup.");
+  }
+}
+
+export async function collectPickup(req: Request, res: Response) {
+  try {
+    const orderId = parseOrderId(req);
+    if (orderId === null) throw new BadRequestError("A valid order ID is required.");
+    const parsed = z.object({ code: z.string().trim().regex(/^[a-f\d]{12}$/i), cashReceived: z.literal(true) }).safeParse(req.body);
+    if (!parsed.success) throw new BadRequestError("Enter the pickup code and confirm cash collection.");
+    const { locationId } = await resolveRequestLocation(req);
+    await confirmPickup(getBusinessId(req), orderId, locationId, req.user!.id, parsed.data.code.toUpperCase());
+    res.json({ success: true, message: "Pickup confirmed." });
+  } catch (err) {
+    sendSafeError(res, err, "Unable to confirm the pickup.");
   }
 }
 

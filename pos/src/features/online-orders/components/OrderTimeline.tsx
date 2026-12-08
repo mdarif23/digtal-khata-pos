@@ -12,6 +12,8 @@ const EVENT_LABELS: Record<string, string> = {
   courier_assigned: "Courier assigned",
   shipped: "Order shipped",
   delivered: "Order delivered",
+  ready_for_pickup: "Order ready for pickup",
+  picked_up: "Pickup confirmed",
   payment_recorded: "Payment collected",
   cancelled: "Order cancelled",
   partially_returned: "Partially returned",

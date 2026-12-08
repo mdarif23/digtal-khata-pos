@@ -37,6 +37,8 @@ const fulfillmentOptions: FulfillmentState[] = [
   "ready_to_ship",
   "shipped",
   "delivered",
+  "ready_for_pickup",
+  "picked_up",
   "return_requested",
   "partially_returned",
   "returned",
@@ -116,7 +118,7 @@ export function OnlineOrdersPage() {
     <PageContainer>
       <PageHeader
         title="Online Orders"
-        description="Orders from WooCommerce and your storefronts — confirm, pack, ship and track payment collection."
+        description="Manage shipment and pickup orders from WooCommerce and your storefronts."
       />
 
       {/* KPI dashboard */}
@@ -131,10 +133,10 @@ export function OnlineOrdersPage() {
           title="In fulfillment"
           value={
             summary
-              ? String(summary.confirmed + summary.processing + summary.packed + summary.readyToShip)
+              ? String(summary.confirmed + summary.processing + summary.packed + summary.readyToShip + (summary.readyForPickup ?? 0))
               : "—"
           }
-          description={`${summary?.shipped ?? 0} shipped · ${summary?.delivered ?? 0} delivered`}
+          description={`${summary?.readyForPickup ?? 0} ready for pickup · ${summary?.delivered ?? 0} delivered · ${summary?.pickedUp ?? 0} picked up`}
           icon={<PackageCheck className="size-4 text-muted-foreground" />}
         />
         <SummaryCard

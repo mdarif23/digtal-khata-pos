@@ -1,4 +1,5 @@
 import {
+  check,
   foreignKey,
   index,
   integer,
@@ -131,6 +132,9 @@ export const sales = pgTable(
     fulfillmentStatus: fulfillmentStatusEnum("fulfillment_status")
       .default("unfulfilled")
       .notNull(),
+    pickupStorefrontId: integer("pickup_storefront_id"),
+    pickupExpiresAt: timestamp("pickup_expires_at", { withTimezone: true }),
+    pickupCode: varchar("pickup_code", { length: 12 }),
     // Owning outlet for this transaction. Nullable for legacy rows; the
     // application always sets it on new writes. Composite FK guarantees the
     // location belongs to the same business.
@@ -202,6 +206,10 @@ export const sales = pgTable(
       name: "sales_location_business_fkey",
     }),
     index("sales_business_location_idx").on(table.businessId, table.locationId),
+    index("sales_pickup_expiry_idx").on(table.pickupExpiresAt, table.id)
+      .where(sql`${table.pickupStorefrontId} IS NOT NULL AND ${table.status} = 'pending'`),
+    check("sales_pickup_shape_check", sql`(${table.pickupStorefrontId} IS NULL AND ${table.pickupExpiresAt} IS NULL AND ${table.pickupCode} IS NULL)
+      OR (${table.pickupStorefrontId} IS NOT NULL AND ${table.pickupExpiresAt} IS NOT NULL AND ${table.locationId} IS NOT NULL AND ${table.channel} = 'custom_storefront')`),
     index("sales_business_id_idx").on(table.businessId),
     // Group-profitability reports aggregate by the sale-time group snapshot.
     index("sales_customer_group_idx").on(table.customerGroupId),

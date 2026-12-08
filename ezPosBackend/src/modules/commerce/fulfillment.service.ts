@@ -63,11 +63,13 @@ async function getEditableSaleInTx(
       finalTotal: sales.finalTotal,
       customerId: sales.customerId,
       locationId: sales.locationId,
+      pickupStorefrontId: sales.pickupStorefrontId,
     })
     .from(sales)
     .where(and(eq(sales.id, orderId), eq(sales.businessId, businessId)))
     .for("update");
   if (!sale) throw new NotFoundError("Order not found.");
+  if (sale.pickupStorefrontId !== null) throw new ConflictError("Use the pickup workflow for this order.");
   if (sale.channel === "pos") {
     throw new BadRequestError(
       "POS sales are fulfilled at the counter; fulfillment tracking is for online orders.",

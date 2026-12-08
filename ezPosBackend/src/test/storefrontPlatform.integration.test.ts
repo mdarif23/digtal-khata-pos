@@ -1198,6 +1198,106 @@ describe("storefront platform integration", { skip: !runIntegration }, () => {
     assert.equal(closedCheckout.status, 400);
   });
 
+  it("holds storefront pickup stock, marks orders ready, and records collection once", async () => {
+    const owner = await createOwnerCtx("SFP Pickup Co");
+    const businessPath = `/api/businesses/${owner.businessId}`;
+    await setBusinessPlan(owner.businessId, { features: { hostedStorefront: true, multiLocation: true } });
+    assert.equal((await api(owner, "PATCH", `${businessPath}/mode`, { mode: "omnichannel" })).status, 200);
+    const created = await api(owner, "POST", `${businessPath}/storefronts`, {
+      name: "Pickup Shop", themeId: "cornerstone-general", subdomain: "sfp-pickup-shop",
+    });
+    assert.equal(created.status, 201);
+    const storefrontId = created.body.data.id as number;
+    const storefrontPath = `${businessPath}/storefronts/${storefrontId}`;
+    assert.equal((await api(owner, "POST", `${storefrontPath}/publish`)).status, 200);
+    const variantId = await seedVariantWithStock(owner.businessId, 5, 100);
+    const product = await pg!.query("SELECT product_id FROM product_variants WHERE id = $1", [variantId]);
+    assert.equal((await api(owner, "PUT", `${storefrontPath}/products/${product.rows[0]!.product_id}`, { published: true })).status, 200);
+    const activation = await api(owner, "POST", "/api/finance/activation", {
+      accounts: [{ name: "Pickup Drawer", type: "cash", openingBalance: 0 }], inventoryValue: 400,
+    });
+    assert.equal(activation.status, 201);
+    const storefront = async (action: string, body: object) => {
+      const response = await fetch(`${baseUrl}/api/internal/storefront/orders${action}`, {
+        method: "POST", headers: { "Content-Type": "application/json", "x-internal-token": internalToken },
+        body: JSON.stringify({ storefrontId, ...body }),
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    const customer = { name: "Pickup customer", phone: "01700000222" };
+    const cart = { storePickup: true, customer, lines: [{ variantId, quantity: 2 }], idempotencyKey: "test-pickup-first" };
+    assert.equal((await storefront("", cart)).status, 400);
+    assert.equal((await api(owner, "PATCH", storefrontPath, { storePickupEnabled: true })).status, 200);
+    assert.equal((await storefront("", { ...cart, paymentMethod: "sslcommerz" })).status, 400);
+    const order = await storefront("", cart);
+    assert.equal(order.status, 201, JSON.stringify(order.body));
+    assert.equal(order.body.data.total, 200);
+    assert.equal(order.body.data.status, "pending");
+    assert.equal(order.body.data.deliveryFee, 0);
+    const saleId = order.body.data.saleId as number;
+    const invoiceNumber = order.body.data.invoiceNumber as string;
+    const path = `${businessPath}/orders/${saleId}`;
+    const track = (phone = customer.phone) => storefront("/track", { invoiceNumber, phone });
+    const inventory = async () => (await pg!.query("SELECT quantity, reserved_quantity FROM inventory_stock WHERE variant_id = $1", [variantId])).rows[0];
+    assert.equal((await storefront("", cart)).body.data.saleId, saleId);
+    assert.equal((await storefront("", { ...cart, customer: { ...customer, phone: "01700000333" } })).status, 409);
+    assert.deepEqual(await inventory(), { quantity: 5, reserved_quantity: 2 });
+    await assert.rejects(pg!.query("UPDATE inventory_stock SET quantity = 1 WHERE variant_id = $1", [variantId]), { constraint: "inventory_stock_pickup_hold" });
+    assert.equal((await track()).body.data.pickup.code, null);
+    assert.equal((await api(owner, "POST", `${path}/confirm`)).status, 409);
+    assert.equal((await api(owner, "POST", `${path}/confirm-pickup`, { code: "AAAAAAAAAAAA", cashReceived: true })).status, 409);
+
+    const otherLocation = await api(owner, "POST", "/api/locations", { name: "Other pickup counter" });
+    assert.equal(otherLocation.status, 201);
+    const otherLocationId = (await pg!.query("SELECT id FROM locations WHERE business_id = $1 AND name = 'Other pickup counter'", [owner.businessId])).rows[0]!.id;
+    const wrongLocation = await fetch(`${baseUrl}${path}/ready-for-pickup`, {
+      method: "POST", headers: { Authorization: `Bearer ${owner.token}`, "X-Business-Id": String(owner.businessId), "X-Location-Id": String(otherLocationId) },
+    });
+    assert.equal(wrongLocation.status, 404);
+
+    assert.equal((await api(owner, "POST", `${path}/ready-for-pickup`)).status, 200);
+    const ready = await track();
+    assert.equal(ready.body.data.fulfillmentStatus, "ready_for_pickup");
+    const code = ready.body.data.pickup.code as string;
+    assert.match(code, /^[A-F0-9]{12}$/);
+    assert.equal((await track("01700000333")).status, 404);
+    assert.equal((await api(owner, "POST", `${path}/ready-for-pickup`)).status, 200);
+    assert.deepEqual((await track()).body.data.pickup, ready.body.data.pickup);
+    assert.equal((await api(owner, "GET", path)).body.data.pickupCode, undefined);
+    assert.equal((await api(owner, "POST", `${path}/confirm-pickup`, { code, cashReceived: false })).status, 400);
+    assert.equal((await api(owner, "POST", `${path}/confirm-pickup`, { code: code.replace(/^./, code[0] === "A" ? "B" : "A"), cashReceived: true })).status, 409);
+    const collect = () => api(owner, "POST", `${path}/confirm-pickup`, { code, cashReceived: true });
+    const collections = await Promise.all([collect(), collect()]);
+    for (const collection of collections) assert.equal(collection.status, 200, JSON.stringify(collection.body));
+    assert.deepEqual(await inventory(), { quantity: 3, reserved_quantity: 0 });
+    const collected = await track();
+    assert.equal(collected.body.data.fulfillmentStatus, "picked_up");
+    assert.equal(collected.body.data.paymentStatus, "paid");
+    assert.equal(collected.body.data.pickup.code, null);
+    assert.deepEqual((await pg!.query("SELECT payment_method, amount FROM sale_payments WHERE sale_id = $1", [saleId])).rows,
+      [{ payment_method: "cash", amount: "200.00" }]);
+    assert.equal((await pg!.query("SELECT 1 FROM journal_entries WHERE business_id = $1 AND source_type = 'sale' AND source_id = $2", [owner.businessId, saleId])).rowCount, 1);
+    const timeline = (await api(owner, "GET", `${path}/timeline`)).body.data as { eventType: string }[];
+    assert.deepEqual(timeline.map((event) => event.eventType), ["created", "ready_for_pickup", "payment_recorded", "picked_up"]);
+
+    const cancelled = await storefront("", { ...cart, idempotencyKey: "test-pickup-cancel" });
+    assert.equal(cancelled.status, 201);
+    assert.equal((await api(owner, "POST", `${businessPath}/orders/${cancelled.body.data.saleId}/cancel`)).status, 200);
+    assert.deepEqual(await inventory(), { quantity: 3, reserved_quantity: 0 });
+    const expiring = await storefront("", { ...cart, idempotencyKey: "test-pickup-expiry" });
+    assert.equal(expiring.status, 201);
+    const expiredId = expiring.body.data.saleId;
+    const expiredPath = `${businessPath}/orders/${expiredId}`;
+    assert.equal((await api(owner, "POST", `${expiredPath}/ready-for-pickup`)).status, 200);
+    const expiredCode = (await storefront("/track", { invoiceNumber: expiring.body.data.invoiceNumber, phone: customer.phone })).body.data.pickup.code;
+    await pg!.query("UPDATE sales SET pickup_expires_at = now() - interval '1 minute' WHERE id = $1", [expiredId]);
+    assert.equal((await api(owner, "POST", `${expiredPath}/confirm-pickup`, { code: expiredCode, cashReceived: true })).status, 409);
+    const { sweepExpiredPickups } = await import("../modules/commerce/pickup.service.js");
+    assert.ok(await sweepExpiredPickups(new Date()) >= 1);
+    assert.equal((await api(owner, "GET", expiredPath)).body.data.status, "cancelled");
+    assert.deepEqual(await inventory(), { quantity: 3, reserved_quantity: 0 });
+  });
+
   it("edge policy: suspension stops serving, primary-domain redirect info, ssl-reported flips status only for verified domains", async () => {
     const owner = await createOwnerCtx("SFP Edge Co");
     await setBusinessPlan(owner.businessId, {

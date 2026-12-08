@@ -48,6 +48,7 @@ export interface TenantConfig {
     estimatedDaysMax: number | null;
   }>;
   paymentMethods?: Array<{ method: "cod" | "sslcommerz"; label: string | null }>;
+  pickupLocation?: { name: string; address: string | null; city: string | null } | null;
 }
 
 export interface StorefrontProduct {

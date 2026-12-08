@@ -133,6 +133,14 @@ export async function readyToShipApi(orderId: number): Promise<void> {
   await postAction(orderId, "ready-to-ship");
 }
 
+export async function readyForPickupApi(orderId: number): Promise<void> {
+  await postAction(orderId, "ready-for-pickup");
+}
+
+export async function confirmPickupApi(orderId: number, code: string): Promise<void> {
+  await postAction(orderId, "confirm-pickup", { code, cashReceived: true });
+}
+
 export async function markOrderPaidApi(
   orderId: number,
   payload: MarkPaidInput,

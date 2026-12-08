@@ -9,6 +9,7 @@ import {
   assignOrderApi,
   cancelOrderApi,
   confirmOrderApi,
+  confirmPickupApi,
   deliverOrderApi,
   deliveryFailedApi,
   getOrderApi,
@@ -20,6 +21,7 @@ import {
   listOrdersApi,
   markOrderPaidApi,
   readyToShipApi,
+  readyForPickupApi,
   removePackageApi,
   shipOrderApi,
   startProcessingApi,
@@ -153,6 +155,14 @@ export function useCancelOrder() {
 
 export function useReadyToShip() {
   return useOrderMutation((orderId: number) => readyToShipApi(orderId));
+}
+
+export function useReadyForPickup() {
+  return useOrderMutation(readyForPickupApi);
+}
+
+export function useConfirmPickup() {
+  return useOrderMutation(({ orderId, code }: { orderId: number; code: string }) => confirmPickupApi(orderId, code));
 }
 
 export function useShipOrder() {

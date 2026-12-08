@@ -63,6 +63,7 @@ import { pushFulfillmentToWoocommerce } from "../integrations/integrations.servi
  */
 
 const DEFAULT_RESERVATION_MINUTES = 30;
+const PICKUP_RESERVATION_HOURS = 24;
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -91,6 +92,7 @@ export interface CreateOnlineOrderInput {
   idempotencyKey: string;
   /** Payment method recorded for the eventual payment ("cod", "online", …). */
   paymentMethod?: string | null;
+  pickupStorefrontId?: number;
   /**
    * Storefront delivery charge (stage 5) — computed SERVER-side by the
    * caller from the storefront's zones; included in final_total.
@@ -169,6 +171,13 @@ async function resolveLocationId(
   return defaultLocation.id;
 }
 
+export async function getDefaultPickupLocation(executor: Tx | typeof db, businessId: number) {
+  const [location] = await executor.select({ id: locations.id, name: locations.name, address: locations.address, city: locations.city })
+    .from(locations).where(and(eq(locations.businessId, businessId), eq(locations.isDefault, true),
+      eq(locations.locationType, "store"), eq(locations.status, "active"))).limit(1);
+  return location;
+}
+
 async function resolveCustomerId(
   tx: Tx,
   businessId: number,
@@ -237,7 +246,7 @@ async function findExistingOrder(
   integrationId: number | null,
   externalOrderId: string | null,
   idempotencyKey: string,
-): Promise<{ id: number; invoiceNumber: string; status: string; finalTotal: number | null } | null> {
+) {
   if (integrationId && externalOrderId) {
     const [row] = await tx
       .select({
@@ -245,6 +254,8 @@ async function findExistingOrder(
         invoiceNumber: sales.invoiceNumber,
         status: sales.status,
         finalTotal: sales.finalTotal,
+        pickupStorefrontId: sales.pickupStorefrontId,
+        shippingPhone: sales.shippingPhone,
       })
       .from(sales)
       .where(
@@ -265,6 +276,8 @@ async function findExistingOrder(
       invoiceNumber: sales.invoiceNumber,
       status: sales.status,
       finalTotal: sales.finalTotal,
+      pickupStorefrontId: sales.pickupStorefrontId,
+      shippingPhone: sales.shippingPhone,
     })
     .from(sales)
     .where(
@@ -275,6 +288,13 @@ async function findExistingOrder(
     )
     .limit(1);
   return byKey ?? null;
+}
+
+function assertPickupReplay(input: CreateOnlineOrderInput, existing: { pickupStorefrontId: number | null; shippingPhone: string | null }) {
+  if (existing.pickupStorefrontId !== (input.pickupStorefrontId ?? null) || (input.pickupStorefrontId
+    && normalizePhone(existing.shippingPhone) !== normalizePhone(input.shippingPhone))) {
+    throw new ConflictError("This checkout key is already in use. Start a new checkout.");
+  }
 }
 
 export async function createOnlineOrder(
@@ -293,6 +313,7 @@ export async function createOnlineOrder(
       input.idempotencyKey,
     );
     if (existing) {
+      assertPickupReplay(input, existing);
       return {
         saleId: existing.id,
         invoiceNumber: existing.invoiceNumber,
@@ -303,12 +324,13 @@ export async function createOnlineOrder(
       };
     }
 
-    const locationId = await resolveLocationId(
-      tx,
-      input.businessId,
-      input.integrationId,
-      input.locationId,
-    );
+    if (input.pickupStorefrontId && (input.channel !== "custom_storefront" || input.paymentMethod !== "cod")) {
+      throw new BadRequestError("Store pickup requires cash payment at collection.");
+    }
+    const pickupLocation = input.pickupStorefrontId ? await getDefaultPickupLocation(tx, input.businessId) : undefined;
+    if (input.pickupStorefrontId && !pickupLocation) throw new BadRequestError("Store pickup is unavailable at this storefront.");
+    const locationId = pickupLocation?.id ?? await resolveLocationId(tx, input.businessId, input.integrationId, input.locationId);
+    const pickupExpiresAt = pickupLocation ? new Date(Date.now() + PICKUP_RESERVATION_HOURS * 60 * 60 * 1000) : null;
 
     // Server-side prices and validation. Serial-tracked variants are
     // rejected — serial selection is a POS workflow (v1).
@@ -351,7 +373,7 @@ export async function createOnlineOrder(
       ),
     );
     const customerId = await resolveCustomerId(tx, input.businessId, input.customer);
-    const deliveryFee = roundMoney(input.deliveryFee ?? 0);
+    const deliveryFee = pickupLocation ? 0 : roundMoney(input.deliveryFee ?? 0);
 
     // One invoice-numbering regime for every channel: online orders used
     // to draw from the legacy GLOBAL sale_invoice_number_seq column default,
@@ -375,6 +397,8 @@ export async function createOnlineOrder(
         externalOrderId: input.externalOrderId ?? null,
         externalOrderNumber: input.externalOrderNumber ?? null,
         locationId,
+        pickupStorefrontId: input.pickupStorefrontId ?? null,
+        pickupExpiresAt,
         subtotal,
         discount: 0,
         vat: 0,
@@ -412,6 +436,8 @@ export async function createOnlineOrder(
           invoiceNumber: sales.invoiceNumber,
           status: sales.status,
           finalTotal: sales.finalTotal,
+          pickupStorefrontId: sales.pickupStorefrontId,
+          shippingPhone: sales.shippingPhone,
         })
         .from(sales)
         .where(
@@ -422,6 +448,7 @@ export async function createOnlineOrder(
         )
         .limit(1);
       if (!replay) throw new Error("Sale insert returned no row.");
+      assertPickupReplay(input, replay);
       return {
         saleId: replay.id,
         invoiceNumber: replay.invoiceNumber,
@@ -458,6 +485,7 @@ export async function createOnlineOrder(
       input.businessId,
       [...new Set(input.lines.map((line) => line.variantId))],
     );
+    if (pickupLocation && bomByVariant.size) throw new BadRequestError("Assemble-on-sale products are unavailable for store pickup.");
     if (bomByVariant.size > 0) {
       const componentIds = [
         ...new Set(
@@ -482,9 +510,12 @@ export async function createOnlineOrder(
         );
       }
     }
-    const reservableLines = input.lines.filter(
+    let reservableLines = input.lines.filter(
       (line) => !bomByVariant.has(line.variantId),
     );
+    if (pickupLocation) reservableLines = [...Map.groupBy(reservableLines, (line) => line.variantId)].map(([variantId, group]) => ({
+      variantId, quantity: group.reduce((sum, line) => sum + line.quantity, 0),
+    }));
     if (reservableLines.length > 0) {
       await createReservationsInTx(tx, {
         businessId: input.businessId,
@@ -492,8 +523,8 @@ export async function createOnlineOrder(
         integrationId: input.integrationId,
         saleId: sale.id,
         lines: reservableLines,
-        idempotencyKey: input.idempotencyKey,
-        expiresAt: new Date(
+        idempotencyKey: pickupLocation ? null : input.idempotencyKey,
+        expiresAt: pickupExpiresAt ?? new Date(
           Date.now() + DEFAULT_RESERVATION_MINUTES * 60 * 1000,
         ),
       });
@@ -514,6 +545,7 @@ export async function createOnlineOrder(
       metadata: {
         externalOrderId: input.externalOrderId ?? null,
         paymentMethod: input.paymentMethod ?? null,
+        ...(pickupLocation && { fulfillmentMethod: "pickup", locationId, pickupExpiresAt }),
       },
     });
 
@@ -569,7 +601,7 @@ export async function confirmOnlineOrderInTx(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
   businessId: number,
   saleId: number,
-  options: { paymentMode?: "prepaid" | "cod" | undefined } = {},
+  options: { paymentMode?: "prepaid" | "cod" | undefined; pickupActorUserId?: number | undefined } = {},
 ): Promise<OnlineOrderResult> {
   {
     const [sale] = await tx
@@ -579,11 +611,13 @@ export async function confirmOnlineOrderInTx(
         status: sales.status,
         finalTotal: sales.finalTotal,
         locationId: sales.locationId,
+        pickupStorefrontId: sales.pickupStorefrontId,
+        fulfillmentStatus: sales.fulfillmentStatus,
       })
       .from(sales)
       .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)))
       .for("update");
-    if (!sale) throw new Error("Order not found.");
+    if (!sale) throw new NotFoundError("Order not found.");
     if (sale.status === "completed") {
       return {
         saleId: sale.id,
@@ -598,6 +632,10 @@ export async function confirmOnlineOrderInTx(
       throw new Error(
         `Order ${sale.invoiceNumber} is ${sale.status} and cannot be confirmed.`,
       );
+    }
+    const collectingPickup = options.pickupActorUserId !== undefined;
+    if (sale.pickupStorefrontId !== null && (!collectingPickup || sale.fulfillmentStatus !== "ready_for_pickup")) {
+      throw new ConflictError("This order can only be completed through pickup confirmation.");
     }
 
     const items = await tx
@@ -619,6 +657,12 @@ export async function confirmOnlineOrderInTx(
       businessId,
       items.map((item) => item.variantId),
     );
+    if (collectingPickup) {
+      if (bomByVariant.size) throw new ConflictError("A pickup item now requires assembly. Cancel the order and place a new one.");
+      // Inventory decreases for this transaction may consume this order's
+      // hold. The database continues to protect every other pickup and card hold.
+      await tx.execute(sql`select set_config('ezpos.collected_pickup_id', ${String(saleId)}, true)`);
+    }
 
     for (const item of items) {
       if (bomByVariant.has(item.variantId)) {
@@ -732,10 +776,12 @@ export async function confirmOnlineOrderInTx(
             eq(inventoryStock.businessId, businessId),
             eq(inventoryStock.variantId, item.variantId),
             eq(inventoryStock.locationId, locationId),
+            ...(collectingPickup ? [gte(inventoryStock.quantity, item.quantity)] : []),
           ),
         )
         .returning({ id: inventoryStock.id });
       if (updated.length !== 1) {
+        if (collectingPickup) throw new ConflictError("Reserved items are no longer available for this pickup.");
         throw new Error(`Stock update failed for variant ${item.variantId}.`);
       }
       await tx.insert(inventoryMovements).values({
@@ -751,6 +797,7 @@ export async function confirmOnlineOrderInTx(
 
     // Physical quantity drop replaces the hold.
     await confirmReservationsForSaleInTx(tx, businessId, saleId);
+    if (collectingPickup) await tx.execute(sql`select set_config('ezpos.collected_pickup_id', '', true)`);
 
     // WB-01: derive the payment mode from the sale's payment rows when the
     // caller doesn't state it. A COD order has NO captured payments at
@@ -786,7 +833,8 @@ export async function confirmOnlineOrderInTx(
           : { paymentStatus: "paid" as const, dueAmount: 0 }),
         // Business checks passed and stock is consumed — the order is
         // CONFIRMED. Staff explicitly start processing (module two §6.3).
-        fulfillmentStatus: "confirmed",
+        fulfillmentStatus: collectingPickup ? "picked_up" : "confirmed",
+        ...(collectingPickup && { pickupCode: null, saleDate: new Date() }),
       })
       .where(eq(sales.id, saleId));
 
@@ -819,18 +867,19 @@ export async function confirmOnlineOrderInTx(
         gatewayFee:
           payment.gatewayFee == null ? null : Number(payment.gatewayFee),
       })),
-      actorUserId: null,
+      actorUserId: options.pickupActorUserId ?? null,
     });
 
     await recordOrderEventInTx(tx, {
       businessId,
       saleId,
-      eventType: "confirmed",
-      previousStatus: "pending",
-      newStatus: "confirmed",
+      eventType: collectingPickup ? "picked_up" : "confirmed",
+      previousStatus: collectingPickup ? "ready_for_pickup" : "pending",
+      newStatus: collectingPickup ? "picked_up" : "confirmed",
       actorType: "user",
+      actorUserId: options.pickupActorUserId ?? null,
     });
-    publishRealtime(businessId, null, { kind: "order.updated", saleId });
+    if (!collectingPickup) publishRealtime(businessId, null, { kind: "order.updated", saleId });
 
     const result = {
       saleId: sale.id,
@@ -846,7 +895,7 @@ export async function confirmOnlineOrderInTx(
     // removed internally). COD orders emit order.paid when their collection
     // lands (markOnlineOrderPaid → confirm prepaid, deliverOrder COD
     // collection below).
-    if (paymentMode === "prepaid") {
+    if (paymentMode === "prepaid" && (!collectingPickup || result.total > 0)) {
       await emitWebhookEventInTx(tx, businessId, "order.paid", {
         orderId: result.saleId,
         invoiceNumber: result.invoiceNumber,
@@ -862,39 +911,36 @@ export async function cancelOnlineOrder(
   businessId: number,
   saleId: number,
   reason?: string | null,
+  actorUserId?: number | null,
 ): Promise<void> {
-  return db.transaction(async (tx) => {
-    const [sale] = await tx
-      .select({ id: sales.id, status: sales.status })
-      .from(sales)
-      .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)))
-      .for("update");
-    if (!sale) throw new Error("Order not found.");
-    if (sale.status !== "pending") {
-      throw new Error(
-        `Order is ${sale.status}; only pending orders can be cancelled.`,
-      );
-    }
-    await releaseReservationsForSaleInTx(tx, businessId, saleId);
-    await tx
-      .update(sales)
-      .set({ status: "cancelled" })
-      .where(eq(sales.id, saleId));
-    await recordOrderEventInTx(tx, {
-      businessId,
-      saleId,
-      eventType: "cancelled",
-      previousStatus: "pending",
-      newStatus: "cancelled",
-      actorType: "user",
-      note: reason ?? null,
-    });
-    publishRealtime(businessId, null, { kind: "order.updated", saleId });
-    await emitWebhookEventInTx(tx, businessId, "order.cancelled", {
-      orderId: saleId,
-      reason: reason ?? null,
-    });
+  await db.transaction((tx) => cancelOnlineOrderInTx(tx, businessId, saleId, reason, { actorUserId }));
+  publishRealtime(businessId, null, { kind: "order.updated", saleId });
+}
+
+export async function cancelOnlineOrderInTx(
+  tx: Tx,
+  businessId: number,
+  saleId: number,
+  reason?: string | null,
+  actor: FulfillmentActor = {},
+): Promise<void> {
+  const [sale] = await tx
+    .select({ status: sales.status, fulfillmentStatus: sales.fulfillmentStatus, pickupStorefrontId: sales.pickupStorefrontId })
+    .from(sales)
+    .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)))
+    .for("update");
+  if (!sale) throw new NotFoundError("Order not found.");
+  const isPickup = sale.pickupStorefrontId !== null;
+  if (sale.status === "cancelled" && isPickup) return;
+  if (sale.status !== "pending") throw new ConflictError(`Order is ${sale.status}; only pending orders can be cancelled.`);
+  await releaseReservationsForSaleInTx(tx, businessId, saleId);
+  await tx.update(sales).set({ status: "cancelled", ...(isPickup && { pickupCode: null, fulfillmentStatus: "unfulfilled" as const }) })
+    .where(eq(sales.id, saleId));
+  await recordOrderEventInTx(tx, {
+    businessId, saleId, eventType: "cancelled", previousStatus: isPickup ? sale.fulfillmentStatus : "pending", newStatus: "cancelled",
+    actorType: actor.actorType ?? "user", actorUserId: actor.actorUserId ?? null, note: reason ?? null,
   });
+  await emitWebhookEventInTx(tx, businessId, "order.cancelled", { orderId: saleId, reason: reason ?? null });
 }
 
 
@@ -913,6 +959,7 @@ export interface UnifiedOrderRow {
   externalOrderNumber: string | null;
   customerName: string | null;
   locationName: string | null;
+  pickupExpiresAt: Date | null;
   createdAt: Date | null;
   itemsCount: number;
   /** Current fulfillment owner (migration 0088); null = unassigned. */
@@ -1011,6 +1058,7 @@ export async function listUnifiedOrders(
       externalOrderNumber: sales.externalOrderNumber,
       customerName: customers.name,
       locationName: locations.name,
+      pickupExpiresAt: sales.pickupExpiresAt,
       createdAt: sales.createdAt,
       itemsCount: sql<number>`(select coalesce(sum(${saleItems.quantity}), 0)::int from ${saleItems} where ${saleItems.saleId} = ${sales.id})`,
       assignedToUserId: sales.assignedToUserId,
@@ -1058,6 +1106,7 @@ export interface OrderDetail {
   customerPhone: string | null;
   customerEmail: string | null;
   locationName: string | null;
+  pickupExpiresAt: Date | null;
   /** Current fulfillment owner (migration 0088); null = unassigned. */
   assignedToUserId: number | null;
   assignedToName: string | null;
@@ -1108,6 +1157,7 @@ export async function getOrderDetail(
       customerPhone: customers.phone,
       customerEmail: customers.email,
       locationName: locations.name,
+      pickupExpiresAt: sales.pickupExpiresAt,
       assignedToUserId: sales.assignedToUserId,
       assignedToName: users.fullName,
       assignedAt: sales.assignedAt,
@@ -1199,7 +1249,9 @@ export type FulfillmentState =
   | "delivered"
   | "return_requested"
   | "partially_returned"
-  | "returned";
+  | "returned"
+  | "ready_for_pickup"
+  | "picked_up";
 
 export const FULFILLMENT_STATES: FulfillmentState[] = [
   "unfulfilled",
@@ -1212,6 +1264,8 @@ export const FULFILLMENT_STATES: FulfillmentState[] = [
   "return_requested",
   "partially_returned",
   "returned",
+  "ready_for_pickup",
+  "picked_up",
 ];
 
 /** Workflow states reachable through the public transition endpoint — return
@@ -1250,11 +1304,13 @@ export async function applyFulfillmentTransitionInTx(
       fulfillmentStatus: sales.fulfillmentStatus,
       channel: sales.channel,
       locationId: sales.locationId,
+      pickupStorefrontId: sales.pickupStorefrontId,
     })
     .from(sales)
     .where(and(eq(sales.id, orderId), eq(sales.businessId, businessId)))
     .for("update");
   if (!sale) throw new NotFoundError("Order not found.");
+  if (sale.pickupStorefrontId !== null) throw new ConflictError("Use the pickup workflow for this order.");
   if (sale.channel === "pos") {
     throw new BadRequestError(
       "POS sales are fulfilled at the counter; fulfillment tracking is for online orders.",
@@ -1408,6 +1464,8 @@ export interface OrdersSummary {
   processing: number;
   packed: number;
   readyToShip: number;
+  readyForPickup: number;
+  pickedUp: number;
   shipped: number;
   delivered: number;
   cancelled: number;
@@ -1446,11 +1504,13 @@ export async function getOrdersSummary(
   const [orderStats] = await db
     .select({
       total: sql<number>`count(*)::int`,
-      newOrders: sql<number>`count(*) filter (where ${sales.status} = 'pending')::int`,
+      newOrders: sql<number>`count(*) filter (where ${sales.status} = 'pending' and ${sales.fulfillmentStatus} <> 'ready_for_pickup')::int`,
       confirmed: sql<number>`count(*) filter (where ${sales.fulfillmentStatus} = 'confirmed' and ${sales.status} = 'completed')::int`,
       processing: sql<number>`count(*) filter (where ${sales.fulfillmentStatus} = 'processing' and ${sales.status} = 'completed')::int`,
       packed: sql<number>`count(*) filter (where ${sales.fulfillmentStatus} = 'packed' and ${sales.status} = 'completed')::int`,
       readyToShip: sql<number>`count(*) filter (where ${sales.fulfillmentStatus} = 'ready_to_ship' and ${sales.status} = 'completed')::int`,
+      readyForPickup: sql<number>`count(*) filter (where ${sales.fulfillmentStatus} = 'ready_for_pickup' and ${sales.status} = 'pending')::int`,
+      pickedUp: sql<number>`count(*) filter (where ${sales.fulfillmentStatus} = 'picked_up' and ${sales.status} = 'completed')::int`,
       shipped: sql<number>`count(*) filter (where ${sales.fulfillmentStatus} = 'shipped' and ${sales.status} = 'completed')::int`,
       delivered: sql<number>`count(*) filter (where ${sales.fulfillmentStatus} = 'delivered' and ${sales.status} = 'completed')::int`,
       cancelled: sql<number>`count(*) filter (where ${sales.status} = 'cancelled')::int`,
@@ -1461,7 +1521,7 @@ export async function getOrdersSummary(
       unassignedCount: sql<number>`count(*) filter (
         where ${sales.status} = 'completed'
           and ${sales.assignedToUserId} IS NULL
-          and ${sales.fulfillmentStatus} NOT IN ('delivered', 'returned', 'partially_returned')
+          and ${sales.fulfillmentStatus} NOT IN ('delivered', 'picked_up', 'returned', 'partially_returned')
       )::int`,
     })
     .from(sales)
@@ -1491,6 +1551,8 @@ export async function getOrdersSummary(
     processing: orderStats?.processing ?? 0,
     packed: orderStats?.packed ?? 0,
     readyToShip: orderStats?.readyToShip ?? 0,
+    readyForPickup: orderStats?.readyForPickup ?? 0,
+    pickedUp: orderStats?.pickedUp ?? 0,
     shipped: orderStats?.shipped ?? 0,
     delivered: orderStats?.delivered ?? 0,
     cancelled: orderStats?.cancelled ?? 0,

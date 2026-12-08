@@ -122,6 +122,7 @@ export function OnlineOrdersTable({
                 </TableCell>
                 <TableCell className="text-muted-foreground">
                   {CHANNEL_LABELS[order.channel] ?? order.channel}
+                  {order.pickupExpiresAt && <span className="block text-xs">Store pickup</span>}
                 </TableCell>
                 <TableCell className="text-center tabular-nums text-muted-foreground">
                   {order.itemsCount}

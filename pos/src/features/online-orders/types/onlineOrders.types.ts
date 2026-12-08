@@ -19,7 +19,9 @@ export type FulfillmentState =
   | "delivered"
   | "return_requested"
   | "partially_returned"
-  | "returned";
+  | "returned"
+  | "ready_for_pickup"
+  | "picked_up";
 
 export const CHANNEL_LABELS: Record<SalesChannel, string> = {
   pos: "In-store (POS)",
@@ -38,6 +40,8 @@ export const FULFILLMENT_LABELS: Record<FulfillmentState, string> = {
   return_requested: "Return Requested",
   partially_returned: "Partially Returned",
   returned: "Returned",
+  ready_for_pickup: "Ready for pickup",
+  picked_up: "Picked up",
 };
 
 export const PAYMENT_LABELS: Record<PaymentStatus, string> = {
@@ -57,6 +61,7 @@ export interface OnlineOrderRow {
   externalOrderNumber: string | null;
   customerName: string | null;
   locationName: string | null;
+  pickupExpiresAt?: string | null;
   createdAt: string | null;
   itemsCount: number;
   /** Current fulfillment owner (null = unassigned). */
@@ -92,6 +97,8 @@ export interface OrdersSummary {
   processing: number;
   packed: number;
   readyToShip: number;
+  readyForPickup?: number;
+  pickedUp?: number;
   shipped: number;
   delivered: number;
   cancelled: number;
@@ -137,6 +144,7 @@ export interface OrderDetail {
   customerPhone: string | null;
   customerEmail: string | null;
   locationName: string | null;
+  pickupExpiresAt: string | null;
   /** Current fulfillment owner (null = unassigned). */
   assignedToUserId: number | null;
   assignedToName: string | null;

@@ -1,4 +1,4 @@
-import { and, eq, lt, sql } from "drizzle-orm";
+import { and, eq, isNotNull, lt, notExists, sql } from "drizzle-orm";
 import { db } from "../db/schema/index.js";
 import { inventoryReservations } from "../db/schema/inventoryReservations.js";
 import { inventoryStock } from "../db/schema/inventoryStock.js";
@@ -7,6 +7,7 @@ import { salePaymentIntents } from "../db/schema/salePaymentIntents.js";
 import { recordOrderEventInTx } from "../modules/commerce/orderTimeline.service.js";
 import { publishRealtime } from "../modules/realtime/realtime.service.js";
 import { sweepExpiredCardHolds } from "../modules/sales/posCardStockHolds.js";
+import { sweepExpiredPickups } from "../modules/commerce/pickup.service.js";
 
 /**
  * Commerce sweeps (Phase 9.1): expire stale online-order reservations.
@@ -36,6 +37,8 @@ export async function sweepExpiredReservations(
         and(
           eq(inventoryReservations.status, "active"),
           lt(inventoryReservations.expiresAt, now),
+          notExists(tx.select({ id: sales.id }).from(sales)
+            .where(and(eq(sales.id, inventoryReservations.saleId), isNotNull(sales.pickupStorefrontId)))),
         ),
       )
       .for("update", { skipLocked: true });
@@ -104,6 +107,11 @@ export async function runCommerceSweeps(
     results.reservationsExpired = await sweepExpiredReservations(now);
   } catch (err) {
     console.error("Reservation expiry sweep failed:", err);
+  }
+  try {
+    await sweepExpiredPickups(now);
+  } catch (err) {
+    console.error("Pickup expiry sweep failed:", err);
   }
   try {
     await sweepExpiredCardHolds(now);

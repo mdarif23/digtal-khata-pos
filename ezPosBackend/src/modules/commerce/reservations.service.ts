@@ -4,6 +4,7 @@ import { channelInventoryAllocations } from "../../db/schema/channelInventoryAll
 import { integrations } from "../../db/schema/integrations.js";
 import { inventoryReservations } from "../../db/schema/inventoryReservations.js";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
+import { ConflictError } from "../../utils/handleError.js";
 import { cardHeldStockQuantity, totalReservedStockQuantity } from "../sales/posCardStockHolds.js";
 
 /**
@@ -107,7 +108,7 @@ export async function createReservationsInTx(
     }
     const stock = stockByVariant.get(line.variantId);
     if (!stock) {
-      throw new Error(
+      throw new ConflictError(
         `No stock record for variant ${line.variantId} at this location.`,
       );
     }
@@ -119,7 +120,7 @@ export async function createReservationsInTx(
         ? Math.min(allocation.allocatedQty, available)
         : available;
     if (onlineAvailable < line.quantity) {
-      throw new Error(
+      throw new ConflictError(
         `Insufficient online stock for variant ${line.variantId}: requested ${line.quantity}, available ${onlineAvailable}.`,
       );
     }

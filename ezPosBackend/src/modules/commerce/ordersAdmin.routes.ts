@@ -110,6 +110,8 @@ router.patch(
   ordersAdminController.patchShipment,
 );
 router.post(`${orderId}/deliver`, ...write, requirePermission("orders.deliver"), ordersAdminController.deliver);
+router.post(`${orderId}/ready-for-pickup`, ...write, requirePermission("orders.ready_to_ship"), ordersAdminController.readyForPickup);
+router.post(`${orderId}/confirm-pickup`, ...write, requirePermission("orders.deliver"), requirePermission("orders.mark_paid"), ordersAdminController.collectPickup);
 
 // Assignment (Flexible Operating Model Phase 3, migration 0088): the
 // assignee must be an active member; every change writes a timeline event.
