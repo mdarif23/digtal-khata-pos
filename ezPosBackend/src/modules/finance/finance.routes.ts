@@ -12,6 +12,7 @@ import * as payrollCtrl from "./finance.payroll.controller.js";
 import * as overviewCtrl from "./finance.overview.controller.js";
 import * as toolsCtrl from "./finance.tools.controller.js";
 import * as reportsCtrl from "./finance.reports.controller.js";
+import * as cardReview from "./cardCheckoutReview.controller.js";
 
 /**
  * Finance & Growth routes (Stage 3: ledger foundation). Business-scoped via
@@ -23,6 +24,10 @@ const router = Router();
 
 const read = [requireAuth, requireBusinessContext()] as const;
 const write = [...read, requireFullAccess] as const;
+const reconcile = requirePermission("finance.reconcile.manage");
+router.get("/api/finance/card-checkout-reviews", ...read, reconcile, cardReview.list);
+router.post("/api/finance/card-checkout-reviews/:checkoutId/retry", ...write, reconcile, cardReview.retry);
+router.post("/api/finance/card-checkout-reviews/:checkoutId/external-refund", ...write, reconcile, cardReview.recordRefund);
 
 // Status & activation
 router.get("/api/finance/status", ...read, requireAnyPermission(["finance.view", "finance.overview.view"]), ctrl.getStatus);

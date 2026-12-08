@@ -60,8 +60,6 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
 
   let token = "";
   let businessId = 0;
-  let otherToken = "";
-  let otherBusinessId = 0;
 
   async function api(
     token: string | null,
@@ -509,7 +507,7 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     assert.equal(ipnRes.status, 200); // answered, state unchanged
   });
 
-  it("creates one paid sale for a verified hosted card checkout after parallel callbacks", async (t) => {
+  it("holds stock for hosted card checkout and takes verified exceptions through finance review", async (t) => {
     const merchant = await registerAndCreateBusiness(uniqueEmail(), "Hosted Card Pilot");
     const sourceSale = await createDueSale(merchant.token, merchant.businessId, "Hosted card item", 100);
     const { pool } = await import("../db/schema/index.js");
@@ -538,26 +536,30 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
         transactionId = form.get("tran_id")!;
         return Response.json({ status: "SUCCESS", GatewayPageURL: "https://sandbox.sslcommerz.com/checkout" });
       }
+      if (url.pathname === "/validator/api/merchantTransIDvalidationAPI.php") {
+        return Response.json({ APIConnect: "DONE", element: [{ tran_id: transactionId, status: "CANCEL" }] });
+      }
       assert.equal(url.pathname, "/validator/api/validationserverAPI.php");
       const wrongTransaction = url.searchParams.get("val_id") === "wrong-transaction";
       return Response.json({
         status: "VALID", tran_id: wrongTransaction ? "some-other-transaction" : transactionId,
-        amount: "100.00", currency: "BDT", card_brand: "VISA", risk_level: "0", bank_tran_id: `BANK${transactionId}`,
+        amount: url.searchParams.get("val_id") === "wrong-amount" ? "101.00" : "100.00",
+        currency: "BDT", card_brand: "VISA", risk_level: "0", bank_tran_id: `BANK${transactionId}`,
       });
     });
 
     const key = randomUUID();
     const path = `${baseUrl}/api/sales/card-checkout`;
-    const start = (amount: number) => fetch(path, {
+    const start = (amount: number, checkoutId = key, quantity = 1) => fetch(path, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${merchant.token}`, "X-Business-Id": String(merchant.businessId),
         "Content-Type": "application/json", Origin: env.corsOrigins[0]!,
       },
       body: JSON.stringify({
-        idempotencyKey: key, saleDate: new Date().toISOString(), customerId: null,
+        idempotencyKey: checkoutId, saleDate: new Date().toISOString(), customerId: null,
         payments: [{ method: "card", amount }], discount: null, vatPercent: 0,
-        items: [{ variantId: variant.rows[0]!.variant_id, quantity: 1, unitPrice: 100, discount: null }],
+        items: [{ variantId: variant.rows[0]!.variant_id, quantity, unitPrice: 100, discount: null }],
       }),
     });
     const staleQuote = await start(99);
@@ -566,14 +568,27 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     assert.equal(attempt.status, 200, await attempt.clone().text());
     assert.equal((await attempt.json()).status, "pending");
     assert.equal((await start(100)).status, 200);
+    const holdCount = async (id: string) => (await pool.query(
+      "SELECT 1 FROM pos_card_stock_holds WHERE business_id = $1 AND checkout_id = $2",
+      [merchant.businessId, id],
+    )).rowCount;
+    assert.equal(await holdCount(key), 1);
+    assert.equal((await start(400, randomUUID(), 4)).status, 409);
+    const blockedCash = await api(merchant.token, merchant.businessId, "POST", "/api/sales", {
+      saleDate: new Date().toISOString(), customerId: null,
+      payments: [{ method: "cash", amount: 400, tendered: 400 }], discount: null, vatPercent: 0,
+      items: [{ variantId: variant.rows[0]!.variant_id, quantity: 4, unitPrice: 100, discount: null }],
+    });
+    assert.equal(blockedCash.status, 409);
+    assert.equal((await blockedCash.json()).code, "POS_CARD_STOCK_HELD");
     assert.equal(gatewayStarts, 1);
     const callback = (validationId: string) => fetch(`${path}/callback`, {
       method: "POST",
       body: new URLSearchParams({ tran_id: transactionId, val_id: validationId }),
     });
-    const findSales = () => pool.query<{ id: number }>(
+    const findSales = (checkoutId = key) => pool.query<{ id: number }>(
       "SELECT id FROM sales WHERE business_id = $1 AND idempotency_key = $2",
-      [merchant.businessId, key],
+      [merchant.businessId, checkoutId],
     );
     assert.equal((await callback("wrong-transaction")).status, 200);
     assert.equal((await findSales()).rows.length, 0);
@@ -599,5 +614,60 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     const recovered = await api(merchant.token, merchant.businessId, "POST", `/api/sales/card-checkout/${key}/status`);
     assert.equal(recovered.status, 200);
     assert.equal((await recovered.json()).status, "completed");
+    assert.equal(await holdCount(key), 0);
+
+    const expiredKey = randomUUID();
+    assert.equal((await start(100, expiredKey)).status, 200);
+    await pool.query("UPDATE pos_card_checkouts SET hold_expires_at = now() - interval '1 minute' WHERE business_id = $1 AND checkout_id = $2", [merchant.businessId, expiredKey]);
+    await pool.query("UPDATE pos_card_stock_holds SET expires_at = now() - interval '1 minute' WHERE business_id = $1 AND checkout_id = $2", [merchant.businessId, expiredKey]);
+    const { sweepExpiredCardHolds } = await import("../modules/sales/posCardStockHolds.js");
+    await sweepExpiredCardHolds(new Date());
+    assert.equal(await holdCount(expiredKey), 0);
+    assert.equal((await callback("verified")).status, 200);
+    assert.equal((await findSales(expiredKey)).rows.length, 0);
+
+    const reviewPath = "/api/finance/card-checkout-reviews";
+    const list = await api(merchant.token, merchant.businessId, "GET", reviewPath);
+    assert.equal(list.status, 200);
+    const review = (await list.json()).rows[0];
+    assert.equal(review.checkoutId, expiredKey);
+    assert.equal(review.reason, "hold_expired");
+    assert.equal(review.providerAmount, 100);
+    assert.equal("payload" in review, false);
+    const otherMerchant = await registerAndCreateBusiness(uniqueEmail(), "Other Card Merchant");
+    const foreign = await api(otherMerchant.token, otherMerchant.businessId, "POST", `${reviewPath}/${expiredKey}/retry`);
+    assert.equal(foreign.status, 404);
+    const retried = await api(merchant.token, merchant.businessId, "POST", `${reviewPath}/${expiredKey}/retry`);
+    assert.equal(retried.status, 200, await retried.clone().text());
+    assert.equal((await retried.json()).status, "completed");
+    assert.equal((await findSales(expiredKey)).rows.length, 1);
+    assert.equal(gatewayStarts, 2);
+
+    const cancelledKey = randomUUID();
+    assert.equal((await start(100, cancelledKey)).status, 200);
+    assert.equal(await holdCount(cancelledKey), 1);
+    const cancelIpn = await fetch(`${path}/callback`, {
+      method: "POST",
+      body: new URLSearchParams({ tran_id: transactionId, status: "CANCEL" }),
+    });
+    assert.equal(cancelIpn.status, 200);
+    assert.equal(await holdCount(cancelledKey), 0);
+    const cancelled = await api(merchant.token, merchant.businessId, "POST", `/api/sales/card-checkout/${cancelledKey}/status`);
+    assert.equal((await cancelled.json()).status, "cancelled");
+
+    const refundKey = randomUUID();
+    assert.equal((await start(100, refundKey)).status, 200);
+    assert.equal((await callback("wrong-amount")).status, 200);
+    assert.equal(await holdCount(refundKey), 0);
+    const refund = await api(merchant.token, merchant.businessId, "POST", `${reviewPath}/${refundKey}/external-refund`, {
+      reference: "EXTERNAL-REFUND-1", note: "Full refund confirmed in the merchant portal",
+    });
+    assert.equal(refund.status, 200);
+    assert.equal((await callback("verified")).status, 200);
+    assert.equal((await findSales(refundKey)).rows.length, 0);
+    const history = await api(merchant.token, merchant.businessId, "GET", `${reviewPath}?view=resolved`);
+    const historyRows = (await history.json()).rows;
+    assert.equal(historyRows.find((row: { checkoutId: string }) => row.checkoutId === refundKey)?.status, "refunded");
+    assert.equal(historyRows.find((row: { checkoutId: string }) => row.checkoutId === expiredKey)?.status, "completed");
   });
 });

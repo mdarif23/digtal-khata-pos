@@ -255,6 +255,7 @@ export const navigation: NavItem[] = [
       "finance.investment.view",
       "finance.withdrawal.view",
       "finance.assets.view",
+      "finance.reconcile.manage",
       "payroll.view",
       "loans.view",
     ],
@@ -271,6 +272,7 @@ export const navigation: NavItem[] = [
       { title: "Loans", url: "/finance/loans", permission: "loans.view" },
       { title: "Assets & Depreciation", url: "/finance/assets", permission: "finance.assets.view" },
       { title: "Journal & Periods", url: "/finance/journal", permission: "finance.journal.view" },
+      { title: "Card Payment Review", url: "/finance/card-checkout-reviews", permission: "finance.reconcile.manage" },
     ],
   },
   {

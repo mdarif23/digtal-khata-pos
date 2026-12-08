@@ -5,8 +5,10 @@ import type { SaleReceiptData } from "./types/receipt.types.js";
 export interface CardCheckout {
   checkoutId: string;
   transactionId: string;
-  status: "pending" | "failed" | "cancelled" | "review" | "completed";
+  status: "pending" | "failed" | "cancelled" | "review" | "completed" | "refunded";
   gatewayUrl: string | null;
+  holdExpired: boolean;
+  holdExpiresAt: string | null;
   receipt: SaleReceiptData | null;
 }
 

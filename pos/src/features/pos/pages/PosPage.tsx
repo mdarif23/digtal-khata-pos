@@ -239,10 +239,14 @@ function Pos() {
     }
   }, [clearCardCheckout, form, resetCart, setShowCustomerInfo]);
 
-  const checkCardPayment = useCallback(async (id: string) => {
+  const checkCardPayment = useCallback(async (id: string, resume = false) => {
     setCardInProgress(true);
     try {
-      showCardResult(await refreshCardCheckout(id));
+      const result = await refreshCardCheckout(id);
+      showCardResult(result);
+      if (resume && result.status === "pending" && result.gatewayUrl) {
+        window.location.assign(result.gatewayUrl);
+      }
     } catch (error) {
       if (isAxiosError(error) && error.response?.status === 404) {
         clearCardCheckout();
@@ -571,11 +575,15 @@ function Pos() {
               {cardCheckoutId && (
                 <div role="status" className="space-y-2 rounded-md border bg-background p-3 text-sm">
                   <p>
-                    {cardError || (cardCheckout?.status === "review"
+                    {cardError || (cardCheckout?.status === "refunded"
+                      ? t("payment:cardRefundRecorded", { defaultValue: "Finance recorded a completed refund for this card payment." })
+                      : cardCheckout?.status === "review"
                       ? t("payment:cardReview", { defaultValue: "SSLCommerz reported a payment that needs review. Do not charge again." })
                       : cardCheckout?.status === "failed" || cardCheckout?.status === "cancelled"
                         ? t("payment:cardStopped", { defaultValue: "The card payment did not complete." })
-                        : t("payment:cardPending", { defaultValue: "Waiting for SSLCommerz to verify the card payment." }))}
+                        : cardCheckout?.holdExpired
+                          ? t("payment:cardHoldExpired", { defaultValue: "The stock hold expired. Check the existing payment before charging again." })
+                          : t("payment:cardPending", { defaultValue: "Waiting for SSLCommerz to verify the card payment." }))}
                   </p>
                   {cardCheckout && <p className="font-mono text-xs">{cardCheckout.transactionId}</p>}
                   <div className="flex flex-wrap gap-2">
@@ -584,13 +592,12 @@ function Pos() {
                       {t("payment:checkCardStatus", { defaultValue: "Check payment status" })}
                     </Button>
                     {cardCheckout?.status === "pending" && cardCheckout.gatewayUrl && (
-                      <Button type="button" size="sm" onClick={() => {
-                        if (cardCheckout.gatewayUrl) window.location.assign(cardCheckout.gatewayUrl);
-                      }}>
+                      <Button type="button" size="sm" disabled={cardInProgress}
+                        onClick={() => void checkCardPayment(cardCheckoutId, true)}>
                         {t("payment:resumeCard", { defaultValue: "Resume card payment" })}
                       </Button>
                     )}
-                    {(cardCheckout?.status === "failed" || cardCheckout?.status === "cancelled") && (
+                    {(cardCheckout?.status === "failed" || cardCheckout?.status === "cancelled" || cardCheckout?.status === "refunded") && (
                       <Button type="button" size="sm" disabled={cardInProgress} onClick={() => {
                         useCartStore.getState().clearCheckoutIdempotency();
                         clearCardCheckout();

@@ -68,7 +68,7 @@ export async function refresh(req: Request, res: Response) {
 
 export async function callback(req: Request, res: Response) {
   const browserReturn = typeof req.query.tran === "string" ? req.query.tran : null;
-  const body = req.body as { tran_id?: unknown; val_id?: unknown } | undefined;
+  const body = req.body as { tran_id?: unknown; val_id?: unknown; status?: unknown } | undefined;
   const transactionId = browserReturn ?? body?.tran_id;
   if (typeof transactionId !== "string" || !/^POS[a-f0-9]{24}$/.test(transactionId)) {
     return res.sendStatus(400);
@@ -77,8 +77,10 @@ export async function callback(req: Request, res: Response) {
   if (!stored) return res.sendStatus(404);
   const validationId = typeof body?.val_id === "string" && body.val_id.length <= 200
     && body.tran_id === transactionId ? body.val_id : undefined;
+  const reportedUnpaid = body?.tran_id === transactionId
+    && (body.status === "FAILED" || body.status === "CANCEL" || body.status === "CANCELLED");
   let unavailable = false;
-  if (validationId) {
+  if (validationId || reportedUnpaid) {
     try {
       await checkout.reconcileCardCheckout(stored, validationId);
     } catch {

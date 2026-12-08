@@ -3,6 +3,7 @@ import { db, pool } from "../../db/schema/index.js";
 import { posSettings } from "../../db/schema/posSettings.js";
 import { offlineAllocations, syncConflicts } from "../../db/schema/offline.js";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
+import { totalReservedStockQuantity } from "../sales/posCardStockHolds.js";
 import { products } from "../../db/schema/products.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { customers } from "../../db/schema/customers.js";
@@ -166,7 +167,7 @@ export async function grantAllocations(
       trackingType: products.trackingType,
       policy: products.offlinePolicy,
       quantity: inventoryStock.quantity,
-      reservedQuantity: inventoryStock.reservedQuantity,
+      reservedQuantity: totalReservedStockQuantity,
       othersAllowance: sql<number>`COALESCE((
         SELECT SUM(oa.allocated_qty) FROM offline_allocations oa
         WHERE oa.business_id = ${businessId}

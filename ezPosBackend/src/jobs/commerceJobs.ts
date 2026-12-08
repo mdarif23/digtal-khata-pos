@@ -6,6 +6,7 @@ import { sales } from "../db/schema/sales.js";
 import { salePaymentIntents } from "../db/schema/salePaymentIntents.js";
 import { recordOrderEventInTx } from "../modules/commerce/orderTimeline.service.js";
 import { publishRealtime } from "../modules/realtime/realtime.service.js";
+import { sweepExpiredCardHolds } from "../modules/sales/posCardStockHolds.js";
 
 /**
  * Commerce sweeps (Phase 9.1): expire stale online-order reservations.
@@ -103,6 +104,11 @@ export async function runCommerceSweeps(
     results.reservationsExpired = await sweepExpiredReservations(now);
   } catch (err) {
     console.error("Reservation expiry sweep failed:", err);
+  }
+  try {
+    await sweepExpiredCardHolds(now);
+  } catch (err) {
+    console.error("Card stock hold cleanup failed:", err);
   }
   try {
     const { expireHeldSales } = await import(

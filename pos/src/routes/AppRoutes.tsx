@@ -194,6 +194,7 @@ const AssetsPage = lazy(() =>
 const JournalPage = lazy(() =>
   import("@/features/finance/pages/JournalPage").then((m2) => ({ default: m2.JournalPage })),
 );
+const CardCheckoutReviewPage = lazy(() => import("@/features/finance/pages/CardCheckoutReviewPage"));
 const WarrantyOverviewPage = lazy(() =>
   import("@/features/warranty/pages/WarrantyOverviewPage").then((m2) => ({ default: m2.WarrantyOverviewPage })),
 );
@@ -467,6 +468,14 @@ const routes = [
         element: (
           <RequirePermission permission="finance.assets.view">
             <AssetsPage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/finance/card-checkout-reviews",
+        element: (
+          <RequirePermission permission="finance.reconcile.manage">
+            <CardCheckoutReviewPage />
           </RequirePermission>
         ),
       },

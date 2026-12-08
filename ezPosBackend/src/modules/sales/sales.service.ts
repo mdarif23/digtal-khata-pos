@@ -66,6 +66,7 @@ import { recordAuditInTx, recordAudit } from "../../services/audit.js";
 import { recordOrderEventInTx } from "../commerce/orderTimeline.service.js";
 import { salePaymentIntents } from "../../db/schema/salePaymentIntents.js";
 import { posCardCheckouts } from "../../db/schema/posCardCheckouts.js";
+import { releaseCardStockInTx } from "./posCardStockHolds.js";
 import { receiptShareTokens } from "../../db/schema/receiptShare.js";
 import { resolveIntentProvider } from "../../services/payments/saleProviders.js";
 import {
@@ -1113,8 +1114,9 @@ export interface CreateSaleOptions {
     amount: number;
     bankReference: string;
     transactionId: string;
+    reviewActorId?: number;
   };
-  checkCardTotal?: (total: number) => never;
+  checkCardTotal?: (total: number, stockDemand: ReadonlyMap<number, number>) => never;
 }
 
 export async function createSale(
@@ -1171,7 +1173,11 @@ export async function createSale(
     }
 
     if (options.hostedCard) {
-      const [checkout] = await tx.select({ reference: posCardCheckouts.providerReference })
+      const [checkout] = await tx.select({
+        reference: posCardCheckouts.providerReference,
+        expired: sql<boolean>`coalesce(${posCardCheckouts.holdExpiresAt} <= clock_timestamp(), false)`,
+        reviewReason: posCardCheckouts.reviewReason,
+      })
         .from(posCardCheckouts)
         .where(and(
           eq(posCardCheckouts.businessId, businessId),
@@ -1182,15 +1188,27 @@ export async function createSale(
       if (checkout?.reference !== options.hostedCard.bankReference) {
         throw new ConflictError("The verified card checkout is no longer available.");
       }
+      if (!options.hostedCard.reviewActorId && (checkout.expired || checkout.reviewReason)) {
+        throw new ConflictError("The payment needs finance review.", "POS_CARD_HOLD_EXPIRED");
+      }
+      // The sale consumes its own hold in the same transaction that deducts
+      // stock. A failed sale rolls the release back with the stock changes.
+      await releaseCardStockInTx(tx, businessId, options.hostedCard.checkoutId);
     } else if (idempotencyKey && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(idempotencyKey)) {
       const [activeCard] = await tx.select({ id: posCardCheckouts.checkoutId })
         .from(posCardCheckouts)
         .where(and(
           eq(posCardCheckouts.businessId, businessId),
           eq(posCardCheckouts.checkoutId, idempotencyKey),
-          inArray(posCardCheckouts.status, ["pending", "review", "completed"]),
+          inArray(posCardCheckouts.status, ["pending", "review", "completed", "refunded"]),
         ));
       if (activeCard) throw new ConflictError("Check the existing card payment before charging this cart again.");
+    }
+
+    if (options.allowNegativeStock) {
+      // The offline sale already happened physically. Replay it truthfully
+      // and let a conflicting hosted capture go through finance review.
+      await tx.execute(sql`select set_config('ezpos.offline_sale_replay', 'on', true)`);
     }
 
     // 1. Validate customer (same business only).
@@ -1513,9 +1531,25 @@ export async function createSale(
         chargesTotal,
     );
     if (options.hostedCard && options.hostedCard.amount !== finalTotalWithCoupon) {
-      throw new ConflictError("The cart total changed after the card payment.");
+      throw new ConflictError("The cart total changed after the card payment.", "POS_CARD_TOTAL_CHANGED");
     }
-    options.checkCardTotal?.(finalTotalWithCoupon);
+    if (options.checkCardTotal) {
+      const demand = new Map<number, number>();
+      const addDemand = (variantId: number, quantity: number) => {
+        if (quantity > 0) demand.set(variantId, (demand.get(variantId) ?? 0) + quantity);
+      };
+      for (const item of trustedItems) {
+        const components = bomByVariant.get(item.variantId);
+        if (!components) {
+          addDemand(item.variantId, item.quantity);
+          continue;
+        }
+        for (const component of components) {
+          addDemand(component.componentVariantId, roundMoney(item.quantity * component.quantity * (1 + component.wastePercent / 100)));
+        }
+      }
+      options.checkCardTotal(finalTotalWithCoupon, demand);
+    }
 
     // Header discount keeps its conflated meaning (line + manual cart) and
     // now also carries the automatic group + promotion layers; per-line
@@ -2080,15 +2114,18 @@ export async function createSale(
             capturedSalePaymentId: payment.id,
           });
           await tx.update(posCardCheckouts)
-            .set({ saleId, status: "completed", gatewayUrl: null })
+            .set({
+              saleId, status: "completed", gatewayUrl: null,
+              ...(card.reviewActorId ? { reviewedBy: card.reviewActorId, reviewedAt: new Date() } : {}),
+            })
             .where(and(
               eq(posCardCheckouts.businessId, businessId),
               eq(posCardCheckouts.checkoutId, card.checkoutId),
             ));
           await recordAuditInTx(tx, {
             businessId,
-            actorUserId: cashierUserId,
-            action: "sale.card_checkout_completed",
+            actorUserId: card.reviewActorId ?? cashierUserId,
+            action: card.reviewActorId ? "sale.card_checkout_review_completed" : "sale.card_checkout_completed",
             entityType: "sale",
             entityId: saleId,
             metadata: { checkoutId: card.checkoutId, transactionId: card.transactionId, amount: card.amount },

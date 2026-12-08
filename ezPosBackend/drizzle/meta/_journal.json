@@ -734,6 +734,13 @@
 			"when": 1796704775245,
 			"tag": "0104_pos_card_checkouts",
 			"breakpoints": true
+		},
+		{
+			"idx": 105,
+			"version": "7",
+			"when": 1796705408000,
+			"tag": "0105_pos_card_stock_holds_and_review",
+			"breakpoints": true
 		}
 	]
 }

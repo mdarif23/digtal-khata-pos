@@ -1,18 +1,21 @@
 import { randomBytes } from "node:crypto";
-import { and, eq, inArray, isNull, lt } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, type SQL } from "drizzle-orm";
 import { env } from "../../config/env.js";
 import { customers } from "../../db/schema/customers.js";
 import { db } from "../../db/schema/index.js";
 import { posCardCheckouts } from "../../db/schema/posCardCheckouts.js";
 import { resolveIntentProvider } from "../../services/payments/saleProviders.js";
 import { BadRequestError, ConflictError, NotFoundError } from "../../utils/handleError.js";
+import { isCardStockHoldConflict } from "../../utils/safeError.js";
+import { releaseCardStockInTx, reserveCardStockInTx } from "./posCardStockHolds.js";
 import { createSale, getSaleReceipt } from "./sales.service.js";
 import { createSalePayloadSchema, type CreateSalePayload } from "./schemas/sales.schema.js";
 
 type Checkout = typeof posCardCheckouts.$inferSelect;
 export const cardCallbackPath = "/api/sales/card-checkout/callback";
+const CARD_HOLD_MS = 15 * 60_000;
 
-function checkoutScope(businessId: number, checkoutId: string) {
+export function checkoutScope(businessId: number, checkoutId: string) {
   return and(eq(posCardCheckouts.businessId, businessId), eq(posCardCheckouts.checkoutId, checkoutId));
 }
 
@@ -26,11 +29,14 @@ export async function getCardCheckout(businessId: number, locationId: number, ch
 }
 
 export async function cardCheckoutView(checkout: Checkout) {
+  const holdExpired = checkout.holdExpiresAt !== null && checkout.holdExpiresAt.getTime() <= Date.now();
   return {
     checkoutId: checkout.checkoutId,
     status: checkout.status,
     transactionId: checkout.transactionId,
-    gatewayUrl: checkout.status === "pending" ? checkout.gatewayUrl : null,
+    gatewayUrl: checkout.status === "pending" && !holdExpired ? checkout.gatewayUrl : null,
+    holdExpiresAt: checkout.holdExpiresAt,
+    holdExpired,
     receipt: checkout.saleId ? await getSaleReceipt(checkout.businessId, checkout.saleId) : null,
   };
 }
@@ -58,12 +64,14 @@ export async function startCardCheckout(input: {
   // Reuse the sale engine's pricing and pre-insert checks. The sentinel rolls
   // back any in-transaction changes, including a consumed manager approval.
   let amount = 0;
+  let demand: ReadonlyMap<number, number> = new Map();
   const stopAfterPricing = new Error("Card checkout preflight complete.");
   try {
     await createSale(businessId, locationId, cashierId, payload, terminalId, {
       allowBelowMinimum,
-      checkCardTotal: (total) => {
+      checkCardTotal: (total, stockDemand) => {
         amount = total;
+        demand = stockDemand;
         throw stopAfterPricing;
       },
     });
@@ -76,10 +84,16 @@ export async function startCardCheckout(input: {
   }
 
   const transactionId = `POS${randomBytes(12).toString("hex")}`;
-  const [checkout] = await db.insert(posCardCheckouts).values({
-    businessId, locationId, cashierId, terminalId, checkoutId, transactionId, payload, origin, amount,
-    allowBelowMinimum: allowBelowMinimum ? 1 : 0,
-  }).onConflictDoNothing({ target: [posCardCheckouts.businessId, posCardCheckouts.checkoutId] }).returning();
+  const checkout = await db.transaction(async (tx) => {
+    const expiresAt = new Date(Date.now() + CARD_HOLD_MS);
+    const [created] = await tx.insert(posCardCheckouts).values({
+      businessId, locationId, cashierId, terminalId, checkoutId, transactionId, payload, origin, amount,
+      allowBelowMinimum: allowBelowMinimum ? 1 : 0, holdExpiresAt: expiresAt,
+    }).onConflictDoNothing({ target: [posCardCheckouts.businessId, posCardCheckouts.checkoutId] }).returning();
+    if (!created) return null;
+    await reserveCardStockInTx(tx, { businessId, locationId, checkoutId, expiresAt, demand });
+    return created;
+  });
   // Only the request that inserted the row can start a provider session.
   if (!checkout) return getCardCheckout(businessId, locationId, checkoutId);
 
@@ -112,8 +126,7 @@ export async function startCardCheckout(input: {
       .where(and(scope, eq(posCardCheckouts.status, "pending")));
   } catch {
     // No usable payment URL was returned to the register for this attempt.
-    await db.update(posCardCheckouts).set({ status: "failed" })
-      .where(and(scope, eq(posCardCheckouts.status, "pending"), isNull(posCardCheckouts.gatewayUrl)));
+    await closeUnpaidCheckout(checkout, "failed", isNull(posCardCheckouts.gatewayUrl));
   }
   return getCardCheckout(businessId, locationId, checkoutId);
 }
@@ -125,7 +138,7 @@ export async function findCardCheckoutByTransaction(transactionId: string) {
 }
 
 export async function reconcileCardCheckout(checkout: Checkout, validationId?: string) {
-  if (checkout.status === "completed") return checkout;
+  if (checkout.status === "completed" || checkout.status === "refunded") return checkout;
   const { businessId, checkoutId, transactionId } = checkout;
   const scope = checkoutScope(businessId, checkoutId);
   const resolved = await resolveIntentProvider(businessId, "sslcommerz");
@@ -136,15 +149,14 @@ export async function reconcileCardCheckout(checkout: Checkout, validationId?: s
     const lookup = await provider.lookupPayment?.(transactionId);
     validationId = lookup?.validationId;
     if (!validationId && lookup?.status) {
-      await db.update(posCardCheckouts).set({ status: lookup.status, gatewayUrl: null })
-        .where(and(scope, eq(posCardCheckouts.status, "pending")));
+      await closeUnpaidCheckout(checkout, lookup.status);
     } else if (!validationId && !checkout.gatewayUrl) {
       // A worker may have stopped before publishing the hosted payment URL.
       // Only fail an old attempt that never exposed a gateway session.
-      await db.update(posCardCheckouts).set({ status: "failed" }).where(and(
-        scope, eq(posCardCheckouts.status, "pending"), isNull(posCardCheckouts.gatewayUrl),
+      await closeUnpaidCheckout(checkout, "failed",
+        isNull(posCardCheckouts.gatewayUrl),
         lt(posCardCheckouts.createdAt, new Date(Date.now() - 60_000)),
-      ));
+      );
     }
   }
   if (!validationId) return getCardCheckout(businessId, checkout.locationId, checkoutId);
@@ -160,37 +172,81 @@ export async function reconcileCardCheckout(checkout: Checkout, validationId?: s
   const supportedCard = ["VISA", "MASTER", "MASTERCARD", "AMEX"].includes(String(payment.raw.card_brand).toUpperCase());
   const clearRisk = String(payment.raw.risk_level) === "0";
   const verifiedReference = matchesCheckout && supportedCard && clearRisk ? bankReference.trim() : null;
+  const blockedReason = verifiedReference ? null : "provider_details";
 
   // Keep a confirmed provider outcome recoverable even if sale finalization
   // fails due to inventory, pricing or an unavailable database transaction.
-  const [recorded] = await db.update(posCardCheckouts)
-    .set({ status: "review", providerReference: verifiedReference, gatewayUrl: null })
-    .where(and(scope, inArray(posCardCheckouts.status, ["pending", "failed", "cancelled", "review"]),
-      isNull(posCardCheckouts.providerReference)))
-    .returning();
+  const recorded = await db.transaction(async (tx) => {
+    const [updated] = await tx.update(posCardCheckouts)
+      .set({
+        status: "review", providerReference: verifiedReference, gatewayUrl: null,
+        verifiedAt: new Date(), reviewReason: blockedReason,
+        providerAmount: payment.amount !== null && Number.isFinite(payment.amount)
+          && Math.abs(payment.amount) <= 99_999_999.99 ? payment.amount : null,
+      })
+      .where(and(scope, inArray(posCardCheckouts.status, ["pending", "failed", "cancelled", "review"]),
+        isNull(posCardCheckouts.providerReference)))
+      .returning();
+    if (updated && blockedReason) await releaseCardStockInTx(tx, businessId, checkoutId);
+    return updated;
+  });
   const recovered = recorded ?? await getCardCheckout(businessId, checkout.locationId, checkoutId);
-  if (!verifiedReference || recovered.status !== "review" || recovered.providerReference !== verifiedReference) return recovered;
+  if (!verifiedReference || recovered.status !== "review" || recovered.providerReference !== verifiedReference
+    || recovered.reviewReason) return recovered;
+  return finalizeVerifiedCardCheckout(recovered);
+}
 
+async function closeUnpaidCheckout(checkout: Checkout, status: "failed" | "cancelled", ...conditions: SQL[]) {
+  await db.transaction(async (tx) => {
+    const [updated] = await tx.update(posCardCheckouts).set({ status, gatewayUrl: null })
+      .where(and(checkoutScope(checkout.businessId, checkout.checkoutId),
+        eq(posCardCheckouts.status, "pending"), ...conditions))
+      .returning({ id: posCardCheckouts.checkoutId });
+    if (updated) await releaseCardStockInTx(tx, checkout.businessId, checkout.checkoutId);
+  });
+}
+
+export async function finalizeVerifiedCardCheckout(checkout: Checkout, reviewActorId?: number) {
+  const { businessId, checkoutId, transactionId, providerReference } = checkout;
+  if (checkout.status !== "review" || !providerReference) {
+    throw new ConflictError("This payment cannot be retried. Review it with SSLCommerz first.");
+  }
   try {
     await createSale(businessId, checkout.locationId, checkout.cashierId,
       createSalePayloadSchema.parse({
         ...checkout.payload,
-        payments: [{ method: "card", amount: checkout.amount, reference: verifiedReference }],
+        payments: [{ method: "card", amount: checkout.amount, reference: providerReference }],
       }),
       checkout.terminalId,
       {
         allowBelowMinimum: checkout.allowBelowMinimum === 1,
-        hostedCard: { checkoutId, amount: checkout.amount, bankReference: verifiedReference, transactionId },
+        hostedCard: {
+          checkoutId, amount: checkout.amount, bankReference: providerReference, transactionId,
+          ...(reviewActorId === undefined ? {} : { reviewActorId }),
+        },
       });
   } catch (error) {
-    const current = await getCardCheckout(businessId, checkout.locationId, checkoutId);
-    if (current.status !== "completed") {
+    const reviewReason = error instanceof ConflictError && error.code === "POS_CARD_HOLD_EXPIRED"
+      ? "hold_expired"
+      : error instanceof ConflictError && error.code === "POS_CARD_TOTAL_CHANGED"
+        ? "total_changed"
+        : isCardStockHoldConflict(error) || (error instanceof Error && /insufficient|no inventory record/i.test(error.message))
+          ? "stock_unavailable" : "sale_failed";
+    const recorded = await db.transaction(async (tx) => {
+      const [updated] = await tx.update(posCardCheckouts)
+        .set({ reviewReason })
+        .where(and(checkoutScope(businessId, checkoutId), eq(posCardCheckouts.status, "review"),
+          ...(reviewActorId === undefined ? [isNull(posCardCheckouts.reviewReason)] : [])))
+        .returning({ id: posCardCheckouts.checkoutId });
+      if (updated) await releaseCardStockInTx(tx, businessId, checkoutId);
+      return updated;
+    });
+    if (recorded) {
       console.error("Unable to finalize verified card checkout", {
         transactionId,
         reason: error instanceof Error ? error.name : "Unknown error",
       });
     }
-    return current;
   }
   return getCardCheckout(businessId, checkout.locationId, checkoutId);
 }
