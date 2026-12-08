@@ -1,4 +1,5 @@
 import {
+  boolean,
   check,
   foreignKey,
   index,
@@ -50,6 +51,7 @@ export const sales = pgTable(
     status: saleStatusEnum("status").default("completed").notNull(),
     /** Sales channel (Phase 9): unified orders, distinguishable origin. */
     channel: saleChannelEnum("channel").default("pos").notNull(),
+    counterDelivery: boolean("counter_delivery").notNull().default(false),
     integrationId: integer("integration_id").references(
       () => integrations.id,
       { onDelete: "set null" },

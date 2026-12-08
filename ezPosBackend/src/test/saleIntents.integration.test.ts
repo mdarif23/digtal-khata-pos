@@ -559,6 +559,7 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
       body: JSON.stringify({
         idempotencyKey: checkoutId, saleDate: new Date().toISOString(), customerId: null,
         payments: [{ method: "card", amount }], discount: null, vatPercent: 0,
+        delivery: { name: "Card delivery test", phone: "01700000001", address: "12/A Road, Dhaka" },
         items: [{ variantId: variant.rows[0]!.variant_id, quantity, unitPrice: 100, discount: null }],
       }),
     });
@@ -606,6 +607,11 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     const { rows } = await findSales();
     assert.equal(rows.length, 1);
     assert.equal((await saleRow(rows[0]!.id)).payment_status, "paid");
+    const shipping = await api(merchant.token, merchant.businessId, "GET", `/api/businesses/${merchant.businessId}/orders/${rows[0]!.id}`);
+    assert.equal(shipping.status, 200);
+    const { data: order } = await shipping.json();
+    assert.equal(order.shippingAddress, "12/A Road, Dhaka");
+    assert.equal(order.fulfillmentStatus, "confirmed");
     const payments = await pool.query(
       "SELECT reference FROM sale_payments WHERE sale_id = $1",
       [rows[0]!.id],

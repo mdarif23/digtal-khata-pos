@@ -237,7 +237,6 @@ const FINANCE_OWNER_PERMISSIONS = ["finance.investment.view", "finance.withdrawa
 
 // Operating-model surfaces — must mirror navigation.ts `modes` entries.
 const PHYSICAL_MODES = ["physical_only", "omnichannel"] as const;
-const ONLINE_MODES = ["online_only", "omnichannel"] as const;
 
 // All application routes. Mounted inside a single pathless wrapper route
 // whose errorElement catches navigation errors and component crashes
@@ -368,9 +367,7 @@ const routes = [
         path: "/online-orders",
         element: (
           <RequirePermission permission="orders.view">
-            <RequireMode modes={[...ONLINE_MODES]}>
-              <OnlineOrdersPage />
-            </RequireMode>
+            <OnlineOrdersPage />
           </RequirePermission>
         ),
       },
@@ -378,9 +375,7 @@ const routes = [
         path: "/online-orders/:orderId",
         element: (
           <RequirePermission permission="orders.view">
-            <RequireMode modes={[...ONLINE_MODES]}>
-              <OnlineOrderDetailsPage />
-            </RequireMode>
+            <OnlineOrderDetailsPage />
           </RequirePermission>
         ),
       },

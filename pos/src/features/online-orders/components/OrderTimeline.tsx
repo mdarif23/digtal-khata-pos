@@ -3,6 +3,7 @@ import type { OrderTimelineEvent } from "../types/onlineOrders.types";
 
 const EVENT_LABELS: Record<string, string> = {
   created: "Order received",
+  counter_delivery_created: "Delivery recorded at checkout",
   confirmed: "Order confirmed",
   processing: "Processing started",
   package_added: "Package recorded",

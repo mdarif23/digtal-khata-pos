@@ -54,6 +54,7 @@ import {
   storeCreditIssue,
 } from "./paymentValidation.js";
 import { useTenderBalances } from "./useTenderBalances.js";
+import { CounterDeliveryFields } from "./CounterDeliveryFields.js";
 
 export function PaymentModal({
   finalTotal: quotedFinalTotal,
@@ -87,6 +88,9 @@ export function PaymentModal({
   const mode = getMode(payments);
   const valid = isPaymentValid(payments ?? [], finalTotal, customerId, tender);
   const isSubmitting = form.formState.isSubmitting;
+  async function verifyPayment(start: () => void) {
+    if (await form.trigger("delivery", { shouldFocus: true })) start();
+  }
   return (
     <Dialog
       open={isPaymentDialogOpen}
@@ -193,6 +197,7 @@ export function PaymentModal({
           </div>
         </div>
 
+        <CounterDeliveryFields form={form} />
         <DialogFooter>
           <DialogClose
             render={
@@ -202,12 +207,12 @@ export function PaymentModal({
             }
           />
           {mode === "card" && onVerifiedCard && (
-            <Button type="button" disabled={isSubmitting || finalTotal <= 0} onClick={onVerifiedCard}>
+            <Button type="button" disabled={isSubmitting || finalTotal <= 0} onClick={() => void verifyPayment(onVerifiedCard)}>
               {t("payment:verifiedCard", { defaultValue: "Pay with SSLCommerz" })}
             </Button>
           )}
           {mode === "bangla_qr" && onVerifiedBanglaQr && (
-            <Button type="button" disabled={isSubmitting || finalTotal < 10 || finalTotal > 500_000} onClick={onVerifiedBanglaQr}>
+            <Button type="button" disabled={isSubmitting || finalTotal < 10 || finalTotal > 500_000} onClick={() => void verifyPayment(onVerifiedBanglaQr)}>
               {t("payment:verifiedBanglaQr", { defaultValue: "Generate verified Bangla QR" })}
             </Button>
           )}

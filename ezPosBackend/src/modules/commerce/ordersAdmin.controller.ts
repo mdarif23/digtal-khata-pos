@@ -34,7 +34,7 @@ import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
 
 const listSchema = z.object({
-  channel: z.enum(["woocommerce", "custom_storefront"]).optional(),
+  channel: z.enum(["woocommerce", "custom_storefront", "counter_delivery"]).optional(),
   status: z.string().optional(),
   fulfillmentStatus: z.string().optional(),
   search: z.string().optional(),

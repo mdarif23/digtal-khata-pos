@@ -20,6 +20,7 @@ import {
   type FulfillmentActor,
 } from "./orders.service.js";
 import { recordOrderEventInTx } from "./orderTimeline.service.js";
+import { isFulfillmentOrder } from "./orderFulfillmentScope.js";
 import { postDueCollectionLedgerEntry } from "../sales/sales.ledger.js";
 import { emitWebhookEventInTx } from "../webhooks/webhookDelivery.service.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
@@ -56,6 +57,7 @@ export async function getEditableSaleInTx(
       id: sales.id,
       invoiceNumber: sales.invoiceNumber,
       channel: sales.channel,
+      counterDelivery: sales.counterDelivery,
       status: sales.status,
       fulfillmentStatus: sales.fulfillmentStatus,
       paymentStatus: sales.paymentStatus,
@@ -77,9 +79,9 @@ export async function getEditableSaleInTx(
     .for("update");
   if (!sale) throw new NotFoundError("Order not found.");
   if (sale.pickupStorefrontId !== null) throw new ConflictError("Use the pickup workflow for this order.");
-  if (sale.channel === "pos") {
+  if (!isFulfillmentOrder(sale)) {
     throw new BadRequestError(
-      "POS sales are fulfilled at the counter; fulfillment tracking is for online orders.",
+      "This sale is fulfilled at the counter.",
     );
   }
   if (sale.status !== "completed") {
@@ -638,12 +640,13 @@ export async function getOrderFulfillment(
       id: sales.id,
       fulfillmentStatus: sales.fulfillmentStatus,
       channel: sales.channel,
+      counterDelivery: sales.counterDelivery,
       locationId: sales.locationId,
     })
     .from(sales)
     .where(and(eq(sales.id, orderId), eq(sales.businessId, businessId)))
     .limit(1);
-  if (!sale || sale.channel === "pos") throw new NotFoundError("Order not found.");
+  if (!sale || !isFulfillmentOrder(sale)) throw new NotFoundError("Order not found.");
 
   const packages = await db
     .select()

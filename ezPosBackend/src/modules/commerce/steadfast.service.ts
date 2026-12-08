@@ -74,7 +74,6 @@ function recipientFor(sale: Awaited<ReturnType<typeof getEditableSaleInTx>>) {
 export async function bookSteadfastOrder(businessId: number, orderId: number, actorUserId: number) {
   const claim = await db.transaction(async (tx) => {
     const sale = await getEditableSaleInTx(tx, businessId, orderId);
-    if (sale.channel !== "custom_storefront" && sale.channel !== "woocommerce") throw new ConflictError("Courier bookings are available for online orders.");
     const [existing] = await lockShipment(tx, businessId, orderId);
     if (existing?.courierProvider === "steadfast" && existing.courierBookingState === "booked") return { reused: true, existing } as const;
     if (existing && existing.courierBookingState !== "rejected") {

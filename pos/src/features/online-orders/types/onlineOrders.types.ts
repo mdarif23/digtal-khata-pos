@@ -1,7 +1,8 @@
 /** Online Order Management — shared types (module one/two).
  * Mirrors the backend commerce module contracts. */
 
-export type SalesChannel = "pos" | "woocommerce" | "custom_storefront";
+export type SalesChannel = "pos" | "offline" | "woocommerce" | "custom_storefront";
+export type FulfillmentChannelFilter = "woocommerce" | "custom_storefront" | "counter_delivery";
 export type OrderStatus =
   | "pending"
   | "completed"
@@ -24,7 +25,8 @@ export type FulfillmentState =
   | "picked_up";
 
 export const CHANNEL_LABELS: Record<SalesChannel, string> = {
-  pos: "In-store (POS)",
+  pos: "Counter delivery",
+  offline: "Counter delivery",
   woocommerce: "WooCommerce",
   custom_storefront: "Storefront",
 };
@@ -70,7 +72,7 @@ export interface OnlineOrderRow {
 }
 
 export interface OnlineOrdersFilters {
-  channel?: SalesChannel | undefined;
+  channel?: FulfillmentChannelFilter | undefined;
   status?: OrderStatus | undefined;
   fulfillmentStatus?: FulfillmentState | undefined;
   search?: string | undefined;

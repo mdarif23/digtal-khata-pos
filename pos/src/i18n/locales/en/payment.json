@@ -1,6 +1,17 @@
 {
   "chargeCustomer": "Charge customer",
   "paymentTitle": "Payment",
+  "delivery": {
+    "enabled": "Deliver this sale",
+    "name": "Recipient name",
+    "phone": "Mobile number",
+    "address": "Shipping address",
+    "addressPlaceholder": "Street, area and city",
+    "instructions": "Delivery instructions (optional)",
+    "nameError": "Enter the delivery recipient",
+    "phoneError": "Enter a valid Bangladeshi mobile number",
+    "addressError": "Enter the full delivery address"
+  },
   "totalDue": "Total due:",
   "selectMethod": "Select method",
   "confirmPayment": "Confirm Payment",

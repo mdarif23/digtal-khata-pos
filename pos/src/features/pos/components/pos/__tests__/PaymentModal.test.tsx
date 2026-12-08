@@ -67,9 +67,11 @@ function mockBalances({
 function Harness({
   finalTotal = 100,
   customerId = null,
+  onVerifiedCard,
 }: {
   finalTotal?: number;
   customerId?: number | null;
+  onVerifiedCard?: () => void;
 }) {
   const form = useForm<CartSchemaType>({
     resolver: zodResolver(cartSchema),
@@ -92,6 +94,7 @@ function Harness({
         form={form}
         isPaymentDialogOpen
         setIsPaymentDialogOpen={() => {}}
+        onVerifiedCard={onVerifiedCard}
       />
     </QueryClientProvider>
   );
@@ -104,6 +107,27 @@ const paymentTestQueryClient = new QueryClient({
 const confirm = () => screen.getByRole("button", { name: "Confirm Payment" });
 
 describe("PaymentModal", () => {
+  it("validates delivery details before verified checkout and clears them when delivery is turned off", async () => {
+    const user = userEvent.setup();
+    const start = vi.fn();
+    render(<Harness onVerifiedCard={start} />);
+    const toggle = screen.getByRole("checkbox", { name: "Deliver this sale" });
+    await user.click(toggle);
+    await user.click(screen.getByRole("button", { name: "Card" }));
+    await user.click(screen.getByRole("button", { name: "Pay with SSLCommerz" }));
+    expect(await screen.findByText("Enter the full delivery address")).toBeInTheDocument();
+    expect(start).not.toHaveBeenCalled();
+    await user.type(screen.getByLabelText("Recipient name"), "Delivery Recipient");
+    await user.type(screen.getByLabelText("Mobile number"), "01700000001");
+    await user.type(screen.getByLabelText("Shipping address"), "12/A Road, Dhaka");
+    await user.click(screen.getByRole("button", { name: "Pay with SSLCommerz" }));
+    await waitFor(() => expect(start).toHaveBeenCalledOnce());
+    await user.click(toggle);
+    expect(screen.queryByLabelText("Shipping address")).not.toBeInTheDocument();
+    await user.click(toggle);
+    expect(screen.getByLabelText("Shipping address")).toHaveValue("");
+  });
+
   it("shows the total and enables Confirm only when cash covers it", async () => {
     const user = userEvent.setup();
     render(<Harness finalTotal={100} />);

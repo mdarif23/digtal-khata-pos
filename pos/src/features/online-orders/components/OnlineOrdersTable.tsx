@@ -39,7 +39,7 @@ export function OnlineOrdersTable({
         className="flex flex-col items-center gap-3 rounded-lg border border-destructive/30 bg-destructive/5 py-10 text-center"
       >
         <p className="text-sm font-medium text-destructive">
-          Unable to load online orders.
+          Unable to load orders.
         </p>
         <Button type="button" variant="outline" size="sm" onClick={onRetry}>
           Try again
@@ -96,7 +96,7 @@ export function OnlineOrdersTable({
             <TableRow>
               <TableCell colSpan={columns.length} className="py-6">
                 <EmptyState
-                  title="No online orders match the current filters."
+                  title="No orders match the current filters."
                   className="border-0 bg-transparent"
                 />
               </TableCell>

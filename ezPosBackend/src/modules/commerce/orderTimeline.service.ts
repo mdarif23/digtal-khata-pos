@@ -3,6 +3,7 @@ import { db } from "../../db/schema/index.js";
 import { saleOrderEvents } from "../../db/schema/saleOrderEvents.js";
 import { sales } from "../../db/schema/sales.js";
 import { NotFoundError } from "../../utils/handleError.js";
+import { fulfillmentOrderScope } from "./orderFulfillmentScope.js";
 
 /**
  * Append-only order timeline (module two §7). Every meaningful order event —
@@ -69,7 +70,7 @@ export async function getOrderTimeline(
   const [sale] = await db
     .select({ id: sales.id })
     .from(sales)
-    .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)))
+    .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId), fulfillmentOrderScope()))
     .limit(1);
   if (!sale) throw new NotFoundError("Order not found.");
 

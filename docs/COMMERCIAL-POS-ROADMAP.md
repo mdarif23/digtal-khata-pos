@@ -63,7 +63,7 @@ Approval, reopening, and posting record the acting user in the audit log. Each d
 
 Apply migration `0112_click_and_collect`. Enable **Store pickup** in the hosted storefront settings. The first release uses the business’s active default store and cash payment at collection. Stocked products use the existing online-order reservations. Assemble-on-sale and serial-tracked products are outside this first slice.
 
-Checkout creates a pending pickup order with a 24-hour hold. In **Online orders**, staff at the pickup location prepare the items and mark the order **Ready for pickup**, which starts a 48-hour collection window. The customer sees the location, deadline, and pickup code in storefront order tracking using the checkout phone number and order number.
+Checkout creates a pending pickup order with a 24-hour hold. In **Orders & Delivery**, staff at the pickup location prepare the items and mark the order **Ready for pickup**, which starts a 48-hour collection window. The customer sees the location, deadline, and pickup code in storefront order tracking using the checkout phone number and order number.
 
 At handoff, staff enter the code and confirm cash collection. The existing order confirmation posts the sale, records the payment, and consumes the reserved stock in one transaction. Repeated pickup requests reuse the completed order. Cancelling or letting an unpaid pickup expire releases its hold. Connected stock deductions respect active pickup holds, and pickup confirmation checks stock again before handoff.
 
@@ -73,7 +73,7 @@ The first release uses storefront tracking for ready status and the pickup code.
 
 Apply migration `0113_steadfast_courier`. A business owner can connect the business’s Steadfast merchant keys from the **Shipping** panel for an order ready to ship. Credentials use the existing `INTEGRATION_ENCRYPTION_KEY` and are encrypted in the backend. Each business uses its own merchant account. [Steadfast API documentation](https://documenter.getpostman.com/view/26211192/2sAYJ1mhpk)
 
-Pack the online order and mark it ready to ship. **Book with Steadfast** submits the saved recipient, phone, and address, plus the current unpaid balance as COD. Paid orders send zero COD. A confirmed booking stores its merchant invoice, consignment ID and tracking code. Staff use **Mark handed to courier** when the parcel leaves the store. The existing manual shipment form remains available for orders without an active booking.
+Pack the order and mark it ready to ship. **Book with Steadfast** submits the saved recipient, phone, and address, plus the current unpaid balance as COD. Paid orders send zero COD. A confirmed booking stores its merchant invoice, consignment ID and tracking code. Staff use **Mark handed to courier** when the parcel leaves the store. The existing manual shipment form remains available for orders without an active booking.
 
 After booking, choose **Print shipping label** in **Shipping**. The ezPos label is sized for 4 × 6 inch stock and includes the recipient, booked COD amount, merchant invoice, and the consignment and tracking details available locally. It includes a Code 128 barcode when Steadfast supplied a tracking code.
 
@@ -101,11 +101,19 @@ Apply migration `0118_steadfast_payout_reversals`. From a posted payout, use **R
 
 Reverse a later payout before reversing a deficit that it used. Reversing an offset restores the available balance on its source payout. Changed or refunded order payments require review before reversal. Original import and bank references remain reserved in the payout history, and posting the approved reversal again returns the original reversal journals.
 
+### Phase 2 · Counter-sale delivery
+
+Apply migration `0119_counter_delivery`. At POS checkout, select **Deliver this sale** and enter the recipient, Bangladeshi mobile number, and full shipping address. Delivery instructions are optional. Checkout records the sale, tenders, and stock consumption as usual and keeps the recipient as a snapshot on the sale. Offline cash and due checkouts appear in the fulfillment queue after sync.
+
+Open **Orders & Delivery** from the sale confirmation or navigation, and use the **Counter delivery** filter. Staff process and pack the order, mark it ready, book with Steadfast, print the label, and record courier handoff. Steadfast booking uses the outstanding sale balance as COD. Delivery is confirmed by a verified carrier callback or the existing manual confirmation action. Courier COD remains due until staff record receipt or Finance posts the remittance.
+
+The queue includes counter deliveries alongside online orders and store pickups. Ordinary counter sales remain in sales history. An active courier booking must be resolved before voiding a counter delivery. Staff use returns for dispatched sales.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| **2 · Store pickup and courier automation** | Build on pickup, Steadfast booking, labels, shipment updates, and COD remittance reconciliation. Add counter sales with delivery and cross-channel return handling. | One pickup and one courier shipment complete end to end. Cancellation, failed delivery, and returns update order, payment, and stock consistently. |
+| **2 · Store pickup and courier automation** | Build on pickup, Steadfast booking, labels, shipment updates, COD remittance reconciliation, and counter delivery. Add cross-channel return handling. | One pickup and one courier shipment complete end to end. Cancellation, failed delivery, and returns update order, payment, and stock consistently. |
 | **3 · Offline card and payment hardening** | Add approved offline card acceptance on supported hardware, with acquirer limits, cashier warnings, replay, and failed-upload review. Extend the payout workbench for disputes and chargebacks where feeds support them. | An outage drill verifies operator messaging, upload recovery, reconciliation, and clear handling of declined or expired offline payments. Acquirer approval gates offline card release. |
 | **4 · Commerce and accounting connectors** | Add Shopify product, stock, and order sync alongside WooCommerce. Pilot one accounting connector, Xero or QuickBooks, based on merchant demand. Reuse payout mappings for sales, fees, refunds and deposits. | A connector can replay missed events and report conflicts. Rerunning a financial export leaves one posting per source event. |
 | **5 · Workforce scheduling** | Add location rosters, staff availability, shift publishing, time-off requests, and swaps. Compare scheduled hours with attendance and feed approved hours to payroll. | Managers can publish a roster, approve a change, and reconcile scheduled, worked, and paid hours for one pay period. |

@@ -44,6 +44,7 @@ import {
   releaseReservationsForSaleInTx,
 } from "./reservations.service.js";
 import { recordOrderEventInTx } from "./orderTimeline.service.js";
+import { fulfillmentOrderScope, isFulfillmentOrder } from "./orderFulfillmentScope.js";
 import { getBomsForVariants } from "../bom/bom.service.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
 import { pushFulfillmentToWoocommerce } from "../integrations/integrations.service.js";
@@ -969,7 +970,7 @@ export interface UnifiedOrderRow {
 }
 
 export interface UnifiedOrderFilters {
-  channel?: "pos" | "woocommerce" | "custom_storefront" | undefined;
+  channel?: "counter_delivery" | "woocommerce" | "custom_storefront" | undefined;
   status?: string | undefined;
   fulfillmentStatus?: string | undefined;
   search?: string | undefined;
@@ -990,15 +991,12 @@ export async function listUnifiedOrders(
   const page = Math.max(1, filters.page ?? 1);
   const pageSize = Math.min(100, Math.max(1, filters.pageSize ?? 25));
 
-  // ONLINE orders only (module one §4): POS counter sales are fulfilled at
-  // the register and must never surface here — the summary endpoint and
-  // the fulfillment endpoints enforce the same boundary.
   const conditions = [
     eq(sales.businessId, businessId),
-    sql`${sales.channel} NOT IN ('pos', 'offline')`,
+    fulfillmentOrderScope(),
   ];
   if (filters.channel) {
-    conditions.push(eq(sales.channel, filters.channel));
+    conditions.push(filters.channel === "counter_delivery" ? eq(sales.counterDelivery, true) : eq(sales.channel, filters.channel));
   }
   if (
     filters.status &&
@@ -1057,7 +1055,7 @@ export async function listUnifiedOrders(
       fulfillmentStatus: sales.fulfillmentStatus,
       finalTotal: sales.finalTotal,
       externalOrderNumber: sales.externalOrderNumber,
-      customerName: customers.name,
+      customerName: sql<string | null>`coalesce(${customers.name}, case when ${sales.counterDelivery} then ${sales.shippingName} end)`,
       locationName: locations.name,
       pickupExpiresAt: sales.pickupExpiresAt,
       createdAt: sales.createdAt,
@@ -1174,7 +1172,7 @@ export async function getOrderDetail(
     .leftJoin(customers, eq(customers.id, sales.customerId))
     .leftJoin(locations, eq(locations.id, sales.locationId))
     .leftJoin(users, eq(users.id, sales.assignedToUserId))
-    .where(and(eq(sales.id, orderId), eq(sales.businessId, businessId)));
+    .where(and(eq(sales.id, orderId), eq(sales.businessId, businessId), fulfillmentOrderScope()));
   if (!order) throw new NotFoundError("Order not found.");
 
   const items = await db
@@ -1304,6 +1302,7 @@ export async function applyFulfillmentTransitionInTx(
       status: sales.status,
       fulfillmentStatus: sales.fulfillmentStatus,
       channel: sales.channel,
+      counterDelivery: sales.counterDelivery,
       locationId: sales.locationId,
       pickupStorefrontId: sales.pickupStorefrontId,
     })
@@ -1312,9 +1311,9 @@ export async function applyFulfillmentTransitionInTx(
     .for("update");
   if (!sale) throw new NotFoundError("Order not found.");
   if (sale.pickupStorefrontId !== null) throw new ConflictError("Use the pickup workflow for this order.");
-  if (sale.channel === "pos") {
+  if (!isFulfillmentOrder(sale)) {
     throw new BadRequestError(
-      "POS sales are fulfilled at the counter; fulfillment tracking is for online orders.",
+      "This sale is fulfilled at the counter.",
     );
   }
   if (sale.status !== "completed") {
@@ -1502,9 +1501,9 @@ export async function getOrdersSummary(
 ): Promise<OrdersSummary> {
   const conditions = [
     eq(sales.businessId, businessId),
-    sql`${sales.channel} NOT IN ('pos', 'offline')`,
+    fulfillmentOrderScope(),
   ];
-  if (filters.channel) conditions.push(eq(sales.channel, filters.channel));
+  if (filters.channel) conditions.push(filters.channel === "counter_delivery" ? eq(sales.counterDelivery, true) : eq(sales.channel, filters.channel));
   if (filters.locationId) conditions.push(eq(sales.locationId, filters.locationId));
   if (filters.from) conditions.push(gte(sales.saleDate, new Date(`${filters.from}T00:00:00`)));
   if (filters.to) conditions.push(lte(sales.saleDate, new Date(`${filters.to}T23:59:59.999`)));
@@ -1544,7 +1543,8 @@ export async function getOrdersSummary(
     .where(
       and(
         eq(sales.businessId, businessId),
-        sql`${sales.channel} NOT IN ('pos', 'offline')`,
+        fulfillmentOrderScope(),
+        filters.channel === "counter_delivery" ? eq(sales.counterDelivery, true) : filters.channel ? eq(sales.channel, filters.channel) : undefined,
         gte(saleRefunds.createdAt, filters.from ? new Date(`${filters.from}T00:00:00`) : new Date(0)),
         lte(saleRefunds.createdAt, filters.to ? new Date(`${filters.to}T23:59:59.999`) : new Date()),
       ),
@@ -1623,6 +1623,7 @@ export async function assignOnlineOrder(
         id: sales.id,
         status: sales.status,
         channel: sales.channel,
+        counterDelivery: sales.counterDelivery,
         fulfillmentStatus: sales.fulfillmentStatus,
         assignedToUserId: sales.assignedToUserId,
       })
@@ -1632,11 +1633,9 @@ export async function assignOnlineOrder(
     if (!sale) {
       throw new NotFoundError("Order not found.");
     }
-    // Assignment is an online-operations concept — counter sales have their
-    // cashier attribution and LAN replays their own flow.
-    if (sale.channel === "pos" || sale.channel === "offline") {
+    if (!isFulfillmentOrder(sale)) {
       throw new ConflictError(
-        "Only online-channel orders can be assigned to employees.",
+        "Only orders in the fulfillment workflow can be assigned.",
       );
     }
     if (sale.status === "cancelled" || sale.status === "refunded") {

@@ -96,11 +96,10 @@ export const navigation: NavItem[] = [
     permission: "quotations.view",
   },
   {
-    title: "Online Orders",
+    title: "Orders & Delivery",
     url: "/online-orders",
     icon: PackageCheck,
     permission: "orders.view",
-    modes: ONLINE_MODES,
   },
   {
     title: "Due Management",

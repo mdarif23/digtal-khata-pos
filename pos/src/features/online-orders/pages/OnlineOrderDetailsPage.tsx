@@ -153,6 +153,7 @@ export function OnlineOrderDetailsPage() {
   const isCompleted = status === "completed";
   const isCancelled = status === "cancelled";
   const unpaid = order.paymentStatus !== "paid" && isCompleted;
+  const counterDelivery = order.channel === "pos" || order.channel === "offline";
   const isSteadfastDelivery = fulfillment === "delivered" && snapshot?.shipment?.courierProvider === "steadfast";
   const isPickup = Boolean(order.pickupExpiresAt);
   const pickupHoldActive = order.pickupExpiresAt ? new Date(order.pickupExpiresAt).getTime() > Date.now() : false;
@@ -184,7 +185,7 @@ export function OnlineOrderDetailsPage() {
         className="w-fit"
       >
         <ArrowLeft aria-hidden="true" className="size-4" />
-        Online orders
+        Orders & Delivery
       </Button>
 
       {/* Header */}
@@ -311,7 +312,8 @@ export function OnlineOrderDetailsPage() {
               Mark delivered
             </Button>
           ) : null}
-          {unpaid && hasPermission("orders.mark_paid") && (!isSteadfastDelivery || hasPermission("orders.deliver")) ? (
+          {unpaid && hasPermission("orders.mark_paid") && (!counterDelivery || fulfillment === "shipped" || isSteadfastDelivery)
+            && (!isSteadfastDelivery || hasPermission("orders.deliver")) ? (
             <Button
               type="button"
               disabled={markPaid.isPending}

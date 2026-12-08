@@ -64,6 +64,7 @@ import { customers } from "../../db/schema/customers.js";
 import { getCustomerOutstandingInTx } from "../customers/customers.service.js";
 import { recordAuditInTx, recordAudit } from "../../services/audit.js";
 import { recordOrderEventInTx } from "../commerce/orderTimeline.service.js";
+import { saleShipments } from "../../db/schema/saleShipments.js";
 import { salePaymentIntents } from "../../db/schema/salePaymentIntents.js";
 import { posCardCheckouts, type VerifiedCheckoutMethod } from "../../db/schema/posCardCheckouts.js";
 import { releaseCardStockInTx } from "./posCardStockHolds.js";
@@ -726,6 +727,7 @@ export async function getSaleReceipt(businessId: number, saleId: number) {
     .select({
       id: sales.id,
       invoiceNumber: sales.invoiceNumber,
+      counterDelivery: sales.counterDelivery,
       saleDate: sales.saleDate,
       createdAt: sales.createdAt,
       subtotal: sales.subtotal,
@@ -902,6 +904,7 @@ export async function getSaleReceipt(businessId: number, saleId: number) {
 
   return {
     saleId: sale.id,
+    ...(sale.counterDelivery && { counterDelivery: true }),
     invoiceNumber: sale.invoiceNumber,
     saleDate: sale.saleDate,
     createdAt: sale.createdAt,
@@ -1129,7 +1132,7 @@ export async function createSale(
   terminalId: number | null = null,
   options: CreateSaleOptions = {},
 ) {
-  const { customerId, items, discount, vatPercent, payments, saleDate } = data;
+  const { customerId, items, discount, vatPercent, payments, saleDate, delivery } = data;
   // Phase 5 (Feature 13): salesperson attribution — validated at insert.
   const salespersonUserId = data.salespersonUserId ?? null;
   const couponCode = data.couponCode?.trim() || null;
@@ -1609,6 +1612,11 @@ export async function createSale(
         paymentStatus,
         status: "completed",
         channel: options.channel ?? undefined,
+        ...(delivery && {
+          counterDelivery: true, fulfillmentStatus: "confirmed" as const,
+          shippingName: delivery.name, shippingPhone: delivery.phone, shippingAddress: delivery.address,
+          deliveryInstructions: delivery.instructions || null,
+        }),
         // Customer group AT SALE TIME (Phase 4 snapshot, no FK by design).
         customerGroupId: groupPricing.groupId,
         idempotencyKey,
@@ -1654,6 +1662,10 @@ export async function createSale(
     }
 
     const saleId = newSale.id;
+    if (delivery) await recordOrderEventInTx(tx, {
+      businessId, saleId, actorUserId: cashierUserId, eventType: "counter_delivery_created",
+      newStatus: "confirmed", note: "Delivery recorded at counter checkout",
+    });
 
     // P3 Phase 1 (F1): persist the named charges as first-class child rows —
     // receipt rendering, refund pro-rata context and audit all read them.
@@ -3150,12 +3162,13 @@ async function applySaleRefund(
   const [refundSale] = await tx
     .select({
       channel: sales.channel,
+      counterDelivery: sales.counterDelivery,
       fulfillmentStatus: sales.fulfillmentStatus,
     })
     .from(sales)
     .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)))
     .limit(1);
-  if (refundSale && refundSale.channel !== "pos") {
+  if (refundSale && (refundSale.channel !== "pos" || refundSale.counterDelivery)) {
     const current = refundSale.fulfillmentStatus;
     if (current !== "returned") {
       const fullyReturned =
@@ -4591,6 +4604,7 @@ export async function cancelSale(
         finalTotal: sales.finalTotal,
         dueAmount: sales.dueAmount,
         paymentStatus: sales.paymentStatus,
+        counterDelivery: sales.counterDelivery,
         // D2-001: landed-cost documents posted after this sale expensed its
         // units' landed share — the void must reverse exactly those.
         createdAt: sales.createdAt,
@@ -4618,6 +4632,16 @@ export async function cancelSale(
       throw new ConflictError(
         `Only completed sales can be voided (this sale is ${sale.status}).`,
       );
+    }
+    if (sale.counterDelivery) {
+      const [shipment] = await tx.select({
+        dispatched: saleShipments.shipmentDate,
+        booking: saleShipments.courierBookingState,
+        courierStatus: saleShipments.courierStatus,
+      }).from(saleShipments).where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.saleId, saleId)));
+      if (shipment?.dispatched || (shipment?.booking && shipment.booking !== "rejected" && shipment.courierStatus !== "cancelled")) {
+        throw new ConflictError("Resolve the courier booking before voiding this sale. For dispatched orders, use the returns workflow.");
+      }
     }
     if (await isApprovalRequired(businessId, "sale.cancel")) {
       if (!request.approvalToken) {

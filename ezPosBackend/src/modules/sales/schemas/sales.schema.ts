@@ -92,9 +92,18 @@ const cartItemPayloadSchema = z
   });
 
 // 2. Define the full Payload schema
+const counterDeliverySchema = z.object({
+  name: z.string().trim().min(1, "Enter the delivery recipient").max(100),
+  phone: z.string().trim().max(30).transform((phone) => phone.replace(/[\s()-]/g, "").replace(/^(?:\+?88)(?=01)/, ""))
+    .pipe(z.string().regex(/^01\d{9}$/, "Enter a valid Bangladeshi mobile number")),
+  address: z.string().trim().min(5, "Enter the full delivery address").max(250),
+  instructions: z.string().trim().max(250).optional(),
+});
+
 export const createSalePayloadSchema = z.object({
   saleDate: z.coerce.date(),
   customerId: z.number().nullable(),
+  delivery: counterDeliverySchema.optional(),
   payments: z.array(paymentSchema).min(1, "Select a payment method"),
   discount: z
     .object({

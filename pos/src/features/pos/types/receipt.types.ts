@@ -99,6 +99,7 @@ export interface SaleReceiptBusiness {
 }
 
 export interface SaleReceiptData {
+  counterDelivery?: boolean;
   saleId: number;
   invoiceNumber: string;
   saleDate: string | Date;
