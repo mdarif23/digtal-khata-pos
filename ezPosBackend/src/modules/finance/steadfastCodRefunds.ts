@@ -17,6 +17,7 @@ import { recordOrderEventInTx } from "../commerce/orderTimeline.service.js";
 import { getRequireOpenDrawer } from "../posSettings/posSettings.service.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
 import { getPayoutPostingAccounts } from "./sslcommerzPayoutLedger.js";
+import { normalizeBankTransferReference } from "./sslcommerzSettlementCsv.js";
 import { clearSettledSteadfastRefundReminderInTx, createDueSteadfastRefundRemindersInTx } from "./steadfastCodRefundReminders.js";
 
 type RefundScope = { businessId: number; payoutId: number; lineId: number; actorUserId: number; completedFollowUpOnly?: boolean };
@@ -30,7 +31,7 @@ async function loadRefundInTx(tx: Tx, input: RefundScope & { refundId?: number }
   await lockPayoutReconciliation(tx, businessId);
   const [line] = await tx.select({
     saleId: sales.id, locationId: sales.locationId, grossPoisha: lines.grossPoisha,
-    matchKey: lines.matchKey,
+    matchKey: lines.matchKey, consignment: lines.reference,
     completedAt: payouts.completedAt, journalStatus: journalEntries.status,
     reversalApprovedAt: reversals.approvedAt,
     followUpCompletedAt: followUps.completedAt,
@@ -156,14 +157,23 @@ export async function releaseSteadfastCodRefund(input: RefundAttempt) {
 
 export async function postSteadfastCodRefund(
   input: RefundAttempt,
-  payment: { method: "cash"; staffLocationId: number } | { method: "bank"; bankReference: string },
+  payment: { method: "cash"; staffLocationId: number } | {
+    method: "bank"; bankReference: string;
+    confirmation?: { consignment: string; bankAccountId: number; amountPoisha: number };
+  },
 ) {
   const saleId = await db.transaction(async (tx) => {
     const { line, refund } = await loadRefundInTx(tx, input);
     if (!refund || refund.method !== payment.method || refund.claimedBy !== input.actorUserId) {
       throw new ConflictError("Start the approved refund before recording the payment.");
     }
-    const bankReference = payment.method === "bank" ? payment.bankReference.replace(/\s+/g, " ").toUpperCase() : null;
+    if (payment.method === "bank" && payment.confirmation) {
+      const { consignment, amountPoisha, bankAccountId } = payment.confirmation;
+      if (consignment !== line.consignment || bankAccountId !== refund.bankAccountId || amountPoisha !== refund.amountPoisha) {
+        throw new ConflictError("The CSV consignment, bank account, or amount differs from the approved refund.");
+      }
+    }
+    const bankReference = payment.method === "bank" ? normalizeBankTransferReference(payment.bankReference) : null;
     if (refund.postedAt) {
       if (refund.reversalPostedAt) throw new ConflictError("This refund attempt was reversed. Start the newly approved refund.");
       if (refund.bankReference === bankReference) return null;
@@ -200,7 +210,11 @@ export async function postSteadfastCodRefund(
       metadata: { payoutId: input.payoutId, lineId: input.lineId, refundId: refund.id, journalId: entry.id, amountPoisha: refund.amountPoisha, method: refund.method },
     });
     await auditRefund(tx, input, line.saleId, "finance.steadfast_cod_refund_posted",
-      { refundId: refund.id, amountPoisha: refund.amountPoisha, method: refund.method, approvedBy: refund.approvedBy, journalId: entry.id, accountId });
+      {
+        refundId: refund.id, amountPoisha: refund.amountPoisha, method: refund.method, approvedBy: refund.approvedBy,
+        journalId: entry.id, accountId,
+        ...(payment.method === "bank" && payment.confirmation && { source: "bank_confirmation_csv", bankReference }),
+      });
     return line.saleId;
   });
   if (saleId !== null) publishRealtime(input.businessId, null, { kind: "order.updated", saleId });

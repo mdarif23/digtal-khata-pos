@@ -35,6 +35,7 @@ for (const action of ["claim", "post"] as const) {
   router.post(`${bulkCodRefundPath}/${action}`, ...write, reconcile, postPayoutJournal,
     (req, res) => sslcommerzPayouts.changeCodRefundBatch(req, res, action));
 }
+router.post(`${bulkCodRefundPath}/bank-confirmations`, ...write, reconcile, postPayoutJournal, sslcommerzPayouts.importCodRefundConfirmations);
 router.get("/api/finance/steadfast-cod-refunds/my-follow-ups", ...read, sslcommerzPayouts.listMyCodRefundQueue);
 router.get("/api/finance/steadfast-cod-refunds/my-follow-ups/:lineId", ...read, sslcommerzPayouts.getMyCodRefundFollowUp);
 router.patch("/api/finance/steadfast-cod-refunds/my-follow-ups/:lineId", ...write, sslcommerzPayouts.updateMyCodRefundFollowUp);

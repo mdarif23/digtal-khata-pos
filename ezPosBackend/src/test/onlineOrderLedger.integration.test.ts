@@ -1176,20 +1176,47 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal((await bulkRefund("post", { ...postBatch, fundsPaid: false })).status, 400);
     const duplicateBankReference = await bulkRefund("post", { ...postBatch, items: [{ ...replacementBankTransfer, bankReference: "retry-9041" }] });
     assert.equal(duplicateBankReference.body.results[0].success, false);
-    const postFromCompletedQueue = () => bulkRefund("post", postBatch);
-    const [queuePost, repeatedPost] = await Promise.all([postFromCompletedQueue(), postFromCompletedQueue()]);
+    const confirmationHeader = "payout_id,line_id,refund_id,consignment_id,bank_account_id,amount_bdt,bank_reference";
+    const csvRecord = (reference: string, amount = "12.34", accountId = bankAccountId, shipment = consignment) =>
+      `${replacementId},${replacementLine.id},${partialReplacementAttempt.id},${shipment},${accountId},${amount},${reference}`;
+    const bankConfirmation = (records: string[], fundsPaid = true, actor = owner) => bulkRefund("bank-confirmations", {
+      csv: "\uFEFF" + [confirmationHeader, ...records].join("\r\n"), fundsPaid,
+    }, actor);
+    const confirmedRecord = csvRecord('"replacement-portion-9041"');
+    assert.equal((await bankConfirmation([confirmedRecord], true, staffCtx)).status, 403);
+    assert.equal((await bankConfirmation([confirmedRecord], false)).status, 400);
+    assert.equal((await bankConfirmation([confirmedRecord, confirmedRecord])).status, 400);
+    const invalidRecord = `${payoutId},${heldLine.id},${bankRefundId},${consignment},${bankAccountId},80.00`;
+    assert.equal((await bankConfirmation([confirmedRecord, `${invalidRecord},REPLACEMENT-PORTION-9041`])).status, 400);
+    assert.equal((await bankConfirmation([confirmedRecord, "broken,row"])).status, 400);
+    for (const mismatched of [
+      csvRecord("NEW-REF", "12.35"), csvRecord("NEW-REF", "12.34", bankAccountId + 1),
+      csvRecord("NEW-REF", "12.34", bankAccountId, "9999"), csvRecord("retry-9041"),
+    ]) {
+      const failure = await bankConfirmation([mismatched]);
+      assert.equal(failure.status, 200, JSON.stringify(failure.body));
+      assert.equal(failure.body.results[0].success, false);
+    }
+    assert.equal((await get(replacementId)).lines[0].codRefund.postedAt, null);
+    const confirmationRows = [confirmedRecord, `${invalidRecord},INELIGIBLE-9041`];
+    const [queuePost, repeatedPost] = await Promise.all([bankConfirmation(confirmationRows), bankConfirmation(confirmationRows)]);
     for (const result of [queuePost, repeatedPost]) {
       assert.equal(result.status, 200, JSON.stringify(result.body));
-      assert.equal(result.body.results[0].success, true, JSON.stringify(result.body));
+      assert.deepEqual(result.body.results.map(({ row, success }: { row: number; success: boolean }) => [row, success]), [
+        [2, true], [3, false],
+      ]);
+      assert.equal(result.body.results[0].bankReference, "REPLACEMENT-PORTION-9041");
     }
+    assert.equal((await bulkRefund("post", postBatch)).body.results[0].success, true);
     assert.ok((await get(replacementId)).lines[0].codRefund.journalId);
     const { rows: [completedPaymentAudit] } = await pg!.query(
-      `SELECT count(*)::int AS payments FROM audit_log
+      `SELECT count(*)::int AS payments, min(metadata->>'source') AS source FROM audit_log
        WHERE business_id = $1 AND entity_id = $2 AND action = 'finance.steadfast_cod_refund_posted'
          AND metadata->>'refundId' = $3`,
       [owner.businessId, replacementLine.id, String(partialReplacementAttempt.id)],
     );
     assert.equal(completedPaymentAudit!.payments, 1);
+    assert.equal(completedPaymentAudit!.source, "bank_confirmation_csv");
     assert.equal(await payableBalance(), 0);
     assert.equal((await refundQueue()).count, 0);
     assert.equal((await refundQueue("?followUp=completed")).count, 0);

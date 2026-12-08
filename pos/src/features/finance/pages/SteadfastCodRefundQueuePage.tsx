@@ -13,6 +13,7 @@ import { toast } from "@/components/ui/toast";
 import { usePermissions } from "@/hooks/usePermissions";
 import { formatCurrency, formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import { SteadfastRefundFollowUp } from "../components/SteadfastRefundFollowUp";
+import { SteadfastRefundConfirmationImport } from "../components/SteadfastRefundConfirmationImport";
 import { SteadfastRefundPaymentDialog } from "../components/SteadfastRefundPaymentDialog";
 import { bulkRefundLabels, canIncludeRefund, SteadfastBulkRefundDialog } from "../components/SteadfastBulkRefundDialog";
 import {
@@ -38,6 +39,7 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
   const [bulkAction, setBulkAction] = useState<BulkCodRefundAction>("approval");
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [batch, setBatch] = useState<{ action: BulkCodRefundAction; rows: CodRefundQueueRow[] } | null>(null);
+  const [importConfirmations, setImportConfirmations] = useState(false);
   const { hasPermission } = usePermissions();
   const canManage = hasPermission("finance.reconcile.manage");
   const canPost = hasPermission("finance.journal.post");
@@ -110,6 +112,7 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
           </SelectContent>
         </Select>
         {isFiltered && <Button variant="ghost" onClick={() => { setStatus("all"); setMinAge("0"); setFollowUp("all"); goToPage(1); }}>Clear filters</Button>}
+        {showBulk && canPost && <Button variant="outline" onClick={() => setImportConfirmations(true)}>Import bank confirmations</Button>}
       </div>
       {queue.isPending ? <p role="status" className="text-sm text-muted-foreground">Loading outstanding refunds…</p>
         : queue.isError ? <div className="flex items-center gap-3 text-sm">
@@ -230,6 +233,9 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
           </div>}
         </>}
       {canManage && payment && <SteadfastRefundPaymentDialog {...payment} onClose={() => setPayment(null)} />}
+      {showBulk && canPost && importConfirmations && <SteadfastRefundConfirmationImport
+        templateRows={(queue.data?.rows ?? []).filter((row) => row.method === "bank" && canIncludeRefund(row, "post", userId))}
+        onClose={() => setImportConfirmations(false)} />}
       {showBulk && batch && (batch.action === "approval" || canPost) && <SteadfastBulkRefundDialog {...batch} onClose={() => {
         setBatch(null);
         setSelected(new Set());

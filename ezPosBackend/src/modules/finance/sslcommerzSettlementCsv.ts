@@ -12,6 +12,11 @@ export const DEPOSIT_HEADERS = ["payout_reference", "deposit_reference", "amount
 export const STEADFAST_PAYOUT_HEADERS = ["payout_reference", "consignment_id", "merchant_invoice", "cod_bdt", "fee_bdt", "currency"] as const;
 export const STEADFAST_OFFSET_HEADERS = ["prior_payout_reference", "balance_offset_bdt"] as const;
 export const STEADFAST_RETURN_FEE_HEADER = "return_fee_bdt";
+export const STEADFAST_REFUND_CONFIRMATION_HEADERS = [
+  "payout_id", "line_id", "refund_id", "consignment_id", "bank_account_id", "amount_bdt", "bank_reference",
+] as const;
+export const bankTransferReference = z.string().trim().min(1).max(120).regex(/^[A-Za-z0-9 ._/-]+$/);
+export const normalizeBankTransferReference = (value: string) => value.replace(/\s+/g, " ").toUpperCase();
 
 export interface SettlementEntry {
   payoutReference: string;
@@ -29,8 +34,8 @@ export interface MerchantDeposit {
   depositDate: string;
 }
 
-function readRows<K extends string>(csv: string, required: readonly K[], maxChars = MAX_SETTLEMENT_CSV_CHARS, optional: readonly K[] = []) {
-  if (csv.length > maxChars) throw new BadRequestError("The file exceeds the settlement CSV size limit.");
+function readRows<K extends string>(csv: string, required: readonly K[], maxChars = MAX_SETTLEMENT_CSV_CHARS, optional: readonly K[] = [], maxRows = MAX_ROWS) {
+  if (csv.length > maxChars) throw new BadRequestError("The file exceeds the CSV size limit.");
   let matrix: string[][];
   try {
     matrix = parseCsv(csv, true);
@@ -45,7 +50,7 @@ function readRows<K extends string>(csv: string, required: readonly K[], maxChar
   }
   const rows = matrix.slice(1).map((cells, index) => ({ cells: cells.map((cell) => cell.trim()), row: index + 2 }))
     .filter(({ cells }) => cells.some(Boolean));
-  if (!rows.length || rows.length > MAX_ROWS) throw new BadRequestError(`The CSV must contain 1 to ${MAX_ROWS} data rows.`);
+  if (!rows.length || rows.length > maxRows) throw new BadRequestError(`The CSV must contain 1 to ${maxRows} data rows.`);
   return rows.map(({ cells, row }) => {
     if (cells.length !== accepted.length) throw new BadRequestError(`CSV record ${row} has the wrong number of fields.`);
     return { row, fields: Object.fromEntries(accepted.map((name) => [name, cells[header.indexOf(name)]!])) as Record<K, string> };
@@ -65,6 +70,39 @@ function poisha(value: string, name: string, row: number) {
   }
   const [whole = "0", fraction = ""] = value.split(".");
   return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+}
+
+export function parseSteadfastRefundConfirmations(csv: string) {
+  const lines = new Set<number>();
+  const attempts = new Set<number>();
+  const referenceKeys = new Set<string>();
+  return readRows(csv, STEADFAST_REFUND_CONFIRMATION_HEADERS, MAX_SETTLEMENT_CSV_CHARS, [], 25).map(({ row, fields }) => {
+    const id = (name: "payout_id" | "line_id" | "refund_id" | "bank_account_id") => {
+      const value = fields[name];
+      if (!/^[1-9]\d{0,9}$/.test(value) || Number(value) > 2_147_483_647) {
+        throw new BadRequestError(`CSV record ${row} has an invalid ${name}.`);
+      }
+      return Number(value);
+    };
+    const payoutId = id("payout_id");
+    const lineId = id("line_id");
+    const refundId = id("refund_id");
+    const bankAccountId = id("bank_account_id");
+    const consignment = fields.consignment_id;
+    if (!/^[1-9]\d{0,38}$/.test(consignment)) throw new BadRequestError(`CSV record ${row} needs a Steadfast consignment ID.`);
+    const amountPoisha = poisha(fields.amount_bdt, "transfer amount", row);
+    if (!amountPoisha) throw new BadRequestError(`CSV record ${row} needs a positive transfer amount.`);
+    const parsedReference = bankTransferReference.safeParse(fields.bank_reference);
+    if (!parsedReference.success) throw new BadRequestError(`CSV record ${row} has an invalid bank transfer reference.`);
+    const bankReference = normalizeBankTransferReference(parsedReference.data);
+    const referenceKey = `${bankAccountId}:${bankReference}`;
+    if (lines.has(lineId) || attempts.has(refundId)) throw new BadRequestError(`CSV record ${row} repeats a refund.`);
+    if (referenceKeys.has(referenceKey)) throw new BadRequestError(`CSV record ${row} repeats a transfer reference for the same bank account.`);
+    lines.add(lineId);
+    attempts.add(refundId);
+    referenceKeys.add(referenceKey);
+    return { row, payoutId, lineId, refundId, consignment, bankAccountId, amountPoisha, bankReference };
+  });
 }
 
 export function parseSettlementCsv(csv: string, maxChars?: number): SettlementEntry[] {

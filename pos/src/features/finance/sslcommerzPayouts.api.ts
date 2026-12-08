@@ -39,6 +39,7 @@ export type BulkCodRefundRequest =
   | { action: "claim"; items: (BatchAttempt & { method: CodRefundMethod })[] }
   | { action: "post"; fundsPaid: true; items: (BatchAttempt & ({ method: "cash" } | { method: "bank"; bankReference: string }))[] };
 export type BulkCodRefundResult = BatchLine & ({ success: true } | { success: false; message: string });
+export type RefundConfirmationResult = BulkCodRefundResult & { row: number; consignment: string; bankReference: string };
 
 export async function changeSteadfastCodRefundBatch({ action, ...request }: BulkCodRefundRequest) {
   const { data } = await axios.post<{ results: BulkCodRefundResult[] }>(`${steadfastCodRefundQueuePath}/bulk/${action}`, request);
@@ -251,12 +252,32 @@ export async function changeSteadfastCodRefund(payoutId: number, lineId: number,
   return data;
 }
 
-export async function importPayout(kind: PayoutImportKind, file: File, provider: PayoutProvider) {
+async function readPayoutCsv(file: File) {
   if (!file.name.toLowerCase().endsWith(".csv") || file.size === 0 || file.size > 60_000) {
     throw new Error("Select a nonempty CSV file of at most 60 KB.");
   }
+  return file.text();
+}
+
+export async function importSteadfastRefundConfirmations(file: File) {
+  const { data } = await axios.post<{ results: RefundConfirmationResult[] }>(
+    `${steadfastCodRefundQueuePath}/bulk/bank-confirmations`, { csv: await readPayoutCsv(file), fundsPaid: true },
+  );
+  return data.results;
+}
+
+export function downloadSteadfastRefundConfirmationTemplate(rows: CodRefundQueueRow[]) {
+  const header = "payout_id,line_id,refund_id,consignment_id,bank_account_id,amount_bdt,bank_reference";
+  const records = rows.map((row) => [
+    row.payoutId, row.lineId, row.approvedRefundId, row.consignment, row.refundBankAccountId,
+    ((row.approvedPoisha ?? 0) / 100).toFixed(2), "",
+  ].join(","));
+  downloadBlob(new Blob([[header, ...records].join("\r\n") + "\r\n"], { type: "text/csv" }), "steadfast-refund-confirmations.csv");
+}
+
+export async function importPayout(kind: PayoutImportKind, file: File, provider: PayoutProvider) {
   const { data } = await axios.post<ImportResult>(
-    `${payoutPath(provider)}/imports`, { kind, filename: file.name, csv: await file.text() },
+    `${payoutPath(provider)}/imports`, { kind, filename: file.name, csv: await readPayoutCsv(file) },
   );
   return data;
 }

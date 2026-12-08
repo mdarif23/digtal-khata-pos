@@ -9,7 +9,10 @@ import { resolveRequestLocation } from "../../middleware/location.js";
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "../../utils/handleError.js";
 import { callerHasPermission } from "../../middleware/permissions.js";
 import { sendSafeError } from "../../utils/safeError.js";
-import { DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, SETTLEMENT_HEADERS, STEADFAST_OFFSET_HEADERS, STEADFAST_PAYOUT_HEADERS } from "./sslcommerzSettlementCsv.js";
+import {
+  bankTransferReference, DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, parseSteadfastRefundConfirmations,
+  SETTLEMENT_HEADERS, STEADFAST_OFFSET_HEADERS, STEADFAST_PAYOUT_HEADERS,
+} from "./sslcommerzSettlementCsv.js";
 import { nativeSettlementMapping, normalizeNativeSettlement, readNativeSettlement } from "./sslcommerzNativeSettlement.js";
 import { normalizeSteadfastPayout, steadfastNativeMapping, steadfastPayoutReference, suggestSteadfastPayoutMapping } from "./steadfastNativePayout.js";
 import { postSteadfastReversal, setSteadfastReversalApproval } from "./steadfastPayoutReversals.js";
@@ -43,7 +46,6 @@ const refundMethod = z.enum(["cash", "bank"]);
 const refundReason = z.string().trim().min(1).max(500);
 const refundId = z.number().int().positive().max(2_147_483_647);
 const positivePoisha = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
-const bankTransferReference = z.string().trim().min(1).max(120).regex(/^[A-Za-z0-9 ._/-]+$/);
 const refundApprovalDetails = {
   approved: z.literal(true), reason: refundReason, previousRefundId: refundId.nullable(), expectedAmountPoisha: positivePoisha.optional(),
 };
@@ -119,6 +121,27 @@ export async function changeCodRefundBatch(req: Request, res: Response, action: 
     }
   } catch (error) {
     return sendSafeError(res, error, "Unable to process these Steadfast COD refunds.");
+  }
+}
+
+const refundConfirmationFile = z.strictObject({
+  fundsPaid: z.literal(true),
+  csv: z.string().min(1).max(MAX_SETTLEMENT_CSV_CHARS),
+});
+
+export async function importCodRefundConfirmations(req: Request, res: Response) {
+  try {
+    const parsed = refundConfirmationFile.safeParse(req.body);
+    if (!parsed.success) throw new BadRequestError("Select a CSV of at most 60 KB and confirm the bank transfers were sent.");
+    const rows = parseSteadfastRefundConfirmations(parsed.data.csv);
+    const scope = { businessId: getBusinessId(req), actorUserId: req.user!.id, completedFollowUpOnly: true };
+    const results = await processRefundBatch(rows, ({ row: _row, payoutId, lineId, refundId, bankReference, ...confirmation }) =>
+      postSteadfastCodRefund({ ...scope, payoutId, lineId, refundId }, { method: "bank", bankReference, confirmation }));
+    return res.json({ results: results.map((result, index) => ({
+      ...result, row: rows[index]!.row, consignment: rows[index]!.consignment, bankReference: rows[index]!.bankReference,
+    })) });
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to import the Steadfast COD refund confirmations.");
   }
 }
 
