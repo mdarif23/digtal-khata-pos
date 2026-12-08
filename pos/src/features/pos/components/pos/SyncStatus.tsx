@@ -2,6 +2,10 @@ import { useEffect, useState } from "react";
 import { Cloud } from "lucide-react";
 import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
+import { Input } from "@/components/ui/input.js";
+import { Label } from "@/components/ui/label.js";
+import { usePermissions } from "@/hooks/usePermissions.js";
+import { isAxiosError } from "axios";
 import {
   Dialog,
   DialogContent,
@@ -267,14 +271,14 @@ interface ConflictRow {
   message: string;
   status: string;
   createdAt: string;
+  payload?: { recordedFee?: number; currentFee?: number | null };
 }
 
-/** Phase 3: server-flagged sync conflicts (allocation overages, negative
- * stock, batch gaps, capped refunds) with manager acknowledgment. */
 function ConflictSection() {
   const [conflicts, setConflicts] = useState<ConflictRow[] | null>(null);
-  const [tick, setTick] = useState(0);
   const lastSyncAt = useOfflineStore((s) => s.lastSyncAt);
+  const { hasPermission } = usePermissions();
+  const canResolve = hasPermission("pos_terminal.manage");
 
   useEffect(() => {
     let cancelled = false;
@@ -289,7 +293,7 @@ function ConflictSection() {
     return () => {
       cancelled = true;
     };
-  }, [tick, lastSyncAt]);
+  }, [lastSyncAt]);
 
   const openConflicts = (conflicts ?? []).filter((c) => c.status === "open");
   if (conflicts === null || openConflicts.length === 0) return null;
@@ -301,32 +305,78 @@ function ConflictSection() {
       </div>
       <div className="mt-2 space-y-2">
         {openConflicts.map((conflict) => (
-          <div
-            key={conflict.id}
-            className="rounded-md border border-amber-200 bg-white p-2 text-sm"
-          >
-            <div className="font-medium">
-              {conflict.reason === "delivery_fee_mismatch" ? "Delivery fee mismatch" : conflict.reason}
-            </div>
-            <div className="text-slate-600">{conflict.message}</div>
-            <div className="mt-1 flex gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  void api
-                    .post(`/offline/conflicts/${conflict.id}/resolve`, {
-                      action: "discard",
-                    })
-                    .then(() => setTick((t) => t + 1));
-                }}
-              >
-                Acknowledge
-              </Button>
-            </div>
-          </div>
+          <ConflictCard key={conflict.id} conflict={conflict} canResolve={canResolve}
+            onResolved={() => setConflicts((rows) => rows?.filter(({ id }) => id !== conflict.id) ?? [])} />
         ))}
       </div>
+    </div>
+  );
+}
+
+function ConflictCard({ conflict, canResolve, onResolved }: {
+  conflict: ConflictRow;
+  canResolve: boolean;
+  onResolved: () => void;
+}) {
+  const isDeliveryFee = conflict.reason === "delivery_fee_mismatch";
+  const [fee, setFee] = useState(String(conflict.payload?.currentFee ?? ""));
+  const [reason, setReason] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const approvedFee = Number(fee);
+  const canAdjust = fee.trim() !== "" && /^\d+(\.\d{1,2})?$/.test(fee)
+    && approvedFee <= 99_999_999.99 && approvedFee !== conflict.payload?.recordedFee;
+  async function resolve(action: "discard" | "keep_original" | "approve_adjustment") {
+    setSaving(true);
+    setError(null);
+    try {
+      await api.post(`/offline/conflicts/${conflict.id}/resolve`, {
+        action,
+        ...(isDeliveryFee && { reason }),
+        ...(action === "approve_adjustment" && { approvedFee }),
+      });
+      onResolved();
+    } catch (err) {
+      setError(isAxiosError<{ message?: string }>(err)
+        ? err.response?.data?.message ?? "Unable to save the decision."
+        : "Unable to save the decision.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="space-y-2 rounded-md border border-amber-200 bg-white p-3 text-sm">
+      <div className="font-medium">{isDeliveryFee ? "Delivery fee mismatch" : conflict.reason}</div>
+      <p className="text-slate-600">{conflict.message}</p>
+      {canResolve && isDeliveryFee && (
+        <div className="grid gap-2 sm:grid-cols-2">
+          <div className="space-y-1">
+            <Label htmlFor={`approved-delivery-fee-${conflict.id}`}>Approved delivery fee (৳)</Label>
+            <Input id={`approved-delivery-fee-${conflict.id}`} type="text" inputMode="decimal" value={fee}
+              maxLength={11} onChange={(event) => setFee(event.target.value)} disabled={saving} />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`delivery-fee-reason-${conflict.id}`}>Decision note (optional)</Label>
+            <Input id={`delivery-fee-reason-${conflict.id}`} value={reason} maxLength={500}
+              onChange={(event) => setReason(event.target.value)} disabled={saving} />
+          </div>
+        </div>
+      )}
+      {canResolve && (
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" variant="outline" disabled={saving}
+            onClick={() => void resolve(isDeliveryFee ? "keep_original" : "discard")}>
+            {isDeliveryFee ? "Keep original fee" : "Acknowledge"}
+          </Button>
+          {isDeliveryFee && (
+            <Button type="button" size="sm" disabled={saving || !canAdjust} onClick={() => void resolve("approve_adjustment")}>
+              Approve adjustment
+            </Button>
+          )}
+        </div>
+      )}
+      {error && <p role="alert" className="text-destructive">{error}</p>}
     </div>
   );
 }

@@ -13,6 +13,7 @@ import {
 import { paymentAccounts } from "../db/schema/paymentAccounts.js";
 import { registerSessions, registers } from "../db/schema/registers.js";
 import { salePayments } from "../db/schema/salePayments.js";
+import { sales } from "../db/schema/sales.js";
 import { sslcommerzPayouts, sslcommerzSettlementLines } from "../db/schema/sslcommerzPayouts.js";
 
 import type { Tx } from "./audit.js";
@@ -67,6 +68,7 @@ export const FINANCE_SOURCE_TYPES = [
   "sale_refund",
   "sale_void_landed_cost",
   "sale_due_collection",
+  "sale_delivery_fee_adjustment",
   "sslcommerz_payout",
   "sslcommerz_payout_deposit",
   "steadfast_payout",
@@ -661,15 +663,20 @@ interface JournalReversalInput {
 }
 
 export function reverseEntry(tx: Tx, params: JournalReversalInput) {
-  return reverseJournalInTx(tx, params, false);
+  return reverseJournalInTx(tx, params, "standard");
 }
 
 /** Only the approved Steadfast workflow may reverse a remittance journal. */
 export function reverseSteadfastJournalInTx(tx: Tx, params: JournalReversalInput & { entryDate: string }) {
-  return reverseJournalInTx(tx, params, true);
+  return reverseJournalInTx(tx, params, "steadfast");
 }
 
-async function reverseJournalInTx(tx: Tx, params: JournalReversalInput, coordinated: boolean): Promise<{
+/** Voiding the sale reverses its receivable and the linked fee adjustment. */
+export function reverseSaleDeliveryFeeJournalInTx(tx: Tx, params: JournalReversalInput) {
+  return reverseJournalInTx(tx, params, "delivery_fee");
+}
+
+async function reverseJournalInTx(tx: Tx, params: JournalReversalInput, workflow: "standard" | "steadfast" | "delivery_fee"): Promise<{
   entry: PostedEntry;
   lines: PostedLine[];
   reversedEntry: PostedEntry;
@@ -701,9 +708,13 @@ async function reverseJournalInTx(tx: Tx, params: JournalReversalInput, coordina
   }
   const isSteadfastJournal = original.sourceType === "steadfast_payout" || original.sourceType === "steadfast_payout_deposit"
     || original.sourceType === "steadfast_payout_reclassification";
+  const coordinated = workflow === "steadfast";
   if (coordinated && !isSteadfastJournal) throw new ConflictError("This journal is outside the Steadfast remittance.");
   if ((!coordinated && isSteadfastJournal) || original.sourceType === "steadfast_remittance_reversal") {
     throw new ConflictError("Steadfast remittance journals are linked to order payments and cannot be reversed individually.");
+  }
+  if ((workflow === "delivery_fee") !== (original.sourceType === "sale_delivery_fee_adjustment")) {
+    throw new ConflictError("A delivery fee adjustment can only be reversed when voiding its sale.");
   }
   if (original.sourceType === "sale_due_collection" && original.sourceId !== null) {
     await lockPayoutReconciliation(tx, businessId);
@@ -713,6 +724,15 @@ async function reverseJournalInTx(tx: Tx, params: JournalReversalInput, coordina
   }
   if (original.sourceType === "sale" && original.sourceId !== null) {
     await lockPayoutReconciliation(tx, businessId);
+    await tx.select({ id: journalEntries.id }).from(journalEntries)
+      .where(eq(journalEntries.id, original.id)).for("update");
+    const [linkedFee] = await tx.select({ id: journalEntries.id })
+      .from(journalEntries)
+      .innerJoin(sales, and(eq(sales.id, journalEntries.sourceId), eq(sales.businessId, journalEntries.businessId)))
+      .where(and(eq(journalEntries.businessId, businessId), eq(journalEntries.sourceId, original.sourceId),
+        eq(journalEntries.sourceType, "sale_delivery_fee_adjustment"), eq(journalEntries.status, "posted"),
+        ne(sales.status, "cancelled"))).limit(1);
+    if (linkedFee) throw new ConflictError("Void the sale to reverse its delivery fee adjustment and original journal together.");
     const [remittance] = await tx.select({ reference: sslcommerzPayouts.reference })
       .from(sslcommerzSettlementLines).innerJoin(sslcommerzPayouts, eq(sslcommerzPayouts.id, sslcommerzSettlementLines.payoutId))
       .where(and(eq(sslcommerzSettlementLines.businessId, businessId), eq(sslcommerzSettlementLines.saleId, original.sourceId),

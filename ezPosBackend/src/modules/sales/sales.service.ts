@@ -33,6 +33,7 @@ import { saleRefunds } from "../../db/schema/saleRefunds.js";
 import { saleItemBatchConsumptions } from "../../db/schema/saleItemBatchConsumptions.js";
 import { saleRefundItems } from "../../db/schema/saleRefundItems.js";
 import {
+  postDeliveryFeeAdjustmentInTx,
   postRefundLedgerEntry,
   postSaleLedgerEntry,
 } from "./sales.ledger.js";
@@ -99,7 +100,7 @@ import {
 import { redeemGiftCardInTx } from "../../services/giftCards.js";
 import { giftCardTransactions } from "../../db/schema/giftCards.js";
 import { journalEntries } from "../../db/schema/journalEntries.js";
-import { reverseEntry, postJournalEntry } from "../../services/ledger.js";
+import { reverseEntry, reverseSaleDeliveryFeeJournalInTx, postJournalEntry } from "../../services/ledger.js";
 import {
   landedCostAdjustments,
   landedCostAllocations,
@@ -666,7 +667,7 @@ export async function consumeSerials(
     serialIds,
   };
 }
-function getPaymentStatus(paid: number, due: number) {
+function getPaymentStatus(paid: number, due: number): "paid" | "partial" | "unpaid" {
   if (due <= 0) return "paid";
   if (paid > 0) return "partial";
   return "unpaid";
@@ -711,6 +712,72 @@ async function assertCustomerCreditWithinLimit(
       `Credit limit exceeded for ${customer.name}: limit ৳${limit.toFixed(2)}, already outstanding ৳${outstanding.toFixed(2)}, this sale would add ৳${roundMoney(dueAmount).toFixed(2)}. Collect a due or raise the limit.`,
     );
   }
+}
+
+export async function reviewOfflineDeliveryFeeInTx(
+  tx: DbTransaction,
+  input: { businessId: number; locationId: number; saleId: number; actorUserId: number; recordedFee: number; approvedFee?: number },
+) {
+  const { businessId, locationId, saleId, actorUserId, recordedFee, approvedFee } = input;
+  const scope = and(eq(sales.id, saleId), eq(sales.businessId, businessId));
+  const [sale] = await tx.select({
+    locationId: sales.locationId,
+    customerId: sales.customerId,
+    channel: sales.channel,
+    counterDelivery: sales.counterDelivery,
+    status: sales.status,
+    fulfillmentStatus: sales.fulfillmentStatus,
+    paymentStatus: sales.paymentStatus,
+    deliveryFee: sales.deliveryFee,
+    finalTotal: sales.finalTotal,
+    dueAmount: sales.dueAmount,
+  }).from(sales).where(scope).for("update");
+  if (!sale || !sale.counterDelivery || sale.channel !== "offline") {
+    throw new NotFoundError("Offline delivery sale not found.");
+  }
+  const before = {
+    deliveryFee: Number(sale.deliveryFee),
+    finalTotal: Number(sale.finalTotal),
+    dueAmount: Number(sale.dueAmount),
+    paymentStatus: sale.paymentStatus,
+  };
+  if (before.deliveryFee !== recordedFee) throw new ConflictError("The recorded delivery fee has already changed.");
+  if (approvedFee === undefined) return { locationId: sale.locationId, before, after: before, journalEntryId: null };
+  if (sale.locationId !== locationId) throw new ForbiddenError("Switch to the sale's location to approve an adjustment.");
+  if (sale.status !== "completed" || !["confirmed", "processing", "packed", "ready_to_ship"].some((status) => status === sale.fulfillmentStatus)) {
+    throw new ConflictError("Only active deliveries before dispatch can be adjusted.");
+  }
+  const [shipment] = await tx.select({
+    booking: saleShipments.courierBookingState,
+    dispatched: saleShipments.shipmentDate,
+  }).from(saleShipments)
+    .where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.saleId, saleId))).for("update");
+  if (shipment?.dispatched || (shipment?.booking && shipment.booking !== "rejected")) {
+    throw new ConflictError("Resolve the delivery fee before booking the courier or dispatching the order.");
+  }
+  const [refund] = await tx.select({ id: saleRefunds.id }).from(saleRefunds)
+    .where(and(eq(saleRefunds.businessId, businessId), eq(saleRefunds.saleId, saleId))).limit(1);
+  if (refund) throw new ConflictError("The delivery fee cannot be adjusted after a refund.");
+  const [intent] = await tx.select({ id: salePaymentIntents.id }).from(salePaymentIntents)
+    .where(and(eq(salePaymentIntents.businessId, businessId), eq(salePaymentIntents.saleId, saleId),
+      eq(salePaymentIntents.status, "pending"))).limit(1);
+  if (intent) throw new ConflictError("Resolve the pending payment before adjusting the delivery fee.");
+  const delta = roundMoney(approvedFee - recordedFee);
+  if (delta === 0) throw new BadRequestError("Choose Keep original fee to retain the recorded amount.");
+  const dueAmount = roundMoney(before.dueAmount + delta);
+  const finalTotal = roundMoney(before.finalTotal + delta);
+  const paid = roundMoney(before.finalTotal - before.dueAmount);
+  if (dueAmount < 0) throw new ConflictError("This adjustment would make the total lower than the amount already paid.");
+  if (finalTotal > 99_999_999.99) throw new BadRequestError("The adjusted sale total is too large.");
+  if (dueAmount > 0 && sale.customerId === null) {
+    throw new ConflictError("The sale needs a customer before an adjustment can create a balance due.");
+  }
+  await assertCustomerCreditWithinLimit(tx, businessId, sale.customerId, delta);
+  const paymentStatus = getPaymentStatus(paid, dueAmount);
+  const after = { deliveryFee: approvedFee, finalTotal, dueAmount, paymentStatus };
+  await tx.update(sales).set(after).where(scope);
+  const journalEntryId = await postDeliveryFeeAdjustmentInTx(tx, { businessId, locationId, saleId, delta, actorUserId });
+  return { locationId, before, after, journalEntryId };
 }
 
 /** Per-line warranty summary embedded in the receipt payload. */
@@ -5035,20 +5102,20 @@ export async function cancelSale(
 
     // 12. Finance journal: exact mirrored reversal via the tested primitive
     //     (original marked reversed; duplicates blocked). No silent deletion.
-    const [saleEntry] = await tx
-      .select({ id: journalEntries.id, status: journalEntries.status })
+    const saleEntries = await tx
+      .select({ id: journalEntries.id, sourceType: journalEntries.sourceType })
       .from(journalEntries)
       .where(
         and(
           eq(journalEntries.businessId, businessId),
-          eq(journalEntries.sourceType, "sale"),
+          inArray(journalEntries.sourceType, ["sale", "sale_delivery_fee_adjustment"]),
           eq(journalEntries.sourceId, saleId),
           eq(journalEntries.status, "posted"),
         ),
-      )
-      .limit(1);
-    if (saleEntry) {
-      await reverseEntry(tx, {
+      );
+    for (const saleEntry of saleEntries) {
+      const reverse = saleEntry.sourceType === "sale" ? reverseEntry : reverseSaleDeliveryFeeJournalInTx;
+      await reverse(tx, {
         businessId,
         entryId: saleEntry.id,
         reason: `Sale ${sale.invoiceNumber} voided: ${reason}`,

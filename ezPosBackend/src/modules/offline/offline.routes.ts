@@ -15,6 +15,7 @@ import { bridgePollRateLimit } from "../../middleware/rateLimit.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import {
   applyOfflineOps,
+  conflictResolutionSchema,
   getOfflineSession,
   grantAllocations,
   listConflicts,
@@ -173,6 +174,7 @@ router.get("/api/offline/conflicts", ...read, async (req: Request, res: Response
 router.post(
   "/api/offline/conflicts/:conflictId/resolve",
   ...manage,
+  (req, res, next) => req.body?.action === "approve_adjustment" ? requireFullAccess(req, res, next) : next(),
   async (req: Request, res: Response) => {
     try {
       const conflictId = Number(req.params.conflictId);
@@ -181,12 +183,16 @@ router.post(
           .status(400)
           .json({ success: false, message: "Invalid conflict ID." });
       }
-      const action = req.body?.action === "apply" ? "apply" : "discard";
+      const parsed = conflictResolutionSchema.safeParse(req.body?.action === undefined ? { action: "discard" } : req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, message: "Enter a valid conflict decision and fee amount." });
+      }
       const data = await resolveConflict(
         getBusinessId(req),
         conflictId,
-        action,
+        parsed.data,
         req.user!.id,
+        getLocationId(req),
       );
       return res.status(200).json({ data });
     } catch (err: unknown) {

@@ -1,4 +1,5 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { z } from "zod";
 import { db, pool } from "../../db/schema/index.js";
 import { posSettings } from "../../db/schema/posSettings.js";
 import { offlineAllocations, syncConflicts } from "../../db/schema/offline.js";
@@ -26,7 +27,8 @@ import {
   ExpiredBatchError,
   NotFoundError,
 } from "../../utils/handleError.js";
-import { recordAudit } from "../../services/audit.js";
+import { recordAudit, recordAuditInTx } from "../../services/audit.js";
+import { publishRealtime } from "../realtime/realtime.service.js";
 import { isApprovalRequired } from "../../services/managerApproval.js";
 import {
   createSalePayloadSchema,
@@ -1041,31 +1043,78 @@ export async function listConflicts(businessId: number, limit = 100) {
     .limit(Math.min(Math.max(limit, 1), 200));
 }
 
+export const conflictResolutionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("keep_original"), reason: z.string().trim().max(500).optional() }),
+  z.object({
+    action: z.literal("approve_adjustment"),
+    approvedFee: z.number().min(0).max(99_999_999.99).multipleOf(0.01),
+    reason: z.string().trim().max(500).optional(),
+  }),
+  z.object({ action: z.enum(["discard", "apply"]) }),
+]);
+
+const deliveryMismatchSchema = z.object({
+  saleId: z.number().int().positive(),
+  zoneId: z.number().int().positive(),
+  recordedFee: z.number().nonnegative(),
+  currentFee: z.number().nonnegative().nullable(),
+});
+
 export async function resolveConflict(
   businessId: number,
   conflictId: number,
-  action: "discard" | "apply",
+  decision: z.infer<typeof conflictResolutionSchema>,
   resolvedBy: number,
+  locationId: number,
 ) {
-  const [existing] = await db
-    .select({ id: syncConflicts.id, status: syncConflicts.status })
-    .from(syncConflicts)
-    .where(and(eq(syncConflicts.id, conflictId), eq(syncConflicts.businessId, businessId)));
-  if (!existing) throw new NotFoundError("Conflict not found.");
-  if (existing.status !== "open") {
-    throw new ConflictError("This conflict is already resolved.");
+  const result = await db.transaction(async (tx) => {
+    const scope = and(eq(syncConflicts.id, conflictId), eq(syncConflicts.businessId, businessId));
+    const [existing] = await tx.select().from(syncConflicts).where(scope).for("update");
+    if (!existing) throw new NotFoundError("Conflict not found.");
+    if (existing.status !== "open") throw new ConflictError("This conflict is already resolved.");
+
+    const isFeeDecision = decision.action === "keep_original" || decision.action === "approve_adjustment";
+    if (isFeeDecision !== (existing.reason === "delivery_fee_mismatch")) {
+      throw new BadRequestError(existing.reason === "delivery_fee_mismatch"
+        ? "Choose Keep original fee or Approve adjustment."
+        : "This conflict is not a delivery fee mismatch.");
+    }
+    const status = decision.action === "discard" || decision.action === "keep_original" ? "resolved_discarded" : "resolved_applied";
+    if (!isFeeDecision) {
+      await tx.update(syncConflicts).set({ status, resolvedBy, resolvedAt: new Date() }).where(scope);
+      return { id: conflictId, status };
+    }
+
+    const mismatch = deliveryMismatchSchema.safeParse(existing.payload);
+    if (!mismatch.success) throw new ConflictError("The original delivery fee details are incomplete.");
+    const { saleId, zoneId, recordedFee, currentFee } = mismatch.data;
+    const adjusted = decision.action === "approve_adjustment";
+    const fee = await salesService.reviewOfflineDeliveryFeeInTx(tx, {
+      businessId, locationId, saleId, recordedFee, actorUserId: resolvedBy,
+      ...(adjusted && { approvedFee: decision.approvedFee }),
+    });
+    const resolution = {
+      decision: decision.action,
+      approvedFee: fee.after.deliveryFee,
+      reason: decision.reason || null,
+      journalEntryId: fee.journalEntryId,
+    };
+    await tx.update(syncConflicts).set({
+      status, resolvedBy, resolvedAt: new Date(), payload: { ...mismatch.data, resolution },
+    }).where(scope);
+    await recordAuditInTx(tx, {
+      businessId, actorUserId: resolvedBy, locationId: fee.locationId,
+      action: "offline.delivery_fee.resolved", entityType: "sale", entityId: saleId,
+      metadata: { conflictId, zoneId, quotedFeeAtSync: currentFee, ...resolution },
+      beforeState: fee.before,
+      afterState: fee.after,
+    });
+    return { id: conflictId, status, saleId, adjusted, resolution };
+  });
+  if (result.adjusted && result.saleId !== undefined) {
+    publishRealtime(businessId, locationId, { kind: "order.updated", saleId: result.saleId });
   }
-  const [updated] = await db
-    .update(syncConflicts)
-    .set({
-      status: action === "discard" ? "resolved_discarded" : "resolved_applied",
-      resolvedBy,
-      resolvedAt: new Date(),
-    })
-    .where(eq(syncConflicts.id, conflictId))
-    .returning({ id: syncConflicts.id });
-  if (!updated) throw new Error("Conflict resolution returned no row.");
-  return { id: conflictId, status: action === "discard" ? "resolved_discarded" : "resolved_applied" };
+  return result;
 }
 
 /** Count of open conflicts — feeds the sync status card. */

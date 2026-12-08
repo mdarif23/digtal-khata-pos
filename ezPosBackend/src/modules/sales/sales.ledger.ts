@@ -3,6 +3,8 @@ import { sales } from "../../db/schema/sales.js";
 import { salePayments } from "../../db/schema/salePayments.js";
 import { salePaymentIntents } from "../../db/schema/salePaymentIntents.js";
 import { saleItems as saleItemsForCost } from "../../db/schema/saleItems.js";
+import { journalEntries } from "../../db/schema/journalEntries.js";
+import { ConflictError } from "../../utils/handleError.js";
 import type { Tx } from "../../services/audit.js";
 import {
   isLedgerActivatedInTx,
@@ -52,6 +54,32 @@ export interface SaleLedgerPayment {
    * the residual (payments + due = final_total) identity.
    */
   gatewayFee?: number | null | undefined;
+}
+
+export async function postDeliveryFeeAdjustmentInTx(
+  tx: Tx,
+  params: { businessId: number; saleId: number; locationId: number; delta: number; actorUserId: number },
+) {
+  if (!(await isLedgerActivatedInTx(tx, params.businessId))) return null;
+  const [original] = await tx.select({ status: journalEntries.status }).from(journalEntries)
+    .where(and(eq(journalEntries.businessId, params.businessId), eq(journalEntries.sourceType, "sale"),
+      eq(journalEntries.sourceId, params.saleId))).for("update");
+  if (original?.status === "reversed") throw new ConflictError("The original sale journal has already been reversed.");
+  const amount = Math.abs(params.delta);
+  const increase = params.delta > 0;
+  const result = await postJournalEntry(tx, {
+    businessId: params.businessId,
+    memo: `Delivery fee adjustment for sale ${params.saleId}`,
+    sourceType: "sale_delivery_fee_adjustment",
+    sourceId: params.saleId,
+    cashFlowCategory: "operating",
+    actorUserId: params.actorUserId,
+    lines: [
+      { accountCode: "1040", locationId: params.locationId, ...(increase ? { debit: amount } : { credit: amount }) },
+      { accountCode: "4030", locationId: params.locationId, ...(increase ? { credit: amount } : { debit: amount }) },
+    ],
+  });
+  return result.entry.id;
 }
 
 /**

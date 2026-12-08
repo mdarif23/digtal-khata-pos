@@ -319,7 +319,7 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
     assert.equal(Number(stock.rows[0].quantity), 2);
   });
 
-  it("preserves offline delivery fees and flags changed or unavailable zones once", async () => {
+  it("reviews offline fee mismatches once and posts approved adjustments", async (t) => {
     const variantId = await createProduct("Off Delivery", 60, 10, "none");
     await dbClient.query("UPDATE products SET offline_policy = 'open' WHERE name = 'Off Delivery' AND business_id = $1", [businessId]);
     const { rows: [zone] } = await dbClient.query(
@@ -331,6 +331,10 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
       SELECT id, 'Dhaka', '{Dhaka}', 40, 120 FROM storefront RETURNING id`,
       [businessId, `offline-zone-${businessId}`],
     );
+    const activation = await api("POST", "/api/finance/activation", {
+      accounts: [{ name: "Cash Drawer", type: "cash", openingBalance: 1 }],
+    });
+    assert.equal(activation.status, 201, JSON.stringify(activation.json));
     const unchangedOp = (key: string, quotedFee: number, quantity: number) => ({
       opId: key,
       type: "sale.create",
@@ -380,6 +384,97 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
     assert.equal(feeConflicts.find(({ id }: { id: number }) => id === unavailable.conflictId).payload.currentFee, null);
     const stock = await dbClient.query("SELECT quantity FROM inventory_stock WHERE variant_id = $1", [variantId]);
     assert.equal(Number(stock.rows[0].quantity), 6, "replaying the same sale must not decrement stock twice");
+
+    const resolve = (conflictId: number, decision: object) => api("POST", `/api/offline/conflicts/${conflictId}/resolve`, decision,
+      { "X-Terminal-Id": String(terminalA) });
+    const keep = await resolve(unavailable.conflictId, { action: "keep_original", reason: "Honor the checkout receipt" });
+    assert.equal(keep.status, 200, JSON.stringify(keep.json));
+    assert.equal(keep.json.data.resolution.approvedFee, 55);
+    assert.equal(keep.json.data.resolution.journalEntryId, null);
+    const keptReceipt = await api("GET", `/api/sales/${unavailable.saleId}/receipt`);
+    assert.equal(keptReceipt.json.deliveryFee, 55);
+    assert.equal(keptReceipt.json.dueAmount, 95);
+
+    assert.equal((await resolve(recorded.conflictId, { action: "approve_adjustment", approvedFee: -1 })).status, 400);
+    const adjustment = { action: "approve_adjustment", approvedFee: 55, reason: "Confirmed the current rate" };
+    const approvals = await Promise.all([resolve(recorded.conflictId, adjustment), resolve(recorded.conflictId, adjustment)]);
+    assert.deepEqual(approvals.map(({ status }) => status).sort(), [200, 409]);
+    const journalId = approvals.find(({ status }) => status === 200)?.json.data.resolution.journalEntryId;
+    assert.ok(journalId);
+    const adjusted = await api("GET", `/api/sales/${recorded.saleId}/receipt`);
+    assert.equal(adjusted.json.deliveryFee, 55);
+    assert.equal(adjusted.json.finalTotal, 115);
+    assert.equal(adjusted.json.dueAmount, 95);
+    assert.equal(adjusted.json.paidAmount, 20);
+    const ledger = await dbClient.query(
+      `SELECT c.code, l.debit, l.credit FROM journal_entry_lines l
+         JOIN chart_of_accounts c ON c.id = l.account_id
+         WHERE l.entry_id = $1 ORDER BY c.code`, [journalId],
+    );
+    assert.deepEqual(ledger.rows.map(({ code, debit, credit }) => [code, Number(debit), Number(credit)]),
+      [["1040", 15, 0], ["4030", 0, 15]]);
+    const audit = await dbClient.query(
+      `SELECT entity_id, actor_user_id, metadata, before_state, after_state FROM audit_log
+        WHERE business_id = $1 AND action = 'offline.delivery_fee.resolved' ORDER BY id`, [businessId],
+    );
+    assert.equal(audit.rows.length, 2);
+    assert.equal(audit.rows[0].entity_id, unavailable.saleId);
+    assert.equal(audit.rows[0].metadata.decision, "keep_original");
+    assert.equal(audit.rows[0].metadata.reason, "Honor the checkout receipt");
+    assert.deepEqual(audit.rows[0].before_state, audit.rows[0].after_state);
+    assert.equal(audit.rows[1].entity_id, recorded.saleId);
+    assert.equal(audit.rows[1].actor_user_id, audit.rows[0].actor_user_id);
+    assert.ok(audit.rows[1].actor_user_id);
+    assert.equal(audit.rows[1].metadata.journalEntryId, journalId);
+    assert.equal(audit.rows[1].before_state.deliveryFee, 40);
+    assert.equal(audit.rows[1].after_state.dueAmount, 95);
+
+    const reverse = (id: number) => api("POST", `/api/finance/journal-entries/${id}/reverse`, { reason: "Manual reversal" });
+    assert.equal((await reverse(journalId)).status, 409);
+    const original = await dbClient.query("SELECT id FROM journal_entries WHERE business_id = $1 AND source_type = 'sale' AND source_id = $2",
+      [businessId, recorded.saleId]);
+    assert.equal((await reverse(original.rows[0].id)).status, 409);
+
+    const order = `/api/businesses/${businessId}/orders/${recorded.saleId}`;
+    assert.equal((await api("PUT", `/api/businesses/${businessId}/orders/couriers/steadfast`, {
+      apiKey: "test-offline-delivery", secretKey: "test-offline-delivery-secret",
+    })).status, 200);
+    const realFetch = globalThis.fetch;
+    t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname !== "portal.packzy.com") return realFetch(input, init);
+      const { invoice, cod_amount } = JSON.parse(String(init?.body));
+      assert.equal(cod_amount, 95);
+      return Response.json({ status: 200, consignment: {
+        invoice, consignment_id: 4120, tracking_code: "OFFADJUST", status: "in_review",
+      } });
+    });
+    assert.equal((await api("POST", `${order}/start-processing`)).status, 200);
+    assert.equal((await api("POST", `${order}/packages`, { packageType: "box" })).status, 201);
+    assert.equal((await api("POST", `${order}/ready-to-ship`)).status, 200);
+    const booking = await api("POST", `${order}/couriers/steadfast/book`);
+    assert.equal(booking.status, 200, JSON.stringify(booking.json));
+
+    const paidOp = unchangedOp(`delivery-paid-${businessId}`, 40, 1);
+    paidOp.payload.sale.payments = [{ method: "cash", amount: 100, tendered: 100 }];
+    const [paid] = (await syncOps(terminalA, [paidOp])).results;
+    const belowPaid = await resolve(paid.conflictId, { action: "approve_adjustment", approvedFee: 35 });
+    assert.equal(belowPaid.status, 409);
+    assert.match(belowPaid.json.message, /amount already paid/);
+
+    const [reducible] = (await syncOps(terminalA, [unchangedOp(`delivery-reduce-${businessId}`, 40, 1)])).results;
+    const reduction = await resolve(reducible.conflictId, { action: "approve_adjustment", approvedFee: 0 });
+    assert.equal(reduction.status, 200, JSON.stringify(reduction.json));
+    const reduced = await api("GET", `/api/sales/${reducible.saleId}/receipt`);
+    assert.equal(reduced.json.finalTotal, 60);
+    assert.equal(reduced.json.dueAmount, 40);
+    const voided = await api("POST", `/api/sales/${reducible.saleId}/cancel`, { reason: "Customer cancelled delivery" });
+    assert.equal(voided.status, 200, JSON.stringify(voided.json));
+    const reversed = await dbClient.query(
+      "SELECT status FROM journal_entries WHERE business_id = $1 AND source_id = $2 AND source_type IN ('sale', 'sale_delivery_fee_adjustment')",
+      [businessId, reducible.saleId],
+    );
+    assert.deepEqual(reversed.rows.map(({ status }) => status), ["reversed", "reversed"]);
   });
 
   it("open mode: selling beyond stock applies with negative stock + conflict", async () => {
@@ -569,7 +664,8 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
     const open = list.json.data.filter((c: any) => c.status === "open");
     assert.ok(open.length >= 2);
 
-    const target = open[0];
+    const target = open.find((c: any) => c.reason !== "delivery_fee_mismatch");
+    assert.ok(target);
     const resolve = await api(
       "POST",
       `/api/offline/conflicts/${target.id}/resolve`,
