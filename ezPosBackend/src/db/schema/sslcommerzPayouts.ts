@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, check, date, foreignKey, index, integer, pgTable, serial, text, timestamp, unique, uniqueIndex, varchar } from "drizzle-orm/pg-core";
+import { bigint, check, date, foreignKey, index, integer, jsonb, pgTable, serial, text, timestamp, unique, uniqueIndex, varchar } from "drizzle-orm/pg-core";
 import { businesses } from "./businesses.js";
 import { journalEntries } from "./journalEntries.js";
 import { paymentAccounts } from "./paymentAccounts.js";
@@ -15,7 +15,14 @@ export const SSL_CHARGEBACK_ACCOUNT = "5081-SSL";
 export const SSL_SETTLEMENT_PAYABLE_ACCOUNT = "2085-SSL";
 export type NonBankDisposition = "zero_net" | "carry_forward";
 export type SettlementLineKind = typeof SSL_SETTLEMENT_KINDS[number];
-export type SettlementMatch = "matched" | "reported_fee" | "reported_adjustment" | "missing" | "amount_mismatch" | "ambiguous" | "duplicate" | "order_not_delivered" | "already_collected";
+export type SettlementMatch = "matched" | "reported_fee" | "reported_adjustment" | "missing" | "amount_mismatch" | "ambiguous" | "duplicate" | "order_not_delivered" | "already_collected" | "unverified_collection";
+export interface SteadfastManualCollection {
+  paymentId: number;
+  journalId: number;
+  entryDate: string;
+  grossPoisha: number;
+  credits: { accountId: number; locationId: number | null; poisha: number }[];
+}
 
 export const sslcommerzPayoutImports = pgTable("sslcommerz_payout_imports", {
   id: serial().primaryKey(),
@@ -106,8 +113,10 @@ export const sslcommerzSettlementLines = pgTable("sslcommerz_settlement_lines", 
   relatedPaymentKey: varchar("related_payment_key", { length: 80 }),
   saleId: integer("sale_id"),
   localPoisha: bigint("local_poisha", { mode: "number" }),
+  steadfastManualCollections: jsonb("steadfast_manual_collections").$type<SteadfastManualCollection[]>(),
 }, (t) => [
   unique().on(t.businessId, t.matchKey),
+  unique("settlement_lines_id_business_uq").on(t.id, t.businessId),
   unique().on(t.payoutId, t.kind, t.reference),
   uniqueIndex("sslcommerz_settlement_lines_provider_event_uq").on(t.businessId, t.kind, t.reference)
     .where(sql`${t.kind} IN ('adjustment_debit', 'adjustment_credit', 'chargeback', 'chargeback_reversal', 'balance_offset')`),

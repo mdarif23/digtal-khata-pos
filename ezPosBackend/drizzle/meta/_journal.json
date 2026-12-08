@@ -811,6 +811,13 @@
 			"when": 1796729400000,
 			"tag": "0115_steadfast_cod_remittance",
 			"breakpoints": true
+		},
+		{
+			"idx": 116,
+			"version": "7",
+			"when": 1796733000000,
+			"tag": "0116_steadfast_manual_cod",
+			"breakpoints": true
 		}
 	]
 }

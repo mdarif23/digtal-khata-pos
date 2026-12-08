@@ -230,7 +230,16 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const second = await makeShipment("b", "102", false);
     const collected = await makeShipment("c", "103", true);
     const collectedAfterApproval = await makeShipment("d", "104", true);
+    const fullyCollected = await makeShipment("e", "105", true);
     await deliverOrder(owner.businessId, collected.id, null, { codCollected: true });
+    await deliverOrder(owner.businessId, fullyCollected.id, null, { codCollected: true, codMethod: "card", codGatewayFee: 3 });
+    const manualSources = async (saleId: number) => (await pg!.query(
+      `SELECT p.id AS payment_id, j.id AS journal_id FROM sale_payments p JOIN journal_entries j
+        ON j.business_id = p.business_id AND j.source_type = 'sale_due_collection' AND j.source_id = p.id
+        WHERE p.sale_id = $1 ORDER BY p.id`, [saleId],
+    )).rows;
+    const reverse = (id: number) => api(owner, "POST", `/api/finance/journal-entries/${id}/reverse`, { reason: "Test reversal" });
+    assert.equal((await reverse((await manualSources(collected.id))[0]!.journal_id)).status, 201);
     const row = (ref: string, order: typeof first, gross: number, fee: number) =>
       `${ref},${order.consignmentId},${order.invoice},${gross},${fee},BDT`;
     const statement = [statementHeader, row("SFC-001", first, 100, 12), row("SFC-001", second, 100, 18)].join("\n");
@@ -307,7 +316,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const other = (await list()).find(({ reference }) => reference === "SFC-OTHER")!;
     const review = (await api(owner, "GET", `${path}/${other.id}`)).body;
     assert.equal(review.status, "review");
-    assert.deepEqual(review.lines.map(({ matchStatus }: { matchStatus: string }) => matchStatus), ["duplicate", "already_collected", "missing"]);
+    assert.deepEqual(review.lines.map(({ matchStatus }: { matchStatus: string }) => matchStatus), ["duplicate", "unverified_collection", "missing"]);
     assert.equal((await importCsv("deposit", `${depositHeader}\n${bankRow("BANK-001", 90, dates.first, "SFC-OTHER")}`)).status, 409);
 
     const accounts = await api(owner, "GET", `${path}/posting-accounts`);
@@ -336,13 +345,16 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
       Number(order.amount), order.reference, Number(order.shipping_cost)]), [
       ["paid", 0, "steadfast", 100, first.consignmentId, 12], ["paid", 0, "steadfast", 100, second.consignmentId, 18],
     ]);
-    const reverse = (id: number) => api(owner, "POST", `/api/finance/journal-entries/${id}/reverse`, { reason: "Test reversal" });
     assert.equal((await reverse(posted.postedJournalId)).status, 409);
     assert.equal((await reverse(dates.journal_id)).status, 409);
     assert.equal((await approval(false)).status, 409);
 
     const changedRef = "SFC-CHANGED";
-    const csv = new TextEncoder().encode(`\uFEFFParcel ID,Merchant Invoice,Gross COD,Net COD,Currency\r\n${collectedAfterApproval.consignmentId},${collectedAfterApproval.invoice},Tk 100.00,90.00,Taka\r\n`);
+    const csv = new TextEncoder().encode([
+      "\uFEFFParcel ID,Merchant Invoice,Gross COD,Net COD,Currency",
+      `${collectedAfterApproval.consignmentId},${collectedAfterApproval.invoice},Tk 100.00,90.00,Taka`,
+      `${fullyCollected.consignmentId},${fullyCollected.invoice},100,82,BDT`,
+    ].join("\r\n"));
     const csvPreview = await nativeReport(csv, { filename: "payout.csv" });
     assert.equal(csvPreview.status, 200);
     const csvMapping = (await csvPreview.json()).suggestedMapping;
@@ -351,16 +363,60 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     });
     assert.equal((await nativeReport(csv, { filename: "payout.csv" }, csvMapping)).status, 400);
     assert.equal((await nativeReport(csv, { filename: "payout.csv", payoutReference: changedRef }, csvMapping)).status, 201);
-    assert.equal((await importCsv("deposit", `${depositHeader}\n${bankRow("BANK-003", 90, dates.second, changedRef)}`)).status, 201);
+    assert.equal((await importCsv("deposit", `${depositHeader}\n${bankRow("BANK-003", 172, dates.second, changedRef)}`)).status, 201);
     const changed = (await list()).find(({ reference }) => reference === changedRef)!;
     const changedPath = `${path}/${changed.id}`;
-    assert.equal((await api(owner, "GET", changedPath)).body.feesPoisha, 1000);
+    assert.equal((await api(owner, "GET", changedPath)).body.feesPoisha, 2800);
+    const [fullPayment] = await manualSources(fullyCollected.id);
+    assert.deepEqual((await api(owner, "GET", changedPath)).body.lines[1].manualCollections, [{
+      paymentId: fullPayment!.payment_id, journalId: fullPayment!.journal_id, grossPoisha: 10000,
+    }]);
     assert.equal((await api(owner, "POST", `${changedPath}/approval`, { approved: true })).status, 200);
-    await deliverOrder(owner.businessId, collectedAfterApproval.id, null, { codCollected: true });
-    assert.equal((await api(owner, "POST", `${changedPath}/post`, { bankAccountId: accounts.body[0].id })).status, 409);
+    await deliverOrder(owner.businessId, collectedAfterApproval.id, null, { codCollected: true, codAmount: 40, codGatewayFee: 2 });
+    const [partialPayment] = await manualSources(collectedAfterApproval.id);
+    // Model a collection recorded after the actual bank credit's statement date.
+    await pg!.query("UPDATE journal_entries SET entry_date = $2::date + 1 WHERE id = $1", [partialPayment!.journal_id, dates.second]);
+    const postChanged = () => api(owner, "POST", `${changedPath}/post`, { bankAccountId: accounts.body[0].id });
+    assert.equal((await postChanged()).status, 409);
     assert.deepEqual(await entryLines("steadfast_payout", changed.id), []);
     assert.equal((await api(owner, "POST", `${changedPath}/approval`, { approved: false })).status, 200);
-    assert.equal((await api(owner, "POST", `${changedPath}/rematch`)).body.lines[0].matchStatus, "already_collected");
+    const changedMatch = await api(owner, "POST", `${changedPath}/rematch`);
+    assert.equal(changedMatch.body.lines[0].matchStatus, "matched");
+    assert.equal(changedMatch.body.lines[0].manualCollections[0].grossPoisha, 4000);
+    assert.equal((await api(owner, "POST", `${changedPath}/approval`, { approved: true })).status, 200);
+    const changedPosts = await Promise.all([postChanged(), postChanged()]);
+    assert.ok(changedPosts.every(({ status }) => status === 200), JSON.stringify(changedPosts));
+    assert.equal(changedPosts[0]!.body.reclassificationJournal.id, changedPosts[1]!.body.reclassificationJournal.id);
+    const postingLines = await entryLines("steadfast_payout", changed.id);
+    assert.deepEqual(postingLines.find(({ code }) => code === "1040"), { code: "1040", debit: 0, credit: 60 });
+    assert.deepEqual(postingLines.find(({ code }) => code === "5060"), { code: "5060", debit: 28, credit: 0 });
+    assert.deepEqual(postingLines.find(({ code }) => code === "5080"), { code: "5080", debit: 0, credit: 3 });
+    const bankLines = postingLines.filter(({ code }) => code.startsWith("1020"));
+    assert.equal(new Set(bankLines.map(({ code }) => code)).size, 1, "credit the account that already recorded the original COD");
+    assert.equal(bankLines.reduce((total, line) => total + line.debit - line.credit, 0), 75);
+    const deferred = await entryLines("steadfast_payout_reclassification", changed.id);
+    assert.deepEqual(deferred.find(({ code }) => code === "1048-SFC"), { code: "1048-SFC", debit: 40, credit: 0 });
+    assert.deepEqual(deferred.find(({ code }) => code === "5080"), { code: "5080", debit: 0, credit: 2 });
+    const { rows: linkedPayments } = await pg!.query(
+      `SELECT id, sale_id, payment_method, amount, gateway_fee, steadfast_reconciled_line_id FROM sale_payments
+        WHERE sale_id IN ($1, $2) ORDER BY sale_id, id`, [collectedAfterApproval.id, fullyCollected.id],
+    );
+    assert.deepEqual(linkedPayments.map((payment) => [payment.sale_id, payment.payment_method, Number(payment.amount), Number(payment.gateway_fee)]), [
+      [collectedAfterApproval.id, "cash", 40, 2], [collectedAfterApproval.id, "steadfast", 60, 0], [fullyCollected.id, "card", 100, 3],
+    ]);
+    assert.equal(linkedPayments[0]!.steadfast_reconciled_line_id, changedMatch.body.lines[0].id);
+    assert.equal(linkedPayments[2]!.steadfast_reconciled_line_id, changedMatch.body.lines[1].id);
+    assert.equal((await reverse(fullPayment!.journal_id)).status, 409);
+    assert.equal((await reverse(changedPosts[0]!.body.reclassificationJournal.id)).status, 409);
+    const { rows: paymentEvents } = await pg!.query(
+      "SELECT event_type FROM sale_order_events WHERE sale_id = $1 AND event_type IN ('payment_recorded', 'courier_cod_reconciled') ORDER BY id",
+      [fullyCollected.id],
+    );
+    assert.deepEqual(paymentEvents.map(({ event_type }) => event_type), ["payment_recorded", "courier_cod_reconciled"]);
+    const profitability = await api(owner, "GET", "/api/reports/online-profitability/summary?courierName=Steadfast");
+    assert.equal(profitability.status, 200);
+    assert.equal(profitability.body.data.gatewayFees, 0);
+    assert.equal(profitability.body.data.courierExpense, 58);
   });
 
   it("settles COD at delivery into cash net of the gateway fee (fee → 5080)", async () => {

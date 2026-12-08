@@ -273,13 +273,21 @@ async function readPayout(tx: DbOrTx, businessId: number, payoutId: number, prov
 export async function getPayout(businessId: number, payoutId: number, provider: PayoutProvider) {
   return db.transaction(async (tx) => {
     const { summary, lines, journal, bankAccountName, deposits } = await readPayout(tx, businessId, payoutId, provider);
+    const [reclassificationJournal] = provider === "steadfast" && summary.completedAt !== null ? await tx.select({
+      id: journalEntries.id, entryNo: journalEntries.entryNo, entryDate: journalEntries.entryDate,
+    }).from(journalEntries).where(and(eq(journalEntries.businessId, businessId),
+      eq(journalEntries.sourceType, "steadfast_payout_reclassification"), eq(journalEntries.sourceId, payoutId))).limit(1) : [];
     return {
       ...summary, journal, bankAccountName,
+      ...(provider === "steadfast" && { reclassificationJournal: reclassificationJournal ?? null }),
       deposits: deposits.map(({ deposit: { id, reference, amountPoisha, depositDate, importId, journalId, bankAccountId }, journal, bankAccountName }) => ({
         id, reference, amountPoisha, depositDate, importId, journalId, bankAccountId, journal, bankAccountName,
       })),
-      lines: lines.map(({ id, kind, reference, relatedReference, grossPoisha, feePoisha, matchStatus, saleId, localPoisha }) => ({
+      lines: lines.map(({ id, kind, reference, relatedReference, grossPoisha, feePoisha, matchStatus, saleId, localPoisha, steadfastManualCollections }) => ({
         id, kind, reference, relatedReference, grossPoisha, feePoisha, matchStatus, saleId, localPoisha,
+        ...(steadfastManualCollections && { manualCollections: steadfastManualCollections.map(({ paymentId, journalId, grossPoisha }) => ({
+          paymentId, journalId, grossPoisha,
+        })) }),
       })),
     };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
@@ -339,6 +347,9 @@ export async function setPayoutApproval(businessId: number, payoutId: number, ac
         chargebacksPoisha: summary.chargebacksPoisha, recoveriesPoisha: summary.recoveriesPoisha,
         adjustmentDebitsPoisha: summary.adjustmentDebitsPoisha, adjustmentCreditsPoisha: summary.adjustmentCreditsPoisha,
         expectedPoisha: summary.expectedPoisha, balanceOffsetsPoisha: summary.balanceOffsetsPoisha,
+        ...(provider === "steadfast" && {
+          manualPaymentIds: lines.flatMap((line) => line.steadfastManualCollections?.map((collection) => collection.paymentId) ?? []),
+        }),
         nonBankDisposition: nonBank?.kind ?? payout.nonBankDisposition, settlementDate: nonBank?.settlementDate ?? payout.settlementDate,
         carryForwardReference: carryForwardReference ?? payout.carryForwardReference,
       },
@@ -415,6 +426,15 @@ export async function postPayout(businessId: number, payoutId: number, assignmen
       journals.push({ depositId: deposit?.id ?? null, journalEntryId: entry.id, bankAccountId: bank?.id ?? null, entryDate, amountPoisha: deposit?.amountPoisha ?? 0 });
     }
     const first = journals[0];
+    let reclassificationJournalId: number | null = null;
+    if (steadfastAccounts?.reclassification) {
+      const { entry, reused } = await postJournalEntry(tx, {
+        businessId, actorUserId, ...steadfastAccounts.reclassification, cashFlowCategory: "operating",
+        sourceType: "steadfast_payout_reclassification", sourceId: payoutId, memo: `Steadfast COD reclassification · ${payout.reference}`,
+      });
+      if (reused) throw new ConflictError("A reclassification journal already exists for this payout.");
+      reclassificationJournalId = entry.id;
+    }
     if (steadfastMatches) await recordSteadfastRemittanceInTx(tx, {
       businessId, actorUserId, payoutId, reference: payout.reference, paymentDate: posting.at(-1)!.entryDate, matches: steadfastMatches,
     });
@@ -432,6 +452,12 @@ export async function postPayout(businessId: number, payoutId: number, assignmen
         adjustmentDebitsPoisha: summary.adjustmentDebitsPoisha, adjustmentCreditsPoisha: summary.adjustmentCreditsPoisha,
         expectedPoisha: summary.expectedPoisha, balanceOffsetsPoisha: summary.balanceOffsetsPoisha, carriedPoisha,
         nonBankDisposition: nonBank, settlementDate: payout.settlementDate, carryForwardReference: payout.carryForwardReference,
+        ...(steadfastMatches && {
+          reclassificationJournalId,
+          manualCollections: steadfastMatches.flatMap(({ collections }) => collections.map(({ paymentId, journalId, grossPoisha }) => ({
+            paymentId, journalId, grossPoisha,
+          }))),
+        }),
       },
     });
     return steadfastMatches?.map(({ order }) => order.id);

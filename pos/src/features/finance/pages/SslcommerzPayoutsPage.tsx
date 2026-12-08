@@ -42,6 +42,7 @@ const lineLabels: Record<PayoutLineStatus, string> = {
   duplicate: "Already matched",
   order_not_delivered: "Order needs delivery review",
   already_collected: "COD already collected",
+  unverified_collection: "Original COD journal needs review",
 };
 const lineKinds: Record<PayoutLineKind, string> = {
   payment: "Payment", refund: "Refund", fee: "Fee", adjustment_debit: "Adjustment deduction", adjustment_credit: "Adjustment credit",
@@ -102,7 +103,12 @@ function PayoutApprovalActions({ payout, provider }: { payout: SslcommerzPayoutD
   }
   if (!payout.approvedAt) {
     if (payout.status === "matched") {
-      return <Button type="button" onClick={() => approval.mutate({ approved: true })} disabled={approval.isPending}>Approve payout</Button>;
+      return <div className="space-y-2">
+        {payout.lines.some(({ manualCollections }) => manualCollections?.length) && <p className="text-sm text-muted-foreground">
+          Confirm that the listed manual payments represent COD from this Steadfast payout before approving.
+        </p>}
+        <Button type="button" onClick={() => approval.mutate({ approved: true })} disabled={approval.isPending}>Approve payout</Button>
+      </div>;
     }
     if (payout.status !== "zero_net" && payout.status !== "awaiting_debit") return null;
     const carry = payout.status === "awaiting_debit";
@@ -500,6 +506,9 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
                   </Table>
                 )}
                 <PayoutApprovalActions key={detail.data.id} payout={detail.data} provider={provider} />
+                {detail.data.reclassificationJournal && <p className="text-sm text-muted-foreground">
+                  COD reclassification journal {detail.data.reclassificationJournal.entryNo} · {formatDate(detail.data.reclassificationJournal.entryDate)}
+                </p>}
                 {detail.data.lines.length ? (
                   <Table>
                     <TableHeader><TableRow>
@@ -521,6 +530,9 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
                           <TableCell>
                             {lineLabels[line.matchStatus]}
                             {line.saleId !== null && <p className="text-xs text-muted-foreground">Sale #{line.saleId}</p>}
+                            {line.manualCollections?.map(({ paymentId, grossPoisha }) => (
+                              <p key={paymentId} className="text-xs text-muted-foreground">Manual payment #{paymentId} · {money(grossPoisha)}</p>
+                            ))}
                             {line.matchStatus === "amount_mismatch" && <p className="text-xs text-muted-foreground">
                               {line.kind === "chargeback" || line.kind === "chargeback_reversal" || line.kind === "balance_offset" ? "Available" : "Recorded"} {money(line.localPoisha)}
                             </p>}

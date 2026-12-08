@@ -3,7 +3,7 @@ import { db } from "../../db/schema/index.js";
 import { salePackages } from "../../db/schema/salePackages.js";
 import { saleShipments } from "../../db/schema/saleShipments.js";
 import { steadfastCourierConfigs } from "../../db/schema/steadfastCourierConfigs.js";
-import { salePayments } from "../../db/schema/salePayments.js";
+import { MANUAL_COD_COLLECTION_NOTE, salePayments } from "../../db/schema/salePayments.js";
 import { saleItems } from "../../db/schema/saleItems.js";
 import { sales } from "../../db/schema/sales.js";
 import { products } from "../../db/schema/products.js";
@@ -564,7 +564,7 @@ export async function deliverOrder(
           paymentMethod: method,
           reference: options.codReference ?? null,
           gatewayFee,
-          notes: "COD collection on delivery",
+          notes: MANUAL_COD_COLLECTION_NOTE,
         })
         .returning({ id: salePayments.id });
       const remaining = Math.max(0, roundMoney(due - amount));

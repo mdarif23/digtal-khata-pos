@@ -12,6 +12,7 @@ import {
 } from "../db/schema/journalEntries.js";
 import { paymentAccounts } from "../db/schema/paymentAccounts.js";
 import { registerSessions, registers } from "../db/schema/registers.js";
+import { salePayments } from "../db/schema/salePayments.js";
 import { sslcommerzPayouts, sslcommerzSettlementLines } from "../db/schema/sslcommerzPayouts.js";
 
 import type { Tx } from "./audit.js";
@@ -70,6 +71,7 @@ export const FINANCE_SOURCE_TYPES = [
   "sslcommerz_payout_deposit",
   "steadfast_payout",
   "steadfast_payout_deposit",
+  "steadfast_payout_reclassification",
   "gift_card_issue",
   "gift_card_reload",
   "purchase_receive",
@@ -688,8 +690,15 @@ export async function reverseEntry(
       `Only posted entries can be reversed (entry ${original.entryNo} is ${original.status}).`,
     );
   }
-  if (original.sourceType === "steadfast_payout" || original.sourceType === "steadfast_payout_deposit") {
+  if (original.sourceType === "steadfast_payout" || original.sourceType === "steadfast_payout_deposit"
+    || original.sourceType === "steadfast_payout_reclassification") {
     throw new ConflictError("Steadfast remittance journals are linked to order payments and cannot be reversed individually.");
+  }
+  if (original.sourceType === "sale_due_collection" && original.sourceId !== null) {
+    await lockPayoutReconciliation(tx, businessId);
+    const [payment] = await tx.select({ linked: salePayments.steadfastReconciledLineId }).from(salePayments)
+      .where(and(eq(salePayments.id, original.sourceId), eq(salePayments.businessId, businessId))).limit(1);
+    if (payment?.linked != null) throw new ConflictError("This payment was reclassified by a posted Steadfast remittance.");
   }
   if (original.sourceType === "sale" && original.sourceId !== null) {
     await lockPayoutReconciliation(tx, businessId);
