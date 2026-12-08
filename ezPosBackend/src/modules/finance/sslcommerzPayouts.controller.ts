@@ -7,6 +7,7 @@ import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { DEPOSIT_HEADERS, MAX_SETTLEMENT_CSV_CHARS, SETTLEMENT_HEADERS, STEADFAST_PAYOUT_HEADERS } from "./sslcommerzSettlementCsv.js";
 import { nativeSettlementMapping, normalizeNativeSettlement, readNativeSettlement } from "./sslcommerzNativeSettlement.js";
+import { normalizeSteadfastPayout, steadfastNativeMapping, steadfastPayoutReference, suggestSteadfastPayoutMapping } from "./steadfastNativePayout.js";
 import {
   getPayout, importPayoutCsv, listPayoutBankAccounts, listPayouts,
   postPayout, rematchPayout, setPayoutApproval,
@@ -54,7 +55,7 @@ export async function importCsv(req: Request, res: Response, provider: PayoutPro
   }
 }
 
-export async function importNativeSettlement(req: Request, res: Response) {
+export async function importNativeSettlement(req: Request, res: Response, provider: PayoutProvider) {
   try {
     const options = z.object({
       filename: z.string().trim().max(200).regex(/^[^/\\\x00-\x1f]+\.(csv|xlsx)$/i),
@@ -62,26 +63,37 @@ export async function importNativeSettlement(req: Request, res: Response) {
       headerRow: z.coerce.number().int().min(1).max(100).default(1),
       lastRow: z.coerce.number().int().min(2).max(100_000).optional(),
       mapping: z.string().max(2400).optional(),
+      payoutReference: steadfastPayoutReference.optional(),
     }).safeParse(req.query);
     if (!options.success || !Buffer.isBuffer(req.body)) throw new BadRequestError("Select a CSV or XLSX settlement file and a valid header row.");
-    const { filename, worksheet, headerRow, lastRow } = options.data;
+    const { filename, worksheet, headerRow, lastRow, payoutReference } = options.data;
     const sheet = await readNativeSettlement(req.body, filename, headerRow, worksheet);
     if (options.data.mapping === undefined) {
-      return res.json({ headers: sheet.headers, worksheet: sheet.worksheet, worksheets: sheet.availableWorksheets });
+      return res.json({
+        headers: sheet.headers, worksheet: sheet.worksheet, worksheets: sheet.availableWorksheets,
+        ...(provider === "steadfast" && { suggestedMapping: suggestSteadfastPayoutMapping(sheet.headers) }),
+      });
     }
     let value: unknown;
     try { value = JSON.parse(options.data.mapping); }
     catch { throw new BadRequestError("Invalid settlement column mapping."); }
-    const mapping = nativeSettlementMapping.safeParse(value);
-    if (!mapping.success) throw new BadRequestError("Map the report columns before importing.");
-    const csv = normalizeNativeSettlement(sheet, mapping.data, lastRow);
+    let csv: string;
+    if (provider === "steadfast") {
+      const mapping = steadfastNativeMapping.safeParse(value);
+      if (!mapping.success) throw new BadRequestError("Map the Steadfast report columns before importing.");
+      csv = normalizeSteadfastPayout(sheet, mapping.data, payoutReference, lastRow);
+    } else {
+      const mapping = nativeSettlementMapping.safeParse(value);
+      if (!mapping.success) throw new BadRequestError("Map the report columns before importing.");
+      csv = normalizeNativeSettlement(sheet, mapping.data, lastRow);
+    }
     const result = await importPayoutCsv({
-      businessId: getBusinessId(req), actorUserId: req.user!.id, provider: "sslcommerz", kind: "settlement", filename, csv,
+      businessId: getBusinessId(req), actorUserId: req.user!.id, provider, kind: "settlement", filename, csv,
       nativeFileHash: createHash("sha256").update(req.body).digest("hex"),
     });
     return res.status(result.duplicate ? 200 : 201).json(result);
   } catch (error) {
-    return sendSafeError(res, error, "Unable to import the SSLCommerz settlement report.");
+    return sendSafeError(res, error, "Unable to import the settlement report.");
   }
 }
 

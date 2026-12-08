@@ -1,6 +1,5 @@
 import axios from "@/api/axios.js";
 
-const path = "/finance/sslcommerz-payouts";
 export type PayoutProvider = "sslcommerz" | "steadfast";
 const payoutPath = (provider: PayoutProvider) => `/finance/${provider}-payouts`;
 export type PayoutImportKind = "settlement" | "deposit";
@@ -70,23 +69,27 @@ export interface SslcommerzPayoutDetail extends SslcommerzPayout {
 type ImportResult = { duplicate: boolean; importedPayouts: number; unchangedPayouts: number };
 type NativeOptions = { headerRow: number; worksheet?: string };
 
-async function uploadNativeSettlement<T>(file: File, options: NativeOptions & { lastRow?: number; mapping?: string }) {
+async function uploadNativeSettlement<T>(file: File, provider: PayoutProvider, options: NativeOptions & {
+  lastRow?: number; mapping?: string; payoutReference?: string;
+}) {
   if (!/\.(csv|xlsx)$/i.test(file.name) || file.size === 0 || file.size > 1_000_000) {
     throw new Error("Select a nonempty CSV or XLSX settlement report of at most 1 MB.");
   }
-  const { data } = await axios.post<T>(`${path}/native-settlement`, file, {
+  const { data } = await axios.post<T>(`${payoutPath(provider)}/native-settlement`, file, {
     params: { filename: file.name, ...options }, headers: { "Content-Type": "application/octet-stream" },
   });
   return data;
 }
 
-export function inspectNativeSettlement(file: File, options: NativeOptions) {
-  return uploadNativeSettlement<{ headers: string[]; worksheet: string; worksheets: string[] }>(file, options);
+export function inspectNativeSettlement(file: File, provider: PayoutProvider, options: NativeOptions) {
+  return uploadNativeSettlement<{
+    headers: string[]; worksheet: string; worksheets: string[]; suggestedMapping?: Record<string, string>;
+  }>(file, provider, options);
 }
 
-export function importNativeSettlement(file: File, options: NativeOptions, mapping: Record<string, string>, lastRow?: number) {
-  return uploadNativeSettlement<ImportResult>(file, {
-    ...options, mapping: JSON.stringify(mapping), ...(lastRow !== undefined && { lastRow }),
+export function importNativeSettlement(file: File, provider: PayoutProvider, options: NativeOptions & { lastRow?: number; payoutReference?: string }, mapping: Record<string, string>) {
+  return uploadNativeSettlement<ImportResult>(file, provider, {
+    ...options, mapping: JSON.stringify(mapping),
   });
 }
 

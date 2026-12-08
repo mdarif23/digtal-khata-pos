@@ -92,9 +92,9 @@ export function parseSettlementCsv(csv: string, maxChars?: number): SettlementEn
   });
 }
 
-export function parseSteadfastPayoutCsv(csv: string): SettlementEntry[] {
+export function parseSteadfastPayoutCsv(csv: string, maxChars?: number): SettlementEntry[] {
   const consignments = new Set<string>();
-  return readRows(csv, STEADFAST_PAYOUT_HEADERS).map(({ row, fields }) => {
+  return readRows(csv, STEADFAST_PAYOUT_HEADERS, maxChars).map(({ row, fields }) => {
     if (fields.currency.toUpperCase() !== "BDT") throw new BadRequestError(`CSV record ${row} must use BDT.`);
     if (!/^[1-9]\d{0,38}$/.test(fields.consignment_id)) throw new BadRequestError(`CSV record ${row} needs a Steadfast consignment ID.`);
     if (consignments.has(fields.consignment_id)) throw new BadRequestError(`CSV record ${row} repeats a consignment.`);

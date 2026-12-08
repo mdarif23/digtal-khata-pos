@@ -77,8 +77,7 @@ const entryTypes = new Map([
 ]);
 const csvCell = (value: string) => `"${value.replaceAll('"', '""')}"`;
 
-export function normalizeNativeSettlement(sheet: ParsedSheet, mapping: Mapping, lastRow?: number) {
-  const columns = Object.values(mapping).filter((name): name is string => name !== undefined);
+export function readMappedReportRows(sheet: ParsedSheet, columns: string[], lastRow?: number) {
   if (columns.some((name) => !sheet.headers.includes(name)) || new Set(columns).size !== columns.length) {
     throw new BadRequestError("Map each settlement field to a distinct report column.");
   }
@@ -87,8 +86,19 @@ export function normalizeNativeSettlement(sheet: ParsedSheet, mapping: Mapping, 
     return lastRow !== undefined && row > lastRow ? [] : [{ record, row }];
   });
   if (!records.length || records.length > 500) throw new BadRequestError("Select 1 to 500 transaction rows from the settlement report.");
-  const lines = records.map(({ record, row }) => {
-    const value = (name: string) => typeof record[name] === "string" ? record[name].trim() : "";
+  return records.map(({ record, row }) => ({
+    row, value: (name: string) => typeof record[name] === "string" ? record[name].trim() : "",
+  }));
+}
+
+export function serializePayoutReport(headers: readonly string[], rows: string[][]) {
+  // Preserve only the mapped reconciliation fields, excluding unrelated customer details.
+  return [headers.join(","), ...rows.map((row) => row.map(csvCell).join(","))].join("\n");
+}
+
+export function normalizeNativeSettlement(sheet: ParsedSheet, mapping: Mapping, lastRow?: number) {
+  const columns = Object.values(mapping).filter((name): name is string => name !== undefined);
+  const lines = readMappedReportRows(sheet, columns, lastRow).map(({ row, value }) => {
     const rawType = value(mapping.type).toLowerCase().replace(/[ -]+/g, "_");
     const rawGross = value(mapping.gross);
     const type = rawType === "adjustment" ? (rawGross.startsWith("-") ? "adjustment_debit" : "adjustment_credit") : entryTypes.get(rawType);
@@ -102,9 +112,7 @@ export function normalizeNativeSettlement(sheet: ParsedSheet, mapping: Mapping, 
     const fee = value(mapping.fee) || "0";
     const deduction = type === "refund" || type === "chargeback" || type === "adjustment_debit" || type === "balance_offset";
     return [value(mapping.payout), type, reference, amount(gross, deduction, row), amount(fee, false, row),
-      mapping.currency ? value(mapping.currency) : "BDT", relatedColumn ? value(relatedColumn) : ""].map(csvCell).join(",");
+      mapping.currency ? value(mapping.currency) : "BDT", relatedColumn ? value(relatedColumn) : ""];
   });
-  // Only retain the mapped reconciliation fields. Merchant reports can contain
-  // customer and card details in unrelated columns.
-  return [SETTLEMENT_HEADERS.join(","), ...lines].join("\n");
+  return serializePayoutReport(SETTLEMENT_HEADERS, lines);
 }

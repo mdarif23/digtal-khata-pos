@@ -35,12 +35,13 @@ for (const provider of ["sslcommerz", "steadfast"] as const) {
   router.get(`${path}/templates/:kind`, ...read, reconcile, (req, res) => sslcommerzPayouts.template(req, res, provider));
   router.get(`${path}/:id`, ...read, reconcile, (req, res) => sslcommerzPayouts.detail(req, res, provider));
   router.post(`${path}/imports`, ...write, reconcile, (req, res) => sslcommerzPayouts.importCsv(req, res, provider));
+  router.post(`${path}/native-settlement`, ...write, reconcile,
+    raw({ type: "application/octet-stream", limit: MAX_NATIVE_SETTLEMENT_BYTES, inflate: false }),
+    (req, res) => sslcommerzPayouts.importNativeSettlement(req, res, provider));
   router.post(`${path}/:id/rematch`, ...write, reconcile, (req, res) => sslcommerzPayouts.rematch(req, res, provider));
   router.post(`${path}/:id/approval`, ...write, reconcile, (req, res) => sslcommerzPayouts.setApproval(req, res, provider));
   router.post(`${path}/:id/post`, ...write, reconcile, postPayoutJournal, (req, res) => sslcommerzPayouts.post(req, res, provider));
 }
-router.post("/api/finance/sslcommerz-payouts/native-settlement", ...write, reconcile,
-  raw({ type: "application/octet-stream", limit: MAX_NATIVE_SETTLEMENT_BYTES, inflate: false }), sslcommerzPayouts.importNativeSettlement);
 router.get("/api/finance/card-checkout-reviews", ...read, reconcile, cardReview.list);
 router.post("/api/finance/card-checkout-reviews/:checkoutId/retry", ...write, reconcile, cardReview.retry);
 router.post("/api/finance/card-checkout-reviews/:checkoutId/external-refund", ...write, reconcile, cardReview.recordRefund);

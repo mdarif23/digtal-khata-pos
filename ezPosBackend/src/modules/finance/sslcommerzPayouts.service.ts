@@ -49,8 +49,9 @@ export async function importPayoutCsv(input: {
 }) {
   const { businessId, actorUserId, kind, filename, csv, provider } = input;
   const steadfast = provider === "steadfast";
+  const maxSettlementChars = input.nativeFileHash ? 240_000 : undefined;
   const settlements = kind === "settlement"
-    ? groupSettlementRows(steadfast ? parseSteadfastPayoutCsv(csv) : parseSettlementCsv(csv, input.nativeFileHash ? 240_000 : undefined))
+    ? groupSettlementRows(steadfast ? parseSteadfastPayoutCsv(csv, maxSettlementChars) : parseSettlementCsv(csv, maxSettlementChars))
     : null;
   const deposits = kind === "deposit" ? parseDepositCsv(csv, steadfast) : null;
   return db.transaction(async (tx) => {

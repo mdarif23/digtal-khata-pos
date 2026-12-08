@@ -191,10 +191,20 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(Math.round(debits * 100), Math.round(credits * 100));
   });
 
-  it("matches and posts Steadfast COD across bank deposits once, with fees and order payments", async () => {
+  it("imports Steadfast Excel and CSV reports and posts matched COD remittances once", async () => {
     const path = "/api/finance/steadfast-payouts";
     const importCsv = (kind: "settlement" | "deposit", csv: string, target = path) =>
       api(owner, "POST", `${target}/imports`, { kind, filename: `${kind}.csv`, csv });
+    const nativeReport = (body: Uint8Array<ArrayBuffer>, options: Record<string, string>, mapping?: object) => {
+      const params = new URLSearchParams(options);
+      if (mapping) params.set("mapping", JSON.stringify(mapping));
+      return fetch(`${baseUrl}${path}/native-settlement?${params}`, {
+        method: "POST", body, headers: {
+          "Content-Type": "application/octet-stream", Authorization: `Bearer ${owner.token}`,
+          "X-Business-Id": String(owner.businessId),
+        },
+      });
+    };
     const statementHeader = "payout_reference,consignment_id,merchant_invoice,cod_bdt,fee_bdt,currency";
     const depositHeader = "payout_reference,deposit_reference,amount_bdt,deposit_date,currency";
     const makeShipment = async (suffix: string, consignmentId: string, delivered: boolean) => {
@@ -224,8 +234,45 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const row = (ref: string, order: typeof first, gross: number, fee: number) =>
       `${ref},${order.consignmentId},${order.invoice},${gross},${fee},BDT`;
     const statement = [statementHeader, row("SFC-001", first, 100, 12), row("SFC-001", second, 100, 18)].join("\n");
-    assert.equal((await importCsv("settlement", statement)).status, 201);
-    assert.equal((await importCsv("settlement", statement)).body.duplicate, true);
+    const { default: ExcelJS } = await import("exceljs");
+    const workbook = new ExcelJS.Workbook();
+    workbook.addWorksheet("Summary").addRow(["Merchant payout report"]);
+    const detailSheet = workbook.addWorksheet("Consignments");
+    const headers = ["Payment ID", "Consignment ID", "Invoice", "COD Amount (৳)", "Delivery Charge", "COD Charge", "Net Amount", "Recipient"];
+    detailSheet.addRows([
+      ["Steadfast payout report"], headers,
+      ["SFC-001", Number(first.consignmentId), first.invoice, "৳100.00", 10, 2, 88, "unrelated recipient data"],
+      ["SFC-001", second.consignmentId, second.invoice, 100, 15, 3, 82],
+      ["Totals", "", "", 200, 25, 5, 170],
+    ]);
+    const bytes = new Uint8Array(await workbook.xlsx.writeBuffer());
+    const options = { filename: "Steadfast.xlsx", worksheet: detailSheet.name, headerRow: "2", lastRow: "4" };
+    const preview = await nativeReport(bytes, options);
+    assert.equal(preview.status, 200, await preview.clone().text());
+    const previewData = await preview.json();
+    assert.deepEqual(previewData.worksheets, ["Summary", "Consignments"]);
+    assert.deepEqual(previewData.headers, headers);
+    const mapping = {
+      payout: headers[0], consignment: headers[1], invoice: headers[2], gross: headers[3],
+      deliveryFee: headers[4], codFee: headers[5], net: headers[6],
+    };
+    assert.deepEqual(previewData.suggestedMapping, mapping);
+    assert.equal((await nativeReport(bytes, { ...options, worksheet: "Missing" }, mapping)).status, 400);
+    assert.equal((await nativeReport(bytes, options, { ...mapping, fee: headers[4] })).status, 400);
+    const incompleteFees = await nativeReport(bytes, options, { ...mapping, codFee: undefined });
+    assert.equal(incompleteFees.status, 400);
+    assert.match((await incompleteFees.json()).message, /row 3.*inconsistent/);
+    assert.equal((await nativeReport(bytes, options, mapping)).status, 201);
+    const replay = await nativeReport(bytes, options, mapping);
+    assert.equal(replay.status, 200);
+    assert.equal((await replay.json()).duplicate, true);
+    assert.equal((await importCsv("settlement", statement)).body.unchangedPayouts, 1);
+    const original = await pg!.query(
+      "SELECT csv_text FROM sslcommerz_payout_imports WHERE business_id = $1 AND provider = 'steadfast' AND filename = $2",
+      [owner.businessId, options.filename],
+    );
+    assert.equal(original.rows.length, 1);
+    assert.doesNotMatch(original.rows[0]!.csv_text, /Recipient|unrelated recipient data|Totals/);
     const list = async () => (await api(owner, "GET", path)).body.rows as Array<{ id: number; reference: string }>;
     const [payout] = await list();
     assert.ok(payout);
@@ -295,10 +342,19 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal((await approval(false)).status, 409);
 
     const changedRef = "SFC-CHANGED";
-    assert.equal((await importCsv("settlement", `${statementHeader}\n${row(changedRef, collectedAfterApproval, 100, 10)}`)).status, 201);
+    const csv = new TextEncoder().encode(`\uFEFFParcel ID,Merchant Invoice,Gross COD,Net COD,Currency\r\n${collectedAfterApproval.consignmentId},${collectedAfterApproval.invoice},Tk 100.00,90.00,Taka\r\n`);
+    const csvPreview = await nativeReport(csv, { filename: "payout.csv" });
+    assert.equal(csvPreview.status, 200);
+    const csvMapping = (await csvPreview.json()).suggestedMapping;
+    assert.deepEqual(csvMapping, {
+      consignment: "Parcel ID", invoice: "Merchant Invoice", gross: "Gross COD", net: "Net COD", currency: "Currency",
+    });
+    assert.equal((await nativeReport(csv, { filename: "payout.csv" }, csvMapping)).status, 400);
+    assert.equal((await nativeReport(csv, { filename: "payout.csv", payoutReference: changedRef }, csvMapping)).status, 201);
     assert.equal((await importCsv("deposit", `${depositHeader}\n${bankRow("BANK-003", 90, dates.second, changedRef)}`)).status, 201);
     const changed = (await list()).find(({ reference }) => reference === changedRef)!;
     const changedPath = `${path}/${changed.id}`;
+    assert.equal((await api(owner, "GET", changedPath)).body.feesPoisha, 1000);
     assert.equal((await api(owner, "POST", `${changedPath}/approval`, { approved: true })).status, 200);
     await deliverOrder(owner.businessId, collectedAfterApproval.id, null, { codCollected: true });
     assert.equal((await api(owner, "POST", `${changedPath}/post`, { bankAccountId: accounts.body[0].id })).status, 409);

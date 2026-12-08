@@ -173,7 +173,7 @@ function PayoutApprovalActions({ payout, provider }: { payout: SslcommerzPayoutD
   );
 }
 
-const nativeFields = [
+const sslcommerzNativeFields = [
   { key: "payout", label: "Payout reference", required: true },
   { key: "type", label: "Settlement entry type", required: true },
   { key: "reference", label: "Transaction or fee reference", required: true },
@@ -187,26 +187,58 @@ const nativeFields = [
   { key: "currency", label: "Currency", required: false },
 ] as const;
 
-function NativeSettlementImport({ onImported }: { onImported: (result: Awaited<ReturnType<typeof importNativeSettlement>>) => void }) {
+const steadfastNativeFields = [
+  { key: "payout", label: "Payout reference column", required: false },
+  { key: "consignment", label: "Consignment ID", required: true },
+  { key: "invoice", label: "Merchant invoice", required: true },
+  { key: "gross", label: "Gross COD", required: true },
+  { key: "fee", label: "Total courier fees", required: false },
+  { key: "deliveryFee", label: "Delivery charge", required: false },
+  { key: "codFee", label: "COD collection charge", required: false },
+  { key: "otherFee", label: "Other fees", required: false },
+  { key: "net", label: "Net COD per consignment", required: false },
+  { key: "currency", label: "Currency", required: false },
+] as const;
+
+function NativeSettlementImport({ provider, onImported }: {
+  provider: PayoutProvider;
+  onImported: (result: Awaited<ReturnType<typeof importNativeSettlement>>) => void;
+}) {
+  const steadfast = provider === "steadfast";
+  const fields = steadfast ? steadfastNativeFields : sslcommerzNativeFields;
   const [file, setFile] = useState<File | null>(null);
   const [headerRow, setHeaderRow] = useState("1");
   const [lastRow, setLastRow] = useState("");
   const [worksheet, setWorksheet] = useState("");
   const [mapping, setMapping] = useState<Record<string, string>>({});
+  const [payoutReference, setPayoutReference] = useState("");
   const options = { headerRow: Number(headerRow), ...(worksheet && { worksheet }) };
   const inspect = useMutation({
-    mutationFn: () => inspectNativeSettlement(file!, options),
-    onSuccess: (result) => setWorksheet(result.worksheet),
+    mutationFn: () => inspectNativeSettlement(file!, provider, options),
+    onSuccess: (result) => {
+      setWorksheet(result.worksheet);
+      setMapping(result.suggestedMapping ?? {});
+    },
     onError: (error) => showError(error, "Unable to read the report columns."),
   });
   const upload = useMutation({
-    mutationFn: () => importNativeSettlement(file!, options, mapping, lastRow ? Number(lastRow) : undefined),
+    mutationFn: () => importNativeSettlement(file!, provider, {
+      ...options,
+      ...(lastRow && { lastRow: Number(lastRow) }),
+      ...(steadfast && !mapping.payout && { payoutReference: payoutReference.trim() }),
+    }, mapping),
     onSuccess: onImported,
     onError: (error) => showError(error, "Unable to import the settlement report."),
   });
   const busy = inspect.isPending || upload.isPending;
   const report = inspect.data?.worksheet === worksheet ? inspect.data : undefined;
-  const validMapping = nativeFields.every(({ key, required }) => !required || mapping[key]);
+  const hasComponentFees = Boolean(mapping.deliveryFee || mapping.codFee || mapping.otherFee);
+  const conflictingFees = Boolean(steadfast && mapping.fee && hasComponentFees);
+  const needsReference = steadfast && !mapping.payout;
+  const validMapping = fields.every(({ key, required }) => !required || mapping[key])
+    && (!needsReference || payoutReference.trim())
+    && (!steadfast || Boolean(mapping.fee || mapping.net || hasComponentFees))
+    && !conflictingFees;
   return (
     <form className="space-y-4" onSubmit={(event) => {
       event.preventDefault();
@@ -214,12 +246,21 @@ function NativeSettlementImport({ onImported }: { onImported: (result: Awaited<R
       if (report && validMapping) upload.mutate();
       if (!report) inspect.mutate();
     }}>
-      <p className="text-sm text-muted-foreground">Upload a transaction-detail report from the SSLCommerz merchant panel. Include all settlement entries for each payout.</p>
+      <p className="text-sm text-muted-foreground">{steadfast
+        ? "Upload the Steadfast merchant CSV or Excel report with one row per consignment."
+        : "Upload a transaction-detail report from the SSLCommerz merchant panel. Include all settlement entries for each payout."}</p>
       <div className="grid items-end gap-3 sm:grid-cols-3">
         <div className="space-y-1">
-          <Label htmlFor="ssl-native-file">Settlement report</Label>
-          <Input id="ssl-native-file" type="file" accept=".csv,.xlsx" disabled={busy}
-            onChange={(event) => { setFile(event.target.files?.[0] ?? null); setWorksheet(""); setMapping({}); inspect.reset(); }} />
+          <Label htmlFor="native-payout-file">{steadfast ? "Merchant report" : "Settlement report"}</Label>
+          <Input id="native-payout-file" type="file" accept=".csv,.xlsx" disabled={busy}
+            onChange={(event) => {
+              setFile(event.target.files?.[0] ?? null);
+              setWorksheet("");
+              setLastRow("");
+              setMapping({});
+              setPayoutReference("");
+              inspect.reset();
+            }} />
         </div>
         <div className="space-y-1">
           <Label htmlFor="ssl-native-header">Header row</Label>
@@ -239,7 +280,10 @@ function NativeSettlementImport({ onImported }: { onImported: (result: Awaited<R
       </div>
       {report && (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {nativeFields.map(({ key, label, required }) => (
+          {steadfast && <p className="col-span-full text-sm text-muted-foreground">
+            Confirm the column matches. Map the total fees, individual fee columns, or the net COD per consignment.
+          </p>}
+          {fields.map(({ key, label, required }) => (
             <div className="space-y-1" key={key}>
               <Label htmlFor={`ssl-native-${key}`}>{label}</Label>
               <select id={`ssl-native-${key}`} required={required} value={mapping[key] ?? ""} disabled={busy}
@@ -248,20 +292,30 @@ function NativeSettlementImport({ onImported }: { onImported: (result: Awaited<R
                   const { value } = event.target;
                   setMapping((previous) => Object.fromEntries([...Object.entries(previous).filter(([name]) => name !== key), ...(value ? [[key, value]] : [])]));
                 }}>
-                <option value="">{required ? "Select column" : key === "currency" ? "Use BDT" : "No separate column"}</option>
+                <option value="">{required ? "Select column" : key === "currency" ? "Use BDT"
+                  : key === "payout" ? "Enter one reference for the file" : "No separate column"}</option>
                 {report.headers.map((name) => <option key={name}>{name}</option>)}
               </select>
             </div>
           ))}
+          {needsReference && <div className="space-y-1">
+            <Label htmlFor="steadfast-payout-reference">Payout reference for this file</Label>
+            <Input id="steadfast-payout-reference" value={payoutReference} maxLength={120} required disabled={busy}
+              onChange={(event) => setPayoutReference(event.target.value)} />
+          </div>}
           <div className="space-y-1">
-            <Label htmlFor="ssl-native-last">Last transaction row (optional)</Label>
+            <Label htmlFor="ssl-native-last">{steadfast ? "Last consignment row (optional)" : "Last transaction row (optional)"}</Label>
             <Input id="ssl-native-last" type="number" min={Number(headerRow) + 1} value={lastRow} disabled={busy}
               onChange={(event) => setLastRow(event.target.value)} />
           </div>
+          {conflictingFees && <p role="alert" className="col-span-full text-sm text-destructive">
+            Choose either total courier fees or individual fee columns.
+          </p>}
         </div>
       )}
       <Button type="submit" disabled={!file || busy || Boolean(report && !validMapping)}>
-        {upload.isPending ? "Importing…" : inspect.isPending ? "Reading report…" : report ? "Import settlement" : "Read columns"}
+        {upload.isPending ? "Importing…" : inspect.isPending ? "Reading report…" : report
+          ? (steadfast ? "Import payout report" : "Import settlement") : "Read columns"}
       </Button>
     </form>
   );
@@ -274,7 +328,7 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
   const label = steadfast ? "Steadfast COD Remittances" : "SSLCommerz Payouts";
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<number | null>(null);
-  const [kind, setKind] = useState<PayoutImportKind | "native">(steadfast ? "settlement" : "native");
+  const [kind, setKind] = useState<PayoutImportKind | "native">("native");
   const [file, setFile] = useState<File | null>(null);
   const [fileInputVersion, setFileInputVersion] = useState(0);
   const payouts = useQuery({ queryKey: [...payoutKey, "list", page], queryFn: () => listPayouts(page, provider) });
@@ -320,15 +374,15 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
         <CardHeader><CardTitle>Import payout evidence</CardTitle></CardHeader>
         <CardContent className="space-y-3">
           <div className="flex flex-wrap gap-2" aria-label="Import type">
-            {(["native", "settlement", "deposit"] as const).filter((type) => !steadfast || type !== "native").map((type) => (
+            {(["native", "settlement", "deposit"] as const).map((type) => (
               <Button key={type} type="button" size="sm" aria-pressed={kind === type}
                 variant={kind === type ? "default" : "outline"} disabled={importFile.isPending}
                 onClick={() => { if (type !== kind) { setKind(type); setFile(null); } }}>
-                {type === "native" ? "SSLCommerz report" : type === "settlement" ? (steadfast ? "COD statement" : "Settlement template") : "Bank movements"}
+                {type === "native" ? (steadfast ? "Steadfast report" : "SSLCommerz report") : type === "settlement" ? "Settlement template" : "Bank movements"}
               </Button>
             ))}
           </div>
-          {kind === "native" ? <NativeSettlementImport key={fileInputVersion} onImported={onImported} /> : <>
+          {kind === "native" ? <NativeSettlementImport key={fileInputVersion} provider={provider} onImported={onImported} /> : <>
           <p className="text-sm text-muted-foreground">
             {steadfast ? (kind === "settlement"
               ? "Use one row per delivered consignment. Enter the gross COD and the total fees deducted by Steadfast."
