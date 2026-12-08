@@ -135,6 +135,8 @@ Apply migration `0126_steadfast_cod_refund_reversals`. For a failed bank transfe
 
 The reversal debits the original cash or bank account and credits **Steadfast Customer Refunds Payable**. Finance keeps both journals and records approval and posting in the audit trail. The order timeline shows the reversal. Staff can approve a replacement payment for the restored balance, using a fresh bank reference for a replacement transfer. A refund still paid to the customer blocks remittance reversal. Reopen any pending refund approvals before reversing the remittance.
 
+Apply migration `0127_steadfast_partial_cod_refund_reversals` to record partial returns. In **Review refund reversal**, enter the returned amount, its bank return or cash receipt reference, the accounting date, and the reason. If the return arrives in parts, approve and post each amount with its own reference. Each posting restores only that amount to refunds payable. The payout shows the remaining paid amount, individual reversal journals, and the amount available for a replacement refund. Return references cannot be reused on the same account, and total reversals cannot exceed the original refund. Existing posted reversals keep their journal history. Reopen any pre-migration reversal approval to add its return reference before posting.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |

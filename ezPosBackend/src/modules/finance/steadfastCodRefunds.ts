@@ -1,14 +1,16 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { journalEntries, journalEntryLines } from "../../db/schema/journalEntries.js";
 import { sales } from "../../db/schema/sales.js";
 import {
   sslcommerzPayouts as payouts, sslcommerzSettlementLines as lines, steadfastCodRefunds as refunds,
+  steadfastCodRefundRecoveries as recoveries,
   steadfastPayoutReversals as reversals, STEADFAST_CUSTOMER_REFUNDS_PAYABLE_ACCOUNT,
 } from "../../db/schema/sslcommerzPayouts.js";
 import { recordAuditInTx, type Tx } from "../../services/audit.js";
 import { ensureOpenPeriodInTx, lockPayoutReconciliation, postJournalEntry, resolveCashAccountForMethod, reverseSteadfastCodRefundJournalInTx, todayForBusiness } from "../../services/ledger.js";
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "../../utils/handleError.js";
+import { toPoisha } from "../../utils/money.js";
 import { findOpenSessionForAttribution, recordCashRefundInTx, recordSteadfastCodCashReturnInTx } from "../cashRegisters/cashRegisters.service.js";
 import { recordOrderEventInTx } from "../commerce/orderTimeline.service.js";
 import { getRequireOpenDrawer } from "../posSettings/posSettings.service.js";
@@ -18,7 +20,7 @@ import { getPayoutPostingAccounts } from "./sslcommerzPayoutLedger.js";
 type RefundScope = { businessId: number; payoutId: number; lineId: number; actorUserId: number };
 type RefundAttempt = RefundScope & { refundId: number };
 type Method = typeof refunds.$inferSelect.method;
-type ReversalApproval = { entryDate: string; reason: string };
+type ReversalApproval = { entryDate: string; reason: string; amountPoisha: number; recoveryReference: string };
 export type CodRefundApproval = { reason: string } & ({ method: "cash" } | { method: "bank"; bankAccountId: number });
 
 async function loadRefundInTx(tx: Tx, input: RefundScope & { refundId?: number }) {
@@ -44,7 +46,7 @@ async function loadRefundInTx(tx: Tx, input: RefundScope & { refundId?: number }
   const [refund] = await tx.select().from(refunds).where(and(eq(refunds.businessId, businessId), eq(refunds.lineId, lineId),
     input.refundId === undefined ? undefined : eq(refunds.id, input.refundId))).orderBy(desc(refunds.id)).limit(1);
   if (input.refundId !== undefined && !refund) throw new NotFoundError("Customer COD refund attempt not found.");
-  if (refund && refund.amountPoisha !== line.grossPoisha) {
+  if (refund && refund.amountPoisha > line.grossPoisha) {
     throw new ConflictError("The held COD amount changed after approval.");
   }
   return { line, refund };
@@ -80,7 +82,7 @@ async function resolveCashRefund(tx: Tx, input: RefundScope, saleLocationId: num
 }
 
 export async function setSteadfastCodRefundApproval(
-  input: RefundScope, decision: { approval: CodRefundApproval; previousRefundId: number | null } | { refundId: number },
+  input: RefundScope, decision: { approval: CodRefundApproval; previousRefundId: number | null; expectedAmountPoisha?: number | undefined } | { refundId: number },
 ) {
   await db.transaction(async (tx) => {
     const { line, refund } = await loadRefundInTx(tx, "approval" in decision ? input : { ...input, refundId: decision.refundId });
@@ -92,21 +94,28 @@ export async function setSteadfastCodRefundApproval(
         { refundId: refund.id, amountPoisha: refund.amountPoisha, approvedBy: refund.approvedBy });
       return;
     }
-    const { approval, previousRefundId } = decision;
+    const { approval, previousRefundId, expectedAmountPoisha } = decision;
     const bankAccountId = approval.method === "bank" ? approval.bankAccountId : null;
-    if (refund && !refund.reversalPostedAt) {
-      if (refund.postedAt) throw new ConflictError("This customer refund is already recorded.");
-      if (refund.method === approval.method && refund.bankAccountId === bankAccountId && refund.reason === approval.reason) return;
+    if (refund && !refund.postedAt) {
+      if (refund.method === approval.method && refund.bankAccountId === bankAccountId && refund.reason === approval.reason
+        && (expectedAmountPoisha === undefined || refund.amountPoisha === expectedAmountPoisha)) return;
       throw new ConflictError("Reopen the approval before changing how the customer will be refunded.");
     }
     if (previousRefundId !== (refund?.id ?? null)) throw new ConflictError("Refresh the payout before approving a new refund.");
+    const attempts = await tx.select({ amountPoisha: refunds.amountPoisha, reversedPoisha: refunds.reversedPoisha })
+      .from(refunds).where(and(eq(refunds.businessId, input.businessId), eq(refunds.lineId, input.lineId)));
+    const amountPoisha = attempts.reduce((balance, attempt) => balance - attempt.amountPoisha + attempt.reversedPoisha, line.grossPoisha);
+    if (amountPoisha <= 0) throw new ConflictError("There is no outstanding customer refund on this line.");
+    if ((previousRefundId !== null || expectedAmountPoisha !== undefined) && expectedAmountPoisha !== amountPoisha) {
+      throw new ConflictError("The amount payable changed. Refresh the payout and review the replacement amount.");
+    }
     if (bankAccountId !== null) await activeBankAccount(tx, input.businessId, bankAccountId);
     const [created] = await tx.insert(refunds).values({
-      businessId: input.businessId, lineId: input.lineId, amountPoisha: line.grossPoisha,
+      businessId: input.businessId, lineId: input.lineId, amountPoisha,
       method: approval.method, bankAccountId, reason: approval.reason, approvedBy: input.actorUserId,
     }).returning({ id: refunds.id });
     await auditRefund(tx, input, line.saleId, "finance.steadfast_cod_refund_approved",
-      { refundId: created!.id, previousRefundId, amountPoisha: line.grossPoisha, method: approval.method, bankAccountId, reason: approval.reason });
+      { refundId: created!.id, previousRefundId, amountPoisha, method: approval.method, bankAccountId, reason: approval.reason });
   });
 }
 
@@ -189,7 +198,7 @@ export async function postSteadfastCodRefund(
   if (saleId !== null) publishRealtime(input.businessId, null, { kind: "order.updated", saleId });
 }
 
-async function requireRefundReversalDate(tx: Tx, input: RefundAttempt, journalId: number, entryDate: string) {
+async function originalRefundAccount(tx: Tx, input: RefundAttempt, journalId: number, amountPoisha: number, entryDate: string) {
   const [journal] = await tx.select({ entryDate: journalEntries.entryDate }).from(journalEntries).where(and(
     eq(journalEntries.businessId, input.businessId), eq(journalEntries.id, journalId),
     eq(journalEntries.sourceType, "steadfast_cod_refund"), eq(journalEntries.sourceId, input.refundId), eq(journalEntries.status, "posted"),
@@ -199,68 +208,118 @@ async function requireRefundReversalDate(tx: Tx, input: RefundAttempt, journalId
     throw new ConflictError("Choose a reversal date between the original refund date and today.");
   }
   await ensureOpenPeriodInTx(tx, input.businessId, entryDate);
+  const originalLines = await tx.select({
+    accountId: journalEntryLines.accountId, credit: journalEntryLines.credit, locationId: journalEntryLines.locationId,
+  }).from(journalEntryLines).where(and(eq(journalEntryLines.businessId, input.businessId), eq(journalEntryLines.entryId, journalId)));
+  const credits = originalLines.filter(({ credit }) => Number(credit) > 0);
+  const credit = credits[0];
+  if (credits.length !== 1 || !credit || toPoisha(Number(credit.credit)) !== amountPoisha) {
+    throw new ConflictError("The original refund account or amount could not be verified.");
+  }
+  return credit;
 }
 
-export async function setSteadfastCodRefundReversalApproval(input: RefundAttempt, approval: ReversalApproval | null) {
+function recoveryScope(input: RefundAttempt) {
+  return and(eq(recoveries.businessId, input.businessId), eq(recoveries.refundId, input.refundId));
+}
+
+export async function setSteadfastCodRefundReversalApproval(
+  input: RefundAttempt, decision: { approval: ReversalApproval } | { recoveryId: number },
+) {
   await db.transaction(async (tx) => {
     const { line, refund } = await loadRefundInTx(tx, input);
     if (!refund?.journalId) throw new ConflictError("Record the customer refund before reviewing a reversal.");
-    if (refund.reversalPostedAt) throw new ConflictError("The refund reversal is already posted.");
-    if (approval) {
-      if (refund.reversalApprovedAt) {
-        if (refund.reversalReason === approval.reason && refund.reversalEntryDate === approval.entryDate) return;
-        throw new ConflictError("Reopen the refund reversal approval before changing its date or reason.");
-      }
-      await requireRefundReversalDate(tx, input, refund.journalId, approval.entryDate);
-    } else if (!refund.reversalApprovedAt) return;
-    await tx.update(refunds).set({
-      reversalReason: approval?.reason ?? null, reversalEntryDate: approval?.entryDate ?? null,
-      reversalApprovedBy: approval ? input.actorUserId : null, reversalApprovedAt: approval ? new Date() : null,
-    }).where(eq(refunds.id, refund.id));
-    await auditRefund(tx, input, line.saleId, approval
-      ? "finance.steadfast_cod_refund_reversal_approved" : "finance.steadfast_cod_refund_reversal_approval_reopened",
-    { refundId: refund.id, journalId: refund.journalId, amountPoisha: refund.amountPoisha,
-      entryDate: approval?.entryDate ?? refund.reversalEntryDate, reason: approval?.reason ?? refund.reversalReason });
+    const scope = recoveryScope(input);
+    if ("recoveryId" in decision) {
+      const [recovery] = await tx.select().from(recoveries).where(and(scope, eq(recoveries.id, decision.recoveryId)));
+      if (!recovery) throw new NotFoundError("Refund reversal approval not found.");
+      if (recovery.postedAt) throw new ConflictError("The refund reversal is already posted.");
+      if (recovery.reopenedAt) return;
+      await tx.update(recoveries).set({ reopenedAt: new Date() }).where(eq(recoveries.id, recovery.id));
+      await auditRefund(tx, input, line.saleId, "finance.steadfast_cod_refund_reversal_approval_reopened", {
+        refundId: refund.id, recoveryId: recovery.id, amountPoisha: recovery.amountPoisha, entryDate: recovery.entryDate, reason: recovery.reason,
+      });
+      return;
+    }
+    const { approval } = decision;
+    if (approval.amountPoisha <= 0 || approval.amountPoisha > refund.amountPoisha - refund.reversedPoisha) {
+      throw new ConflictError("The reversal amount exceeds the remaining paid amount of this refund.");
+    }
+    const recoveryReference = approval.recoveryReference.replace(/\s+/g, " ").toUpperCase();
+    const [pending] = await tx.select().from(recoveries).where(and(scope, isNull(recoveries.postedAt), isNull(recoveries.reopenedAt)));
+    if (pending) {
+      if (pending.amountPoisha === approval.amountPoisha && pending.entryDate === approval.entryDate
+        && pending.reason === approval.reason && pending.recoveryReference === recoveryReference) return;
+      throw new ConflictError("Reopen the existing refund reversal approval before changing its details.");
+    }
+    const { accountId } = await originalRefundAccount(tx, input, refund.journalId, refund.amountPoisha, approval.entryDate);
+    const [duplicate] = await tx.select({ id: recoveries.id }).from(recoveries).where(and(
+      eq(recoveries.businessId, input.businessId), eq(recoveries.accountId, accountId),
+      eq(recoveries.recoveryReference, recoveryReference), isNull(recoveries.reopenedAt),
+    ));
+    if (duplicate) throw new ConflictError("This return reference is already used for a refund reversal on this account.");
+    const [created] = await tx.insert(recoveries).values({
+      ...approval, recoveryReference, accountId, businessId: input.businessId, refundId: refund.id, approvedBy: input.actorUserId,
+    }).returning({ id: recoveries.id });
+    await auditRefund(tx, input, line.saleId, "finance.steadfast_cod_refund_reversal_approved", {
+      refundId: refund.id, recoveryId: created!.id, journalId: refund.journalId,
+      amountPoisha: approval.amountPoisha, entryDate: approval.entryDate, reason: approval.reason,
+    });
   });
 }
 
-export async function postSteadfastCodRefundReversal(input: RefundAttempt, method: Method, staffLocationId?: number) {
+export async function postSteadfastCodRefundReversal(input: RefundAttempt, recoveryId: number, method: Method, staffLocationId?: number) {
   const saleId = await db.transaction(async (tx) => {
     const { line, refund } = await loadRefundInTx(tx, input);
-    if (!refund?.journalId || !refund.reversalEntryDate || !refund.reversalReason || refund.method !== method) {
+    const [recovery] = await tx.select().from(recoveries).where(and(recoveryScope(input), eq(recoveries.id, recoveryId)));
+    if (!refund?.journalId || !recovery || recovery.reopenedAt || refund.method !== method) {
       throw new ConflictError("Approve the refund reversal and confirm the original refund method.");
     }
-    if (refund.reversalPostedAt) return null;
-    await requireRefundReversalDate(tx, input, refund.journalId, refund.reversalEntryDate);
+    if (recovery.postedAt) return null;
+    if (!recovery.recoveryReference) throw new ConflictError("Reopen this approval and add a return reference before posting.");
+    const reversedPoisha = refund.reversedPoisha + recovery.amountPoisha;
+    if (reversedPoisha > refund.amountPoisha) throw new ConflictError("The reversal amount exceeds the remaining paid amount of this refund.");
+    const original = await originalRefundAccount(tx, input, refund.journalId, refund.amountPoisha, recovery.entryDate);
+    if (original.accountId !== recovery.accountId) throw new ConflictError("The original refund account changed after approval.");
+    const amount = recovery.amountPoisha / 100;
     if (refund.method === "cash") {
       const { accountId, sessionId } = await resolveCashRefund(tx, input, line.locationId, staffLocationId);
-      const originalCashLines = await tx.select({ accountId: journalEntryLines.accountId, credit: journalEntryLines.credit })
-        .from(journalEntryLines).where(and(eq(journalEntryLines.businessId, input.businessId), eq(journalEntryLines.entryId, refund.journalId)));
-      const credits = originalCashLines.filter(({ credit }) => Number(credit) > 0);
-      if (credits.length !== 1 || credits[0]?.accountId !== accountId || Math.round(Number(credits[0]?.credit) * 100) !== refund.amountPoisha) {
+      if (original.accountId !== accountId) {
         throw new ConflictError("Record the returned cash using the original refund's cash account.");
       }
       if (sessionId !== null) await recordSteadfastCodCashReturnInTx(tx, {
-        businessId: input.businessId, userId: input.actorUserId, sessionId, refundId: refund.id, amount: refund.amountPoisha / 100,
+        businessId: input.businessId, userId: input.actorUserId, sessionId, recoveryId, amount,
       });
     }
-    const { entry } = await reverseSteadfastCodRefundJournalInTx(tx, {
-      businessId: input.businessId, entryId: refund.journalId, actorUserId: input.actorUserId,
-      entryDate: refund.reversalEntryDate, reason: refund.reversalReason,
-    });
-    await tx.update(refunds).set({
-      reversalPostedAt: new Date(), reversalPostedBy: input.actorUserId, reversalJournalId: entry.id,
-    }).where(eq(refunds.id, refund.id));
+    const journalInput = { businessId: input.businessId, actorUserId: input.actorUserId, entryDate: recovery.entryDate };
+    const result = recovery.amountPoisha === refund.amountPoisha
+      ? await reverseSteadfastCodRefundJournalInTx(tx, { ...journalInput, entryId: refund.journalId, reason: recovery.reason })
+      : await postJournalEntry(tx, {
+        ...journalInput, sourceType: "steadfast_cod_refund_reversal", sourceId: recoveryId,
+        cashFlowCategory: "operating", memo: `Steadfast COD refund recovery for sale ${line.saleId}`,
+        lines: [
+          { accountId: original.accountId, debit: amount, locationId: original.locationId },
+          { accountCode: STEADFAST_CUSTOMER_REFUNDS_PAYABLE_ACCOUNT, credit: amount, locationId: original.locationId },
+        ],
+      });
+    if ("reused" in result && result.reused) throw new ConflictError("A journal already exists for this refund reversal.");
+    const { entry } = result;
+    const postedAt = new Date();
+    await tx.update(recoveries).set({ postedAt, postedBy: input.actorUserId, journalId: entry.id }).where(eq(recoveries.id, recoveryId));
+    await tx.update(refunds).set({ reversedPoisha, reversalPostedAt: reversedPoisha === refund.amountPoisha ? postedAt : null })
+      .where(eq(refunds.id, refund.id));
     const metadata = {
       payoutId: input.payoutId, lineId: input.lineId, refundId: refund.id, originalJournalId: refund.journalId,
-      reversalJournalId: entry.id, amountPoisha: refund.amountPoisha, method: refund.method,
+      recoveryId, reversalJournalId: entry.id, amountPoisha: recovery.amountPoisha, reversedPoisha, method: refund.method,
     };
     await recordOrderEventInTx(tx, {
       businessId: input.businessId, saleId: line.saleId, actorUserId: input.actorUserId,
-      eventType: "courier_unexpected_cod_refund_reversed", note: "Steadfast customer COD refund reversed", metadata,
+      eventType: "courier_unexpected_cod_refund_reversed",
+      note: reversedPoisha === refund.amountPoisha ? "Steadfast customer COD refund fully recovered" : "Partial Steadfast customer COD refund recovered",
+      metadata,
     });
     await auditRefund(tx, input, line.saleId, "finance.steadfast_cod_refund_reversal_posted",
-      { ...metadata, approvedBy: refund.reversalApprovedBy, entryDate: refund.reversalEntryDate, reason: refund.reversalReason });
+      { ...metadata, approvedBy: recovery.approvedBy, entryDate: recovery.entryDate, reason: recovery.reason });
     return line.saleId;
   });
   if (saleId !== null) publishRealtime(input.businessId, null, { kind: "order.updated", saleId });

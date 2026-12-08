@@ -35,10 +35,14 @@ function positiveInt(value: unknown, max: number) {
 const refundMethod = z.enum(["cash", "bank"]);
 const refundReason = z.string().trim().min(1).max(500);
 const refundId = z.number().int().positive().max(2_147_483_647);
+const positivePoisha = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const refundApprovalDetails = {
+  approved: z.literal(true), reason: refundReason, previousRefundId: refundId.nullable(), expectedAmountPoisha: positivePoisha.optional(),
+};
 const refundApproval = z.union([
   z.strictObject({ approved: z.literal(false), refundId }),
-  z.strictObject({ approved: z.literal(true), method: z.literal("cash"), reason: refundReason, previousRefundId: refundId.nullable() }),
-  z.strictObject({ approved: z.literal(true), method: z.literal("bank"), reason: refundReason, bankAccountId: refundId, previousRefundId: refundId.nullable() }),
+  z.strictObject({ ...refundApprovalDetails, method: z.literal("cash") }),
+  z.strictObject({ ...refundApprovalDetails, method: z.literal("bank"), bankAccountId: refundId }),
 ]);
 const refundPayment = z.discriminatedUnion("method", [
   z.strictObject({ method: z.literal("cash"), refundId }),
@@ -57,7 +61,8 @@ export async function changeCodRefund(req: Request, res: Response, action: "appr
         const parsed = refundApproval.safeParse(req.body);
         if (!parsed.success) throw new BadRequestError("Choose a refund method and enter a reason.");
         await setSteadfastCodRefundApproval(input, parsed.data.approved
-          ? { approval: parsed.data, previousRefundId: parsed.data.previousRefundId } : { refundId: parsed.data.refundId });
+          ? { approval: parsed.data, previousRefundId: parsed.data.previousRefundId, expectedAmountPoisha: parsed.data.expectedAmountPoisha }
+          : { refundId: parsed.data.refundId });
         break;
       }
       case "claim": {
@@ -84,18 +89,23 @@ export async function changeCodRefund(req: Request, res: Response, action: "appr
       }
       case "reversal/approval": {
         const parsed = z.discriminatedUnion("approved", [
-          z.strictObject({ approved: z.literal(false), refundId }),
-          z.strictObject({ approved: z.literal(true), refundId, entryDate: z.iso.date(), reason: refundReason }),
+          z.strictObject({ approved: z.literal(false), refundId, recoveryId: refundId }),
+          z.strictObject({
+            approved: z.literal(true), refundId, entryDate: z.iso.date(), reason: refundReason,
+            amountPoisha: positivePoisha,
+            recoveryReference: z.string().trim().min(1).max(120).regex(/^[A-Za-z0-9 ._/-]+$/),
+          }),
         ]).safeParse(req.body);
-        if (!parsed.success) throw new BadRequestError("Enter a refund reversal date and reason.");
-        await setSteadfastCodRefundReversalApproval({ ...input, refundId: parsed.data.refundId }, parsed.data.approved ? parsed.data : null);
+        if (!parsed.success) throw new BadRequestError("Enter the returned amount, return reference, reversal date and reason.");
+        await setSteadfastCodRefundReversalApproval({ ...input, refundId: parsed.data.refundId }, parsed.data.approved
+          ? { approval: parsed.data } : { recoveryId: parsed.data.recoveryId });
         break;
       }
       case "reversal/post": {
-        const parsed = z.strictObject({ refundId, method: refundMethod, fundsRecovered: z.literal(true) }).safeParse(req.body);
-        if (!parsed.success) throw new BadRequestError("Confirm the transfer failed or the cash was returned.");
+        const parsed = z.strictObject({ refundId, recoveryId: refundId, method: refundMethod, fundsRecovered: z.literal(true) }).safeParse(req.body);
+        if (!parsed.success) throw new BadRequestError("Confirm receipt of the approved returned amount.");
         const location = parsed.data.method === "cash" ? await resolveRequestLocation(req) : undefined;
-        await postSteadfastCodRefundReversal({ ...input, refundId: parsed.data.refundId }, parsed.data.method, location?.locationId);
+        await postSteadfastCodRefundReversal({ ...input, refundId: parsed.data.refundId }, parsed.data.recoveryId, parsed.data.method, location?.locationId);
         break;
       }
     }

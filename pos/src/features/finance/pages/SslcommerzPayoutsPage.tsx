@@ -250,9 +250,11 @@ function SteadfastReversalActions({ payout }: { payout: SslcommerzPayoutDetail }
       </div>
     </section>
   );
-  if (payout.lines.some(({ codRefund }) => codRefund && !codRefund.reversalPostedAt)) return (
+  const activeRefunds = payout.lines.flatMap(({ codRefund, codRefundHistory }) =>
+    [codRefund, ...(codRefundHistory ?? [])].filter((refund) => refund && !refund.reversalPostedAt));
+  if (activeRefunds.length) return (
     <p className="text-sm text-muted-foreground">
-      {payout.lines.some(({ codRefund }) => codRefund?.postedAt && !codRefund.reversalPostedAt)
+      {activeRefunds.some((refund) => refund?.postedAt)
         ? "Reverse any recovered customer refunds before reviewing a remittance reversal."
         : "Reopen the customer refund approvals before reviewing a remittance reversal."}
     </p>
@@ -290,27 +292,37 @@ function CodRefundReversalActions({ refund, pending, change }: {
   const [editing, setEditing] = useState(false);
   const [entryDate, setEntryDate] = useState("");
   const [reason, setReason] = useState("");
+  const remaining = refund.amountPoisha - refund.reversedPoisha;
+  const [amount, setAmount] = useState(() => (remaining / 100).toFixed(2));
+  const [reference, setReference] = useState("");
   const [recovered, setRecovered] = useState(false);
+  const approval = refund.recoveries.find((item) => !item.postedAt);
+  const amountPoisha = /^\d+(\.\d{1,2})?$/.test(amount) ? Math.round(Number(amount) * 100) : 0;
+  const validAmount = Number.isSafeInteger(amountPoisha) && amountPoisha > 0 && amountPoisha <= remaining;
   const refundId = refund.id;
   const entryDateId = `cod-refund-reversal-date-${refundId}`;
   const reasonId = `cod-refund-reversal-reason-${refundId}`;
-  if (refund.reversalApprovedAt) return (
+  const amountId = `cod-refund-reversal-amount-${refundId}`;
+  const referenceId = `cod-refund-reversal-reference-${refundId}`;
+  if (approval) return (
     <div className="space-y-2">
-      <p>Refund reversal approved for {formatDate(refund.reversalEntryDate!)}</p>
-      <p>{refund.reversalReason}</p>
-      {hasPermission("finance.journal.reverse") && <label className="flex items-center gap-2">
+      <p>{money(approval.amountPoisha)} reversal approved for {formatDate(approval.entryDate)}
+        {approval.recoveryReference && ` · ${approval.recoveryReference}`}</p>
+      <p>{approval.reason}</p>
+      {!approval.recoveryReference && <p>Reopen this approval to add a return reference.</p>}
+      {approval.recoveryReference && hasPermission("finance.journal.reverse") && <label className="flex items-center gap-2">
         <input type="checkbox" checked={recovered} onChange={(event) => setRecovered(event.target.checked)} />
-        {refund.method === "bank" ? "The transfer failed and the funds are available in the original bank account"
-          : "The customer returned the full amount in cash"}
+        {refund.method === "bank" ? "The approved amount is back in the original bank account"
+          : "The customer returned the approved amount in cash"}
       </label>}
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="outline" disabled={pending} onClick={() => {
           setEditing(false);
           setRecovered(false);
-          change({ action: "reversal/approval", approved: false, refundId });
+          change({ action: "reversal/approval", approved: false, refundId, recoveryId: approval.id });
         }}>Reopen refund reversal approval</Button>
-        {hasPermission("finance.journal.reverse") && <Button size="sm" disabled={pending || !recovered}
-          onClick={() => change({ action: "reversal/post", refundId, method: refund.method, fundsRecovered: true })}>Post refund reversal</Button>}
+        {approval.recoveryReference && hasPermission("finance.journal.reverse") && <Button size="sm" disabled={pending || !recovered}
+          onClick={() => change({ action: "reversal/post", refundId, recoveryId: approval.id, method: refund.method, fundsRecovered: true })}>Post refund reversal</Button>}
       </div>
     </div>
   );
@@ -318,14 +330,20 @@ function CodRefundReversalActions({ refund, pending, change }: {
   return (
     <form className="space-y-2" onSubmit={(event) => {
       event.preventDefault();
-      change({ action: "reversal/approval", approved: true, refundId, reason: reason.trim(), entryDate });
+      if (!validAmount) return;
+      change({ action: "reversal/approval", approved: true, refundId, reason: reason.trim(), entryDate, amountPoisha, recoveryReference: reference.trim() });
     }}>
+      <Label htmlFor={amountId}>Returned amount (BDT)</Label>
+      <Input id={amountId} inputMode="decimal" value={amount} required onChange={(event) => setAmount(event.target.value)} />
+      <p className="text-muted-foreground">Remaining paid on this refund · {money(remaining)}</p>
+      <Label htmlFor={referenceId}>{refund.method === "bank" ? "Bank return reference" : "Cash return receipt reference"}</Label>
+      <Input id={referenceId} maxLength={120} value={reference} required onChange={(event) => setReference(event.target.value)} />
       <Label htmlFor={entryDateId}>Reversal date</Label>
       <Input id={entryDateId} type="date" min={refund.journalEntryDate ?? undefined} value={entryDate} required onChange={(event) => setEntryDate(event.target.value)} />
       <Label htmlFor={reasonId}>Reversal reason</Label>
       <Textarea id={reasonId} value={reason} maxLength={500} required onChange={(event) => setReason(event.target.value)} />
       <div className="flex gap-2">
-        <Button type="submit" size="sm" disabled={pending || !entryDate || !reason.trim()}>Approve refund reversal</Button>
+        <Button type="submit" size="sm" disabled={pending || !validAmount || !reference.trim() || !entryDate || !reason.trim()}>Approve refund reversal</Button>
         <Button type="button" size="sm" variant="outline" disabled={pending} onClick={() => setEditing(false)}>Cancel</Button>
       </div>
     </form>
@@ -344,13 +362,15 @@ function SteadfastCodRefundLine({ payoutId, line, canEdit }: {
   const [bankReference, setBankReference] = useState("");
   const [unpaid, setUnpaid] = useState(false);
   const latestRefund = line.codRefund;
-  const refund = latestRefund?.reversalPostedAt ? null : latestRefund;
-  const reversed = latestRefund?.reversalPostedAt ? [latestRefund, ...(line.codRefundHistory ?? [])] : line.codRefundHistory ?? [];
+  const refund = latestRefund && !latestRefund.postedAt ? latestRefund : null;
+  const attempts = latestRefund ? [latestRefund, ...(line.codRefundHistory ?? [])] : [];
+  const postedRefunds = attempts.filter(({ postedAt }) => postedAt !== null);
+  const payable = line.codRefundPayablePoisha ?? 0;
   const canPost = hasPermission("finance.journal.post");
   const accounts = useQuery({
     queryKey: [...payoutQueryKey("steadfast"), "refund-accounts"],
     queryFn: getSteadfastRefundAccounts,
-    enabled: canEdit && !refund && method === "bank",
+    enabled: canEdit && !refund && payable > 0 && method === "bank",
   });
   const change = useMutation({
     mutationFn: (request: CodRefundAction) => changeSteadfastCodRefund(payoutId, line.id, request),
@@ -378,15 +398,22 @@ function SteadfastCodRefundLine({ payoutId, line, canEdit }: {
           : `Sale #${line.saleId}`}
         {" · "}Consignment {line.reference} · {money(line.grossPoisha)}
       </p>
-      {reversed.map((attempt) => <p key={attempt.id}>
-        Refund reversed · {attempt.method === "cash" ? "Cash" : attempt.bankAccountName ?? "Bank transfer"}
-        {" · Journal "}{attempt.journalEntryNo}{" · Reversal "}{attempt.reversalJournalEntryNo}
-        {attempt.bankReference && ` · Transfer ${attempt.bankReference}`} · {attempt.reversalReason}
-      </p>)}
-      {canEdit && (!refund ? (
+      {postedRefunds.map((attempt) => <div key={attempt.id} className="space-y-2 rounded-md border p-3">
+        <p>{money(attempt.amountPoisha)} refunded · {attempt.method === "cash" ? "Cash" : attempt.bankAccountName ?? "Bank transfer"}
+          {" · Journal "}{attempt.journalEntryNo}{attempt.bankReference && ` · Transfer ${attempt.bankReference}`}</p>
+        {attempt.reversedPoisha > 0 && <p>{money(attempt.amountPoisha - attempt.reversedPoisha)} remains paid</p>}
+        {attempt.recoveries.filter((item) => item.postedAt).map((item) => <p key={item.id}>
+          {money(item.amountPoisha)} returned · {formatDate(item.entryDate)} · Journal {item.journalEntryNo}
+          {item.recoveryReference && ` · ${item.recoveryReference}`} · {item.reason}
+        </p>)}
+        {canEdit && !attempt.reversalPostedAt && <CodRefundReversalActions key={attempt.reversedPoisha}
+          refund={attempt} pending={change.isPending} change={change.mutate} />}
+      </div>)}
+      {canEdit && (!refund ? payable > 0 && (
         <form className="space-y-2" onSubmit={(event) => {
           event.preventDefault();
-          const approval = { action: "approval", approved: true, previousRefundId: latestRefund?.id ?? null, reason: reason.trim() } as const;
+          const approval = { action: "approval", approved: true, previousRefundId: latestRefund?.id ?? null,
+            reason: reason.trim(), expectedAmountPoisha: payable } as const;
           change.mutate(method === "cash" ? { ...approval, method } : { ...approval, method, bankAccountId: Number(bankId) });
         }}>
           <Select value={method} onValueChange={(value) => { if (value === "cash" || value === "bank") setMethod(value); }}>
@@ -407,20 +434,15 @@ function SteadfastCodRefundLine({ payoutId, line, canEdit }: {
           <Label htmlFor={reasonId}>Approval reason</Label>
           <Textarea id={reasonId} value={reason} maxLength={500} required onChange={(event) => setReason(event.target.value)} />
           <Button type="submit" size="sm" disabled={change.isPending || !reason.trim() || (method === "bank" && !bankId)}>
-            {latestRefund ? "Approve replacement refund" : "Approve refund"}
+            {latestRefund ? `Approve replacement refund of ${money(payable)}` : "Approve refund"}
           </Button>
         </form>
       ) : (
         <>
-          <p>{refund.postedAt ? "Refund recorded" : refund.claimedAt ? "Refund in progress" : "Refund approved"}
+          <p>{money(refund.amountPoisha)} · {refund.claimedAt ? "Refund in progress" : "Refund approved"}
             {" · "}{refund.method === "cash" ? "Cash" : refund.bankAccountName || "Bank transfer"}</p>
           <p className="text-muted-foreground">{refund.reason}</p>
-          {refund.postedAt ? (
-            <>
-              <p>{formatDateTime(refund.postedAt)} · Journal {refund.journalEntryNo}{refund.bankReference && ` · Transfer ${refund.bankReference}`}</p>
-              <CodRefundReversalActions key={refund.id} refund={refund} pending={change.isPending} change={change.mutate} />
-            </>
-          ) : refund.claimedBy === null ? (
+          {refund.claimedBy === null ? (
             <div className="flex flex-wrap gap-2">
               {canPost && <Button size="sm" disabled={change.isPending}
                 onClick={() => change.mutate({ action: "claim", refundId: refund.id, method: refund.method })}>Start refund</Button>}
@@ -459,9 +481,9 @@ function SteadfastCodRefundLine({ payoutId, line, canEdit }: {
 function SteadfastCodRefunds({ payout }: { payout: SslcommerzPayoutDetail }) {
   if (!payout.completedAt) return null;
   const canEdit = !payout.reversal && payout.journal?.status === "posted";
-  const lines = payout.lines.filter(({ unexpectedCod, codRefund }) => unexpectedCod && (canEdit || codRefund?.reversalPostedAt));
+  const lines = payout.lines.filter(({ unexpectedCod, codRefund }) => unexpectedCod && (canEdit || codRefund?.postedAt));
   if (!lines.length) return null;
-  const outstanding = lines.reduce((total, line) => total + (line.codRefund?.postedAt && !line.codRefund.reversalPostedAt ? 0 : line.grossPoisha), 0);
+  const outstanding = lines.reduce((total, line) => total + (line.codRefundPayablePoisha ?? 0), 0);
   return (
     <section className="space-y-3 rounded-md border p-3 text-sm">
       <h3 className="font-semibold">Customer COD refunds</h3>
@@ -834,7 +856,7 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
                           <TableCell>
                             {lineLabels[line.matchStatus]}
                             {line.unexpectedCod && <p className="text-xs text-muted-foreground">
-                              {detail.data.reversal?.postedAt ? "Remittance reversed" : line.codRefund?.postedAt && !line.codRefund.reversalPostedAt
+                              {detail.data.reversal?.postedAt ? "Remittance reversed" : line.codRefund?.postedAt && !line.codRefundPayablePoisha
                                 ? "Customer refund recorded" : "Customer Refunds Payable"}</p>}
                             {line.saleId !== null && <p className="text-xs text-muted-foreground">Sale #{line.saleId}</p>}
                             {line.manualCollections?.map(({ paymentId, grossPoisha }) => (

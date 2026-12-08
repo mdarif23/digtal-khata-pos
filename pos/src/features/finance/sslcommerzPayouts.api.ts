@@ -9,7 +9,7 @@ export type PayoutLineKind = "payment" | "refund" | "fee" | "return_fee" | "adju
 export type NonBankApproval = { kind: "zero_net"; settlementDate: string } | { kind: "carry_forward"; settlementDate: string; reference: string };
 export type CodRefundMethod = "cash" | "bank";
 export type CodRefundAction =
-  | { action: "approval"; approved: true; previousRefundId: number | null; reason: string } &
+  | { action: "approval"; approved: true; previousRefundId: number | null; reason: string; expectedAmountPoisha: number } &
     ({ method: "cash" } | { method: "bank"; bankAccountId: number })
   | ({ refundId: number } & (
     | { action: "approval"; approved: false }
@@ -17,9 +17,9 @@ export type CodRefundAction =
     | { action: "release"; unpaid: true }
     | { action: "post"; method: "cash" }
     | { action: "post"; method: "bank"; bankReference: string }
-    | { action: "reversal/approval"; approved: false }
-    | { action: "reversal/approval"; approved: true; entryDate: string; reason: string }
-    | { action: "reversal/post"; method: CodRefundMethod; fundsRecovered: true }
+    | { action: "reversal/approval"; approved: false; recoveryId: number }
+    | { action: "reversal/approval"; approved: true; entryDate: string; reason: string; amountPoisha: number; recoveryReference: string }
+    | { action: "reversal/post"; method: CodRefundMethod; fundsRecovered: true; recoveryId: number }
   ));
 
 export type SteadfastCodRefund = {
@@ -27,8 +27,11 @@ export type SteadfastCodRefund = {
   bankAccountId: number | null; bankAccountName: string | null; bankReference: string | null;
   approvedAt: string; approvedBy: number; claimedAt: string | null; claimedBy: number | null;
   postedAt: string | null; journalId: number | null; journalEntryNo: string | null; journalEntryDate: string | null;
-  reversalEntryDate: string | null; reversalReason: string | null; reversalApprovedAt: string | null;
-  reversalPostedAt: string | null; reversalJournalEntryNo: string | null;
+  reversedPoisha: number; reversalPostedAt: string | null;
+  recoveries: {
+    id: number; amountPoisha: number; entryDate: string; reason: string; recoveryReference: string | null;
+    postedAt: string | null; journalId: number | null; journalEntryNo: string | null;
+  }[];
 };
 
 export interface SslcommerzPayout {
@@ -98,6 +101,7 @@ export interface SslcommerzPayoutDetail extends SslcommerzPayout {
     unexpectedCod?: boolean;
     codRefund?: SteadfastCodRefund | null;
     codRefundHistory?: SteadfastCodRefund[];
+    codRefundPayablePoisha?: number;
   }[];
 }
 

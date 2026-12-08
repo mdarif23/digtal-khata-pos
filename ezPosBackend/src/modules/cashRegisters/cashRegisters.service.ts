@@ -1395,12 +1395,12 @@ export async function recordCashRefundInTx(
 
 export async function recordSteadfastCodCashReturnInTx(
   tx: Tx,
-  input: { businessId: number; sessionId: number; userId: number; refundId: number; amount: number },
+  input: { businessId: number; sessionId: number; userId: number; recoveryId: number; amount: number },
 ) {
   await tx.insert(registerTransactions).values({
     businessId: input.businessId, sessionId: input.sessionId, userId: input.userId,
     type: "cash_in", amount: roundMoney(input.amount),
-    referenceType: "steadfast_cod_refund_reversal", referenceId: input.refundId,
+    referenceType: "steadfast_cod_refund_recovery", referenceId: input.recoveryId,
   });
 }
 

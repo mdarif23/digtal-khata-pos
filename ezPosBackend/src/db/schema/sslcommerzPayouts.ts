@@ -176,21 +176,16 @@ export const steadfastCodRefunds = pgTable("steadfast_cod_refunds", {
   postedAt: timestamp("posted_at", { withTimezone: true }),
   journalId: integer("journal_id"),
   bankReference: varchar("bank_reference", { length: 120 }),
-  reversalReason: text("reversal_reason"),
-  reversalEntryDate: date("reversal_entry_date"),
-  reversalApprovedBy: integer("reversal_approved_by").references(() => users.id),
-  reversalApprovedAt: timestamp("reversal_approved_at", { withTimezone: true }),
-  reversalPostedBy: integer("reversal_posted_by").references(() => users.id),
+  reversedPoisha: bigint("reversed_poisha", { mode: "number" }).notNull().default(0),
   reversalPostedAt: timestamp("reversal_posted_at", { withTimezone: true }),
-  reversalJournalId: integer("reversal_journal_id"),
 }, (t) => [
   foreignKey({ columns: [t.lineId, t.businessId], foreignColumns: [sslcommerzSettlementLines.id, sslcommerzSettlementLines.businessId], name: "steadfast_cod_refund_line_fk" }),
   foreignKey({ columns: [t.bankAccountId, t.businessId], foreignColumns: [paymentAccounts.id, paymentAccounts.businessId], name: "steadfast_cod_refund_account_fk" }),
   foreignKey({ columns: [t.journalId, t.businessId], foreignColumns: [journalEntries.id, journalEntries.businessId], name: "steadfast_cod_refund_journal_fk" }),
-  foreignKey({ columns: [t.reversalJournalId, t.businessId], foreignColumns: [journalEntries.id, journalEntries.businessId], name: "steadfast_cod_refund_reversal_journal_fk" }),
+  unique("steadfast_cod_refunds_id_business_uq").on(t.id, t.businessId),
   unique("steadfast_cod_refund_bank_reference_uq").on(t.businessId, t.bankAccountId, t.bankReference),
   index("steadfast_cod_refund_line_idx").on(t.lineId),
-  uniqueIndex("steadfast_cod_refund_active_line_uq").on(t.lineId).where(sql`${t.reversalPostedAt} IS NULL`),
+  uniqueIndex("steadfast_cod_refund_pending_line_uq").on(t.lineId).where(sql`${t.postedAt} IS NULL`),
   check("steadfast_cod_refunds_amount_poisha_check", sql`${t.amountPoisha} > 0`),
   check("steadfast_cod_refund_method_check", sql`
     (${t.method} = 'cash' AND ${t.bankAccountId} IS NULL AND ${t.bankReference} IS NULL)
@@ -201,14 +196,39 @@ export const steadfastCodRefunds = pgTable("steadfast_cod_refunds", {
     (${t.postedAt} IS NULL AND ${t.journalId} IS NULL AND ${t.bankReference} IS NULL)
     OR (${t.postedAt} IS NOT NULL AND ${t.journalId} IS NOT NULL AND ${t.claimedBy} IS NOT NULL)
   `),
-  check("steadfast_cod_refund_reversal_approval_check", sql`
-    (${t.reversalApprovedAt} IS NULL AND ${t.reversalApprovedBy} IS NULL AND ${t.reversalEntryDate} IS NULL AND ${t.reversalReason} IS NULL)
-    OR (${t.reversalApprovedAt} IS NOT NULL AND ${t.reversalApprovedBy} IS NOT NULL AND ${t.reversalEntryDate} IS NOT NULL
-      AND ${t.reversalReason} IS NOT NULL AND ${t.postedAt} IS NOT NULL)
+  check("steadfast_cod_refund_reversed_amount_check", sql`
+    ${t.reversedPoisha} BETWEEN 0 AND ${t.amountPoisha}
+    AND (${t.reversedPoisha} = ${t.amountPoisha}) = (${t.reversalPostedAt} IS NOT NULL)
+    AND (${t.reversedPoisha} = 0 OR ${t.postedAt} IS NOT NULL)
   `),
-  check("steadfast_cod_refund_reversal_post_check", sql`
-    (${t.reversalPostedAt} IS NULL AND ${t.reversalPostedBy} IS NULL AND ${t.reversalJournalId} IS NULL)
-    OR (${t.reversalPostedAt} IS NOT NULL AND ${t.reversalPostedBy} IS NOT NULL AND ${t.reversalJournalId} IS NOT NULL
-      AND ${t.reversalApprovedAt} IS NOT NULL)
+]);
+
+export const steadfastCodRefundRecoveries = pgTable("steadfast_cod_refund_recoveries", {
+  id: integer().primaryKey().generatedByDefaultAsIdentity(),
+  businessId: integer("business_id").notNull(),
+  refundId: integer("refund_id").notNull(),
+  amountPoisha: bigint("amount_poisha", { mode: "number" }).notNull(),
+  accountId: integer("account_id"),
+  recoveryReference: varchar("recovery_reference", { length: 120 }),
+  entryDate: date("entry_date").notNull(),
+  reason: text().notNull(),
+  approvedBy: integer("approved_by").notNull().references(() => users.id),
+  approvedAt: timestamp("approved_at", { withTimezone: true }).notNull().defaultNow(),
+  reopenedAt: timestamp("reopened_at", { withTimezone: true }),
+  postedBy: integer("posted_by").references(() => users.id),
+  postedAt: timestamp("posted_at", { withTimezone: true }),
+  journalId: integer("journal_id"),
+}, (t) => [
+  foreignKey({ columns: [t.refundId, t.businessId], foreignColumns: [steadfastCodRefunds.id, steadfastCodRefunds.businessId], name: "steadfast_cod_recovery_refund_fk" }),
+  foreignKey({ columns: [t.journalId, t.businessId], foreignColumns: [journalEntries.id, journalEntries.businessId], name: "steadfast_cod_recovery_journal_fk" }),
+  check("steadfast_cod_refund_recoveries_amount_poisha_check", sql`${t.amountPoisha} > 0`),
+  check("steadfast_cod_recovery_reference_check", sql`(${t.accountId} IS NULL) = (${t.recoveryReference} IS NULL)`),
+  check("steadfast_cod_recovery_post_check", sql`
+    (${t.postedAt} IS NULL AND ${t.journalId} IS NULL AND ${t.postedBy} IS NULL)
+    OR (${t.postedAt} IS NOT NULL AND ${t.journalId} IS NOT NULL AND ${t.postedBy} IS NOT NULL AND ${t.reopenedAt} IS NULL)
   `),
+  index("steadfast_cod_recovery_refund_idx").on(t.refundId),
+  uniqueIndex("steadfast_cod_recovery_pending_uq").on(t.refundId).where(sql`${t.postedAt} IS NULL AND ${t.reopenedAt} IS NULL`),
+  uniqueIndex("steadfast_cod_recovery_reference_uq").on(t.businessId, t.accountId, t.recoveryReference)
+    .where(sql`${t.reopenedAt} IS NULL AND ${t.recoveryReference} IS NOT NULL`),
 ]);
