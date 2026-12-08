@@ -824,7 +824,7 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     assert.equal(reviewItem.providerInvoiceId, invoiceId);
   });
 
-  it("imports mapped SSLCommerz workbooks and posts each split deposit once after approval", async () => {
+  it("reconciles settlement events from mapped workbooks and posts approved split deposits once", async () => {
     const merchant = await registerAndCreateBusiness(uniqueEmail(), "SSLCommerz Payout Merchant");
     const { db, pool } = await import("../db/schema/index.js");
     const { postDueCollectionLedgerEntry, postRefundLedgerEntry } = await import("../modules/sales/sales.ledger.js");
@@ -867,6 +867,7 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
 
     const path = "/api/finance/sslcommerz-payouts";
     const settlementHeader = "payout_reference,type,reference,gross_bdt,fee_bdt,currency";
+    const eventHeader = `${settlementHeader},related_reference`;
     const depositHeader = "payout_reference,deposit_reference,amount_bdt,deposit_date,currency";
     const importFile = (kind: "settlement" | "deposit", csv: string) => api(merchant.token, merchant.businessId, "POST", `${path}/imports`, {
       kind, filename: `${kind}.csv`, csv,
@@ -882,10 +883,14 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
       return res.json();
     };
     const settlementRows = [
-      "PAYOUT-01,payment,CARD-BANK-01,1000.00,20.00,BDT",
-      "PAYOUT-01,payment,QR-GATEWAY-01,500.00,10.00,BDT",
-      "PAYOUT-01,refund,REFUND-01,100.00,0.00,BDT",
-      "PAYOUT-01,fee,BATCH-FEE-01,0.00,5.00,BDT",
+      "PAYOUT-01,payment,CARD-BANK-01,1000.00,20.00,BDT,",
+      "PAYOUT-01,payment,QR-GATEWAY-01,500.00,10.00,BDT,",
+      "PAYOUT-01,refund,REFUND-01,100.00,0.00,BDT,",
+      "PAYOUT-01,fee,BATCH-FEE-01,0.00,5.00,BDT,",
+      "PAYOUT-01,adjustment_debit,ADJ-01,30.00,0.00,BDT,",
+      "PAYOUT-01,adjustment_credit,ADJ-02,10.00,0.00,BDT,",
+      "PAYOUT-01,chargeback,CB-01,100.00,0.00,BDT,CARD-GATEWAY-01",
+      "PAYOUT-01,chargeback_reversal,REV-01,25.00,0.00,BDT,CB-01",
     ];
 
     assert.equal((await importFile("settlement", `${settlementHeader}\nPAYOUT-01,payment,CARD-BANK-01,1000,0,"BDT`)).status, 400);
@@ -898,18 +903,22 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet("Settlement details");
     sheet.addRow(["Merchant settlement report"]);
-    const headers = ["Settlement ID", "Transaction Type", "Bank Transaction ID", "Refund ID", "Transaction Amount", "Merchant Fee", "Currency", "Customer"];
+    const headers = ["Settlement ID", "Transaction Type", "Bank Transaction ID", "Refund ID", "Transaction Amount", "Merchant Fee", "Currency", "Customer", "Chargeback Ref Id", "Original ID"];
     sheet.addRows([
       headers,
       ["PAYOUT-01", "Sale", "CARD-BANK-01", "", "1,000.00", 20, "BDT", "private customer detail"],
       ["PAYOUT-01", "Capture", "QR-GATEWAY-01", "", 500, 10, "BDT"],
       ["PAYOUT-01", "Refund", "CARD-BANK-01", "REFUND-01", -100, 0, "BDT"],
       ["PAYOUT-01", "Fee", "BATCH-FEE-01", "", "", 5, "BDT"],
+      ["PAYOUT-01", "Adjustment", "ADJ-01", "", -30, 0, "BDT"],
+      ["PAYOUT-01", "Credit Adjustment", "ADJ-02", "", 10, 0, "BDT"],
+      ["PAYOUT-01", "Charge Back", "", "", -100, 0, "BDT", "", "CB-01", "CARD-GATEWAY-01"],
+      ["PAYOUT-01", "Chargeback Reversal", "REV-01", "", 25, 0, "BDT", "", "", "CB-01"],
       ["Total"],
     ]);
     const bytes = new Uint8Array(await workbook.xlsx.writeBuffer());
     const native = (mapping?: object) => {
-      const params = new URLSearchParams({ filename: "settlement.xlsx", headerRow: "2", lastRow: "6", worksheet: sheet.name });
+      const params = new URLSearchParams({ filename: "settlement.xlsx", headerRow: "2", lastRow: "10", worksheet: sheet.name });
       if (mapping) params.set("mapping", JSON.stringify(mapping));
       return fetch(`${baseUrl}${path}/native-settlement?${params}`, {
         method: "POST", body: bytes, headers: {
@@ -920,7 +929,8 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     const preview = await native();
     assert.equal(preview.status, 200, await preview.clone().text());
     assert.deepEqual((await preview.json()).headers, headers);
-    const mapping = { payout: headers[0], type: headers[1], reference: headers[2], refundReference: headers[3], gross: headers[4], fee: headers[5], currency: headers[6] };
+    const mapping = { payout: headers[0], type: headers[1], reference: headers[2], refundReference: headers[3], gross: headers[4], fee: headers[5], currency: headers[6],
+      chargebackReference: headers[8], relatedReference: headers[9] };
     assert.equal((await native({ ...mapping, gross: headers[5] })).status, 400);
     const uploads = await Promise.all([native(mapping), native(mapping)]);
     assert.deepEqual(uploads.map((res) => res.status).sort(), [200, 201]);
@@ -931,7 +941,7 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     const action = (id: number, operation: string, body?: unknown) => api(merchant.token, businessId, "POST", `${path}/${id}/${operation}`, body);
     assert.equal((await detail(payoutId)).status, "partial_deposit");
     assert.equal((await action(payoutId, "approval", { approved: true })).status, 409);
-    const split = `${depositHeader}\nPAYOUT-01,DEPOSIT-01,600.00,2026-11-30,BDT\nPAYOUT-01,DEPOSIT-02,765.00,2026-12-08,BDT`;
+    const split = `${depositHeader}\nPAYOUT-01,DEPOSIT-01,600.00,2026-11-30,BDT\nPAYOUT-01,DEPOSIT-02,670.00,2026-12-08,BDT`;
     assert.equal((await importFile("deposit", split)).status, 201);
     assert.equal((await importFile("deposit", split)).status, 200);
     const reconciled = await detail(payoutId);
@@ -939,16 +949,30 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     assert.equal(reconciled.paymentsPoisha, 150_000);
     assert.equal(reconciled.refundsPoisha, 10_000);
     assert.equal(reconciled.feesPoisha, 3_500);
-    assert.equal(reconciled.expectedPoisha, 136_500);
-    assert.equal(reconciled.depositPoisha, 136_500);
+    assert.equal(reconciled.adjustmentDebitsPoisha, 3_000);
+    assert.equal(reconciled.adjustmentCreditsPoisha, 1_000);
+    assert.equal(reconciled.chargebacksPoisha, 10_000);
+    assert.equal(reconciled.recoveriesPoisha, 2_500);
+    assert.equal(reconciled.expectedPoisha, 127_000);
+    assert.equal(reconciled.depositPoisha, 127_000);
     assert.equal(reconciled.differencePoisha, 0);
-    assert.deepEqual(reconciled.deposits.map((deposit: { amountPoisha: number }) => deposit.amountPoisha), [60_000, 76_500]);
+    assert.deepEqual(reconciled.deposits.map((deposit: { amountPoisha: number }) => deposit.amountPoisha), [60_000, 67_000]);
     assert.deepEqual(reconciled.lines.map((line: { matchStatus: string }) => line.matchStatus),
-      ["matched", "matched", "matched", "reported_fee"]);
-    const reordered = await importFile("settlement", [settlementHeader, ...settlementRows.toReversed()].join("\n"));
+      ["matched", "matched", "matched", "reported_fee", "reported_adjustment", "reported_adjustment", "matched", "matched"]);
+    assert.equal(reconciled.lines[6].saleId, cardSale);
+    assert.equal(reconciled.lines[7].relatedReference, "CB-01");
+    const reordered = await importFile("settlement", [eventHeader, ...settlementRows.toReversed()].join("\n"));
     assert.equal((await reordered.json()).unchangedPayouts, 1);
     assert.equal((await importFile("settlement", `${settlementHeader}\nPAYOUT-01,payment,CARD-BANK-01,999.00,20.00,BDT`)).status, 409);
     assert.equal((await importFile("deposit", `${depositHeader}\nPAYOUT-02,DEPOSIT-01,1365.00,2026-12-08,BDT`)).status, 409);
+    assert.equal((await importFile("settlement", `${eventHeader}\nDUP-CB,chargeback,CB-01,1.00,0.00,BDT,CARD-BANK-01`)).status, 409);
+    assert.equal((await importFile("settlement", `${eventHeader}\nDUP-CB,adjustment_debit,ADJ-01,1.00,0.00,BDT,`)).status, 409);
+    assert.equal((await importFile("settlement", `${eventHeader}\nBAD-CB,chargeback,CB-02,1.00,0.00,BDT,`)).status, 400);
+    assert.equal((await importFile("settlement", `${eventHeader}\nRECOVERY-01,chargeback_reversal,REV-02,40.00,0.00,BDT,CB-01`)).status, 201);
+    assert.equal((await importFile("deposit", `${depositHeader}\nRECOVERY-01,RECOVERY-BANK,40.00,2026-12-08,BDT`)).status, 201);
+    const recovery = (await listPayouts()).find((row) => row.reference === "RECOVERY-01")!;
+    assert.equal((await detail(recovery.id)).lines[0].matchStatus, "missing");
+    assert.equal((await action(recovery.id, "approval", { approved: true })).status, 409);
 
     const postingAccounts = await api(merchant.token, businessId, "GET", `${path}/posting-accounts`);
     assert.equal(postingAccounts.status, 200);
@@ -1008,13 +1032,15 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
        JOIN chart_of_accounts coa ON coa.id = line.account_id
        JOIN journal_entries entry ON entry.id = line.entry_id
        WHERE line.business_id = $1 AND entry.status = 'posted'
-         AND (coa.code IN ('1048-SSL', '5080') OR coa.id = (SELECT gl_account_id FROM payment_accounts WHERE id = $2))
+         AND (coa.code IN ('1048-SSL', '1049-SSL', '5080', '5081-SSL') OR coa.id = (SELECT gl_account_id FROM payment_accounts WHERE id = $2))
        GROUP BY coa.code ORDER BY coa.code`,
       [businessId, bank.id],
     );
     assert.equal(Number(balances.rows.find((row) => row.code === "1048-SSL")?.net), 0);
     assert.equal(Number(balances.rows.find((row) => row.code === "5080")?.net), 35);
-    assert.equal(Number(balances.rows.find((row) => !["1048-SSL", "5080"].includes(row.code))?.net), 1365);
+    assert.equal(Number(balances.rows.find((row) => row.code === "1049-SSL")?.net), 20);
+    assert.equal(Number(balances.rows.find((row) => row.code === "5081-SSL")?.net), 75);
+    assert.equal(Number(balances.rows.find((row) => row.code === "1020")?.net), 1270);
     const audit = await pool.query(
       `SELECT action FROM audit_log WHERE business_id = $1 AND entity_type = 'sslcommerz_payout' AND entity_id = $2
        AND action IN ('finance.sslcommerz_payout_approved', 'finance.sslcommerz_payout_approval_reopened', 'finance.sslcommerz_payout_posted') ORDER BY id`,
@@ -1024,7 +1050,24 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
       "finance.sslcommerz_payout_approved", "finance.sslcommerz_payout_approval_reopened",
       "finance.sslcommerz_payout_approved", "finance.sslcommerz_payout_posted",
     ]);
-    const reversed = await api(merchant.token, businessId, "POST", `/api/finance/journal-entries/${journalId}/reverse`, { reason: "Test correction" });
+    assert.equal((await action(recovery.id, "rematch")).status, 200);
+    assert.equal((await detail(recovery.id)).status, "matched");
+    assert.equal((await action(recovery.id, "approval", { approved: true })).status, 200);
+    const recoveryPosting = await action(recovery.id, "post", { bankAccountId: bank.id });
+    assert.equal(recoveryPosting.status, 200);
+    const recoveryJournal = (await recoveryPosting.json()).postedJournalId;
+    assert.equal((await importFile("settlement", `${eventHeader}\nEXCESS-REV,chargeback_reversal,REV-03,36.00,0.00,BDT,CB-01`)).status, 201);
+    const excess = (await listPayouts()).find((row) => row.reference === "EXCESS-REV")!;
+    assert.equal((await detail(excess.id)).lines[0].matchStatus, "amount_mismatch");
+    assert.equal((await detail(excess.id)).lines[0].localPoisha, 3_500);
+    assert.equal((await importFile("settlement", `${eventHeader}\nEXCESS-CB,chargeback,CB-03,901.00,0.00,BDT,CARD-BANK-01`)).status, 201);
+    const excessCharge = (await listPayouts()).find((row) => row.reference === "EXCESS-CB")!;
+    assert.equal((await detail(excessCharge.id)).lines[0].localPoisha, 90_000);
+    assert.equal((await detail(excessCharge.id)).lines[0].matchStatus, "amount_mismatch");
+    const reverse = (id: number) => api(merchant.token, businessId, "POST", `/api/finance/journal-entries/${id}/reverse`, { reason: "Test correction" });
+    assert.equal((await reverse(journalId)).status, 409);
+    assert.equal((await reverse(recoveryJournal)).status, 201);
+    const reversed = await reverse(journalId);
     assert.equal(reversed.status, 201, await reversed.text());
     const afterReversal = await post();
     assert.equal(afterReversal.status, 200);

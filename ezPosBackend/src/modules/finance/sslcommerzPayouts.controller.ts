@@ -60,7 +60,7 @@ export async function importNativeSettlement(req: Request, res: Response) {
       worksheet: z.string().min(1).max(31).optional(),
       headerRow: z.coerce.number().int().min(1).max(100).default(1),
       lastRow: z.coerce.number().int().min(2).max(100_000).optional(),
-      mapping: z.string().max(1600).optional(),
+      mapping: z.string().max(2400).optional(),
     }).safeParse(req.query);
     if (!options.success || !Buffer.isBuffer(req.body)) throw new BadRequestError("Select a CSV or XLSX settlement file and a valid header row.");
     const { filename, worksheet, headerRow, lastRow } = options.data;
@@ -133,13 +133,17 @@ export function template(req: Request, res: Response) {
   if (!kind.success) return res.sendStatus(404);
   const rows = kind.data === "settlement" ? [
     SETTLEMENT_HEADERS.join(","),
-    "PAYOUT-001,payment,BANK-TXN-001,1000.00,15.00,BDT",
-    "PAYOUT-001,refund,REFUND-001,100.00,0.00,BDT",
-    "PAYOUT-001,fee,FEE-001,0.00,5.00,BDT",
+    "PAYOUT-001,payment,BANK-TXN-001,1000.00,15.00,BDT,",
+    "PAYOUT-001,refund,REFUND-001,100.00,0.00,BDT,",
+    "PAYOUT-001,fee,FEE-001,0.00,5.00,BDT,",
+    "PAYOUT-001,adjustment_debit,ADJ-001,20.00,0.00,BDT,",
+    "PAYOUT-001,adjustment_credit,ADJ-002,10.00,0.00,BDT,",
+    "PAYOUT-001,chargeback,CB-001,50.00,0.00,BDT,BANK-TXN-001",
+    "PAYOUT-001,chargeback_reversal,CB-REV-001,25.00,0.00,BDT,CB-001",
   ] : [
     DEPOSIT_HEADERS.join(","),
     "PAYOUT-001,DEPOSIT-001,500.00,2026-12-07,BDT",
-    "PAYOUT-001,DEPOSIT-002,380.00,2026-12-08,BDT",
+    "PAYOUT-001,DEPOSIT-002,345.00,2026-12-08,BDT",
   ];
   return res.attachment(`sslcommerz-${kind.data}-template.csv`).type("text/csv").send(rows.join("\r\n") + "\r\n");
 }

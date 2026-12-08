@@ -1,4 +1,5 @@
-import { and, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, lte, ne, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db } from "../db/schema/index.js";
 import {
   accountingPeriods,
@@ -11,6 +12,7 @@ import {
 } from "../db/schema/journalEntries.js";
 import { paymentAccounts } from "../db/schema/paymentAccounts.js";
 import { registerSessions, registers } from "../db/schema/registers.js";
+import { sslcommerzPayouts, sslcommerzSettlementLines } from "../db/schema/sslcommerzPayouts.js";
 
 import type { Tx } from "./audit.js";
 import { recordAuditInTx } from "./audit.js";
@@ -30,6 +32,10 @@ import { nextDocumentNumber } from "../utils/documentSequence.js";
 export type DbOrTx = Tx | typeof db;
 export type ChartAccount = typeof chartOfAccounts.$inferSelect;
 export const SSLCOMMERZ_CLEARING_CODE = "1048-SSL";
+
+export async function lockSslcommerzReconciliation(tx: Tx, businessId: number) {
+  await tx.execute(sql`select pg_advisory_xact_lock(20261007, ${businessId}::int)`);
+}
 
 /**
  * THE DOUBLE-ENTRY POSTING GATEWAY (Finance & Growth foundation).
@@ -678,6 +684,19 @@ export async function reverseEntry(
     throw new ConflictError(
       `Only posted entries can be reversed (entry ${original.entryNo} is ${original.status}).`,
     );
+  }
+  if (original.sourceType === "sslcommerz_payout" && original.sourceId !== null) {
+    await lockSslcommerzReconciliation(tx, businessId);
+    const chargeback = alias(sslcommerzSettlementLines, "original_chargeback");
+    const recovery = sslcommerzSettlementLines;
+    const [dependency] = await tx.select({ reference: sslcommerzPayouts.reference }).from(chargeback)
+      .innerJoin(recovery, and(eq(recovery.businessId, chargeback.businessId), eq(recovery.relatedReference, chargeback.reference)))
+      .innerJoin(sslcommerzPayouts, eq(sslcommerzPayouts.id, recovery.payoutId))
+      .innerJoin(journalEntries, eq(journalEntries.id, sslcommerzPayouts.postedJournalId))
+      .where(and(eq(chargeback.businessId, businessId), eq(chargeback.payoutId, original.sourceId), eq(chargeback.kind, "chargeback"),
+        ne(recovery.payoutId, chargeback.payoutId), eq(recovery.kind, "chargeback_reversal"), eq(journalEntries.status, "posted")))
+      .limit(1);
+    if (dependency) throw new ConflictError(`Reverse the chargeback recovery in payout ${dependency.reference} first.`);
   }
   const [existingReversal] = await tx
     .select({ id: journalEntries.id })

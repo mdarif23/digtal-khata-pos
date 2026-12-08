@@ -3,13 +3,20 @@ import { chartOfAccounts } from "../../db/schema/chartOfAccounts.js";
 import { journalEntries, journalEntryLines } from "../../db/schema/journalEntries.js";
 import { paymentAccounts } from "../../db/schema/paymentAccounts.js";
 import { posCardCheckouts } from "../../db/schema/posCardCheckouts.js";
-import type { sslcommerzSettlementLines } from "../../db/schema/sslcommerzPayouts.js";
-import { requireSslcommerzClearingAccount, type DbOrTx, type JournalLineInput } from "../../services/ledger.js";
+import { SSL_ADJUSTMENT_ACCOUNT, SSL_CHARGEBACK_ACCOUNT, type sslcommerzSettlementLines } from "../../db/schema/sslcommerzPayouts.js";
+import { requireAccountByCode, requireSslcommerzClearingAccount, type DbOrTx, type JournalLineInput } from "../../services/ledger.js";
 import { ConflictError } from "../../utils/handleError.js";
 import { toPoisha } from "../../utils/money.js";
 
 type Line = typeof sslcommerzSettlementLines.$inferSelect;
 type SourceType = "sale" | "sale_due_collection" | "sale_refund";
+
+const settlementAccounts = [
+  { code: SSL_ADJUSTMENT_ACCOUNT, type: "asset", debitKind: "adjustment_debit", creditKind: "adjustment_credit",
+    debitLabel: "SSLCommerz settlement deductions", creditLabel: "SSLCommerz settlement credits" },
+  { code: SSL_CHARGEBACK_ACCOUNT, type: "expense", debitKind: "chargeback", creditKind: "chargeback_reversal",
+    debitLabel: "SSLCommerz chargebacks", creditLabel: "SSLCommerz chargeback recoveries" },
+] as const;
 
 export function getSslcommerzPostingAccounts(tx: DbOrTx, businessId: number) {
   return tx.select({ id: paymentAccounts.id, name: paymentAccounts.name, glAccountId: paymentAccounts.glAccountId })
@@ -36,7 +43,7 @@ export async function buildSslcommerzPostingLines(tx: DbOrTx, input: {
   const hasJournal = (line: Line) => new ConflictError(
     `Cannot verify the original ledger line for ${line.kind} ${line.reference}. Review its accounting before posting this payout.`,
   );
-  const paymentsAndRefunds = lines.filter((line) => line.kind !== "fee");
+  const paymentsAndRefunds = lines.filter((line) => line.kind === "payment" || line.kind === "refund");
   const checkoutIds = paymentsAndRefunds.flatMap((line) => line.matchKey?.startsWith("checkout:") && line.saleId === null
     ? [line.matchKey.slice("checkout:".length)] : []);
   const checkouts = checkoutIds.length ? await tx.select({
@@ -96,6 +103,24 @@ export async function buildSslcommerzPostingLines(tx: DbOrTx, input: {
   }
   if (legacyTotal > 0) posting.push({ accountId: clearing.id, debit: legacyTotal / 100, description: "Legacy receipts moved to clearing" });
   if (legacyTotal < 0) posting.push({ accountId: clearing.id, credit: -legacyTotal / 100, description: "Legacy refunds moved to clearing" });
+
+  for (const config of settlementAccounts) {
+    const debit = lines.filter((line) => line.kind === config.debitKind).reduce((sum, line) => sum + line.grossPoisha, 0) / 100;
+    const credit = lines.filter((line) => line.kind === config.creditKind).reduce((sum, line) => sum + line.grossPoisha, 0) / 100;
+    if (debit === 0 && credit === 0) continue;
+    const account = await requireAccountByCode(tx, businessId, config.code);
+    if (!account.isSystem || account.type !== config.type || account.normalBalance !== "debit" || account.isCash) {
+      throw new ConflictError(`The system account ${config.code} is unavailable for SSLCommerz settlement posting.`);
+    }
+    if (debit > 0) posting.push(
+      { accountId: account.id, debit, description: config.debitLabel },
+      { accountId: clearing.id, credit: debit, description: config.debitLabel },
+    );
+    if (credit > 0) posting.push(
+      { accountId: clearing.id, debit: credit, description: config.creditLabel },
+      { accountId: account.id, credit, description: config.creditLabel },
+    );
+  }
 
   posting.push({ accountId: bankGlId, debit: depositPoisha / 100, description: "SSLCommerz merchant deposit" });
   if (feesPoisha > 0) posting.push({ accountCode: "5080", debit: feesPoisha / 100, description: "SSLCommerz settlement fees" });

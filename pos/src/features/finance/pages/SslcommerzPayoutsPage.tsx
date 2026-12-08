@@ -17,7 +17,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import {
   downloadPayoutTemplate, getSslcommerzPayout, getSslcommerzPostingAccounts, importNativeSettlement, importSslcommerzPayout, inspectNativeSettlement,
   listSslcommerzPayouts, postSslcommerzPayout, rematchSslcommerzPayout, setSslcommerzPayoutApproval,
-  type PayoutImportKind, type PayoutLineStatus, type PayoutStatus, type SslcommerzPayoutDetail,
+  type PayoutImportKind, type PayoutLineKind, type PayoutLineStatus, type PayoutStatus, type SslcommerzPayoutDetail,
 } from "../sslcommerzPayouts.api";
 
 const payoutKey = ["finance", "sslcommerz-payouts"] as const;
@@ -32,10 +32,15 @@ const payoutLabels: Record<PayoutStatus, string> = {
 const lineLabels: Record<PayoutLineStatus, string> = {
   matched: "Matched",
   reported_fee: "Reported fee",
+  reported_adjustment: "Reported adjustment",
   missing: "No local match",
   amount_mismatch: "Amount differs",
   ambiguous: "Multiple local matches",
   duplicate: "Already matched",
+};
+const lineKinds: Record<PayoutLineKind, string> = {
+  payment: "Payment", refund: "Refund", fee: "Fee", adjustment_debit: "Adjustment deduction", adjustment_credit: "Adjustment credit",
+  chargeback: "Chargeback", chargeback_reversal: "Chargeback recovery",
 };
 const money = (poisha: number | null) => poisha === null ? "—" : formatCurrency(poisha / 100);
 
@@ -124,11 +129,14 @@ function PayoutApprovalActions({ payout }: { payout: SslcommerzPayoutDetail }) {
 
 const nativeFields = [
   { key: "payout", label: "Payout reference", required: true },
-  { key: "type", label: "Payment, refund, or fee type", required: true },
+  { key: "type", label: "Settlement entry type", required: true },
   { key: "reference", label: "Transaction or fee reference", required: true },
   { key: "gross", label: "Gross amount", required: true },
   { key: "fee", label: "Fee amount", required: true },
   { key: "refundReference", label: "Separate refund reference", required: false },
+  { key: "chargebackReference", label: "Separate chargeback event reference", required: false },
+  { key: "relatedReference", label: "Original transaction for chargebacks", required: false },
+  { key: "originalChargebackReference", label: "Original chargeback for recoveries", required: false },
   { key: "currency", label: "Currency", required: false },
 ] as const;
 
@@ -159,7 +167,7 @@ function NativeSettlementImport({ onImported }: { onImported: (result: Awaited<R
       if (report && validMapping) upload.mutate();
       if (!report) inspect.mutate();
     }}>
-      <p className="text-sm text-muted-foreground">Upload a transaction-detail report from the SSLCommerz merchant panel. The report must include each payout’s payments, refunds, and fees.</p>
+      <p className="text-sm text-muted-foreground">Upload a transaction-detail report from the SSLCommerz merchant panel. Include all settlement entries for each payout.</p>
       <div className="grid items-end gap-3 sm:grid-cols-3">
         <div className="space-y-1">
           <Label htmlFor="ssl-native-file">Settlement report</Label>
@@ -193,7 +201,7 @@ function NativeSettlementImport({ onImported }: { onImported: (result: Awaited<R
                   const { value } = event.target;
                   setMapping((previous) => Object.fromEntries([...Object.entries(previous).filter(([name]) => name !== key), ...(value ? [[key, value]] : [])]));
                 }}>
-                <option value="">{required ? "Select column" : key === "currency" ? "Use BDT" : "Use transaction reference"}</option>
+                <option value="">{required ? "Select column" : key === "currency" ? "Use BDT" : "No separate column"}</option>
                 {report.headers.map((name) => <option key={name}>{name}</option>)}
               </select>
             </div>
@@ -271,7 +279,7 @@ export default function SslcommerzPayoutsPage() {
           {kind === "native" ? <NativeSettlementImport key={fileInputVersion} onImported={onImported} /> : <>
           <p className="text-sm text-muted-foreground">
             {kind === "settlement"
-              ? "Copy payment, refund, and fee rows from the settlement report into the template. Include all rows for each payout."
+              ? "Copy settlement rows into the template. Include original references for chargebacks and recoveries."
               : "Enter one row per bank credit. Use the same SSLCommerz payout reference for deposits belonging to the same payout."}
           </p>
           <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
@@ -353,6 +361,14 @@ export default function SslcommerzPayoutsPage() {
                   <div><dt className="text-muted-foreground">Expected deposit</dt><dd>{money(detail.data.expectedPoisha)}</dd></div>
                   <div><dt className="text-muted-foreground">Bank deposit</dt><dd>{money(detail.data.depositPoisha)}</dd></div>
                 </dl>
+                {Boolean(detail.data.adjustmentDebitsPoisha || detail.data.adjustmentCreditsPoisha || detail.data.chargebacksPoisha || detail.data.recoveriesPoisha) && (
+                  <dl className="grid gap-3 text-sm sm:grid-cols-4">
+                    <div><dt className="text-muted-foreground">Adjustment deductions</dt><dd>{money(detail.data.adjustmentDebitsPoisha)}</dd></div>
+                    <div><dt className="text-muted-foreground">Adjustment credits</dt><dd>{money(detail.data.adjustmentCreditsPoisha)}</dd></div>
+                    <div><dt className="text-muted-foreground">Chargebacks</dt><dd>{money(detail.data.chargebacksPoisha)}</dd></div>
+                    <div><dt className="text-muted-foreground">Chargeback recoveries</dt><dd>{money(detail.data.recoveriesPoisha)}</dd></div>
+                  </dl>
+                )}
                 {detail.data.deposits.length > 0 && (
                   <Table>
                     <TableHeader><TableRow>
@@ -385,13 +401,19 @@ export default function SslcommerzPayoutsPage() {
                     <TableBody>
                       {detail.data.lines.map((line) => (
                         <TableRow key={line.id}>
-                          <TableCell><p className="font-mono text-xs">{line.reference}</p><p className="capitalize text-xs text-muted-foreground">{line.kind}</p></TableCell>
+                          <TableCell>
+                            <p className="font-mono text-xs">{line.reference}</p>
+                            <p className="text-xs text-muted-foreground">{lineKinds[line.kind]}</p>
+                            {line.relatedReference && <p className="text-xs text-muted-foreground">Original reference {line.relatedReference}</p>}
+                          </TableCell>
                           <TableCell className="text-right tabular-nums">{money(line.grossPoisha)}</TableCell>
                           <TableCell className="text-right tabular-nums">{money(line.feePoisha)}</TableCell>
                           <TableCell>
                             {lineLabels[line.matchStatus]}
                             {line.saleId !== null && <p className="text-xs text-muted-foreground">Sale #{line.saleId}</p>}
-                            {line.matchStatus === "amount_mismatch" && <p className="text-xs text-muted-foreground">Recorded {money(line.localPoisha)}</p>}
+                            {line.matchStatus === "amount_mismatch" && <p className="text-xs text-muted-foreground">
+                              {line.kind === "chargeback" || line.kind === "chargeback_reversal" ? "Available" : "Recorded"} {money(line.localPoisha)}
+                            </p>}
                           </TableCell>
                         </TableRow>
                       ))}

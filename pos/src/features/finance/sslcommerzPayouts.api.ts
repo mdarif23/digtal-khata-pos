@@ -3,7 +3,8 @@ import axios from "@/api/axios.js";
 const path = "/finance/sslcommerz-payouts";
 export type PayoutImportKind = "settlement" | "deposit";
 export type PayoutStatus = "awaiting_settlement" | "awaiting_deposit" | "partial_deposit" | "review" | "matched" | "zero_net";
-export type PayoutLineStatus = "matched" | "reported_fee" | "missing" | "amount_mismatch" | "ambiguous" | "duplicate";
+export type PayoutLineStatus = "matched" | "reported_fee" | "reported_adjustment" | "missing" | "amount_mismatch" | "ambiguous" | "duplicate";
+export type PayoutLineKind = "payment" | "refund" | "fee" | "adjustment_debit" | "adjustment_credit" | "chargeback" | "chargeback_reversal";
 
 export interface SslcommerzPayout {
   id: number;
@@ -18,6 +19,10 @@ export interface SslcommerzPayout {
   paymentsPoisha: number;
   refundsPoisha: number;
   feesPoisha: number;
+  adjustmentDebitsPoisha: number;
+  adjustmentCreditsPoisha: number;
+  chargebacksPoisha: number;
+  recoveriesPoisha: number;
   expectedPoisha: number | null;
   differencePoisha: number | null;
   exceptions: number;
@@ -42,8 +47,9 @@ export interface SslcommerzPayoutDetail extends SslcommerzPayout {
   }[];
   lines: {
     id: number;
-    kind: "payment" | "refund" | "fee";
+    kind: PayoutLineKind;
     reference: string;
+    relatedReference: string | null;
     grossPoisha: number;
     feePoisha: number;
     matchStatus: PayoutLineStatus;

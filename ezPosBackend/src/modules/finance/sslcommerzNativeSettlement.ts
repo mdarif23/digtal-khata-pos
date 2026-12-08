@@ -14,6 +14,9 @@ export const nativeSettlementMapping = z.object({
   type: column,
   reference: column,
   refundReference: column.optional(),
+  chargebackReference: column.optional(),
+  relatedReference: column.optional(),
+  originalChargebackReference: column.optional(),
   gross: column,
   fee: column,
   currency: column.optional(),
@@ -65,6 +68,10 @@ function amount(value: string, allowNegative: boolean, row: number) {
 const entryTypes = new Map([
   ["payment", "payment"], ["sale", "payment"], ["capture", "payment"],
   ["refund", "refund"], ["return", "refund"], ["fee", "fee"],
+  ["adjustment_debit", "adjustment_debit"], ["debit_adjustment", "adjustment_debit"],
+  ["adjustment_credit", "adjustment_credit"], ["credit_adjustment", "adjustment_credit"],
+  ["chargeback", "chargeback"], ["charge_back", "chargeback"],
+  ["chargeback_reversal", "chargeback_reversal"], ["charge_back_reversal", "chargeback_reversal"],
 ]);
 const csvCell = (value: string) => `"${value.replaceAll('"', '""')}"`;
 
@@ -80,13 +87,19 @@ export function normalizeNativeSettlement(sheet: ParsedSheet, mapping: Mapping, 
   if (!records.length || records.length > 500) throw new BadRequestError("Select 1 to 500 transaction rows from the settlement report.");
   const lines = records.map(({ record, row }) => {
     const value = (name: string) => typeof record[name] === "string" ? record[name].trim() : "";
-    const type = entryTypes.get(value(mapping.type).toLowerCase());
-    if (!type) throw new BadRequestError(`Report row ${row} must describe a payment, refund, or fee. Exclude report totals and adjustments.`);
-    const reference = value(type === "refund" && mapping.refundReference ? mapping.refundReference : mapping.reference);
-    const gross = value(mapping.gross) || (type === "fee" ? "0" : "");
+    const rawType = value(mapping.type).toLowerCase().replace(/[ -]+/g, "_");
+    const rawGross = value(mapping.gross);
+    const type = rawType === "adjustment" ? (rawGross.startsWith("-") ? "adjustment_debit" : "adjustment_credit") : entryTypes.get(rawType);
+    if (!type) throw new BadRequestError(`Report row ${row} has an unsupported settlement type. Exclude report totals and non-settled events.`);
+    const reference = value(type === "refund" && mapping.refundReference ? mapping.refundReference
+      : type === "chargeback" && mapping.chargebackReference ? mapping.chargebackReference : mapping.reference);
+    const relatedColumn = type === "chargeback" ? mapping.relatedReference
+      : type === "chargeback_reversal" ? (mapping.originalChargebackReference ?? mapping.relatedReference) : undefined;
+    const gross = rawGross || (type === "fee" ? "0" : "");
     const fee = value(mapping.fee) || "0";
-    return [value(mapping.payout), type, reference, amount(gross, type === "refund", row), amount(fee, false, row),
-      mapping.currency ? value(mapping.currency) : "BDT"].map(csvCell).join(",");
+    const deduction = type === "refund" || type === "chargeback" || type === "adjustment_debit";
+    return [value(mapping.payout), type, reference, amount(gross, deduction, row), amount(fee, false, row),
+      mapping.currency ? value(mapping.currency) : "BDT", relatedColumn ? value(relatedColumn) : ""].map(csvCell).join(",");
   });
   // Only retain the mapped reconciliation fields. Merchant reports can contain
   // customer and card details in unrelated columns.

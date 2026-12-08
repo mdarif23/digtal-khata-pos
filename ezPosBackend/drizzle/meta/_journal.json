@@ -769,6 +769,13 @@
 			"when": 1796709120000,
 			"tag": "0109_sslcommerz_split_deposits",
 			"breakpoints": true
+		},
+		{
+			"idx": 110,
+			"version": "7",
+			"when": 1796711400000,
+			"tag": "0110_sslcommerz_settlement_events",
+			"breakpoints": true
 		}
 	]
 }

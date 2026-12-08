@@ -3,14 +3,14 @@ import { db } from "../../db/schema/index.js";
 import { journalEntries } from "../../db/schema/journalEntries.js";
 import { paymentAccounts } from "../../db/schema/paymentAccounts.js";
 import {
-  sslcommerzPayoutDeposits, sslcommerzPayoutImports, sslcommerzPayouts, sslcommerzSettlementLines, type PayoutImportKind,
+  SSL_SETTLEMENT_EVENTS, sslcommerzPayoutDeposits, sslcommerzPayoutImports, sslcommerzPayouts, sslcommerzSettlementLines, type PayoutImportKind,
 } from "../../db/schema/sslcommerzPayouts.js";
-import { recordAuditInTx, type Tx } from "../../services/audit.js";
-import { isLedgerActivatedInTx, postJournalEntry, requireSslcommerzClearingAccount, type DbOrTx } from "../../services/ledger.js";
+import { recordAuditInTx } from "../../services/audit.js";
+import { isLedgerActivatedInTx, lockSslcommerzReconciliation, postJournalEntry, requireSslcommerzClearingAccount, type DbOrTx } from "../../services/ledger.js";
 import { sha256OfJson } from "../../utils/canonicalJson.js";
 import { ConflictError, NotFoundError } from "../../utils/handleError.js";
 import { parseDepositCsv, parseSettlementCsv, type SettlementEntry } from "./sslcommerzSettlementCsv.js";
-import { matchSslcommerzPayoutInTx } from "./sslcommerzSettlementMatching.js";
+import { assertSslcommerzDisputesStillMatch, matchSslcommerzPayoutInTx } from "./sslcommerzSettlementMatching.js";
 import { buildSslcommerzPostingLines, getSslcommerzPostingAccounts } from "./sslcommerzPayoutLedger.js";
 
 const PAGE_SIZE = 25;
@@ -18,12 +18,6 @@ type Payout = typeof sslcommerzPayouts.$inferSelect;
 type Line = typeof sslcommerzSettlementLines.$inferSelect;
 type Deposit = typeof sslcommerzPayoutDeposits.$inferSelect;
 type DepositAssignment = { depositId: number; bankAccountId: number };
-
-async function lockReconciliation(tx: Tx, businessId: number) {
-  // Scope the lock to this business and reconciliation workflow so two
-  // imported payouts cannot both claim the same capture or refund.
-  await tx.execute(sql`select pg_advisory_xact_lock(20261007, ${businessId}::int)`);
-}
 
 function groupSettlementRows(entries: SettlementEntry[]) {
   const payouts = new Map<string, SettlementEntry[]>();
@@ -40,10 +34,10 @@ export async function importSslcommerzPayoutCsv(input: {
   nativeFileHash?: string;
 }) {
   const { businessId, actorUserId, kind, filename, csv } = input;
-  const settlements = kind === "settlement" ? groupSettlementRows(parseSettlementCsv(csv, input.nativeFileHash ? 180_000 : undefined)) : null;
+  const settlements = kind === "settlement" ? groupSettlementRows(parseSettlementCsv(csv, input.nativeFileHash ? 240_000 : undefined)) : null;
   const deposits = kind === "deposit" ? parseDepositCsv(csv) : null;
   return db.transaction(async (tx) => {
-    await lockReconciliation(tx, businessId);
+    await lockSslcommerzReconciliation(tx, businessId);
     const [source] = await tx.insert(sslcommerzPayoutImports).values({
       businessId, kind, filename, fingerprint: sha256OfJson(csv), csvText: csv, importedBy: actorUserId,
     }).onConflictDoNothing({ target: [
@@ -60,6 +54,12 @@ export async function importSslcommerzPayoutCsv(input: {
     let unchangedPayouts = 0;
 
     if (settlements) {
+      const events = new Set<string>(SSL_SETTLEMENT_EVENTS);
+      const eventRefs = [...new Set([...settlements.values()].flat().filter((entry) => events.has(entry.kind)).map((entry) => entry.reference))];
+      const prior = eventRefs.length ? await tx.select({ kind: sslcommerzSettlementLines.kind, reference: sslcommerzSettlementLines.reference })
+        .from(sslcommerzSettlementLines).where(and(eq(sslcommerzSettlementLines.businessId, businessId),
+          inArray(sslcommerzSettlementLines.kind, SSL_SETTLEMENT_EVENTS), inArray(sslcommerzSettlementLines.reference, eventRefs))) : [];
+      const importedEvents = new Set(prior.map((line) => `${line.kind}:${line.reference}`));
       for (const [reference, entries] of settlements) {
         const fingerprint = sha256OfJson(entries.map((entry) => JSON.stringify(entry)).sort());
         const existingPayout = byReference.get(reference);
@@ -70,6 +70,12 @@ export async function importSslcommerzPayoutCsv(input: {
           unchangedPayouts++;
           continue;
         }
+        for (const entry of entries) {
+          if (!events.has(entry.kind)) continue;
+          const key = `${entry.kind}:${entry.reference}`;
+          if (importedEvents.has(key)) throw new ConflictError(`Settlement event ${entry.reference} is already linked to a payout.`);
+          importedEvents.add(key);
+        }
         const fields = { settlementImportId: source.id, settlementFingerprint: fingerprint, updatedAt: new Date() };
         const [payout] = existingPayout
           ? await tx.update(sslcommerzPayouts).set(fields).where(eq(sslcommerzPayouts.id, existingPayout.id)).returning({ id: sslcommerzPayouts.id })
@@ -77,7 +83,7 @@ export async function importSslcommerzPayoutCsv(input: {
         if (!payout) throw new Error("Settlement payout could not be stored.");
         await tx.insert(sslcommerzSettlementLines).values(entries.map<typeof sslcommerzSettlementLines.$inferInsert>((entry) => ({
           businessId, payoutId: payout.id, kind: entry.kind, reference: entry.reference,
-          grossPoisha: entry.grossPoisha, feePoisha: entry.feePoisha,
+          grossPoisha: entry.grossPoisha, feePoisha: entry.feePoisha, relatedReference: entry.relatedReference ?? null,
           matchStatus: entry.kind === "fee" ? "reported_fee" : "missing",
         })));
         await matchSslcommerzPayoutInTx(tx, businessId, payout.id);
@@ -126,10 +132,14 @@ export async function importSslcommerzPayoutCsv(input: {
   });
 }
 
-const emptyTotals = { paymentsPoisha: 0, refundsPoisha: 0, feesPoisha: 0, exceptions: 0, entries: 0 };
+const emptyTotals = {
+  paymentsPoisha: 0, refundsPoisha: 0, feesPoisha: 0, adjustmentDebitsPoisha: 0, adjustmentCreditsPoisha: 0,
+  chargebacksPoisha: 0, recoveriesPoisha: 0, exceptions: 0, entries: 0,
+};
 
 function viewPayout(payout: Payout, totals = emptyTotals, deposits: Deposit[] = []) {
-  const expectedPoisha = payout.settlementImportId === null ? null : totals.paymentsPoisha - totals.refundsPoisha - totals.feesPoisha;
+  const expectedPoisha = payout.settlementImportId === null ? null : totals.paymentsPoisha - totals.refundsPoisha - totals.feesPoisha
+    - totals.adjustmentDebitsPoisha + totals.adjustmentCreditsPoisha - totals.chargebacksPoisha + totals.recoveriesPoisha;
   const depositPoisha = deposits.length ? deposits.reduce((sum, deposit) => sum + deposit.amountPoisha, 0) : null;
   const differencePoisha = expectedPoisha !== null && depositPoisha !== null ? depositPoisha - expectedPoisha : null;
   const status = totals.exceptions > 0 || (differencePoisha !== null && differencePoisha > 0)
@@ -162,7 +172,11 @@ export async function listSslcommerzPayouts(businessId: number, page: number) {
       paymentsPoisha: sql<number>`coalesce(sum(${lines.grossPoisha}) filter (where ${lines.kind} = 'payment'), 0)`.mapWith(Number),
       refundsPoisha: sql<number>`coalesce(sum(${lines.grossPoisha}) filter (where ${lines.kind} = 'refund'), 0)`.mapWith(Number),
       feesPoisha: sql<number>`coalesce(sum(${lines.feePoisha}), 0)`.mapWith(Number),
-      exceptions: sql<number>`count(*) filter (where ${lines.matchStatus} not in ('matched', 'reported_fee'))`.mapWith(Number),
+      adjustmentDebitsPoisha: sql<number>`coalesce(sum(${lines.grossPoisha}) filter (where ${lines.kind} = 'adjustment_debit'), 0)`.mapWith(Number),
+      adjustmentCreditsPoisha: sql<number>`coalesce(sum(${lines.grossPoisha}) filter (where ${lines.kind} = 'adjustment_credit'), 0)`.mapWith(Number),
+      chargebacksPoisha: sql<number>`coalesce(sum(${lines.grossPoisha}) filter (where ${lines.kind} = 'chargeback'), 0)`.mapWith(Number),
+      recoveriesPoisha: sql<number>`coalesce(sum(${lines.grossPoisha}) filter (where ${lines.kind} = 'chargeback_reversal'), 0)`.mapWith(Number),
+      exceptions: sql<number>`count(*) filter (where ${lines.matchStatus} not in ('matched', 'reported_fee', 'reported_adjustment'))`.mapWith(Number),
       entries: sql<number>`count(*)`.mapWith(Number),
     }).from(lines).where(and(eq(lines.businessId, businessId), inArray(lines.payoutId, visible.map((payout) => payout.id))))
       .groupBy(lines.payoutId);
@@ -211,8 +225,12 @@ async function readPayout(tx: DbOrTx, businessId: number, payoutId: number) {
   for (const line of lines) {
     if (line.kind === "payment") totals.paymentsPoisha += line.grossPoisha;
     if (line.kind === "refund") totals.refundsPoisha += line.grossPoisha;
+    if (line.kind === "adjustment_debit") totals.adjustmentDebitsPoisha += line.grossPoisha;
+    if (line.kind === "adjustment_credit") totals.adjustmentCreditsPoisha += line.grossPoisha;
+    if (line.kind === "chargeback") totals.chargebacksPoisha += line.grossPoisha;
+    if (line.kind === "chargeback_reversal") totals.recoveriesPoisha += line.grossPoisha;
     totals.feesPoisha += line.feePoisha;
-    if (line.matchStatus !== "matched" && line.matchStatus !== "reported_fee") totals.exceptions++;
+    if (!["matched", "reported_fee", "reported_adjustment"].includes(line.matchStatus)) totals.exceptions++;
   }
   return {
     payout: first.payout, summary: viewPayout(first.payout, totals, deposits.map(({ deposit }) => deposit)),
@@ -228,8 +246,8 @@ export async function getSslcommerzPayout(businessId: number, payoutId: number) 
       deposits: deposits.map(({ deposit: { id, reference, amountPoisha, depositDate, importId, journalId, bankAccountId }, journal, bankAccountName }) => ({
         id, reference, amountPoisha, depositDate, importId, journalId, bankAccountId, journal, bankAccountName,
       })),
-      lines: lines.map(({ id, kind, reference, grossPoisha, feePoisha, matchStatus, saleId, localPoisha }) => ({
-        id, kind, reference, grossPoisha, feePoisha, matchStatus, saleId, localPoisha,
+      lines: lines.map(({ id, kind, reference, relatedReference, grossPoisha, feePoisha, matchStatus, saleId, localPoisha }) => ({
+        id, kind, reference, relatedReference, grossPoisha, feePoisha, matchStatus, saleId, localPoisha,
       })),
     };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
@@ -237,7 +255,7 @@ export async function getSslcommerzPayout(businessId: number, payoutId: number) 
 
 export async function rematchSslcommerzPayout(businessId: number, payoutId: number, actorUserId: number) {
   await db.transaction(async (tx) => {
-    await lockReconciliation(tx, businessId);
+    await lockSslcommerzReconciliation(tx, businessId);
     const [payout] = await tx.select({
       id: sslcommerzPayouts.id, settlementImportId: sslcommerzPayouts.settlementImportId, approvedAt: sslcommerzPayouts.approvedAt,
     }).from(sslcommerzPayouts)
@@ -258,11 +276,12 @@ export async function rematchSslcommerzPayout(businessId: number, payoutId: numb
 
 export async function setSslcommerzPayoutApproval(businessId: number, payoutId: number, actorUserId: number, approved: boolean) {
   await db.transaction(async (tx) => {
-    await lockReconciliation(tx, businessId);
-    const { payout, summary, deposits } = await readPayout(tx, businessId, payoutId);
+    await lockSslcommerzReconciliation(tx, businessId);
+    const { payout, summary, deposits, lines } = await readPayout(tx, businessId, payoutId);
     if (approved === Boolean(payout.approvedAt)) return;
     if (payout.postedJournalId !== null) throw new ConflictError("A posted payout approval cannot be reopened.");
     if (approved && summary.status !== "matched") throw new ConflictError("Only payouts matched to a merchant deposit can be approved.");
+    if (approved) await assertSslcommerzDisputesStillMatch(tx, businessId, payoutId, lines);
     const now = new Date();
     await tx.update(sslcommerzPayouts).set({
       approvedAt: approved ? now : null, approvedBy: approved ? actorUserId : null, updatedAt: now,
@@ -273,6 +292,8 @@ export async function setSslcommerzPayoutApproval(businessId: number, payoutId: 
       metadata: {
         settlementImportId: payout.settlementImportId, depositIds: deposits.map(({ deposit }) => deposit.id),
         depositPoisha: summary.depositPoisha, feesPoisha: summary.feesPoisha,
+        chargebacksPoisha: summary.chargebacksPoisha, recoveriesPoisha: summary.recoveriesPoisha,
+        adjustmentDebitsPoisha: summary.adjustmentDebitsPoisha, adjustmentCreditsPoisha: summary.adjustmentCreditsPoisha,
       },
     });
   });
@@ -286,7 +307,7 @@ export async function listSslcommerzBankAccounts(businessId: number) {
 
 export async function postSslcommerzPayout(businessId: number, payoutId: number, assignment: number | DepositAssignment[], actorUserId: number) {
   await db.transaction(async (tx) => {
-    await lockReconciliation(tx, businessId);
+    await lockSslcommerzReconciliation(tx, businessId);
     const { payout, summary, lines, deposits } = await readPayout(tx, businessId, payoutId);
     const bankByDeposit = new Map(typeof assignment === "number"
       ? deposits.map(({ deposit }) => [deposit.id, assignment] as const)
@@ -305,6 +326,7 @@ export async function postSslcommerzPayout(businessId: number, payoutId: number,
     if (summary.status !== "matched") {
       throw new ConflictError("The payout must still match its merchant deposits.");
     }
+    await assertSslcommerzDisputesStillMatch(tx, businessId, payoutId, lines);
     if (!(await isLedgerActivatedInTx(tx, businessId))) throw new ConflictError("Activate the Finance ledger before posting a payout.");
     const accounts = await getSslcommerzPostingAccounts(tx, businessId);
     const bankAccounts = new Map(accounts.map((account) => [account.id, account]));
@@ -342,6 +364,8 @@ export async function postSslcommerzPayout(businessId: number, payoutId: number,
       entityType: "sslcommerz_payout", entityId: payoutId,
       metadata: {
         journals, approvedBy: payout.approvedBy, depositPoisha: summary.depositPoisha, feesPoisha: summary.feesPoisha,
+        chargebacksPoisha: summary.chargebacksPoisha, recoveriesPoisha: summary.recoveriesPoisha,
+        adjustmentDebitsPoisha: summary.adjustmentDebitsPoisha, adjustmentCreditsPoisha: summary.adjustmentCreditsPoisha,
       },
     });
   });

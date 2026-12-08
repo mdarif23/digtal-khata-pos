@@ -1,11 +1,12 @@
 import { z } from "zod";
-import type { SettlementLineKind } from "../../db/schema/sslcommerzPayouts.js";
+import { SSL_SETTLEMENT_KINDS, type SettlementLineKind } from "../../db/schema/sslcommerzPayouts.js";
 import { BadRequestError } from "../../utils/handleError.js";
 import { FileParseError, parseCsv } from "../productImport/fileParser.service.js";
 
 export const MAX_SETTLEMENT_CSV_CHARS = 60_000;
 const MAX_ROWS = 500;
-export const SETTLEMENT_HEADERS = ["payout_reference", "type", "reference", "gross_bdt", "fee_bdt", "currency"] as const;
+const BASE_SETTLEMENT_HEADERS = ["payout_reference", "type", "reference", "gross_bdt", "fee_bdt", "currency"] as const;
+export const SETTLEMENT_HEADERS = [...BASE_SETTLEMENT_HEADERS, "related_reference"] as const;
 export const DEPOSIT_HEADERS = ["payout_reference", "deposit_reference", "amount_bdt", "deposit_date", "currency"] as const;
 
 export interface SettlementEntry {
@@ -14,6 +15,7 @@ export interface SettlementEntry {
   reference: string;
   grossPoisha: number;
   feePoisha: number;
+  relatedReference?: string;
 }
 
 export interface MerchantDeposit {
@@ -23,7 +25,7 @@ export interface MerchantDeposit {
   depositDate: string;
 }
 
-function readRows<K extends string>(csv: string, required: readonly K[], maxChars = MAX_SETTLEMENT_CSV_CHARS) {
+function readRows<K extends string>(csv: string, required: readonly K[], maxChars = MAX_SETTLEMENT_CSV_CHARS, optional?: K) {
   if (csv.length > maxChars) throw new BadRequestError("The file exceeds the settlement CSV size limit.");
   let matrix: string[][];
   try {
@@ -33,15 +35,16 @@ function readRows<K extends string>(csv: string, required: readonly K[], maxChar
     throw error;
   }
   const header = matrix[0]?.map((cell) => cell.trim().toLowerCase()) ?? [];
-  if (header.length !== required.length || required.some((name) => !header.includes(name))) {
+  const accepted = optional && header.includes(optional) ? [...required, optional] : required;
+  if (header.length !== accepted.length || accepted.some((name) => !header.includes(name))) {
     throw new BadRequestError(`Use the template with these columns: ${required.join(", ")}.`);
   }
   const rows = matrix.slice(1).map((cells, index) => ({ cells: cells.map((cell) => cell.trim()), row: index + 2 }))
     .filter(({ cells }) => cells.some(Boolean));
   if (!rows.length || rows.length > MAX_ROWS) throw new BadRequestError(`The CSV must contain 1 to ${MAX_ROWS} data rows.`);
   return rows.map(({ cells, row }) => {
-    if (cells.length !== required.length) throw new BadRequestError(`CSV record ${row} has the wrong number of fields.`);
-    return { row, fields: Object.fromEntries(required.map((name) => [name, cells[header.indexOf(name)]!])) as Record<K, string> };
+    if (cells.length !== accepted.length) throw new BadRequestError(`CSV record ${row} has the wrong number of fields.`);
+    return { row, fields: Object.fromEntries(accepted.map((name) => [name, cells[header.indexOf(name)]!])) as Record<K, string> };
   });
 }
 
@@ -62,23 +65,28 @@ function poisha(value: string, name: string, row: number) {
 
 export function parseSettlementCsv(csv: string, maxChars?: number): SettlementEntry[] {
   const seen = new Set<string>();
-  return readRows(csv, SETTLEMENT_HEADERS, maxChars).map(({ row, fields }) => {
-    const kind = fields.type.toLowerCase();
-    if (kind !== "payment" && kind !== "refund" && kind !== "fee") {
-      throw new BadRequestError(`CSV record ${row} must have type payment, refund, or fee.`);
-    }
+  const kinds = z.enum(SSL_SETTLEMENT_KINDS);
+  return readRows(csv, BASE_SETTLEMENT_HEADERS, maxChars, "related_reference").map(({ row, fields }) => {
+    const parsedKind = kinds.safeParse(fields.type.toLowerCase());
+    if (!parsedKind.success) throw new BadRequestError(`CSV record ${row} has an unsupported settlement type.`);
+    const kind = parsedKind.data;
     if (fields.currency.toUpperCase() !== "BDT") throw new BadRequestError(`CSV record ${row} must use BDT.`);
     const payoutReference = reference(fields.payout_reference, "payout reference", row);
     const entryReference = reference(fields.reference, "entry reference", row);
     const grossPoisha = poisha(fields.gross_bdt, "gross amount", row);
     const feePoisha = poisha(fields.fee_bdt, "fee amount", row);
+    const needsRelated = kind === "chargeback" || kind === "chargeback_reversal";
+    const related = fields.related_reference?.trim();
+    if (needsRelated && !related) throw new BadRequestError(`CSV record ${row} requires the ${kind === "chargeback" ? "original payment" : "original chargeback"} reference.`);
+    if (related && !needsRelated) throw new BadRequestError(`CSV record ${row} must leave the related reference blank for this type.`);
     if (kind === "fee" ? grossPoisha !== 0 || feePoisha <= 0 : grossPoisha <= 0) {
-      throw new BadRequestError(`CSV record ${row} needs a positive gross amount for a payment or refund, or zero gross and a positive fee for a fee row.`);
+      throw new BadRequestError(`CSV record ${row} needs a positive gross amount, or zero gross and a positive fee for a fee row.`);
     }
     const key = JSON.stringify([payoutReference, kind, entryReference]);
     if (seen.has(key)) throw new BadRequestError(`CSV record ${row} repeats an entry in the same payout.`);
     seen.add(key);
-    return { payoutReference, kind, reference: entryReference, grossPoisha, feePoisha };
+    return { payoutReference, kind, reference: entryReference, grossPoisha, feePoisha,
+      ...(related && { relatedReference: reference(related, "related reference", row) }) };
   });
 }
 
