@@ -38,18 +38,26 @@ type Order = Awaited<ReturnType<typeof readOrders>> extends Map<string, infer Va
 
 function matchOrder(line: Line, order: Order | undefined, manual?: ManualCodEvidence): SettlementMatch {
   if (!order || order.consignmentId !== line.reference) return "missing";
+  const returned = order.returnStatus?.endsWith("_received");
+  const outstanding = toPoisha(Number(order.due));
   if (line.kind === "fee") {
     const cancelled = order.courierStatus === "cancelled" || order.returnStatus?.startsWith("cancelled_");
-    const deliveredWithoutCod = order.fulfillment === "delivered" && order.shipmentStatus === "delivered"
-      && order.bookedCod === 0 && !order.returnStatus && !order.courierStatus?.startsWith("partial_delivered");
+    const deliveredWithoutCod = (order.fulfillment === "delivered" || returned) && order.shipmentStatus === "delivered"
+      && order.bookedCod === 0 && !order.courierStatus?.startsWith("partial_delivered");
     // A fee for a previously handed-over cancellation or prepaid parcel does not represent collected COD.
     return order.shipmentDate && (cancelled || deliveredWithoutCod) ? "matched" : "order_not_delivered";
+  }
+  // A returned parcel can still have a historical COD receipt. Reclassify
+  // that exact verified payment and never create a new collection for it.
+  if (returned && (order.status === "completed" || order.status === "refunded") &&
+    order.shipmentDate && order.shipmentStatus === "delivered" && order.due !== null && outstanding === 0
+    && manual && manual.grossPoisha === line.grossPoisha && toPoisha(Number(order.bookedCod)) === line.grossPoisha) {
+    return manual.verified ? "matched" : "unverified_collection";
   }
   if (order.status !== "completed" || order.fulfillment !== "delivered" || order.shipmentStatus !== "delivered"
     || order.returnStatus || order.courierStatus?.startsWith("partial_delivered") || order.courierStatus?.startsWith("cancelled")) {
     return "order_not_delivered";
   }
-  const outstanding = toPoisha(Number(order.due));
   if (!manual && (order.paymentStatus === "paid" || outstanding <= 0)) return "already_collected";
   if (order.due === null || outstanding < 0 || (order.paymentStatus === "paid") !== (outstanding === 0)
     || outstanding + (manual?.grossPoisha ?? 0) !== line.grossPoisha

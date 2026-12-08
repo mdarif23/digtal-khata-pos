@@ -85,7 +85,8 @@ async function loadCandidates(tx: Tx, businessId: number, paymentReferences: str
 
   if (refundReferences.length) {
     const refunds = await tx.select({
-      id: saleRefunds.id, saleId: saleRefunds.saleId, amount: saleRefunds.refundTotal,
+      id: saleRefunds.id, saleId: saleRefunds.saleId,
+      amount: sql<number>`(${saleRefunds.refundTotal} - ${saleRefunds.receivableReduction})::float8`,
       reference: saleRefunds.providerRefundId,
     }).from(saleRefunds).where(and(
       eq(saleRefunds.businessId, businessId),

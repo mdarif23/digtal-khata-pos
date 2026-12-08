@@ -128,14 +128,12 @@ function useInvalidateOnlineOrders() {
 
 /** Every mutation invalidates the whole online-orders subtree — the list,
  * summary and any open order detail all refresh together. */
-export function useOrderMutation<TInput>(
-  mutationFn: (input: TInput) => Promise<void>,
+export function useOrderMutation<TInput, TResult = void>(
+  mutationFn: (input: TInput) => Promise<TResult>,
 ) {
   const invalidate = useInvalidateOnlineOrders();
   return useMutation({
-    mutationFn: async (input: TInput) => {
-      await mutationFn(input);
-    },
+    mutationFn,
     onSuccess: invalidate,
   });
 }

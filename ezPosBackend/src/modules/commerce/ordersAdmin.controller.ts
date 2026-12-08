@@ -32,6 +32,25 @@ import { bookSteadfastOrder, processSteadfastWebhook, refreshSteadfastOrder, rot
 import { steadfastCredentialsSchema } from "./steadfast.client.js";
 import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
+import { saleRefundRequestSchema } from "../sales/schemas/sales.schema.js";
+import { createMultipleRefunds } from "../sales/sales.service.js";
+
+const steadfastReturnRequestSchema = saleRefundRequestSchema.extend({ requestKey: z.uuid() });
+
+export async function recordSteadfastReturn(req: Request, res: Response) {
+  try {
+    const orderId = z.coerce.number().int().positive().safeParse(req.params.orderId);
+    const parsed = steadfastReturnRequestSchema.safeParse(req.body);
+    if (!orderId.success || !parsed.success) throw new BadRequestError("Invalid Steadfast return details.");
+    const { locationId } = await resolveRequestLocation(req);
+    const { requestKey, ...options } = parsed.data;
+    const result = await createMultipleRefunds(getBusinessId(req), orderId.data, options, req.user!.id,
+      { requestKey, locationId, actorUserId: req.user!.id });
+    res.status(result.replayed ? 200 : 201).json({ success: true, data: result });
+  } catch (err: unknown) {
+    return sendSafeError(res, err, "Unable to record the Steadfast return.");
+  }
+}
 
 const listSchema = z.object({
   channel: z.enum(["woocommerce", "custom_storefront", "counter_delivery"]).optional(),

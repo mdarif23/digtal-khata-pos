@@ -1422,6 +1422,7 @@ export async function pushRefundToWoocommerce(
 export async function pushRefundStatusAfterCommit(
   businessId: number,
   saleId: number,
+  recordedRefundTotal?: number,
 ): Promise<void> {
   void (async () => {
     try {
@@ -1432,9 +1433,7 @@ export async function pushRefundStatusAfterCommit(
       await pushRefundToWoocommerce(
         businessId,
         saleId,
-        sale?.finalTotal !== null && sale?.finalTotal !== undefined
-          ? Number(sale.finalTotal)
-          : 0,
+        recordedRefundTotal ?? Number(sale?.finalTotal ?? 0),
         sale?.finalTotal !== null && sale?.finalTotal !== undefined
           ? Number(sale.finalTotal)
           : null,

@@ -62,6 +62,7 @@ import { OrderStateBadge, OrderStatusBadge } from "../components/OrderStatusBadg
 import { OrderTimeline } from "../components/OrderTimeline";
 import { PackagingSection } from "../components/PackagingSection";
 import { ShippingSection } from "../components/ShippingSection";
+import { SteadfastReturnDialog } from "../components/SteadfastReturnDialog";
 import { CHANNEL_LABELS, type SalesChannel } from "../types/onlineOrders.types";
 
 function DetailRow({ label, value }: { label: string; value: React.ReactNode }) {
@@ -105,6 +106,7 @@ export function OnlineOrderDetailsPage() {
   const [codMethod, setCodMethod] = useState<(typeof COD_METHODS)[number]>("cash");
   const [pickedAssignee, setPickedAssignee] = useState<string>("");
   const [pickupCode, setPickupCode] = useState("");
+  const [returnOpen, setReturnOpen] = useState(false);
 
   const canAssign = hasPermission("orders.assign");
   const staffQuery = useAssignableStaff(canAssign);
@@ -155,6 +157,9 @@ export function OnlineOrderDetailsPage() {
   const unpaid = order.paymentStatus !== "paid" && isCompleted;
   const counterDelivery = order.channel === "pos" || order.channel === "offline";
   const isSteadfastDelivery = fulfillment === "delivered" && snapshot?.shipment?.courierProvider === "steadfast";
+  const steadfastReturnReceived = snapshot?.shipment?.courierProvider === "steadfast"
+    && snapshot.shipment.courierBookingState === "booked"
+    && /^(cancelled|partial_delivered)_return_received$/.test(snapshot.shipment.courierReturnStatus ?? "");
   const isPickup = Boolean(order.pickupExpiresAt);
   const pickupHoldActive = order.pickupExpiresAt ? new Date(order.pickupExpiresAt).getTime() > Date.now() : false;
 
@@ -293,7 +298,7 @@ export function OnlineOrderDetailsPage() {
               Mark as ready to ship
             </Button>
           ) : null}
-          {isCompleted && fulfillment === "shipped" && hasPermission("orders.deliver") ? (
+          {isCompleted && fulfillment === "shipped" && !steadfastReturnReceived && hasPermission("orders.deliver") ? (
             <Button
               type="button"
               disabled={deliverOrder.isPending}
@@ -312,7 +317,7 @@ export function OnlineOrderDetailsPage() {
               Mark delivered
             </Button>
           ) : null}
-          {unpaid && hasPermission("orders.mark_paid") && (!counterDelivery || fulfillment === "shipped" || isSteadfastDelivery)
+          {unpaid && (!steadfastReturnReceived || isSteadfastDelivery) && hasPermission("orders.mark_paid") && (!counterDelivery || fulfillment === "shipped" || isSteadfastDelivery)
             && (!isSteadfastDelivery || hasPermission("orders.deliver")) ? (
             <Button
               type="button"
@@ -331,7 +336,7 @@ export function OnlineOrderDetailsPage() {
               {isSteadfastDelivery ? "Record courier COD" : "Record payment collection"}
             </Button>
           ) : null}
-          {isCompleted && fulfillment === "shipped" && unpaid ? (
+          {isCompleted && fulfillment === "shipped" && unpaid && !steadfastReturnReceived ? (
             <Button
               type="button"
               variant="outline"
@@ -593,6 +598,15 @@ export function OnlineOrderDetailsPage() {
             snapshot={snapshot}
             canShip={hasPermission("orders.ship")}
           />}
+          {steadfastReturnReceived && isCompleted && (
+            <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-4">
+              <div>
+                <h2 className="font-semibold">Steadfast return received</h2>
+                <p className="text-sm text-muted-foreground">Inspect the parcel and record the items that came back.</p>
+              </div>
+              {hasPermission("sales.return") && <Button type="button" onClick={() => setReturnOpen(true)}>Inspect return</Button>}
+            </section>
+          )}
         </div>
 
         {/* Right column: timeline */}
@@ -612,6 +626,7 @@ export function OnlineOrderDetailsPage() {
       </div>
 
       {/* Cancel dialog */}
+      {returnOpen && <SteadfastReturnDialog order={order} onClose={() => setReturnOpen(false)} />}
       <ConfirmDeleteDialog
         open={cancelOpen}
         onOpenChange={setCancelOpen}

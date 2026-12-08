@@ -7,6 +7,7 @@
  * Plain `npm test` NEVER runs this file.
  */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
 import { buildApp } from "../app.js";
@@ -515,6 +516,9 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     const returnEvent = { ...providerEvent, invoice: invoices[1], consignment_id: "245788", status: "cancelled", cod_amount: 0 };
     assert.equal((await api(owner, "POST", `${uncertain.order}/ship`, { bookedCourier: true })).status, 200);
     assert.equal((await webhook({ ...returnEvent, return_status: "cancelled_return_proccessing" })).status, 200);
+    assert.equal((await api(owner, "POST", `/api/sold_products/refunds_all/${uncertain.saleId}`, {
+      reason: "other", disposition: "restock", refundMethod: "cash",
+    })).status, 409);
     const trackingUpdate = {
       notification_type: "tracking_update", invoice: invoices[1], consignment_id: 245788,
       tracking_message: "Parcel returned to merchant", updated_at: "2026-09-11 08:00:12", tracking_code: "RECOVERED",
@@ -533,6 +537,24 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     assert.equal(returnedSale!.fulfillment_status, "shipped");
     assert.equal(returnedSale!.payment_status, "paid");
     assert.deepEqual((await pg!.query("SELECT quantity FROM inventory_stock WHERE variant_id = $1", [variant])).rows, stockBeforeReturn);
+    const { rows: [onlineItem] } = await pg!.query("SELECT id FROM sale_items WHERE sale_id = $1", [uncertain.saleId]);
+    const request = {
+      requestKey: randomUUID(), reason: "other", disposition: "damaged", refundMethod: "cash",
+      quantities: [{ saleItemId: onlineItem.id, quantity: 1 }],
+    };
+    const returnPath = `${uncertain.order}/couriers/steadfast/return`;
+    const partial = await api(owner, "POST", returnPath, request);
+    assert.equal(partial.status, 201, JSON.stringify(partial.body));
+    assert.equal(partial.body.data.payoutAmount, 200);
+    assert.equal(partial.body.data.receivableReduction, 0);
+    assert.equal((await saleRow(owner.businessId, uncertain.saleId))!.fulfillment_status, "partially_returned");
+    assert.deepEqual((await pg!.query("SELECT quantity FROM inventory_stock WHERE variant_id = $1", [variant])).rows, stockBeforeReturn);
+    assert.equal((await api(owner, "POST", returnPath, request)).body.data.refundId, partial.body.data.refundId);
+    assert.equal((await api(owner, "POST", returnPath, { ...request, disposition: "restock" })).status, 409);
+    assert.equal((await api(owner, "GET", uncertain.order)).body.data.items[0].returnedQuantity, 1);
+    const completedReturn = await api(owner, "POST", returnPath, { ...request, requestKey: randomUUID(), disposition: "restock" });
+    assert.equal(completedReturn.status, 201, JSON.stringify(completedReturn.body));
+    assert.equal((await saleRow(owner.businessId, uncertain.saleId))!.fulfillment_status, "returned");
 
     const earlyDelivery = await makeReady("steadfast-delivered-before-booking-response", true);
     const confirmed = await api(owner, "POST", earlyDelivery.book);
@@ -548,6 +570,10 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     const outsider = await createOwnerCtx("Other counter");
     const variantId = await seedVariant(owner.businessId, 12);
     const path = ordersPath(owner.businessId);
+    const finance = await api(owner, "POST", "/api/finance/activation", {
+      accounts: [{ name: "Cash Drawer", type: "cash", openingBalance: 100 }],
+    });
+    assert.equal(finance.status, 201, JSON.stringify(finance.body));
     await pg!.query("UPDATE businesses SET mode = 'physical_only' WHERE id = $1", [owner.businessId]);
     const [location] = (await pg!.query("SELECT id FROM locations WHERE business_id = $1 AND is_default", [owner.businessId])).rows;
     const [customer] = (await pg!.query("INSERT INTO customers (business_id, name) VALUES ($1, 'Counter customer') RETURNING id",
@@ -611,7 +637,7 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     assert.equal(due.status, 201, JSON.stringify(due.body));
     const dueId = due.body.data.sale.id;
     const offline = await createSale(owner.businessId, location!.id, owner.userId, {
-      ...base, delivery: { ...delivery, zoneId: undefined },
+      ...base, delivery: { ...delivery, zoneId: undefined }, payments: [{ method: "cash", amount: 50 }, { method: "due", amount: 150 }],
     }, null, { channel: "offline" });
     await pg!.query("UPDATE storefront_delivery_zones SET rate = 75 WHERE id = $1", [zoneId]);
     assert.equal((await submit(paidPayload)).body.data.receipt.deliveryFee, 60);
@@ -632,7 +658,7 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     assert.equal((await api(owner, "PUT", `${path}/couriers/steadfast`, credentials)).status, 200);
     const { token, callbackPath } = (await api(owner, "POST", `${path}/couriers/steadfast/webhook-token`)).body.data;
     const realFetch = globalThis.fetch;
-    const expectations = [0, 210];
+    const expectations = [0, 210, 150];
     t.mock.method(globalThis, "fetch", async (input: string | URL | Request, options?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input);
       if (url.hostname !== "portal.packzy.com") return realFetch(input, options);
@@ -659,7 +685,7 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
       assert.equal((await api(owner, "POST", `${order}/ship`, { bookedCourier: true })).status, 200);
       return booked.body.data;
     };
-    assert.equal((await fulfill(paidId)).trackingNumber, "CTRACK1");
+    assert.equal((await fulfill(paidId)).trackingNumber, "CTRACK2");
     assert.equal((await api(owner, "POST", `${path}/${paidId}/deliver`)).status, 200);
     const booked = await fulfill(dueId);
     const delivered = await fetch(`${baseUrl}${callbackPath}`, {
@@ -683,6 +709,50 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     const stock = (await pg!.query("SELECT quantity, reserved_quantity FROM inventory_stock WHERE variant_id = $1", [variantId])).rows[0]!;
     assert.equal(Number(stock.quantity), 8, "checkout consumes each item once");
     assert.equal(Number(stock.reserved_quantity), 0, "fulfillment must not reserve it again");
+    const inTransit = await fulfill(offline.sale.id);
+    const offlineOrder = `${path}/${offline.sale.id}`;
+    const offlineReturnPath = `${offlineOrder}/couriers/steadfast/return`;
+    const { rows: [offlineItem] } = await pg!.query("SELECT id FROM sale_items WHERE sale_id = $1", [offline.sale.id]);
+    const offlineReturn = {
+      requestKey: randomUUID(), reason: "other", disposition: "restock", refundMethod: "cash",
+      quantities: [{ saleItemId: offlineItem.id, quantity: 1 }],
+    };
+    assert.equal((await api(owner, "POST", offlineReturnPath, offlineReturn)).status, 409);
+    const returnWebhook = (invoice: string, consignment: string, returnStatus: string) => fetch(`${baseUrl}${callbackPath}`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        notification_type: "delivery_status", invoice, consignment_id: consignment,
+        return_status: returnStatus, updated_at: new Date(Date.now() + 1000).toISOString(),
+      }),
+    });
+    assert.equal((await returnWebhook(inTransit.courierInvoice, inTransit.courierConsignmentId, "cancelled_return_received")).status, 200);
+    assert.equal((await api(owner, "POST", `${offlineOrder}/deliver`, { codCollected: true })).status, 409);
+    const responses = await Promise.all([api(owner, "POST", offlineReturnPath, offlineReturn), api(owner, "POST", offlineReturnPath, offlineReturn)]);
+    assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 201]);
+    const refund = responses[0]!.body.data;
+    assert.equal(refund.refundTotal, 200);
+    assert.equal(refund.receivableReduction, 150);
+    assert.equal(refund.payoutAmount, 50);
+    assert.equal(Number((await saleRow(owner.businessId, offline.sale.id))!.due_amount), 0);
+    const journal = await pg!.query(`SELECT c.code, l.credit FROM journal_entry_lines l
+      JOIN journal_entries j ON j.id = l.entry_id JOIN chart_of_accounts c ON c.id = l.account_id
+      WHERE j.business_id = $1 AND j.source_type = 'sale_refund' AND j.source_id = $2`, [owner.businessId, refund.refundId]);
+    assert.ok(journal.rows.some(({ code, credit }) => code === "1040" && Number(credit) === 150));
+    assert.ok(journal.rows.some(({ code, credit }) => code.startsWith("1010") && Number(credit) === 50));
+    assert.equal(Number((await pg!.query("SELECT quantity FROM inventory_stock WHERE variant_id = $1", [variantId])).rows[0].quantity), 9);
+
+    assert.equal((await returnWebhook(booked.courierInvoice, booked.courierConsignmentId, "partial_delivered_return_received")).status, 200);
+    const { rows: [codItem] } = await pg!.query("SELECT id FROM sale_items WHERE sale_id = $1", [dueId]);
+    const credited = await api(owner, "POST", `${path}/${dueId}/couriers/steadfast/return`, {
+      ...offlineReturn, requestKey: randomUUID(), refundMethod: "store_credit", quantities: [{ saleItemId: codItem.id, quantity: 1 }],
+    });
+    assert.equal(credited.status, 201, JSON.stringify(credited.body));
+    assert.equal(credited.body.data.payoutAmount, 260);
+    const payouts = "/api/finance/steadfast-payouts";
+    const csv = `payout_reference,consignment_id,merchant_invoice,cod_bdt,fee_bdt,currency\nRETURNED-COD,${booked.courierConsignmentId},${booked.courierInvoice},210,5,BDT`;
+    assert.equal((await api(owner, "POST", `${payouts}/imports`, { kind: "settlement", filename: "returned.csv", csv })).status, 201);
+    const payoutId = (await api(owner, "GET", payouts)).body.rows[0].id;
+    assert.equal((await api(owner, "GET", `${payouts}/${payoutId}`)).body.lines[0].matchStatus, "matched");
   });
 
   it("rejects invalid transitions and ready-to-ship without packages", async () => {

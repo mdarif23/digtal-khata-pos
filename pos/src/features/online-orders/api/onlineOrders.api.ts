@@ -1,5 +1,6 @@
 import api, { API_BASE_URL } from "@/api/axios";
 import { useSessionStore } from "@/auth/sessionStore";
+import type { SaleRefundRequest } from "@/features/pos/types/sales.types";
 import type {
   DeliverInput,
   MarkPaidInput,
@@ -69,6 +70,22 @@ export async function getOrderApi(orderId: number): Promise<OrderDetail> {
   const { data } = await api.get<ApiEnvelope<OrderDetail>>(
     `/businesses/${businessId}/orders/${orderId}`,
   );
+  return data.data;
+}
+
+export async function recordSteadfastReturnApi({ orderId, requestKey, options }: {
+  orderId: number;
+  requestKey: string;
+  options: SaleRefundRequest;
+}) {
+  const { data } = await api.post<ApiEnvelope<{
+    refundTotal: number;
+    receivableReduction: number;
+    payoutAmount: number;
+    replayed?: boolean;
+    providerRefundId?: string | null;
+    providerPayout: { paid: boolean; reason?: string } | null;
+  }>>(`/businesses/${requireBusinessId()}/orders/${orderId}/couriers/steadfast/return`, { ...options, requestKey });
   return data.data;
 }
 

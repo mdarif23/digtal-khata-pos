@@ -117,11 +117,17 @@ Open **Orders & Delivery** from the sale confirmation or navigation, and use the
 
 The queue includes counter deliveries alongside online orders and store pickups. Ordinary counter sales remain in sales history. An active courier booking must be resolved before voiding a counter delivery. Staff use returns for dispatched sales.
 
+### Phase 2 · Steadfast returns across channels
+
+Apply migrations `0122_steadfast_sale_returns` and `0123_expand_order_event_statuses`. When Steadfast tracking confirms the parcel was returned, open the counter or online order in **Orders & Delivery** and choose **Inspect return**. Record the quantities received and the stock disposition. Record sellable and damaged items separately when their disposition differs. The refund engine restores sellable items to the original order location and updates the fulfillment status and audit trail.
+
+Return value reduces the outstanding balance first. Any remaining refund follows the selected cash, store-credit, or supported verified-payment workflow. A carrier update alone changes tracking without moving stock or money. A previously verified, fully recorded COD receipt can still match its original Steadfast remittance after a refund. Unexpected courier collections remain in payout review for staff to reconcile.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| **2 · Store pickup and courier automation** | Build on pickup, Steadfast booking, labels, shipment updates, COD remittance reconciliation, and counter delivery. Add cross-channel return handling. | One pickup and one courier shipment complete end to end. Cancellation, failed delivery, and returns update order, payment, and stock consistently. |
+| **2 · Store pickup and courier automation** | Build on pickup, Steadfast booking, labels, shipment updates, COD remittance reconciliation, counter delivery, and inspected Steadfast returns across channels. | One pickup and one courier shipment complete end to end. Cancellation, failed delivery, and returns update order, payment, and stock consistently. |
 | **3 · Offline card and payment hardening** | Add approved offline card acceptance on supported hardware, with acquirer limits, cashier warnings, replay, and failed-upload review. Extend the payout workbench for disputes and chargebacks where feeds support them. | An outage drill verifies operator messaging, upload recovery, reconciliation, and clear handling of declined or expired offline payments. Acquirer approval gates offline card release. |
 | **4 · Commerce and accounting connectors** | Add Shopify product, stock, and order sync alongside WooCommerce. Pilot one accounting connector, Xero or QuickBooks, based on merchant demand. Reuse payout mappings for sales, fees, refunds and deposits. | A connector can replay missed events and report conflicts. Rerunning a financial export leaves one posting per source event. |
 | **5 · Workforce scheduling** | Add location rosters, staff availability, shift publishing, time-off requests, and swaps. Compare scheduled hours with attendance and feed approved hours to payroll. | Managers can publish a roster, approve a change, and reconcile scheduled, worked, and paid hours for one pay period. |

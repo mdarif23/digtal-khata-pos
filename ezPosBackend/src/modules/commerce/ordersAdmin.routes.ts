@@ -22,6 +22,8 @@ router.post("/api/businesses/:businessId/orders/couriers/steadfast/webhook-token
 router.post(steadfastWebhookRoute, ordersAdminController.receiveSteadfastWebhook);
 router.post(`${orderId}/couriers/steadfast/book`, ...write, requirePermission("orders.ship"), ordersAdminController.bookSteadfast);
 router.post(`${orderId}/couriers/steadfast/refresh`, ...write, requirePermission("orders.manage_shipping"), ordersAdminController.refreshSteadfast);
+router.post(`${orderId}/couriers/steadfast/return`, ...write, requirePermission("orders.view"), requirePermission("sales.return"),
+  ordersAdminController.recordSteadfastReturn);
 
 router.get(
   "/api/businesses/:businessId/orders",

@@ -524,10 +524,15 @@ export async function deliverOrder(
     const sale = await getEditableSaleInTx(tx, businessId, orderId);
     const shipmentScope = and(eq(saleShipments.saleId, orderId), eq(saleShipments.businessId, businessId));
     const lateCollection = sale.fulfillmentStatus === "delivered" && options.codCollected === true;
+    const [shipment] = await tx.select({
+      provider: saleShipments.courierProvider, returnStatus: saleShipments.courierReturnStatus,
+    }).from(saleShipments).where(shipmentScope);
     if (lateCollection) {
-      const [shipment] = await tx.select({ provider: saleShipments.courierProvider }).from(saleShipments).where(shipmentScope);
       if (shipment?.provider !== "steadfast") throw new ConflictError("This order is already delivered.");
     } else {
+      if (shipment?.provider === "steadfast" && shipment.returnStatus) {
+        throw new ConflictError("The parcel is returning. Record its inspection instead of marking it delivered.");
+      }
       await applyFulfillmentTransitionInTx(tx, businessId, orderId, "delivered", { actorUserId });
       await tx.update(saleShipments).set({ status: "delivered", updatedAt: new Date() }).where(shipmentScope);
     }

@@ -29,8 +29,8 @@ export const saleOrderEvents = pgTable(
       .references(() => businesses.id),
     saleId: integer("sale_id").notNull(),
     eventType: varchar("event_type", { length: 40 }).notNull(),
-    previousStatus: varchar("previous_status", { length: 30 }),
-    newStatus: varchar("new_status", { length: 30 }),
+    previousStatus: varchar("previous_status", { length: 64 }),
+    newStatus: varchar("new_status", { length: 64 }),
     /** user | system | integration */
     actorType: varchar("actor_type", { length: 20 })
       .default("user")

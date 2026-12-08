@@ -35,6 +35,7 @@ import {
 import { salePayments } from "../../db/schema/salePayments.js";
 import { saleShipments } from "../../db/schema/saleShipments.js";
 import { saleRefunds } from "../../db/schema/saleRefunds.js";
+import { saleRefundItems } from "../../db/schema/saleRefundItems.js";
 import { postSaleLedgerEntry } from "../sales/sales.ledger.js";
 import { businessMemberships } from "../../db/schema/businessMemberships.js";
 import { users } from "../../db/schema/users.js";
@@ -1126,6 +1127,8 @@ export interface OrderDetail {
     variantOptions: string;
     variantName: string;
     quantity: number;
+    returnedQuantity: number;
+    trackingType: string | null;
     sellingPrice: number;
     lineTotal: number;
   }[];
@@ -1182,6 +1185,10 @@ export async function getOrderDetail(
       sku: productVariants.sku,
       productName: products.name,
       quantity: saleItems.quantity,
+      returnedQuantity: sql<number>`COALESCE((SELECT SUM(${saleRefundItems.quantity})
+        FROM ${saleRefundItems} WHERE ${saleRefundItems.saleItemId} = ${saleItems.id}
+        AND ${saleRefundItems.businessId} = ${saleItems.businessId}), 0)::float8`,
+      trackingType: products.trackingType,
       sellingPrice: saleItems.sellingPrice,
       lineTotal: saleItems.lineTotal,
     })

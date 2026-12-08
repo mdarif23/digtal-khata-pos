@@ -122,6 +122,8 @@ export interface OrderDetailItem {
   variantOptions?: string | undefined;
   variantName?: string | undefined;
   quantity: number;
+  returnedQuantity?: number;
+  trackingType?: string | null;
   sellingPrice: number;
   lineTotal: number;
 }

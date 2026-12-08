@@ -252,7 +252,7 @@ export async function processSteadfastWebhook(businessId: number, authorization:
     const nextReturn = freshReturn ? advanceReturn(current.courierReturnStatus, incomingReturn) : current.courierReturnStatus;
     const canFulfill = sale.status === "completed" && sale.pickupStorefrontId === null;
     const canShip = canFulfill && sale.fulfillment === "ready_to_ship";
-    const deliver = freshStatus && nextStatus === "delivered" && canFulfill && (canShip || sale.fulfillment === "shipped");
+    const deliver = freshStatus && nextStatus === "delivered" && !nextReturn && canFulfill && (canShip || sale.fulfillment === "shipped");
     const failed = (freshStatus && nextStatus === "cancelled") || (nextReturn !== current.courierReturnStatus && nextReturn?.startsWith("cancelled_"));
     const now = new Date();
     await tx.update(saleShipments).set({

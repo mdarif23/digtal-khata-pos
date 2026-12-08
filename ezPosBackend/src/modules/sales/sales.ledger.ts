@@ -299,6 +299,7 @@ export interface RefundLedgerParams {
   refundTotal: number;
   /** Money that physically left the drawer (cash refunds / exchange surplus payouts). */
   cashOut: number;
+  receivableReduction?: number;
   /**
    * Where the NON-cash value went: 'store_credit' → 2050,
    * 'original_payment' → 1020, anything else (NULL) → 1040 customer credit
@@ -367,7 +368,12 @@ export async function postRefundLedgerEntry(
     });
   }
 
-  const cashOut = Math.min(roundMoney(params.cashOut), refundTotal);
+  const receivableReduction = roundMoney(params.receivableReduction ?? 0);
+  if (receivableReduction > 0) {
+    lines.push({ accountCode: "1040", credit: receivableReduction, locationId: params.locationId,
+      description: "Return applied to outstanding balance" });
+  }
+  const cashOut = Math.min(roundMoney(params.cashOut), roundMoney(refundTotal - receivableReduction));
   if (cashOut > 0) {
     const { account } = await resolveCashAccountForMethod(tx, params.businessId, "cash");
     lines.push({
@@ -377,7 +383,7 @@ export async function postRefundLedgerEntry(
       description: "Cash refunded",
     });
   }
-  const remainder = roundMoney(refundTotal - cashOut);
+  const remainder = roundMoney(refundTotal - cashOut - receivableReduction);
   if (remainder > 0) {
     if (params.nonCashMethod === "store_credit") {
       lines.push({
@@ -429,6 +435,7 @@ export async function postRefundLedgerEntry(
     });
   }
 
+  if (!lines.length) return;
   await postJournalEntry(tx, {
     businessId: params.businessId,
     memo: `Refund of sale ${params.saleId}`,

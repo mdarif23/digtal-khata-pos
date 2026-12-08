@@ -187,7 +187,7 @@ export const saleRefundRequestSchema = z.object({
         // engine skips zero entries). This used to be .positive(), which
         // rejected the POS refund UI's deselected lines with a 400.
         quantity: z.number().min(0).refine(
-          (v) => Math.round(v * 1000) === v * 1000,
+          (v) => Math.round(v * 1000) / 1000 === v,
           "Quantity supports up to 3 decimals.",
         ),
       }),
