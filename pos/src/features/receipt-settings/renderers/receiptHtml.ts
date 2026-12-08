@@ -207,7 +207,7 @@ export async function renderReceiptHtml(input: ReceiptRenderInput): Promise<Rece
           .map(
             (p) => `
       <div class="row">
-        <span>${esc(p.method.replace("_", " "))}${p.reference ? ` (${esc(p.reference)})` : ""}:</span>
+        <span>${p.method === "delivery_fee_refund" ? "Delivery fee cash refund" : esc(p.method.replace("_", " "))}${p.reference ? ` (${esc(p.reference)})` : ""}:</span>
         <span class="bold">${money(p.amount)}</span>
       </div>`,
           )

@@ -332,7 +332,7 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
       [businessId, `offline-zone-${businessId}`],
     );
     const activation = await api("POST", "/api/finance/activation", {
-      accounts: [{ name: "Cash Drawer", type: "cash", openingBalance: 1 }],
+      accounts: [{ name: "Cash Drawer", type: "cash", openingBalance: 1 }, { name: "Bank", type: "bank", openingBalance: 0 }],
     });
     assert.equal(activation.status, 201, JSON.stringify(activation.json));
     const unchangedOp = (key: string, quotedFee: number, quantity: number) => ({
@@ -435,32 +435,117 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
       [businessId, recorded.saleId]);
     assert.equal((await reverse(original.rows[0].id)).status, 409);
 
-    const order = `/api/businesses/${businessId}/orders/${recorded.saleId}`;
+    const orderPath = (saleId: number) => `/api/businesses/${businessId}/orders/${saleId}`;
     assert.equal((await api("PUT", `/api/businesses/${businessId}/orders/couriers/steadfast`, {
       apiKey: "test-offline-delivery", secretKey: "test-offline-delivery-secret",
     })).status, 200);
     const realFetch = globalThis.fetch;
+    const expectedCod = [95, 80, 80];
     t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input);
       if (url.hostname !== "portal.packzy.com") return realFetch(input, init);
       const { invoice, cod_amount } = JSON.parse(String(init?.body));
-      assert.equal(cod_amount, 95);
+      assert.equal(cod_amount, expectedCod.shift());
       return Response.json({ status: 200, consignment: {
-        invoice, consignment_id: 4120, tracking_code: "OFFADJUST", status: "in_review",
+        invoice, consignment_id: 4120 + expectedCod.length, tracking_code: `OFFADJUST${expectedCod.length}`, status: "in_review",
       } });
     });
-    assert.equal((await api("POST", `${order}/start-processing`)).status, 200);
-    assert.equal((await api("POST", `${order}/packages`, { packageType: "box" })).status, 201);
-    assert.equal((await api("POST", `${order}/ready-to-ship`)).status, 200);
-    const booking = await api("POST", `${order}/couriers/steadfast/book`);
-    assert.equal(booking.status, 200, JSON.stringify(booking.json));
+    const book = async (saleId: number) => {
+      const order = orderPath(saleId);
+      assert.equal((await api("POST", `${order}/start-processing`)).status, 200);
+      assert.equal((await api("POST", `${order}/packages`, { packageType: "box" })).status, 201);
+      assert.equal((await api("POST", `${order}/ready-to-ship`)).status, 200);
+      const booking = await api("POST", `${order}/couriers/steadfast/book`);
+      assert.equal(booking.status, 200, JSON.stringify(booking.json));
+      return booking.json.data;
+    };
+    await book(recorded.saleId);
+
+    const preview = (conflictId: number) => api("GET", `/api/offline/conflicts/${conflictId}/settlement`, undefined,
+      { "X-Terminal-Id": String(terminalA) });
+    const settle = (conflictId: number, kind: "cash_refund" | "cash_collection", amount: number) =>
+      resolve(conflictId, { action: "settle_adjustment", settlement: { kind, amount } });
+    const [booked] = (await syncOps(terminalA, [unchangedOp(`delivery-booked-${businessId}`, 40, 1)])).results;
+    const shipment = await book(booked.saleId);
+    const queued = await resolve(booked.conflictId, { action: "approve_adjustment", approvedFee: 55, reason: "Collect difference separately" });
+    assert.equal(queued.status, 200, JSON.stringify(queued.json));
+    assert.equal(queued.json.data.status, "awaiting_fee_settlement");
+    assert.match((await preview(booked.conflictId)).json.data.waitingFor, /original Steadfast COD/);
+    assert.equal((await settle(booked.conflictId, "cash_collection", 15)).status, 409);
+    assert.equal((await api("GET", `/api/sales/${booked.saleId}/receipt`)).json.dueAmount, 80);
+    const bookedPath = orderPath(booked.saleId);
+    assert.equal((await api("POST", `${bookedPath}/ship`, { bookedCourier: true })).status, 200);
+    assert.equal((await api("POST", `${bookedPath}/deliver`, { codCollected: true, codMethod: "cash" })).status, 200);
+    assert.deepEqual((await preview(booked.conflictId)).json.data, { kind: "cash_collection", amount: 15, waitingFor: null });
+    assert.equal((await settle(booked.conflictId, "cash_collection", 14)).status, 409);
+    assert.equal((await settle(booked.conflictId, "cash_collection", 15)).status, 200);
+    const bookedReceipt = (await api("GET", `/api/sales/${booked.saleId}/receipt`)).json;
+    assert.equal(bookedReceipt.finalTotal, 115);
+    assert.equal(bookedReceipt.paidAmount, 115);
+    assert.equal(bookedReceipt.dueAmount, 0);
+    assert.deepEqual(bookedReceipt.payments.map(({ amount }: { amount: number }) => amount), [20, 80, 15]);
+    const { rows: [bookedCod] } = await dbClient.query("SELECT courier_cod_amount FROM sale_shipments WHERE business_id = $1 AND sale_id = $2",
+      [businessId, booked.saleId]);
+    assert.equal(Number(bookedCod.courier_cod_amount), 80);
+
+    const postRemittance = async (saleId: number, consignment: { courierInvoice: string; courierConsignmentId: string }) => {
+      const payouts = "/api/finance/steadfast-payouts";
+      const reference = `FEE-ADJUST-${saleId}`;
+      const statement = `payout_reference,consignment_id,merchant_invoice,cod_bdt,fee_bdt,currency\n${reference},${consignment.courierConsignmentId},${consignment.courierInvoice},80,5,BDT`;
+      assert.equal((await api("POST", `${payouts}/imports`, { kind: "settlement", filename: "statement.csv", csv: statement })).status, 201);
+      const payoutId = (await api("GET", payouts)).json.rows.find((row: { reference: string }) => row.reference === reference).id;
+      const payout = `${payouts}/${payoutId}`;
+      assert.equal((await api("GET", payout)).json.lines[0].matchStatus, "matched");
+      const { rows: [bankDate] } = await dbClient.query(
+        "SELECT entry_date::text FROM journal_entries WHERE business_id = $1 AND source_type = 'sale' AND source_id = $2", [businessId, saleId],
+      );
+      const deposits = `payout_reference,deposit_reference,amount_bdt,deposit_date,currency\n${reference},DEPOSIT-${saleId},75,${bankDate.entry_date},BDT`;
+      assert.equal((await api("POST", `${payouts}/imports`, { kind: "deposit", filename: "deposit.csv", csv: deposits })).status, 201);
+      assert.equal((await api("POST", `${payout}/approval`, { approved: true })).status, 200);
+      const depositId = (await api("GET", payout)).json.deposits[0].id;
+      const bankAccountId = (await api("GET", `${payouts}/posting-accounts`)).json[0].id;
+      assert.equal((await api("POST", `${payout}/post`, { deposits: [{ depositId, bankAccountId }] })).status, 200);
+    };
+    await postRemittance(booked.saleId, shipment);
+    assert.equal((await api("GET", `/api/sales/${booked.saleId}/receipt`)).json.payments.length, 3);
+
+    const [remitted] = (await syncOps(terminalA, [unchangedOp(`delivery-remitted-${businessId}`, 40, 1)])).results;
+    const remittedShipment = await book(remitted.saleId);
+    assert.equal((await api("POST", `${orderPath(remitted.saleId)}/ship`, { bookedCourier: true })).status, 200);
+    assert.equal((await api("POST", `${orderPath(remitted.saleId)}/deliver`)).status, 200);
+    await postRemittance(remitted.saleId, remittedShipment);
+    assert.equal((await resolve(remitted.conflictId, { action: "approve_adjustment", approvedFee: 30 })).json.data.status, "awaiting_fee_settlement");
+    assert.deepEqual((await preview(remitted.conflictId)).json.data, { kind: "cash_refund", amount: 10, waitingFor: null });
+    assert.equal((await settle(remitted.conflictId, "cash_refund", 10)).status, 200);
+    const remittedReceipt = (await api("GET", `/api/sales/${remitted.saleId}/receipt`)).json;
+    assert.equal(remittedReceipt.dueAmount, 0);
+    assert.deepEqual(remittedReceipt.payments.map(({ method, amount }: { method: string; amount: number }) => [method, amount]),
+      [["cash", 20], ["steadfast", 80], ["delivery_fee_refund", -10]]);
 
     const paidOp = unchangedOp(`delivery-paid-${businessId}`, 40, 1);
     paidOp.payload.sale.payments = [{ method: "cash", amount: 100, tendered: 100 }];
     const [paid] = (await syncOps(terminalA, [paidOp])).results;
     const belowPaid = await resolve(paid.conflictId, { action: "approve_adjustment", approvedFee: 35 });
-    assert.equal(belowPaid.status, 409);
-    assert.match(belowPaid.json.message, /amount already paid/);
+    assert.equal(belowPaid.json.data.status, "awaiting_fee_settlement");
+    assert.deepEqual((await preview(paid.conflictId)).json.data, { kind: "cash_refund", amount: 5, waitingFor: null });
+    const refunds = await Promise.all([settle(paid.conflictId, "cash_refund", 5), settle(paid.conflictId, "cash_refund", 5)]);
+    assert.deepEqual(refunds.map(({ status }) => status).sort(), [200, 409]);
+    const refunded = (await api("GET", `/api/sales/${paid.saleId}/receipt`)).json;
+    assert.equal(refunded.deliveryFee, 35);
+    assert.equal(refunded.paidAmount, 95);
+    assert.equal(refunded.dueAmount, 0);
+    assert.equal(refunded.payments[1].amount, -5);
+    assert.equal(refunded.payments[1].method, "delivery_fee_refund");
+    const refundJournal = refunds.find(({ status }) => status === 200)?.json.data.resolution.journalEntryId;
+    const refundLines = await dbClient.query(
+      "SELECT debit, credit FROM journal_entry_lines WHERE entry_id = $1 ORDER BY debit DESC", [refundJournal],
+    );
+    assert.deepEqual(refundLines.rows.map(({ debit, credit }) => [Number(debit), Number(credit)]), [[5, 0], [0, 5]]);
+    const settledAudit = await dbClient.query(
+      "SELECT metadata FROM audit_log WHERE business_id = $1 AND entity_id = $2 AND action = 'offline.delivery_fee.resolved'", [businessId, paid.saleId],
+    );
+    assert.equal(settledAudit.rows.length, 1);
+    assert.deepEqual(settledAudit.rows[0].metadata.settlement, { kind: "cash_refund", amount: 5 });
 
     const [reducible] = (await syncOps(terminalA, [unchangedOp(`delivery-reduce-${businessId}`, 40, 1)])).results;
     const reduction = await resolve(reducible.conflictId, { action: "approve_adjustment", approvedFee: 0 });

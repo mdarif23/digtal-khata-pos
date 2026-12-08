@@ -19,6 +19,7 @@ import { paymentAccounts } from "./paymentAccounts.js";
 import { sslcommerzSettlementLines } from "./sslcommerzPayouts.js";
 
 export const MANUAL_COD_COLLECTION_NOTE = "COD collection on delivery";
+export const DELIVERY_FEE_REFUND_METHOD = "delivery_fee_refund";
 
 export const salePayments = pgTable(
   "sale_payments",
@@ -52,14 +53,17 @@ export const salePayments = pgTable(
       name: "sale_payments_steadfast_reconciled_line_fk",
     }),
     index("sale_payments_business_id_idx").on(t.businessId),
-    check("sale_payments_amount_positive", sql`${t.amount} > 0`),
+    check("sale_payments_amount_direction", sql`
+      (${t.paymentMethod} = 'delivery_fee_refund' AND ${t.amount} < 0)
+      OR (${t.paymentMethod} <> 'delivery_fee_refund' AND ${t.amount} > 0)
+    `),
     // Aligned with migrations 0035 + 0090 (live DB): ledger-internal methods
     // plus sslcommerz for storefront/online order gateway capture (stage 5)
     // and woocommerce for captures ingested from Woo order webhooks
     // (confirmWooPaidOrder — money already taken in Woo before sync).
     check(
       "sale_payments_method_valid",
-      sql`${t.paymentMethod} in ('cash','bangla_qr','card','store_credit','loyalty_points','gift_card','sslcommerz','woocommerce','steadfast')`,
+      sql`${t.paymentMethod} in ('cash','bangla_qr','card','store_credit','loyalty_points','gift_card','sslcommerz','woocommerce','steadfast','delivery_fee_refund')`,
     ),
     foreignKey({
       columns: [t.saleId, t.businessId],

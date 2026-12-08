@@ -58,7 +58,10 @@ export interface SaleLedgerPayment {
 
 export async function postDeliveryFeeAdjustmentInTx(
   tx: Tx,
-  params: { businessId: number; saleId: number; locationId: number; delta: number; actorUserId: number },
+  params: {
+    businessId: number; saleId: number; locationId: number; delta: number; actorUserId: number;
+    refund?: { paymentId: number; amount: number };
+  },
 ) {
   if (!(await isLedgerActivatedInTx(tx, params.businessId))) return null;
   const [original] = await tx.select({ status: journalEntries.status }).from(journalEntries)
@@ -67,6 +70,20 @@ export async function postDeliveryFeeAdjustmentInTx(
   if (original?.status === "reversed") throw new ConflictError("The original sale journal has already been reversed.");
   const amount = Math.abs(params.delta);
   const increase = params.delta > 0;
+  const receivable = roundMoney(amount - (params.refund?.amount ?? 0));
+  const lines: Parameters<typeof postJournalEntry>[1]["lines"] = [
+    { accountCode: "4030", locationId: params.locationId, ...(increase ? { credit: amount } : { debit: amount }) },
+  ];
+  if (receivable > 0) {
+    lines.push({ accountCode: "1040", locationId: params.locationId, ...(increase ? { debit: receivable } : { credit: receivable }) });
+  }
+  if (params.refund) {
+    const { account, paymentAccountId } = await resolveCashAccountForMethod(tx, params.businessId, "cash");
+    lines.push({ accountId: account.id, credit: params.refund.amount, locationId: params.locationId, description: "Delivery fee cash refund" });
+    if (paymentAccountId !== null) {
+      await tx.update(salePayments).set({ paymentAccountId }).where(eq(salePayments.id, params.refund.paymentId));
+    }
+  }
   const result = await postJournalEntry(tx, {
     businessId: params.businessId,
     memo: `Delivery fee adjustment for sale ${params.saleId}`,
@@ -74,10 +91,7 @@ export async function postDeliveryFeeAdjustmentInTx(
     sourceId: params.saleId,
     cashFlowCategory: "operating",
     actorUserId: params.actorUserId,
-    lines: [
-      { accountCode: "1040", locationId: params.locationId, ...(increase ? { debit: amount } : { credit: amount }) },
-      { accountCode: "4030", locationId: params.locationId, ...(increase ? { credit: amount } : { debit: amount }) },
-    ],
+    lines,
   });
   return result.entry.id;
 }

@@ -56,3 +56,34 @@ it("lets managers approve an amount or keep the original fee in sync review", as
     { id: "12", action: "keep_original", reason: "" },
   ]);
 });
+
+it("waits for booked COD and confirms the exact cash settlement after refresh", async () => {
+  useSessionStore.setState({ permissions: ["pos_terminal.manage"] });
+  useOfflineStore.setState({ history: [], log: [] });
+  let paid = false;
+  let decision: unknown;
+  server.use(
+    http.get("*/api/offline/conflicts", () => HttpResponse.json({ data: [{
+      ...conflicts[0], status: "awaiting_fee_settlement",
+      payload: { ...conflicts[0]!.payload, approval: { approvedFee: 35 } },
+    }] })),
+    http.get("*/api/offline/conflicts/11/settlement", () => HttpResponse.json({ data: paid
+      ? { kind: "cash_refund", amount: 5, waitingFor: null }
+      : { kind: "none", amount: 0, waitingFor: "Record the original Steadfast COD first." },
+    })),
+    http.post("*/api/offline/conflicts/11/resolve", async ({ request }) => {
+      decision = await request.json();
+      return HttpResponse.json({ data: { status: "resolved_applied" } });
+    }),
+  );
+  const user = userEvent.setup();
+  render(<SyncStatusIndicator />);
+  await user.click(screen.getByRole("button", { name: "Synchronization status" }));
+  await screen.findByText("Record the original Steadfast COD first.");
+  expect(screen.queryByRole("button", { name: "Confirm cash refunded" })).not.toBeInTheDocument();
+  paid = true;
+  await user.click(screen.getByRole("button", { name: "Refresh settlement" }));
+  await screen.findByText("Cash to refund ৳5.00");
+  await user.click(screen.getByRole("button", { name: "Confirm cash refunded" }));
+  expect(decision).toMatchObject({ action: "settle_adjustment", settlement: { kind: "cash_refund", amount: 5 } });
+});

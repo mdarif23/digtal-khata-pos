@@ -1043,12 +1043,21 @@ export async function listConflicts(businessId: number, limit = 100) {
     .limit(Math.min(Math.max(limit, 1), 200));
 }
 
+const deliveryFeeAmount = z.number().min(0).max(99_999_999.99).multipleOf(0.01);
+const deliveryFeePending = "awaiting_fee_settlement";
 export const conflictResolutionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("keep_original"), reason: z.string().trim().max(500).optional() }),
   z.object({
     action: z.literal("approve_adjustment"),
-    approvedFee: z.number().min(0).max(99_999_999.99).multipleOf(0.01),
+    approvedFee: deliveryFeeAmount,
     reason: z.string().trim().max(500).optional(),
+  }),
+  z.object({
+    action: z.literal("settle_adjustment"),
+    settlement: z.object({
+      kind: z.enum(["none", "cash_refund", "cash_collection"]),
+      amount: deliveryFeeAmount,
+    }),
   }),
   z.object({ action: z.enum(["discard", "apply"]) }),
 ]);
@@ -1058,7 +1067,30 @@ const deliveryMismatchSchema = z.object({
   zoneId: z.number().int().positive(),
   recordedFee: z.number().nonnegative(),
   currentFee: z.number().nonnegative().nullable(),
+  approval: z.object({
+    approvedFee: deliveryFeeAmount,
+    approvedBy: z.number().int().positive(),
+    reason: z.string().nullable(),
+  }).optional(),
 });
+
+export async function previewDeliveryFeeSettlement(businessId: number, conflictId: number, locationId: number, actorUserId: number) {
+  return db.transaction(async (tx) => {
+    const [conflict] = await tx.select().from(syncConflicts)
+      .where(and(eq(syncConflicts.id, conflictId), eq(syncConflicts.businessId, businessId)));
+    if (!conflict) throw new NotFoundError("Conflict not found.");
+    const mismatch = deliveryMismatchSchema.safeParse(conflict.payload);
+    if (conflict.status !== deliveryFeePending || !mismatch.success || !mismatch.data.approval) {
+      throw new ConflictError("There is no approved delivery fee awaiting settlement.");
+    }
+    const { saleId, recordedFee, approval } = mismatch.data;
+    const fee = await salesService.reviewOfflineDeliveryFeeInTx(tx, {
+      businessId, locationId, saleId, recordedFee, actorUserId, terminalId: null,
+      approvedFee: approval.approvedFee, previewOnly: true,
+    });
+    return fee.plan;
+  });
+}
 
 export async function resolveConflict(
   businessId: number,
@@ -1066,14 +1098,15 @@ export async function resolveConflict(
   decision: z.infer<typeof conflictResolutionSchema>,
   resolvedBy: number,
   locationId: number,
+  terminalId: number | null,
 ) {
   const result = await db.transaction(async (tx) => {
     const scope = and(eq(syncConflicts.id, conflictId), eq(syncConflicts.businessId, businessId));
     const [existing] = await tx.select().from(syncConflicts).where(scope).for("update");
     if (!existing) throw new NotFoundError("Conflict not found.");
-    if (existing.status !== "open") throw new ConflictError("This conflict is already resolved.");
+    if (existing.status !== "open" && existing.status !== deliveryFeePending) throw new ConflictError("This conflict is already resolved.");
 
-    const isFeeDecision = decision.action === "keep_original" || decision.action === "approve_adjustment";
+    const isFeeDecision = decision.action === "keep_original" || decision.action === "approve_adjustment" || decision.action === "settle_adjustment";
     if (isFeeDecision !== (existing.reason === "delivery_fee_mismatch")) {
       throw new BadRequestError(existing.reason === "delivery_fee_mismatch"
         ? "Choose Keep original fee or Approve adjustment."
@@ -1087,17 +1120,41 @@ export async function resolveConflict(
 
     const mismatch = deliveryMismatchSchema.safeParse(existing.payload);
     if (!mismatch.success) throw new ConflictError("The original delivery fee details are incomplete.");
-    const { saleId, zoneId, recordedFee, currentFee } = mismatch.data;
-    const adjusted = decision.action === "approve_adjustment";
+    const { saleId, zoneId, recordedFee, currentFee, approval } = mismatch.data;
+    if (decision.action === "approve_adjustment" && existing.status === deliveryFeePending) {
+      throw new ConflictError("This fee is already approved and awaiting settlement.");
+    }
+    if (decision.action === "settle_adjustment" && (existing.status !== deliveryFeePending || !approval)) {
+      throw new ConflictError("Approve the delivery fee adjustment before settling it.");
+    }
+    const approvedFee = decision.action === "approve_adjustment" ? decision.approvedFee
+      : decision.action === "settle_adjustment" ? approval?.approvedFee
+      : undefined;
+    const reason = (decision.action === "settle_adjustment" ? approval?.reason : decision.reason) || null;
     const fee = await salesService.reviewOfflineDeliveryFeeInTx(tx, {
-      businessId, locationId, saleId, recordedFee, actorUserId: resolvedBy,
-      ...(adjusted && { approvedFee: decision.approvedFee }),
+      businessId, locationId, saleId, recordedFee, actorUserId: resolvedBy, terminalId,
+      ...(approvedFee !== undefined && { approvedFee }),
+      ...(decision.action === "settle_adjustment" && { settlement: decision.settlement }),
     });
+    if (fee.pending && approvedFee !== undefined) {
+      const savedApproval = { approvedFee, approvedBy: resolvedBy, reason };
+      await tx.update(syncConflicts).set({
+        status: deliveryFeePending, payload: { ...mismatch.data, approval: savedApproval },
+      }).where(scope);
+      await recordAuditInTx(tx, {
+        businessId, actorUserId: resolvedBy, locationId: fee.locationId,
+        action: "offline.delivery_fee.approved", entityType: "sale", entityId: saleId,
+        metadata: { conflictId, zoneId, quotedFeeAtSync: currentFee, ...savedApproval, plan: fee.plan },
+        beforeState: fee.before, afterState: fee.before,
+      });
+      return { id: conflictId, status: deliveryFeePending, saleId, approval: savedApproval };
+    }
     const resolution = {
       decision: decision.action,
       approvedFee: fee.after.deliveryFee,
-      reason: decision.reason || null,
+      reason,
       journalEntryId: fee.journalEntryId,
+      ...(fee.paymentId !== undefined && { paymentId: fee.paymentId, settlement: fee.payment }),
     };
     await tx.update(syncConflicts).set({
       status, resolvedBy, resolvedAt: new Date(), payload: { ...mismatch.data, resolution },
@@ -1109,7 +1166,7 @@ export async function resolveConflict(
       beforeState: fee.before,
       afterState: fee.after,
     });
-    return { id: conflictId, status, saleId, adjusted, resolution };
+    return { id: conflictId, status, saleId, adjusted: decision.action !== "keep_original", resolution };
   });
   if (result.adjusted && result.saleId !== undefined) {
     publishRealtime(businessId, locationId, { kind: "order.updated", saleId: result.saleId });
@@ -1123,7 +1180,7 @@ export async function openConflictCount(businessId: number): Promise<number> {
     .select({ count: sql<number>`COUNT(*)::int` })
     .from(syncConflicts)
     .where(
-      and(eq(syncConflicts.businessId, businessId), eq(syncConflicts.status, "open")),
+      and(eq(syncConflicts.businessId, businessId), inArray(syncConflicts.status, ["open", deliveryFeePending])),
     );
   return row?.count ?? 0;
 }

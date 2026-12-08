@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   index,
+  check,
   integer,
   jsonb,
   pgTable,
@@ -89,9 +90,11 @@ export const syncConflicts = pgTable(
       .notNull(),
   },
   (table) => [
+    check("sync_conflicts_status_check",
+      sql`${table.status} IN ('open', 'awaiting_fee_settlement', 'resolved_discarded', 'resolved_applied')`),
     index("sync_conflicts_open_idx")
       .on(table.businessId, table.status)
-      .where(sql`${table.status} = 'open'`),
+      .where(sql`${table.status} IN ('open', 'awaiting_fee_settlement')`),
   ],
 );
 

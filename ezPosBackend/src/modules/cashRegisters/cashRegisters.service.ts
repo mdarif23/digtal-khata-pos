@@ -1371,6 +1371,7 @@ export async function recordCashRefundInTx(
   cashAmount: number,
   refundId: number,
   terminalId: number | null = null,
+  referenceType: "sale_refund" | "sale_delivery_fee_refund" = "sale_refund",
 ): Promise<void> {
   if (cashAmount <= 0 || userId === null || locationId === null) return;
   const session = await findOpenSessionForAttribution(
@@ -1387,7 +1388,7 @@ export async function recordCashRefundInTx(
     userId,
     type: "cash_refund",
     amount: roundMoney(cashAmount),
-    referenceType: "sale_refund",
+    referenceType,
     referenceId: refundId,
   });
 }
@@ -1441,6 +1442,7 @@ export async function recordDueCollectionInTx(
   locationId: number | null,
   cashAmount: number,
   paymentId: number,
+  terminalId: number | null = null,
 ): Promise<void> {
   if (cashAmount <= 0 || userId === null || locationId === null) return;
   const session = await findOpenSessionForAttribution(
@@ -1448,6 +1450,7 @@ export async function recordDueCollectionInTx(
     businessId,
     userId,
     locationId,
+    terminalId,
   );
   if (!session) return;
   await tx.insert(registerTransactions).values({

@@ -20,7 +20,7 @@ import { productVariants } from "../../db/schema/productVariants.js";
 import { variantOptions } from "../../db/schema/variantOptions.js";
 import { variantValues } from "../../db/schema/variantValues.js";
 import type { saleDataInput } from "../../types/sales-types.js";
-import { salePayments } from "../../db/schema/salePayments.js";
+import { DELIVERY_FEE_REFUND_METHOD, MANUAL_COD_COLLECTION_NOTE, salePayments } from "../../db/schema/salePayments.js";
 import { saleCharges } from "../../db/schema/saleCharges.js";
 import {
   BadRequestError,
@@ -34,6 +34,7 @@ import { saleItemBatchConsumptions } from "../../db/schema/saleItemBatchConsumpt
 import { saleRefundItems } from "../../db/schema/saleRefundItems.js";
 import {
   postDeliveryFeeAdjustmentInTx,
+  postDueCollectionLedgerEntry,
   postRefundLedgerEntry,
   postSaleLedgerEntry,
 } from "./sales.ledger.js";
@@ -127,6 +128,7 @@ import {
   assertOpenDrawerForCashInTx,
   recordCashRefundInTx,
   recordCashSaleInTx,
+  recordDueCollectionInTx,
   recordSaleVoidCashOutInTx,
 } from "../cashRegisters/cashRegisters.service.js";
 import {
@@ -714,11 +716,16 @@ async function assertCustomerCreditWithinLimit(
   }
 }
 
+export type DeliveryFeeSettlement = { kind: "none" | "cash_refund" | "cash_collection"; amount: number };
+
 export async function reviewOfflineDeliveryFeeInTx(
   tx: DbTransaction,
-  input: { businessId: number; locationId: number; saleId: number; actorUserId: number; recordedFee: number; approvedFee?: number },
+  input: {
+    businessId: number; locationId: number; saleId: number; actorUserId: number; terminalId: number | null;
+    recordedFee: number; approvedFee?: number; settlement?: DeliveryFeeSettlement; previewOnly?: boolean;
+  },
 ) {
-  const { businessId, locationId, saleId, actorUserId, recordedFee, approvedFee } = input;
+  const { businessId, locationId, saleId, actorUserId, recordedFee, approvedFee, terminalId, settlement } = input;
   const scope = and(eq(sales.id, saleId), eq(sales.businessId, businessId));
   const [sale] = await tx.select({
     locationId: sales.locationId,
@@ -744,16 +751,25 @@ export async function reviewOfflineDeliveryFeeInTx(
   if (before.deliveryFee !== recordedFee) throw new ConflictError("The recorded delivery fee has already changed.");
   if (approvedFee === undefined) return { locationId: sale.locationId, before, after: before, journalEntryId: null };
   if (sale.locationId !== locationId) throw new ForbiddenError("Switch to the sale's location to approve an adjustment.");
-  if (sale.status !== "completed" || !["confirmed", "processing", "packed", "ready_to_ship"].some((status) => status === sale.fulfillmentStatus)) {
-    throw new ConflictError("Only active deliveries before dispatch can be adjusted.");
+  if (sale.status !== "completed" || !["confirmed", "processing", "packed", "ready_to_ship", "shipped", "delivered"].some((status) => status === sale.fulfillmentStatus)) {
+    throw new ConflictError("Only active deliveries can be adjusted.");
   }
   const [shipment] = await tx.select({
     booking: saleShipments.courierBookingState,
     dispatched: saleShipments.shipmentDate,
+    bookedCod: saleShipments.courierCodAmount,
+    consignmentId: saleShipments.courierConsignmentId,
+    courierStatus: saleShipments.courierStatus,
+    courierReturnStatus: saleShipments.courierReturnStatus,
   }).from(saleShipments)
     .where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.saleId, saleId))).for("update");
-  if (shipment?.dispatched || (shipment?.booking && shipment.booking !== "rejected")) {
-    throw new ConflictError("Resolve the delivery fee before booking the courier or dispatching the order.");
+  if (shipment?.courierStatus?.startsWith("cancelled") || shipment?.courierStatus?.startsWith("partial_delivered")
+    || shipment?.courierReturnStatus) {
+    throw new ConflictError("Use the returns workflow for a cancelled or returned consignment.");
+  }
+  if ((shipment?.dispatched || sale.fulfillmentStatus === "shipped" || sale.fulfillmentStatus === "delivered")
+    && shipment?.booking !== "booked") {
+    throw new ConflictError("Dispatched deliveries need a confirmed Steadfast booking for a fee adjustment.");
   }
   const [refund] = await tx.select({ id: saleRefunds.id }).from(saleRefunds)
     .where(and(eq(saleRefunds.businessId, businessId), eq(saleRefunds.saleId, saleId))).limit(1);
@@ -764,20 +780,73 @@ export async function reviewOfflineDeliveryFeeInTx(
   if (intent) throw new ConflictError("Resolve the pending payment before adjusting the delivery fee.");
   const delta = roundMoney(approvedFee - recordedFee);
   if (delta === 0) throw new BadRequestError("Choose Keep original fee to retain the recorded amount.");
-  const dueAmount = roundMoney(before.dueAmount + delta);
   const finalTotal = roundMoney(before.finalTotal + delta);
-  const paid = roundMoney(before.finalTotal - before.dueAmount);
-  if (dueAmount < 0) throw new ConflictError("This adjustment would make the total lower than the amount already paid.");
   if (finalTotal > 99_999_999.99) throw new BadRequestError("The adjusted sale total is too large.");
+  let waitingFor: string | null = null;
+  if (shipment?.booking === "booking" || shipment?.booking === "review") {
+    waitingFor = "Confirm the Steadfast booking before settling the fee adjustment.";
+  } else if (shipment?.booking === "booked") {
+    const [recordedCod] = await tx.select({
+      amount: sql<string>`COALESCE(SUM(${salePayments.amount}), 0)`,
+    }).from(salePayments).where(and(eq(salePayments.businessId, businessId), eq(salePayments.saleId, saleId), or(
+      eq(salePayments.notes, MANUAL_COD_COLLECTION_NOTE),
+      shipment.consignmentId === null ? undefined : and(
+        eq(salePayments.paymentMethod, "steadfast"), eq(salePayments.reference, shipment.consignmentId),
+      ),
+    )));
+    if (shipment.bookedCod === null || before.dueAmount !== 0
+      || (shipment.bookedCod > 0 && sale.fulfillmentStatus !== "delivered")
+      || roundMoney(Number(recordedCod?.amount)) !== shipment.bookedCod) {
+      waitingFor = "Record the original Steadfast COD collection or post its remittance before settling the adjustment.";
+    }
+  }
+  const balanceWithFee = roundMoney(before.dueAmount + delta);
+  const payment: DeliveryFeeSettlement = balanceWithFee < 0
+    ? { kind: "cash_refund", amount: -balanceWithFee }
+    : before.dueAmount === 0 && delta > 0
+      ? { kind: "cash_collection", amount: delta }
+      : { kind: "none", amount: 0 };
+  const plan = { waitingFor, ...(waitingFor ? { kind: "none" as const, amount: 0 } : payment) };
+  if (input.previewOnly || (!settlement && (waitingFor || payment.kind !== "none"))) {
+    return { locationId, before, after: before, journalEntryId: null, plan, pending: true };
+  }
+  if (waitingFor) throw new ConflictError(waitingFor);
+  if (settlement && (settlement.kind !== payment.kind || settlement.amount !== payment.amount)) {
+    throw new ConflictError("The settlement amount changed. Refresh the review before recording cash.");
+  }
+  const cashRefund = payment.kind === "cash_refund" ? payment.amount : 0;
+  const cashCollection = payment.kind === "cash_collection" ? payment.amount : 0;
+  const dueAmount = roundMoney(balanceWithFee + cashRefund - cashCollection);
+  const paid = roundMoney(before.finalTotal - before.dueAmount + cashCollection - cashRefund);
   if (dueAmount > 0 && sale.customerId === null) {
     throw new ConflictError("The sale needs a customer before an adjustment can create a balance due.");
   }
-  await assertCustomerCreditWithinLimit(tx, businessId, sale.customerId, delta);
+  await assertCustomerCreditWithinLimit(tx, businessId, sale.customerId, dueAmount - before.dueAmount);
+  let paymentId: number | undefined;
+  if (payment.kind !== "none") {
+    if (await getRequireOpenDrawer(businessId)) await assertOpenDrawerForCashInTx(tx, businessId, actorUserId, locationId, terminalId);
+    const [row] = await tx.insert(salePayments).values({
+      businessId, saleId, customerId: sale.customerId,
+      amount: cashCollection || -cashRefund,
+      paymentMethod: cashRefund ? DELIVERY_FEE_REFUND_METHOD : "cash",
+      notes: cashRefund ? "Delivery fee cash refund" : "Delivery fee cash collection",
+    }).returning({ id: salePayments.id });
+    paymentId = row!.id;
+    if (cashRefund) {
+      await recordCashRefundInTx(tx, businessId, actorUserId, locationId, cashRefund, paymentId, terminalId, "sale_delivery_fee_refund");
+    } else {
+      await recordDueCollectionInTx(tx, businessId, actorUserId, locationId, cashCollection, paymentId, terminalId);
+      await postDueCollectionLedgerEntry(tx, { businessId, paymentId, locationId, actorUserId, amount: cashCollection, method: "cash" });
+    }
+  }
   const paymentStatus = getPaymentStatus(paid, dueAmount);
   const after = { deliveryFee: approvedFee, finalTotal, dueAmount, paymentStatus };
   await tx.update(sales).set(after).where(scope);
-  const journalEntryId = await postDeliveryFeeAdjustmentInTx(tx, { businessId, locationId, saleId, delta, actorUserId });
-  return { locationId, before, after, journalEntryId };
+  const journalEntryId = await postDeliveryFeeAdjustmentInTx(tx, {
+    businessId, locationId, saleId, delta, actorUserId,
+    ...(cashRefund && paymentId !== undefined ? { refund: { paymentId, amount: cashRefund } } : {}),
+  });
+  return { locationId, before, after, journalEntryId, paymentId, payment };
 }
 
 /** Per-line warranty summary embedded in the receipt payload. */
@@ -4712,6 +4781,10 @@ export async function cancelSale(
       );
     }
     if (sale.counterDelivery) {
+      const [feeRefund] = await tx.select({ id: salePayments.id }).from(salePayments)
+        .where(and(eq(salePayments.businessId, businessId), eq(salePayments.saleId, saleId),
+          eq(salePayments.paymentMethod, DELIVERY_FEE_REFUND_METHOD))).limit(1);
+      if (feeRefund) throw new ConflictError("A delivery fee refund has been paid. Use returns to refund the remaining sale value.");
       const [shipment] = await tx.select({
         dispatched: saleShipments.shipmentDate,
         booking: saleShipments.courierBookingState,

@@ -253,7 +253,7 @@ export function renderInvoiceHtml(input: InvoiceRenderInput): InvoiceHtml {
       ${receipt.payments
         .map(
           (p) => `
-        <div class="small">${esc(p.method.replace("_", " "))}${p.reference ? ` — Ref: ${esc(p.reference)}` : ""}: <span class="bold">${money(p.amount)}</span></div>`,
+        <div class="small">${p.method === "delivery_fee_refund" ? "Delivery fee cash refund" : esc(p.method.replace("_", " "))}${p.reference ? ` — Ref: ${esc(p.reference)}` : ""}: <span class="bold">${money(p.amount)}</span></div>`,
         )
         .join("")}
     </div>`
