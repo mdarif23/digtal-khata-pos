@@ -26,9 +26,12 @@ export class ForbiddenError extends Error {
 }
 //4. for database conflicts, like duplicate emails or barcode (HTTP 409)
 export class ConflictError extends Error {
-  constructor(message: string) {
+  /** Optional machine-readable code (e.g. DUPLICATE_SEND) for clients. */
+  code: string | undefined;
+  constructor(message: string, code?: string) {
     super(message);
     this.name = "ConflictsError";
+    this.code = code;
   }
 }
 

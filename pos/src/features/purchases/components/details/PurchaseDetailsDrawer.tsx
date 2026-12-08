@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -10,9 +10,13 @@ import {
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
+import { FileText } from "lucide-react";
 import { formatCurrency, formatDate } from "@/features/reports/utils/reportUtils";
 import { formatQty } from "../../utils/uom";
 import { useLandedCostDocument } from "@/features/landed-cost/hooks/useLandedCost";
+import { PurchaseDocumentDialog } from "./PurchaseDocumentDialog";
+import { CommunicationSection } from "../communication/CommunicationSection";
+import { SupplierResponseSection } from "../communication/SupplierResponseSection";
 import { PurchaseCostSummary } from "../purchases/PurchaseCostSummary";
 import {
   usePurchaseDetail,
@@ -95,6 +99,9 @@ export function PurchaseDetailsDrawer({
   const accounting = landedDoc.data?.accounting;
   const doc = landedDoc.data?.document;
 
+  // Phase P1 (PO communication): the document preview/print/download entry.
+  const [documentOpen, setDocumentOpen] = useState(false);
+
   // UOM (migration 0062): unit names for the entered-figure lines. Only
   // the variants of lines actually ordered in a packaging unit are fetched
   // — a drawer over legacy purchases fires no purchase-units request.
@@ -134,6 +141,21 @@ export function PurchaseDetailsDrawer({
               : "Loading…"}
           </SheetDescription>
         </SheetHeader>
+
+        {purchase && (
+          <div className="px-4 pb-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setDocumentOpen(true)}
+              data-testid="purchase-document-open"
+            >
+              <FileText />
+              Print / PDF
+            </Button>
+          </div>
+        )}
 
         {detail.isLoading || !purchase ? (
           <div className="space-y-3 px-4 pb-6">
@@ -183,6 +205,20 @@ export function PurchaseDetailsDrawer({
               )}
             </div>
 
+            {/* ---- Communication (Phase P2: WhatsApp Click-to-Chat + history) ---- */}
+            <CommunicationSection
+              purchaseId={purchase.id}
+              supplierName={purchase.supplierName}
+            />
+
+            {/* ---- Supplier response (Phase P5) — SEPARATE from communication
+                 and from the receiving status: bookkeeping only. ---- */}
+            <SupplierResponseSection
+              purchaseId={purchase.id}
+              currentStatus={purchase.supplierResponseStatus}
+              supplierResponseAt={purchase.supplierResponseAt}
+              hasSupplier={purchase.supplierId !== null}
+            />
             {/* ---- Authoritative cost summary (same block as creation) ---- */}
             <section>
               <h3 className="mb-2 text-sm font-semibold">Cost summary</h3>
@@ -221,21 +257,25 @@ export function PurchaseDetailsDrawer({
               <h3 className="mb-2 text-sm font-semibold">
                 Items ({items.length})
               </h3>
-              <div className="overflow-hidden rounded-lg border">
+              {/* overflow-x-auto (not hidden): the Line total column must
+                  never be clipped when long names + non-wrapping amounts
+                  exceed the drawer width — it wraps by column shrink and
+                  scrolls only as a last resort. */}
+              <div className="overflow-x-auto rounded-lg border">
                 <table className="w-full text-sm">
                   <thead className="bg-muted/40 text-xs uppercase text-muted-foreground">
                     <tr>
-                      <th className="px-3 py-2 text-left font-medium">Item</th>
-                      <th className="px-3 py-2 text-right font-medium">
+                      <th className="px-2 py-2 text-left font-medium">Item</th>
+                      <th className="whitespace-nowrap px-2 py-2 text-right font-medium">
                         Ordered
                       </th>
-                      <th className="px-3 py-2 text-right font-medium">
+                      <th className="whitespace-nowrap px-2 py-2 text-right font-medium">
                         Received
                       </th>
-                      <th className="px-3 py-2 text-right font-medium">
+                      <th className="whitespace-nowrap px-2 py-2 text-right font-medium">
                         Unit cost
                       </th>
-                      <th className="px-3 py-2 text-right font-medium">
+                      <th className="whitespace-nowrap px-2 py-2 text-right font-medium">
                         Line total
                       </th>
                     </tr>
@@ -247,15 +287,15 @@ export function PurchaseDetailsDrawer({
                       const baseUnitName = item.productUnit ?? "units";
                       return (
                         <tr key={item.id} className="border-t">
-                          <td className="px-3 py-2">
+                          <td className="break-words px-2 py-2">
                             <p className="font-medium">{item.productName}</p>
                             {item.variantSku && (
-                              <p className="text-xs text-muted-foreground">
+                              <p className="break-words text-xs text-muted-foreground">
                                 {item.variantSku}
                               </p>
                             )}
                           </td>
-                          <td className="px-3 py-2 text-right">
+                          <td className="whitespace-nowrap px-2 py-2 text-right">
                             {enteredLine ? (
                               <>
                                 <span data-testid="entered-order">
@@ -269,10 +309,10 @@ export function PurchaseDetailsDrawer({
                               formatQty(item.quantity)
                             )}
                           </td>
-                          <td className="px-3 py-2 text-right">
+                          <td className="whitespace-nowrap px-2 py-2 text-right">
                             {formatQty(item.receivedQuantity)}
                           </td>
-                          <td className="px-3 py-2 text-right">
+                          <td className="whitespace-nowrap px-2 py-2 text-right">
                             {enteredLine ? (
                               <>
                                 <span data-testid="entered-unit-price">
@@ -290,7 +330,7 @@ export function PurchaseDetailsDrawer({
                               formatCurrency(item.unitCost)
                             )}
                           </td>
-                          <td className="px-3 py-2 text-right font-medium">
+                          <td className="whitespace-nowrap px-2 py-2 text-right font-medium">
                             {formatCurrency(
                               item.quantity * item.unitCost -
                                 item.discount +
@@ -304,6 +344,7 @@ export function PurchaseDetailsDrawer({
                 </table>
               </div>
             </section>
+
 
             {/* ---- Landed-cost accounting panel ---- */}
             <section>
@@ -439,6 +480,13 @@ export function PurchaseDetailsDrawer({
             )}
           </div>
         )}
+
+        <PurchaseDocumentDialog
+          purchaseId={purchase?.id ?? null}
+          purchaseOrderNumber={purchase?.purchaseOrderNumber ?? ""}
+          open={documentOpen}
+          onOpenChange={setDocumentOpen}
+        />
       </SheetContent>
     </Sheet>
   );

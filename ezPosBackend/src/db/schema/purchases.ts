@@ -1,4 +1,5 @@
 import {
+  date,
   foreignKey,
   index,
   pgTable,
@@ -69,6 +70,23 @@ export const purchases = pgTable(
     paymentStatus: paymentStatusEnum("payment_status")
       .default("unpaid")
       .notNull(),
+    // Purchase Order Communication (migration 0101): when the goods are
+    // expected to arrive, shown on the PO document and communication panel.
+    // Nullable — not every purchase order carries an expectation.
+    expectedDeliveryDate: date("expected_delivery_date"),
+    // Forward-compatibility for the deferred revision-management phase:
+    // purchase editing does not exist yet, so every purchase stays at 1.
+    purchaseRevision: integer("purchase_revision").default(1).notNull(),
+    // Supplier response is a SEPARATE status concept from `status` (owner
+    // decision): supplier acceptance never touches receiving. Current value
+    // for list filtering; the append-only history lives in
+    // purchase_supplier_responses.
+    supplierResponseStatus: varchar("supplier_response_status", {
+      length: 30,
+    })
+      .default("awaiting_response")
+      .notNull(),
+    supplierResponseAt: timestamp("supplier_response_at"),
     notes: text(),
     // Owning outlet for this transaction. Nullable for legacy rows; the
     // application always sets it on new writes. Composite FK guarantees the
@@ -85,6 +103,10 @@ export const purchases = pgTable(
     }),
     index("purchases_business_location_idx").on(table.businessId, table.locationId),
     index("purchases_business_id_idx").on(table.businessId),
+    index("purchases_business_response_status_idx").on(
+      table.businessId,
+      table.supplierResponseStatus,
+    ),
     unique("purchases_id_business_uq").on(table.id, table.businessId),
     unique("purchases_business_po_unique").on(
       table.businessId,

@@ -89,8 +89,13 @@ export function resolveInvoiceConfig(receipt: SaleReceiptData): InvoiceConfig {
   return normalizeInvoiceConfig({});
 }
 
-/** Writes a standalone document into a hidden iframe and opens the print dialog. */
-function printHtmlInIframe(html: string, cleanupDelayMs = 1500): void {
+/**
+ * Writes a standalone document into a hidden iframe and opens the print
+ * dialog. Exported since Phase P1: the purchase order document dialog
+ * prints its server-rendered HTML through the same flow (one print
+ * pipeline for every document type).
+ */
+export function printHtmlInIframe(html: string, cleanupDelayMs = 1500): void {
   const iframe = document.createElement("iframe");
   iframe.style.position = "fixed";
   iframe.style.right = "0";

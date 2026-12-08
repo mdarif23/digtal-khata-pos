@@ -45,6 +45,7 @@ const templateKeySchema = z.enum([
   "payment_received",
   // Demand Tracker (phase 4): "your requested product has arrived".
   "product_arrived",
+  "purchase_order",
   "custom",
 ]);
 

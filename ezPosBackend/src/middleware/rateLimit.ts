@@ -146,6 +146,43 @@ export const commsSendRateLimit = rateLimit({
 });
 
 /**
+ * Purchase order PDF generation (Phase P1): every render prints a full
+ * browser page in headless Chromium — hundreds of ms of CPU and memory.
+ * Keyed by USER so one noisy terminal can never starve the API; the HTML
+ * preview/print endpoints stay unlimited (no Chromium involved there).
+ */
+export const purchasePdfRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) =>
+    req.user?.id !== undefined
+      ? String(req.user.id)
+      : ipKeyGenerator(req.ip ?? "anonymous"),
+  message: jsonMessage(
+    "Too many PDF generations — try again in a few minutes.",
+  ),
+});
+
+/**
+ * Purchase order email sends + retries (Phase P3): every send costs
+ * provider money and renders a PDF in Chromium first. Keyed by USER, cap
+ * far above any legitimate manual workflow.
+ */
+export const purchaseEmailRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) =>
+    req.user?.id !== undefined
+      ? String(req.user.id)
+      : ipKeyGenerator(req.ip ?? "anonymous"),
+  message: jsonMessage("Too many emails sent — try again in a few minutes."),
+});
+
+/**
  * Generic unauthenticated webhook ingress (O3-004): keyed by IP — providers
  * deliver from a handful of hosts, so this only stops floods.
  */

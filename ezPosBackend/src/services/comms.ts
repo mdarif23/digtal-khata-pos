@@ -240,6 +240,13 @@ export const DEFAULT_TEMPLATES: Record<string, string> = {
   // product is received into stock and the customer asked to be told.
   product_arrived:
     "Good news! The product you asked for — {{productName}} — is now in stock. Visit us to pick it up.",
+  // Purchase Order Communication (owner decision: Bangla-first): the
+  // business's default PO message. Channel-specific bodies live in
+  // purchaseComms/poTemplates.ts (email carries a subject); this seed is
+  // the WhatsApp body and the Comms-settings allow-list entry — an owner
+  // can save their own wording over it per channel.
+  purchase_order:
+    "আসসালামু আলাইকুম {{supplier_name}},\n\nআমাদের ক্রয়াদেশের বিবরণ:\n\nক্রয়াদেশ নম্বর: {{po_number}}\nব্যবসা: {{business_name}}\nসর্বমোট: {{total_amount}}\nপণ্য: {{item_count}} আইটেম\nডেলিভারি প্রত্যাশা: {{expected_delivery}}\n\nঅনুগ্রহ করে পণ্যের প্রাপ্যতা ও ডেলিভারির সময় নিশ্চিত করুন।\n\nধন্যবাদ,\n{{business_name}}",
   custom: "{{body}}",
 };
 

@@ -21,6 +21,12 @@ const cannedPage = {
       supplierPhone: "+8801711000000",
       receivingStatus: "received",
       returnStatus: null,
+      supplierResponseStatus: "accepted",
+      lastCommunication: {
+        channel: "whatsapp",
+        status: "confirmed",
+        at: "2026-11-07T09:00:00.000Z",
+      },
       fullyCancelled: false,
       totalItems: 2,
       orderedQuantity: 10,
@@ -51,6 +57,8 @@ const cannedPage = {
       supplierPhone: "+8801711000000",
       receivingStatus: "partially_received",
       returnStatus: "Partially returned",
+      supplierResponseStatus: "awaiting_response",
+      lastCommunication: null,
       fullyCancelled: false,
       totalItems: 1,
       orderedQuantity: 10,
@@ -112,6 +120,38 @@ describe("PurchasesList (server-driven, Phase 6-8)", () => {
   it("renders tab labels with SERVER counts and the purchase rows", async () => {
     renderList();
 
+    await waitFor(() =>
+      expect(screen.getByText("PO-2026-000011")).toBeInTheDocument(),
+    );
+  });
+
+  it("shows the sent indicator and the not-sent hint in the Order cell", async () => {
+    renderList();
+    const sent = await screen.findByTestId("purchase-sent-11");
+    expect(sent).toHaveTextContent("Confirmed sent");
+    expect(screen.getByTestId("purchase-not-sent-12")).toHaveTextContent(
+      "Not sent",
+    );
+  });
+
+  it("offers the quick Send action only for sendable rows and opens the drawer", async () => {
+    renderList();
+    // Row 12: partially received with a supplier → sendable.
+    const sendButton = await screen.findByTestId("purchase-send-quick-12");
+    expect(sendButton).toBeInTheDocument();
+    // Row 11: fully received → nothing left to send.
+    expect(screen.queryByTestId("purchase-send-quick-11")).toBeNull();
+    // Clicking Send opens the same details drawer as the PO number.
+    await userEvent.click(sendButton);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("purchase-details-title"),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("renders the tab badges and the row/summary displays", async () => {
+    renderList();
     await waitFor(() =>
       expect(screen.getByText("PO-2026-000011")).toBeInTheDocument(),
     );
