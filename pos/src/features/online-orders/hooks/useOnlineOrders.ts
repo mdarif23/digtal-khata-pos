@@ -84,19 +84,21 @@ export function useOrdersSummary(
   });
 }
 
-export function useOnlineOrder(orderId: number) {
+export function useOnlineOrder(orderId: number, watchCourier = false) {
   return useQuery({
     queryKey: onlineOrderKeys.detail(orderId),
     queryFn: () => getOrderApi(orderId),
     enabled: orderId > 0,
+    refetchInterval: watchCourier ? 30_000 : false,
   });
 }
 
-export function useOrderTimeline(orderId: number) {
+export function useOrderTimeline(orderId: number, watchCourier = false) {
   return useQuery({
     queryKey: onlineOrderKeys.timeline(orderId),
     queryFn: () => getOrderTimelineApi(orderId),
     enabled: orderId > 0,
+    refetchInterval: watchCourier ? 30_000 : false,
   });
 }
 
@@ -105,6 +107,7 @@ export function useOrderFulfillment(orderId: number) {
     queryKey: onlineOrderKeys.fulfillment(orderId),
     queryFn: () => getOrderFulfillmentApi(orderId),
     enabled: orderId > 0,
+    refetchInterval: (query) => query.state.data?.shipment?.courierBookingState === "booked" ? 30_000 : false,
   });
 }
 

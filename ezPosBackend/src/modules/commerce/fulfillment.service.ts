@@ -432,7 +432,7 @@ export async function shipOrder(
     let shipment: ShipmentRow;
     if (!data) {
       if (!existing || existing.courierBookingState !== "booked") throw new ConflictError("A confirmed courier booking is required for handoff.");
-      if (existing.courierStatus === "cancelled") {
+      if (existing.courierStatus === "cancelled" || existing.courierReturnStatus?.startsWith("cancelled_")) {
         throw new ConflictError("Steadfast reports this booking as cancelled. Review it before recording handoff.");
       }
       shipment = existing;
@@ -520,18 +520,15 @@ export async function deliverOrder(
 ): Promise<void> {
   await db.transaction(async (tx) => {
     const sale = await getEditableSaleInTx(tx, businessId, orderId);
-    await applyFulfillmentTransitionInTx(tx, businessId, orderId, "delivered", {
-      actorUserId,
-    });
-    await tx
-      .update(saleShipments)
-      .set({ status: "delivered", updatedAt: new Date() })
-      .where(
-        and(
-          eq(saleShipments.saleId, orderId),
-          eq(saleShipments.businessId, businessId),
-        ),
-      );
+    const shipmentScope = and(eq(saleShipments.saleId, orderId), eq(saleShipments.businessId, businessId));
+    const lateCollection = sale.fulfillmentStatus === "delivered" && options.codCollected === true;
+    if (lateCollection) {
+      const [shipment] = await tx.select({ provider: saleShipments.courierProvider }).from(saleShipments).where(shipmentScope);
+      if (shipment?.provider !== "steadfast") throw new ConflictError("This order is already delivered.");
+    } else {
+      await applyFulfillmentTransitionInTx(tx, businessId, orderId, "delivered", { actorUserId });
+      await tx.update(saleShipments).set({ status: "delivered", updatedAt: new Date() }).where(shipmentScope);
+    }
 
     if (options.codCollected) {
       if (sale.paymentStatus === "paid") {
@@ -549,6 +546,9 @@ export async function deliverOrder(
       const amount = roundMoney(options.codAmount ?? due);
       if (amount <= 0) {
         throw new BadRequestError("Collection amount must be positive.");
+      }
+      if (lateCollection && amount > due) {
+        throw new BadRequestError("Collection amount cannot exceed the outstanding COD balance.");
       }
       const gatewayFee = roundMoney(options.codGatewayFee ?? 0);
       if (gatewayFee < 0) {
@@ -618,6 +618,7 @@ export interface OrderFulfillmentSnapshot {
   packages: PackageRow[];
   shipment: ShipmentRow | null;
   steadfastConfigured: boolean;
+  steadfastWebhookConfigured: boolean;
   items: {
     saleItemId: number;
     variantId: number;
@@ -664,7 +665,7 @@ export async function getOrderFulfillment(
       ),
     )
     .limit(1);
-  const [courierConfig] = await db.select({ businessId: steadfastCourierConfigs.businessId }).from(steadfastCourierConfigs)
+  const [courierConfig] = await db.select({ webhookConfigured: sql<boolean>`${steadfastCourierConfigs.webhookTokenHash} is not null` }).from(steadfastCourierConfigs)
     .where(eq(steadfastCourierConfigs.businessId, businessId));
 
   const items = await db
@@ -699,6 +700,7 @@ export async function getOrderFulfillment(
   return {
     fulfillmentStatus: sale.fulfillmentStatus,
     steadfastConfigured: Boolean(courierConfig),
+    steadfastWebhookConfigured: courierConfig?.webhookConfigured ?? false,
     packages,
     shipment: shipment ?? null,
     items,

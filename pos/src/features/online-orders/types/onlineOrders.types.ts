@@ -206,6 +206,8 @@ export interface OrderShipment {
   courierInvoice?: string | null;
   courierConsignmentId?: string | null;
   courierStatus?: string | null;
+  courierReturnStatus?: string | null;
+  courierTrackingMessage?: string | null;
   courierCheckedAt?: string | null;
   courierCodAmount?: number | null;
 }
@@ -226,6 +228,7 @@ export interface OrderFulfillmentSnapshot {
   packages: OrderPackage[];
   shipment: OrderShipment | null;
   steadfastConfigured?: boolean;
+  steadfastWebhookConfigured?: boolean;
   items: OrderFulfillmentItem[];
 }
 

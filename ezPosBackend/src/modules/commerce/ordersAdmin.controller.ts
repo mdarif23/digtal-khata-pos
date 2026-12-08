@@ -28,7 +28,7 @@ import { getOrderTimeline } from "../commerce/orderTimeline.service.js";
 import { getBusinessId } from "../../middleware/business.js";
 import { resolveRequestLocation } from "../../middleware/location.js";
 import { confirmPickup, markPickupReady } from "./pickup.service.js";
-import { bookSteadfastOrder, refreshSteadfastOrder, saveSteadfastCredentials } from "./steadfast.service.js";
+import { bookSteadfastOrder, processSteadfastWebhook, refreshSteadfastOrder, rotateSteadfastWebhookToken, saveSteadfastCredentials } from "./steadfast.service.js";
 import { steadfastCredentialsSchema } from "./steadfast.client.js";
 import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
@@ -524,6 +524,28 @@ export async function configureSteadfast(req: Request, res: Response) {
     res.json({ success: true, data: { configured: true } });
   } catch (err) {
     sendSafeError(res, err, "Unable to save the Steadfast connection.");
+  }
+}
+
+export async function rotateSteadfastWebhook(req: Request, res: Response) {
+  try {
+    const data = await rotateSteadfastWebhookToken(getBusinessId(req), req.user!.id);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ success: true, data });
+  } catch (err) {
+    sendSafeError(res, err, "Unable to issue the Steadfast webhook token.");
+  }
+}
+
+export async function receiveSteadfastWebhook(req: Request, res: Response) {
+  const id = req.params.businessId;
+  const businessId = typeof id === "string" && /^[1-9]\d{0,9}$/.test(id) ? Number(id) : 0;
+  if (!businessId || businessId > 2_147_483_647) return res.status(401).json({ status: "error" });
+  try {
+    await processSteadfastWebhook(businessId, req.get("Authorization"), req.body);
+    res.json({ status: "success" });
+  } catch (err) {
+    sendSafeError(res, err, "Unable to process the Steadfast update.");
   }
 }
 

@@ -360,7 +360,7 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     ]);
   });
 
-  it("books Steadfast once, tracks carrier status, and recovers uncertain bookings by invoice", async (t) => {
+  it("books Steadfast once, tracks delivery and returns through webhooks, and recovers uncertain bookings by invoice", async (t) => {
     const owner = await createOwnerCtx("Steadfast orders");
     const outsider = await createOwnerCtx("Other courier merchant");
     const path = ordersPath(owner.businessId);
@@ -373,6 +373,22 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     const stored = (await pg!.query("SELECT credentials_encrypted FROM steadfast_courier_configs WHERE business_id = $1", [owner.businessId])).rows[0]!;
     assert.ok(stored.credentials_encrypted.cipherText);
     assert.doesNotMatch(JSON.stringify(stored), /test-merchant-(api|secret)/);
+    const tokenPath = `${path}/couriers/steadfast/webhook-token`;
+    assert.equal((await api(outsider, "POST", tokenPath)).status, 403);
+    const firstToken = (await api(owner, "POST", tokenPath)).body.data.token;
+    const issued = await api(owner, "POST", tokenPath);
+    assert.equal(issued.status, 200);
+    const { token, callbackPath } = issued.body.data;
+    assert.match(token, /^[a-f0-9]{64}$/);
+    assert.notEqual(token, firstToken);
+    const storedToken = (await pg!.query("SELECT webhook_token_hash FROM steadfast_courier_configs WHERE business_id = $1", [owner.businessId])).rows[0]!.webhook_token_hash;
+    assert.match(storedToken, /^[a-f0-9]{64}$/);
+    assert.notEqual(storedToken, token);
+    const webhook = (event: Record<string, unknown>, bearer = token, target = callbackPath) => fetch(`${baseUrl}${target}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${bearer}` },
+      body: JSON.stringify(event),
+    });
 
     const makeReady = async (tag: string, paid = false) => {
       const saleId = await createCodOrder(owner, variant, tag);
@@ -407,10 +423,20 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
           return Response.json({ status: 200, consignment: { invoice: payload.invoice, consignment_id: 245787, tracking_code: "TRACK123", status: "in_review" } });
         }
         assert.equal(payload.cod_amount, 0);
+        if (invoices.length === 3) {
+          // The callback can reach ezPos before its booking request gets a response.
+          assert.equal((await webhook({
+            invoice: payload.invoice, consignment_id: 245789, status: "delivered", updated_at: "2026-09-11 08:00:13",
+          })).status, 200);
+          return Response.json({ status: 200, consignment: { invoice: payload.invoice, consignment_id: 245789, tracking_code: "RACE123", status: "in_review" } });
+        }
         throw new Error("The connection dropped after the merchant accepted the parcel.");
       }
       statusLookups.push(url.pathname);
       if (url.pathname === "/api/v1/status_by_cid/245787") return Response.json({ status: 200, delivery_status: "delivered" });
+      if (url.pathname === "/api/v1/status_with_return_status_by_cid/245788") {
+        return Response.json({ status: 200, delivery_status: "cancelled_return_received" });
+      }
       assert.equal(url.pathname, `/api/v1/status_by_invoice/${invoices[1]}`);
       return Response.json({ status: 200, delivery_status: "pending" });
     });
@@ -441,9 +467,37 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     assert.equal(sale!.fulfillment_status, "shipped");
     assert.equal(sale!.payment_status, "unpaid");
     assert.equal(Number(sale!.due_amount), 400);
-    const delivery = await api(owner, "POST", `${direct.order}/deliver`, { codCollected: true, codMethod: "cash" });
+    const providerEvent = {
+      notification_type: "delivery_status", invoice: invoices[0], consignment_id: 245787,
+      status: "Delivered", updated_at: "2026-09-11 08:00:09", cod_amount: 400,
+    };
+    assert.equal((await webhook(providerEvent, firstToken)).status, 401);
+    assert.equal((await webhook(providerEvent, token, callbackPath.replace(/\d+$/, String(outsider.businessId)))).status, 401);
+    assert.equal((await webhook({ ...providerEvent, updated_at: "2026-02-30 08:00:09" })).status, 400);
+    assert.equal((await webhook({ ...providerEvent, consignment_id: 999999 })).status, 200);
+    assert.equal((await webhook({ ...providerEvent, status: "Delivered Approval Pending", updated_at: "2026-09-11 08:00:08" })).status, 200);
+    assert.equal((await saleRow(owner.businessId, direct.saleId))!.fulfillment_status, "shipped");
+    const deliveries = await Promise.all([webhook(providerEvent), webhook(providerEvent)]);
+    assert.deepEqual(await Promise.all(deliveries.map((response) => response.json())), [{ status: "success" }, { status: "success" }]);
+    assert.equal((await webhook({ ...providerEvent, status: "pending", updated_at: "2026-09-11T02:00:08Z" })).status, 200);
+    const afterWebhook = await saleRow(owner.businessId, direct.saleId);
+    assert.equal(afterWebhook!.fulfillment_status, "delivered");
+    assert.equal(afterWebhook!.payment_status, "unpaid");
+    assert.equal(Number(afterWebhook!.due_amount), 400);
+    const fulfillment = await api(owner, "GET", `${direct.order}/fulfillment`);
+    assert.equal(fulfillment.body.data.steadfastWebhookConfigured, true);
+    assert.equal(fulfillment.body.data.shipment.courierStatus, "delivered");
+    assert.equal(fulfillment.body.data.shipment.courierStatusEventAt, "2026-09-11T02:00:09.000Z");
+    assert.ok(!JSON.stringify(fulfillment.body).includes(token));
+    const collectCod = { codCollected: true, codMethod: "cash" };
+    assert.equal((await api(owner, "POST", `${direct.order}/deliver`, { ...collectCod, codAmount: 401 })).status, 400);
+    const delivery = await api(owner, "POST", `${direct.order}/deliver`, collectCod);
     assert.equal(delivery.status, 200);
     assert.equal((await saleRow(owner.businessId, direct.saleId))!.payment_status, "paid");
+    assert.equal((await api(owner, "POST", `${direct.order}/deliver`, collectCod)).status, 409);
+    const deliveredTimeline = (await api(owner, "GET", `${direct.order}/timeline`)).body.data as Array<{ eventType: string; actorLabel: string }>;
+    assert.deepEqual(deliveredTimeline.filter((event) => event.eventType === "delivered").map((event) => event.actorLabel), ["Steadfast"]);
+    assert.equal(deliveredTimeline.filter((event) => event.eventType === "payment_recorded").length, 1);
 
     assert.equal((await api(owner, "POST", uncertain.book)).status, 409);
     assert.equal((await api(owner, "POST", uncertain.book)).status, 409);
@@ -456,6 +510,36 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     assert.equal(recovered.body.data.trackingNumber, null);
     assert.equal((await api(owner, "POST", uncertain.book)).status, 200);
     assert.equal(invoices.length, 2);
+    const stockBeforeReturn = (await pg!.query("SELECT quantity FROM inventory_stock WHERE variant_id = $1", [variant])).rows;
+    const returnEvent = { ...providerEvent, invoice: invoices[1], consignment_id: "245788", status: "cancelled", cod_amount: 0 };
+    assert.equal((await api(owner, "POST", `${uncertain.order}/ship`, { bookedCourier: true })).status, 200);
+    assert.equal((await webhook({ ...returnEvent, return_status: "cancelled_return_proccessing" })).status, 200);
+    const trackingUpdate = {
+      notification_type: "tracking_update", invoice: invoices[1], consignment_id: 245788,
+      tracking_message: "Parcel returned to merchant", updated_at: "2026-09-11 08:00:12", tracking_code: "RECOVERED",
+    };
+    assert.equal((await webhook(trackingUpdate)).status, 200);
+    assert.equal((await webhook(trackingUpdate)).status, 200);
+    assert.equal(statusLookups.filter((path) => path.includes("status_with_return_status")).length, 1);
+    // Late progress cannot overwrite the already received return.
+    assert.equal((await webhook({ ...returnEvent, status: "cancelled_return_rider_assigned", updated_at: "2026-09-11 08:00:10" })).status, 200);
+    const returnSummary = (await api(owner, "GET", `${uncertain.order}/fulfillment`)).body.data.shipment;
+    assert.equal(returnSummary.status, "failed");
+    assert.equal(returnSummary.courierStatus, "cancelled");
+    assert.equal(returnSummary.courierReturnStatus, "cancelled_return_received");
+    assert.equal(returnSummary.trackingNumber, "RECOVERED");
+    const returnedSale = await saleRow(owner.businessId, uncertain.saleId);
+    assert.equal(returnedSale!.fulfillment_status, "shipped");
+    assert.equal(returnedSale!.payment_status, "paid");
+    assert.deepEqual((await pg!.query("SELECT quantity FROM inventory_stock WHERE variant_id = $1", [variant])).rows, stockBeforeReturn);
+
+    const earlyDelivery = await makeReady("steadfast-delivered-before-booking-response", true);
+    const confirmed = await api(owner, "POST", earlyDelivery.book);
+    assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+    assert.equal(confirmed.body.data.trackingNumber, "RACE123");
+    assert.equal(confirmed.body.data.courierStatus, "delivered");
+    assert.ok(confirmed.body.data.shipmentDate);
+    assert.equal((await saleRow(owner.businessId, earlyDelivery.saleId))!.fulfillment_status, "delivered");
   });
 
   it("rejects invalid transitions and ready-to-ship without packages", async () => {

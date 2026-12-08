@@ -1,4 +1,4 @@
-import api from "@/api/axios";
+import api, { API_BASE_URL } from "@/api/axios";
 import { useSessionStore } from "@/auth/sessionStore";
 import type {
   DeliverInput,
@@ -164,6 +164,14 @@ export async function shipOrderApi(
 
 export async function saveSteadfastCredentialsApi(credentials: { apiKey: string; secretKey: string }) {
   await api.put(`/businesses/${requireBusinessId()}/orders/couriers/steadfast`, credentials);
+}
+
+export async function rotateSteadfastWebhookTokenApi() {
+  const { data } = await api.post<ApiEnvelope<{ token: string; callbackPath: string }>>(
+    `/businesses/${requireBusinessId()}/orders/couriers/steadfast/webhook-token`,
+  );
+  const callbackUrl = new URL(data.data.callbackPath, new URL(API_BASE_URL, window.location.href));
+  return { token: data.data.token, callbackUrl: callbackUrl.href };
 }
 
 export async function bookSteadfastOrderApi(orderId: number) {

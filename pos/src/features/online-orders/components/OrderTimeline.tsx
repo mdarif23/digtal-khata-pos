@@ -15,6 +15,8 @@ const EVENT_LABELS: Record<string, string> = {
   courier_booking_rejected: "Courier booking rejected",
   courier_booking_recovered: "Courier booking confirmed by invoice",
   courier_status_updated: "Courier tracking updated",
+  courier_tracking_updated: "Courier tracking message",
+  courier_return_updated: "Courier return updated",
   shipped: "Order shipped",
   delivered: "Order delivered",
   ready_for_pickup: "Order ready for pickup",
@@ -76,7 +78,7 @@ export function OrderTimeline({ events, isLoading }: OrderTimelineProps) {
           {event.note ? (
             <p className="mt-0.5 text-xs text-muted-foreground">{event.note}</p>
           ) : null}
-          {event.eventType === "courier_status_updated" && event.newStatus && (
+          {(event.eventType === "courier_status_updated" || event.eventType === "courier_return_updated") && event.newStatus && (
             <p className="mt-0.5 text-xs capitalize text-muted-foreground">{event.newStatus.replaceAll("_", " ")}</p>
           )}
         </li>

@@ -508,6 +508,7 @@ export async function trackOrder(req: Request, res: Response) {
         courierProvider: saleShipments.courierProvider,
         courierBookingState: saleShipments.courierBookingState,
         courierStatus: saleShipments.courierStatus,
+        courierReturnStatus: saleShipments.courierReturnStatus,
         courierTrackingNumber: saleShipments.trackingNumber,
         finalTotal: sales.finalTotal,
         createdAt: sales.createdAt,
@@ -542,6 +543,7 @@ export async function trackOrder(req: Request, res: Response) {
         fulfillmentStatus: row.fulfillmentStatus,
         courier: row.courierProvider === "steadfast" && row.courierBookingState === "booked" ? {
           name: "Steadfast", status: row.courierStatus, trackingNumber: row.courierTrackingNumber,
+          returnStatus: row.courierReturnStatus,
           trackingUrl: row.courierTrackingNumber ? STEADFAST_TRACKING_PAGE : null,
         } : null,
         pickup: row.pickupStorefrontId === null ? null : {

@@ -9,7 +9,7 @@ import {
   useShipOrder,
   useUpdateShipment,
 } from "../hooks/useOnlineOrders";
-import type { OrderFulfillmentSnapshot } from "../types/onlineOrders.types";
+import type { OrderDetail, OrderFulfillmentSnapshot } from "../types/onlineOrders.types";
 import { SteadfastShipmentActions } from "./SteadfastShipmentActions";
 
 const shipSchema = z.object({
@@ -31,7 +31,7 @@ type ShipFormOutput = z.output<typeof shipSchema>;
 const SHIPPABLE_STATES = new Set(["confirmed", "processing", "packed", "ready_to_ship"]);
 
 interface ShippingSectionProps {
-  orderId: number;
+  order: OrderDetail;
   fulfillmentStatus: string;
   snapshot: OrderFulfillmentSnapshot | undefined;
   canShip: boolean;
@@ -39,11 +39,12 @@ interface ShippingSectionProps {
 
 /** Shipment details and dispatch actions. */
 export function ShippingSection({
-  orderId,
+  order,
   fulfillmentStatus,
   snapshot,
   canShip,
 }: ShippingSectionProps) {
+  const orderId = order.id;
   const shipment = snapshot?.shipment ?? null;
   const alreadyShipped = fulfillmentStatus === "shipped" || fulfillmentStatus === "delivered";
   const canEdit = canShip && (SHIPPABLE_STATES.has(fulfillmentStatus) || alreadyShipped)
@@ -128,8 +129,8 @@ export function ShippingSection({
         ) : null}
       </header>
 
-      {snapshot && <SteadfastShipmentActions orderId={orderId} fulfillmentStatus={fulfillmentStatus} shipment={shipment}
-        configured={snapshot.steadfastConfigured ?? false} canShip={canShip} />}
+      {snapshot && <SteadfastShipmentActions key={orderId} order={order} fulfillmentStatus={fulfillmentStatus} shipment={shipment}
+        configured={snapshot.steadfastConfigured ?? false} webhookConfigured={snapshot.steadfastWebhookConfigured ?? false} canShip={canShip} />}
 
       {canEdit ? (
         <form

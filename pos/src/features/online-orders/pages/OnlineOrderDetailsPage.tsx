@@ -82,9 +82,10 @@ export function OnlineOrderDetailsPage() {
   const orderId = Number(orderIdParam);
   const { hasPermission } = usePermissions();
 
-  const orderQuery = useOnlineOrder(orderId);
-  const timelineQuery = useOrderTimeline(orderId);
   const fulfillmentQuery = useOrderFulfillment(orderId);
+  const watchCourier = fulfillmentQuery.data?.shipment?.courierBookingState === "booked";
+  const orderQuery = useOnlineOrder(orderId, watchCourier);
+  const timelineQuery = useOrderTimeline(orderId, watchCourier);
 
   const confirmOrder = useConfirmOrder();
   const startProcessing = useStartProcessing();
@@ -152,6 +153,7 @@ export function OnlineOrderDetailsPage() {
   const isCompleted = status === "completed";
   const isCancelled = status === "cancelled";
   const unpaid = order.paymentStatus !== "paid" && isCompleted;
+  const isSteadfastDelivery = fulfillment === "delivered" && snapshot?.shipment?.courierProvider === "steadfast";
   const isPickup = Boolean(order.pickupExpiresAt);
   const pickupHoldActive = order.pickupExpiresAt ? new Date(order.pickupExpiresAt).getTime() > Date.now() : false;
 
@@ -309,12 +311,12 @@ export function OnlineOrderDetailsPage() {
               Mark delivered
             </Button>
           ) : null}
-          {unpaid && hasPermission("orders.mark_paid") ? (
+          {unpaid && hasPermission("orders.mark_paid") && (!isSteadfastDelivery || hasPermission("orders.deliver")) ? (
             <Button
               type="button"
               disabled={markPaid.isPending}
               onClick={() => {
-                if (fulfillment === "shipped") {
+                if (fulfillment === "shipped" || isSteadfastDelivery) {
                   // COD in transit — collect at delivery with method choice.
                   setCodOpen(true);
                   return;
@@ -324,7 +326,7 @@ export function OnlineOrderDetailsPage() {
                 );
               }}
             >
-              Record payment collection
+              {isSteadfastDelivery ? "Record courier COD" : "Record payment collection"}
             </Button>
           ) : null}
           {isCompleted && fulfillment === "shipped" && unpaid ? (
@@ -584,7 +586,7 @@ export function OnlineOrderDetailsPage() {
           />}
 
           {!isPickup && <ShippingSection
-            orderId={orderId}
+            order={order}
             fulfillmentStatus={fulfillment}
             snapshot={snapshot}
             canShip={hasPermission("orders.ship")}
@@ -634,11 +636,11 @@ export function OnlineOrderDetailsPage() {
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Collect cash on delivery</DialogTitle>
+            <DialogTitle>{isSteadfastDelivery ? "Record courier COD" : "Collect cash on delivery"}</DialogTitle>
             <DialogDescription>
-              Due: {formatCurrency(order.dueAmount)}. Recording the collection
-              writes a payment ledger row — it does not change the fulfillment
-              state.
+              Due {formatCurrency(order.dueAmount)}. {isSteadfastDelivery
+                ? "Record payment once you’ve received it from the courier."
+                : "Choose how the customer paid."}
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
@@ -669,7 +671,7 @@ export function OnlineOrderDetailsPage() {
             >
               Cancel
             </Button>
-            <Button
+            {!isSteadfastDelivery && <Button
               type="button"
               variant="outline"
               disabled={markPaid.isPending || deliverOrder.isPending}
@@ -684,7 +686,7 @@ export function OnlineOrderDetailsPage() {
               }}
             >
               Record payment only
-            </Button>
+            </Button>}
             <Button
               type="button"
               disabled={markPaid.isPending || deliverOrder.isPending}
@@ -701,7 +703,7 @@ export function OnlineOrderDetailsPage() {
                 );
               }}
             >
-              Collect &amp; mark delivered
+              {isSteadfastDelivery ? "Record payment" : "Collect & mark delivered"}
             </Button>
           </DialogFooter>
         </DialogContent>
