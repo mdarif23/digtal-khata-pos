@@ -28,6 +28,8 @@ import { getOrderTimeline } from "../commerce/orderTimeline.service.js";
 import { getBusinessId } from "../../middleware/business.js";
 import { resolveRequestLocation } from "../../middleware/location.js";
 import { confirmPickup, markPickupReady } from "./pickup.service.js";
+import { bookSteadfastOrder, refreshSteadfastOrder, saveSteadfastCredentials } from "./steadfast.service.js";
+import { steadfastCredentialsSchema } from "./steadfast.client.js";
 import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
 
@@ -494,7 +496,7 @@ export async function ship(req: Request, res: Response) {
       .status(400)
       .json({ success: false, message: "A valid order ID is required." });
   }
-  const parsed = shipSchema.safeParse(req.body ?? {});
+  const parsed = z.union([z.strictObject({ bookedCourier: z.literal(true) }), shipSchema]).safeParse(req.body ?? {});
   if (!parsed.success) {
     return res.status(400).json({
       success: false,
@@ -506,11 +508,44 @@ export async function ship(req: Request, res: Response) {
       getBusinessId(req),
       orderId,
       req.user?.id ?? null,
-      parsed.data,
+      "bookedCourier" in parsed.data ? undefined : parsed.data,
     );
     res.status(200).json({ success: true, data: shipment });
   } catch (err) {
     sendSafeError(res, err, "Unable to record the shipment right now.");
+  }
+}
+
+export async function configureSteadfast(req: Request, res: Response) {
+  try {
+    const input = steadfastCredentialsSchema.safeParse(req.body);
+    if (!input.success) throw new BadRequestError("Enter both Steadfast merchant API keys.");
+    await saveSteadfastCredentials(getBusinessId(req), req.user!.id, input.data);
+    res.json({ success: true, data: { configured: true } });
+  } catch (err) {
+    sendSafeError(res, err, "Unable to save the Steadfast connection.");
+  }
+}
+
+export async function bookSteadfast(req: Request, res: Response) {
+  try {
+    const orderId = parseOrderId(req);
+    if (orderId === null) throw new BadRequestError("A valid order ID is required.");
+    const shipment = await bookSteadfastOrder(getBusinessId(req), orderId, req.user!.id);
+    res.json({ success: true, data: shipment });
+  } catch (err) {
+    sendSafeError(res, err, "Unable to book the Steadfast shipment.");
+  }
+}
+
+export async function refreshSteadfast(req: Request, res: Response) {
+  try {
+    const orderId = parseOrderId(req);
+    if (orderId === null) throw new BadRequestError("A valid order ID is required.");
+    const shipment = await refreshSteadfastOrder(getBusinessId(req), orderId, req.user!.id);
+    res.json({ success: true, data: shipment });
+  } catch (err) {
+    sendSafeError(res, err, "Unable to check Steadfast tracking.");
   }
 }
 

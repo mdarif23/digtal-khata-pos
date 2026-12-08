@@ -162,6 +162,22 @@ export async function shipOrderApi(
   await postAction(orderId, "ship", payload);
 }
 
+export async function saveSteadfastCredentialsApi(credentials: { apiKey: string; secretKey: string }) {
+  await api.put(`/businesses/${requireBusinessId()}/orders/couriers/steadfast`, credentials);
+}
+
+export async function bookSteadfastOrderApi(orderId: number) {
+  await postAction(orderId, "couriers/steadfast/book");
+}
+
+export async function refreshSteadfastOrderApi(orderId: number) {
+  await postAction(orderId, "couriers/steadfast/refresh");
+}
+
+export async function handOffCourierOrderApi(orderId: number) {
+  await postAction(orderId, "ship", { bookedCourier: true });
+}
+
 export async function updateShipmentApi(
   orderId: number,
   payload: ShipmentInput,

@@ -10,6 +10,7 @@ import {
   useUpdateShipment,
 } from "../hooks/useOnlineOrders";
 import type { OrderFulfillmentSnapshot } from "../types/onlineOrders.types";
+import { SteadfastShipmentActions } from "./SteadfastShipmentActions";
 
 const shipSchema = z.object({
   courierName: z.string().min(1, "Courier company is required").max(120),
@@ -36,8 +37,7 @@ interface ShippingSectionProps {
   canShip: boolean;
 }
 
-/** Shipping details (module two §6.6) — manual courier tracking; no courier
- * API is required. */
+/** Shipment details and dispatch actions. */
 export function ShippingSection({
   orderId,
   fulfillmentStatus,
@@ -46,7 +46,8 @@ export function ShippingSection({
 }: ShippingSectionProps) {
   const shipment = snapshot?.shipment ?? null;
   const alreadyShipped = fulfillmentStatus === "shipped" || fulfillmentStatus === "delivered";
-  const canEdit = canShip && (SHIPPABLE_STATES.has(fulfillmentStatus) || alreadyShipped);
+  const canEdit = canShip && (SHIPPABLE_STATES.has(fulfillmentStatus) || alreadyShipped)
+    && (!shipment?.courierProvider || shipment.courierBookingState === "rejected");
 
   const shipOrder = useShipOrder();
   const updateShipment = useUpdateShipment();
@@ -126,6 +127,9 @@ export function ShippingSection({
           </p>
         ) : null}
       </header>
+
+      {snapshot && <SteadfastShipmentActions orderId={orderId} fulfillmentStatus={fulfillmentStatus} shipment={shipment}
+        configured={snapshot.steadfastConfigured ?? false} canShip={canShip} />}
 
       {canEdit ? (
         <form

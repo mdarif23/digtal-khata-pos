@@ -16,6 +16,10 @@ const read = [requireAuth, requireBusinessAccess()] as const;
 const write = [...read, requireFullAccess] as const;
 const orderId = "/api/businesses/:businessId/orders/:orderId";
 
+router.put("/api/businesses/:businessId/orders/couriers/steadfast", ...write, requirePermission("*"), ordersAdminController.configureSteadfast);
+router.post(`${orderId}/couriers/steadfast/book`, ...write, requirePermission("orders.ship"), ordersAdminController.bookSteadfast);
+router.post(`${orderId}/couriers/steadfast/refresh`, ...write, requirePermission("orders.manage_shipping"), ordersAdminController.refreshSteadfast);
+
 router.get(
   "/api/businesses/:businessId/orders",
   ...read,

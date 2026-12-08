@@ -7,6 +7,8 @@ import { customers } from "../../db/schema/customers.js";
 import { locations } from "../../db/schema/locations.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { sales } from "../../db/schema/sales.js";
+import { saleShipments } from "../../db/schema/saleShipments.js";
+import { STEADFAST_TRACKING_PAGE } from "../commerce/steadfast.client.js";
 import { storefronts } from "../../db/schema/storefronts.js";
 import { storefrontDeliveryZones } from "../../db/schema/storefrontDeliveryZones.js";
 import { storefrontPages } from "../../db/schema/storefrontPages.js";
@@ -503,6 +505,10 @@ export async function trackOrder(req: Request, res: Response) {
         locationName: locations.name,
         locationAddress: locations.address,
         locationCity: locations.city,
+        courierProvider: saleShipments.courierProvider,
+        courierBookingState: saleShipments.courierBookingState,
+        courierStatus: saleShipments.courierStatus,
+        courierTrackingNumber: saleShipments.trackingNumber,
         finalTotal: sales.finalTotal,
         createdAt: sales.createdAt,
         customerPhone: customers.phone,
@@ -510,6 +516,7 @@ export async function trackOrder(req: Request, res: Response) {
       .from(sales)
       .innerJoin(customers, eq(customers.id, sales.customerId))
       .leftJoin(locations, and(eq(locations.id, sales.locationId), eq(locations.businessId, sales.businessId)))
+      .leftJoin(saleShipments, and(eq(saleShipments.saleId, sales.id), eq(saleShipments.businessId, sales.businessId)))
       .where(
         and(
           eq(sales.businessId, storefront.businessId),
@@ -533,6 +540,10 @@ export async function trackOrder(req: Request, res: Response) {
         status: row.status,
         paymentStatus: row.paymentStatus,
         fulfillmentStatus: row.fulfillmentStatus,
+        courier: row.courierProvider === "steadfast" && row.courierBookingState === "booked" ? {
+          name: "Steadfast", status: row.courierStatus, trackingNumber: row.courierTrackingNumber,
+          trackingUrl: row.courierTrackingNumber ? STEADFAST_TRACKING_PAGE : null,
+        } : null,
         pickup: row.pickupStorefrontId === null ? null : {
           location: row.locationName, address: row.locationAddress, city: row.locationCity, expiresAt: row.pickupExpiresAt,
           code: row.status === "pending" && row.fulfillmentStatus === "ready_for_pickup" && row.pickupExpiresAt && row.pickupExpiresAt > new Date() ? row.pickupCode : null,

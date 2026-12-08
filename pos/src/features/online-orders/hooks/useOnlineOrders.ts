@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import {
   addPackageApi,
+  bookSteadfastOrderApi,
   assignOrderApi,
   cancelOrderApi,
   confirmOrderApi,
@@ -17,12 +18,15 @@ import {
   getOrderTimelineApi,
   getOrdersSummaryApi,
   getPackagingDefaultsApi,
+  handOffCourierOrderApi,
   listAssignableStaffApi,
   listOrdersApi,
   markOrderPaidApi,
   readyToShipApi,
   readyForPickupApi,
+  refreshSteadfastOrderApi,
   removePackageApi,
+  saveSteadfastCredentialsApi,
   shipOrderApi,
   startProcessingApi,
   unassignOrderApi,
@@ -170,6 +174,23 @@ export function useShipOrder() {
     ({ orderId, payload }: { orderId: number; payload: ShipmentInput }) =>
       shipOrderApi(orderId, payload),
   );
+}
+
+export function useBookSteadfastOrder() {
+  const invalidate = useInvalidateOnlineOrders();
+  return useMutation({ mutationFn: bookSteadfastOrderApi, onSettled: invalidate });
+}
+
+export function useRefreshSteadfastOrder() {
+  return useOrderMutation(refreshSteadfastOrderApi);
+}
+
+export function useHandOffCourierOrder() {
+  return useOrderMutation(handOffCourierOrderApi);
+}
+
+export function useSaveSteadfastCredentials() {
+  return useOrderMutation(saveSteadfastCredentialsApi);
 }
 
 export function useUpdateShipment() {

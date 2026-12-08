@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { salePackages } from "../../db/schema/salePackages.js";
 import { saleShipments } from "../../db/schema/saleShipments.js";
+import { steadfastCourierConfigs } from "../../db/schema/steadfastCourierConfigs.js";
 import { salePayments } from "../../db/schema/salePayments.js";
 import { saleItems } from "../../db/schema/saleItems.js";
 import { sales } from "../../db/schema/sales.js";
@@ -45,7 +46,7 @@ const EDITABLE_STATES = new Set([
   "ready_to_ship",
 ]);
 
-async function getEditableSaleInTx(
+export async function getEditableSaleInTx(
   tx: Tx,
   businessId: number,
   orderId: number,
@@ -64,6 +65,12 @@ async function getEditableSaleInTx(
       customerId: sales.customerId,
       locationId: sales.locationId,
       pickupStorefrontId: sales.pickupStorefrontId,
+      shippingName: sales.shippingName,
+      shippingPhone: sales.shippingPhone,
+      shippingAddress: sales.shippingAddress,
+      shippingCity: sales.shippingCity,
+      shippingArea: sales.shippingArea,
+      deliveryInstructions: sales.deliveryInstructions,
     })
     .from(sales)
     .where(and(eq(sales.id, orderId), eq(sales.businessId, businessId)))
@@ -363,19 +370,7 @@ export interface ShipmentInput {
   referenceUrl?: string | null | undefined;
 }
 
-interface ShipmentRow {
-  id: number;
-  saleId: number;
-  courierName: string | null;
-  courierService: string | null;
-  trackingNumber: string | null;
-  shipmentDate: Date | null;
-  expectedDeliveryDate: Date | null;
-  shippingCost: string | number | null;
-  status: string;
-  notes: string | null;
-  referenceUrl: string | null;
-}
+type ShipmentRow = typeof saleShipments.$inferSelect;
 
 async function upsertShipmentInTx(
   tx: Tx,
@@ -422,25 +417,40 @@ export async function shipOrder(
   businessId: number,
   orderId: number,
   actorUserId: number | null | undefined,
-  data: ShipmentInput,
+  data?: ShipmentInput,
 ): Promise<ShipmentRow> {
-  if (!data.courierName || !data.trackingNumber) {
-    throw new BadRequestError(
-      "Courier company and tracking/consignment number are required to ship.",
-    );
-  }
   return db.transaction(async (tx) => {
     const sale = await getEditableSaleInTx(tx, businessId, orderId);
+    const [existing] = await tx.select().from(saleShipments)
+      .where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.saleId, orderId))).for("update");
+    if (!data && existing?.courierBookingState === "booked" && sale.fulfillmentStatus === "shipped") return existing;
     if (!EDITABLE_STATES.has(sale.fulfillmentStatus)) {
       throw new ConflictError(
         `Cannot ship an order that is ${sale.fulfillmentStatus}.`,
       );
     }
-    const shipment = await upsertShipmentInTx(tx, businessId, orderId, data);
+    let shipment: ShipmentRow;
+    if (!data) {
+      if (!existing || existing.courierBookingState !== "booked") throw new ConflictError("A confirmed courier booking is required for handoff.");
+      if (existing.courierStatus === "cancelled") {
+        throw new ConflictError("Steadfast reports this booking as cancelled. Review it before recording handoff.");
+      }
+      shipment = existing;
+    } else {
+      if (!data.courierName || !data.trackingNumber) throw new BadRequestError("Courier company and tracking/consignment number are required to ship.");
+      if (existing?.courierProvider) {
+        if (existing.courierBookingState !== "rejected") throw new ConflictError("This shipment is managed through its courier booking.");
+        await tx.update(saleShipments).set({ courierProvider: null, courierBookingState: null, courierInvoice: null,
+          courierBookingAt: null, courierCodAmount: null }).where(eq(saleShipments.id, existing.id));
+      }
+      shipment = await upsertShipmentInTx(tx, businessId, orderId, data);
+    }
+    const tracking = shipment.trackingNumber ?? shipment.courierInvoice;
+    const shipmentDate = new Date();
     await tx
       .update(saleShipments)
       .set({
-        shipmentDate: new Date(),
+        shipmentDate,
         status: "in_transit",
         updatedAt: new Date(),
       })
@@ -451,17 +461,17 @@ export async function shipOrder(
       eventType: "courier_assigned",
       actorType: "user",
       actorUserId: actorUserId ?? null,
-      note: `${data.courierName} — ${data.trackingNumber}`,
+      note: `${shipment.courierName} · ${tracking}`,
       metadata: {
-        courierName: data.courierName,
-        trackingNumber: data.trackingNumber,
+        courierName: shipment.courierName,
+        trackingNumber: tracking,
         shippingCost: shipment.shippingCost,
       },
     });
     await applyFulfillmentTransitionInTx(tx, businessId, orderId, "shipped", {
       actorUserId,
     });
-    return { ...shipment, shipmentDate: new Date(), status: "in_transit" };
+    return { ...shipment, shipmentDate, status: "in_transit" };
   });
 }
 
@@ -476,7 +486,7 @@ export async function updateOrderShipment(
       throw new ConflictError("A delivered order's shipment cannot change.");
     }
     const [existing] = await tx
-      .select({ id: saleShipments.id })
+      .select({ id: saleShipments.id, courierProvider: saleShipments.courierProvider })
       .from(saleShipments)
       .where(
         and(
@@ -486,6 +496,7 @@ export async function updateOrderShipment(
       )
       .limit(1);
     if (!existing) throw new NotFoundError("No shipment recorded for this order.");
+    if (existing.courierProvider) throw new ConflictError("Update linked shipments through the courier workflow.");
     return upsertShipmentInTx(tx, businessId, orderId, data);
   });
 }
@@ -606,6 +617,7 @@ export interface OrderFulfillmentSnapshot {
   fulfillmentStatus: string;
   packages: PackageRow[];
   shipment: ShipmentRow | null;
+  steadfastConfigured: boolean;
   items: {
     saleItemId: number;
     variantId: number;
@@ -652,6 +664,8 @@ export async function getOrderFulfillment(
       ),
     )
     .limit(1);
+  const [courierConfig] = await db.select({ businessId: steadfastCourierConfigs.businessId }).from(steadfastCourierConfigs)
+    .where(eq(steadfastCourierConfigs.businessId, businessId));
 
   const items = await db
     .select({
@@ -684,6 +698,7 @@ export async function getOrderFulfillment(
 
   return {
     fulfillmentStatus: sale.fulfillmentStatus,
+    steadfastConfigured: Boolean(courierConfig),
     packages,
     shipment: shipment ?? null,
     items,

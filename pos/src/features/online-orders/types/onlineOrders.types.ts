@@ -201,6 +201,13 @@ export interface OrderShipment {
   status: string;
   notes: string | null;
   referenceUrl: string | null;
+  courierProvider?: "steadfast" | null;
+  courierBookingState?: "booking" | "review" | "booked" | "rejected" | null;
+  courierInvoice?: string | null;
+  courierConsignmentId?: string | null;
+  courierStatus?: string | null;
+  courierCheckedAt?: string | null;
+  courierCodAmount?: number | null;
 }
 
 export interface OrderFulfillmentItem {
@@ -218,6 +225,7 @@ export interface OrderFulfillmentSnapshot {
   fulfillmentStatus: string;
   packages: OrderPackage[];
   shipment: OrderShipment | null;
+  steadfastConfigured?: boolean;
   items: OrderFulfillmentItem[];
 }
 

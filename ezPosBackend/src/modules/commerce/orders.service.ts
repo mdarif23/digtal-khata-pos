@@ -33,6 +33,7 @@ import {
   nextDocumentNumber,
 } from "../../utils/documentSequence.js";
 import { salePayments } from "../../db/schema/salePayments.js";
+import { saleShipments } from "../../db/schema/saleShipments.js";
 import { saleRefunds } from "../../db/schema/saleRefunds.js";
 import { postSaleLedgerEntry } from "../sales/sales.ledger.js";
 import { businessMemberships } from "../../db/schema/businessMemberships.js";
@@ -1324,6 +1325,13 @@ export async function applyFulfillmentTransitionInTx(
     throw new ConflictError(
       `Cannot move fulfillment from ${sale.fulfillmentStatus} to ${next}.`,
     );
+  }
+  if (next === "shipped" || next === "delivered") {
+    const [linked] = await tx.select({ provider: saleShipments.courierProvider, dispatchedAt: saleShipments.shipmentDate })
+      .from(saleShipments).where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.saleId, orderId)));
+    if (linked?.provider && (!linked.dispatchedAt || (next === "delivered" && sale.fulfillmentStatus !== "shipped"))) {
+      throw new ConflictError("Record courier handoff before advancing this shipment.");
+    }
   }
   await tx
     .update(sales)

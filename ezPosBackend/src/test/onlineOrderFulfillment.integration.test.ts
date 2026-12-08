@@ -360,6 +360,104 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     ]);
   });
 
+  it("books Steadfast once, tracks carrier status, and recovers uncertain bookings by invoice", async (t) => {
+    const owner = await createOwnerCtx("Steadfast orders");
+    const outsider = await createOwnerCtx("Other courier merchant");
+    const path = ordersPath(owner.businessId);
+    const variant = await seedVariant(owner.businessId, 12);
+    const credentials = { apiKey: "test-merchant-api", secretKey: "test-merchant-secret" };
+    assert.equal((await api(outsider, "PUT", `${path}/couriers/steadfast`, credentials)).status, 403);
+    const connected = await api(owner, "PUT", `${path}/couriers/steadfast`, credentials);
+    assert.equal(connected.status, 200, JSON.stringify(connected.body));
+    assert.deepEqual(connected.body.data, { configured: true });
+    const stored = (await pg!.query("SELECT credentials_encrypted FROM steadfast_courier_configs WHERE business_id = $1", [owner.businessId])).rows[0]!;
+    assert.ok(stored.credentials_encrypted.cipherText);
+    assert.doesNotMatch(JSON.stringify(stored), /test-merchant-(api|secret)/);
+
+    const makeReady = async (tag: string, paid = false) => {
+      const saleId = await createCodOrder(owner, variant, tag);
+      const order = `${path}/${saleId}`;
+      if (paid) assert.equal((await api(owner, "POST", `${order}/mark-paid`, { method: "cash" })).status, 200);
+      else await confirmOnlineOrder(owner.businessId, saleId);
+      assert.equal((await api(owner, "POST", `${order}/couriers/steadfast/book`)).status, 409);
+      assert.equal((await api(owner, "POST", `${order}/start-processing`)).status, 200);
+      assert.equal((await api(owner, "POST", `${order}/packages`, { packageType: "box" })).status, 201);
+      assert.equal((await api(owner, "POST", `${order}/ready-to-ship`)).status, 200);
+      return { saleId, order, book: `${order}/couriers/steadfast/book`, refresh: `${order}/couriers/steadfast/refresh` };
+    };
+    const realFetch = globalThis.fetch;
+    const invoices: string[] = [];
+    const statusLookups: string[] = [];
+    t.mock.method(globalThis, "fetch", async (input: string | URL | Request, options?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname !== "portal.packzy.com") return realFetch(input, options);
+      const headers = new Headers(options?.headers);
+      assert.equal(headers.get("Api-Key"), credentials.apiKey);
+      assert.equal(headers.get("Secret-Key"), credentials.secretKey);
+      if (url.pathname === "/api/v1/create_order") {
+        assert.equal(options?.method, "POST");
+        const payload = JSON.parse(String(options?.body));
+        assert.match(payload.invoice, /^EZ-\d+-\d+-[a-f\d]{10}$/);
+        assert.equal(payload.recipient_address, "12/A Test Road, Banani, Dhaka");
+        assert.equal(payload.recipient_phone, "01700000001");
+        assert.equal(payload.recipient_name, "COD Buyer");
+        invoices.push(payload.invoice);
+        if (invoices.length === 1) {
+          assert.equal(payload.cod_amount, 400);
+          return Response.json({ status: 200, consignment: { invoice: payload.invoice, consignment_id: 245787, tracking_code: "TRACK123", status: "in_review" } });
+        }
+        assert.equal(payload.cod_amount, 0);
+        throw new Error("The connection dropped after the merchant accepted the parcel.");
+      }
+      statusLookups.push(url.pathname);
+      if (url.pathname === "/api/v1/status_by_cid/245787") return Response.json({ status: 200, delivery_status: "delivered" });
+      assert.equal(url.pathname, `/api/v1/status_by_invoice/${invoices[1]}`);
+      return Response.json({ status: 200, delivery_status: "pending" });
+    });
+
+    const direct = await makeReady("steadfast-direct");
+    const uncertain = await makeReady("steadfast-uncertain", true);
+    const bookings = await Promise.all([api(owner, "POST", direct.book), api(owner, "POST", direct.book)]);
+    assert.ok(bookings.some((result) => result.status === 200));
+    assert.ok(bookings.every((result) => result.status === 200 || result.status === 409));
+    const booked = await api(owner, "POST", direct.book);
+    assert.equal(booked.status, 200);
+    assert.equal(invoices.length, 1);
+    assert.equal(booked.body.data.courierConsignmentId, "245787");
+    assert.equal(booked.body.data.trackingNumber, "TRACK123");
+    assert.equal(booked.body.data.shipmentDate, null);
+    assert.equal((await saleRow(owner.businessId, direct.saleId))!.fulfillment_status, "ready_to_ship");
+    assert.equal((await api(owner, "PATCH", `${direct.order}/shipment`, { trackingNumber: "MANUAL" })).status, 409);
+    assert.equal((await api(owner, "POST", `${direct.order}/deliver`)).status, 409);
+    assert.equal((await api(owner, "POST", `${direct.order}/ship`, { bookedCourier: true })).status, 200);
+    assert.equal((await api(owner, "POST", direct.refresh)).status, 200);
+    assert.equal(statusLookups.length, 0);
+    await pg!.query("UPDATE sale_shipments SET courier_checked_at = now() - interval '2 minutes' WHERE sale_id = $1", [direct.saleId]);
+    const tracking = await api(owner, "POST", direct.refresh);
+    assert.equal(tracking.status, 200);
+    assert.equal(tracking.body.data.courierStatus, "delivered");
+    assert.equal(statusLookups.length, 1);
+    const sale = await saleRow(owner.businessId, direct.saleId);
+    assert.equal(sale!.fulfillment_status, "shipped");
+    assert.equal(sale!.payment_status, "unpaid");
+    assert.equal(Number(sale!.due_amount), 400);
+    const delivery = await api(owner, "POST", `${direct.order}/deliver`, { codCollected: true, codMethod: "cash" });
+    assert.equal(delivery.status, 200);
+    assert.equal((await saleRow(owner.businessId, direct.saleId))!.payment_status, "paid");
+
+    assert.equal((await api(owner, "POST", uncertain.book)).status, 409);
+    assert.equal((await api(owner, "POST", uncertain.book)).status, 409);
+    assert.equal(invoices.length, 2);
+    assert.equal((await api(owner, "POST", `${uncertain.order}/ship`, { courierName: "Other courier", trackingNumber: "TEST" })).status, 409);
+    const recovered = await api(owner, "POST", uncertain.refresh);
+    assert.equal(recovered.status, 200, JSON.stringify(recovered.body));
+    assert.equal(recovered.body.data.courierBookingState, "booked");
+    assert.equal(recovered.body.data.courierInvoice, invoices[1]);
+    assert.equal(recovered.body.data.trackingNumber, null);
+    assert.equal((await api(owner, "POST", uncertain.book)).status, 200);
+    assert.equal(invoices.length, 2);
+  });
+
   it("rejects invalid transitions and ready-to-ship without packages", async () => {
     const owner = await createOwnerCtx("Fulfillment Guard Co");
     const variantId = await seedVariant(owner.businessId, 5);
