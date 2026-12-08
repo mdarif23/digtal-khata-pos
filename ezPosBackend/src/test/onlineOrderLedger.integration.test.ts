@@ -683,7 +683,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
       lineId: heldLine.id, saleId: order.saleId, payoutId, payoutReference: reference, consignment, invoice,
       payoutPostedAt: (await get(payoutId)).completedAt, payablePoisha: 8_000, restoredByReversal: false,
       approvedPoisha: null, method: null, status: "needs_approval", ageDays: 45, outstandingSince: agedPayout!.outstanding_since,
-      assigneeUserId: null, assigneeName: null, nextFollowUpDate: null, followUpCompletedAt: null,
+      assigneeUserId: null, assigneeName: null, nextFollowUpDate: null, followUpCompletedAt: null, followUpCompletedBy: null,
     });
     assert.deepEqual(await refundQueue("?page=2"), { rows: [], page: 2, hasNext: false, count: 1, payablePoisha: 8_000, asOfDate });
     assert.equal((await api(owner, "GET", `${queuePath}?page=0`)).status, 400);
@@ -695,7 +695,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const firstCsv = await queueCsv("status=needs_approval&minAgeDays=45");
     assert.match(firstCsv[0]!, /Outstanding since,Age \(days\),As of date/);
     assert.equal(firstCsv[1], [
-      order.saleId, reference, consignment, invoice, "needs_approval", "80.00", "", "", "No", agedPayout!.outstanding_since, 45, asOfDate, "", "",
+      order.saleId, reference, consignment, invoice, "needs_approval", "80.00", "", "", "No", agedPayout!.outstanding_since, 45, asOfDate, "", "", "", "",
     ].join(","));
     assert.equal((await queueCsv("status=approved&minAgeDays=45")).length, 1);
 
@@ -817,6 +817,8 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(assigned.body.version, 1);
     assert.equal((await changeFollowUp(assignment)).status, 409);
     const staffCtx = { ...otherOwner, businessId: owner.businessId };
+    const completerName = "Refund follow-up staff";
+    await pg!.query("UPDATE users SET full_name = $1 WHERE id = $2", [completerName, staffCtx.userId]);
     const myQueuePath = `${queuePath}/my-follow-ups`;
     const myFollowUpPath = `${myQueuePath}/${replacementLine.id}`;
     const completionPath = `${myFollowUpPath}/complete`;
@@ -900,6 +902,16 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const completedQueue = await myQueue(staffCtx);
     assert.equal(completedQueue.payablePoisha, 8_000);
     assert.equal(completedQueue.rows[0].followUpCompletedAt, completed.completedAt);
+    assert.equal((await api(staffCtx, "GET", `${myQueuePath}?followUp=completed`)).status, 403);
+    const awaitingPayment = await refundQueue("?followUp=completed&status=needs_approval");
+    assert.equal(awaitingPayment.count, 1);
+    assert.equal(awaitingPayment.payablePoisha, 8_000);
+    assert.equal(awaitingPayment.rows[0].lineId, replacementLine.id);
+    assert.equal(awaitingPayment.rows[0].followUpCompletedBy, completerName);
+    assert.equal(awaitingPayment.rows[0].followUpCompletedAt, completed.completedAt);
+    const completedCsv = await queueCsv("followUp=completed");
+    assert.equal(completedCsv.length, 2);
+    assert.ok(completedCsv[1]!.endsWith(`,${completerName},${completed.completedAt}`));
     assert.equal((await myQueue(staffCtx, "?followUp=due_today")).count, 0);
     assert.equal((await myQueue(staffCtx, "?followUp=overdue")).count, 0);
     await runSteadfastRefundReminderSweep(futureSweep);
@@ -916,6 +928,8 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const nextFollowUp = await staffFollowUp({ version: completed.version, nextFollowUpDate: asOfDate });
     assert.equal(nextFollowUp.status, 200, JSON.stringify(nextFollowUp.body));
     assert.equal(nextFollowUp.body.completedAt, null);
+    assert.equal((await refundQueue("?followUp=completed")).count, 0);
+    assert.equal((await refundQueue()).rows[0].followUpCompletedBy, null);
     assert.equal((await myQueue(staffCtx, "?followUp=due_today")).count, 1);
     const reopenedReminders = await refundReminders(staffCtx);
     assert.equal(reopenedReminders.length, 1);
@@ -1101,13 +1115,21 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(overdueQueue.payablePoisha, 1_234);
     assert.equal(overdueQueue.rows[0].nextFollowUpDate, overdueDate);
     assert.equal((await myQueue(owner, "?followUp=due_today")).count, 0);
-    const cleared = await changeFollowUp({ version: movedToOverdue.body.version, assigneeUserId: null, nextFollowUpDate: null });
+    const completedAgain = await api(owner, "POST", completionPath, { version: movedToOverdue.body.version });
+    assert.equal(completedAgain.status, 200, JSON.stringify(completedAgain.body));
+    const cleared = await changeFollowUp({ version: completedAgain.body.version, assigneeUserId: null, nextFollowUpDate: null });
     assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
     assert.equal(cleared.body.assigneeUserId, null);
     assert.equal(cleared.body.nextFollowUpDate, null);
     assert.equal(cleared.body.notes.length, 4);
     assert.equal((await myQueue(owner)).count, 0);
     assert.equal((await refundReminders(owner)).length, 0);
+    const stillPayable = await refundQueue("?followUp=completed");
+    assert.equal(stillPayable.payablePoisha, 1_234);
+    assert.equal(stillPayable.rows[0].assigneeUserId, null);
+    assert.equal(stillPayable.rows[0].followUpCompletedBy, movedToOverdue.body.assigneeName);
+    assert.notEqual(stillPayable.rows[0].followUpCompletedBy, completerName);
+    assert.equal(stillPayable.rows[0].followUpCompletedAt, completedAgain.body.completedAt);
     assert.equal(restoredQueue.rows[0].ageDays, 0);
     assert.equal(restoredQueue.rows[0].outstandingSince, restoredQueue.asOfDate);
     assert.equal((await refundQueue("?minAgeDays=30")).count, 0);
@@ -1124,11 +1146,13 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const partialReplacementAttempt = partialReplacement.body.lines[0].codRefund;
     assert.equal(partialReplacementAttempt.amountPoisha, 1_234);
     assert.equal((await refundQueue()).rows[0].approvedPoisha, 1_234);
+    assert.equal((await refundQueue("?followUp=completed&status=approved")).count, 1);
     const replacementBankTransfer = { refundId: partialReplacementAttempt.id, method: "bank" };
     assert.equal((await refund("claim", replacementBankTransfer)).status, 200);
     assert.equal((await refund("post", { ...replacementBankTransfer, bankReference: "replacement-portion-9041" })).status, 200);
     assert.equal(await payableBalance(), 0);
     assert.equal((await refundQueue()).count, 0);
+    assert.equal((await refundQueue("?followUp=completed")).count, 0);
     assert.equal((await action(replacementId, "reversal/approval", reverseApproval)).status, 409);
 
     const secondConsignment = "9042";

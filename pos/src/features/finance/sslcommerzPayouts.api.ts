@@ -16,7 +16,7 @@ export function steadfastCodRefundLink(payoutId: number, lineId: number) {
 }
 
 export type CodRefundQueueStatus = "needs_approval" | "approved" | "in_progress" | "payout_reversal_approved";
-export type CodRefundFollowUpWindow = "due_today" | "overdue";
+export type CodRefundFollowUpWindow = "due_today" | "overdue" | "completed";
 export type CodRefundQueueFilters = { status?: CodRefundQueueStatus; minAgeDays?: number; followUp?: CodRefundFollowUpWindow };
 type CodRefundQueueRow = {
   lineId: number; saleId: number; payoutId: number; payoutReference: string;
@@ -24,6 +24,7 @@ type CodRefundQueueRow = {
   payablePoisha: number; restoredByReversal: boolean; approvedPoisha: number | null; method: CodRefundMethod | null;
   status: CodRefundQueueStatus; outstandingSince: string; ageDays: number;
   assigneeUserId: number | null; assigneeName: string | null; nextFollowUpDate: string | null; followUpCompletedAt: string | null;
+  followUpCompletedBy: string | null;
 };
 
 export type CodRefundFollowUp = {

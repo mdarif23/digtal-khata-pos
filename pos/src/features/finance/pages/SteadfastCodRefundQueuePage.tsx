@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { usePermissions } from "@/hooks/usePermissions";
-import { formatCurrency, formatDate, formatNumber } from "@/lib/format";
+import { formatCurrency, formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import { SteadfastRefundFollowUp } from "../components/SteadfastRefundFollowUp";
 import {
   exportSteadfastCodRefundQueue, listSteadfastCodRefundQueue, steadfastCodRefundLink, steadfastCodRefundQueueKey,
@@ -39,9 +39,9 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
   const filters: CodRefundQueueFilters = {
     ...(status === "all" ? {} : { status }),
     ...(minAge === "0" ? {} : { minAgeDays: Number(minAge) }),
-    ...(mine && followUp !== "all" ? { followUp } : {}),
+    ...(followUp !== "all" ? { followUp } : {}),
   };
-  const isFiltered = status !== "all" || minAge !== "0" || (mine && followUp !== "all");
+  const isFiltered = status !== "all" || minAge !== "0" || followUp !== "all";
   const queue = useQuery({
     queryKey: [...steadfastCodRefundQueueKey, businessId, userId, mine, page, filters],
     queryFn: () => listSteadfastCodRefundQueue(page, filters, mine),
@@ -67,15 +67,16 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
           aria-current={mine ? "page" : undefined}>My Follow-ups</Button>
       </nav>}
       <div className="flex flex-wrap items-end gap-3">
-        {mine && <Select value={followUp} onValueChange={(value) => {
+        {(mine || canManage) && <Select value={followUp} onValueChange={(value) => {
           setFollowUp((value ?? "all") as CodRefundFollowUpWindow | "all");
           setPage(1);
         }}>
-          <SelectTrigger aria-label="Follow-up date" className="min-w-40"><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label="Follow-up filter" className="min-w-40"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All assigned</SelectItem>
-            <SelectItem value="due_today">Due today</SelectItem>
-            <SelectItem value="overdue">Overdue</SelectItem>
+            <SelectItem value="all">{mine ? "All assigned" : "All follow-ups"}</SelectItem>
+            {mine && <SelectItem value="due_today">Due today</SelectItem>}
+            {mine && <SelectItem value="overdue">Overdue</SelectItem>}
+            {canManage && <SelectItem value="completed">Completed, awaiting payment</SelectItem>}
           </SelectContent>
         </Select>}
         <Select value={status} onValueChange={(value) => {
@@ -109,6 +110,7 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
               <dd className="text-lg font-semibold tabular-nums">{formatNumber(queue.data.count)}</dd></div>
           </dl>
           {!queue.data.rows.length ? <EmptyState title={queue.data.count > 0 ? "No refunds on this page"
+            : followUp === "completed" ? "No completed follow-ups match these filters"
             : isFiltered ? "No refunds match these filters" : mine ? "No outstanding refunds assigned to you" : "No outstanding Steadfast COD refunds"} /> : (
             <div className="rounded-lg border bg-card">
               <Table>
@@ -146,7 +148,9 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
                       {row.nextFollowUpDate ? <p className={row.nextFollowUpDate < queue.data.asOfDate ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
                         {row.nextFollowUpDate < queue.data.asOfDate ? "Overdue · " : row.nextFollowUpDate === queue.data.asOfDate ? "Due today · " : ""}
                         {formatDate(`${row.nextFollowUpDate}T00:00:00`)}
-                      </p> : row.followUpCompletedAt ? <p className="text-xs text-muted-foreground">Follow-up complete</p>
+                      </p> : row.followUpCompletedAt ? <p className="text-xs text-muted-foreground">
+                        Completed by {row.followUpCompletedBy ?? "unknown staff"} · {formatDateTime(row.followUpCompletedAt)}
+                      </p>
                         : mine && <p className="text-xs text-muted-foreground">No date scheduled</p>}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">

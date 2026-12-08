@@ -177,8 +177,8 @@ async function sendCodRefundQueue(req: Request, res: Response, assigneeUserId?: 
     }).safeParse(req.query);
     if (!parsed.success) throw new BadRequestError("Choose valid refund queue filters.");
     const { format, ...filters } = parsed.data;
-    if (format === "csv" && !callerHasPermission(req, "finance.reconcile.manage")) {
-      throw new ForbiddenError("Finance access is required to export refunds.");
+    if ((format === "csv" || filters.followUp === "completed") && !callerHasPermission(req, "finance.reconcile.manage")) {
+      throw new ForbiddenError(format === "csv" ? "Finance access is required to export refunds." : "Finance access is required for the completed follow-ups filter.");
     }
     const page = format === "csv" ? null : positiveInt(req.query.page ?? "1", 10_000);
     const queue = await listSteadfastCodRefundQueue(getBusinessId(req), page, filters, assigneeUserId);
@@ -187,12 +187,13 @@ async function sendCodRefundQueue(req: Request, res: Response, assigneeUserId?: 
 
     const rows = [
       ["Sale ID", "Payout reference", "Consignment", "Merchant invoice", "Status", "Payable (BDT)", "Approved (BDT)",
-        "Refund method", "Restored by reversal", "Outstanding since", "Age (days)", "As of date", "Assigned to", "Next follow-up"],
+        "Refund method", "Restored by reversal", "Outstanding since", "Age (days)", "As of date", "Assigned to", "Next follow-up",
+        "Follow-up completed by", "Follow-up completed at"],
       ...queue.rows.map((row) => [
         row.saleId, row.payoutReference, row.consignment, row.invoice, row.status,
         poishaToMoneyString(row.payablePoisha), row.approvedPoisha === null ? null : poishaToMoneyString(row.approvedPoisha),
         row.method, row.restoredByReversal ? "Yes" : "No", row.outstandingSince, row.ageDays, queue.asOfDate,
-        row.assigneeName, row.nextFollowUpDate,
+        row.assigneeName, row.nextFollowUpDate, row.followUpCompletedBy, row.followUpCompletedAt?.toISOString(),
       ]),
     ];
     res.setHeader("Content-Type", "text/csv; charset=utf-8");

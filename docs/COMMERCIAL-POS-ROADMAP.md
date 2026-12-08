@@ -149,6 +149,8 @@ Open **My Follow-ups** from the refund queue or the notification bell to see out
 
 Apply migration `0130_steadfast_cod_refund_follow_up_completion`. In **My Follow-ups**, staff can select **Mark follow-up complete** after finishing the assigned work. The action saves any note, records the completion in the Finance audit trail, clears the scheduled date and reminder, and removes the follow-up from **Due today** and **Overdue**. The refund stays payable until Finance posts payment. **All assigned** shows the completed follow-up alongside its outstanding amount. Setting a new follow-up date reopens the follow-up and restarts reminder scheduling.
 
+In the Finance refund queue, select **Completed, awaiting payment** to find completed follow-ups with a positive payable balance. The queue shows who completed each follow-up from the audit trail and sorts by the oldest completion first. **Open refund** uses the existing approval, claim, and posting workflow. The CSV includes the completion details, and refunds leave the view after Finance posts the full outstanding payment.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |

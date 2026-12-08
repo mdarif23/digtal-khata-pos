@@ -1,6 +1,7 @@
-import { and, asc, eq, gt, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "../../db/schema/index.js";
+import { auditLog } from "../../db/schema/auditLog.js";
 import { journalEntries } from "../../db/schema/journalEntries.js";
 import {
   sslcommerzPayouts as payouts, sslcommerzSettlementLines as lines,
@@ -13,7 +14,7 @@ import { businessLocalDate } from "../../utils/money.js";
 
 const PAGE_SIZE = 25;
 export const codRefundQueueStatuses = ["needs_approval", "approved", "in_progress", "payout_reversal_approved"] as const;
-export const codRefundFollowUpWindows = ["due_today", "overdue"] as const;
+export const codRefundFollowUpWindows = ["due_today", "overdue", "completed"] as const;
 type QueueStatus = (typeof codRefundQueueStatuses)[number];
 type QueueFilters = {
   status?: QueueStatus | undefined; minAgeDays?: number | undefined;
@@ -54,6 +55,14 @@ export async function listSteadfastCodRefundQueue(businessId: number, page: numb
       ) dated_origins
       where coalesce(newer_amount, 0) < (${payable})
     )`.as("outstanding_since");
+    const completer = alias(users, "follow_up_completer");
+    const latestCompletionActor = tx.select({ name: completer.fullName })
+      .from(auditLog).leftJoin(completer, eq(completer.id, auditLog.actorUserId))
+      .where(and(
+        isNotNull(followUps.completedAt), eq(auditLog.businessId, lines.businessId),
+        eq(auditLog.entityType, "steadfast_cod_refund"), eq(auditLog.entityId, lines.id),
+        eq(auditLog.action, "finance.steadfast_cod_refund_follow_up_completed"),
+      )).orderBy(desc(auditLog.id)).limit(1);
     const outstanding = tx.$with("outstanding_cod_refunds").as(
       tx.select({
         lineId: sql<number>`${lines.id}`.as("line_id"), saleId: lines.saleId,
@@ -66,6 +75,7 @@ export async function listSteadfastCodRefundQueue(businessId: number, page: numb
         approvedPoisha: refunds.amountPoisha, method: refunds.method,
         assigneeUserId: followUps.assigneeUserId, assigneeName: users.fullName, nextFollowUpDate: followUps.nextFollowUpDate,
         followUpCompletedAt: sql`${followUps.completedAt}`.mapWith(followUps.completedAt).as("follow_up_completed_at"),
+        followUpCompletedBy: sql<string | null>`(${latestCompletionActor})`.as("follow_up_completed_by"),
         status: sql<QueueStatus>`case
           when ${reversals.approvedAt} is not null then 'payout_reversal_approved'
           when ${refunds.claimedBy} is not null then 'in_progress'
@@ -88,7 +98,8 @@ export async function listSteadfastCodRefundQueue(businessId: number, page: numb
     const minAgeDays = filters.minAgeDays ?? 0;
     const ageDays = sql<number>`greatest(0, ${asOfDate}::date - ${outstanding.outstandingSince}::date)`;
     const followUpFilter = filters.followUp === "due_today" ? eq(outstanding.nextFollowUpDate, asOfDate)
-      : filters.followUp === "overdue" ? lt(outstanding.nextFollowUpDate, asOfDate) : undefined;
+      : filters.followUp === "overdue" ? lt(outstanding.nextFollowUpDate, asOfDate)
+      : filters.followUp === "completed" ? isNotNull(outstanding.followUpCompletedAt) : undefined;
     const where = and(
       filters.status ? eq(outstanding.status, filters.status) : undefined,
       minAgeDays > 0 ? gte(ageDays, minAgeDays) : undefined,
@@ -100,7 +111,8 @@ export async function listSteadfastCodRefundQueue(businessId: number, page: numb
     }).from(outstanding).where(where);
     const query = tx.with(refundTotals, outstanding).select().from(outstanding).where(where)
       .orderBy(
-        ...(assigneeUserId === undefined ? [] : [asc(outstanding.nextFollowUpDate)]),
+        ...(filters.followUp === "completed" ? [asc(outstanding.followUpCompletedAt)]
+          : assigneeUserId === undefined ? [] : [asc(outstanding.nextFollowUpDate)]),
         asc(outstanding.outstandingSince), asc(outstanding.lineId),
       );
     const rows = page === null ? await query : await query.limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE);
