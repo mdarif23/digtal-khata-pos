@@ -9,6 +9,7 @@
  * this.
  */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { buildApp } from "../app.js";
@@ -581,6 +582,107 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal((await action(corrected, "post", { deposits: [] })).status, 200);
     assert.equal((await postReversal(zero)).status, 200);
     assert.equal((await pg!.query("SELECT 1 FROM sale_payments WHERE sale_id = $1", [zeroOrder.id])).rowCount, 1);
+  });
+
+  it("holds unexpected returned COD and posts and reverses return fees independently", async () => {
+    const returnedVariant = await seedVariant(owner.businessId, 2);
+    const order = await createOnlineOrder({
+      businessId: owner.businessId, channel: "custom_storefront", integrationId: null, locationId: null,
+      customer: { name: "Returned COD customer" }, lines: [{ variantId: returnedVariant, quantity: 1 }],
+      idempotencyKey: randomUUID(), paymentMethod: "cod",
+    });
+    await confirmOnlineOrder(owner.businessId, order.saleId, { paymentMode: "cod" });
+    const invoice = `RETURNED-${order.saleId}`;
+    const consignment = "9041";
+    await pg!.query(`INSERT INTO sale_shipments
+      (business_id, sale_id, courier_name, shipment_date, status, courier_provider, courier_booking_state,
+       courier_invoice, courier_consignment_id, courier_cod_amount, courier_status, courier_return_status)
+      VALUES ($1, $2, 'Steadfast', now(), 'failed', 'steadfast', 'booked', $3, $4, 100, 'cancelled', 'cancelled_return_received')`,
+      [owner.businessId, order.saleId, invoice, consignment]);
+    await pg!.query("UPDATE sales SET fulfillment_status = 'shipped' WHERE id = $1", [order.saleId]);
+
+    const path = "/api/finance/steadfast-payouts";
+    const importCsv = (kind: string, csv: string) => api(owner, "POST", `${path}/imports`, { kind, filename: `${kind}.csv`, csv });
+    const statementHeader = "payout_reference,consignment_id,merchant_invoice,cod_bdt,fee_bdt,currency";
+    const depositHeader = "payout_reference,deposit_reference,amount_bdt,deposit_date,currency";
+    const get = async (id: number) => (await api(owner, "GET", `${path}/${id}`)).body;
+    const idFor = async (reference: string) => (await api(owner, "GET", path)).body.rows
+      .find((row: { reference: string }) => row.reference === reference).id as number;
+    const action = (id: number, op: string, body?: unknown) => api(owner, "POST", `${path}/${id}/${op}`, body);
+    const reference = `UNEXPECTED-${order.saleId}`;
+    assert.equal((await importCsv("settlement", `${statementHeader}\n${reference},${consignment},${invoice},80,5,BDT`)).status, 201);
+    const payoutId = await idFor(reference);
+    assert.equal((await get(payoutId)).lines[0].matchStatus, "order_not_delivered");
+    assert.equal((await action(payoutId, "approval", { approved: true })).status, 409);
+
+    const { rows: [item] } = await pg!.query("SELECT id FROM sale_items WHERE sale_id = $1", [order.saleId]);
+    const inspected = await api(owner, "POST", `/api/businesses/${owner.businessId}/orders/${order.saleId}/couriers/steadfast/return`, {
+      requestKey: randomUUID(), reason: "other", disposition: "restock",
+      quantities: [{ saleItemId: item!.id, quantity: 1 }],
+    });
+    assert.equal(inspected.status, 201, JSON.stringify(inspected.body));
+    assert.equal(inspected.body.data.receivableReduction, 100);
+    assert.equal((await action(payoutId, "rematch")).status, 200);
+    assert.equal((await get(payoutId)).lines[0].unexpectedCod, true);
+    const { rows: [date] } = await pg!.query(
+      "SELECT entry_date::text FROM journal_entries WHERE business_id = $1 AND source_type = 'sale_refund' AND source_id = $2",
+      [owner.businessId, inspected.body.data.refundId],
+    );
+    const bankAccountId = (await api(owner, "GET", `${path}/posting-accounts`)).body[0].id;
+    const approveAndPost = async (id: number, ref: string, net: number) => {
+      const deposit = `${depositHeader}\n${ref},BANK-${ref},${net},${date!.entry_date},BDT`;
+      assert.equal((await importCsv("deposit", deposit)).status, 201);
+      const depositId = (await get(id)).deposits[0].id;
+      const post = () => action(id, "post", { deposits: [{ depositId, bankAccountId }] });
+      assert.equal((await post()).status, 409);
+      assert.equal((await action(id, "approval", { approved: true })).status, 200);
+      const results = await Promise.all([post(), post()]);
+      for (const result of results) assert.equal(result.status, 200, JSON.stringify(result.body));
+      assert.equal(results[0]!.body.journal.id, results[1]!.body.journal.id);
+    };
+    await approveAndPost(payoutId, reference, 75);
+    const posted = await entryLines("steadfast_payout", payoutId);
+    assert.deepEqual(posted.find(({ code }) => code === "2086-SFC"), { code: "2086-SFC", credit: 80, debit: 0 });
+    assert.ok(!posted.some(({ code }) => code === "1040"));
+    const unchanged = await pg!.query(`SELECT status, due_amount, fulfillment_status,
+      (SELECT count(*)::int FROM sale_payments WHERE sale_id = s.id) AS payments
+      FROM sales s WHERE id = $1`, [order.saleId]);
+    assert.deepEqual(unchanged.rows[0], { status: "refunded", due_amount: "0.00", fulfillment_status: "returned", payments: 0 });
+    assert.equal((await importCsv("settlement", `${statementHeader}\nDUP-${reference},${consignment},${invoice},80,5,BDT`)).status, 201);
+    assert.equal((await get(await idFor(`DUP-${reference}`))).lines[0].matchStatus, "duplicate");
+
+    const returnReference = `RETURN-FEE-${order.saleId}`;
+    const nativeCsv = `Payment ID,Consignment ID,Invoice,Gross COD,Total fees,Return charge,Net COD\n${returnReference},${consignment},${invoice},0,12,12,-12`;
+    const params = new URLSearchParams({ filename: "return-fee.csv", headerRow: "1", lastRow: "2", mapping: JSON.stringify({
+      payout: "Payment ID", consignment: "Consignment ID", invoice: "Invoice", gross: "Gross COD",
+      fee: "Total fees", returnFee: "Return charge", net: "Net COD",
+    }) });
+    const imported = await fetch(`${baseUrl}${path}/native-settlement?${params}`, { method: "POST", body: nativeCsv,
+      headers: { "Content-Type": "application/octet-stream", Authorization: `Bearer ${owner.token}`, "X-Business-Id": String(owner.businessId) } });
+    assert.equal(imported.status, 201, await imported.text());
+    const feePayoutId = await idFor(returnReference);
+    const [returnFee] = (await get(feePayoutId)).lines;
+    assert.equal(returnFee.kind, "return_fee");
+    assert.equal(returnFee.matchStatus, "matched");
+    assert.equal(returnFee.feePoisha, 1200);
+    await approveAndPost(feePayoutId, returnReference, -12);
+    assert.deepEqual((await entryLines("steadfast_payout", feePayoutId)).find(({ code }) => code === "5060"),
+      { code: "5060", debit: 12, credit: 0 });
+    const costs = async () => (await pg!.query(
+      "SELECT shipping_cost, return_shipping_cost FROM sale_shipments WHERE sale_id = $1", [order.saleId],
+    )).rows[0];
+    assert.deepEqual(await costs(), { shipping_cost: "5.00", return_shipping_cost: "12.00" });
+
+    for (const [id, expectedCosts] of [
+      [payoutId, { shipping_cost: "0.00", return_shipping_cost: "12.00" }],
+      [feePayoutId, { shipping_cost: "0.00", return_shipping_cost: "0.00" }],
+    ] as const) {
+      assert.equal((await action(id, "reversal/approval", { approved: true, reason: "Reverse test statement", entryDate: date!.entry_date })).status, 200);
+      assert.equal((await action(id, "reversal/post")).status, 200);
+      assert.deepEqual(await costs(), expectedCosts);
+    }
+    assert.equal((await get(payoutId)).journal.status, "reversed");
+    assert.equal((await get(feePayoutId)).journal.status, "reversed");
   });
 
   it("settles COD at delivery into cash net of the gateway fee (fee → 5080)", async () => {

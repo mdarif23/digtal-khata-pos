@@ -17,6 +17,7 @@ import { ConflictError, NotFoundError } from "../../utils/handleError.js";
 import { toPoisha } from "../../utils/money.js";
 import { recordOrderEventInTx } from "../commerce/orderTimeline.service.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
+import { steadfastMatchKey } from "./steadfastPayouts.js";
 
 type Payout = typeof payouts.$inferSelect;
 type Approval = { reason: string; entryDate: string };
@@ -76,7 +77,7 @@ async function prepareReversal(tx: Tx, payout: Payout, entryDate: string) {
     id: sales.id, status: sales.status, paymentStatus: sales.paymentStatus, due: sales.dueAmount,
     finalTotal: sales.finalTotal, shipmentId: saleShipments.id,
     provider: saleShipments.courierProvider, invoice: saleShipments.courierInvoice,
-    consignment: saleShipments.courierConsignmentId, shippingCost: saleShipments.shippingCost,
+    consignment: saleShipments.courierConsignmentId, shippingCost: saleShipments.shippingCost, returnShippingCost: saleShipments.returnShippingCost,
   }).from(sales).innerJoin(saleShipments, and(eq(saleShipments.saleId, sales.id), eq(saleShipments.businessId, sales.businessId)))
     .where(and(eq(sales.businessId, businessId), inArray(sales.id, saleIds)))
     .orderBy(asc(sales.id)).for("update", { of: [sales, saleShipments] });
@@ -89,15 +90,36 @@ async function prepareReversal(tx: Tx, payout: Payout, entryDate: string) {
       orderLines.flatMap((line) => line.kind === "payment" && line.saleId !== null ? [line.saleId] : []))));
   const refundedSales = new Set(refunds.map(({ saleId }) => saleId));
 
-  const orderEffects = orderLines.map((line) => {
-    const order = line.saleId === null ? undefined : orderById.get(line.saleId);
-    if (!order || line.matchKey !== `steadfast:${order.id}` || order.provider !== "steadfast"
-      || order.invoice !== line.relatedReference || order.consignment !== line.reference
-      || toPoisha(Number(order.shippingCost ?? 0)) !== line.feePoisha) {
+  type OrderEffect = {
+    order: Omit<(typeof orders)[number], "returnShippingCost">;
+    lineId: number;
+    shippingCostPoisha: number;
+    restoredDuePoisha: number;
+    manualPaymentIds: number[];
+    payment: typeof salePayments.$inferSelect | null;
+    remainingPaidPoisha: number;
+    returnShippingCostPoisha?: number;
+    unexpectedCodPoisha?: number;
+  };
+  const orderEffects = orderLines.map<OrderEffect>((line) => {
+    const matchedOrder = line.saleId === null ? undefined : orderById.get(line.saleId);
+    const returnFee = line.kind === "return_fee";
+    if (!matchedOrder || line.matchKey !== steadfastMatchKey(matchedOrder.id, line.kind) || matchedOrder.provider !== "steadfast"
+      || matchedOrder.invoice !== line.relatedReference || matchedOrder.consignment !== line.reference
+      || toPoisha(returnFee ? matchedOrder.returnShippingCost : Number(matchedOrder.shippingCost ?? 0)) !== line.feePoisha) {
       throw new ConflictError(`The shipment for consignment ${line.reference} changed after posting.`);
     }
-    const shippingCostPoisha = line.steadfastShippingCostBeforePoisha ?? 0;
-    if (line.kind === "fee") return { order, lineId: line.id, shippingCostPoisha, restoredDuePoisha: 0, manualPaymentIds: [], payment: null, remainingPaidPoisha: 0 };
+    // Preserve the pre-existing reversal evidence shape for ordinary COD and courier fees.
+    const { returnShippingCost: _returnShippingCost, ...order } = matchedOrder;
+    const costBefore = line.steadfastShippingCostBeforePoisha ?? 0;
+    const shippingCostPoisha = returnFee ? toPoisha(Number(order.shippingCost ?? 0)) : costBefore;
+    if (line.kind === "fee" || returnFee || line.steadfastUnexpectedCod) {
+      return {
+        order, lineId: line.id, shippingCostPoisha, restoredDuePoisha: 0, manualPaymentIds: [], payment: null, remainingPaidPoisha: 0,
+        ...(returnFee && { returnShippingCostPoisha: costBefore }),
+        ...(line.steadfastUnexpectedCod && { unexpectedCodPoisha: line.grossPoisha }),
+      };
+    }
     const orderPayments = paymentsBySale.get(order.id) ?? [];
     const manual = line.steadfastManualCollections ?? [];
     const manualPaymentIds = manual.map(({ paymentId }) => paymentId);
@@ -175,16 +197,23 @@ export async function postSteadfastReversal(businessId: number, payoutId: number
       )).returning();
       if (result.archivedPayments.length !== generatedIds.length) throw new ConflictError("A remittance payment could not be archived.");
     }
-    for (const { order, lineId, restoredDuePoisha, manualPaymentIds, remainingPaidPoisha, shippingCostPoisha, payment } of orderEffects) {
+    for (const { order, lineId, restoredDuePoisha, manualPaymentIds, remainingPaidPoisha, shippingCostPoisha,
+      returnShippingCostPoisha, unexpectedCodPoisha, payment } of orderEffects) {
       if (payment) await tx.update(sales).set({
         dueAmount: restoredDuePoisha / 100, paymentStatus: remainingPaidPoisha > 0 ? "partial" : "unpaid",
       }).where(and(eq(sales.businessId, businessId), eq(sales.id, order.id)));
       if (manualPaymentIds.length) await tx.update(salePayments).set({ steadfastReconciledLineId: null })
         .where(and(eq(salePayments.businessId, businessId), eq(salePayments.steadfastReconciledLineId, lineId),
           inArray(salePayments.id, manualPaymentIds)));
-      await tx.update(saleShipments).set({ shippingCost: shippingCostPoisha / 100, updatedAt: new Date() })
+      await tx.update(saleShipments).set({
+        ...(returnShippingCostPoisha !== undefined
+          ? { returnShippingCost: returnShippingCostPoisha / 100 } : { shippingCost: shippingCostPoisha / 100 }),
+        updatedAt: new Date(),
+      })
         .where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.id, order.shipmentId)));
-      const effect = { saleId: order.id, restoredDuePoisha, manualPaymentIds, shippingCostPoisha };
+      const effect = { saleId: order.id, restoredDuePoisha, manualPaymentIds, shippingCostPoisha,
+        ...(returnShippingCostPoisha !== undefined && { returnShippingCostPoisha }),
+        ...(unexpectedCodPoisha !== undefined && { unexpectedCodPoisha }) };
       result.restoredOrders.push(effect);
       await recordOrderEventInTx(tx, {
         businessId, saleId: order.id, actorUserId, eventType: "courier_remittance_reversed",

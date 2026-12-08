@@ -3,7 +3,10 @@ import { journalEntries, journalEntryLines } from "../../db/schema/journalEntrie
 import { salePayments } from "../../db/schema/salePayments.js";
 import { sales } from "../../db/schema/sales.js";
 import { saleShipments } from "../../db/schema/saleShipments.js";
-import { sslcommerzSettlementLines as settlementLines, STEADFAST_SETTLEMENT_PAYABLE_ACCOUNT, type SettlementMatch } from "../../db/schema/sslcommerzPayouts.js";
+import {
+  sslcommerzSettlementLines as settlementLines, STEADFAST_CUSTOMER_REFUNDS_PAYABLE_ACCOUNT,
+  STEADFAST_SETTLEMENT_PAYABLE_ACCOUNT, type SettlementMatch,
+} from "../../db/schema/sslcommerzPayouts.js";
 import { type Tx } from "../../services/audit.js";
 import { requireAccountByCode, STEADFAST_CLEARING_CODE, type JournalLineInput } from "../../services/ledger.js";
 import { sha256OfJson } from "../../utils/canonicalJson.js";
@@ -11,11 +14,13 @@ import { ConflictError } from "../../utils/handleError.js";
 import { toPoisha } from "../../utils/money.js";
 import { recordOrderEventInTx } from "../commerce/orderTimeline.service.js";
 import { emitWebhookEventInTx } from "../webhooks/webhookDelivery.service.js";
+import { steadfastReturnStatus } from "../commerce/steadfast.client.js";
 import { buildManualCodCredits, readManualCodEvidence, type ManualCodEvidence } from "./steadfastManualCod.js";
 import { matchPayoutBalanceOffsets } from "./payoutBalanceOffsets.js";
 
 type Line = typeof settlementLines.$inferSelect;
-const matchKey = (saleId: number) => `steadfast:${saleId}`;
+export const steadfastMatchKey = (saleId: number, kind: Line["kind"]) =>
+  kind === "return_fee" ? `steadfast:return-fee:${saleId}` : `steadfast:${saleId}`;
 
 async function readOrders(tx: Tx, businessId: number, lines: Line[]) {
   const invoices = lines.flatMap(({ kind, relatedReference }) => kind !== "balance_offset" && relatedReference ? [relatedReference] : []);
@@ -27,6 +32,10 @@ async function readOrders(tx: Tx, businessId: number, lines: Line[]) {
     courierStatus: saleShipments.courierStatus, returnStatus: saleShipments.courierReturnStatus,
     shipmentDate: saleShipments.shipmentDate,
     shippingCost: saleShipments.shippingCost,
+    returnShippingCost: saleShipments.returnShippingCost,
+    remitted: sql<boolean>`exists (select 1 from ${salePayments}
+      where ${salePayments.businessId} = ${sales.businessId} and ${salePayments.saleId} = ${sales.id}
+      and ${salePayments.paymentMethod} = 'steadfast')`,
   }).from(sales).innerJoin(saleShipments, and(eq(saleShipments.saleId, sales.id), eq(saleShipments.businessId, sales.businessId)))
     .where(and(eq(sales.businessId, businessId), eq(saleShipments.courierProvider, "steadfast"),
       eq(saleShipments.courierBookingState, "booked"), inArray(saleShipments.courierInvoice, invoices)))
@@ -36,16 +45,28 @@ async function readOrders(tx: Tx, businessId: number, lines: Line[]) {
 
 type Order = Awaited<ReturnType<typeof readOrders>> extends Map<string, infer Value> ? Value : never;
 
+function returnedToMerchant(order: Order) {
+  return order.shipmentDate !== null && steadfastReturnStatus(order.returnStatus)?.endsWith("_received") === true;
+}
+
+function isUnexpectedReturnedCod(line: Line, order: Order, manual?: ManualCodEvidence) {
+  return line.kind === "payment" && returnedToMerchant(order)
+    && (order.fulfillment === "returned" || order.fulfillment === "partially_returned")
+    && (order.status === "completed" || order.status === "refunded")
+    && order.bookedCod !== null && !manual && !order.remitted;
+}
+
 function matchOrder(line: Line, order: Order | undefined, manual?: ManualCodEvidence): SettlementMatch {
   if (!order || order.consignmentId !== line.reference) return "missing";
-  const returned = order.returnStatus?.endsWith("_received");
+  const returned = returnedToMerchant(order);
   const outstanding = toPoisha(Number(order.due));
+  if (line.kind === "return_fee") return returned ? "matched" : "order_not_delivered";
   if (line.kind === "fee") {
     const cancelled = order.courierStatus === "cancelled" || order.returnStatus?.startsWith("cancelled_");
     const deliveredWithoutCod = (order.fulfillment === "delivered" || returned) && order.shipmentStatus === "delivered"
       && order.bookedCod === 0 && !order.courierStatus?.startsWith("partial_delivered");
     // A fee for a previously handed-over cancellation or prepaid parcel does not represent collected COD.
-    return order.shipmentDate && (cancelled || deliveredWithoutCod) ? "matched" : "order_not_delivered";
+    return order.shipmentDate && (returned || cancelled || deliveredWithoutCod) ? "matched" : "order_not_delivered";
   }
   // A returned parcel can still have a historical COD receipt. Reclassify
   // that exact verified payment and never create a new collection for it.
@@ -54,6 +75,7 @@ function matchOrder(line: Line, order: Order | undefined, manual?: ManualCodEvid
     && manual && manual.grossPoisha === line.grossPoisha && toPoisha(Number(order.bookedCod)) === line.grossPoisha) {
     return manual.verified ? "matched" : "unverified_collection";
   }
+  if (isUnexpectedReturnedCod(line, order, manual)) return "matched";
   if (order.status !== "completed" || order.fulfillment !== "delivered" || order.shipmentStatus !== "delivered"
     || order.returnStatus || order.courierStatus?.startsWith("partial_delivered") || order.courierStatus?.startsWith("cancelled")) {
     return "order_not_delivered";
@@ -72,11 +94,12 @@ export async function matchSteadfastPayoutInTx(tx: Tx, businessId: number, payou
   const orders = await readOrders(tx, businessId, lines);
   const offsets = await matchPayoutBalanceOffsets(tx, businessId, payoutId, "steadfast", lines);
   const evidence = await readManualCodEvidence(tx, businessId, Array.from(orders.values(), (order) => order.id));
-  const keys = Array.from(orders.values(), (order) => matchKey(order.id));
+  const keys = Array.from(orders.values(), (order) =>
+    [steadfastMatchKey(order.id, "payment"), steadfastMatchKey(order.id, "return_fee")]).flat();
   const reserved = keys.length ? await tx.select({ key: settlementLines.matchKey }).from(settlementLines)
     .where(and(eq(settlementLines.businessId, businessId), ne(settlementLines.payoutId, payoutId), inArray(settlementLines.matchKey, keys))) : [];
   const claimed = new Set(reserved.map(({ key }) => key));
-  for (const line of lines) {
+  for (const line of lines.sort((a, b) => a.id - b.id)) {
     const offset = offsets.get(line.id);
     if (offset) {
       await tx.update(settlementLines).set({ matchStatus: offset.status, localPoisha: offset.localPoisha })
@@ -87,12 +110,15 @@ export async function matchSteadfastPayoutInTx(tx: Tx, businessId: number, payou
     const order = candidate?.consignmentId === line.reference ? candidate : undefined;
     const manual = order ? evidence.get(order.id) : undefined;
     let matchStatus = matchOrder(line, order, manual);
-    const key = order ? matchKey(order.id) : null;
+    const key = order ? steadfastMatchKey(order.id, line.kind) : null;
     if (key && claimed.has(key)) matchStatus = "duplicate";
+    if (key && matchStatus === "matched") claimed.add(key);
+    const unexpectedCod = Boolean(matchStatus === "matched" && order && isUnexpectedReturnedCod(line, order, manual));
     await tx.update(settlementLines).set({
       matchStatus, matchKey: matchStatus === "matched" ? key : null, saleId: order?.id ?? null,
       localPoisha: order?.due == null ? null : toPoisha(Number(order.due)) + (manual?.grossPoisha ?? 0),
       steadfastManualCollections: matchStatus === "matched" && line.kind === "payment" ? manual?.collections ?? null : null,
+      steadfastUnexpectedCod: unexpectedCod,
     }).where(and(eq(settlementLines.businessId, businessId), eq(settlementLines.id, line.id)));
   }
 }
@@ -109,11 +135,14 @@ export async function requireCurrentSteadfastMatches(tx: Tx, businessId: number,
   return lines.filter((line) => line.kind !== "balance_offset").map((line) => {
     const order = line.relatedReference ? orders.get(line.relatedReference) : undefined;
     const manual = order && line.kind === "payment" ? evidence.get(order.id) : undefined;
-    if (!order || line.saleId !== order.id || line.matchKey !== matchKey(order.id) || matchOrder(line, order, manual) !== "matched"
+    const unexpectedCod = Boolean(order && isUnexpectedReturnedCod(line, order, manual));
+    if (!order || line.saleId !== order.id || line.matchKey !== steadfastMatchKey(order.id, line.kind)
+      || matchOrder(line, order, manual) !== "matched" || unexpectedCod !== line.steadfastUnexpectedCod
       || sha256OfJson(manual?.collections ?? null) !== sha256OfJson(line.steadfastManualCollections)) {
       throw new ConflictError(`The delivery or payment evidence for consignment ${line.reference} changed. Reopen the approval and rematch.`);
     }
-    return { line, order, outstandingPoisha: line.kind === "payment" ? toPoisha(Number(order.due)) : 0, collections: manual?.collections ?? [] };
+    return { line, order, outstandingPoisha: line.kind === "payment" && !unexpectedCod ? toPoisha(Number(order.due)) : 0,
+      unexpectedPoisha: unexpectedCod ? line.grossPoisha : 0, collections: manual?.collections ?? [] };
   });
 }
 
@@ -129,6 +158,12 @@ export async function prepareSteadfastPosting(tx: Tx, businessId: number, matche
   if (payable && (!payable.isSystem || payable.type !== "liability" || payable.normalBalance !== "credit" || payable.isCash || payable.archivedAt)) {
     throw new ConflictError("The Steadfast settlement payable must be an active liability account.");
   }
+  const customerPayable = matches.some(({ unexpectedPoisha }) => unexpectedPoisha > 0)
+    ? await requireAccountByCode(tx, businessId, STEADFAST_CUSTOMER_REFUNDS_PAYABLE_ACCOUNT) : null;
+  if (customerPayable && (!customerPayable.isSystem || customerPayable.type !== "liability"
+    || customerPayable.normalBalance !== "credit" || customerPayable.isCash || customerPayable.archivedAt)) {
+    throw new ConflictError("Steadfast Customer Refunds Payable must be an active liability account.");
+  }
   const original = await tx.select({
     saleId: journalEntries.sourceId,
     debit: sql<number>`sum(${journalEntryLines.debit})`.mapWith(Number),
@@ -139,8 +174,8 @@ export async function prepareSteadfastPosting(tx: Tx, businessId: number, matche
     inArray(journalEntries.sourceId, matches.map(({ order }) => order.id)),
   )).groupBy(journalEntries.sourceId);
   const posted = new Map(original.map(({ saleId, debit }) => [saleId, toPoisha(debit)]));
-  for (const { line, order } of matches) {
-    if ((posted.get(order.id) ?? 0) < line.grossPoisha) {
+  for (const { line, order, unexpectedPoisha } of matches) {
+    if (!unexpectedPoisha && (posted.get(order.id) ?? 0) < line.grossPoisha) {
       throw new ConflictError(`The original receivable for consignment ${line.reference} could not be verified on the settlement date.`);
     }
   }
@@ -155,7 +190,8 @@ export async function prepareSteadfastPosting(tx: Tx, businessId: number, matche
     ],
   } : null;
   return {
-    clearingId: clearing.id, receivableId: receivable.id, payableId: payable?.id ?? null, deferredPoisha, reclassification,
+    clearingId: clearing.id, receivableId: receivable.id, payableId: payable?.id ?? null,
+    customerPayableId: customerPayable?.id ?? null, deferredPoisha, reclassification,
     manualCredits: buildManualCodCredits(collections.filter((collection) => collection.entryDate <= settlementDate)),
   };
 }
@@ -164,6 +200,7 @@ export function buildSteadfastPostingLines(input: {
   clearingId: number; receivableId: number; matches: MatchedOrder[]; expectedPoisha: number;
   bankMovement?: { accountId: number; amountPoisha: number }; first: boolean;
   payableId: number | null; carriedPoisha: number; appliedPoisha: number;
+  customerPayableId: number | null;
   deferredPoisha: number; manualCredits: JournalLineInput[];
 }): JournalLineInput[] {
   const { clearingId, receivableId, matches, expectedPoisha, bankMovement, first, payableId, carriedPoisha, appliedPoisha } = input;
@@ -181,16 +218,22 @@ export function buildSteadfastPostingLines(input: {
     if (appliedPoisha > 0) lines.push(signedLine(payableId, appliedPoisha, "Apply prior Steadfast balance"));
     if (carriedPoisha > 0) lines.push(signedLine(payableId, -carriedPoisha, "Steadfast deficit carried forward"));
   }
-  const totals = new Map<number | null, { gross: number; fee: number }>();
-  for (const { line, order, outstandingPoisha } of matches) {
-    const total = totals.get(order.locationId) ?? { gross: 0, fee: 0 };
+  const totals = new Map<number | null, { gross: number; fee: number; returnFee: number; unexpected: number }>();
+  for (const { line, order, outstandingPoisha, unexpectedPoisha } of matches) {
+    const total = totals.get(order.locationId) ?? { gross: 0, fee: 0, returnFee: 0, unexpected: 0 };
     total.gross += outstandingPoisha;
-    total.fee += line.feePoisha;
+    total.unexpected += unexpectedPoisha;
+    if (line.kind === "return_fee") total.returnFee += line.feePoisha;
+    else total.fee += line.feePoisha;
     totals.set(order.locationId, total);
   }
   for (const [locationId, total] of totals) {
     if (total.gross) lines.push({ accountId: receivableId, credit: total.gross / 100, locationId, description: "Steadfast COD receivables settled" });
     if (total.fee) lines.push({ accountCode: "5060", debit: total.fee / 100, locationId, description: "Steadfast courier fees" });
+    if (total.returnFee) lines.push({ accountCode: "5060", debit: total.returnFee / 100, locationId, description: "Steadfast return fees" });
+    if (total.unexpected && input.customerPayableId !== null) {
+      lines.push({ accountId: input.customerPayableId, credit: total.unexpected / 100, locationId, description: "Unexpected COD held for customer refund" });
+    }
   }
   if (input.deferredPoisha) lines.push({
     accountId: clearingId, credit: input.deferredPoisha / 100, description: "Steadfast COD awaiting reclassification",
@@ -213,7 +256,8 @@ export async function recordSteadfastRemittanceInTx(tx: Tx, input: {
   }
   // The payout journal recognizes these fees as transportation. Add them to
   // the shipment so order profitability uses the same reported expense.
-  for (const { line, order, outstandingPoisha, collections } of matches) {
+  for (const { line, order, outstandingPoisha, unexpectedPoisha, collections } of matches) {
+    const returnFee = line.kind === "return_fee";
     if (collections.length) {
       const linked = await tx.update(salePayments).set({ steadfastReconciledLineId: line.id })
         .where(and(eq(salePayments.businessId, businessId), eq(salePayments.saleId, order.id),
@@ -221,18 +265,28 @@ export async function recordSteadfastRemittanceInTx(tx: Tx, input: {
         .returning({ id: salePayments.id });
       if (linked.length !== collections.length) throw new ConflictError(`The manual payment links for consignment ${line.reference} changed.`);
     }
-    await tx.update(settlementLines).set({ steadfastShippingCostBeforePoisha: toPoisha(Number(order.shippingCost ?? 0)) })
+    await tx.update(settlementLines).set({
+      steadfastShippingCostBeforePoisha: toPoisha(returnFee ? order.returnShippingCost : Number(order.shippingCost ?? 0)),
+    })
       .where(and(eq(settlementLines.businessId, businessId), eq(settlementLines.id, line.id)));
-    await tx.update(saleShipments).set({ shippingCost: line.feePoisha / 100, updatedAt: new Date() })
+    await tx.update(saleShipments).set({
+      ...(returnFee ? { returnShippingCost: line.feePoisha / 100 } : { shippingCost: line.feePoisha / 100 }),
+      updatedAt: new Date(),
+    })
       .where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.saleId, order.id)));
     await recordOrderEventInTx(tx, {
       businessId, saleId: order.id, actorUserId,
-      eventType: line.kind === "fee" ? "courier_fee_reconciled" : outstandingPoisha > 0 ? "payment_recorded" : "courier_cod_reconciled",
-      note: line.kind === "fee" ? `Steadfast courier fee reconciled · ${reference}`
+      eventType: unexpectedPoisha ? "courier_unexpected_cod_held" : returnFee ? "courier_return_fee_reconciled"
+        : line.kind === "fee" ? "courier_fee_reconciled" : outstandingPoisha > 0 ? "payment_recorded" : "courier_cod_reconciled",
+      note: unexpectedPoisha ? `Unexpected COD held for customer refund · ${reference}`
+        : returnFee ? `Steadfast return fee reconciled · ${reference}`
+        : line.kind === "fee" ? `Steadfast courier fee reconciled · ${reference}`
         : outstandingPoisha > 0 ? `COD remitted by Steadfast · ${reference}` : `Existing COD collection reconciled · ${reference}`,
       metadata: {
         payoutId, consignmentId: line.reference, amount: outstandingPoisha / 100,
         manualPaymentIds: collections.map((collection) => collection.paymentId),
+        ...(unexpectedPoisha > 0 && { unexpectedCodPoisha: unexpectedPoisha }),
+        ...(returnFee && { returnFeePoisha: line.feePoisha }),
       },
     });
     if (outstandingPoisha > 0) await emitWebhookEventInTx(tx, businessId, "order.paid", {

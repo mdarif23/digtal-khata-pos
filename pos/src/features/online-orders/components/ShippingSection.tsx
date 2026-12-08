@@ -127,6 +127,11 @@ export function ShippingSection({
             Courier cost {formatCurrency(shipment.shippingCost)}
           </p>
         ) : null}
+        {(shipment?.returnShippingCost ?? 0) > 0 && (
+          <p className="text-sm font-medium tabular-nums text-foreground">
+            Return fee {formatCurrency(shipment?.returnShippingCost ?? 0)}
+          </p>
+        )}
       </header>
 
       {snapshot && <SteadfastShipmentActions key={orderId} order={order} fulfillmentStatus={fulfillmentStatus} shipment={shipment}

@@ -121,7 +121,11 @@ The queue includes counter deliveries alongside online orders and store pickups.
 
 Apply migrations `0122_steadfast_sale_returns` and `0123_expand_order_event_statuses`. When Steadfast tracking confirms the parcel was returned, open the counter or online order in **Orders & Delivery** and choose **Inspect return**. Record the quantities received and the stock disposition. Record sellable and damaged items separately when their disposition differs. The refund engine restores sellable items to the original order location and updates the fulfillment status and audit trail.
 
-Return value reduces the outstanding balance first. Any remaining refund follows the selected cash, store-credit, or supported verified-payment workflow. A carrier update alone changes tracking without moving stock or money. A previously verified, fully recorded COD receipt can still match its original Steadfast remittance after a refund. Unexpected courier collections remain in payout review for staff to reconcile.
+Return value reduces the outstanding balance first. Any remaining refund follows the selected cash, store-credit, or supported verified-payment workflow. A carrier update alone changes tracking without moving stock or money. A previously verified, fully recorded COD receipt can still match its original Steadfast remittance after a refund.
+
+Apply migration `0124_steadfast_returned_payouts`. For an inspected return with a confirmed Steadfast handoff and return receipt, the payout flags **Unexpected COD** when the invoice and consignment agree and no existing COD collection accounts for the funds. Review the gross amount and match the bank movement or existing non-bank disposition before approving. Posting holds those funds in **Steadfast Customer Refunds Payable** and preserves the sale and payment history. Conflicting recorded COD stays in review.
+
+Upload separately reported return charges in the optional `return_fee_bdt` CSV column. Keep that amount out of `fee_bdt`. In a native merchant export, map **Return fee** separately. A mapped total-fee column includes the return fee, while mapped delivery, COD, and other fee components exclude it. One separately reported return fee can match each confirmed returned consignment, including after the original payout. Posting expenses the fee as courier cost and records it separately on the shipment. Coordinated reversal restores the affected cost and reverses any customer liability from the payout.
 
 ## Subsequent phases
 

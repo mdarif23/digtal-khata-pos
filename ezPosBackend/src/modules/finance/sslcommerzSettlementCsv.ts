@@ -11,6 +11,7 @@ export const SETTLEMENT_HEADERS = [...BASE_SETTLEMENT_HEADERS, "related_referenc
 export const DEPOSIT_HEADERS = ["payout_reference", "deposit_reference", "amount_bdt", "deposit_date", "currency"] as const;
 export const STEADFAST_PAYOUT_HEADERS = ["payout_reference", "consignment_id", "merchant_invoice", "cod_bdt", "fee_bdt", "currency"] as const;
 export const STEADFAST_OFFSET_HEADERS = ["prior_payout_reference", "balance_offset_bdt"] as const;
+export const STEADFAST_RETURN_FEE_HEADER = "return_fee_bdt";
 
 export interface SettlementEntry {
   payoutReference: string;
@@ -96,14 +97,16 @@ export function parseSettlementCsv(csv: string, maxChars?: number): SettlementEn
 
 export function parseSteadfastPayoutCsv(csv: string, maxChars?: number): SettlementEntry[] {
   const consignments = new Set<string>();
+  const returns = new Set<string>();
   const offsets = new Set<string>();
-  return readRows(csv, STEADFAST_PAYOUT_HEADERS, maxChars, STEADFAST_OFFSET_HEADERS).map(({ row, fields }) => {
+  return readRows(csv, STEADFAST_PAYOUT_HEADERS, maxChars, [...STEADFAST_OFFSET_HEADERS, STEADFAST_RETURN_FEE_HEADER]).flatMap<SettlementEntry>(({ row, fields }) => {
     if (fields.currency.toUpperCase() !== "BDT") throw new BadRequestError(`CSV record ${row} must use BDT.`);
     const payoutReference = reference(fields.payout_reference, "payout reference", row);
     const amount = fields.balance_offset_bdt ? poisha(fields.balance_offset_bdt, "prior balance applied", row) : 0;
+    const returnFee = poisha(fields.return_fee_bdt || "0", "return fee", row);
     if (fields.prior_payout_reference || amount > 0) {
       const prior = reference(fields.prior_payout_reference ?? "", "prior payout reference", row);
-      if (payoutReference === prior || amount === 0 || fields.consignment_id || fields.merchant_invoice
+      if (payoutReference === prior || amount === 0 || fields.consignment_id || fields.merchant_invoice || returnFee > 0
         || poisha(fields.cod_bdt || "0", "COD amount", row) !== 0 || poisha(fields.fee_bdt || "0", "courier fees", row) !== 0) {
         throw new BadRequestError(`CSV record ${row} needs a separate balance-offset row with a positive amount and a different prior payout reference.`);
       }
@@ -113,20 +116,27 @@ export function parseSteadfastPayoutCsv(csv: string, maxChars?: number): Settlem
       return { payoutReference, kind: "balance_offset", reference: `SFC-OFFSET-${key}`, relatedReference: prior, grossPoisha: amount, feePoisha: 0 };
     }
     if (!/^[1-9]\d{0,38}$/.test(fields.consignment_id)) throw new BadRequestError(`CSV record ${row} needs a Steadfast consignment ID.`);
-    if (consignments.has(fields.consignment_id)) throw new BadRequestError(`CSV record ${row} repeats a consignment.`);
-    consignments.add(fields.consignment_id);
     const grossPoisha = poisha(fields.cod_bdt, "COD amount", row);
     const feePoisha = poisha(fields.fee_bdt, "courier fees", row);
-    if (grossPoisha === 0 && feePoisha === 0) throw new BadRequestError(`CSV record ${row} needs a positive COD amount or courier fee.`);
+    if (grossPoisha === 0 && feePoisha === 0 && returnFee === 0) throw new BadRequestError(`CSV record ${row} needs a positive COD amount or courier fee.`);
     // Booked COD, the order balance and the shipment expense are numeric(10,2).
-    if (Math.max(grossPoisha, feePoisha) > 9_999_999_999) {
+    if (Math.max(grossPoisha, feePoisha, returnFee) > 9_999_999_999) {
       throw new BadRequestError(`CSV record ${row} exceeds the maximum courier amount per order.`);
     }
-    return {
-      payoutReference, kind: grossPoisha > 0 ? "payment" : "fee",
-      reference: fields.consignment_id, relatedReference: reference(fields.merchant_invoice, "merchant invoice", row),
-      grossPoisha, feePoisha,
-    };
+    const relatedReference = reference(fields.merchant_invoice, "merchant invoice", row);
+    const entries: SettlementEntry[] = [];
+    if (grossPoisha || feePoisha) {
+      if (consignments.has(fields.consignment_id)) throw new BadRequestError(`CSV record ${row} repeats a consignment.`);
+      consignments.add(fields.consignment_id);
+      entries.push({ payoutReference, kind: grossPoisha > 0 ? "payment" : "fee",
+        reference: fields.consignment_id, relatedReference, grossPoisha, feePoisha });
+    }
+    if (returnFee) {
+      if (returns.has(fields.consignment_id)) throw new BadRequestError(`CSV record ${row} repeats a consignment return fee.`);
+      returns.add(fields.consignment_id);
+      entries.push({ payoutReference, kind: "return_fee", reference: fields.consignment_id, relatedReference, grossPoisha: 0, feePoisha: returnFee });
+    }
+    return entries;
   });
 }
 

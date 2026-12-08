@@ -46,7 +46,7 @@ const lineLabels: Record<PayoutLineStatus, string> = {
   unverified_collection: "Original COD journal needs review",
 };
 const lineKinds: Record<PayoutLineKind, string> = {
-  payment: "Payment", refund: "Refund", fee: "Fee", adjustment_debit: "Adjustment deduction", adjustment_credit: "Adjustment credit",
+  payment: "Payment", refund: "Refund", fee: "Fee", return_fee: "Courier return fee", adjustment_debit: "Adjustment deduction", adjustment_credit: "Adjustment credit",
   chargeback: "Chargeback", chargeback_reversal: "Chargeback recovery", balance_offset: "Prior balance applied",
 };
 const money = (poisha: number | null) => poisha === null ? "—" : formatCurrency(poisha / 100);
@@ -64,6 +64,12 @@ function PayoutApprovalActions({ payout, provider }: { payout: SslcommerzPayoutD
   const manualReview = payout.lines.some(({ manualCollections }) => manualCollections?.length) && (
     <p className="text-sm text-muted-foreground">
       Confirm that the listed manual payments represent COD from this Steadfast payout before approving.
+    </p>
+  );
+  const unexpectedCod = payout.lines.reduce((total, line) => total + (line.unexpectedCod ? line.grossPoisha : 0), 0);
+  const returnedOrderReview = unexpectedCod > 0 && (
+    <p className="text-sm text-muted-foreground">
+      This payout holds {money(unexpectedCod)} of unexpected COD in Customer Refunds Payable. Order balances stay as recorded.
     </p>
   );
   const { hasPermission } = usePermissions();
@@ -112,6 +118,7 @@ function PayoutApprovalActions({ payout, provider }: { payout: SslcommerzPayoutD
     if (payout.status === "matched") {
       return <div className="space-y-2">
         {manualReview}
+        {returnedOrderReview}
         <Button type="button" onClick={() => approval.mutate({ approved: true })} disabled={approval.isPending}>Approve payout</Button>
       </div>;
     }
@@ -126,6 +133,7 @@ function PayoutApprovalActions({ payout, provider }: { payout: SslcommerzPayoutD
       }}>
         <p className="text-sm">{carry ? `Import the bank debit, or approve a carry-forward confirmed by ${providerName}.` : "Confirm the settlement date to approve without a bank movement."}</p>
         {manualReview}
+        {returnedOrderReview}
         <div className="flex flex-wrap items-end gap-3">
           <div className="space-y-1">
             <Label htmlFor="payout-settlement-date">Settlement date</Label>
@@ -150,6 +158,7 @@ function PayoutApprovalActions({ payout, provider }: { payout: SslcommerzPayoutD
       </div>
       {payout.nonBankDisposition && <p className="text-sm">{payout.nonBankDisposition === "carry_forward" ? `Carry forward to ${providerName} payable` : "Zero net without bank movement"} · {formatDate(payout.settlementDate)}
         {payout.carryForwardReference && ` · ${payout.carryForwardReference}`}</p>}
+      {returnedOrderReview}
       {canPost && payout.nonBankDisposition && (
         <Button type="button" disabled={post.isPending || approval.isPending} onClick={() => post.mutate()}>Post settlement</Button>
       )}
@@ -283,10 +292,11 @@ const steadfastNativeFields = [
   { key: "consignment", label: "Consignment ID", required: true },
   { key: "invoice", label: "Merchant invoice", required: true },
   { key: "gross", label: "Gross COD", required: true },
-  { key: "fee", label: "Total courier fees", required: false },
+  { key: "fee", label: "Total courier fees including returns", required: false },
   { key: "deliveryFee", label: "Delivery charge", required: false },
   { key: "codFee", label: "COD collection charge", required: false },
   { key: "otherFee", label: "Other fees", required: false },
+  { key: "returnFee", label: "Return fee", required: false },
   { key: "net", label: "Net COD per consignment", required: false },
   { key: "priorPayout", label: "Prior payout reference", required: false },
   { key: "balanceOffset", label: "Prior balance applied", required: false },
@@ -331,7 +341,7 @@ function NativeSettlementImport({ provider, onImported }: {
   const needsReference = steadfast && !mapping.payout;
   const validMapping = fields.every(({ key, required }) => !required || mapping[key])
     && (!needsReference || payoutReference.trim())
-    && (!steadfast || Boolean(mapping.fee || mapping.net || hasComponentFees))
+    && (!steadfast || Boolean(mapping.fee || mapping.net || mapping.returnFee || hasComponentFees))
     && !conflictingFees && !incompleteOffset;
   return (
     <form className="space-y-4" onSubmit={(event) => {
@@ -615,7 +625,7 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
                         <TableRow key={line.id}>
                           <TableCell>
                             <p className="font-mono text-xs">{steadfast && line.kind === "balance_offset" ? line.relatedReference : line.reference}</p>
-                            <p className="text-xs text-muted-foreground">{steadfast && line.kind === "payment" ? "Consignment" : lineKinds[line.kind]}</p>
+                            <p className="text-xs text-muted-foreground">{line.unexpectedCod ? "Unexpected COD" : steadfast && line.kind === "payment" ? "Consignment" : lineKinds[line.kind]}</p>
                             {line.relatedReference && !(steadfast && line.kind === "balance_offset") && (
                               <p className="text-xs text-muted-foreground">{steadfast ? "Merchant invoice" : "Original reference"} {line.relatedReference}</p>
                             )}
@@ -624,6 +634,7 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
                           <TableCell className="text-right tabular-nums">{money(line.feePoisha)}</TableCell>
                           <TableCell>
                             {lineLabels[line.matchStatus]}
+                            {line.unexpectedCod && <p className="text-xs text-muted-foreground">Customer Refunds Payable</p>}
                             {line.saleId !== null && <p className="text-xs text-muted-foreground">Sale #{line.saleId}</p>}
                             {line.manualCollections?.map(({ paymentId, grossPoisha }) => (
                               <p key={paymentId} className="text-xs text-muted-foreground">Manual payment #{paymentId} · {money(grossPoisha)}</p>

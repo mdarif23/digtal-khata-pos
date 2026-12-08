@@ -42,6 +42,7 @@ export const saleShipments = pgTable(
       scale: 2,
       mode: "number",
     }).default(0),
+    returnShippingCost: numeric("return_shipping_cost", { precision: 10, scale: 2, mode: "number" }).default(0).notNull(),
     /** preparing | in_transit | delivered | failed */
     status: varchar("status", { length: 20 }).default("preparing").notNull(),
     notes: text(),

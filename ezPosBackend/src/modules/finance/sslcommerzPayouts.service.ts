@@ -304,8 +304,9 @@ export async function getPayout(businessId: number, payoutId: number, provider: 
       deposits: deposits.map(({ deposit: { id, reference, amountPoisha, depositDate, importId, journalId, bankAccountId }, journal, bankAccountName }) => ({
         id, reference, amountPoisha, depositDate, importId, journalId, bankAccountId, journal, bankAccountName,
       })),
-      lines: lines.map(({ id, kind, reference, relatedReference, grossPoisha, feePoisha, matchStatus, saleId, localPoisha, steadfastManualCollections }) => ({
+      lines: lines.map(({ id, kind, reference, relatedReference, grossPoisha, feePoisha, matchStatus, saleId, localPoisha, steadfastManualCollections, steadfastUnexpectedCod }) => ({
         id, kind, reference, relatedReference, grossPoisha, feePoisha, matchStatus, saleId, localPoisha,
+        ...(steadfastUnexpectedCod && { unexpectedCod: true }),
         ...(steadfastManualCollections && { manualCollections: steadfastManualCollections.map(({ paymentId, journalId, grossPoisha }) => ({
           paymentId, journalId, grossPoisha,
         })) }),
@@ -371,6 +372,10 @@ export async function setPayoutApproval(businessId: number, payoutId: number, ac
         expectedPoisha: summary.expectedPoisha, balanceOffsetsPoisha: summary.balanceOffsetsPoisha,
         ...(provider === "steadfast" && {
           manualPaymentIds: lines.flatMap((line) => line.steadfastManualCollections?.map((collection) => collection.paymentId) ?? []),
+          unexpectedCod: lines.filter((line) => line.steadfastUnexpectedCod)
+            .map(({ id, saleId, reference, grossPoisha }) => ({ lineId: id, saleId, consignment: reference, grossPoisha })),
+          returnFees: lines.filter((line) => line.kind === "return_fee")
+            .map(({ id, saleId, reference, feePoisha }) => ({ lineId: id, saleId, consignment: reference, feePoisha })),
         }),
         nonBankDisposition: nonBank?.kind ?? payout.nonBankDisposition, settlementDate: nonBank?.settlementDate ?? payout.settlementDate,
         carryForwardReference: carryForwardReference ?? payout.carryForwardReference,
@@ -484,6 +489,10 @@ export async function postPayout(businessId: number, payoutId: number, assignmen
         nonBankDisposition: nonBank, settlementDate: payout.settlementDate, carryForwardReference: payout.carryForwardReference,
         ...(steadfastMatches && {
           reclassificationJournalId,
+          unexpectedCod: steadfastMatches.filter(({ unexpectedPoisha }) => unexpectedPoisha > 0)
+            .map(({ line, order, unexpectedPoisha }) => ({ lineId: line.id, saleId: order.id, consignment: line.reference, grossPoisha: unexpectedPoisha })),
+          returnFees: steadfastMatches.filter(({ line }) => line.kind === "return_fee")
+            .map(({ line, order }) => ({ lineId: line.id, saleId: order.id, consignment: line.reference, feePoisha: line.feePoisha })),
           manualCollections: steadfastMatches.flatMap(({ collections }) => collections.map(({ paymentId, journalId, grossPoisha }) => ({
             paymentId, journalId, grossPoisha,
           }))),

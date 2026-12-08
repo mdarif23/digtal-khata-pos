@@ -5,7 +5,7 @@ const payoutPath = (provider: PayoutProvider) => `/finance/${provider}-payouts`;
 export type PayoutImportKind = "settlement" | "deposit";
 export type PayoutStatus = "awaiting_settlement" | "awaiting_deposit" | "partial_deposit" | "awaiting_debit" | "partial_debit" | "review" | "matched" | "zero_net" | "carry_forward";
 export type PayoutLineStatus = "matched" | "reported_fee" | "reported_adjustment" | "missing" | "amount_mismatch" | "ambiguous" | "duplicate" | "order_not_delivered" | "already_collected" | "unverified_collection";
-export type PayoutLineKind = "payment" | "refund" | "fee" | "adjustment_debit" | "adjustment_credit" | "chargeback" | "chargeback_reversal" | "balance_offset";
+export type PayoutLineKind = "payment" | "refund" | "fee" | "return_fee" | "adjustment_debit" | "adjustment_credit" | "chargeback" | "chargeback_reversal" | "balance_offset";
 export type NonBankApproval = { kind: "zero_net"; settlementDate: string } | { kind: "carry_forward"; settlementDate: string; reference: string };
 
 export interface SslcommerzPayout {
@@ -72,6 +72,7 @@ export interface SslcommerzPayoutDetail extends SslcommerzPayout {
     saleId: number | null;
     localPoisha: number | null;
     manualCollections?: { paymentId: number; journalId: number; grossPoisha: number }[];
+    unexpectedCod?: boolean;
   }[];
 }
 

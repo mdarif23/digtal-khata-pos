@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, check, date, foreignKey, index, integer, jsonb, pgTable, serial, text, timestamp, unique, uniqueIndex, varchar } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, date, foreignKey, index, integer, jsonb, pgTable, serial, text, timestamp, unique, uniqueIndex, varchar } from "drizzle-orm/pg-core";
 import { businesses } from "./businesses.js";
 import { journalEntries } from "./journalEntries.js";
 import { paymentAccounts } from "./paymentAccounts.js";
@@ -14,8 +14,9 @@ export const SSL_ADJUSTMENT_ACCOUNT = "1049-SSL";
 export const SSL_CHARGEBACK_ACCOUNT = "5081-SSL";
 export const SSL_SETTLEMENT_PAYABLE_ACCOUNT = "2085-SSL";
 export const STEADFAST_SETTLEMENT_PAYABLE_ACCOUNT = "2085-SFC";
+export const STEADFAST_CUSTOMER_REFUNDS_PAYABLE_ACCOUNT = "2086-SFC";
 export type NonBankDisposition = "zero_net" | "carry_forward";
-export type SettlementLineKind = typeof SSL_SETTLEMENT_KINDS[number];
+export type SettlementLineKind = typeof SSL_SETTLEMENT_KINDS[number] | "return_fee";
 export type SettlementMatch = "matched" | "reported_fee" | "reported_adjustment" | "missing" | "amount_mismatch" | "ambiguous" | "duplicate" | "order_not_delivered" | "already_collected" | "unverified_collection";
 export interface SteadfastManualCollection {
   paymentId: number;
@@ -103,7 +104,10 @@ export const sslcommerzPayoutDeposits = pgTable("sslcommerz_payout_deposits", {
 export interface SteadfastReversalResult {
   journals: { originalJournalId: number; reversalJournalId: number; entryNo: string }[];
   archivedPayments: unknown[];
-  restoredOrders: { saleId: number; restoredDuePoisha: number; manualPaymentIds: number[]; shippingCostPoisha: number }[];
+  restoredOrders: {
+    saleId: number; restoredDuePoisha: number; manualPaymentIds: number[]; shippingCostPoisha: number;
+    returnShippingCostPoisha?: number; unexpectedCodPoisha?: number;
+  }[];
 }
 
 export const steadfastPayoutReversals = pgTable("steadfast_payout_reversals", {
@@ -140,6 +144,7 @@ export const sslcommerzSettlementLines = pgTable("sslcommerz_settlement_lines", 
   localPoisha: bigint("local_poisha", { mode: "number" }),
   steadfastManualCollections: jsonb("steadfast_manual_collections").$type<SteadfastManualCollection[]>(),
   steadfastShippingCostBeforePoisha: bigint("steadfast_shipping_cost_before_poisha", { mode: "number" }),
+  steadfastUnexpectedCod: boolean("steadfast_unexpected_cod").default(false).notNull(),
 }, (t) => [
   unique().on(t.businessId, t.matchKey),
   unique("settlement_lines_id_business_uq").on(t.id, t.businessId),
@@ -151,6 +156,7 @@ export const sslcommerzSettlementLines = pgTable("sslcommerz_settlement_lines", 
   index("sslcommerz_settlement_lines_balance_offset_idx").on(t.businessId, t.relatedReference).where(sql`${t.kind} = 'balance_offset'`),
   check("sslcommerz_settlement_lines_event_details_check", sql`(${t.kind} NOT IN ('chargeback', 'chargeback_reversal', 'balance_offset') OR ${t.relatedReference} IS NOT NULL)
     AND (${t.kind} NOT IN ('adjustment_debit', 'adjustment_credit', 'chargeback', 'chargeback_reversal', 'balance_offset') OR ${t.grossPoisha} > 0)`),
+  check("steadfast_return_fee_details_check", sql`${t.kind} <> 'return_fee' OR (${t.grossPoisha} = 0 AND ${t.feePoisha} > 0 AND ${t.relatedReference} IS NOT NULL)`),
   foreignKey({ columns: [t.payoutId, t.businessId], foreignColumns: [sslcommerzPayouts.id, sslcommerzPayouts.businessId] }),
   foreignKey({ columns: [t.saleId, t.businessId], foreignColumns: [sales.id, sales.businessId] }),
 ]);

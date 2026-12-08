@@ -202,6 +202,7 @@ export interface OrderShipment {
   shipmentDate: string | null;
   expectedDeliveryDate: string | null;
   shippingCost: string | number | null;
+  returnShippingCost?: number;
   status: string;
   notes: string | null;
   referenceUrl: string | null;
