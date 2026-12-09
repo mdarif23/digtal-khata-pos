@@ -35,6 +35,7 @@ export const notifications = pgTable(
     payload: jsonb().$type<Record<string, unknown>>(),
     /** Repeats with the same key on the same day are suppressed. */
     dedupeKey: varchar("dedupe_key", { length: 120 }),
+    recipientUserId: integer("recipient_user_id").references(() => users.id, { onDelete: "cascade" }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),

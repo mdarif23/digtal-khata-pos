@@ -145,10 +145,12 @@ export function publishRealtime(
   businessId: number,
   locationId: number | null,
   event: RealtimeEvent,
+  recipientUserId?: number,
 ): void {
   const payload = `data: ${JSON.stringify(event)}\n\n`;
   for (const client of clients) {
     if (client.businessId !== businessId) continue;
+    if (recipientUserId !== undefined && client.userId !== recipientUserId) continue;
     if (locationId !== null && client.locationId !== locationId) continue;
     try {
       client.res.write(payload);

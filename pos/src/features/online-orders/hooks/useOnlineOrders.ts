@@ -6,9 +6,11 @@ import {
 } from "@tanstack/react-query";
 import {
   addPackageApi,
+  bookSteadfastOrderApi,
   assignOrderApi,
   cancelOrderApi,
   confirmOrderApi,
+  confirmPickupApi,
   deliverOrderApi,
   deliveryFailedApi,
   getOrderApi,
@@ -16,11 +18,15 @@ import {
   getOrderTimelineApi,
   getOrdersSummaryApi,
   getPackagingDefaultsApi,
+  handOffCourierOrderApi,
   listAssignableStaffApi,
   listOrdersApi,
   markOrderPaidApi,
   readyToShipApi,
+  readyForPickupApi,
+  refreshSteadfastOrderApi,
   removePackageApi,
+  saveSteadfastCredentialsApi,
   shipOrderApi,
   startProcessingApi,
   unassignOrderApi,
@@ -78,19 +84,21 @@ export function useOrdersSummary(
   });
 }
 
-export function useOnlineOrder(orderId: number) {
+export function useOnlineOrder(orderId: number, watchCourier = false) {
   return useQuery({
     queryKey: onlineOrderKeys.detail(orderId),
     queryFn: () => getOrderApi(orderId),
     enabled: orderId > 0,
+    refetchInterval: watchCourier ? 30_000 : false,
   });
 }
 
-export function useOrderTimeline(orderId: number) {
+export function useOrderTimeline(orderId: number, watchCourier = false) {
   return useQuery({
     queryKey: onlineOrderKeys.timeline(orderId),
     queryFn: () => getOrderTimelineApi(orderId),
     enabled: orderId > 0,
+    refetchInterval: watchCourier ? 30_000 : false,
   });
 }
 
@@ -99,6 +107,7 @@ export function useOrderFulfillment(orderId: number) {
     queryKey: onlineOrderKeys.fulfillment(orderId),
     queryFn: () => getOrderFulfillmentApi(orderId),
     enabled: orderId > 0,
+    refetchInterval: (query) => query.state.data?.shipment?.courierBookingState === "booked" ? 30_000 : false,
   });
 }
 
@@ -119,14 +128,12 @@ function useInvalidateOnlineOrders() {
 
 /** Every mutation invalidates the whole online-orders subtree — the list,
  * summary and any open order detail all refresh together. */
-export function useOrderMutation<TInput>(
-  mutationFn: (input: TInput) => Promise<void>,
+export function useOrderMutation<TInput, TResult = void>(
+  mutationFn: (input: TInput) => Promise<TResult>,
 ) {
   const invalidate = useInvalidateOnlineOrders();
   return useMutation({
-    mutationFn: async (input: TInput) => {
-      await mutationFn(input);
-    },
+    mutationFn,
     onSuccess: invalidate,
   });
 }
@@ -155,11 +162,36 @@ export function useReadyToShip() {
   return useOrderMutation((orderId: number) => readyToShipApi(orderId));
 }
 
+export function useReadyForPickup() {
+  return useOrderMutation(readyForPickupApi);
+}
+
+export function useConfirmPickup() {
+  return useOrderMutation(({ orderId, code }: { orderId: number; code: string }) => confirmPickupApi(orderId, code));
+}
+
 export function useShipOrder() {
   return useOrderMutation(
     ({ orderId, payload }: { orderId: number; payload: ShipmentInput }) =>
       shipOrderApi(orderId, payload),
   );
+}
+
+export function useBookSteadfastOrder() {
+  const invalidate = useInvalidateOnlineOrders();
+  return useMutation({ mutationFn: bookSteadfastOrderApi, onSettled: invalidate });
+}
+
+export function useRefreshSteadfastOrder() {
+  return useOrderMutation(refreshSteadfastOrderApi);
+}
+
+export function useHandOffCourierOrder() {
+  return useOrderMutation(handOffCourierOrderApi);
+}
+
+export function useSaveSteadfastCredentials() {
+  return useOrderMutation(saveSteadfastCredentialsApi);
 }
 
 export function useUpdateShipment() {

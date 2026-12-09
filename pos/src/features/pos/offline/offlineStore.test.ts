@@ -12,7 +12,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { postMock } = vi.hoisted(() => ({ postMock: vi.fn() }));
 
-vi.mock("../../../api/axios.js", () => ({ default: { post: postMock } }));
+vi.mock("../../../api/axios.js", () => ({
+  default: { post: postMock },
+  bootstrapSession: async () => undefined,
+}));
 
 vi.mock("./db.js", () => {
   const map = new Map<string, unknown>();
@@ -119,6 +122,19 @@ describe("offlineStore.syncNow — sale op contract", () => {
     const stored = outboxMap.get(entry.clientSaleId);
     expect(stored?.status).toBe("failed");
     expect(stored?.lastError).toBe("Stale price.");
+  });
+
+  it("syncs a delivery fee as recorded and keeps the review message in the log", async () => {
+    const delivery = { zoneId: 5, quotedFee: 40, name: "Buyer", phone: "01700000001", address: "12/A Road, Dhaka" };
+    const entry = seedEntry({ payload: { ...bareSalePayload, delivery } });
+    const message = "Offline sale recorded a delivery fee of ৳40.00. The current delivery fee is ৳55.00.";
+    postMock.mockResolvedValueOnce({
+      data: { data: { results: [{ status: "applied", conflictId: 9, conflictMessage: message }] } },
+    });
+    expect(await useOfflineStore.getState().syncNow()).toEqual({ synced: 1, failed: 0 });
+    expect(postMock.mock.calls[0]![1].ops[0].payload.sale.delivery).toEqual(delivery);
+    expect(outboxMap.get(entry.clientSaleId)).toMatchObject({ status: "synced", conflictId: 9 });
+    expect(useOfflineStore.getState().log).toContainEqual(expect.objectContaining({ kind: "conflict", detail: message }));
   });
 
   it("treats a duplicate replay as synced (idempotent replay)", async () => {

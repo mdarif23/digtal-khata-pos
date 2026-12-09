@@ -66,6 +66,7 @@ const OFFLINE_SESSION_TTL_MS = 7 * 24 * 3600_000; // refresh-token TTL parity
  * first contact, or when the snapshot expires.
  */
 let offlineFallbackActive = false;
+class OfflineReconnectError extends Error {}
 
 export function isOfflineFallbackActive(): boolean {
   return offlineFallbackActive;
@@ -110,7 +111,7 @@ function tryRestoreOfflineSession(): boolean {
       roleName: string | null;
     };
     if (
-      Date.now() - new Date(snapshot.savedAt).getTime() >
+      snapshot.businessId === null || Date.now() - new Date(snapshot.savedAt).getTime() >
       OFFLINE_SESSION_TTL_MS
     ) {
       return false;
@@ -209,6 +210,7 @@ export function clearSession(): void {
   activeBusinessId = null;
   activeLocationId = null;
   sessionUser = null;
+  offlineFallbackActive = false;
   bootstrapPromise = null;
   useSessionStore.getState().clearSession();
 }
@@ -252,7 +254,11 @@ function redirectToSignIn(reason?: string): never {
   throw new Error(`session_redirect: ${reason ?? "unknown"}`);
 }
 
-async function loadSession(): Promise<void> {
+async function loadSession(reconnecting = false): Promise<void> {
+  if (tryRestoreOfflineSession() && activeBusinessId !== null) {
+    await initializeOfflinePos(activeBusinessId);
+    return;
+  }
   // 1. New access token from the HttpOnly refresh cookie. A 401 here can
   //    also mean a concurrent caller just rotated the cookie (the winner's
   //    new cookie is already in the jar) — retry once before giving up.
@@ -267,6 +273,13 @@ async function loadSession(): Promise<void> {
   }
   accessToken = res?.data?.accessToken ?? null;
   if (accessToken === null || res?.status !== 200) {
+    if (tryRestoreOfflineSession() && activeBusinessId !== null) {
+      await initializeOfflinePos(activeBusinessId);
+      return;
+    }
+    if (reconnecting && (!res || res.status >= 500)) {
+      throw new OfflineReconnectError("The server is still unavailable.");
+    }
     redirectToSignIn(`refresh_failed_${res?.status ?? "network"}`);
   }
 
@@ -336,10 +349,12 @@ async function loadSession(): Promise<void> {
       .setLocationContext(locations, activeLocationId);
   } catch (err) {
     const status = axios.isAxiosError(err) ? err.response?.status : "network";
-    if (offlineFallbackActive || (!navigator.onLine && tryRestoreOfflineSession())) {
-      // Offline bootstrap: skip the rest (which needs the network) — the
-      // offline engine works entirely from the local caches.
+    if (tryRestoreOfflineSession() && activeBusinessId !== null) {
+      await initializeOfflinePos(activeBusinessId);
       return;
+    }
+    if (reconnecting && (typeof status !== "number" || status >= 500)) {
+      throw new OfflineReconnectError("The server is still unavailable.");
     }
     redirectToSignIn(`me_failed_${status}`);
   }
@@ -354,18 +369,20 @@ async function loadSession(): Promise<void> {
     throw new Error("session_redirect: no_active_business");
   }
 
-  // Offline POS (Module 10): scope the cache to this user+business and
-  // start the sync engine once per session.
+  await initializeOfflinePos(activeBusinessId);
+}
+
+async function initializeOfflinePos(businessId: number): Promise<void> {
   const { bindOfflineSession } = await import(
     "../features/pos/offline/catalog.js"
   );
   const { useOfflineStore } = await import(
     "../features/pos/offline/offlineStore.js"
   );
-  bindOfflineSession(getSessionUser()?.id ?? "anon", activeBusinessId);
+  bindOfflineSession(getSessionUser()?.id ?? "anon", businessId);
   // Terminal binding (multi-terminal): resolve BEFORE cart restore so the
   // persisted cart scope matches the bound terminal.
-  bindTerminalScope(getSessionUser()?.id ?? "anon", activeBusinessId);
+  bindTerminalScope(getSessionUser()?.id ?? "anon", businessId);
   useOfflineStore.getState().startWatchers();
   // Cart recovery (Module 1.5): restore a checkout interrupted by a
   // refresh/crash. After the offline scope is bound, before the first UI.
@@ -425,11 +442,22 @@ export async function refreshLocationContext(): Promise<void> {
  * a completed bootstrap short-circuits.
  */
 export function bootstrapSession(): Promise<void> {
-  if (offlineFallbackActive) return Promise.resolve();
+  const reconnecting = offlineFallbackActive && navigator.onLine;
+  if (offlineFallbackActive) {
+    if (!navigator.onLine) return bootstrapPromise ?? Promise.resolve();
+    offlineFallbackActive = false;
+    bootstrapPromise = null;
+  }
   if (accessToken && activeBusinessId) return Promise.resolve();
   if (!bootstrapPromise) {
-    bootstrapPromise = loadSession().catch((err) => {
-      clearSession();
+    bootstrapPromise = loadSession(reconnecting).catch((err) => {
+      if (err instanceof OfflineReconnectError) {
+        accessToken = null;
+        offlineFallbackActive = true;
+        bootstrapPromise = null;
+      } else {
+        clearSession();
+      }
       throw err;
     });
   }

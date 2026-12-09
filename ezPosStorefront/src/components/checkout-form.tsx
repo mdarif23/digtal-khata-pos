@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useCart } from "./cart-context";
 import { useShopper } from "./shopper-context";
 import { formatPrice } from "@/lib/format";
@@ -31,12 +31,14 @@ export function CheckoutForm({
   storefrontId,
   zones,
   storePickupEnabled,
+  pickupLocation,
   paymentMethods,
   returnOrigin,
 }: {
   storefrontId: number;
   zones: Zone[];
   storePickupEnabled: boolean;
+  pickupLocation: { name: string; address: string | null; city: string | null } | null;
   paymentMethods: Array<{ method: string; label: string | null }>;
   returnOrigin: string;
 }) {
@@ -55,10 +57,11 @@ export function CheckoutForm({
     note: "",
   });
   const [deliveryZoneId, setDeliveryZoneId] = useState<number | null>(zones[0]?.id ?? null);
-  const [storePickup, setStorePickup] = useState(false);
+  const [storePickup, setStorePickup] = useState(storePickupEnabled && zones.length === 0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [placed, setPlaced] = useState<PlacedOrder | null>(null);
+  const submission = useRef<{ fingerprint: string; key: string } | null>(null);
 
   const selectedZone = zones.find((zone) => zone.id === deliveryZoneId);
   const estimatedFee = storePickup
@@ -74,21 +77,13 @@ export function CheckoutForm({
     setSubmitting(true);
     setError(null);
     try {
-      const idempotencyKey =
-        globalThis.crypto?.randomUUID?.() ??
-        `cart-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      const res = await fetch("/api/checkout", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const payload = {
           storefrontId,
           customer: {
             name: form.name,
             phone: form.phone,
             ...(form.email ? { email: form.email } : {}),
-            address: form.address,
-            city: form.city,
-            ...(form.area ? { area: form.area } : {}),
+            ...(!storePickup && { address: form.address, city: form.city, ...(form.area ? { area: form.area } : {}) }),
             ...(form.note ? { note: form.note } : {}),
           },
           lines: items.map((item) => ({
@@ -97,11 +92,18 @@ export function CheckoutForm({
           })),
           deliveryZoneId: storePickup ? null : deliveryZoneId,
           storePickup,
-          paymentMethod,
+          paymentMethod: storePickup ? "cod" : paymentMethod,
           returnOrigin,
           ...(shopperToken ? { shopperToken } : {}),
-          idempotencyKey,
-        }),
+      };
+      const fingerprint = JSON.stringify(payload);
+      if (submission.current?.fingerprint !== fingerprint) {
+        submission.current = { fingerprint, key: globalThis.crypto?.randomUUID?.() ?? `cart-${Date.now()}-${Math.random().toString(36).slice(2)}` };
+      }
+      const res = await fetch("/api/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...payload, idempotencyKey: submission.current.key }),
       });
       const body = (await res.json().catch(() => null)) as
         | { ok?: boolean; message?: string; data?: PlacedOrder }
@@ -136,15 +138,12 @@ export function CheckoutForm({
         <h2 className="mt-2 text-xl font-bold text-emerald-900">Order placed!</h2>
         <p className="mt-2 text-sm text-emerald-800">
           Your order number is{" "}
-          <span className="font-mono font-bold">{placed.invoiceNumber}</span>. We
-          will contact you at {form.phone} to confirm delivery
-          {placed.deliveryFee > 0
-            ? ` (delivery ${formatPrice(placed.deliveryFee)}).`
-            : "."}
+          <span className="font-mono font-bold">{placed.invoiceNumber}</span>.
+          {storePickup ? " Check tracking for your pickup code before going to the store."
+            : ` We will contact you at ${form.phone} to confirm delivery${placed.deliveryFee > 0 ? ` (delivery ${formatPrice(placed.deliveryFee)})` : ""}.`}
         </p>
         <p className="mt-1 text-sm text-emerald-800">
-          Order total: <strong>{formatPrice(placed.total)}</strong> — pay cash on
-          delivery.
+          Order total: <strong>{formatPrice(placed.total)}</strong> · {storePickup ? "Pay cash at pickup" : "Pay cash on delivery"}
         </p>
         <Link href="/orders/track" className="sf-btn mt-6 inline-flex">
           Track your order
@@ -167,16 +166,14 @@ export function CheckoutForm({
   const canSubmit =
     form.name.trim().length >= 2 &&
     form.phone.trim().length >= 6 &&
-    form.address.trim().length >= 4 &&
-    form.city.trim().length >= 1 &&
-    (storePickup || deliveryZoneId !== null) &&
+    (storePickup || (form.address.trim().length >= 4 && form.city.trim().length >= 1 && deliveryZoneId !== null)) &&
     !submitting;
 
   return (
     <div className="mt-6 grid gap-8 lg:grid-cols-[1fr_320px]">
       <div className="space-y-4">
         <fieldset className="sf-card space-y-3 p-5" disabled={submitting}>
-          <legend className="px-1 text-sm font-semibold">Delivery details</legend>
+          <legend className="px-1 text-sm font-semibold">{storePickup ? "Pickup contact" : "Delivery details"}</legend>
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block text-sm">
               Full name *
@@ -200,6 +197,7 @@ export function CheckoutForm({
               />
             </label>
           </div>
+          {!storePickup && <>
           <label className="block text-sm">
             Address *
             <textarea
@@ -231,6 +229,7 @@ export function CheckoutForm({
               />
             </label>
           </div>
+          </>}
           <label className="block text-sm">
             Email (optional)
             <input
@@ -242,7 +241,7 @@ export function CheckoutForm({
             />
           </label>
           <label className="block text-sm">
-            Delivery instructions (optional)
+            {storePickup ? "Pickup notes (optional)" : "Delivery instructions (optional)"}
             <input
               className="sf-input mt-1"
               value={form.note}
@@ -253,7 +252,7 @@ export function CheckoutForm({
         </fieldset>
 
         <fieldset className="sf-card space-y-2 p-5" disabled={submitting}>
-          <legend className="px-1 text-sm font-semibold">Delivery method</legend>
+          <legend className="px-1 text-sm font-semibold">Fulfillment method</legend>
           {storePickupEnabled ? (
             <label className="flex items-center gap-2 rounded-lg border p-3 text-sm">
               <input
@@ -262,7 +261,12 @@ export function CheckoutForm({
                 checked={storePickup}
                 onChange={() => setStorePickup(true)}
               />
-              Store pickup — free
+              <span>
+                Store pickup{pickupLocation ? ` · ${pickupLocation.name}` : ""}
+                {pickupLocation && (pickupLocation.address || pickupLocation.city) && (
+                  <span className="block text-xs opacity-70">{[pickupLocation.address, pickupLocation.city].filter(Boolean).join(", ")}</span>
+                )}
+              </span>
             </label>
           ) : null}
           {zones.map((zone) => (
@@ -309,7 +313,7 @@ export function CheckoutForm({
 
         <fieldset className="sf-card space-y-2 p-5" disabled={submitting}>
           <legend className="px-1 text-sm font-semibold">Payment</legend>
-          {paymentMethods.map((method) => (
+          {storePickup ? <p className="text-sm">Pay cash when you collect your order.</p> : paymentMethods.map((method) => (
             <label
               key={method.method}
               className={`flex items-center gap-2 rounded-lg border p-3 text-sm ${paymentMethod === method.method ? "border-[var(--sf-primary)]" : ""}`}

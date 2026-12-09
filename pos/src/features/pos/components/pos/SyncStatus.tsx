@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
+import { Cloud } from "lucide-react";
 import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
+import { Input } from "@/components/ui/input.js";
+import { Label } from "@/components/ui/label.js";
+import { usePermissions } from "@/hooks/usePermissions.js";
+import { isAxiosError } from "axios";
 import {
   Dialog,
   DialogContent,
@@ -35,7 +40,11 @@ export function SyncStatusIndicator() {
         onClick={() => setOpen(true)}
         className="flex items-center gap-1"
         aria-label="Synchronization status"
+        title="Synchronization status"
       >
+        {!isOffline && !syncing && pendingCount === 0 && failedCount === 0 && (
+          <Cloud aria-hidden="true" className="size-4 text-muted-foreground" />
+        )}
         {isOffline && (
           <Badge variant="outline" className="border-amber-500 text-amber-600">
             ● Offline mode
@@ -262,13 +271,18 @@ interface ConflictRow {
   message: string;
   status: string;
   createdAt: string;
+  payload?: { recordedFee?: number; currentFee?: number | null; approval?: { approvedFee: number } };
 }
 
-/** Phase 3: server-flagged sync conflicts (allocation overages, negative
- * stock, batch gaps, capped refunds) with manager acknowledgment. */
+const awaitingFeeSettlement = "awaiting_fee_settlement";
+type FeeSettlement = { kind: "none" | "cash_refund" | "cash_collection"; amount: number; waitingFor: string | null };
+
 function ConflictSection() {
   const [conflicts, setConflicts] = useState<ConflictRow[] | null>(null);
-  const [tick, setTick] = useState(0);
+  const [refresh, setRefresh] = useState(0);
+  const lastSyncAt = useOfflineStore((s) => s.lastSyncAt);
+  const { hasPermission } = usePermissions();
+  const canResolve = hasPermission("pos_terminal.manage");
 
   useEffect(() => {
     let cancelled = false;
@@ -283,9 +297,9 @@ function ConflictSection() {
     return () => {
       cancelled = true;
     };
-  }, [tick]);
+  }, [lastSyncAt, refresh]);
 
-  const openConflicts = (conflicts ?? []).filter((c) => c.status === "open");
+  const openConflicts = (conflicts ?? []).filter((c) => c.status === "open" || c.status === awaitingFeeSettlement);
   if (conflicts === null || openConflicts.length === 0) return null;
 
   return (
@@ -295,30 +309,132 @@ function ConflictSection() {
       </div>
       <div className="mt-2 space-y-2">
         {openConflicts.map((conflict) => (
-          <div
-            key={conflict.id}
-            className="rounded-md border border-amber-200 bg-white p-2 text-sm"
-          >
-            <div className="font-medium">{conflict.reason}</div>
-            <div className="text-slate-600">{conflict.message}</div>
-            <div className="mt-1 flex gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  void api
-                    .post(`/offline/conflicts/${conflict.id}/resolve`, {
-                      action: "discard",
-                    })
-                    .then(() => setTick((t) => t + 1));
-                }}
-              >
-                Acknowledge
-              </Button>
-            </div>
-          </div>
+          <ConflictCard key={conflict.id} conflict={conflict} canResolve={canResolve}
+            onSaved={(status) => {
+              if (status === awaitingFeeSettlement) {
+                setRefresh((value) => value + 1);
+              } else {
+                setConflicts((rows) => rows?.filter(({ id }) => id !== conflict.id) ?? []);
+              }
+            }} />
         ))}
       </div>
+    </div>
+  );
+}
+
+function decisionError(error: unknown, fallback: string) {
+  return isAxiosError<{ message?: string }>(error) ? error.response?.data?.message ?? fallback : fallback;
+}
+
+function ConflictCard({ conflict, canResolve, onSaved }: {
+  conflict: ConflictRow;
+  canResolve: boolean;
+  onSaved: (status?: string) => void;
+}) {
+  const isDeliveryFee = conflict.reason === "delivery_fee_mismatch";
+  const awaitingSettlement = conflict.status === awaitingFeeSettlement;
+  const [fee, setFee] = useState(String(conflict.payload?.currentFee ?? ""));
+  const [reason, setReason] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [settlement, setSettlement] = useState<FeeSettlement | null>(null);
+  const [loadingSettlement, setLoadingSettlement] = useState(false);
+  const [previewVersion, setPreviewVersion] = useState(0);
+  const approvedFee = Number(fee);
+  const canAdjust = fee.trim() !== "" && /^\d+(\.\d{1,2})?$/.test(fee)
+    && approvedFee <= 99_999_999.99 && approvedFee !== conflict.payload?.recordedFee;
+  useEffect(() => {
+    if (!awaitingSettlement || !canResolve) return;
+    let cancelled = false;
+    setLoadingSettlement(true);
+    setError(null);
+    setSettlement(null);
+    void api.get<{ data: FeeSettlement }>(`/offline/conflicts/${conflict.id}/settlement`)
+      .then((response) => { if (!cancelled) setSettlement(response.data.data); })
+      .catch((err: unknown) => { if (!cancelled) setError(decisionError(err, "Unable to check the settlement.")); })
+      .finally(() => { if (!cancelled) setLoadingSettlement(false); });
+    return () => { cancelled = true; };
+  }, [awaitingSettlement, canResolve, conflict.id, previewVersion]);
+
+  async function resolve(action: "discard" | "keep_original" | "approve_adjustment" | "settle_adjustment") {
+    setSaving(true);
+    setError(null);
+    try {
+      const { data } = await api.post<{ data: { status?: string } }>(`/offline/conflicts/${conflict.id}/resolve`, {
+        action,
+        ...(isDeliveryFee && { reason }),
+        ...(action === "approve_adjustment" && { approvedFee }),
+        ...(action === "settle_adjustment" && settlement && { settlement: { kind: settlement.kind, amount: settlement.amount } }),
+      });
+      onSaved(data.data.status);
+    } catch (err) {
+      setError(decisionError(err, "Unable to save the decision."));
+      if (action === "settle_adjustment") setSettlement(null);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="space-y-2 rounded-md border border-amber-200 bg-white p-3 text-sm">
+      <div className="font-medium">{isDeliveryFee ? "Delivery fee mismatch" : conflict.reason}</div>
+      <p className="text-slate-600">{conflict.message}</p>
+      {canResolve && isDeliveryFee && (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {!awaitingSettlement && <div className="space-y-1">
+            <Label htmlFor={`approved-delivery-fee-${conflict.id}`}>Approved delivery fee (৳)</Label>
+            <Input id={`approved-delivery-fee-${conflict.id}`} type="text" inputMode="decimal" value={fee}
+              maxLength={11} onChange={(event) => setFee(event.target.value)} disabled={saving} />
+          </div>}
+          <div className="space-y-1">
+            <Label htmlFor={`delivery-fee-reason-${conflict.id}`}>Decision note (optional)</Label>
+            <Input id={`delivery-fee-reason-${conflict.id}`} value={reason} maxLength={500}
+              onChange={(event) => setReason(event.target.value)} disabled={saving} />
+          </div>
+        </div>
+      )}
+      {awaitingSettlement && (
+        <div className="space-y-1">
+          <p>Approved delivery fee ৳{conflict.payload?.approval?.approvedFee.toFixed(2)}</p>
+          {canResolve && (
+            <>
+              {loadingSettlement && <p role="status">Checking settlement…</p>}
+              {settlement?.waitingFor && <p>{settlement.waitingFor}</p>}
+              {settlement && !settlement.waitingFor && settlement.kind !== "none" && (
+                <p>{settlement.kind === "cash_refund" ? "Cash to refund" : "Extra cash to collect"} ৳{settlement.amount.toFixed(2)}</p>
+              )}
+            </>
+          )}
+        </div>
+      )}
+      {canResolve && (
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" variant="outline" disabled={saving}
+            onClick={() => void resolve(isDeliveryFee ? "keep_original" : "discard")}>
+            {isDeliveryFee ? "Keep original fee" : "Acknowledge"}
+          </Button>
+          {isDeliveryFee && !awaitingSettlement && (
+            <Button type="button" size="sm" disabled={saving || !canAdjust} onClick={() => void resolve("approve_adjustment")}>
+              Approve adjustment
+            </Button>
+          )}
+          {awaitingSettlement && (
+            <>
+              <Button type="button" size="sm" variant="outline" disabled={saving || loadingSettlement}
+                onClick={() => setPreviewVersion((value) => value + 1)}>Refresh settlement</Button>
+              {settlement && !settlement.waitingFor && (
+                <Button type="button" size="sm" disabled={saving}
+                  onClick={() => void resolve("settle_adjustment")}>
+                  {settlement.kind === "cash_refund" ? "Confirm cash refunded"
+                    : settlement.kind === "cash_collection" ? "Confirm extra cash received" : "Settle adjustment"}
+                </Button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+      {error && <p role="alert" className="text-destructive">{error}</p>}
     </div>
   );
 }

@@ -24,7 +24,7 @@ import {
   type FulfillmentState,
   type OnlineOrdersFilters,
   type OrderStatus,
-  type SalesChannel,
+  type FulfillmentChannelFilter,
 } from "../types/onlineOrders.types";
 import { formatCurrency } from "@/lib/format";
 
@@ -37,6 +37,8 @@ const fulfillmentOptions: FulfillmentState[] = [
   "ready_to_ship",
   "shipped",
   "delivered",
+  "ready_for_pickup",
+  "picked_up",
   "return_requested",
   "partially_returned",
   "returned",
@@ -57,7 +59,7 @@ export function OnlineOrdersPage() {
   const locations = useSessionStore((s) => s.locations);
 
   const [search, setSearch] = useState("");
-  const [channel, setChannel] = useState<SalesChannel | "">("");
+  const [channel, setChannel] = useState<FulfillmentChannelFilter | "">("");
   const [fulfillment, setFulfillment] = useState<FulfillmentState | "">("");
   const [status, setStatus] = useState<OrderStatus | "">("");
   const [locationId, setLocationId] = useState<number | "">("");
@@ -115,8 +117,8 @@ export function OnlineOrdersPage() {
   return (
     <PageContainer>
       <PageHeader
-        title="Online Orders"
-        description="Orders from WooCommerce and your storefronts — confirm, pack, ship and track payment collection."
+        title="Orders & Delivery"
+        description="Manage counter deliveries, online shipments, and store pickups."
       />
 
       {/* KPI dashboard */}
@@ -131,10 +133,10 @@ export function OnlineOrdersPage() {
           title="In fulfillment"
           value={
             summary
-              ? String(summary.confirmed + summary.processing + summary.packed + summary.readyToShip)
+              ? String(summary.confirmed + summary.processing + summary.packed + summary.readyToShip + (summary.readyForPickup ?? 0))
               : "—"
           }
-          description={`${summary?.shipped ?? 0} shipped · ${summary?.delivered ?? 0} delivered`}
+          description={`${summary?.readyForPickup ?? 0} ready for pickup · ${summary?.delivered ?? 0} delivered · ${summary?.pickedUp ?? 0} picked up`}
           icon={<PackageCheck className="size-4 text-muted-foreground" />}
         />
         <SummaryCard
@@ -174,7 +176,7 @@ export function OnlineOrdersPage() {
             setPage(1);
           }}
           placeholder="Order # / external ID"
-          ariaLabel="Search online orders"
+          ariaLabel="Search orders"
         />
         <div className="flex flex-col gap-1">
           <label className="text-xs font-medium text-muted-foreground" htmlFor="oo-channel">
@@ -184,12 +186,13 @@ export function OnlineOrdersPage() {
             id="oo-channel"
             value={channel}
             onChange={(e) => {
-              setChannel(e.target.value as SalesChannel | "");
+              setChannel(e.target.value as FulfillmentChannelFilter | "");
               setPage(1);
             }}
             className="rounded-md border border-input bg-card px-2 py-1.5 text-sm"
           >
             <option value="">All channels</option>
+            <option value="counter_delivery">Counter delivery</option>
             <option value="woocommerce">{CHANNEL_LABELS.woocommerce}</option>
             <option value="custom_storefront">
               {CHANNEL_LABELS.custom_storefront}

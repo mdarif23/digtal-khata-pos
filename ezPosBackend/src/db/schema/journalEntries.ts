@@ -102,11 +102,23 @@ export const journalEntries = pgTable(
       table.businessId,
       table.entryDate,
     ),
+    uniqueIndex("journal_entries_sslcommerz_payout_source_uq")
+      .on(table.businessId, table.sourceId)
+      .where(sql`${table.sourceType} = 'sslcommerz_payout' and ${table.sourceId} is not null`),
+    uniqueIndex("journal_entries_sslcommerz_deposit_source_uq")
+      .on(table.businessId, table.sourceId)
+      .where(sql`${table.sourceType} = 'sslcommerz_payout_deposit' and ${table.sourceId} is not null`),
+    uniqueIndex("journal_entries_steadfast_payout_source_uq")
+      .on(table.businessId, table.sourceType, table.sourceId)
+      .where(sql`${table.sourceType} in ('steadfast_payout', 'steadfast_payout_deposit', 'steadfast_payout_reclassification') and ${table.sourceId} is not null`),
     index("journal_entries_business_status_idx").on(
       table.businessId,
       table.status,
     ),
     index("journal_entries_reversal_of_idx").on(table.reversalOfEntryId),
+    uniqueIndex("journal_entries_steadfast_reversal_original_uq")
+      .on(table.businessId, table.reversalOfEntryId)
+      .where(sql`${table.sourceType} = 'steadfast_remittance_reversal'`),
     check(
       "journal_entries_reversal_reason_check",
       sql`${table.reversalOfEntryId} IS NULL OR ${table.reversalReason} IS NOT NULL`,

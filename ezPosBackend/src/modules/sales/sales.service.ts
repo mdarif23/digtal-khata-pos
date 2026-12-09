@@ -20,7 +20,7 @@ import { productVariants } from "../../db/schema/productVariants.js";
 import { variantOptions } from "../../db/schema/variantOptions.js";
 import { variantValues } from "../../db/schema/variantValues.js";
 import type { saleDataInput } from "../../types/sales-types.js";
-import { salePayments } from "../../db/schema/salePayments.js";
+import { DELIVERY_FEE_REFUND_METHOD, MANUAL_COD_COLLECTION_NOTE, salePayments } from "../../db/schema/salePayments.js";
 import { saleCharges } from "../../db/schema/saleCharges.js";
 import {
   BadRequestError,
@@ -33,6 +33,8 @@ import { saleRefunds } from "../../db/schema/saleRefunds.js";
 import { saleItemBatchConsumptions } from "../../db/schema/saleItemBatchConsumptions.js";
 import { saleRefundItems } from "../../db/schema/saleRefundItems.js";
 import {
+  postDeliveryFeeAdjustmentInTx,
+  postDueCollectionLedgerEntry,
   postRefundLedgerEntry,
   postSaleLedgerEntry,
 } from "./sales.ledger.js";
@@ -64,7 +66,12 @@ import { customers } from "../../db/schema/customers.js";
 import { getCustomerOutstandingInTx } from "../customers/customers.service.js";
 import { recordAuditInTx, recordAudit } from "../../services/audit.js";
 import { recordOrderEventInTx } from "../commerce/orderTimeline.service.js";
+import { isFulfillmentOrder } from "../commerce/orderFulfillmentScope.js";
+import { steadfastReturnStatus } from "../commerce/steadfast.client.js";
+import { saleShipments } from "../../db/schema/saleShipments.js";
 import { salePaymentIntents } from "../../db/schema/salePaymentIntents.js";
+import { posCardCheckouts, type VerifiedCheckoutMethod } from "../../db/schema/posCardCheckouts.js";
+import { releaseCardStockInTx } from "./posCardStockHolds.js";
 import { receiptShareTokens } from "../../db/schema/receiptShare.js";
 import { resolveIntentProvider } from "../../services/payments/saleProviders.js";
 import {
@@ -96,7 +103,7 @@ import {
 import { redeemGiftCardInTx } from "../../services/giftCards.js";
 import { giftCardTransactions } from "../../db/schema/giftCards.js";
 import { journalEntries } from "../../db/schema/journalEntries.js";
-import { reverseEntry, postJournalEntry } from "../../services/ledger.js";
+import { reverseEntry, reverseSaleDeliveryFeeJournalInTx, postJournalEntry } from "../../services/ledger.js";
 import {
   landedCostAdjustments,
   landedCostAllocations,
@@ -123,6 +130,7 @@ import {
   assertOpenDrawerForCashInTx,
   recordCashRefundInTx,
   recordCashSaleInTx,
+  recordDueCollectionInTx,
   recordSaleVoidCashOutInTx,
 } from "../cashRegisters/cashRegisters.service.js";
 import {
@@ -168,6 +176,8 @@ import { inventoryStock } from "../../db/schema/inventoryStock.js";
 import { pushRefundStatusAfterCommit } from "../../modules/integrations/integrations.service.js";
 import { inventoryMovements } from "../../db/schema/inventoryMovements.js";
 import type { DbTransaction } from "../purchases/purchase.types.js";
+import { findCounterDeliveryFee, quoteCounterDeliveryFee } from "../commerce/deliveryZones.service.js";
+import { syncConflicts } from "../../db/schema/offline.js";
 import { inventoryBatches } from "../../db/schema/inventoryBatches.js";
 import { serialNumbers } from "../../db/schema/serialNumbers.js";
 import {
@@ -661,7 +671,7 @@ export async function consumeSerials(
     serialIds,
   };
 }
-function getPaymentStatus(paid: number, due: number) {
+function getPaymentStatus(paid: number, due: number): "paid" | "partial" | "unpaid" {
   if (due <= 0) return "paid";
   if (paid > 0) return "partial";
   return "unpaid";
@@ -708,6 +718,139 @@ async function assertCustomerCreditWithinLimit(
   }
 }
 
+export type DeliveryFeeSettlement = { kind: "none" | "cash_refund" | "cash_collection"; amount: number };
+
+export async function reviewOfflineDeliveryFeeInTx(
+  tx: DbTransaction,
+  input: {
+    businessId: number; locationId: number; saleId: number; actorUserId: number; terminalId: number | null;
+    recordedFee: number; approvedFee?: number; settlement?: DeliveryFeeSettlement; previewOnly?: boolean;
+  },
+) {
+  const { businessId, locationId, saleId, actorUserId, recordedFee, approvedFee, terminalId, settlement } = input;
+  const scope = and(eq(sales.id, saleId), eq(sales.businessId, businessId));
+  const [sale] = await tx.select({
+    locationId: sales.locationId,
+    customerId: sales.customerId,
+    channel: sales.channel,
+    counterDelivery: sales.counterDelivery,
+    status: sales.status,
+    fulfillmentStatus: sales.fulfillmentStatus,
+    paymentStatus: sales.paymentStatus,
+    deliveryFee: sales.deliveryFee,
+    finalTotal: sales.finalTotal,
+    dueAmount: sales.dueAmount,
+  }).from(sales).where(scope).for("update");
+  if (!sale || !sale.counterDelivery || sale.channel !== "offline") {
+    throw new NotFoundError("Offline delivery sale not found.");
+  }
+  const before = {
+    deliveryFee: Number(sale.deliveryFee),
+    finalTotal: Number(sale.finalTotal),
+    dueAmount: Number(sale.dueAmount),
+    paymentStatus: sale.paymentStatus,
+  };
+  if (before.deliveryFee !== recordedFee) throw new ConflictError("The recorded delivery fee has already changed.");
+  if (approvedFee === undefined) return { locationId: sale.locationId, before, after: before, journalEntryId: null };
+  if (sale.locationId !== locationId) throw new ForbiddenError("Switch to the sale's location to approve an adjustment.");
+  if (sale.status !== "completed" || !["confirmed", "processing", "packed", "ready_to_ship", "shipped", "delivered"].some((status) => status === sale.fulfillmentStatus)) {
+    throw new ConflictError("Only active deliveries can be adjusted.");
+  }
+  const [shipment] = await tx.select({
+    booking: saleShipments.courierBookingState,
+    dispatched: saleShipments.shipmentDate,
+    bookedCod: saleShipments.courierCodAmount,
+    consignmentId: saleShipments.courierConsignmentId,
+    courierStatus: saleShipments.courierStatus,
+    courierReturnStatus: saleShipments.courierReturnStatus,
+  }).from(saleShipments)
+    .where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.saleId, saleId))).for("update");
+  if (shipment?.courierStatus?.startsWith("cancelled") || shipment?.courierStatus?.startsWith("partial_delivered")
+    || shipment?.courierReturnStatus) {
+    throw new ConflictError("Use the returns workflow for a cancelled or returned consignment.");
+  }
+  if ((shipment?.dispatched || sale.fulfillmentStatus === "shipped" || sale.fulfillmentStatus === "delivered")
+    && shipment?.booking !== "booked") {
+    throw new ConflictError("Dispatched deliveries need a confirmed Steadfast booking for a fee adjustment.");
+  }
+  const [refund] = await tx.select({ id: saleRefunds.id }).from(saleRefunds)
+    .where(and(eq(saleRefunds.businessId, businessId), eq(saleRefunds.saleId, saleId))).limit(1);
+  if (refund) throw new ConflictError("The delivery fee cannot be adjusted after a refund.");
+  const [intent] = await tx.select({ id: salePaymentIntents.id }).from(salePaymentIntents)
+    .where(and(eq(salePaymentIntents.businessId, businessId), eq(salePaymentIntents.saleId, saleId),
+      eq(salePaymentIntents.status, "pending"))).limit(1);
+  if (intent) throw new ConflictError("Resolve the pending payment before adjusting the delivery fee.");
+  const delta = roundMoney(approvedFee - recordedFee);
+  if (delta === 0) throw new BadRequestError("Choose Keep original fee to retain the recorded amount.");
+  const finalTotal = roundMoney(before.finalTotal + delta);
+  if (finalTotal > 99_999_999.99) throw new BadRequestError("The adjusted sale total is too large.");
+  let waitingFor: string | null = null;
+  if (shipment?.booking === "booking" || shipment?.booking === "review") {
+    waitingFor = "Confirm the Steadfast booking before settling the fee adjustment.";
+  } else if (shipment?.booking === "booked") {
+    const [recordedCod] = await tx.select({
+      amount: sql<string>`COALESCE(SUM(${salePayments.amount}), 0)`,
+    }).from(salePayments).where(and(eq(salePayments.businessId, businessId), eq(salePayments.saleId, saleId), or(
+      eq(salePayments.notes, MANUAL_COD_COLLECTION_NOTE),
+      shipment.consignmentId === null ? undefined : and(
+        eq(salePayments.paymentMethod, "steadfast"), eq(salePayments.reference, shipment.consignmentId),
+      ),
+    )));
+    if (shipment.bookedCod === null || before.dueAmount !== 0
+      || (shipment.bookedCod > 0 && sale.fulfillmentStatus !== "delivered")
+      || roundMoney(Number(recordedCod?.amount)) !== shipment.bookedCod) {
+      waitingFor = "Record the original Steadfast COD collection or post its remittance before settling the adjustment.";
+    }
+  }
+  const balanceWithFee = roundMoney(before.dueAmount + delta);
+  const payment: DeliveryFeeSettlement = balanceWithFee < 0
+    ? { kind: "cash_refund", amount: -balanceWithFee }
+    : before.dueAmount === 0 && delta > 0
+      ? { kind: "cash_collection", amount: delta }
+      : { kind: "none", amount: 0 };
+  const plan = { waitingFor, ...(waitingFor ? { kind: "none" as const, amount: 0 } : payment) };
+  if (input.previewOnly || (!settlement && (waitingFor || payment.kind !== "none"))) {
+    return { locationId, before, after: before, journalEntryId: null, plan, pending: true };
+  }
+  if (waitingFor) throw new ConflictError(waitingFor);
+  if (settlement && (settlement.kind !== payment.kind || settlement.amount !== payment.amount)) {
+    throw new ConflictError("The settlement amount changed. Refresh the review before recording cash.");
+  }
+  const cashRefund = payment.kind === "cash_refund" ? payment.amount : 0;
+  const cashCollection = payment.kind === "cash_collection" ? payment.amount : 0;
+  const dueAmount = roundMoney(balanceWithFee + cashRefund - cashCollection);
+  const paid = roundMoney(before.finalTotal - before.dueAmount + cashCollection - cashRefund);
+  if (dueAmount > 0 && sale.customerId === null) {
+    throw new ConflictError("The sale needs a customer before an adjustment can create a balance due.");
+  }
+  await assertCustomerCreditWithinLimit(tx, businessId, sale.customerId, dueAmount - before.dueAmount);
+  let paymentId: number | undefined;
+  if (payment.kind !== "none") {
+    if (await getRequireOpenDrawer(businessId)) await assertOpenDrawerForCashInTx(tx, businessId, actorUserId, locationId, terminalId);
+    const [row] = await tx.insert(salePayments).values({
+      businessId, saleId, customerId: sale.customerId,
+      amount: cashCollection || -cashRefund,
+      paymentMethod: cashRefund ? DELIVERY_FEE_REFUND_METHOD : "cash",
+      notes: cashRefund ? "Delivery fee cash refund" : "Delivery fee cash collection",
+    }).returning({ id: salePayments.id });
+    paymentId = row!.id;
+    if (cashRefund) {
+      await recordCashRefundInTx(tx, businessId, actorUserId, locationId, cashRefund, paymentId, terminalId, "sale_delivery_fee_refund");
+    } else {
+      await recordDueCollectionInTx(tx, businessId, actorUserId, locationId, cashCollection, paymentId, terminalId);
+      await postDueCollectionLedgerEntry(tx, { businessId, paymentId, locationId, actorUserId, amount: cashCollection, method: "cash" });
+    }
+  }
+  const paymentStatus = getPaymentStatus(paid, dueAmount);
+  const after = { deliveryFee: approvedFee, finalTotal, dueAmount, paymentStatus };
+  await tx.update(sales).set(after).where(scope);
+  const journalEntryId = await postDeliveryFeeAdjustmentInTx(tx, {
+    businessId, locationId, saleId, delta, actorUserId,
+    ...(cashRefund && paymentId !== undefined ? { refund: { paymentId, amount: cashRefund } } : {}),
+  });
+  return { locationId, before, after, journalEntryId, paymentId, payment };
+}
+
 /** Per-line warranty summary embedded in the receipt payload. */
 export interface WarrantyReceiptSummary {
   warrantyNumber: string;
@@ -724,6 +867,8 @@ export async function getSaleReceipt(businessId: number, saleId: number) {
     .select({
       id: sales.id,
       invoiceNumber: sales.invoiceNumber,
+      counterDelivery: sales.counterDelivery,
+      deliveryFee: sales.deliveryFee,
       saleDate: sales.saleDate,
       createdAt: sales.createdAt,
       subtotal: sales.subtotal,
@@ -900,6 +1045,7 @@ export async function getSaleReceipt(businessId: number, saleId: number) {
 
   return {
     saleId: sale.id,
+    ...(sale.counterDelivery && { counterDelivery: true }),
     invoiceNumber: sale.invoiceNumber,
     saleDate: sale.saleDate,
     createdAt: sale.createdAt,
@@ -946,6 +1092,9 @@ export async function getSaleReceipt(businessId: number, saleId: number) {
     subtotal: Number(sale.subtotal ?? 0),
     discount: Number(sale.discount ?? 0),
     vat: Number(sale.vat ?? 0),
+    ...(sale.counterDelivery || Number(sale.deliveryFee) > 0
+      ? { deliveryFee: Number(sale.deliveryFee ?? 0) }
+      : {}),
     charges: chargeRows.map((c) => ({
       id: c.id,
       label: c.label,
@@ -1100,6 +1249,7 @@ export interface CreateSaleOptions {
    * allocation gates, not here.
    */
   allowNegativeStock?: boolean;
+  offlineOpId?: string;
   /**
    * Phase 6: the controller passes callerHasPermission(req,
    * 'pricing.below_minimum_override'). False (default) blocks sales whose
@@ -1107,6 +1257,17 @@ export interface CreateSaleOptions {
    * reason recorded on the line snapshots and the audit log.
    */
   allowBelowMinimum?: boolean;
+  hostedCard?: {
+    checkoutId: string;
+    amount: number;
+    bankReference: string;
+    transactionId: string;
+    paymentMethod: VerifiedCheckoutMethod;
+    providerInvoiceId: string | null;
+    deliveryFee?: number | undefined;
+    reviewActorId?: number;
+  };
+  checkCardTotal?: (total: number, stockDemand: ReadonlyMap<number, number>, deliveryFee: number) => never;
 }
 
 export async function createSale(
@@ -1117,7 +1278,7 @@ export async function createSale(
   terminalId: number | null = null,
   options: CreateSaleOptions = {},
 ) {
-  const { customerId, items, discount, vatPercent, payments, saleDate } = data;
+  const { customerId, items, discount, vatPercent, payments, saleDate, delivery } = data;
   // Phase 5 (Feature 13): salesperson attribution — validated at insert.
   const salespersonUserId = data.salespersonUserId ?? null;
   const couponCode = data.couponCode?.trim() || null;
@@ -1156,7 +1317,50 @@ export async function createSale(
         idempotencyKey,
         payloadHash,
       );
-      if (replay) return replay;
+      if (replay) {
+        if (options.checkCardTotal) throw new ConflictError("This checkout already produced a sale.");
+        return { ...replay, replayed: true as const };
+      }
+    }
+
+    if (options.hostedCard) {
+      const [checkout] = await tx.select({
+        reference: posCardCheckouts.providerReference,
+        method: posCardCheckouts.paymentMethod,
+        expired: sql<boolean>`coalesce(${posCardCheckouts.holdExpiresAt} <= clock_timestamp(), false)`,
+        reviewReason: posCardCheckouts.reviewReason,
+      })
+        .from(posCardCheckouts)
+        .where(and(
+          eq(posCardCheckouts.businessId, businessId),
+          eq(posCardCheckouts.checkoutId, options.hostedCard.checkoutId),
+          eq(posCardCheckouts.status, "review"),
+        ))
+        .for("update");
+      if (checkout?.reference !== options.hostedCard.bankReference || checkout.method !== options.hostedCard.paymentMethod) {
+        throw new ConflictError("The verified checkout is no longer available.");
+      }
+      if (!options.hostedCard.reviewActorId && (checkout.expired || checkout.reviewReason)) {
+        throw new ConflictError("The payment needs finance review.", "POS_CARD_HOLD_EXPIRED");
+      }
+      // The sale consumes its own hold in the same transaction that deducts
+      // stock. A failed sale rolls the release back with the stock changes.
+      await releaseCardStockInTx(tx, businessId, options.hostedCard.checkoutId);
+    } else if (idempotencyKey && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(idempotencyKey)) {
+      const [activeCard] = await tx.select({ id: posCardCheckouts.checkoutId })
+        .from(posCardCheckouts)
+        .where(and(
+          eq(posCardCheckouts.businessId, businessId),
+          eq(posCardCheckouts.checkoutId, idempotencyKey),
+          inArray(posCardCheckouts.status, ["pending", "review", "completed", "refunded"]),
+        ));
+      if (activeCard) throw new ConflictError("Check the existing card payment before charging this cart again.");
+    }
+
+    if (options.allowNegativeStock) {
+      // The offline sale already happened physically. Replay it truthfully
+      // and let a conflicting hosted capture go through finance review.
+      await tx.execute(sql`select set_config('ezpos.offline_sale_replay', 'on', true)`);
     }
 
     // 1. Validate customer (same business only).
@@ -1351,6 +1555,25 @@ export async function createSale(
     const totals = usesTaxRules
       ? getCartTotalsWithTaxRules(trustedItems, discount, taxRulesByVariant, groupInput, promoInput, chargesTotal)
       : getCartTotals(trustedItems, discount, Number(vatPercent ?? 0), groupInput, promoInput, chargesTotal);
+    // Older hosted checkouts and offline outbox entries may have been created
+    // before zone pricing. Their recorded payment amounts must remain valid.
+    if (delivery && !delivery.zoneId && options.channel !== "offline" && !options.hostedCard) {
+      throw new BadRequestError("Choose an active delivery zone.");
+    }
+    const offlineQuotedFee = options.offlineOpId && delivery?.zoneId !== undefined
+      ? delivery.quotedFee
+      : undefined;
+    let currentDeliveryFee: number | null = options.hostedCard?.deliveryFee ?? 0;
+    if (delivery?.zoneId !== undefined && options.hostedCard?.deliveryFee === undefined) {
+      currentDeliveryFee = offlineQuotedFee === undefined
+        ? await quoteCounterDeliveryFee(tx, businessId, delivery.zoneId, totals.itemsBase)
+        : await findCounterDeliveryFee(tx, businessId, delivery.zoneId, totals.itemsBase);
+    }
+    if (offlineQuotedFee === undefined && !options.hostedCard && delivery?.quotedFee !== undefined
+      && delivery.quotedFee !== currentDeliveryFee) {
+      throw new ConflictError("The delivery fee changed. Review the new total before paying.");
+    }
+    const deliveryFee = offlineQuotedFee ?? currentDeliveryFee ?? 0;
     const lineTaxes = "perLine" in totals ? totals.perLine : null;
     // Self-describing snapshots: promotion names by id for price_adjustments.
     const promoNameById = new Map(
@@ -1476,8 +1699,28 @@ export async function createSale(
     // agree bit for bit.
     const finalTotalWithCoupon = roundMoney(
       Math.max(0, roundMoney(totals.finalTotal - chargesTotal) - couponDiscount) +
-        chargesTotal,
+        chargesTotal + deliveryFee,
     );
+    if (options.hostedCard && options.hostedCard.amount !== finalTotalWithCoupon) {
+      throw new ConflictError("The cart total changed after the card payment.", "POS_CARD_TOTAL_CHANGED");
+    }
+    if (options.checkCardTotal) {
+      const demand = new Map<number, number>();
+      const addDemand = (variantId: number, quantity: number) => {
+        if (quantity > 0) demand.set(variantId, (demand.get(variantId) ?? 0) + quantity);
+      };
+      for (const item of trustedItems) {
+        const components = bomByVariant.get(item.variantId);
+        if (!components) {
+          addDemand(item.variantId, item.quantity);
+          continue;
+        }
+        for (const component of components) {
+          addDemand(component.componentVariantId, roundMoney(item.quantity * component.quantity * (1 + component.wastePercent / 100)));
+        }
+      }
+      options.checkCardTotal(finalTotalWithCoupon, demand, deliveryFee);
+    }
 
     // Header discount keeps its conflated meaning (line + manual cart) and
     // now also carries the automatic group + promotion layers; per-line
@@ -1534,6 +1777,12 @@ export async function createSale(
         paymentStatus,
         status: "completed",
         channel: options.channel ?? undefined,
+        ...(delivery && {
+          counterDelivery: true, fulfillmentStatus: "confirmed" as const,
+          shippingName: delivery.name, shippingPhone: delivery.phone, shippingAddress: delivery.address,
+          deliveryInstructions: delivery.instructions || null,
+          deliveryFee,
+        }),
         // Customer group AT SALE TIME (Phase 4 snapshot, no FK by design).
         customerGroupId: groupPricing.groupId,
         idempotencyKey,
@@ -1575,10 +1824,28 @@ export async function createSale(
       if (!replay) {
         throw new ConflictError("Sale insert returned no row.");
       }
-      return replay;
+      return { ...replay, replayed: true as const };
     }
 
     const saleId = newSale.id;
+    if (delivery) await recordOrderEventInTx(tx, {
+      businessId, saleId, actorUserId: cashierUserId, eventType: "counter_delivery_created",
+      newStatus: "confirmed", note: "Delivery recorded at counter checkout",
+    });
+    if (options.offlineOpId && offlineQuotedFee !== undefined && offlineQuotedFee !== currentDeliveryFee) {
+      const recorded = `Offline sale ${invoiceNumber} recorded a delivery fee of ৳${offlineQuotedFee.toFixed(2)}.`;
+      await tx.insert(syncConflicts).values({
+        businessId,
+        terminalId,
+        opId: options.offlineOpId,
+        opType: "sale.create",
+        reason: "delivery_fee_mismatch",
+        message: currentDeliveryFee === null
+          ? `${recorded} The delivery zone is no longer available.`
+          : `${recorded} The current delivery fee is ৳${currentDeliveryFee.toFixed(2)}.`,
+        payload: { saleId, zoneId: delivery?.zoneId, recordedFee: offlineQuotedFee, currentFee: currentDeliveryFee },
+      });
+    }
 
     // P3 Phase 1 (F1): persist the named charges as first-class child rows —
     // receipt rendering, refund pro-rata context and audit all read them.
@@ -2005,7 +2272,7 @@ export async function createSale(
 
     if (receivedPayments.length > 0) {
       try {
-        await tx.insert(salePayments).values(
+        const paymentInsert = tx.insert(salePayments).values(
           receivedPayments.map((payment) => {
             if (payment.amount === undefined) {
               throw new NotFoundError("payment amount not found");
@@ -2025,6 +2292,43 @@ export async function createSale(
             };
           }),
         );
+
+        if (options.hostedCard) {
+          const card = options.hostedCard;
+          const [payment] = await paymentInsert.returning({ id: salePayments.id });
+          if (!payment) throw new ConflictError("The verified card payment could not be recorded.");
+          await tx.insert(salePaymentIntents).values({
+            businessId,
+            saleId,
+            provider: "sslcommerz",
+            method: card.paymentMethod,
+            amount: card.amount,
+            status: "captured",
+            idempotencyKey: card.transactionId,
+            providerTxnId: card.bankReference,
+            providerSessionId: card.providerInvoiceId,
+            capturedSalePaymentId: payment.id,
+          });
+          await tx.update(posCardCheckouts)
+            .set({
+              saleId, status: "completed", gatewayUrl: null, qrPayload: null,
+              ...(card.reviewActorId ? { reviewedBy: card.reviewActorId, reviewedAt: new Date() } : {}),
+            })
+            .where(and(
+              eq(posCardCheckouts.businessId, businessId),
+              eq(posCardCheckouts.checkoutId, card.checkoutId),
+            ));
+          await recordAuditInTx(tx, {
+            businessId,
+            actorUserId: card.reviewActorId ?? cashierUserId,
+            action: card.reviewActorId ? "sale.card_checkout_review_completed" : "sale.card_checkout_completed",
+            entityType: "sale",
+            entityId: saleId,
+            metadata: { checkoutId: card.checkoutId, transactionId: card.transactionId, amount: card.amount },
+          });
+        } else {
+          await paymentInsert;
+        }
 
         // Store credit spends: locked against the customer's ledger inside
         // this transaction — insufficient balance aborts the whole sale.
@@ -2137,6 +2441,7 @@ export async function createSale(
         paymentStatus: newSale.paymentStatus,
         itemCount: items.length,
         ...(chargesInput.length > 0 ? { chargesTotal } : {}),
+        ...(delivery?.zoneId && { deliveryZoneId: delivery.zoneId, deliveryFee }),
         ...(belowMinimumApprovedBy !== null ? { belowMinimumApprovedBy } : {}),
         ...(expiredBatchApprovedBy !== null
           ? { expiredBatchApprovedBy }
@@ -2268,6 +2573,7 @@ export async function createSale(
       payments: receivedPayments.map((payment) => ({
         method: payment.method,
         amount: Number(payment.amount ?? 0),
+        sslcommerzClearing: options.hostedCard !== undefined,
       })),
       actorUserId: cashierUserId,
     });
@@ -2282,6 +2588,7 @@ export async function createSale(
   });
 
   const receipt = await getSaleReceipt(businessId, result.sale.id);
+  if ("replayed" in result) return { ...result, receipt };
   // Real-time register updates (Module 11): other registers at this
   // location refresh their stock views. Signal only — they refetch through
   // the normal APIs and the backend re-validates everything.
@@ -2304,12 +2611,20 @@ export async function createSale(
     receipt,
   };
 }
+type SteadfastReturnContext = {
+  requestKey: string;
+  locationId: number;
+  actorUserId: number;
+};
+type ReceivedSteadfastReturn = SteadfastReturnContext & { payloadHash: string; consignmentId: string };
+
 async function applySaleRefund(
   tx: DbTransaction,
   businessId: number,
   saleId: number,
   items: (typeof saleItems.$inferSelect)[],
   options: SaleRefundRequest,
+  steadfast?: ReceivedSteadfastReturn,
 ) {
   const reason = options.notes
     ? `${options.reason}: ${options.notes}`
@@ -2334,7 +2649,15 @@ async function applySaleRefund(
     .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)))
     .for("update");
   if (!sale) throw new NotFoundError("Sale not found");
-  if (options.refundMethod === "store_credit" && sale.customerId === null) {
+  if (!steadfast) {
+    const [shipment] = await tx.select({ returnStatus: saleShipments.courierReturnStatus })
+      .from(saleShipments).where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.saleId, saleId),
+        eq(saleShipments.courierProvider, "steadfast"))).limit(1);
+    if (steadfastReturnStatus(shipment?.returnStatus)) {
+      throw new ConflictError("Record this courier return from Orders & Delivery after Steadfast confirms receipt.");
+    }
+  }
+  if (!steadfast && options.refundMethod === "store_credit" && sale.customerId === null) {
     throw new BadRequestError(
       "Store credit refunds require the sale to have a customer.",
     );
@@ -2455,8 +2778,34 @@ async function applySaleRefund(
     Number(sale.finalTotal) - Number(priorRefunds?.total ?? 0),
   );
   const refundTotal = Math.min(roundMoney(batchEffective), remainingValue);
-  if (refundTotal <= 0) {
+  if (refundTotal <= 0 && !steadfast) {
     throw new ConflictError("This sale has no refundable value left.");
+  }
+  const receivableReduction = steadfast ? roundMoney(Math.min(Math.max(0, Number(sale.dueAmount ?? 0)), refundTotal)) : 0;
+  const payoutAmount = roundMoney(refundTotal - receivableReduction);
+  if (steadfast && payoutAmount > 0 && options.refundMethod === "store_credit" && sale.customerId === null) {
+    throw new BadRequestError("Store credit refunds require the sale to have a customer.");
+  }
+  if (steadfast && payoutAmount > 0 && options.refundMethod === "original_payment") {
+    const [capture] = await tx.select({
+      amount: salePaymentIntents.amount,
+      provider: salePaymentIntents.provider,
+      transaction: salePaymentIntents.providerTxnId,
+    }).from(salePaymentIntents).where(and(eq(salePaymentIntents.businessId, businessId),
+      eq(salePaymentIntents.saleId, saleId), eq(salePaymentIntents.status, "captured")))
+      .orderBy(desc(salePaymentIntents.id)).limit(1);
+    if (!capture?.transaction) throw new ConflictError("No verified electronic payment is available. Choose another refund method.");
+    const resolved = await resolveIntentProvider(businessId, capture.provider);
+    if ("error" in resolved || !resolved.provider.supportsRefund || !resolved.provider.refundPayment) {
+      throw new ConflictError("The original provider cannot accept this refund. Choose another refund method.");
+    }
+    const [prior] = await tx.select({
+      payout: sql<string>`COALESCE(SUM(${saleRefunds.refundTotal} - ${saleRefunds.receivableReduction}), 0)`,
+    }).from(saleRefunds).where(and(eq(saleRefunds.businessId, businessId), eq(saleRefunds.saleId, saleId),
+      eq(saleRefunds.refundMethod, "original_payment")));
+    if (roundMoney(Number(prior?.payout) + payoutAmount) > Number(capture.amount)) {
+      throw new ConflictError("The payout exceeds the remaining verified payment. Choose another refund method.");
+    }
   }
 
   const [refund] = await tx
@@ -2470,7 +2819,12 @@ async function applySaleRefund(
       reason,
       status: options.disposition,
       refundTotal,
-      refundMethod: options.refundMethod ?? null,
+      refundMethod: steadfast ? (payoutAmount > 0 ? options.refundMethod ?? "cash" : null) : options.refundMethod ?? null,
+      ...(steadfast && {
+        receivableReduction,
+        returnRequestKey: steadfast.requestKey,
+        returnPayloadHash: steadfast.payloadHash,
+      }),
       // provider_refund_id is filled after commit when the provider payout
       // succeeds; NULL until then (retryable — see the callers).
     })
@@ -2483,7 +2837,7 @@ async function applySaleRefund(
   // P3 Phase 1 (F4): refund-granted credit follows the business's expiry
   // policy — months from the pos_settings policy stamped on the grant row
   // (NULL policy = never expires, today's behavior).
-  if (options.refundMethod === "store_credit") {
+  if (options.refundMethod === "store_credit" && payoutAmount > 0) {
     const expiryMonths = await getStoreCreditExpiryMonths(businessId);
     const expiresAt =
       expiryMonths != null
@@ -2496,7 +2850,7 @@ async function applySaleRefund(
     await grantStoreCreditInTx(tx, {
       businessId,
       customerId: sale.customerId!,
-      amount: refundTotal,
+      amount: payoutAmount,
       sourceType: "refund",
       sourceId: refund.id,
       note: `Refund credit (sale #${saleId})`,
@@ -3037,12 +3391,13 @@ async function applySaleRefund(
   const [refundSale] = await tx
     .select({
       channel: sales.channel,
+      counterDelivery: sales.counterDelivery,
       fulfillmentStatus: sales.fulfillmentStatus,
     })
     .from(sales)
     .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)))
     .limit(1);
-  if (refundSale && refundSale.channel !== "pos") {
+  if (refundSale && (refundSale.channel !== "pos" || refundSale.counterDelivery)) {
     const current = refundSale.fulfillmentStatus;
     if (current !== "returned") {
       const fullyReturned =
@@ -3066,8 +3421,10 @@ async function applySaleRefund(
         previousStatus: current,
         newStatus: nextReturnState,
         actorType: "user",
-        note: `Refund recorded — ${refundTotal.toFixed(2)}`,
-        metadata: { refundId: refund.id, refundTotal },
+        ...(steadfast && { actorUserId: steadfast.actorUserId }),
+        note: steadfast ? "Inspected Steadfast return recorded" : `Refund recorded — ${refundTotal.toFixed(2)}`,
+        metadata: { refundId: refund.id, refundTotal,
+          ...(steadfast && { provider: "steadfast", consignmentId: steadfast.consignmentId, receivableReduction, payoutAmount }) },
       });
     }
   }
@@ -3075,6 +3432,8 @@ async function applySaleRefund(
   return {
     refundId: refund.id,
     refundTotal,
+    receivableReduction,
+    payoutAmount,
     restockedCost,
     locationId: sale.locationId,
   };
@@ -3200,14 +3559,45 @@ export async function createMultipleRefunds(
   id: number,
   options: SaleRefundRequest,
   actorUserId: number | null = null,
+  steadfast?: SteadfastReturnContext,
 ) {
   const result = await db.transaction(async (tx) => {
     const [sale] = await tx
-      .select({ id: sales.id, status: sales.status })
+      .select({
+        id: sales.id, status: sales.status, channel: sales.channel,
+        counterDelivery: sales.counterDelivery, locationId: sales.locationId,
+      })
       .from(sales)
       .where(and(eq(sales.id, id), eq(sales.businessId, businessId)))
       .for("update");
     if (!sale) throw new NotFoundError("Sale not found");
+    let receivedReturn: ReceivedSteadfastReturn | undefined;
+    if (steadfast) {
+      if (!isFulfillmentOrder(sale)) throw new NotFoundError("Delivery order not found.");
+      if (sale.locationId !== steadfast.locationId) throw new ForbiddenError("Switch to the order's location to record the return.");
+      const { approvalToken: _approval, ...returnPayload } = options;
+      const payloadHash = sha256OfJson(returnPayload);
+      const [prior] = await tx.select().from(saleRefunds).where(and(eq(saleRefunds.businessId, businessId),
+        eq(saleRefunds.saleId, id), eq(saleRefunds.returnRequestKey, steadfast.requestKey)));
+      if (prior) {
+        if (prior.returnPayloadHash !== payloadHash) throw new ConflictError("This return request was already used with different details.");
+        const refundTotal = Number(prior.refundTotal);
+        return {
+          message: "Return already recorded", refundId: prior.id, refundTotal,
+          receivableReduction: prior.receivableReduction, payoutAmount: roundMoney(refundTotal - prior.receivableReduction),
+          replayed: true as const, providerRefundId: prior.providerRefundId,
+        };
+      }
+      const [shipment] = await tx.select({
+        provider: saleShipments.courierProvider, booking: saleShipments.courierBookingState,
+        consignmentId: saleShipments.courierConsignmentId, returnStatus: saleShipments.courierReturnStatus,
+      }).from(saleShipments).where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.saleId, id))).for("update");
+      if (shipment?.provider !== "steadfast" || shipment.booking !== "booked" || !shipment.consignmentId
+        || !steadfastReturnStatus(shipment.returnStatus)?.endsWith("_received")) {
+        throw new ConflictError("Wait for Steadfast to confirm the parcel was returned before recording the inspection.");
+      }
+      receivedReturn = { ...steadfast, payloadHash, consignmentId: shipment.consignmentId };
+    }
     if (sale.status !== "completed") {
       throw new ConflictError("Only completed sales can be returned");
     }
@@ -3262,24 +3652,37 @@ export async function createMultipleRefunds(
         row.saleItemId === null ? [] : [[row.saleItemId, Number(row.returned)] as const],
       ),
     );
-    const refundableItems = items.filter(
+    let refundableItems = items.filter(
       (item) => item.quantity - (returnedBy.get(item.id) ?? 0) > 0,
     );
     if (refundableItems.length === 0) {
       throw new ConflictError("All items in this sale have already been returned");
     }
+    if (receivedReturn) {
+      const chosen = options.quantities?.filter(({ quantity }) => quantity > 0) ?? [];
+      const ids = new Set(chosen.map(({ saleItemId }) => saleItemId));
+      if (ids.size === 0 || ids.size !== chosen.length) {
+        throw new BadRequestError("Enter the inspected quantity for each item being returned.");
+      }
+      refundableItems = refundableItems.filter(({ id: itemId }) => ids.has(itemId));
+      if (refundableItems.length !== ids.size) throw new ConflictError("One or more inspected items are no longer returnable.");
+    }
 
-    const { refundId, refundTotal, restockedCost, locationId: refundLocationId } =
-      await applySaleRefund(tx, businessId, id, refundableItems, options);
+    const { refundId, refundTotal, restockedCost, locationId: refundLocationId, payoutAmount, receivableReduction } =
+      await applySaleRefund(tx, businessId, id, refundableItems, options, receivedReturn);
+    const cashOut = options.refundMethod === undefined || options.refundMethod === "cash" ? payoutAmount : 0;
     // Counter payout (see createSingleRefund): cash refunds leave the
     // drawer transactionally; original_payment/store_credit never do.
-    if (options.refundMethod === undefined || options.refundMethod === "cash") {
+    if (cashOut > 0) {
+      if (receivedReturn && await getRequireOpenDrawer(businessId)) {
+        await assertOpenDrawerForCashInTx(tx, businessId, receivedReturn.actorUserId, receivedReturn.locationId);
+      }
       await recordCashRefundInTx(
         tx,
         businessId,
         actorUserId,
         refundLocationId,
-        refundTotal,
+        cashOut,
         refundId,
       );
     }
@@ -3289,10 +3692,8 @@ export async function createMultipleRefunds(
       saleId: id,
       refundId,
       refundTotal,
-      cashOut:
-        options.refundMethod === undefined || options.refundMethod === "cash"
-          ? refundTotal
-          : 0,
+      cashOut,
+      receivableReduction,
       nonCashMethod: options.refundMethod ?? null,
       restockedCost,
       locationId: refundLocationId,
@@ -3301,7 +3702,7 @@ export async function createMultipleRefunds(
     await recordAuditInTx(tx, {
       businessId,
       actorUserId,
-      action: "sale.refund_sale",
+      action: receivedReturn ? "order.steadfast_return_recorded" : "sale.refund_sale",
       entityType: "sale",
       entityId: id,
       metadata: {
@@ -3311,21 +3712,30 @@ export async function createMultipleRefunds(
         reason: options.reason,
         disposition: options.disposition,
         refundMethod: options.refundMethod ?? "cash",
+        ...(receivedReturn && { consignmentId: receivedReturn.consignmentId, receivableReduction, payoutAmount, quantities: options.quantities }),
       },
     });
-    await pushRefundStatusAfterCommit(businessId, id);
-    return { message: "Refund created successfully", refundId, refundTotal };
+    if (!receivedReturn) await pushRefundStatusAfterCommit(businessId, id);
+    const [refunds] = receivedReturn ? await tx.select({
+      total: sql<number>`COALESCE(SUM(${saleRefunds.refundTotal}), 0)::float8`,
+    }).from(saleRefunds).where(and(eq(saleRefunds.businessId, businessId), eq(saleRefunds.saleId, id))) : [];
+    return { message: "Refund created successfully", refundId, refundTotal, payoutAmount, receivableReduction, recordedRefundTotal: refunds?.total };
   });
 
+  if ("replayed" in result) return { ...result, providerPayout: null };
+  if (steadfast) {
+    await pushRefundStatusAfterCommit(businessId, id, result.recordedRefundTotal);
+    publishRealtime(businessId, steadfast.locationId, { kind: "order.updated", saleId: id });
+  }
   let providerPayout: Awaited<
     ReturnType<typeof settleProviderRefundAfterCommit>
   > | null = null;
-  if (options.refundMethod === "original_payment") {
+  if (options.refundMethod === "original_payment" && result.payoutAmount > 0) {
     providerPayout = await settleProviderRefundAfterCommit(
       businessId,
       id,
       result.refundId,
-      result.refundTotal,
+      result.payoutAmount,
     );
   }
   return { ...result, providerPayout };
@@ -4186,6 +4596,7 @@ export interface SaleQuotePayload {
   vatPercent?: number | null | undefined;
   couponCode?: string | null | undefined;
   customerId?: number | null | undefined;
+  deliveryZoneId?: number | undefined;
   /** P3 Phase 1 (F1): sale-level charges priced identically to checkout. */
   charges?: { label: string; amount: number }[] | null | undefined;
 }
@@ -4355,30 +4766,15 @@ export async function quoteSaleTotals(
     // Coupon preview: same evaluation rules as createSale (no lock), same
     // v1 stacking rule — a coupon excludes the MANUAL cart-level discount
     // but stacks with the automatic customer-group discount.
+    const deliveryFee = payload.deliveryZoneId === undefined
+      ? undefined
+      : await quoteCounterDeliveryFee(tx, businessId, payload.deliveryZoneId, totals.itemsBase);
     let coupon: { code: string; discountAmount: number; description: string | null } | null = null;
+    let couponError: string | undefined;
     const couponCode = payload.couponCode?.trim();
     if (couponCode && payload.cartDiscount !== null && payload.cartDiscount !== undefined) {
-      return {
-        itemsBase: totals.itemsBase,
-        itemDiscount: totals.itemDiscount,
-        itemsTotal: totals.itemsTotal,
-        cartDiscountAmount: totals.cartDiscountAmount,
-        afterDiscount: totals.afterDiscount,
-        vatPercent: "vatPercent" in totals ? totals.vatPercent : 0,
-        vat: totals.vat,
-        charges: chargesInput,
-        chargesTotal,
-        finalTotal: totals.finalTotal,
-        usesTaxRules,
-        perLine: "perLine" in totals ? totals.perLine : [],
-        ...groupBlock,
-        ...promotionsBlock,
-        ...warningsBlock,
-        couponError:
-          "Use either a cart discount or a coupon — not both.",
-      };
-    }
-    if (couponCode) {
+      couponError = "Use either a cart discount or a coupon — not both.";
+    } else if (couponCode) {
       try {
         const evaluation = await evaluateCouponInTx(tx, {
           businessId,
@@ -4392,25 +4788,7 @@ export async function quoteSaleTotals(
           description: evaluation.description,
         };
       } catch (err) {
-        return {
-          itemsBase: totals.itemsBase,
-          itemDiscount: totals.itemDiscount,
-          itemsTotal: totals.itemsTotal,
-          cartDiscountAmount: totals.cartDiscountAmount,
-          afterDiscount: totals.afterDiscount,
-          vatPercent: "vatPercent" in totals ? totals.vatPercent : 0,
-          vat: totals.vat,
-          charges: chargesInput,
-          chargesTotal,
-          finalTotal: totals.finalTotal,
-          usesTaxRules,
-          perLine: "perLine" in totals ? totals.perLine : [],
-          ...groupBlock,
-          ...promotionsBlock,
-          ...warningsBlock,
-          couponError:
-            err instanceof Error ? err.message : "Coupon is not valid.",
-        };
+        couponError = err instanceof Error ? err.message : "Coupon is not valid.";
       }
     }
     const couponDiscount = coupon?.discountAmount ?? 0;
@@ -4425,11 +4803,12 @@ export async function quoteSaleTotals(
       vat: totals.vat,
       charges: chargesInput,
       chargesTotal,
+      ...(deliveryFee === undefined ? {} : { deliveryFee }),
       // Charges are coupon-immune (D1): the coupon reduces the product
       // portion only — identical math to createSale.
       finalTotal: roundMoney(
         Math.max(0, roundMoney(totals.finalTotal - chargesTotal) - couponDiscount) +
-          chargesTotal,
+          chargesTotal + (deliveryFee ?? 0),
       ),
       usesTaxRules,
       perLine,
@@ -4437,9 +4816,7 @@ export async function quoteSaleTotals(
       ...promotionsBlock,
       ...warningsBlock,
       ...(coupon ? { coupon } : {}),
-      ...(coupon === null && couponCode
-        ? { couponError: "Coupon is not valid." }
-        : {}),
+      ...(couponError ? { couponError } : {}),
     };
   });
 }
@@ -4478,6 +4855,7 @@ export async function cancelSale(
         finalTotal: sales.finalTotal,
         dueAmount: sales.dueAmount,
         paymentStatus: sales.paymentStatus,
+        counterDelivery: sales.counterDelivery,
         // D2-001: landed-cost documents posted after this sale expensed its
         // units' landed share — the void must reverse exactly those.
         createdAt: sales.createdAt,
@@ -4505,6 +4883,20 @@ export async function cancelSale(
       throw new ConflictError(
         `Only completed sales can be voided (this sale is ${sale.status}).`,
       );
+    }
+    if (sale.counterDelivery) {
+      const [feeRefund] = await tx.select({ id: salePayments.id }).from(salePayments)
+        .where(and(eq(salePayments.businessId, businessId), eq(salePayments.saleId, saleId),
+          eq(salePayments.paymentMethod, DELIVERY_FEE_REFUND_METHOD))).limit(1);
+      if (feeRefund) throw new ConflictError("A delivery fee refund has been paid. Use returns to refund the remaining sale value.");
+      const [shipment] = await tx.select({
+        dispatched: saleShipments.shipmentDate,
+        booking: saleShipments.courierBookingState,
+        courierStatus: saleShipments.courierStatus,
+      }).from(saleShipments).where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.saleId, saleId)));
+      if (shipment?.dispatched || (shipment?.booking && shipment.booking !== "rejected" && shipment.courierStatus !== "cancelled")) {
+        throw new ConflictError("Resolve the courier booking before voiding this sale. For dispatched orders, use the returns workflow.");
+      }
     }
     if (await isApprovalRequired(businessId, "sale.cancel")) {
       if (!request.approvalToken) {
@@ -4887,20 +5279,20 @@ export async function cancelSale(
 
     // 12. Finance journal: exact mirrored reversal via the tested primitive
     //     (original marked reversed; duplicates blocked). No silent deletion.
-    const [saleEntry] = await tx
-      .select({ id: journalEntries.id, status: journalEntries.status })
+    const saleEntries = await tx
+      .select({ id: journalEntries.id, sourceType: journalEntries.sourceType })
       .from(journalEntries)
       .where(
         and(
           eq(journalEntries.businessId, businessId),
-          eq(journalEntries.sourceType, "sale"),
+          inArray(journalEntries.sourceType, ["sale", "sale_delivery_fee_adjustment"]),
           eq(journalEntries.sourceId, saleId),
           eq(journalEntries.status, "posted"),
         ),
-      )
-      .limit(1);
-    if (saleEntry) {
-      await reverseEntry(tx, {
+      );
+    for (const saleEntry of saleEntries) {
+      const reverse = saleEntry.sourceType === "sale" ? reverseEntry : reverseSaleDeliveryFeeJournalInTx;
+      await reverse(tx, {
         businessId,
         entryId: saleEntry.id,
         reason: `Sale ${sale.invoiceNumber} voided: ${reason}`,

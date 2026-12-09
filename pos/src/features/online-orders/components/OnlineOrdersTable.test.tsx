@@ -52,7 +52,7 @@ describe("OnlineOrdersTable", () => {
       />,
     );
     expect(
-      screen.getByText(/No online orders match/i),
+      screen.getByText(/No orders match/i),
     ).toBeInTheDocument();
   });
 

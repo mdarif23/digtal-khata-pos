@@ -33,6 +33,33 @@ async function renderReceipt(config: DeepPartial<ReceiptConfig> = {}) {
 }
 
 describe("receipt renderer", () => {
+  it("itemizes a booked delivery fee on receipts and invoices", async () => {
+    const receipt = { ...SAMPLE_RECEIPT, deliveryFee: 60, finalTotal: 1380 };
+    const retail = await renderReceiptHtml({ receipt, branding, config: normalizeReceiptConfig({}) });
+    const invoice = await renderInvoiceHtml({ receipt, branding, config: normalizeInvoiceConfig({}) });
+    for (const { html } of [retail, invoice]) {
+      expect(html).toContain("Delivery fee");
+      expect(html).toContain("৳60.00");
+      expect(html).toContain("৳1,380.00");
+    }
+  });
+
+  it("shows a cash fee refund as a separate signed payment", async () => {
+    const receipt = {
+      ...SAMPLE_RECEIPT,
+      payments: [
+        ...SAMPLE_RECEIPT.payments,
+        { id: 99, method: "delivery_fee_refund", amount: -5, tendered: null, reference: null, paymentDate: SAMPLE_RECEIPT.saleDate },
+      ],
+    };
+    const retail = await renderReceiptHtml({ receipt, branding, config: normalizeReceiptConfig({ visibility: { paymentMethod: true } }) });
+    const invoice = await renderInvoiceHtml({ receipt, branding, config: normalizeInvoiceConfig({ visibility: { paymentInfo: true } }) });
+    for (const { html } of [retail, invoice]) {
+      expect(html).toContain("Delivery fee cash refund");
+      expect(html).toContain("৳-5.00");
+    }
+  });
+
   it("renders the financial values from the transaction", async () => {
     const { html } = await renderReceipt();
     expect(html).toContain("৳1,320.00"); // final total

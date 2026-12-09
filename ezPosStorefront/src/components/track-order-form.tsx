@@ -10,6 +10,8 @@ interface TrackedOrder {
   fulfillmentStatus: string | null;
   total: number;
   createdAt: string;
+  pickup?: { location: string | null; address: string | null; city: string | null; expiresAt: string | null; code: string | null } | null;
+  courier?: { name: string; status: string | null; returnStatus?: string | null; trackingNumber: string | null; trackingUrl: string | null } | null;
 }
 
 const STATUS_LABELS: Record<string, string> = {
@@ -93,15 +95,31 @@ export function TrackOrderForm({ storefrontId }: { storefrontId: number }) {
           <p className="mt-1">
             Status:{" "}
             <span className="font-semibold">
-              {STATUS_LABELS[order.status] ?? order.status}
+              {order.pickup && order.status === "pending"
+                ? order.fulfillmentStatus === "ready_for_pickup" && order.pickup.code ? "Ready for pickup"
+                  : order.pickup.expiresAt && new Date(order.pickup.expiresAt).getTime() <= Date.now() ? "Pickup hold expired" : "Reserved · awaiting pickup preparation"
+                : order.fulfillmentStatus === "picked_up" ? "Picked up" : STATUS_LABELS[order.status] ?? order.status}
             </span>
           </p>
           <p>
             Payment: <span className="capitalize">{order.paymentStatus}</span>
           </p>
-          {order.fulfillmentStatus ? (
+          {order.fulfillmentStatus && !order.pickup ? (
             <p className="capitalize">Fulfillment: {order.fulfillmentStatus}</p>
           ) : null}
+          {order.pickup && <div className="mt-3 space-y-1 border-t pt-3">
+            <p>Pickup location: {[order.pickup.location, order.pickup.address, order.pickup.city].filter(Boolean).join(", ")}</p>
+            {order.pickup.code && <>
+              <p>Pickup code: <strong className="font-mono tracking-wider">{order.pickup.code}</strong></p>
+              <p>Collect by {order.pickup.expiresAt ? new Date(order.pickup.expiresAt).toLocaleString() : "the store’s pickup deadline"} and pay cash at the counter.</p>
+            </>}
+          </div>}
+          {order.courier && <div className="mt-3 space-y-1 border-t pt-3">
+            <p>{order.courier.name}{order.courier.status && ` · ${order.courier.status.replaceAll("_", " ")}`}</p>
+            {order.courier.returnStatus && <p>Courier return · {order.courier.returnStatus.replaceAll("_", " ")}</p>}
+            {order.courier.trackingNumber && <p>Tracking code <strong className="font-mono">{order.courier.trackingNumber}</strong></p>}
+            {order.courier.trackingUrl && <a className="underline" href={order.courier.trackingUrl} target="_blank" rel="noreferrer">Track with Steadfast</a>}
+          </div>}
           <p className="mt-1 font-semibold">{formatPrice(order.total)}</p>
           <p className="mt-2 text-xs opacity-60">
             Placed {new Date(order.createdAt).toLocaleString()}

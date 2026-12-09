@@ -17,9 +17,9 @@ import { and, desc, eq, gte, isNull, lte } from "drizzle-orm";
  *   Gross Profit       = Net Product Sales − COGS
  *   Net Contribution   = Gross Profit
  *                      + shipping income (delivery_fee)
- *                      − courier expense (sale_shipments.shipping_cost)
+ *                      − outbound and return courier expenses
  *                      − packaging expense (sale_packages.packing_cost)
- *                      − gateway fees (sale_payments.gateway_fee)
+ *                      − gateway fees (except fees reclassified in a Steadfast remittance)
  *                      − marketplace commission (sales.marketplace_commission)
  *
  * Population: online channels only (woocommerce + custom_storefront — LAN
@@ -221,12 +221,12 @@ export async function getProfitabilitySummary(
       (select coalesce(sum(si.cost_at_sale * si.quantity), 0)::float8
          from sale_items si join pop on pop.id = si.sale_id
         where pop.status in ('completed', 'refunded')) as cogs_gross,
-      (select coalesce(sum(sh.shipping_cost), 0)::float8
+      (select coalesce(sum(coalesce(sh.shipping_cost, 0) + sh.return_shipping_cost), 0)::float8
          from sale_shipments sh join pop on pop.id = sh.sale_id) as courier_expense,
       (select coalesce(sum(p.packing_cost), 0)::float8
          from sale_packages p join pop on pop.id = p.sale_id) as packaging_expense,
       (select coalesce(sum(sp.gateway_fee), 0)::float8
-         from sale_payments sp join pop on pop.id = sp.sale_id) as gateway_fees,
+         from sale_payments sp join pop on pop.id = sp.sale_id where sp.steadfast_reconciled_line_id is null) as gateway_fees,
       (select refund_count from refunds) as refund_count,
       (select product_refunds from refunds) as product_refunds,
       (select restocked_cost from restock) as restocked_cost
@@ -297,9 +297,9 @@ export async function getProfitabilityTrends(
       join lateral (
         select
           (select coalesce(sum(si.cost_at_sale * si.quantity), 0) from sale_items si where si.sale_id = s.id) as cogs,
-          (select coalesce(sum(sh.shipping_cost), 0) from sale_shipments sh where sh.sale_id = s.id) as courier,
+          (select coalesce(sum(coalesce(sh.shipping_cost, 0) + sh.return_shipping_cost), 0) from sale_shipments sh where sh.sale_id = s.id) as courier,
           (select coalesce(sum(p.packing_cost), 0) from sale_packages p where p.sale_id = s.id) as packaging,
-          (select coalesce(sum(sp.gateway_fee), 0) from sale_payments sp where sp.sale_id = s.id) as fees
+          (select coalesce(sum(sp.gateway_fee), 0) from sale_payments sp where sp.sale_id = s.id and sp.steadfast_reconciled_line_id is null) as fees
       ) x on true
       where ${pop}
       group by 1
@@ -503,9 +503,9 @@ export async function getProfitabilityChannels(
       join lateral (
         select
           (select coalesce(sum(si.cost_at_sale * si.quantity), 0) from sale_items si where si.sale_id = s.id) as cogs,
-          (select coalesce(sum(sh.shipping_cost), 0) from sale_shipments sh where sh.sale_id = s.id) as courier,
+          (select coalesce(sum(coalesce(sh.shipping_cost, 0) + sh.return_shipping_cost), 0) from sale_shipments sh where sh.sale_id = s.id) as courier,
           (select coalesce(sum(p.packing_cost), 0) from sale_packages p where p.sale_id = s.id) as packaging,
-          (select coalesce(sum(sp.gateway_fee), 0) from sale_payments sp where sp.sale_id = s.id) as fees
+          (select coalesce(sum(sp.gateway_fee), 0) from sale_payments sp where sp.sale_id = s.id and sp.steadfast_reconciled_line_id is null) as fees
       ) x on true
       where ${pop}
       group by 1

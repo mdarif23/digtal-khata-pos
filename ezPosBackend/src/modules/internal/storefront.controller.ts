@@ -1,13 +1,17 @@
 import type { Request, Response } from "express";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../../db/schema/index.js";
 import { businesses } from "../../db/schema/businesses.js";
 import { customers } from "../../db/schema/customers.js";
+import { locations } from "../../db/schema/locations.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { sales } from "../../db/schema/sales.js";
+import { saleShipments } from "../../db/schema/saleShipments.js";
+import { STEADFAST_TRACKING_PAGE } from "../commerce/steadfast.client.js";
 import { storefronts } from "../../db/schema/storefronts.js";
 import { storefrontDeliveryZones } from "../../db/schema/storefrontDeliveryZones.js";
+import { calculateDeliveryFee } from "../commerce/deliveryZones.service.js";
 import { storefrontPages } from "../../db/schema/storefrontPages.js";
 import { storefrontPaymentMethods } from "../../db/schema/storefrontPaymentMethods.js";
 import { storefrontPublishVersions } from "../../db/schema/storefrontPublishVersions.js";
@@ -21,6 +25,7 @@ import type { StorefrontContext } from "../../middleware/storefront.js";
 import {
   createOnlineOrder,
   confirmOnlineOrder,
+  getDefaultPickupLocation,
 } from "../commerce/orders.service.js";
 import {
   initiateOrderPayment,
@@ -171,6 +176,7 @@ export async function getConfig(req: Request, res: Response) {
         ),
       );
 
+    const pickupLocation = storefront.storePickupEnabled ? await getDefaultPickupLocation(db, storefront.businessId) : null;
     res.status(200).json({
       success: true,
       data: {
@@ -186,7 +192,7 @@ export async function getConfig(req: Request, res: Response) {
           seo: storefront.seo ?? null,
           contact: storefront.contact ?? null,
           flags: {
-            storePickupEnabled: storefront.storePickupEnabled,
+            storePickupEnabled: Boolean(pickupLocation),
             analyticsEnabled: storefront.analyticsEnabled,
             searchIndexingEnabled: storefront.searchIndexingEnabled,
             shopperAccountsEnabled: storefront.shopperAccountsEnabled,
@@ -195,6 +201,7 @@ export async function getConfig(req: Request, res: Response) {
         pages: isPreview ? pages : pages.filter((page) => page.isPublished !== false),
         zones,
         paymentMethods: methods,
+        pickupLocation: pickupLocation ? { name: pickupLocation.name, address: pickupLocation.address, city: pickupLocation.city } : null,
       },
     });
   } catch (err) {
@@ -270,8 +277,8 @@ const checkoutSchema = z.object({
     name: z.string().trim().min(2).max(120),
     phone: z.string().trim().min(6).max(20),
     email: z.string().trim().email().max(255).optional(),
-    address: z.string().trim().min(4).max(500),
-    city: z.string().trim().min(1).max(100),
+    address: z.string().trim().max(500).optional(),
+    city: z.string().trim().max(100).optional(),
     area: z.string().trim().max(100).optional(),
     note: z.string().trim().max(500).optional(),
   }),
@@ -316,12 +323,15 @@ export async function createCheckoutOrder(req: Request, res: Response) {
     }
     const input = parsed.data;
     const storefront = await requirePublishedStorefront(input.storefrontId);
+    if (input.storePickup && !storefront.storePickupEnabled) throw new BadRequestError("This storefront does not offer pickup.");
+    if (input.storePickup && input.paymentMethod !== "cod") throw new BadRequestError("Store pickup requires cash payment at collection.");
 
     // Delivery fee is computed HERE, server-side, from the storefront's zones
     // against a server-recomputed subtotal. Client values are never trusted.
     let deliveryFee = 0;
     let deliveryLabel = "Store pickup";
     if (!input.storePickup) {
+      if (!input.customer.address || input.customer.address.length < 4 || !input.customer.city) throw new BadRequestError("Enter a delivery address and city.");
       if (!input.deliveryZoneId) {
         throw new BadRequestError("Choose a delivery area.");
       }
@@ -355,10 +365,7 @@ export async function createCheckoutOrder(req: Request, res: Response) {
         (sum, line) => sum + (priceById.get(line.variantId) ?? 0) * line.quantity,
         0,
       );
-      const threshold =
-        zone.freeThreshold !== null ? Number(zone.freeThreshold) : null;
-      deliveryFee =
-        threshold !== null && subtotal >= threshold ? 0 : Number(zone.rate);
+      deliveryFee = calculateDeliveryFee(zone, subtotal);
       deliveryLabel = zone.name;
     }
 
@@ -385,6 +392,7 @@ export async function createCheckoutOrder(req: Request, res: Response) {
       },
       lines: input.lines,
       idempotencyKey: input.idempotencyKey,
+      ...(input.storePickup && { pickupStorefrontId: storefront.id }),
       paymentMethod: input.paymentMethod,
       deliveryFee,
       shopperId: shopper?.id ?? null,
@@ -392,12 +400,12 @@ export async function createCheckoutOrder(req: Request, res: Response) {
       // the customer record so later customer edits never rewrite the order.
       shippingName: input.customer.name,
       shippingPhone: input.customer.phone ?? null,
-      shippingAddress: input.customer.address ?? null,
-      shippingArea: input.customer.area ?? null,
-      shippingCity: input.customer.city ?? null,
+      shippingAddress: input.storePickup ? null : input.customer.address ?? null,
+      shippingArea: input.storePickup ? null : input.customer.area ?? null,
+      shippingCity: input.storePickup ? null : input.customer.city ?? null,
       deliveryInstructions: input.customer.note ?? null,
       note: `Storefront order — delivery: ${deliveryLabel}${
-        deliveryFee > 0 ? ` (delivery ৳${deliveryFee})` : " (free delivery)"
+        deliveryFee > 0 ? ` (delivery ৳${deliveryFee})` : input.storePickup ? "" : " (free delivery)"
       }${input.customer.note ? ` — ${input.customer.note}` : ""}`,
     };
 
@@ -441,7 +449,7 @@ export async function createCheckoutOrder(req: Request, res: Response) {
     // FIFO workflow and the order lands in the portal for fulfillment. The
     // sale stays UNPAID — cash on delivery is collected (and ledgered) when
     // the order is delivered or explicitly marked paid.
-    const confirmed = result.duplicated
+    const confirmed = result.duplicated || input.storePickup
       ? result
       : await confirmOnlineOrder(storefront.businessId, result.saleId, {
           paymentMode: "cod",
@@ -488,22 +496,37 @@ export async function trackOrder(req: Request, res: Response) {
         status: sales.status,
         paymentStatus: sales.paymentStatus,
         fulfillmentStatus: sales.fulfillmentStatus,
+        pickupStorefrontId: sales.pickupStorefrontId,
+        pickupExpiresAt: sales.pickupExpiresAt,
+        pickupCode: sales.pickupCode,
+        checkoutPhone: sales.shippingPhone,
+        locationName: locations.name,
+        locationAddress: locations.address,
+        locationCity: locations.city,
+        courierProvider: saleShipments.courierProvider,
+        courierBookingState: saleShipments.courierBookingState,
+        courierStatus: saleShipments.courierStatus,
+        courierReturnStatus: saleShipments.courierReturnStatus,
+        courierTrackingNumber: saleShipments.trackingNumber,
         finalTotal: sales.finalTotal,
         createdAt: sales.createdAt,
         customerPhone: customers.phone,
       })
       .from(sales)
       .innerJoin(customers, eq(customers.id, sales.customerId))
+      .leftJoin(locations, and(eq(locations.id, sales.locationId), eq(locations.businessId, sales.businessId)))
+      .leftJoin(saleShipments, and(eq(saleShipments.saleId, sales.id), eq(saleShipments.businessId, sales.businessId)))
       .where(
         and(
           eq(sales.businessId, storefront.businessId),
           eq(sales.invoiceNumber, invoiceNumber),
+          or(isNull(sales.pickupStorefrontId), eq(sales.pickupStorefrontId, storefrontId)),
         ),
       )
       .limit(1);
 
     const normalizedPhone = phone.replace(/[\s-]/g, "");
-    const customerPhone = row?.customerPhone?.replace(/[\s-]/g, "") ?? "";
+    const customerPhone = (row?.pickupStorefrontId ? row.checkoutPhone : row?.customerPhone)?.replace(/[\s-]/g, "") ?? "";
     if (!row || customerPhone !== normalizedPhone) {
       // Same response for missing order and wrong phone — no enumeration oracle.
       throw new NotFoundError("No order matches those details.");
@@ -516,6 +539,15 @@ export async function trackOrder(req: Request, res: Response) {
         status: row.status,
         paymentStatus: row.paymentStatus,
         fulfillmentStatus: row.fulfillmentStatus,
+        courier: row.courierProvider === "steadfast" && row.courierBookingState === "booked" ? {
+          name: "Steadfast", status: row.courierStatus, trackingNumber: row.courierTrackingNumber,
+          returnStatus: row.courierReturnStatus,
+          trackingUrl: row.courierTrackingNumber ? STEADFAST_TRACKING_PAGE : null,
+        } : null,
+        pickup: row.pickupStorefrontId === null ? null : {
+          location: row.locationName, address: row.locationAddress, city: row.locationCity, expiresAt: row.pickupExpiresAt,
+          code: row.status === "pending" && row.fulfillmentStatus === "ready_for_pickup" && row.pickupExpiresAt && row.pickupExpiresAt > new Date() ? row.pickupCode : null,
+        },
         total: Number(row.finalTotal ?? 0),
         createdAt: row.createdAt,
       },

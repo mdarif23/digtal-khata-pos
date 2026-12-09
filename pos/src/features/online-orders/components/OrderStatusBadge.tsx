@@ -17,6 +17,8 @@ const fulfillmentTones: Record<string, StatusTone> = {
   ready_to_ship: "info",
   shipped: "info",
   delivered: "success",
+  ready_for_pickup: "info",
+  picked_up: "success",
   return_requested: "warning",
   partially_returned: "warning",
   returned: "danger",

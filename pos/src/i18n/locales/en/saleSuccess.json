@@ -1,6 +1,7 @@
 {
   "title": "Sale Completed Successfully!",
   "subtitle": "Transaction recorded and inventory updated.",
+  "viewDeliveryOrder": "View delivery order",
   "invoiceNumber": "Invoice Number:",
   "clickToCopyInvoice": "Click to copy invoice",
   "finalTotal": "Final Total:",

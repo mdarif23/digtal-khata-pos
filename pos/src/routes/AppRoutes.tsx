@@ -194,6 +194,9 @@ const AssetsPage = lazy(() =>
 const JournalPage = lazy(() =>
   import("@/features/finance/pages/JournalPage").then((m2) => ({ default: m2.JournalPage })),
 );
+const CardCheckoutReviewPage = lazy(() => import("@/features/finance/pages/CardCheckoutReviewPage"));
+const SslcommerzPayoutsPage = lazy(() => import("@/features/finance/pages/SslcommerzPayoutsPage"));
+const SteadfastCodRefundQueuePage = lazy(() => import("@/features/finance/pages/SteadfastCodRefundQueuePage"));
 const WarrantyOverviewPage = lazy(() =>
   import("@/features/warranty/pages/WarrantyOverviewPage").then((m2) => ({ default: m2.WarrantyOverviewPage })),
 );
@@ -235,7 +238,6 @@ const FINANCE_OWNER_PERMISSIONS = ["finance.investment.view", "finance.withdrawa
 
 // Operating-model surfaces — must mirror navigation.ts `modes` entries.
 const PHYSICAL_MODES = ["physical_only", "omnichannel"] as const;
-const ONLINE_MODES = ["online_only", "omnichannel"] as const;
 
 // All application routes. Mounted inside a single pathless wrapper route
 // whose errorElement catches navigation errors and component crashes
@@ -366,9 +368,7 @@ const routes = [
         path: "/online-orders",
         element: (
           <RequirePermission permission="orders.view">
-            <RequireMode modes={[...ONLINE_MODES]}>
-              <OnlineOrdersPage />
-            </RequireMode>
+            <OnlineOrdersPage />
           </RequirePermission>
         ),
       },
@@ -376,9 +376,7 @@ const routes = [
         path: "/online-orders/:orderId",
         element: (
           <RequirePermission permission="orders.view">
-            <RequireMode modes={[...ONLINE_MODES]}>
-              <OnlineOrderDetailsPage />
-            </RequireMode>
+            <OnlineOrderDetailsPage />
           </RequirePermission>
         ),
       },
@@ -467,6 +465,42 @@ const routes = [
         element: (
           <RequirePermission permission="finance.assets.view">
             <AssetsPage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/finance/sslcommerz-payouts",
+        element: (
+          <RequirePermission permission="finance.reconcile.manage">
+            <SslcommerzPayoutsPage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/finance/steadfast-payouts",
+        element: (
+          <RequirePermission permission="finance.reconcile.manage">
+            <SslcommerzPayoutsPage key="steadfast" provider="steadfast" />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/finance/steadfast-cod-refunds",
+        element: (
+          <RequirePermission permission="finance.reconcile.manage">
+            <SteadfastCodRefundQueuePage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/finance/steadfast-cod-refunds/my-follow-ups",
+        element: <SteadfastCodRefundQueuePage key="my-follow-ups" mine />,
+      },
+      {
+        path: "/finance/card-checkout-reviews",
+        element: (
+          <RequirePermission permission="finance.reconcile.manage">
+            <CardCheckoutReviewPage />
           </RequirePermission>
         ),
       },

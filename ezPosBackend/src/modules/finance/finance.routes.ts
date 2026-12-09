@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { raw, Router } from "express";
 import { requireAuth } from "../../middleware/auth.js";
 import { requireBusinessContext } from "../../middleware/business.js";
 import { requireFullAccess } from "../../middleware/business.js";
@@ -12,6 +12,9 @@ import * as payrollCtrl from "./finance.payroll.controller.js";
 import * as overviewCtrl from "./finance.overview.controller.js";
 import * as toolsCtrl from "./finance.tools.controller.js";
 import * as reportsCtrl from "./finance.reports.controller.js";
+import * as cardReview from "./cardCheckoutReview.controller.js";
+import * as sslcommerzPayouts from "./sslcommerzPayouts.controller.js";
+import { MAX_NATIVE_SETTLEMENT_BYTES } from "./sslcommerzNativeSettlement.js";
 
 /**
  * Finance & Growth routes (Stage 3: ledger foundation). Business-scoped via
@@ -23,6 +26,56 @@ const router = Router();
 
 const read = [requireAuth, requireBusinessContext()] as const;
 const write = [...read, requireFullAccess] as const;
+const reconcile = requirePermission("finance.reconcile.manage");
+const postPayoutJournal = requirePermission("finance.journal.post");
+router.get("/api/finance/steadfast-cod-refunds", ...read, reconcile, sslcommerzPayouts.listCodRefundQueue);
+const bulkCodRefundPath = "/api/finance/steadfast-cod-refunds/bulk";
+router.post(`${bulkCodRefundPath}/approval`, ...write, reconcile, (req, res) => sslcommerzPayouts.changeCodRefundBatch(req, res, "approval"));
+for (const action of ["claim", "post"] as const) {
+  router.post(`${bulkCodRefundPath}/${action}`, ...write, reconcile, postPayoutJournal,
+    (req, res) => sslcommerzPayouts.changeCodRefundBatch(req, res, action));
+}
+router.post(`${bulkCodRefundPath}/bank-confirmations`, ...write, reconcile, postPayoutJournal, sslcommerzPayouts.importCodRefundConfirmations);
+router.post(`${bulkCodRefundPath}/bank-confirmations/preview`, ...read, reconcile, postPayoutJournal, sslcommerzPayouts.previewCodRefundConfirmations);
+router.get(`${bulkCodRefundPath}/bank-confirmations/history`, ...read, reconcile, sslcommerzPayouts.listCodRefundConfirmationImports);
+router.get(`${bulkCodRefundPath}/bank-confirmations/history/staff`, ...read, reconcile, sslcommerzPayouts.listCodRefundConfirmationImportStaff);
+router.get(`${bulkCodRefundPath}/bank-confirmations/history/:batchId/rejections`, ...read, reconcile,
+  sslcommerzPayouts.exportCodRefundConfirmationImportRejections);
+router.get("/api/finance/steadfast-cod-refunds/my-follow-ups", ...read, sslcommerzPayouts.listMyCodRefundQueue);
+router.get("/api/finance/steadfast-cod-refunds/my-follow-ups/:lineId", ...read, sslcommerzPayouts.getMyCodRefundFollowUp);
+router.patch("/api/finance/steadfast-cod-refunds/my-follow-ups/:lineId", ...write, sslcommerzPayouts.updateMyCodRefundFollowUp);
+router.post("/api/finance/steadfast-cod-refunds/my-follow-ups/:lineId/complete", ...write, sslcommerzPayouts.completeMyCodRefundFollowUp);
+router.get("/api/finance/steadfast-cod-refunds/staff", ...read, reconcile, sslcommerzPayouts.listCodRefundStaff);
+router.get("/api/finance/steadfast-cod-refunds/:lineId/follow-up", ...read, reconcile, sslcommerzPayouts.getCodRefundFollowUp);
+router.patch("/api/finance/steadfast-cod-refunds/:lineId/follow-up", ...write, reconcile, sslcommerzPayouts.updateCodRefundFollowUp);
+router.get("/api/finance/steadfast-payouts/refund-accounts", ...read, reconcile, sslcommerzPayouts.postingAccounts);
+for (const provider of ["sslcommerz", "steadfast"] as const) {
+  const path = `/api/finance/${provider}-payouts`;
+  router.get(path, ...read, reconcile, (req, res) => sslcommerzPayouts.list(req, res, provider));
+  router.get(`${path}/posting-accounts`, ...read, reconcile, postPayoutJournal, sslcommerzPayouts.postingAccounts);
+  router.get(`${path}/templates/:kind`, ...read, reconcile, (req, res) => sslcommerzPayouts.template(req, res, provider));
+  router.get(`${path}/:id`, ...read, reconcile, (req, res) => sslcommerzPayouts.detail(req, res, provider));
+  router.post(`${path}/imports`, ...write, reconcile, (req, res) => sslcommerzPayouts.importCsv(req, res, provider));
+  router.post(`${path}/native-settlement`, ...write, reconcile,
+    raw({ type: "application/octet-stream", limit: MAX_NATIVE_SETTLEMENT_BYTES, inflate: false }),
+    (req, res) => sslcommerzPayouts.importNativeSettlement(req, res, provider));
+  router.post(`${path}/:id/rematch`, ...write, reconcile, (req, res) => sslcommerzPayouts.rematch(req, res, provider));
+  router.post(`${path}/:id/approval`, ...write, reconcile, (req, res) => sslcommerzPayouts.setApproval(req, res, provider));
+  router.post(`${path}/:id/post`, ...write, reconcile, postPayoutJournal, (req, res) => sslcommerzPayouts.post(req, res, provider));
+}
+router.post("/api/finance/steadfast-payouts/:id/reversal/approval", ...write, reconcile, sslcommerzPayouts.setReversalApproval);
+router.post("/api/finance/steadfast-payouts/:id/reversal/post", ...write, reconcile, requirePermission("finance.journal.reverse"), sslcommerzPayouts.postReversal);
+const codRefundPath = "/api/finance/steadfast-payouts/:id/lines/:lineId/refund";
+router.post(`${codRefundPath}/approval`, ...write, reconcile, (req, res) => sslcommerzPayouts.changeCodRefund(req, res, "approval"));
+router.post(`${codRefundPath}/reversal/approval`, ...write, reconcile, (req, res) => sslcommerzPayouts.changeCodRefund(req, res, "reversal/approval"));
+router.post(`${codRefundPath}/reversal/post`, ...write, reconcile, requirePermission("finance.journal.reverse"),
+  (req, res) => sslcommerzPayouts.changeCodRefund(req, res, "reversal/post"));
+for (const action of ["claim", "release", "post"] as const) {
+  router.post(`${codRefundPath}/${action}`, ...write, reconcile, postPayoutJournal, (req, res) => sslcommerzPayouts.changeCodRefund(req, res, action));
+}
+router.get("/api/finance/card-checkout-reviews", ...read, reconcile, cardReview.list);
+router.post("/api/finance/card-checkout-reviews/:checkoutId/retry", ...write, reconcile, cardReview.retry);
+router.post("/api/finance/card-checkout-reviews/:checkoutId/external-refund", ...write, reconcile, cardReview.recordRefund);
 
 // Status & activation
 router.get("/api/finance/status", ...read, requireAnyPermission(["finance.view", "finance.overview.view"]), ctrl.getStatus);

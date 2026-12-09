@@ -5,6 +5,7 @@ import { getBusinessId } from "../../middleware/business.js";
 import { getTerminalId } from "../../middleware/terminalContext.js";
 import { getLocationId } from "../../middleware/location.js";
 import { sendSafeError } from "../../utils/safeError.js";
+import { listCounterDeliveryZones } from "../commerce/deliveryZones.service.js";
 
 const exchangeSchema = z.object({
   returns: z
@@ -91,6 +92,7 @@ export async function createExchange(req: Request, res: Response) {
 }
 
 const quoteSchema = z.object({
+  deliveryZoneId: z.number().int().positive().optional(),
   items: z
     .array(
       z.object({
@@ -168,5 +170,14 @@ export async function quote(req: Request, res: Response) {
     return res.status(200).json({ success: true, data: totals });
   } catch (err) {
     return sendSafeError(res, err, "Unable to quote the cart.");
+  }
+}
+
+export async function counterDeliveryZones(req: Request, res: Response) {
+  try {
+    const data = await listCounterDeliveryZones(getBusinessId(req));
+    return res.json({ success: true, data });
+  } catch (err) {
+    return sendSafeError(res, err, "Unable to load delivery zones.");
   }
 }

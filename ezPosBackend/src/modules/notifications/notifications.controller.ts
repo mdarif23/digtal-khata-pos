@@ -42,8 +42,9 @@ export async function markRead(req: Request, res: Response) {
         .status(400)
         .json({ success: false, message: "Provide notification ids." });
     }
-    await notificationsService.assertNotificationsInBusiness(
+    await notificationsService.assertNotificationsVisible(
       getBusinessId(req),
+      req.user!.id,
       parsed.data.ids,
     );
     await notificationsService.markRead(

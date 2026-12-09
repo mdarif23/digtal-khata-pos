@@ -1,4 +1,5 @@
-import { and, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, lte, ne, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db } from "../db/schema/index.js";
 import {
   accountingPeriods,
@@ -11,6 +12,9 @@ import {
 } from "../db/schema/journalEntries.js";
 import { paymentAccounts } from "../db/schema/paymentAccounts.js";
 import { registerSessions, registers } from "../db/schema/registers.js";
+import { salePayments } from "../db/schema/salePayments.js";
+import { sales } from "../db/schema/sales.js";
+import { sslcommerzPayouts, sslcommerzSettlementLines } from "../db/schema/sslcommerzPayouts.js";
 
 import type { Tx } from "./audit.js";
 import { recordAuditInTx } from "./audit.js";
@@ -29,6 +33,12 @@ import { nextDocumentNumber } from "../utils/documentSequence.js";
 
 export type DbOrTx = Tx | typeof db;
 export type ChartAccount = typeof chartOfAccounts.$inferSelect;
+export const SSLCOMMERZ_CLEARING_CODE = "1048-SSL";
+export const STEADFAST_CLEARING_CODE = "1048-SFC";
+
+export async function lockPayoutReconciliation(tx: Tx, businessId: number) {
+  await tx.execute(sql`select pg_advisory_xact_lock(20261007, ${businessId}::int)`);
+}
 
 /**
  * THE DOUBLE-ENTRY POSTING GATEWAY (Finance & Growth foundation).
@@ -58,6 +68,15 @@ export const FINANCE_SOURCE_TYPES = [
   "sale_refund",
   "sale_void_landed_cost",
   "sale_due_collection",
+  "sale_delivery_fee_adjustment",
+  "sslcommerz_payout",
+  "sslcommerz_payout_deposit",
+  "steadfast_payout",
+  "steadfast_payout_deposit",
+  "steadfast_payout_reclassification",
+  "steadfast_remittance_reversal",
+  "steadfast_cod_refund",
+  "steadfast_cod_refund_reversal",
   "gift_card_issue",
   "gift_card_reload",
   "purchase_receive",
@@ -200,6 +219,14 @@ export async function requireAccountByCode(
     throw new NotFoundError(
       `Chart of accounts is missing system account ${code} for this business.`,
     );
+  }
+  return account;
+}
+
+export async function requireSslcommerzClearingAccount(tx: DbOrTx, businessId: number) {
+  const account = await requireAccountByCode(tx, businessId, SSLCOMMERZ_CLEARING_CODE);
+  if (!account.isSystem || account.type !== "asset" || account.normalBalance !== "debit" || account.isCash || account.archivedAt) {
+    throw new ConflictError("The system SSLCommerz clearing account must be an active noncash asset.");
   }
   return account;
 }
@@ -629,16 +656,33 @@ export async function postJournalEntry(
  * edited. Reversal entries have no source idempotency key (sourceId NULL) so
  * they can never collide with the source-posted unique index.
  */
-export async function reverseEntry(
-  tx: Tx,
-  params: {
+interface JournalReversalInput {
     businessId: number;
     entryId: number;
     reason: string;
     actorUserId?: number | null;
     entryDate?: string;
-  },
-): Promise<{
+}
+
+export function reverseEntry(tx: Tx, params: JournalReversalInput) {
+  return reverseJournalInTx(tx, params, "standard");
+}
+
+/** Only the approved Steadfast workflow may reverse a remittance journal. */
+export function reverseSteadfastJournalInTx(tx: Tx, params: JournalReversalInput & { entryDate: string }) {
+  return reverseJournalInTx(tx, params, "steadfast");
+}
+
+export function reverseSteadfastCodRefundJournalInTx(tx: Tx, params: JournalReversalInput & { entryDate: string }) {
+  return reverseJournalInTx(tx, params, "steadfast_cod_refund");
+}
+
+/** Voiding the sale reverses its receivable and the linked fee adjustment. */
+export function reverseSaleDeliveryFeeJournalInTx(tx: Tx, params: JournalReversalInput) {
+  return reverseJournalInTx(tx, params, "delivery_fee");
+}
+
+async function reverseJournalInTx(tx: Tx, params: JournalReversalInput, workflow: "standard" | "steadfast" | "delivery_fee" | "steadfast_cod_refund"): Promise<{
   entry: PostedEntry;
   lines: PostedLine[];
   reversedEntry: PostedEntry;
@@ -667,6 +711,66 @@ export async function reverseEntry(
     throw new ConflictError(
       `Only posted entries can be reversed (entry ${original.entryNo} is ${original.status}).`,
     );
+  }
+  const isSteadfastJournal = original.sourceType === "steadfast_payout" || original.sourceType === "steadfast_payout_deposit"
+    || original.sourceType === "steadfast_payout_reclassification";
+  const coordinated = workflow === "steadfast";
+  if (coordinated && !isSteadfastJournal) throw new ConflictError("This journal is outside the Steadfast remittance.");
+  if ((!coordinated && isSteadfastJournal) || original.sourceType === "steadfast_remittance_reversal") {
+    throw new ConflictError("Steadfast remittance journals are linked to order payments and cannot be reversed individually.");
+  }
+  const codRefundReversal = workflow === "steadfast_cod_refund";
+  if (codRefundReversal !== (original.sourceType === "steadfast_cod_refund") || original.sourceType === "steadfast_cod_refund_reversal") {
+    throw new ConflictError("The customer COD refund journal cannot be reversed independently.");
+  }
+  if ((workflow === "delivery_fee") !== (original.sourceType === "sale_delivery_fee_adjustment")) {
+    throw new ConflictError("A delivery fee adjustment can only be reversed when voiding its sale.");
+  }
+  if (original.sourceType === "sale_due_collection" && original.sourceId !== null) {
+    await lockPayoutReconciliation(tx, businessId);
+    const [payment] = await tx.select({ linked: salePayments.steadfastReconciledLineId }).from(salePayments)
+      .where(and(eq(salePayments.id, original.sourceId), eq(salePayments.businessId, businessId))).limit(1);
+    if (payment?.linked != null) throw new ConflictError("This payment was reclassified by a posted Steadfast remittance.");
+  }
+  if (original.sourceType === "sale" && original.sourceId !== null) {
+    await lockPayoutReconciliation(tx, businessId);
+    await tx.select({ id: journalEntries.id }).from(journalEntries)
+      .where(eq(journalEntries.id, original.id)).for("update");
+    const [linkedFee] = await tx.select({ id: journalEntries.id })
+      .from(journalEntries)
+      .innerJoin(sales, and(eq(sales.id, journalEntries.sourceId), eq(sales.businessId, journalEntries.businessId)))
+      .where(and(eq(journalEntries.businessId, businessId), eq(journalEntries.sourceId, original.sourceId),
+        eq(journalEntries.sourceType, "sale_delivery_fee_adjustment"), eq(journalEntries.status, "posted"),
+        ne(sales.status, "cancelled"))).limit(1);
+    if (linkedFee) throw new ConflictError("Void the sale to reverse its delivery fee adjustment and original journal together.");
+    const [remittance] = await tx.select({ reference: sslcommerzPayouts.reference })
+      .from(sslcommerzSettlementLines).innerJoin(sslcommerzPayouts, eq(sslcommerzPayouts.id, sslcommerzSettlementLines.payoutId))
+      .where(and(eq(sslcommerzSettlementLines.businessId, businessId), eq(sslcommerzSettlementLines.saleId, original.sourceId),
+        eq(sslcommerzPayouts.provider, "steadfast"), sql`${sslcommerzPayouts.completedAt} is not null`,
+        sql`${sslcommerzSettlementLines.matchKey} is not null`)).limit(1);
+    if (remittance) throw new ConflictError(`The sale receivable was settled in Steadfast remittance ${remittance.reference}.`);
+  }
+  if (original.sourceType === "sslcommerz_payout" && original.sourceId !== null) {
+    await lockPayoutReconciliation(tx, businessId);
+    const chargeback = alias(sslcommerzSettlementLines, "original_chargeback");
+    const recovery = sslcommerzSettlementLines;
+    const [dependency] = await tx.select({ reference: sslcommerzPayouts.reference }).from(chargeback)
+      .innerJoin(recovery, and(eq(recovery.businessId, chargeback.businessId), eq(recovery.relatedReference, chargeback.reference)))
+      .innerJoin(sslcommerzPayouts, eq(sslcommerzPayouts.id, recovery.payoutId))
+      .innerJoin(journalEntries, eq(journalEntries.id, sslcommerzPayouts.postedJournalId))
+      .where(and(eq(chargeback.businessId, businessId), eq(chargeback.payoutId, original.sourceId), eq(chargeback.kind, "chargeback"),
+        ne(recovery.payoutId, chargeback.payoutId), eq(recovery.kind, "chargeback_reversal"), eq(journalEntries.status, "posted")))
+      .limit(1);
+    if (dependency) throw new ConflictError(`Reverse the chargeback recovery in payout ${dependency.reference} first.`);
+    const origin = alias(sslcommerzPayouts, "carried_settlement");
+    const [offset] = await tx.select({ reference: sslcommerzPayouts.reference }).from(origin)
+      .innerJoin(recovery, and(eq(recovery.businessId, origin.businessId), eq(recovery.relatedReference, origin.reference)))
+      .innerJoin(sslcommerzPayouts, eq(sslcommerzPayouts.id, recovery.payoutId))
+      .innerJoin(journalEntries, eq(journalEntries.id, sslcommerzPayouts.postedJournalId))
+      .where(and(eq(origin.businessId, businessId), eq(origin.id, original.sourceId), eq(origin.nonBankDisposition, "carry_forward"),
+        eq(sslcommerzPayouts.provider, "sslcommerz"), eq(recovery.kind, "balance_offset"), eq(journalEntries.status, "posted")))
+      .limit(1);
+    if (offset) throw new ConflictError(`Reverse the applied balance in payout ${offset.reference} first.`);
   }
   const [existingReversal] = await tx
     .select({ id: journalEntries.id })
@@ -702,7 +806,7 @@ export async function reverseEntry(
       entryNo: formatJournalEntryNumber(year, docNumber),
       entryDate,
       memo: `Reversal of ${original.entryNo}: ${params.reason.trim()}`,
-      sourceType: "reversal" as FinanceSourceType,
+      sourceType: coordinated ? "steadfast_remittance_reversal" : codRefundReversal ? "steadfast_cod_refund_reversal" : "reversal",
       cashFlowCategory: original.cashFlowCategory,
       status: "posted",
       reversalOfEntryId: original.id,

@@ -2,7 +2,8 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { salePackages } from "../../db/schema/salePackages.js";
 import { saleShipments } from "../../db/schema/saleShipments.js";
-import { salePayments } from "../../db/schema/salePayments.js";
+import { steadfastCourierConfigs } from "../../db/schema/steadfastCourierConfigs.js";
+import { MANUAL_COD_COLLECTION_NOTE, salePayments } from "../../db/schema/salePayments.js";
 import { saleItems } from "../../db/schema/saleItems.js";
 import { sales } from "../../db/schema/sales.js";
 import { products } from "../../db/schema/products.js";
@@ -19,6 +20,7 @@ import {
   type FulfillmentActor,
 } from "./orders.service.js";
 import { recordOrderEventInTx } from "./orderTimeline.service.js";
+import { isFulfillmentOrder } from "./orderFulfillmentScope.js";
 import { postDueCollectionLedgerEntry } from "../sales/sales.ledger.js";
 import { emitWebhookEventInTx } from "../webhooks/webhookDelivery.service.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
@@ -45,7 +47,7 @@ const EDITABLE_STATES = new Set([
   "ready_to_ship",
 ]);
 
-async function getEditableSaleInTx(
+export async function getEditableSaleInTx(
   tx: Tx,
   businessId: number,
   orderId: number,
@@ -55,6 +57,7 @@ async function getEditableSaleInTx(
       id: sales.id,
       invoiceNumber: sales.invoiceNumber,
       channel: sales.channel,
+      counterDelivery: sales.counterDelivery,
       status: sales.status,
       fulfillmentStatus: sales.fulfillmentStatus,
       paymentStatus: sales.paymentStatus,
@@ -63,14 +66,22 @@ async function getEditableSaleInTx(
       finalTotal: sales.finalTotal,
       customerId: sales.customerId,
       locationId: sales.locationId,
+      pickupStorefrontId: sales.pickupStorefrontId,
+      shippingName: sales.shippingName,
+      shippingPhone: sales.shippingPhone,
+      shippingAddress: sales.shippingAddress,
+      shippingCity: sales.shippingCity,
+      shippingArea: sales.shippingArea,
+      deliveryInstructions: sales.deliveryInstructions,
     })
     .from(sales)
     .where(and(eq(sales.id, orderId), eq(sales.businessId, businessId)))
     .for("update");
   if (!sale) throw new NotFoundError("Order not found.");
-  if (sale.channel === "pos") {
+  if (sale.pickupStorefrontId !== null) throw new ConflictError("Use the pickup workflow for this order.");
+  if (!isFulfillmentOrder(sale)) {
     throw new BadRequestError(
-      "POS sales are fulfilled at the counter; fulfillment tracking is for online orders.",
+      "This sale is fulfilled at the counter.",
     );
   }
   if (sale.status !== "completed") {
@@ -361,19 +372,7 @@ export interface ShipmentInput {
   referenceUrl?: string | null | undefined;
 }
 
-interface ShipmentRow {
-  id: number;
-  saleId: number;
-  courierName: string | null;
-  courierService: string | null;
-  trackingNumber: string | null;
-  shipmentDate: Date | null;
-  expectedDeliveryDate: Date | null;
-  shippingCost: string | number | null;
-  status: string;
-  notes: string | null;
-  referenceUrl: string | null;
-}
+type ShipmentRow = typeof saleShipments.$inferSelect;
 
 async function upsertShipmentInTx(
   tx: Tx,
@@ -420,25 +419,40 @@ export async function shipOrder(
   businessId: number,
   orderId: number,
   actorUserId: number | null | undefined,
-  data: ShipmentInput,
+  data?: ShipmentInput,
 ): Promise<ShipmentRow> {
-  if (!data.courierName || !data.trackingNumber) {
-    throw new BadRequestError(
-      "Courier company and tracking/consignment number are required to ship.",
-    );
-  }
   return db.transaction(async (tx) => {
     const sale = await getEditableSaleInTx(tx, businessId, orderId);
+    const [existing] = await tx.select().from(saleShipments)
+      .where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.saleId, orderId))).for("update");
+    if (!data && existing?.courierBookingState === "booked" && sale.fulfillmentStatus === "shipped") return existing;
     if (!EDITABLE_STATES.has(sale.fulfillmentStatus)) {
       throw new ConflictError(
         `Cannot ship an order that is ${sale.fulfillmentStatus}.`,
       );
     }
-    const shipment = await upsertShipmentInTx(tx, businessId, orderId, data);
+    let shipment: ShipmentRow;
+    if (!data) {
+      if (!existing || existing.courierBookingState !== "booked") throw new ConflictError("A confirmed courier booking is required for handoff.");
+      if (existing.courierStatus === "cancelled" || existing.courierReturnStatus?.startsWith("cancelled_")) {
+        throw new ConflictError("Steadfast reports this booking as cancelled. Review it before recording handoff.");
+      }
+      shipment = existing;
+    } else {
+      if (!data.courierName || !data.trackingNumber) throw new BadRequestError("Courier company and tracking/consignment number are required to ship.");
+      if (existing?.courierProvider) {
+        if (existing.courierBookingState !== "rejected") throw new ConflictError("This shipment is managed through its courier booking.");
+        await tx.update(saleShipments).set({ courierProvider: null, courierBookingState: null, courierInvoice: null,
+          courierBookingAt: null, courierCodAmount: null }).where(eq(saleShipments.id, existing.id));
+      }
+      shipment = await upsertShipmentInTx(tx, businessId, orderId, data);
+    }
+    const tracking = shipment.trackingNumber ?? shipment.courierInvoice;
+    const shipmentDate = new Date();
     await tx
       .update(saleShipments)
       .set({
-        shipmentDate: new Date(),
+        shipmentDate,
         status: "in_transit",
         updatedAt: new Date(),
       })
@@ -449,17 +463,17 @@ export async function shipOrder(
       eventType: "courier_assigned",
       actorType: "user",
       actorUserId: actorUserId ?? null,
-      note: `${data.courierName} — ${data.trackingNumber}`,
+      note: `${shipment.courierName} · ${tracking}`,
       metadata: {
-        courierName: data.courierName,
-        trackingNumber: data.trackingNumber,
+        courierName: shipment.courierName,
+        trackingNumber: tracking,
         shippingCost: shipment.shippingCost,
       },
     });
     await applyFulfillmentTransitionInTx(tx, businessId, orderId, "shipped", {
       actorUserId,
     });
-    return { ...shipment, shipmentDate: new Date(), status: "in_transit" };
+    return { ...shipment, shipmentDate, status: "in_transit" };
   });
 }
 
@@ -474,7 +488,7 @@ export async function updateOrderShipment(
       throw new ConflictError("A delivered order's shipment cannot change.");
     }
     const [existing] = await tx
-      .select({ id: saleShipments.id })
+      .select({ id: saleShipments.id, courierProvider: saleShipments.courierProvider })
       .from(saleShipments)
       .where(
         and(
@@ -484,6 +498,7 @@ export async function updateOrderShipment(
       )
       .limit(1);
     if (!existing) throw new NotFoundError("No shipment recorded for this order.");
+    if (existing.courierProvider) throw new ConflictError("Update linked shipments through the courier workflow.");
     return upsertShipmentInTx(tx, businessId, orderId, data);
   });
 }
@@ -507,18 +522,23 @@ export async function deliverOrder(
 ): Promise<void> {
   await db.transaction(async (tx) => {
     const sale = await getEditableSaleInTx(tx, businessId, orderId);
-    await applyFulfillmentTransitionInTx(tx, businessId, orderId, "delivered", {
-      actorUserId,
-    });
-    await tx
-      .update(saleShipments)
-      .set({ status: "delivered", updatedAt: new Date() })
-      .where(
-        and(
-          eq(saleShipments.saleId, orderId),
-          eq(saleShipments.businessId, businessId),
-        ),
-      );
+    const shipmentScope = and(eq(saleShipments.saleId, orderId), eq(saleShipments.businessId, businessId));
+    const lateCollection = sale.fulfillmentStatus === "delivered" && options.codCollected === true;
+    const [shipment] = await tx.select({
+      provider: saleShipments.courierProvider, status: saleShipments.status, returnStatus: saleShipments.courierReturnStatus,
+    }).from(saleShipments).where(shipmentScope);
+    if (shipment?.provider === "steadfast" && shipment.status === "failed") {
+      throw new ConflictError("This Steadfast delivery failed. Review the shipment before recording delivery or COD.");
+    }
+    if (lateCollection) {
+      if (shipment?.provider !== "steadfast") throw new ConflictError("This order is already delivered.");
+    } else {
+      if (shipment?.provider === "steadfast" && shipment.returnStatus) {
+        throw new ConflictError("The parcel is returning. Record its inspection instead of marking it delivered.");
+      }
+      await applyFulfillmentTransitionInTx(tx, businessId, orderId, "delivered", { actorUserId });
+      await tx.update(saleShipments).set({ status: "delivered", updatedAt: new Date() }).where(shipmentScope);
+    }
 
     if (options.codCollected) {
       if (sale.paymentStatus === "paid") {
@@ -537,6 +557,9 @@ export async function deliverOrder(
       if (amount <= 0) {
         throw new BadRequestError("Collection amount must be positive.");
       }
+      if (shipment?.provider === "steadfast" && amount > due) {
+        throw new BadRequestError("Collection amount cannot exceed the outstanding COD balance.");
+      }
       const gatewayFee = roundMoney(options.codGatewayFee ?? 0);
       if (gatewayFee < 0) {
         throw new BadRequestError("Gateway fee cannot be negative.");
@@ -551,7 +574,7 @@ export async function deliverOrder(
           paymentMethod: method,
           reference: options.codReference ?? null,
           gatewayFee,
-          notes: "COD collection on delivery",
+          notes: MANUAL_COD_COLLECTION_NOTE,
         })
         .returning({ id: salePayments.id });
       const remaining = Math.max(0, roundMoney(due - amount));
@@ -604,6 +627,8 @@ export interface OrderFulfillmentSnapshot {
   fulfillmentStatus: string;
   packages: PackageRow[];
   shipment: ShipmentRow | null;
+  steadfastConfigured: boolean;
+  steadfastWebhookConfigured: boolean;
   items: {
     saleItemId: number;
     variantId: number;
@@ -623,12 +648,13 @@ export async function getOrderFulfillment(
       id: sales.id,
       fulfillmentStatus: sales.fulfillmentStatus,
       channel: sales.channel,
+      counterDelivery: sales.counterDelivery,
       locationId: sales.locationId,
     })
     .from(sales)
     .where(and(eq(sales.id, orderId), eq(sales.businessId, businessId)))
     .limit(1);
-  if (!sale || sale.channel === "pos") throw new NotFoundError("Order not found.");
+  if (!sale || !isFulfillmentOrder(sale)) throw new NotFoundError("Order not found.");
 
   const packages = await db
     .select()
@@ -650,6 +676,8 @@ export async function getOrderFulfillment(
       ),
     )
     .limit(1);
+  const [courierConfig] = await db.select({ webhookConfigured: sql<boolean>`${steadfastCourierConfigs.webhookTokenHash} is not null` }).from(steadfastCourierConfigs)
+    .where(eq(steadfastCourierConfigs.businessId, businessId));
 
   const items = await db
     .select({
@@ -682,6 +710,8 @@ export async function getOrderFulfillment(
 
   return {
     fulfillmentStatus: sale.fulfillmentStatus,
+    steadfastConfigured: Boolean(courierConfig),
+    steadfastWebhookConfigured: courierConfig?.webhookConfigured ?? false,
     packages,
     shipment: shipment ?? null,
     items,

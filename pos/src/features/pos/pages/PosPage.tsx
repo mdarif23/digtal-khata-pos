@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import "@/i18n/index.js";
 import { LanguageToggle } from "@/i18n/LanguageToggle.js";
@@ -57,9 +58,22 @@ import { useRealtimeStore } from "@/features/pos/offline/realtime.js";
 import axios from "../../../api/axios.js";
 import { TerminalBindingDialog } from "@/features/pos/components/pos/TerminalBindingDialog.js";
 import { buildOfflineReceipt } from "../offlineReceipt.js";
+import { persistCartNow } from "../offline/cartPersistence.js";
+import { Button } from "@/components/ui/button.js";
+import { isAxiosError } from "axios";
+import {
+  getCardCheckoutAvailability, refreshCardCheckout, startCardCheckout, type CardCheckout,
+} from "../cardCheckout.api.js";
+import { BanglaQrPaymentCode } from "../components/pos/BanglaQrPaymentCode.js";
 
 function Pos() {
   const { t } = useTranslation();
+  const [params, setParams] = useSearchParams();
+  const cardCheckoutId = params.get("cardCheckout");
+  const [verifiedMethods, setVerifiedMethods] = useState({ enabled: false, banglaQr: false });
+  const [cardCheckout, setCardCheckout] = useState<CardCheckout | null>(null);
+  const [cardError, setCardError] = useState("");
+  const [cardInProgress, setCardInProgress] = useState(false);
   // P3-002: selectors — the whole POS page must not subscribe to every
   // cart mutation (actions are stable references in zustand).
   const cart = useCartStore((s) => s.cart);
@@ -175,6 +189,7 @@ function Pos() {
     totals.coupon?.discountAmount ?? 0,
     totals.vat,
     totals.chargesTotal ?? 0,
+    totals.deliveryFee ?? 0,
     totals.finalTotal,
   ].join("|");
   useEffect(() => {
@@ -193,7 +208,96 @@ function Pos() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- totalsKey stands in for the totals object (identity changes every render)
   }, [cfdDisplayIds, cartKey, cartValue, totalsKey, isSuccessDialogOpen]);
 
-  async function onSubmit(data: CartSchemaType) {
+  useEffect(() => {
+    let active = true;
+    void getCardCheckoutAvailability().then((methods) => {
+      if (active) setVerifiedMethods(methods);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
+  const clearCardCheckout = useCallback(() => {
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      next.delete("cardCheckout");
+      return next;
+    }, { replace: true });
+    setCardCheckout(null);
+    setCardError("");
+  }, [setParams]);
+
+  const showCardResult = useCallback((result: CardCheckout) => {
+    setCardError("");
+    setCardCheckout(result);
+    if (result.status === "completed" && result.receipt) {
+      if (useCartStore.getState().checkoutIdempotencyKey === result.checkoutId) {
+        resetCart();
+        setShowCustomerInfo(null);
+        form.reset();
+      }
+      setLastReceipt(result.receipt);
+      setIsSuccessDialogOpen(true);
+      clearCardCheckout();
+    }
+  }, [clearCardCheckout, form, resetCart, setShowCustomerInfo]);
+
+  const checkCardPayment = useCallback(async (id: string, resume = false) => {
+    setCardInProgress(true);
+    try {
+      const result = await refreshCardCheckout(id);
+      showCardResult(result);
+      if (resume && result.status === "pending" && result.gatewayUrl) {
+        window.location.assign(result.gatewayUrl);
+      }
+    } catch (error) {
+      if (isAxiosError(error) && error.response?.status === 404) {
+        clearCardCheckout();
+      } else {
+        setCardError(t("payment:cardStatusUnavailable", {
+          defaultValue: "The payment status is unavailable. Check again before charging the customer.",
+        }));
+      }
+    } finally {
+      setCardInProgress(false);
+    }
+  }, [clearCardCheckout, showCardResult, t]);
+
+  useEffect(() => {
+    if (cardCheckoutId) void checkCardPayment(cardCheckoutId);
+  }, [cardCheckoutId, checkCardPayment]);
+
+  useEffect(() => {
+    if (!cardCheckoutId || cardInProgress || cardCheckout?.paymentMethod !== "bangla_qr"
+      || cardCheckout.status !== "pending" || cardCheckout.holdExpired) return;
+    const poll = window.setTimeout(() => void checkCardPayment(cardCheckoutId), 6_000);
+    return () => window.clearTimeout(poll);
+  }, [cardCheckoutId, cardCheckout, cardInProgress, checkCardPayment]);
+
+  useEffect(() => {
+    const recoverAfterBack = (event: PageTransitionEvent) => {
+      const restored = new URLSearchParams(window.location.search);
+      if (event.persisted && restored.has("cardCheckout")) setParams(restored, { replace: true });
+    };
+    window.addEventListener("pageshow", recoverAfterBack);
+    return () => window.removeEventListener("pageshow", recoverAfterBack);
+  }, [setParams]);
+
+  async function onSubmit(data: CartSchemaType, verifiedCheckout = false) {
+    if (cardCheckoutId || cardInProgress || new URLSearchParams(window.location.search).has("cardCheckout")) return;
+    const offline = !navigator.onLine || !useOfflineStore.getState().online || totals.cachedDeliveryFee;
+    const offlineEligible = data.payments.every(
+      (payment) => payment.method === "cash" || payment.method === "due",
+    );
+    if (data.delivery) {
+      if (totals.deliveryFee === undefined) {
+        toast.add({ type: "error", title: t("payment:delivery.feeRequired") });
+        return;
+      }
+      if (offline && (verifiedCheckout || !offlineEligible)) {
+        toast.add({ type: "error", title: t("payment:delivery.offlineTenders") });
+        return;
+      }
+    }
     // Claim the checkout key before anything else: every retry of THIS
     // checkout (double-click, network failure, resubmit) reuses it, so the
     // backend replays the original sale instead of creating a duplicate.
@@ -201,6 +305,7 @@ function Pos() {
     const cartState = useCartStore.getState();
     const rawPayload = {
       ...data,
+      ...(data.delivery && { delivery: { ...data.delivery, quotedFee: totals.deliveryFee } }),
       idempotencyKey,
       // Phase 6: mandatory approval reason when a line lands below its floor.
       belowMinimumReason: cartState.belowMinimumReason.trim() || undefined,
@@ -237,12 +342,39 @@ function Pos() {
     }
 
     const payload: CreateSalePayload = result.data;
+    if (verifiedCheckout) {
+      setCardInProgress(true);
+      setIsPaymentDialogOpen(false);
+      // Persist recovery in the address bar before the network request.
+      // A hard reload or SSLCommerz return can recover by the same checkout ID.
+      const location = new URL(window.location.href);
+      location.searchParams.set("cardCheckout", idempotencyKey);
+      window.history.replaceState(window.history.state, "", location);
+      try {
+        await persistCartNow(cart, idempotencyKey).catch(() => undefined);
+        const checkout = await startCardCheckout(payload);
+        if (checkout.gatewayUrl && checkout.status === "pending") {
+          window.location.assign(checkout.gatewayUrl);
+          return;
+        }
+        showCardResult(checkout);
+        if (checkout.status !== "completed") setParams(location.searchParams, { replace: true });
+      } catch (error) {
+        if (isAxiosError<{ message?: string }>(error) && [400, 403, 409].includes(error.response?.status ?? 0)) {
+          clearCardCheckout();
+          if (payload.delivery) totals.retryDeliveryQuote?.();
+          toast.add({ type: "error", title: error.response?.data.message ?? "Unable to start verified checkout." });
+        } else {
+          setParams(location.searchParams, { replace: true });
+        }
+      } finally {
+        setCardInProgress(false);
+      }
+      return;
+    }
     // Offline sales (Module 10): cash and due sales can be recorded without
     // connectivity — the payload (with its claimed idempotency key) goes to
     // the durable outbox and replays safely when the connection returns.
-    const offlineEligible = payload.payments.every(
-      (payment) => payment.method === "cash" || payment.method === "due",
-    );
     const recordOffline = async () => {
       const total = payload.payments.reduce(
         (sum, payment) => sum + Number(payment.amount ?? 0),
@@ -251,6 +383,7 @@ function Pos() {
       const clientSaleId = await useOfflineStore
         .getState()
         .recordOfflineSale({
+          opId: idempotencyKey,
           payload,
           summary: {
             total,
@@ -298,7 +431,7 @@ function Pos() {
       form.reset();
     };
 
-    if (!navigator.onLine && offlineEligible) {
+    if (offline && offlineEligible) {
       await recordOffline();
       return;
     }
@@ -369,15 +502,12 @@ function Pos() {
       // Connection dropped mid-checkout: cash/due sales fall back to the
       // outbox instead of losing the cart; everything else keeps the cart
       // (electronic payments genuinely need connectivity).
-      const isNetworkError =
-        Boolean(error) &&
-        typeof error === "object" &&
-        "response" in error &&
-        (error as { response?: unknown }).response === undefined;
+      const isNetworkError = isAxiosError(error) && !error.response;
       if (isNetworkError && offlineEligible) {
         await recordOffline();
         return;
       }
+      if (payload.delivery && !isNetworkError) totals.retryDeliveryQuote?.();
       console.error("Sale submission error:", error);
       // Phase 1: surface server rejections (e.g. require_open_drawer 409,
       // payment validation) — previously this was console-only.
@@ -456,12 +586,51 @@ function Pos() {
 
         <form
           id="cart-form"
-          onSubmit={form.handleSubmit(onSubmit)}
+          onSubmit={form.handleSubmit((data) => onSubmit(data))}
           className="flex min-h-[620px] flex-col lg:min-h-0"
         >
           <Card className="flex min-h-0 flex-1 flex-col overflow-hidden shadow-sm">
             <CardHeader className="shrink-0 border-b bg-muted/20 p-3">
               <CartHeader form={form} cartItemCount={cart.length} />
+              {cardCheckoutId && (
+                <div role="status" className="space-y-2 rounded-md border bg-background p-3 text-sm">
+                  <p>
+                    {cardError || (cardCheckout?.status === "refunded"
+                      ? t("payment:cardRefundRecorded", { defaultValue: "Finance recorded a completed refund for this payment." })
+                      : cardCheckout?.status === "review"
+                      ? t("payment:cardReview", { defaultValue: "SSLCommerz reported a payment that needs review. Do not charge again." })
+                      : cardCheckout?.status === "failed" || cardCheckout?.status === "cancelled"
+                        ? t("payment:cardStopped", { defaultValue: "The payment did not complete." })
+                        : cardCheckout?.holdExpired
+                          ? t("payment:cardHoldExpired", { defaultValue: "The stock hold expired. Check the existing payment before charging again." })
+                          : t("payment:cardPending", { defaultValue: "Waiting for SSLCommerz to verify the payment." }))}
+                  </p>
+                  {cardCheckout?.qrPayload && (
+                    <BanglaQrPaymentCode key={cardCheckout.qrPayload} payload={cardCheckout.qrPayload} amount={cardCheckout.amount} />
+                  )}
+                  {cardCheckout && <p className="font-mono text-xs">{cardCheckout.transactionId}</p>}
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="button" size="sm" variant="outline" disabled={cardInProgress}
+                      onClick={() => void checkCardPayment(cardCheckoutId)}>
+                      {t("payment:checkCardStatus", { defaultValue: "Check payment status" })}
+                    </Button>
+                    {cardCheckout?.status === "pending" && cardCheckout.gatewayUrl && (
+                      <Button type="button" size="sm" disabled={cardInProgress}
+                        onClick={() => void checkCardPayment(cardCheckoutId, true)}>
+                        {t("payment:resumeCard", { defaultValue: "Resume card payment" })}
+                      </Button>
+                    )}
+                    {(cardCheckout?.status === "failed" || cardCheckout?.status === "cancelled" || cardCheckout?.status === "refunded") && (
+                      <Button type="button" size="sm" disabled={cardInProgress} onClick={() => {
+                        useCartStore.getState().clearCheckoutIdempotency();
+                        clearCardCheckout();
+                      }}>
+                        {t("payment:backToCheckout", { defaultValue: "Back to checkout" })}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )}
             </CardHeader>
             <CardContent className="flex min-h-0 flex-1 flex-col overflow-hidden p-0">
               <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
@@ -473,6 +642,18 @@ function Pos() {
                   setIsPaymentDialogOpen={setIsPaymentDialogOpen}
                   form={form}
                   totals={totals}
+                  onVerifiedCard={verifiedMethods.enabled && !cardCheckoutId && !cardInProgress
+                    ? () => void onSubmit({
+                      ...form.getValues(),
+                      payments: [{ method: "card", amount: Math.round(totals.finalTotal * 100) / 100 }],
+                    }, true)
+                    : undefined}
+                  onVerifiedBanglaQr={verifiedMethods.banglaQr && !cardCheckoutId && !cardInProgress
+                    ? () => void onSubmit({
+                      ...form.getValues(),
+                      payments: [{ method: "bangla_qr", amount: Math.round(totals.finalTotal * 100) / 100 }],
+                    }, true)
+                    : undefined}
                 />
               </div>
             </CardContent>

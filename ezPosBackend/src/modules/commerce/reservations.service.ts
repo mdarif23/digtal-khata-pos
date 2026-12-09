@@ -1,9 +1,11 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { channelInventoryAllocations } from "../../db/schema/channelInventoryAllocations.js";
 import { integrations } from "../../db/schema/integrations.js";
 import { inventoryReservations } from "../../db/schema/inventoryReservations.js";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
+import { ConflictError } from "../../utils/handleError.js";
+import { cardHeldStockQuantity, totalReservedStockQuantity } from "../sales/posCardStockHolds.js";
 
 /**
  * Stock reservation engine (Phase 9.1).
@@ -72,8 +74,12 @@ export async function createReservationsInTx(
         inArray(inventoryStock.variantId, variantIds),
       ),
     )
+    .orderBy(asc(inventoryStock.id))
     .for("update");
   const stockByVariant = new Map(stockRows.map((row) => [row.variantId, row]));
+  const cardHolds = await tx.select({ id: inventoryStock.id, quantity: cardHeldStockQuantity })
+    .from(inventoryStock).where(inArray(inventoryStock.id, stockRows.map((row) => row.id)));
+  const cardHoldsByStock = new Map(cardHolds.map((row) => [row.id, row.quantity]));
 
   const allocations = await tx
     .select({
@@ -102,19 +108,19 @@ export async function createReservationsInTx(
     }
     const stock = stockByVariant.get(line.variantId);
     if (!stock) {
-      throw new Error(
+      throw new ConflictError(
         `No stock record for variant ${line.variantId} at this location.`,
       );
     }
     const available =
-      (stock.quantity ?? 0) - (stock.reservedQuantity ?? 0);
+      (stock.quantity ?? 0) - (stock.reservedQuantity ?? 0) - (cardHoldsByStock.get(stock.id) ?? 0);
     const allocation = allocationByVariant.get(line.variantId);
     const onlineAvailable =
       allocation && allocation.mode === "reserved"
         ? Math.min(allocation.allocatedQty, available)
         : available;
     if (onlineAvailable < line.quantity) {
-      throw new Error(
+      throw new ConflictError(
         `Insufficient online stock for variant ${line.variantId}: requested ${line.quantity}, available ${onlineAvailable}.`,
       );
     }
@@ -250,7 +256,7 @@ export async function getOnlineAvailability(
     .select({
       variantId: inventoryStock.variantId,
       quantity: inventoryStock.quantity,
-      reservedQuantity: inventoryStock.reservedQuantity,
+      reservedQuantity: totalReservedStockQuantity,
     })
     .from(inventoryStock)
     .where(

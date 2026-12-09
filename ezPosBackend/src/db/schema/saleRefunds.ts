@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   foreignKey,
   index,
@@ -7,6 +8,8 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
+  uuid,
   varchar,
   numeric,
 } from "drizzle-orm/pg-core";
@@ -37,6 +40,9 @@ export const saleRefunds = pgTable(
      */
     refundMethod: varchar("refund_method", { length: 20 }),
     providerRefundId: varchar("provider_refund_id", { length: 120 }),
+    returnRequestKey: uuid("return_request_key"),
+    returnPayloadHash: text("return_payload_hash"),
+    receivableReduction: numeric("receivable_reduction", { precision: 10, scale: 2, mode: "number" }).notNull().default(0),
   },
   (table) => [
     foreignKey({
@@ -46,6 +52,8 @@ export const saleRefunds = pgTable(
     }),
     index("sale_refunds_business_location_idx").on(table.businessId, table.locationId),
     index("sale_refunds_business_id_idx").on(table.businessId),
+    uniqueIndex("sale_refunds_return_request_uq").on(table.businessId, table.saleId, table.returnRequestKey)
+      .where(sql`${table.returnRequestKey} IS NOT NULL`),
     unique("sale_refunds_id_business_uq").on(table.id, table.businessId),
     foreignKey({
       columns: [table.saleId, table.businessId],

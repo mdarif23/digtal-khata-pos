@@ -97,6 +97,7 @@ export function buildReceiptEscPos(payload: ReceiptPrintPayload): Uint8Array {
   b.text(`Subtotal: ${money(payload.subtotal)}`);
   if (payload.discount > 0) b.text(`Discount: -${money(payload.discount)}`);
   if (payload.vat > 0) b.text(`VAT: ${money(payload.vat)}`);
+  if (payload.deliveryFee !== undefined) b.text(`Delivery fee: ${money(payload.deliveryFee)}`);
   b.bold(true);
   b.text(`TOTAL: ${money(payload.finalTotal)}`);
   b.bold(false);

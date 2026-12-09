@@ -196,6 +196,7 @@ export async function renderReceiptHtml(input: ReceiptRenderInput): Promise<Rece
     ${v.overallDiscount && receipt.discount > 0 ? `<div class="row"><span>Discount:</span><span>-${money(receipt.discount)}</span></div>` : ""}
     ${v.vat && receipt.vat > 0 ? `<div class="row"><span>VAT / Tax:</span><span>+${money(receipt.vat)}</span></div>` : ""}
     ${chargeRows}
+    ${receipt.deliveryFee === undefined ? "" : `<div class="row"><span>Delivery fee:</span><span>${money(receipt.deliveryFee)}</span></div>`}
     ${v.grandTotal ? `<div class="total-row"><span>FINAL PAYABLE:</span><span>${money(receipt.finalTotal)}</span></div>` : ""}`;
 
   // ---- payments -----------------------------------------------------
@@ -206,7 +207,7 @@ export async function renderReceiptHtml(input: ReceiptRenderInput): Promise<Rece
           .map(
             (p) => `
       <div class="row">
-        <span>${esc(p.method.replace("_", " "))}${p.reference ? ` (${esc(p.reference)})` : ""}:</span>
+        <span>${p.method === "delivery_fee_refund" ? "Delivery fee cash refund" : esc(p.method.replace("_", " "))}${p.reference ? ` (${esc(p.reference)})` : ""}:</span>
         <span class="bold">${money(p.amount)}</span>
       </div>`,
           )

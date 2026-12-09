@@ -35,14 +35,14 @@ function cartScope(): string {
 export function persistCartNow(
   cart: CartType[],
   checkoutIdempotencyKey: string | null,
-): void {
+): Promise<void> {
   const blob: PersistedCart = {
     scope: cartScope(),
     cart,
     checkoutIdempotencyKey,
     savedAt: new Date().toISOString(),
   };
-  void idbPut(STORE_CART, blob);
+  return idbPut(STORE_CART, blob);
 }
 
 /** Debounced write-through — safe to call from the store subscription. */
@@ -53,7 +53,7 @@ export function persistCartDebounced(
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     saveTimer = null;
-    persistCartNow(cart, checkoutIdempotencyKey);
+    void persistCartNow(cart, checkoutIdempotencyKey);
   }, DEBOUNCE_MS);
 }
 

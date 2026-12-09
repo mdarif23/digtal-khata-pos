@@ -96,11 +96,10 @@ export const navigation: NavItem[] = [
     permission: "quotations.view",
   },
   {
-    title: "Online Orders",
+    title: "Orders & Delivery",
     url: "/online-orders",
     icon: PackageCheck,
     permission: "orders.view",
-    modes: ONLINE_MODES,
   },
   {
     title: "Due Management",
@@ -255,6 +254,7 @@ export const navigation: NavItem[] = [
       "finance.investment.view",
       "finance.withdrawal.view",
       "finance.assets.view",
+      "finance.reconcile.manage",
       "payroll.view",
       "loans.view",
     ],
@@ -271,6 +271,10 @@ export const navigation: NavItem[] = [
       { title: "Loans", url: "/finance/loans", permission: "loans.view" },
       { title: "Assets & Depreciation", url: "/finance/assets", permission: "finance.assets.view" },
       { title: "Journal & Periods", url: "/finance/journal", permission: "finance.journal.view" },
+      { title: "Payment Review", url: "/finance/card-checkout-reviews", permission: "finance.reconcile.manage" },
+      { title: "SSLCommerz Payouts", url: "/finance/sslcommerz-payouts", permission: "finance.reconcile.manage" },
+      { title: "Steadfast COD Remittances", url: "/finance/steadfast-payouts", permission: "finance.reconcile.manage" },
+      { title: "Steadfast COD Refund Queue", url: "/finance/steadfast-cod-refunds", permission: "finance.reconcile.manage" },
     ],
   },
   {

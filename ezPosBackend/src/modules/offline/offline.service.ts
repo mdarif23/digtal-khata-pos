@@ -1,8 +1,10 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { z } from "zod";
 import { db, pool } from "../../db/schema/index.js";
 import { posSettings } from "../../db/schema/posSettings.js";
 import { offlineAllocations, syncConflicts } from "../../db/schema/offline.js";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
+import { totalReservedStockQuantity } from "../sales/posCardStockHolds.js";
 import { products } from "../../db/schema/products.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { customers } from "../../db/schema/customers.js";
@@ -25,7 +27,8 @@ import {
   ExpiredBatchError,
   NotFoundError,
 } from "../../utils/handleError.js";
-import { recordAudit } from "../../services/audit.js";
+import { recordAudit, recordAuditInTx } from "../../services/audit.js";
+import { publishRealtime } from "../realtime/realtime.service.js";
 import { isApprovalRequired } from "../../services/managerApproval.js";
 import {
   createSalePayloadSchema,
@@ -166,7 +169,7 @@ export async function grantAllocations(
       trackingType: products.trackingType,
       policy: products.offlinePolicy,
       quantity: inventoryStock.quantity,
-      reservedQuantity: inventoryStock.reservedQuantity,
+      reservedQuantity: totalReservedStockQuantity,
       othersAllowance: sql<number>`COALESCE((
         SELECT SUM(oa.allocated_qty) FROM offline_allocations oa
         WHERE oa.business_id = ${businessId}
@@ -252,6 +255,7 @@ export interface OfflineOpResult {
   customerId?: number;
   sessionId?: number;
   conflictId?: number;
+  conflictMessage?: string;
   error?: string;
 }
 
@@ -465,6 +469,15 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
     throw new BadRequestError(`Invalid sale payload: ${JSON.stringify(parsed.error.flatten())}`);
   }
   const sale = parsed.data;
+  if (sale.delivery?.quotedFee !== undefined) {
+    if (sale.delivery.zoneId === undefined) {
+      throw new BadRequestError("A quoted delivery fee requires a delivery zone.");
+    }
+    if (sale.payments.some(({ method }) => method !== "cash" && method !== "due")) {
+      throw new BadRequestError("Offline delivery checkout supports cash and due payments.");
+    }
+    sale.idempotencyKey ??= op.opId;
+  }
 
   // A3-006/K3-001: the online path gates sale creation AND discounts /
   // price overrides on permissions — replay must not become a bypass.
@@ -526,7 +539,7 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
       ctx.userId,
       sale,
       ctx.terminalId,
-      { channel: "offline", allowNegativeStock: true },
+      { channel: "offline", allowNegativeStock: true, offlineOpId: op.opId },
     );
   } catch (err) {
     if (err instanceof ExpiredBatchError) {
@@ -546,6 +559,19 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
       };
     }
     throw err;
+  }
+
+  const [deliveryConflict] = sale.delivery?.quotedFee === undefined ? [] : await db
+    .select({ conflictId: syncConflicts.id, conflictMessage: syncConflicts.message })
+    .from(syncConflicts)
+    .where(and(
+      eq(syncConflicts.businessId, ctx.businessId),
+      eq(syncConflicts.reason, "delivery_fee_mismatch"),
+      sql`${syncConflicts.payload}->>'saleId' = ${String(result.sale.id)}`,
+    ))
+    .limit(1);
+  if ("replayed" in result) {
+    return { ...deliveryConflict, opId: op.opId, status: "applied", saleId: result.sale.id };
   }
 
   // Batch ledger gaps (batches could not cover the sale) — the sale stands,
@@ -628,16 +654,17 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
         opId: op.opId,
         status: "applied",
         saleId: result.sale.id,
-        conflictId,
+        conflictId: deliveryConflict?.conflictId ?? conflictId,
+        ...(deliveryConflict && { conflictMessage: deliveryConflict.conflictMessage }),
       };
     }
   }
-  if (shortfallConflictId !== undefined) {
+  if (deliveryConflict || shortfallConflictId !== undefined) {
     return {
       opId: op.opId,
       status: "applied",
       saleId: result.sale.id,
-      conflictId: shortfallConflictId,
+      ...(deliveryConflict ?? { conflictId: shortfallConflictId! }),
     };
   }
   return { opId: op.opId, status: "applied", saleId: result.sale.id };
@@ -1016,31 +1043,135 @@ export async function listConflicts(businessId: number, limit = 100) {
     .limit(Math.min(Math.max(limit, 1), 200));
 }
 
+const deliveryFeeAmount = z.number().min(0).max(99_999_999.99).multipleOf(0.01);
+const deliveryFeePending = "awaiting_fee_settlement";
+export const conflictResolutionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("keep_original"), reason: z.string().trim().max(500).optional() }),
+  z.object({
+    action: z.literal("approve_adjustment"),
+    approvedFee: deliveryFeeAmount,
+    reason: z.string().trim().max(500).optional(),
+  }),
+  z.object({
+    action: z.literal("settle_adjustment"),
+    settlement: z.object({
+      kind: z.enum(["none", "cash_refund", "cash_collection"]),
+      amount: deliveryFeeAmount,
+    }),
+  }),
+  z.object({ action: z.enum(["discard", "apply"]) }),
+]);
+
+const deliveryMismatchSchema = z.object({
+  saleId: z.number().int().positive(),
+  zoneId: z.number().int().positive(),
+  recordedFee: z.number().nonnegative(),
+  currentFee: z.number().nonnegative().nullable(),
+  approval: z.object({
+    approvedFee: deliveryFeeAmount,
+    approvedBy: z.number().int().positive(),
+    reason: z.string().nullable(),
+  }).optional(),
+});
+
+export async function previewDeliveryFeeSettlement(businessId: number, conflictId: number, locationId: number, actorUserId: number) {
+  return db.transaction(async (tx) => {
+    const [conflict] = await tx.select().from(syncConflicts)
+      .where(and(eq(syncConflicts.id, conflictId), eq(syncConflicts.businessId, businessId)));
+    if (!conflict) throw new NotFoundError("Conflict not found.");
+    const mismatch = deliveryMismatchSchema.safeParse(conflict.payload);
+    if (conflict.status !== deliveryFeePending || !mismatch.success || !mismatch.data.approval) {
+      throw new ConflictError("There is no approved delivery fee awaiting settlement.");
+    }
+    const { saleId, recordedFee, approval } = mismatch.data;
+    const fee = await salesService.reviewOfflineDeliveryFeeInTx(tx, {
+      businessId, locationId, saleId, recordedFee, actorUserId, terminalId: null,
+      approvedFee: approval.approvedFee, previewOnly: true,
+    });
+    return fee.plan;
+  });
+}
+
 export async function resolveConflict(
   businessId: number,
   conflictId: number,
-  action: "discard" | "apply",
+  decision: z.infer<typeof conflictResolutionSchema>,
   resolvedBy: number,
+  locationId: number,
+  terminalId: number | null,
 ) {
-  const [existing] = await db
-    .select({ id: syncConflicts.id, status: syncConflicts.status })
-    .from(syncConflicts)
-    .where(and(eq(syncConflicts.id, conflictId), eq(syncConflicts.businessId, businessId)));
-  if (!existing) throw new NotFoundError("Conflict not found.");
-  if (existing.status !== "open") {
-    throw new ConflictError("This conflict is already resolved.");
+  const result = await db.transaction(async (tx) => {
+    const scope = and(eq(syncConflicts.id, conflictId), eq(syncConflicts.businessId, businessId));
+    const [existing] = await tx.select().from(syncConflicts).where(scope).for("update");
+    if (!existing) throw new NotFoundError("Conflict not found.");
+    if (existing.status !== "open" && existing.status !== deliveryFeePending) throw new ConflictError("This conflict is already resolved.");
+
+    const isFeeDecision = decision.action === "keep_original" || decision.action === "approve_adjustment" || decision.action === "settle_adjustment";
+    if (isFeeDecision !== (existing.reason === "delivery_fee_mismatch")) {
+      throw new BadRequestError(existing.reason === "delivery_fee_mismatch"
+        ? "Choose Keep original fee or Approve adjustment."
+        : "This conflict is not a delivery fee mismatch.");
+    }
+    const status = decision.action === "discard" || decision.action === "keep_original" ? "resolved_discarded" : "resolved_applied";
+    if (!isFeeDecision) {
+      await tx.update(syncConflicts).set({ status, resolvedBy, resolvedAt: new Date() }).where(scope);
+      return { id: conflictId, status };
+    }
+
+    const mismatch = deliveryMismatchSchema.safeParse(existing.payload);
+    if (!mismatch.success) throw new ConflictError("The original delivery fee details are incomplete.");
+    const { saleId, zoneId, recordedFee, currentFee, approval } = mismatch.data;
+    if (decision.action === "approve_adjustment" && existing.status === deliveryFeePending) {
+      throw new ConflictError("This fee is already approved and awaiting settlement.");
+    }
+    if (decision.action === "settle_adjustment" && (existing.status !== deliveryFeePending || !approval)) {
+      throw new ConflictError("Approve the delivery fee adjustment before settling it.");
+    }
+    const approvedFee = decision.action === "approve_adjustment" ? decision.approvedFee
+      : decision.action === "settle_adjustment" ? approval?.approvedFee
+      : undefined;
+    const reason = (decision.action === "settle_adjustment" ? approval?.reason : decision.reason) || null;
+    const fee = await salesService.reviewOfflineDeliveryFeeInTx(tx, {
+      businessId, locationId, saleId, recordedFee, actorUserId: resolvedBy, terminalId,
+      ...(approvedFee !== undefined && { approvedFee }),
+      ...(decision.action === "settle_adjustment" && { settlement: decision.settlement }),
+    });
+    if (fee.pending && approvedFee !== undefined) {
+      const savedApproval = { approvedFee, approvedBy: resolvedBy, reason };
+      await tx.update(syncConflicts).set({
+        status: deliveryFeePending, payload: { ...mismatch.data, approval: savedApproval },
+      }).where(scope);
+      await recordAuditInTx(tx, {
+        businessId, actorUserId: resolvedBy, locationId: fee.locationId,
+        action: "offline.delivery_fee.approved", entityType: "sale", entityId: saleId,
+        metadata: { conflictId, zoneId, quotedFeeAtSync: currentFee, ...savedApproval, plan: fee.plan },
+        beforeState: fee.before, afterState: fee.before,
+      });
+      return { id: conflictId, status: deliveryFeePending, saleId, approval: savedApproval };
+    }
+    const resolution = {
+      decision: decision.action,
+      approvedFee: fee.after.deliveryFee,
+      reason,
+      journalEntryId: fee.journalEntryId,
+      ...(fee.paymentId !== undefined && { paymentId: fee.paymentId, settlement: fee.payment }),
+    };
+    await tx.update(syncConflicts).set({
+      status, resolvedBy, resolvedAt: new Date(), payload: { ...mismatch.data, resolution },
+    }).where(scope);
+    await recordAuditInTx(tx, {
+      businessId, actorUserId: resolvedBy, locationId: fee.locationId,
+      action: "offline.delivery_fee.resolved", entityType: "sale", entityId: saleId,
+      metadata: { conflictId, zoneId, quotedFeeAtSync: currentFee, ...resolution },
+      beforeState: fee.before,
+      afterState: fee.after,
+    });
+    return { id: conflictId, status, saleId, adjusted: decision.action !== "keep_original", resolution };
+  });
+  if (result.adjusted && result.saleId !== undefined) {
+    publishRealtime(businessId, locationId, { kind: "order.updated", saleId: result.saleId });
   }
-  const [updated] = await db
-    .update(syncConflicts)
-    .set({
-      status: action === "discard" ? "resolved_discarded" : "resolved_applied",
-      resolvedBy,
-      resolvedAt: new Date(),
-    })
-    .where(eq(syncConflicts.id, conflictId))
-    .returning({ id: syncConflicts.id });
-  if (!updated) throw new Error("Conflict resolution returned no row.");
-  return { id: conflictId, status: action === "discard" ? "resolved_discarded" : "resolved_applied" };
+  return result;
 }
 
 /** Count of open conflicts — feeds the sync status card. */
@@ -1049,7 +1180,7 @@ export async function openConflictCount(businessId: number): Promise<number> {
     .select({ count: sql<number>`COUNT(*)::int` })
     .from(syncConflicts)
     .where(
-      and(eq(syncConflicts.businessId, businessId), eq(syncConflicts.status, "open")),
+      and(eq(syncConflicts.businessId, businessId), inArray(syncConflicts.status, ["open", deliveryFeePending])),
     );
   return row?.count ?? 0;
 }

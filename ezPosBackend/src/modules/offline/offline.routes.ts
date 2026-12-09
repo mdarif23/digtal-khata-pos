@@ -15,9 +15,11 @@ import { bridgePollRateLimit } from "../../middleware/rateLimit.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import {
   applyOfflineOps,
+  conflictResolutionSchema,
   getOfflineSession,
   grantAllocations,
   listConflicts,
+  previewDeliveryFeeSettlement,
   resolveConflict,
   type OfflineOp,
 } from "./offline.service.js";
@@ -170,9 +172,24 @@ router.get("/api/offline/conflicts", ...read, async (req: Request, res: Response
   }
 });
 
+router.get("/api/offline/conflicts/:conflictId/settlement", ...manage, async (req: Request, res: Response) => {
+  try {
+    const conflictId = Number(req.params.conflictId);
+    if (!Number.isInteger(conflictId) || conflictId <= 0) {
+      return res.status(400).json({ success: false, message: "Invalid conflict ID." });
+    }
+    const data = await previewDeliveryFeeSettlement(getBusinessId(req), conflictId, getLocationId(req), req.user!.id);
+    return res.json({ data });
+  } catch (err: unknown) {
+    return sendSafeError(res, err, "Unable to preview the fee settlement.");
+  }
+});
+
 router.post(
   "/api/offline/conflicts/:conflictId/resolve",
   ...manage,
+  (req, res, next) => ["approve_adjustment", "settle_adjustment"].includes(req.body?.action)
+    ? requireFullAccess(req, res, next) : next(),
   async (req: Request, res: Response) => {
     try {
       const conflictId = Number(req.params.conflictId);
@@ -181,12 +198,17 @@ router.post(
           .status(400)
           .json({ success: false, message: "Invalid conflict ID." });
       }
-      const action = req.body?.action === "apply" ? "apply" : "discard";
+      const parsed = conflictResolutionSchema.safeParse(req.body?.action === undefined ? { action: "discard" } : req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, message: "Enter a valid conflict decision and fee amount." });
+      }
       const data = await resolveConflict(
         getBusinessId(req),
         conflictId,
-        action,
+        parsed.data,
         req.user!.id,
+        getLocationId(req),
+        getTerminalId(req),
       );
       return res.status(200).json({ data });
     } catch (err: unknown) {

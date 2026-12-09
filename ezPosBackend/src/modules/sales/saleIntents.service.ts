@@ -17,6 +17,7 @@ import {
   type SalePaymentProviderName,
 } from "../../services/payments/saleProviders.js";
 import type { VerificationResult } from "../../services/payments/provider.js";
+import { postDueCollectionLedgerEntry } from "./sales.ledger.js";
 
 /**
  * Electronic sale-payment intents: create → (customer pays on the
@@ -347,6 +348,12 @@ export async function verifySalePaymentIntent(
         saleId: locked.saleId,
       } satisfies VerifyOutcome;
     }
+    if (locked.status !== "pending") {
+      return {
+        verified: false, alreadyCaptured: false, intentId: locked.id, saleId: locked.saleId,
+        reason: `This payment is ${locked.status}.`,
+      } satisfies VerifyOutcome;
+    }
 
     if (!verification.valid) {
       await tx
@@ -414,10 +421,20 @@ export async function verifySalePaymentIntent(
       } satisfies VerifyOutcome;
     }
 
+    const bankReference = verification.raw.bank_tran_id;
+    if (locked.provider === "sslcommerz" &&
+      (verification.raw.tran_id !== locked.idempotencyKey || verification.currency !== "BDT"
+        || verification.amount !== Number(locked.amount) || String(verification.raw.risk_level) !== "0"
+        || typeof bankReference !== "string" || bankReference.trim().length < 6 || bankReference.length > 100)) {
+      throw new ConflictError("SSLCommerz did not verify the transaction, amount, currency and bank reference for this sale.");
+    }
+    const paymentReference = locked.provider === "sslcommerz" ? String(bankReference).trim() : verification.transactionId;
+
     // Lock the sale and reduce its due by the verified amount.
     const [sale] = await tx
       .select({
         id: sales.id,
+        locationId: sales.locationId,
         dueAmount: sales.dueAmount,
         paymentStatus: sales.paymentStatus,
         finalTotal: sales.finalTotal,
@@ -476,7 +493,7 @@ export async function verifySalePaymentIntent(
         saleId: locked.saleId,
         amount: roundMoney(Number(locked.amount)),
         paymentMethod: locked.method,
-        reference: verification.transactionId,
+        reference: paymentReference,
       })
       .returning({ id: salePayments.id });
     if (!paymentRow) {
@@ -497,13 +514,21 @@ export async function verifySalePaymentIntent(
       .update(salePaymentIntents)
       .set({
         status: "captured",
-        providerTxnId: verification.transactionId,
+        providerTxnId: paymentReference,
         capturedSalePaymentId: paymentRow.id,
         rawResponse: verification.raw,
         lastError: null,
         updatedAt: new Date(),
       })
       .where(eq(salePaymentIntents.id, locked.id));
+
+    if (locked.provider === "sslcommerz") {
+      await postDueCollectionLedgerEntry(tx, {
+        businessId: locked.businessId, paymentId: paymentRow.id,
+        amount: Number(locked.amount), method: locked.method, sslcommerzClearing: true,
+        locationId: sale.locationId, actorUserId: null,
+      });
+    }
 
     await recordAuditInTx(tx, {
       businessId: locked.businessId,

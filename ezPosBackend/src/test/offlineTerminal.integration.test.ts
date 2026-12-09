@@ -319,6 +319,249 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
     assert.equal(Number(stock.rows[0].quantity), 2);
   });
 
+  it("reviews offline fee mismatches once and posts approved adjustments", async (t) => {
+    const variantId = await createProduct("Off Delivery", 60, 10, "none");
+    await dbClient.query("UPDATE products SET offline_policy = 'open' WHERE name = 'Off Delivery' AND business_id = $1", [businessId]);
+    const { rows: [zone] } = await dbClient.query(
+      `WITH storefront AS (
+        INSERT INTO storefronts (business_id, name, subdomain, theme_id)
+        VALUES ($1, 'Offline delivery store', $2, 'fashion-aura') RETURNING id
+      )
+      INSERT INTO storefront_delivery_zones (storefront_id, name, areas, rate, free_threshold)
+      SELECT id, 'Dhaka', '{Dhaka}', 40, 120 FROM storefront RETURNING id`,
+      [businessId, `offline-zone-${businessId}`],
+    );
+    const activation = await api("POST", "/api/finance/activation", {
+      accounts: [{ name: "Cash Drawer", type: "cash", openingBalance: 1 }, { name: "Bank", type: "bank", openingBalance: 0 }],
+    });
+    assert.equal(activation.status, 201, JSON.stringify(activation.json));
+    const unchangedOp = (key: string, quotedFee: number, quantity: number) => ({
+      opId: key,
+      type: "sale.create",
+      payload: saleOpPayload(key, variantId, quantity, {
+        customerId,
+        payments: [{ method: "cash", amount: 20 }, { method: "due", amount: 60 * quantity + quotedFee - 20 }],
+        delivery: { zoneId: zone.id, quotedFee, name: "Offline Buyer", phone: "01700000001", address: "12/A Road, Dhaka" },
+      }),
+    });
+    const unchanged = unchangedOp(`delivery-free-${businessId}`, 0, 2);
+    const [free] = (await syncOps(terminalA, [unchanged])).results;
+    assert.equal(free.status, "applied", JSON.stringify(free));
+    assert.equal(free.conflictId, undefined);
+
+    await dbClient.query("UPDATE storefront_delivery_zones SET rate = 55 WHERE id = $1", [zone.id]);
+    const changed = unchangedOp(`delivery-changed-${businessId}`, 40, 1);
+    const staleOnline = await api("POST", "/api/sales", changed.payload.sale);
+    assert.equal(staleOnline.status, 409, JSON.stringify(staleOnline.json));
+    const [recorded] = (await syncOps(terminalA, [changed])).results;
+    assert.equal(recorded.status, "applied", JSON.stringify(recorded));
+    assert.ok(recorded.conflictId);
+    assert.match(recorded.conflictMessage, /৳40\.00.*৳55\.00/);
+    const sale = (await dbClient.query(
+      "SELECT channel, fulfillment_status, delivery_fee, final_total, due_amount FROM sales WHERE id = $1",
+      [recorded.saleId],
+    )).rows[0];
+    assert.equal(sale.channel, "offline");
+    assert.equal(sale.fulfillment_status, "confirmed");
+    assert.equal(Number(sale.delivery_fee), 40);
+    assert.equal(Number(sale.final_total), 100);
+    assert.equal(Number(sale.due_amount), 80);
+    const receipt = await api("GET", `/api/sales/${recorded.saleId}/receipt`);
+    assert.equal(receipt.json.deliveryFee, 40);
+
+    await dbClient.query("UPDATE storefront_delivery_zones SET is_active = false WHERE id = $1", [zone.id]);
+    const [replay, unavailable] = (await syncOps(terminalA, [changed, unchangedOp(`delivery-unavailable-${businessId}`, 55, 1)])).results;
+    assert.equal(replay.saleId, recorded.saleId);
+    assert.equal(replay.conflictId, recorded.conflictId);
+    assert.equal(replay.conflictMessage, recorded.conflictMessage);
+    assert.equal(unavailable.status, "applied", JSON.stringify(unavailable));
+    assert.match(unavailable.conflictMessage, /no longer available/);
+    const conflicts = await api("GET", "/api/offline/conflicts", undefined, { "X-Terminal-Id": String(terminalA) });
+    const feeConflicts = conflicts.json.data.filter(({ reason }: { reason: string }) => reason === "delivery_fee_mismatch");
+    assert.equal(feeConflicts.filter(({ opId }: { opId: string }) => opId === changed.opId).length, 1);
+    assert.deepEqual(feeConflicts.find(({ id }: { id: number }) => id === recorded.conflictId).payload,
+      { saleId: recorded.saleId, zoneId: zone.id, recordedFee: 40, currentFee: 55 });
+    assert.equal(feeConflicts.find(({ id }: { id: number }) => id === unavailable.conflictId).payload.currentFee, null);
+    const stock = await dbClient.query("SELECT quantity FROM inventory_stock WHERE variant_id = $1", [variantId]);
+    assert.equal(Number(stock.rows[0].quantity), 6, "replaying the same sale must not decrement stock twice");
+
+    const resolve = (conflictId: number, decision: object) => api("POST", `/api/offline/conflicts/${conflictId}/resolve`, decision,
+      { "X-Terminal-Id": String(terminalA) });
+    const keep = await resolve(unavailable.conflictId, { action: "keep_original", reason: "Honor the checkout receipt" });
+    assert.equal(keep.status, 200, JSON.stringify(keep.json));
+    assert.equal(keep.json.data.resolution.approvedFee, 55);
+    assert.equal(keep.json.data.resolution.journalEntryId, null);
+    const keptReceipt = await api("GET", `/api/sales/${unavailable.saleId}/receipt`);
+    assert.equal(keptReceipt.json.deliveryFee, 55);
+    assert.equal(keptReceipt.json.dueAmount, 95);
+
+    assert.equal((await resolve(recorded.conflictId, { action: "approve_adjustment", approvedFee: -1 })).status, 400);
+    const adjustment = { action: "approve_adjustment", approvedFee: 55, reason: "Confirmed the current rate" };
+    const approvals = await Promise.all([resolve(recorded.conflictId, adjustment), resolve(recorded.conflictId, adjustment)]);
+    assert.deepEqual(approvals.map(({ status }) => status).sort(), [200, 409]);
+    const journalId = approvals.find(({ status }) => status === 200)?.json.data.resolution.journalEntryId;
+    assert.ok(journalId);
+    const adjusted = await api("GET", `/api/sales/${recorded.saleId}/receipt`);
+    assert.equal(adjusted.json.deliveryFee, 55);
+    assert.equal(adjusted.json.finalTotal, 115);
+    assert.equal(adjusted.json.dueAmount, 95);
+    assert.equal(adjusted.json.paidAmount, 20);
+    const ledger = await dbClient.query(
+      `SELECT c.code, l.debit, l.credit FROM journal_entry_lines l
+         JOIN chart_of_accounts c ON c.id = l.account_id
+         WHERE l.entry_id = $1 ORDER BY c.code`, [journalId],
+    );
+    assert.deepEqual(ledger.rows.map(({ code, debit, credit }) => [code, Number(debit), Number(credit)]),
+      [["1040", 15, 0], ["4030", 0, 15]]);
+    const audit = await dbClient.query(
+      `SELECT entity_id, actor_user_id, metadata, before_state, after_state FROM audit_log
+        WHERE business_id = $1 AND action = 'offline.delivery_fee.resolved' ORDER BY id`, [businessId],
+    );
+    assert.equal(audit.rows.length, 2);
+    assert.equal(audit.rows[0].entity_id, unavailable.saleId);
+    assert.equal(audit.rows[0].metadata.decision, "keep_original");
+    assert.equal(audit.rows[0].metadata.reason, "Honor the checkout receipt");
+    assert.deepEqual(audit.rows[0].before_state, audit.rows[0].after_state);
+    assert.equal(audit.rows[1].entity_id, recorded.saleId);
+    assert.equal(audit.rows[1].actor_user_id, audit.rows[0].actor_user_id);
+    assert.ok(audit.rows[1].actor_user_id);
+    assert.equal(audit.rows[1].metadata.journalEntryId, journalId);
+    assert.equal(audit.rows[1].before_state.deliveryFee, 40);
+    assert.equal(audit.rows[1].after_state.dueAmount, 95);
+
+    const reverse = (id: number) => api("POST", `/api/finance/journal-entries/${id}/reverse`, { reason: "Manual reversal" });
+    assert.equal((await reverse(journalId)).status, 409);
+    const original = await dbClient.query("SELECT id FROM journal_entries WHERE business_id = $1 AND source_type = 'sale' AND source_id = $2",
+      [businessId, recorded.saleId]);
+    assert.equal((await reverse(original.rows[0].id)).status, 409);
+
+    const orderPath = (saleId: number) => `/api/businesses/${businessId}/orders/${saleId}`;
+    assert.equal((await api("PUT", `/api/businesses/${businessId}/orders/couriers/steadfast`, {
+      apiKey: "test-offline-delivery", secretKey: "test-offline-delivery-secret",
+    })).status, 200);
+    const realFetch = globalThis.fetch;
+    const expectedCod = [95, 80, 80];
+    t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname !== "portal.packzy.com") return realFetch(input, init);
+      const { invoice, cod_amount } = JSON.parse(String(init?.body));
+      assert.equal(cod_amount, expectedCod.shift());
+      return Response.json({ status: 200, consignment: {
+        invoice, consignment_id: 4120 + expectedCod.length, tracking_code: `OFFADJUST${expectedCod.length}`, status: "in_review",
+      } });
+    });
+    const book = async (saleId: number) => {
+      const order = orderPath(saleId);
+      assert.equal((await api("POST", `${order}/start-processing`)).status, 200);
+      assert.equal((await api("POST", `${order}/packages`, { packageType: "box" })).status, 201);
+      assert.equal((await api("POST", `${order}/ready-to-ship`)).status, 200);
+      const booking = await api("POST", `${order}/couriers/steadfast/book`);
+      assert.equal(booking.status, 200, JSON.stringify(booking.json));
+      return booking.json.data;
+    };
+    await book(recorded.saleId);
+
+    const preview = (conflictId: number) => api("GET", `/api/offline/conflicts/${conflictId}/settlement`, undefined,
+      { "X-Terminal-Id": String(terminalA) });
+    const settle = (conflictId: number, kind: "cash_refund" | "cash_collection", amount: number) =>
+      resolve(conflictId, { action: "settle_adjustment", settlement: { kind, amount } });
+    const [booked] = (await syncOps(terminalA, [unchangedOp(`delivery-booked-${businessId}`, 40, 1)])).results;
+    const shipment = await book(booked.saleId);
+    const queued = await resolve(booked.conflictId, { action: "approve_adjustment", approvedFee: 55, reason: "Collect difference separately" });
+    assert.equal(queued.status, 200, JSON.stringify(queued.json));
+    assert.equal(queued.json.data.status, "awaiting_fee_settlement");
+    assert.match((await preview(booked.conflictId)).json.data.waitingFor, /original Steadfast COD/);
+    assert.equal((await settle(booked.conflictId, "cash_collection", 15)).status, 409);
+    assert.equal((await api("GET", `/api/sales/${booked.saleId}/receipt`)).json.dueAmount, 80);
+    const bookedPath = orderPath(booked.saleId);
+    assert.equal((await api("POST", `${bookedPath}/ship`, { bookedCourier: true })).status, 200);
+    assert.equal((await api("POST", `${bookedPath}/deliver`, { codCollected: true, codMethod: "cash" })).status, 200);
+    assert.deepEqual((await preview(booked.conflictId)).json.data, { kind: "cash_collection", amount: 15, waitingFor: null });
+    assert.equal((await settle(booked.conflictId, "cash_collection", 14)).status, 409);
+    assert.equal((await settle(booked.conflictId, "cash_collection", 15)).status, 200);
+    const bookedReceipt = (await api("GET", `/api/sales/${booked.saleId}/receipt`)).json;
+    assert.equal(bookedReceipt.finalTotal, 115);
+    assert.equal(bookedReceipt.paidAmount, 115);
+    assert.equal(bookedReceipt.dueAmount, 0);
+    assert.deepEqual(bookedReceipt.payments.map(({ amount }: { amount: number }) => amount), [20, 80, 15]);
+    const { rows: [bookedCod] } = await dbClient.query("SELECT courier_cod_amount FROM sale_shipments WHERE business_id = $1 AND sale_id = $2",
+      [businessId, booked.saleId]);
+    assert.equal(Number(bookedCod.courier_cod_amount), 80);
+
+    const postRemittance = async (saleId: number, consignment: { courierInvoice: string; courierConsignmentId: string }) => {
+      const payouts = "/api/finance/steadfast-payouts";
+      const reference = `FEE-ADJUST-${saleId}`;
+      const statement = `payout_reference,consignment_id,merchant_invoice,cod_bdt,fee_bdt,currency\n${reference},${consignment.courierConsignmentId},${consignment.courierInvoice},80,5,BDT`;
+      assert.equal((await api("POST", `${payouts}/imports`, { kind: "settlement", filename: "statement.csv", csv: statement })).status, 201);
+      const payoutId = (await api("GET", payouts)).json.rows.find((row: { reference: string }) => row.reference === reference).id;
+      const payout = `${payouts}/${payoutId}`;
+      assert.equal((await api("GET", payout)).json.lines[0].matchStatus, "matched");
+      const { rows: [bankDate] } = await dbClient.query(
+        "SELECT entry_date::text FROM journal_entries WHERE business_id = $1 AND source_type = 'sale' AND source_id = $2", [businessId, saleId],
+      );
+      const deposits = `payout_reference,deposit_reference,amount_bdt,deposit_date,currency\n${reference},DEPOSIT-${saleId},75,${bankDate.entry_date},BDT`;
+      assert.equal((await api("POST", `${payouts}/imports`, { kind: "deposit", filename: "deposit.csv", csv: deposits })).status, 201);
+      assert.equal((await api("POST", `${payout}/approval`, { approved: true })).status, 200);
+      const depositId = (await api("GET", payout)).json.deposits[0].id;
+      const bankAccountId = (await api("GET", `${payouts}/posting-accounts`)).json[0].id;
+      assert.equal((await api("POST", `${payout}/post`, { deposits: [{ depositId, bankAccountId }] })).status, 200);
+    };
+    await postRemittance(booked.saleId, shipment);
+    assert.equal((await api("GET", `/api/sales/${booked.saleId}/receipt`)).json.payments.length, 3);
+
+    const [remitted] = (await syncOps(terminalA, [unchangedOp(`delivery-remitted-${businessId}`, 40, 1)])).results;
+    const remittedShipment = await book(remitted.saleId);
+    assert.equal((await api("POST", `${orderPath(remitted.saleId)}/ship`, { bookedCourier: true })).status, 200);
+    assert.equal((await api("POST", `${orderPath(remitted.saleId)}/deliver`)).status, 200);
+    await postRemittance(remitted.saleId, remittedShipment);
+    assert.equal((await resolve(remitted.conflictId, { action: "approve_adjustment", approvedFee: 30 })).json.data.status, "awaiting_fee_settlement");
+    assert.deepEqual((await preview(remitted.conflictId)).json.data, { kind: "cash_refund", amount: 10, waitingFor: null });
+    assert.equal((await settle(remitted.conflictId, "cash_refund", 10)).status, 200);
+    const remittedReceipt = (await api("GET", `/api/sales/${remitted.saleId}/receipt`)).json;
+    assert.equal(remittedReceipt.dueAmount, 0);
+    assert.deepEqual(remittedReceipt.payments.map(({ method, amount }: { method: string; amount: number }) => [method, amount]),
+      [["cash", 20], ["steadfast", 80], ["delivery_fee_refund", -10]]);
+
+    const paidOp = unchangedOp(`delivery-paid-${businessId}`, 40, 1);
+    paidOp.payload.sale.payments = [{ method: "cash", amount: 100, tendered: 100 }];
+    const [paid] = (await syncOps(terminalA, [paidOp])).results;
+    const belowPaid = await resolve(paid.conflictId, { action: "approve_adjustment", approvedFee: 35 });
+    assert.equal(belowPaid.json.data.status, "awaiting_fee_settlement");
+    assert.deepEqual((await preview(paid.conflictId)).json.data, { kind: "cash_refund", amount: 5, waitingFor: null });
+    const refunds = await Promise.all([settle(paid.conflictId, "cash_refund", 5), settle(paid.conflictId, "cash_refund", 5)]);
+    assert.deepEqual(refunds.map(({ status }) => status).sort(), [200, 409]);
+    const refunded = (await api("GET", `/api/sales/${paid.saleId}/receipt`)).json;
+    assert.equal(refunded.deliveryFee, 35);
+    assert.equal(refunded.paidAmount, 95);
+    assert.equal(refunded.dueAmount, 0);
+    assert.equal(refunded.payments[1].amount, -5);
+    assert.equal(refunded.payments[1].method, "delivery_fee_refund");
+    const refundJournal = refunds.find(({ status }) => status === 200)?.json.data.resolution.journalEntryId;
+    const refundLines = await dbClient.query(
+      "SELECT debit, credit FROM journal_entry_lines WHERE entry_id = $1 ORDER BY debit DESC", [refundJournal],
+    );
+    assert.deepEqual(refundLines.rows.map(({ debit, credit }) => [Number(debit), Number(credit)]), [[5, 0], [0, 5]]);
+    const settledAudit = await dbClient.query(
+      "SELECT metadata FROM audit_log WHERE business_id = $1 AND entity_id = $2 AND action = 'offline.delivery_fee.resolved'", [businessId, paid.saleId],
+    );
+    assert.equal(settledAudit.rows.length, 1);
+    assert.deepEqual(settledAudit.rows[0].metadata.settlement, { kind: "cash_refund", amount: 5 });
+
+    const [reducible] = (await syncOps(terminalA, [unchangedOp(`delivery-reduce-${businessId}`, 40, 1)])).results;
+    const reduction = await resolve(reducible.conflictId, { action: "approve_adjustment", approvedFee: 0 });
+    assert.equal(reduction.status, 200, JSON.stringify(reduction.json));
+    const reduced = await api("GET", `/api/sales/${reducible.saleId}/receipt`);
+    assert.equal(reduced.json.finalTotal, 60);
+    assert.equal(reduced.json.dueAmount, 40);
+    const voided = await api("POST", `/api/sales/${reducible.saleId}/cancel`, { reason: "Customer cancelled delivery" });
+    assert.equal(voided.status, 200, JSON.stringify(voided.json));
+    const reversed = await dbClient.query(
+      "SELECT status FROM journal_entries WHERE business_id = $1 AND source_id = $2 AND source_type IN ('sale', 'sale_delivery_fee_adjustment')",
+      [businessId, reducible.saleId],
+    );
+    assert.deepEqual(reversed.rows.map(({ status }) => status), ["reversed", "reversed"]);
+  });
+
   it("open mode: selling beyond stock applies with negative stock + conflict", async () => {
     // Stock is 2; terminal B has no allocation gate on 'open' products.
     const grantB = await api(
@@ -506,7 +749,8 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
     const open = list.json.data.filter((c: any) => c.status === "open");
     assert.ok(open.length >= 2);
 
-    const target = open[0];
+    const target = open.find((c: any) => c.reason !== "delivery_fee_mismatch");
+    assert.ok(target);
     const resolve = await api(
       "POST",
       `/api/offline/conflicts/${target.id}/resolve`,

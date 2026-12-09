@@ -1,5 +1,6 @@
-import api from "@/api/axios";
+import api, { API_BASE_URL } from "@/api/axios";
 import { useSessionStore } from "@/auth/sessionStore";
+import type { SaleRefundRequest } from "@/features/pos/types/sales.types";
 import type {
   DeliverInput,
   MarkPaidInput,
@@ -72,6 +73,22 @@ export async function getOrderApi(orderId: number): Promise<OrderDetail> {
   return data.data;
 }
 
+export async function recordSteadfastReturnApi({ orderId, requestKey, options }: {
+  orderId: number;
+  requestKey: string;
+  options: SaleRefundRequest;
+}) {
+  const { data } = await api.post<ApiEnvelope<{
+    refundTotal: number;
+    receivableReduction: number;
+    payoutAmount: number;
+    replayed?: boolean;
+    providerRefundId?: string | null;
+    providerPayout: { paid: boolean; reason?: string } | null;
+  }>>(`/businesses/${requireBusinessId()}/orders/${orderId}/couriers/steadfast/return`, { ...options, requestKey });
+  return data.data;
+}
+
 export async function getOrderTimelineApi(
   orderId: number,
 ): Promise<OrderTimelineEvent[]> {
@@ -133,6 +150,14 @@ export async function readyToShipApi(orderId: number): Promise<void> {
   await postAction(orderId, "ready-to-ship");
 }
 
+export async function readyForPickupApi(orderId: number): Promise<void> {
+  await postAction(orderId, "ready-for-pickup");
+}
+
+export async function confirmPickupApi(orderId: number, code: string): Promise<void> {
+  await postAction(orderId, "confirm-pickup", { code, cashReceived: true });
+}
+
 export async function markOrderPaidApi(
   orderId: number,
   payload: MarkPaidInput,
@@ -152,6 +177,30 @@ export async function shipOrderApi(
   payload: ShipmentInput,
 ): Promise<void> {
   await postAction(orderId, "ship", payload);
+}
+
+export async function saveSteadfastCredentialsApi(credentials: { apiKey: string; secretKey: string }) {
+  await api.put(`/businesses/${requireBusinessId()}/orders/couriers/steadfast`, credentials);
+}
+
+export async function rotateSteadfastWebhookTokenApi() {
+  const { data } = await api.post<ApiEnvelope<{ token: string; callbackPath: string }>>(
+    `/businesses/${requireBusinessId()}/orders/couriers/steadfast/webhook-token`,
+  );
+  const callbackUrl = new URL(data.data.callbackPath, new URL(API_BASE_URL, window.location.href));
+  return { token: data.data.token, callbackUrl: callbackUrl.href };
+}
+
+export async function bookSteadfastOrderApi(orderId: number) {
+  await postAction(orderId, "couriers/steadfast/book");
+}
+
+export async function refreshSteadfastOrderApi(orderId: number) {
+  await postAction(orderId, "couriers/steadfast/refresh");
+}
+
+export async function handOffCourierOrderApi(orderId: number) {
+  await postAction(orderId, "ship", { bookedCourier: true });
 }
 
 export async function updateShipmentApi(

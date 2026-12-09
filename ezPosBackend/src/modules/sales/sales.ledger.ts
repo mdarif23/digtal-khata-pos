@@ -1,11 +1,15 @@
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { sales } from "../../db/schema/sales.js";
 import { salePayments } from "../../db/schema/salePayments.js";
+import { salePaymentIntents } from "../../db/schema/salePaymentIntents.js";
 import { saleItems as saleItemsForCost } from "../../db/schema/saleItems.js";
+import { journalEntries } from "../../db/schema/journalEntries.js";
+import { ConflictError } from "../../utils/handleError.js";
 import type { Tx } from "../../services/audit.js";
 import {
   isLedgerActivatedInTx,
   postJournalEntry,
+  requireSslcommerzClearingAccount,
   resolveCashAccountForMethod,
 } from "../../services/ledger.js";
 import { roundMoney } from "../../utils/roundMoney.js";
@@ -42,6 +46,7 @@ const CASH_LIKE_METHODS = new Set([
 export interface SaleLedgerPayment {
   method: string;
   amount: number;
+  sslcommerzClearing?: boolean;
   /**
    * Processor/gateway fee captured on this payment (Flexible Operating Model
    * Phase 4). The GL books cash NET of the fee and sends the fee to 5080
@@ -49,6 +54,46 @@ export interface SaleLedgerPayment {
    * the residual (payments + due = final_total) identity.
    */
   gatewayFee?: number | null | undefined;
+}
+
+export async function postDeliveryFeeAdjustmentInTx(
+  tx: Tx,
+  params: {
+    businessId: number; saleId: number; locationId: number; delta: number; actorUserId: number;
+    refund?: { paymentId: number; amount: number };
+  },
+) {
+  if (!(await isLedgerActivatedInTx(tx, params.businessId))) return null;
+  const [original] = await tx.select({ status: journalEntries.status }).from(journalEntries)
+    .where(and(eq(journalEntries.businessId, params.businessId), eq(journalEntries.sourceType, "sale"),
+      eq(journalEntries.sourceId, params.saleId))).for("update");
+  if (original?.status === "reversed") throw new ConflictError("The original sale journal has already been reversed.");
+  const amount = Math.abs(params.delta);
+  const increase = params.delta > 0;
+  const receivable = roundMoney(amount - (params.refund?.amount ?? 0));
+  const lines: Parameters<typeof postJournalEntry>[1]["lines"] = [
+    { accountCode: "4030", locationId: params.locationId, ...(increase ? { credit: amount } : { debit: amount }) },
+  ];
+  if (receivable > 0) {
+    lines.push({ accountCode: "1040", locationId: params.locationId, ...(increase ? { debit: receivable } : { credit: receivable }) });
+  }
+  if (params.refund) {
+    const { account, paymentAccountId } = await resolveCashAccountForMethod(tx, params.businessId, "cash");
+    lines.push({ accountId: account.id, credit: params.refund.amount, locationId: params.locationId, description: "Delivery fee cash refund" });
+    if (paymentAccountId !== null) {
+      await tx.update(salePayments).set({ paymentAccountId }).where(eq(salePayments.id, params.refund.paymentId));
+    }
+  }
+  const result = await postJournalEntry(tx, {
+    businessId: params.businessId,
+    memo: `Delivery fee adjustment for sale ${params.saleId}`,
+    sourceType: "sale_delivery_fee_adjustment",
+    sourceId: params.saleId,
+    cashFlowCategory: "operating",
+    actorUserId: params.actorUserId,
+    lines,
+  });
+  return result.entry.id;
 }
 
 /**
@@ -100,7 +145,7 @@ export async function postSaleLedgerEntry(
     paidPoisha += Math.round(amount * 100);
     // Cash lands NET of the processor fee; the fee itself is an expense
     // (5080) so debits still total the gross amount.
-    const gatewayFee = Math.min(
+    const gatewayFee = payment.sslcommerzClearing ? 0 : Math.min(
       roundMoney(Number(payment.gatewayFee ?? 0)),
       amount,
     );
@@ -112,6 +157,12 @@ export async function postSaleLedgerEntry(
         debit: netAmount,
         locationId: params.locationId,
         description: `${payment.method.replace("_", " ")} redeemed`,
+      });
+    } else if (payment.sslcommerzClearing) {
+      const account = await requireSslcommerzClearingAccount(tx, params.businessId);
+      lines.push({
+        accountId: account.id, debit: amount, locationId: params.locationId,
+        description: `Sale payment (${payment.method})`,
       });
     } else if (CASH_LIKE_METHODS.has(payment.method)) {
       const { account, paymentAccountId } = await resolveCashAccountForMethod(
@@ -248,6 +299,7 @@ export interface RefundLedgerParams {
   refundTotal: number;
   /** Money that physically left the drawer (cash refunds / exchange surplus payouts). */
   cashOut: number;
+  receivableReduction?: number;
   /**
    * Where the NON-cash value went: 'store_credit' → 2050,
    * 'original_payment' → 1020, anything else (NULL) → 1040 customer credit
@@ -316,7 +368,12 @@ export async function postRefundLedgerEntry(
     });
   }
 
-  const cashOut = Math.min(roundMoney(params.cashOut), refundTotal);
+  const receivableReduction = roundMoney(params.receivableReduction ?? 0);
+  if (receivableReduction > 0) {
+    lines.push({ accountCode: "1040", credit: receivableReduction, locationId: params.locationId,
+      description: "Return applied to outstanding balance" });
+  }
+  const cashOut = Math.min(roundMoney(params.cashOut), roundMoney(refundTotal - receivableReduction));
   if (cashOut > 0) {
     const { account } = await resolveCashAccountForMethod(tx, params.businessId, "cash");
     lines.push({
@@ -326,7 +383,7 @@ export async function postRefundLedgerEntry(
       description: "Cash refunded",
     });
   }
-  const remainder = roundMoney(refundTotal - cashOut);
+  const remainder = roundMoney(refundTotal - cashOut - receivableReduction);
   if (remainder > 0) {
     if (params.nonCashMethod === "store_credit") {
       lines.push({
@@ -336,7 +393,17 @@ export async function postRefundLedgerEntry(
         description: "Refund settled as store credit",
       });
     } else if (params.nonCashMethod === "original_payment") {
-      const { account } = await resolveCashAccountForMethod(tx, params.businessId, "card");
+      const [capture] = await tx.select({ provider: salePaymentIntents.provider, method: salePaymentIntents.method })
+        .from(salePaymentIntents).where(and(
+          eq(salePaymentIntents.businessId, params.businessId),
+          eq(salePaymentIntents.saleId, params.saleId),
+          eq(salePaymentIntents.status, "captured"),
+        )).orderBy(desc(salePaymentIntents.id)).limit(1);
+      // Match the same latest captured intent chosen by the provider refund
+      // path. Manual and other-provider refunds retain their existing GL.
+      const account = capture?.provider === "sslcommerz" && (capture.method === "card" || capture.method === "bangla_qr")
+        ? await requireSslcommerzClearingAccount(tx, params.businessId)
+        : (await resolveCashAccountForMethod(tx, params.businessId, "card")).account;
       lines.push({
         accountId: account.id,
         credit: remainder,
@@ -368,6 +435,7 @@ export async function postRefundLedgerEntry(
     });
   }
 
+  if (!lines.length) return;
   await postJournalEntry(tx, {
     businessId: params.businessId,
     memo: `Refund of sale ${params.saleId}`,
@@ -393,6 +461,7 @@ export async function postDueCollectionLedgerEntry(
     paymentId: number;
     amount: number;
     method: string;
+    sslcommerzClearing?: boolean;
     /** Processor fee on this collection — cash NET, fee to 5080 (Phase 4). */
     gatewayFee?: number | null | undefined;
     locationId: number | null;
@@ -402,14 +471,16 @@ export async function postDueCollectionLedgerEntry(
   if (!(await isLedgerActivatedInTx(tx, params.businessId))) return;
 
   const amount = roundMoney(params.amount);
-  const gatewayFee = Math.min(
+  const gatewayFee = params.sslcommerzClearing ? 0 : Math.min(
     roundMoney(Number(params.gatewayFee ?? 0)),
     amount,
   );
   const netAmount = roundMoney(amount - gatewayFee);
   const isCashLike = CASH_LIKE_METHODS.has(params.method);
   let accountId: number | null = null;
-  if (isCashLike) {
+  if (params.sslcommerzClearing) {
+    accountId = (await requireSslcommerzClearingAccount(tx, params.businessId)).id;
+  } else if (isCashLike) {
     const { account, paymentAccountId } = await resolveCashAccountForMethod(
       tx,
       params.businessId,

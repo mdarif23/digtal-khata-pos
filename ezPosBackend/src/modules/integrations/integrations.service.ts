@@ -11,6 +11,7 @@ import {
 } from "../../db/schema/integrationSync.js";
 import { integrations } from "../../db/schema/integrations.js";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
+import { totalReservedStockQuantity } from "../sales/posCardStockHolds.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { sales } from "../../db/schema/sales.js";
 import { salePayments } from "../../db/schema/salePayments.js";
@@ -323,7 +324,7 @@ export async function pushProducts(integrationId: number): Promise<number> {
         ORDER BY pi.sort_order ASC LIMIT 1
       )`,
       quantity: inventoryStock.quantity,
-      reservedQuantity: inventoryStock.reservedQuantity,
+      reservedQuantity: totalReservedStockQuantity,
     })
     .from(products)
     .leftJoin(
@@ -622,7 +623,7 @@ export async function pushStockLevels(integrationId: number): Promise<number> {
       externalProductId: integrationVariantMappings.externalProductId,
       externalVariationId: integrationVariantMappings.externalVariationId,
       quantity: inventoryStock.quantity,
-      reservedQuantity: inventoryStock.reservedQuantity,
+      reservedQuantity: totalReservedStockQuantity,
     })
     .from(integrationVariantMappings)
     .leftJoin(
@@ -1421,6 +1422,7 @@ export async function pushRefundToWoocommerce(
 export async function pushRefundStatusAfterCommit(
   businessId: number,
   saleId: number,
+  recordedRefundTotal?: number,
 ): Promise<void> {
   void (async () => {
     try {
@@ -1431,9 +1433,7 @@ export async function pushRefundStatusAfterCommit(
       await pushRefundToWoocommerce(
         businessId,
         saleId,
-        sale?.finalTotal !== null && sale?.finalTotal !== undefined
-          ? Number(sale.finalTotal)
-          : 0,
+        recordedRefundTotal ?? Number(sale?.finalTotal ?? 0),
         sale?.finalTotal !== null && sale?.finalTotal !== undefined
           ? Number(sale.finalTotal)
           : null,

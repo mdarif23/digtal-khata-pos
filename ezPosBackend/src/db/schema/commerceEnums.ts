@@ -36,6 +36,8 @@ export const fulfillmentStatusEnum = pgEnum("fulfillment_status", [
   "return_requested",
   "partially_returned",
   "returned",
+  "ready_for_pickup",
+  "picked_up",
 ]);
 
 export const integrationPlatformEnum = pgEnum("integration_platform", [

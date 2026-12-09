@@ -99,6 +99,7 @@ export interface SaleReceiptBusiness {
 }
 
 export interface SaleReceiptData {
+  counterDelivery?: boolean;
   saleId: number;
   invoiceNumber: string;
   saleDate: string | Date;
@@ -120,6 +121,7 @@ export interface SaleReceiptData {
   /** P3 Phase 1 (F1): named sale-level charges + their total (inside finalTotal). */
   charges?: { id: number; label: string; amount: number }[];
   chargesTotal?: number;
+  deliveryFee?: number;
   finalTotal: number;
   dueAmount: number;
   paidAmount: number;

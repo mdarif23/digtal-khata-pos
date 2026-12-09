@@ -148,12 +148,14 @@ function splitCsvLine(line: string): string[] {
 }
 
 /** RFC 4180 CSV parser: quoted cells, embedded newlines, BOM, CRLF/LF. */
-export function parseCsv(text: string): string[][] {
+export function parseCsv(text: string, strict = false): string[][] {
   const normalized = text.replace(/^\uFEFF/, "");
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = "";
   let inQuotes = false;
+  let closedQuote = false;
+  const malformed = () => new FileParseError("malformed_csv", `Invalid CSV quoting in record ${rows.length + 1}.`);
   for (let i = 0; i < normalized.length; i += 1) {
     const char = normalized[i];
     if (inQuotes) {
@@ -163,26 +165,32 @@ export function parseCsv(text: string): string[][] {
           i += 1;
         } else {
           inQuotes = false;
+          closedQuote = true;
         }
       } else {
         cell += char;
       }
     } else if (char === '"') {
+      if (strict && (cell !== "" || closedQuote)) throw malformed();
       inQuotes = true;
     } else if (char === ",") {
       row.push(cell);
       cell = "";
+      closedQuote = false;
     } else if (char === "\n" || char === "\r") {
       if (char === "\r" && normalized[i + 1] === "\n") i += 1;
       row.push(cell);
       cell = "";
       rows.push(row);
       row = [];
+      closedQuote = false;
     } else {
+      if (strict && closedQuote) throw malformed();
       cell += char;
     }
   }
-  if (cell !== "" || row.length > 0) {
+  if (strict && inQuotes) throw malformed();
+  if (cell !== "" || row.length > 0 || (strict && closedQuote)) {
     row.push(cell);
     rows.push(row);
   }
@@ -245,8 +253,8 @@ function buildSheet(
   };
 }
 
-export function parseCsvUpload(bytes: Buffer, headerRow: number): ParsedSheet {
-  const matrix = parseCsv(bytes.toString("utf8"));
+export function parseCsvUpload(bytes: Buffer, headerRow: number, strict = false): ParsedSheet {
+  const matrix = parseCsv(bytes.toString("utf8"), strict);
   return buildSheet("CSV", matrix, headerRow, ["CSV"]);
 }
 
@@ -254,6 +262,7 @@ export async function parseXlsxUpload(
   bytes: Buffer,
   worksheetName: string | null,
   headerRow: number,
+  limits?: { maxRows: number; maxColumns: number },
 ): Promise<ParsedSheet> {
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(bytes as unknown as Parameters<typeof workbook.xlsx.load>[0]);
@@ -267,6 +276,9 @@ export async function parseXlsxUpload(
   ) as ExcelJS.Worksheet;
   if (!target) {
     throw new FileParseError("empty_workbook", "The workbook has no worksheets.");
+  }
+  if (limits && (target.rowCount > limits.maxRows || target.columnCount > limits.maxColumns)) {
+    throw new FileParseError("sheet_too_large", `The worksheet must have at most ${limits.maxRows} rows and ${limits.maxColumns} columns.`);
   }
   const matrix: string[][] = [];
   target.eachRow({ includeEmpty: true }, (row: ExcelJS.Row) => {

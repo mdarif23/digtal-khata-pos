@@ -6,6 +6,7 @@ import {
   requireFullAccess,
 } from "../../middleware/business.js";
 import { requirePermission } from "../../middleware/permissions.js";
+import { steadfastWebhookRoute } from "./steadfast.service.js";
 
 const router = express.Router();
 
@@ -15,6 +16,14 @@ const router = express.Router();
 const read = [requireAuth, requireBusinessAccess()] as const;
 const write = [...read, requireFullAccess] as const;
 const orderId = "/api/businesses/:businessId/orders/:orderId";
+
+router.put("/api/businesses/:businessId/orders/couriers/steadfast", ...write, requirePermission("*"), ordersAdminController.configureSteadfast);
+router.post("/api/businesses/:businessId/orders/couriers/steadfast/webhook-token", ...write, requirePermission("*"), ordersAdminController.rotateSteadfastWebhook);
+router.post(steadfastWebhookRoute, ordersAdminController.receiveSteadfastWebhook);
+router.post(`${orderId}/couriers/steadfast/book`, ...write, requirePermission("orders.ship"), ordersAdminController.bookSteadfast);
+router.post(`${orderId}/couriers/steadfast/refresh`, ...write, requirePermission("orders.manage_shipping"), ordersAdminController.refreshSteadfast);
+router.post(`${orderId}/couriers/steadfast/return`, ...write, requirePermission("orders.view"), requirePermission("sales.return"),
+  ordersAdminController.recordSteadfastReturn);
 
 router.get(
   "/api/businesses/:businessId/orders",
@@ -110,6 +119,8 @@ router.patch(
   ordersAdminController.patchShipment,
 );
 router.post(`${orderId}/deliver`, ...write, requirePermission("orders.deliver"), ordersAdminController.deliver);
+router.post(`${orderId}/ready-for-pickup`, ...write, requirePermission("orders.ready_to_ship"), ordersAdminController.readyForPickup);
+router.post(`${orderId}/confirm-pickup`, ...write, requirePermission("orders.deliver"), requirePermission("orders.mark_paid"), ordersAdminController.collectPickup);
 
 // Assignment (Flexible Operating Model Phase 3, migration 0088): the
 // assignee must be an active member; every change writes a timeline event.

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import "@/i18n/index.js";
 import {
@@ -172,6 +173,12 @@ export function SaleSuccessDialog({
                 </span>
               </div>
 
+              {receipt.deliveryFee !== undefined && (
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span>{t("payment:delivery.fee")}</span>
+                  <span className="font-mono">৳{receipt.deliveryFee.toFixed(2)}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between text-xs text-muted-foreground pt-1 border-t">
                 <span>
                   {t("saleSuccess:amountPaid", { defaultValue: "Amount Paid:" })}
@@ -250,6 +257,11 @@ export function SaleSuccessDialog({
               )}
             </div>
 
+            {receipt.counterDelivery && hasPermission("orders.view") && (
+              <Button variant="outline" render={<Link to={`/online-orders/${receipt.saleId}`} />} onClick={() => onOpenChange(false)}>
+                {t("saleSuccess:viewDeliveryOrder")}
+              </Button>
+            )}
             <Button
               type="button"
               variant="secondary"

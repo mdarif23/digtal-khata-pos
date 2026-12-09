@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { isAxiosError } from "axios";
 import { Link, useParams } from "react-router";
 import {
   AlertTriangle,
@@ -9,6 +10,8 @@ import {
 } from "lucide-react";
 import { toast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
@@ -43,6 +46,7 @@ import {
   useAssignableStaff,
   useCancelOrder,
   useConfirmOrder,
+  useConfirmPickup,
   useDeliverOrder,
   useDeliveryFailed,
   useMarkOrderPaid,
@@ -50,6 +54,7 @@ import {
   useOrderFulfillment,
   useOrderTimeline,
   useReadyToShip,
+  useReadyForPickup,
   useStartProcessing,
   useUnassignOrder,
 } from "../hooks/useOnlineOrders";
@@ -57,6 +62,7 @@ import { OrderStateBadge, OrderStatusBadge } from "../components/OrderStatusBadg
 import { OrderTimeline } from "../components/OrderTimeline";
 import { PackagingSection } from "../components/PackagingSection";
 import { ShippingSection } from "../components/ShippingSection";
+import { SteadfastReturnDialog } from "../components/SteadfastReturnDialog";
 import { CHANNEL_LABELS, type SalesChannel } from "../types/onlineOrders.types";
 
 function DetailRow({ label, value }: { label: string; value: React.ReactNode }) {
@@ -77,14 +83,17 @@ export function OnlineOrderDetailsPage() {
   const orderId = Number(orderIdParam);
   const { hasPermission } = usePermissions();
 
-  const orderQuery = useOnlineOrder(orderId);
-  const timelineQuery = useOrderTimeline(orderId);
   const fulfillmentQuery = useOrderFulfillment(orderId);
+  const watchCourier = fulfillmentQuery.data?.shipment?.courierBookingState === "booked";
+  const orderQuery = useOnlineOrder(orderId, watchCourier);
+  const timelineQuery = useOrderTimeline(orderId, watchCourier);
 
   const confirmOrder = useConfirmOrder();
   const startProcessing = useStartProcessing();
   const cancelOrder = useCancelOrder();
   const readyToShip = useReadyToShip();
+  const readyPickup = useReadyForPickup();
+  const collectPickup = useConfirmPickup();
   const deliverOrder = useDeliverOrder();
   const markPaid = useMarkOrderPaid();
   const assignOrder = useAssignOrder();
@@ -96,6 +105,8 @@ export function OnlineOrderDetailsPage() {
   const [codOpen, setCodOpen] = useState(false);
   const [codMethod, setCodMethod] = useState<(typeof COD_METHODS)[number]>("cash");
   const [pickedAssignee, setPickedAssignee] = useState<string>("");
+  const [pickupCode, setPickupCode] = useState("");
+  const [returnOpen, setReturnOpen] = useState(false);
 
   const canAssign = hasPermission("orders.assign");
   const staffQuery = useAssignableStaff(canAssign);
@@ -144,6 +155,13 @@ export function OnlineOrderDetailsPage() {
   const isCompleted = status === "completed";
   const isCancelled = status === "cancelled";
   const unpaid = order.paymentStatus !== "paid" && isCompleted;
+  const counterDelivery = order.channel === "pos" || order.channel === "offline";
+  const isSteadfastDelivery = fulfillment === "delivered" && snapshot?.shipment?.courierProvider === "steadfast";
+  const steadfastReturnReceived = snapshot?.shipment?.courierProvider === "steadfast"
+    && snapshot.shipment.courierBookingState === "booked"
+    && /^(cancelled|partial_delivered)_return_received$/.test(snapshot.shipment.courierReturnStatus ?? "");
+  const isPickup = Boolean(order.pickupExpiresAt);
+  const pickupHoldActive = order.pickupExpiresAt ? new Date(order.pickupExpiresAt).getTime() > Date.now() : false;
 
   const onAction = async (
     label: string,
@@ -157,7 +175,8 @@ export function OnlineOrderDetailsPage() {
         type: "error",
         title: `Could not ${label.toLowerCase()}`,
         description:
-          err instanceof Error ? err.message : "Unexpected error. Try again.",
+          (isAxiosError<{ message?: string }>(err) && err.response?.data?.message)
+          || (err instanceof Error ? err.message : "Unexpected error. Try again."),
       });
     }
   };
@@ -171,7 +190,7 @@ export function OnlineOrderDetailsPage() {
         className="w-fit"
       >
         <ArrowLeft aria-hidden="true" className="size-4" />
-        Online orders
+        Orders & Delivery
       </Button>
 
       {/* Header */}
@@ -198,7 +217,7 @@ export function OnlineOrderDetailsPage() {
       {/* Workflow actions */}
       {!isCancelled ? (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-4 py-3">
-          {isPending && hasPermission("orders.confirm") ? (
+          {isPending && !isPickup && hasPermission("orders.confirm") ? (
             <Button
               type="button"
               disabled={confirmOrder.isPending}
@@ -210,6 +229,31 @@ export function OnlineOrderDetailsPage() {
             >
               Confirm order
             </Button>
+          ) : null}
+          {isPickup && isPending && fulfillment === "unfulfilled" && hasPermission("orders.ready_to_ship") ? (
+            <Button type="button" disabled={readyPickup.isPending || !pickupHoldActive}
+              onClick={() => void onAction("Order ready for pickup", () => readyPickup.mutateAsync(orderId))}>
+              Mark ready for pickup
+            </Button>
+          ) : null}
+          {isPickup && isPending && fulfillment === "ready_for_pickup" && hasPermission("orders.deliver") && hasPermission("orders.mark_paid") ? (
+            <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+              event.preventDefault();
+              if (!pickupHoldActive || collectPickup.isPending) return;
+              void onAction("Pickup confirmed", async () => {
+                await collectPickup.mutateAsync({ orderId, code: pickupCode.trim() });
+                setPickupCode("");
+              });
+            }}>
+              <div className="space-y-1">
+                <Label htmlFor="pickup-code">Customer pickup code</Label>
+                <Input id="pickup-code" value={pickupCode} onChange={(event) => setPickupCode(event.target.value.toUpperCase())}
+                  autoComplete="off" maxLength={12} pattern="[A-Fa-f0-9]{12}" required />
+              </div>
+              <Button type="submit" disabled={collectPickup.isPending || !pickupHoldActive || !/^[A-F0-9]{12}$/.test(pickupCode)}>
+                {Number(order.dueAmount) > 0 ? `Confirm pickup and collect ${formatCurrency(Number(order.dueAmount))} cash` : "Confirm pickup"}
+              </Button>
+            </form>
           ) : null}
           {isPending && hasPermission("orders.cancel") ? (
             <Button
@@ -254,7 +298,7 @@ export function OnlineOrderDetailsPage() {
               Mark as ready to ship
             </Button>
           ) : null}
-          {isCompleted && fulfillment === "shipped" && hasPermission("orders.deliver") ? (
+          {isCompleted && fulfillment === "shipped" && !steadfastReturnReceived && hasPermission("orders.deliver") ? (
             <Button
               type="button"
               disabled={deliverOrder.isPending}
@@ -273,12 +317,13 @@ export function OnlineOrderDetailsPage() {
               Mark delivered
             </Button>
           ) : null}
-          {unpaid && hasPermission("orders.mark_paid") ? (
+          {unpaid && (!steadfastReturnReceived || isSteadfastDelivery) && hasPermission("orders.mark_paid") && (!counterDelivery || fulfillment === "shipped" || isSteadfastDelivery)
+            && (!isSteadfastDelivery || hasPermission("orders.deliver")) ? (
             <Button
               type="button"
               disabled={markPaid.isPending}
               onClick={() => {
-                if (fulfillment === "shipped") {
+                if (fulfillment === "shipped" || isSteadfastDelivery) {
                   // COD in transit — collect at delivery with method choice.
                   setCodOpen(true);
                   return;
@@ -288,10 +333,10 @@ export function OnlineOrderDetailsPage() {
                 );
               }}
             >
-              Record payment collection
+              {isSteadfastDelivery ? "Record courier COD" : "Record payment collection"}
             </Button>
           ) : null}
-          {isCompleted && fulfillment === "shipped" && unpaid ? (
+          {isCompleted && fulfillment === "shipped" && unpaid && !steadfastReturnReceived ? (
             <Button
               type="button"
               variant="outline"
@@ -326,7 +371,7 @@ export function OnlineOrderDetailsPage() {
 
       {/* Assignment (Flexible Operating Model Phase 3) — who owns this order's
        * fulfillment. Visible to everyone; controls require orders.assign. */}
-      {isCompleted && !isCancelled ? (
+      {isCompleted && !isCancelled && !isPickup ? (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3">
           <UserRound aria-hidden="true" className="size-4 text-muted-foreground" />
           <div className="min-w-0">
@@ -409,6 +454,8 @@ export function OnlineOrderDetailsPage() {
               />
               <DetailRow label="Order date" value={formatDateTime(order.createdAt)} />
               <DetailRow label="Location" value={order.locationName ?? "—"} />
+              {isPickup && <DetailRow label="Fulfillment method" value="Store pickup" />}
+              {isPickup && isPending && <DetailRow label={pickupHoldActive ? "Stock held until" : "Stock hold expired"} value={formatDateTime(order.pickupExpiresAt)} />}
               <DetailRow
                 label="Assignee"
                 value={order.assignedToName ?? <span className="italic text-muted-foreground">Unassigned</span>}
@@ -538,19 +585,28 @@ export function OnlineOrderDetailsPage() {
             </Table>
           </section>
 
-          <PackagingSection
+          {!isPickup && <PackagingSection
             orderId={orderId}
             fulfillmentStatus={fulfillment}
             snapshot={snapshot}
             canPack={hasPermission("orders.pack")}
-          />
+          />}
 
-          <ShippingSection
-            orderId={orderId}
+          {!isPickup && <ShippingSection
+            order={order}
             fulfillmentStatus={fulfillment}
             snapshot={snapshot}
             canShip={hasPermission("orders.ship")}
-          />
+          />}
+          {steadfastReturnReceived && isCompleted && (
+            <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-4">
+              <div>
+                <h2 className="font-semibold">Steadfast return received</h2>
+                <p className="text-sm text-muted-foreground">Inspect the parcel and record the items that came back.</p>
+              </div>
+              {hasPermission("sales.return") && <Button type="button" onClick={() => setReturnOpen(true)}>Inspect return</Button>}
+            </section>
+          )}
         </div>
 
         {/* Right column: timeline */}
@@ -570,6 +626,7 @@ export function OnlineOrderDetailsPage() {
       </div>
 
       {/* Cancel dialog */}
+      {returnOpen && <SteadfastReturnDialog order={order} onClose={() => setReturnOpen(false)} />}
       <ConfirmDeleteDialog
         open={cancelOpen}
         onOpenChange={setCancelOpen}
@@ -596,11 +653,11 @@ export function OnlineOrderDetailsPage() {
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Collect cash on delivery</DialogTitle>
+            <DialogTitle>{isSteadfastDelivery ? "Record courier COD" : "Collect cash on delivery"}</DialogTitle>
             <DialogDescription>
-              Due: {formatCurrency(order.dueAmount)}. Recording the collection
-              writes a payment ledger row — it does not change the fulfillment
-              state.
+              Due {formatCurrency(order.dueAmount)}. {isSteadfastDelivery
+                ? "Record payment once you’ve received it from the courier."
+                : "Choose how the customer paid."}
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
@@ -631,7 +688,7 @@ export function OnlineOrderDetailsPage() {
             >
               Cancel
             </Button>
-            <Button
+            {!isSteadfastDelivery && <Button
               type="button"
               variant="outline"
               disabled={markPaid.isPending || deliverOrder.isPending}
@@ -646,7 +703,7 @@ export function OnlineOrderDetailsPage() {
               }}
             >
               Record payment only
-            </Button>
+            </Button>}
             <Button
               type="button"
               disabled={markPaid.isPending || deliverOrder.isPending}
@@ -663,7 +720,7 @@ export function OnlineOrderDetailsPage() {
                 );
               }}
             >
-              Collect &amp; mark delivered
+              {isSteadfastDelivery ? "Record payment" : "Collect & mark delivered"}
             </Button>
           </DialogFooter>
         </DialogContent>

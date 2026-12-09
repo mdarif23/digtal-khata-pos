@@ -1,7 +1,9 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { chartOfAccounts } from "../../db/schema/chartOfAccounts.js";
 import { paymentAccounts as paymentAccountsTable } from "../../db/schema/paymentAccounts.js";
+import { SSL_ADJUSTMENT_ACCOUNT, SSL_CHARGEBACK_ACCOUNT, SSL_SETTLEMENT_PAYABLE_ACCOUNT, STEADFAST_CUSTOMER_REFUNDS_PAYABLE_ACCOUNT, STEADFAST_SETTLEMENT_PAYABLE_ACCOUNT } from "../../db/schema/sslcommerzPayouts.js";
 import type { Tx } from "../../services/audit.js";
+import { SSLCOMMERZ_CLEARING_CODE, STEADFAST_CLEARING_CODE } from "../../services/ledger.js";
 
 /**
  * System chart of accounts (approved architecture §7.4). Seeded per
@@ -29,6 +31,9 @@ export const SYSTEM_ACCOUNTS: SystemAccountDefinition[] = [
   { code: "1030", name: "MFS Wallets", type: "asset", normalBalance: "debit", isCash: true },
   { code: "1040", name: "Accounts Receivable", type: "asset", normalBalance: "debit" },
   { code: "1045", name: "VAT Input", type: "asset", normalBalance: "debit" },
+  { code: SSLCOMMERZ_CLEARING_CODE, name: "SSLCommerz Clearing", type: "asset", normalBalance: "debit" },
+  { code: STEADFAST_CLEARING_CODE, name: "Steadfast COD Clearing", type: "asset", normalBalance: "debit" },
+  { code: SSL_ADJUSTMENT_ACCOUNT, name: "SSLCommerz Adjustment Suspense", type: "asset", normalBalance: "debit" },
   { code: "1050", name: "Inventory", type: "asset", normalBalance: "debit" },
   { code: "1060", name: "Employee Salary Advances", type: "asset", normalBalance: "debit" },
   { code: "1070", name: "Prepaid Expenses", type: "asset", normalBalance: "debit" },
@@ -45,6 +50,9 @@ export const SYSTEM_ACCOUNTS: SystemAccountDefinition[] = [
   { code: "2060", name: "Loyalty Points Liability", type: "liability", normalBalance: "credit" },
   { code: "2070", name: "Customer Advances", type: "liability", normalBalance: "credit" },
   { code: "2080", name: "Loans Payable", type: "liability", normalBalance: "credit" },
+  { code: SSL_SETTLEMENT_PAYABLE_ACCOUNT, name: "SSLCommerz Settlement Payable", type: "liability", normalBalance: "credit" },
+  { code: STEADFAST_SETTLEMENT_PAYABLE_ACCOUNT, name: "Steadfast Settlement Payable", type: "liability", normalBalance: "credit" },
+  { code: STEADFAST_CUSTOMER_REFUNDS_PAYABLE_ACCOUNT, name: "Steadfast Customer Refunds Payable", type: "liability", normalBalance: "credit" },
   // --- 3000 Equity ---
   { code: "3010", name: "Owner Contributions", type: "equity", normalBalance: "credit" },
   { code: "3020", name: "Owner Drawings", type: "equity", normalBalance: "debit", description: "Contra-equity: withdrawals and profit distributions" },
@@ -68,6 +76,7 @@ export const SYSTEM_ACCOUNTS: SystemAccountDefinition[] = [
   { code: "5060", name: "Transportation", type: "expense", normalBalance: "debit" },
   { code: "5070", name: "Inventory Shrinkage", type: "expense", normalBalance: "debit" },
   { code: "5080", name: "Bank & Gateway Fees", type: "expense", normalBalance: "debit" },
+  { code: SSL_CHARGEBACK_ACCOUNT, name: "SSLCommerz Chargebacks", type: "expense", normalBalance: "debit" },
   { code: "5090", name: "Loan Interest", type: "expense", normalBalance: "debit" },
   { code: "5100", name: "Depreciation", type: "expense", normalBalance: "debit" },
   { code: "5900", name: "Other Expenses", type: "expense", normalBalance: "debit" },

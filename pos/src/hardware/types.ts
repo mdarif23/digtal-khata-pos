@@ -42,6 +42,7 @@ export interface ReceiptPrintPayload {
   discount: number;
   vat: number;
   finalTotal: number;
+  deliveryFee?: number | undefined;
   footer?: string | null;
   cashier?: string | null;
 }

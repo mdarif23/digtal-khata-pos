@@ -16,6 +16,7 @@ export default async function CheckoutPage() {
         returnOrigin={tenant.origin}
         zones={tenant.config.zones}
         storePickupEnabled={tenant.config.storefront.flags.storePickupEnabled}
+        pickupLocation={tenant.config.pickupLocation ?? null}
         paymentMethods={
           tenant.config.paymentMethods?.length
             ? tenant.config.paymentMethods

@@ -26,10 +26,34 @@ import {
 } from "../commerce/fulfillment.service.js";
 import { getOrderTimeline } from "../commerce/orderTimeline.service.js";
 import { getBusinessId } from "../../middleware/business.js";
+import { resolveRequestLocation } from "../../middleware/location.js";
+import { confirmPickup, markPickupReady } from "./pickup.service.js";
+import { bookSteadfastOrder, processSteadfastWebhook, refreshSteadfastOrder, rotateSteadfastWebhookToken, saveSteadfastCredentials } from "./steadfast.service.js";
+import { steadfastCredentialsSchema } from "./steadfast.client.js";
+import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
+import { saleRefundRequestSchema } from "../sales/schemas/sales.schema.js";
+import { createMultipleRefunds } from "../sales/sales.service.js";
+
+const steadfastReturnRequestSchema = saleRefundRequestSchema.extend({ requestKey: z.uuid() });
+
+export async function recordSteadfastReturn(req: Request, res: Response) {
+  try {
+    const orderId = z.coerce.number().int().positive().safeParse(req.params.orderId);
+    const parsed = steadfastReturnRequestSchema.safeParse(req.body);
+    if (!orderId.success || !parsed.success) throw new BadRequestError("Invalid Steadfast return details.");
+    const { locationId } = await resolveRequestLocation(req);
+    const { requestKey, ...options } = parsed.data;
+    const result = await createMultipleRefunds(getBusinessId(req), orderId.data, options, req.user!.id,
+      { requestKey, locationId, actorUserId: req.user!.id });
+    res.status(result.replayed ? 200 : 201).json({ success: true, data: result });
+  } catch (err: unknown) {
+    return sendSafeError(res, err, "Unable to record the Steadfast return.");
+  }
+}
 
 const listSchema = z.object({
-  channel: z.enum(["woocommerce", "custom_storefront"]).optional(),
+  channel: z.enum(["woocommerce", "custom_storefront", "counter_delivery"]).optional(),
   status: z.string().optional(),
   fulfillmentStatus: z.string().optional(),
   search: z.string().optional(),
@@ -266,6 +290,7 @@ export async function cancelOrder(req: Request, res: Response) {
       getBusinessId(req),
       orderId,
       parsed.data.reason ?? null,
+      req.user?.id ?? null,
     );
     res.status(200).json({
       success: true,
@@ -273,6 +298,32 @@ export async function cancelOrder(req: Request, res: Response) {
     });
   } catch (err) {
     sendSafeError(res, err, "Unable to cancel the order right now.");
+  }
+}
+
+export async function readyForPickup(req: Request, res: Response) {
+  try {
+    const orderId = parseOrderId(req);
+    if (orderId === null) throw new BadRequestError("A valid order ID is required.");
+    const { locationId } = await resolveRequestLocation(req);
+    await markPickupReady(getBusinessId(req), orderId, locationId, req.user!.id);
+    res.json({ success: true, message: "Order marked ready for pickup." });
+  } catch (err) {
+    sendSafeError(res, err, "Unable to mark the order ready for pickup.");
+  }
+}
+
+export async function collectPickup(req: Request, res: Response) {
+  try {
+    const orderId = parseOrderId(req);
+    if (orderId === null) throw new BadRequestError("A valid order ID is required.");
+    const parsed = z.object({ code: z.string().trim().regex(/^[a-f\d]{12}$/i), cashReceived: z.literal(true) }).safeParse(req.body);
+    if (!parsed.success) throw new BadRequestError("Enter the pickup code and confirm cash collection.");
+    const { locationId } = await resolveRequestLocation(req);
+    await confirmPickup(getBusinessId(req), orderId, locationId, req.user!.id, parsed.data.code.toUpperCase());
+    res.json({ success: true, message: "Pickup confirmed." });
+  } catch (err) {
+    sendSafeError(res, err, "Unable to confirm the pickup.");
   }
 }
 
@@ -464,7 +515,7 @@ export async function ship(req: Request, res: Response) {
       .status(400)
       .json({ success: false, message: "A valid order ID is required." });
   }
-  const parsed = shipSchema.safeParse(req.body ?? {});
+  const parsed = z.union([z.strictObject({ bookedCourier: z.literal(true) }), shipSchema]).safeParse(req.body ?? {});
   if (!parsed.success) {
     return res.status(400).json({
       success: false,
@@ -476,11 +527,66 @@ export async function ship(req: Request, res: Response) {
       getBusinessId(req),
       orderId,
       req.user?.id ?? null,
-      parsed.data,
+      "bookedCourier" in parsed.data ? undefined : parsed.data,
     );
     res.status(200).json({ success: true, data: shipment });
   } catch (err) {
     sendSafeError(res, err, "Unable to record the shipment right now.");
+  }
+}
+
+export async function configureSteadfast(req: Request, res: Response) {
+  try {
+    const input = steadfastCredentialsSchema.safeParse(req.body);
+    if (!input.success) throw new BadRequestError("Enter both Steadfast merchant API keys.");
+    await saveSteadfastCredentials(getBusinessId(req), req.user!.id, input.data);
+    res.json({ success: true, data: { configured: true } });
+  } catch (err) {
+    sendSafeError(res, err, "Unable to save the Steadfast connection.");
+  }
+}
+
+export async function rotateSteadfastWebhook(req: Request, res: Response) {
+  try {
+    const data = await rotateSteadfastWebhookToken(getBusinessId(req), req.user!.id);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ success: true, data });
+  } catch (err) {
+    sendSafeError(res, err, "Unable to issue the Steadfast webhook token.");
+  }
+}
+
+export async function receiveSteadfastWebhook(req: Request, res: Response) {
+  const id = req.params.businessId;
+  const businessId = typeof id === "string" && /^[1-9]\d{0,9}$/.test(id) ? Number(id) : 0;
+  if (!businessId || businessId > 2_147_483_647) return res.status(401).json({ status: "error" });
+  try {
+    await processSteadfastWebhook(businessId, req.get("Authorization"), req.body);
+    res.json({ status: "success" });
+  } catch (err) {
+    sendSafeError(res, err, "Unable to process the Steadfast update.");
+  }
+}
+
+export async function bookSteadfast(req: Request, res: Response) {
+  try {
+    const orderId = parseOrderId(req);
+    if (orderId === null) throw new BadRequestError("A valid order ID is required.");
+    const shipment = await bookSteadfastOrder(getBusinessId(req), orderId, req.user!.id);
+    res.json({ success: true, data: shipment });
+  } catch (err) {
+    sendSafeError(res, err, "Unable to book the Steadfast shipment.");
+  }
+}
+
+export async function refreshSteadfast(req: Request, res: Response) {
+  try {
+    const orderId = parseOrderId(req);
+    if (orderId === null) throw new BadRequestError("A valid order ID is required.");
+    const shipment = await refreshSteadfastOrder(getBusinessId(req), orderId, req.user!.id);
+    res.json({ success: true, data: shipment });
+  } catch (err) {
+    sendSafeError(res, err, "Unable to check Steadfast tracking.");
   }
 }
 

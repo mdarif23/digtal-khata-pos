@@ -113,6 +113,7 @@ export function buildOfflineReceipt(input: {
       amount: charge.amount,
     })),
     chargesTotal: input.totals.chargesTotal,
+    ...(input.totals.deliveryFee === undefined ? {} : { deliveryFee: input.totals.deliveryFee }),
     finalTotal,
     dueAmount: due,
     paidAmount: paid,

@@ -142,6 +142,7 @@ export function toPrintPayload(receipt: {
   discount: number;
   vat: number;
   finalTotal: number;
+  deliveryFee?: number;
   customer?: unknown;
   cashierName?: string | null;
 }, shopName: string, footer: string | null): ReceiptPrintPayload {
@@ -157,6 +158,7 @@ export function toPrintPayload(receipt: {
     discount: receipt.discount,
     vat: receipt.vat,
     finalTotal: receipt.finalTotal,
+    ...(receipt.deliveryFee === undefined ? {} : { deliveryFee: receipt.deliveryFee }),
     footer,
     cashier: null,
   };

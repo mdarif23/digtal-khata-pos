@@ -87,16 +87,17 @@ describe("buildOfflineReceipt", () => {
     });
   });
 
-  it("marks a due sale partial/unpaid with the receivable", () => {
+  it("itemizes the cached fee and keeps it in the due balance", () => {
     const receipt = buildOfflineReceipt({
       cart,
-      totals: { ...totals, finalTotal: 900 },
-      payments: [{ method: "due", amount: 900, tendered: null }],
+      totals: { ...totals, deliveryFee: 60, finalTotal: 960 },
+      payments: [{ method: "due", amount: 960 }],
       clientSaleId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
       customer: { id: 7, name: "Due Customer", phone: "017", address: null },
     });
     expect(receipt.paidAmount).toBe(0);
-    expect(receipt.dueAmount).toBe(900);
+    expect(receipt.dueAmount).toBe(960);
+    expect(receipt.deliveryFee).toBe(60);
     expect(receipt.paymentStatus).toBe("unpaid");
     expect(receipt.customer?.name).toBe("Due Customer");
   });

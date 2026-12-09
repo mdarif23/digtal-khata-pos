@@ -727,6 +727,195 @@
 			"when": 1795971053713,
 			"tag": "0103_po_message_template_key",
 			"breakpoints": true
+		},
+		{
+			"idx": 104,
+			"version": "7",
+			"when": 1796704775245,
+			"tag": "0104_pos_card_checkouts",
+			"breakpoints": true
+		},
+		{
+			"idx": 105,
+			"version": "7",
+			"when": 1796705408000,
+			"tag": "0105_pos_card_stock_holds_and_review",
+			"breakpoints": true
+		},
+		{
+			"idx": 106,
+			"version": "7",
+			"when": 1796706365000,
+			"tag": "0106_pos_verified_bangla_qr",
+			"breakpoints": true
+		},
+		{
+			"idx": 107,
+			"version": "7",
+			"when": 1796706948000,
+			"tag": "0107_sslcommerz_payout_imports",
+			"breakpoints": true
+		},
+		{
+			"idx": 108,
+			"version": "7",
+			"when": 1796707755000,
+			"tag": "0108_sslcommerz_payout_approval_and_ledger",
+			"breakpoints": true
+		},
+		{
+			"idx": 109,
+			"version": "7",
+			"when": 1796709120000,
+			"tag": "0109_sslcommerz_split_deposits",
+			"breakpoints": true
+		},
+		{
+			"idx": 110,
+			"version": "7",
+			"when": 1796711400000,
+			"tag": "0110_sslcommerz_settlement_events",
+			"breakpoints": true
+		},
+		{
+			"idx": 111,
+			"version": "7",
+			"when": 1796715000000,
+			"tag": "0111_sslcommerz_nonpositive_settlements",
+			"breakpoints": true
+		},
+		{
+			"idx": 112,
+			"version": "7",
+			"when": 1796718600000,
+			"tag": "0112_click_and_collect",
+			"breakpoints": true
+		},
+		{
+			"idx": 113,
+			"version": "7",
+			"when": 1796722200000,
+			"tag": "0113_steadfast_courier",
+			"breakpoints": true
+		},
+		{
+			"idx": 114,
+			"version": "7",
+			"when": 1796725800000,
+			"tag": "0114_steadfast_webhooks",
+			"breakpoints": true
+		},
+		{
+			"idx": 115,
+			"version": "7",
+			"when": 1796729400000,
+			"tag": "0115_steadfast_cod_remittance",
+			"breakpoints": true
+		},
+		{
+			"idx": 116,
+			"version": "7",
+			"when": 1796733000000,
+			"tag": "0116_steadfast_manual_cod",
+			"breakpoints": true
+		},
+		{
+			"idx": 117,
+			"version": "7",
+			"when": 1796736600000,
+			"tag": "0117_steadfast_settlement_payable",
+			"breakpoints": true
+		},
+		{
+			"idx": 118,
+			"version": "7",
+			"when": 1796740200000,
+			"tag": "0118_steadfast_payout_reversals",
+			"breakpoints": true
+		},
+		{
+			"idx": 119,
+			"version": "7",
+			"when": 1796743800000,
+			"tag": "0119_counter_delivery",
+			"breakpoints": true
+		},
+		{
+			"idx": 120,
+			"version": "7",
+			"when": 1796747400000,
+			"tag": "0120_delivery_fee_cash_refund",
+			"breakpoints": true
+		},
+		{
+			"idx": 121,
+			"version": "7",
+			"when": 1796751000000,
+			"tag": "0121_delivery_fee_settlement_status",
+			"breakpoints": true
+		},
+		{
+			"idx": 122,
+			"version": "7",
+			"when": 1796754600000,
+			"tag": "0122_steadfast_sale_returns",
+			"breakpoints": true
+		},
+		{
+			"idx": 123,
+			"version": "7",
+			"when": 1796758200000,
+			"tag": "0123_expand_order_event_statuses",
+			"breakpoints": true
+		},
+		{
+			"idx": 124,
+			"version": "7",
+			"when": 1796761800000,
+			"tag": "0124_steadfast_returned_payouts",
+			"breakpoints": true
+		},
+		{
+			"idx": 125,
+			"version": "7",
+			"when": 1796765400000,
+			"tag": "0125_steadfast_cod_refunds",
+			"breakpoints": true
+		},
+		{
+			"idx": 126,
+			"version": "7",
+			"when": 1796769000000,
+			"tag": "0126_steadfast_cod_refund_reversals",
+			"breakpoints": true
+		},
+		{
+			"idx": 127,
+			"version": "7",
+			"when": 1796772600000,
+			"tag": "0127_steadfast_partial_cod_refund_reversals",
+			"breakpoints": true
+		},
+		{
+			"idx": 128,
+			"version": "7",
+			"when": 1796776200000,
+			"tag": "0128_steadfast_cod_refund_follow_ups",
+			"breakpoints": true
+		},
+		{
+			"idx": 129,
+			"version": "7",
+			"when": 1796779800000,
+			"tag": "0129_steadfast_cod_refund_reminders",
+			"breakpoints": true
+		},
+		{
+			"idx": 130,
+			"version": "7",
+			"when": 1796783400000,
+			"tag": "0130_steadfast_cod_refund_follow_up_completion",
+			"breakpoints": true
 		}
 	]
 }

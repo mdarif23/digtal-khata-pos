@@ -4,6 +4,7 @@ import { navigation } from "@/config/navigation";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
+import { NotificationBell } from "@/features/pos/components/pos/NotificationBell";
 
 /**
  * Resolve the current page's title from the sidebar navigation config so the
@@ -58,7 +59,8 @@ export function AppHeader() {
       <span className="truncate text-sm font-medium text-muted-foreground">
         {title}
       </span>
-      <div className="ml-auto">
+      <div className="ml-auto flex items-center gap-2">
+        <NotificationBell />
         <ThemeToggle />
       </div>
     </header>

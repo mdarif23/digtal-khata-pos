@@ -1,10 +1,11 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "../db/schema/index.js";
 import {
   notificationPrefs,
   notificationReads,
   notifications,
 } from "../db/schema/notifications.js";
+import { steadfastCodRefundFollowUps } from "../db/schema/sslcommerzPayouts.js";
 import { BadRequestError } from "../utils/handleError.js";
 import { publishRealtime } from "../modules/realtime/realtime.service.js";
 import type { DbTransaction } from "../modules/purchases/purchase.types.js";
@@ -32,12 +33,14 @@ export type NotificationKind =
   | "budget_alert"
   | "store_credit_expired"
   | "product_demand"
+  | "steadfast_cod_refund_follow_up"
   | "system"
   | "backup"
   | "restore";
 
 export interface NotifyInput {
   businessId: number;
+  recipientUserId?: number;
   kind: NotificationKind;
   severity?: "info" | "warning" | "critical";
   title: string;
@@ -73,11 +76,12 @@ export async function notifyInTx(
       body: input.body ?? null,
       payload: input.payload ?? null,
       dedupeKey,
+      recipientUserId: input.recipientUserId ?? null,
     })
     .onConflictDoNothing()
     .returning({ id: notifications.id });
   if (!created) return null; // deduped
-  publishRealtime(input.businessId, null, { kind: "notification.created" });
+  publishRealtime(input.businessId, null, { kind: "notification.created" }, input.recipientUserId);
   return created.id;
 }
 
@@ -203,6 +207,19 @@ export async function notifyIntegrationFailure(
 
 // --- read state + prefs ------------------------------------------------------
 
+function visibleNotifications(businessId: number, userId: number) {
+  return and(
+    eq(notifications.businessId, businessId),
+    or(isNull(notifications.recipientUserId), eq(notifications.recipientUserId, userId)),
+    sql`(${notifications.kind} <> 'steadfast_cod_refund_follow_up' OR EXISTS (
+      SELECT 1 FROM ${steadfastCodRefundFollowUps}
+      WHERE ${steadfastCodRefundFollowUps.businessId} = ${notifications.businessId}
+        AND ${steadfastCodRefundFollowUps.reminderNotificationId} = ${notifications.id}
+        AND ${steadfastCodRefundFollowUps.assigneeUserId} = ${userId}
+    ))`,
+  );
+}
+
 export async function listNotifications(
   businessId: number,
   userId: number,
@@ -229,7 +246,7 @@ export async function listNotifications(
     )
     .where(
       and(
-        eq(notifications.businessId, businessId),
+        visibleNotifications(businessId, userId),
         // Muted kinds are filtered for THIS user at read time.
         sql`${notifications.kind} NOT IN (
           SELECT kind FROM notification_prefs WHERE user_id = ${userId} AND muted
@@ -257,7 +274,7 @@ export async function unreadCount(
     )
     .where(
       and(
-        eq(notifications.businessId, businessId),
+        visibleNotifications(businessId, userId),
         sql`${notificationReads.notificationId} IS NULL`,
         sql`${notifications.kind} NOT IN (
           SELECT kind FROM notification_prefs WHERE user_id = ${userId} AND muted
@@ -301,7 +318,7 @@ export async function markAllRead(
     )
     .where(
       and(
-        eq(notifications.businessId, businessId),
+        visibleNotifications(businessId, userId),
         sql`${notificationReads.notificationId} IS NULL`,
       ),
     );
@@ -345,9 +362,10 @@ export async function setPref(
     });
 }
 
-/** Guard for the read endpoints: ids must belong to the caller's business. */
-export async function assertNotificationsInBusiness(
+/** Guard for the read endpoints: all requested notifications must be visible to the caller. */
+export async function assertNotificationsVisible(
   businessId: number,
+  userId: number,
   notificationIds: number[],
 ): Promise<void> {
   if (notificationIds.length === 0) return;
@@ -356,7 +374,7 @@ export async function assertNotificationsInBusiness(
     .from(notifications)
     .where(
       and(
-        eq(notifications.businessId, businessId),
+        visibleNotifications(businessId, userId),
         inArray(notifications.id, notificationIds),
       ),
     );

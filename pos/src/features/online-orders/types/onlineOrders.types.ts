@@ -1,7 +1,8 @@
 /** Online Order Management — shared types (module one/two).
  * Mirrors the backend commerce module contracts. */
 
-export type SalesChannel = "pos" | "woocommerce" | "custom_storefront";
+export type SalesChannel = "pos" | "offline" | "woocommerce" | "custom_storefront";
+export type FulfillmentChannelFilter = "woocommerce" | "custom_storefront" | "counter_delivery";
 export type OrderStatus =
   | "pending"
   | "completed"
@@ -19,10 +20,13 @@ export type FulfillmentState =
   | "delivered"
   | "return_requested"
   | "partially_returned"
-  | "returned";
+  | "returned"
+  | "ready_for_pickup"
+  | "picked_up";
 
 export const CHANNEL_LABELS: Record<SalesChannel, string> = {
-  pos: "In-store (POS)",
+  pos: "Counter delivery",
+  offline: "Counter delivery",
   woocommerce: "WooCommerce",
   custom_storefront: "Storefront",
 };
@@ -38,6 +42,8 @@ export const FULFILLMENT_LABELS: Record<FulfillmentState, string> = {
   return_requested: "Return Requested",
   partially_returned: "Partially Returned",
   returned: "Returned",
+  ready_for_pickup: "Ready for pickup",
+  picked_up: "Picked up",
 };
 
 export const PAYMENT_LABELS: Record<PaymentStatus, string> = {
@@ -57,6 +63,7 @@ export interface OnlineOrderRow {
   externalOrderNumber: string | null;
   customerName: string | null;
   locationName: string | null;
+  pickupExpiresAt?: string | null;
   createdAt: string | null;
   itemsCount: number;
   /** Current fulfillment owner (null = unassigned). */
@@ -65,7 +72,7 @@ export interface OnlineOrderRow {
 }
 
 export interface OnlineOrdersFilters {
-  channel?: SalesChannel | undefined;
+  channel?: FulfillmentChannelFilter | undefined;
   status?: OrderStatus | undefined;
   fulfillmentStatus?: FulfillmentState | undefined;
   search?: string | undefined;
@@ -92,6 +99,8 @@ export interface OrdersSummary {
   processing: number;
   packed: number;
   readyToShip: number;
+  readyForPickup?: number;
+  pickedUp?: number;
   shipped: number;
   delivered: number;
   cancelled: number;
@@ -113,6 +122,8 @@ export interface OrderDetailItem {
   variantOptions?: string | undefined;
   variantName?: string | undefined;
   quantity: number;
+  returnedQuantity?: number;
+  trackingType?: string | null;
   sellingPrice: number;
   lineTotal: number;
 }
@@ -137,6 +148,7 @@ export interface OrderDetail {
   customerPhone: string | null;
   customerEmail: string | null;
   locationName: string | null;
+  pickupExpiresAt: string | null;
   /** Current fulfillment owner (null = unassigned). */
   assignedToUserId: number | null;
   assignedToName: string | null;
@@ -190,9 +202,19 @@ export interface OrderShipment {
   shipmentDate: string | null;
   expectedDeliveryDate: string | null;
   shippingCost: string | number | null;
+  returnShippingCost?: number;
   status: string;
   notes: string | null;
   referenceUrl: string | null;
+  courierProvider?: "steadfast" | null;
+  courierBookingState?: "booking" | "review" | "booked" | "rejected" | null;
+  courierInvoice?: string | null;
+  courierConsignmentId?: string | null;
+  courierStatus?: string | null;
+  courierReturnStatus?: string | null;
+  courierTrackingMessage?: string | null;
+  courierCheckedAt?: string | null;
+  courierCodAmount?: number | null;
 }
 
 export interface OrderFulfillmentItem {
@@ -210,6 +232,8 @@ export interface OrderFulfillmentSnapshot {
   fulfillmentStatus: string;
   packages: OrderPackage[];
   shipment: OrderShipment | null;
+  steadfastConfigured?: boolean;
+  steadfastWebhookConfigured?: boolean;
   items: OrderFulfillmentItem[];
 }
 

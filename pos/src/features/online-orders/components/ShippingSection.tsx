@@ -9,7 +9,8 @@ import {
   useShipOrder,
   useUpdateShipment,
 } from "../hooks/useOnlineOrders";
-import type { OrderFulfillmentSnapshot } from "../types/onlineOrders.types";
+import type { OrderDetail, OrderFulfillmentSnapshot } from "../types/onlineOrders.types";
+import { SteadfastShipmentActions } from "./SteadfastShipmentActions";
 
 const shipSchema = z.object({
   courierName: z.string().min(1, "Courier company is required").max(120),
@@ -30,23 +31,24 @@ type ShipFormOutput = z.output<typeof shipSchema>;
 const SHIPPABLE_STATES = new Set(["confirmed", "processing", "packed", "ready_to_ship"]);
 
 interface ShippingSectionProps {
-  orderId: number;
+  order: OrderDetail;
   fulfillmentStatus: string;
   snapshot: OrderFulfillmentSnapshot | undefined;
   canShip: boolean;
 }
 
-/** Shipping details (module two §6.6) — manual courier tracking; no courier
- * API is required. */
+/** Shipment details and dispatch actions. */
 export function ShippingSection({
-  orderId,
+  order,
   fulfillmentStatus,
   snapshot,
   canShip,
 }: ShippingSectionProps) {
+  const orderId = order.id;
   const shipment = snapshot?.shipment ?? null;
   const alreadyShipped = fulfillmentStatus === "shipped" || fulfillmentStatus === "delivered";
-  const canEdit = canShip && (SHIPPABLE_STATES.has(fulfillmentStatus) || alreadyShipped);
+  const canEdit = canShip && (SHIPPABLE_STATES.has(fulfillmentStatus) || alreadyShipped)
+    && (!shipment?.courierProvider || shipment.courierBookingState === "rejected");
 
   const shipOrder = useShipOrder();
   const updateShipment = useUpdateShipment();
@@ -125,7 +127,15 @@ export function ShippingSection({
             Courier cost {formatCurrency(shipment.shippingCost)}
           </p>
         ) : null}
+        {(shipment?.returnShippingCost ?? 0) > 0 && (
+          <p className="text-sm font-medium tabular-nums text-foreground">
+            Return fee {formatCurrency(shipment?.returnShippingCost ?? 0)}
+          </p>
+        )}
       </header>
+
+      {snapshot && <SteadfastShipmentActions key={orderId} order={order} fulfillmentStatus={fulfillmentStatus} shipment={shipment}
+        configured={snapshot.steadfastConfigured ?? false} webhookConfigured={snapshot.steadfastWebhookConfigured ?? false} canShip={canShip} />}
 
       {canEdit ? (
         <form

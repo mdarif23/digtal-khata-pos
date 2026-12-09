@@ -6,6 +6,7 @@ import { getLocationId } from "../../middleware/location.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { NotFoundError } from "../../utils/handleError.js";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
+import { totalReservedStockQuantity } from "../sales/posCardStockHolds.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import * as uomAdmin from "./uom.admin.service.js";
 import {
@@ -108,7 +109,7 @@ export async function getVariantSellUnits(req: Request, res: Response) {
     const [stock] = await db
       .select({
         quantity: inventoryStock.quantity,
-        reserved: inventoryStock.reservedQuantity,
+        reserved: totalReservedStockQuantity,
       })
       .from(inventoryStock)
       .where(

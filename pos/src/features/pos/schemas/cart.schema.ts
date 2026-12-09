@@ -28,10 +28,20 @@ export const saleChargeSchema = z.object({
 });
 export type SaleCharge = z.infer<typeof saleChargeSchema>;
 
+const counterDeliverySchema = z.object({
+  zoneId: z.number({ error: "Choose a delivery zone" }).int().positive(),
+  name: z.string().trim().min(1, "Enter the delivery recipient").max(100, "Use 100 characters or fewer"),
+  phone: z.string().trim().refine((phone) => /^01\d{9}$/.test(phone.replace(/[\s()-]/g, "").replace(/^(?:\+?88)(?=01)/, "")),
+    "Enter a valid Bangladeshi mobile number"),
+  address: z.string().trim().min(5, "Enter the full delivery address").max(250, "Use 250 characters or fewer"),
+  instructions: z.string().trim().max(250, "Use 250 characters or fewer").optional(),
+});
+
 export const cartSchema = z
   .object({
     saleDate: z.date({ message: "Sale date is required" }),
     customerId: z.number().nullable(),
+    delivery: counterDeliverySchema.optional(),
     /** Phase 5 (Feature 13): salesperson attribution (null = cashier fallback). */
     salespersonUserId: z.number().nullable().optional(),
     payments: z.array(paymentSchema).min(1, "Select a payment method"),
@@ -124,6 +134,9 @@ const cartItemPayloadSchema = z.object({
 export const createSalePayloadSchema = z.object({
   saleDate: z.date(),
   customerId: z.number().nullable(),
+  delivery: counterDeliverySchema.extend({
+    quotedFee: z.number().min(0).max(99_999_999.99).multipleOf(0.01).optional(),
+  }).optional(),
   /** Phase 5 (Feature 13): the attributed salesperson (null = cashier fallback). */
   salespersonUserId: z.number().nullable().optional(),
   payments: z.array(paymentSchema).min(1, "Select a payment method"),
