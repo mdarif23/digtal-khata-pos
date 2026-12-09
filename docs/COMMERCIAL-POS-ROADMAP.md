@@ -163,6 +163,8 @@ Open **Bank confirmation import history** from the Finance refund queue to see w
 
 Filter the history by an inclusive date range in the business time zone, by the staff member who submitted the batch, or by row outcome. The outcome filter shows only matching rows within each batch. **Export CSV** downloads matches across all pages, with batch and staff details, UTC timestamps, refund IDs, BDT amounts, journal IDs for posted rows, and reasons for rejected or skipped rows.
 
+Expand a history batch and select **Download rejected rows CSV** to recover its rejected rows and the original rejection reasons. The audit trail omits bank transfer references, so enter each reference from the bank confirmation and verify the account and amount while correcting the file. Use **Import corrected CSV** to open the existing preview and posting workflow. It checks the current refund and duplicate status again before posting.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |

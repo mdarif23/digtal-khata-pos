@@ -39,6 +39,8 @@ router.post(`${bulkCodRefundPath}/bank-confirmations`, ...write, reconcile, post
 router.post(`${bulkCodRefundPath}/bank-confirmations/preview`, ...read, reconcile, postPayoutJournal, sslcommerzPayouts.previewCodRefundConfirmations);
 router.get(`${bulkCodRefundPath}/bank-confirmations/history`, ...read, reconcile, sslcommerzPayouts.listCodRefundConfirmationImports);
 router.get(`${bulkCodRefundPath}/bank-confirmations/history/staff`, ...read, reconcile, sslcommerzPayouts.listCodRefundConfirmationImportStaff);
+router.get(`${bulkCodRefundPath}/bank-confirmations/history/:batchId/rejections`, ...read, reconcile,
+  sslcommerzPayouts.exportCodRefundConfirmationImportRejections);
 router.get("/api/finance/steadfast-cod-refunds/my-follow-ups", ...read, sslcommerzPayouts.listMyCodRefundQueue);
 router.get("/api/finance/steadfast-cod-refunds/my-follow-ups/:lineId", ...read, sslcommerzPayouts.getMyCodRefundFollowUp);
 router.patch("/api/finance/steadfast-cod-refunds/my-follow-ups/:lineId", ...write, sslcommerzPayouts.updateMyCodRefundFollowUp);

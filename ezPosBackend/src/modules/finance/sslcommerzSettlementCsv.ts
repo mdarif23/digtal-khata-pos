@@ -113,9 +113,11 @@ export function parseSteadfastRefundConfirmations(csv: string) {
 export type RefundConfirmationRecord = ReturnType<typeof parseSteadfastRefundConfirmations>[number];
 
 export function exportSteadfastRefundConfirmationRejections(
-  results: (Omit<RefundConfirmationRecord, "duplicate"> & { status: string; message?: string })[],
+  results: (Omit<RefundConfirmationRecord, "duplicate" | "bankAccountId"> & {
+    bankAccountId: number | null; status: string; message?: string;
+  })[],
 ) {
-  const rows = results.filter(({ status }) => status === "mismatch" || status === "duplicate");
+  const rows = results.filter(({ status }) => status === "mismatch" || status === "duplicate" || status === "rejected");
   if (!rows.length) return null;
   const header = [...STEADFAST_REFUND_CONFIRMATION_HEADERS, ...REFUND_REJECTION_HEADERS].join(",");
   const records = rows.map((record) => [

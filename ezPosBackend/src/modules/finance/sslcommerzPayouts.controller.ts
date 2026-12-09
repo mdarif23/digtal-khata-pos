@@ -26,7 +26,8 @@ import {
   setSteadfastCodRefundApproval, setSteadfastCodRefundReversalApproval,
 } from "./steadfastCodRefunds.js";
 import {
-  listRefundConfirmationHistory, listRefundConfirmationHistoryStaff, refundConfirmationHistoryCsv, refundConfirmationOutcomes,
+  exportRefundConfirmationBatchRejections, listRefundConfirmationHistory, listRefundConfirmationHistoryStaff,
+  refundConfirmationHistoryCsv, refundConfirmationOutcomes,
 } from "./steadfastRefundConfirmationHistory.js";
 import {
   getPayout, importPayoutCsv, listPayoutBankAccounts, listPayouts,
@@ -199,6 +200,17 @@ export async function listCodRefundConfirmationImportStaff(req: Request, res: Re
     return res.json(await listRefundConfirmationHistoryStaff(getBusinessId(req)));
   } catch (error) {
     return sendSafeError(res, error, "Unable to load Steadfast COD bank confirmation import staff.");
+  }
+}
+
+export async function exportCodRefundConfirmationImportRejections(req: Request, res: Response) {
+  try {
+    const batchId = positiveInt(req.params.batchId, 2_147_483_647);
+    const csv = await exportRefundConfirmationBatchRejections(getBusinessId(req), batchId);
+    res.setHeader("Content-Disposition", `attachment; filename="steadfast-refund-batch-${batchId}-rejected.csv"`);
+    return res.type("text/csv").send(`\uFEFF${csv}`);
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to export rejected Steadfast COD bank confirmation rows.");
   }
 }
 

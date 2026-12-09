@@ -1,11 +1,14 @@
-import { and, desc, eq, gte, isNull, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { auditLog } from "../../db/schema/auditLog.js";
+import { sslcommerzSettlementLines as lines, steadfastCodRefunds as refunds } from "../../db/schema/sslcommerzPayouts.js";
 import { users } from "../../db/schema/users.js";
 import { recordAuditInTx, type Tx } from "../../services/audit.js";
 import { getBusinessTimezone } from "../../services/ledger.js";
 import { safeCsvCell } from "../../utils/csv.js";
+import { NotFoundError } from "../../utils/handleError.js";
 import { poishaToMoneyString } from "../../utils/money.js";
+import { exportSteadfastRefundConfirmationRejections } from "./sslcommerzSettlementCsv.js";
 
 const batchAction = "finance.steadfast_cod_refund_bank_confirmation_imported";
 const pageSize = 10;
@@ -16,7 +19,7 @@ type HistoryFilters = {
 };
 
 export type RefundConfirmationOutcome = {
-  row: number; payoutId: number; lineId: number; refundId: number; consignment: string; amountPoisha: number;
+  row: number; payoutId: number; lineId: number; refundId: number; consignment: string; amountPoisha: number; bankAccountId?: number;
 } & (
   { status: "posted"; journalId: number } |
   { status: "rejected" | "duplicate" | "skipped"; message: string }
@@ -60,10 +63,34 @@ export async function listRefundConfirmationHistory(businessId: number, page: nu
     rows: (page === null ? rows : rows.slice(0, pageSize)).map(({ metadata, ...row }) => {
       const outcomes = metadata.outcomes as RefundConfirmationOutcome[];
       return { ...row, actorName: metadata.actorName as string | null,
+        hasRejectedRows: outcomes.some(({ status }) => status === "rejected"),
         outcomes: outcome ? outcomes.filter(({ status }) => status === outcome) : outcomes };
     }),
     hasNext: page !== null && rows.length > pageSize,
   };
+}
+
+export async function exportRefundConfirmationBatchRejections(businessId: number, batchId: number) {
+  const [batch] = await db.select({ metadata: auditLog.metadata }).from(auditLog)
+    .where(and(batchHistoryScope(businessId), eq(auditLog.id, batchId)));
+  if (!batch) throw new NotFoundError("Bank confirmation import batch not found.");
+  const rejected = (batch.metadata.outcomes as RefundConfirmationOutcome[]).filter(({ status }) => status === "rejected");
+  if (!rejected.length) throw new NotFoundError("This batch has no rejected rows.");
+
+  // Older audit entries lack the submitted bank account. Use the matching refund's approved account when available.
+  const missing = rejected.filter(({ bankAccountId }) => bankAccountId === undefined);
+  const attempts = missing.length ? await db.select({
+    refundId: refunds.id, lineId: refunds.lineId, payoutId: lines.payoutId, bankAccountId: refunds.bankAccountId,
+  }).from(refunds).innerJoin(lines, and(eq(lines.id, refunds.lineId), eq(lines.businessId, refunds.businessId)))
+    .where(and(eq(refunds.businessId, businessId), inArray(refunds.id, missing.map(({ refundId }) => refundId)))) : [];
+
+  const records = rejected.map((record) => {
+    const attempt = attempts.find(({ refundId, lineId, payoutId }) =>
+      refundId === record.refundId && lineId === record.lineId && payoutId === record.payoutId);
+    // The audit trail never retains bank references. Finance supplies the reference from the bank confirmation.
+    return { ...record, bankAccountId: record.bankAccountId ?? attempt?.bankAccountId ?? null, bankReference: "" };
+  });
+  return exportSteadfastRefundConfirmationRejections(records);
 }
 
 export function refundConfirmationHistoryCsv(batches: Awaited<ReturnType<typeof listRefundConfirmationHistory>>["rows"]) {

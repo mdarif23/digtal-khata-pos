@@ -247,25 +247,37 @@ it("posts only matched confirmations and lets Finance download and re-import a r
   }
 });
 
-it("shows and exports bank confirmation history with the active filters", async () => {
+it("filters history and opens the standard preview for a corrected batch CSV", async () => {
   const originalSession = useSessionStore.getState();
-  useSessionStore.setState({ businessId: 9, user: { id: 4 }, permissions: ["finance.reconcile.manage"] });
+  useSessionStore.setState({ businessId: 9, user: { id: 4 }, permissions: ["finance.reconcile.manage", "finance.journal.post"] });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const submittedAt = "2026-12-08T10:00:00Z";
   const exportHistory = vi.spyOn(payoutsApi, "exportSteadfastRefundConfirmationHistory").mockResolvedValue(undefined);
+  const downloadRejections = vi.spyOn(payoutsApi, "downloadSteadfastRefundBatchRejections").mockResolvedValue(undefined);
   const listed = vi.fn();
+  const correctedCsv = [
+    "payout_id,line_id,refund_id,consignment_id,bank_account_id,amount_bdt,bank_reference,source_record,rejection_status,rejection_reason",
+    "40,19,99,9019,7,14.00,REF-19,3,rejected,The CSV amount differs from the approved refund.",
+  ].join("\n");
+  const previews = vi.fn();
   server.use(
     http.get("*/api/finance/steadfast-cod-refunds", () => HttpResponse.json({
       rows: [], page: 1, asOfDate: "2026-12-08", hasNext: false, count: 0, payablePoisha: 0,
     })),
     http.get("*/api/finance/steadfast-cod-refunds/bulk/bank-confirmations/history/staff", () =>
       HttpResponse.json([{ id: 7, name: "Finance Manager" }])),
+    http.post("*/api/finance/steadfast-cod-refunds/bulk/bank-confirmations/preview", async ({ request }) => {
+      previews(await request.json());
+      return HttpResponse.json({ hasFileDuplicates: false, rejectedCsv: null, results: [
+        { row: 2, consignment: "9019", bankReference: "REF-19", amountPoisha: 1400, status: "matched" },
+      ] });
+    }),
     http.get("*/api/finance/steadfast-cod-refunds/bulk/bank-confirmations/history", ({ request }) => {
       const params = new URL(request.url).searchParams;
       listed(Object.fromEntries(params));
       if (params.get("page") === "2") return HttpResponse.json({ rows: [], hasNext: false });
       return HttpResponse.json({ hasNext: true, rows: [{
-        id: 120, actorUserId: 7, actorName: "Finance Manager", submittedAt,
+        id: 120, actorUserId: 7, actorName: "Finance Manager", submittedAt, hasRejectedRows: true,
         outcomes: [
           { row: 2, payoutId: 40, lineId: 18, refundId: 98, consignment: "9018", amountPoisha: 1234, status: "posted", journalId: 234 },
           { row: 3, payoutId: 40, lineId: 19, refundId: 99, consignment: "9019", amountPoisha: 1500, status: "rejected",
@@ -287,6 +299,8 @@ it("shows and exports bank confirmation history with the active filters", async 
     expect(dialog.getByRole("link", { name: "View refund · Journal #234" })).toBeVisible();
     expect(dialog.getByText("Skipped as duplicate")).toBeVisible();
     expect(dialog.getByText("The CSV amount differs from the approved refund.")).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "Download rejected rows CSV" }));
+    await waitFor(() => expect(downloadRejections).toHaveBeenCalledWith(120, expect.anything()));
     await user.click(dialog.getByRole("button", { name: "Next" }));
     expect(await dialog.findByText("No bank confirmation batches on this page.")).toBeVisible();
     fireEvent.change(dialog.getByLabelText("From date"), { target: { value: "2026-12-09" } });
@@ -305,7 +319,17 @@ it("shows and exports bank confirmation history with the active filters", async 
     await waitFor(() => expect(exportHistory).toHaveBeenCalledWith(filters, expect.anything()));
     await user.click(dialog.getByRole("button", { name: "Clear filters" }));
     expect(dialog.getByLabelText("From date")).toHaveValue("");
+    await user.click(dialog.getByRole("button", { name: "Import corrected CSV" }));
+    const importer = within(await screen.findByRole("dialog", { name: "Import bank confirmations" }));
+    const file = new File([correctedCsv], "corrected.csv", { type: "text/csv" });
+    Object.defineProperty(file, "text", { value: async () => correctedCsv });
+    await user.upload(importer.getByLabelText("Bank confirmation CSV"), file);
+    await user.click(importer.getByRole("button", { name: "Preview CSV" }));
+    expect(await importer.findByText("1 matched · 0 skipped")).toBeVisible();
+    expect(importer.getByRole("button", { name: "Post matched refunds (1)" })).toBeDisabled();
+    expect(previews).toHaveBeenCalledExactlyOnceWith({ csv: correctedCsv });
   } finally {
+    downloadRejections.mockRestore();
     exportHistory.mockRestore();
     cleanup();
     client.clear();

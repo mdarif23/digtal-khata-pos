@@ -1188,6 +1188,9 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     }, actor);
     const previewCorrection = (csv: string) => bulkRefund("bank-confirmations/preview", { csv });
     const historyPath = `${queuePath}/bulk/bank-confirmations/history`;
+    const rejectedHistoryCsv = (batchId: number, actor = owner) => fetch(`${baseUrl}${historyPath}/${batchId}/rejections`, {
+      headers: { Authorization: `Bearer ${actor.token}`, "X-Business-Id": String(actor.businessId) },
+    });
     const confirmedRecord = csvRecord('"replacement-portion-9041"');
     assert.equal((await previewConfirmation([confirmedRecord], staffCtx)).status, 403);
     assert.equal((await bankConfirmation([confirmedRecord], true, staffCtx)).status, 403);
@@ -1231,7 +1234,19 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(mismatch.body.results[0].status, "mismatch");
     assert.match(mismatch.body.results[0].message, /amount/);
     assert.match(mismatch.body.rejectedCsv, /,12\.35,REPLACEMENT-PORTION-9041,2,mismatch,The CSV amount differs/);
-    const corrected = mismatch.body.rejectedCsv.replace(",12.35,", ",12.34,");
+    const rejectedHistory = await api(owner, "GET", `${historyPath}?outcome=rejected`);
+    const amountBatch = rejectedHistory.body.rows.find((batch: { outcomes: { message: string }[] }) =>
+      batch.outcomes.some(({ message }) => message.includes("amount differs")));
+    assert.ok(amountBatch?.hasRejectedRows);
+    const batchDownload = await rejectedHistoryCsv(amountBatch.id);
+    assert.equal(batchDownload.status, 200);
+    assert.match(batchDownload.headers.get("content-disposition") ?? "", new RegExp(`steadfast-refund-batch-${amountBatch.id}-rejected\\.csv`));
+    const rejectedFile = await batchDownload.text();
+    assert.match(rejectedFile, new RegExp(`,${bankAccountId},12\\.35,,2,rejected,The CSV amount differs`));
+    assert.equal((await previewCorrection(rejectedFile)).status, 400);
+    assert.equal((await rejectedHistoryCsv(amountBatch.id, staffCtx)).status, 403);
+    assert.equal((await rejectedHistoryCsv(amountBatch.id, otherOwner)).status, 404);
+    const corrected = rejectedFile.replace(",12.35,,", ",12.34,REPLACEMENT-PORTION-9041,");
     const correctedPreview = await previewCorrection(corrected);
     assert.equal(correctedPreview.body.results[0].status, "matched");
     assert.equal(correctedPreview.body.rejectedCsv, null);
@@ -1298,6 +1313,15 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const mixedBatch = historyBatches.find((batch) => batch.outcomes.length === 2);
     assert.equal(mixedBatch?.outcomes[1]?.status, "rejected");
     assert.ok(mixedBatch?.outcomes[1]?.message);
+    const mixedDownload = await rejectedHistoryCsv(mixedBatch!.id);
+    const mixedCsv = await mixedDownload.text();
+    assert.equal(mixedDownload.status, 200);
+    assert.equal(mixedCsv.trimEnd().split("\r\n").length, 2);
+    assert.ok(mixedCsv.includes(`${payoutId},${heldLine.id},${bankRefundId},`));
+    assert.ok(!mixedCsv.includes(`${replacementId},${replacementLine.id},${partialReplacementAttempt.id},`));
+    const onlyDuplicate = historyBatches.find((batch) => batch.outcomes.length === 1 && batch.outcomes[0]?.status === "duplicate");
+    assert.ok(onlyDuplicate);
+    assert.equal((await rejectedHistoryCsv(onlyDuplicate.id)).status, 404);
     assert.equal(historyBatches.filter((batch) => batch.outcomes.some(({ status }) => status === "duplicate")).length, 2);
     assert.ok(historyBatches.every((batch) => batch.outcomes.every((outcome) => !("bankReference" in outcome))));
     const { rows: [correlatedAudit] } = await pg!.query(
@@ -1343,6 +1367,15 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const [, ...duplicateRows] = (await duplicateExport.text()).trimEnd().split("\r\n");
     assert.equal(duplicateRows.length, 2);
     assert.ok(duplicateRows.every((row) => row.includes(",duplicate,,")));
+    const { rows: [legacyBatch] } = await pg!.query(`
+      INSERT INTO audit_log (business_id, actor_user_id, action, entity_type, metadata)
+      SELECT business_id, actor_user_id, action, entity_type,
+             jsonb_set(metadata, '{outcomes,0}', (metadata #> '{outcomes,0}') - 'bankAccountId')
+      FROM audit_log WHERE id = $1 AND business_id = $2 RETURNING id`,
+    [amountBatch.id, owner.businessId]);
+    const legacyDownload = await rejectedHistoryCsv(legacyBatch!.id);
+    assert.equal(legacyDownload.status, 200);
+    assert.equal(await legacyDownload.text(), rejectedFile);
     await pg!.query(`
       INSERT INTO audit_log (business_id, actor_user_id, action, entity_type, created_at, metadata)
       SELECT business_id, actor_user_id, action, entity_type, created_at,

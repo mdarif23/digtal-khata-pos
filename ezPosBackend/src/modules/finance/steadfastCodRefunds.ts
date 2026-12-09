@@ -286,8 +286,8 @@ export async function importSteadfastRefundConfirmations(
     const outcomes: RefundConfirmationOutcome[] = [];
     const postedSales = new Set<number>();
     for (const record of records) {
-      const { row, payoutId, lineId, refundId, consignment, amountPoisha, bankReference } = record;
-      const auditFields = { row, payoutId, lineId, refundId, consignment, amountPoisha };
+      const { row, payoutId, lineId, refundId, consignment, amountPoisha, bankAccountId, bankReference } = record;
+      const auditFields = { row, payoutId, lineId, refundId, consignment, amountPoisha, bankAccountId };
       if (!selected.has(row)) {
         const preview = await previewRefundConfirmationInTx(tx, scope, record);
         if (preview.status === "matched") {

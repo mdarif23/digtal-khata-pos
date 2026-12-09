@@ -10,7 +10,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatCurrency, formatDateTime } from "@/lib/format";
 import {
-  exportSteadfastRefundConfirmationHistory, listSteadfastRefundConfirmationHistory, listSteadfastRefundConfirmationHistoryStaff,
+  downloadSteadfastRefundBatchRejections, exportSteadfastRefundConfirmationHistory,
+  listSteadfastRefundConfirmationHistory, listSteadfastRefundConfirmationHistoryStaff,
   steadfastCodRefundLink, steadfastRefundConfirmationHistoryKey, type RefundConfirmationHistoryBatch, type RefundConfirmationHistoryFilters,
 } from "../sslcommerzPayouts.api";
 
@@ -22,6 +23,7 @@ const results = {
 };
 
 function ConfirmationBatch({ batch }: { batch: RefundConfirmationHistoryBatch }) {
+  const download = useMutation({ mutationFn: downloadSteadfastRefundBatchRejections });
   const counts = { posted: 0, rejected: 0, duplicate: 0, skipped: 0 };
   for (const { status } of batch.outcomes) counts[status]++;
   const actor = batch.actorName ?? (batch.actorUserId ? `User #${batch.actorUserId}` : "Former staff member");
@@ -35,6 +37,13 @@ function ConfirmationBatch({ batch }: { batch: RefundConfirmationHistoryBatch })
           {counts.posted} posted · {counts.rejected} rejected · {counts.duplicate} duplicate{counts.skipped > 0 && ` · ${counts.skipped} skipped`}
         </span>
       </summary>
+      {batch.hasRejectedRows && <div className="mt-2 space-y-1">
+        <Button size="sm" variant="outline" disabled={download.isPending} onClick={() => download.mutate(batch.id)}>
+          {download.isPending ? "Downloading…" : "Download rejected rows CSV"}
+        </Button>
+        <p className="text-xs text-muted-foreground">Correct the rejected rows and fill in each bank transfer reference before re-importing.</p>
+        {download.isError && <p role="alert" className="text-sm text-destructive">Unable to download rejected rows.</p>}
+      </div>}
       <ul className="mt-2 divide-y border-t text-sm">
         {batch.outcomes.map((outcome) => (
           <li key={outcome.row} className="space-y-1 py-2">
@@ -57,7 +66,7 @@ function ConfirmationBatch({ batch }: { batch: RefundConfirmationHistoryBatch })
   );
 }
 
-export function SteadfastRefundConfirmationHistory({ onClose }: { onClose: () => void }) {
+export function SteadfastRefundConfirmationHistory({ onClose, onReimport }: { onClose: () => void; onReimport?: (() => void) | undefined }) {
   const [page, setPage] = useState(1);
   const [filters, setFilters] = useState<RefundConfirmationHistoryFilters>({});
   const businessId = useSessionStore((state) => state.businessId);
@@ -130,6 +139,7 @@ export function SteadfastRefundConfirmationHistory({ onClose }: { onClose: () =>
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" disabled={invalidDates || !history.isSuccess || exportCsv.isPending}
             onClick={() => exportCsv.mutate(filters)}>{exportCsv.isPending ? "Exporting…" : "Export CSV"}</Button>
+          {onReimport && <Button size="sm" variant="outline" onClick={onReimport}>Import corrected CSV</Button>}
           {Object.keys(filters).length > 0 && <Button size="sm" variant="ghost" onClick={() => {
             setFilters({});
             setPage(1);

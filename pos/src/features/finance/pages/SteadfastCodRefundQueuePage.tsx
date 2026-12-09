@@ -78,7 +78,14 @@ export default function SteadfastCodRefundQueuePage({ mine = false }: { mine?: b
           if (queue.data) exportCsv.mutate({ ...filters, asOfDate: queue.data.asOfDate });
         }}>{exportCsv.isPending ? "Exporting…" : "Export CSV"}</Button>
       </>} />
-      {canManage && !mine && showHistory && <SteadfastRefundConfirmationHistory onClose={() => setShowHistory(false)} />}
+      {canManage && !mine && showHistory && <SteadfastRefundConfirmationHistory
+        onClose={() => setShowHistory(false)}
+        onReimport={canPost ? () => {
+          setShowHistory(false);
+          setFollowUp("completed");
+          goToPage(1);
+          setImportConfirmations(true);
+        } : undefined} />}
       {canManage && <nav className="flex flex-wrap gap-2" aria-label="Refund queue views">
         <Button size="sm" variant={mine ? "outline" : "default"} nativeButton={false} render={<Link to={steadfastCodRefundQueuePath} />}
           aria-current={mine ? undefined : "page"}>All refunds</Button>

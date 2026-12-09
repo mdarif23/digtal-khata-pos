@@ -270,7 +270,8 @@ type RefundConfirmationHistoryOutcome = {
 } & ({ status: "posted"; journalId: number } | { status: "rejected" | "duplicate" | "skipped"; message: string });
 
 export type RefundConfirmationHistoryBatch = {
-  id: number; actorUserId: number | null; actorName: string | null; submittedAt: string; outcomes: RefundConfirmationHistoryOutcome[];
+  id: number; actorUserId: number | null; actorName: string | null; submittedAt: string; hasRejectedRows: boolean;
+  outcomes: RefundConfirmationHistoryOutcome[];
 };
 
 export type RefundConfirmationHistoryFilters = {
@@ -294,6 +295,11 @@ export async function exportSteadfastRefundConfirmationHistory(filters: RefundCo
     params: { ...filters, format: "csv" }, responseType: "blob",
   });
   downloadBlob(data, "steadfast-bank-confirmation-history.csv");
+}
+
+export async function downloadSteadfastRefundBatchRejections(batchId: number) {
+  const { data } = await axios.get<Blob>(`${refundConfirmationPath}/history/${batchId}/rejections`, { responseType: "blob" });
+  downloadBlob(data, `steadfast-refund-batch-${batchId}-rejected.csv`);
 }
 
 export async function previewSteadfastRefundConfirmations(file: File) {
