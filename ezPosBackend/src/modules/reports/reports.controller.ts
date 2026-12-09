@@ -4,6 +4,9 @@ import * as reportsService from "./reports.service.js";
 import { getBusinessId } from "../../middleware/business.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { resolveOptionalLocationParam } from "../../middleware/location.js";
+import { BadRequestError } from "../../utils/handleError.js";
+import { legacyDeadStockRows, loadInventoryHealth, resolveHealthLocations } from "../inventoryHealth/inventoryHealth.service.js";
+import { healthScopeQuery } from "../inventoryHealth/inventoryHealth.validation.js";
 
 // Every report handler forwards the server-verified businessId from
 // requireBusinessContext into the service, which injects it into every
@@ -344,14 +347,12 @@ export async function getInventoryAging(req: Request, res: Response) {
 
 export async function getDeadStock(req: Request, res: Response) {
   try {
-    const locationId = await resolveReportLocation(req);
+    const location = healthScopeQuery.safeParse(req.query);
+    if (!location.success) throw new BadRequestError("Invalid location filter.");
+    const locationIds = await resolveHealthLocations(req, location.data.locationId);
     const days = Number(req.query.days ?? 60);
     const windowDays = Number.isFinite(days) && days >= 1 && days <= 365 ? Math.floor(days) : 60;
-    const data = await reportsService.getDeadStockReport(
-      getBusinessId(req),
-      windowDays,
-      locationId,
-    );
+    const data = legacyDeadStockRows(await loadInventoryHealth(getBusinessId(req), locationIds), windowDays);
     res.status(200).json({ success: true, data });
   } catch (err) {
     sendSafeError(res, err, "Unable to load the report.");

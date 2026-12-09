@@ -32,6 +32,7 @@ import { queryClient } from "@/lib/queryClient.js";
 import type { ProductType as ProductTypeType } from "@/features/products/product.types.js";
 import { getVariantPurchaseCost } from "@/features/products/utils/getVariantPurchaseCost";
 import type { PurchaseCart } from "../purchase.types";
+import { PurchaseInventoryWarnings } from "../components/purchases/PurchaseInventoryWarnings";
 import { PurchaseTable } from "../components/purchases/PurchaseTable";
 import { usePurchasesStore } from "../usePurchaseStore";
 import { formatCurrency } from "@/lib/format";
@@ -667,6 +668,11 @@ export function PurchasesOrder() {
               )}
 
               <div className="overflow-hidden rounded-lg border">
+                <PurchaseInventoryWarnings items={purchasesCart.flatMap((item) => {
+                  const variantId = item.variants[0]?.id;
+                  return variantId && item.purchaseQty > 0
+                    ? [{ variantId, quantity: item.purchaseQty, uomConversionId: item.uomConversionId }] : [];
+                })} />
                 {purchasesCart.length ? (
                   <PurchaseTable
                     purchasesCart={purchasesCart}

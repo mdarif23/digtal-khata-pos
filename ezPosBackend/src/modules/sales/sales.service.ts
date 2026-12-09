@@ -1191,7 +1191,7 @@ async function findSaleByIdempotencyKey(
  * tax computation AND the per-line historical snapshot — the live
  * tax_rates rows are never consulted for money math after this point.
  */
-async function resolveTaxRulesForSale(
+export async function resolveTaxRulesForSale(
   tx: DbTransaction,
   businessId: number,
   locationId: number,

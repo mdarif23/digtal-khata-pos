@@ -44,6 +44,7 @@ const StockAdjustment = lazy(() =>
 );
 import { DueManagementPage } from "@/features/due-management/DueManagementPage";
 const ReportsHub = lazy(() => import("@/features/reports/pages/ReportsHub"));
+const InventoryHealthPage = lazy(() => import("@/features/inventory-health/InventoryHealthPage"));
 import ForbiddenPage from "@/pages/ForbiddenPage";
 import { RouteErrorBoundary } from "@/components/common/RouteErrorBoundary";
 import { RequirePermission } from "@/components/common/PermissionGuard";
@@ -281,6 +282,22 @@ const routes = [
             anyPermission={["customers.view_ledger", "suppliers.view_ledger"]}
           >
             <DueManagementPage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/inventory-health",
+        element: (
+          <RequirePermission permission="reports.inventory.view">
+            <InventoryHealthPage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/inventory-health/variants/:variantId",
+        element: (
+          <RequirePermission permission="reports.inventory.view">
+            <InventoryHealthPage />
           </RequirePermission>
         ),
       },

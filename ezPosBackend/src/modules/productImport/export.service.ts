@@ -1,4 +1,4 @@
-import ExcelJS from "exceljs";
+import ExcelJS from "exceljs-community";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { brands as brandsTable } from "../../db/schema/brands.js";

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, PackageMinus, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -51,6 +51,7 @@ import { BarcodeScanFeedback } from "@/features/barcodes/scanning/BarcodeScanFee
  */
 
 export const PurchaseViewItems = () => {
+  const [params] = useSearchParams();
   const { id } = useParams();
   const purchaseId = Number(id);
   const navigate = useNavigate();
@@ -234,6 +235,10 @@ export const PurchaseViewItems = () => {
       })),
     [orderItems, stockByItem],
   );
+
+  const suggestedBase = Number(params.get("suggestedQuantity"));
+  const suggestedItem = Number.isSafeInteger(suggestedBase) && suggestedBase > 0
+    ? returnableItems.find((item) => item.id === Number(params.get("focusItem"))) : undefined;
 
   const requestedItems = useMemo(
     () =>
@@ -653,6 +658,14 @@ export const PurchaseViewItems = () => {
                 </p>
               </div>
             </div>
+            {suggestedItem && <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 p-3 text-sm">
+              <span>Inventory Health suggests reviewing {suggestedBase} base units of {suggestedItem.variantName || suggestedItem.productName}.</span>
+              <Button variant="outline" size="sm"
+                disabled={maxReturnFor(suggestedItem) < 1 || suggestedBase < lineFactor(suggestedItem)}
+                onClick={() => updateQuantity(suggestedItem, Math.floor(suggestedBase / lineFactor(suggestedItem)))}>
+                Use suggested quantity
+              </Button>
+            </div>}
             {orderItems.length ? (
               <div className="mt-3 space-y-2 rounded-lg border bg-muted/30 p-2">
                 <BarcodeScannerInput

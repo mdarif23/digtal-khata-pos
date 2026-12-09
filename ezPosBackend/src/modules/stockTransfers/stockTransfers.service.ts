@@ -9,7 +9,7 @@ import { productVariants } from "../../db/schema/productVariants.js";
 import { serialNumbers } from "../../db/schema/serialNumbers.js";
 import { variantOptions } from "../../db/schema/variantOptions.js";
 import { variantValues } from "../../db/schema/variantValues.js";
-import { stockTransferItems } from "../../db/schema/stockTransfers.js";
+import { stockTransferItems, type ShippedTransferLot } from "../../db/schema/stockTransfers.js";
 import { stockTransfers } from "../../db/schema/stockTransfers.js";
 import { transferDiscrepancies } from "../../db/schema/stockTransfers.js";
 import {
@@ -27,6 +27,10 @@ import {
   NotFoundError,
 } from "../../utils/handleError.js";
 import { listAccessibleLocationIds } from "../locations/locations.service.js";
+import { getBusinessTimezone } from "../../services/ledger.js";
+import { businessLocalDate } from "../../utils/money.js";
+import { readInsightLots } from "../inventoryHealth/inventoryHealth.insightQueries.js";
+import { sliceTransferLots } from "./transferLots.js";
 import type {
   CreateTransferInput,
   ReceiveTransferInput,
@@ -403,72 +407,23 @@ export async function shipTransfer(
       )
       .for("update");
 
+    const timezone = await getBusinessTimezone(tx, businessId);
+    const today = businessLocalDate(new Date(), timezone);
     for (const item of items) {
-      const consumed = await consumeStockFifoAtLocation(
-        tx,
-        businessId,
-        transfer.fromLocationId,
-        item.variantId,
-        item.quantity,
-      );
-
-      // C1-02: serial-tracked units travel with their serial numbers. Ship
-      // picks the needed in-stock serials at the source (oldest first — the
-      // same deterministic order the sale path consumes them), marks them
-      // 'in_transit' and records them on the transfer item so receiving can
-      // re-point them. Without this the serials stayed 'in_stock' at the
-      // SOURCE while the destination counted units whose serials were
-      // elsewhere.
-      let shippedSerialNumbers: string[] | undefined;
-      const [variantRow] = await tx
-        .select({ trackingType: products.trackingType })
+      const [variant] = await tx.select({ trackingType: products.trackingType })
         .from(productVariants)
-        .innerJoin(products, eq(products.id, productVariants.productId))
-        .where(eq(productVariants.id, item.variantId));
-      if (variantRow?.trackingType === "serial") {
-        const toShip = await tx
-          .select({ id: serialNumbers.id, serialNumber: serialNumbers.serialNumber })
-          .from(serialNumbers)
-          .where(
-            and(
-              eq(serialNumbers.variantId, item.variantId),
-              eq(serialNumbers.businessId, businessId),
-              eq(serialNumbers.locationId, transfer.fromLocationId),
-              eq(serialNumbers.status, "in_stock"),
-            ),
-          )
-          .orderBy(asc(serialNumbers.id))
-          .for("update")
-          .limit(item.quantity);
-        if (toShip.length < item.quantity) {
-          throw new ConflictError(
-            `Variant ${item.variantId} has ${toShip.length} in-stock serial(s) at the source but the transfer ships ${item.quantity} — reconcile the serial ledger before shipping.`,
-          );
-        }
-        await tx
-          .update(serialNumbers)
-          .set({ status: "in_transit" })
-          .where(
-            inArray(
-              serialNumbers.id,
-              toShip.map((serial) => serial.id),
-            ),
-          );
-        shippedSerialNumbers = toShip.map((serial) => serial.serialNumber);
-      }
-
-      await tx
-        .update(stockTransferItems)
-        .set({
-          quantityShipped: item.quantity,
-          unitCost: consumed.quantity > 0
-            ? roundMoney(consumed.totalCost / consumed.quantity)
-            : 0,
-          ...(shippedSerialNumbers !== undefined
-            ? { serialNumbers: shippedSerialNumbers }
-            : {}),
-        })
-        .where(eq(stockTransferItems.id, item.id));
+        .innerJoin(products, and(eq(products.id, productVariants.productId), eq(products.businessId, businessId)))
+        .where(and(eq(productVariants.id, item.variantId), eq(productVariants.businessId, businessId)));
+      const consumed = await consumeStockFifoAtLocation(
+        tx, businessId, transfer.fromLocationId, item.variantId, item.quantity,
+        variant?.trackingType === "serial", timezone, today,
+      );
+      await tx.update(stockTransferItems).set({
+        quantityShipped: item.quantity,
+        unitCost: roundMoney(consumed.totalCost / item.quantity),
+        shippedLots: consumed.lots,
+        ...(variant?.trackingType === "serial" ? { serialNumbers: consumed.lots.flatMap((lot) => lot.serials) } : {}),
+      }).where(eq(stockTransferItems.id, item.id));
 
       await tx.insert(inventoryMovements).values({
         businessId,
@@ -491,105 +446,80 @@ export async function shipTransfer(
   });
 }
 
-interface ConsumedStock {
-  quantity: number;
-  totalCost: number;
-}
-
-/** FIFO batch consumption at a specific location — mirrors the sale path. */
 async function consumeStockFifoAtLocation(
-  tx: Tx,
-  businessId: number,
-  locationId: number,
-  variantId: number,
-  quantity: number,
-): Promise<ConsumedStock> {
-  const [stock] = await tx
-    .select({ id: inventoryStock.id, quantity: inventoryStock.quantity })
+  tx: Tx, businessId: number, locationId: number, variantId: number, quantity: number,
+  serialTracked: boolean, timezone: string, today: string,
+) {
+  const [stock] = await tx.select({ id: inventoryStock.id, quantity: inventoryStock.quantity })
     .from(inventoryStock)
-    .where(
-      and(
-        eq(inventoryStock.variantId, variantId),
-        eq(inventoryStock.businessId, businessId),
-        eq(inventoryStock.locationId, locationId),
-      ),
-    )
+    .where(and(eq(inventoryStock.variantId, variantId), eq(inventoryStock.businessId, businessId),
+      eq(inventoryStock.locationId, locationId)))
     .for("update");
-
-  const available = Number(stock?.quantity ?? 0);
+  const held = stock ? await tx.execute<{ quantity: number }>(sql`
+    SELECT (COALESCE(SUM(quantity), 0) + pos_card_held_quantity(${stock.id}))::float8 AS quantity
+    FROM inventory_reservations
+    WHERE stock_id = ${stock.id} AND business_id = ${businessId}
+      AND variant_id = ${variantId} AND location_id = ${locationId} AND quantity > 0
+      AND status = 'active' AND expires_at > clock_timestamp()
+  `) : null;
+  const available = Math.max(0, Number(stock?.quantity ?? 0) - (held?.rows[0]?.quantity ?? 0));
   if (!stock || available < quantity) {
     throw new BadRequestError(
-      `Insufficient stock at the source location for variant ${variantId}. Available: ${available}, requested: ${quantity}`,
+      `Insufficient unreserved stock at the source for variant ${variantId}. Available: ${available}, requested: ${quantity}`,
     );
   }
-
-  // Explicit columns: keeps ordering stable regardless of new batch columns
-  // added to the schema. P3 Phase 2 (D8/F.3): FEFO ordering + expired-
-  // exclusion — transfer truth matches sale truth (shipping expired stock
-  // to another location must not be a way to launder it into sellable
-  // stock there; expired write-offs go through stock-count adjustments).
-  // DB-side boundary — see consumeStockFifo's timezone note.
-  const batches = await tx
-    .select({
-      id: inventoryBatches.id,
-      businessId: inventoryBatches.businessId,
-      variantId: inventoryBatches.variantId,
-      locationId: inventoryBatches.locationId,
-      purchaseItemId: inventoryBatches.purchaseItemId,
-      batchNumber: inventoryBatches.batchNumber,
-      purchasePrice: inventoryBatches.purchasePrice,
-      landedCostPerUnit: inventoryBatches.landedCostPerUnit,
-      quantityReceived: inventoryBatches.quantityReceived,
-      quantityRemaining: inventoryBatches.quantityRemaining,
-      manufacturedDate: inventoryBatches.manufacturedDate,
-      expiryDate: inventoryBatches.expiryDate,
-    })
-    .from(inventoryBatches)
-    .where(
-      and(
-        eq(inventoryBatches.variantId, variantId),
-        eq(inventoryBatches.businessId, businessId),
-        eq(inventoryBatches.locationId, locationId),
-        gt(inventoryBatches.quantityRemaining, 0),
-        or(
-          isNull(inventoryBatches.expiryDate),
-          sql`inventory_batches.expiry_date >= CURRENT_DATE`,
-        ),
-      ),
-    )
-    .orderBy(
-      sql`inventory_batches.expiry_date ASC NULLS LAST`,
-      asc(inventoryBatches.id),
-    )
+  const batches = await tx.select().from(inventoryBatches)
+    .where(and(eq(inventoryBatches.variantId, variantId), eq(inventoryBatches.businessId, businessId),
+      eq(inventoryBatches.locationId, locationId), gt(inventoryBatches.quantityRemaining, 0),
+      sql`${inventoryBatches.quantityRemaining} < 'Infinity'::float8`,
+      or(isNull(inventoryBatches.expiryDate), sql`inventory_batches.expiry_date >= GREATEST(CURRENT_DATE, ${today}::date)`)))
+    .orderBy(sql`inventory_batches.expiry_date ASC NULLS LAST`, asc(inventoryBatches.id))
     .for("update");
-
+  const sellable = batches.reduce((sum, batch) => sum + batch.quantityRemaining, 0);
+  if (sellable - (held?.rows[0]?.quantity ?? 0) + 1e-8 < quantity) {
+    throw new BadRequestError(`Insufficient sellable unreserved batches for variant ${variantId} at the source.`);
+  }
+  const evidence = new Map((await readInsightLots(businessId, [locationId], timezone, tx, variantId))
+    .map((lot) => [lot.id, lot]));
+  const lots: ShippedTransferLot[] = [];
   let remaining = quantity;
   let totalCost = 0;
   for (const batch of batches) {
-    if (remaining === 0) break;
-    const take = Math.min(batch.quantityRemaining, remaining);
-    await tx
-      .update(inventoryBatches)
-      .set({ quantityRemaining: batch.quantityRemaining - take })
-      .where(and(eq(inventoryBatches.id, batch.id), eq(inventoryBatches.businessId, businessId)));
-    // Effective cost carries landed additions across locations (zero-diff
-    // while no landed cost has been allocated).
-    totalCost += take * Number(batch.landedCostPerUnit ?? batch.purchasePrice);
+    if (remaining <= 1e-8) break;
+    let take = Math.min(batch.quantityRemaining, remaining);
+    let serials: string[] = [];
+    if (serialTracked) {
+      if (take < 1) continue;
+      const picked = await tx.select({ id: serialNumbers.id, number: serialNumbers.serialNumber })
+        .from(serialNumbers)
+        .where(and(eq(serialNumbers.businessId, businessId), eq(serialNumbers.variantId, variantId),
+          eq(serialNumbers.locationId, locationId), eq(serialNumbers.batchId, batch.id), eq(serialNumbers.status, "in_stock")))
+        .orderBy(asc(serialNumbers.id)).limit(Math.floor(take)).for("update");
+      take = picked.length;
+      if (!take) continue;
+      await tx.update(serialNumbers).set({ status: "in_transit" })
+        .where(inArray(serialNumbers.id, picked.map((serial) => serial.id)));
+      serials = picked.map((serial) => serial.number);
+    }
+    await tx.update(inventoryBatches).set({ quantityRemaining: batch.quantityRemaining - take })
+      .where(eq(inventoryBatches.id, batch.id));
+    const original = evidence.get(batch.id);
+    lots.push({
+      sourceBatchId: batch.id, quantity: take, purchasePrice: batch.purchasePrice,
+      additionalCostPerUnit: batch.additionalCostPerUnit, acquiredOn: original?.receivedDate ?? null,
+      manufacturedOn: batch.manufacturedDate?.toISOString().slice(0, 10) ?? null,
+      expiresOn: batch.expiryDate?.toISOString().slice(0, 10) ?? null,
+      expiryKnown: original?.expiryKnown ?? false, serials,
+    });
+    totalCost += take * batch.landedCostPerUnit;
     remaining -= take;
   }
-  if (remaining > 0) {
-    // Stock row had the quantity but batches did not — inconsistent state.
-    throw new BadRequestError(
-      `Batch records are short for variant ${variantId} at the source location. Refuse to ship.`,
-    );
+  if (remaining > 1e-8) {
+    throw new ConflictError(`Sellable batches or their serials are short for variant ${variantId} at the source.`);
   }
-
-  await tx
-    .update(inventoryStock)
-    .set({ quantity: sql`${inventoryStock.quantity} - ${quantity}` })
+  await tx.update(inventoryStock).set({ quantity: sql`${inventoryStock.quantity} - ${quantity}` })
     .where(eq(inventoryStock.id, stock.id));
-
-  return { quantity, totalCost: roundMoney(totalCost) };
+  return { totalCost, lots };
 }
 
 /**
@@ -597,7 +527,7 @@ async function consumeStockFifoAtLocation(
  * location. Per-item quantities default to "receive everything remaining";
  * receiving less records the shortfall as shrinkage (nothing auto-restocks
  * the source — that is a deliberate human decision via a new transfer).
- * Destination batches carry the shipped unit cost for correct valuation.
+ * Each destination lot retains the source lot's dates and valuation.
  */
 export async function receiveTransfer(
   businessId: number,
@@ -681,75 +611,51 @@ export async function receiveTransfer(
           },
         });
 
-      const [batch] = await tx
-        .insert(inventoryBatches)
-        .values({
+      const legacySerials = item.serialNumbers ?? [];
+      const legacySlice = legacySerials.slice(item.quantityReceived, item.quantityReceived + receiveNow);
+      if (!item.shippedLots && legacySerials.length && legacySlice.length !== receiveNow) {
+        throw new ConflictError(`The shipped serials do not cover the receipt for item ${item.id}.`);
+      }
+      const receivedLots = item.shippedLots
+        ? sliceTransferLots(item.shippedLots, item.quantityReceived, receiveNow)
+        : [{
+            sourceBatchId: null, purchasePrice: Number(item.unitCost), additionalCostPerUnit: null,
+            acquiredOn: null, manufacturedOn: null, expiresOn: null, expiryKnown: false,
+            quantity: receiveNow, serials: legacySlice,
+          }];
+      for (const [index, lot] of receivedLots.entries()) {
+        const [batch] = await tx.insert(inventoryBatches).values({
           businessId,
           locationId: transfer.toLocationId,
           variantId: item.variantId,
-          purchaseItemId: null,
-          batchNumber: `TRF-${transfer.transferNumber}-${item.id}-${Date.now()}`,
-          purchasePrice: roundMoney(Number(item.unitCost)),
-          quantityReceived: receiveNow,
-          quantityRemaining: receiveNow,
-        })
-        .returning({ id: inventoryBatches.id });
-
-      // C1-02: re-point the received serials to the destination — location,
-      // batch and status ('in_transit' → 'in_stock'). The shipped serials
-      // are recorded on the item in FIFO ship order; a partial receive
-      // takes the next unreceived slice of that list.
-      const shippedSerials = item.serialNumbers ?? [];
-      if (shippedSerials.length > 0 && receiveNow > 0) {
-        const start = item.quantityReceived;
-        const slice = shippedSerials.slice(start, start + receiveNow);
-        if (slice.length < receiveNow) {
-          throw new ConflictError(
-            `Transfer item ${item.id} recorded ${shippedSerials.length} serial(s) but ${item.quantityReceived + receiveNow} have been received — the serial ledger is short.`,
-          );
+          batchNumber: `${transfer.transferNumber}-${item.id}-${item.quantityReceived}-${index}`,
+          purchasePrice: lot.purchasePrice,
+          additionalCostPerUnit: lot.additionalCostPerUnit,
+          quantityReceived: lot.quantity,
+          quantityRemaining: lot.quantity,
+          sourceBatchId: lot.sourceBatchId,
+          originalAcquiredOn: lot.acquiredOn,
+          manufacturedDate: lot.manufacturedOn ? new Date(lot.manufacturedOn + "T00:00:00Z") : null,
+          expiryDate: lot.expiresOn ? new Date(lot.expiresOn + "T00:00:00Z") : null,
+          transferExpiryKnown: lot.expiryKnown,
+        }).returning({ id: inventoryBatches.id });
+        if (!batch) throw new ConflictError("Unable to record the received transfer lot.");
+        if (lot.serials.length) {
+          const moved = await tx.update(serialNumbers).set({
+            status: "in_stock", locationId: transfer.toLocationId, batchId: batch.id,
+          }).where(and(eq(serialNumbers.variantId, item.variantId), eq(serialNumbers.businessId, businessId),
+            eq(serialNumbers.locationId, transfer.fromLocationId), eq(serialNumbers.status, "in_transit"),
+            lot.sourceBatchId ? eq(serialNumbers.batchId, lot.sourceBatchId) : undefined,
+            inArray(serialNumbers.serialNumber, lot.serials))).returning({ id: serialNumbers.id });
+          if (moved.length !== lot.serials.length) {
+            throw new ConflictError(`Some serials for transfer item ${item.id} are missing from the source shipment.`);
+          }
         }
-        const movingSerials = await tx
-          .select({ id: serialNumbers.id })
-          .from(serialNumbers)
-          .where(
-            and(
-              eq(serialNumbers.variantId, item.variantId),
-              eq(serialNumbers.businessId, businessId),
-              eq(serialNumbers.status, "in_transit"),
-              inArray(serialNumbers.serialNumber, slice),
-            ),
-          )
-          .for("update");
-        if (movingSerials.length !== slice.length) {
-          throw new ConflictError(
-            `Some serials for transfer item ${item.id} are not in transit — reconcile the serial ledger before receiving.`,
-          );
-        }
-        await tx
-          .update(serialNumbers)
-          .set({
-            status: "in_stock",
-            locationId: transfer.toLocationId,
-            batchId: batch?.id ?? null,
-          })
-          .where(
-            inArray(
-              serialNumbers.id,
-              movingSerials.map((serial) => serial.id),
-            ),
-          );
+        await tx.insert(inventoryMovements).values({
+          businessId, variantId: item.variantId, locationId: transfer.toLocationId, batchId: batch.id,
+          movementType: "transfer_in", quantity: lot.quantity, referenceType: "stock_transfer", referenceId: transfer.id,
+        });
       }
-
-      await tx.insert(inventoryMovements).values({
-        businessId,
-        variantId: item.variantId,
-        locationId: transfer.toLocationId,
-        batchId: batch?.id ?? null,
-        movementType: "transfer_in",
-        quantity: receiveNow,
-        referenceType: "stock_transfer",
-        referenceId: transfer.id,
-      });
 
       await tx
         .update(stockTransferItems)

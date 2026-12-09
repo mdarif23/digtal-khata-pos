@@ -1,5 +1,6 @@
 import {
   doublePrecision,
+  boolean,
   foreignKey,
   index,
   pgTable,
@@ -71,6 +72,9 @@ export const inventoryBatches = pgTable(
 
     manufacturedDate: date("manufactured_date", { mode: "date" }),
     expiryDate: date("expiry_date", { mode: "date" }),
+    sourceBatchId: integer("source_batch_id"),
+    originalAcquiredOn: date("original_acquired_on", { mode: "string" }),
+    transferExpiryKnown: boolean("transfer_expiry_known"),
   },
   (table) => [
     index("inventory_batches_business_id_idx").on(table.businessId),
@@ -80,8 +84,15 @@ export const inventoryBatches = pgTable(
       table.variantId,
       table.locationId,
     ),
+    index("inventory_batches_health_live_scope_idx").on(table.businessId, table.locationId, table.variantId, table.expiryDate, table.id)
+      .where(sql`${table.quantityRemaining} > 0 AND ${table.quantityRemaining} < 'Infinity'::float8`),
     index("inventory_batches_purchase_item_idx").on(table.purchaseItemId),
     unique("inventory_batches_id_business_uq").on(table.id, table.businessId),
+    foreignKey({
+      columns: [table.sourceBatchId, table.businessId],
+      foreignColumns: [table.id, table.businessId],
+      name: "inventory_batches_source_batch_business_fk",
+    }),
     foreignKey({
       columns: [table.variantId, table.businessId],
       foreignColumns: [productVariants.id, productVariants.businessId],

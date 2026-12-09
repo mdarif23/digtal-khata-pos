@@ -1,3 +1,5 @@
+import { assertPurchaseLocationUnchanged } from "./purchaseLocationAccess.js";
+import { recordPurchaseOverstock } from "../inventoryHealth/inventoryHealth.monitor.js";
 import { db } from "../../db/schema/index.js";
 import { captureSupplierWarrantyOnReceive } from "../warranty/supplierWarranty.service.js";
 import {
@@ -89,8 +91,14 @@ import {
 export async function createPurchase(
   businessId: number,
   data: CreatePurchaseInput,
+  planningLocationId?: number,
 ) {
-  return db.transaction(async (tx) => createPurchaseInTx(tx, businessId, data));
+  const purchase = await db.transaction(async (tx) => createPurchaseInTx(tx, businessId, data));
+  if (planningLocationId !== undefined) {
+    await recordPurchaseOverstock(businessId, planningLocationId, purchase.id, data.items)
+      .catch(() => console.error("Inventory Health could not check the saved purchase order.", { purchaseId: purchase.id }));
+  }
+  return purchase;
 }
 
 /**
@@ -477,7 +485,7 @@ export async function getPurchasesItems(
  * order's items with variant display. Stock is shown at the purchase's
  * receiving location when one is recorded.
  */
-export async function getPurchaseDetail(businessId: number, purchaseId: number) {
+export async function getPurchaseDetail(businessId: number, purchaseId: number, checkedLocation?: number | null) {
   const [purchase] = await purchasesWithLandedCostQuery()
     .where(
       and(eq(purchases.id, purchaseId), eq(purchases.businessId, businessId)),
@@ -487,6 +495,8 @@ export async function getPurchaseDetail(businessId: number, purchaseId: number) 
   if (!purchase) {
     throw new NotFoundError("Purchase order not found.");
   }
+
+  assertPurchaseLocationUnchanged(purchase.locationId, checkedLocation);
 
   const itemRows = await db
     .select({

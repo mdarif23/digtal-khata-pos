@@ -5,6 +5,7 @@ import {
   FileParseError,
   generateTemplate,
   parseCsvUpload,
+  parseXlsxUpload,
 } from "./fileParser.service.js";
 import {
   autoMapHeaders,
@@ -60,11 +61,14 @@ describe("CSV parser (Phase D)", () => {
     );
   });
 
-  it("generates CSV + XLSX templates", async () => {
+  it("generates CSV and XLSX templates and imports the Products worksheet", async () => {
     const csv = await generateTemplate("csv");
     assert.ok(csv.bytes.toString("utf8").includes("product_name"));
     const xlsx = await generateTemplate("xlsx");
-    assert.ok(xlsx.bytes.length > 0);
+    const sheet = await parseXlsxUpload(xlsx.bytes, "Products", 1);
+    assert.equal(sheet.rows[0]?.product_name, "Football");
+    assert.equal(sheet.rows[0]?.barcode, "8801234567890");
+    assert.equal(sheet.rows[3]?.package_factor, "12");
   });
 });
 

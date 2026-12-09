@@ -239,7 +239,7 @@ export async function convertSuggestionsToPurchase(
     discountBasis: "fixed",
     tax: 0,
     shippingCost: 0,
-  });
+  }, locationId);
 
   await db.transaction(async (tx) => {
     await recordAuditInTx(tx, {

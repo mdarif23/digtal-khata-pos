@@ -1,11 +1,11 @@
-import ExcelJS from "exceljs";
+import ExcelJS from "exceljs-community";
 
 /**
  * File parsing for product import (Phase D).
  *
  * CSV: in-house RFC 4180 parser — BOM-tolerant, UTF-8/Bengali safe, quoted
  * fields, CRLF/LF, embedded newlines. No extra dependency.
- * XLSX: exceljs. Worksheet selection + header-row selection + duplicate
+ * XLSX: exceljs-community. Worksheet selection + header-row selection + duplicate
  * header detection. ORIGINAL spreadsheet row numbers are preserved
  * everywhere (they drive row-level error reporting).
  *

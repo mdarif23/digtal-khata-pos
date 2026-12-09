@@ -1,4 +1,6 @@
 import type { Request, Response } from "express";
+import { callerHasPermission } from "../../middleware/permissions.js";
+import { listAccessibleLocationIds } from "../locations/locations.service.js";
 import { z } from "zod";
 import * as notificationsService from "../../services/notifications.js";
 import { getBusinessId } from "../../middleware/business.js";
@@ -10,11 +12,20 @@ const prefSchema = z.object({
   muted: z.boolean(),
 });
 
+async function inventoryAccess(req: Request): Promise<notificationsService.InventoryNotificationAccess | undefined> {
+  if (!callerHasPermission(req, "reports.inventory.view")) return undefined;
+  return {
+    locations: await listAccessibleLocationIds(getBusinessId(req), req.user!.id, callerHasPermission(req, "*")),
+    cost: callerHasPermission(req, "products.view_cost"), transfer: callerHasPermission(req, "inventory.transfer"),
+    purchase: callerHasPermission(req, "purchases.view"),
+  };
+}
+
 export async function list(req: Request, res: Response) {
   try {
     const rows = await notificationsService.listNotifications(
       getBusinessId(req),
-      req.user!.id,
+      req.user!.id, 50, await inventoryAccess(req),
     );
     return res.status(200).json({ success: true, data: rows });
   } catch (err) {
@@ -26,7 +37,7 @@ export async function unread(req: Request, res: Response) {
   try {
     const count = await notificationsService.unreadCount(
       getBusinessId(req),
-      req.user!.id,
+      req.user!.id, await inventoryAccess(req),
     );
     return res.status(200).json({ success: true, data: { count } });
   } catch (err) {
@@ -45,7 +56,7 @@ export async function markRead(req: Request, res: Response) {
     await notificationsService.assertNotificationsVisible(
       getBusinessId(req),
       req.user!.id,
-      parsed.data.ids,
+      parsed.data.ids, await inventoryAccess(req),
     );
     await notificationsService.markRead(
       getBusinessId(req),
@@ -60,7 +71,7 @@ export async function markRead(req: Request, res: Response) {
 
 export async function markAllRead(req: Request, res: Response) {
   try {
-    await notificationsService.markAllRead(getBusinessId(req), req.user!.id);
+    await notificationsService.markAllRead(getBusinessId(req), req.user!.id, await inventoryAccess(req));
     return res.status(200).json({ success: true });
   } catch (err) {
     return sendSafeError(res, err, "Unable to mark notifications read.");

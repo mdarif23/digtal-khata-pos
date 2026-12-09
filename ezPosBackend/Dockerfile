@@ -14,8 +14,8 @@ ENV NODE_ENV=production
 COPY package.json package-lock.json* ./
 RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
-# Migration SQL must ship with the image for `npm run db:migrate` on deploy.
+COPY scripts/migrate.mjs ./scripts/migrate.mjs
 COPY drizzle ./drizzle
 EXPOSE 3000
 USER node
-CMD ["node", "dist/server.js"]
+CMD ["node", "dist/src/server.js"]

@@ -79,7 +79,7 @@ export async function generateContactTemplate(
 ): Promise<ContactTemplate> {
   const columns = CONTACT_TEMPLATE_COLUMNS[entity];
   if (format === "xlsx") {
-    const ExcelJS = (await import("exceljs")).default;
+    const ExcelJS = (await import("exceljs-community")).default;
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet(entity);
     sheet.addRow(columns);

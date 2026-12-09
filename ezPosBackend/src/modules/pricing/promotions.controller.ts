@@ -1,4 +1,7 @@
 import type { Request, Response } from "express";
+import { listAccessibleLocationIds } from "../locations/locations.service.js";
+import { WILDCARD_PERMISSION } from "../../rbac/permissions.js";
+import { ForbiddenError } from "../../utils/handleError.js";
 import { getBusinessId } from "../../middleware/business.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import * as promotionsService from "./promotions.service.js";
@@ -16,6 +19,16 @@ function parseId(raw: string | string[] | undefined): number | null {
   if (Array.isArray(raw)) return null;
   const id = Number(raw);
   return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+async function requirePromotionLocations(req: Request, ...locationIds: (number | null | undefined)[]) {
+  const scoped = locationIds.filter((id) => id != null);
+  if (!scoped.length) return;
+  const accessible = await listAccessibleLocationIds(getBusinessId(req), req.user!.id,
+    req.membership!.permissions.includes(WILDCARD_PERMISSION));
+  if (scoped.some((id) => !accessible.includes(id))) {
+    throw new ForbiddenError("You do not have access to this promotion location.");
+  }
 }
 
 export async function listPromotions(req: Request, res: Response) {
@@ -71,6 +84,7 @@ export async function createPromotion(req: Request, res: Response) {
         errors: parsed.error.flatten(),
       });
     }
+    await requirePromotionLocations(req, parsed.data.locationId);
     const promotion = await promotionsService.createPromotion(
       getBusinessId(req),
       req.user!.id,
@@ -96,11 +110,14 @@ export async function updatePromotion(req: Request, res: Response) {
         errors: parsed.error.flatten(),
       });
     }
+    const existing = await promotionsService.getPromotion(getBusinessId(req), id);
+    await requirePromotionLocations(req, existing.locationId, parsed.data.locationId);
     const promotion = await promotionsService.updatePromotion(
       getBusinessId(req),
       req.user!.id,
       id,
       parsed.data,
+      existing.locationId,
     );
     return res.status(200).json({ success: true, data: promotion });
   } catch (err) {
@@ -114,7 +131,9 @@ export async function deletePromotion(req: Request, res: Response) {
     if (id == null) {
       return res.status(400).json({ success: false, message: "Invalid ID." });
     }
-    const deleted = await promotionsService.deletePromotion(getBusinessId(req), id);
+    const existing = await promotionsService.getPromotion(getBusinessId(req), id);
+    await requirePromotionLocations(req, existing.locationId);
+    const deleted = await promotionsService.deletePromotion(getBusinessId(req), id, existing.locationId);
     return res.status(200).json({ success: true, data: deleted });
   } catch (err) {
     return sendSafeError(res, err, "Unable to delete the promotion.");

@@ -20,6 +20,8 @@ test("POS boots the session and adds a seeded product to the cart", async ({
   const card = page.getByText(name).first();
   await expect(card).toBeVisible({ timeout: 20_000 });
 
+  const terminalSetup = page.getByRole("dialog", { name: "Set up this PC as your sales terminal?" });
+  await terminalSetup.getByRole("button", { name: "Not now" }).click();
   await card.click();
   await expect(page.getByText(/added to cart/i)).toBeVisible();
 });

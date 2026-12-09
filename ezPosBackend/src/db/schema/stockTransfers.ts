@@ -27,6 +27,18 @@ export const stockTransferStatusEnum = pgEnum("stock_transfer_status", [
   "cancelled",
 ]);
 
+export interface ShippedTransferLot {
+  sourceBatchId: number;
+  quantity: number;
+  purchasePrice: number;
+  additionalCostPerUnit: number | null;
+  acquiredOn: string | null;
+  manufacturedOn: string | null;
+  expiresOn: string | null;
+  expiryKnown: boolean;
+  serials: string[];
+}
+
 /**
  * Inter-location stock transfer. Shipping deducts stock (and consumes FIFO
  * batches) at the source location; the destination stock is increased ONLY
@@ -97,13 +109,13 @@ export const stockTransferItems = pgTable(
     quantity: integer("quantity").notNull(),
     quantityShipped: integer("quantity_shipped").default(0).notNull(),
     quantityReceived: integer("quantity_received").default(0).notNull(),
-    /** Weighted cost per unit computed at ship time — the destination
-     *  batch's cost basis (valuation continuity across locations). */
+    /** Weighted unit cost for display and receipts of legacy shipments. */
     unitCost: numeric("unit_cost", { precision: 10, scale: 2, mode: "number" })
       .notNull()
       .default(0),
     /** Phase 4: serial numbers shipped for serial-tracked variants. */
     serialNumbers: jsonb("serial_numbers").$type<string[]>(),
+    shippedLots: jsonb("shipped_lots").$type<ShippedTransferLot[]>(),
   },
   (table) => [
     index("stock_transfer_items_transfer_idx").on(table.transferId),

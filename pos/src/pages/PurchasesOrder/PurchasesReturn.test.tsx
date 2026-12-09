@@ -161,6 +161,7 @@ const twoLineDetail = {
 function renderPage(
   detail = purchaseDetail,
   returnSerials?: { data: { data: unknown } },
+  search = "",
 ) {
   mockedGet.mockImplementation((url: string) => {
     if (String(url).endsWith("/purchases/33")) {
@@ -176,7 +177,7 @@ function renderPage(
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={["/purchase-return/33"]}>
+      <MemoryRouter initialEntries={[`/purchase-return/33${search}`]}>
         <Routes>
           <Route path="/purchase-return/:id" element={<PurchaseViewItems />} />
         </Routes>
@@ -200,6 +201,17 @@ describe("PurchaseViewItems (return page, Phase 2 preview)", () => {
       }
       return Promise.reject(new Error(`unexpected POST ${url}`));
     });
+  });
+
+  it("applies a suggested supplier-return quantity only when explicitly chosen", async () => {
+    renderPage(twoLineDetail, undefined, "?focusItem=22&suggestedQuantity=2");
+    const useSuggestion = await screen.findByRole("button", { name: "Use suggested quantity" });
+    expect(mockedPost).not.toHaveBeenCalled();
+    await userEvent.setup().click(useSuggestion);
+    await waitFor(() => expect(mockedPost).toHaveBeenCalledWith(
+      "/purchases/33/return-preview", { changedItems: [{ purchaseItemId: 22, quantity: 2 }] },
+    ));
+    expect(mockedPost.mock.calls.every(([url]) => String(url).endsWith("/return-preview"))).toBe(true);
   });
 
   it("preselects serials from the quantity and syncs checkbox changes (Phase 5)", async () => {

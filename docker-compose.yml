@@ -40,6 +40,7 @@ services:
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
       JOBS_ENABLED: ${JOBS_ENABLED:-true}
+      JOBS_INTERVAL_MINUTES: ${JOBS_INTERVAL_MINUTES:-60}
       # Hosted storefront platform
       STOREFRONT_BASE_DOMAIN: ${STOREFRONT_BASE_DOMAIN:-ezpos.store}
       STOREFRONT_RENDERER_TOKEN: ${STOREFRONT_RENDERER_TOKEN:?set STOREFRONT_RENDERER_TOKEN in .env}
@@ -55,7 +56,9 @@ services:
   # S3-compatible object storage for storefront media. Swappable for
   # Cloudflare R2 / AWS S3 later by pointing S3_* env vars at the provider.
   minio:
-    image: minio/minio:latest
+    build:
+      context: ./minio
+      target: server
     restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:
@@ -70,15 +73,16 @@ services:
 
   # One-shot bucket bootstrap (creates the media bucket if missing).
   minio-init:
-    image: minio/mc:latest
+    build:
+      context: ./minio
+      target: client
     depends_on:
       - minio
     entrypoint: >
-      /bin/sh -c "
+      /bin/sh -ec "
       until (mc alias set local http://minio:9000 $$MINIO_ROOT_USER $$MINIO_ROOT_PASSWORD) do sleep 2; done;
       mc mb --ignore-existing local/$${S3_BUCKET:-ezpos-media};
-      mc anonymous set download local/$${S3_BUCKET:-ezpos-media} || true;
-      exit 0"
+      mc anonymous set download local/$${S3_BUCKET:-ezpos-media}"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-ezpos}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
@@ -137,6 +141,8 @@ services:
         NEXT_PUBLIC_SITE_URL: ${SITE_ORIGIN:-https://ezpos.com}
         API_BASE_URL: http://backend:3000
     restart: unless-stopped
+    environment:
+      API_BASE_URL: http://backend:3000
     depends_on:
       - backend
 

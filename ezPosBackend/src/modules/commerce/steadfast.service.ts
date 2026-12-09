@@ -55,6 +55,14 @@ function lockShipment(tx: Tx, businessId: number, saleId: number) {
   return tx.select().from(saleShipments).where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.saleId, saleId))).for("update");
 }
 
+async function lockShipmentForTimeline(tx: Tx, businessId: number, saleId: number) {
+  // Timeline inserts need a share lock on the sale. Take it before the
+  // shipment lock, matching the order used for fulfillment and booking.
+  await tx.select({ id: sales.id }).from(sales)
+    .where(and(eq(sales.businessId, businessId), eq(sales.id, saleId))).for("key share");
+  return lockShipment(tx, businessId, saleId);
+}
+
 function recipientFor(sale: Awaited<ReturnType<typeof getEditableSaleInTx>>) {
   const recipient_name = sale.shippingName?.trim() ?? "";
   const recipient_phone = (sale.shippingPhone ?? "").replace(/[\s()-]/g, "").replace(/^(?:\+?88)(?=01)/, "");
@@ -101,7 +109,7 @@ export async function bookSteadfastOrder(businessId: number, orderId: number, ac
 
   const result = await bookSteadfast(claim.credentials, claim.booking).catch(() => ({ kind: "review" } as const));
   const shipment = await db.transaction(async (tx) => {
-    const [current] = await lockShipment(tx, businessId, orderId);
+    const [current] = await lockShipmentForTimeline(tx, businessId, orderId);
     if (!current || current.id !== claim.shipmentId) throw new ConflictError("The local courier booking has changed.");
     if (current.courierBookingState === "booked") {
       // The callback may have confirmed the booking ahead of the API response.
@@ -160,7 +168,7 @@ export async function refreshSteadfastOrder(businessId: number, orderId: number,
     ? await checkSteadfastReturn(claim.credentials, claim.shipment.courierConsignmentId).catch(() => null)
     : null);
   const updated = await db.transaction(async (tx) => {
-    const [current] = await lockShipment(tx, businessId, orderId);
+    const [current] = await lockShipmentForTimeline(tx, businessId, orderId);
     if (!current || current.courierInvoice !== claim.invoice) throw new NotFoundError("Steadfast shipment not found.");
     if (current.courierCheckedAt && current.courierCheckedAt >= claim.requestedAt) return current;
     const recovered = current.courierBookingState !== "booked";

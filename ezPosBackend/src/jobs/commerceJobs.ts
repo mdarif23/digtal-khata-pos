@@ -157,8 +157,10 @@ async function sweepExpiringInventory(): Promise<number> {
     JOIN product_variants v ON v.id = b.variant_id
     JOIN products p ON p.id = v.product_id
     LEFT JOIN pos_settings ps ON ps.business_id = b.business_id
+    LEFT JOIN inventory_health_monitor_settings monitor ON monitor.business_id = b.business_id
     WHERE b.quantity_remaining > 0
       AND b.expiry_date IS NOT NULL
+      AND NOT COALESCE((monitor.settings->'enabled') ? 'upcoming_expiry',false)
       AND b.expiry_date >= CURRENT_DATE
       AND b.expiry_date <= (CURRENT_DATE + (COALESCE(ps.expiry_warning_days, 7) || ' days')::interval)
     LIMIT 100
@@ -190,8 +192,10 @@ async function sweepExpiringInventory(): Promise<number> {
     FROM inventory_batches b
     JOIN product_variants v ON v.id = b.variant_id
     JOIN products p ON p.id = v.product_id
+    LEFT JOIN inventory_health_monitor_settings monitor ON monitor.business_id = b.business_id
     WHERE b.quantity_remaining > 0
       AND b.expiry_date IS NOT NULL
+      AND NOT COALESCE((monitor.settings->'enabled') ? 'expired',false)
       AND b.expiry_date < CURRENT_DATE
     LIMIT 100
   `);

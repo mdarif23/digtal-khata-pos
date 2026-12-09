@@ -1,3 +1,4 @@
+import { runInventoryHealthSweeps } from "../modules/inventoryHealth/inventoryHealth.monitor.js";
 import { env } from "../config/env.js";
 import { runSubscriptionSweeps } from "./subscriptionJobs.js";
 import { runCommerceSweeps } from "./commerceJobs.js";
@@ -48,6 +49,7 @@ export function startScheduler(): void {
       runDueReminderSweep(),
       runCommsRetrySweep(),
       runDemandStaleSweep(),
+      runInventoryHealthSweeps(),
       runSteadfastRefundReminderSweep(),
     ])
       .then(([sub, commerce, integrations, deliveries, expenses, backups, warranty]) => {

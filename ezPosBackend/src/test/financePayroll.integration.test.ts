@@ -374,7 +374,7 @@ describe("payroll integration", { skip: !runIntegration }, () => {
 
     const afterHalf = await balances();
     assert.equal(
-      (afterHalf.get("2030") ?? 0) - (before.get("2030") ?? 0),
+      round2((afterHalf.get("2030") ?? 0) - (before.get("2030") ?? 0)),
       round2(net / 2),
     );
 
@@ -476,9 +476,10 @@ describe("payroll integration", { skip: !runIntegration }, () => {
 
   it("keeps assets = liabilities + equity after every scenario", async () => {
     const tb = await api(owner, "GET", "/api/finance/trial-balance");
+    // Compare the ledger at its stored precision, using integer cents.
     const byType = new Map(
       (tb.body.sections as { type: string; totalDebit: string; totalCredit: string }[]).map(
-        (s) => [s.type, { debit: Number(s.totalDebit), credit: Number(s.totalCredit) }],
+        (s) => [s.type, { debit: Math.round(Number(s.totalDebit) * 100), credit: Math.round(Number(s.totalCredit) * 100) }],
       ),
     );
     const zero = { debit: 0, credit: 0 };

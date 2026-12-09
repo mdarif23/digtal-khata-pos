@@ -178,6 +178,7 @@ export interface CampaignInput {
 }
 
 export interface Promotion {
+  locationId?: number | null;
   id: number;
   name: string;
   categoryId: number | null;
@@ -216,6 +217,7 @@ export interface Promotion {
 }
 
 export interface PromotionInput {
+  locationId?: number | null;
   name: string;
   categoryId?: number | null;
   productId?: number | null;

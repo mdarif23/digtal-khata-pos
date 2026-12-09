@@ -245,7 +245,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const row = (ref: string, order: typeof first, gross: number, fee: number) =>
       `${ref},${order.consignmentId},${order.invoice},${gross},${fee},BDT`;
     const statement = [statementHeader, row("SFC-001", first, 100, 12), row("SFC-001", second, 100, 18)].join("\n");
-    const { default: ExcelJS } = await import("exceljs");
+    const { default: ExcelJS } = await import("exceljs-community");
     const workbook = new ExcelJS.Workbook();
     workbook.addWorksheet("Summary").addRow(["Merchant payout report"]);
     const detailSheet = workbook.addWorksheet("Consignments");

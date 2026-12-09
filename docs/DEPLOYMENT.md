@@ -18,8 +18,6 @@ Target: a single Linux host running Docker Compose with the domain split
    docker compose build
    docker compose up -d postgres
    docker compose run --rm backend npm run db:migrate
-   # seed the trial plan + optional example catalog
-   docker compose run --rm backend sh -c "apt-get update >/dev/null && npm run db:migrate"
    docker compose up -d
    ```
    Seeds (run once, order matters):
@@ -48,6 +46,52 @@ docker compose up -d                                 # rolling recreate
 Never edit the production schema by hand — every change goes through a
 Drizzle migration (`npx drizzle-kit generate`, review the SQL, commit).
 
+For the Inventory Health release, take a verified backup and apply migrations
+`0131`–`0135` before replacing the running backend. The programmatic migrator
+uses the runtime dependencies shipped in the image. Confirm `/healthz` and the
+Inventory Health staging checks before approving production rollout.
+See the [Inventory Health release checklist](inventory-health.md#release-verification).
+
+If the service rollout fails after these additive migrations, restore the prior
+application image and keep the database schema in place. Restore a backup only
+when incident recovery requires reverting the data, since that also discards
+writes made after the backup.
+
+## Isolated Docker staging
+
+Compose builds the MinIO community server and client from pinned upstream
+source releases. Both upstream repositories are archived. The storage image
+choice should be reviewed before a production rollout.
+
+Use a separate runner or host and a unique Compose project name. Set
+`API_ORIGIN=http://localhost:3000`, `SITE_ORIGIN=http://localhost:3001`,
+and `POS_ORIGIN=http://localhost:5173` in a staging-only environment file.
+Set `APP_URL`, `BACKEND_URL`, and `CORS_ORIGINS` to the same staging origins.
+If you override the loopback ports, update these URLs before building the
+images. Use independently generated staging secrets, `EMAIL_PROVIDER=none`,
+and `SSLCOMMERZ_SANDBOX=true`. Production-mode boot still requires
+`PAYMENT_PROVIDER=sslcommerz`. The signup smoke test does not make a payment.
+
+```bash
+compose=(docker compose --project-name ezpos-staging-smoke --env-file .env.staging
+         -f docker-compose.yml -f docker-compose.staging.yml)
+"${compose[@]}" config --quiet
+"${compose[@]}" build
+"${compose[@]}" up -d postgres
+"${compose[@]}" run --rm backend npm run db:migrate
+"${compose[@]}" exec -T postgres psql -U ezpos -d ezpos -f - < ezPosBackend/scripts/seed-trial-plan.sql
+"${compose[@]}" up -d backend website pos
+```
+
+Use a dummy signup account and check that the app creates a session and opens
+the dashboard. Create a business and confirm its trial and delegated POS access.
+Check the Inventory Health readiness steps using that same staging database.
+Validate the Caddy configuration in its built image. The loopback smoke
+stack starts the application services without issuing public TLS certificates.
+When verification is complete, stop the staging project with
+`"${compose[@]}" down`. The commands above use a separate project name and
+do not require access to production secrets or data.
+
 ## Backups
 
 Nightly logical backup (add to host cron):
@@ -68,9 +112,11 @@ Keep 30 days of dumps off-host. The database is the only stateful service
 
 ## Operational notes
 
-- **Jobs**: the backend runs subscription sweeps (trial expiry, reminders,
-  grace suspension) hourly in-process. `JOBS_ENABLED=false` disables them
-  (e.g. while debugging); `POST /api/saas/jobs/run` triggers them manually.
+- **Jobs** run in the backend on the `JOBS_INTERVAL_MINUTES` interval, which
+  defaults to 60 minutes. `JOBS_ENABLED=false` disables periodic sweeps.
+  Inventory Health captures one snapshot per business-local day and does not
+  backfill days when the scheduler was offline. Subscription sweeps can be run
+  manually via `POST /api/saas/jobs/run`.
 - **Rate limiting** is in-memory per process — correct for the single
   backend instance this compose file runs. Add a shared store before running
   multiple backend replicas.

@@ -165,6 +165,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { key: "reports.profit.view", module: "reports", description: "View profit and margin reports" },
   { key: "reports.expense.view", module: "reports", description: "View expense reports" },
   { key: "reports.inventory.view", module: "reports", description: "View inventory and valuation reports" },
+  { key: "inventory.health.recommendations.manage", module: "inventory", description: "Manage inventory health recommendations and record their outcomes" },
   { key: "reports.financial.view", module: "reports", description: "View receivables, tax and financial reports" },
 
   // Users & Roles

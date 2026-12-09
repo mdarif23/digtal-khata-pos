@@ -92,6 +92,7 @@ describe("bundle promotions (phase 1)", { skip: !runIntegration }, () => {
 
   let owner: Ctx;
   let locationId = 0;
+  let otherLocationId = 0;
   let variantA = 0; // sells ৳100, costs ৳50
   let variantB = 0; // sells ৳30, costs ৳15
 
@@ -187,6 +188,11 @@ describe("bundle promotions (phase 1)", { skip: !runIntegration }, () => {
       name: `Bundle Main ${stamp}`,
     });
     locationId = payload<{ data: { id: number } }>(loc).data.id;
+    const otherLocation = await api(owner, "POST", "/api/locations", {
+      name: `Bundle Other ${stamp}`,
+    });
+    assert.equal(otherLocation.status, 201);
+    otherLocationId = payload<{ data: { id: number } }>(otherLocation).data.id;
 
     const unitRes = await api(owner, "POST", "/api/product/unit", {
       unitName: `Pcs ${stamp}`,
@@ -438,7 +444,7 @@ describe("bundle promotions (phase 1)", { skip: !runIntegration }, () => {
     );
     await setActive(guarded, false);
 
-    const scoped = await createBundle({ locationId: locationId + 5000 });
+    const scoped = await createBundle({ locationId: otherLocationId });
     const qScoped = await quote(withCart());
     assert.equal(qScoped.promotionsTotal, 0);
     assert.equal(qScoped.nearMisses.length, 0); // other location — not a near miss
@@ -786,7 +792,7 @@ describe("bundle promotions (phase 1)", { skip: !runIntegration }, () => {
     // Still active — but fully redeemed, so the feed must hide it.
     const live = await createBundle({ name: `Live Pack ${stamp}` });
     const expired = await createBundle({ name: `Expired Pack ${stamp}`, endsAt: "2020-01-01" });
-    const scoped = await createBundle({ name: `Scoped Pack ${stamp}`, locationId: locationId + 5000 });
+    const scoped = await createBundle({ name: `Scoped Pack ${stamp}`, locationId: otherLocationId });
 
     const res = await api(owner, "GET", `/api/promotions/active-bundles?locationId=${locationId}`);
     assert.equal(res.status, 200, JSON.stringify(res.body));
