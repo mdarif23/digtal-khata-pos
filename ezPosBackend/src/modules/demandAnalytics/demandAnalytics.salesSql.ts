@@ -1,7 +1,7 @@
 import { sql, type SQL } from "drizzle-orm";
 
-/** Shared sale eligibility, timing and refund attribution for Inventory Health. */
-export function healthSaleCtes(businessId: number, cutoff: string, variants?: SQL) {
+/** Sale eligibility, timing and refund attribution shared by inventory analytics. */
+export function saleDemandCtes(businessId: number, cutoff: string | SQL, variants?: SQL, earliestSale?: SQL) {
   // Keep parent sale lines when a requested component was consumed by a bundle.
   // Their original fulfillment and refund facts drive component demand.
   const targetLines = variants ? sql`
@@ -19,6 +19,7 @@ export function healthSaleCtes(businessId: number, cutoff: string, variants?: SQ
       JOIN scoped_locations l ON l.id = s.location_id
       WHERE s.business_id = ${businessId} AND s.status IN ('completed', 'refunded')
         ${variants ? sql`AND EXISTS (SELECT 1 FROM target_lines t WHERE t.sale_id = s.id)` : sql``}
+        ${earliestSale ? sql`AND (s.channel IS DISTINCT FROM 'pos' OR s.created_at IS NULL OR s.created_at >= ${earliestSale})` : sql``}
     ), online_confirmation AS (
       SELECT e.sale_id, MIN(e.created_at) AS confirmed_at
       FROM sale_order_events e
@@ -50,6 +51,7 @@ export function healthSaleCtes(businessId: number, cutoff: string, variants?: SQ
       ${variants ? sql`JOIN target_lines t ON t.id = si.id AND t.sale_id = si.sale_id` : sql``}
       WHERE si.business_id = ${businessId} AND si.quantity > 0 AND si.quantity < 'Infinity'::float8
         AND (s.sold_at IS NULL OR s.sold_at < ${cutoff}::timestamptz)
+        ${earliestSale ? sql`AND (s.sold_at IS NULL OR s.sold_at >= ${earliestSale})` : sql``}
     ), line_refunds AS (
       SELECT si.id,
              SUM(ri.quantity) FILTER (WHERE r.created_at < ${cutoff}::timestamptz
@@ -74,9 +76,12 @@ export function healthSaleCtes(businessId: number, cutoff: string, variants?: SQ
       FROM candidate_lines si
       LEFT JOIN line_refunds r ON r.id = si.id
     ), demand_events AS (
-      SELECT si.variant_id, si.location_id, si.sold_at, si.quantity AS gross, si.retained, si.uncertain FROM net_lines si
+      SELECT si.variant_id, si.location_id, si.sold_at, si.quantity AS gross, si.retained, si.uncertain,
+             si.id AS sale_item_id, false AS is_component
+      FROM net_lines si
       UNION ALL
-      SELECT bc.variant_id, si.location_id, si.sold_at, bc.quantity, bc.quantity * (si.retained / si.quantity), si.uncertain
+      SELECT bc.variant_id, si.location_id, si.sold_at, bc.quantity, bc.quantity * (si.retained / si.quantity), si.uncertain,
+             si.id AS sale_item_id, true AS is_component
       FROM net_lines si
       JOIN sale_item_batch_consumptions bc ON bc.business_id = ${businessId}
         AND bc.sale_item_id = si.id AND bc.sale_id = si.sale_id AND bc.variant_id <> si.variant_id

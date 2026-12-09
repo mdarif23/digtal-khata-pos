@@ -1,13 +1,12 @@
-import { and, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
-import { saleItems } from "../../db/schema/saleItems.js";
-import { sales } from "../../db/schema/sales.js";
 import { supplierLeadTimes } from "../../db/schema/supplierLeadTimes.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { BadRequestError, NotFoundError } from "../../utils/handleError.js";
 import { roundMoney } from "../../utils/roundMoney.js";
 import { createPurchase } from "../purchases/purchases.service.js";
 import { recordAuditInTx } from "../../services/audit.js";
+import { loadDemandAnalytics } from "../demandAnalytics/demandAnalytics.service.js";
 import {
   computeReorderRows,
   rowsToSuggestions,
@@ -18,9 +17,7 @@ import {
  *
  * Suggestions are DERIVED at read time (never stored) and share ONE
  * computation with the Smart Reorder dashboard
- * (procurement/reorderPlanning.service): available = (stock − reserved)
- * + outstanding POs + in-transit inbound transfers, so in-flight orders
- * are never double-ordered. The default order size is the configured
+ * (procurement/reorderPlanning.service). The default order size is the configured
  * reorder quantity, else the shortfall to the point. The last purchase's
  * supplier and unit cost prefill the purchase-order conversion.
  */
@@ -40,7 +37,7 @@ export interface ReorderSuggestion {
   lastSupplierId: number | null;
   lastSupplierName: string | null;
   lastUnitCost: number | null;
-  /** Phase 4 (Feature 14): avg units sold per day over the trailing window. */
+  /** Average demand on eligible in-stock days, or null if evidence is insufficient. */
   velocityPerDay?: number | null | undefined;
   /** Phase 4: configured supplier lead time in days (null = unknown). */
   leadTimeDays?: number | null | undefined;
@@ -58,12 +55,8 @@ export async function listReorderSuggestions(
 }
 
 /**
- * Phase 4 (Feature 14): sales velocity (trailing 30 days of completed
- * sales at the location) + supplier lead time. The suggested quantity
- * covers the LEAD-TIME demand when velocity is known:
- * suggested = max(configured suggestion, ceil(velocity × leadTimeDays) −
- * available). Lead times come from supplier_lead_times for the suggestion's
- * supplier (fallback: any supplier's lead time for the variant).
+ * Add demand and configured lead-time context to the existing threshold rule.
+ * Forecast-based quantities come from the dated replenishment projection.
  */
 export async function applyForecasting(
   businessId: number,
@@ -72,28 +65,7 @@ export async function applyForecasting(
 ): Promise<ReorderSuggestion[]> {
   if (suggestions.length === 0) return suggestions;
   const variantIds = suggestions.map((s) => s.variantId);
-  const windowStart = new Date(Date.now() - 30 * 86_400_000);
-
-  const velocityRows = await db
-    .select({
-      variantId: saleItems.variantId,
-      sold: sql<string>`COALESCE(SUM(${saleItems.quantity}), 0)`,
-    })
-    .from(saleItems)
-    .innerJoin(sales, eq(sales.id, saleItems.saleId))
-    .where(
-      and(
-        eq(saleItems.businessId, businessId),
-        inArray(saleItems.variantId, variantIds),
-        eq(sales.locationId, locationId),
-        gte(sales.saleDate, windowStart),
-        eq(sales.status, "completed"),
-      ),
-    )
-    .groupBy(saleItems.variantId);
-  const soldByVariant = new Map(
-    velocityRows.map((row) => [row.variantId, Number(row.sold)] as const),
-  );
+  const demandByVariant = await loadDemandAnalytics(businessId, locationId, variantIds, 30, 7);
 
   const leadRows = await db
     .select({
@@ -109,39 +81,18 @@ export async function applyForecasting(
       ),
     );
   const leadByVariantSupplier = new Map<string, number>();
-  const leadByVariantAny = new Map<number, number>();
   for (const row of leadRows) {
     leadByVariantSupplier.set(`${row.variantId}:${row.supplierId}`, row.leadTimeDays);
-    if (!leadByVariantAny.has(row.variantId)) {
-      leadByVariantAny.set(row.variantId, row.leadTimeDays);
-    }
   }
 
   return suggestions.map((suggestion) => {
-    const sold = soldByVariant.get(suggestion.variantId) ?? 0;
-    const velocityPerDay = roundMoney(sold / 30);
-    const leadTimeDays =
-      (suggestion.lastSupplierId != null
-        ? leadByVariantSupplier.get(
-            `${suggestion.variantId}:${suggestion.lastSupplierId}`,
-          )
-        : undefined) ??
-      leadByVariantAny.get(suggestion.variantId) ??
-      null;
-    let suggestedQuantity = suggestion.suggestedQuantity;
-    let daysOfCover: number | null = null;
-    if (velocityPerDay > 0 && leadTimeDays != null) {
-      const leadDemand = Math.ceil(velocityPerDay * leadTimeDays);
-      const forecastQty = Math.max(
-        1,
-        leadDemand - suggestion.currentStock - suggestion.outstandingOnOrder,
-      );
-      suggestedQuantity = Math.max(suggestedQuantity, forecastQty);
-      daysOfCover = roundMoney(suggestedQuantity / velocityPerDay);
-    }
+    const velocityPerDay = demandByVariant.get(suggestion.variantId)?.forecast.movingAverage.dailyUnits ?? null;
+    const leadTimeDays = leadByVariantSupplier.get(`${suggestion.variantId}:${suggestion.lastSupplierId}`) ?? null;
+    const daysOfCover = velocityPerDay !== null && velocityPerDay > 0
+      ? roundMoney(suggestion.suggestedQuantity / velocityPerDay)
+      : null;
     return {
       ...suggestion,
-      suggestedQuantity,
       velocityPerDay,
       leadTimeDays,
       daysOfCover,

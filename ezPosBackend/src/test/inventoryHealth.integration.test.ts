@@ -185,6 +185,27 @@ describe("Inventory Health integration", { skip: !enabled }, () => {
     assert.equal((await get(staff, `/api/reports/inventory/dead-stock?locationId=${locationB}`)).status, 403);
   });
 
+  it("serves daily demand for an authorized branch and rejects foreign variants and unsupported windows", async () => {
+    const endpoint = (id: number) => `/api/inventory-intelligence/variants/${id}/demand`;
+    const readDemand = (who: { token: string; businessId: number }, locationId: number, url: string) =>
+      getJson(server.baseUrl, who, url, { "X-Location-Id": String(locationId) });
+    const response = await readDemand(owner, locationB, endpoint(component) + "?window=7&horizon=30");
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.equal(response.body.data.locationId, locationB);
+    assert.equal(response.body.data.days.length, 7);
+    assert.equal(response.body.data.forecast.horizon, 30);
+    assert.equal(response.body.data.forecast.status, "insufficient_data");
+    assert.equal(response.body.data.forecast.confidence.level, "insufficient_data");
+    assert.equal(response.body.data.forecast.weightedMovingAverage.dailyUnits, null);
+    assert.equal(response.body.data.forecast.exponentialSmoothing.dailyUnits, null);
+    assert.equal(response.body.data.forecast.backtest.evidence, "reconstructed_history");
+    assert.ok(response.body.data.days.some((day: { grossUnits: number | null }) => day.grossUnits === 10.5));
+    assert.equal((await readDemand(staff, locationB, endpoint(variant))).status, 403);
+    assert.equal((await readDemand(owner, locationB, endpoint(foreignVariant))).status, 404);
+    assert.equal((await readDemand(owner, locationB, endpoint(variant) + "?window=1")).status, 400);
+    assert.equal((await readDemand(owner, locationB, endpoint(variant) + "?horizon=28")).status, 400);
+  });
+
   it("uses active reservation records and leaves expired holds out of free-stock cost", async () => {
     const holds = await client.query<{ id: number }>(`INSERT INTO inventory_reservations
       (business_id, variant_id, location_id, stock_id, quantity, status, expires_at)
@@ -227,6 +248,21 @@ describe("Inventory Health integration", { skip: !enabled }, () => {
     assert.equal(variantDetail.body.data.batches.length, 1);
     assert.equal(variantDetail.body.data.batches[0].locationId, locationA);
     assert.equal(variantDetail.body.data.batches[0].unitCost, null);
+  });
+
+  it("authorizes a scoped export HEAD request without generating or auditing a stock export", async () => {
+    const countExports = async () => (await client.query<{ count: number }>(
+      "SELECT count(*)::int FROM audit_log WHERE business_id=$1 AND action='data.exported' AND entity_type='inventory_health'",
+      [owner.businessId],
+    )).rows[0]!.count;
+    const count = await countExports();
+    const head = (user: { token: string; businessId: number }, locationId: number) =>
+      fetch(`${server.baseUrl}${path}/export?locationId=${locationId}`, { method: "HEAD", headers: authHeaders(user) });
+    assert.equal((await head(owner, locationB)).status, 204);
+    assert.equal((await head(staff, locationA)).status, 204);
+    assert.equal((await head(staff, locationB)).status, 403);
+    assert.equal((await head(other, foreignLocation)).status, 403);
+    assert.equal(await countExports(), count);
   });
 
   it("exports the same filtered scope, guards text cells and checks entitlement and cost access", async () => {

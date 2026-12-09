@@ -1,5 +1,6 @@
 import { db } from "../db/schema/index.js";
 import { auditLog } from "../db/schema/auditLog.js";
+import { sql } from "drizzle-orm";
 
 /**
  * Audit recording for financial operations. The in-transaction variant is
@@ -30,6 +31,8 @@ export interface AuditEntry {
   afterState?: Record<string, unknown> | null;
   /** Correlation id for tracing one request across multiple audit rows. */
   requestId?: string | null;
+  /** Mark the actual write time in long-lived transactions. */
+  useWallClock?: boolean;
 }
 
 /** Transaction handle type for recordAuditInTx callers (shared). */
@@ -53,6 +56,7 @@ export async function recordAuditInTx(tx: DbLike, entry: AuditEntry): Promise<vo
     ...(entry.beforeState != null ? { beforeState: entry.beforeState } : {}),
     ...(entry.afterState != null ? { afterState: entry.afterState } : {}),
     ...(entry.requestId != null ? { requestId: entry.requestId } : {}),
+    ...(entry.useWallClock ? { createdAt: sql`clock_timestamp()` } : {}),
   });
 }
 

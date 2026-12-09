@@ -70,17 +70,17 @@ export function getPeriodDateRange(period: ReportPeriod): DateRange {
   }
 }
 
+export function csvCell(value: string | number | null | undefined): string {
+  // eslint-disable-next-line no-control-regex -- Spreadsheet importers can ignore leading control characters.
+  const cell = typeof value === "string" ? value.replace(/^[\s\u0000-\u001f]*[=+\-@＝＋－＠]/u, "'$&") : String(value ?? "");
+  return `"${cell.replace(/"/g, '""')}"`;
+}
+
 export function exportToCsv(
   filename: string,
   headers: string[],
   rows: (string | number | null | undefined)[][]
 ) {
-  function csvCell(value: string | number | null | undefined): string {
-    // Formula-injection guard: neutralise cells spreadsheet apps may execute,
-    // including whitespace-prefixed attempts like "  =cmd".
-    const s = String(value ?? "").replace(/^[\t\r ]*[=+\-@]/, "'$&");
-    return `"${s.replace(/"/g, '""')}"`;
-  }
   const lines = [headers, ...rows]
     .map((row) => row.map(csvCell).join(","))
     .join("\r\n");

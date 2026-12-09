@@ -14,7 +14,7 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from "@/components/ui/sidebar";
-import { navigation } from "@/config/navigation";
+import { matchesNavigationUrl, navigation } from "@/config/navigation";
 import {
   ChevronDown,
   ChevronRight,
@@ -80,20 +80,6 @@ function subscriptionStatusLabel(status: string): string {
   return status
     .replaceAll("_", " ")
     .replace(/^\w/, (firstLetter) => firstLetter.toUpperCase());
-}
-
-/**
- * Match a nav URL against the current location, including query strings —
- * report sub-items live on `/reports?tab=…`, which plain pathname equality
- * never matches. A query-less URL only matches when the search is empty so
- * "All Reports Hub" (/reports) and the tab items don't highlight together.
- */
-function isNavActive(url: string, pathname: string, search: string): boolean {
-  const queryIndex = url.indexOf("?");
-  if (queryIndex === -1) {
-    return pathname === url && search === "";
-  }
-  return pathname === url.slice(0, queryIndex) && search === url.slice(queryIndex);
 }
 
 export function AppSidebar() {
@@ -183,7 +169,7 @@ export function AppSidebar() {
               return (
                 <SidebarMenuItem key={item.title}>
                   <SidebarMenuButton
-                    isActive={isNavActive(item.url, location.pathname, location.search)}
+                    isActive={matchesNavigationUrl(item.url, location.pathname, location.search)}
                     tooltip={item.title}
                     render={<Link to={item.url} />}
                     size="lg"
@@ -195,7 +181,7 @@ export function AppSidebar() {
               );
             }
             const hasActiveChild = item.items.some(
-              (subItem) => isNavActive(subItem.url, location.pathname, location.search),
+              (subItem) => matchesNavigationUrl(subItem.url, location.pathname, location.search, subItem.matchDescendants),
             );
             if (!Icon) return null;
 
@@ -252,7 +238,7 @@ export function AppSidebar() {
                         .map((subItem) => (
                         <SidebarMenuSubItem key={subItem.title}>
                           <SidebarMenuSubButton
-                            isActive={isNavActive(subItem.url, location.pathname, location.search)}
+                            isActive={matchesNavigationUrl(subItem.url, location.pathname, location.search, subItem.matchDescendants)}
                             render={<Link to={subItem.url} />}
                             size="md"
                           >

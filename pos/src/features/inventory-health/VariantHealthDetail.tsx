@@ -32,6 +32,8 @@ export function VariantHealthDetail({ data, simulateLink }: { data: VariantHealt
                 <StatusBadge tone={movement.tone}>{movement.label}</StatusBadge>
               </div>
               <CardDescription>{location.reason}</CardDescription>
+              <Link to={`/inventory-intelligence/variants/${data.variantId}?branch=${location.locationId}`}
+                className={`${buttonVariants({ variant: "outline", size: "sm" })} mt-1 w-fit`}>View demand forecast</Link>
               {data.canViewCost && location.clearanceEligible && <Link
                 to={simulateLink(data.variantId, location.locationId)}
                 className={`${buttonVariants({ variant: "outline", size: "sm" })} mt-1 w-fit`}>

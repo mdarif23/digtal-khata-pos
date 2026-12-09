@@ -211,6 +211,9 @@ describe("reorder planning dashboard integration", { skip: !runIntegration }, ()
       shippingCost: 0,
     });
     assert.equal(create.status, 201);
+    const { id } = (create.json as { data: { id: number } }).data;
+    assert.ok(id > 0);
+    return id;
   }
 
   interface DashboardRow {
@@ -379,8 +382,9 @@ describe("reorder planning dashboard integration", { skip: !runIntegration }, ()
     const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
     await client.connect();
     await client.query(
-      `UPDATE inventory_stock SET reserved_quantity = 10
-       WHERE business_id = $1 AND variant_id = $2 AND location_id = $3`,
+      `INSERT INTO inventory_reservations (business_id, variant_id, location_id, stock_id, quantity, expires_at)
+       SELECT business_id, variant_id, location_id, id, 10, now() + interval '1 day'
+       FROM inventory_stock WHERE business_id = $1 AND variant_id = $2 AND location_id = $3`,
       [businessId, v1, mainLocationId],
     );
     await client.end();
@@ -394,8 +398,19 @@ describe("reorder planning dashboard integration", { skip: !runIntegration }, ()
     assert.equal(row1.estimatedValue, 500);
   });
 
-  it("nets outstanding purchase orders — no double-ordering", async () => {
-    await createOpenPurchase(v1, 50, 25, supplierA); // stays ordered/unreceived
+  it("credits open purchase stock only to the assigned branch", async () => {
+    const purchaseId = await createOpenPurchase(v1, 50, 25, supplierA);
+    const before = (await getDashboard()).data.find((r) => r.variantId === v1)!;
+    assert.equal(before.outstandingOnOrder, 0);
+    const { default: pg } = await import("pg");
+    const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await client.connect();
+    try {
+      await client.query("UPDATE purchases SET location_id = $1 WHERE business_id = $2 AND id = $3",
+        [mainLocationId, businessId, purchaseId]);
+    } finally {
+      await client.end();
+    }
     const data = await getDashboard();
     const row1 = data.data.find((r) => r.variantId === v1)!;
     assert.equal(row1.outstandingOnOrder, 25);

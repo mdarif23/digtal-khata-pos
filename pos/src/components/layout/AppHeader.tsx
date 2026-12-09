@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useLocation } from "react-router";
-import { navigation } from "@/config/navigation";
+import { matchesNavigationUrl, navigation } from "@/config/navigation";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
@@ -13,27 +13,14 @@ import { NotificationBell } from "@/features/pos/components/pos/NotificationBell
  * segment for drill-downs that have no nav entry.
  */
 function resolveTitle(pathname: string, search: string): string {
-  const withQuery = (url: string) => {
-    const queryIndex = url.indexOf("?");
-    if (queryIndex === -1) return null;
-    return {
-      path: url.slice(0, queryIndex),
-      search: url.slice(queryIndex),
-    };
-  };
-
   for (const item of navigation) {
     if (item.items) {
       for (const subItem of item.items) {
-        if (subItem.url === pathname && search === "") return subItem.title;
-        const query = withQuery(subItem.url);
-        if (query && query.path === pathname && query.search === search) {
-          return subItem.title;
-        }
+        if (matchesNavigationUrl(subItem.url, pathname, search, subItem.matchDescendants)) return subItem.title;
       }
       continue;
     }
-    if ("url" in item && item.url === pathname && search === "") {
+    if (item.url && matchesNavigationUrl(item.url, pathname, search)) {
       return item.title;
     }
   }

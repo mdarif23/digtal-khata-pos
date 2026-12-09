@@ -512,9 +512,12 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
   // Reorder forecasting
   // -----------------------------------------------------------------
 
-  it("reports velocity and lead-time-aware suggestions", async () => {
-    // Lead time for variantA from supplier 1.
-    const supplierId = 1; // FK-free by design (migration 0071) — any id works
+  it("reports configured lead time without inventing velocity from sparse history", async () => {
+    const supplier = await api(owner, "POST", "/api/contacts/supplier", {
+      supplierName: "Phase 4 lead-time supplier", phone: "+8801711000077", email: null, address: null,
+    });
+    assert.equal(supplier.status, 201);
+    const supplierId = payload<{ data: { supplierId: number } }>(supplier).data.supplierId;
     const leadRes = await fetch(`${baseUrl}/api/reorder/lead-times`, {
       method: "PUT",
       headers: {
@@ -528,19 +531,17 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
         leadTimeDays: 7,
       }),
     });
-    // The endpoint may not exist yet in this build — soft-check.
-    if (leadRes.status === 404) {
-      return; // documented gap: lead-time CRUD ships with the UI phase
-    }
     assert.ok([200, 201].includes(leadRes.status), await leadRes.text());
 
-    const suggestions = await api(owner, "GET", `/api/reorder-suggestions?locationId=${locationA}`);
-    if (suggestions.status !== 200) return; // reorder point not configured → empty
-    const rows = payload<{ data: { variantId: number; velocityPerDay: number | null; leadTimeDays: number | null }[] }>(suggestions).data;
-    const mine = rows.find((r) => r.variantId === variantA);
-    if (mine) {
-      assert.ok(typeof mine.velocityPerDay === "number");
-      assert.equal(mine.leadTimeDays, 7);
-    }
+    const projection = await api(owner, "GET",
+      `/api/inventory-intelligence/variants/${variantA}/replenishment?supplierId=${supplierId}`);
+    assert.equal(projection.status, 200, JSON.stringify(projection.body));
+    const { data } = payload<{ data: {
+      leadTime: { source: string; days: number }; forecast: { selected: unknown }; recommendation: { quantity: number | null };
+    } }>(projection);
+    assert.equal(data.leadTime.source, "configured");
+    assert.equal(data.leadTime.days, 7);
+    assert.equal(data.forecast.selected, null);
+    assert.equal(data.recommendation.quantity, null);
   });
 });

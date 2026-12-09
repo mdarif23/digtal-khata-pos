@@ -24,6 +24,11 @@ export type InventoryNotificationAccess = { locations: number[]; cost: boolean; 
 
 export type NotificationKind =
   | "inventory_health"
+  | "forecast_stockout"
+  | "forecast_replenishment"
+  | "forecast_supplier_delay"
+  | "forecast_daily_summary"
+  | "forecast_weekly_summary"
   | "low_stock"
   | "out_of_stock"
   | "expiring_inventory"
@@ -52,10 +57,12 @@ export interface NotifyInput {
   payload?: Record<string, unknown> | null;
   /** Repeats with the same key on the same day are suppressed. */
   dedupeKey?: string | null;
+  dedupeWindow?: "exact";
 }
 
 function dedupeKeyFor(input: NotifyInput): string | null {
   if (!input.dedupeKey) return null;
+  if (input.dedupeWindow === "exact") return input.dedupeKey;
   const day = new Date().toISOString().slice(0, 10);
   return `${input.dedupeKey}:${day}`;
 }
@@ -222,8 +229,16 @@ function visibleNotifications(businessId: number, userId: number, inventory?: In
       (${inventory!.transfer} AND ${notifications.payload}->>'destinationId' IN (${locations})))
     AND (${notifications.payload}->>'inventoryKind' <> 'purchase_overstock' OR ${inventory!.purchase})
   )` : sql`false`;
+  const forecastCondition = locationIds.length ? sql`(
+    ${notifications.payload}->>'locationId' IN (${locations})
+    AND (${notifications.kind} = 'forecast_stockout' OR ${inventory!.purchase})
+    AND EXISTS (SELECT 1 FROM locations l WHERE l.business_id=${notifications.businessId}
+      AND l.id::text=${notifications.payload}->>'locationId' AND l.status='active')
+  )` : sql`false`;
   return and(
     sql`(${notifications.kind} <> 'inventory_health' OR ${inventoryCondition})`,
+    sql`(${notifications.kind} NOT IN ('forecast_stockout', 'forecast_replenishment', 'forecast_supplier_delay',
+      'forecast_daily_summary', 'forecast_weekly_summary') OR ${forecastCondition})`,
     eq(notifications.businessId, businessId),
     or(isNull(notifications.recipientUserId), eq(notifications.recipientUserId, userId)),
     sql`(${notifications.kind} <> 'steadfast_cod_refund_follow_up' OR EXISTS (

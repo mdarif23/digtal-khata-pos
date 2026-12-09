@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import {
   Sheet,
   SheetContent,
@@ -306,9 +306,12 @@ export function DemandDetailsDrawer({
                       className="flex items-center justify-between px-3 py-2 text-sm"
                     >
                       <span>{stock.locationName}</span>
-                      <span className="tabular-nums font-medium">
-                        {stock.quantity} in stock
-                      </span>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="tabular-nums font-medium">{stock.quantity} in stock</span>
+                        {detail.demand.variantId && hasPermission("reports.inventory.view") &&
+                          <Link className="underline underline-offset-2"
+                            to={`/inventory-intelligence/variants/${detail.demand.variantId}?branch=${stock.locationId}`}>View forecast</Link>}
+                      </div>
                     </li>
                   ))}
                 </ul>

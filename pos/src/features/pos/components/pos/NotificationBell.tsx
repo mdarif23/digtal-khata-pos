@@ -146,7 +146,9 @@ function NotificationBellPanel({ revision }: { revision: number }) {
                   ? steadfastCodRefundLink(payload.payoutId, payload.lineId) : null;
                 const healthLink = row.kind === "inventory_health" && row.payload?.locationId
                   ? `/inventory-health?view=alerts&locationId=${row.payload.locationId}` : null;
-                const link = healthLink ?? refundLink ?? (payload ? mySteadfastCodRefundQueuePath : null);
+                const forecastLink = row.kind.startsWith("forecast_") && row.payload?.locationId
+                  ? `/inventory-intelligence?monitor=1&locationId=${row.payload.locationId}` : null;
+                const link = forecastLink ?? healthLink ?? refundLink ?? (payload ? mySteadfastCodRefundQueuePath : null);
                 return (
                   <div
                     key={row.id}
@@ -169,7 +171,7 @@ function NotificationBellPanel({ revision }: { revision: number }) {
                       {link && <Button size="sm" variant="outline" render={<Link to={link} />} onClick={() => {
                         setOpen(false);
                         if (row.readAt === null) void markRead(row.id);
-                      }}>{healthLink ? "View inventory alerts" : refundLink ? "Open refund" : "My Follow-ups"}</Button>}
+                      }}>{forecastLink ? "View forecast jobs and alerts" : healthLink ? "View inventory alerts" : refundLink ? "Open refund" : "My Follow-ups"}</Button>}
                       {row.readAt === null && <Button size="sm" variant="ghost" onClick={() => void markRead(row.id)}>Mark read</Button>}
                     </div>
                   </div>

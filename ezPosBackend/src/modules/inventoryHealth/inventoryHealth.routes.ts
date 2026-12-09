@@ -4,7 +4,7 @@ import { requireBusinessContext, requireFullAccess } from "../../middleware/busi
 import { requirePermission } from "../../middleware/permissions.js";
 import { requireFeature } from "../../middleware/entitlements.js";
 import { requireOptionalLocation } from "../../middleware/location.js";
-import { exportStockWorklist, getInsights, getRecommendation, getRecommendations, getSettings, getStockWorklist, getSummary, getVariant,
+import { checkStockExport, exportStockWorklist, getInsights, getRecommendation, getRecommendations, getSettings, getStockWorklist, getSummary, getVariant,
   getPurchaseWarnings, getStockBalance, priceClearance, updateRecommendation, updateSettings } from "./inventoryHealth.controller.js";
 
 import { getAlertSettings, getInventoryAlerts, getInventoryTrends, updateAlertSettings } from "./inventoryHealth.controller.js";
@@ -34,6 +34,7 @@ router.patch("/api/inventory-health/recommendations/:key", ...read,
 router.post("/api/inventory-health/pricing-simulation", ...read, requirePermission("products.view_cost"), priceClearance);
 router.get("/api/inventory-health/products", ...read, getStockWorklist);
 router.get("/api/inventory-health/products/:variantId", ...read, getVariant);
+router.head("/api/inventory-health/export", ...read, requireFeature("exports"), checkStockExport);
 router.get("/api/inventory-health/export", ...read, requireFeature("exports"), exportStockWorklist);
 router.get("/api/inventory-health/settings", ...read, getSettings);
 router.patch("/api/inventory-health/settings", ...write, updateSettings);

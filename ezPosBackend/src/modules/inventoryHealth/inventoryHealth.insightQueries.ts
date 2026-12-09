@@ -6,7 +6,8 @@ import type { DbLike } from "../../services/audit.js";
 import { businessLocalDate } from "../../utils/money.js";
 import { variantNameSql, variantOptionsJoinSql } from "../../utils/variantDisplay.js";
 import { efficiencyRatios } from "./inventoryHealth.insightCalculations.js";
-import { healthSaleCtes } from "./inventoryHealth.salesSql.js";
+import { saleDemandCtes } from "../demandAnalytics/demandAnalytics.salesSql.js";
+import { inboundStockCte } from "../inventory/inventoryPlanningFacts.js";
 
 function locationSet(ids: number[]) {
   return sql`ARRAY[${sql.join(ids.map((id) => sql`${id}`), sql`, `)}]::int[]`;
@@ -71,24 +72,13 @@ export async function readIncomingStock(businessId: number, ids: number[], clien
   const locations = locationSet(ids);
   const variantIds = variants && sql`${sql.param(variants)}::int[]`;
   const result = await client.execute<{ variantId: number; locationId: number; onOrder: number; inTransit: number }>(sql`
+    WITH scoped_locations AS (
+      SELECT id FROM locations WHERE business_id = ${businessId} AND id = ANY(${locations})
+    ), ${inboundStockCte(businessId, variantIds)}
     SELECT variant_id AS "variantId", location_id AS "locationId",
-           SUM(on_order)::float8 AS "onOrder", SUM(in_transit)::float8 AS "inTransit"
-    FROM (
-      SELECT pi.variant_id, p.location_id,
-             GREATEST(0, pi.quantity - pi.received_quantity - pi.cancelled_quantity) AS on_order, 0 AS in_transit
-      FROM purchase_items pi
-      JOIN purchases p ON p.id = pi.purchase_id AND p.business_id = pi.business_id
-      WHERE pi.business_id = ${businessId} AND p.location_id = ANY(${locations})
-        ${variantIds ? sql`AND pi.variant_id = ANY(${variantIds})` : sql``}
-        AND p.status IN ('ordered', 'partially_received')
-      UNION ALL
-      SELECT i.variant_id, t.to_location_id, 0, GREATEST(0, i.quantity_shipped - i.quantity_received)
-      FROM stock_transfer_items i
-      JOIN stock_transfers t ON t.id = i.transfer_id AND t.business_id = i.business_id
-      WHERE i.business_id = ${businessId} AND t.to_location_id = ANY(${locations})
-        ${variantIds ? sql`AND i.variant_id = ANY(${variantIds})` : sql``}
-        AND t.status IN ('shipped', 'partially_received')
-    ) arrivals
+           COALESCE(SUM(quantity) FILTER (WHERE kind = 'purchase'), 0) AS "onOrder",
+           COALESCE(SUM(quantity) FILTER (WHERE kind = 'transfer'), 0) AS "inTransit"
+    FROM inbound
     GROUP BY variant_id, location_id
   `);
   return new Map(result.rows.map((row) => [stockKey(row.locationId, row.variantId), row]));
@@ -106,7 +96,7 @@ export async function readAbcContributions(
   }>(sql`
     WITH scoped_locations AS (
       SELECT id FROM locations WHERE business_id = ${businessId} AND id = ANY(${locationSet(ids)})
-    ), ${healthSaleCtes(businessId, asOf)}, contribution AS (
+    ), ${saleDemandCtes(businessId, asOf)}, contribution AS (
       SELECT n.variant_id,
         ROUND(COALESCE(SUM(n.line_total - n.refund_total) FILTER (
           WHERE n.sold_at IS NOT NULL AND NOT n.uncertain AND NOT n.uncertain_refund_value
@@ -184,7 +174,7 @@ export async function readSellThroughEvidence(businessId: number, ids: number[],
   }>(sql`
     WITH scoped_locations AS (
       SELECT id FROM locations WHERE business_id = ${businessId} AND id = ANY(${locationSet(ids)})
-    ), ${healthSaleCtes(businessId, asOf)}, movements AS (
+    ), ${saleDemandCtes(businessId, asOf)}, movements AS (
       SELECT m.variant_id, m.location_id, m.movement_type, m.reference_type, m.created_at, m.id,
              ((m.created_at AT TIME ZONE 'UTC') AT TIME ZONE ${timezone})::date AS local_date,
              (original.sold_at AT TIME ZONE ${timezone})::date AS original_sale_date,

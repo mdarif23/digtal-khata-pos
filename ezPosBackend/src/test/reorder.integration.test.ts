@@ -190,11 +190,13 @@ describe("reorder suggestions integration", { skip: !runIntegration }, () => {
       suggestedQuantity: number;
       currentStock: number;
       outstandingOnOrder: number;
+      velocityPerDay: number | null;
     }[];
     const a = suggestions.find((s) => s.variantId === variantA);
     assert.ok(a, "below-point variant suggested");
     assert.equal(a.currentStock, 5);
     assert.equal(a.suggestedQuantity, 30); // configured quantity wins
+    assert.equal(a.velocityPerDay, null);
     assert.equal(
       suggestions.find((s) => s.variantId === variantB),
       undefined,
@@ -202,8 +204,7 @@ describe("reorder suggestions integration", { skip: !runIntegration }, () => {
     );
   });
 
-  it("nets outstanding purchase quantities — no double-ordering", async () => {
-    // Create an open purchase of 25 for variant A (outstanding).
+  it("does not credit an open purchase without a receiving location", async () => {
     const purchase = await api("POST", "/api/purchases", {
       items: [{ variantId: variantA, quantity: 25, purchasePrice: 40, discount: 0, tax: 0 }],
       supplierId,
@@ -222,8 +223,9 @@ describe("reorder suggestions integration", { skip: !runIntegration }, () => {
       currentStock: number;
     }[];
     const a = suggestions.find((s) => s.variantId === variantA);
-    // 5 stock + 25 on order = 30 available > point 10 → no suggestion.
-    assert.equal(a, undefined);
+    assert.ok(a);
+    assert.equal(a.outstandingOnOrder, 0);
+    assert.equal(a.currentStock, 5);
   });
 
   it("converts a suggestion into a real purchase order", async () => {
