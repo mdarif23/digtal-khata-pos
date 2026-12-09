@@ -2,6 +2,8 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import { getBusinessId } from "../../middleware/business.js";
 import { callerHasPermission } from "../../middleware/permissions.js";
+import { resolveRequestLocation } from "../../middleware/location.js";
+import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { recordAudit } from "../../services/audit.js";
 import {
@@ -127,12 +129,22 @@ export async function postVerify(req: Request, res: Response) {
     }
     const businessId = getBusinessId(req);
     const opType = parsed.data.opType;
+    let payload = parsed.data.payload;
+    if (opType === "pricing.below_minimum") {
+      const review = z.object({
+        reviewKey: z.string().regex(/^[0-9a-f]{64}$/),
+        reason: z.string().trim().min(1).max(300),
+      }).safeParse(payload);
+      if (!review.success) throw new BadRequestError("A current pricing review and approval reason are required.");
+      const { locationId } = await resolveRequestLocation(req);
+      payload = { ...review.data, locationId };
+    }
     const minted = await verifyPinAndMintApproval(businessId, req.user!.id, {
       pin: parsed.data.pin,
       opType,
       entityType: parsed.data.entityType,
       entityId: parsed.data.entityId,
-      payload: parsed.data.payload,
+      payload,
       reason: parsed.data.reason,
       hasRequiredPermission: callerHasPermission(
         req,

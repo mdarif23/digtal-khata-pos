@@ -561,17 +561,18 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
     throw err;
   }
 
-  const [deliveryConflict] = sale.delivery?.quotedFee === undefined ? [] : await db
+  const [reviewConflict] = await db
     .select({ conflictId: syncConflicts.id, conflictMessage: syncConflicts.message })
     .from(syncConflicts)
     .where(and(
       eq(syncConflicts.businessId, ctx.businessId),
-      eq(syncConflicts.reason, "delivery_fee_mismatch"),
+      inArray(syncConflicts.reason, ["delivery_fee_mismatch", "pricing_margin_review"]),
       sql`${syncConflicts.payload}->>'saleId' = ${String(result.sale.id)}`,
     ))
+    .orderBy(desc(syncConflicts.id))
     .limit(1);
   if ("replayed" in result) {
-    return { ...deliveryConflict, opId: op.opId, status: "applied", saleId: result.sale.id };
+    return { ...reviewConflict, opId: op.opId, status: "applied", saleId: result.sale.id };
   }
 
   // Batch ledger gaps (batches could not cover the sale) — the sale stands,
@@ -654,17 +655,17 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
         opId: op.opId,
         status: "applied",
         saleId: result.sale.id,
-        conflictId: deliveryConflict?.conflictId ?? conflictId,
-        ...(deliveryConflict && { conflictMessage: deliveryConflict.conflictMessage }),
+        conflictId: reviewConflict?.conflictId ?? conflictId,
+        ...(reviewConflict && { conflictMessage: reviewConflict.conflictMessage }),
       };
     }
   }
-  if (deliveryConflict || shortfallConflictId !== undefined) {
+  if (reviewConflict || shortfallConflictId !== undefined) {
     return {
       opId: op.opId,
       status: "applied",
       saleId: result.sale.id,
-      ...(deliveryConflict ?? { conflictId: shortfallConflictId! }),
+      ...(reviewConflict ?? { conflictId: shortfallConflictId! }),
     };
   }
   return { opId: op.opId, status: "applied", saleId: result.sale.id };

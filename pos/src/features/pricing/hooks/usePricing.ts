@@ -262,7 +262,13 @@ export function useDeleteGroupPricing() {
 // --- Bulk + proposals + auto-update (Phase 8) -----------------------------------
 
 export function useBulkUpdate() {
-  return useMutation({ mutationFn: pricingApi.bulkUpdateApi });
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: pricingApi.bulkUpdateApi,
+    onSuccess: (_result, input) => {
+      if (!input.dryRun) void queryClient.invalidateQueries({ queryKey: pricingKeys.all });
+    },
+  });
 }
 
 export function useProposals(filters: { status?: string; page: number; pageSize: number }) {
@@ -285,10 +291,9 @@ export function useGenerateProposals() {
 export function useDecideProposal() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, decision }: { id: number; decision: "approve" | "reject" }) =>
-      pricingApi.decideProposalApi(id, decision),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: [...pricingKeys.all, "proposals"] });
+    mutationFn: ({ id, decision, reason }: { id: number; decision: "approve" | "reject"; reason?: string }) =>
+      pricingApi.decideProposalApi(id, decision, reason),
+    onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: pricingKeys.all });
     },
   });
@@ -299,7 +304,7 @@ export function useBulkApproveProposals() {
   return useMutation({
     mutationFn: (ids: number[]) => pricingApi.bulkApproveProposalsApi(ids),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: [...pricingKeys.all, "proposals"] });
+      void queryClient.invalidateQueries({ queryKey: pricingKeys.all });
     },
   });
 }

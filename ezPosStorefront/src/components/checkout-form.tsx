@@ -1,5 +1,7 @@
 "use client";
 
+import type { CheckoutQuote } from "@/lib/backend";
+
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { useCart } from "./cart-context";
@@ -62,6 +64,9 @@ export function CheckoutForm({
   const [error, setError] = useState<string | null>(null);
   const [placed, setPlaced] = useState<PlacedOrder | null>(null);
   const submission = useRef<{ fingerprint: string; key: string } | null>(null);
+  const [updatedQuote, setUpdatedQuote] = useState<(CheckoutQuote & { key: string }) | null>(null);
+  const priceKey = JSON.stringify([items.map((item) => [item.variantId, item.quantity]), storePickup, deliveryZoneId]);
+  const reviewedQuote = updatedQuote?.key === priceKey ? updatedQuote : null;
 
   const selectedZone = zones.find((zone) => zone.id === deliveryZoneId);
   const estimatedFee = storePickup
@@ -103,10 +108,13 @@ export function CheckoutForm({
       const res = await fetch("/api/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...payload, idempotencyKey: submission.current.key }),
+        body: JSON.stringify({
+          ...payload, idempotencyKey: submission.current.key,
+          reviewedTotal: reviewedQuote?.total ?? Math.round((subtotal + (estimatedFee ?? 0)) * 100) / 100,
+        }),
       });
       const body = (await res.json().catch(() => null)) as
-        | { ok?: boolean; message?: string; data?: PlacedOrder }
+        | { ok?: boolean; message?: string; data?: PlacedOrder; quote?: CheckoutQuote }
         | null;
       const data = body?.data as
         | (PlacedOrder & { payment?: { gatewayUrl?: string } })
@@ -122,6 +130,7 @@ export function CheckoutForm({
         setPlaced(data);
         clear();
       } else {
+        if (res.status === 409 && body?.quote) setUpdatedQuote({ key: priceKey, ...body.quote });
         setError(body?.message ?? "Checkout failed. Please try again.");
       }
     } catch {
@@ -343,19 +352,22 @@ export function CheckoutForm({
               <span className="min-w-0 flex-1 truncate">
                 {item.name} × {item.quantity}
               </span>
-              <span>{formatPrice(item.price * item.quantity)}</span>
+              <span>{formatPrice(reviewedQuote?.lines.find((line) => line.variantId === item.variantId)?.lineTotal
+                ?? item.price * item.quantity)}</span>
             </li>
           ))}
         </ul>
         <div className="mt-4 space-y-1 border-t border-black/10 pt-3 text-sm">
           <div className="flex justify-between">
             <span>Subtotal</span>
-            <span>{formatPrice(subtotal)}</span>
+            <span>{formatPrice(reviewedQuote?.subtotal ?? subtotal)}</span>
           </div>
           <div className="flex justify-between">
             <span>Delivery</span>
             <span>
-              {storePickup
+              {reviewedQuote
+                ? reviewedQuote.deliveryFee === 0 ? "Free" : formatPrice(reviewedQuote.deliveryFee)
+                : storePickup
                 ? "Free"
                 : estimatedFee === null
                   ? "—"
@@ -367,7 +379,7 @@ export function CheckoutForm({
           <div className="flex justify-between text-base font-bold">
             <span>Total</span>
             <span>
-              {formatPrice(subtotal + (storePickup ? 0 : (estimatedFee ?? 0)))}
+              {formatPrice(reviewedQuote?.total ?? subtotal + (storePickup ? 0 : (estimatedFee ?? 0)))}
             </span>
           </div>
           <p className="text-xs opacity-60">Pay cash when your order arrives.</p>
@@ -383,7 +395,7 @@ export function CheckoutForm({
           disabled={!canSubmit || submitting || items.length === 0}
           onClick={() => void submit()}
         >
-          {submitting ? "Placing order…" : "Place order"}
+          {submitting ? "Placing order…" : reviewedQuote ? "Confirm updated total" : "Place order"}
         </button>
       </aside>
     </div>

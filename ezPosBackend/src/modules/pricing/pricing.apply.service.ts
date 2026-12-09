@@ -1,4 +1,6 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { env } from "../../config/env.js";
 import { db } from "../../db/schema/index.js";
 import { products } from "../../db/schema/products.js";
 import { productVariants } from "../../db/schema/productVariants.js";
@@ -9,9 +11,13 @@ import {
 import {
   BadRequestError,
   ConflictError,
+  ForbiddenError,
   NotFoundError,
 } from "../../utils/handleError.js";
 import { recordAuditInTx } from "../../services/audit.js";
+import { materializePrice } from "./pricing.history.js";
+import { auditLog } from "../../db/schema/auditLog.js";
+import { notifyInTx } from "../../services/notifications.js";
 import { roundMoney } from "../../utils/roundMoney.js";
 import {
   computeRecommendedPrice,
@@ -22,6 +28,11 @@ import { resolveVariantPricing } from "./pricing.resolution.js";
 import { resolveVariantCost } from "./pricing.costProvider.js";
 import { getPricingSettingsView } from "./pricing.service.js";
 import type { DbTransaction } from "../../config/db.js";
+import type { BulkUpdateInput } from "./pricing.validation.js";
+import { grossMarginAt } from "./pricing.scenario.js";
+import { applyFinalRounding, divRoundHalfUp, HUNDRED_PERCENT_MILLI, microsToMoney,
+  moneyToMicros, parseNumericToMicros, percentToMilliUnits } from "./pricing.money.js";
+import { resolveTaxRulesForSale } from "../sales/sales.service.js";
 
 /**
  * Phase 8 — bulk materialization, Mode A proposals, Mode B auto-update.
@@ -41,6 +52,34 @@ interface Recommendation {
   sourceLabel: string;
   isFixedSource: boolean;
   blockedReason: string | null;
+  currentMargin?: number | null;
+  proposedMargin?: number | null;
+  taxFactor?: number;
+}
+
+function finalizeFixed(amount: number, settings: Awaited<ReturnType<typeof getPricingSettingsView>>, up = false) {
+  if (!Number.isFinite(amount) || amount < 0 || amount > 10_000_000_000) return null;
+  return microsToMoney(applyFinalRounding(parseNumericToMicros(amount.toFixed(6)),
+    settings.roundingIncrement, up ? "up" : settings.roundingDirection));
+}
+
+export async function validateCatalogPrice(
+  tx: DbTransaction, businessId: number, variantId: number, price: number, floor: number | null,
+  cost: number | null, locationId: number | null, asOf = new Date(),
+) {
+  const settings = await getPricingSettingsView(businessId, tx);
+  const taxes = await resolveTaxRulesForSale(tx, businessId, locationId, asOf, [variantId]);
+  const vat = (taxes.get(variantId) ?? []).reduce((sum, tax) => sum + (tax.isInclusive ? tax.rate : 0), 0);
+  const taxFactor = 1 + vat / 100;
+  const net = price / taxFactor;
+  const margin = cost == null ? null : grossMarginAt(net, cost);
+  const invalid = !Number.isFinite(price) || price < 0 || price > 9_999_999_999.99;
+  const blockedReason = invalid ? "Price is outside the supported range."
+    : floor != null && price < floor ? "Minimum selling price violated."
+      : cost == null && settings.minMarginPercent != null ? "Cost unavailable for margin validation."
+        : cost != null && (net + 1e-9 < cost || (margin != null && margin + 1e-9 < (settings.minMarginPercent ?? 0)))
+          ? "Minimum margin or cost floor violated." : null;
+  return { blockedReason, margin, taxFactor };
 }
 
 /**
@@ -52,6 +91,7 @@ async function recommendForVariant(
   tx: DbTransaction,
   businessId: number,
   variantId: number,
+  options?: { locationId: number | null; operation: BulkUpdateInput["operation"] },
 ): Promise<Recommendation> {
   const [variant] = await tx
     .select({
@@ -84,19 +124,23 @@ async function recommendForVariant(
     categoryId: productRow.categoryId,
   });
 
-  const needsCost = resolved.config.method !== "fixed";
+  const needsCost = options != null || resolved.config.method !== "fixed";
   let cost: number | null = null;
   let costMicros: bigint | null = null;
   if (needsCost) {
-    const costResolution = await resolveVariantCost(tx, businessId, variantId, null);
+    const costResolution = await resolveVariantCost(tx, businessId, variantId, options?.locationId);
     if (costResolution.status === "available") {
       costMicros = costResolution.costMicros;
       cost = costResolution.cost;
     }
   }
 
-  const engineResult = computeRecommendedPrice(resolved.config, costMicros);
-  const settings = await getPricingSettingsView(businessId);
+  const operation = options?.operation;
+  const settings = await getPricingSettingsView(businessId, tx);
+  const basePrice = Number(variant.sellingPrice);
+  const config = operation?.method === "markup" || operation?.method === "margin"
+    ? { method: operation.method, percentage: operation.value, fixedPrice: null } : resolved.config;
+  const engineResult = computeRecommendedPrice(config, costMicros);
   const finalized = finalizeRecommendedPrice(
     engineResult,
     settings.roundingIncrement,
@@ -105,13 +149,36 @@ async function recommendForVariant(
 
   const base = {
     variantId,
-    oldPrice: Number(variant.sellingPrice),
+    oldPrice: basePrice,
     cost,
-    ruleId: resolved.source.ruleId,
-    method: resolved.config.method,
-    sourceLabel: resolved.source.label,
-    isFixedSource: resolved.config.method === "fixed",
+    ruleId: !operation || operation.method === "rule" ? resolved.source.ruleId : null,
+    method: !operation || operation.method === "rule" ? resolved.config.method : operation.method,
+    sourceLabel: !operation || operation.method === "rule" ? resolved.source.label : "Bulk adjustment",
+    isFixedSource: !operation && resolved.config.method === "fixed",
   };
+
+  if (options) {
+    const checkPrice = (price: number) => validateCatalogPrice(tx, businessId, variantId, price,
+      variant.minSellingPrice, cost, options.locationId);
+    const initial = await checkPrice(basePrice);
+    let price = finalized.status === "ok" ? finalized.price : null;
+    if (operation?.method === "amount" || operation?.method === "percentage") {
+      const baseMicros = moneyToMicros(basePrice);
+      const adjusted = operation.method === "amount" ? baseMicros + moneyToMicros(operation.value)
+        : divRoundHalfUp(baseMicros * (HUNDRED_PERCENT_MILLI + percentToMilliUnits(operation.value)), HUNDRED_PERCENT_MILLI);
+      price = adjusted < 0n ? null
+        : microsToMoney(applyFinalRounding(adjusted, settings.roundingIncrement, settings.roundingDirection));
+    } else if (operation?.method === "markup" || operation?.method === "margin") {
+      const exactNet = engineResult.status === "ok" ? Number(engineResult.priceMicros) / 1_000_000 : null;
+      price = exactNet == null ? null : finalizeFixed(exactNet * initial.taxFactor, settings, operation.method === "margin");
+    }
+    const check = price == null ? null : await checkPrice(price);
+    return { ...base, recommended: price, currentMargin: initial.margin, proposedMargin: check?.margin ?? null,
+      taxFactor: initial.taxFactor,
+      blockedReason: price == null ? (cost == null ? "Cost unavailable." : "Calculated price is invalid.")
+        : cost == null && operation?.method !== "rule" ? "Cost unavailable for margin validation."
+          : check?.blockedReason ?? null };
+  }
 
   if (finalized.status !== "ok") {
     return {
@@ -142,85 +209,9 @@ async function recommendForVariant(
   return { ...base, recommended: finalized.price, blockedReason: null };
 }
 
-/**
- * THE transactional materialization (shared by applyRecommendedPrice-style
- * single applies, bulk, proposals and the auto-update sweep). Caller holds
- * the variant FOR UPDATE. Writes the price + history row with the given
- * source and returns the history id.
- */
-async function materializePrice(
-  tx: DbTransaction,
-  params: {
-    businessId: number;
-    actorUserId: number | null;
-    variantId: number;
-    oldPrice: number;
-    newPrice: number;
-    cost: number | null;
-    ruleId: number | null;
-    source: "rule_apply" | "proposal" | "auto_update" | "bulk" | "import" | "override" | "manual";
-    proposalId?: number | null;
-    reason?: string | null;
-    auditAction: string;
-    auditMetadata?: Record<string, unknown>;
-  },
-): Promise<number> {
-  await tx
-    .update(productVariants)
-    .set({ sellingPrice: params.newPrice })
-    .where(
-      and(
-        eq(productVariants.id, params.variantId),
-        eq(productVariants.businessId, params.businessId),
-      ),
-    );
-  // updated_at (LAN sync watermark) is maintained by trigger.
-
-  const [historyRow] = await tx
-    .insert(productPriceHistory)
-    .values({
-      businessId: params.businessId,
-      variantId: params.variantId,
-      oldPrice: params.oldPrice,
-      newPrice: params.newPrice,
-      source: params.source,
-      ruleId: params.ruleId ?? null,
-      proposalId: params.proposalId ?? null,
-      costAtChange: params.cost,
-      reason: params.reason?.trim() || null,
-      changedByUserId: params.actorUserId,
-    })
-    .returning({ id: productPriceHistory.id });
-  if (!historyRow) throw new Error("Price history insert returned no row.");
-
-  await recordAuditInTx(tx as never, {
-    businessId: params.businessId,
-    actorUserId: params.actorUserId,
-    action: params.auditAction,
-    entityType: "product_variant",
-    entityId: params.variantId,
-    metadata: {
-      oldPrice: params.oldPrice,
-      newPrice: params.newPrice,
-      historyId: historyRow.id,
-      ...(params.ruleId != null ? { ruleId: params.ruleId } : {}),
-      ...(params.proposalId != null ? { proposalId: params.proposalId } : {}),
-      ...(params.auditMetadata ?? {}),
-    },
-  });
-  return historyRow.id;
-}
-
 // ---------------------------------------------------------------------------
 // Bulk update (Phase 8) — filter → dryRun preview | apply.
 // ---------------------------------------------------------------------------
-
-export interface BulkFilter {
-  variantIds?: number[] | undefined;
-  categoryIds?: number[] | undefined;
-  productIds?: number[] | undefined;
-  search?: string | undefined;
-}
 
 export interface BulkRow {
   variantId: number;
@@ -230,123 +221,160 @@ export interface BulkRow {
   recommended: number | null;
   changed: boolean;
   cost: number | null;
+  currentMargin: number | null;
+  proposedMargin: number | null;
+  estimatedRevenueChange: number | null;
+  estimatedProfitChange: number | null;
   method: string;
   sourceLabel: string;
   applied: boolean;
+  submitted: boolean;
   blockedReason: string | null;
-}
-
-async function resolveBulkVariants(
-  businessId: number,
-  filter: BulkFilter,
-): Promise<number[]> {
-  const conditions = [eq(productVariants.businessId, businessId)];
-  if (filter.variantIds?.length) {
-    conditions.push(inArray(productVariants.id, filter.variantIds));
-  }
-  if (filter.categoryIds?.length || filter.productIds?.length || filter.search) {
-    const productConditions = [eq(products.businessId, businessId)];
-    if (filter.categoryIds?.length) {
-      productConditions.push(inArray(products.categoryId, filter.categoryIds));
-    }
-    if (filter.productIds?.length) {
-      productConditions.push(inArray(products.id, filter.productIds));
-    }
-    if (filter.search) {
-      productConditions.push(sql`${products.name} ILIKE ${"%" + filter.search + "%"}`);
-    }
-    const productRows = await db
-      .select({ id: products.id })
-      .from(products)
-      .where(and(...productConditions));
-    if (productRows.length === 0) return [];
-    conditions.push(
-      inArray(
-        productVariants.productId,
-        productRows.map((p) => p.id),
-      ),
-    );
-  }
-  const rows = await db
-    .select({ id: productVariants.id })
-    .from(productVariants)
-    .where(and(...conditions))
-    .limit(500);
-  return rows.map((r) => r.id);
 }
 
 export async function bulkUpdatePrices(
   businessId: number,
-  actorUserId: number | null,
-  filter: BulkFilter,
-  mode: "preview" | "apply",
-  reason?: string | null,
-): Promise<{ rows: BulkRow[]; appliedCount: number }> {
-  const variantIds = await resolveBulkVariants(businessId, filter);
-  if (variantIds.length === 0) return { rows: [], appliedCount: 0 };
-
+  actorUserId: number,
+  activeLocationId: number,
+  input: BulkUpdateInput,
+) {
+  const locationId = input.stockedAtLocation ? activeLocationId : null;
   return db.transaction(async (tx) => {
-    const rows: BulkRow[] = [];
-    let appliedCount = 0;
-    for (const variantId of variantIds) {
-      const rec = await recommendForVariant(tx, businessId, variantId);
-      const [meta] = await tx
-        .select({
-          sku: productVariants.sku,
-          productName: products.name,
-        })
-        .from(productVariants)
-        .innerJoin(products, eq(products.id, productVariants.productId))
-        .where(eq(productVariants.id, variantId))
-        .limit(1);
-      const changed =
-        rec.recommended != null && rec.recommended !== rec.oldPrice;
-      const row: BulkRow = {
-        variantId,
-        variantName: meta?.productName ?? `Variant ${variantId}`,
-        sku: meta?.sku ?? null,
-        currentPrice: rec.oldPrice,
-        recommended: rec.recommended,
-        changed,
-        cost: rec.cost,
-        method: rec.method,
-        sourceLabel: rec.sourceLabel,
-        applied: false,
-        blockedReason: rec.blockedReason,
-      };
-      if (mode === "apply" && changed && !rec.blockedReason) {
+    const found = await tx.select({
+      id: productVariants.id, sku: productVariants.sku, productName: products.name,
+      revision: sql<string>`${productVariants.updatedAt}::text`,
+    }).from(productVariants)
+      .innerJoin(products, and(eq(products.id, productVariants.productId), eq(products.businessId, businessId)))
+      .where(and(
+        eq(productVariants.businessId, businessId),
+        eq(productVariants.status, "active"), eq(products.status, "active"),
+        input.variantIds?.length ? inArray(productVariants.id, input.variantIds) : undefined,
+        input.productIds?.length ? inArray(products.id, input.productIds) : undefined,
+        input.categoryIds?.length ? inArray(products.categoryId, input.categoryIds) : undefined,
+        input.brandIds?.length ? inArray(products.brandId, input.brandIds) : undefined,
+        input.search ? sql`(strpos(lower(${products.name}), lower(${input.search})) > 0
+          OR strpos(lower(${productVariants.sku}), lower(${input.search})) > 0)` : undefined,
+        locationId != null ? sql`EXISTS (SELECT 1 FROM inventory_batches ib
+          WHERE ib.business_id = ${businessId} AND ib.variant_id = ${productVariants.id}
+            AND ib.location_id = ${locationId} AND ib.quantity_remaining > 0)` : undefined,
+        input.supplierIds?.length ? sql`EXISTS (SELECT 1 FROM purchase_items pi JOIN purchases p
+          ON p.id = pi.purchase_id AND p.business_id = pi.business_id
+          WHERE pi.business_id = ${businessId} AND pi.variant_id = ${productVariants.id} AND pi.received_quantity > 0
+            AND p.status IN ('received', 'partially_received')
+            AND p.supplier_id IN (${sql.join(input.supplierIds.map((id) => sql`${id}`), sql`, `)})
+            ${locationId == null ? sql`` : sql`AND p.location_id = ${locationId}`})` : undefined,
+      )).orderBy(asc(productVariants.id)).limit(501).for(input.dryRun ? "share" : "update", { of: productVariants });
+
+    if (found.length > 500) throw new BadRequestError("More than 500 variants match. Narrow the filters and preview again.");
+    const entries: { row: BulkRow; ruleId: number | null }[] = [];
+    for (const variant of found) {
+      const rec = await recommendForVariant(tx, businessId, variant.id, { locationId, operation: input.operation });
+      const estimatedChange = rec.recommended == null || rec.blockedReason || !input.quantityPerVariant ? null
+        : roundMoney((rec.recommended - rec.oldPrice) / (rec.taxFactor ?? 1) * input.quantityPerVariant);
+      entries.push({ ruleId: rec.ruleId, row: {
+        variantId: variant.id, variantName: variant.productName, sku: variant.sku,
+        currentPrice: rec.oldPrice, recommended: rec.recommended, cost: rec.cost,
+        changed: rec.recommended != null && rec.recommended !== rec.oldPrice,
+        currentMargin: rec.currentMargin ?? null, proposedMargin: rec.proposedMargin ?? null,
+        estimatedRevenueChange: estimatedChange,
+        estimatedProfitChange: rec.cost == null ? null : estimatedChange,
+        method: rec.method, sourceLabel: rec.sourceLabel, applied: false, submitted: false, blockedReason: rec.blockedReason,
+      } });
+    }
+    const rows = entries.map(({ row }) => row);
+    const eligible = entries.filter(({ row }) => row.changed && !row.blockedReason);
+    const nonce = input.dryRun ? randomUUID().replaceAll("-", "") : input.previewToken!.slice(0, 32);
+    const signature = createHmac("sha256", env.jwtSecret).update(JSON.stringify([
+      "pricing.bulk.preview", nonce, businessId, actorUserId, locationId, input.operation, input.quantityPerVariant,
+      found.map(({ id, revision }) => [id, revision]), entries,
+    ])).digest("hex");
+    const previewToken = `${nonce}.${signature}`;
+    if (input.dryRun) return { rows, previewToken, appliedCount: 0, submittedCount: 0 };
+    if (!timingSafeEqual(Buffer.from(input.previewToken!.slice(33), "hex"), Buffer.from(signature, "hex"))) {
+      throw new ConflictError("Pricing or the matched catalog changed. Preview the update again.");
+    }
+    if (!eligible.length) throw new BadRequestError("There are no eligible price changes in this preview.");
+
+    const batchToken = `bulk-${nonce}`;
+    if (input.requestApproval) {
+      const [pending] = await tx.select({ id: priceChangeProposals.id }).from(priceChangeProposals).where(and(
+        eq(priceChangeProposals.businessId, businessId),
+        sql`(${priceChangeProposals.batchToken} = ${batchToken} OR (${priceChangeProposals.status} = 'pending'
+          AND ${priceChangeProposals.batchToken} LIKE 'bulk-%'
+          AND ${inArray(priceChangeProposals.variantId, eligible.map(({ row }) => row.variantId))}))`)).limit(1);
+      if (pending) throw new ConflictError("A bulk approval has already been requested for this preview or a matching variant.");
+    }
+    for (const { row, ruleId } of eligible) {
+      if (input.requestApproval) {
+        const [proposal] = await tx.insert(priceChangeProposals).values({
+          businessId, variantId: row.variantId, batchToken, oldPrice: row.currentPrice, recommendedPrice: row.recommended!,
+          oldCost: row.cost, newCost: row.cost, ruleId,
+        }).returning({ id: priceChangeProposals.id });
+        await recordAuditInTx(tx, {
+          businessId, actorUserId, locationId, entityType: "price_change_proposal", entityId: proposal!.id,
+          action: "pricing.proposal.requested",
+          metadata: { batchToken, reason: input.reason, method: row.method, revision: found.find((item) => item.id === row.variantId)!.revision },
+        });
+        row.submitted = true;
+      } else {
         await materializePrice(tx, {
-          businessId,
-          actorUserId,
-          variantId,
-          oldPrice: rec.oldPrice,
-          newPrice: rec.recommended!,
-          cost: rec.cost,
-          ruleId: rec.ruleId,
-          source: "bulk",
-          reason: reason ?? null,
-          auditAction: "pricing.price.bulk_applied",
+          businessId, actorUserId, locationId, variantId: row.variantId, oldPrice: row.currentPrice,
+          newPrice: row.recommended!, cost: row.cost, ruleId, source: "bulk", reason: input.reason ?? null,
+          auditAction: "pricing.price.bulk_applied", auditMetadata: { batchToken, method: row.method },
         });
         row.applied = true;
-        appliedCount++;
       }
-      rows.push(row);
     }
-    if (mode === "apply") {
-      await recordAuditInTx(tx as never, {
-        businessId,
-        actorUserId,
-        action: "pricing.bulk_update",
-        entityType: "pricing",
-        entityId: null,
-        metadata: {
-          requested: rows.length,
-          applied: appliedCount,
-          blocked: rows.filter((r) => !r.applied && r.blockedReason).length,
-        },
-      });
+    await recordAuditInTx(tx, {
+      businessId, actorUserId, locationId,
+      action: input.requestApproval ? "pricing.bulk_submitted" : "pricing.bulk_update", entityType: "pricing",
+      metadata: { batchToken, requested: rows.length, eligible: eligible.length, reason: input.reason,
+        blocked: rows.filter((r) => r.blockedReason).length },
+    });
+    if (input.requestApproval) await notifyPricingApproval(tx, businessId, batchToken, eligible.length, locationId);
+    return {
+      rows, previewToken: null, appliedCount: input.requestApproval ? 0 : eligible.length,
+      submittedCount: input.requestApproval ? eligible.length : 0,
+    };
+  });
+}
+
+export async function notifyPricingApproval(tx: DbTransaction, businessId: number, key: string, count: number, locationId: number | null = null) {
+  await notifyInTx(tx, {
+    businessId, kind: "pricing_approval_requested", title: "Pricing approval requested",
+    body: `${count} price change${count === 1 ? "" : "s"} awaiting review.`,
+    payload: { locationId },
+    dedupeKey: `pricing:approval:${key}`, dedupeWindow: "exact",
+  }, false);
+}
+
+export async function restoreHistoricalPrice(businessId: number, actorUserId: number, historyId: number, reason: string) {
+  return db.transaction(async (tx) => {
+    const [history] = await tx.select().from(productPriceHistory).where(and(
+      eq(productPriceHistory.businessId, businessId), eq(productPriceHistory.id, historyId)));
+    if (!history) throw new NotFoundError("Price history entry not found.");
+    const [variant] = await tx.select({ price: productVariants.sellingPrice, floor: productVariants.minSellingPrice })
+      .from(productVariants).where(and(eq(productVariants.businessId, businessId),
+        eq(productVariants.id, history.variantId), eq(productVariants.status, "active"))).for("update");
+    const [latest] = await tx.select({ id: productPriceHistory.id }).from(productPriceHistory).where(and(
+      eq(productPriceHistory.businessId, businessId), eq(productPriceHistory.variantId, history.variantId)))
+      .orderBy(desc(productPriceHistory.id)).limit(1);
+    const [scoped] = await tx.select({ id: auditLog.id }).from(auditLog).where(and(eq(auditLog.businessId, businessId),
+      eq(auditLog.entityType, "product_variant"), eq(auditLog.entityId, history.variantId),
+      sql`${auditLog.metadata}->>'historyId' = ${String(historyId)} AND ${auditLog.metadata}->>'scoped' = 'true'`)).limit(1);
+    if (scoped || !variant || latest?.id !== history.id || variant.price !== history.newPrice ||
+        history.oldPrice == null || history.oldPrice === variant.price) {
+      throw new ConflictError("This price change cannot be restored because it was scoped or superseded.");
     }
-    return { rows, appliedCount };
+    const cost = await resolveVariantCost(tx, businessId, history.variantId, null);
+    if (cost.status !== "available") throw new BadRequestError("The old price cannot be revalidated without current cost.");
+    const check = await validateCatalogPrice(tx, businessId, history.variantId, history.oldPrice, variant.floor, cost.cost, null);
+    if (check.blockedReason) throw new BadRequestError(check.blockedReason);
+    return { historyId: await materializePrice(tx, {
+      businessId, actorUserId, variantId: history.variantId, oldPrice: variant.price, newPrice: history.oldPrice,
+      cost: cost.cost, ruleId: null, source: "manual", reason, auditAction: "pricing.price.restored",
+      auditMetadata: { reversesHistoryId: history.id },
+    }) };
   });
 }
 
@@ -456,6 +484,7 @@ export async function generateProposals(
             eq(priceChangeProposals.businessId, businessId),
             eq(priceChangeProposals.variantId, variantId),
             eq(priceChangeProposals.status, "pending"),
+            sql`${priceChangeProposals.batchToken} NOT LIKE 'bulk-%'`,
           ),
         );
       // Only a MOVED recommendation warrants a proposal — a recommendation
@@ -472,6 +501,7 @@ export async function generateProposals(
                 eq(priceChangeProposals.businessId, businessId),
                 eq(priceChangeProposals.variantId, variantId),
                 eq(priceChangeProposals.status, "pending"),
+                sql`${priceChangeProposals.batchToken} NOT LIKE 'bulk-%'`,
               ),
             );
           staled += pending.length;
@@ -481,6 +511,7 @@ export async function generateProposals(
       }
       const matching = pending.find(
         (p) =>
+          p.oldPrice === rec.oldPrice &&
           Number(p.recommendedPrice) === rec.recommended &&
           (p.newCost == null
             ? rec.cost == null
@@ -500,6 +531,7 @@ export async function generateProposals(
               eq(priceChangeProposals.businessId, businessId),
               eq(priceChangeProposals.variantId, variantId),
               eq(priceChangeProposals.status, "pending"),
+              sql`${priceChangeProposals.batchToken} NOT LIKE 'bulk-%'`,
             ),
           );
         staled += pending.length;
@@ -516,7 +548,7 @@ export async function generateProposals(
         newCost: rec.cost,
         oldPrice: rec.oldPrice,
         recommendedPrice: rec.recommended,
-        percentChange,
+        percentChange: percentChange != null && Math.abs(percentChange) < 10_000 ? percentChange : null,
         status: "pending",
         ruleId: rec.ruleId,
       });
@@ -531,6 +563,7 @@ export async function generateProposals(
       entityId: null,
       metadata: { batchToken, created, staled, unchanged, scanned: variantIds.length },
     });
+    if (created) await notifyPricingApproval(tx, businessId, batchToken, created);
     return { batchToken, created, staled, unchanged };
   });
 }
@@ -540,8 +573,15 @@ export async function listProposals(
   status: string | undefined,
   page: number,
   pageSize: number,
+  allowedLocations: number[],
 ) {
   const conditions = [eq(priceChangeProposals.businessId, businessId)];
+  conditions.push(sql`NOT EXISTS (SELECT 1 FROM audit_log a
+    WHERE a.business_id = ${priceChangeProposals.businessId} AND a.entity_type = 'price_change_proposal'
+      AND a.entity_id = ${priceChangeProposals.id} AND a.action = 'pricing.proposal.requested'
+      AND a.location_id IS NOT NULL ${allowedLocations.length
+        ? sql`AND a.location_id NOT IN (${sql.join(allowedLocations.map((id) => sql`${id}`), sql`, `)})`
+        : sql``})`);
   if (status) {
     conditions.push(
       eq(
@@ -561,6 +601,17 @@ export async function listProposals(
       proposal: priceChangeProposals,
       sku: productVariants.sku,
       productName: products.name,
+      approval: sql<{ requesterId: number | null; requestReason: string | null } | null>`(
+        SELECT jsonb_build_object('requesterId', a.actor_user_id, 'requestReason', a.metadata->>'reason')
+        FROM audit_log a WHERE a.business_id = ${priceChangeProposals.businessId}
+          AND a.entity_type = 'price_change_proposal' AND a.entity_id = ${priceChangeProposals.id}
+          AND a.action = 'pricing.proposal.requested' LIMIT 1
+      )`,
+      rejectionReason: sql<string | null>`(
+        SELECT a.metadata->>'reason' FROM audit_log a WHERE a.business_id = ${priceChangeProposals.businessId}
+          AND a.entity_type = 'price_change_proposal' AND a.entity_id = ${priceChangeProposals.id}
+          AND a.action = 'pricing.proposal.rejected' LIMIT 1
+      )`,
     })
     .from(priceChangeProposals)
     .innerJoin(
@@ -576,7 +627,7 @@ export async function listProposals(
     .limit(pageSize)
     .offset((page - 1) * pageSize);
   return {
-    rows: rows.map(({ proposal, sku, productName }) => ({
+    rows: rows.map(({ proposal, sku, productName, approval, rejectionReason }) => ({
       ...proposal,
       recommendedPrice: Number(proposal.recommendedPrice),
       oldPrice: proposal.oldPrice == null ? null : Number(proposal.oldPrice),
@@ -586,6 +637,9 @@ export async function listProposals(
         proposal.percentChange == null ? null : Number(proposal.percentChange),
       sku,
       productName,
+      requesterId: approval?.requesterId ?? null,
+      requestReason: approval?.requestReason ?? null,
+      rejectionReason,
     })),
     meta: {
       page,
@@ -601,9 +655,10 @@ export async function decideProposal(
   actorUserId: number | null,
   proposalId: number,
   decision: "approve" | "reject",
-  reason?: string | null,
+  reason: string | null,
+  allowedLocations: number[],
 ) {
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [proposal] = await tx
       .select()
       .from(priceChangeProposals)
@@ -617,6 +672,13 @@ export async function decideProposal(
     if (!proposal) throw new NotFoundError("Proposal not found.");
     if (proposal.status !== "pending") {
       throw new ConflictError(`Proposal is ${proposal.status}, not pending.`);
+    }
+    const [request] = !proposal.batchToken.startsWith("bulk-") ? [] : await tx.select().from(auditLog)
+      .where(and(eq(auditLog.businessId, businessId), eq(auditLog.entityType, "price_change_proposal"),
+        eq(auditLog.entityId, proposalId), eq(auditLog.action, "pricing.proposal.requested"))).limit(1);
+    const locationId = request?.locationId ?? null;
+    if (locationId != null && !allowedLocations.includes(locationId)) {
+      throw new ForbiddenError("You do not have access to this proposal's location.");
     }
 
     if (decision === "reject") {
@@ -633,56 +695,59 @@ export async function decideProposal(
       await recordAuditInTx(tx as never, {
         businessId,
         actorUserId,
+        locationId,
         action: "pricing.proposal.rejected",
         entityType: "price_change_proposal",
         entityId: proposalId,
-        metadata: { variantId: proposal.variantId },
+        metadata: { variantId: proposal.variantId, reason: reason ?? null },
       });
       return updated;
     }
 
-    // Approve = recompute NOW and compare: a stale proposal must never write
-    // an out-of-date price (regenerate instead).
-    const rec = await recommendForVariant(tx, businessId, proposal.variantId);
-    if (
-      rec.recommended == null ||
-      rec.recommended !== Number(proposal.recommendedPrice)
-    ) {
+    const [variant] = await tx.select({
+      price: productVariants.sellingPrice, floor: productVariants.minSellingPrice,
+      revision: sql<string>`${productVariants.updatedAt}::text`, status: productVariants.status,
+    }).from(productVariants).where(and(eq(productVariants.businessId, businessId),
+      eq(productVariants.id, proposal.variantId))).for("update");
+    if (!variant) throw new NotFoundError("Variant not found.");
+    if (request && request.actorUserId === actorUserId) {
+      throw new ForbiddenError("Another authorized user must approve this bulk proposal.");
+    }
+    const price = Number(proposal.recommendedPrice);
+    const costResolution = await resolveVariantCost(tx, businessId, proposal.variantId, locationId);
+    const cost = costResolution.status === "available" ? costResolution.cost : null;
+    const check = await validateCatalogPrice(tx, businessId, proposal.variantId, price, variant.floor, cost, locationId);
+    const ruleRecommendation = request ? null : await recommendForVariant(tx, businessId, proposal.variantId);
+    const altered = request
+      ? request.metadata?.revision !== variant.revision
+      : ruleRecommendation?.recommended !== price || Boolean(ruleRecommendation?.blockedReason);
+    if (altered || Number(proposal.oldPrice) !== variant.price || cost !== proposal.newCost || check.blockedReason ||
+        variant.status !== "active" || (proposal.batchToken.startsWith("bulk-") && !request)) {
       await tx
         .update(priceChangeProposals)
         .set({ status: "stale", updatedAt: new Date() })
         .where(eq(priceChangeProposals.id, proposalId));
-      throw new ConflictError(
-        "The recommendation moved since this proposal was generated — regenerate proposals and review again.",
-      );
-    }
-
-    if (rec.recommended === rec.oldPrice) {
-      const [updated] = await tx
-        .update(priceChangeProposals)
-        .set({
-          status: "applied",
-          decidedBy: actorUserId,
-          decidedAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(eq(priceChangeProposals.id, proposalId))
-        .returning();
-      return updated;
+      await recordAuditInTx(tx, {
+        businessId, actorUserId, locationId, action: "pricing.proposal.stale", entityType: "price_change_proposal",
+        entityId: proposalId, metadata: { variantId: proposal.variantId, reason: check.blockedReason },
+      });
+      return null;
     }
 
     await materializePrice(tx, {
       businessId,
       actorUserId,
       variantId: proposal.variantId,
-      oldPrice: rec.oldPrice,
-      newPrice: rec.recommended,
-      cost: rec.cost,
-      ruleId: rec.ruleId,
+      locationId,
+      oldPrice: variant.price,
+      newPrice: price,
+      cost,
+      ruleId: proposal.ruleId,
       source: "proposal",
       proposalId,
-      reason: reason ?? null,
+      reason: reason ?? (typeof request?.metadata?.reason === "string" ? request.metadata.reason : null),
       auditAction: "pricing.price.proposal_applied",
+      auditMetadata: { approvedBy: actorUserId, requestedBy: request?.actorUserId ?? null, batchToken: proposal.batchToken },
     });
     const [updated] = await tx
       .update(priceChangeProposals)
@@ -696,23 +761,27 @@ export async function decideProposal(
       .returning();
     return updated;
   });
+  if (!result) throw new ConflictError("The price, cost, or policy changed. Submit a fresh proposal for review.");
+  return result;
 }
 
 export async function bulkApproveProposals(
   businessId: number,
   actorUserId: number | null,
   ids: number[],
+  allowedLocations: number[],
 ): Promise<{ applied: number[]; failed: { id: number; error: string }[] }> {
   const applied: number[] = [];
   const failed: { id: number; error: string }[] = [];
-  for (const id of ids) {
+  for (const id of new Set(ids)) {
     try {
-      await decideProposal(businessId, actorUserId, id, "approve");
+      await decideProposal(businessId, actorUserId, id, "approve", null, allowedLocations);
       applied.push(id);
     } catch (err) {
       failed.push({
         id,
-        error: err instanceof Error ? err.message : "Unknown error.",
+        error: err instanceof ConflictError || err instanceof ForbiddenError || err instanceof BadRequestError || err instanceof NotFoundError
+          ? err.message : "Could not apply this proposal.",
       });
     }
   }
@@ -758,6 +827,8 @@ export async function runAutoUpdateSweep(
     const blocked: { variantId: number; reason: string }[] = [];
 
     for (const variantId of variantIds) {
+      await tx.select({ id: productVariants.id }).from(productVariants)
+        .where(and(eq(productVariants.businessId, businessId), eq(productVariants.id, variantId))).for("update");
       const rec = await recommendForVariant(tx, businessId, variantId);
       // Fixed-price protection: manually-managed fixed prices are never
       // swept unless the business explicitly enabled it.

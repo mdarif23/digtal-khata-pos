@@ -4,6 +4,7 @@ import * as salesService from "./sales.service.js";
 import { getBusinessId } from "../../middleware/business.js";
 import { getTerminalId } from "../../middleware/terminalContext.js";
 import { getLocationId } from "../../middleware/location.js";
+import { callerHasPermission } from "../../middleware/permissions.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { listCounterDeliveryZones } from "../commerce/deliveryZones.service.js";
 
@@ -97,8 +98,11 @@ const quoteSchema = z.object({
     .array(
       z.object({
         variantId: z.number().int().positive(),
-        // ENTERED quantity — fractional allowed only with a packaging unit.
-        quantity: z.number().positive(),
+        // Entered quantity, including fractional weight and selling units.
+        quantity: z.number().positive().refine(
+          (v) => Math.round(v * 1000) / 1000 === v,
+          "Quantity supports up to 3 decimals.",
+        ),
         discount: z
           .object({
             type: z.enum(["percentage", "fixed"]),
@@ -107,9 +111,9 @@ const quoteSchema = z.object({
           .nullable()
           .optional(),
         uomConversionId: z.number().int().positive().nullish(),
-        // P3 Phase 2 (F.2): accepted for payload parity with checkout —
-        // batch selection affects inventory provenance, never pricing.
+        // Selected stock determines the inventory cost for the margin quote.
         batchId: z.number().int().positive().nullish(),
+        serialNumbers: z.array(z.string().trim().min(1).max(200)).max(2000).optional(),
         // Phase 6 preview: the quoted total reflects a permitted price
         // override before checkout (the createSale gate still applies).
         priceOverride: z
@@ -121,14 +125,7 @@ const quoteSchema = z.object({
       }),
     )
     .min(1)
-    .max(200)
-    .refine(
-      (items) =>
-        items.every(
-          (i) => i.uomConversionId != null || Number.isInteger(i.quantity),
-        ),
-      { message: "Quantity must be a whole number." },
-    ),
+    .max(200),
   cartDiscount: z
     .object({
       type: z.enum(["percentage", "fixed"]),
@@ -166,6 +163,7 @@ export async function quote(req: Request, res: Response) {
       getBusinessId(req),
       getLocationId(req),
       parsed.data,
+      callerHasPermission(req, "products.view_cost"),
     );
     return res.status(200).json({ success: true, data: totals });
   } catch (err) {

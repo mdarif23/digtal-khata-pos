@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import {
   Table,
   TableBody,
@@ -18,6 +19,7 @@ import { StatusBadge, type StatusTone } from "@/components/common/StatusBadge";
 import { EmptyState } from "@/components/common/EmptyState";
 import { formatCurrency, formatDateTime } from "@/lib/format";
 import { usePermissions } from "@/hooks/usePermissions";
+import { useSessionStore } from "@/auth/sessionStore";
 import { toast } from "@/components/ui/toast";
 import { extractApiError } from "../components/RuleDialog";
 import {
@@ -47,9 +49,13 @@ export function PriceProposalsPage() {
   const { hasPermission } = usePermissions();
   const canDecide = hasPermission("pricing.product.manage");
   const canManage = hasPermission("pricing.manage");
+  const actorId = useSessionStore((s) => s.user?.id);
   const [status, setStatus] = useState<string>("pending");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<number[]>([]);
+  const [rejecting, setRejecting] = useState<number | null>(null);
+  const [reason, setReason] = useState("");
+  const [failures, setFailures] = useState<{ id: number; error: string }[]>([]);
 
   const settingsQuery = usePricingSettings();
   const updateSettings = useUpdatePricingSettings();
@@ -60,6 +66,7 @@ export function PriceProposalsPage() {
   const runSweep = useRunAutoUpdate();
 
   const rows = proposalsQuery.data?.rows ?? [];
+  const approvable = rows.filter((row) => row.requesterId !== actorId);
   const meta = proposalsQuery.data?.meta;
 
   async function doGenerate() {
@@ -80,7 +87,9 @@ export function PriceProposalsPage() {
 
   async function decideOne(id: number, decision: "approve" | "reject") {
     try {
-      await decide.mutateAsync({ id, decision });
+      await decide.mutateAsync({ id, decision, ...(decision === "reject" ? { reason: reason.trim() } : {}) });
+      setRejecting(null);
+      setReason("");
       toast.add({ type: "success", description: `Proposal ${decision}d.` });
     } catch (err) {
       toast.add({
@@ -95,6 +104,7 @@ export function PriceProposalsPage() {
     if (selected.length === 0) return;
     try {
       const result = await bulkApprove.mutateAsync(selected);
+      setFailures(result.failed);
       toast.add({
         type: result.failed.length > 0 ? "warning" : "success",
         description: `${result.applied.length} applied${result.failed.length > 0 ? `, ${result.failed.length} failed` : ""}.`,
@@ -199,11 +209,11 @@ export function PriceProposalsPage() {
                 variant="outline"
                 onClick={() =>
                   setSelected(
-                    selected.length === rows.length ? [] : rows.map((r) => r.id),
+                    selected.length === approvable.length ? [] : approvable.map((r) => r.id),
                   )
                 }
               >
-                {selected.length === rows.length ? "Select none" : "Select all"}
+                {selected.length > 0 && selected.length === approvable.length ? "Select none" : "Select eligible"}
               </Button>
               <Button
                 size="sm"
@@ -214,6 +224,9 @@ export function PriceProposalsPage() {
               </Button>
             </div>
           )}
+          {failures.length > 0 && <ul className="mb-3 space-y-1 text-sm text-destructive">
+            {failures.map((item) => <li key={item.id}>Proposal #{item.id} · {item.error}</li>)}
+          </ul>}
           {proposalsQuery.isLoading ? (
             <div className="space-y-2">
               <Skeleton className="h-10 w-full" />
@@ -251,6 +264,7 @@ export function PriceProposalsPage() {
                             <input
                               type="checkbox"
                               aria-label={`Select proposal for ${proposal.productName}`}
+                              disabled={proposal.requesterId === actorId}
                               checked={selected.includes(proposal.id)}
                               onChange={(e) =>
                                 setSelected((prev) =>
@@ -267,6 +281,7 @@ export function PriceProposalsPage() {
                           {proposal.sku && (
                             <div className="text-xs text-muted-foreground">{proposal.sku}</div>
                           )}
+                          {proposal.requestReason && <p className="text-xs text-muted-foreground">{proposal.requestReason}</p>}
                         </TableCell>
                         <TableCell className="text-right font-mono tabular-nums">
                           {proposal.oldPrice != null ? `${formatCurrency(proposal.oldPrice)} → ` : ""}
@@ -292,7 +307,7 @@ export function PriceProposalsPage() {
                             <div className="flex justify-end gap-1.5">
                               <Button
                                 size="sm"
-                                disabled={decide.isPending}
+                                disabled={decide.isPending || proposal.requesterId === actorId}
                                 onClick={() => void decideOne(proposal.id, "approve")}
                               >
                                 Approve
@@ -301,7 +316,7 @@ export function PriceProposalsPage() {
                                 size="sm"
                                 variant="outline"
                                 disabled={decide.isPending}
-                                onClick={() => void decideOne(proposal.id, "reject")}
+                                onClick={() => { setRejecting(proposal.id); setReason(""); }}
                               >
                                 Reject
                               </Button>
@@ -311,6 +326,16 @@ export function PriceProposalsPage() {
                               {proposal.status}
                             </StatusBadge>
                           )}
+                          {rejecting === proposal.id && <form className="mt-2 flex items-center justify-end gap-2" onSubmit={(e) => {
+                            e.preventDefault();
+                            if (reason.trim()) void decideOne(proposal.id, "reject");
+                          }}>
+                            <Input aria-label="Rejection reason" placeholder="Rejection reason" required maxLength={300}
+                              value={reason} onChange={(e) => setReason(e.target.value)} />
+                            <Button type="submit" size="sm" disabled={!reason.trim() || decide.isPending}>Confirm</Button>
+                            <Button type="button" variant="ghost" size="sm" onClick={() => setRejecting(null)}>Back</Button>
+                          </form>}
+                          {proposal.rejectionReason && <p className="mt-1 text-xs text-muted-foreground">{proposal.rejectionReason}</p>}
                         </TableCell>
                       </TableRow>
                     ))

@@ -158,6 +158,8 @@ export const createSalePayloadSchema = z.object({
   // Mandatory when a line lands below its minimum floor and the cashier holds
   // pricing.below_minimum_override (Phase 6).
   belowMinimumReason: z.string().trim().max(300).optional(),
+  pricingApprovalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
+  reviewedTotal: z.number().min(0).multipleOf(0.01).optional(),
 
   // ✅ Add the items array here!
   items: z.array(cartItemPayloadSchema).min(1, "Cart cannot be empty"),

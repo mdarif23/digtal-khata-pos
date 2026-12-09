@@ -19,7 +19,7 @@ export async function POST(request: Request) {
 
   const result = await submitCheckout(payload);
   return NextResponse.json(
-    { ok: result.ok, message: result.message, data: result.data },
-    { status: result.ok ? 201 : 400 },
+    { ok: result.ok, message: result.message, data: result.data, quote: result.quote },
+    { status: result.ok ? 201 : result.quote ? 409 : 400 },
   );
 }

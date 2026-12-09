@@ -32,6 +32,7 @@ import {
   type RuleDialogVariant,
 } from "../components/RuleDialog";
 import type { PricingPreviewRow } from "../pricing.types";
+import { ProfitabilityPreviewDialog } from "../components/ProfitabilityPreviewDialog";
 
 const PAGE_SIZE = 25;
 
@@ -73,6 +74,7 @@ export function ProductPricingPage() {
   const [page, setPage] = useState(1);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [overrideVariant, setOverrideVariant] = useState<RuleDialogVariant | null>(null);
+  const [previewVariant, setPreviewVariant] = useState<RuleDialogVariant | null>(null);
   const [categories, setCategories] = useState<{ value: number; label: string }[]>([]);
   const [products, setProducts] = useState<
     { productId: number; label: string; variants: RuleDialogVariant[] }[]
@@ -309,6 +311,18 @@ export function ProductPricingPage() {
                           </TableCell>
                           <TableCell className="text-right">
                             <div className="flex justify-end gap-1.5">
+                              {canViewCost && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => setPreviewVariant({
+                                    variantId: catalogRow.variantId,
+                                    label: `${catalogRow.label} · ${catalogRow.sku}`,
+                                  })}
+                                >
+                                  Profit preview
+                                </Button>
+                              )}
                               {canApply && row?.recommendedPrice != null && (
                                 <Button
                                   size="sm"
@@ -385,6 +399,13 @@ export function ProductPricingPage() {
         categories={categories}
         products={products}
       />
+      {canViewCost && previewVariant && (
+        <ProfitabilityPreviewDialog
+          variantId={previewVariant.variantId}
+          label={previewVariant.label}
+          onClose={() => setPreviewVariant(null)}
+        />
+      )}
     </PageContainer>
   );
 }

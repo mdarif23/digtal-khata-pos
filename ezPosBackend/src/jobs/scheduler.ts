@@ -16,6 +16,7 @@ import { runQuotationExpirySweep } from "../modules/quotations/quotations.servic
 import { runCommsRetrySweep, runDueReminderSweep } from "../services/comms.js";
 import { runDemandStaleSweep } from "../modules/demandTracker/demandNotifications.js";
 import { runSteadfastRefundReminderSweep } from "../modules/finance/steadfastCodRefundReminders.js";
+import { runPriceScheduleSweep } from "../modules/pricing/pricing.schedules.js";
 
 /**
  * In-process scheduler: sweeps subscription lifecycle jobs on a fixed
@@ -53,6 +54,7 @@ export function startScheduler(): void {
       runInventoryHealthSweeps(),
       runInventoryForecastSweeps(),
       runSteadfastRefundReminderSweep(),
+      runPriceScheduleSweep(),
     ])
       .then(([sub, commerce, integrations, deliveries, expenses, backups, warranty]) => {
         const total =
@@ -91,6 +93,7 @@ export function startScheduler(): void {
   void runInventoryForecastSweeps().catch((err) =>
     console.error("Inventory forecast boot catch-up failed:", err),
   );
+  void runPriceScheduleSweep().catch((err) => console.error("Pricing schedule boot catch-up failed:", err));
   console.info(
     `Background jobs scheduled every ${env.jobsIntervalMinutes} minute(s).`,
   );

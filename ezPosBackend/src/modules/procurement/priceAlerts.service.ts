@@ -3,27 +3,13 @@ import { db } from "../../db/schema/index.js";
 import { priceAlertSettings } from "../../db/schema/priceAlertSettings.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { products } from "../../db/schema/products.js";
-import { suppliers } from "../../db/schema/suppliers.js";
 import { buildVariantNameFromLabel } from "../../utils/variantDisplay.js";
 import type { DbTransaction } from "../purchases/purchase.types.js";
 import { notifyInTx } from "../../services/notifications.js";
-
-/**
- * Price-increase alerts (Smart Procurement Phase 3).
- *
- * Detection is EVENT-BASED: whenever a purchase is received, each received
- * line's actual unit cost is compared against that supplier's previous
- * actual price for the same variant. If the configured percentage
- * threshold is met, a factual `price_increase` notification is recorded.
- *
- * Duplicate prevention: the dedupe key encodes the exact price event
- * (business, variant, supplier, purchase). The notification helper appends
- * the current day, so a long-lived extra check on existing keys keeps the
- * alert strictly one-per-event even across partial receives on different
- * days.
- *
- * The system reports numbers only — it never labels a supplier unreliable.
- */
+import { readSupplierCostChanges, costChange } from "../pricing/pricing.supplierCosts.js";
+import { grossMarginAt } from "../pricing/pricing.scenario.js";
+import { getPricingSettingsView } from "../pricing/pricing.service.js";
+import { resolveTaxRulesForSale } from "../sales/sales.service.js";
 
 export interface AlertSettings {
   enabled: boolean;
@@ -72,137 +58,75 @@ export async function updateAlertSettings(
   return getAlertSettings(businessId);
 }
 
-export interface ReceivedPriceItem {
-  variantId: number;
-  unitCost: number;
-  receiveNow: number;
-}
-
-function money(value: number): string {
-  return value.toFixed(2);
-}
-
 /**
- * Called inside the purchase-receiving transaction with the lines that
- * were just received. Reads the business's alert settings, compares each
- * received unit cost against that supplier's previous actual price for
- * the variant, and records a deduplicated notification when the threshold
- * is met. Never throws for data reasons — alerting must not fail a
- * legitimate receive.
+ * Called after receiving and posted landed-cost allocations, in a savepoint.
+ * Only accepted batch costs can trigger alerts or change the margin outlook.
  */
 export async function checkPriceIncreasesInTx(
   tx: DbTransaction,
-  params: {
-    businessId: number;
-    purchaseId: number;
-    supplierId: number | null;
-    items: ReceivedPriceItem[];
-  },
+  scope: { businessId: number; purchaseId: number; supplierId: number | null; locationId: number; batchIds: number[] },
 ): Promise<void> {
-  const { businessId, purchaseId, supplierId, items } = params;
-  if (!supplierId) return;
-  const received = items.filter((item) => item.receiveNow > 0);
-  if (received.length === 0) return;
+  const { businessId, purchaseId, supplierId, locationId, batchIds } = scope;
+  if (!supplierId || batchIds.length === 0) return;
 
-  const [settings] = await tx
-    .select({
-      enabled: priceAlertSettings.enabled,
-      increaseThresholdPercent: priceAlertSettings.increaseThresholdPercent,
-    })
-    .from(priceAlertSettings)
-    .where(eq(priceAlertSettings.businessId, businessId))
-    .limit(1);
-  if (!settings || !settings.enabled) return;
+  const [settings] = await tx.select().from(priceAlertSettings)
+    .where(eq(priceAlertSettings.businessId, businessId)).limit(1);
+  if (!settings?.enabled) return;
   const threshold = Number(settings.increaseThresholdPercent);
+  const changes = await readSupplierCostChanges(tx, { businessId, purchaseId, supplierId, locationId, batchIds });
+  if (changes.length === 0) return;
 
-  const variantIds = [...new Set(received.map((item) => item.variantId))];
-  const nameRows = await tx
-    .select({
-      id: productVariants.id,
-      productName: products.name,
+  const variantIds = [...new Set(changes.map((item) => item.variantId))];
+  const nameRows = await tx.select({
+      id: productVariants.id, sellingPrice: productVariants.sellingPrice, productName: products.name,
       variantOptions: sql<string | null>`(
         SELECT string_agg(vo.value, ', ' ORDER BY vv.option_id)
-        FROM variant_values vv
-        JOIN variant_options vo ON vo.id = vv.option_id
+        FROM variant_values vv JOIN variant_options vo ON vo.id = vv.option_id
         WHERE vv.variant_id = ${productVariants.id}
       )`,
-    })
-    .from(productVariants)
-    .innerJoin(products, eq(products.id, productVariants.productId))
-    .where(
-      and(
-        eq(productVariants.businessId, businessId),
-        inArray(productVariants.id, variantIds),
-      ),
-    );
-  const productNames = new Map(
-    nameRows.map((row) => [
-      row.id,
-      buildVariantNameFromLabel(row.productName, row.variantOptions),
-    ]),
-  );
+    }).from(productVariants).innerJoin(products, eq(products.id, productVariants.productId))
+      .where(and(eq(productVariants.businessId, businessId), inArray(productVariants.id, variantIds)));
+  const pricing = await getPricingSettingsView(businessId, tx);
+  const taxes = await resolveTaxRulesForSale(tx, businessId, locationId, new Date(), variantIds);
+  const variants = new Map(nameRows.map((row) => [row.id, row]));
 
-  const [supplier] = await tx
-    .select({ name: suppliers.name })
-    .from(suppliers)
-    .where(and(eq(suppliers.id, supplierId), eq(suppliers.businessId, businessId)))
-    .limit(1);
-  const supplierName = supplier?.name ?? "Unknown supplier";
-
-  for (const item of received) {
-    const previousResult = await tx.execute(sql`
-      SELECT pi.unit_cost::float8 AS "previousPrice"
-      FROM purchase_items pi
-      JOIN purchases p ON p.id = pi.purchase_id
-      WHERE pi.business_id = ${businessId}
-        AND p.business_id = ${businessId}
-        AND pi.variant_id = ${item.variantId}
-        AND p.supplier_id = ${supplierId}
-        AND p.id <> ${purchaseId}
-        AND pi.received_quantity > 0
-        AND p.status IN ('received', 'partially_received')
-      ORDER BY p.purchase_date DESC, pi.id DESC
-      LIMIT 1
-    `);
-    const previousRow = previousResult.rows[0] as
-      | { previousPrice: number }
-      | undefined;
-    const previousPrice = previousRow?.previousPrice;
-    if (previousPrice === undefined || previousPrice <= 0) continue;
-    if (item.unitCost <= previousPrice) continue;
-
-    const percentChange = Number(
-      (((item.unitCost - previousPrice) / previousPrice) * 100).toFixed(2),
-    );
-    if (percentChange < threshold) continue;
-
-    // One alert per price event, ever — survive the day-suffix dedupe.
-    const keyBase = `price_increase:${businessId}:${item.variantId}:${supplierId}:${purchaseId}`;
-    const existing = await tx.execute(sql`
-      SELECT 1 FROM notifications
-      WHERE business_id = ${businessId}
-        AND dedupe_key LIKE ${`${keyBase}:%`}
-      LIMIT 1
-    `);
-    if (existing.rows.length > 0) continue;
-
-
-    const productName = productNames.get(item.variantId) ?? "a product";
+  for (const change of changes) {
+    const variant = variants.get(change.variantId);
+    if (!variant) continue;
+    const price = Number(variant.sellingPrice);
+    const embeddedVat = (taxes.get(change.variantId) ?? []).reduce((sum, tax) => sum + (tax.isInclusive ? tax.rate : 0), 0);
+    const netPrice = price / (1 + embeddedVat / 100);
+    const purchase = costChange(change.previousPurchaseCost, change.purchaseCost);
+    const landed = costChange(change.previousLandedCost, change.landedCost);
+    const previousMargin = grossMarginAt(netPrice, change.previousLandedCost);
+    const replacementMargin = grossMarginAt(netPrice, change.landedCost);
+    const floor = pricing.minMarginPercent ?? 0;
+    const brokeMargin = previousMargin != null && replacementMargin != null &&
+      previousMargin >= floor && replacementMargin < floor;
+    const significant = (delta: typeof landed) => delta.amount !== 0 &&
+      (delta.percent == null || Math.abs(delta.percent) >= threshold);
+    if (!significant(purchase) && !significant(landed) && !brokeMargin) continue;
+    const basis = significant(landed) || brokeMargin ? "landed" : "purchase";
+    const delta = basis === "landed" ? landed : purchase;
+    const increased = delta.amount > 0;
+    const kind = increased ? "price_increase" : "price_decrease";
+    const oldCost = basis === "landed" ? change.previousLandedCost : change.previousPurchaseCost;
+    const newCost = basis === "landed" ? change.landedCost : change.purchaseCost;
+    const percentChange = delta.percent == null ? null : Number(delta.percent.toFixed(2));
+    const productName = buildVariantNameFromLabel(variant.productName, variant.variantOptions);
+    const dedupeKey = `${kind}:${businessId}:${change.variantId}:${supplierId}:${purchaseId}:${change.purchaseCost}:${change.landedCost}`;
     await notifyInTx(tx, {
-      businessId,
-      kind: "price_increase",
-      severity: "warning",
-      title: `Price increase: ${productName}`,
-      body: `${money(previousPrice)} → ${money(item.unitCost)} (+${percentChange}%) from ${supplierName}.`,
+      businessId, kind, severity: increased ? "warning" : "info",
+      title: `${increased ? "Price increase" : "Price decrease"}: ${productName}`.slice(0, 120),
+      body: `${oldCost.toFixed(2)} → ${newCost.toFixed(2)}${percentChange == null ? "" : ` (${delta.amount > 0 ? "+" : ""}${percentChange}%)`} ${basis} cost from ${change.supplierName}.` +
+        (replacementMargin == null ? "" : ` Replacement gross margin: ${replacementMargin.toFixed(2)}%.`),
       payload: {
-        variantId: item.variantId,
-        supplierId,
-        purchaseId,
-        previousPrice,
-        currentPrice: item.unitCost,
-        percentChange,
+        ...change, locationId, basis, currentSellingPrice: price,
+        previousPrice: change.previousPurchaseCost, currentPrice: change.purchaseCost,
+        amountChange: delta.amount, percentChange,
+        previousMargin, replacementMargin,
       },
-      dedupeKey: keyBase,
+      dedupeKey, dedupeWindow: "exact",
     });
   }
 }

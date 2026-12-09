@@ -8,6 +8,8 @@ import { purchases } from "../../../db/schema/purchases.js";
 import { purchasePayments } from "../../../db/schema/purchasePayments.js";
 import { productVariants } from "../../../db/schema/productVariants.js";
 import { purchaseReceivingRecords } from "../../../db/schema/purchaseReceivingRecords.js";
+import { materializePrice } from "../../pricing/pricing.history.js";
+import { roundMoney } from "../../../utils/roundMoney.js";
 import {
   invoiceAdjustedReceivedAmount,
   receivedAmountFromBatches,
@@ -54,18 +56,18 @@ export async function updateProductVariants(
   businessId: number,
   sellingPrice: number,
   variantId: number,
+  audit: { actorUserId: number | null; purchaseId: number; locationId: number; unitCost: number },
 ) {
-  await tx
-    .update(productVariants)
-    .set({
-      sellingPrice,
-    })
-    .where(
-      and(
-        eq(productVariants.id, variantId),
-        eq(productVariants.businessId, businessId),
-      ),
-    );
+  const [previous] = await tx.select({ price: productVariants.sellingPrice }).from(productVariants)
+    .where(and(eq(productVariants.id, variantId), eq(productVariants.businessId, businessId))).for("update");
+  const newPrice = roundMoney(sellingPrice);
+  if (!previous || previous.price === newPrice) return;
+  await materializePrice(tx, {
+    businessId, variantId, oldPrice: previous.price, newPrice, actorUserId: audit.actorUserId,
+    locationId: audit.locationId, cost: audit.unitCost, ruleId: null, source: "manual",
+    reason: "Purchase receiving price edit", auditAction: "pricing.price.receive_edit",
+    auditMetadata: { purchaseId: audit.purchaseId, costBasis: "accepted purchase unit cost" },
+  });
 }
 export async function insertInventoryBatches(
   tx: DbTransaction,

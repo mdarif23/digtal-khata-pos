@@ -49,6 +49,8 @@ import {
 } from "../components/receipt/OfflineSaleRecordedDialog.js";
 import { LocationBadge } from "@/components/common/LocationBadge";
 import { RegisterDialog } from "@/features/cashRegisters/components/RegisterDialog";
+import { ManagerApprovalDialog } from "@/features/cashRegisters/components/ManagerApprovalDialog";
+import { usePermissions } from "@/hooks/usePermissions";
 import { SyncStatusIndicator } from "@/features/pos/components/pos/SyncStatus.js";
 import { NotificationBell } from "@/features/pos/components/pos/NotificationBell.js";
 import { useHardwareStore } from "@/hardware/deviceManager.js";
@@ -68,6 +70,13 @@ import { BanglaQrPaymentCode } from "../components/pos/BanglaQrPaymentCode.js";
 
 function Pos() {
   const { t } = useTranslation();
+  const { hasPermission } = usePermissions();
+  const [marginApproval, setMarginApproval] = useState<{
+    reviewKey: string;
+    reason: string;
+    data: CartSchemaType;
+    verifiedCheckout: boolean;
+  } | null>(null);
   const [params, setParams] = useSearchParams();
   const cardCheckoutId = params.get("cardCheckout");
   const [verifiedMethods, setVerifiedMethods] = useState({ enabled: false, banglaQr: false });
@@ -282,12 +291,33 @@ function Pos() {
     return () => window.removeEventListener("pageshow", recoverAfterBack);
   }, [setParams]);
 
-  async function onSubmit(data: CartSchemaType, verifiedCheckout = false) {
+  async function onSubmit(data: CartSchemaType, verifiedCheckout = false, pricingApprovalToken?: string) {
     if (cardCheckoutId || cardInProgress || new URLSearchParams(window.location.search).has("cardCheckout")) return;
     const offline = !navigator.onLine || !useOfflineStore.getState().online || totals.cachedDeliveryFee;
     const offlineEligible = data.payments.every(
       (payment) => payment.method === "cash" || payment.method === "due",
     );
+    if (!offline && totals.quoteCurrent === false) {
+      totals.retryQuote?.();
+      toast.add({ type: "error", title: t("pos:reviewUpdatedQuote", { defaultValue: "Wait for the updated cart total, then review it before taking payment." }) });
+      return;
+    }
+    const reason = useCartStore.getState().belowMinimumReason.trim();
+    const protection = totals.marginProtection;
+    if (!offline && protection?.reviewKey && !pricingApprovalToken) {
+      if (!hasPermission("pricing.below_minimum_override")) {
+        toast.add({ type: "error", title: t("pos:managerApprovalRequired", { defaultValue: "A manager must approve this below-minimum sale." }) });
+        return;
+      }
+      if (!reason) {
+        toast.add({ type: "error", title: t("pos:belowMinimumReasonPlaceholder", { defaultValue: "Enter a reason for selling below the minimum." }) });
+        return;
+      }
+      if (protection.approvalRequired) {
+        setMarginApproval({ reviewKey: protection.reviewKey, reason, data, verifiedCheckout });
+        return;
+      }
+    }
     if (data.delivery) {
       if (totals.deliveryFee === undefined) {
         toast.add({ type: "error", title: t("payment:delivery.feeRequired") });
@@ -302,13 +332,14 @@ function Pos() {
     // checkout (double-click, network failure, resubmit) reuses it, so the
     // backend replays the original sale instead of creating a duplicate.
     const idempotencyKey = useCartStore.getState().beginCheckout();
-    const cartState = useCartStore.getState();
     const rawPayload = {
       ...data,
       ...(data.delivery && { delivery: { ...data.delivery, quotedFee: totals.deliveryFee } }),
       idempotencyKey,
       // Phase 6: mandatory approval reason when a line lands below its floor.
-      belowMinimumReason: cartState.belowMinimumReason.trim() || undefined,
+      belowMinimumReason: reason || undefined,
+      pricingApprovalToken,
+      reviewedTotal: !offline && totals.quoteCurrent ? totals.finalTotal : undefined,
       items: cart.map((item) => ({
         variantId: item.variants[0]?.id ?? 0,
         // Quantity is in the SELECTED unit (2 = two boxes); unitPrice is per
@@ -362,7 +393,7 @@ function Pos() {
       } catch (error) {
         if (isAxiosError<{ message?: string }>(error) && [400, 403, 409].includes(error.response?.status ?? 0)) {
           clearCardCheckout();
-          if (payload.delivery) totals.retryDeliveryQuote?.();
+          totals.retryQuote?.();
           toast.add({ type: "error", title: error.response?.data.message ?? "Unable to start verified checkout." });
         } else {
           setParams(location.searchParams, { replace: true });
@@ -503,11 +534,11 @@ function Pos() {
       // outbox instead of losing the cart; everything else keeps the cart
       // (electronic payments genuinely need connectivity).
       const isNetworkError = isAxiosError(error) && !error.response;
-      if (isNetworkError && offlineEligible) {
+      if (isNetworkError && offlineEligible && !totals.prices?.some((price) => price.source)) {
         await recordOffline();
         return;
       }
-      if (payload.delivery && !isNetworkError) totals.retryDeliveryQuote?.();
+      if (!isNetworkError) totals.retryQuote?.();
       console.error("Sale submission error:", error);
       // Phase 1: surface server rejections (e.g. require_open_drawer 409,
       // payment validation) — previously this was console-only.
@@ -634,7 +665,7 @@ function Pos() {
             </CardHeader>
             <CardContent className="flex min-h-0 flex-1 flex-col overflow-hidden p-0">
               <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-                <CartItems />
+                <CartItems prices={totals.prices} />
               </div>
               <div className="shrink-0 border-t bg-background p-3 sm:p-4">
                 <CartCalculation
@@ -665,6 +696,24 @@ function Pos() {
       <TerminalBindingDialog />
 
       {/* Post-sale confirmation and receipt printing */}
+      {marginApproval && (
+        <ManagerApprovalDialog
+          open
+          onOpenChange={(open) => { if (!open) setMarginApproval(null); }}
+          opType="pricing.below_minimum"
+          opLabel={t("pos:approveBelowMinimum", { defaultValue: "sale below the minimum price or margin" })}
+          payload={{ reviewKey: marginApproval.reviewKey, reason: marginApproval.reason }}
+          reason={marginApproval.reason}
+          onApproved={(token) => {
+            if (totals.marginProtection?.reviewKey !== marginApproval.reviewKey
+              || useCartStore.getState().belowMinimumReason.trim() !== marginApproval.reason) {
+              toast.add({ type: "error", title: t("pos:reviewNewApproval", { defaultValue: "The cart changed. Review it and request approval again." }) });
+              return;
+            }
+            void onSubmit(marginApproval.data, marginApproval.verifiedCheckout, token);
+          }}
+        />
+      )}
       <SaleSuccessDialog
         receipt={lastReceipt}
         open={isSuccessDialogOpen}

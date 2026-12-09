@@ -13,11 +13,14 @@ const prefSchema = z.object({
 });
 
 async function inventoryAccess(req: Request): Promise<notificationsService.InventoryNotificationAccess | undefined> {
-  if (!callerHasPermission(req, "reports.inventory.view")) return undefined;
+  const reports = callerHasPermission(req, "reports.inventory.view");
+  const cost = callerHasPermission(req, "products.view_cost");
+  const purchase = callerHasPermission(req, "purchases.view");
+  const pricing = callerHasPermission(req, "pricing.history.view") || callerHasPermission(req, "pricing.product.manage");
+  if (!reports && !(cost && purchase) && !pricing) return undefined;
   return {
     locations: await listAccessibleLocationIds(getBusinessId(req), req.user!.id, callerHasPermission(req, "*")),
-    cost: callerHasPermission(req, "products.view_cost"), transfer: callerHasPermission(req, "inventory.transfer"),
-    purchase: callerHasPermission(req, "purchases.view"),
+    cost, purchase, reports, pricing, transfer: callerHasPermission(req, "inventory.transfer"),
   };
 }
 

@@ -1,4 +1,4 @@
-import { index, integer, pgTable, serial, varchar } from "drizzle-orm/pg-core";
+import { index, integer, pgTable, serial, unique, varchar } from "drizzle-orm/pg-core";
 import { businesses } from "./businesses.js";
 
 export const brands = pgTable(
@@ -11,5 +11,8 @@ export const brands = pgTable(
     name: varchar({ length: 100 }).notNull(),
     status: varchar({ length: 30 }),
   },
-  (table) => [index("brands_business_id_idx").on(table.businessId)],
+  (table) => [
+    index("brands_business_id_idx").on(table.businessId),
+    unique("brands_id_business_uq").on(table.id, table.businessId),
+  ],
 );

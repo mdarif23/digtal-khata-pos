@@ -20,7 +20,9 @@ import type { DbTransaction } from "../modules/purchases/purchase.types.js";
 
 type Tx = DbTransaction | typeof db;
 
-export type InventoryNotificationAccess = { locations: number[]; cost: boolean; transfer: boolean; purchase: boolean };
+export type InventoryNotificationAccess = {
+  locations: number[]; cost: boolean; transfer: boolean; purchase: boolean; reports?: boolean; pricing?: boolean;
+};
 
 export type NotificationKind =
   | "inventory_health"
@@ -39,6 +41,11 @@ export type NotificationKind =
   | "register_discrepancy"
   | "integration_failure"
   | "price_increase"
+  | "price_decrease"
+  | "pricing_approval_requested"
+  | "pricing_schedule_activated"
+  | "pricing_schedule_failed"
+  | "pricing_schedule_ended"
   | "budget_alert"
   | "store_credit_expired"
   | "product_demand"
@@ -222,21 +229,33 @@ export async function notifyIntegrationFailure(
 function visibleNotifications(businessId: number, userId: number, inventory?: InventoryNotificationAccess) {
   const locationIds = inventory?.locations.map(String) ?? [];
   const locations = sql.join(locationIds.map((location) => sql`${location}`), sql`, `);
-  const inventoryCondition = locationIds.length ? sql`(
+  const inventoryCondition = locationIds.length && inventory?.reports !== false ? sql`(
     ${notifications.payload}->>'locationId' IN (${locations})
     AND (${notifications.payload}->>'inventoryKind' NOT IN (${sql.join(costAlertKinds.map((kind) => sql`${kind}`), sql`, `)}) OR ${inventory!.cost})
     AND (${notifications.payload}->>'inventoryKind' <> 'transfer' OR
       (${inventory!.transfer} AND ${notifications.payload}->>'destinationId' IN (${locations})))
     AND (${notifications.payload}->>'inventoryKind' <> 'purchase_overstock' OR ${inventory!.purchase})
   )` : sql`false`;
-  const forecastCondition = locationIds.length ? sql`(
+  const forecastCondition = locationIds.length && inventory?.reports !== false ? sql`(
     ${notifications.payload}->>'locationId' IN (${locations})
     AND (${notifications.kind} = 'forecast_stockout' OR ${inventory!.purchase})
     AND EXISTS (SELECT 1 FROM locations l WHERE l.business_id=${notifications.businessId}
       AND l.id::text=${notifications.payload}->>'locationId' AND l.status='active')
   )` : sql`false`;
+  const priceCondition = locationIds.length && inventory?.cost && inventory.purchase ? sql`(
+    ${notifications.payload}->>'locationId' IN (${locations})
+    OR (${notifications.payload}->>'locationId' IS NULL AND EXISTS (
+      SELECT 1 FROM purchases p WHERE p.business_id = ${notifications.businessId}
+        AND p.id::text = ${notifications.payload}->>'purchaseId' AND p.location_id::text IN (${locations})
+    ))
+  )` : sql`false`;
   return and(
     sql`(${notifications.kind} <> 'inventory_health' OR ${inventoryCondition})`,
+    sql`(${notifications.kind} NOT IN ('price_increase', 'price_decrease') OR ${priceCondition})`,
+    sql`(${notifications.kind} NOT IN ('pricing_approval_requested', 'pricing_schedule_activated',
+      'pricing_schedule_failed', 'pricing_schedule_ended') OR (${inventory?.pricing ?? false} AND
+      (${notifications.payload}->>'locationId' IS NULL
+        OR ${locationIds.length ? sql`${notifications.payload}->>'locationId' IN (${locations})` : sql`false`})))`,
     sql`(${notifications.kind} NOT IN ('forecast_stockout', 'forecast_replenishment', 'forecast_supplier_delay',
       'forecast_daily_summary', 'forecast_weekly_summary') OR ${forecastCondition})`,
     eq(notifications.businessId, businessId),
@@ -370,6 +389,12 @@ export async function getPrefs(businessId: number, userId: number) {
     "expiring_inventory",
     "register_discrepancy",
     "integration_failure",
+    "price_increase",
+    "price_decrease",
+    "pricing_approval_requested",
+    "pricing_schedule_activated",
+    "pricing_schedule_ended",
+    "pricing_schedule_failed",
   ];
   const rows = await db
     .select()

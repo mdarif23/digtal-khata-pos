@@ -45,12 +45,14 @@ import { users } from "./users.js";
  * need without rewriting any existing semantics.
  */
 export interface SalePriceAdjustment {
-  kind: "group" | "promotion" | "manual" | "coupon";
+  kind: "group" | "promotion" | "manual" | "coupon" | "price_list";
   refId: number | null;
   name: string | null;
   amount: number;
   /** Phase 6: mandatory on below-minimum approvals; optional on overrides. */
   reason?: string | null;
+  listId?: number;
+  listRevision?: number;
 }
 
 // ---------------------------------------------------------------------------

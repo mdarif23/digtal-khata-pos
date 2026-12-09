@@ -12,6 +12,7 @@ import {
 } from "./storefront.catalog.service.js";
 import {
   createOnlineOrder,
+  OnlineOrderTotalChanged,
 } from "../commerce/orders.service.js";
 import { getOnlineAvailability } from "../commerce/reservations.service.js";
 import { sendSafeError } from "../../utils/safeError.js";
@@ -122,6 +123,7 @@ export async function getAvailability(req: Request, res: Response) {
 }
 
 const createOrderSchema = z.object({
+  reviewedTotal: z.number().min(0).multipleOf(0.01).optional(),
   lines: z
     .array(
       z.object({
@@ -171,6 +173,7 @@ export async function createOrder(req: Request, res: Response) {
       lines: parsed.data.lines,
       idempotencyKey,
       paymentMethod: parsed.data.paymentMethod ?? null,
+      reviewedTotal: parsed.data.reviewedTotal,
       note: parsed.data.note ?? null,
     });
     res.status(201).json({
@@ -189,6 +192,9 @@ export async function createOrder(req: Request, res: Response) {
     });
   } catch (err) {
     // Insufficient stock etc. is a client fixable condition.
+    if (err instanceof OnlineOrderTotalChanged) {
+      return res.status(409).json({ success: false, message: err.message, quote: err.quote });
+    }
     if (err instanceof Error && /insufficient online stock/i.test(err.message)) {
       return res.status(409).json({
         success: false,

@@ -951,6 +951,20 @@
 			"when": 1796801400000,
 			"tag": "0135_inventory_health_query_indexes",
 			"breakpoints": true
+		},
+		{
+			"idx": 136,
+			"version": "7",
+			"when": 1796805000000,
+			"tag": "0136_price_lists",
+			"breakpoints": true
+		},
+		{
+			"idx": 137,
+			"version": "7",
+			"when": 1796808600000,
+			"tag": "0137_price_schedules",
+			"breakpoints": true
 		}
 	]
 }

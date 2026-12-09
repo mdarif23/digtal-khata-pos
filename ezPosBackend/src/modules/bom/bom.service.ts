@@ -97,9 +97,10 @@ export async function getBom(
 export async function getBomsForVariants(
   businessId: number,
   variantIds: number[],
+  executor: Pick<typeof db, "select"> = db,
 ): Promise<Map<number, BomDefinition["components"]>> {
   if (variantIds.length === 0) return new Map();
-  const rows = await db
+  const rows = await executor
     .select({
       parentVariantId: bomComponents.parentVariantId,
       id: bomComponents.id,

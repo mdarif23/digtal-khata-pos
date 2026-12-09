@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { inventoryBatches } from "../../db/schema/inventoryBatches.js";
-import { divRoundHalfUp, parseNumericToMicros } from "./pricing.money.js";
+import { MICROS, parseNumericToMicros } from "./pricing.money.js";
 
 /**
  * PricingCostProvider (report §3): the ONE place the pricing system reads
@@ -43,32 +43,37 @@ export async function resolveVariantCost(
     eq(inventoryBatches.businessId, businessId),
     eq(inventoryBatches.variantId, variantId),
     sql`${inventoryBatches.quantityRemaining} > 0`,
+    sql`${inventoryBatches.quantityRemaining} < 'Infinity'::float8`,
   ];
   if (locationId != null) {
     filters.push(eq(inventoryBatches.locationId, locationId));
   }
   const [row] = await dbe
     .select({
-      totalCost: sql<string | null>`SUM(${inventoryBatches.landedCostPerUnit} * ${inventoryBatches.quantityRemaining})`,
-      totalQuantity: sql<number | null>`SUM(${inventoryBatches.quantityRemaining})`,
+      // Keep fractional quantities in decimal arithmetic until the average
+      // is calculated. Round the unit cost once, after the division.
+      averageCost: sql<string | null>`ROUND(
+        SUM(${inventoryBatches.landedCostPerUnit} * ${inventoryBatches.quantityRemaining}::numeric)
+        / NULLIF(SUM(${inventoryBatches.quantityRemaining}::numeric), 0), 6
+      )::text`,
+      totalQuantity: sql<string | null>`SUM(${inventoryBatches.quantityRemaining}::numeric)::text`,
       batchCount: sql<number>`COUNT(*)::int`,
     })
     .from(inventoryBatches)
     .where(and(...filters));
 
   const totalQuantity = Number(row?.totalQuantity ?? 0);
-  if (!row?.totalCost || totalQuantity <= 0) {
+  if (row?.averageCost == null || totalQuantity <= 0) {
     return {
       status: "unavailable",
       reason: "No priced inventory batches are on hand for this variant.",
     };
   }
-  const totalMicros = parseNumericToMicros(String(row.totalCost));
-  const costMicros = divRoundHalfUp(totalMicros, BigInt(totalQuantity));
+  const costMicros = parseNumericToMicros(row.averageCost);
   return {
     status: "available",
     costMicros,
-    cost: Number(costMicros) / 1_000_000,
+    cost: Number(costMicros) / Number(MICROS),
     batchCount: Number(row.batchCount ?? 0),
     onHandQuantity: totalQuantity,
   };

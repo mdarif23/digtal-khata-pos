@@ -89,13 +89,11 @@ export interface CartTotalsView {
   group?: { id: number; name: string; discountAmount: number } | null;
   promotions?: { applied: { id: number; name: string; amount: number }[]; total: number } | null;
   nearMisses?: { id: number; name: string; reason: string }[] | null;
-  warnings?: {
-    variantId: number;
-    code: string;
-    message: string;
-    effectiveUnitPrice: number;
-    minPrice: number | null;
-  }[] | null;
+  warnings?: QuoteTotals["warnings"] | null;
+  marginProtection?: QuoteTotals["marginProtection"];
+  prices?: QuoteTotals["prices"];
+  quoteCurrent?: boolean;
+  retryQuote?: () => void;
 }
 
 // Exported so PosPage owns ONE totals instance — the customer-facing
@@ -144,6 +142,7 @@ export function useCartTotals(
       uomConversionId: item.uomConversionId ?? null,
       priceOverride: item.priceOverride ?? null,
       batchId: item.batchId ?? null,
+      serialNumbers: item.trackingType === "serial" ? item.serialNumbers : undefined,
     })),
     cartDiscount: discount,
     vatPercent: Number(vatPercent),
@@ -197,6 +196,8 @@ export function useCartTotals(
       : undefined;
     return {
       ...localTotals,
+      quoteCurrent: false,
+      retryQuote: retryDeliveryQuote,
       charges: charges ?? [],
       chargesTotal: localTotals.chargesTotal,
       deliveryFee,
@@ -231,7 +232,11 @@ export function useCartTotals(
     group: quoted.group ?? null,
     promotions: quoted.promotions ?? null,
     nearMisses: quoted.nearMisses ?? null,
-    warnings: quoted.warnings ?? null,
+    warnings: isCurrentQuote ? quoted.warnings ?? null : null,
+    marginProtection: isCurrentQuote ? quoted.marginProtection : undefined,
+    prices: isCurrentQuote ? quoted.prices : undefined,
+    quoteCurrent: isCurrentQuote,
+    retryQuote: retryDeliveryQuote,
   };
 }
 
@@ -571,7 +576,7 @@ function ChargesEditor({ form }: { form: ShowCustomerInfoProps["form"] }) {
 }
 
 // ---------- cart list ----------
-export default function CartItems() {
+export default function CartItems({ prices }: { prices?: QuoteTotals["prices"] } = {}) {
     const { t } = useTranslation();
     const cart = useCartStore((state) => state.cart);
 
@@ -600,6 +605,7 @@ export default function CartItems() {
               // of the same variant must not share a React key.
               key={`${item.variants[0]?.id ?? item.id}:${item.uomConversionId ?? "base"}`}
               item={item}
+              quotedPrice={prices?.find((price) => price.variantId === item.variants[0]?.id && price.unitId === (item.uomConversionId ?? null))}
             />
           ))}
         </div>
@@ -609,7 +615,7 @@ export default function CartItems() {
 }
 
 // ---------- one cart row ----------
-function CartItemRow({ item }: { item: CartItem }) {
+function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonNullable<QuoteTotals["prices"]>[number] | undefined }) {
   const { t } = useTranslation();
   // P2: stock returns/units now adjust the CANONICAL catalog's variant
   // quantity — the same store the POS grid reads (fixes the store-drift bug).
@@ -663,7 +669,7 @@ function CartItemRow({ item }: { item: CartItem }) {
       ? item.conversionFactor
       : 1;
   const isUomLine = lineUnit !== null;
-  const unitPrice = item.unitPrice ?? Number(variant.sellingPrice);
+  const unitPrice = quotedPrice?.enteredUnitPrice ?? item.unitPrice ?? Number(variant.sellingPrice);
   const line = getLinePricing(unitPrice, quantity, item.discount);
   const isSerial = item.trackingType === "serial";
   // P3 Phase 2 (F.1): manual batch selection surface for batch-tracked lines.
@@ -771,6 +777,7 @@ function CartItemRow({ item }: { item: CartItem }) {
                 />
               )}
 
+              {quotedPrice?.source && <span className="text-xs text-muted-foreground">{quotedPrice.source.name}</span>}
               <CartItemDiscount
                 variantId={variantId}
                 discount={item.discount}
@@ -1163,11 +1170,30 @@ function CartTextModal({
       {"couponError" in totals && totals.couponError && (
         <div className="py-1 text-xs text-destructive">{totals.couponError}</div>
       )}
+      {totals.marginProtection?.maxAdditionalCartDiscount != null && (
+        <div className="flex justify-between text-xs text-muted-foreground">
+          <span>{t("pos:safeAdditionalDiscount", { defaultValue: "Safe additional cart discount" })}</span>
+          <span>{tk(totals.marginProtection.maxAdditionalCartDiscount)}</span>
+        </div>
+      )}
+      {totals.marginProtection?.stockCostVerified === false && (
+        <p className="text-xs text-warning">
+          {t("pos:stockCostUnverified", { defaultValue: "The selected stock cost could not be verified yet." })}
+        </p>
+      )}
       {"warnings" in totals && totals.warnings && totals.warnings.length > 0 && (
-        <div className="space-y-1.5 rounded-md border border-warning/40 bg-warning/10 p-2 text-xs text-warning">
-          {totals.warnings.map((w, i) => (
-            <div key={`${w.variantId}-${i}`}>⚠ {w.message}</div>
-          ))}
+        <div role="status" className="space-y-1.5 rounded-md border border-warning/40 bg-warning/10 p-2 text-xs text-warning">
+          {totals.warnings.map((w, i) => {
+            const label = cart.find((item) => item.variants[0]?.id === w.variantId)?.name;
+            return (
+              <div key={`${w.variantId}-${i}`}>
+                {label && <strong>{label} · </strong>}{w.message}
+                {w.grossProfit !== undefined && (
+                  <p>{t("pos:lineGrossProfit", { defaultValue: "Line gross profit {{amount}}", amount: tk(w.grossProfit) })}</p>
+                )}
+              </div>
+            );
+          })}
           <BelowMinimumReasonInput />
         </div>
       )}

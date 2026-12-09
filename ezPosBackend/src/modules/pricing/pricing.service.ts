@@ -5,10 +5,12 @@ import { products } from "../../db/schema/products.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { BadRequestError, NotFoundError } from "../../utils/handleError.js";
 import {
+  calculateProfitabilityPreview,
   evaluateMinimumPrice,
   finalizeRecommendedPrice,
   computeRecommendedPrice,
   type PricingConfiguration,
+  type ProfitabilityPreview,
 } from "./pricing.engine.js";
 import { resolveVariantCost } from "./pricing.costProvider.js";
 import {
@@ -18,6 +20,7 @@ import {
 } from "./pricing.resolution.js";
 import {
   pricingSettingsStrictSchema,
+  type PricingPreviewInput,
   type PricingSettingsUpdate,
 } from "./pricing.validation.js";
 import type {
@@ -60,8 +63,9 @@ export const PRICING_SETTINGS_DEFAULTS: PricingSettingsView = {
 
 export async function getPricingSettingsView(
   businessId: number,
+  executor: Pick<typeof db, "select"> = db,
 ): Promise<PricingSettingsView> {
-  const [row] = await db
+  const [row] = await executor
     .select()
     .from(pricingSettings)
     .where(eq(pricingSettings.businessId, businessId))
@@ -196,16 +200,12 @@ export interface PricingPreviewRow {
   recommendedPrice: number | null;
   unavailableReason: string | null;
   minimumViolations: ("minimum_price" | "minimum_margin")[];
+  profitability: ProfitabilityPreview | null;
 }
 
 export async function previewVariantPricing(
   businessId: number,
-  input: {
-    variantIds: number[];
-    method?: "fixed" | "markup" | "margin" | undefined;
-    percentage?: number | null | undefined;
-    fixedPrice?: number | null | undefined;
-  },
+  input: PricingPreviewInput,
 ): Promise<PricingPreviewRow[]> {
   const settings = await getPricingSettingsView(businessId);
   const context = await loadResolutionContext(db, businessId);
@@ -261,7 +261,7 @@ export async function previewVariantPricing(
         });
     const config = resolved.config;
 
-    const needsCost = config.method !== "fixed";
+    const needsCost = config.method !== "fixed" || input.profitability !== undefined;
     let costMicros: bigint | null = null;
     let cost: number | null = null;
     let costStatus: PricingPreviewRow["costStatus"] = "not_required";
@@ -288,6 +288,9 @@ export async function previewVariantPricing(
       settings.roundingDirection,
     );
 
+    const currentSellingPrice = Number(variant.sellingPrice);
+    const minSellingPrice =
+      variant.minSellingPrice == null ? null : Number(variant.minSellingPrice);
     let minimumViolations: PricingPreviewRow["minimumViolations"] = [];
     const recommendedPrice =
       finalized.status === "ok" ? finalized.price : null;
@@ -296,11 +299,8 @@ export async function previewVariantPricing(
       // micros cost is what computed the price; the floor compares money).
       const check = evaluateMinimumPrice({
         price: recommendedPrice,
-        cost: cost == null ? null : Math.round(cost * 100) / 100,
-        minSellingPrice:
-          variant.minSellingPrice == null
-            ? null
-            : Number(variant.minSellingPrice),
+        cost: config.method === "fixed" || cost == null ? null : Math.round(cost * 100) / 100,
+        minSellingPrice,
         minMarginPercent: settings.minMarginPercent,
       });
       minimumViolations = check.violations;
@@ -311,11 +311,8 @@ export async function previewVariantPricing(
       productId: variant.productId,
       productName: variant.productName,
       sku: variant.sku,
-      currentSellingPrice: Number(variant.sellingPrice),
-      minSellingPrice:
-        variant.minSellingPrice == null
-          ? null
-          : Number(variant.minSellingPrice),
+      currentSellingPrice,
+      minSellingPrice,
       source: resolved.source,
       method: config.method,
       percentage: config.percentage,
@@ -325,6 +322,16 @@ export async function previewVariantPricing(
       recommendedPrice,
       unavailableReason,
       minimumViolations,
+      profitability: input.profitability && costMicros != null && costMicros >= 0n
+        ? calculateProfitabilityPreview({
+            price: recommendedPrice ?? currentSellingPrice,
+            costMicros,
+            assumptions: input.profitability,
+            minSellingPrice,
+            minMarginPercent: settings.minMarginPercent,
+            roundingIncrement: settings.roundingIncrement,
+          })
+        : null,
     });
   }
   return rows;

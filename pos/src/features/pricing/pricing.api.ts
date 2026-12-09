@@ -2,6 +2,7 @@ import api from "@/api/axios";
 import type {
   ApplyPriceResult,
   BulkResult,
+  BulkOperation,
   CustomerGroup,
   EffectivePricing,
   GroupPricingRow,
@@ -10,6 +11,7 @@ import type {
   PriceHistoryRow,
   PriceProposal,
   PricingPreviewRow,
+  ProfitabilityAssumptions,
   PricingRule,
   PricingRuleInput,
   PricingSettings,
@@ -74,7 +76,12 @@ export async function deleteRuleApi(id: number): Promise<void> {
 
 export async function previewPricingApi(
   variantIds: number[],
-  whatIf?: { method: "fixed" | "markup" | "margin"; percentage?: number | null; fixedPrice?: number | null },
+  whatIf?: {
+    method?: "fixed" | "markup" | "margin";
+    percentage?: number | null;
+    fixedPrice?: number | null;
+    profitability?: ProfitabilityAssumptions;
+  },
 ): Promise<PricingPreviewRow[]> {
   const res = await api.post<Envelope<PricingPreviewRow[]>>("/pricing/preview", {
     variantIds,
@@ -266,6 +273,13 @@ export async function bulkUpdateApi(payload: {
   variantIds?: number[];
   categoryIds?: number[];
   productIds?: number[];
+  brandIds?: number[];
+  supplierIds?: number[];
+  stockedAtLocation?: boolean;
+  operation?: BulkOperation;
+  quantityPerVariant?: number;
+  previewToken?: string;
+  requestApproval?: boolean;
   search?: string;
   reason?: string;
 }): Promise<BulkResult> {
@@ -278,11 +292,11 @@ export async function listProposalsApi(params: {
   page?: number;
   pageSize?: number;
 }): Promise<Paginated<PriceProposal>> {
-  const res = await api.get<{ success: boolean; rows: PriceProposal[]; meta: Paginated<PriceProposal>["meta"] }>(
+  const res = await api.get<Envelope<Paginated<PriceProposal>>>(
     "/pricing/proposals",
     { params },
   );
-  return { rows: res.data.rows, meta: res.data.meta };
+  return res.data.data;
 }
 
 export async function generateProposalsApi(): Promise<{
@@ -300,10 +314,17 @@ export async function generateProposalsApi(): Promise<{
 export async function decideProposalApi(
   id: number,
   decision: "approve" | "reject",
+  reason?: string,
 ): Promise<PriceProposal> {
   const res = await api.post<Envelope<PriceProposal>>(
     `/pricing/proposals/${id}/${decision}`,
+    { reason },
   );
+  return res.data.data;
+}
+
+export async function restorePriceApi(id: number, reason: string) {
+  const res = await api.post<Envelope<{ historyId: number }>>(`/pricing/history/${id}/restore`, { reason });
   return res.data.data;
 }
 

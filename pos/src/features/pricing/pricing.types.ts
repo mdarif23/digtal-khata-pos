@@ -53,6 +53,26 @@ export type PricingSource =
   | { kind: "settings_default"; ruleId: null; label: string }
   | { kind: "request_override"; ruleId: null; label: string };
 
+export interface ProfitabilityAssumptions {
+  fixedSellingCost: number;
+  sellingFeePercent: number;
+  targetContributionMarginPercent: number;
+}
+
+export interface ProfitabilityPreview {
+  evaluatedPrice: number;
+  grossProfit: number;
+  grossMarginPercent: number | null;
+  percentageSellingFee: number;
+  contributionProfit: number;
+  contributionMarginPercent: number | null;
+  inventoryBreakEvenPrice: number;
+  contributionBreakEvenPrice: number;
+  minimumPermittedPrice: number | null;
+  minimumPermittedPriceUnavailable: boolean;
+  targetContributionPrice: number;
+}
+
 export interface PricingPreviewRow {
   variantId: number;
   productId: number;
@@ -67,6 +87,7 @@ export interface PricingPreviewRow {
   costStatus: "available" | "unavailable" | "not_required";
   cost: number | null;
   recommendedPrice: number | null;
+  profitability: ProfitabilityPreview | null;
   unavailableReason: string | null;
   minimumViolations: ("minimum_price" | "minimum_margin")[];
 }
@@ -113,6 +134,16 @@ export interface PriceHistoryRow {
   createdAt: string;
   sku: string;
   productName: string;
+  actorName: string | null;
+  approvedBy: number | null;
+  locationId: number | null;
+  scheduleId: number | null;
+  priceListId: number | null;
+  effectiveAt: string;
+  method: string | null;
+  channel: string | null;
+  scoped: boolean;
+  canRestore: boolean;
 }
 
 export interface Paginated<T> {
@@ -284,16 +315,26 @@ export interface BulkRow {
   recommended: number | null;
   changed: boolean;
   cost: number | null;
+  currentMargin?: number | null;
+  proposedMargin?: number | null;
+  estimatedRevenueChange: number | null;
+  estimatedProfitChange?: number | null;
   method: string;
   sourceLabel: string;
   applied: boolean;
+  submitted: boolean;
   blockedReason: string | null;
 }
 
 export interface BulkResult {
   rows: BulkRow[];
   appliedCount: number;
+  submittedCount: number;
+  previewToken: string | null;
 }
+
+export type BulkOperation = { method: "rule" } |
+  { method: "percentage" | "amount" | "markup" | "margin"; value: number };
 
 export interface PriceProposal {
   id: number;
@@ -309,6 +350,9 @@ export interface PriceProposal {
   createdAt: string;
   sku: string;
   productName: string;
+  requesterId: number | null;
+  requestReason: string | null;
+  rejectionReason: string | null;
 }
 
 export interface GroupProfitabilityRow {

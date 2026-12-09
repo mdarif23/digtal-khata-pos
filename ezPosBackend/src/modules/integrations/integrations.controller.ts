@@ -118,10 +118,10 @@ export async function syncProducts(req: Request, res: Response) {
         .status(404)
         .json({ success: false, message: "Integration not found." });
     }
-    const pushed = await pushProducts(integrationId);
+    const pushed = await pushProducts(integrationId, { updateMappedPrices: true });
     res.status(200).json({
       success: true,
-      message: `Product synchronization pushed ${pushed} product(s).`,
+      message: `Product synchronization published ${pushed} product or price record(s).`,
       data: { pushed },
     });
   } catch (err) {

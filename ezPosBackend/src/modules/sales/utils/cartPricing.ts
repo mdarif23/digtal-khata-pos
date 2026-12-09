@@ -263,6 +263,41 @@ export function lineChargeAfterAllocations(
   });
 }
 
+/**
+ * Attribute merchandise revenue after the existing post-tax coupon and VAT.
+ * Allocate the recognized net amount proportionally across positive net
+ * merchandise lines. Cumulative rounding preserves every cent without
+ * assigning a residual to a free line.
+ */
+export function lineNetRevenue(
+  items: Items[],
+  totals: ReturnType<typeof getCartTotals> | TaxedTotals,
+  couponDiscount: number,
+): number[] {
+  const charges = lineChargeAfterAllocations(items, totals);
+  const beforeCoupon = charges.map((charge, index) => {
+    const embeddedTax = "perLine" in totals
+      ? (totals.perLine[index]?.detail ?? []).reduce((sum, tax) => sum + (tax.isInclusive ? tax.amount : 0), 0)
+      : 0;
+    return Math.max(0, Math.round((charge - embeddedTax) * 100));
+  });
+  const weight = beforeCoupon.reduce((sum, value) => sum + value, 0);
+  const revenue = Math.max(0, Math.round(
+    (totals.finalTotal - totals.chargesTotal - totals.vat - couponDiscount) * 100,
+  ));
+  if (weight === revenue) return beforeCoupon.map((cents) => cents / 100);
+  let cumulative = 0;
+  let allocated = 0;
+  return beforeCoupon.map((cents) => {
+    if (weight === 0) return 0;
+    cumulative += cents;
+    const next = Number((BigInt(cumulative) * BigInt(revenue) + BigInt(Math.floor(weight / 2))) / BigInt(weight));
+    const share = next - allocated;
+    allocated = next;
+    return share / 100;
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Rules-based tax engine (Module 4). When any line's product carries tax
 // rules, VAT comes from them instead of the legacy cart-wide vatPercent.

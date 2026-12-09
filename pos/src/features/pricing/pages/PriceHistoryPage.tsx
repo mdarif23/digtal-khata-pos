@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { History } from "lucide-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -18,7 +19,10 @@ import { PageHeader } from "@/components/common/PageHeader";
 import { EmptyState } from "@/components/common/EmptyState";
 import { formatCurrency, formatDateTime } from "@/lib/format";
 import { usePermissions } from "@/hooks/usePermissions";
-import { usePriceHistory } from "../hooks/usePricing";
+import { pricingKeys, usePriceHistory } from "../hooks/usePricing";
+import { restorePriceApi } from "../pricing.api";
+import { extractApiError } from "../components/RuleDialog";
+import { toast } from "@/components/ui/toast";
 
 /**
  * Price change history (Phase 2 endpoint, Phase 7 UI): every materialized
@@ -28,11 +32,24 @@ import { usePriceHistory } from "../hooks/usePricing";
 export function PriceHistoryPage() {
   const { hasPermission } = usePermissions();
   const canSeeCost = hasPermission("products.view_cost");
+  const canRestore = hasPermission("pricing.product.manage");
   const [variantId, setVariantId] = useState("");
   const [page, setPage] = useState(1);
+  const [restoring, setRestoring] = useState<number | null>(null);
+  const [reason, setReason] = useState("");
+  const queryClient = useQueryClient();
+  const restore = useMutation({
+    mutationFn: (id: number) => restorePriceApi(id, reason.trim()),
+    onSuccess: () => {
+      setRestoring(null);
+      setReason("");
+      toast.add({ type: "success", description: "The previous price was restored as a new price history entry." });
+      void queryClient.invalidateQueries({ queryKey: pricingKeys.all });
+    },
+  });
 
   const historyQuery = usePriceHistory({
-    variantId: variantId === "" ? undefined : Number(variantId),
+    ...(Number(variantId) > 0 ? { variantId: Number(variantId) } : {}),
     page,
     pageSize: 25,
   });
@@ -44,7 +61,7 @@ export function PriceHistoryPage() {
     <PageContainer width="wide">
       <PageHeader
         title="Price history"
-        description="Every applied change to a selling price — rules, bulk updates, approved proposals, auto-update sweeps and imports. Sale snapshots and reports are never rewritten."
+        description="Review applied catalog prices, approved changes, and scheduled prices with their audit details."
       />
       <Card>
         <CardContent className="space-y-3">
@@ -60,6 +77,9 @@ export function PriceHistoryPage() {
               setPage(1);
             }}
           />
+          {(historyQuery.isError || restore.isError) && <p role="alert" className="text-sm text-destructive">
+            {extractApiError(restore.error ?? historyQuery.error, "Could not load or restore the price.")}
+          </p>}
           {historyQuery.isLoading ? (
             <div className="space-y-2">
               <Skeleton className="h-10 w-full" />
@@ -76,12 +96,13 @@ export function PriceHistoryPage() {
                     <TableHead>Source</TableHead>
                     {canSeeCost && <TableHead className="text-right">Cost at change</TableHead>}
                     <TableHead>Reason</TableHead>
+                    {canRestore && <TableHead>Restore</TableHead>}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {rows.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={canSeeCost ? 6 : 5}>
+                      <TableCell colSpan={5 + Number(canSeeCost) + Number(canRestore)}>
                         <EmptyState
                           icon={History}
                           title="No price changes recorded yet"
@@ -94,6 +115,7 @@ export function PriceHistoryPage() {
                       <TableRow key={row.id}>
                         <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
                           {formatDateTime(row.createdAt)}
+                          {row.scheduleId && <div>Effective {formatDateTime(row.effectiveAt)}</div>}
                         </TableCell>
                         <TableCell>
                           <div className="font-medium">{row.productName}</div>
@@ -102,9 +124,19 @@ export function PriceHistoryPage() {
                         <TableCell className="text-right font-mono tabular-nums">
                           {row.oldPrice != null ? `${formatCurrency(row.oldPrice)} → ` : ""}
                           <span className="font-semibold">{formatCurrency(row.newPrice)}</span>
+                          {row.scoped && <div className="text-xs text-muted-foreground">Catalog reference and scheduled price</div>}
                         </TableCell>
                         <TableCell>
                           <Badge variant="outline">{row.source}</Badge>
+                          <div className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+                            {row.actorName && <div>Changed by {row.actorName}</div>}
+                            {row.approvedBy && <div>Approved by user #{row.approvedBy}</div>}
+                            {row.scheduleId && <div>Schedule #{row.scheduleId}</div>}
+                            {row.priceListId && <div>Price list #{row.priceListId}</div>}
+                            {row.locationId && <div>Location #{row.locationId}</div>}
+                            {row.channel && <div>{row.channel.replaceAll("_", " ")}</div>}
+                            {row.method && <div>{row.method}</div>}
+                          </div>
                         </TableCell>
                         {canSeeCost && (
                           <TableCell className="text-right font-mono text-xs tabular-nums">
@@ -114,6 +146,14 @@ export function PriceHistoryPage() {
                         <TableCell className="max-w-72 truncate text-xs text-muted-foreground">
                           {row.reason ?? "—"}
                         </TableCell>
+                        {canRestore && <TableCell>{row.canRestore && (restoring === row.id
+                          ? <form className="space-y-1" onSubmit={(e) => { e.preventDefault(); if (reason.trim()) restore.mutate(row.id); }}>
+                            <Input required aria-label="Restore reason" placeholder="Reason" value={reason} maxLength={300}
+                              onChange={(e) => setReason(e.target.value)} />
+                            <div className="flex gap-1"><Button size="sm" type="submit" disabled={!reason.trim() || restore.isPending}>Confirm</Button>
+                              <Button size="sm" type="button" variant="ghost" onClick={() => setRestoring(null)}>Back</Button></div>
+                          </form>
+                          : <Button size="sm" variant="outline" onClick={() => { setRestoring(row.id); setReason(""); restore.reset(); }}>Restore prior price</Button>)}</TableCell>}
                       </TableRow>
                     ))
                   )}

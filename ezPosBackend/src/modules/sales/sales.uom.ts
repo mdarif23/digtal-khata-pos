@@ -1,5 +1,6 @@
 import { BadRequestError } from "../../utils/handleError.js";
 import { roundMoney } from "../../utils/roundMoney.js";
+import { resolvePriceListLines, type PriceListSource } from "../pricing/priceLists.service.js";
 import type { DbExecutor, UomContext } from "../uom/uom.service.js";
 import {
   resolveUomContext,
@@ -62,6 +63,35 @@ export interface BaseSaleItem {
   /** The per-base price the line WOULD have charged without the override
    * (Phase 6 snapshot source for the price_adjustments entry). */
   listUnitPrice?: number | null;
+  priceListSource?: PriceListSource | undefined;
+}
+
+export async function applySalePriceLists(
+  executor: Parameters<typeof resolvePriceListLines>[0],
+  scope: { businessId: number; customerId: number | null; locationId: number },
+  items: BaseSaleItem[],
+): Promise<BaseSaleItem[]> {
+  const prices = await resolvePriceListLines(executor, { ...scope, channel: "pos" }, items.map((item) => ({
+    variantId: item.variantId,
+    quantity: item.quantity,
+    unitPrice: item.listUnitPrice ?? item.unitPrice,
+  })));
+  return items.map((item, index) => {
+    const price = prices[index];
+    if (!price) return item;
+    if (item.overrideSnapshot) {
+      return { ...item, listUnitPrice: price.unitPrice, priceListSource: price.source };
+    }
+    return {
+      ...item,
+      unitPrice: price.unitPrice,
+      priceListSource: price.source,
+      uomSnapshot: item.uomSnapshot && {
+        ...item.uomSnapshot,
+        enteredUnitPrice: roundMoney(item.uomSnapshot.conversionFactor * price.unitPrice),
+      },
+    };
+  });
 }
 
 export interface VariantForSale {

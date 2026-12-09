@@ -170,9 +170,16 @@ export interface CheckoutResponse {
   duplicated: boolean;
 }
 
+export interface CheckoutQuote {
+  subtotal: number;
+  deliveryFee: number;
+  total: number;
+  lines: { variantId: number; unitPrice: number; lineTotal: number }[];
+}
+
 export async function submitCheckout(
   payload: Record<string, unknown>,
-): Promise<{ ok: boolean; message: string; data?: CheckoutResponse }> {
+): Promise<{ ok: boolean; message: string; data?: CheckoutResponse; quote?: CheckoutQuote }> {
   let res: Response;
   try {
     res = await fetch(
@@ -191,12 +198,13 @@ export async function submitCheckout(
     return { ok: false, message: "We could not reach the store. Try again." };
   }
   const body = (await res.json().catch(() => null)) as
-    | { success?: boolean; message?: string; data?: CheckoutResponse }
+    | { success?: boolean; message?: string; data?: CheckoutResponse; quote?: CheckoutQuote }
     | null;
   return {
     ok: res.ok && body?.success === true,
     message: body?.message ?? (res.ok ? "Order placed." : "Checkout failed."),
     data: body?.data,
+    quote: res.status === 409 ? body?.quote : undefined,
   };
 }
 
