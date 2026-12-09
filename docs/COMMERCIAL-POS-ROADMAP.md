@@ -171,15 +171,16 @@ Keep the source batch ID and source record columns when correcting a history dow
 
 In import history, select **Needs Review** under **Outcome** to see rejected records with no resolving correction. Combine it with the date and staff filters and select **Export unresolved rows CSV** to report all matches across pages. The report includes the batch, original batch and record, refund, and rejection reason so Finance can trace repeat attempts and open the original batch to prepare corrections.
 
-### Phase 2 acceptance
+### Phase 2 status
 
-The integration run completed storefront pickup and Steadfast delivery against PostgreSQL with simulated carrier responses. It verified pickup cancellation and expiry, failed delivery, COD collection, and inspected returns against inventory, payment, and journal records. Live Steadfast merchant validation remains pending.
+- **Development complete.** The integration run completed storefront pickup and Steadfast delivery against PostgreSQL with simulated carrier responses. It verified pickup cancellation and expiry, failed delivery, COD collection, and inspected returns against inventory, payment, and journal records.
+- **Live Steadfast merchant pilot pending.** When merchant access and approved orders are available, verify live booking, delivery, and returns, then reconcile the COD settlement against the actual bank deposit.
 
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| **2 · Store pickup and courier automation** | Build on pickup, Steadfast booking, labels, shipment updates, COD remittance reconciliation, counter delivery, and inspected Steadfast returns across channels. | One pickup and one courier shipment complete end to end. Cancellation, failed delivery, and returns update order, payment, and stock consistently. |
+| **2 · Store pickup and courier automation** | Store pickup, Steadfast booking, labels, shipment updates, COD remittance reconciliation, counter delivery, and inspected returns across channels. | Development complete. Pickup and courier integration checks passed, including cancellation, failed delivery, and returns. The live Steadfast merchant pilot is pending. |
 | **3 · Offline card and payment hardening** | Add approved offline card acceptance on supported hardware, with acquirer limits, cashier warnings, replay, and failed-upload review. Extend the payout workbench for disputes and chargebacks where feeds support them. | An outage drill verifies operator messaging, upload recovery, reconciliation, and clear handling of declined or expired offline payments. Acquirer approval gates offline card release. |
 | **4 · Commerce and accounting connectors** | Add Shopify product, stock, and order sync alongside WooCommerce. Pilot one accounting connector, Xero or QuickBooks, based on merchant demand. Reuse payout mappings for sales, fees, refunds and deposits. | A connector can replay missed events and report conflicts. Rerunning a financial export leaves one posting per source event. |
 | **5 · Workforce scheduling** | Add location rosters, staff availability, shift publishing, time-off requests, and swaps. Compare scheduled hours with attendance and feed approved hours to payroll. | Managers can publish a roster, approve a change, and reconcile scheduled, worked, and paid hours for one pay period. |
