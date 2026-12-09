@@ -123,6 +123,17 @@ export async function getStockWorklist(req: Request, res: Response) {
   }
 }
 
+export async function checkStockExport(req: Request, res: Response) {
+  try {
+    const filters = validate(stockFilters, req.query);
+    checkStockSort(filters, callerHasPermission(req, "products.view_cost"));
+    await resolveHealthLocations(req, filters.locationId);
+    res.status(204).end();
+  } catch (err) {
+    sendSafeError(res, err, "Unable to verify inventory export access.");
+  }
+}
+
 export async function exportStockWorklist(req: Request, res: Response) {
   try {
     const filters = validate(stockFilters, req.query);

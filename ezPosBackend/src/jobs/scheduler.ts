@@ -1,4 +1,5 @@
 import { runInventoryHealthSweeps } from "../modules/inventoryHealth/inventoryHealth.monitor.js";
+import { runInventoryForecastSweeps } from "../modules/demandAnalytics/forecastJobs.service.js";
 import { env } from "../config/env.js";
 import { runSubscriptionSweeps } from "./subscriptionJobs.js";
 import { runCommerceSweeps } from "./commerceJobs.js";
@@ -50,6 +51,7 @@ export function startScheduler(): void {
       runCommsRetrySweep(),
       runDemandStaleSweep(),
       runInventoryHealthSweeps(),
+      runInventoryForecastSweeps(),
       runSteadfastRefundReminderSweep(),
     ])
       .then(([sub, commerce, integrations, deliveries, expenses, backups, warranty]) => {
@@ -85,6 +87,9 @@ export function startScheduler(): void {
   );
   void runSteadfastRefundReminderSweep().catch((err) =>
     console.error("Steadfast refund reminder boot catch-up failed:", err),
+  );
+  void runInventoryForecastSweeps().catch((err) =>
+    console.error("Inventory forecast boot catch-up failed:", err),
   );
   console.info(
     `Background jobs scheduled every ${env.jobsIntervalMinutes} minute(s).`,

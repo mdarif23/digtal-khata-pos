@@ -12,7 +12,7 @@ import { loadInventoryHealth, readHealthScope, summarizeHealth, type LoadedHealt
 import { expiryRows, inventoryScore, overstockRows } from "./inventoryHealth.insights.js";
 import { closedPeriod, readIncomingStock, readInsightLots, readLedgerEfficiency, stockKey } from "./inventoryHealth.insightQueries.js";
 import { purchaseWarnings, stockBalance, type warningInput } from "./inventoryHealth.operations.js";
-import { alertBucket, alertLabels, costAlertKinds, defaultAlertSettings, shouldNotify, type AlertKind, type AlertSettings } from "./inventoryHealth.monitorRules.js";
+import { alertBucket, alertKinds, alertLabels, costAlertKinds, defaultAlertSettings, shouldNotify, type AlertKind, type AlertSettings } from "./inventoryHealth.monitorRules.js";
 import type { z } from "zod";
 
 const snapshotVersion = 1;
@@ -32,7 +32,7 @@ type AlertAccess = { cost: boolean; transfer: boolean; purchase: boolean };
 
 export async function readAlertSettings(businessId: number, client: DbLike = db): Promise<AlertSettings> {
   const { rows } = await client.execute<{ settings: AlertSettings }>(sql`
-    SELECT settings FROM inventory_health_monitor_settings WHERE business_id = ${businessId}
+    SELECT settings - 'forecastJobs' AS settings FROM inventory_health_monitor_settings WHERE business_id = ${businessId}
   `);
   return rows[0]?.settings ?? defaultAlertSettings;
 }
@@ -46,7 +46,7 @@ export async function writeAlertSettings(businessId: number, userId: number, set
     }
     await tx.execute(sql`
       INSERT INTO inventory_health_monitor_settings (business_id, settings) VALUES (${businessId}, ${JSON.stringify(settings)}::jsonb)
-      ON CONFLICT (business_id) DO UPDATE SET settings = EXCLUDED.settings
+      ON CONFLICT (business_id) DO UPDATE SET settings = inventory_health_monitor_settings.settings || EXCLUDED.settings
     `);
     await recordAuditInTx(tx, {
       businessId, actorUserId: userId, action: "inventory_health.alert_settings_updated", entityType: "inventory_health",
@@ -66,7 +66,8 @@ async function persistAlerts(tx: Tx, businessId: number, settings: AlertSettings
     // A resolved condition can recur after its existing cooldown.
     await tx.execute(sql`
       UPDATE inventory_health_alerts a SET active=false, last_sent_fingerprint=NULL
-      WHERE a.business_id=${businessId} AND a.active AND a.kind <> 'purchase_overstock'
+      WHERE a.business_id=${businessId} AND a.active
+        AND a.kind = ANY(${sql.param(alertKinds.filter((kind) => kind !== "purchase_overstock"))}::text[])
         AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset(${input}::jsonb) AS v("locationId" integer, kind text, subject text)
           WHERE a.location_id=v."locationId" AND a.kind=v.kind AND a.subject=v.subject)
     `);

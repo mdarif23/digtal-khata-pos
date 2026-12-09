@@ -45,6 +45,8 @@ const StockAdjustment = lazy(() =>
 import { DueManagementPage } from "@/features/due-management/DueManagementPage";
 const ReportsHub = lazy(() => import("@/features/reports/pages/ReportsHub"));
 const InventoryHealthPage = lazy(() => import("@/features/inventory-health/InventoryHealthPage"));
+const InventoryIntelligencePage = lazy(() => import("@/features/inventory-intelligence/InventoryIntelligencePage"));
+const PurchasePlanningPage = lazy(() => import("@/features/inventory-intelligence/PurchasePlanningPage"));
 import ForbiddenPage from "@/pages/ForbiddenPage";
 import { RouteErrorBoundary } from "@/components/common/RouteErrorBoundary";
 import { RequirePermission } from "@/components/common/PermissionGuard";
@@ -282,6 +284,30 @@ const routes = [
             anyPermission={["customers.view_ledger", "suppliers.view_ledger"]}
           >
             <DueManagementPage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/inventory-intelligence",
+        element: (
+          <RequirePermission permission="reports.inventory.view">
+            <InventoryIntelligencePage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/inventory-intelligence/purchase-planning",
+        element: (
+          <RequirePermission allPermissions={["reports.inventory.view", "purchases.view"]}>
+            <PurchasePlanningPage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/inventory-intelligence/variants/:variantId",
+        element: (
+          <RequirePermission permission="reports.inventory.view">
+            <InventoryIntelligencePage />
           </RequirePermission>
         ),
       },

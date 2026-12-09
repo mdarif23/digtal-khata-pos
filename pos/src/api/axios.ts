@@ -471,7 +471,7 @@ api.interceptors.request.use((config) => {
   if (activeBusinessId !== null) {
     config.headers["X-Business-Id"] = String(activeBusinessId);
   }
-  if (activeLocationId !== null) {
+  if (activeLocationId !== null && !config.headers.has("X-Location-Id")) {
     config.headers["X-Location-Id"] = String(activeLocationId);
   }
   // Multi-terminal Phase 1: attribute POS writes to the bound terminal.

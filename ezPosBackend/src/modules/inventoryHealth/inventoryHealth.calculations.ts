@@ -1,7 +1,8 @@
 import { businessLocalDate } from "../../utils/money.js";
 import type { HealthSettings } from "./inventoryHealth.validation.js";
+import { dailyVelocity } from "../demandAnalytics/demandAnalytics.calculations.js";
+import { stockAvailability, stockTolerance as quantityTolerance } from "../inventory/stockAvailability.js";
 
-const quantityTolerance = 1e-8;
 const millisecondsPerDay = 86_400_000;
 
 export const movementClasses = [
@@ -54,14 +55,9 @@ export function calculateHealth(facts: HealthFacts, rules: HealthSettings, age: 
   const knownAges = [exposureAge, firstSaleAge].filter((days) => days !== null);
   const observedAge = knownAges.length === 0 ? null : Math.max(...knownAges);
   const observationDays = observedAge === null ? null : Math.min(rules.lookbackDays, observedAge + 1);
-  const velocity = observationDays === null || facts.uncertainSales
-    ? null
-    : facts.netSalesQuantity / observationDays;
+  const velocity = facts.uncertainSales ? null : dailyVelocity(facts.netSalesQuantity, observationDays);
   const onHand = Math.max(0, facts.onHand ?? 0);
-  const reserved = facts.onlineReserved + facts.cardReserved;
-  const sellable = Math.max(0, onHand - facts.expired);
-  // Reservations have no lot assignment. Assume active holds draw from sellable stock first.
-  const available = Math.max(0, sellable - reserved);
+  const { reserved, sellable, available } = stockAvailability(onHand, facts.expired, facts.onlineReserved, facts.cardReserved);
   const mismatched = facts.onHand === null || facts.onHand < 0 ||
     Math.abs(onHand - facts.layerQuantity) > quantityTolerance || reserved > sellable + quantityTolerance;
   const unpricedQuantity = Math.max(0, onHand - facts.pricedQuantity);

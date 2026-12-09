@@ -88,6 +88,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { key: "inventory.view", module: "inventory", description: "View stock levels, batches and serials" },
   { key: "inventory.adjust", module: "inventory", description: "Adjust stock quantities" },
   { key: "inventory.transfer", module: "inventory", description: "Transfer stock between locations" },
+  { key: "inventory.forecasting.override", module: "inventory", description: "Manage seasonal events, launch assumptions, and forecast overrides" },
   // Pricing (percentage-based pricing management; migration 0063). Cost
   // visibility reuses products.view_cost — no separate pricing.cost.view.
   { key: "pricing.view", module: "pricing", description: "View pricing settings, rules and price previews" },

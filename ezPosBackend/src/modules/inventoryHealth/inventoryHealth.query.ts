@@ -4,7 +4,8 @@ import type { DbLike } from "../../services/audit.js";
 import { variantNameSql, variantOptionsJoinSql } from "../../utils/variantDisplay.js";
 import { businessLocalDate } from "../../utils/money.js";
 import type { HealthFacts } from "./inventoryHealth.calculations.js";
-import { healthSaleCtes } from "./inventoryHealth.salesSql.js";
+import { saleDemandCtes } from "../demandAnalytics/demandAnalytics.salesSql.js";
+import { stockAvailabilityCtes } from "../inventory/inventoryPlanningFacts.js";
 import { defaultSettings, type HealthSettings } from "./inventoryHealth.validation.js";
 
 export interface HealthFactRow extends HealthFacts, HealthSettings {
@@ -67,44 +68,19 @@ export async function readHealthFacts(businessId: number, locationIds: number[],
       WHERE v.business_id = ${businessId}
         AND p.status IS DISTINCT FROM 'deleted' AND v.status IS DISTINCT FROM 'deleted'
         ${variants ? sql`AND v.id = ANY(${variants})` : sql``}
-    ), stock AS (
-      SELECT ist.id, ist.variant_id, ist.location_id,
-             CASE WHEN abs(ist.quantity) < 'Infinity'::float8 THEN ist.quantity END AS quantity
-      FROM inventory_stock ist
-      JOIN scoped_locations l ON l.id = ist.location_id
-      WHERE ist.business_id = ${businessId}
-        ${variants ? sql`AND ist.variant_id = ANY(${variants})` : sql``}
-    ), online_holds AS (
-      SELECT r.stock_id, SUM(r.quantity)::float8 AS quantity
-      FROM inventory_reservations r
-      JOIN stock st ON st.id = r.stock_id AND st.variant_id = r.variant_id AND st.location_id = r.location_id
-      WHERE r.business_id = ${businessId} AND r.status = 'active' AND r.quantity > 0
-        AND r.expires_at > ${cutoff}::timestamptz
-      GROUP BY r.stock_id
-    ), card_holds AS (
-      SELECT h.stock_id, SUM(h.quantity)::float8 AS quantity
-      FROM pos_card_stock_holds h
-      JOIN stock st ON st.id = h.stock_id
-      WHERE h.business_id = ${businessId} AND h.quantity > 0 AND h.quantity < 'Infinity'::float8
-        AND h.expires_at > ${cutoff}::timestamptz
-      GROUP BY h.stock_id
-    ), lots AS (
+    ), ${stockAvailabilityCtes(businessId, cutoff, today, variants)}, lots AS (
       SELECT b.variant_id, b.location_id, SUM(b.quantity_remaining) AS quantity,
-             SUM(b.quantity_remaining) FILTER (WHERE b.expiry_date < ${today}::date) AS expired,
+             SUM(b.quantity_remaining) FILTER (WHERE NOT b.sellable) AS expired,
              SUM(b.quantity_remaining) FILTER (WHERE c.priced) AS priced_quantity,
-             SUM(b.quantity_remaining) FILTER (WHERE c.priced AND c.sellable) AS priced_sellable_quantity,
+             SUM(b.quantity_remaining) FILTER (WHERE c.priced AND b.sellable) AS priced_sellable_quantity,
              ROUND(SUM(b.quantity_remaining::numeric * b.landed_cost_per_unit)
                FILTER (WHERE c.priced) * 1000000) AS cost_micros,
              ROUND(SUM(b.quantity_remaining::numeric * b.landed_cost_per_unit)
-               FILTER (WHERE c.priced AND c.sellable) * 1000000) AS sellable_cost_micros
-      FROM inventory_batches b
-      JOIN scoped_locations l ON l.id = b.location_id
+               FILTER (WHERE c.priced AND b.sellable) * 1000000) AS sellable_cost_micros
+      FROM live_lots b
       CROSS JOIN LATERAL (
-        SELECT b.landed_cost_per_unit >= 0 AND b.landed_cost_per_unit < 'Infinity'::numeric AS priced,
-               b.expiry_date IS NULL OR b.expiry_date >= ${today}::date AS sellable
+        SELECT b.landed_cost_per_unit >= 0 AND b.landed_cost_per_unit < 'Infinity'::numeric AS priced
       ) c
-      WHERE b.business_id = ${businessId} AND b.quantity_remaining > 0 AND b.quantity_remaining < 'Infinity'::float8
-        ${variants ? sql`AND b.variant_id = ANY(${variants})` : sql``}
       GROUP BY b.variant_id, b.location_id
     ), inventory_keys AS (
       SELECT variant_id, location_id FROM stock
@@ -123,7 +99,7 @@ export async function readHealthFacts(businessId: number, locationIds: number[],
         AND (m.movement_type IN ('purchase', 'transfer_in')
           OR m.reference_type = 'product_opening' OR m.reference_type LIKE 'product_import:%')
       GROUP BY m.variant_id, m.location_id
-    ), ${healthSaleCtes(businessId, cutoff, variants)}, demand AS (
+    ), ${saleDemandCtes(businessId, cutoff, variants)}, demand AS (
       SELECT d.variant_id, d.location_id, MIN(d.sold_at) AS first_sale_at,
              MAX(d.sold_at) FILTER (WHERE d.retained > 1e-8 AND NOT d.uncertain) AS last_sale_at,
              SUM(d.retained) FILTER (WHERE d.retained > 1e-8 AND NOT d.uncertain

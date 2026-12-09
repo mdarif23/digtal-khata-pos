@@ -1,6 +1,7 @@
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import type { ReorderSuggestion } from "../reorder/reorder.service.js";
+import { inboundStockCte, stockAvailabilityCtes } from "../inventory/inventoryPlanningFacts.js";
 
 /**
  * Smart Reorder Planning (Smart Procurement Phase 4).
@@ -9,7 +10,7 @@ import type { ReorderSuggestion } from "../reorder/reorder.service.js";
  * (Module 2C, refactored to delegate here) and the reorder dashboard — a
  * single inventory rule, never two conflicting ones:
  *
- *   available = (current stock − reserved) + outstanding POs + in-transit
+ *   available = (sellable stock − active holds) + branch POs + in-transit
  *   transfers inbound to the location
  *
  * Suggestions and the dashboard derive from `product_variants` monitoring
@@ -17,7 +18,7 @@ import type { ReorderSuggestion } from "../reorder/reorder.service.js";
  * positive alert quantity. Suggested quantities honor the configured
  * reorder quantity; without one, the shortfall to the reorder point is
  * proposed — and when neither is configured nothing is invented (the
- * buyer decides). Estimation uses the last actual received unit cost.
+ * buyer decides). The separate replenishment projection evaluates arrival dates.
  */
 
 export type ReorderStatus =
@@ -85,7 +86,18 @@ export type ReorderStatusFilter =
 /** The shared metrics CTE: every monitored variant with full netting. */
 function reorderBaseCte(businessId: number, locationId: number): SQL {
   return sql`
-    WITH metrics AS (
+    WITH scoped_locations AS (
+      SELECT id FROM locations WHERE business_id = ${businessId} AND id = ${locationId}
+    ), ${stockAvailabilityCtes(businessId, sql`statement_timestamp()`, sql`(
+      SELECT (statement_timestamp() AT TIME ZONE timezone)::date FROM businesses WHERE id = ${businessId}
+    )`)}, ${inboundStockCte(businessId)}, branch_supply AS (
+      SELECT variant_id,
+        COALESCE(SUM(quantity) FILTER (WHERE kind = 'purchase'), 0) AS on_order,
+        COALESCE(SUM(quantity) FILTER (WHERE kind = 'transfer'), 0) AS in_transit
+      FROM inbound GROUP BY variant_id
+    ), expired_lots AS (
+      SELECT variant_id, SUM(quantity_remaining) AS quantity FROM live_lots WHERE NOT sellable GROUP BY variant_id
+    ), metrics AS (
       SELECT
         pv.id AS variant_id,
         prod.id AS product_id,
@@ -98,11 +110,10 @@ function reorderBaseCte(businessId: number, locationId: number): SQL {
         COALESCE(cat.name, 'Uncategorized') AS category_name,
         u.name AS unit_name,
         COALESCE(st.quantity, 0) AS current_stock,
-        COALESCE(st.reserved_quantity, 0) AS reserved_quantity,
-        COALESCE(o.qty, 0) AS on_order,
-        COALESCE(it.qty, 0) AS in_transit,
-        GREATEST(COALESCE(st.quantity, 0) - COALESCE(st.reserved_quantity, 0), 0)
-          + COALESCE(o.qty, 0) + COALESCE(it.qty, 0) AS available,
+        free.reserved AS reserved_quantity,
+        COALESCE(supply.on_order, 0) AS on_order,
+        COALESCE(supply.in_transit, 0) AS in_transit,
+        net.available,
         pv.reorder_point,
         pv.reorder_quantity,
         COALESCE(pv.alert_quantity, 0) AS alert_quantity,
@@ -112,46 +123,34 @@ function reorderBaseCte(businessId: number, locationId: number): SQL {
         CASE
           WHEN COALESCE(pv.reorder_quantity, 0) > 0 THEN pv.reorder_quantity
           WHEN pv.reorder_point IS NOT NULL THEN GREATEST(
-            pv.reorder_point - (GREATEST(COALESCE(st.quantity, 0) - COALESCE(st.reserved_quantity, 0), 0)
-              + COALESCE(o.qty, 0) + COALESCE(it.qty, 0)), 1)
+            pv.reorder_point - net.available, 1)
           ELSE NULL
         END AS suggested,
         CASE
-          WHEN COALESCE(st.quantity, 0) <= 0 THEN 'out_of_stock'
+          WHEN free.sellable <= 0 THEN 'out_of_stock'
           WHEN COALESCE(pv.alert_quantity, 0) > 0
-            AND COALESCE(st.quantity, 0) <= COALESCE(pv.alert_quantity, 0) THEN 'low_stock'
+            AND free.sellable <= COALESCE(pv.alert_quantity, 0) THEN 'low_stock'
           WHEN pv.reorder_point IS NOT NULL
-            AND (GREATEST(COALESCE(st.quantity, 0) - COALESCE(st.reserved_quantity, 0), 0)
-              + COALESCE(o.qty, 0) + COALESCE(it.qty, 0)) <= pv.reorder_point THEN 'needs_reorder'
+            AND net.available <= pv.reorder_point THEN 'needs_reorder'
           ELSE 'healthy'
         END AS status
       FROM product_variants pv
-      JOIN products prod ON prod.id = pv.product_id
+      JOIN products prod ON prod.id = pv.product_id AND prod.business_id = pv.business_id
       LEFT JOIN categories cat ON cat.id = prod.category_id
       LEFT JOIN units u ON u.id = prod.unit_id
-      LEFT JOIN inventory_stock st ON st.variant_id = pv.id
-        AND st.business_id = ${businessId} AND st.location_id = ${locationId}
-      LEFT JOIN (
-        SELECT pi.variant_id,
-               SUM(pi.quantity - pi.received_quantity - pi."cancelled_quantity") AS qty
-        FROM purchase_items pi
-        JOIN purchases p ON p.id = pi.purchase_id
-        WHERE pi.business_id = ${businessId}
-          AND p.business_id = ${businessId}
-          AND p.status NOT IN ('received')
-        GROUP BY pi.variant_id
-      ) o ON o.variant_id = pv.id
-      LEFT JOIN (
-        SELECT sti.variant_id,
-               SUM(sti.quantity_shipped - sti.quantity_received) AS qty
-        FROM stock_transfer_items sti
-        JOIN stock_transfers stt ON stt.id = sti.transfer_id
-        WHERE sti.business_id = ${businessId}
-          AND stt.business_id = ${businessId}
-          AND stt.to_location_id = ${locationId}
-          AND stt.status IN ('shipped', 'partially_received')
-        GROUP BY sti.variant_id
-      ) it ON it.variant_id = pv.id
+      LEFT JOIN stock st ON st.variant_id = pv.id
+      LEFT JOIN online_holds oh ON oh.stock_id = st.id
+      LEFT JOIN card_holds ch ON ch.stock_id = st.id
+      LEFT JOIN expired_lots x ON x.variant_id = pv.id
+      LEFT JOIN branch_supply supply ON supply.variant_id = pv.id
+      CROSS JOIN LATERAL (
+        SELECT GREATEST(COALESCE(st.quantity, 0) - COALESCE(x.quantity, 0), 0) AS sellable,
+          COALESCE(oh.quantity, 0) + COALESCE(ch.quantity, 0) AS reserved
+      ) free
+      CROSS JOIN LATERAL (
+        SELECT GREATEST(free.sellable - free.reserved, 0)
+          + COALESCE(supply.on_order, 0) + COALESCE(supply.in_transit, 0) AS available
+      ) net
       LEFT JOIN (
         SELECT DISTINCT ON (pi.variant_id)
           pi.variant_id, pi.unit_cost, p.supplier_id

@@ -112,6 +112,7 @@ export async function createPurchaseInTx(
   tx: DbTransaction,
   businessId: number,
   data: CreatePurchaseInput,
+  destination?: { locationId: number; expectedDeliveryDate: string | null },
 ) {
   {
     const {
@@ -202,6 +203,7 @@ export async function createPurchaseInTx(
         supplierId,
         purchaseOrderNumber,
         purchaseDate,
+        ...(destination ? { locationId: destination.locationId, expectedDeliveryDate: destination.expectedDeliveryDate } : {}),
         notes,
         subtotal,
         // The RESOLVED invoice discount (Phase 12 fix): a percentage

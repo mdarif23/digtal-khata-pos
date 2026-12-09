@@ -40,9 +40,13 @@ export function StockBalancing({ scopeKey, locationId, enabled }: {
                   Source free {units(row.sourceFree)} · Destination free {units(row.destinationFree)} · Destination incoming {units(row.destinationIncoming)} · Destination net sales {units(row.destinationDailySales)}/day
                 </p>
               </div>
-              <Link to={`/transfers?${params}`} className={buttonVariants({ variant: "outline", size: "sm" })}>
-                <ArrowRightLeft aria-hidden="true" /> Review transfer
-              </Link>
+              <div className="flex flex-wrap gap-2">
+                <Link to={`/inventory-intelligence/variants/${row.variantId}?branch=${row.toId}&source=${row.fromId}&planning=1`}
+                  className={buttonVariants({ variant: "outline", size: "sm" })}>Check forecast-based transfer</Link>
+                <Link to={`/transfers?${params}`} className={buttonVariants({ variant: "outline", size: "sm" })}>
+                  <ArrowRightLeft aria-hidden="true" /> Review transfer
+                </Link>
+              </div>
             </li>;
           })}
         </ul>}

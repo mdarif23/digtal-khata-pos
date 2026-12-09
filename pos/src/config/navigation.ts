@@ -42,6 +42,12 @@ export interface NavSubItem {
   permission?: string;
   anyPermission?: string[];
   modes?: BusinessMode[];
+  matchDescendants?: boolean;
+}
+
+export function matchesNavigationUrl(url: string, pathname: string, search: string, matchDescendants = false) {
+  if (matchDescendants) return pathname === url || pathname.startsWith(`${url}/`);
+  return `${pathname}${search}` === url;
 }
 
 /**
@@ -123,10 +129,14 @@ export const navigation: NavItem[] = [
     permission: "comms.manage",
   },
   {
-    title: "Inventory Health",
-    url: "/inventory-health",
+    title: "Inventory Intelligence",
     icon: PackageSearch,
     permission: "reports.inventory.view",
+    items: [
+      { title: "Forecasts & stockout risks", url: "/inventory-intelligence", permission: "reports.inventory.view", matchDescendants: true },
+      { title: "Purchase Planning", url: "/inventory-intelligence/purchase-planning", permission: "reports.inventory.view", anyPermission: ["purchases.view"], matchDescendants: true },
+      { title: "Inventory Health", url: "/inventory-health", permission: "reports.inventory.view", matchDescendants: true },
+    ],
   },
   {
     title: "Reports",
