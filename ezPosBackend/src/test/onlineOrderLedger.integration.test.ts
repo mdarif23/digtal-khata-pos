@@ -1408,6 +1408,43 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     const reviewed = await api(owner, "GET", `${historyPath}?batchId=${legacyBatch!.id}`);
     assert.ok(reviewed.body.rows[0].review[0].resolvedByBatchId);
     assert.equal(reviewed.body.rows[0].review[1].resolvedByBatchId, null);
+    const needsReviewFilters = `outcome=needs_review&actor=${owner.userId}`;
+    for (const batchId of [amountBatch.id, legacyBatch!.id]) {
+      const unresolved = await api(owner, "GET", `${historyPath}?${needsReviewFilters}&batchId=${batchId}`);
+      assert.equal(unresolved.status, 200, JSON.stringify(unresolved.body));
+      assert.deepEqual(unresolved.body.rows[0].review, [{ row: 3, resolvedByBatchId: null }]);
+      assert.deepEqual(unresolved.body.rows[0].outcomes.map(({ row, status }: HistoryOutcome) => [row, status]), [[3, "rejected"]]);
+    }
+    assert.deepEqual((await api(otherOwner, "GET", `${historyPath}?outcome=needs_review`)).body, { rows: [], hasNext: false });
+    assert.deepEqual((await api(owner, "GET", `${historyPath}?outcome=needs_review&actor=${otherOwner.userId}`)).body.rows, []);
+    assert.deepEqual((await api(owner, "GET", `${historyPath}?${needsReviewFilters}&from=2026-03-02&to=2026-03-02`)).body.rows, []);
+    const [correctionHeader, , unresolvedRecord] = rejectedFile.trimEnd().split("\r\n");
+    const anotherCorrection = [correctionHeader, unresolvedRecord!.replace(",80.00,,", ",80.00,INELIGIBLE-9041,")].join("\r\n");
+    const rejectedCorrection = await bulkRefund("bank-confirmations", { csv: anotherCorrection, records: [2], fundsPaid: true });
+    assert.equal(rejectedCorrection.status, 200, JSON.stringify(rejectedCorrection.body));
+    assert.equal(rejectedCorrection.body.results[0].success, false);
+    const openBatches = await api(owner, "GET", `${historyPath}?${needsReviewFilters}`);
+    const openCorrection = openBatches.body.rows.find((batch: { sourceBatchId: number | null }) => batch.sourceBatchId === amountBatch.id);
+    assert.ok(openCorrection);
+    assert.equal(openCorrection.outcomes[0].sourceRecord, 3);
+    await pg!.query(`
+      INSERT INTO audit_log (business_id, actor_user_id, action, entity_type, created_at, metadata)
+      SELECT business_id, actor_user_id, action, entity_type, created_at, metadata
+      FROM audit_log CROSS JOIN generate_series(1, 10) WHERE id = $1 AND business_id = $2`, [openCorrection.id, owner.businessId]);
+    const openFirstPage = await api(owner, "GET", `${historyPath}?${needsReviewFilters}`);
+    const openSecondPage = await api(owner, "GET", `${historyPath}?${needsReviewFilters}&page=2`);
+    assert.equal(openFirstPage.body.rows.length, 10);
+    assert.equal(openFirstPage.body.hasNext, true);
+    assert.equal(openSecondPage.body.hasNext, false);
+    const openExport = await historyCsv(`${needsReviewFilters}&page=1`);
+    assert.equal(openExport.status, 200);
+    assert.match(openExport.headers.get("content-disposition") ?? "", /steadfast-bank-confirmations-needs-review\.csv/);
+    const [openHeader, ...openRecords] = (await openExport.text()).trimEnd().split("\r\n");
+    assert.match(openHeader ?? "", /reason,source_batch_id,source_record,review_status$/);
+    const visibleOpen = [...openFirstPage.body.rows, ...openSecondPage.body.rows] as HistoryBatch[];
+    assert.equal(openRecords.length, visibleOpen.flatMap(({ outcomes }) => outcomes).length);
+    assert.ok(openRecords.every((row) => row.includes(",rejected,,") && row.endsWith(",needs_review")));
+    assert.ok(openRecords.some((row) => row.startsWith(`${openCorrection.id},`) && row.endsWith(`,${amountBatch.id},3,needs_review`)));
     await pg!.query(`
       INSERT INTO audit_log (business_id, actor_user_id, action, entity_type, created_at, metadata)
       SELECT business_id, actor_user_id, action, entity_type, created_at,

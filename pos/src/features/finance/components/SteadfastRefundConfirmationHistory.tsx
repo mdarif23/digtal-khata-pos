@@ -98,6 +98,7 @@ export function SteadfastRefundConfirmationHistory({ onClose, onReimport }: {
   const businessId = useSessionStore((state) => state.businessId);
   const userId = useSessionStore((state) => state.user?.id);
   const invalidDates = !!filters.from && !!filters.to && filters.from > filters.to;
+  const needsReview = filters.outcome === "needs_review";
   const history = useQuery({
     queryKey: [...steadfastRefundConfirmationHistoryKey, businessId, userId, page, filters],
     queryFn: () => listSteadfastRefundConfirmationHistory(page, filters),
@@ -153,10 +154,12 @@ export function SteadfastRefundConfirmationHistory({ onClose, onReimport }: {
           <div className="space-y-1">
             <Label id="refund-history-outcome">Outcome</Label>
             <Select value={filters.outcome ?? "all"} onValueChange={(value) =>
-              update("outcome", value === "posted" || value === "rejected" || value === "duplicate" || value === "skipped" ? value : undefined)}>
+              update("outcome", value === "posted" || value === "rejected" || value === "duplicate" || value === "skipped"
+                || value === "needs_review" ? value : undefined)}>
               <SelectTrigger aria-labelledby="refund-history-outcome" className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All outcomes</SelectItem>
+                <SelectItem value="needs_review">Needs Review</SelectItem>
                 {Object.entries(results).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
               </SelectContent>
             </Select>
@@ -164,7 +167,9 @@ export function SteadfastRefundConfirmationHistory({ onClose, onReimport }: {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" disabled={invalidDates || !history.isSuccess || exportCsv.isPending}
-            onClick={() => exportCsv.mutate(filters)}>{exportCsv.isPending ? "Exporting…" : "Export CSV"}</Button>
+            onClick={() => exportCsv.mutate(filters)}>
+            {exportCsv.isPending ? "Exporting…" : needsReview ? "Export unresolved rows CSV" : "Export CSV"}
+          </Button>
           {filters.batchId && <span className="text-xs text-muted-foreground">Showing batch #{filters.batchId}</span>}
           {Object.keys(filters).length > 0 && <Button size="sm" variant="ghost" onClick={() => {
             setFilters({});
@@ -173,7 +178,10 @@ export function SteadfastRefundConfirmationHistory({ onClose, onReimport }: {
           }}>Clear filters</Button>}
           <span className="text-xs text-muted-foreground">Dates use the business time zone.</span>
         </div>
-        {filters.outcome && <p className="text-xs text-muted-foreground">Only rows with the selected outcome are shown and exported.</p>}
+        {filters.outcome && <p className="text-xs text-muted-foreground">
+          {needsReview ? "Showing unresolved rejected rows. The export includes matches across all pages."
+            : "Only rows with the selected outcome are shown and exported."}
+        </p>}
         {staff.isError && <Button size="sm" variant="outline" onClick={() => void staff.refetch()}>Retry loading staff</Button>}
         {exportCsv.isError && <p role="alert" className="text-sm text-destructive">Unable to export import history.</p>}
         {invalidDates ? <p role="alert" className="text-sm text-destructive">Start date must be on or before end date.</p>
@@ -189,7 +197,9 @@ export function SteadfastRefundConfirmationHistory({ onClose, onReimport }: {
                 exportCsv.reset();
               }}
               onReimport={onReimport} />)
-              : <p className="text-sm text-muted-foreground">No bank confirmation batches on this page.</p>}
+              : <p className="text-sm text-muted-foreground">
+                {needsReview ? "No unresolved rejected rows match these filters." : "No bank confirmation batches on this page."}
+              </p>}
             {(page > 1 || history.data.hasNext) && <div className="flex items-center gap-2 text-sm">
               <Button size="sm" variant="outline" disabled={page === 1 || history.isFetching} onClick={() => setPage(page - 1)}>Previous</Button>
               <span>Page {page}</span>

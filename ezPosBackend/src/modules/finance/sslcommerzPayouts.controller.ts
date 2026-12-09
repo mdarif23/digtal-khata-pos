@@ -27,7 +27,7 @@ import {
 } from "./steadfastCodRefunds.js";
 import {
   exportRefundConfirmationBatchRejections, listRefundConfirmationHistory, listRefundConfirmationHistoryStaff,
-  refundConfirmationHistoryCsv, refundConfirmationOutcomes,
+  refundConfirmationHistoryCsv, refundConfirmationHistoryOutcomes,
 } from "./steadfastRefundConfirmationHistory.js";
 import {
   getPayout, importPayoutCsv, listPayoutBankAccounts, listPayouts,
@@ -179,7 +179,7 @@ const refundConfirmationHistoryQuery = z.object({
   from: z.iso.date().optional(),
   to: z.iso.date().optional(),
   actor: z.union([z.literal("former"), z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(refundId)]).optional(),
-  outcome: z.enum(refundConfirmationOutcomes).optional(),
+  outcome: z.enum(refundConfirmationHistoryOutcomes).optional(),
   format: z.literal("csv").optional(),
   batchId: z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(refundId).optional(),
 });
@@ -193,8 +193,10 @@ export async function listCodRefundConfirmationImports(req: Request, res: Respon
     const page = format === "csv" ? null : positiveInt(req.query.page ?? "1", 10_000);
     const history = await listRefundConfirmationHistory(getBusinessId(req), page, filters);
     if (format !== "csv") return res.json(history);
-    res.setHeader("Content-Disposition", 'attachment; filename="steadfast-bank-confirmation-history.csv"');
-    return res.type("text/csv").send(refundConfirmationHistoryCsv(history.rows));
+    const needsReview = filters.outcome === "needs_review";
+    const filename = needsReview ? "steadfast-bank-confirmations-needs-review.csv" : "steadfast-bank-confirmation-history.csv";
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    return res.type("text/csv").send(refundConfirmationHistoryCsv(history.rows, needsReview));
   } catch (error) {
     return sendSafeError(res, error, "Unable to load Steadfast COD bank confirmation import history.");
   }

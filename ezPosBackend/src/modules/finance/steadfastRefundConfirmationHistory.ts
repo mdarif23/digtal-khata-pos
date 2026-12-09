@@ -13,9 +13,10 @@ import { exportSteadfastRefundConfirmationRejections, type RefundConfirmationRec
 const batchAction = "finance.steadfast_cod_refund_bank_confirmation_imported";
 const pageSize = 10;
 export const refundConfirmationOutcomes = ["posted", "rejected", "duplicate", "skipped"] as const;
+export const refundConfirmationHistoryOutcomes = [...refundConfirmationOutcomes, "needs_review"] as const;
 type HistoryFilters = {
   from?: string | undefined; to?: string | undefined; actor?: number | "former" | undefined;
-  outcome?: (typeof refundConfirmationOutcomes)[number] | undefined;
+  outcome?: (typeof refundConfirmationHistoryOutcomes)[number] | undefined;
   batchId?: number | undefined;
 };
 
@@ -77,21 +78,21 @@ export async function validateRefundConfirmationSource(
   return sourceBatchId;
 }
 
-async function reviewResolutions(businessId: number, originalIds: number[]) {
-  const resolved = new Map<string, number>();
-  if (!originalIds.length) return resolved;
-  const corrections = await db.select({ id: auditLog.id, metadata: auditLog.metadata }).from(auditLog).where(and(
-    batchHistoryScope(businessId), inArray(sql<number>`(${auditLog.metadata}->>'sourceBatchId')::int`, originalIds),
-  )).orderBy(auditLog.id);
-  for (const { id, metadata } of corrections) {
-    const { sourceBatchId, outcomes } = batchMetadata(metadata);
-    for (const outcome of outcomes) {
-      if (outcome.sourceRecord === undefined || !(outcome.status === "posted" || outcome.alreadyPosted)) continue;
-      const key = `${sourceBatchId}:${outcome.sourceRecord}`;
-      if (!resolved.has(key)) resolved.set(key, id);
-    }
-  }
-  return resolved;
+function reviewResolutionQuery(businessId: number, originalIds?: number[]) {
+  const sourceBatchId = sql<number>`(${auditLog.metadata}->>'sourceBatchId')::int`;
+  const sourceRecord = sql<number>`(correction.record->>'sourceRecord')::int`;
+  return db.select({
+    sourceBatchId: sourceBatchId.as("source_batch_id"),
+    sourceRecord: sourceRecord.as("source_record"),
+    batchId: sql<number>`min(${auditLog.id})`.as("resolving_batch_id"),
+  }).from(auditLog)
+    .innerJoin(sql`lateral jsonb_array_elements(${auditLog.metadata}->'outcomes') as correction(record)`, sql`true`)
+    .where(and(
+      batchHistoryScope(businessId),
+      originalIds ? inArray(sourceBatchId, originalIds) : sql`${sourceBatchId} is not null`,
+      sql`${sourceRecord} is not null`,
+      sql`(correction.record->>'status' = 'posted' or correction.record->'alreadyPosted' = 'true'::jsonb)`,
+    )).groupBy(sourceBatchId, sourceRecord);
 }
 
 function batchHistoryScope(businessId: number) {
@@ -107,29 +108,53 @@ export async function listRefundConfirmationHistoryStaff(businessId: number) {
 
 export async function listRefundConfirmationHistory(businessId: number, page: number | null, filters: HistoryFilters) {
   const { from, to, actor, outcome, batchId } = filters;
+  const needsReview = outcome === "needs_review";
+  const rowStatus = needsReview ? "rejected" : outcome;
   const timezone = from || to ? await getBusinessTimezone(db, businessId) : undefined;
-  const query = db.select({
+  const resolutions = db.$with("refund_review_resolutions").as(reviewResolutionQuery(businessId));
+  // Identify unresolved records before applying the page limit. This is also the export's row set.
+  const unresolvedRows = sql<number[]>`array(
+    select (rejected.record->>'row')::int
+    from jsonb_array_elements(${auditLog.metadata}->'outcomes') as rejected(record)
+    where rejected.record->>'status' = 'rejected'
+      and not exists (
+        select 1 from ${resolutions}
+        where ${resolutions.sourceBatchId} = coalesce((${auditLog.metadata}->>'sourceBatchId')::int, ${auditLog.id})
+          and ${resolutions.sourceRecord} = coalesce((rejected.record->>'sourceRecord')::int, (rejected.record->>'row')::int)
+      )
+  )`;
+  const query = (needsReview ? db.with(resolutions) : db).select({
     id: auditLog.id, actorUserId: auditLog.actorUserId, submittedAt: auditLog.createdAt, metadata: auditLog.metadata,
+    unresolvedRows: (needsReview ? unresolvedRows : sql<null>`null`).as("unresolved_rows"),
   }).from(auditLog).where(and(
     batchHistoryScope(businessId),
     batchId !== undefined ? eq(auditLog.id, batchId) : undefined,
     from ? gte(auditLog.createdAt, sql`(${from}::date::timestamp AT TIME ZONE ${timezone})`) : undefined,
     to ? lt(auditLog.createdAt, sql`((${to}::date + 1)::timestamp AT TIME ZONE ${timezone})`) : undefined,
     actor === "former" ? isNull(auditLog.actorUserId) : actor !== undefined ? eq(auditLog.actorUserId, actor) : undefined,
-    outcome ? sql`${auditLog.metadata}->'outcomes' @> ${JSON.stringify([{ status: outcome }])}::jsonb` : undefined,
+    rowStatus ? sql`${auditLog.metadata}->'outcomes' @> ${JSON.stringify([{ status: rowStatus }])}::jsonb` : undefined,
+    needsReview ? sql`cardinality(${unresolvedRows}) > 0` : undefined,
   )).orderBy(desc(auditLog.createdAt), desc(auditLog.id));
   const rows = page === null ? await query : await query.limit(pageSize + 1).offset((page - 1) * pageSize);
   const visible = (page === null ? rows : rows.slice(0, pageSize)).map(({ metadata, ...row }) => ({ ...row, ...batchMetadata(metadata) }));
-  const resolved = page === null ? new Map<string, number>() : await reviewResolutions(businessId, [...new Set(
-    visible.filter(({ outcomes }) => outcomes.some(({ status }) => status === "rejected")).map((batch) => batch.sourceBatchId ?? batch.id),
-  )]);
+  const originalIds = [...new Set(visible.filter(({ outcomes }) => outcomes.some(({ status }) => status === "rejected"))
+    .map((batch) => batch.sourceBatchId ?? batch.id))];
+  const resolved = new Map<string, number>();
+  if (!needsReview && page !== null && originalIds.length > 0) {
+    for (const { sourceBatchId, sourceRecord, batchId } of await reviewResolutionQuery(businessId, originalIds)) {
+      resolved.set(`${sourceBatchId}:${sourceRecord}`, batchId);
+    }
+  }
   return {
-    rows: visible.map((batch) => {
-      const review = batch.outcomes.filter(({ status }) => status === "rejected").map(({ row, sourceRecord }) => ({
+    rows: visible.map(({ unresolvedRows, ...batch }) => {
+      const review = batch.outcomes.filter(({ status, row }) => status === "rejected" && (!unresolvedRows || unresolvedRows.includes(row)))
+        .map(({ row, sourceRecord }) => ({
         row, resolvedByBatchId: resolved.get(`${batch.sourceBatchId ?? batch.id}:${sourceRecord ?? row}`) ?? null,
       }));
+      const outcomes = batch.outcomes.filter(({ status, row }) => (!rowStatus || status === rowStatus)
+        && (!unresolvedRows || unresolvedRows.includes(row)));
       return { ...batch, hasRejectedRows: review.length > 0, review,
-        outcomes: outcome ? batch.outcomes.filter(({ status }) => status === outcome) : batch.outcomes };
+        outcomes };
     }),
     hasNext: page !== null && rows.length > pageSize,
   };
@@ -157,13 +182,15 @@ export async function exportRefundConfirmationBatchRejections(businessId: number
   return exportSteadfastRefundConfirmationRejections(records);
 }
 
-export function refundConfirmationHistoryCsv(batches: Awaited<ReturnType<typeof listRefundConfirmationHistory>>["rows"]) {
+export function refundConfirmationHistoryCsv(batches: Awaited<ReturnType<typeof listRefundConfirmationHistory>>["rows"], needsReview = false) {
   const header = ["batch_id", "submitted_at_utc", "staff_id", "staff_name", "record", "payout_id", "line_id",
-    "refund_id", "consignment_id", "amount_bdt", "outcome", "journal_id", "reason"];
+    "refund_id", "consignment_id", "amount_bdt", "outcome", "journal_id", "reason",
+    ...(needsReview ? ["source_batch_id", "source_record", "review_status"] : [])];
   const rows = batches.flatMap((batch) => batch.outcomes.map((outcome) => [
     batch.id, batch.submittedAt.toISOString(), batch.actorUserId, batch.actorName, outcome.row, outcome.payoutId,
     outcome.lineId, outcome.refundId, outcome.consignment, poishaToMoneyString(outcome.amountPoisha), outcome.status,
     outcome.status === "posted" ? outcome.journalId : "", outcome.status === "posted" ? "" : outcome.message,
+    ...(needsReview ? [batch.sourceBatchId ?? batch.id, outcome.sourceRecord ?? outcome.row, "needs_review"] : []),
   ]));
   return `\uFEFF${[header, ...rows].map((row) => row.map(safeCsvCell).join(",")).join("\r\n")}\r\n`;
 }

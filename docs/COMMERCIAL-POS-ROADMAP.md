@@ -167,6 +167,8 @@ Expand a history batch and select **Download rejected rows CSV** to recover its 
 
 Keep the source batch ID and source record columns when correcting a history download. Each submitted correction links back to the original batch, including retries of rejected corrections. The original batch shows which rejected refunds were resolved by a linked posting or a verified already-posted transfer, and which still need review. A reused reference for a different refund stays unresolved. Expand the batch to open its resolving import. For a file downloaded before the batch ID column was added, open **Import corrected CSV** from the original batch and keep the source record column.
 
+In import history, select **Needs Review** under **Outcome** to see rejected records with no resolving correction. Combine it with the date and staff filters and select **Export unresolved rows CSV** to report all matches across pages. The report includes the batch, original batch and record, refund, and rejection reason so Finance can trace repeat attempts and open the original batch to prepare corrections.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |

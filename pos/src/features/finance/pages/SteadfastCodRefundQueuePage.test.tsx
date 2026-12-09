@@ -280,6 +280,12 @@ it("filters history and opens the standard preview for a corrected batch CSV", a
         id: 122, actorUserId: 7, actorName: "Finance Manager", submittedAt, sourceBatchId: 120, hasRejectedRows: false, review: [],
         outcomes: [{ row: 2, payoutId: 40, lineId: 21, refundId: 101, consignment: "9021", amountPoisha: 1700, status: "posted", journalId: 235 }],
       }] });
+      if (params.get("outcome") === "needs_review") return HttpResponse.json({ hasNext: false, rows: [{
+        id: 120, actorUserId: 7, actorName: "Finance Manager", submittedAt, sourceBatchId: null, hasRejectedRows: true,
+        review: [{ row: 3, resolvedByBatchId: null }],
+        outcomes: [{ row: 3, payoutId: 40, lineId: 19, refundId: 99, consignment: "9019", amountPoisha: 1500, status: "rejected",
+          message: "The CSV amount differs from the approved refund." }],
+      }] });
       return HttpResponse.json({ hasNext: true, rows: [{
         id: 120, actorUserId: 7, actorName: "Finance Manager", submittedAt, hasRejectedRows: true, sourceBatchId: null,
         review: [{ row: 3, resolvedByBatchId: null }, { row: 5, resolvedByBatchId: 122 }],
@@ -331,6 +337,15 @@ it("filters history and opens the standard preview for a corrected batch CSV", a
     await waitFor(() => expect(dialog.getByRole("button", { name: "Export CSV" })).toBeEnabled());
     await user.click(dialog.getByRole("button", { name: "Export CSV" }));
     await waitFor(() => expect(exportHistory).toHaveBeenCalledWith(filters, expect.anything()));
+    await user.click(dialog.getByRole("combobox", { name: "Outcome" }));
+    await user.click(await screen.findByRole("option", { name: "Needs Review" }));
+    const reviewFilters = { ...filters, outcome: "needs_review" };
+    await waitFor(() => expect(listed).toHaveBeenLastCalledWith({ ...reviewFilters, page: "1" }));
+    await user.click(await dialog.findByText(/Batch #120 · Finance Manager/));
+    expect(dialog.getByText("Record 3 · Consignment 9019")).toBeVisible();
+    expect(dialog.queryByText("Record 5 · Consignment 9021")).not.toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "Export unresolved rows CSV" }));
+    await waitFor(() => expect(exportHistory).toHaveBeenLastCalledWith(reviewFilters, expect.anything()));
     await user.click(dialog.getByRole("button", { name: "Clear filters" }));
     expect(dialog.getByLabelText("From date")).toHaveValue("");
     await user.click(await dialog.findByText(/Batch #120 · Finance Manager/));
