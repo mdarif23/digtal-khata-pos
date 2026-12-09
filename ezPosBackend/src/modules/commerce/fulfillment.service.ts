@@ -525,8 +525,11 @@ export async function deliverOrder(
     const shipmentScope = and(eq(saleShipments.saleId, orderId), eq(saleShipments.businessId, businessId));
     const lateCollection = sale.fulfillmentStatus === "delivered" && options.codCollected === true;
     const [shipment] = await tx.select({
-      provider: saleShipments.courierProvider, returnStatus: saleShipments.courierReturnStatus,
+      provider: saleShipments.courierProvider, status: saleShipments.status, returnStatus: saleShipments.courierReturnStatus,
     }).from(saleShipments).where(shipmentScope);
+    if (shipment?.provider === "steadfast" && shipment.status === "failed") {
+      throw new ConflictError("This Steadfast delivery failed. Review the shipment before recording delivery or COD.");
+    }
     if (lateCollection) {
       if (shipment?.provider !== "steadfast") throw new ConflictError("This order is already delivered.");
     } else {
@@ -554,7 +557,7 @@ export async function deliverOrder(
       if (amount <= 0) {
         throw new BadRequestError("Collection amount must be positive.");
       }
-      if (lateCollection && amount > due) {
+      if (shipment?.provider === "steadfast" && amount > due) {
         throw new BadRequestError("Collection amount cannot exceed the outstanding COD balance.");
       }
       const gatewayFee = roundMoney(options.codGatewayFee ?? 0);

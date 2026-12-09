@@ -81,6 +81,8 @@ Apply migration `0114_steadfast_webhooks`. After connecting the merchant account
 
 Authenticated callbacks match the business, merchant invoice, and consignment. Confirmed delivery completes the existing fulfillment workflow. Cancelled deliveries flag the shipment as failed, and partial deliveries and parcel return stages are visible for review in **Shipping**, the order timeline, and storefront tracking. Tracking notifications can look up return progress using the consignment ID. Staff confirm returned quantities and refunds through the existing returns workflow and use **Record courier COD** after receiving customer funds from the courier. [Steadfast tracking](https://steadfast.com.bd/tracking)
 
+Review failed shipments before recording delivery or COD. When recording a Steadfast collection manually, the amount must be at or below the outstanding COD balance.
+
 If booking confirmation is uncertain, ezPos retains the merchant invoice and blocks a second booking. **Check booking status** looks up the invoice, and a matching callback can attach the consignment ID while recording progress. **Refresh tracking** remains available for manual checks. Unresolved bookings and missing tracking codes can be checked in the merchant portal. Scheduled provider polling and account-level return-list imports remain follow-up work.
 
 ### Phase 2 · Steadfast COD remittance reconciliation
@@ -168,6 +170,10 @@ Expand a history batch and select **Download rejected rows CSV** to recover its 
 Keep the source batch ID and source record columns when correcting a history download. Each submitted correction links back to the original batch, including retries of rejected corrections. The original batch shows which rejected refunds were resolved by a linked posting or a verified already-posted transfer, and which still need review. A reused reference for a different refund stays unresolved. Expand the batch to open its resolving import. For a file downloaded before the batch ID column was added, open **Import corrected CSV** from the original batch and keep the source record column.
 
 In import history, select **Needs Review** under **Outcome** to see rejected records with no resolving correction. Combine it with the date and staff filters and select **Export unresolved rows CSV** to report all matches across pages. The report includes the batch, original batch and record, refund, and rejection reason so Finance can trace repeat attempts and open the original batch to prepare corrections.
+
+### Phase 2 acceptance
+
+The integration run completed storefront pickup and Steadfast delivery against PostgreSQL with simulated carrier responses. It verified pickup cancellation and expiry, failed delivery, COD collection, and inspected returns against inventory, payment, and journal records. Live Steadfast merchant validation remains pending.
 
 ## Subsequent phases
 

@@ -1239,9 +1239,17 @@ describe("storefront platform integration", { skip: !runIntegration }, () => {
     const path = `${businessPath}/orders/${saleId}`;
     const track = (phone = customer.phone) => storefront("/track", { invoiceNumber, phone });
     const inventory = async () => (await pg!.query("SELECT quantity, reserved_quantity FROM inventory_stock WHERE variant_id = $1", [variantId])).rows[0];
+    const assertNoPickupPayment = async (id: number) => {
+      assert.equal((await pg!.query("SELECT 1 FROM sale_payments WHERE sale_id = $1", [id])).rowCount, 0);
+      assert.equal((await pg!.query(
+        "SELECT 1 FROM journal_entries WHERE business_id = $1 AND source_type = 'sale' AND source_id = $2",
+        [owner.businessId, id],
+      )).rowCount, 0);
+    };
     assert.equal((await storefront("", cart)).body.data.saleId, saleId);
     assert.equal((await storefront("", { ...cart, customer: { ...customer, phone: "01700000333" } })).status, 409);
     assert.deepEqual(await inventory(), { quantity: 5, reserved_quantity: 2 });
+    await assertNoPickupPayment(saleId);
     await assert.rejects(pg!.query("UPDATE inventory_stock SET quantity = 1 WHERE variant_id = $1", [variantId]), { constraint: "inventory_stock_pickup_hold" });
     assert.equal((await track()).body.data.pickup.code, null);
     assert.equal((await api(owner, "POST", `${path}/confirm`)).status, 409);
@@ -1282,8 +1290,22 @@ describe("storefront platform integration", { skip: !runIntegration }, () => {
 
     const cancelled = await storefront("", { ...cart, idempotencyKey: "test-pickup-cancel" });
     assert.equal(cancelled.status, 201);
-    assert.equal((await api(owner, "POST", `${businessPath}/orders/${cancelled.body.data.saleId}/cancel`)).status, 200);
+    const cancelledId = cancelled.body.data.saleId;
+    const cancelledPath = `${businessPath}/orders/${cancelledId}`;
+    const trackCancelled = () => storefront("/track", { invoiceNumber: cancelled.body.data.invoiceNumber, phone: customer.phone });
+    assert.equal((await api(owner, "POST", `${cancelledPath}/ready-for-pickup`)).status, 200);
+    const cancelledCode = (await trackCancelled()).body.data.pickup.code;
+    assert.ok(cancelledCode);
+    assert.deepEqual(await inventory(), { quantity: 3, reserved_quantity: 2 });
+    assert.equal((await api(owner, "POST", `${cancelledPath}/cancel`)).status, 200);
+    assert.equal((await api(owner, "POST", `${cancelledPath}/cancel`)).status, 200);
+    const cancelledTracking = (await trackCancelled()).body.data;
+    assert.equal(cancelledTracking.status, "cancelled");
+    assert.equal(cancelledTracking.paymentStatus, "unpaid");
+    assert.equal(cancelledTracking.pickup.code, null);
+    assert.equal((await api(owner, "POST", `${cancelledPath}/confirm-pickup`, { code: cancelledCode, cashReceived: true })).status, 409);
     assert.deepEqual(await inventory(), { quantity: 3, reserved_quantity: 0 });
+    await assertNoPickupPayment(cancelledId);
     const expiring = await storefront("", { ...cart, idempotencyKey: "test-pickup-expiry" });
     assert.equal(expiring.status, 201);
     const expiredId = expiring.body.data.saleId;
@@ -1296,6 +1318,7 @@ describe("storefront platform integration", { skip: !runIntegration }, () => {
     assert.ok(await sweepExpiredPickups(new Date()) >= 1);
     assert.equal((await api(owner, "GET", expiredPath)).body.data.status, "cancelled");
     assert.deepEqual(await inventory(), { quantity: 3, reserved_quantity: 0 });
+    await assertNoPickupPayment(expiredId);
   });
 
   it("edge policy: suspension stops serving, primary-domain redirect info, ssl-reported flips status only for verified domains", async () => {

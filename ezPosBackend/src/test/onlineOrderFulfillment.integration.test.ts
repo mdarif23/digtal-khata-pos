@@ -367,6 +367,17 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     const outsider = await createOwnerCtx("Other courier merchant");
     const path = ordersPath(owner.businessId);
     const variant = await seedVariant(owner.businessId, 12);
+    const inventory = async () => (await pg!.query(
+      "SELECT quantity, reserved_quantity FROM inventory_stock WHERE business_id = $1 AND variant_id = $2",
+      [owner.businessId, variant],
+    )).rows[0];
+    const payments = async (saleId: number) => (await pg!.query(
+      "SELECT payment_method, amount FROM sale_payments WHERE business_id = $1 AND sale_id = $2 ORDER BY id",
+      [owner.businessId, saleId],
+    )).rows;
+    const refundCount = async (saleId: number) => (await pg!.query(
+      "SELECT 1 FROM sale_refunds WHERE business_id = $1 AND sale_id = $2", [owner.businessId, saleId],
+    )).rowCount;
     const credentials = { apiKey: "test-merchant-api", secretKey: "test-merchant-secret" };
     assert.equal((await api(outsider, "PUT", `${path}/couriers/steadfast`, credentials)).status, 403);
     const connected = await api(owner, "PUT", `${path}/couriers/steadfast`, credentials);
@@ -444,6 +455,8 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     });
 
     const direct = await makeReady("steadfast-direct");
+    assert.deepEqual(await inventory(), { quantity: 10, reserved_quantity: 0 });
+    assert.deepEqual(await payments(direct.saleId), []);
     const uncertain = await makeReady("steadfast-uncertain", true);
     const bookings = await Promise.all([api(owner, "POST", direct.book), api(owner, "POST", direct.book)]);
     assert.ok(bookings.some((result) => result.status === 200));
@@ -458,6 +471,10 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     assert.equal((await api(owner, "PATCH", `${direct.order}/shipment`, { trackingNumber: "MANUAL" })).status, 409);
     assert.equal((await api(owner, "POST", `${direct.order}/deliver`)).status, 409);
     assert.equal((await api(owner, "POST", `${direct.order}/ship`, { bookedCourier: true })).status, 200);
+    const overCollection = await api(owner, "POST", `${direct.order}/deliver`, { codCollected: true, codAmount: 401 });
+    assert.equal(overCollection.status, 400, JSON.stringify(overCollection.body));
+    assert.equal((await saleRow(owner.businessId, direct.saleId))!.fulfillment_status, "shipped");
+    assert.deepEqual(await payments(direct.saleId), []);
     assert.equal((await api(owner, "POST", direct.refresh)).status, 200);
     assert.equal(statusLookups.length, 0);
     await pg!.query("UPDATE sale_shipments SET courier_checked_at = now() - interval '2 minutes' WHERE sale_id = $1", [direct.saleId]);
@@ -486,6 +503,8 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     assert.equal(afterWebhook!.fulfillment_status, "delivered");
     assert.equal(afterWebhook!.payment_status, "unpaid");
     assert.equal(Number(afterWebhook!.due_amount), 400);
+    assert.deepEqual(await payments(direct.saleId), []);
+    assert.deepEqual(await inventory(), { quantity: 8, reserved_quantity: 0 });
     const fulfillment = await api(owner, "GET", `${direct.order}/fulfillment`);
     assert.equal(fulfillment.body.data.steadfastWebhookConfigured, true);
     assert.equal(fulfillment.body.data.shipment.courierStatus, "delivered");
@@ -497,6 +516,9 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     assert.equal(delivery.status, 200);
     assert.equal((await saleRow(owner.businessId, direct.saleId))!.payment_status, "paid");
     assert.equal((await api(owner, "POST", `${direct.order}/deliver`, collectCod)).status, 409);
+    assert.deepEqual(await payments(direct.saleId), [{ payment_method: "cash", amount: "400.00" }]);
+    assert.equal(Number((await saleRow(owner.businessId, direct.saleId))!.due_amount), 0);
+    assert.deepEqual(await inventory(), { quantity: 8, reserved_quantity: 0 });
     const deliveredTimeline = (await api(owner, "GET", `${direct.order}/timeline`)).body.data as Array<{ eventType: string; actorLabel: string }>;
     assert.deepEqual(deliveredTimeline.filter((event) => event.eventType === "delivered").map((event) => event.actorLabel), ["Steadfast"]);
     assert.equal(deliveredTimeline.filter((event) => event.eventType === "payment_recorded").length, 1);
@@ -512,10 +534,15 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     assert.equal(recovered.body.data.trackingNumber, null);
     assert.equal((await api(owner, "POST", uncertain.book)).status, 200);
     assert.equal(invoices.length, 2);
-    const stockBeforeReturn = (await pg!.query("SELECT quantity FROM inventory_stock WHERE variant_id = $1", [variant])).rows;
+    const stockBeforeReturn = await inventory();
+    const paymentsBeforeReturn = await payments(uncertain.saleId);
     const returnEvent = { ...providerEvent, invoice: invoices[1], consignment_id: "245788", status: "cancelled", cod_amount: 0 };
     assert.equal((await api(owner, "POST", `${uncertain.order}/ship`, { bookedCourier: true })).status, 200);
     assert.equal((await webhook({ ...returnEvent, return_status: "cancelled_return_proccessing" })).status, 200);
+    assert.equal((await api(owner, "GET", `${uncertain.order}/fulfillment`)).body.data.shipment.status, "failed");
+    assert.deepEqual(await inventory(), stockBeforeReturn);
+    assert.deepEqual(await payments(uncertain.saleId), paymentsBeforeReturn);
+    assert.equal(await refundCount(uncertain.saleId), 0);
     assert.equal((await api(owner, "POST", `/api/sold_products/refunds_all/${uncertain.saleId}`, {
       reason: "other", disposition: "restock", refundMethod: "cash",
     })).status, 409);
@@ -536,7 +563,9 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     const returnedSale = await saleRow(owner.businessId, uncertain.saleId);
     assert.equal(returnedSale!.fulfillment_status, "shipped");
     assert.equal(returnedSale!.payment_status, "paid");
-    assert.deepEqual((await pg!.query("SELECT quantity FROM inventory_stock WHERE variant_id = $1", [variant])).rows, stockBeforeReturn);
+    assert.deepEqual(await inventory(), stockBeforeReturn);
+    assert.deepEqual(await payments(uncertain.saleId), paymentsBeforeReturn);
+    assert.equal(await refundCount(uncertain.saleId), 0);
     const { rows: [onlineItem] } = await pg!.query("SELECT id FROM sale_items WHERE sale_id = $1", [uncertain.saleId]);
     const request = {
       requestKey: randomUUID(), reason: "other", disposition: "damaged", refundMethod: "cash",
@@ -548,12 +577,15 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     assert.equal(partial.body.data.payoutAmount, 200);
     assert.equal(partial.body.data.receivableReduction, 0);
     assert.equal((await saleRow(owner.businessId, uncertain.saleId))!.fulfillment_status, "partially_returned");
-    assert.deepEqual((await pg!.query("SELECT quantity FROM inventory_stock WHERE variant_id = $1", [variant])).rows, stockBeforeReturn);
+    assert.deepEqual(await inventory(), stockBeforeReturn);
     assert.equal((await api(owner, "POST", returnPath, request)).body.data.refundId, partial.body.data.refundId);
     assert.equal((await api(owner, "POST", returnPath, { ...request, disposition: "restock" })).status, 409);
     assert.equal((await api(owner, "GET", uncertain.order)).body.data.items[0].returnedQuantity, 1);
     const completedReturn = await api(owner, "POST", returnPath, { ...request, requestKey: randomUUID(), disposition: "restock" });
     assert.equal(completedReturn.status, 201, JSON.stringify(completedReturn.body));
+    assert.equal(completedReturn.body.data.payoutAmount, 200);
+    assert.equal(await refundCount(uncertain.saleId), 2);
+    assert.deepEqual(await inventory(), { quantity: stockBeforeReturn.quantity + 1, reserved_quantity: 0 });
     assert.equal((await saleRow(owner.businessId, uncertain.saleId))!.fulfillment_status, "returned");
 
     const earlyDelivery = await makeReady("steadfast-delivered-before-booking-response", true);
@@ -718,6 +750,24 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
       quantities: [{ saleItemId: offlineItem.id, quantity: 1 }],
     };
     assert.equal((await api(owner, "POST", offlineReturnPath, offlineReturn)).status, 409);
+    const failedCallback = await fetch(`${baseUrl}${callbackPath}`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        notification_type: "delivery_status", invoice: inTransit.courierInvoice, consignment_id: inTransit.courierConsignmentId,
+        status: "cancelled", cod_amount: 0, updated_at: new Date().toISOString(),
+      }),
+    });
+    assert.equal(failedCallback.status, 200);
+    assert.equal((await api(owner, "GET", `${offlineOrder}/fulfillment`)).body.data.shipment.status, "failed");
+    const failedCollection = await api(owner, "POST", `${offlineOrder}/deliver`, { codCollected: true });
+    assert.equal(failedCollection.status, 409, JSON.stringify(failedCollection.body));
+    const failedSale = await saleRow(owner.businessId, offline.sale.id);
+    assert.equal(failedSale?.fulfillment_status, "shipped");
+    assert.equal(failedSale?.payment_status, "partial");
+    assert.equal(Number(failedSale?.due_amount), 150);
+    assert.deepEqual((await pg!.query("SELECT payment_method, amount FROM sale_payments WHERE sale_id = $1", [offline.sale.id])).rows,
+      [{ payment_method: "cash", amount: "50.00" }]);
+    assert.deepEqual((await pg!.query("SELECT quantity, reserved_quantity FROM inventory_stock WHERE variant_id = $1", [variantId])).rows[0], stock);
     const returnWebhook = (invoice: string, consignment: string, returnStatus: string) => fetch(`${baseUrl}${callbackPath}`, {
       method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({
