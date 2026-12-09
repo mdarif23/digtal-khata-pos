@@ -1,3 +1,4 @@
+import { assertPurchaseLocationUnchanged } from "../purchases/purchaseLocationAccess.js";
 import {
   and,
   asc,
@@ -55,6 +56,7 @@ export async function createPurchaseReturn(
     reason,
   }: CreatePurchaseReturnInput,
   actorUserId?: number,
+  checkedLocation?: number | null,
 ) {
   const purchaseItemIds = validateReturnRequest(changedItems);
 
@@ -76,6 +78,7 @@ export async function createPurchaseReturn(
     if (!purchase) {
       throw new NotFoundError("Purchase order not found.");
     }
+    assertPurchaseLocationUnchanged(purchase.locationId, checkedLocation);
     assertReturnablePurchase(purchase);
     const locationId: number = purchase.locationId;
 
@@ -583,7 +586,7 @@ export async function createPurchaseReturn(
  * every selection transactionally (line ownership, business, receiving
  * location, in-stock state) — this listing is for the picker UI.
  */
-export async function getReturnableSerials(businessId: number, purchaseId: number) {
+export async function getReturnableSerials(businessId: number, purchaseId: number, checkedLocation?: number | null) {
   const [purchase] = await db
     .select({ id: purchases.id, locationId: purchases.locationId })
     .from(purchases)
@@ -592,6 +595,8 @@ export async function getReturnableSerials(businessId: number, purchaseId: numbe
   if (!purchase) {
     throw new NotFoundError("Purchase order not found.");
   }
+
+  assertPurchaseLocationUnchanged(purchase.locationId, checkedLocation);
 
   const itemRows = await db
     .select({
@@ -612,7 +617,7 @@ export async function getReturnableSerials(businessId: number, purchaseId: numbe
   );
   const serialItemIds = serialItemRows.map((item) => item.id);
 
-  const serialRows = serialItemIds.length
+  const serialRows = serialItemIds.length && purchase.locationId !== null
     ? await db
         .select({
           purchaseItemId: serialNumbers.purchaseItemId,
@@ -625,11 +630,7 @@ export async function getReturnableSerials(businessId: number, purchaseId: numbe
             eq(serialNumbers.businessId, businessId),
             inArray(serialNumbers.purchaseItemId, serialItemIds),
             eq(serialNumbers.status, "in_stock"),
-            // Serials were created at the receiving location — belt and
-            // braces against legacy rows from another outlet.
-            ...(purchase.locationId !== null
-              ? [eq(serialNumbers.locationId, purchase.locationId)]
-              : []),
+            eq(serialNumbers.locationId, purchase.locationId),
           ),
         )
         .orderBy(serialNumbers.purchaseItemId, serialNumbers.id)

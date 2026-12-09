@@ -1,0 +1,12 @@
+# Use with a separate Compose project and staging-only environment values.
+# Publish the application services on loopback for browser smoke tests.
+services:
+  backend:
+    ports:
+      - "127.0.0.1:${STAGING_API_PORT:-3000}:3000"
+  website:
+    ports:
+      - "127.0.0.1:${STAGING_WEBSITE_PORT:-3001}:3001"
+  pos:
+    ports:
+      - "127.0.0.1:${STAGING_POS_PORT:-5173}:80"

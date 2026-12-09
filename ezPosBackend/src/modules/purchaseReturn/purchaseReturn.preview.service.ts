@@ -1,3 +1,4 @@
+import { assertPurchaseLocationUnchanged } from "../purchases/purchaseLocationAccess.js";
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import {
@@ -43,6 +44,7 @@ export async function previewPurchaseReturn(
   businessId: number,
   purchaseId: number,
   input: PurchaseReturnPreviewInput,
+  checkedLocation?: number | null,
 ) {
   const [purchase] = await db
     .select({
@@ -60,6 +62,7 @@ export async function previewPurchaseReturn(
   if (!purchase) {
     throw new NotFoundError("Purchase order not found.");
   }
+  assertPurchaseLocationUnchanged(purchase.locationId, checkedLocation);
   assertReturnablePurchase(purchase);
   const locationId: number = purchase.locationId;
 

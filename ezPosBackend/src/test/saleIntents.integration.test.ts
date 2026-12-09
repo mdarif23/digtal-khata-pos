@@ -923,7 +923,7 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     assert.equal((await importFile("deposit", `${depositHeader}\nPAYOUT-01,DEPOSIT-01,600.00,2026-11-30,BDT`)).status, 201);
     const [unmatched] = await listPayouts();
     assert.equal(unmatched?.status, "awaiting_settlement");
-    const { default: ExcelJS } = await import("exceljs");
+    const { default: ExcelJS } = await import("exceljs-community");
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet("Settlement details");
     sheet.addRow(["Merchant settlement report"]);

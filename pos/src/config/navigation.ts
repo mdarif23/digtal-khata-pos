@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Package,
   PackageCheck,
+  PackageSearch,
   Settings2,
   ShieldCheck,
   Store,
@@ -120,6 +121,12 @@ export const navigation: NavItem[] = [
     // Mirrors the /comms-settings route guard (comms.manage) — comms.view-only
     // users would hit 403, so the entry stays hidden for them.
     permission: "comms.manage",
+  },
+  {
+    title: "Inventory Health",
+    url: "/inventory-health",
+    icon: PackageSearch,
+    permission: "reports.inventory.view",
   },
   {
     title: "Reports",

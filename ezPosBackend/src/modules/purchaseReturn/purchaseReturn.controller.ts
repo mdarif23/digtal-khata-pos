@@ -5,6 +5,7 @@ import { sendSafeError } from "../../utils/safeError.js";
 import { createPurchaseReturnSchema } from "./purchaseReturn.schema.js";
 import { purchaseReturnPreviewSchema } from "./purchaseReturn.preview.schema.js";
 import * as purchaseReturnPreviewService from "./purchaseReturn.preview.service.js";
+import { requirePurchaseLocation } from "../purchases/purchaseLocationAccess.js";
 
 export async function createPurchaseReturn(req: Request, res: Response) {
   try {
@@ -16,10 +17,13 @@ export async function createPurchaseReturn(req: Request, res: Response) {
         errors: parsedInput.error.flatten(),
       });
     }
+    const receivingLocation = await requirePurchaseLocation(req, parsedInput.data.orderId);
     const result = await purchaseReturnService.createPurchaseReturn(
       getBusinessId(req),
       parsedInput.data,
+      // The service rechecks the receiving location while holding the purchase row lock.
       req.user?.id,
+      receivingLocation,
     );
     return res.status(201).json(result);
   } catch (err) {
@@ -49,10 +53,12 @@ export async function previewPurchaseReturn(req: Request, res: Response) {
         errors: parsedInput.error.flatten(),
       });
     }
+    const receivingLocation = await requirePurchaseLocation(req, purchaseId);
     const result = await purchaseReturnPreviewService.previewPurchaseReturn(
       getBusinessId(req),
       purchaseId,
       parsedInput.data,
+      receivingLocation,
     );
     return res.status(200).json(result);
   } catch (err) {
@@ -68,9 +74,11 @@ export async function getReturnableSerials(req: Request, res: Response) {
         .status(400)
         .json({ success: false, message: "Invalid purchase order id." });
     }
+    const receivingLocation = await requirePurchaseLocation(req, purchaseId);
     const result = await purchaseReturnService.getReturnableSerials(
       getBusinessId(req),
       purchaseId,
+      receivingLocation,
     );
     return res.status(200).json(result);
   } catch (err) {

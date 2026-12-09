@@ -4,6 +4,7 @@ import { getBusinessId } from "../../middleware/business.js";
 import { getLocationId } from "../../middleware/location.js";
 import { callerHasPermission } from "../../middleware/permissions.js";
 import { sendSafeError } from "../../utils/safeError.js";
+import { requirePurchaseLocation } from "./purchaseLocationAccess.js";
 import { createPurchaseSchema } from "./schemas/purchase.schema.js";
 import { receiveItemsFormSchema } from "./schemas/receiveItem.schema.js";
 import {
@@ -56,6 +57,7 @@ export async function createPurchase(req: Request, res: Response) {
     const purchase = await purchasesService.createPurchase(
       getBusinessId(req),
       result.data,
+      getLocationId(req),
     );
     return res.status(201).json({
       success: true,
@@ -118,9 +120,11 @@ export async function getPurchaseDetail(req: Request, res: Response) {
         .status(400)
         .json({ success: false, message: "Invalid purchase order id." });
     }
+    const receivingLocation = await requirePurchaseLocation(req, purchaseId);
     const detail = await purchasesService.getPurchaseDetail(
       getBusinessId(req),
       purchaseId,
+      receivingLocation,
     );
     res.status(200).json(detail);
   } catch (err) {

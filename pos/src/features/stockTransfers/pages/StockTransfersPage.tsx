@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router";
 import { toast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -82,6 +83,11 @@ interface DraftItem {
 }
 
 export function StockTransfersPage() {
+  const [params] = useSearchParams();
+  const fromHint = Number(params.get("fromLocationId"));
+  const toHint = Number(params.get("toLocationId"));
+  const variantHint = Number(params.get("variantId"));
+  const quantityHint = Number(params.get("quantity"));
   const locations = useSessionStore((state) => state.locations);
   const [transfers, setTransfers] = useState<TransferListItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -136,17 +142,27 @@ export function StockTransfersPage() {
     void load();
   }, [load]);
 
-  async function openCreate() {
+  async function openCreate(useSuggestion = false) {
     setFormError(null);
     setNotes("");
     setItems([{ variantId: null, quantity: "1" }]);
+    if (useSuggestion) {
+      setFromLocationId(String(fromHint));
+      setToLocationId(String(toHint));
+    }
     setCreateOpen(true);
-    if (variantOptions.length === 0) {
-      try {
-        setVariantOptions(await getVariantOptionsApi());
-      } catch {
-        toast.add({ title: "Unable to load products", type: "error" });
+    try {
+      const options = variantOptions.length ? variantOptions : await getVariantOptionsApi();
+      setVariantOptions(options);
+      if (useSuggestion) {
+        if (options.some((option) => option.variantId === variantHint)) {
+          setItems([{ variantId: variantHint, quantity: String(quantityHint) }]);
+        } else {
+          setFormError("The suggested variant is unavailable. Choose another item.");
+        }
       }
+    } catch {
+      toast.add({ title: "Unable to load products", type: "error" });
     }
   }
 
@@ -383,9 +399,13 @@ export function StockTransfersPage() {
             is received.
           </p>
         </div>
-        <Button onClick={() => void openCreate()}>
-          <Plus /> New transfer
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {fromHint !== toHint && activeLocations.some((row) => row.id === fromHint) &&
+            activeLocations.some((row) => row.id === toHint) && Number.isSafeInteger(variantHint) && variantHint > 0 &&
+            Number.isSafeInteger(quantityHint) && quantityHint > 0 &&
+            <Button variant="outline" onClick={() => void openCreate(true)}>Review suggested transfer</Button>}
+          <Button onClick={() => void openCreate()}><Plus /> New transfer</Button>
+        </div>
       </div>
 
       <div className="rounded-lg border bg-background">

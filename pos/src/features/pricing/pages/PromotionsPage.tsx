@@ -1,3 +1,5 @@
+import { useSearchParams } from "react-router";
+import { useSessionStore } from "@/auth/sessionStore";
 import { useState } from "react";
 import { Megaphone } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -55,6 +57,11 @@ import type { Promotion } from "../pricing.types";
  * per promotion, and the backend re-verifies every rule server-side.
  */
 export function PromotionsPage() {
+  const [params] = useSearchParams();
+  const locations = useSessionStore((state) => state.locations);
+  const draftVariantId = Number(params.get("clearanceVariant"));
+  const draftLocationId = Number(params.get("locationId"));
+  const draftDiscount = Number(params.get("discountPercent"));
   const { hasPermission } = usePermissions();
   // H3-1: the buy_x_get_y pickers need the product catalog.
   const products = useProductsQuery().data ?? [];
@@ -113,6 +120,7 @@ export function PromotionsPage() {
   const [usageLimit, setUsageLimit] = useState("");
   const [perCustomerLimit, setPerCustomerLimit] = useState("");
   const [priority, setPriority] = useState("0");
+  const [locationId, setLocationId] = useState("");
   const [campaignId, setCampaignId] = useState("");
   const [isActive, setIsActive] = useState(true);
 
@@ -123,6 +131,7 @@ export function PromotionsPage() {
   }
 
   function openEdit(promo: Promotion) {
+    setLocationId(String(promo.locationId ?? ""));
     setEditing(promo);
     setName(promo.name);
     setScope(
@@ -220,6 +229,7 @@ export function PromotionsPage() {
 
   function resetForm() {
     setName("");
+    setLocationId("");
     setScope("whole");
     setScopeId("");
     setDiscountType("percentage");
@@ -416,6 +426,7 @@ export function PromotionsPage() {
       usageLimit: usageLimit === "" ? null : Number(usageLimit),
       perCustomerLimit: perCustomerLimit === "" ? null : Number(perCustomerLimit),
       priority: Number(priority) || 0,
+      locationId: locationId ? Number(locationId) : null,
       campaignId: campaignId === "" ? null : Number(campaignId),
       isActive,
     };
@@ -466,6 +477,21 @@ export function PromotionsPage() {
         price: Number(v.sellingPrice),
       })),
   );
+  const draftVariant = variantOptions.find((row) => row.id === draftVariantId);
+  const draftLocation = locations.find((row) => row.id === draftLocationId && row.status === "active");
+
+  function openClearance() {
+    if (!draftVariant || !draftLocation) return;
+    resetForm();
+    setEditing(null);
+    setName("Clearance");
+    setScope("variant");
+    setScopeId(String(draftVariant.id));
+    setLocationId(String(draftLocation.id));
+    if (draftDiscount > 0 && draftDiscount <= 100) setDiscountValue(draftDiscount.toFixed(2));
+    setIsActive(false);
+    setDialogOpen(true);
+  }
   const variantPriceById = new Map(variantOptions.map((v) => [v.id, v.price]));
   const bundleNormalTotal = bundleNormalTotalOf(bundleComponents, variantPriceById);
 
@@ -476,7 +502,10 @@ export function PromotionsPage() {
         description="Auto-applied at checkout — no code needed. Stacking order: group pricing → promotions → manual discounts → VAT. A promotion stacks with a customer-group discount or a coupon only when its stacking switches allow it."
         actions={
           canManage ? (
-            <Button onClick={() => void openCreate()}>New promotion</Button>
+            <div className="flex flex-wrap gap-2">
+              {draftVariant && draftLocation && <Button variant="outline" onClick={openClearance}>Review clearance promotion</Button>}
+              <Button onClick={() => void openCreate()}>New promotion</Button>
+            </div>
           ) : undefined
         }
       />
@@ -523,7 +552,9 @@ export function PromotionsPage() {
                             </Badge>
                           )}
                         </TableCell>
-                        <TableCell className="text-muted-foreground">{promo.scopeLabel}</TableCell>
+                        <TableCell className="text-muted-foreground">{promo.scopeLabel}
+                          {promo.locationId != null && <span className="block text-xs">{locations.find((row) => row.id === promo.locationId)?.name ?? "Specific location"}</span>}
+                        </TableCell>
                         <TableCell className="text-right font-mono tabular-nums">
                           {promo.promoKind === "bundle" ? (
                             <>
@@ -1068,6 +1099,15 @@ export function PromotionsPage() {
                 </div>
               </div>
             ) : null}
+            <label className="grid gap-1.5 text-sm font-medium">Location
+              <select className="rounded-md border bg-background p-2 text-sm" value={locationId}
+                onChange={(event) => setLocationId(event.target.value)}>
+                <option value="">All locations</option>
+                {locationId && !locations.some((row) => String(row.id) === locationId) &&
+                  <option value={locationId}>Existing location</option>}
+                {locations.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
+              </select>
+            </label>
             <div className="grid gap-1.5">
               <span className="text-sm font-medium">Campaign</span>
               <select

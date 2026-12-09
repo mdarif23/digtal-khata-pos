@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   foreignKey,
   index,
@@ -50,6 +51,8 @@ export const serialNumbers = pgTable(
       foreignColumns: [locations.id, locations.businessId],
       name: "serial_numbers_location_business_fkey",
     }),
+    index("serial_numbers_health_in_stock_batch_idx").on(table.businessId, table.batchId, table.id)
+      .where(sql`${table.status} = 'in_stock'`),
     index("serial_numbers_business_location_idx").on(table.businessId, table.locationId),
     index("serial_numbers_business_id_idx").on(table.businessId),
     // Per-business uniqueness — the same physical serial may legitimately

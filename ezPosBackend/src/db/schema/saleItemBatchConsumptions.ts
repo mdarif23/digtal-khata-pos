@@ -59,6 +59,8 @@ export const saleItemBatchConsumptions = pgTable(
   },
   (table) => [
     index("sale_item_batch_consumptions_item_idx").on(table.saleItemId),
+    index("sale_batch_consumptions_health_variant_idx").on(table.businessId, table.variantId, table.saleItemId, table.saleId)
+      .where(sql`${table.quantity} > 0 AND ${table.quantity} < 'Infinity'::float8`),
     index("sale_item_batch_consumptions_batch_idx").on(table.batchId),
     unique("sale_item_batch_consumptions_id_business_uq").on(
       table.id,

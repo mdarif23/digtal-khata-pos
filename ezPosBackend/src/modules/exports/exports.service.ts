@@ -52,7 +52,7 @@ export interface CsvFile {
   body: string;
 }
 
-function toCsv(filename: string, header: string[], rows: unknown[][]): CsvFile {
+export function toCsv(filename: string, header: string[], rows: unknown[][]): CsvFile {
   const lines = [
     header.map(safeCsvCell).join(","),
     ...rows.map((row) => row.map(safeCsvCell).join(",")),

@@ -153,18 +153,14 @@ test.describe.serial("SaaS customer journeys (master-prompt TESTs 1–15)", () =
       .getByRole("textbox", { name: "Business name" })
       .fill("Journey Flow Store");
     await page.getByRole("textbox", { name: "Email" }).fill(browserOwnerEmail);
-    await page
-      .getByRole("textbox", { name: "Password", exact: false })
-      .first()
-      .fill(PASSWORD);
-    await page
-      .getByRole("textbox", { name: "Confirm password" })
-      .fill(PASSWORD);
+    await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+    await page.getByLabel("Confirm password", { exact: true }).fill(PASSWORD);
     await page.getByRole("button", { name: "Create account" }).click();
     await page.waitForURL(/\/dashboard/, { timeout: 15_000 });
     await expect(
       page.getByRole("heading", { name: /Welcome/ }),
     ).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Business name", exact: true })).toHaveValue("Journey Flow Store");
   });
 
   test("TEST 2 — business creation auto-activates a 14-day free trial", async () => {
@@ -203,10 +199,8 @@ test.describe.serial("SaaS customer journeys (master-prompt TESTs 1–15)", () =
       ).match(/ezpos_refresh_token=([^;]+)/)![1],
     });
     await page.goto(`${POS}/`);
-    await page.waitForTimeout(1500);
-    await expect(
-      page.getByRole("heading", { name: "Point of sale" }),
-    ).toBeVisible();
+    await page.getByRole("button", { name: "Not now", exact: true }).click();
+    await expect(page.getByLabel("Search products by name, SKU, or barcode")).toBeVisible();
     // Trial = full access: a write through the real API succeeds.
     const { productId } = await seedProduct(request, biz, "Trial Product");
     expect(productId).toBeGreaterThan(0);

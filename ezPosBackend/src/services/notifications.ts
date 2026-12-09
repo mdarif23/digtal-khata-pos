@@ -1,3 +1,4 @@
+import { costAlertKinds } from "../modules/inventoryHealth/inventoryHealth.monitorRules.js";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "../db/schema/index.js";
 import {
@@ -19,7 +20,10 @@ import type { DbTransaction } from "../modules/purchases/purchase.types.js";
 
 type Tx = DbTransaction | typeof db;
 
+export type InventoryNotificationAccess = { locations: number[]; cost: boolean; transfer: boolean; purchase: boolean };
+
 export type NotificationKind =
+  | "inventory_health"
   | "low_stock"
   | "out_of_stock"
   | "expiring_inventory"
@@ -64,6 +68,7 @@ function dedupeKeyFor(input: NotifyInput): string | null {
 export async function notifyInTx(
   tx: Tx,
   input: NotifyInput,
+  publish = true,
 ): Promise<number | null> {
   const dedupeKey = dedupeKeyFor(input);
   const [created] = await tx
@@ -81,7 +86,7 @@ export async function notifyInTx(
     .onConflictDoNothing()
     .returning({ id: notifications.id });
   if (!created) return null; // deduped
-  publishRealtime(input.businessId, null, { kind: "notification.created" }, input.recipientUserId);
+  if (publish) publishRealtime(input.businessId, null, { kind: "notification.created" }, input.recipientUserId);
   return created.id;
 }
 
@@ -207,8 +212,18 @@ export async function notifyIntegrationFailure(
 
 // --- read state + prefs ------------------------------------------------------
 
-function visibleNotifications(businessId: number, userId: number) {
+function visibleNotifications(businessId: number, userId: number, inventory?: InventoryNotificationAccess) {
+  const locationIds = inventory?.locations.map(String) ?? [];
+  const locations = sql.join(locationIds.map((location) => sql`${location}`), sql`, `);
+  const inventoryCondition = locationIds.length ? sql`(
+    ${notifications.payload}->>'locationId' IN (${locations})
+    AND (${notifications.payload}->>'inventoryKind' NOT IN (${sql.join(costAlertKinds.map((kind) => sql`${kind}`), sql`, `)}) OR ${inventory!.cost})
+    AND (${notifications.payload}->>'inventoryKind' <> 'transfer' OR
+      (${inventory!.transfer} AND ${notifications.payload}->>'destinationId' IN (${locations})))
+    AND (${notifications.payload}->>'inventoryKind' <> 'purchase_overstock' OR ${inventory!.purchase})
+  )` : sql`false`;
   return and(
+    sql`(${notifications.kind} <> 'inventory_health' OR ${inventoryCondition})`,
     eq(notifications.businessId, businessId),
     or(isNull(notifications.recipientUserId), eq(notifications.recipientUserId, userId)),
     sql`(${notifications.kind} <> 'steadfast_cod_refund_follow_up' OR EXISTS (
@@ -224,6 +239,7 @@ export async function listNotifications(
   businessId: number,
   userId: number,
   limit = 50,
+  inventory?: InventoryNotificationAccess,
 ) {
   const rows = await db
     .select({
@@ -246,7 +262,7 @@ export async function listNotifications(
     )
     .where(
       and(
-        visibleNotifications(businessId, userId),
+        visibleNotifications(businessId, userId, inventory),
         // Muted kinds are filtered for THIS user at read time.
         sql`${notifications.kind} NOT IN (
           SELECT kind FROM notification_prefs WHERE user_id = ${userId} AND muted
@@ -261,6 +277,7 @@ export async function listNotifications(
 export async function unreadCount(
   businessId: number,
   userId: number,
+  inventory?: InventoryNotificationAccess,
 ): Promise<number> {
   const [row] = await db
     .select({ count: sql<number>`count(*)::int` })
@@ -274,7 +291,7 @@ export async function unreadCount(
     )
     .where(
       and(
-        visibleNotifications(businessId, userId),
+        visibleNotifications(businessId, userId, inventory),
         sql`${notificationReads.notificationId} IS NULL`,
         sql`${notifications.kind} NOT IN (
           SELECT kind FROM notification_prefs WHERE user_id = ${userId} AND muted
@@ -305,6 +322,7 @@ export async function markRead(
 export async function markAllRead(
   businessId: number,
   userId: number,
+  inventory?: InventoryNotificationAccess,
 ): Promise<void> {
   const unread = await db
     .select({ id: notifications.id })
@@ -318,7 +336,7 @@ export async function markAllRead(
     )
     .where(
       and(
-        visibleNotifications(businessId, userId),
+        visibleNotifications(businessId, userId, inventory),
         sql`${notificationReads.notificationId} IS NULL`,
       ),
     );
@@ -333,6 +351,7 @@ export async function getPrefs(businessId: number, userId: number) {
   const kinds: NotificationKind[] = [
     "low_stock",
     "out_of_stock",
+    "inventory_health",
     "expiring_inventory",
     "register_discrepancy",
     "integration_failure",
@@ -367,6 +386,7 @@ export async function assertNotificationsVisible(
   businessId: number,
   userId: number,
   notificationIds: number[],
+  inventory?: InventoryNotificationAccess,
 ): Promise<void> {
   if (notificationIds.length === 0) return;
   const rows = await db
@@ -374,7 +394,7 @@ export async function assertNotificationsVisible(
     .from(notifications)
     .where(
       and(
-        visibleNotifications(businessId, userId),
+        visibleNotifications(businessId, userId, inventory),
         inArray(notifications.id, notificationIds),
       ),
     );

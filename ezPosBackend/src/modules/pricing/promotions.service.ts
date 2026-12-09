@@ -12,6 +12,7 @@ import {
   promotionUsage,
 } from "../../db/schema/pricing.js";
 import {
+  ConflictError,
   BadRequestError,
   NotFoundError,
 } from "../../utils/handleError.js";
@@ -523,6 +524,7 @@ export async function updatePromotion(
     groupIds?: number[] | undefined;
     components?: ComponentInput[] | undefined;
   },
+  checkedLocation?: number | null,
 ) {
   const [existing] = await db
     .select()
@@ -532,6 +534,10 @@ export async function updatePromotion(
     )
     .limit(1);
   if (!existing) throw new NotFoundError("Promotion not found.");
+
+  if (checkedLocation !== undefined && existing.locationId !== checkedLocation) {
+    throw new ConflictError("The promotion location changed. Refresh and try again.");
+  }
 
   const merged = {
     name: (payload.name as string | undefined) ?? existing.name,
@@ -677,10 +683,11 @@ export async function updatePromotion(
       updatedAt: new Date(),
     })
     .where(
-      and(eq(pricingPromotions.id, promotionId), eq(pricingPromotions.businessId, businessId)),
+      and(eq(pricingPromotions.id, promotionId), eq(pricingPromotions.businessId, businessId),
+        checkedLocation === undefined ? undefined : sql`${pricingPromotions.locationId} IS NOT DISTINCT FROM ${checkedLocation}`),
     )
     .returning();
-  if (!updated) throw new Error("Promotion update returned no row.");
+  if (!updated) throw new ConflictError("The promotion changed. Refresh and try again.");
   let customerGroupsOut: { id: number }[] | undefined;
   if (payload.groupIds !== undefined) {
     await replaceGroupEligibility(businessId, promotionId, payload.groupIds);
@@ -719,13 +726,14 @@ export async function updatePromotion(
   };
 }
 
-export async function deletePromotion(businessId: number, promotionId: number) {
+export async function deletePromotion(businessId: number, promotionId: number, checkedLocation?: number | null) {
   // Eligibility rows cascade; historical sale_items.price_adjustments keep
   // their content (no FK by design — snapshots are self-describing).
   const [deleted] = await db
     .delete(pricingPromotions)
     .where(
-      and(eq(pricingPromotions.id, promotionId), eq(pricingPromotions.businessId, businessId)),
+      and(eq(pricingPromotions.id, promotionId), eq(pricingPromotions.businessId, businessId),
+        checkedLocation === undefined ? undefined : sql`${pricingPromotions.locationId} IS NOT DISTINCT FROM ${checkedLocation}`),
     )
     .returning();
   if (!deleted) throw new NotFoundError("Promotion not found.");
