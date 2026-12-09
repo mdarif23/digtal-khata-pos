@@ -22,10 +22,14 @@ const results = {
   skipped: "Skipped",
 };
 
-function ConfirmationBatch({ batch }: { batch: RefundConfirmationHistoryBatch }) {
+function ConfirmationBatch({ batch, onOpenBatch, onReimport }: {
+  batch: RefundConfirmationHistoryBatch; onOpenBatch: (batchId: number) => void;
+  onReimport?: ((batchId: number) => void) | undefined;
+}) {
   const download = useMutation({ mutationFn: downloadSteadfastRefundBatchRejections });
   const counts = { posted: 0, rejected: 0, duplicate: 0, skipped: 0 };
   for (const { status } of batch.outcomes) counts[status]++;
+  const resolved = batch.review.filter(({ resolvedByBatchId }) => resolvedByBatchId !== null).length;
   const actor = batch.actorName ?? (batch.actorUserId ? `User #${batch.actorUserId}` : "Former staff member");
   return (
     <details className="rounded-md border px-3 py-2">
@@ -36,11 +40,23 @@ function ConfirmationBatch({ batch }: { batch: RefundConfirmationHistoryBatch })
         <span className="block text-muted-foreground">
           {counts.posted} posted · {counts.rejected} rejected · {counts.duplicate} duplicate{counts.skipped > 0 && ` · ${counts.skipped} skipped`}
         </span>
+        {batch.review.length > 0 && <span className="block text-muted-foreground">
+          {resolved} resolved · {batch.review.length - resolved} still need review
+        </span>}
       </summary>
+      {batch.sourceBatchId !== null && <Button className="mt-2" size="sm" variant="outline"
+        onClick={() => onOpenBatch(batch.sourceBatchId!)}>
+        Original batch #{batch.sourceBatchId}
+      </Button>}
       {batch.hasRejectedRows && <div className="mt-2 space-y-1">
-        <Button size="sm" variant="outline" disabled={download.isPending} onClick={() => download.mutate(batch.id)}>
-          {download.isPending ? "Downloading…" : "Download rejected rows CSV"}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" disabled={download.isPending} onClick={() => download.mutate(batch.id)}>
+            {download.isPending ? "Downloading…" : "Download rejected rows CSV"}
+          </Button>
+          {onReimport && <Button size="sm" variant="outline" onClick={() => onReimport(batch.sourceBatchId ?? batch.id)}>
+            Import corrected CSV
+          </Button>}
+        </div>
         <p className="text-xs text-muted-foreground">Correct the rejected rows and fill in each bank transfer reference before re-importing.</p>
         {download.isError && <p role="alert" className="text-sm text-destructive">Unable to download rejected rows.</p>}
       </div>}
@@ -59,6 +75,9 @@ function ConfirmationBatch({ batch }: { batch: RefundConfirmationHistoryBatch })
                 View refund · Journal #{outcome.journalId}
               </Link>
             ) : <p className="text-muted-foreground">{outcome.message}</p>}
+            {outcome.status === "rejected" && <RejectionReview
+              batchId={batch.review.find(({ row }) => row === outcome.row)?.resolvedByBatchId ?? null}
+              onOpenBatch={onOpenBatch} />}
           </li>
         ))}
       </ul>
@@ -66,7 +85,14 @@ function ConfirmationBatch({ batch }: { batch: RefundConfirmationHistoryBatch })
   );
 }
 
-export function SteadfastRefundConfirmationHistory({ onClose, onReimport }: { onClose: () => void; onReimport?: (() => void) | undefined }) {
+function RejectionReview({ batchId, onOpenBatch }: { batchId: number | null; onOpenBatch: (batchId: number) => void }) {
+  return batchId === null ? <StatusBadge tone="warning">Needs review</StatusBadge>
+    : <Button size="sm" variant="outline" onClick={() => onOpenBatch(batchId)}>Resolved in batch #{batchId}</Button>;
+}
+
+export function SteadfastRefundConfirmationHistory({ onClose, onReimport }: {
+  onClose: () => void; onReimport?: ((batchId: number) => void) | undefined;
+}) {
   const [page, setPage] = useState(1);
   const [filters, setFilters] = useState<RefundConfirmationHistoryFilters>({});
   const businessId = useSessionStore((state) => state.businessId);
@@ -139,7 +165,7 @@ export function SteadfastRefundConfirmationHistory({ onClose, onReimport }: { on
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" disabled={invalidDates || !history.isSuccess || exportCsv.isPending}
             onClick={() => exportCsv.mutate(filters)}>{exportCsv.isPending ? "Exporting…" : "Export CSV"}</Button>
-          {onReimport && <Button size="sm" variant="outline" onClick={onReimport}>Import corrected CSV</Button>}
+          {filters.batchId && <span className="text-xs text-muted-foreground">Showing batch #{filters.batchId}</span>}
           {Object.keys(filters).length > 0 && <Button size="sm" variant="ghost" onClick={() => {
             setFilters({});
             setPage(1);
@@ -156,7 +182,13 @@ export function SteadfastRefundConfirmationHistory({ onClose, onReimport }: { on
             <p role="alert">Unable to load import history.</p>
             <Button size="sm" variant="outline" onClick={() => void history.refetch()}>Retry</Button>
           </div> : <>
-            {history.data.rows.length ? history.data.rows.map((batch) => <ConfirmationBatch key={batch.id} batch={batch} />)
+            {history.data.rows.length ? history.data.rows.map((batch) => <ConfirmationBatch key={batch.id} batch={batch}
+              onOpenBatch={(batchId) => {
+                setFilters({ batchId });
+                setPage(1);
+                exportCsv.reset();
+              }}
+              onReimport={onReimport} />)
               : <p className="text-sm text-muted-foreground">No bank confirmation batches on this page.</p>}
             {(page > 1 || history.data.hasNext) && <div className="flex items-center gap-2 text-sm">
               <Button size="sm" variant="outline" disabled={page === 1 || history.isFetching} onClick={() => setPage(page - 1)}>Previous</Button>

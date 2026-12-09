@@ -1217,7 +1217,8 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
       csvRecord("NEW-REF", "12.35"), csvRecord("NEW-REF", "12.34", bankAccountId + 1),
       csvRecord("NEW-REF", "12.34", bankAccountId, "9999"), csvRecord("retry-9041"),
     ]) {
-      const failure = await bankConfirmation([mismatched]);
+      const failure = await bankConfirmation(mismatched.includes(",12.35,")
+        ? [mismatched, `${invalidRecord},STILL-INELIGIBLE`] : [mismatched]);
       assert.equal(failure.status, 200, JSON.stringify(failure.body));
       assert.equal(failure.body.results[0].success, false);
     }
@@ -1242,14 +1243,26 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(batchDownload.status, 200);
     assert.match(batchDownload.headers.get("content-disposition") ?? "", new RegExp(`steadfast-refund-batch-${amountBatch.id}-rejected\\.csv`));
     const rejectedFile = await batchDownload.text();
+    assert.match(rejectedFile.split("\r\n")[0] ?? "", /,source_batch_id$/);
     assert.match(rejectedFile, new RegExp(`,${bankAccountId},12\\.35,,2,rejected,The CSV amount differs`));
     assert.equal((await previewCorrection(rejectedFile)).status, 400);
     assert.equal((await rejectedHistoryCsv(amountBatch.id, staffCtx)).status, 403);
     assert.equal((await rejectedHistoryCsv(amountBatch.id, otherOwner)).status, 404);
-    const corrected = rejectedFile.replace(",12.35,,", ",12.34,REPLACEMENT-PORTION-9041,");
+    const corrected = rejectedFile.split("\r\n").slice(0, 2).join("\r\n").replace(",12.35,,", ",12.34,REPLACEMENT-PORTION-9041,");
     const correctedPreview = await previewCorrection(corrected);
     assert.equal(correctedPreview.body.results[0].status, "matched");
     assert.equal(correctedPreview.body.rejectedCsv, null);
+    assert.equal(correctedPreview.body.sourceBatchId, amountBatch.id);
+    assert.equal((await bulkRefund("bank-confirmations/preview", { csv: corrected }, otherOwner)).status, 404);
+    assert.equal((await bulkRefund("bank-confirmations/preview", { csv: corrected, sourceBatchId: amountBatch.id + 1 })).status, 400);
+    const olderFile = corrected.split("\r\n").map((row) => row.slice(0, row.lastIndexOf(","))).join("\r\n");
+    const olderPreview = await bulkRefund("bank-confirmations/preview", { csv: olderFile, sourceBatchId: amountBatch.id });
+    assert.equal(olderPreview.body.sourceBatchId, amountBatch.id);
+    assert.equal(olderPreview.body.results[0].status, "matched");
+    assert.equal((await previewCorrection(corrected.replace(",2,rejected,", ",3,rejected,"))).status, 400);
+    assert.equal((await bulkRefund("bank-confirmations", { csv: corrected, fundsPaid: true, records: [] })).status, 400);
+    const beforeCorrection = await api(owner, "GET", `${historyPath}?batchId=${amountBatch.id}`);
+    assert.deepEqual(beforeCorrection.body.rows[0].review, [{ row: 2, resolvedByBatchId: null }, { row: 3, resolvedByBatchId: null }]);
     const guarded = await previewConfirmation([csvRecord("-007", "12.35")]);
     assert.match(guarded.body.rejectedCsv, /,'-007,/);
     const guardedRoundTrip = await previewCorrection(guarded.body.rejectedCsv.replace(",12.35,", ",12.34,"));
@@ -1303,6 +1316,10 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     type HistoryOutcome = { row: number; status: string; refundId: number; journalId?: number; message?: string };
     type HistoryBatch = { id: number; actorUserId: number; actorName: string; submittedAt: string; outcomes: HistoryOutcome[] };
     const historyBatches = history.body.rows as HistoryBatch[];
+    const linkedBatch = history.body.rows.find((batch: { sourceBatchId: number | null }) => batch.sourceBatchId === amountBatch.id);
+    assert.equal(linkedBatch?.outcomes[0].sourceRecord, 2);
+    const afterCorrection = await api(owner, "GET", `${historyPath}?batchId=${amountBatch.id}`);
+    assert.deepEqual(afterCorrection.body.rows[0].review, [{ row: 2, resolvedByBatchId: linkedBatch.id }, { row: 3, resolvedByBatchId: null }]);
     assert.ok(historyBatches.every((batch) => batch.actorUserId === owner.userId && batch.actorName && Number.isFinite(Date.parse(batch.submittedAt))));
     const [postedBatch] = historyBatches.filter((batch) => batch.outcomes.some(({ status }) => status === "posted"));
     assert.ok(postedBatch);
@@ -1375,7 +1392,22 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     [amountBatch.id, owner.businessId]);
     const legacyDownload = await rejectedHistoryCsv(legacyBatch!.id);
     assert.equal(legacyDownload.status, 200);
-    assert.equal(await legacyDownload.text(), rejectedFile);
+    const legacyCsv = (await legacyDownload.text()).trimEnd();
+    assert.equal(legacyCsv, rejectedFile.trimEnd().split("\r\n").map((row) =>
+      row.endsWith(`,${amountBatch.id}`) ? row.slice(0, -(String(amountBatch.id).length)) + legacyBatch!.id : row).join("\r\n"));
+    const legacyCorrected = legacyCsv.split("\r\n").slice(0, 2).join("\r\n").replace(",12.35,,", ",12.34,REPLACEMENT-PORTION-9041,");
+    const wrongTransfer = await bulkRefund("bank-confirmations", {
+      csv: legacyCorrected.replace("REPLACEMENT-PORTION-9041", "RETRY-9041"), fundsPaid: true, records: [2],
+    });
+    assert.equal(wrongTransfer.body.results[0].success, false);
+    const stillUnresolved = await api(owner, "GET", `${historyPath}?batchId=${legacyBatch!.id}`);
+    assert.equal(stillUnresolved.body.rows[0].review[0].resolvedByBatchId, null);
+    const reviewOnly = await bulkRefund("bank-confirmations", { csv: legacyCorrected, fundsPaid: true, records: [] });
+    assert.equal(reviewOnly.status, 200, JSON.stringify(reviewOnly.body));
+    assert.deepEqual(reviewOnly.body.results, []);
+    const reviewed = await api(owner, "GET", `${historyPath}?batchId=${legacyBatch!.id}`);
+    assert.ok(reviewed.body.rows[0].review[0].resolvedByBatchId);
+    assert.equal(reviewed.body.rows[0].review[1].resolvedByBatchId, null);
     await pg!.query(`
       INSERT INTO audit_log (business_id, actor_user_id, action, entity_type, created_at, metadata)
       SELECT business_id, actor_user_id, action, entity_type, created_at,

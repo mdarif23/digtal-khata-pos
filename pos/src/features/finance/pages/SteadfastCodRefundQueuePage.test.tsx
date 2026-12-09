@@ -256,8 +256,8 @@ it("filters history and opens the standard preview for a corrected batch CSV", a
   const downloadRejections = vi.spyOn(payoutsApi, "downloadSteadfastRefundBatchRejections").mockResolvedValue(undefined);
   const listed = vi.fn();
   const correctedCsv = [
-    "payout_id,line_id,refund_id,consignment_id,bank_account_id,amount_bdt,bank_reference,source_record,rejection_status,rejection_reason",
-    "40,19,99,9019,7,14.00,REF-19,3,rejected,The CSV amount differs from the approved refund.",
+    "payout_id,line_id,refund_id,consignment_id,bank_account_id,amount_bdt,bank_reference,source_record,rejection_status,rejection_reason,source_batch_id",
+    "40,19,99,9019,7,14.00,REF-19,3,rejected,The CSV amount differs from the approved refund.,120",
   ].join("\n");
   const previews = vi.fn();
   server.use(
@@ -268,7 +268,7 @@ it("filters history and opens the standard preview for a corrected batch CSV", a
       HttpResponse.json([{ id: 7, name: "Finance Manager" }])),
     http.post("*/api/finance/steadfast-cod-refunds/bulk/bank-confirmations/preview", async ({ request }) => {
       previews(await request.json());
-      return HttpResponse.json({ hasFileDuplicates: false, rejectedCsv: null, results: [
+      return HttpResponse.json({ hasFileDuplicates: false, rejectedCsv: null, sourceBatchId: 120, results: [
         { row: 2, consignment: "9019", bankReference: "REF-19", amountPoisha: 1400, status: "matched" },
       ] });
     }),
@@ -276,14 +276,21 @@ it("filters history and opens the standard preview for a corrected batch CSV", a
       const params = new URL(request.url).searchParams;
       listed(Object.fromEntries(params));
       if (params.get("page") === "2") return HttpResponse.json({ rows: [], hasNext: false });
+      if (params.get("batchId") === "122") return HttpResponse.json({ hasNext: false, rows: [{
+        id: 122, actorUserId: 7, actorName: "Finance Manager", submittedAt, sourceBatchId: 120, hasRejectedRows: false, review: [],
+        outcomes: [{ row: 2, payoutId: 40, lineId: 21, refundId: 101, consignment: "9021", amountPoisha: 1700, status: "posted", journalId: 235 }],
+      }] });
       return HttpResponse.json({ hasNext: true, rows: [{
-        id: 120, actorUserId: 7, actorName: "Finance Manager", submittedAt, hasRejectedRows: true,
+        id: 120, actorUserId: 7, actorName: "Finance Manager", submittedAt, hasRejectedRows: true, sourceBatchId: null,
+        review: [{ row: 3, resolvedByBatchId: null }, { row: 5, resolvedByBatchId: 122 }],
         outcomes: [
           { row: 2, payoutId: 40, lineId: 18, refundId: 98, consignment: "9018", amountPoisha: 1234, status: "posted", journalId: 234 },
           { row: 3, payoutId: 40, lineId: 19, refundId: 99, consignment: "9019", amountPoisha: 1500, status: "rejected",
             message: "The CSV amount differs from the approved refund." },
           { row: 4, payoutId: 40, lineId: 20, refundId: 100, consignment: "9020", amountPoisha: 1600, status: "duplicate",
             message: "This transfer is already posted for this refund." },
+          { row: 5, payoutId: 40, lineId: 21, refundId: 101, consignment: "9021", amountPoisha: 1700, status: "rejected",
+            message: "The bank account differs." },
         ],
       }] });
     }),
@@ -295,12 +302,19 @@ it("filters history and opens the standard preview for a corrected batch CSV", a
     const dialog = within(await screen.findByRole("dialog", { name: "Bank confirmation import history" }));
     await user.click(await dialog.findByText(/Batch #120 · Finance Manager/));
     expect(dialog.getByRole("time")).toHaveAttribute("datetime", submittedAt);
-    expect(dialog.getByText("1 posted · 1 rejected · 1 duplicate")).toBeVisible();
+    expect(dialog.getByText("1 posted · 2 rejected · 1 duplicate")).toBeVisible();
+    expect(dialog.getByText("1 resolved · 1 still need review")).toBeVisible();
+    expect(dialog.getByRole("button", { name: "Resolved in batch #122" })).toBeVisible();
     expect(dialog.getByRole("link", { name: "View refund · Journal #234" })).toBeVisible();
     expect(dialog.getByText("Skipped as duplicate")).toBeVisible();
     expect(dialog.getByText("The CSV amount differs from the approved refund.")).toBeVisible();
     await user.click(dialog.getByRole("button", { name: "Download rejected rows CSV" }));
     await waitFor(() => expect(downloadRejections).toHaveBeenCalledWith(120, expect.anything()));
+    await user.click(dialog.getByRole("button", { name: "Resolved in batch #122" }));
+    await user.click(await dialog.findByText(/Batch #122 · Finance Manager/));
+    await user.click(dialog.getByRole("button", { name: "Original batch #120" }));
+    expect(await dialog.findByText(/Batch #120 · Finance Manager/)).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "Clear filters" }));
     await user.click(dialog.getByRole("button", { name: "Next" }));
     expect(await dialog.findByText("No bank confirmation batches on this page.")).toBeVisible();
     fireEvent.change(dialog.getByLabelText("From date"), { target: { value: "2026-12-09" } });
@@ -319,6 +333,7 @@ it("filters history and opens the standard preview for a corrected batch CSV", a
     await waitFor(() => expect(exportHistory).toHaveBeenCalledWith(filters, expect.anything()));
     await user.click(dialog.getByRole("button", { name: "Clear filters" }));
     expect(dialog.getByLabelText("From date")).toHaveValue("");
+    await user.click(await dialog.findByText(/Batch #120 · Finance Manager/));
     await user.click(dialog.getByRole("button", { name: "Import corrected CSV" }));
     const importer = within(await screen.findByRole("dialog", { name: "Import bank confirmations" }));
     const file = new File([correctedCsv], "corrected.csv", { type: "text/csv" });
@@ -327,7 +342,7 @@ it("filters history and opens the standard preview for a corrected batch CSV", a
     await user.click(importer.getByRole("button", { name: "Preview CSV" }));
     expect(await importer.findByText("1 matched · 0 skipped")).toBeVisible();
     expect(importer.getByRole("button", { name: "Post matched refunds (1)" })).toBeDisabled();
-    expect(previews).toHaveBeenCalledExactlyOnceWith({ csv: correctedCsv });
+    expect(previews).toHaveBeenCalledExactlyOnceWith({ csv: correctedCsv, sourceBatchId: 120 });
   } finally {
     downloadRejections.mockRestore();
     exportHistory.mockRestore();

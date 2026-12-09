@@ -17,7 +17,7 @@ export const STEADFAST_RETURN_FEE_HEADER = "return_fee_bdt";
 export const STEADFAST_REFUND_CONFIRMATION_HEADERS = [
   "payout_id", "line_id", "refund_id", "consignment_id", "bank_account_id", "amount_bdt", "bank_reference",
 ] as const;
-const REFUND_REJECTION_HEADERS = ["source_record", "rejection_status", "rejection_reason"] as const;
+const REFUND_REJECTION_HEADERS = ["source_record", "rejection_status", "rejection_reason", "source_batch_id"] as const;
 export const bankTransferReference = z.string().trim().min(1).max(120).regex(/^[A-Za-z0-9 ._/-]+$/);
 export const normalizeBankTransferReference = (value: string) => value.replace(/\s+/g, " ").toUpperCase();
 
@@ -75,9 +75,9 @@ function poisha(value: string, name: string, row: number) {
   return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
 }
 
-export function parseSteadfastRefundConfirmations(csv: string) {
+export function parseSteadfastRefundConfirmations(csv: string, expectedBatchId?: number) {
   const records = readRows(csv, STEADFAST_REFUND_CONFIRMATION_HEADERS, MAX_SETTLEMENT_CSV_CHARS, REFUND_REJECTION_HEADERS, 25).map(({ row, fields }) => {
-    const id = (name: "payout_id" | "line_id" | "refund_id" | "bank_account_id") => {
+    const id = (name: "payout_id" | "line_id" | "refund_id" | "bank_account_id" | "source_batch_id" | "source_record") => {
       const value = fields[name];
       if (!/^[1-9]\d{0,9}$/.test(value) || Number(value) > 2_147_483_647) {
         throw new BadRequestError(`CSV record ${row} has an invalid ${name}.`);
@@ -96,7 +96,9 @@ export function parseSteadfastRefundConfirmations(csv: string) {
     const parsedReference = bankTransferReference.safeParse(fields.bank_reference.replace(/^'(?=-)/, ""));
     if (!parsedReference.success) throw new BadRequestError(`CSV record ${row} has an invalid bank transfer reference.`);
     const bankReference = normalizeBankTransferReference(parsedReference.data);
-    return { row, payoutId, lineId, refundId, consignment, bankAccountId, amountPoisha, bankReference };
+    const sourceBatchId = fields.source_batch_id ? id("source_batch_id") : expectedBatchId;
+    const source = sourceBatchId === undefined ? undefined : { batchId: sourceBatchId, row: id("source_record") };
+    return { row, payoutId, lineId, refundId, consignment, bankAccountId, amountPoisha, bankReference, source };
   });
   // Files are limited to 25 records. Flag every occurrence of a duplicate for review.
   return records.map((record) => {
@@ -119,10 +121,12 @@ export function exportSteadfastRefundConfirmationRejections(
 ) {
   const rows = results.filter(({ status }) => status === "mismatch" || status === "duplicate" || status === "rejected");
   if (!rows.length) return null;
-  const header = [...STEADFAST_REFUND_CONFIRMATION_HEADERS, ...REFUND_REJECTION_HEADERS].join(",");
+  const linked = rows.some(({ source }) => source !== undefined);
+  const header = [...STEADFAST_REFUND_CONFIRMATION_HEADERS, ...REFUND_REJECTION_HEADERS.filter((name) => linked || name !== "source_batch_id")].join(",");
   const records = rows.map((record) => [
     record.payoutId, record.lineId, record.refundId, record.consignment, record.bankAccountId,
-    poishaToMoneyString(record.amountPoisha), record.bankReference, record.row, record.status, record.message,
+    poishaToMoneyString(record.amountPoisha), record.bankReference, record.source?.row ?? record.row, record.status, record.message,
+    ...(linked ? [record.source?.batchId] : []),
   ].map(safeCsvCell).join(","));
   return [header, ...records].join("\r\n") + "\r\n";
 }

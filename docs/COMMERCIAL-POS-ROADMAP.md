@@ -165,6 +165,8 @@ Filter the history by an inclusive date range in the business time zone, by the 
 
 Expand a history batch and select **Download rejected rows CSV** to recover its rejected rows and the original rejection reasons. The audit trail omits bank transfer references, so enter each reference from the bank confirmation and verify the account and amount while correcting the file. Use **Import corrected CSV** to open the existing preview and posting workflow. It checks the current refund and duplicate status again before posting.
 
+Keep the source batch ID and source record columns when correcting a history download. Each submitted correction links back to the original batch, including retries of rejected corrections. The original batch shows which rejected refunds were resolved by a linked posting or a verified already-posted transfer, and which still need review. A reused reference for a different refund stays unresolved. Expand the batch to open its resolving import. For a file downloaded before the batch ID column was added, open **Import corrected CSV** from the original batch and keep the source record column.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |

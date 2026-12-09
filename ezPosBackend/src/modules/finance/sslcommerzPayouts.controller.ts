@@ -129,23 +129,27 @@ export async function changeCodRefundBatch(req: Request, res: Response, action: 
   }
 }
 
-const refundConfirmationPreview = z.strictObject({ csv: z.string().min(1).max(MAX_SETTLEMENT_CSV_CHARS) });
+const refundConfirmationPreview = z.strictObject({
+  csv: z.string().min(1).max(MAX_SETTLEMENT_CSV_CHARS),
+  sourceBatchId: refundId.optional(),
+});
 const refundConfirmationFile = refundConfirmationPreview.extend({
   fundsPaid: z.literal(true),
-  records: z.array(z.number().int().min(2).max(MAX_SETTLEMENT_CSV_CHARS + 1)).min(1).max(25).optional(),
+  records: z.array(z.number().int().min(2).max(MAX_SETTLEMENT_CSV_CHARS + 1)).max(25).optional(),
 });
 
 export async function previewCodRefundConfirmations(req: Request, res: Response) {
   try {
     const parsed = refundConfirmationPreview.safeParse(req.body);
     if (!parsed.success) throw new BadRequestError("Select a CSV of at most 60 KB.");
-    const rows = parseSteadfastRefundConfirmations(parsed.data.csv);
+    const rows = parseSteadfastRefundConfirmations(parsed.data.csv, parsed.data.sourceBatchId);
     const results = await previewSteadfastRefundConfirmations(
-      { businessId: getBusinessId(req), actorUserId: req.user!.id }, rows,
+      { businessId: getBusinessId(req), actorUserId: req.user!.id }, rows, parsed.data.sourceBatchId,
     );
     return res.json({
       results,
       hasFileDuplicates: rows.some(({ duplicate }) => duplicate !== null),
+      sourceBatchId: rows[0]?.source?.batchId ?? null,
       rejectedCsv: exportSteadfastRefundConfirmationRejections(results),
     });
   } catch (error) {
@@ -157,7 +161,7 @@ export async function importCodRefundConfirmations(req: Request, res: Response) 
   try {
     const parsed = refundConfirmationFile.safeParse(req.body);
     if (!parsed.success) throw new BadRequestError("Select a CSV of at most 60 KB and confirm the bank transfers were sent.");
-    const rows = parseSteadfastRefundConfirmations(parsed.data.csv);
+    const rows = parseSteadfastRefundConfirmations(parsed.data.csv, parsed.data.sourceBatchId);
     const repeated = rows.find(({ duplicate }) => duplicate !== null);
     if (repeated) throw new BadRequestError(`CSV record ${repeated.row}: ${repeated.duplicate}`);
     const selected = new Set(parsed.data.records ?? rows.map(({ row }) => row));
@@ -165,7 +169,7 @@ export async function importCodRefundConfirmations(req: Request, res: Response) 
       throw new BadRequestError("The selected records do not match the CSV. Preview the file again.");
     }
     const scope = { businessId: getBusinessId(req), actorUserId: req.user!.id };
-    return res.json({ results: await importSteadfastRefundConfirmations(scope, rows, selected) });
+    return res.json({ results: await importSteadfastRefundConfirmations(scope, rows, selected, parsed.data.sourceBatchId) });
   } catch (error) {
     return sendSafeError(res, error, "Unable to import the Steadfast COD refund confirmations.");
   }
@@ -177,6 +181,7 @@ const refundConfirmationHistoryQuery = z.object({
   actor: z.union([z.literal("former"), z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(refundId)]).optional(),
   outcome: z.enum(refundConfirmationOutcomes).optional(),
   format: z.literal("csv").optional(),
+  batchId: z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(refundId).optional(),
 });
 
 export async function listCodRefundConfirmationImports(req: Request, res: Response) {

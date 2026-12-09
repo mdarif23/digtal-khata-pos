@@ -271,11 +271,12 @@ type RefundConfirmationHistoryOutcome = {
 
 export type RefundConfirmationHistoryBatch = {
   id: number; actorUserId: number | null; actorName: string | null; submittedAt: string; hasRejectedRows: boolean;
+  sourceBatchId: number | null; review: { row: number; resolvedByBatchId: number | null }[];
   outcomes: RefundConfirmationHistoryOutcome[];
 };
 
 export type RefundConfirmationHistoryFilters = {
-  from?: string; to?: string; actor?: string; outcome?: RefundConfirmationHistoryOutcome["status"];
+  from?: string; to?: string; actor?: string; outcome?: RefundConfirmationHistoryOutcome["status"]; batchId?: number;
 };
 
 export async function listSteadfastRefundConfirmationHistory(page: number, filters: RefundConfirmationHistoryFilters) {
@@ -302,19 +303,21 @@ export async function downloadSteadfastRefundBatchRejections(batchId: number) {
   downloadBlob(data, `steadfast-refund-batch-${batchId}-rejected.csv`);
 }
 
-export async function previewSteadfastRefundConfirmations(file: File) {
+export async function previewSteadfastRefundConfirmations({ file, sourceBatchId }: { file: File; sourceBatchId?: number | undefined }) {
   const csv = await readPayoutCsv(file);
   const { data } = await axios.post<{
-    results: RefundConfirmationPreviewRow[]; hasFileDuplicates: boolean; rejectedCsv: string | null;
+    results: RefundConfirmationPreviewRow[]; hasFileDuplicates: boolean; rejectedCsv: string | null; sourceBatchId: number | null;
   }>(
-    `${refundConfirmationPath}/preview`, { csv },
+    `${refundConfirmationPath}/preview`, { csv, sourceBatchId },
   );
   return { ...data, csv };
 }
 
-export async function importSteadfastRefundConfirmations({ csv, records }: { csv: string; records: number[] }) {
+export async function importSteadfastRefundConfirmations({ csv, records, sourceBatchId }: {
+  csv: string; records: number[]; sourceBatchId?: number | undefined;
+}) {
   const { data } = await axios.post<{ results: RefundConfirmationResult[] }>(
-    refundConfirmationPath, { csv, records, fundsPaid: true },
+    refundConfirmationPath, { csv, records, fundsPaid: true, sourceBatchId },
   );
   return data.results;
 }

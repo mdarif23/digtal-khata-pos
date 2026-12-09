@@ -20,8 +20,8 @@ const previewLabels: Record<RefundConfirmationPreviewRow["status"], string> = {
   already_posted: "Already posted",
 };
 
-export function SteadfastRefundConfirmationImport({ templateRows, onClose }: {
-  templateRows: CodRefundQueueRow[]; onClose: () => void;
+export function SteadfastRefundConfirmationImport({ templateRows, onClose, sourceBatchId }: {
+  templateRows: CodRefundQueueRow[]; onClose: () => void; sourceBatchId?: number | undefined;
 }) {
   const queryClient = useQueryClient();
   const [file, setFile] = useState<File>();
@@ -38,7 +38,9 @@ export function SteadfastRefundConfirmationImport({ templateRows, onClose }: {
   });
   const pending = preview.isPending || upload.isPending;
   const matchedRecords = preview.data?.results.filter(({ status }) => status === "matched").map(({ row }) => row) ?? [];
-  const canPost = !!preview.data && matchedRecords.length > 0 && !preview.data.hasFileDuplicates && upload.isIdle;
+  const previewSource = preview.data?.sourceBatchId ?? sourceBatchId;
+  const canRecordReview = previewSource !== undefined && preview.data?.results.some(({ status }) => status === "already_posted");
+  const canPost = !!preview.data && (matchedRecords.length > 0 || canRecordReview) && !preview.data.hasFileDuplicates && upload.isIdle;
   const recorded = upload.data?.filter(({ success }) => success).length ?? 0;
   const failure = upload.error ?? preview.error;
   const error = isAxiosError<{ message?: string }>(failure)
@@ -54,23 +56,26 @@ export function SteadfastRefundConfirmationImport({ templateRows, onClose }: {
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>Import bank confirmations</DialogTitle>
-          <DialogDescription>Post up to 25 bank transfers already sent for completed follow-ups you claimed.</DialogDescription>
+          <DialogDescription>{previewSource === undefined ? "Post up to 25 bank transfers already sent for completed follow-ups you claimed."
+            : `Import corrections for original batch #${previewSource}.`}</DialogDescription>
         </DialogHeader>
         <form className="space-y-4" onSubmit={(event) => {
           event.preventDefault();
           if (preview.data && canPost && confirmed && !pending) {
             setConfirmed(false);
-            upload.mutate({ csv: preview.data.csv, records: matchedRecords });
+            upload.mutate({ csv: preview.data.csv, records: matchedRecords, sourceBatchId: previewSource });
           }
         }}>
-          <div className="space-y-2">
+          {previewSource === undefined ? <div className="space-y-2">
             <Button type="button" variant="outline" onClick={() => downloadSteadfastRefundConfirmationTemplate(templateRows)}>
               Download CSV template
             </Button>
             <p className="text-sm text-muted-foreground">
               The template includes your claimed bank refunds on this page. Keep the IDs, enter the actual transfer amount in BDT and its bank reference, and remove rows you haven’t paid.
             </p>
-          </div>
+          </div> : <p className="text-sm text-muted-foreground">
+            Use the rejected rows CSV and keep its source batch and source record columns when making corrections.
+          </p>}
           <div className="space-y-1">
             <Label htmlFor="steadfast-refund-confirmation-file">Bank confirmation CSV</Label>
             <Input id="steadfast-refund-confirmation-file" type="file" accept=".csv,text/csv" disabled={pending}
@@ -85,7 +90,7 @@ export function SteadfastRefundConfirmationImport({ templateRows, onClose }: {
             if (file) {
               setConfirmed(false);
               upload.reset();
-              preview.mutate(file);
+                preview.mutate({ file, sourceBatchId });
             }
           }}>{preview.isPending ? "Checking…" : "Preview CSV"}</Button>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -102,7 +107,8 @@ export function SteadfastRefundConfirmationImport({ templateRows, onClose }: {
               </p>
             </div>}
             {upload.data && <p role="status" className="text-sm font-medium">
-              {recorded} recorded or already posted · {upload.data.length - recorded} need review
+              {upload.data.length ? `${recorded} recorded or already posted · ${upload.data.length - recorded} need review`
+                : "Already-posted refunds recorded in batch history."}
             </p>}
             <ul className="space-y-2">
               {preview.data.results.map((result) => {
@@ -129,7 +135,7 @@ export function SteadfastRefundConfirmationImport({ templateRows, onClose }: {
               I confirm these bank transfers were sent.
             </label>
             <Button type="submit" disabled={!canPost || !confirmed || pending}>
-              {upload.isPending ? "Posting…" : `Post matched refunds (${matchedRecords.length})`}
+              {upload.isPending ? "Recording…" : matchedRecords.length ? `Post matched refunds (${matchedRecords.length})` : "Record already-posted refunds"}
             </Button>
           </>}
         </form>

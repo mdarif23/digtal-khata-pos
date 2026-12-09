@@ -20,7 +20,9 @@ import { publishRealtime } from "../realtime/realtime.service.js";
 import { getPayoutPostingAccounts } from "./sslcommerzPayoutLedger.js";
 import { normalizeBankTransferReference, type RefundConfirmationRecord } from "./sslcommerzSettlementCsv.js";
 import { clearSettledSteadfastRefundReminderInTx, createDueSteadfastRefundRemindersInTx } from "./steadfastCodRefundReminders.js";
-import { recordRefundConfirmationBatch, type RefundConfirmationOutcome } from "./steadfastRefundConfirmationHistory.js";
+import {
+  recordRefundConfirmationBatch, validateRefundConfirmationSource, type RefundConfirmationOutcome,
+} from "./steadfastRefundConfirmationHistory.js";
 
 type RefundScope = { businessId: number; payoutId: number; lineId: number; actorUserId: number; completedFollowUpOnly?: boolean };
 type RefundAttempt = RefundScope & { refundId: number };
@@ -219,8 +221,11 @@ async function previewRefundConfirmationInTx(tx: Tx, scope: RefundConfirmationSc
   }
 }
 
-export async function previewSteadfastRefundConfirmations(scope: RefundConfirmationScope, records: RefundConfirmationRecord[]) {
+export async function previewSteadfastRefundConfirmations(
+  scope: RefundConfirmationScope, records: RefundConfirmationRecord[], expectedBatchId?: number,
+) {
   return db.transaction(async (tx) => {
+    await validateRefundConfirmationSource(tx, scope.businessId, records, expectedBatchId);
     const results = [];
     for (const record of records) results.push(await previewRefundConfirmationInTx(tx, scope, record));
     return results;
@@ -277,23 +282,26 @@ export async function postSteadfastCodRefund(input: RefundAttempt, payment: Refu
 }
 
 export async function importSteadfastRefundConfirmations(
-  scope: RefundConfirmationScope, records: RefundConfirmationRecord[], selected: ReadonlySet<number>,
+  scope: RefundConfirmationScope, records: RefundConfirmationRecord[], selected: ReadonlySet<number>, expectedBatchId?: number,
 ) {
   const requestId = randomUUID();
   const { results, postedSales } = await db.transaction(async (tx) => {
     await lockPayoutReconciliation(tx, scope.businessId);
+    const sourceBatchId = await validateRefundConfirmationSource(tx, scope.businessId, records, expectedBatchId);
     const results = [];
     const outcomes: RefundConfirmationOutcome[] = [];
     const postedSales = new Set<number>();
     for (const record of records) {
       const { row, payoutId, lineId, refundId, consignment, amountPoisha, bankAccountId, bankReference } = record;
-      const auditFields = { row, payoutId, lineId, refundId, consignment, amountPoisha, bankAccountId };
+      const auditFields = { row, payoutId, lineId, refundId, consignment, amountPoisha, bankAccountId,
+        ...(record.source && { sourceRecord: record.source.row }) };
       if (!selected.has(row)) {
         const preview = await previewRefundConfirmationInTx(tx, scope, record);
         if (preview.status === "matched") {
           outcomes.push({ ...auditFields, status: "skipped", message: "This record was not selected for posting." });
         } else {
-          outcomes.push({ ...auditFields, status: preview.status === "mismatch" ? "rejected" : "duplicate", message: preview.message });
+          outcomes.push({ ...auditFields, status: preview.status === "mismatch" ? "rejected" : "duplicate", message: preview.message,
+            ...(preview.status === "already_posted" && { alreadyPosted: true }) });
         }
         continue;
       }
@@ -309,7 +317,8 @@ export async function importSteadfastRefundConfirmations(
           outcomes.push({ ...auditFields, status: "posted", journalId: result.journalId });
           results.push({ ...responseFields, success: true as const });
         } else {
-          outcomes.push({ ...auditFields, status: "duplicate", message: result.message });
+          outcomes.push({ ...auditFields, status: "duplicate", message: result.message,
+            ...(result.status === "already_posted" && { alreadyPosted: true }) });
           results.push(result.status === "already_posted" ? { ...responseFields, success: true as const }
             : { ...responseFields, success: false as const, message: result.message });
         }
@@ -319,7 +328,10 @@ export async function importSteadfastRefundConfirmations(
         results.push({ ...responseFields, success: false as const, message: error.message });
       }
     }
-    await recordRefundConfirmationBatch(tx, scope, requestId, outcomes);
+    if (!selected.size && (sourceBatchId === undefined || !outcomes.some((outcome) => outcome.status === "duplicate" && outcome.alreadyPosted))) {
+      throw new BadRequestError("Select matched refunds to post or confirm already-posted refunds from a linked correction.");
+    }
+    await recordRefundConfirmationBatch(tx, scope, requestId, outcomes, sourceBatchId);
     return { results, postedSales };
   });
   for (const saleId of postedSales) publishRealtime(scope.businessId, null, { kind: "order.updated", saleId });
