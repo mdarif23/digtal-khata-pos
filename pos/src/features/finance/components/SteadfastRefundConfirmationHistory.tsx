@@ -1,14 +1,17 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { useSessionStore } from "@/auth/sessionStore";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatCurrency, formatDateTime } from "@/lib/format";
 import {
-  listSteadfastRefundConfirmationHistory, steadfastCodRefundLink, steadfastRefundConfirmationHistoryKey,
-  type RefundConfirmationHistoryBatch,
+  exportSteadfastRefundConfirmationHistory, listSteadfastRefundConfirmationHistory, listSteadfastRefundConfirmationHistoryStaff,
+  steadfastCodRefundLink, steadfastRefundConfirmationHistoryKey, type RefundConfirmationHistoryBatch, type RefundConfirmationHistoryFilters,
 } from "../sslcommerzPayouts.api";
 
 const results = {
@@ -56,12 +59,35 @@ function ConfirmationBatch({ batch }: { batch: RefundConfirmationHistoryBatch })
 
 export function SteadfastRefundConfirmationHistory({ onClose }: { onClose: () => void }) {
   const [page, setPage] = useState(1);
+  const [filters, setFilters] = useState<RefundConfirmationHistoryFilters>({});
   const businessId = useSessionStore((state) => state.businessId);
   const userId = useSessionStore((state) => state.user?.id);
+  const invalidDates = !!filters.from && !!filters.to && filters.from > filters.to;
   const history = useQuery({
-    queryKey: [...steadfastRefundConfirmationHistoryKey, businessId, userId, page],
-    queryFn: () => listSteadfastRefundConfirmationHistory(page),
+    queryKey: [...steadfastRefundConfirmationHistoryKey, businessId, userId, page, filters],
+    queryFn: () => listSteadfastRefundConfirmationHistory(page, filters),
+    enabled: !invalidDates,
   });
+  const staff = useQuery({
+    queryKey: [...steadfastRefundConfirmationHistoryKey, businessId, userId, "staff"],
+    queryFn: listSteadfastRefundConfirmationHistoryStaff,
+    select: (rows) => rows.map(({ id, name }) => ({
+      value: id === null ? "former" : String(id),
+      label: id === null ? "Former staff" : name ?? `User #${id}`,
+    })).sort((a, b) => a.label.localeCompare(b.label)),
+  });
+  const exportCsv = useMutation({ mutationFn: exportSteadfastRefundConfirmationHistory });
+
+  function update<K extends keyof RefundConfirmationHistoryFilters>(key: K, value: RefundConfirmationHistoryFilters[K]) {
+    setFilters((current) => {
+      const next = { ...current };
+      if (value) next[key] = value;
+      else delete next[key];
+      return next;
+    });
+    setPage(1);
+    exportCsv.reset();
+  }
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -70,7 +96,52 @@ export function SteadfastRefundConfirmationHistory({ onClose }: { onClose: () =>
           <DialogTitle>Bank confirmation import history</DialogTitle>
           <DialogDescription>Review posted refunds, rejections, and skipped duplicates for each submitted CSV.</DialogDescription>
         </DialogHeader>
-        {history.isPending ? <p role="status" className="text-sm">Loading import history…</p>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="space-y-1">
+            <Label htmlFor="refund-history-from">From date</Label>
+            <Input id="refund-history-from" type="date" value={filters.from ?? ""} onChange={(e) => update("from", e.target.value)} />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="refund-history-to">To date</Label>
+            <Input id="refund-history-to" type="date" value={filters.to ?? ""} onChange={(e) => update("to", e.target.value)} />
+          </div>
+          <div className="space-y-1">
+            <Label id="refund-history-staff">Staff</Label>
+            <Select value={filters.actor ?? "all"} onValueChange={(value) => update("actor", value === "all" ? undefined : value ?? undefined)}>
+              <SelectTrigger aria-labelledby="refund-history-staff" className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All staff</SelectItem>
+                {staff.data?.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label id="refund-history-outcome">Outcome</Label>
+            <Select value={filters.outcome ?? "all"} onValueChange={(value) =>
+              update("outcome", value === "posted" || value === "rejected" || value === "duplicate" || value === "skipped" ? value : undefined)}>
+              <SelectTrigger aria-labelledby="refund-history-outcome" className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All outcomes</SelectItem>
+                {Object.entries(results).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" disabled={invalidDates || !history.isSuccess || exportCsv.isPending}
+            onClick={() => exportCsv.mutate(filters)}>{exportCsv.isPending ? "Exporting…" : "Export CSV"}</Button>
+          {Object.keys(filters).length > 0 && <Button size="sm" variant="ghost" onClick={() => {
+            setFilters({});
+            setPage(1);
+            exportCsv.reset();
+          }}>Clear filters</Button>}
+          <span className="text-xs text-muted-foreground">Dates use the business time zone.</span>
+        </div>
+        {filters.outcome && <p className="text-xs text-muted-foreground">Only rows with the selected outcome are shown and exported.</p>}
+        {staff.isError && <Button size="sm" variant="outline" onClick={() => void staff.refetch()}>Retry loading staff</Button>}
+        {exportCsv.isError && <p role="alert" className="text-sm text-destructive">Unable to export import history.</p>}
+        {invalidDates ? <p role="alert" className="text-sm text-destructive">Start date must be on or before end date.</p>
+          : history.isPending ? <p role="status" className="text-sm">Loading import history…</p>
           : history.isError ? <div className="flex items-center gap-2 text-sm">
             <p role="alert">Unable to load import history.</p>
             <Button size="sm" variant="outline" onClick={() => void history.refetch()}>Retry</Button>

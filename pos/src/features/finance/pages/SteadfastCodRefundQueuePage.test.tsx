@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { MemoryRouter } from "react-router";
@@ -247,17 +247,23 @@ it("posts only matched confirmations and lets Finance download and re-import a r
   }
 });
 
-it("shows bank confirmation import history with the submitter, timestamp, and refund outcomes", async () => {
+it("shows and exports bank confirmation history with the active filters", async () => {
   const originalSession = useSessionStore.getState();
   useSessionStore.setState({ businessId: 9, user: { id: 4 }, permissions: ["finance.reconcile.manage"] });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const submittedAt = "2026-12-08T10:00:00Z";
+  const exportHistory = vi.spyOn(payoutsApi, "exportSteadfastRefundConfirmationHistory").mockResolvedValue(undefined);
+  const listed = vi.fn();
   server.use(
     http.get("*/api/finance/steadfast-cod-refunds", () => HttpResponse.json({
       rows: [], page: 1, asOfDate: "2026-12-08", hasNext: false, count: 0, payablePoisha: 0,
     })),
+    http.get("*/api/finance/steadfast-cod-refunds/bulk/bank-confirmations/history/staff", () =>
+      HttpResponse.json([{ id: 7, name: "Finance Manager" }])),
     http.get("*/api/finance/steadfast-cod-refunds/bulk/bank-confirmations/history", ({ request }) => {
-      if (new URL(request.url).searchParams.get("page") === "2") return HttpResponse.json({ rows: [], hasNext: false });
+      const params = new URL(request.url).searchParams;
+      listed(Object.fromEntries(params));
+      if (params.get("page") === "2") return HttpResponse.json({ rows: [], hasNext: false });
       return HttpResponse.json({ hasNext: true, rows: [{
         id: 120, actorUserId: 7, actorName: "Finance Manager", submittedAt,
         outcomes: [
@@ -283,7 +289,24 @@ it("shows bank confirmation import history with the submitter, timestamp, and re
     expect(dialog.getByText("The CSV amount differs from the approved refund.")).toBeVisible();
     await user.click(dialog.getByRole("button", { name: "Next" }));
     expect(await dialog.findByText("No bank confirmation batches on this page.")).toBeVisible();
+    fireEvent.change(dialog.getByLabelText("From date"), { target: { value: "2026-12-09" } });
+    fireEvent.change(dialog.getByLabelText("To date"), { target: { value: "2026-12-08" } });
+    expect(dialog.getByRole("alert")).toHaveTextContent("Start date must be on or before end date.");
+    expect(dialog.getByRole("button", { name: "Export CSV" })).toBeDisabled();
+    fireEvent.change(dialog.getByLabelText("From date"), { target: { value: "2026-12-01" } });
+    await user.click(dialog.getByRole("combobox", { name: "Staff" }));
+    await user.click(await screen.findByRole("option", { name: "Finance Manager" }));
+    await user.click(dialog.getByRole("combobox", { name: "Outcome" }));
+    await user.click(await screen.findByRole("option", { name: "Skipped as duplicate" }));
+    const filters = { from: "2026-12-01", to: "2026-12-08", actor: "7", outcome: "duplicate" };
+    await waitFor(() => expect(listed).toHaveBeenLastCalledWith({ ...filters, page: "1" }));
+    await waitFor(() => expect(dialog.getByRole("button", { name: "Export CSV" })).toBeEnabled());
+    await user.click(dialog.getByRole("button", { name: "Export CSV" }));
+    await waitFor(() => expect(exportHistory).toHaveBeenCalledWith(filters, expect.anything()));
+    await user.click(dialog.getByRole("button", { name: "Clear filters" }));
+    expect(dialog.getByLabelText("From date")).toHaveValue("");
   } finally {
+    exportHistory.mockRestore();
     cleanup();
     client.clear();
     useSessionStore.setState(originalSession);

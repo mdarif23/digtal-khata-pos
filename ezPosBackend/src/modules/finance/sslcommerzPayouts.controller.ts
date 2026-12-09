@@ -25,7 +25,9 @@ import {
   previewSteadfastRefundConfirmations, releaseSteadfastCodRefund,
   setSteadfastCodRefundApproval, setSteadfastCodRefundReversalApproval,
 } from "./steadfastCodRefunds.js";
-import { listRefundConfirmationHistory } from "./steadfastRefundConfirmationHistory.js";
+import {
+  listRefundConfirmationHistory, listRefundConfirmationHistoryStaff, refundConfirmationHistoryCsv, refundConfirmationOutcomes,
+} from "./steadfastRefundConfirmationHistory.js";
 import {
   getPayout, importPayoutCsv, listPayoutBankAccounts, listPayouts,
   postPayout, rematchPayout, setPayoutApproval,
@@ -168,12 +170,35 @@ export async function importCodRefundConfirmations(req: Request, res: Response) 
   }
 }
 
+const refundConfirmationHistoryQuery = z.object({
+  from: z.iso.date().optional(),
+  to: z.iso.date().optional(),
+  actor: z.union([z.literal("former"), z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(refundId)]).optional(),
+  outcome: z.enum(refundConfirmationOutcomes).optional(),
+  format: z.literal("csv").optional(),
+});
+
 export async function listCodRefundConfirmationImports(req: Request, res: Response) {
   try {
-    const page = positiveInt(req.query.page ?? "1", 10_000);
-    return res.json(await listRefundConfirmationHistory(getBusinessId(req), page));
+    const parsed = refundConfirmationHistoryQuery.safeParse(req.query);
+    if (!parsed.success) throw new BadRequestError("Invalid import history filters.");
+    const { format, ...filters } = parsed.data;
+    if (filters.from && filters.to && filters.from > filters.to) throw new BadRequestError("Start date must be on or before end date.");
+    const page = format === "csv" ? null : positiveInt(req.query.page ?? "1", 10_000);
+    const history = await listRefundConfirmationHistory(getBusinessId(req), page, filters);
+    if (format !== "csv") return res.json(history);
+    res.setHeader("Content-Disposition", 'attachment; filename="steadfast-bank-confirmation-history.csv"');
+    return res.type("text/csv").send(refundConfirmationHistoryCsv(history.rows));
   } catch (error) {
     return sendSafeError(res, error, "Unable to load Steadfast COD bank confirmation import history.");
+  }
+}
+
+export async function listCodRefundConfirmationImportStaff(req: Request, res: Response) {
+  try {
+    return res.json(await listRefundConfirmationHistoryStaff(getBusinessId(req)));
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to load Steadfast COD bank confirmation import staff.");
   }
 }
 

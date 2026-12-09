@@ -161,6 +161,8 @@ Select **Download rejected rows CSV** to export mismatches and duplicates with t
 
 Open **Bank confirmation import history** from the Finance refund queue to see who submitted each batch and when. Expand a batch for its posted refunds and journals, rejected rows and reasons, and transfers skipped as duplicates. The batch entry and its posted refunds commit together in the existing audit trail. History starts with batches submitted after this update. Earlier CSV payments remain in the individual refund audit trail.
 
+Filter the history by an inclusive date range in the business time zone, by the staff member who submitted the batch, or by row outcome. The outcome filter shows only matching rows within each batch. **Export CSV** downloads matches across all pages, with batch and staff details, UTC timestamps, refund IDs, BDT amounts, journal IDs for posted rows, and reasons for rejected or skipped rows.
+
 ## Subsequent phases
 
 | Phase | Scope | Exit criteria |

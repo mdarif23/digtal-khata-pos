@@ -1307,6 +1307,54 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(correlatedAudit?.action, "finance.steadfast_cod_refund_posted");
     assert.deepEqual((await api(otherOwner, "GET", historyPath)).body, { rows: [], hasNext: false });
     assert.equal((await api(owner, "GET", `${historyPath}?page=0`)).status, 400);
+    assert.equal((await api(owner, "GET", `${historyPath}?from=2026-03-02&to=2026-03-01`)).status, 400);
+    assert.equal((await api(owner, "GET", `${historyPath}?outcome=unknown&format=csv`)).status, 400);
+    assert.deepEqual((await api(owner, "GET", `${historyPath}/staff`)).body, [{ id: owner.userId, name: postedBatch.actorName }]);
+    assert.deepEqual((await api(otherOwner, "GET", `${historyPath}/staff`)).body, []);
+    assert.equal((await api(staffCtx, "GET", `${historyPath}/staff`)).status, 403);
+    assert.deepEqual((await api(owner, "GET", `${historyPath}?actor=${otherOwner.userId}`)).body.rows, []);
+    const duplicates = await api(owner, "GET", `${historyPath}?actor=${owner.userId}&outcome=duplicate`);
+    assert.equal(duplicates.status, 200, JSON.stringify(duplicates.body));
+    assert.equal(duplicates.body.rows.length, 2);
+    assert.ok((duplicates.body.rows as HistoryBatch[]).every((batch) => batch.outcomes.every(({ status }) => status === "duplicate")));
+    const { rows: [datedBatch] } = await pg!.query(`
+      INSERT INTO audit_log (business_id, actor_user_id, action, entity_type, created_at, metadata)
+      SELECT business_id, actor_user_id, action, entity_type, '2026-03-01T18:00:00Z'::timestamptz, metadata
+      FROM audit_log WHERE id = $1 AND business_id = $2 RETURNING id`,
+    [postedBatch.id, owner.businessId]);
+    const postedFilters = `from=2026-03-02&to=2026-03-02&actor=${owner.userId}&outcome=posted`;
+    const filtered = await api(owner, "GET", `${historyPath}?${postedFilters}`);
+    assert.equal(filtered.status, 200, JSON.stringify(filtered.body));
+    assert.deepEqual(filtered.body.rows.map(({ id }: HistoryBatch) => id), [datedBatch?.id]);
+    assert.deepEqual((await api(owner, "GET", `${historyPath}?to=2026-03-01&outcome=posted`)).body.rows, []);
+    const historyCsv = (query: string) => fetch(`${baseUrl}${historyPath}?format=csv&${query}`, {
+      headers: { Authorization: `Bearer ${owner.token}`, "X-Business-Id": String(owner.businessId) },
+    });
+    const exportResponse = await historyCsv(postedFilters);
+    assert.equal(exportResponse.status, 200);
+    assert.match(exportResponse.headers.get("content-type") ?? "", /^text\/csv/);
+    assert.match(exportResponse.headers.get("content-disposition") ?? "", /steadfast-bank-confirmation-history\.csv/);
+    const [csvHeader, csvPosted, ...csvRemaining] = (await exportResponse.text()).trimEnd().split("\r\n");
+    assert.match(csvHeader ?? "", /submitted_at_utc,staff_id,staff_name/);
+    assert.ok(csvPosted?.startsWith(`${datedBatch?.id},2026-03-01T18:00:00.000Z,${owner.userId},`));
+    assert.ok(csvPosted?.endsWith(`,12.34,posted,${postedOutcomes[0]?.journalId},`));
+    assert.deepEqual(csvRemaining, []);
+    const duplicateExport = await historyCsv("outcome=duplicate");
+    const [, ...duplicateRows] = (await duplicateExport.text()).trimEnd().split("\r\n");
+    assert.equal(duplicateRows.length, 2);
+    assert.ok(duplicateRows.every((row) => row.includes(",duplicate,,")));
+    await pg!.query(`
+      INSERT INTO audit_log (business_id, actor_user_id, action, entity_type, created_at, metadata)
+      SELECT business_id, actor_user_id, action, entity_type, created_at,
+             jsonb_set(metadata, '{actorName}', to_jsonb('=review'::text))
+      FROM audit_log CROSS JOIN generate_series(1, 10) WHERE id = $1 AND business_id = $2`,
+    [datedBatch?.id, owner.businessId]);
+    const postedFirstPage = await api(owner, "GET", `${historyPath}?${postedFilters}`);
+    assert.equal(postedFirstPage.body.rows.length, 10);
+    assert.equal(postedFirstPage.body.hasNext, true);
+    const allPostedCsv = (await (await historyCsv(`${postedFilters}&page=1`)).text()).trimEnd().split("\r\n");
+    assert.equal(allPostedCsv.length, 12);
+    assert.match(allPostedCsv[1] ?? "", /,'=review,/);
     assert.equal(await payableBalance(), 0);
     assert.equal((await refundQueue()).count, 0);
     assert.equal((await refundQueue("?followUp=completed")).count, 0);

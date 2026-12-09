@@ -1,11 +1,19 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, lt, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { auditLog } from "../../db/schema/auditLog.js";
 import { users } from "../../db/schema/users.js";
 import { recordAuditInTx, type Tx } from "../../services/audit.js";
+import { getBusinessTimezone } from "../../services/ledger.js";
+import { safeCsvCell } from "../../utils/csv.js";
+import { poishaToMoneyString } from "../../utils/money.js";
 
 const batchAction = "finance.steadfast_cod_refund_bank_confirmation_imported";
 const pageSize = 10;
+export const refundConfirmationOutcomes = ["posted", "rejected", "duplicate", "skipped"] as const;
+type HistoryFilters = {
+  from?: string | undefined; to?: string | undefined; actor?: number | "former" | undefined;
+  outcome?: (typeof refundConfirmationOutcomes)[number] | undefined;
+};
 
 export type RefundConfirmationOutcome = {
   row: number; payoutId: number; lineId: number; refundId: number; consignment: string; amountPoisha: number;
@@ -24,15 +32,47 @@ export async function recordRefundConfirmationBatch(
   });
 }
 
-export async function listRefundConfirmationHistory(businessId: number, page: number) {
-  const rows = await db.select({
+function batchHistoryScope(businessId: number) {
+  return and(eq(auditLog.businessId, businessId), eq(auditLog.action, batchAction));
+}
+
+export async function listRefundConfirmationHistoryStaff(businessId: number) {
+  return db.selectDistinctOn([auditLog.actorUserId], {
+    id: auditLog.actorUserId, name: sql<string | null>`${auditLog.metadata}->>'actorName'`,
+  }).from(auditLog).where(batchHistoryScope(businessId))
+    .orderBy(auditLog.actorUserId, desc(auditLog.createdAt), desc(auditLog.id));
+}
+
+export async function listRefundConfirmationHistory(businessId: number, page: number | null, filters: HistoryFilters) {
+  const { from, to, actor, outcome } = filters;
+  const timezone = from || to ? await getBusinessTimezone(db, businessId) : undefined;
+  const query = db.select({
     id: auditLog.id, actorUserId: auditLog.actorUserId, submittedAt: auditLog.createdAt, metadata: auditLog.metadata,
-  }).from(auditLog).where(and(eq(auditLog.businessId, businessId), eq(auditLog.action, batchAction)))
-    .orderBy(desc(auditLog.createdAt), desc(auditLog.id)).limit(pageSize + 1).offset((page - 1) * pageSize);
+  }).from(auditLog).where(and(
+    batchHistoryScope(businessId),
+    from ? gte(auditLog.createdAt, sql`(${from}::date::timestamp AT TIME ZONE ${timezone})`) : undefined,
+    to ? lt(auditLog.createdAt, sql`((${to}::date + 1)::timestamp AT TIME ZONE ${timezone})`) : undefined,
+    actor === "former" ? isNull(auditLog.actorUserId) : actor !== undefined ? eq(auditLog.actorUserId, actor) : undefined,
+    outcome ? sql`${auditLog.metadata}->'outcomes' @> ${JSON.stringify([{ status: outcome }])}::jsonb` : undefined,
+  )).orderBy(desc(auditLog.createdAt), desc(auditLog.id));
+  const rows = page === null ? await query : await query.limit(pageSize + 1).offset((page - 1) * pageSize);
   return {
-    rows: rows.slice(0, pageSize).map(({ metadata, ...row }) => ({
-      ...row, actorName: metadata.actorName as string | null, outcomes: metadata.outcomes as RefundConfirmationOutcome[],
-    })),
-    hasNext: rows.length > pageSize,
+    rows: (page === null ? rows : rows.slice(0, pageSize)).map(({ metadata, ...row }) => {
+      const outcomes = metadata.outcomes as RefundConfirmationOutcome[];
+      return { ...row, actorName: metadata.actorName as string | null,
+        outcomes: outcome ? outcomes.filter(({ status }) => status === outcome) : outcomes };
+    }),
+    hasNext: page !== null && rows.length > pageSize,
   };
+}
+
+export function refundConfirmationHistoryCsv(batches: Awaited<ReturnType<typeof listRefundConfirmationHistory>>["rows"]) {
+  const header = ["batch_id", "submitted_at_utc", "staff_id", "staff_name", "record", "payout_id", "line_id",
+    "refund_id", "consignment_id", "amount_bdt", "outcome", "journal_id", "reason"];
+  const rows = batches.flatMap((batch) => batch.outcomes.map((outcome) => [
+    batch.id, batch.submittedAt.toISOString(), batch.actorUserId, batch.actorName, outcome.row, outcome.payoutId,
+    outcome.lineId, outcome.refundId, outcome.consignment, poishaToMoneyString(outcome.amountPoisha), outcome.status,
+    outcome.status === "posted" ? outcome.journalId : "", outcome.status === "posted" ? "" : outcome.message,
+  ]));
+  return `\uFEFF${[header, ...rows].map((row) => row.map(safeCsvCell).join(",")).join("\r\n")}\r\n`;
 }

@@ -273,11 +273,27 @@ export type RefundConfirmationHistoryBatch = {
   id: number; actorUserId: number | null; actorName: string | null; submittedAt: string; outcomes: RefundConfirmationHistoryOutcome[];
 };
 
-export async function listSteadfastRefundConfirmationHistory(page: number) {
+export type RefundConfirmationHistoryFilters = {
+  from?: string; to?: string; actor?: string; outcome?: RefundConfirmationHistoryOutcome["status"];
+};
+
+export async function listSteadfastRefundConfirmationHistory(page: number, filters: RefundConfirmationHistoryFilters) {
   const { data } = await axios.get<{ rows: RefundConfirmationHistoryBatch[]; hasNext: boolean }>(
-    `${refundConfirmationPath}/history`, { params: { page } },
+    `${refundConfirmationPath}/history`, { params: { ...filters, page } },
   );
   return data;
+}
+
+export async function listSteadfastRefundConfirmationHistoryStaff() {
+  const { data } = await axios.get<{ id: number | null; name: string | null }[]>(`${refundConfirmationPath}/history/staff`);
+  return data;
+}
+
+export async function exportSteadfastRefundConfirmationHistory(filters: RefundConfirmationHistoryFilters) {
+  const { data } = await axios.get<Blob>(`${refundConfirmationPath}/history`, {
+    params: { ...filters, format: "csv" }, responseType: "blob",
+  });
+  downloadBlob(data, "steadfast-bank-confirmation-history.csv");
 }
 
 export async function previewSteadfastRefundConfirmations(file: File) {
