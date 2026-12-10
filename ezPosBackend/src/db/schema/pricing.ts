@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import type { DiscountPolicy } from "./salesControlPolicy.js";
 import {
   boolean,
   check,
@@ -89,6 +90,7 @@ export const pricingSettings = pgTable(
       scale: 2,
       mode: "number",
     }),
+    discountPolicy: jsonb("discount_policy").$type<DiscountPolicy>(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),

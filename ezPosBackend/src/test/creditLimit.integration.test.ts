@@ -376,4 +376,29 @@ describe("creditLimit integration", { skip: !runIntegration }, () => {
     );
     assert.equal(nowOk.status, 201);
   });
+
+  it("allows contact edits without allowing an accountant to clear a credit limit", async () => {
+    const customerId = await createCustomer(`Restricted ${stamp}`, 70.29);
+    const roles = await api(owner, "GET", "/api/roles");
+    const accountant = roles.body.data.find((role: { slug: string }) => role.slug === "accountant");
+    assert.ok(accountant);
+    const locations = await api(owner, "GET", "/api/locations");
+    const email = uniqueEmail();
+    const password = "strong-credit-accountant-123";
+    const created = await api(owner, "POST", "/api/users", {
+      fullName: "Credit Accountant", email, password, roleIds: [accountant.id], locationIds: [locations.body.data[0].id],
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const login = await fetch(`${baseUrl}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }) });
+    assert.equal(login.status, 200);
+    const session = await login.json();
+    const ctx = { ...owner, token: session.accessToken, userId: session.user.id, email };
+    const path = `/api/customers/${customerId}`;
+    const contact = { name: `Corrected ${stamp}`, phone: "01755550029" };
+    assert.equal((await api(ctx, "PATCH", path, { ...contact, creditLimit: null })).status, 403);
+    const updated = await api(ctx, "PATCH", path, contact);
+    assert.equal(updated.status, 200, JSON.stringify(updated.body));
+    assert.equal(updated.body.creditLimit, 70.29);
+  });
 });

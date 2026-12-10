@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useFinancialApproval } from "@/features/finance/components/useFinancialApproval";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Controller, useForm } from "react-hook-form";
 import { z } from "zod";
@@ -80,6 +81,7 @@ const supplierPaymentFormSchema = z.object({
   method: z.enum(["cash", "bank_transfer", "cheque", "card", "other"]),
   paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a valid date."),
   notes: z.string().trim().max(500).optional(),
+  externalReference: z.string().trim().max(120).optional(),
 });
 
 type CustomerFormValues = z.infer<typeof customerPaymentFormSchema>;
@@ -103,6 +105,12 @@ const SUPPLIER_METHOD_LABELS: Record<SupplierFormValues["method"], string> = {
 };
 
 type FormFieldError = { message?: string } | undefined;
+
+function newPaymentKey() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
 
 function OutstandingSummary({
   outstanding,
@@ -140,6 +148,7 @@ function CustomerPaymentForm({
   onCancel: () => void;
 }) {
   const mutation = useRecordCustomerPayment();
+  const paymentKey = useRef<string | null>(null);
   const [serverError, setServerError] = useState("");
 
   const form = useForm<CustomerFormValues>({
@@ -164,6 +173,7 @@ function CustomerPaymentForm({
     setServerError("");
     try {
       await mutation.mutateAsync({
+        idempotencyKey: paymentKey.current ??= newPaymentKey(),
         saleId: target.saleId,
         amount: values.amount,
         paymentMethod: values.paymentMethod,
@@ -336,6 +346,8 @@ function SupplierPaymentForm({
   onCancel: () => void;
 }) {
   const mutation = useRecordSupplierPayment();
+  const { requestApproval, approvalDialog } = useFinancialApproval();
+  const paymentKey = useRef<string | null>(null);
   const [serverError, setServerError] = useState("");
 
   const form = useForm<SupplierFormValues>({
@@ -352,15 +364,18 @@ function SupplierPaymentForm({
 
   const amount = form.watch("amount");
 
-  async function onSubmit(values: SupplierFormValues) {
+  async function onSubmit(values: SupplierFormValues, approvalToken?: string) {
     setServerError("");
     try {
       await mutation.mutateAsync({
+        idempotencyKey: paymentKey.current ??= newPaymentKey(),
         purchaseId: target.purchaseId,
         amount: values.amount,
         method: values.method,
         notes: values.notes || null,
         paymentDate: values.paymentDate,
+        ...(values.externalReference && { externalReference: values.externalReference }),
+        ...(approvalToken && { approvalToken }),
       });
       toast.add({
         type: "success",
@@ -368,6 +383,7 @@ function SupplierPaymentForm({
       });
       onDone();
     } catch (error) {
+      if (requestApproval(error, "supplier payment", (token) => { void onSubmit(values, token); })) return;
       setServerError(
         (error as { response?: { data?: { message?: string } } })?.response
           ?.data?.message ??
@@ -378,8 +394,9 @@ function SupplierPaymentForm({
     }
   }
 
-  return (
-    <form className="space-y-4" onSubmit={form.handleSubmit(onSubmit)}>
+  return (<>
+    {approvalDialog}
+    <form className="space-y-4" onSubmit={form.handleSubmit((values) => onSubmit(values))}>
       <OutstandingSummary
         outstanding={target.outstandingAmount}
         amount={amount}
@@ -477,6 +494,11 @@ function SupplierPaymentForm({
         )}
       />
 
+      <div className="space-y-2">
+        <Label htmlFor="supplier-payment-reference">Payment reference</Label>
+        <Input id="supplier-payment-reference" maxLength={120} {...form.register("externalReference")} />
+      </div>
+
       <ServerErrorText error={serverError} />
 
       <DialogFooter>
@@ -494,7 +516,7 @@ function SupplierPaymentForm({
           label="Record payment"
         />
       </DialogFooter>
-    </form>
+    </form></>
   );
 }
 

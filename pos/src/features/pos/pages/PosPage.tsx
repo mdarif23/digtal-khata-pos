@@ -51,6 +51,7 @@ import {
 import { LocationBadge } from "@/components/common/LocationBadge";
 import { RegisterDialog } from "@/features/cashRegisters/components/RegisterDialog";
 import { ManagerApprovalDialog } from "@/features/cashRegisters/components/ManagerApprovalDialog";
+import { useFinancialApproval } from "@/features/finance/components/useFinancialApproval";
 import { usePermissions } from "@/hooks/usePermissions";
 import { SyncStatusIndicator } from "@/features/pos/components/pos/SyncStatus.js";
 import { NotificationBell } from "@/features/pos/components/pos/NotificationBell.js";
@@ -71,6 +72,8 @@ import { BanglaQrPaymentCode } from "../components/pos/BanglaQrPaymentCode.js";
 
 type ClearanceHandoff = { businessId: number; locationId: number; variantId: number; quantity: number; unitPrice: number };
 
+type DiscountApproval = { token: string; reason: string };
+
 function Pos() {
   const { t } = useTranslation();
   const { hasPermission } = usePermissions();
@@ -79,6 +82,13 @@ function Pos() {
     reason: string;
     data: CartSchemaType;
     verifiedCheckout: boolean;
+    discountApproval: DiscountApproval | undefined;
+  } | null>(null);
+  const [discountReview, setDiscountReview] = useState<{
+    reviewKey: string;
+    data: CartSchemaType;
+    verifiedCheckout: boolean;
+    pricingApprovalToken: string | undefined;
   } | null>(null);
   const [params, setParams] = useSearchParams();
   const cardCheckoutId = params.get("cardCheckout");
@@ -320,7 +330,15 @@ function Pos() {
     return () => window.removeEventListener("pageshow", recoverAfterBack);
   }, [setParams]);
 
-  async function onSubmit(data: CartSchemaType, verifiedCheckout = false, pricingApprovalToken?: string) {
+  const creditApproval = useFinancialApproval();
+
+  async function onSubmit(
+    data: CartSchemaType,
+    verifiedCheckout = false,
+    pricingApprovalToken?: string,
+    discountApproval?: DiscountApproval,
+    creditApprovalToken?: string,
+  ) {
     if (cardCheckoutId || cardInProgress || new URLSearchParams(window.location.search).has("cardCheckout")) return;
     const offline = !navigator.onLine || !useOfflineStore.getState().online || totals.cachedDeliveryFee;
     if (offline && useCartStore.getState().cart.some((item) => item.priceOverride?.clearance)) {
@@ -347,7 +365,7 @@ function Pos() {
         return;
       }
       if (protection.approvalRequired) {
-        setMarginApproval({ reviewKey: protection.reviewKey, reason, data, verifiedCheckout });
+        setMarginApproval({ reviewKey: protection.reviewKey, reason, data, verifiedCheckout, discountApproval });
         return;
       }
     }
@@ -372,6 +390,9 @@ function Pos() {
       // Phase 6: mandatory approval reason when a line lands below its floor.
       belowMinimumReason: reason || undefined,
       pricingApprovalToken,
+      discountApprovalToken: discountApproval?.token,
+      creditApprovalToken,
+      discountApprovalReason: discountApproval?.reason,
       reviewedTotal: !offline && totals.quoteCurrent ? totals.finalTotal : undefined,
       items: cart.map((item) => ({
         variantId: item.variants[0]?.id ?? 0,
@@ -406,6 +427,14 @@ function Pos() {
     }
 
     const payload: CreateSalePayload = result.data;
+    const requestDiscountApproval = (error: unknown) => {
+      if (!isAxiosError<{ code?: string; details?: { reviewKey?: string } }>(error)) return false;
+      const response = error.response?.data;
+      if (response?.code !== "DISCOUNT_APPROVAL_REQUIRED" || !response.details?.reviewKey) return false;
+      if (!hasPermission("pricing.below_minimum_override")) return false;
+      setDiscountReview({ reviewKey: response.details.reviewKey, data, verifiedCheckout, pricingApprovalToken });
+      return true;
+    };
     if (verifiedCheckout) {
       setCardInProgress(true);
       setIsPaymentDialogOpen(false);
@@ -424,7 +453,9 @@ function Pos() {
         showCardResult(checkout);
         if (checkout.status !== "completed") setParams(location.searchParams, { replace: true });
       } catch (error) {
-        if (isAxiosError<{ message?: string }>(error) && [400, 403, 409].includes(error.response?.status ?? 0)) {
+        if (requestDiscountApproval(error)) {
+          clearCardCheckout();
+        } else if (isAxiosError<{ message?: string }>(error) && [400, 403, 409].includes(error.response?.status ?? 0)) {
           clearCardCheckout();
           totals.retryQuote?.();
           toast.add({ type: "error", title: error.response?.data.message ?? "Unable to start verified checkout." });
@@ -563,6 +594,10 @@ function Pos() {
         ).catch(() => undefined);
       }
     } catch (error) {
+      if (requestDiscountApproval(error)) return;
+      if (creditApproval.requestApproval(error, "customer credit exception", (token) => {
+        void onSubmit(data, false, pricingApprovalToken, discountApproval, token);
+      })) return;
       // Connection dropped mid-checkout: cash/due sales fall back to the
       // outbox instead of losing the cart; everything else keeps the cart
       // (electronic payments genuinely need connectivity).
@@ -733,6 +768,7 @@ function Pos() {
 
       {/* Multi-terminal: ask once whether this PC is a registered terminal. */}
       <TerminalBindingDialog />
+      {creditApproval.approvalDialog}
 
       {/* Post-sale confirmation and receipt printing */}
       {marginApproval && (
@@ -749,7 +785,19 @@ function Pos() {
               toast.add({ type: "error", title: t("pos:reviewNewApproval", { defaultValue: "The cart changed. Review it and request approval again." }) });
               return;
             }
-            void onSubmit(marginApproval.data, marginApproval.verifiedCheckout, token);
+            void onSubmit(marginApproval.data, marginApproval.verifiedCheckout, token, marginApproval.discountApproval);
+          }}
+        />
+      )}
+      {discountReview && (
+        <ManagerApprovalDialog
+          open
+          onOpenChange={(open) => { if (!open) setDiscountReview(null); }}
+          opType="pricing.discount_limit"
+          opLabel={t("pos:approveDiscountLimit", { defaultValue: "discount above the allowed limit" })}
+          reviewKey={discountReview.reviewKey}
+          onApproved={(token, reason) => {
+            void onSubmit(discountReview.data, discountReview.verifiedCheckout, discountReview.pricingApprovalToken, { token, reason });
           }}
         />
       )}

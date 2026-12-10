@@ -66,6 +66,8 @@ import { applySalePriceLists, normalizeSaleItemsToBase, type BaseSaleItem } from
 import type { SaleRefundRequest } from "./schemas/sales.schema.js";
 import { customers } from "../../db/schema/customers.js";
 import { getCustomerOutstandingInTx } from "../customers/customers.service.js";
+import { financialLossPolicy, requireFinancialApproval } from "../finance/financialLossPolicy.js";
+import { assertNoActiveWriteOff } from "../finance/receivableWriteOffs.service.js";
 import { recordAuditInTx, recordAudit } from "../../services/audit.js";
 import { recordOrderEventInTx } from "../commerce/orderTimeline.service.js";
 import { isFulfillmentOrder } from "../commerce/orderFulfillmentScope.js";
@@ -120,6 +122,10 @@ import { notifyStockLevel } from "../../services/notifications.js";
 import { sendSaleReceiptAfterSale } from "../../services/comms.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
 import { sha256OfJson } from "../../utils/canonicalJson.js";
+import { assertLocationInScope } from "../../middleware/location.js";
+import { auditDiscountDenial, enforceDiscountPolicy, refundPolicyRequiresApproval } from "./salesPolicies.js";
+import { getRefundPayoutStatus, planOriginalTenderRefund, recordRefundAllocations, type RefundLeg } from "./refundAllocations.service.js";
+import { saleRefundAllocations } from "../../db/schema/saleRefundAllocations.js";
 import {
   customerValidation,
   validatePayments,
@@ -707,8 +713,9 @@ async function assertCustomerCreditWithinLimit(
   businessId: number,
   customerId: number | null,
   dueAmount: number,
-): Promise<void> {
-  if (customerId === null || dueAmount <= 0) return;
+  event?: { locationId: number; actorId: number | null; requestHash: string; token: string | undefined },
+) {
+  if (customerId === null || dueAmount <= 0) return null;
   const [customer] = await tx
     .select({ creditLimit: customers.creditLimit, name: customers.name })
     .from(customers)
@@ -716,19 +723,31 @@ async function assertCustomerCreditWithinLimit(
       and(eq(customers.id, customerId), eq(customers.businessId, businessId)),
     )
     .for("update");
-  if (!customer) return; // customerValidation already rejected foreign ids
-  if (customer.creditLimit == null) return;
-  const limit = Number(customer.creditLimit);
+  if (!customer) return null;
+  const policy = await financialLossPolicy(businessId, tx);
+  if (customer.creditLimit == null && !policy?.creditOverdueDays) return null;
+  const limit = customer.creditLimit;
   const outstanding = await getCustomerOutstandingInTx(
     tx,
     businessId,
     customerId,
   );
-  if (outstanding + dueAmount > limit + 0.005) {
+  const [overdue] = !policy?.creditOverdueDays ? [] : await tx.select({ id: sales.id }).from(sales).where(and(
+    eq(sales.businessId, businessId), eq(sales.customerId, customerId), eq(sales.status, "completed"),
+    sql`${sales.dueAmount} > 0 AND ${sales.saleDate} < (now() AT TIME ZONE 'UTC') - ${policy.creditOverdueDays} * interval '1 day'`,
+  )).limit(1);
+  const exceedsLimit = limit !== null && outstanding + dueAmount > limit + 0.005;
+  if ((exceedsLimit || overdue) && event && policy?.creditOverrideEnabled) {
+    return requireFinancialApproval(tx, { businessId, actorId: event.actorId, locationId: event.locationId },
+      "sale.credit_override", { customerId, limit, outstanding, dueAmount, overdue: Boolean(overdue), requestHash: event.requestHash }, event.token);
+  }
+  if (exceedsLimit && limit !== null) {
     throw new ConflictError(
       `Credit limit exceeded for ${customer.name}: limit ৳${limit.toFixed(2)}, already outstanding ৳${outstanding.toFixed(2)}, this sale would add ৳${roundMoney(dueAmount).toFixed(2)}. Collect a due or raise the limit.`,
     );
   }
+  if (overdue) throw new ConflictError("The customer has an overdue balance. Collect the overdue balance before extending more credit.", "CUSTOMER_BALANCE_OVERDUE");
+  return null;
 }
 
 export type DeliveryFeeSettlement = { kind: "none" | "cash_refund" | "cash_collection"; amount: number };
@@ -837,6 +856,7 @@ export async function reviewOfflineDeliveryFeeInTx(
     throw new ConflictError("The sale needs a customer before an adjustment can create a balance due.");
   }
   await assertCustomerCreditWithinLimit(tx, businessId, sale.customerId, dueAmount - before.dueAmount);
+  await assertNoActiveWriteOff(tx, businessId, saleId);
   let paymentId: number | undefined;
   if (payment.kind !== "none") {
     if (await getRequireOpenDrawer(businessId)) await assertOpenDrawerForCashInTx(tx, businessId, actorUserId, locationId, terminalId);
@@ -875,12 +895,13 @@ export interface WarrantyReceiptSummary {
   validUntil: Date;
 }
 
-export async function getSaleReceipt(businessId: number, saleId: number) {
+export async function getSaleReceipt(businessId: number, saleId: number, allowedLocationIds?: number[] | null) {
   const [sale] = await db
     .select({
       id: sales.id,
       invoiceNumber: sales.invoiceNumber,
       counterDelivery: sales.counterDelivery,
+      locationId: sales.locationId,
       deliveryFee: sales.deliveryFee,
       saleDate: sales.saleDate,
       createdAt: sales.createdAt,
@@ -906,6 +927,8 @@ export async function getSaleReceipt(businessId: number, saleId: number) {
   if (!sale) {
     throw new NotFoundError(`Sale #${saleId} not found`);
   }
+
+  assertLocationInScope(sale.locationId, allowedLocationIds);
 
   const items = await db
     .select({
@@ -1141,7 +1164,9 @@ async function findSaleByIdempotencyKey(
   tx: DbTransaction,
   businessId: number,
   idempotencyKey: string,
-  expectedPayloadHash?: string | null,
+  expectedPayloadHash: string | null,
+  locationId: number,
+  exchangeOfSaleId: number | null = null,
 ) {
   const [sale] = await tx
     .select({
@@ -1154,6 +1179,8 @@ async function findSaleByIdempotencyKey(
       dueAmount: sales.dueAmount,
       paymentStatus: sales.paymentStatus,
       idempotencyPayloadHash: sales.idempotencyPayloadHash,
+      locationId: sales.locationId,
+      exchangeOfSaleId: sales.exchangeOfSaleId,
     })
     .from(sales)
     .where(
@@ -1164,6 +1191,9 @@ async function findSaleByIdempotencyKey(
     )
     .limit(1);
   if (!sale) return null;
+  if (sale.locationId !== locationId || sale.exchangeOfSaleId !== exchangeOfSaleId) {
+    throw new ConflictError("This idempotency key was already used for a different operation.");
+  }
   // Payload binding: a key reused with DIFFERENT sale data is a client bug
   // (or tampering) — never silently hand back the first sale. Legacy rows
   // (hash NULL) keep the old replay behavior.
@@ -1391,6 +1421,8 @@ async function authorizeMarginException(
       token: data.pricingApprovalToken,
       opType: "pricing.below_minimum",
       payload: { reviewKey: assessment.reviewKey, reason, locationId: assessment.locationId },
+      actorUserId: cashierUserId,
+      locationId: assessment.locationId,
     });
     return { reason, userId: approval.approverUserId };
   }
@@ -1459,7 +1491,7 @@ export async function createSale(
   // The approval token is excluded: a retry after a timeout may legitimately
   // carry a freshly minted token — that must still resolve to the SAME sale,
   // not a duplicate.
-  const { approvalToken: _approvalToken, ...idempotencyPayload } = data;
+  const { approvalToken: _approvalToken, discountApprovalToken: _discountToken, creditApprovalToken, ...idempotencyPayload } = data;
   void _approvalToken;
   const payloadHash = idempotencyKey ? sha256OfJson(idempotencyPayload) : null;
   const batchShortfalls: { variantId: number; qty: number }[] = [];
@@ -1476,6 +1508,7 @@ export async function createSale(
         businessId,
         idempotencyKey,
         payloadHash,
+        locationId,
       );
       if (replay) {
         if (options.checkCardTotal) throw new ConflictError("This checkout already produced a sale.");
@@ -1675,6 +1708,8 @@ export async function createSale(
         const approval = await consumeApprovalInTx(tx, businessId, {
           token: data.approvalToken,
           opType: "sale.expired_batch",
+          actorUserId: cashierUserId,
+          locationId,
         });
         allowExpiredBatch = true;
         expiredBatchApprovedBy = approval.approverUserId;
@@ -1800,6 +1835,11 @@ export async function createSale(
       Math.max(0, roundMoney(totals.finalTotal - chargesTotal) - couponDiscount) +
         chargesTotal + deliveryFee,
     );
+    await enforceDiscountPolicy(tx, {
+      businessId, locationId, actorUserId: cashierUserId, customerId, items: trustedItems,
+      cartDiscount: totals.cartDiscountAmount, finalTotal: finalTotalWithCoupon, operation: "sale",
+      token: data.discountApprovalToken, reason: data.discountApprovalReason,
+    });
     if (options.hostedCard && options.hostedCard.amount !== finalTotalWithCoupon) {
       throw new ConflictError("The cart total changed after the card payment.", "POS_CARD_TOTAL_CHANGED");
     }
@@ -1864,7 +1904,9 @@ export async function createSale(
     // Runs BEFORE the invoice number is drawn and before any insert, inside
     // the same transaction (customer row locked → concurrent purchases
     // serialize on it).
-    await assertCustomerCreditWithinLimit(tx, businessId, customerId, dueAmount);
+    const creditApproval = await assertCustomerCreditWithinLimit(tx, businessId, customerId, dueAmount, {
+      locationId, actorId: cashierUserId, requestHash: payloadHash ?? sha256OfJson(idempotencyPayload), token: creditApprovalToken,
+    });
 
     // 7. Per-business invoice number from the business's own
     // document_sequences counter inside this transaction (rollback-safe).
@@ -1936,6 +1978,7 @@ export async function createSale(
         businessId,
         idempotencyKey,
         payloadHash,
+        locationId,
       );
       if (!replay) {
         throw new ConflictError("Sale insert returned no row.");
@@ -1944,6 +1987,9 @@ export async function createSale(
     }
 
     const saleId = newSale.id;
+    if (creditApproval) await recordAuditInTx(tx, { businessId, actorUserId: cashierUserId, locationId,
+      action: "sale.credit_exception_approved", entityType: "sale", entityId: saleId,
+      approvalId: creditApproval.id, metadata: { customerId, dueAmount } });
     if (delivery) await recordOrderEventInTx(tx, {
       businessId, saleId, actorUserId: cashierUserId, eventType: "counter_delivery_created",
       newStatus: "confirmed", note: "Delivery recorded at counter checkout",
@@ -2386,7 +2432,7 @@ export async function createSale(
     if (manualAdjustmentsByLine.size > 0 || assessment.violations.length > 0) {
       await recordAuditInTx(tx, {
         businessId, actorUserId: cashierUserId, action: "pricing.price_override",
-        entityType: "sale", entityId: saleId,
+        entityType: "sale", entityId: saleId, locationId,
         metadata: {
           overrides: [...manualAdjustmentsByLine.entries()].map(([idx, entries]) => ({
             variantId: trustedItems[idx]!.variantId, entries,
@@ -2585,9 +2631,14 @@ export async function createSale(
       action: "sale.create",
       entityType: "sale",
       entityId: saleId,
+      locationId,
       metadata: {
         invoiceNumber: newSale.invoiceNumber,
         finalTotal: Number(newSale.finalTotal),
+        manualItemDiscount: totals.itemDiscount,
+        manualCartDiscount: totals.cartDiscountAmount,
+        manualPriceOverrides: data.items.filter((item) => item.priceOverride != null).length,
+        couponDiscount,
         dueAmount: Number(newSale.dueAmount),
         paymentStatus: newSale.paymentStatus,
         itemCount: items.length,
@@ -2736,7 +2787,7 @@ export async function createSale(
       dueAmount,
       ...(batchShortfalls.length > 0 ? { batchShortfalls } : {}),
     };
-  });
+  }).catch(auditDiscountDenial);
 
   const receipt = await getSaleReceipt(businessId, result.sale.id);
   if ("replayed" in result) return { ...result, receipt };
@@ -2769,14 +2820,147 @@ type SteadfastReturnContext = {
 };
 type ReceivedSteadfastReturn = SteadfastReturnContext & { payloadHash: string; consignmentId: string };
 
+type RefundRequestIdentity = { requestKey: string; payloadHash: string };
+
+function refundRequestIdentity(options: SaleRefundRequest, saleItemId?: number): RefundRequestIdentity | undefined {
+  const { idempotencyKey, approvalToken: _approval, ...payload } = options;
+  return idempotencyKey ? { requestKey: idempotencyKey, payloadHash: sha256OfJson({ saleItemId, payload }) } : undefined;
+}
+
+async function findRefundReplay(tx: DbTransaction, businessId: number, saleId: number, request?: RefundRequestIdentity) {
+  if (!request) return null;
+  const [prior] = await tx.select().from(saleRefunds).where(and(
+    eq(saleRefunds.businessId, businessId), eq(saleRefunds.saleId, saleId),
+    eq(saleRefunds.returnRequestKey, request.requestKey),
+  ));
+  if (!prior) return null;
+  if (prior.returnPayloadHash !== request.payloadHash) {
+    throw new ConflictError("This return request was already used with different details.");
+  }
+  const refundTotal = Number(prior.refundTotal);
+  const payoutAmount = roundMoney(refundTotal - prior.receivableReduction);
+  return {
+    message: "Return already recorded",
+    refundId: prior.id,
+    refundTotal,
+    receivableReduction: prior.receivableReduction,
+    payoutAmount,
+    replayed: true as const,
+    providerRefundId: prior.providerRefundId,
+    providerPayout: prior.refundMethod === "original_payment" && payoutAmount > 0
+      ? recordedProviderRefund(prior.providerRefundId) : null,
+  };
+}
+
+function recordedProviderRefund(providerRefundId: string | null) {
+  return {
+    paid: false,
+    providerRefundId,
+    status: "PROVIDER_REFUND_REVIEW",
+    reason: "Verify the original provider refund before sending another payout.",
+  };
+}
+
+async function authorizeRefund(
+  tx: DbTransaction, businessId: number, saleId: number, locationId: number | null,
+  actorUserId: number | null, approvalToken?: string, payload?: Record<string, unknown>, required = false,
+  refundReviewKey?: string,
+) {
+  if (!required && !await isApprovalRequired(businessId, "sale.refund", tx)) return null;
+  const approvalRequired = () => new ForbiddenError(
+    "A manager approval is required to refund this sale.", "REFUND_APPROVAL_REQUIRED",
+    refundReviewKey ? { refundReviewKey } : undefined,
+  );
+  if (!approvalToken) throw approvalRequired();
+  try {
+    const approval = await consumeApprovalInTx(tx, businessId, {
+      token: approvalToken, opType: "sale.refund", entityType: "sale", entityId: saleId, actorUserId, locationId, payload,
+    });
+    return approval.id;
+  } catch (error) {
+    if (refundReviewKey && error instanceof ForbiddenError) throw approvalRequired();
+    throw error;
+  }
+}
+
+async function requireRefundCapture(tx: DbTransaction, businessId: number, saleId: number, payoutAmount: number) {
+  const captures = await tx.select({
+    id: salePaymentIntents.id,
+    amount: salePaymentIntents.amount,
+    provider: salePaymentIntents.provider,
+    paymentMethod: salePaymentIntents.method,
+    sourcePaymentId: salePaymentIntents.capturedSalePaymentId,
+    providerTxnId: salePaymentIntents.providerTxnId,
+  }).from(salePaymentIntents).where(and(
+    eq(salePaymentIntents.businessId, businessId),
+    eq(salePaymentIntents.saleId, saleId),
+    eq(salePaymentIntents.status, "captured"),
+  )).limit(2);
+  const capture = captures[0];
+  if (captures.length !== 1 || !capture?.providerTxnId) {
+    throw new ConflictError("An automatic refund needs one verified original payment. Review the original tenders before choosing a payout.");
+  }
+  const resolved = await resolveIntentProvider(businessId, capture.provider);
+  if ("error" in resolved || !resolved.provider.supportsRefund || !resolved.provider.refundPayment) {
+    throw new ConflictError("The original provider cannot accept this refund. Choose another refund method.");
+  }
+  const [[previous], [legacy]] = await Promise.all([
+    tx.select({ payout: sql<string>`COALESCE(SUM(${saleRefundAllocations.amount}), 0)` }).from(saleRefundAllocations)
+      .where(and(eq(saleRefundAllocations.businessId, businessId), eq(saleRefundAllocations.paymentIntentId, capture.id))),
+    tx.select({
+      payout: sql<string>`COALESCE(SUM(${saleRefunds.refundTotal} - ${saleRefunds.receivableReduction}), 0)`,
+    }).from(saleRefunds).where(and(
+    eq(saleRefunds.businessId, businessId), eq(saleRefunds.saleId, saleId),
+    eq(saleRefunds.refundMethod, "original_payment"),
+    sql`NOT EXISTS (SELECT 1 FROM ${saleRefundAllocations}
+      WHERE ${saleRefundAllocations.businessId} = ${businessId}
+        AND ${saleRefundAllocations.refundId} = ${saleRefunds.id})`,
+  )),
+  ]);
+  if (roundMoney(Number(previous?.payout ?? 0) + Number(legacy?.payout ?? 0) + payoutAmount) > Number(capture.amount)) {
+    throw new ConflictError("The payout exceeds the remaining verified payment.");
+  }
+  return { kind: "electronic", amount: payoutAmount, paymentIntentId: capture.id,
+    provider: capture.provider, paymentMethod: capture.paymentMethod, sourcePaymentId: capture.sourcePaymentId } satisfies RefundLeg;
+}
+
+async function assertCashTenderAvailable(tx: DbTransaction, businessId: number, saleId: number, cashOut: number) {
+  const [verified] = await tx.select({ id: salePaymentIntents.id }).from(salePaymentIntents).where(and(
+    eq(salePaymentIntents.businessId, businessId), eq(salePaymentIntents.saleId, saleId),
+    eq(salePaymentIntents.status, "captured"),
+  )).limit(1);
+  // Verified electronic value must not be converted to counter cash.
+  // Manual tenders retain their existing authorized settlement workflow.
+  if (!verified) return;
+  const [cash] = await tx.select({ total: sql<number>`COALESCE(SUM(${salePayments.amount}), 0)::float8` })
+    .from(salePayments).where(and(
+      eq(salePayments.businessId, businessId), eq(salePayments.saleId, saleId),
+      inArray(salePayments.paymentMethod, ["cash", DELIVERY_FEE_REFUND_METHOD]),
+    ));
+  const [prior] = await tx.select({
+    total: sql<number>`COALESCE(SUM(CASE WHEN ${saleRefundAllocations.id} IS NOT NULL THEN
+      CASE WHEN ${saleRefundAllocations.kind} = 'cash' THEN ${saleRefundAllocations.amount} ELSE 0 END
+      WHEN ${saleRefunds.refundMethod} = 'cash' THEN ${saleRefunds.refundTotal} - ${saleRefunds.receivableReduction}
+      ELSE 0 END), 0)::float8`,
+  }).from(saleRefunds).leftJoin(saleRefundAllocations, and(
+    eq(saleRefundAllocations.refundId, saleRefunds.id), eq(saleRefundAllocations.businessId, businessId),
+  )).where(and(
+    eq(saleRefunds.businessId, businessId), eq(saleRefunds.saleId, saleId),
+  ));
+  if (roundMoney((prior?.total ?? 0) + cashOut) > roundMoney(cash?.total ?? 0)) {
+    throw new ConflictError("The cash payout exceeds the original cash remaining. Review the original tenders.");
+  }
+}
+
 async function applySaleRefund(
   tx: DbTransaction,
   businessId: number,
   saleId: number,
   items: (typeof saleItems.$inferSelect)[],
   options: SaleRefundRequest,
-  steadfast?: ReceivedSteadfastReturn,
+  context: { actorUserId?: number | null; steadfast?: ReceivedSteadfastReturn; request?: RefundRequestIdentity; exchange?: boolean } = {},
 ) {
+  const { steadfast, request, exchange } = context;
   const reason = options.notes
     ? `${options.reason}: ${options.notes}`
     : options.reason;
@@ -2795,11 +2979,13 @@ async function applySaleRefund(
       paymentStatus: sales.paymentStatus,
       locationId: sales.locationId,
       customerId: sales.customerId,
+      createdAt: sales.createdAt,
     })
     .from(sales)
     .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)))
     .for("update");
   if (!sale) throw new NotFoundError("Sale not found");
+  await assertNoActiveWriteOff(tx, businessId, saleId);
   if (!steadfast) {
     const [shipment] = await tx.select({ returnStatus: saleShipments.courierReturnStatus })
       .from(saleShipments).where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.saleId, saleId),
@@ -2808,29 +2994,21 @@ async function applySaleRefund(
       throw new ConflictError("Record this courier return from Orders & Delivery after Steadfast confirms receipt.");
     }
   }
-  if (!steadfast && options.refundMethod === "store_credit" && sale.customerId === null) {
-    throw new BadRequestError(
-      "Store credit refunds require the sale to have a customer.",
-    );
-  }
 
   const allItems = await tx
-    .select({ lineTotal: saleItems.lineTotal })
+    .select({ id: saleItems.id, lineTotal: saleItems.lineTotal, quantity: saleItems.quantity })
     .from(saleItems)
-    .where(and(eq(saleItems.saleId, saleId), eq(saleItems.businessId, businessId)));
+    .where(and(eq(saleItems.saleId, saleId), eq(saleItems.businessId, businessId)))
+    .orderBy(asc(saleItems.id));
   const totalLineBase = allItems.reduce(
     (sum, row) => sum + Number(row.lineTotal),
     0,
   );
-  const delta = Number(sale.finalTotal) - totalLineBase;
+  const saleTotal = Number(sale.finalTotal);
   const effectiveByItemId = new Map<number, number>();
-  for (const item of items) {
-    const share =
-      totalLineBase > 0 ? Number(item.lineTotal) / totalLineBase : 0;
-    effectiveByItemId.set(
-      item.id,
-      Math.max(0, roundMoney(Number(item.lineTotal) + delta * share)),
-    );
+  for (const item of allItems) {
+    const value = totalLineBase > 0 ? roundMoney(saleTotal * Number(item.lineTotal) / totalLineBase) : 0;
+    effectiveByItemId.set(item.id, value);
   }
   // F1 fix (Bundle & Combo Phase 5): composite lines consumed their
   // COMPONENTS' stock rows at sale time (the parent is unstocked) — the
@@ -2845,6 +3023,7 @@ async function applySaleRefund(
     .select({
       saleItemId: saleRefundItems.saleItemId,
       returned: sql<string>`COALESCE(SUM(${saleRefundItems.quantity}), 0)`,
+      value: sql<number>`COALESCE(SUM(${saleRefundItems.refundTotal}), 0)::float8`,
     })
     .from(saleRefundItems)
     .innerJoin(saleRefunds, eq(saleRefundItems.refundId, saleRefunds.id))
@@ -2857,11 +3036,14 @@ async function applySaleRefund(
       row.saleItemId === null ? [] : [[row.saleItemId, Number(row.returned)] as const],
     ),
   );
+  const refundedByItem = new Map(priorReturnedRows.map((row) => [row.saleItemId, row.value]));
   const requestedQuantityByItemId = new Map<number, number>();
   if (options.quantities) {
     const wantedIds = new Set(items.map((i) => i.id));
     for (const entry of options.quantities) {
-      if (!wantedIds.has(entry.saleItemId)) continue;
+      if (!effectiveByItemId.has(entry.saleItemId) || (entry.quantity > 0 && !wantedIds.has(entry.saleItemId))) {
+        throw new BadRequestError("A requested item is not returnable on this sale.");
+      }
       if (requestedQuantityByItemId.has(entry.saleItemId)) {
         throw new BadRequestError(
           "Duplicate quantity entries for the same sale item are not allowed.",
@@ -2872,8 +3054,8 @@ async function applySaleRefund(
   }
   const requestedByItem = new Map<number, number>();
   for (const item of items) {
-    const remaining = item.quantity - (returnedByItem.get(item.id) ?? 0);
-    const requested = requestedQuantityByItemId.get(item.id) ?? remaining;
+    const remaining = Math.max(0, item.quantity - (returnedByItem.get(item.id) ?? 0));
+    const requested = options.quantities ? requestedQuantityByItemId.get(item.id) ?? 0 : remaining;
     // Fractional returns are legal for sold-by-weight lines (P0 fix): the
     // sale schema caps inputs at 3 decimals; here only positivity and the
     // remaining-quantity guard apply. Serial lines stay effectively whole —
@@ -2899,20 +3081,14 @@ async function applySaleRefund(
   if (requestedByItem.size === 0) {
     throw new BadRequestError("Select at least one line to return.");
   }
-
-  // Effective money is pro-rated by the returned share of each line, so a
-  // 3-of-12 partial return refunds exactly 3/12 of the line's effective
-  // value (cart-discount/VAT delta included).
-  const batchEffective = items.reduce(
-    (sum, item) =>
-      sum +
-      roundMoney(
-        (effectiveByItemId.get(item.id) ?? 0) *
-          (requestedByItem.get(item.id) ?? 0) /
-          Number(item.quantity),
-      ),
-    0,
-  );
+  const serialsByItem = new Map<number, number[]>();
+  for (const selection of options.serialIds ?? []) {
+    if (!requestedByItem.has(selection.saleItemId) || serialsByItem.has(selection.saleItemId) ||
+        new Set(selection.serialIds).size !== selection.serialIds.length) {
+      throw new BadRequestError("Serial selections must refer to a selected return line and cannot contain duplicates.");
+    }
+    serialsByItem.set(selection.saleItemId, selection.serialIds);
+  }
 
   // Never refund more than the sale is worth in total (defense in depth —
   // the per-item double-refund guard already blocks the common path).
@@ -2924,40 +3100,60 @@ async function applySaleRefund(
     .where(
       and(eq(saleRefunds.saleId, saleId), eq(saleRefunds.businessId, businessId)),
     );
-  const remainingValue = Math.max(
-    0,
-    Number(sale.finalTotal) - Number(priorRefunds?.total ?? 0),
-  );
-  const refundTotal = Math.min(roundMoney(batchEffective), remainingValue);
-  if (refundTotal <= 0 && !steadfast) {
-    throw new ConflictError("This sale has no refundable value left.");
+  let remainingValue = Math.max(0, roundMoney(saleTotal - Number(priorRefunds?.total ?? 0)));
+  const refundByItem = new Map<number, number>();
+  let refundTotal = 0;
+  for (const item of items) {
+    const requested = requestedByItem.get(item.id);
+    if (!requested) continue;
+    const returnedAfter = (returnedByItem.get(item.id) ?? 0) + requested;
+    const cumulativeValue = roundMoney((effectiveByItemId.get(item.id) ?? 0) * returnedAfter / item.quantity);
+    const amount = Math.min(remainingValue, Math.max(0, roundMoney(cumulativeValue - (refundedByItem.get(item.id) ?? 0))));
+    remainingValue = roundMoney(remainingValue - amount);
+    refundTotal = roundMoney(refundTotal + amount);
+    refundByItem.set(item.id, amount);
   }
-  const receivableReduction = steadfast ? roundMoney(Math.min(Math.max(0, Number(sale.dueAmount ?? 0)), refundTotal)) : 0;
+  // Preserve established line pricing for partial returns. The final full
+  // return clears any invoice rounding remainder on a returned priced line.
+  if (remainingValue > 0 && allItems.every(({ id, quantity }) =>
+    (returnedByItem.get(id) ?? 0) + (requestedByItem.get(id) ?? 0) + 1e-9 >= quantity)) {
+    const pricedLine = items.find(({ id }) => refundByItem.has(id) && (effectiveByItemId.get(id) ?? 0) > 0);
+    if (pricedLine) {
+      refundByItem.set(pricedLine.id, roundMoney((refundByItem.get(pricedLine.id) ?? 0) + remainingValue));
+      refundTotal = roundMoney(refundTotal + remainingValue);
+    }
+  }
+  const receivableReduction = roundMoney(Math.min(Math.max(0, Number(sale.dueAmount ?? 0)), refundTotal));
   const payoutAmount = roundMoney(refundTotal - receivableReduction);
-  if (steadfast && payoutAmount > 0 && options.refundMethod === "store_credit" && sale.customerId === null) {
+  if (payoutAmount > 0 && options.refundMethod === "store_credit" && sale.customerId === null) {
     throw new BadRequestError("Store credit refunds require the sale to have a customer.");
   }
-  if (steadfast && payoutAmount > 0 && options.refundMethod === "original_payment") {
-    const [capture] = await tx.select({
-      amount: salePaymentIntents.amount,
-      provider: salePaymentIntents.provider,
-      transaction: salePaymentIntents.providerTxnId,
-    }).from(salePaymentIntents).where(and(eq(salePaymentIntents.businessId, businessId),
-      eq(salePaymentIntents.saleId, saleId), eq(salePaymentIntents.status, "captured")))
-      .orderBy(desc(salePaymentIntents.id)).limit(1);
-    if (!capture?.transaction) throw new ConflictError("No verified electronic payment is available. Choose another refund method.");
-    const resolved = await resolveIntentProvider(businessId, capture.provider);
-    if ("error" in resolved || !resolved.provider.supportsRefund || !resolved.provider.refundPayment) {
-      throw new ConflictError("The original provider cannot accept this refund. Choose another refund method.");
-    }
-    const [prior] = await tx.select({
-      payout: sql<string>`COALESCE(SUM(${saleRefunds.refundTotal} - ${saleRefunds.receivableReduction}), 0)`,
-    }).from(saleRefunds).where(and(eq(saleRefunds.businessId, businessId), eq(saleRefunds.saleId, saleId),
-      eq(saleRefunds.refundMethod, "original_payment")));
-    if (roundMoney(Number(prior?.payout) + payoutAmount) > Number(capture.amount)) {
-      throw new ConflictError("The payout exceeds the remaining verified payment. Choose another refund method.");
-    }
+  const method = !exchange && payoutAmount > 0 ? options.refundMethod ?? "cash" : null;
+  let approvalId: number | null = null;
+  if (!exchange) {
+    const policyRequiresApproval = await refundPolicyRequiresApproval(tx, {
+      businessId, saleId, createdAt: sale.createdAt, refundTotal, payoutAmount, method, notes: options.notes,
+    });
+    const refundReviewKey = policyRequiresApproval
+      ? createHmac("sha256", env.jwtSecret).update("sales-refund-policy:").update(canonicalJson({
+        businessId, saleId, locationId: sale.locationId, method, refundTotal, payoutAmount, receivableReduction,
+        items: [...requestedByItem].sort(([a], [b]) => a - b), serials: [...serialsByItem].sort(([a], [b]) => a - b),
+        disposition: options.disposition, reason, requestKey: request?.requestKey, consignmentId: steadfast?.consignmentId,
+      })).digest("hex")
+      : undefined;
+    approvalId = await authorizeRefund(
+      tx, businessId, saleId, sale.locationId, context.actorUserId ?? null, options.approvalToken,
+      refundReviewKey ? { refundReviewKey } : undefined, policyRequiresApproval, refundReviewKey,
+    );
   }
+  if (method === "cash") await assertCashTenderAvailable(tx, businessId, saleId, payoutAmount);
+  const payoutLegs: RefundLeg[] = method === "original_tenders"
+    ? await planOriginalTenderRefund(tx, businessId, saleId, payoutAmount)
+    : method === "original_payment"
+      ? [await requireRefundCapture(tx, businessId, saleId, payoutAmount)]
+      : method ? [{ kind: method, amount: payoutAmount }] : [];
+  const storeCredit = roundMoney(payoutLegs.filter((leg) => leg.kind === "store_credit").reduce((sum, leg) => sum + leg.amount, 0));
+  if (storeCredit > 0 && sale.customerId === null) throw new BadRequestError("Store credit refunds require a customer.");
 
   const [refund] = await tx
     .insert(saleRefunds)
@@ -2970,17 +3166,25 @@ async function applySaleRefund(
       reason,
       status: options.disposition,
       refundTotal,
-      refundMethod: steadfast ? (payoutAmount > 0 ? options.refundMethod ?? "cash" : null) : options.refundMethod ?? null,
-      ...(steadfast && {
-        receivableReduction,
-        returnRequestKey: steadfast.requestKey,
-        returnPayloadHash: steadfast.payloadHash,
+      refundMethod: method,
+      receivableReduction,
+      ...(request && {
+        returnRequestKey: request.requestKey,
+        returnPayloadHash: request.payloadHash,
       }),
       // provider_refund_id is filled after commit when the provider payout
       // succeeds; NULL until then (retryable — see the callers).
     })
     .returning({ id: saleRefunds.id });
   if (!refund) throw new NotFoundError("Could not create refund record");
+  if (!exchange) {
+    await recordRefundAllocations(tx, {
+      businessId, refundId: refund.id, locationId: sale.locationId, actorUserId: context.actorUserId ?? null,
+    }, [
+      ...(receivableReduction > 0 ? [{ kind: "receivable" as const, amount: receivableReduction }] : []),
+      ...payoutLegs,
+    ]);
+  }
 
   // Store credit settlement: the refund value becomes spendable customer
   // balance, recorded transactionally in the ledger (balances reconcile by
@@ -2988,7 +3192,7 @@ async function applySaleRefund(
   // P3 Phase 1 (F4): refund-granted credit follows the business's expiry
   // policy — months from the pos_settings policy stamped on the grant row
   // (NULL policy = never expires, today's behavior).
-  if (options.refundMethod === "store_credit" && payoutAmount > 0) {
+  if (storeCredit > 0) {
     const expiryMonths = await getStoreCreditExpiryMonths(businessId);
     const expiresAt =
       expiryMonths != null
@@ -3001,7 +3205,7 @@ async function applySaleRefund(
     await grantStoreCreditInTx(tx, {
       businessId,
       customerId: sale.customerId!,
-      amount: payoutAmount,
+      amount: storeCredit,
       sourceType: "refund",
       sourceId: refund.id,
       note: `Refund credit (sale #${saleId})`,
@@ -3047,6 +3251,8 @@ async function applySaleRefund(
   // restocked units re-enter at their original blended cost_at_sale.
   let restockedCost = 0;
   for (const item of items) {
+    const returnedQuantity = requestedByItem.get(item.id);
+    if (!returnedQuantity) continue;
     const [variant] = await tx
       .select({
         productId: productVariants.productId,
@@ -3065,11 +3271,7 @@ async function applySaleRefund(
       throw new NotFoundError(`Variant ${item.variantId} not found`);
     }
 
-    const effective = effectiveByItemId.get(item.id) ?? 0;
-    const returnedQuantity = requestedByItem.get(item.id) ?? item.quantity;
-    const effectiveShare = roundMoney(
-      (effective * returnedQuantity) / Number(item.quantity),
-    );
+    const effectiveShare = refundByItem.get(item.id) ?? 0;
     await tx.insert(saleRefundItems).values({
       businessId,
       refundId: refund.id,
@@ -3098,27 +3300,11 @@ async function applySaleRefund(
             eq(serialNumbers.businessId, businessId),
           ),
         );
-    } else if (!partialReturn) {
-      // Full-line return: every serial of the line flips (legacy behavior).
-      await tx
-        .update(serialNumbers)
-        .set({ status: serialStatus })
-        .where(
-          and(
-            eq(serialNumbers.saleItemId, item.id),
-            eq(serialNumbers.businessId, businessId),
-          ),
-        );
     } else {
-      // PARTIAL serial return: the operator must say WHICH serials came
-      // back — a package quantity can never bypass serial tracking.
-      const selection = options.serialIds?.find(
-        (entry) => entry.saleItemId === item.id,
-      );
-      const wanted = selection?.serialIds ?? [];
-      if (wanted.length !== returnedQuantity) {
+      const wanted = serialsByItem.get(item.id);
+      if ((partialReturn || wanted !== undefined) && wanted?.length !== returnedQuantity) {
         throw new BadRequestError(
-          `Select exactly ${returnedQuantity} serial number(s) for the partial return of sale item ${item.id}.`,
+          `Select exactly ${returnedQuantity} serial number(s) for the return of sale item ${item.id}.`,
         );
       }
       const updated = await tx
@@ -3126,15 +3312,16 @@ async function applySaleRefund(
         .set({ status: serialStatus })
         .where(
           and(
-            inArray(serialNumbers.id, wanted),
+            wanted ? inArray(serialNumbers.id, wanted) : undefined,
             eq(serialNumbers.saleItemId, item.id),
             eq(serialNumbers.businessId, businessId),
+            eq(serialNumbers.status, "sold"),
           ),
         )
         .returning({ id: serialNumbers.id });
-      if (updated.length !== wanted.length) {
+      if (updated.length !== returnedQuantity) {
         throw new BadRequestError(
-          `One or more selected serials do not belong to sale item ${item.id}.`,
+          `One or more serials were already returned or do not belong to sale item ${item.id}.`,
         );
       }
     }
@@ -3468,19 +3655,13 @@ async function applySaleRefund(
     }
   }
 
-  // A refund returns value to the customer: on credit (unpaid/partial) sales
-  // this reduces what the customer still owes. The customer due summary reads
-  // this maintained due_amount, so refunds now net off receivables. (For
-  // fully paid sales the refund cash-out record arrives with the dedicated
-  // refund-payments table; the refund header already records the amount.)
-  if (sale.paymentStatus !== "paid") {
-    const paid = Number(sale.finalTotal) - Number(sale.dueAmount);
-    const newDue = Math.max(0, Number(sale.dueAmount) - refundTotal);
+  if (receivableReduction > 0) {
+    const newDue = roundMoney(Number(sale.dueAmount) - receivableReduction);
     await tx
       .update(sales)
       .set({
         dueAmount: newDue,
-        paymentStatus: getPaymentStatus(paid, newDue),
+        paymentStatus: newDue === 0 ? "paid" : sale.paymentStatus,
       })
       .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)));
   }
@@ -3521,7 +3702,7 @@ async function applySaleRefund(
     allSaleItems.length > 0 &&
     allSaleItems.every(
       (saleItem) =>
-        (returnedByItemAll.get(saleItem.id) ?? 0) >=
+        (returnedByItemAll.get(saleItem.id) ?? 0) + 1e-9 >=
         (quantitiesByItem.get(saleItem.id) ?? 0),
     )
   ) {
@@ -3555,7 +3736,7 @@ async function applySaleRefund(
         allSaleItems.length > 0 &&
         allSaleItems.every(
           (saleItem) =>
-            (returnedByItemAll.get(saleItem.id) ?? 0) >=
+            (returnedByItemAll.get(saleItem.id) ?? 0) + 1e-9 >=
             (quantitiesByItem.get(saleItem.id) ?? 0),
         );
       const nextReturnState = fullyReturned
@@ -3583,8 +3764,12 @@ async function applySaleRefund(
   return {
     refundId: refund.id,
     refundTotal,
+    recordedRefundTotal: roundMoney(Number(priorRefunds?.total ?? 0) + refundTotal),
     receivableReduction,
     payoutAmount,
+    method,
+    payoutLegs,
+    approvalId,
     restockedCost,
     locationId: sale.locationId,
   };
@@ -3595,6 +3780,8 @@ export async function createSingleRefund(
   id: number,
   options: SaleRefundRequest,
   actorUserId: number | null = null,
+  allowedLocationIds?: number[] | null,
+  terminalId: number | null = null,
 ) {
   const result = await db.transaction(async (tx) => {
     const [saleItem] = await tx
@@ -3607,47 +3794,37 @@ export async function createSingleRefund(
     if (!saleItem) throw new NotFoundError("Sale item not found");
 
     const [sale] = await tx
-      .select({ id: sales.id, status: sales.status })
+      .select({ id: sales.id, status: sales.status, locationId: sales.locationId })
       .from(sales)
       .where(
         and(eq(sales.id, saleItem.saleId), eq(sales.businessId, businessId)),
       )
       .for("update");
     if (!sale) throw new NotFoundError("Sale not found");
+    assertLocationInScope(sale.locationId, allowedLocationIds);
+    const request = refundRequestIdentity(options, id);
+    const replay = await findRefundReplay(tx, businessId, sale.id, request);
+    if (replay) return { ...replay, saleItemSaleId: sale.id };
     if (sale.status !== "completed") {
       throw new ConflictError("Only completed sales can be returned");
     }
-    // Phase 1: manager approval when the business requires it for refunds —
-    // consumed inside this transaction so a rollback un-burns the token.
-    if (await isApprovalRequired(businessId, "sale.refund")) {
-      if (!options.approvalToken) {
-        throw new ForbiddenError(
-          "A manager approval is required to refund this sale.",
-        );
-      }
-      await consumeApprovalInTx(tx, businessId, {
-        token: options.approvalToken,
-        opType: "sale.refund",
-        entityType: "sale",
-        entityId: saleItem.saleId,
-      });
-    }
     // Fully-returned lines are rejected inside applySaleRefund's returned
     // ledger (partial returns may still refund the remainder).
-    const { refundId, refundTotal, restockedCost, locationId: refundLocationId } =
-      await applySaleRefund(tx, businessId, saleItem.saleId, [saleItem], options);
-    // Counter payout: a cash refund (or an un-specified one — the schema
-    // defaults it to cash) physically leaves the drawer, so the actor's
-    // open session must absorb it transactionally. original_payment and
-    // store_credit never touch drawer cash.
-    if (options.refundMethod === undefined || options.refundMethod === "cash") {
+    const { refundId, refundTotal, recordedRefundTotal, restockedCost, locationId: refundLocationId, payoutAmount, receivableReduction, method, payoutLegs, approvalId } =
+      await applySaleRefund(tx, businessId, saleItem.saleId, [saleItem], options, { actorUserId, ...(request && { request }) });
+    const cashOut = roundMoney(payoutLegs.filter((leg) => leg.kind === "cash").reduce((sum, leg) => sum + leg.amount, 0));
+    if (cashOut > 0) {
+      if (actorUserId !== null && refundLocationId !== null && await getRequireOpenDrawer(businessId)) {
+        await assertOpenDrawerForCashInTx(tx, businessId, actorUserId, refundLocationId, terminalId);
+      }
       await recordCashRefundInTx(
         tx,
         businessId,
         actorUserId,
         refundLocationId,
-        refundTotal,
+        cashOut,
         refundId,
+        terminalId,
       );
     }
     // Finance & Growth: post the refund to the ledger (no-op before
@@ -3657,11 +3834,10 @@ export async function createSingleRefund(
       saleId: saleItem.saleId,
       refundId,
       refundTotal,
-      cashOut:
-        options.refundMethod === undefined || options.refundMethod === "cash"
-          ? refundTotal
-          : 0,
-      nonCashMethod: options.refundMethod ?? null,
+      cashOut,
+      receivableReduction,
+      nonCashMethod: method,
+      payoutLegs,
       restockedCost,
       locationId: refundLocationId,
       actorUserId,
@@ -3670,38 +3846,35 @@ export async function createSingleRefund(
       businessId,
       actorUserId,
       action: "sale.refund_item",
+      approvalId,
       entityType: "sale",
       entityId: saleItem.saleId,
+      locationId: refundLocationId,
       metadata: {
         refundId,
         refundTotal,
         saleItemId: saleItem.id,
         reason: options.reason,
         disposition: options.disposition,
-        refundMethod: options.refundMethod ?? "cash",
+        refundMethod: method,
+        receivableReduction,
+        payoutAmount,
       },
     });
-    await pushRefundStatusAfterCommit(businessId, saleItem.saleId);
     return {
       message: "Refund created successfully",
       refundId,
       refundTotal,
+      recordedRefundTotal,
+      payoutAmount,
+      receivableReduction,
       saleItemSaleId: saleItem.saleId,
     };
   });
 
-  // Provider payout fires after the ledger commits (ledger-first; retryable).
-  let providerPayout: Awaited<
-    ReturnType<typeof settleProviderRefundAfterCommit>
-  > | null = null;
-  if (options.refundMethod === "original_payment") {
-    providerPayout = await settleProviderRefundAfterCommit(
-      businessId,
-      result.saleItemSaleId,
-      result.refundId,
-      result.refundTotal,
-    );
-  }
+  if ("replayed" in result) return { ...result, providerPayout: await getRefundPayoutStatus(businessId, result.refundId) ?? result.providerPayout };
+  const providerPayout = await getRefundPayoutStatus(businessId, result.refundId, true);
+  await pushRefundStatusAfterCommit(businessId, result.saleItemSaleId, result.recordedRefundTotal);
   return { ...result, providerPayout };
 }
 
@@ -3711,6 +3884,8 @@ export async function createMultipleRefunds(
   options: SaleRefundRequest,
   actorUserId: number | null = null,
   steadfast?: SteadfastReturnContext,
+  allowedLocationIds?: number[] | null,
+  terminalId: number | null = null,
 ) {
   const result = await db.transaction(async (tx) => {
     const [sale] = await tx
@@ -3722,23 +3897,17 @@ export async function createMultipleRefunds(
       .where(and(eq(sales.id, id), eq(sales.businessId, businessId)))
       .for("update");
     if (!sale) throw new NotFoundError("Sale not found");
+    assertLocationInScope(sale.locationId, allowedLocationIds);
+    let request = refundRequestIdentity(options);
     let receivedReturn: ReceivedSteadfastReturn | undefined;
     if (steadfast) {
       if (!isFulfillmentOrder(sale)) throw new NotFoundError("Delivery order not found.");
       if (sale.locationId !== steadfast.locationId) throw new ForbiddenError("Switch to the order's location to record the return.");
       const { approvalToken: _approval, ...returnPayload } = options;
       const payloadHash = sha256OfJson(returnPayload);
-      const [prior] = await tx.select().from(saleRefunds).where(and(eq(saleRefunds.businessId, businessId),
-        eq(saleRefunds.saleId, id), eq(saleRefunds.returnRequestKey, steadfast.requestKey)));
-      if (prior) {
-        if (prior.returnPayloadHash !== payloadHash) throw new ConflictError("This return request was already used with different details.");
-        const refundTotal = Number(prior.refundTotal);
-        return {
-          message: "Return already recorded", refundId: prior.id, refundTotal,
-          receivableReduction: prior.receivableReduction, payoutAmount: roundMoney(refundTotal - prior.receivableReduction),
-          replayed: true as const, providerRefundId: prior.providerRefundId,
-        };
-      }
+      request = { requestKey: steadfast.requestKey, payloadHash };
+      const replay = await findRefundReplay(tx, businessId, id, request);
+      if (replay) return replay;
       const [shipment] = await tx.select({
         provider: saleShipments.courierProvider, booking: saleShipments.courierBookingState,
         consignmentId: saleShipments.courierConsignmentId, returnStatus: saleShipments.courierReturnStatus,
@@ -3748,25 +3917,12 @@ export async function createMultipleRefunds(
         throw new ConflictError("Wait for Steadfast to confirm the parcel was returned before recording the inspection.");
       }
       receivedReturn = { ...steadfast, payloadHash, consignmentId: shipment.consignmentId };
+    } else {
+      const replay = await findRefundReplay(tx, businessId, id, request);
+      if (replay) return replay;
     }
     if (sale.status !== "completed") {
       throw new ConflictError("Only completed sales can be returned");
-    }
-
-    // Phase 1: manager approval when the business requires it for refunds —
-    // consumed inside this transaction so a rollback un-burns the token.
-    if (await isApprovalRequired(businessId, "sale.refund")) {
-      if (!options.approvalToken) {
-        throw new ForbiddenError(
-          "A manager approval is required to refund this sale.",
-        );
-      }
-      await consumeApprovalInTx(tx, businessId, {
-        token: options.approvalToken,
-        opType: "sale.refund",
-        entityType: "sale",
-        entityId: id,
-      });
     }
 
     const items = await tx
@@ -3819,14 +3975,18 @@ export async function createMultipleRefunds(
       if (refundableItems.length !== ids.size) throw new ConflictError("One or more inspected items are no longer returnable.");
     }
 
-    const { refundId, refundTotal, restockedCost, locationId: refundLocationId, payoutAmount, receivableReduction } =
-      await applySaleRefund(tx, businessId, id, refundableItems, options, receivedReturn);
-    const cashOut = options.refundMethod === undefined || options.refundMethod === "cash" ? payoutAmount : 0;
+    const { refundId, refundTotal, recordedRefundTotal, restockedCost, locationId: refundLocationId, payoutAmount, receivableReduction, method, payoutLegs, approvalId } =
+      await applySaleRefund(tx, businessId, id, refundableItems, options, {
+        actorUserId,
+        ...(request && { request }),
+        ...(receivedReturn && { steadfast: receivedReturn }),
+      });
+    const cashOut = roundMoney(payoutLegs.filter((leg) => leg.kind === "cash").reduce((sum, leg) => sum + leg.amount, 0));
     // Counter payout (see createSingleRefund): cash refunds leave the
     // drawer transactionally; original_payment/store_credit never do.
     if (cashOut > 0) {
-      if (receivedReturn && await getRequireOpenDrawer(businessId)) {
-        await assertOpenDrawerForCashInTx(tx, businessId, receivedReturn.actorUserId, receivedReturn.locationId);
+      if (actorUserId !== null && refundLocationId !== null && await getRequireOpenDrawer(businessId)) {
+        await assertOpenDrawerForCashInTx(tx, businessId, actorUserId, refundLocationId, terminalId);
       }
       await recordCashRefundInTx(
         tx,
@@ -3835,6 +3995,7 @@ export async function createMultipleRefunds(
         refundLocationId,
         cashOut,
         refundId,
+        terminalId,
       );
     }
     // Finance & Growth: post the refund to the ledger (see createSingleRefund).
@@ -3845,7 +4006,8 @@ export async function createMultipleRefunds(
       refundTotal,
       cashOut,
       receivableReduction,
-      nonCashMethod: options.refundMethod ?? null,
+      nonCashMethod: method,
+      payoutLegs,
       restockedCost,
       locationId: refundLocationId,
       actorUserId,
@@ -3854,42 +4016,32 @@ export async function createMultipleRefunds(
       businessId,
       actorUserId,
       action: receivedReturn ? "order.steadfast_return_recorded" : "sale.refund_sale",
+      approvalId,
       entityType: "sale",
       entityId: id,
+      locationId: refundLocationId,
       metadata: {
         refundId,
         refundTotal,
         itemCount: refundableItems.length,
         reason: options.reason,
         disposition: options.disposition,
-        refundMethod: options.refundMethod ?? "cash",
-        ...(receivedReturn && { consignmentId: receivedReturn.consignmentId, receivableReduction, payoutAmount, quantities: options.quantities }),
+        refundMethod: method,
+        receivableReduction,
+        payoutAmount,
+        ...(receivedReturn && { consignmentId: receivedReturn.consignmentId, quantities: options.quantities }),
       },
     });
-    if (!receivedReturn) await pushRefundStatusAfterCommit(businessId, id);
-    const [refunds] = receivedReturn ? await tx.select({
-      total: sql<number>`COALESCE(SUM(${saleRefunds.refundTotal}), 0)::float8`,
-    }).from(saleRefunds).where(and(eq(saleRefunds.businessId, businessId), eq(saleRefunds.saleId, id))) : [];
-    return { message: "Refund created successfully", refundId, refundTotal, payoutAmount, receivableReduction, recordedRefundTotal: refunds?.total };
+    return { message: "Refund created successfully", refundId, refundTotal, payoutAmount, receivableReduction, recordedRefundTotal };
   });
 
-  if ("replayed" in result) return { ...result, providerPayout: null };
+  if ("replayed" in result) return { ...result, providerPayout: await getRefundPayoutStatus(businessId, result.refundId) ?? result.providerPayout };
+  const providerPayout = await getRefundPayoutStatus(businessId, result.refundId, true);
+  await pushRefundStatusAfterCommit(businessId, id, result.recordedRefundTotal);
   if (steadfast) {
-    await pushRefundStatusAfterCommit(businessId, id, result.recordedRefundTotal);
     publishRealtime(businessId, steadfast.locationId, { kind: "order.updated", saleId: id });
   }
-  let providerPayout: Awaited<
-    ReturnType<typeof settleProviderRefundAfterCommit>
-  > | null = null;
-  if (options.refundMethod === "original_payment" && result.payoutAmount > 0) {
-    providerPayout = await settleProviderRefundAfterCommit(
-      businessId,
-      id,
-      result.refundId,
-      result.payoutAmount,
-    );
-  }
-  return { ...result, providerPayout };
+  return { ...result, replayed: false as const, providerPayout };
 }
 export async function getDashboardSummary(
   businessId: number,
@@ -4116,122 +4268,14 @@ export interface ExchangePayload {
   notes?: string | undefined;
   disposition: "restock" | "inspection" | "damaged";
   idempotencyKey?: string | undefined;
+  approvalToken?: string | undefined;
+  discountApprovalToken?: string | undefined;
+  discountApprovalReason?: string | undefined;
 }
 
-/**
- * Resolves the provider payout for an original_payment refund AFTER the
- * ledger transaction has committed. Ledger-first: the refund row is valid
- * regardless; provider_refund_id is filled only on a successful payout and
- * stays NULL (retryable) otherwise. Never throws to the caller of the
- * refund — the outcome is returned and audited.
- */
-export async function settleProviderRefundAfterCommit(
-  businessId: number,
-  saleId: number,
-  refundId: number,
-  refundTotal: number,
-): Promise<{ paid: boolean; providerRefundId: string | null; status: string; reason?: string }> {
-  let intent: { provider: string; providerTxnId: string | null } | undefined;
-  try {
-    [intent] = await db
-      .select({
-        provider: salePaymentIntents.provider,
-        providerTxnId: salePaymentIntents.providerTxnId,
-      })
-      .from(salePaymentIntents)
-      .where(
-        and(
-          eq(salePaymentIntents.saleId, saleId),
-          eq(salePaymentIntents.businessId, businessId),
-          eq(salePaymentIntents.status, "captured"),
-        ),
-      )
-      .orderBy(desc(salePaymentIntents.id))
-      .limit(1);
-  } catch {
-    intent = undefined;
-  }
-  if (!intent?.providerTxnId) {
-    return {
-      paid: false,
-      providerRefundId: null,
-      status: "NO_CAPTURED_PAYMENT",
-      reason:
-        "No verified electronic payment exists on this sale — use a cash refund instead.",
-    };
-  }
-  const resolved = await resolveIntentProvider(businessId, intent.provider);
-  if ("error" in resolved) {
-    return { paid: false, providerRefundId: null, status: "CONFIG_ERROR", reason: resolved.error };
-  }
-  if (!resolved.provider.supportsRefund || !resolved.provider.refundPayment) {
-    return {
-      paid: false,
-      providerRefundId: null,
-      status: "PROVIDER_UNSUPPORTED",
-      reason: `The ${intent.provider} adapter does not support refunds — settle externally.`,
-    };
-  }
-  try {
-    const outcome = await resolved.provider.refundPayment({
-      transactionId: intent.providerTxnId,
-      amount: refundTotal,
-      reason: "ezPos sale refund",
-    });
-    if (!outcome.accepted) {
-      await recordAudit({
-        businessId,
-        actorUserId: null,
-        action: "sale.refund.provider_rejected",
-        entityType: "sale_refund",
-        entityId: refundId,
-        metadata: { provider: intent.provider, status: outcome.status, amount: refundTotal },
-      });
-      return {
-        paid: false,
-        providerRefundId: null,
-        status: outcome.status,
-        reason:
-          "The provider rejected the refund. The refund is recorded in the ledger; retry the payout later.",
-      };
-    }
-    await db
-      .update(saleRefunds)
-      .set({ providerRefundId: outcome.refundId })
-      .where(and(eq(saleRefunds.id, refundId), eq(saleRefunds.businessId, businessId)));
-    await recordAudit({
-      businessId,
-      actorUserId: null,
-      action: "sale.refund.provider_paid",
-      entityType: "sale_refund",
-      entityId: refundId,
-      metadata: {
-        provider: intent.provider,
-        providerRefundId: outcome.refundId,
-        amount: refundTotal,
-      },
-    });
-    return { paid: true, providerRefundId: outcome.refundId, status: outcome.status };
-  } catch (err) {
-    await recordAudit({
-      businessId,
-      actorUserId: null,
-      action: "sale.refund.provider_error",
-      entityType: "sale_refund",
-      entityId: refundId,
-      metadata: {
-        provider: intent.provider,
-        amount: refundTotal,
-        error: err instanceof Error ? err.message : "unknown",
-      },
-    });
-    return {
-      paid: false,
-      providerRefundId: null,
-      status: "PROVIDER_ERROR",
-      reason:
-        "The provider could not be reached. The refund is recorded in the ledger; retry the payout later.",
-    };
+export class ExchangeSettlementError extends BadRequestError {
+  constructor(message: string, readonly difference: number) {
+    super(message);
   }
 }
 
@@ -4241,9 +4285,11 @@ export async function createSaleExchange(
   actorUserId: number | null,
   payload: ExchangePayload,
   terminalId: number | null = null,
+  allowedLocationIds?: number[] | null,
 ) {
   const idempotencyKey = payload.idempotencyKey?.trim() || null;
-  const payloadHash = idempotencyKey ? sha256OfJson(payload) : null;
+  const { approvalToken: _approval, discountApprovalToken: _discountToken, discountApprovalReason: _discountReason, ...exchangePayload } = payload;
+  const payloadHash = idempotencyKey ? sha256OfJson(exchangePayload) : null;
   if (payload.returns.length === 0) {
     throw new BadRequestError("An exchange requires at least one returned item.");
   }
@@ -4252,12 +4298,6 @@ export async function createSaleExchange(
   }
 
   const result = await db.transaction(async (tx) => {
-    // 0. Idempotent replay: the replacement sale carries the key.
-    if (idempotencyKey) {
-      const replay = await findSaleByIdempotencyKey(tx, businessId, idempotencyKey, payloadHash);
-      if (replay) return { replayed: true as const, ...replay };
-    }
-
     // 1. The original sale: completed only (refunded sales have nothing
     // left to return; pending sales are not refundable either).
     const [original] = await tx
@@ -4266,21 +4306,57 @@ export async function createSaleExchange(
         customerId: sales.customerId,
         locationId: sales.locationId,
         paymentStatus: sales.paymentStatus,
+        dueAmount: sales.dueAmount,
+        createdAt: sales.createdAt,
         status: sales.status,
       })
       .from(sales)
       .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)))
       .for("update");
     if (!original) throw new NotFoundError("Sale not found.");
+    const exchangeLocationId = original.locationId;
+    assertLocationInScope(exchangeLocationId, allowedLocationIds);
+    if (exchangeLocationId === null) {
+      throw new ConflictError("The original sale has no location recorded.");
+    }
+    // Check after locking the original so a concurrent retry sees the
+    // completed exchange before testing sale status or recording a refund.
+    if (idempotencyKey) {
+      const replay = await findSaleByIdempotencyKey(tx, businessId, idempotencyKey, payloadHash, exchangeLocationId, saleId);
+      if (replay) {
+        const [recorded] = await tx.select({
+          id: saleRefunds.id, total: saleRefunds.refundTotal, method: saleRefunds.refundMethod,
+          providerRefundId: saleRefunds.providerRefundId,
+        }).from(saleRefundItems).innerJoin(saleRefunds, and(
+          eq(saleRefundItems.refundId, saleRefunds.id), eq(saleRefundItems.businessId, saleRefunds.businessId),
+        )).where(and(
+          eq(saleRefunds.businessId, businessId), eq(saleRefunds.saleId, saleId),
+          eq(saleRefundItems.saleItemId, payload.returns[0]!.saleItemId),
+        )).limit(1);
+        if (!recorded) throw new ConflictError("The exchange refund could not be verified.");
+        const refundTotal = Number(recorded.total);
+        const replacementTotal = Number(replay.sale.finalTotal);
+        const difference = roundMoney(replacementTotal - refundTotal);
+        return {
+          ...replay, replayed: true as const, refundId: recorded.id, refundTotal, replacementTotal, difference,
+          paidAmount: Math.max(0, difference),
+          providerPayout: difference < 0 && recorded.method === "original_payment"
+            ? recordedProviderRefund(recorded.providerRefundId) : null,
+        };
+      }
+    }
     if (original.status !== "completed") {
       throw new ConflictError(
         `Only completed sales can be exchanged (this one is ${original.status}).`,
       );
     }
-    const exchangeLocationId = original.locationId;
-    if (exchangeLocationId === null) {
-      throw new ConflictError("The original sale has no location recorded.");
+    if (Number(original.dueAmount) > 0) {
+      throw new ConflictError("Settle the original sale's outstanding balance or record a return before exchanging items.");
     }
+    await assertNoActiveWriteOff(tx, businessId, saleId);
+    let approvalId = await authorizeRefund(
+      tx, businessId, saleId, exchangeLocationId, actorUserId, payload.approvalToken, { exchange: exchangePayload },
+    );
 
     // 2. Returned items must belong to this sale and not be refunded yet.
     const returnIds = payload.returns.map((r) => r.saleItemId);
@@ -4329,6 +4405,7 @@ export async function createSaleExchange(
         disposition: payload.disposition,
         refundMethod: payload.refundMethod,
       },
+      { exchange: true },
     );
 
     // 4. Replacement side: trusted prices from the database, serial-tracked
@@ -4403,16 +4480,30 @@ export async function createSaleExchange(
     // 6. Difference settlement. Both directions must be fully settled:
     // exchanges never create dues.
     const replacementTotal = totals.finalTotal;
+    await enforceDiscountPolicy(tx, {
+      businessId, locationId: exchangeLocationId, actorUserId, customerId: original.customerId, items: trustedReplacements,
+      cartDiscount: totals.cartDiscountAmount, finalTotal: replacementTotal, operation: `exchange:${saleId}`,
+      token: payload.discountApprovalToken, reason: payload.discountApprovalReason,
+    });
     const difference = roundMoney(replacementTotal - refundTotal);
+    if (await refundPolicyRequiresApproval(tx, {
+      businessId, saleId, createdAt: original.createdAt, refundTotal,
+      payoutAmount: Math.max(0, -difference), method: payload.refundMethod ?? null, notes: payload.notes,
+    }) && approvalId === null) {
+      approvalId = await authorizeRefund(
+        tx, businessId, saleId, exchangeLocationId, actorUserId, payload.approvalToken, { exchange: exchangePayload }, true,
+      );
+    }
     const additionalPayments = payload.additionalPayments ?? [];
     let cashAmount = 0;
-    if (difference > 0.01) {
+    if (difference > 0) {
       const paidSum = roundMoney(
         additionalPayments.reduce((sum, p) => sum + Number(p.amount ?? 0), 0),
       );
-      if (additionalPayments.length === 0 || Math.abs(paidSum - difference) > 0.01) {
-        throw new BadRequestError(
+      if (additionalPayments.length === 0 || paidSum !== difference) {
+        throw new ExchangeSettlementError(
           `The replacement costs ${difference.toFixed(2)} more than the returned value — collect exactly that amount.`,
+          difference,
         );
       }
       for (const payment of additionalPayments) {
@@ -4423,10 +4514,22 @@ export async function createSaleExchange(
           cashAmount = roundMoney(cashAmount + Number(payment.amount ?? 0));
         }
       }
-    } else if (difference < -0.01 && !payload.refundMethod) {
-      throw new BadRequestError(
+    } else if (difference < 0 && !payload.refundMethod) {
+      throw new ExchangeSettlementError(
         `The returned value exceeds the replacement by ${(-difference).toFixed(2)} — choose how to refund the difference.`,
+        difference,
       );
+    } else if (additionalPayments.length > 0) {
+      throw new ExchangeSettlementError("This exchange does not require an additional payment.", difference);
+    }
+    const providerAmount = difference < 0 && payload.refundMethod === "original_payment" ? -difference : 0;
+    const payoutLegs = providerAmount > 0 ? [await requireRefundCapture(tx, businessId, saleId, providerAmount)] : [];
+    if (difference < 0) {
+      if (payload.refundMethod === "cash") {
+        await assertCashTenderAvailable(tx, businessId, saleId, -difference);
+      }
+      await tx.update(saleRefunds).set({ refundMethod: payload.refundMethod ?? null })
+        .where(and(eq(saleRefunds.id, refundId), eq(saleRefunds.businessId, businessId)));
     }
 
     // 7. The replacement sale.
@@ -4470,12 +4573,9 @@ export async function createSaleExchange(
         paymentStatus: sales.paymentStatus,
       });
     if (!exchangeSale) {
-      if (!idempotencyKey) {
-        throw new ConflictError("Exchange sale insert returned no row.");
-      }
-      const replay = await findSaleByIdempotencyKey(tx, businessId, idempotencyKey, payloadHash);
-      if (!replay) throw new ConflictError("Exchange sale insert returned no row.");
-      return { replayed: true as const, ...replay };
+      // A competing operation used the key after the replay check. Roll
+      // back the refund and every inventory change made for this exchange.
+      throw new ConflictError("Exchange could not be recorded because its sale key is already in use.");
     }
 
     // Items: stock consumption + tax snapshots (same machinery as createSale).
@@ -4595,7 +4695,7 @@ export async function createSaleExchange(
 
     // Additional payments land as normal payment rows on the replacement
     // sale; the cash portion is attributed to the open register session.
-    if (difference > 0.01 && additionalPayments.length > 0) {
+    if (difference > 0 && additionalPayments.length > 0) {
       try {
         await tx.insert(salePayments).values(
           additionalPayments.map((payment) => ({
@@ -4639,11 +4739,14 @@ export async function createSaleExchange(
     // cash movement — it nets against the replacement sale. A payout to
     // the original instrument (gateway) never touches drawer cash.
     const cashSurplusPayout =
-      difference < -0.01 &&
+      difference < 0 &&
       (payload.refundMethod === undefined || payload.refundMethod === "cash")
         ? roundMoney(-difference)
         : 0;
     if (cashSurplusPayout > 0) {
+      if (actorUserId !== null && await getRequireOpenDrawer(businessId)) {
+        await assertOpenDrawerForCashInTx(tx, businessId, actorUserId, exchangeLocationId, terminalId);
+      }
       await recordCashRefundInTx(
         tx,
         businessId,
@@ -4654,21 +4757,30 @@ export async function createSaleExchange(
         terminalId,
       );
     }
+    const exchangeCredit = roundMoney(refundTotal - cashSurplusPayout - providerAmount);
+    await recordRefundAllocations(tx, { businessId, refundId, locationId: exchangeLocationId, actorUserId }, [
+      ...payoutLegs,
+      ...(cashSurplusPayout > 0 ? [{ kind: "cash" as const, amount: cashSurplusPayout }] : []),
+      ...(exchangeCredit > 0 ? [{ kind: "exchange_credit" as const, amount: exchangeCredit }] : []),
+    ]);
 
     await recordAuditInTx(tx, {
       businessId,
       actorUserId,
       action: "sale.exchange",
+      approvalId,
       entityType: "sale",
       entityId: saleId,
+      locationId: exchangeLocationId,
       metadata: {
         exchangeSaleId: exchangeSale.id,
         exchangeInvoiceNumber: exchangeSale.invoiceNumber,
         refundId,
         refundTotal,
         replacementTotal,
+        manualReplacementDiscount: totals.itemDiscount,
         difference,
-        refundMethod: payload.refundMethod ?? (difference < -0.01 ? "cash" : null),
+        refundMethod: difference < 0 ? payload.refundMethod : null,
         disposition: payload.disposition,
       },
     });
@@ -4683,6 +4795,8 @@ export async function createSaleExchange(
       refundId,
       refundTotal,
       cashOut: cashSurplusPayout,
+      originalPaymentOut: providerAmount,
+      payoutLegs,
       nonCashMethod: payload.refundMethod ?? null,
       restockedCost,
       locationId: exchangeLocationId,
@@ -4693,7 +4807,7 @@ export async function createSaleExchange(
       businessId,
       locationId: exchangeLocationId,
       payments:
-        difference > 0.01
+        difference > 0
           ? additionalPayments.map((payment) => ({
               method: payment.method,
               amount: Number(payment.amount ?? 0),
@@ -4711,30 +4825,17 @@ export async function createSaleExchange(
       replacementTotal,
       difference,
       change: 0,
-      paidAmount: difference > 0.01 ? difference : 0,
+      paidAmount: difference > 0 ? difference : 0,
       dueAmount: 0,
     };
-  });
+  }).catch(auditDiscountDenial);
 
   if (result.replayed) {
     const receipt = await getSaleReceipt(businessId, result.sale.id);
-    return { ...result, receipt, providerPayout: null };
+    return { ...result, receipt, providerPayout: await getRefundPayoutStatus(businessId, result.refundId) ?? result.providerPayout };
   }
 
-  // 8. Surplus payout to the original instrument, after commit (ledger-first).
-  let providerPayout: { paid: boolean; status: string; reason?: string } | null = null;
-  if (
-    result.difference < -0.01 &&
-    payload.refundMethod === "original_payment"
-  ) {
-    const surplus = roundMoney(-result.difference);
-    providerPayout = await settleProviderRefundAfterCommit(
-      businessId,
-      saleId,
-      result.refundId,
-      surplus,
-    );
-  }
+  const providerPayout = await getRefundPayoutStatus(businessId, result.refundId, true);
 
   const receipt = await getSaleReceipt(businessId, result.sale.id);
   if (!result.replayed) {
@@ -5097,6 +5198,7 @@ export async function cancelSale(
         `Only completed sales can be voided (this sale is ${sale.status}).`,
       );
     }
+    await assertNoActiveWriteOff(tx, businessId, saleId);
     if (sale.counterDelivery) {
       const [feeRefund] = await tx.select({ id: salePayments.id }).from(salePayments)
         .where(and(eq(salePayments.businessId, businessId), eq(salePayments.saleId, saleId),
@@ -5111,16 +5213,22 @@ export async function cancelSale(
         throw new ConflictError("Resolve the courier booking before voiding this sale. For dispatched orders, use the returns workflow.");
       }
     }
-    if (await isApprovalRequired(businessId, "sale.cancel")) {
+    let approvalId: number | null = null;
+    if (await isApprovalRequired(businessId, "sale.cancel", tx)) {
       if (!request.approvalToken) {
         throw new ForbiddenError(
           "A manager approval is required to void a sale.",
         );
       }
-      await consumeApprovalInTx(tx, businessId, {
+      const approval = await consumeApprovalInTx(tx, businessId, {
         token: request.approvalToken,
         opType: "sale.cancel",
+        entityType: "sale",
+        entityId: saleId,
+        actorUserId,
+        locationId,
       });
+      approvalId = approval.id;
     }
 
     // 2. Inventory restoration from provenance — the SAME machinery refunds
@@ -5668,8 +5776,10 @@ export async function cancelSale(
       businessId,
       actorUserId,
       action: "sale.void",
+      approvalId,
       entityType: "sale",
       entityId: saleId,
+      locationId,
       metadata: {
         invoiceNumber: sale.invoiceNumber,
         reason,

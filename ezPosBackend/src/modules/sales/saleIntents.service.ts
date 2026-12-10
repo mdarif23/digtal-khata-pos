@@ -10,6 +10,7 @@ import {
   NotFoundError,
 } from "../../utils/handleError.js";
 import { roundMoney } from "../../utils/roundMoney.js";
+import { assertLocationInScope } from "../../middleware/location.js";
 import { env } from "../../config/env.js";
 import { recordAuditInTx } from "../../services/audit.js";
 import {
@@ -61,6 +62,7 @@ export async function createSalePaymentIntent(
   saleId: number,
   actorUserId: number | null,
   input: CreateIntentInput,
+  allowedLocationIds?: number[] | null,
 ): Promise<IntentResult> {
   const amount = roundMoney(input.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -76,11 +78,35 @@ export async function createSalePaymentIntent(
         id: sales.id,
         dueAmount: sales.dueAmount,
         paymentStatus: sales.paymentStatus,
+        locationId: sales.locationId,
       })
       .from(sales)
       .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)))
       .for("update");
     if (!sale) throw new NotFoundError("Sale not found.");
+    assertLocationInScope(sale.locationId, allowedLocationIds);
+
+    const findReplay = async () => {
+      const [intent] = await tx.select({
+        id: salePaymentIntents.id,
+        saleId: salePaymentIntents.saleId,
+        provider: salePaymentIntents.provider,
+        method: salePaymentIntents.method,
+        amount: salePaymentIntents.amount,
+      }).from(salePaymentIntents).where(and(
+        eq(salePaymentIntents.businessId, businessId),
+        eq(salePaymentIntents.idempotencyKey, input.idempotencyKey),
+      )).limit(1);
+      if (!intent) return null;
+      if (intent.saleId !== saleId || intent.provider !== input.provider ||
+          intent.method !== input.method || Number(intent.amount) !== amount) {
+        throw new ConflictError("This payment intent key was already used for a different payment.");
+      }
+      return { id: intent.id, replayed: true };
+    };
+
+    const replay = await findReplay();
+    if (replay) return replay;
     if (sale.paymentStatus === "paid") {
       throw new ConflictError("This sale is already fully paid.");
     }
@@ -90,18 +116,6 @@ export async function createSalePaymentIntent(
         `The payment amount exceeds the outstanding due (${due.toFixed(2)}).`,
       );
     }
-
-    const [existing] = await tx
-      .select({ id: salePaymentIntents.id })
-      .from(salePaymentIntents)
-      .where(
-        and(
-          eq(salePaymentIntents.businessId, businessId),
-          eq(salePaymentIntents.idempotencyKey, input.idempotencyKey),
-        ),
-      )
-      .limit(1);
-    if (existing) return { id: existing.id, replayed: true };
 
     const [created] = await tx
       .insert(salePaymentIntents)
@@ -122,6 +136,7 @@ export async function createSalePaymentIntent(
       await recordAuditInTx(tx, {
         businessId,
         actorUserId,
+        locationId: sale.locationId,
         action: "sale.payment_intent.created",
         entityType: "sale_payment_intent",
         entityId: created.id,
@@ -130,18 +145,9 @@ export async function createSalePaymentIntent(
       return { id: created.id, replayed: false };
     }
     // Lost a create race with the same key — replay the winner.
-    const [winner] = await tx
-      .select({ id: salePaymentIntents.id })
-      .from(salePaymentIntents)
-      .where(
-        and(
-          eq(salePaymentIntents.businessId, businessId),
-          eq(salePaymentIntents.idempotencyKey, input.idempotencyKey),
-        ),
-      )
-      .limit(1);
+    const winner = await findReplay();
     if (!winner) throw new ConflictError("Could not create the payment intent.");
-    return { id: winner.id, replayed: true };
+    return winner;
   });
 
   // 2. Existing intent with a session? Replay it — never re-initiate a
@@ -253,7 +259,7 @@ export interface VerifyOutcome {
  * endpoint (with business context) and the gateway IPN (without).
  */
 export async function verifySalePaymentIntent(
-  input: { businessId: number | null; intentId?: number; tranId?: string },
+  input: { businessId: number | null; intentId?: number; tranId?: string; allowedLocationIds?: number[] | null },
   valId: string,
 ): Promise<VerifyOutcome> {
   const lookup = db
@@ -265,33 +271,20 @@ export async function verifySalePaymentIntent(
       amount: salePaymentIntents.amount,
       method: salePaymentIntents.method,
       status: salePaymentIntents.status,
+      locationId: sales.locationId,
     })
-    .from(salePaymentIntents);
+    .from(salePaymentIntents)
+    .innerJoin(sales, and(eq(sales.id, salePaymentIntents.saleId), eq(sales.businessId, salePaymentIntents.businessId)));
 
-  const [intent] = input.intentId
-    ? await lookup
-        .where(
-          input.businessId !== null
-            ? and(
-                eq(salePaymentIntents.id, input.intentId),
-                eq(salePaymentIntents.businessId, input.businessId),
-              )
-            : eq(salePaymentIntents.id, input.intentId),
-        )
-        .limit(1)
-    : input.tranId
-      ? await lookup
-          .where(eq(salePaymentIntents.idempotencyKey, input.tranId))
-          .limit(1)
-      : [];
-  if (!intent) throw new NotFoundError("Payment intent not found.");
-  if (
-    input.businessId !== null &&
-    intent.businessId !== input.businessId
-  ) {
-    // Foreign intent — indistinguishable from missing.
-    throw new NotFoundError("Payment intent not found.");
-  }
+  const reference = input.intentId ? eq(salePaymentIntents.id, input.intentId)
+    : input.tranId ? eq(salePaymentIntents.idempotencyKey, input.tranId) : null;
+  if (!reference) throw new NotFoundError("Payment intent not found.");
+  const [intent, duplicate] = await lookup.where(and(
+    reference,
+    input.businessId !== null ? eq(salePaymentIntents.businessId, input.businessId) : undefined,
+  )).limit(2);
+  if (!intent || duplicate) throw new NotFoundError("Payment intent not found.");
+  assertLocationInScope(intent.locationId, input.allowedLocationIds);
 
   if (intent.status === "captured") {
     return {
@@ -370,6 +363,7 @@ export async function verifySalePaymentIntent(
         businessId: locked.businessId,
         actorUserId: null,
         action: "sale.payment_intent.failed",
+        locationId: intent.locationId,
         entityType: "sale_payment_intent",
         entityId: locked.id,
         metadata: {
@@ -404,6 +398,7 @@ export async function verifySalePaymentIntent(
         businessId: locked.businessId,
         actorUserId: null,
         action: "sale.payment_intent.failed",
+        locationId: intent.locationId,
         entityType: "sale_payment_intent",
         entityId: locked.id,
         metadata: {
@@ -466,6 +461,7 @@ export async function verifySalePaymentIntent(
         businessId: locked.businessId,
         actorUserId: null,
         action: "sale.payment.capture_refused",
+        locationId: intent.locationId,
         entityType: "sale_payment_intent",
         entityId: locked.id,
         metadata: { saleId: locked.saleId, reason: "sale_cancelled" },
@@ -534,6 +530,7 @@ export async function verifySalePaymentIntent(
       businessId: locked.businessId,
       actorUserId: null,
       action: "sale.payment.captured",
+      locationId: sale.locationId,
       entityType: "sale_payment_intent",
       entityId: locked.id,
       metadata: {
@@ -563,19 +560,22 @@ export async function cancelSalePaymentIntent(
   businessId: number,
   intentId: number,
   actorUserId: number | null,
+  allowedLocationIds?: number[] | null,
 ): Promise<{ cancelled: boolean }> {
   return db.transaction(async (tx) => {
     const [intent] = await tx
-      .select({ id: salePaymentIntents.id, status: salePaymentIntents.status })
+      .select({ id: salePaymentIntents.id, status: salePaymentIntents.status, locationId: sales.locationId })
       .from(salePaymentIntents)
+      .innerJoin(sales, and(eq(sales.id, salePaymentIntents.saleId), eq(sales.businessId, salePaymentIntents.businessId)))
       .where(
         and(
           eq(salePaymentIntents.id, intentId),
           eq(salePaymentIntents.businessId, businessId),
         ),
       )
-      .for("update");
+      .for("update", { of: salePaymentIntents });
     if (!intent) throw new NotFoundError("Payment intent not found.");
+    assertLocationInScope(intent.locationId, allowedLocationIds);
     if (intent.status === "captured") {
       throw new ConflictError("A captured payment cannot be cancelled.");
     }
@@ -590,6 +590,7 @@ export async function cancelSalePaymentIntent(
       businessId,
       actorUserId,
       action: "sale.payment_intent.cancelled",
+      locationId: intent.locationId,
       entityType: "sale_payment_intent",
       entityId: intent.id,
       metadata: {},

@@ -6,6 +6,7 @@ import { locations } from "../../db/schema/locations.js";
 import { sales } from "../../db/schema/sales.js";
 import { purchases } from "../../db/schema/purchases.js";
 import { expenses } from "../../db/schema/expenses.js";
+import { lossPreventionAlerts, lossPreventionRules } from "../../db/schema/lossPreventionAlerts.js";
 import { userLocationAssignments } from "../../db/schema/userLocationAssignments.js";
 import {
   BadRequestError,
@@ -283,6 +284,16 @@ export async function deleteLocation(
     throw new ConflictError(
       "This location has historical transactions or stock and cannot be deleted. Deactivate it instead.",
     );
+  }
+
+  const [configured, detected] = await Promise.all([
+    db.select({ id: lossPreventionRules.id }).from(lossPreventionRules)
+      .where(and(eq(lossPreventionRules.businessId, businessId), eq(lossPreventionRules.locationId, locationId))).limit(1),
+    db.select({ id: lossPreventionAlerts.id }).from(lossPreventionAlerts)
+      .where(and(eq(lossPreventionAlerts.businessId, businessId), eq(lossPreventionAlerts.locationId, locationId))).limit(1),
+  ]);
+  if (configured.length || detected.length) {
+    throw new ConflictError("This location has a loss prevention rule or alert history. Deactivate it to preserve that history.");
   }
 
   await db.transaction(async (tx) => {

@@ -3,6 +3,7 @@ import { chartOfAccounts } from "../../db/schema/chartOfAccounts.js";
 import { expensePayments } from "../../db/schema/expensePayments.js";
 import { businesses } from "../../db/schema/businesses.js";
 import { expenses } from "../../db/schema/expenses.js";
+import { expenseAttachments } from "../../db/schema/expenseAttachments.js";
 import { journalEntryLines } from "../../db/schema/journalEntries.js";
 import { locations } from "../../db/schema/locations.js";
 import {
@@ -33,6 +34,8 @@ import {
 } from "../../utils/handleError.js";
 import { recordAuditInTx, recordAudit } from "../../services/audit.js";
 import type { Tx } from "../../services/audit.js";
+import { assertLocationInScope } from "../../middleware/location.js";
+import { financialLossPolicy, requireFinancialApproval } from "../finance/financialLossPolicy.js";
 import { findPostedEntryBySource } from "../../services/ledger.js";
 import { roundMoney } from "../../utils/roundMoney.js";
 import {
@@ -63,6 +66,26 @@ export function derivePaymentStatus(
   if (paidAmount >= amount) return "paid"; // zero-amount expenses settle by definition
   if (paidAmount > 0) return "partial";
   return "unpaid";
+}
+
+async function verifyExpensePolicy(tx: Tx, scope: { businessId: number; actorId: number; locationId: number | null },
+  expense: { id?: number; amount: number; categoryId: number | null },
+  identity: Record<string, unknown>, token: string | undefined, cashPayment: boolean, settling: boolean) {
+  const policy = await financialLossPolicy(scope.businessId, tx);
+  let attachmentId: number | undefined;
+  if (settling && expense.amount >= (policy?.expenseDocumentationAmount ?? Infinity)) {
+    const [attachment] = expense.id === undefined ? [] : await tx.select({ id: expenseAttachments.id }).from(expenseAttachments)
+      .where(and(eq(expenseAttachments.businessId, scope.businessId), eq(expenseAttachments.expenseId, expense.id),
+        isNull(expenseAttachments.deletedAt))).orderBy(asc(expenseAttachments.id)).limit(1).for("share");
+    if (!attachment) throw new ConflictError("Save this expense as unpaid and attach supporting documentation before paying.", "EXPENSE_DOCUMENT_REQUIRED");
+    attachmentId = attachment.id;
+  }
+  const needsApproval = expense.amount >= (policy?.expenseApprovalAmount ?? Infinity) ||
+    (cashPayment && policy?.cashExpenseApproval) ||
+    (expense.categoryId !== null && policy?.expenseCategoryIds?.includes(expense.categoryId));
+  const approval = needsApproval ? await requireFinancialApproval(tx, scope, "expense.exception",
+    { ...identity, expense, attachmentId }, token) : null;
+  return { approvalId: approval?.id ?? null, attachmentId };
 }
 
 /** Channel/order attribution must reference rows the business owns. */
@@ -435,6 +458,10 @@ export async function createExpense(
   }
 
   const created = await db.transaction(async (tx) => {
+    const { approvalToken, ...identity } = data;
+    const control = await verifyExpensePolicy(tx, { businessId, actorId: recordedBy, locationId },
+      { amount: data.amount, categoryId: data.category_id }, { type: "create", data: identity }, approvalToken,
+      initialPayment !== null && data.payment_method === "Cash", initialPayment !== null);
     const inserted = await tx
       .insert(expenses)
       .values({
@@ -524,6 +551,8 @@ export async function createExpense(
       businessId,
       actorUserId: recordedBy,
       action: "expense.create",
+      locationId,
+      approvalId: control.approvalId,
       entityType: "expense",
       entityId: expense.id,
       metadata: {
@@ -543,6 +572,7 @@ export async function updateExpense(
   id: number,
   updatedBy: number,
   data: ExpenseWriteInput,
+  locationIds: number[] | null = null,
 ) {
   await assertAttribution(businessId, data);
   // Expense edits never move an expense between locations — the owning
@@ -565,10 +595,11 @@ export async function updateExpense(
           isNull(expenses.deletedAt),
         ),
       )
-      .limit(1);
+      .limit(1).for("update");
     if (!existing) {
       throw new NotFoundError("Expense not found");
     }
+    assertLocationInScope(existing.locationId, locationIds);
     const paidAmount = Number(existing.paidAmount);
     if (data.amount < paidAmount) {
       throw new BadRequestError(
@@ -583,6 +614,10 @@ export async function updateExpense(
     const glRelevantChange =
       Number(existing.amount) !== data.amount ||
       (existing.categoryId ?? null) !== (data.category_id ?? null);
+    const { approvalToken, ...identity } = data;
+    const control = glRelevantChange ? await verifyExpensePolicy(tx, { businessId, actorId: updatedBy, locationId: existing.locationId },
+      { id, amount: data.amount, categoryId: data.category_id }, { type: "edit", data: identity, previous: existing },
+      approvalToken, false, paidAmount > 0) : null;
     const updatedRows = await tx
       .update(expenses)
       .set({
@@ -684,6 +719,8 @@ export async function updateExpense(
       businessId,
       actorUserId: updatedBy,
       action: "expense.update",
+      locationId: existing.locationId,
+      approvalId: control?.approvalId ?? null,
       entityType: "expense",
       entityId: expense.id,
       metadata: {
@@ -801,6 +838,7 @@ export async function recordExpensePayment(
   recordedBy: number,
   callerIsOwner: boolean,
   data: ExpensePaymentCreateInput,
+  locationIds: number[] | null = null,
 ) {
   if (data.register_session_id && data.payment_method !== "Cash") {
     throw new BadRequestError(
@@ -815,6 +853,7 @@ export async function recordExpensePayment(
         amount: expenses.amount,
         paidAmount: expenses.paidAmount,
         locationId: expenses.locationId,
+        categoryId: expenses.categoryId,
       })
       .from(expenses)
       .where(
@@ -829,6 +868,7 @@ export async function recordExpensePayment(
     if (!expense) {
       throw new NotFoundError("Expense not found");
     }
+    assertLocationInScope(expense.locationId, locationIds);
 
     // Idempotency first: a retried submission returns the original
     // settlement instead of failing overpayment/settled checks.
@@ -871,6 +911,10 @@ export async function recordExpensePayment(
         `This payment would overpay the expense. The remaining balance is ${(remainingCents / 100).toFixed(2)}.`,
       );
     }
+    const { approvalToken, ...identity } = data;
+    const control = await verifyExpensePolicy(tx, { businessId, actorId: recordedBy, locationId: expense.locationId },
+      { id: expenseId, amount, categoryId: expense.categoryId }, { type: "pay", data: identity, paidBefore: expense.paidAmount },
+      approvalToken, data.payment_method === "Cash", true);
 
     let payment: ExpensePaymentRow | undefined;
     try {
@@ -940,6 +984,8 @@ export async function recordExpensePayment(
       businessId,
       actorUserId: recordedBy,
       action: "expense.payment.record",
+      locationId: expense.locationId,
+      approvalId: control.approvalId,
       entityType: "expense",
       entityId: expenseId,
       metadata: {
@@ -947,6 +993,7 @@ export async function recordExpensePayment(
         amount: payment.amount,
         paymentMethod: payment.paymentMethod,
         paidAmount: paid,
+        documentationId: control.attachmentId,
       },
     });
 

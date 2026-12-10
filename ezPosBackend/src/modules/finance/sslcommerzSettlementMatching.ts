@@ -1,8 +1,9 @@
-import { and, eq, exists, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, exists, inArray, isNotNull, isNull, ne, notExists, or, sql } from "drizzle-orm";
 import { journalEntries } from "../../db/schema/journalEntries.js";
 import { posCardCheckouts } from "../../db/schema/posCardCheckouts.js";
 import { salePaymentIntents } from "../../db/schema/salePaymentIntents.js";
 import { salePayments } from "../../db/schema/salePayments.js";
+import { saleRefundAllocations } from "../../db/schema/saleRefundAllocations.js";
 import { saleRefunds } from "../../db/schema/saleRefunds.js";
 import { sslcommerzPayouts, sslcommerzSettlementLines, type SettlementMatch } from "../../db/schema/sslcommerzPayouts.js";
 import type { Tx } from "../../services/audit.js";
@@ -84,6 +85,26 @@ async function loadCandidates(tx: Tx, businessId: number, paymentReferences: str
   }
 
   if (refundReferences.length) {
+    const allocated = await tx.select({
+      id: saleRefundAllocations.id, refundId: saleRefunds.id, method: saleRefunds.refundMethod, saleId: saleRefunds.saleId,
+      amount: saleRefundAllocations.amount, reference: saleRefundAllocations.providerRefundId,
+    }).from(saleRefundAllocations).innerJoin(saleRefunds, and(
+      eq(saleRefunds.businessId, saleRefundAllocations.businessId), eq(saleRefunds.id, saleRefundAllocations.refundId),
+    )).innerJoin(salePaymentIntents, and(
+      eq(salePaymentIntents.businessId, saleRefundAllocations.businessId), eq(salePaymentIntents.id, saleRefundAllocations.paymentIntentId),
+      eq(salePaymentIntents.saleId, saleRefunds.saleId),
+    )).where(and(
+      eq(saleRefundAllocations.businessId, businessId), eq(saleRefundAllocations.kind, "electronic"),
+      inArray(saleRefundAllocations.status, ["completed", "submitted"]),
+      inArray(saleRefundAllocations.providerRefundId, refundReferences),
+      eq(salePaymentIntents.provider, "sslcommerz"), eq(salePaymentIntents.currency, "BDT"),
+    ));
+    for (const refund of allocated) {
+      add("refund", refund.reference, {
+        key: refund.method === "original_payment" ? `refund:${refund.refundId}` : `refund-allocation:${refund.id}`,
+        saleId: refund.saleId, poisha: Math.round(refund.amount * 100),
+      });
+    }
     const refunds = await tx.select({
       id: saleRefunds.id, saleId: saleRefunds.saleId,
       amount: sql<number>`(${saleRefunds.refundTotal} - ${saleRefunds.receivableReduction})::float8`,
@@ -92,6 +113,10 @@ async function loadCandidates(tx: Tx, businessId: number, paymentReferences: str
       eq(saleRefunds.businessId, businessId),
       eq(saleRefunds.refundMethod, "original_payment"),
       inArray(saleRefunds.providerRefundId, refundReferences),
+      notExists(tx.select({ id: saleRefundAllocations.id }).from(saleRefundAllocations).where(and(
+        eq(saleRefundAllocations.businessId, businessId), eq(saleRefundAllocations.refundId, saleRefunds.id),
+        eq(saleRefundAllocations.kind, "electronic"),
+      ))),
       exists(tx.select({ id: salePaymentIntents.id }).from(salePaymentIntents).where(and(
         eq(salePaymentIntents.businessId, businessId),
         eq(salePaymentIntents.saleId, saleRefunds.saleId),

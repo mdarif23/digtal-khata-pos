@@ -3,8 +3,12 @@ import type { Request, Response } from "express";
 import * as customersService from "./customers.service.js";
 import { recordAudit } from "../../services/audit.js";
 import { getBusinessId } from "../../middleware/business.js";
+import { callerHasPermission } from "../../middleware/permissions.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
+
+const creditLimitSchema = z.number().min(0).max(99_999_999).refine((value) =>
+  Math.round(value * 100) / 100 === value, { message: "Credit limit supports up to 2 decimals." });
 
 export async function getCustomers(req: Request, res: Response) {
   try {
@@ -22,12 +26,6 @@ export async function createCustomer(req: Request, res: Response) {
       });
     }
     // P3 Phase 1 (F2): optional credit limit (NULL = unlimited).
-    const creditLimitSchema = z
-      .number()
-      .min(0)
-      .refine((v) => Math.round(v * 100) === v * 100, {
-        message: "Credit limit supports up to 2 decimals.",
-      });
     const creditParsed = creditLimitSchema.safeParse(req.body?.creditLimit);
     if (req.body?.creditLimit != null && !creditParsed.success) {
       return res.status(400).json({
@@ -35,6 +33,9 @@ export async function createCustomer(req: Request, res: Response) {
         message: "Invalid credit limit.",
         errors: creditParsed.error.flatten(),
       });
+    }
+    if (req.body?.creditLimit != null && !callerHasPermission(req, "customers.manage_credit")) {
+      return res.status(403).json({ success: false, message: "You do not have permission to set customer credit limits." });
     }
     const customer = await customersService.createCustomer(
       getBusinessId(req),
@@ -45,6 +46,7 @@ export async function createCustomer(req: Request, res: Response) {
         ? email.trim().toLowerCase()
         : null,
       req.body?.creditLimit == null ? null : creditParsed.data,
+      req.user?.id ?? null,
     );
     publishRealtime(getBusinessId(req), null, {
       kind: "customer.changed",
@@ -83,14 +85,7 @@ export async function updateCustomer(req: Request, res: Response) {
         .optional(),
       address: z.string().trim().max(2000).nullable().optional(),
       // P3 Phase 1 (F2): NULL/absent = unlimited credit.
-      creditLimit: z
-        .number()
-        .min(0)
-        .refine((v) => Math.round(v * 100) === v * 100, {
-          message: "Credit limit supports up to 2 decimals.",
-        })
-        .nullable()
-        .optional(),
+      creditLimit: creditLimitSchema.nullable().optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -122,6 +117,7 @@ export async function updateCustomer(req: Request, res: Response) {
             : parsed.data.creditLimit,
       },
       req.user?.id ?? null,
+      callerHasPermission(req, "customers.manage_credit"),
     );
     publishRealtime(getBusinessId(req), null, {
       kind: "customer.changed",

@@ -26,6 +26,7 @@ import { purchaseReturns } from "../../db/schema/purchaseReturns.js";
 import { purchases } from "../../db/schema/purchases.js";
 import { serialNumbers } from "../../db/schema/serialNumbers.js";
 import { supplierLedger } from "../../db/schema/supplierLedger.js";
+import { recordAuditInTx } from "../../services/audit.js";
 import {
   lockDocumentForPurchaseInTx,
   reverseForPurchaseReturnInTx,
@@ -556,6 +557,11 @@ export async function createPurchaseReturn(
     // owes the business), never a cash refund — the system does not record
     // cash refunds; application to future purchases is not supported yet.
     const outstandingBefore = Math.max(0, Number(purchase.dueAmount));
+    await recordAuditInTx(tx, {
+      businessId, actorUserId: actorUserId ?? null, locationId,
+      action: "purchase.returned", entityType: "purchase_return", entityId: purchaseReturn.id,
+      metadata: { purchaseId: orderId, totalAmount, batchCarryingValue },
+    });
     return {
       success: true,
       message: "Purchase return processed successfully.",

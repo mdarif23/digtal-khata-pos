@@ -1,7 +1,6 @@
-import { randomUUID } from "node:crypto";
 import type { Request, Response } from "express";
 import { getBusinessId } from "../../middleware/business.js";
-import { getLocationId } from "../../middleware/location.js";
+import { getAssignedLocationScope, getLocationId } from "../../middleware/location.js";
 import { getTerminalId } from "../../middleware/terminalContext.js";
 import { getAllowMultipleDrawerSessions } from "../posSettings/posSettings.service.js";
 import { callerHasPermission } from "../../middleware/permissions.js";
@@ -18,11 +17,14 @@ import {
   getCurrentSession,
   getSessionDetail,
   listRegisters,
+  listClosedRegisterSessions,
   openSession,
   reconcileSession,
+  recordRegisterRecount,
   reopenSession,
   setDenominationConfig,
   updateRegister,
+  verifyRegisterCount,
 } from "./cashRegisters.service.js";
 import { z } from "zod";
 import { dateRangeSchema } from "../reports/reports.validation.js";
@@ -43,8 +45,12 @@ function actor(req: Request): {
   };
 }
 
-function auditCtx(req: Request): { actorRole: string | null; requestId: string } {
-  return { actorRole: actor(req).roleName, requestId: randomUUID() };
+function auditCtx(req: Request): { actorRole: string | null } {
+  return { actorRole: actor(req).roleName };
+}
+
+async function scopedAuditCtx(req: Request) {
+  return { ...auditCtx(req), allowedLocationIds: await getAssignedLocationScope(req) };
 }
 
 const denominationRowSchema = z.object({
@@ -78,6 +84,7 @@ const closeSchema = z.object({
   countedCash: z.number().finite().min(0),
   notes: z.string().trim().max(500).optional(),
   countedDenominations: denominationSheetSchema,
+  countRequestId: z.uuid().optional(),
 });
 
 const reconcileSchema = z.object({
@@ -224,6 +231,27 @@ export async function getSessionHandler(req: Request, res: Response) {
   }
 }
 
+export async function getReportCountHistory(req: Request, res: Response) {
+  const sessionId = z.coerce.number().int().positive().safeParse(req.params.sessionId);
+  if (!sessionId.success) return res.status(400).json({ message: "Invalid session ID." });
+  try {
+    const { userId, callerIsOwner } = actor(req);
+    const data = await getSessionDetail(getBusinessId(req), userId, callerIsOwner, true, sessionId.data, await getAssignedLocationScope(req));
+    return res.json({ data: { counts: data.status === "closed" ? data.counts : [] } });
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to load register counts.");
+  }
+}
+
+export async function getClosedRegisterReviews(req: Request, res: Response) {
+  try {
+    const rows = await listClosedRegisterSessions(getBusinessId(req), getLocationId(req));
+    return res.json({ data: rows.map(({ id, registerName, userName, closedAt }) => ({ id, registerName, userName, closedAt })) });
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to load closed registers.");
+  }
+}
+
 export async function postCashMovement(req: Request, res: Response) {
   try {
     const sessionId = Number(req.params.sessionId);
@@ -253,7 +281,7 @@ export async function postCashMovement(req: Request, res: Response) {
         recipientUserId: parsed.data.recipientUserId ?? null,
         referenceNo: parsed.data.referenceNo ?? null,
         approvalToken: parsed.data.approvalToken ?? null,
-        ...auditCtx(req),
+        ...await scopedAuditCtx(req),
       },
     );
     return res.status(200).json({ success: true, data });
@@ -288,12 +316,49 @@ export async function postCloseSession(req: Request, res: Response) {
       parsed.data.notes,
       {
         countedDenominations: parsed.data.countedDenominations ?? null,
-        ...auditCtx(req),
+        countRequestId: parsed.data.countRequestId,
+        ...await scopedAuditCtx(req),
       },
     );
     return res.status(200).json({ success: true, data });
   } catch (err: unknown) {
     return sendSafeError(res, err, "Unable to close the register session.");
+  }
+}
+
+const recountSchema = z.strictObject({
+  countId: z.number().int().positive(),
+  requestId: z.uuid(),
+  countedCash: z.number().finite().min(0),
+  notes: z.string().trim().min(3).max(500),
+  countedDenominations: denominationSheetSchema,
+  approvalToken: z.string().regex(/^[0-9a-f]{48}$/),
+});
+
+export async function postRecount(req: Request, res: Response) {
+  const sessionId = z.coerce.number().int().positive().safeParse(req.params.sessionId);
+  const input = recountSchema.safeParse(req.body);
+  if (!sessionId.success || !input.success) return res.status(400).json({ message: "Invalid recount details." });
+  try {
+    const data = await recordRegisterRecount(getBusinessId(req), actor(req).userId, sessionId.data, input.data, await getAssignedLocationScope(req));
+    return res.json({ success: true, data });
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to record the recount.");
+  }
+}
+
+export async function postVerifyCount(req: Request, res: Response) {
+  const ids = z.object({
+    sessionId: z.coerce.number().int().positive(), countId: z.coerce.number().int().positive(),
+  }).safeParse(req.params);
+  const input = z.object({ approvalToken: z.string().regex(/^[0-9a-f]{48}$/) }).safeParse(req.body);
+  if (!ids.success || !input.success) return res.status(400).json({ message: "Invalid count verification details." });
+  try {
+    const data = await verifyRegisterCount(getBusinessId(req), actor(req).userId, ids.data.sessionId,
+      ids.data.countId, input.data.approvalToken, await getAssignedLocationScope(req));
+    return res.json({ success: true, data });
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to verify the count.");
   }
 }
 
@@ -323,7 +388,7 @@ export async function postReconcile(req: Request, res: Response) {
       parsed.data.countedCash,
       parsed.data.countedDenominations ?? null,
       parsed.data.notes,
-      auditCtx(req),
+      await scopedAuditCtx(req),
     );
     return res.status(200).json({ success: true, data });
   } catch (err: unknown) {
@@ -355,7 +420,7 @@ export async function postReopen(req: Request, res: Response) {
       sessionId,
       parsed.data.approvalToken,
       parsed.data.reason,
-      auditCtx(req),
+      await scopedAuditCtx(req),
     );
     return res.status(200).json({ success: true, data });
   } catch (err: unknown) {
@@ -384,7 +449,7 @@ export async function postConfirmDrop(req: Request, res: Response) {
       userId,
       sessionId,
       transactionId,
-      auditCtx(req),
+      await scopedAuditCtx(req),
     );
     return res.status(200).json({ success: true, data });
   } catch (err: unknown) {
@@ -446,8 +511,9 @@ export async function getRegisterSessionReportHandler(
     const bounds = await getDateBounds(getBusinessId(req), parsed.data);
     const data = await getRegisterSessionReport(
       getBusinessId(req),
-      bounds.startDateOnly,
-      bounds.endDateOnly,
+      bounds.start,
+      bounds.end,
+      await getAssignedLocationScope(req),
     );
     return res.status(200).json({ success: true, data });
   } catch (err: unknown) {

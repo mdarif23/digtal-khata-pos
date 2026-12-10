@@ -3,9 +3,12 @@ import * as salesController from "./sales.controller.js";
 import * as salesExchangeController from "./salesExchange.controller.js";
 import * as posCardCheckout from "./posCardCheckout.controller.js";
 import { cardCallbackPath } from "./posCardCheckout.service.js";
+import { getSalesControlPolicies, salesControlPolicySchema, updateSalesControlPolicies } from "./salesPolicies.js";
+import { sendSafeError } from "../../utils/safeError.js";
 import { ipnRateLimit } from "../../middleware/rateLimit.js";
 import { requireAuth } from "../../middleware/auth.js";
 import {
+  getBusinessId,
   requireBusinessContext,
   requireFullAccess,
 } from "../../middleware/business.js";
@@ -20,6 +23,26 @@ import { requireSurfaceModes } from "../../middleware/storefront.js";
 const PHYSICAL_SURFACE_MODES = ["physical_only", "omnichannel"] as const;
 
 const router = express.Router();
+const policyRead = [requireAuth, requireBusinessContext(), requirePermission("settings.edit")] as const;
+router.get("/api/sales/control-policies", ...policyRead, async (req, res) => {
+  try {
+    res.json({ data: await getSalesControlPolicies(getBusinessId(req)) });
+  } catch (error) {
+    sendSafeError(res, error, "Unable to load sales control policies.");
+  }
+});
+router.put("/api/sales/control-policies", ...policyRead, requireFullAccess, async (req, res) => {
+  const policy = salesControlPolicySchema.safeParse(req.body);
+  if (!policy.success) {
+    res.status(400).json({ message: policy.error.issues[0]?.message ?? "Invalid sales control policy." });
+    return;
+  }
+  try {
+    res.json({ data: await updateSalesControlPolicies(getBusinessId(req), req.user!.id, policy.data) });
+  } catch (error) {
+    sendSafeError(res, error, "Unable to update sales control policies.");
+  }
+});
 // Location-aware: the X-Location-Id header (or the business default) is
 // validated against membership + assignment before any handler runs.
 const read = [

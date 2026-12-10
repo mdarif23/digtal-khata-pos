@@ -61,13 +61,15 @@ export const useSalesStore = create<SalesStore>(() => ({
     return response.data;
   },
   returnSingleItems: async (item, options: SaleRefundRequest) => {
-    await createSingleReturnApi(item, options);
+    const transaction = await createSingleReturnApi(item, options);
     await refreshSalesListStrict();
     await refreshStockAfterTransaction();
+    return transaction.data;
   },
   returnProducts: async (id, options: SaleRefundRequest) => {
-    await createFullReturnApi(id, options);
+    const transaction = await createFullReturnApi(id, options);
     await refreshSalesListStrict();
     await refreshStockAfterTransaction();
+    return transaction.data;
   },
 }));

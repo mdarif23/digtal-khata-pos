@@ -97,6 +97,10 @@ router.get(
   cashRegistersController.getRegisterSessionReportHandler,
 );
 router.get("/api/sessions/:sessionId", ...sessionRead, cashRegistersController.getSessionHandler);
+router.get("/api/sessions/:sessionId/counts", ...sessionRead,
+  requirePermission("cash_register.manage"), cashRegistersController.getReportCountHistory);
+router.get("/api/registers/closed-count-reviews", ...locationRead, requirePermission("cash_register.view"),
+  requirePermission("cash_register.manage"), cashRegistersController.getClosedRegisterReviews);
 router.post(
   "/api/sessions/:sessionId/cash-movement",
   // C3-006: physical-surface operation — gated; close/reconcile below stay
@@ -117,6 +121,8 @@ router.post(
   requirePermission("cash_register.close"),
   cashRegistersController.postReconcile,
 );
+router.post("/api/sessions/:sessionId/recounts", ...sessionWrite, requirePermission("cash_register.manage"), cashRegistersController.postRecount);
+router.post("/api/sessions/:sessionId/counts/:countId/verify", ...sessionWrite, requirePermission("cash_register.manage"), cashRegistersController.postVerifyCount);
 router.post(
   "/api/sessions/:sessionId/reopen",
   // Reopen starts a new physical-shift window — gated like cash-movement.

@@ -283,6 +283,28 @@ describe("finance posting hooks integration", { skip: !runIntegration }, () => {
     await assertBooksBalanced();
   });
 
+  it("credits receivables before cash for a partial-tender sale return", async () => {
+    const sale = await api(owner, "POST", "/api/sales", {
+      saleDate: new Date().toISOString(), customerId,
+      payments: [{ method: "cash", amount: 40, tendered: 40 }, { method: "due", amount: 60 }],
+      discount: null, vatPercent: null,
+      items: [{ variantId, quantity: 1, unitPrice: 100, discount: null }],
+    });
+    assert.equal(sale.status, 201, JSON.stringify(sale.body));
+    const before = await balances();
+    const refund = await api(owner, "POST", `/api/sold_products/refunds_all/${sale.body.data.sale.id}`, {
+      reason: "customer_request", disposition: "restock",
+    });
+    assert.equal(refund.status, 200, JSON.stringify(refund.body));
+    assert.equal(refund.body.receivableReduction, 60);
+    assert.equal(refund.body.payoutAmount, 40);
+    const after = await balances();
+    assert.equal((after.get("1040") ?? 0) - (before.get("1040") ?? 0), -60);
+    assert.equal((after.get("1010") ?? 0) - (before.get("1010") ?? 0), -40);
+    assert.equal((after.get("4020") ?? 0) - (before.get("4020") ?? 0), 100);
+    await assertBooksBalanced();
+  });
+
   it("posts purchase receive and supplier payment", async () => {
     const before = await balances();
     const purchase = await api(owner, "POST", "/api/purchases", {
@@ -329,12 +351,19 @@ describe("finance posting hooks integration", { skip: !runIntegration }, () => {
     // Payable is credit-normal: the balance goes negative while owed.
     assert.equal((after.get("2010") ?? 0) - (before.get("2010") ?? 0), -120);
 
-    const payment = await api(owner, "POST", "/api/due-management/supplier-payment", {
+    const request = {
       purchaseId,
       amount: 120,
       method: "cash",
-    });
+      idempotencyKey: `ledger-supplier-payment-${purchaseId}`,
+    };
+    const [payment, retry] = await Promise.all([
+      api(owner, "POST", "/api/due-management/supplier-payment", request),
+      api(owner, "POST", "/api/due-management/supplier-payment", request),
+    ]);
     assert.equal(payment.status, 201, JSON.stringify(payment.body));
+    assert.equal(retry.status, 201, JSON.stringify(retry.body));
+    assert.deepEqual(retry.body, payment.body);
     after = await balances();
     assert.equal((after.get("2010") ?? 0) - (before.get("2010") ?? 0), 0);
     assert.equal((after.get("1010") ?? 0) - (before.get("1010") ?? 0), -120);
@@ -380,5 +409,171 @@ describe("finance posting hooks integration", { skip: !runIntegration }, () => {
       (revenue.credit - revenue.debit) -
       (expenses.debit - expenses.credit);
     assert.equal(lhs, rhs, `A=${lhs} must equal L+E+R−X=${rhs}`);
+  });
+
+  async function approveFinanceResponse(response: { status: number; body: any }) {
+    assert.equal(response.status, 403, JSON.stringify(response.body));
+    assert.equal(response.body.code, "FINANCIAL_APPROVAL_REQUIRED");
+    const { opType, reviewKey, locationId } = response.body.details;
+    const verified = await api(owner, "POST", "/api/manager-approval/verify", { pin: "395814", opType, payload: { reviewKey, locationId } });
+    assert.equal(verified.status, 200, JSON.stringify(verified.body));
+    return verified.body.data.approvalToken;
+  }
+
+  it("matches an advance invoice against receipts and settles it with an approved supplier advance", async () => {
+    assert.equal((await api(owner, "POST", "/api/manager-approval/pin", { pin: "395814" })).status, 200);
+    const before = await balances();
+    const payment = { supplierId, amount: 120, method: "bank_transfer", externalReference: "BANK-ADV-120",
+      reason: "Deposit requested by supplier", requestId: crypto.randomUUID() };
+    const advancePath = "/api/finance/supplier-advances";
+    const approvalToken = await approveFinanceResponse(await api(owner, "POST", advancePath, payment));
+    const created = await api(owner, "POST", advancePath, { ...payment, approvalToken });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const advanceId = created.body.data.id;
+    const retry = await api(owner, "POST", advancePath, payment);
+    assert.equal(retry.body.data.id, advanceId);
+    const duplicate = await api(owner, "POST", advancePath, { ...payment, requestId: crypto.randomUUID(), externalReference: "bank-adv-120" });
+    assert.equal(duplicate.status, 409);
+    let after = await balances();
+    assert.equal((after.get("1070") ?? 0) - (before.get("1070") ?? 0), 120);
+    const purchase = await api(owner, "POST", "/api/purchases", {
+      items: [{ variantId, quantity: 3, purchasePrice: 40, discount: 0, tax: 0 }], supplierId, purchaseDate: new Date().toISOString(),
+      discount: 0, tax: 0, shippingCost: 0,
+    });
+    assert.equal(purchase.status, 201, JSON.stringify(purchase.body));
+    const [{ purchaseId }] = (await api(owner, "GET", "/api/due-management/suppliers")).body;
+    const item = (await api(owner, "GET", "/api/purchases/items")).body.find((row: { purchaseId: number }) => row.purchaseId === purchaseId);
+    assert.ok(item);
+    const invoicePath = `/api/purchases/${purchaseId}/supplier-invoices`;
+    const invoice = { invoiceNumber: "SUP-INV-120", invoiceDate: new Date().toISOString().slice(0, 10), invoicedTotal: 120,
+      lines: [{ purchaseItemId: item.id, quantity: 3, unitPrice: 40 }] };
+    const entered = await api(owner, "POST", invoicePath, invoice);
+    assert.equal(entered.status, 201, JSON.stringify(entered.body));
+    assert.ok(entered.body.data.match.issues.some((issue: { code: string }) => issue.code === "quantity_over_verified_receipt"));
+    assert.equal((await api(owner, "POST", invoicePath, { ...invoice, invoiceNumber: "sup-inv-120" })).status, 409);
+    const receive = await api(owner, "POST", "/api/purchases/receive", { purchaseId, items: [{ itemId: item.id,
+      trackingType: item.trackingType, receiveNow: 3, unitCost: 40, sellingPrice: 100, batches: [], serialNumbers: [] }],
+      paymentAmount: 0, paymentMethod: "cash" });
+    assert.equal(receive.status, 201, JSON.stringify(receive.body));
+    const policy = await api(owner, "PATCH", "/api/pos-settings", { financialLossPolicy: { requireReviewedInvoice: true } });
+    assert.equal(policy.status, 200, JSON.stringify(policy.body));
+    try {
+      const path = `${advancePath}/${advanceId}/allocations`;
+      const apply = { requestId: crypto.randomUUID(), purchaseId, amount: 120 };
+      assert.equal((await api(owner, "POST", path, apply)).body.code, "SUPPLIER_INVOICE_REVIEW_REQUIRED");
+      const review = await api(owner, "POST", `${invoicePath}/${entered.body.data.id}/review`, { reason: "Accepted goods match the invoice" });
+      assert.equal(review.status, 200, JSON.stringify(review.body));
+      assert.deepEqual(review.body.data.match.issues, []);
+      const allocation = await api(owner, "POST", path, apply);
+      assert.equal(allocation.status, 201, JSON.stringify(allocation.body));
+      assert.equal((await api(owner, "POST", path, apply)).body.data.id, allocation.body.data.id);
+      after = await balances();
+      assert.equal((after.get("1070") ?? 0) - (before.get("1070") ?? 0), 0);
+      assert.equal((after.get("2010") ?? 0) - (before.get("2010") ?? 0), 0);
+      const reversePath = `${path}/${allocation.body.data.id}/reverse`;
+      const reason = "Apply the deposit to a different invoice";
+      const reversalToken = await approveFinanceResponse(await api(owner, "POST", reversePath, { reason }));
+      assert.equal((await api(owner, "POST", reversePath, { reason, approvalToken: reversalToken })).status, 200);
+      after = await balances();
+      assert.equal((after.get("1070") ?? 0) - (before.get("1070") ?? 0), 120);
+      assert.equal((after.get("2010") ?? 0) - (before.get("2010") ?? 0), -120);
+    } finally {
+      await api(owner, "PATCH", "/api/pos-settings", { financialLossPolicy: null });
+    }
+    await assertBooksBalanced();
+  });
+
+  it("writes off only the approved receivable and restores it by reversal", async () => {
+    assert.equal((await api(owner, "POST", "/api/manager-approval/pin", { pin: "395814" })).status, 200);
+    const sale = await api(owner, "POST", "/api/sales", {
+      saleDate: new Date().toISOString(), customerId, payments: [{ method: "due", amount: 100 }],
+      discount: null, vatPercent: null, items: [{ variantId, quantity: 1, unitPrice: 100, discount: null }],
+    });
+    assert.equal(sale.status, 201, JSON.stringify(sale.body));
+    const saleId = sale.body.data.sale.id;
+    const before = await balances();
+    const path = `/api/due-management/sales/${saleId}/write-offs`;
+    const request = { amount: 65, reason: "Approved collection closure", requestId: crypto.randomUUID() };
+    const approvalToken = await approveFinanceResponse(await api(owner, "POST", path, request));
+    const wrongAmount = await api(owner, "POST", path, { ...request, amount: 66, approvalToken });
+    assert.equal(wrongAmount.status, 403);
+    const writeOff = await api(owner, "POST", path, { ...request, approvalToken });
+    assert.equal(writeOff.status, 201, JSON.stringify(writeOff.body));
+    assert.equal((await api(owner, "POST", path, request)).body.data.id, writeOff.body.data.id);
+    const tooMuch = await api(owner, "POST", "/api/due-management/customer-payment", { saleId, amount: 36, paymentMethod: "cash" });
+    assert.equal(tooMuch.status, 400);
+    const recorded = await api(owner, "GET", `/api/due-management/customers?search=${sale.body.data.sale.invoiceNumber}`);
+    assert.equal(recorded.status, 200);
+    assert.equal(recorded.body.find((row: { saleId: number }) => row.saleId === saleId)?.outstandingAmount, 35);
+    const after = await balances();
+    assert.equal((after.get("1040") ?? 0) - (before.get("1040") ?? 0), -65);
+    const reversePath = `${path}/${writeOff.body.data.id}/reverse`;
+    const reason = "Receivable reopened";
+    const reversalToken = await approveFinanceResponse(await api(owner, "POST", reversePath, { reason }));
+    assert.equal((await api(owner, "POST", reversePath, { reason, approvalToken: reversalToken })).status, 200);
+    assert.equal((await balances()).get("1040"), before.get("1040"));
+    await assertBooksBalanced();
+  });
+
+  it("requires expense evidence before settlement", async () => {
+    assert.equal((await api(owner, "PATCH", "/api/pos-settings", { financialLossPolicy: { expenseDocumentationAmount: 40 } })).status, 200);
+    const expense = { amount: 50, title: "Documented expense", expense_date: new Date().toISOString().slice(0, 10),
+      payment_method: "Cash", category_id: null };
+    try {
+      const blocked = await api(owner, "POST", "/api/expenses", expense);
+      assert.equal(blocked.status, 409, JSON.stringify(blocked.body));
+      assert.equal(blocked.body.code, "EXPENSE_DOCUMENT_REQUIRED");
+      const unpaid = await api(owner, "POST", "/api/expenses", { ...expense, record_as: "unpaid" });
+      assert.equal(unpaid.status, 201, JSON.stringify(unpaid.body));
+      const settlement = await api(owner, "POST", `/api/expenses/${unpaid.body.id}/payments`, { amount: 50, payment_method: "Cash" });
+      assert.equal(settlement.body.code, "EXPENSE_DOCUMENT_REQUIRED");
+    } finally {
+      await api(owner, "PATCH", "/api/pos-settings", { financialLossPolicy: null });
+    }
+  });
+
+  it("binds credit and cash expense approvals to the authorized request", async () => {
+    assert.equal((await api(owner, "POST", "/api/manager-approval/pin", { pin: "395814" })).status, 200);
+    const customer = await api(owner, "POST", "/api/customers", {
+      name: "Credit exception fixture", phone: `018${String(Date.now()).slice(-8)}`, creditLimit: 40,
+    });
+    assert.equal(customer.status, 201, JSON.stringify(customer.body));
+    const policy = await api(owner, "PATCH", "/api/pos-settings", { financialLossPolicy: {
+      creditOverrideEnabled: true, cashExpenseApproval: true,
+    } });
+    assert.equal(policy.status, 200, JSON.stringify(policy.body));
+    try {
+      const request = { saleDate: new Date().toISOString(), customerId: customer.body.id, payments: [{ method: "due", amount: 100 }],
+        discount: null, vatPercent: null, items: [{ variantId, quantity: 1, unitPrice: 100, discount: null }], idempotencyKey: crypto.randomUUID() };
+      const creditApprovalToken = await approveFinanceResponse(await api(owner, "POST", "/api/sales", request));
+      const sale = await api(owner, "POST", "/api/sales", { ...request, creditApprovalToken });
+      assert.equal(sale.status, 201, JSON.stringify(sale.body));
+      assert.equal((await api(owner, "POST", "/api/sales", request)).body.data.sale.id, sale.body.data.sale.id);
+      const expense = { amount: 35, title: "Cash expense with approval", expense_date: new Date().toISOString().slice(0, 10),
+        payment_method: "Cash", category_id: null };
+      const approvalToken = await approveFinanceResponse(await api(owner, "POST", "/api/expenses", expense));
+      assert.equal((await api(owner, "POST", "/api/expenses", { ...expense, amount: 36, approvalToken })).status, 403);
+      assert.equal((await api(owner, "POST", "/api/expenses", { ...expense, approvalToken })).status, 201);
+    } finally {
+      await api(owner, "PATCH", "/api/pos-settings", { financialLossPolicy: null });
+    }
+  });
+
+  it("finds duplicate expense evidence and reads the other operational review views", async () => {
+    const sameAmount = { amount: 73, category_id: null, payment_method: "Cash", expense_date: new Date().toISOString().slice(0, 10) };
+    const first = await api(owner, "POST", "/api/expenses", { ...sameAmount, title: "Courier materials", reference_no: "INV-731" });
+    const duplicate = await api(owner, "POST", "/api/expenses", { ...sameAmount, title: "Delivery boxes", reference_no: "inv-731" });
+    const unrelated = await api(owner, "POST", "/api/expenses", { ...sameAmount, title: "Electrical repair", reference_no: "INV-732" });
+    for (const expense of [first, duplicate, unrelated]) assert.equal(expense.status, 201, JSON.stringify(expense.body));
+    const base = "/api/finance/operational-exceptions?view=";
+    const report = await api(owner, "GET", `${base}expense_duplicates`);
+    assert.equal(report.status, 200, JSON.stringify(report.body));
+    assert.deepEqual(report.body.rows.map((row: { recordId: number; evidenceId: number; issue: string }) =>
+      [row.recordId, row.evidenceId, row.issue]), [[duplicate.body.id, first.body.id, "matching_reference"]]);
+    for (const view of ["purchase_receiving", "purchase_prices", "expense_register", "expense_documentation", "online_orders"]) {
+      const result = await api(owner, "GET", `${base}${view}`);
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      assert.ok(Array.isArray(result.body.rows));
+    }
   });
 });

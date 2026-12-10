@@ -23,6 +23,9 @@ import {
   type SupplierRowActions,
 } from "./components/SupplierPayablesTable";
 import { DueSummaryCards } from "./components/DueSummaryCards";
+import { SupplierAdvancesPanel } from "./components/SupplierAdvancesPanel";
+import { ReceivableWriteOffDialog } from "./components/ReceivableWriteOffDialog";
+import { usePermissions } from "@/hooks/usePermissions";
 import {
   RecordPaymentDialog,
   type PaymentTarget,
@@ -53,6 +56,8 @@ type DueTab = "customers" | "suppliers";
 
 export function DueManagementPage() {
   const navigate = useNavigate();
+  const { hasPermission } = usePermissions();
+  const [writeOffInvoice, setWriteOffInvoice] = useState<CustomerDueRow | null>(null);
 
   const [activeTab, setActiveTab] = useState<DueTab>("customers");
   const [searchInput, setSearchInput] = useState("");
@@ -138,6 +143,7 @@ export function DueManagementPage() {
       setMessageOpen(true);
     },
     onViewSale: () => navigate("/sales"),
+    ...(hasPermission("customers.view_ledger") && { onWriteOff: setWriteOffInvoice }),
   };
 
   const supplierActions: SupplierRowActions = {
@@ -272,6 +278,10 @@ export function DueManagementPage() {
       />
 
       <DueSummaryCards />
+      {activeTab === "suppliers" && <SupplierAdvancesPanel payables={supplierQuery.data ?? []} />}
+      {writeOffInvoice && <ReceivableWriteOffDialog
+        invoice={customerQuery.data?.find((row) => row.saleId === writeOffInvoice.saleId) ?? writeOffInvoice}
+        close={() => setWriteOffInvoice(null)} />}
 
       <Card>
         <CardHeader>

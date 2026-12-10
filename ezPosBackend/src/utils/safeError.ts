@@ -50,6 +50,7 @@ export function sendSafeError(
       success: false,
       message: err.message,
       ...(err.code ? { code: err.code } : {}),
+      ...(err.details ? { details: err.details } : {}),
     });
   }
   if (err instanceof ConflictError) {

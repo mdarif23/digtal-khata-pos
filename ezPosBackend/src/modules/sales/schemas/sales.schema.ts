@@ -31,6 +31,13 @@ export const saleChargeSchema = z.object({
   ),
 });
 
+export const saleDiscountSchema = z.object({
+  type: z.enum(["percentage", "fixed"]),
+  value: z.number().min(0),
+}).refine(({ type, value }) => type !== "percentage" || value <= 100, {
+  path: ["value"], message: "A percentage discount cannot exceed 100%.",
+});
+
 // 1. Define what a single cart item should look like when sent to the DB
 const cartItemPayloadSchema = z
   .object({
@@ -48,12 +55,7 @@ const cartItemPayloadSchema = z
         "Quantity supports up to 3 decimals.",
       ),
     unitPrice: z.number().nonnegative("Unit price cannot be negative"),
-    discount: z
-      .object({
-        type: z.enum(["percentage", "fixed"]),
-        value: z.number().min(0),
-      })
-      .nullable(),
+    discount: saleDiscountSchema.nullable(),
     serialNumbers: z.array(z.string().trim().min(1)).optional(),
     // P3 Phase 2 (F.2): explicit manual batch selection for batch-tracked
     // lines. The server re-validates ownership (variant + business +
@@ -104,16 +106,14 @@ const counterDeliverySchema = z.object({
 });
 
 export const createSalePayloadSchema = z.object({
+  discountApprovalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
+  creditApprovalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
+  discountApprovalReason: z.string().trim().max(300).optional(),
   saleDate: z.coerce.date(),
   customerId: z.number().nullable(),
   delivery: counterDeliverySchema.optional(),
   payments: z.array(paymentSchema).min(1, "Select a payment method"),
-  discount: z
-    .object({
-      type: z.enum(["percentage", "fixed"]),
-      value: z.number().min(0),
-    })
-    .nullable(),
+  discount: saleDiscountSchema.nullable(),
   vatPercent: z.number().nullable(),
 
   // Coupon code (server-validated; discount applied by the backend).
@@ -165,6 +165,7 @@ export const cancelSaleRequestSchema = z.object({
 export type CancelSaleRequest = z.infer<typeof cancelSaleRequestSchema>;
 
 export const saleRefundRequestSchema = z.object({
+  idempotencyKey: z.uuid().optional(),
   reason: z.enum([
     "customer_request",
     "wrong_item",
@@ -218,7 +219,7 @@ export const saleRefundRequestSchema = z.object({
    * refund support — the payout fires after the ledger commits and is
    * retryable; provider_refund_id stays NULL until it succeeds).
    */
-  refundMethod: z.enum(["cash", "original_payment", "store_credit"]).optional(),
+  refundMethod: z.enum(["cash", "original_payment", "store_credit", "original_tenders"]).optional(),
   /**
    * Phase 1: one-time manager approval token, required when
    * pos_settings.approval_required.sale_refund is on. Consumed inside the

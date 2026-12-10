@@ -59,7 +59,8 @@ export interface RegisterSession {
   terminalName: string | null;
   status: string;
   openingCash: number;
-  expectedCash: number;
+  expectedCash: number | null;
+  blindCount?: boolean;
   countedCash: number | null;
   difference: number | null;
   notes: string | null;
@@ -176,11 +177,13 @@ export async function closeRegisterApi(
   countedCash: number,
   notes?: string,
   countedDenominations?: DenominationCount[],
+  countRequestId?: string,
 ): Promise<RegisterSession> {
   const res = await api.post<{ success: boolean; data: RegisterSession }>(
     `/sessions/${sessionId}/close`,
     {
       countedCash,
+      ...(countRequestId ? { countRequestId } : {}),
       ...(notes ? { notes } : {}),
       ...(countedDenominations?.length ? { countedDenominations } : {}),
     },
@@ -194,10 +197,10 @@ export async function reconcileRegisterApi(
   countedCash: number,
   countedDenominations?: DenominationCount[],
   notes?: string,
-): Promise<{ reconciliationId: number; expected: number; difference: number }> {
+): Promise<{ reconciliationId: number; expected: number | null; difference: number | null }> {
   const res = await api.post<{
     success: boolean;
-    data: { reconciliationId: number; expected: number; difference: number };
+    data: { reconciliationId: number; expected: number | null; difference: number | null };
   }>(`/sessions/${sessionId}/reconcile`, {
     countedCash,
     ...(countedDenominations?.length ? { countedDenominations } : {}),
@@ -231,12 +234,52 @@ export async function confirmDropApi(
 }
 
 export type { RegisterTransaction as SessionDetail };
+export interface RegisterCount {
+  id: string;
+  countId?: number;
+  kind: "mid_shift" | "close" | "recount";
+  verified?: boolean;
+  currentShift?: boolean;
+  expectedCash: number;
+  countedCash: number;
+  difference: number;
+  countedDenominations: DenominationCount[] | null;
+  notes: string | null;
+  createdAt: string | null;
+}
+
+export async function recordRegisterRecountApi(sessionId: number, input: {
+  countId: number; requestId: string; countedCash: number; notes: string;
+  countedDenominations: DenominationCount[] | null; approvalToken: string;
+}) {
+  const { countedDenominations, ...rest } = input;
+  await api.post(`/sessions/${sessionId}/recounts`, {
+    ...rest, ...(countedDenominations && { countedDenominations }),
+  });
+}
+
+export async function verifyRegisterCountApi(sessionId: number, countId: number, approvalToken: string) {
+  await api.post(`/sessions/${sessionId}/counts/${countId}/verify`, { approvalToken });
+}
+
+type RegisterSessionDetail = RegisterSession & { transactions: RegisterTransaction[]; counts: RegisterCount[] };
+
+export async function getRegisterReportCountsApi(sessionId: number) {
+  const result = await api.get<{ data: { counts: RegisterCount[] } }>(`/sessions/${sessionId}/counts`);
+  return result.data.data;
+}
+
+export async function getClosedRegisterReviewsApi() {
+  const result = await api.get<{ data: { id: number; registerName: string; userName: string; closedAt: string | null }[] }>("/registers/closed-count-reviews");
+  return result.data.data;
+}
+
 export async function getSessionApi(sessionId: number): Promise<
-  RegisterSession & { transactions: RegisterTransaction[] }
+  RegisterSessionDetail
 > {
   const res = await api.get<{
     success: boolean;
-    data: RegisterSession & { transactions: RegisterTransaction[] };
+    data: RegisterSessionDetail;
   }>(`/sessions/${sessionId}`);
   return res.data.data;
 }

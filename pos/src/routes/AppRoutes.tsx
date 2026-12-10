@@ -207,6 +207,7 @@ const JournalPage = lazy(() =>
   import("@/features/finance/pages/JournalPage").then((m2) => ({ default: m2.JournalPage })),
 );
 const CardCheckoutReviewPage = lazy(() => import("@/features/finance/pages/CardCheckoutReviewPage"));
+const LossPreventionPage = lazy(() => import("@/features/audit/LossPreventionPage"));
 const SslcommerzPayoutsPage = lazy(() => import("@/features/finance/pages/SslcommerzPayoutsPage"));
 const SteadfastCodRefundQueuePage = lazy(() => import("@/features/finance/pages/SteadfastCodRefundQueuePage"));
 const WarrantyOverviewPage = lazy(() =>
@@ -721,6 +722,14 @@ const routes = [
         element: (
           <RequirePermission permission="audit.view">
             <AuditLogsPage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/loss-prevention/alerts",
+        element: (
+          <RequirePermission permission="audit.view">
+            <LossPreventionPage />
           </RequirePermission>
         ),
       },

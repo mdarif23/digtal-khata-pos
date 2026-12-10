@@ -832,6 +832,7 @@ async function applyDrawerOpenOp(ctx: OfflineContext, op: OfflineOp): Promise<Of
 async function findSessionByClientId(
   businessId: number,
   clientSessionId: string,
+  locationId: number,
 ): Promise<{ id: number; userId: number; status: string } | null> {
   const [session] = await db
     .select({
@@ -840,10 +841,12 @@ async function findSessionByClientId(
       status: registerSessions.status,
     })
     .from(registerSessions)
+    .innerJoin(registers, and(eq(registers.id, registerSessions.registerId), eq(registers.businessId, businessId)))
     .where(
       and(
         eq(registerSessions.businessId, businessId),
         eq(registerSessions.clientSessionId, clientSessionId),
+        eq(registers.locationId, locationId),
       ),
     );
   return session ?? null;
@@ -874,7 +877,7 @@ async function applyDrawerMovementOp(ctx: OfflineContext, op: OfflineOp): Promis
   if (existing) {
     return { opId: op.opId, status: "duplicate" };
   }
-  const session = await findSessionByClientId(ctx.businessId, payload.clientSessionId);
+  const session = await findSessionByClientId(ctx.businessId, payload.clientSessionId, ctx.locationId);
   if (!session) throw new NotFoundError("Drawer session not found (open it first).");
   if (session.status !== "open") {
     throw new ConflictError("This drawer session is already closed.");
@@ -947,7 +950,7 @@ async function applyDrawerCloseOp(ctx: OfflineContext, op: OfflineOp): Promise<O
   if (!payload?.clientSessionId || payload?.countedCash === undefined) {
     throw new BadRequestError("drawer.close requires clientSessionId and countedCash.");
   }
-  const session = await findSessionByClientId(ctx.businessId, payload.clientSessionId);
+  const session = await findSessionByClientId(ctx.businessId, payload.clientSessionId, ctx.locationId);
   if (!session) throw new NotFoundError("Drawer session not found.");
   if (session.status !== "open") {
     return { opId: op.opId, status: "duplicate", sessionId: session.id };
@@ -962,6 +965,7 @@ async function applyDrawerCloseOp(ctx: OfflineContext, op: OfflineOp): Promise<O
     session.id,
     roundMoney(Number(payload.countedCash)),
     payload.notes ?? undefined,
+    { allowedLocationIds: [ctx.locationId] },
   );
   return { opId: op.opId, status: "applied", sessionId: session.id };
 }
@@ -990,7 +994,7 @@ async function applyReturnOp(ctx: OfflineContext, op: OfflineOp): Promise<Offlin
     .select({ id: sales.id, finalTotal: sales.finalTotal })
     .from(sales)
     .where(
-      and(eq(sales.id, payload.originalSaleId!), eq(sales.businessId, ctx.businessId)),
+      and(eq(sales.id, payload.originalSaleId!), eq(sales.businessId, ctx.businessId), eq(sales.locationId, ctx.locationId)),
     );
   if (!sale) throw new NotFoundError("Original sale not found.");
   // The remaining refundable value is enforced server-side by applySaleRefund
@@ -1020,6 +1024,8 @@ async function applyReturnOp(ctx: OfflineContext, op: OfflineOp): Promise<Offlin
         refundMethod: "cash",
       },
       ctx.userId,
+      undefined,
+      [ctx.locationId],
     );
     return { opId: op.opId, status: "applied" };
   } catch (err) {

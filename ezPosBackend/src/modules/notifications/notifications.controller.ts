@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import { callerHasPermission } from "../../middleware/permissions.js";
+import { listRuleDefinitions } from "../lossPrevention/rules.js";
 import { listAccessibleLocationIds } from "../locations/locations.service.js";
 import { z } from "zod";
 import * as notificationsService from "../../services/notifications.js";
@@ -17,10 +18,14 @@ async function inventoryAccess(req: Request): Promise<notificationsService.Inven
   const cost = callerHasPermission(req, "products.view_cost");
   const purchase = callerHasPermission(req, "purchases.view");
   const pricing = callerHasPermission(req, "pricing.history.view") || callerHasPermission(req, "pricing.product.manage");
-  if (!reports && !(cost && purchase) && !pricing) return undefined;
+  const ruleKeys = callerHasPermission(req, "audit.view") ? listRuleDefinitions((permission) => callerHasPermission(req, permission)).map(({ id }) => id) : [];
+  if (!reports && !(cost && purchase) && !pricing && ruleKeys.length === 0) return undefined;
+  const isOwner = callerHasPermission(req, "*");
+  const locations = await listAccessibleLocationIds(getBusinessId(req), req.user!.id, isOwner);
   return {
-    locations: await listAccessibleLocationIds(getBusinessId(req), req.user!.id, callerHasPermission(req, "*")),
+    locations,
     cost, purchase, reports, pricing, transfer: callerHasPermission(req, "inventory.transfer"),
+    ...(ruleKeys.length && { lossPrevention: { ruleKeys, locations: isOwner ? null : locations } }),
   };
 }
 

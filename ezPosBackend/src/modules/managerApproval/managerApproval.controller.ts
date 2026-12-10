@@ -2,7 +2,7 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import { getBusinessId } from "../../middleware/business.js";
 import { callerHasPermission } from "../../middleware/permissions.js";
-import { resolveRequestLocation } from "../../middleware/location.js";
+import { assertLocationInScope, getAssignedLocationScope, resolveRequestLocation } from "../../middleware/location.js";
 import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { recordAudit } from "../../services/audit.js";
@@ -12,6 +12,7 @@ import {
   MAX_PIN_FAILURES,
   PIN_LOCKOUT_MINUTES,
   deleteManagerPin,
+  financialApprovalOperations,
   hasManagerPin,
   isApprovalRequired,
   isManagerOpType,
@@ -129,15 +130,32 @@ export async function postVerify(req: Request, res: Response) {
     }
     const businessId = getBusinessId(req);
     const opType = parsed.data.opType;
+    const allowedLocationIds = await getAssignedLocationScope(req);
     let payload = parsed.data.payload;
-    if (opType === "pricing.below_minimum") {
+    let approvalLocationId: number | undefined;
+    if (opType === "pricing.below_minimum" || opType === "pricing.discount_limit") {
       const review = z.object({
         reviewKey: z.string().regex(/^[0-9a-f]{64}$/),
         reason: z.string().trim().min(1).max(300),
       }).safeParse(payload);
       if (!review.success) throw new BadRequestError("A current pricing review and approval reason are required.");
       const { locationId } = await resolveRequestLocation(req);
+      approvalLocationId = locationId;
       payload = { ...review.data, locationId };
+    }
+    if (opType === "inventory.adjustment") {
+      const review = z.object({ reviewKey: z.string().regex(/^[0-9a-f]{64}$/) }).safeParse(payload);
+      if (!review.success) throw new BadRequestError("A current stock adjustment review is required.");
+      const { locationId } = await resolveRequestLocation(req);
+      approvalLocationId = locationId;
+      payload = { ...review.data, locationId };
+    }
+    if (financialApprovalOperations.includes(opType)) {
+      const review = z.strictObject({ reviewKey: z.string().regex(/^[0-9a-f]{64}$/), locationId: z.number().int().positive().nullable() }).safeParse(payload);
+      if (!review.success) throw new BadRequestError("A current financial review and its location are required.");
+      assertLocationInScope(review.data.locationId, allowedLocationIds);
+      approvalLocationId = review.data.locationId ?? undefined;
+      payload = review.data;
     }
     const minted = await verifyPinAndMintApproval(businessId, req.user!.id, {
       pin: parsed.data.pin,
@@ -146,6 +164,8 @@ export async function postVerify(req: Request, res: Response) {
       entityId: parsed.data.entityId,
       payload,
       reason: parsed.data.reason,
+      allowedLocationIds,
+      ...(approvalLocationId !== undefined && { locationId: approvalLocationId }),
       hasRequiredPermission: callerHasPermission(
         req,
         APPROVAL_OPS[opType].permission,

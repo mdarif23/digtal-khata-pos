@@ -32,6 +32,9 @@ const TYPE_LABELS: Record<string, string> = {
   refund: "Refund / credit",
   purchase: "Purchase invoice",
   return: "Purchase return",
+  cancellation: "Cancelled outstanding quantity",
+  write_off: "Receivable write-off",
+  write_off_reversal: "Write-off reversal",
 };
 
 function LedgerTable({

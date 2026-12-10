@@ -22,6 +22,7 @@ export function SteadfastReturnDialog({ order, onClose }: { order: OrderDetail; 
   const [error, setError] = useState<string | null>(null);
   const [approvalToken, setApprovalToken] = useState<string | null>(null);
   const [approvalOpen, setApprovalOpen] = useState(false);
+  const [refundReviewKey, setRefundReviewKey] = useState<string | null>(null);
   const mutation = useOrderMutation(recordSteadfastReturnApi);
   const returnable = order.items
     .map((item) => ({ ...item, remaining: Number((item.quantity - (item.returnedQuantity ?? 0)).toFixed(3)) }))
@@ -59,8 +60,11 @@ export function SteadfastReturnDialog({ order, onClose }: { order: OrderDetail; 
       void refreshStockAfterTransaction().catch(() => undefined);
       onClose();
     } catch (err) {
-      const message = isAxiosError<{ message?: string }>(err) ? err.response?.data?.message ?? err.message : "Unable to record the return.";
+      const response = isAxiosError<{ message?: string; details?: { refundReviewKey?: string } }>(err) ? err.response?.data : undefined;
+      const message = response?.message ?? (err instanceof Error ? err.message : "Unable to record the return.");
       if (/manager approval is required/i.test(message)) {
+        setRefundReviewKey(response?.details?.refundReviewKey ?? null);
+        setApprovalToken(null);
         setApprovalOpen(true);
       } else {
         setError(message);
@@ -128,6 +132,7 @@ export function SteadfastReturnDialog({ order, onClose }: { order: OrderDetail; 
       <ManagerApprovalDialog open={approvalOpen} onOpenChange={setApprovalOpen} opType="sale.refund"
         opLabel="Record a Steadfast return" entityType="sale" entityId={order.id}
         {...(notes.trim() && { reason: notes.trim() })}
+        {...(refundReviewKey && { payload: { refundReviewKey } })}
         onApproved={(token) => { setApprovalToken(token); setApprovalOpen(false); }} />
     </>
   );

@@ -18,7 +18,7 @@ export class BadRequestError extends Error {
 export class ForbiddenError extends Error {
   /** Optional machine-readable code (e.g. PLAN_LIMIT_REACHED) for clients. */
   code: string | undefined;
-  constructor(message: string, code?: string) {
+  constructor(message: string, code?: string, readonly details?: Record<string, unknown>) {
     super(message);
     this.name = "ForbiddenError";
     this.code = code;

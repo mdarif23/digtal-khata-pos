@@ -130,5 +130,7 @@ export const receiveItemsFormSchema = z.object({
     "other",
   ]),
   paymentNotes: z.string().max(300),
+  externalReference: z.string().trim().max(120).transform((value) => value || undefined).optional(),
+  approvalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
 });
 export type ReceiveItemsFormValues = z.infer<typeof receiveItemsFormSchema>;

@@ -12,6 +12,7 @@ import {
   text,
   timestamp,
   unique,
+  uuid,
   varchar,
 } from "drizzle-orm/pg-core";
 import { businesses } from "./businesses.js";
@@ -166,3 +167,29 @@ export const transferDiscrepancies = pgTable(
     }),
   ],
 );
+
+export type TransferReceiptLine = {
+  itemId: number;
+  received: number;
+  damaged: number;
+  missing: number;
+  returned: number;
+  reason: string | null;
+  dispositionSerials?: string[] | undefined;
+};
+
+export const stockTransferReceipts = pgTable("stock_transfer_receipts", {
+  id: serial().primaryKey(),
+  businessId: integer("business_id").notNull(),
+  transferId: integer("transfer_id").notNull(),
+  requestId: uuid("request_id").notNull(),
+  requestHash: varchar("request_hash", { length: 64 }).notNull(),
+  lines: jsonb().$type<TransferReceiptLine[]>().notNull(),
+  receivedBy: integer("received_by").notNull().references(() => users.id),
+  receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique("stock_transfer_receipts_request_uq").on(t.businessId, t.transferId, t.requestId),
+  index("stock_transfer_receipts_transfer_idx").on(t.businessId, t.transferId, t.id),
+  foreignKey({ name: "stock_transfer_receipts_transfer_fk", columns: [t.transferId, t.businessId],
+    foreignColumns: [stockTransfers.id, stockTransfers.businessId] }),
+]);

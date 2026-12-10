@@ -311,6 +311,10 @@ export const registerReconciliations = pgTable(
       .notNull()
       .references(() => businesses.id, { onDelete: "cascade" }),
     sessionId: integer("session_id").notNull(),
+    kind: varchar("kind", { length: 16 }).$type<"mid_shift" | "closing" | "recount">().notNull().default("mid_shift"),
+    shiftStartedAt: timestamp("shift_started_at", { withTimezone: true }),
+    sourceCountId: integer("source_count_id"),
+    requestId: uuid("request_id"),
     expectedCash: numeric("expected_cash", {
       precision: 10,
       scale: 2,
@@ -337,6 +341,21 @@ export const registerReconciliations = pgTable(
       .notNull(),
   },
   (table) => [
+    unique("register_counts_id_business_session_uq").on(table.id, table.businessId, table.sessionId),
+    uniqueIndex("register_counts_closing_shift_uq").on(table.businessId, table.sessionId, table.shiftStartedAt)
+      .where(sql`${table.kind} = 'closing'`),
+    uniqueIndex("register_counts_request_uq").on(table.businessId, table.sessionId, table.requestId)
+      .where(sql`${table.requestId} IS NOT NULL`),
+    foreignKey({
+      columns: [table.sourceCountId, table.businessId, table.sessionId],
+      foreignColumns: [table.id, table.businessId, table.sessionId],
+      name: "register_counts_original_fk",
+    }),
+    check("register_counts_kind_check", sql`
+      (${table.kind} = 'mid_shift' AND ${table.sourceCountId} IS NULL)
+      OR (${table.kind} = 'closing' AND ${table.shiftStartedAt} IS NOT NULL AND ${table.sourceCountId} IS NULL)
+      OR (${table.kind} = 'recount' AND ${table.shiftStartedAt} IS NOT NULL AND ${table.sourceCountId} IS NOT NULL AND ${table.requestId} IS NOT NULL)
+    `),
     index("register_reconciliations_business_created_idx").on(
       table.businessId,
       table.createdAt,
@@ -349,7 +368,7 @@ export const registerReconciliations = pgTable(
     }),
     check(
       "register_reconciliations_amount_check",
-      sql`${table.expectedCash} >= 0 AND ${table.countedCash} >= 0`,
+      sql`${table.countedCash} >= 0`,
     ),
   ],
 );

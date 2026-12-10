@@ -17,6 +17,8 @@ import { runCommsRetrySweep, runDueReminderSweep } from "../services/comms.js";
 import { runDemandStaleSweep } from "../modules/demandTracker/demandNotifications.js";
 import { runSteadfastRefundReminderSweep } from "../modules/finance/steadfastCodRefundReminders.js";
 import { runPriceScheduleSweep } from "../modules/pricing/pricing.schedules.js";
+import { runRefundPayoutSweep } from "../modules/sales/refundAllocations.service.js";
+import { runLossPreventionSweep } from "../modules/lossPrevention/detection.worker.js";
 
 /**
  * In-process scheduler: sweeps subscription lifecycle jobs on a fixed
@@ -55,6 +57,8 @@ export function startScheduler(): void {
       runInventoryForecastSweeps(),
       runSteadfastRefundReminderSweep(),
       runPriceScheduleSweep(),
+      runRefundPayoutSweep(),
+      runLossPreventionSweep(),
     ])
       .then(([sub, commerce, integrations, deliveries, expenses, backups, warranty]) => {
         const total =

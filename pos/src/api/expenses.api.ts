@@ -19,6 +19,7 @@ import type { ExpenseTrendGranularity } from "@/features/Expense/expense.type";
 
 /** Input for POST /expenses/:id/payments. */
 export interface ExpensePaymentPayload {
+  approvalToken?: string;
   amount: number;
   paymentMethod: ExpensePaymentMethod;
   paymentDate?: string;
@@ -117,6 +118,7 @@ function settlementPayload(expenseData: ExpenseDraft) {
 
 export async function createExpenseApi(expenseData: ExpenseDraft) {
   const { data } = await axios.post<ExpenseDetail>("/expenses", {
+    ...(expenseData.approvalToken && { approvalToken: expenseData.approvalToken }),
     title: expenseData.title,
     expense_date: expenseData.expenseDate,
     amount: expenseData.amount,
@@ -132,6 +134,7 @@ export async function createExpenseApi(expenseData: ExpenseDraft) {
 
 export async function updateExpenseApi(id: number, expenseData: ExpenseDraft) {
   const { data } = await axios.patch<ExpenseDetail>(`/expenses/${id}`, {
+    ...(expenseData.approvalToken && { approvalToken: expenseData.approvalToken }),
     title: expenseData.title,
     expense_date: expenseData.expenseDate,
     amount: expenseData.amount,
@@ -232,6 +235,7 @@ export async function recordExpensePaymentApi(
     note: payload.note || null,
     register_session_id: payload.registerSessionId ?? null,
     client_uuid: payload.clientUuid ?? null,
+    ...(payload.approvalToken && { approvalToken: payload.approvalToken }),
   });
   return data.data;
 }

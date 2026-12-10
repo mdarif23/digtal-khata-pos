@@ -87,6 +87,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   // Inventory
   { key: "inventory.view", module: "inventory", description: "View stock levels, batches and serials" },
   { key: "inventory.adjust", module: "inventory", description: "Adjust stock quantities" },
+  { key: "inventory.approve_adjustment", module: "inventory", description: "Approve reviewed stock adjustments and count variances" },
   { key: "inventory.transfer", module: "inventory", description: "Transfer stock between locations" },
   { key: "inventory.forecasting.override", module: "inventory", description: "Manage seasonal events, launch assumptions, and forecast overrides" },
   // Pricing (percentage-based pricing management; migration 0063). Cost
@@ -113,6 +114,8 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { key: "customers.view", module: "customers", description: "View customers" },
   { key: "customers.create", module: "customers", description: "Create customers" },
   { key: "customers.edit", module: "customers", description: "Edit customers and record their payments" },
+  { key: "customers.manage_credit", module: "customers", description: "Set or change customer credit limits" },
+  { key: "customers.write_off", module: "customers", description: "Authorize and reverse customer receivable write-offs" },
   { key: "customers.delete", module: "customers", description: "Delete customers" },
   { key: "customers.view_ledger", module: "customers", description: "View customer ledgers and dues" },
 
@@ -120,6 +123,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { key: "suppliers.view", module: "suppliers", description: "View suppliers" },
   { key: "suppliers.create", module: "suppliers", description: "Create suppliers" },
   { key: "suppliers.edit", module: "suppliers", description: "Edit suppliers and record their payments" },
+  { key: "suppliers.approve_payment", module: "suppliers", description: "Approve supplier disbursements and advance corrections" },
   { key: "suppliers.delete", module: "suppliers", description: "Delete suppliers" },
   { key: "suppliers.view_ledger", module: "suppliers", description: "View supplier ledgers and payables" },
 
@@ -129,6 +133,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { key: "expenses.edit", module: "expenses", description: "Edit expenses" },
   { key: "expenses.delete", module: "expenses", description: "Delete expenses" },
   { key: "expenses.pay", module: "expenses", description: "Record expense payments" },
+  { key: "expenses.approve", module: "expenses", description: "Approve expense exceptions" },
 
   // Finance & Growth (ledger foundation; owner capital / payroll / loans
   // keys land with their phases but the catalog is defined once here).
@@ -236,6 +241,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { key: "warranty.config.manage", module: "warranty", description: "Manage product and variant warranty configuration" },
   { key: "audit.view", module: "audit", description: "View the business audit log (search, filters, event detail)" },
   { key: "audit.export", module: "audit", description: "Export the business audit log to CSV" },
+  { key: "loss_prevention.review", module: "audit", description: "Assign and review loss prevention alerts" },
   { key: "demand.view", module: "demand", description: "View the demand tracker: list, dashboard and demand details" },
   { key: "demand.request.create", module: "demand", description: "Record a customer product request (POS quick request)" },
   { key: "demand.manage", module: "demand", description: "Manage demands: edit, merge duplicates, link products, status transitions (review/approve/reject/dismiss)" },
@@ -301,6 +307,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<
     "purchases.price_check",
     "inventory.view",
     "inventory.adjust",
+    "inventory.approve_adjustment",
     "inventory.transfer",
     "taxes.view",
     "taxes.manage",
@@ -325,11 +332,15 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<
     "customers.view",
     "customers.create",
     "customers.edit",
+    "customers.manage_credit",
+    "customers.write_off",
     "customers.delete",
     "customers.view_ledger",
     "suppliers.view",
     "suppliers.create",
     "suppliers.edit",
+    "suppliers.approve_payment",
+    "expenses.approve",
     "suppliers.view_ledger",
     "reports.sales.view",
     "reports.purchase.view",
@@ -382,6 +393,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<
     // Phase 1: managers are the audit audience (view + export).
     "audit.view",
     "audit.export",
+    "loss_prevention.review",
     // Demand tracker: managers run the program end to end.
     "demand.view",
     "demand.request.create",

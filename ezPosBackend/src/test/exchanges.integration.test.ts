@@ -308,6 +308,8 @@ describe("exchanges and refund methods integration", { skip: !runIntegration }, 
       disposition: "restock",
     });
     assert.equal(res.status, 400);
+    assert.equal(res.json.code, "EXCHANGE_SETTLEMENT_CHANGED");
+    assert.equal(res.json.difference, 100);
   });
 
   it("exchanges down: surplus refund via cash is recorded", async () => {
@@ -414,6 +416,178 @@ describe("exchanges and refund methods integration", { skip: !runIntegration }, 
     void saleId;
   });
 
+  it("allocates a mixed refund to the original cash and verified QR payments once", async () => {
+    const customer = await api("POST", "/api/customers", { name: "Split Refund Customer", phone: "1711000019" });
+    const original = await api("POST", "/api/sales", {
+      saleDate: new Date().toISOString(), customerId: customer.json.id,
+      payments: [{ method: "cash", amount: 40 }, { method: "due", amount: 60 }],
+      discount: null, vatPercent: 0,
+      items: [{ variantId: variantA, quantity: 1, unitPrice: 100, discount: null }],
+    });
+    assert.equal(original.status, 201, JSON.stringify(original.json));
+    const saleId = original.json.data.sale.id;
+    const intent = await api("POST", `/api/sales/${saleId}/payment-intents`, {
+      provider: "mock", method: "bangla_qr", amount: 60, idempotencyKey: `split-${Date.now()}`,
+      redirectUrls: { success: "http://localhost:5173/s", fail: "http://localhost:5173/f", cancel: "http://localhost:5173/c" },
+    });
+    assert.equal(intent.status, 201, JSON.stringify(intent.json));
+    const captured = await api("POST", `/api/sales/payment-intents/${intent.json.data.intentId}/verify`, { valId: "MOCK-VALID-60" });
+    assert.equal(captured.status, 200);
+    const { default: pg } = await import("pg");
+    const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await client.connect();
+    try {
+      const request = { reason: "customer_request", disposition: "restock", refundMethod: "original_tenders", idempotencyKey: crypto.randomUUID() };
+      const item = await client.query("SELECT id FROM sale_items WHERE sale_id = $1", [saleId]);
+      const target = `/api/sold_products/refund/${item.rows[0].id}`;
+      const first = await api("POST", target, request);
+      assert.equal(first.status, 200, JSON.stringify(first.json));
+      const replay = await api("POST", target, request);
+      assert.equal(replay.status, 200, JSON.stringify(replay.json));
+      assert.equal(replay.json.refundId, first.json.refundId);
+      assert.equal(first.json.providerPayout.paid, true);
+      const { rows } = await client.query(
+        `SELECT a.id, a.kind, a.amount, a.status, p.payment_method, a.provider_refund_id
+         FROM sale_refund_allocations a JOIN sale_payments p ON a.source_payment_id = p.id
+         WHERE a.refund_id = $1 AND p.sale_id = $2 ORDER BY a.sequence`,
+        [first.json.refundId, saleId],
+      );
+      assert.deepEqual(rows.map((row) => [row.kind, Number(row.amount), row.status, row.payment_method]), [
+        ["cash", 40, "completed", "cash"],
+        ["electronic", 60, "completed", "bangla_qr"],
+      ]);
+      assert.match(rows[1].provider_refund_id, /^mock-refund-/);
+
+      await client.query("UPDATE sale_payments SET amount = 59 WHERE sale_id = $1 AND payment_method = 'bangla_qr'", [saleId]);
+      try {
+        const mismatches = await api("GET", "/api/finance/payment-discrepancies?kind=capture_mismatch");
+        assert.equal(mismatches.status, 200, JSON.stringify(mismatches.json));
+        const mismatch = mismatches.json.rows.find((candidate: { saleId: number }) => candidate.saleId === saleId);
+        assert.equal(mismatch?.issue, "amount_mismatch");
+        assert.equal(mismatch?.expected, 60);
+        assert.equal(mismatch?.recorded, 59);
+      } finally {
+        await client.query("UPDATE sale_payments SET amount = 60 WHERE sale_id = $1 AND payment_method = 'bangla_qr'", [saleId]);
+      }
+
+      const pending = await api("GET", "/api/finance/refund-payouts");
+      assert.equal(pending.status, 200);
+      assert.ok(!pending.json.rows.some((row: { id: number }) => row.id === rows[1].id));
+
+      // Simulate a worker that lost its connection after claiming the payout.
+      await client.query(
+        "UPDATE sale_refund_allocations SET status = 'submitting', provider_refund_id = NULL, updated_at = now() - interval '11 minutes' WHERE id = $1",
+        [rows[1].id],
+      );
+      const { runRefundPayoutSweep } = await import("../modules/sales/refundAllocations.service.js");
+      await runRefundPayoutSweep();
+      const review = await api("GET", "/api/finance/refund-payouts");
+      const queued = review.json.rows.find((row: { id: number }) => row.id === rows[1].id);
+      assert.equal(queued?.status, "needs_review");
+      assert.equal(queued?.providerRefundId, null);
+    } finally {
+      await client.end();
+    }
+  });
+
+  it("binds a discount approval to the server-priced sale and its reason", async () => {
+    const path = "/api/sales/control-policies";
+    const policy = await api("PUT", path, { discountPolicy: { version: 1, defaultLimit: { percent: 10 } } });
+    assert.equal(policy.status, 200, JSON.stringify(policy.json));
+    try {
+      const request = {
+        saleDate: new Date().toISOString(), customerId,
+        payments: [{ method: "cash", amount: 70 }], discount: null, vatPercent: 0,
+        items: [{ variantId: variantA, quantity: 1, unitPrice: 100, discount: { type: "percentage", value: 30 } }],
+      };
+      const denied = await api("POST", "/api/sales", request);
+      assert.equal(denied.status, 403, JSON.stringify(denied.json));
+      assert.equal(denied.json.code, "DISCOUNT_APPROVAL_REQUIRED");
+      const reason = "Approved service recovery";
+      assert.equal((await api("POST", "/api/manager-approval/pin", { pin: "672804" })).status, 200);
+      const minted = await api("POST", "/api/manager-approval/verify", {
+        pin: "672804", opType: "pricing.discount_limit", payload: { reviewKey: denied.json.details.reviewKey, reason },
+      });
+      assert.equal(minted.status, 200, JSON.stringify(minted.json));
+      const discountApprovalToken = minted.json.data.approvalToken;
+      const changed = await api("POST", "/api/sales", { ...request, discountApprovalToken, discountApprovalReason: "Different reason" });
+      assert.equal(changed.status, 403, JSON.stringify(changed.json));
+      const accepted = await api("POST", "/api/sales", { ...request, discountApprovalToken, discountApprovalReason: reason });
+      assert.equal(accepted.status, 201, JSON.stringify(accepted.json));
+      const exceptions = await api("GET", "/api/audit-log/sales-exceptions?event=discount_limit&days=1&minimum=2");
+      assert.equal(exceptions.status, 200, JSON.stringify(exceptions.json));
+      assert.equal(exceptions.json.data.length, 1);
+      assert.equal(exceptions.json.data[0].count, 2);
+    } finally {
+      await api("PUT", path, { discountPolicy: null });
+    }
+  });
+
+  it("reports similar payment references separately from verified capture mismatches", async () => {
+    const reference = `QR-Review-${Date.now()}`;
+    const request = {
+      saleDate: new Date().toISOString(), customerId, discount: null, vatPercent: 0,
+      items: [{ variantId: variantC, quantity: 1, unitPrice: 50, discount: null }],
+      payments: [{ method: "bangla_qr", amount: 50, reference }],
+    };
+    assert.equal((await api("POST", "/api/sales", request)).status, 201);
+    assert.equal((await api("POST", "/api/sales", request)).status, 409);
+    assert.equal((await api("POST", "/api/sales", {
+      ...request, payments: [{ ...request.payments[0], reference: reference.toLowerCase() }],
+    })).status, 201);
+    const duplicates = await api("GET", "/api/finance/payment-discrepancies?kind=duplicate_reference");
+    assert.equal(duplicates.status, 200, JSON.stringify(duplicates.json));
+    const row = duplicates.json.rows.find((candidate: { reference: string }) => candidate.reference === reference.toLowerCase());
+    assert.equal(row?.count, 2);
+    const verifiedDuplicates = await api("GET", "/api/finance/payment-discrepancies?kind=duplicate_capture");
+    assert.equal(verifiedDuplicates.status, 200);
+    assert.deepEqual(verifiedDuplicates.json.rows, []);
+    const captures = await api("GET", "/api/finance/payment-discrepancies?kind=capture_mismatch");
+    assert.equal(captures.status, 200);
+    assert.deepEqual(captures.json.rows, []);
+    const settlement = await api("GET", "/api/finance/payment-discrepancies?kind=settlement_exception");
+    assert.equal(settlement.status, 200, JSON.stringify(settlement.json));
+  });
+
+  it("checks the return window and approval threshold against the stored sale", async () => {
+    const path = "/api/sales/control-policies";
+    const { saleId, saleItemId } = await createCashSale(variantC, 50);
+    const updated = await api("PUT", path, { refundPolicy: { version: 1, returnWindowDays: 2, approvalAmount: 40 } });
+    assert.equal(updated.status, 200, JSON.stringify(updated.json));
+    try {
+      const target = `/api/sold_products/refund/${saleItemId}`;
+      const request = { reason: "customer_request", disposition: "restock" };
+      const blocked = await api("POST", target, request);
+      assert.equal(blocked.status, 403, JSON.stringify(blocked.json));
+      assert.equal(blocked.json.code, "REFUND_APPROVAL_REQUIRED");
+      const minted = await api("POST", "/api/manager-approval/verify", {
+        pin: "672804", opType: "sale.refund", entityType: "sale", entityId: saleId,
+        payload: { refundReviewKey: blocked.json.details.refundReviewKey },
+      });
+      assert.equal(minted.status, 200, JSON.stringify(minted.json));
+      const approvalToken = minted.json.data.approvalToken;
+      const changed = await api("POST", target, { ...request, notes: "Changed after approval", approvalToken });
+      assert.equal(changed.status, 403);
+      const { default: pg } = await import("pg");
+      const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+      await client.connect();
+      try {
+        await client.query("UPDATE sales SET created_at = now() - interval '3 days' WHERE id = $1", [saleId]);
+        const expired = await api("POST", target, { ...request, approvalToken });
+        assert.equal(expired.status, 409, JSON.stringify(expired.json));
+        assert.match(expired.json.message, /return window/);
+        assert.equal((await saleRow(saleId)).status, "completed");
+        await client.query("UPDATE sales SET created_at = now() WHERE id = $1", [saleId]);
+      } finally {
+        await client.end();
+      }
+      const accepted = await api("POST", target, { ...request, approvalToken });
+      assert.equal(accepted.status, 200, JSON.stringify(accepted.json));
+    } finally {
+      await api("PUT", path, { refundPolicy: null });
+    }
+  });
+
   it("an already-refunded item cannot be exchanged", async () => {
     const { saleId, saleItemId } = await createCashSale(variantA, 100);
     await api("POST", `/api/sold_products/refund/${saleItemId}`, {
@@ -430,7 +604,7 @@ describe("exchanges and refund methods integration", { skip: !runIntegration }, 
     assert.ok([409, 404].includes(res.status));
   });
 
-  it("replays an exchange for the same idempotency key (no duplicate sale)", async () => {
+  it("serializes concurrent exchange retries and rejects reusing the key for another sale", async () => {
     const { saleId, saleItemId } = await createCashSale(variantC, 50);
     const key = `ex-idem-${Date.now()}`;
     const payload = {
@@ -440,12 +614,56 @@ describe("exchanges and refund methods integration", { skip: !runIntegration }, 
       disposition: "restock" as const,
       idempotencyKey: key,
     };
-    const first = await api("POST", `/api/sales/${saleId}/exchange`, payload);
-    assert.equal(first.status, 201);
-    const second = await api("POST", `/api/sales/${saleId}/exchange`, payload);
-    assert.equal(second.status, 200); // replay
+    const [first, second] = await Promise.all([
+      api("POST", `/api/sales/${saleId}/exchange`, payload),
+      api("POST", `/api/sales/${saleId}/exchange`, payload),
+    ]);
+    assert.deepEqual([first.status, second.status].sort(), [200, 201]);
     const firstId = (first.json as { data: { sale: { id: number } } }).data.sale.id;
     const secondId = (second.json as { data: { sale: { id: number } } }).data.sale.id;
     assert.equal(secondId, firstId);
+    assert.equal(second.json.data.refundId, first.json.data.refundId);
+    assert.equal(second.json.data.difference, first.json.data.difference);
+
+    const other = await createCashSale(variantC, 50);
+    const conflict = await api("POST", `/api/sales/${other.saleId}/exchange`, {
+      ...payload,
+      returns: [{ saleItemId: other.saleItemId }],
+    });
+    assert.equal(conflict.status, 409);
+    assert.equal((await saleRow(other.saleId)).status, "completed");
+  });
+
+  it("requires the configured refund approval to match the exact exchange", async () => {
+    const { saleId, saleItemId } = await createCashSale(variantC, 50);
+    const request = {
+      returns: [{ saleItemId }], replacements: [{ variantId: variantC, quantity: 1 }],
+      reason: "wrong_item", disposition: "restock", idempotencyKey: crypto.randomUUID(),
+    };
+    const enabled = await api("PATCH", "/api/pos-settings", { approvalRequired: { sale_refund: true } });
+    assert.equal(enabled.status, 200);
+    try {
+      const target = `/api/sales/${saleId}/exchange`;
+      const outOfRange = await api("POST", target, {
+        ...request, replacements: [{ variantId: variantC, quantity: 1, discount: { type: "percentage", value: 101 } }],
+      });
+      assert.equal(outOfRange.status, 400);
+      const blocked = await api("POST", target, request);
+      assert.equal(blocked.status, 403);
+      assert.equal(blocked.json.code, "REFUND_APPROVAL_REQUIRED");
+      assert.equal((await api("POST", "/api/manager-approval/pin", { pin: "672804" })).status, 200);
+      const issued = await api("POST", "/api/manager-approval/verify", {
+        pin: "672804", entityType: "sale", entityId: saleId, opType: "sale.refund", payload: { exchange: request },
+      });
+      assert.equal(issued.status, 200);
+      const approvalToken = issued.json.data.approvalToken;
+      const changed = await api("POST", target, { ...request, notes: "Changed after approval", approvalToken });
+      assert.equal(changed.status, 403);
+      assert.equal((await saleRow(saleId)).status, "completed");
+      const accepted = await api("POST", target, { ...request, approvalToken });
+      assert.equal(accepted.status, 201, JSON.stringify(accepted.json));
+    } finally {
+      await api("PATCH", "/api/pos-settings", { approvalRequired: { sale_refund: false } });
+    }
   });
 });

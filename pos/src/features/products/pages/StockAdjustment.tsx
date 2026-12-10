@@ -28,6 +28,9 @@ import type { LookupMatch } from "@/features/barcodes/barcode.api";
 import { useBarcodeScanner } from "@/features/barcodes/scanning/useBarcodeScanner";
 import { BarcodeScanFeedback } from "@/features/barcodes/scanning/BarcodeScanFeedback";
 import { createCatalogLookup } from "@/features/barcodes/scanning/catalogLookup";
+import { ManagerApprovalDialog } from "@/features/cashRegisters/components/ManagerApprovalDialog";
+import { InventoryAdjustmentApprovalSettings } from "../components/InventoryAdjustmentApprovalSettings";
+import { usePermissions } from "@/hooks/usePermissions";
 
 const reasons: { value: StockAdjustmentInput["reason"]; label: string }[] = [
   { value: "count_correction", label: "Stock count correction" },
@@ -58,6 +61,7 @@ function getRequestErrorMessage(error: unknown) {
 }
 
 export function StockAdjustment() {
+  const { hasPermission } = usePermissions();
   const productsQuery = useProductsQuery();
   const products = productsQuery.data ?? [];
   const loading = productsQuery.isPending;
@@ -77,6 +81,8 @@ export function StockAdjustment() {
   const [batchNumber, setBatchNumber] = useState("");
   const [unitCost, setUnitCost] = useState("");
   const [serialEntry, setSerialEntry] = useState("");
+  const [notes, setNotes] = useState("");
+  const [approvalReview, setApprovalReview] = useState<{ variantId: number; data: StockAdjustmentInput; reviewKey: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -314,20 +320,25 @@ export function StockAdjustment() {
       newQuantity: targetQuantity,
       reason: selectedReason,
     };
-    if (batchIsRequired) data.batchNumber = batchNumber.trim();
+    if (notes.trim()) data.notes = notes.trim();
+    if (isBatchTracked && batchNumber.trim()) data.batchNumber = batchNumber.trim();
     if (unitCost !== "") data.unitCost = Number(unitCost);
     if (isSerialTracked && serialNumbers.length > 0) {
       data.serialNumbers = serialNumbers;
     }
+    await applyAdjustment(selectedVariant.id, data);
+  }
 
+  async function applyAdjustment(variantIdToAdjust: number, data: StockAdjustmentInput) {
     setSubmitting(true);
     setSubmitError(null);
     setSuccessMessage(null);
     try {
-      const result = await adjustVariantStock(selectedVariant.id, data);
+      const result = await adjustVariantStock(variantIdToAdjust, data);
       setNewQuantity(String(result.quantity));
       setSerialEntry("");
       setBatchNumber("");
+      setNotes("");
       setSuccessMessage(
         `Stock updated: ${result.previousQuantity} to ${result.quantity} units (${result.change > 0 ? "+" : ""}${result.change}).`,
       );
@@ -337,6 +348,13 @@ export function StockAdjustment() {
         priority: "high",
       });
     } catch (error) {
+      if (axios.isAxiosError<{ code?: string; details?: { reviewKey?: string } }>(error)) {
+        const response = error.response?.data;
+        if (response?.code === "STOCK_ADJUSTMENT_APPROVAL_REQUIRED" && response.details?.reviewKey) {
+          setApprovalReview({ variantId: variantIdToAdjust, data, reviewKey: response.details.reviewKey });
+          return;
+        }
+      }
       const message = getRequestErrorMessage(error);
       setSubmitError(message);
       toast.add({ type: "error", description: message, priority: "high" });
@@ -439,7 +457,19 @@ export function StockAdjustment() {
             </p>
           </div>
 
+          {hasPermission("settings.edit") && <InventoryAdjustmentApprovalSettings />}
+          {approvalReview && <ManagerApprovalDialog
+            open onOpenChange={(open) => { if (!open) setApprovalReview(null); }}
+            opType="inventory.adjustment" opLabel="Approve this stock adjustment"
+            payload={{ reviewKey: approvalReview.reviewKey }}
+            onApproved={(approvalToken) => {
+              void applyAdjustment(approvalReview.variantId, { ...approvalReview.data, approvalToken });
+            }} />}
           <form className="space-y-5" onSubmit={submitAdjustment}>
+            <div className="space-y-1">
+              <label htmlFor="adjustment-notes" className="text-sm font-medium">Adjustment notes</label>
+              <Input id="adjustment-notes" value={notes} maxLength={500} onChange={(event) => setNotes(event.target.value)} />
+            </div>
             <div className="space-y-2">
               <label className="text-sm font-medium" htmlFor="product-search">
                 Find product
@@ -671,6 +701,12 @@ export function StockAdjustment() {
                 </div>
               </div>
             )}
+
+            {isBatchTracked && change < 0 && <div className="space-y-2">
+              <label className="text-sm font-medium" htmlFor="removal-batch">Batch to remove from (optional)</label>
+              <Input id="removal-batch" value={batchNumber} maxLength={100}
+                onChange={(event) => setBatchNumber(event.target.value)} />
+            </div>}
 
             {change > 0 && !batchIsRequired && (
               <div className="space-y-2">

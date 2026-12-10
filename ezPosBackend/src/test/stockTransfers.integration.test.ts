@@ -370,7 +370,7 @@ describe("stock transfers integration", { skip: !runIntegration }, () => {
       owner,
       "POST",
       `/api/stock-transfers/${detail.id}/receive`,
-      { items: [{ itemId, quantity: 12 }] },
+      { items: [{ itemId, quantity: 12, expectedReceived: 0 }] },
     );
     assert.equal(partial.status, 200);
     assert.equal(
@@ -379,6 +379,11 @@ describe("stock transfers integration", { skip: !runIntegration }, () => {
     );
     const atB = await getStock(owner, variantId, locationB);
     assert.equal(atB, 62); // 50 + 12
+    const stale = await api(owner, "POST", `/api/stock-transfers/${detail.id}/receive`, {
+      items: [{ itemId, quantity: 1, expectedReceived: 0 }],
+    });
+    assert.equal(stale.status, 409);
+    assert.equal(await getStock(owner, variantId, locationB), 62);
 
     // Over-receiving is rejected.
     const over = await api(

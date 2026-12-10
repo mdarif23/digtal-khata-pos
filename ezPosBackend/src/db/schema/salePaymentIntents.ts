@@ -64,6 +64,7 @@ export const salePaymentIntents = pgTable(
       .notNull(),
   },
   (t) => [
+    unique("sale_payment_intents_id_business_uq").on(t.id, t.businessId),
     unique("sale_payment_intents_business_idempotency_unique").on(
       t.businessId,
       t.idempotencyKey,

@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  check,
   foreignKey,
   index,
   integer,
@@ -45,6 +46,7 @@ export const saleRefunds = pgTable(
     receivableReduction: numeric("receivable_reduction", { precision: 10, scale: 2, mode: "number" }).notNull().default(0),
   },
   (table) => [
+    check("sale_refunds_method_valid", sql`${table.refundMethod} IS NULL OR ${table.refundMethod} IN ('cash','original_payment','store_credit','original_tenders')`),
     foreignKey({
       columns: [table.locationId, table.businessId],
       foreignColumns: [locations.id, locations.businessId],

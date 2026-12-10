@@ -73,6 +73,7 @@ describe("phase1 operational foundation", { skip: !runIntegration }, () => {
     method: string,
     path: string,
     body?: unknown,
+    locationId?: number,
   ): Promise<{ status: number; body: any; text?: string }> {
     const res = await fetch(`${baseUrl}${path}`, {
       method,
@@ -80,6 +81,7 @@ describe("phase1 operational foundation", { skip: !runIntegration }, () => {
         "Content-Type": "application/json",
         Authorization: `Bearer ${ctx.token}`,
         "X-Business-Id": String(ctx.businessId),
+        ...(locationId === undefined ? {} : { "X-Location-Id": String(locationId) }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
@@ -493,9 +495,13 @@ describe("phase1 operational foundation", { skip: !runIntegration }, () => {
 
   it("reopens a closed session only with a one-time manager approval token", async () => {
     // Manager re-opens register B (flat float this time) and closes it.
-    const open = await openRegister(manager, registerB, 2000);
+    const open = await openRegister(manager, registerB, 1975);
     assert.equal(open.status, 201);
     const sessionId = payload<{ data: { id: number } }>(open).data.id;
+    const movement = await api(manager, "POST", `/api/sessions/${sessionId}/cash-movement`, {
+      type: "cash_in", amount: 25, note: "Float addition",
+    });
+    assert.equal(movement.status, 200, JSON.stringify(movement.body));
     const close = await api(manager, "POST", `/api/sessions/${sessionId}/close`, {
       countedCash: 1950,
     });
@@ -547,6 +553,16 @@ describe("phase1 operational foundation", { skip: !runIntegration }, () => {
       countedCash: 1950,
     });
     assert.equal(closeAgain.status, 200);
+    const detail = await api(manager, "GET", `/api/sessions/${sessionId}`);
+    assert.equal(detail.status, 200);
+    const history = payload<{ data: { counts: { kind: string; difference: number }[] } }>(detail).data.counts;
+    assert.deepEqual(history.filter((count) => count.kind === "close").map((count) => count.difference), [0, -50]);
+    const report = await api(owner, "GET", "/api/reports/registers?period=60d");
+    assert.equal(report.status, 200, JSON.stringify(report.body));
+    const shift = payload<{ data: { rows: { sessionId: number; expectedCash: number; cashIn: number }[] } }>(report)
+      .data.rows.find((row) => row.sessionId === sessionId);
+    assert.equal(shift?.expectedCash, 1950);
+    assert.equal(shift?.cashIn, 0);
     const replay = await api(manager, "POST", `/api/sessions/${sessionId}/reopen`, {
       approvalToken: token,
     });
@@ -606,6 +622,110 @@ describe("phase1 operational foundation", { skip: !runIntegration }, () => {
       payload: { type: "cash_in", amount: 5 },
     });
     assert.equal(none.status, 404);
+  });
+
+  it("hides live expected cash until the first count and preserves independently verified recounts", async () => {
+    const settings = await api(owner, "PATCH", "/api/pos-settings", {
+      registerReconciliationPolicy: { blindClose: true, shortageThreshold: 40, overageThreshold: 100 },
+    });
+    assert.equal(settings.status, 200, JSON.stringify(settings.body));
+    try {
+      const opened = await openRegister(manager, registerB, 1000);
+      assert.equal(opened.status, 201, JSON.stringify(opened.body));
+      const initial = payload<{ data: { id: number; expectedCash: number | null; blindCount: boolean } }>(opened).data;
+      assert.equal(initial.blindCount, true);
+      assert.equal(initial.expectedCash, null);
+      const url = `/api/sessions/${initial.id}`;
+      const movement = await api(manager, "POST", `${url}/cash-movement`, { type: "cash_in", amount: 50 });
+      assert.equal(movement.status, 200, JSON.stringify(movement.body));
+      assert.equal(payload<{ data: { expectedCash: number | null } }>(movement).data.expectedCash, null);
+
+      const current = await api(manager, "GET", "/api/sessions/current");
+      assert.equal(payload<{ data: { expectedCash: number | null } }>(current).data.expectedCash, null);
+      const report = await api(owner, "GET", "/api/reports/registers?period=60d");
+      assert.equal(report.status, 200);
+      assert.ok(!payload<{ data: { rows: { sessionId: number }[] } }>(report).data.rows.some((row) => row.sessionId === initial.id));
+      const mid = await api(manager, "POST", `${url}/reconcile`, { countedCash: 999 });
+      assert.equal(mid.status, 200, JSON.stringify(mid.body));
+      assert.deepEqual(payload<{ data: { expected: number | null; difference: number | null } }>(mid).data.expected, null);
+      const detailBefore = await api(manager, "GET", url);
+      const hidden = payload<{ data: { transactions: unknown[]; counts: unknown[] } }>(detailBefore).data;
+      assert.deepEqual(hidden.transactions, []);
+      assert.deepEqual(hidden.counts, []);
+
+      const closeRequest = { countRequestId: crypto.randomUUID(), countedCash: 1000, countedDenominations: [{ value: 500, count: 2 }] };
+      const [close, retry] = await Promise.all([
+        api(manager, "POST", `${url}/close`, closeRequest),
+        api(manager, "POST", `${url}/close`, closeRequest),
+      ]);
+      assert.equal(close.status, 200, JSON.stringify(close.body));
+      assert.equal(retry.status, 200, JSON.stringify(retry.body));
+      assert.equal(payload<{ data: { expectedCash: number } }>(close).data.expectedCash, 1050);
+      assert.equal((await api(manager, "POST", `${url}/close`, { ...closeRequest, notes: "Changed" })).status, 409);
+      const detail = await api(manager, "GET", url);
+      const closing = payload<{ data: { counts: { kind: string; countId: number; countedCash: number }[] } }>(detail)
+        .data.counts.filter((count) => count.kind === "close");
+      assert.equal(closing.length, 1);
+      assert.equal(closing[0]?.countedCash, 1000);
+      const countId = closing[0]!.countId;
+      const notices = await dbQuery(
+        "SELECT body FROM notifications WHERE business_id = $1 AND kind = 'register_discrepancy' AND payload->>'sessionId' = $2",
+        [owner.businessId, String(initial.id)],
+      );
+      assert.equal(notices.length, 1);
+      assert.match(notices[0].body, /shortage.*50\.00/i);
+
+      assert.equal((await api(owner, "POST", "/api/manager-approval/pin", { pin: "482913" })).status, 200);
+      const recount = { countId, requestId: crypto.randomUUID(), countedCash: 1050, notes: "Second physical count" };
+      const approval = await api(owner, "POST", "/api/manager-approval/verify", {
+        pin: "482913", opType: "register.recount", entityType: "register_session", entityId: initial.id,
+        payload: { ...recount, countedDenominations: null },
+      });
+      assert.equal(approval.status, 200, JSON.stringify(approval.body));
+      const approvalToken = payload<{ data: { approvalToken: string } }>(approval).data.approvalToken;
+      assert.equal((await api(owner, "POST", `${url}/recounts`, { ...recount, countedCash: 1051, approvalToken })).status, 403);
+      const recorded = await api(owner, "POST", `${url}/recounts`, { ...recount, approvalToken });
+      assert.equal(recorded.status, 200, JSON.stringify(recorded.body));
+      assert.equal((await api(owner, "POST", `${url}/recounts`, { ...recount, approvalToken })).status, 200);
+      const recountId = payload<{ data: { countId: number } }>(recorded).data.countId;
+
+      const selfVerification = await api(owner, "POST", "/api/manager-approval/verify", {
+        pin: "482913", opType: "register.verify_count", entityType: "register_session", entityId: initial.id,
+        payload: { countId: recountId },
+      });
+      assert.equal(selfVerification.status, 200);
+      const selfToken = payload<{ data: { approvalToken: string } }>(selfVerification).data.approvalToken;
+      assert.equal((await api(owner, "POST", `${url}/counts/${recountId}/verify`, { approvalToken: selfToken })).status, 403);
+
+      const verify = await api(owner, "POST", "/api/manager-approval/verify", {
+        pin: "482913", opType: "register.verify_count", entityType: "register_session", entityId: initial.id, payload: { countId },
+      });
+      assert.equal(verify.status, 200, JSON.stringify(verify.body));
+      const verifier = payload<{ data: { approvalToken: string } }>(verify).data.approvalToken;
+      const confirmation = await api(owner, "POST", `${url}/counts/${countId}/verify`, { approvalToken: verifier });
+      assert.equal(confirmation.status, 200, JSON.stringify(confirmation.body));
+      const final = await api(owner, "GET", url);
+      const evidence = payload<{ data: { countedCash: number; difference: number; counts: { kind: string; countedCash: number; verified: boolean }[] } }>(final).data;
+      assert.equal(evidence.countedCash, 1000);
+      assert.equal(evidence.difference, -50);
+      assert.ok(evidence.counts.some((count) => count.kind === "close" && count.verified));
+      assert.equal(evidence.counts.filter((count) => count.kind === "recount" && count.countedCash === 1050).length, 1);
+      const review = await api(owner, "GET", `${url}/counts`);
+      assert.equal(review.status, 200);
+      assert.equal(payload<{ data: { counts: unknown[] } }>(review).data.counts.length, 3);
+
+      const next = await openRegister(manager, registerB, 1000);
+      assert.equal(next.status, 201);
+      const nextId = payload<{ data: { id: number } }>(next).data.id;
+      assert.equal((await api(manager, "POST", `/api/sessions/${nextId}/close`, { countedCash: 1050 })).status, 200);
+      const overageNotices = await dbQuery(
+        "SELECT id FROM notifications WHERE business_id = $1 AND kind = 'register_discrepancy' AND payload->>'sessionId' = $2",
+        [owner.businessId, String(nextId)],
+      );
+      assert.equal(overageNotices.length, 0);
+    } finally {
+      await api(owner, "PATCH", "/api/pos-settings", { registerReconciliationPolicy: null });
+    }
   });
 
   it("refuses to mint an approval for an operation the user has no authority over", async () => {
@@ -758,6 +878,11 @@ describe("phase1 operational foundation", { skip: !runIntegration }, () => {
       disposition: "restock",
     });
     assert.equal(noToken.status, 403, JSON.stringify(noToken.body));
+    const unbound = await api(owner, "POST", "/api/manager-approval/verify", {
+      pin: "482913",
+      opType: "sale.refund",
+    });
+    assert.equal(unbound.status, 400, JSON.stringify(unbound.body));
 
     const verify = await api(owner, "POST", "/api/manager-approval/verify", {
       pin: "482913",
@@ -775,6 +900,24 @@ describe("phase1 operational foundation", { skip: !runIntegration }, () => {
       approvalToken: token,
     });
     assert.equal(refund.status, 200, JSON.stringify(refund.body));
+    const [approval] = await dbQuery(
+      `SELECT m.location_id, m.approver_membership_id, m.consumed_by_membership_id,
+        m.consumed_by_user_id, issued.request_id AS issue_request, consumed.request_id AS use_request,
+        refund.request_id AS refund_request, consumed.actor_membership_id, consumed.event_source
+       FROM manager_approvals m
+       JOIN audit_log issued ON issued.approval_id = m.id AND issued.action = 'approval.issued'
+       JOIN audit_log consumed ON consumed.approval_id = m.id AND consumed.action = 'approval.consumed'
+       JOIN audit_log refund ON refund.business_id = m.business_id AND refund.entity_id = m.entity_id AND refund.action = 'sale.refund_sale'
+       WHERE m.business_id = $1 AND m.entity_id = $2`,
+      [owner.businessId, saleId],
+    );
+    assert.ok(approval.location_id > 0);
+    assert.equal(approval.consumed_by_user_id, owner.userId);
+    assert.ok(approval.approver_membership_id > 0);
+    assert.equal(approval.consumed_by_membership_id, approval.actor_membership_id);
+    assert.equal(approval.use_request, approval.refund_request);
+    assert.notEqual(approval.issue_request, approval.use_request);
+    assert.equal(approval.event_source, "http");
 
     // A token minted for sale A cannot authorize the refund of sale B.
     const saleId3 = await makeCashSale();
@@ -784,8 +927,14 @@ describe("phase1 operational foundation", { skip: !runIntegration }, () => {
       entityType: "sale",
       entityId: saleId,
     });
+    assert.equal(verifyB.status, 200, JSON.stringify(verifyB.body));
     const tokenB = payload<{ data: { approvalToken: string } }>(verifyB).data.approvalToken;
-    void tokenB;
+    const wrongTarget = await api(owner, "POST", `/api/sold_products/refunds_all/${saleId3}`, {
+      reason: "customer_request",
+      disposition: "restock",
+      approvalToken: tokenB,
+    });
+    assert.equal(wrongTarget.status, 403, JSON.stringify(wrongTarget.body));
     const crossSale = await api(owner, "POST", `/api/sold_products/refunds_all/${saleId3}`, {
       reason: "customer_request",
       disposition: "restock",
@@ -808,5 +957,269 @@ describe("phase1 operational foundation", { skip: !runIntegration }, () => {
     const actions = rows.map((r) => r.action);
     assert.ok(actions.includes("user.created"), "user.created must be audited");
     assert.ok(actions.includes("role.created"), "role.created must be audited");
+  });
+
+  it("keeps sales, payment history and audit records within assigned locations", async () => {
+    const saleId = await makeCashSale();
+    const branch = await api(owner, "POST", "/api/locations", { name: `P1 Branch ${stamp}` });
+    assert.equal(branch.status, 201, JSON.stringify(branch.body));
+    const branchId = payload<{ data: { id: number } }>(branch).data.id;
+    const role = await api(owner, "POST", "/api/roles", {
+      name: `P1 Branch Reviewer ${stamp}`,
+      permissionKeys: ["sales.view", "sales.return", "customers.view_ledger", "audit.view", "audit.export"],
+    });
+    assert.equal(role.status, 201, JSON.stringify(role.body));
+    const email = uniqueEmail();
+    const user = await api(owner, "POST", "/api/users", {
+      fullName: "Branch Reviewer",
+      email,
+      password: "strong-password-123",
+      roleIds: [payload<{ data: { id: number } }>(role).data.id],
+      locationIds: [branchId],
+    });
+    assert.equal(user.status, 201, JSON.stringify(user.body));
+    const reviewer = await loginExisting(email, owner.businessId);
+
+    const receipt = `/api/sales/${saleId}/receipt`;
+    assert.equal((await api(owner, "GET", receipt)).status, 200);
+    assert.equal((await api(reviewer, "GET", receipt, undefined, branchId)).status, 403);
+    assert.equal((await api(reviewer, "POST", `/api/sales/${saleId}/receipt-link`, {}, branchId)).status, 403);
+    assert.equal((await api(reviewer, "GET", `/api/due-management/sales/${saleId}/payments`, undefined, branchId)).status, 403);
+    const refund = await api(reviewer, "POST", `/api/sold_products/refunds_all/${saleId}`, {
+      reason: "customer_request",
+      disposition: "restock",
+    }, branchId);
+    assert.equal(refund.status, 403, JSON.stringify(refund.body));
+
+    const replacementDiscount = await api(reviewer, "POST", `/api/sales/${saleId}/exchange`, {
+      returns: [{ saleItemId: 1 }],
+      replacements: [{ variantId, quantity: 1, discount: { type: "percentage", value: 20 } }],
+      reason: "customer_request",
+      disposition: "restock",
+    }, branchId);
+    assert.equal(replacementDiscount.status, 403);
+    assert.match(replacementDiscount.body.message, /permission to apply discounts/);
+
+    const query = `?action=sale.create&entityType=sale&entityId=${saleId}`;
+    const ownerAudit = await api(owner, "GET", `/api/audit-log${query}`);
+    const branchAudit = await api(reviewer, "GET", `/api/audit-log${query}`, undefined, branchId);
+    assert.equal(ownerAudit.body.data.total, 1);
+    assert.equal(branchAudit.body.data.total, 0);
+    const exportResult = await api(reviewer, "GET", `/api/audit-log/export${query}`, undefined, branchId);
+    assert.equal(exportResult.status, 200);
+    assert.equal(exportResult.text?.trim().split("\r\n").length, 1, "scoped export should contain only its header");
+    const catalogue = await api(reviewer, "GET", "/api/loss-prevention/rules");
+    assert.equal(catalogue.status, 200);
+    assert.ok(catalogue.body.data.some((rule: { id: string }) => rule.id === "branch_refund_rate"));
+    assert.ok(!catalogue.body.data.some((rule: { id: string }) => rule.id === "stock_removal_cost"));
+    const blockedRule = await api(reviewer, "POST", "/api/loss-prevention/rules/preview", { ruleId: "stock_removal_cost", threshold: 1 });
+    assert.equal(blockedRule.status, 403);
+    const [saleLocation] = await dbQuery("SELECT location_id FROM sales WHERE business_id = $1 AND id = $2", [owner.businessId, saleId]);
+    const inaccessible = await api(reviewer, "POST", "/api/loss-prevention/rules/preview", {
+      ruleId: "refund_exposure", threshold: 1, locationId: saleLocation.location_id,
+    });
+    assert.equal(inaccessible.status, 403);
+  });
+
+  it("previews versioned rules with scoped evidence and a minimum checkout sample", async () => {
+    const tenant = await registerAndLogin(uniqueEmail());
+    const location = await api(tenant, "POST", "/api/locations", { name: `Rule Preview ${stamp}` });
+    assert.equal(location.status, 201, JSON.stringify(location.body));
+    const locationId = location.body.data.id;
+    const { db } = await import("../db/schema/index.js");
+    const { recordAuditInTx } = await import("../services/audit.js");
+    const scope = { businessId: tenant.businessId, actorUserId: tenant.userId, locationId };
+    await db.transaction(async (tx) => {
+      await recordAuditInTx(tx, { ...scope, action: "register.closed", entityType: "register_session", entityId: 1234,
+        metadata: { expectedCash: 1000, countedCash: 500, difference: -500, notes: "Private closing note" } });
+      await recordAuditInTx(tx, { ...scope, action: "register.closed", entityType: "register_session", entityId: 1235,
+        metadata: { difference: "500" } });
+      for (const entityId of [1, 2, 3]) await recordAuditInTx(tx, { ...scope, action: "sale.create", entityType: "sale", entityId });
+      for (const action of ["sale.refund_item", "sale.refund_sale"]) await recordAuditInTx(tx, { ...scope, action,
+        entityType: "sale", entityId: 1, approvalId: 813, metadata: { refundTotal: 20 } });
+      await recordAuditInTx(tx, { ...scope, action: "sale.refund_sale", entityType: "sale", entityId: 5, metadata: { refundTotal: 100 } });
+    });
+    const path = "/api/loss-prevention/rules/preview";
+    const before = await dbQuery("SELECT count(*)::int AS count FROM loss_prevention_outbox WHERE business_id = $1", [tenant.businessId]);
+    const cash = await api(tenant, "POST", path, { ruleId: "cash_variance", threshold: 200, locationId });
+    assert.equal(cash.status, 200, JSON.stringify(cash.body));
+    assert.equal(cash.body.data.version, 1);
+    assert.equal(cash.body.data.rows.length, 1);
+    const [finding] = cash.body.data.rows;
+    assert.deepEqual([finding.expected, finding.actual, finding.measuredValue, finding.severity], [1000, 500, 500, "high"]);
+    assert.ok(!cash.text?.includes("Private closing note"));
+    const rate = { ruleId: "branch_refund_rate", threshold: 30, minimumSamples: 3, locationId };
+    const matched = await api(tenant, "POST", path, rate);
+    assert.equal(matched.status, 200, JSON.stringify(matched.body));
+    assert.deepEqual(matched.body.data.rows.map((row: { matches: number; sampleSize: number }) => [row.matches, row.sampleSize]), [[1, 3]]);
+    assert.deepEqual((await api(tenant, "POST", path, { ...rate, minimumSamples: 4 })).body.data.rows, []);
+    assert.deepEqual((await api(tenant, "POST", path, { ...rate, includeApproved: false })).body.data.rows, []);
+    assert.equal((await api(tenant, "POST", path, { ...rate, sql: "select anything" })).status, 400);
+    const unauthorized = await api(owner, "POST", path, { ruleId: "cash_variance", threshold: 200, locationId });
+    assert.deepEqual(unauthorized.body.data.rows, []);
+    assert.deepEqual(await dbQuery("SELECT count(*)::int AS count FROM loss_prevention_outbox WHERE business_id = $1", [tenant.businessId]), before);
+  });
+
+  it("queues only committed audit events and fences an expired worker lease", async () => {
+    const tenant = await registerAndLogin(uniqueEmail());
+    const { db } = await import("../db/schema/index.js");
+    const { recordAuditInTx } = await import("../services/audit.js");
+    const { claimAuditEvents, completeAuditEventInTx, retryAuditEvent } =
+      await import("../services/lossPreventionOutbox.js");
+    const event = { businessId: tenant.businessId, actorUserId: tenant.userId, entityType: "test", action: "test.queue" };
+    await assert.rejects(db.transaction(async (tx) => {
+      await recordAuditInTx(tx, event);
+      throw new Error("rollback audit work");
+    }), /rollback audit work/);
+    assert.equal((await dbQuery("SELECT id FROM audit_log WHERE business_id = $1 AND action = $2",
+      [tenant.businessId, event.action])).length, 0);
+
+    await recordAuditInTx(db, event);
+    const [row] = await dbQuery("SELECT id FROM audit_log WHERE business_id = $1 AND action = $2",
+      [tenant.businessId, event.action]);
+    const [left, right] = await Promise.all([
+      claimAuditEvents(tenant.businessId, 100),
+      claimAuditEvents(tenant.businessId, 100),
+    ]);
+    const claimed = [...left, ...right].filter((item) => item.auditEventId === row.id);
+    assert.equal(claimed.length, 1);
+    const first = claimed[0]!;
+    assert.equal(first.attemptCount, 1);
+    assert.equal(await retryAuditEvent({ ...first, businessId: owner.businessId }), false);
+    assert.equal(await retryAuditEvent(first), true);
+    assert.equal((await claimAuditEvents(tenant.businessId, 100)).some((item) => item.id === first.id), false);
+    await dbQuery("UPDATE loss_prevention_outbox SET next_attempt_at = now() - interval '1 second' WHERE id = $1", [first.id]);
+    const second = (await claimAuditEvents(tenant.businessId, 100)).find((item) => item.id === first.id);
+    assert.ok(second);
+    assert.equal(second.attemptCount, 2);
+    await assert.rejects(db.transaction((tx) => completeAuditEventInTx(tx, first)), /claim expired or was reassigned/);
+    await db.transaction((tx) => completeAuditEventInTx(tx, second));
+    const [done] = await dbQuery("SELECT status FROM loss_prevention_outbox WHERE id = $1", [first.id]);
+    assert.equal(done.status, "completed");
+  });
+
+  it("deduplicates worker replays and preserves scoped false-positive review evidence", async () => {
+    const tenant = await registerAndLogin(uniqueEmail());
+    const first = await api(tenant, "POST", "/api/locations", { name: "Alert Review Main" });
+    const second = await api(tenant, "POST", "/api/locations", { name: "Alert Review Other" });
+    assert.equal(first.status, 201);
+    assert.equal(second.status, 201);
+    const locationId = first.body.data.id;
+    const otherLocationId = second.body.data.id;
+    const { db } = await import("../db/schema/index.js");
+    const { recordAuditInTx } = await import("../services/audit.js");
+    const { evaluateDetectionForBusiness } = await import("../modules/lossPrevention/detection.worker.js");
+    const cash = (entityId: number, difference: number, branch = locationId) => recordAuditInTx(db, {
+      businessId: tenant.businessId, actorUserId: tenant.userId, locationId: branch, entityId, entityType: "register_session",
+      action: "register.closed", metadata: { expectedCash: 1000, countedCash: 1000 - difference, difference: -difference },
+    });
+    await cash(99, 900);
+    const configuration = { enabled: true, expectedRevision: 0, locationId: null,
+      settings: { threshold: 200, days: 7, minimumSamples: 30, includeApproved: false, severity: "medium", cooldownMinutes: 60, notify: true } };
+    const configPath = "/api/loss-prevention/rule-configurations/cash_variance";
+    assert.equal((await api(tenant, "PUT", configPath, configuration)).status, 200);
+    assert.equal((await api(tenant, "PUT", configPath, configuration)).status, 409);
+    const unchanged = await api(tenant, "PUT", configPath, { ...configuration, expectedRevision: 1 });
+    assert.equal(unchanged.body.data.revision, 1);
+    // A disabled location override suppresses its inherited enabled rule.
+    assert.equal((await api(tenant, "PUT", configPath, { ...configuration, locationId: otherLocationId, enabled: false })).status, 200);
+    const deletion = await api(tenant, "DELETE", `/api/locations/${otherLocationId}`);
+    assert.equal(deletion.status, 409);
+    assert.match(deletion.body.message, /loss prevention rule/);
+    await cash(101, 300);
+    await cash(102, 900, otherLocationId);
+    const alertPath = "/api/loss-prevention/alerts";
+    await Promise.all([evaluateDetectionForBusiness(tenant.businessId), evaluateDetectionForBusiness(tenant.businessId)]);
+    const firstList = await api(tenant, "GET", alertPath);
+    assert.equal(firstList.status, 200, JSON.stringify(firstList.body));
+    const [alert] = firstList.body.data.rows;
+    assert.equal(firstList.body.data.rows.length, 1);
+    assert.equal(alert.locationId, locationId);
+    assert.equal(alert.occurrenceCount, 1);
+    const detailPath = `${alertPath}/${alert.id}`;
+    const detail = await api(tenant, "GET", detailPath);
+    assert.equal(detail.status, 200, JSON.stringify(detail.body));
+    assert.equal(detail.body.data.evidence[0].evidence.entityId, 101);
+    const sourceId = detail.body.data.evidence[0].evidence.auditEventId;
+    await dbQuery("UPDATE loss_prevention_outbox SET status='pending' WHERE audit_event_id=$1 AND business_id=$2", [sourceId, tenant.businessId]);
+    await evaluateDetectionForBusiness(tenant.businessId);
+    assert.equal((await api(tenant, "GET", detailPath)).body.data.occurrenceCount, 1);
+
+    const notices = await api(tenant, "GET", "/api/notifications");
+    assert.equal(notices.body.data.filter((row: { kind: string }) => row.kind === "loss_prevention_alert").length, 1);
+    const role = await api(tenant, "POST", "/api/roles", { name: "Alert Reviewer", permissionKeys: ["audit.view", "cash_register.view", "loss_prevention.review"] });
+    assert.equal(role.status, 201, JSON.stringify(role.body));
+    const email = uniqueEmail();
+    const invited = await api(tenant, "POST", "/api/users", { fullName: "Other branch reviewer", email,
+      password: "strong-password-123", roleIds: [role.body.data.id], locationIds: [otherLocationId] });
+    assert.equal(invited.status, 201, JSON.stringify(invited.body));
+    const reviewer = await loginExisting(email, tenant.businessId);
+    assert.equal((await api(reviewer, "GET", detailPath)).status, 404);
+    assert.deepEqual((await api(reviewer, "GET", alertPath)).body.data.rows, []);
+    assert.ok(!(await api(reviewer, "GET", "/api/notifications")).body.data.some((row: { kind: string }) => row.kind === "loss_prevention_alert"));
+
+    const actionPath = `${detailPath}/actions`;
+    assert.equal((await api(tenant, "POST", actionPath, { action: "assign", version: 1, reason: "Check reviewer location", reviewerUserId: reviewer.userId })).status, 400);
+    const assignees = await api(tenant, "GET", `${detailPath}/reviewers`);
+    assert.equal(assignees.status, 200, JSON.stringify(assignees.body));
+    assert.ok(assignees.body.data.some((row: { id: number }) => row.id === tenant.userId));
+    assert.equal((await api(tenant, "POST", actionPath, { action: "assign", version: 1, reason: "Review register close", reviewerUserId: tenant.userId })).status, 200);
+    const close = { action: "false_positive", reason: "The drawer was recounted", version: 2 };
+    const closed = await api(tenant, "POST", actionPath, close);
+    assert.equal(closed.status, 200, JSON.stringify(closed.body));
+    assert.equal((await api(tenant, "POST", actionPath, close)).status, 409);
+    await cash(101, 500);
+    await evaluateDetectionForBusiness(tenant.businessId);
+    assert.deepEqual((await api(tenant, "GET", alertPath)).body.data.rows, []);
+    const reviewed = await api(tenant, "GET", detailPath);
+    assert.equal(reviewed.body.data.status, "false_positive");
+    assert.equal(reviewed.body.data.occurrenceCount, 2);
+    assert.equal(reviewed.body.data.history[0].metadata.reason, close.reason);
+    assert.equal((await api(tenant, "GET", "/api/notifications")).body.data.filter((row: { kind: string }) => row.kind === "loss_prevention_alert").length, 1);
+    await dbQuery("UPDATE loss_prevention_alerts SET reviewed_at = now() - interval '2 hours' WHERE business_id=$1 AND id=$2", [tenant.businessId, alert.id]);
+    await cash(101, 500);
+    await evaluateDetectionForBusiness(tenant.businessId);
+    const [repeated] = (await api(tenant, "GET", alertPath)).body.data.rows;
+    assert.notEqual(repeated.id, alert.id);
+    assert.equal((await api(tenant, "POST", actionPath, { action: "reopen", version: 3, reason: "Review duplicate report" })).status, 409);
+    const nextAction = `${alertPath}/${repeated.id}/actions`;
+    assert.equal((await api(tenant, "POST", nextAction, { action: "assign", version: 1, reviewerUserId: tenant.userId,
+      reason: "Review supporting records" })).status, 200);
+    assert.equal((await api(tenant, "POST", nextAction, { action: "request_documentation", version: 2,
+      reason: "Attach the signed reconciliation sheet" })).status, 200);
+    const [documentRequest] = await dbQuery("SELECT recipient_user_id, body FROM notifications WHERE business_id=$1 AND title='Supporting documentation requested'", [tenant.businessId]);
+    assert.equal(documentRequest.recipient_user_id, tenant.userId);
+    assert.notEqual(documentRequest.body, "Attach the signed reconciliation sheet");
+  });
+
+  it("evaluates a branch cohort in the scheduler with one occurrence per hour", async () => {
+    const tenant = await registerAndLogin(uniqueEmail());
+    const location = await api(tenant, "POST", "/api/locations", { name: "Rate Review" });
+    assert.equal(location.status, 201);
+    const locationId = location.body.data.id;
+    const configured = await api(tenant, "PUT", "/api/loss-prevention/rule-configurations/branch_refund_rate", {
+      locationId, enabled: true, expectedRevision: 0,
+      settings: { threshold: 25, days: 7, minimumSamples: 3, includeApproved: true, severity: "medium", cooldownMinutes: 60, notify: false },
+    });
+    assert.equal(configured.status, 200, JSON.stringify(configured.body));
+    const { db } = await import("../db/schema/index.js");
+    const { recordAuditInTx } = await import("../services/audit.js");
+    const { evaluateDetectionForBusiness } = await import("../modules/lossPrevention/detection.worker.js");
+    const scope = { businessId: tenant.businessId, actorUserId: tenant.userId, locationId, entityType: "sale" };
+    await db.transaction(async (tx) => {
+      for (const entityId of [1, 2, 3]) await recordAuditInTx(tx, { ...scope, entityId, action: "sale.create" });
+      await recordAuditInTx(tx, { ...scope, entityId: 3, action: "sale.refund_sale" });
+    });
+    const now = new Date(Date.now() + 1000);
+    await evaluateDetectionForBusiness(tenant.businessId, now);
+    await evaluateDetectionForBusiness(tenant.businessId, now);
+    const list = await api(tenant, "GET", "/api/loss-prevention/alerts");
+    assert.equal(list.status, 200, JSON.stringify(list.body));
+    assert.equal(list.body.data.rows.length, 1);
+    const detail = await api(tenant, "GET", `/api/loss-prevention/alerts/${list.body.data.rows[0].id}`);
+    const evidence = detail.body.data.evidence;
+    assert.equal(evidence.length, 1);
+    assert.deepEqual([evidence[0].evidence.matches, evidence[0].evidence.sampleSize], [1, 3]);
+    assert.equal((await api(tenant, "GET", "/api/notifications")).body.data.filter((row: { kind: string }) => row.kind === "loss_prevention_alert").length, 0);
   });
 });

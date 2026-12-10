@@ -11,7 +11,9 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { toast } from "@/components/ui/toast";
 import { extractApiError } from "../components/RuleDialog";
 import { usePricingSettings, useUpdatePricingSettings } from "../hooks/usePricing";
+import { SalesControlPolicies } from "../components/SalesControlPolicies";
 import type {
+  PricingSettings,
   PricingMethod,
   RoundingDirection,
   RoundingIncrement,
@@ -255,6 +257,7 @@ export function PricingSettingsPage() {
           )}
         </CardContent>
       </Card>
+      {hasPermission("settings.edit") && <SalesControlPolicies />}
     </PageContainer>
   );
 }

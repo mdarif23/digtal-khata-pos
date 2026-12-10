@@ -62,6 +62,12 @@ export const managerApprovals = pgTable(
     approverUserId: integer("approver_user_id")
       .notNull()
       .references(() => users.id, { onDelete: "restrict" }),
+    approverMembershipId: integer("approver_membership_id"),
+    locationId: integer("location_id"),
+    issuedRequestId: varchar("issued_request_id", { length: 64 }),
+    consumedByUserId: integer("consumed_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    consumedByMembershipId: integer("consumed_by_membership_id"),
+    consumedRequestId: varchar("consumed_request_id", { length: 64 }),
     /** Dot-namespaced operation, e.g. "register.reopen", "sale.refund". */
     opType: varchar("op_type", { length: 60 }).notNull(),
     entityType: varchar("entity_type", { length: 40 }),

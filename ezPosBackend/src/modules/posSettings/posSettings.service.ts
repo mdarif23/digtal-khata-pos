@@ -1,9 +1,12 @@
 import { eq } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
-import type { DbLike } from "../../services/audit.js";
+import { recordAuditInTx, type DbLike } from "../../services/audit.js";
+import type { InventoryLossPolicy } from "../../db/schema/inventoryLossPolicy.js";
+import type { FinancialLossPolicy } from "../../db/schema/financialLossPolicy.js";
 import {
   posSettings,
   type ApprovalRequiredConfig,
+  type RegisterReconciliationPolicy,
 } from "../../db/schema/posSettings.js";
 
 export interface EmbeddedBarcodeConfig {
@@ -22,6 +25,9 @@ export interface PosSettingsView {
   requireOpenDrawer: boolean;
   /** Phase 1: which sensitive ops demand a manager approval token. */
   approvalRequired: ApprovalRequiredConfig;
+  registerReconciliationPolicy: RegisterReconciliationPolicy | null;
+  inventoryLossPolicy: InventoryLossPolicy | null;
+  financialLossPolicy: FinancialLossPolicy | null;
   /** Phase 4 (Feature 10-B): embedded barcode parse config (null = default). */
   embeddedBarcode: EmbeddedBarcodeConfig | null;
   /**
@@ -40,6 +46,9 @@ const DEFAULTS: PosSettingsView = {
   allowMultipleDrawerSessions: false,
   requireOpenDrawer: false,
   approvalRequired: {},
+  registerReconciliationPolicy: null,
+  inventoryLossPolicy: null,
+  financialLossPolicy: null,
   embeddedBarcode: null,
   storeCreditExpiryMonths: null,
   expiredBatchPolicy: "block",
@@ -84,6 +93,7 @@ const APPROVAL_KEYS = [
   "sale_refund",
   "sale_cancel",
   "cash_movement",
+  "inventory_adjustment",
   "below_minimum_price",
 ] as const;
 
@@ -116,6 +126,9 @@ export async function getPosSettings(
       allowMultipleDrawerSessions: posSettings.allowMultipleDrawerSessions,
       requireOpenDrawer: posSettings.requireOpenDrawer,
       approvalRequired: posSettings.approvalRequired,
+      registerReconciliationPolicy: posSettings.registerReconciliationPolicy,
+      inventoryLossPolicy: posSettings.inventoryLossPolicy,
+      financialLossPolicy: posSettings.financialLossPolicy,
       embeddedBarcode: posSettings.embeddedBarcode,
       storeCreditExpiryMonths: posSettings.storeCreditExpiryMonths,
       expiredBatchPolicy: posSettings.expiredBatchPolicy,
@@ -144,6 +157,9 @@ export async function updatePosSettings(
     requireOpenDrawer?: boolean | undefined;
     /** Raw client value — sanitized against the known keys before storing. */
     approvalRequired?: Record<string, unknown> | undefined;
+    registerReconciliationPolicy?: RegisterReconciliationPolicy | null | undefined;
+    inventoryLossPolicy?: InventoryLossPolicy | null | undefined;
+    financialLossPolicy?: FinancialLossPolicy | null | undefined;
     embeddedBarcode?: Record<string, unknown> | null | undefined;
     /** P3 Phase 1 (F4): null clears the policy (no expiry). */
     storeCreditExpiryMonths?: number | null | undefined;
@@ -152,6 +168,7 @@ export async function updatePosSettings(
     /** P3 Phase 2: near-expiry notification window in days (1-365). */
     expiryWarningDays?: number | undefined;
   },
+  actorUserId: number | null = null,
 ): Promise<PosSettingsView> {
   const current = await getPosSettings(businessId);
   const approvalRequired = patch.approvalRequired
@@ -161,7 +178,8 @@ export async function updatePosSettings(
     patch.embeddedBarcode !== undefined
       ? sanitizeEmbeddedConfig(patch.embeddedBarcode)
       : current.embeddedBarcode;
-  const [row] = await db
+  const [row] = await db.transaction(async (tx) => {
+    const updated = await tx
     .insert(posSettings)
     .values({
       businessId,
@@ -170,6 +188,9 @@ export async function updatePosSettings(
         patch.allowMultipleDrawerSessions ?? current.allowMultipleDrawerSessions,
       requireOpenDrawer: patch.requireOpenDrawer ?? current.requireOpenDrawer,
       approvalRequired,
+      ...(patch.registerReconciliationPolicy !== undefined && { registerReconciliationPolicy: patch.registerReconciliationPolicy }),
+      ...(patch.inventoryLossPolicy !== undefined && { inventoryLossPolicy: patch.inventoryLossPolicy }),
+      ...(patch.financialLossPolicy !== undefined && { financialLossPolicy: patch.financialLossPolicy }),
       ...(patch.embeddedBarcode !== undefined
         ? {
             embeddedBarcode: sanitizeEmbeddedConfig(
@@ -209,6 +230,9 @@ export async function updatePosSettings(
         ...(patch.approvalRequired !== undefined
           ? { approvalRequired }
           : {}),
+        ...(patch.registerReconciliationPolicy !== undefined && { registerReconciliationPolicy: patch.registerReconciliationPolicy }),
+        ...(patch.inventoryLossPolicy !== undefined && { inventoryLossPolicy: patch.inventoryLossPolicy }),
+        ...(patch.financialLossPolicy !== undefined && { financialLossPolicy: patch.financialLossPolicy }),
         ...(patch.embeddedBarcode !== undefined
           ? { embeddedBarcode: sanitizeEmbeddedConfig(patch.embeddedBarcode) }
           : {}),
@@ -229,11 +253,35 @@ export async function updatePosSettings(
       allowMultipleDrawerSessions: posSettings.allowMultipleDrawerSessions,
       requireOpenDrawer: posSettings.requireOpenDrawer,
       approvalRequired: posSettings.approvalRequired,
+      registerReconciliationPolicy: posSettings.registerReconciliationPolicy,
+      inventoryLossPolicy: posSettings.inventoryLossPolicy,
+      financialLossPolicy: posSettings.financialLossPolicy,
       embeddedBarcode: posSettings.embeddedBarcode,
       storeCreditExpiryMonths: posSettings.storeCreditExpiryMonths,
       expiredBatchPolicy: posSettings.expiredBatchPolicy,
       expiryWarningDays: posSettings.expiryWarningDays,
     });
+    if (patch.registerReconciliationPolicy !== undefined) {
+      await recordAuditInTx(tx, {
+        businessId, actorUserId, action: "register.reconciliation_policy_changed",
+        entityType: "business", entityId: businessId,
+        afterState: { registerReconciliationPolicy: patch.registerReconciliationPolicy },
+      });
+    }
+    if (patch.inventoryLossPolicy !== undefined) {
+      await recordAuditInTx(tx, {
+        businessId, actorUserId, action: "inventory.loss_policy_changed", entityType: "business", entityId: businessId,
+        afterState: { inventoryLossPolicy: patch.inventoryLossPolicy },
+      });
+    }
+    if (patch.financialLossPolicy !== undefined) {
+      await recordAuditInTx(tx, {
+        businessId, actorUserId, action: "finance.loss_policy_changed", entityType: "business", entityId: businessId,
+        afterState: { financialLossPolicy: patch.financialLossPolicy },
+      });
+    }
+    return updated;
+  });
   if (!row) {
     throw new Error("POS settings update returned no row.");
   }
@@ -245,6 +293,12 @@ export async function updatePosSettings(
     expiredBatchPolicy: row.expiredBatchPolicy,
     expiryWarningDays: row.expiryWarningDays ?? 7,
   };
+}
+
+export async function getRegisterReconciliationPolicy(businessId: number, executor: Pick<typeof db, "select"> = db) {
+  const [row] = await executor.select({ policy: posSettings.registerReconciliationPolicy })
+    .from(posSettings).where(eq(posSettings.businessId, businessId));
+  return row?.policy ?? null;
 }
 
 export async function getAllowMultipleDrawerSessions(

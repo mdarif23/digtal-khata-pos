@@ -348,7 +348,7 @@ describe("cash management integration", { skip: !runIntegration }, () => {
     assert.ok(refundMovement.referenceId, "the movement references the refund record");
   });
 
-  it("original_payment refunds never touch drawer cash", async () => {
+  it("rejects an original-payment refund without a verified electronic capture", async () => {
     const before = await expectedCash();
     const { saleId } = await createCashSale(variantExpensive, 100);
     const refundMovementsBefore = (await sessionTransactions()).filter(
@@ -365,13 +365,8 @@ describe("cash management integration", { skip: !runIntegration }, () => {
         refundMethod: "original_payment",
       },
     );
-    assert.equal(refund.status, 200, JSON.stringify(refund.body));
-    // A cash sale has no captured provider payment — the payout reports
-    // NO_CAPTURED_PAYMENT after the ledger commits.
-    const body = refund.body as {
-      providerPayout: { paid: boolean; status: string } | null;
-    };
-    assert.equal(body.providerPayout?.status, "NO_CAPTURED_PAYMENT");
+    assert.equal(refund.status, 409, JSON.stringify(refund.body));
+    assert.match(refund.body.message, /verified original payment/);
 
     const after = await expectedCash();
     assert.equal(after, before + 100, "only the sale moved the drawer");
@@ -383,6 +378,61 @@ describe("cash management integration", { skip: !runIntegration }, () => {
       refundMovementsBefore,
       "no new drawer movement for a provider refund",
     );
+  });
+
+  it("returns only selected lines, reduces dues first, and replays one payout", async () => {
+    const customer = await api(owner, "POST", "/api/customers", {
+      name: "Return Balance Customer", phone: `1788${String(stamp).slice(-7)}`,
+    });
+    assert.equal(customer.status, 201, JSON.stringify(customer.body));
+    const sale = await api(owner, "POST", "/api/sales", {
+      saleDate: new Date().toISOString(), customerId: customer.body.id,
+      payments: [{ method: "cash", amount: 40, tendered: 40 }, { method: "due", amount: 120 }],
+      discount: null, vatPercent: 0,
+      items: [{ variantId: variantCheap, quantity: 1, unitPrice: 60, discount: null },
+        { variantId: variantExpensive, quantity: 1, unitPrice: 100, discount: null }],
+    });
+    assert.equal(sale.status, 201, JSON.stringify(sale.body));
+    const saleId = sale.body.data.sale.id;
+    const { default: pg } = await import("pg");
+    const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await client.connect();
+    try {
+      const items = await client.query("SELECT id, variant_id FROM sale_items WHERE sale_id = $1", [saleId]);
+      const cheap = items.rows.find(row => row.variant_id === variantCheap).id;
+      const expensive = items.rows.find(row => row.variant_id === variantExpensive).id;
+      const before = await expectedCash();
+      const partial = {
+        idempotencyKey: crypto.randomUUID(), reason: "customer_request", disposition: "restock",
+        refundMethod: "original_payment", quantities: [{ saleItemId: cheap, quantity: 1 }],
+      };
+      const first = await api(owner, "POST", `/api/sold_products/refunds_all/${saleId}`, partial);
+      assert.equal(first.status, 200, JSON.stringify(first.body));
+      assert.equal(first.body.receivableReduction, 60);
+      assert.equal(first.body.payoutAmount, 0);
+      const lines = await client.query("SELECT sale_item_id FROM sale_refund_items WHERE refund_id = $1", [first.body.refundId]);
+      assert.deepEqual(lines.rows.map(row => row.sale_item_id), [cheap]);
+      assert.equal(await expectedCash(), before);
+
+      const outstanding = { idempotencyKey: crypto.randomUUID(), reason: "customer_request", disposition: "restock" };
+      const [paid, replay] = await Promise.all([
+        api(owner, "POST", `/api/sold_products/refund/${expensive}`, outstanding),
+        api(owner, "POST", `/api/sold_products/refund/${expensive}`, outstanding),
+      ]);
+      assert.equal(paid.status, 200, JSON.stringify(paid.body));
+      assert.equal(replay.status, 200, JSON.stringify(replay.body));
+      assert.equal(replay.body.refundId, paid.body.refundId);
+      assert.equal(paid.body.receivableReduction, 60);
+      assert.equal(paid.body.payoutAmount, 40);
+      assert.equal(await expectedCash(), before - 40);
+      const changed = await api(owner, "POST", `/api/sold_products/refund/${expensive}`, { ...outstanding, disposition: "damaged" });
+      assert.equal(changed.status, 409, JSON.stringify(changed.body));
+      const remaining = await client.query("SELECT due_amount, status FROM sales WHERE id = $1", [saleId]);
+      assert.equal(Number(remaining.rows[0].due_amount), 0);
+      assert.equal(remaining.rows[0].status, "refunded");
+    } finally {
+      await client.end();
+    }
   });
 
   it("store_credit refunds never touch drawer cash", async () => {
@@ -485,11 +535,22 @@ describe("cash management integration", { skip: !runIntegration }, () => {
     const saleId = (saleRes.body as { data: { sale: { id: number } } }).data.sale.id;
 
     const before = await expectedCash();
-    const pay = await api(owner, "POST", "/api/due-management/customer-payment", {
+    const payment = {
       saleId,
       amount: 60,
       paymentMethod: "cash",
+      idempotencyKey: `cash-collection-${saleId}`,
+    };
+    const [pay, replay] = await Promise.all([
+      api(owner, "POST", "/api/due-management/customer-payment", payment),
+      api(owner, "POST", "/api/due-management/customer-payment", payment),
+    ]);
+    assert.equal(replay.status, 201, JSON.stringify(replay.body));
+    assert.deepEqual(replay.body, pay.body);
+    const conflict = await api(owner, "POST", "/api/due-management/customer-payment", {
+      ...payment, amount: 59,
     });
+    assert.equal(conflict.status, 409, JSON.stringify(conflict.body));
     assert.equal(pay.status, 201, JSON.stringify(pay.body));
     assert.equal(
       (pay.body as { data: { outstandingAfter: number } }).data.outstandingAfter,

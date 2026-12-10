@@ -1,12 +1,17 @@
-import express from "express";
+import express, { type Request, type Response } from "express";
+import { z } from "zod";
 import * as purchasesController from "./purchases.controller.js";
 import { requireAuth } from "../../middleware/auth.js";
 import {
   requireBusinessContext,
   requireFullAccess,
+  getBusinessId,
 } from "../../middleware/business.js";
-import { requireLocationAccess } from "../../middleware/location.js";
+import { getAssignedLocationScope, requireLocationAccess } from "../../middleware/location.js";
 import { requirePermission } from "../../middleware/permissions.js";
+import { sendSafeError } from "../../utils/safeError.js";
+import { BadRequestError } from "../../utils/handleError.js";
+import { createSupplierInvoice, listSupplierInvoices, reviewSupplierInvoice, supplierInvoiceInput } from "./supplierInvoices.service.js";
 
 const router = express.Router();
 // Location-aware: the X-Location-Id header (or the business default) is
@@ -17,6 +22,38 @@ const read = [
   requireLocationAccess(),
 ] as const;
 const write = [...read, requireFullAccess] as const;
+
+const positiveId = z.coerce.number().int().positive();
+const invoiceReviewInput = z.strictObject({ reason: z.string().trim().min(3).max(500), approvalToken: z.string().regex(/^[0-9a-f]{48}$/).optional() });
+const invoicesPath = "/api/purchases/:id/supplier-invoices";
+
+function invoiceHandler(action: "list" | "create" | "review" | "void") {
+  return async (req: Request, res: Response) => {
+    try {
+      const purchaseId = positiveId.safeParse(req.params.id);
+      if (!purchaseId.success) throw new BadRequestError("Invalid purchase ID.");
+      const scope = { businessId: getBusinessId(req), actorId: req.user!.id, locationIds: await getAssignedLocationScope(req) };
+      if (action === "list") return res.json({ data: await listSupplierInvoices(scope, purchaseId.data) });
+      if (action === "create") {
+        const input = supplierInvoiceInput.safeParse(req.body);
+        if (!input.success) return res.status(400).json({ message: "Invalid supplier invoice.", errors: input.error.flatten() });
+        return res.status(201).json({ data: await createSupplierInvoice(scope, purchaseId.data, input.data) });
+      }
+      const invoiceId = positiveId.safeParse(req.params.invoiceId);
+      const input = invoiceReviewInput.safeParse(req.body);
+      if (!invoiceId.success || !input.success) throw new BadRequestError("Invalid invoice review or reason.");
+      const { reason, approvalToken } = input.data;
+      return res.json({ data: await reviewSupplierInvoice(scope, purchaseId.data, invoiceId.data, reason, approvalToken, action === "void") });
+    } catch (error) {
+      return sendSafeError(res, error, "Unable to process the supplier invoice.");
+    }
+  };
+}
+
+router.get(invoicesPath, ...read, requirePermission("purchases.view"), invoiceHandler("list"));
+router.post(invoicesPath, ...write, requirePermission("purchases.edit"), invoiceHandler("create"));
+router.post(`${invoicesPath}/:invoiceId/review`, ...write, requirePermission("purchases.edit"), invoiceHandler("review"));
+router.post(`${invoicesPath}/:invoiceId/void`, ...write, requirePermission("purchases.edit"), invoiceHandler("void"));
 
 router.post(
   "/api/purchases",

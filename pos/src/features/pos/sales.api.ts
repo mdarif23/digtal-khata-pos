@@ -4,6 +4,7 @@ import type {
   SalesStoreType,
   CreateSaleResponse,
   SaleRefundRequest,
+  SaleRefundResult,
 } from "@/features/pos/types/sales.types.js";
 import type { SaleReceiptData } from "./types/receipt.types.js";
 
@@ -25,14 +26,14 @@ export async function createSingleReturnApi(
   item: SalesStoreType,
   options: SaleRefundRequest,
 ) {
-  return await axios.post(`/sold_products/refund/${item.saleItemsId}`, options);
+  return await axios.post<SaleRefundResult>(`/sold_products/refund/${item.saleItemsId}`, options);
 }
 
 export async function createFullReturnApi(
   id: number,
   options: SaleRefundRequest,
 ) {
-  return await axios.post(`/sold_products/refunds_all/${id}`, options);
+  return await axios.post<SaleRefundResult>(`/sold_products/refunds_all/${id}`, options);
 }
 
 /** P3 Phase 3 (E1-003): void a completed sale (sales.void; 409 on guards,
@@ -69,6 +70,9 @@ export interface ExchangePayload {
   notes?: string;
   disposition: "restock" | "inspection" | "damaged";
   idempotencyKey?: string;
+  approvalToken?: string;
+  discountApprovalToken?: string;
+  discountApprovalReason?: string;
 }
 
 export interface ExchangeResponse {

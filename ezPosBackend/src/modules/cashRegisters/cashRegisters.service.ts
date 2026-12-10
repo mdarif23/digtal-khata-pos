@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { publishRealtime } from "../realtime/realtime.service.js";
 import { notifyRegisterDiscrepancy } from "../../services/notifications.js";
 import { recordAuditInTx, recordAudit } from "../../services/audit.js";
@@ -8,6 +8,7 @@ import {
 } from "../../services/managerApproval.js";
 import { db } from "../../db/schema/index.js";
 import { businesses } from "../../db/schema/businesses.js";
+import { auditLog } from "../../db/schema/auditLog.js";
 import { registerSessions } from "../../db/schema/registers.js";
 import { registerTransactions } from "../../db/schema/registers.js";
 import { registers } from "../../db/schema/registers.js";
@@ -26,8 +27,30 @@ import {
   NotFoundError,
 } from "../../utils/handleError.js";
 import { roundMoney } from "../../utils/roundMoney.js";
+import { assertLocationInScope } from "../../middleware/location.js";
+import { getRegisterReconciliationPolicy } from "../posSettings/posSettings.service.js";
+import type { RegisterReconciliationPolicy } from "../../db/schema/posSettings.js";
+import { canonicalJsonStringify } from "../../utils/canonicalJson.js";
 
 type Tx = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+interface SessionAuditContext {
+  actorRole?: string | null;
+  requestId?: string | null;
+  allowedLocationIds?: number[] | null;
+}
+
+async function lockRegisterSession(tx: Tx, businessId: number, sessionId: number, scope?: number[] | null) {
+  const [session] = await tx
+    .select({ ...getTableColumns(registerSessions), locationId: registers.locationId })
+    .from(registerSessions)
+    .innerJoin(registers, and(eq(registers.id, registerSessions.registerId), eq(registers.businessId, businessId)))
+    .where(and(eq(registerSessions.id, sessionId), eq(registerSessions.businessId, businessId)))
+    .for("update", { of: registerSessions });
+  if (!session) throw new NotFoundError("Session not found.");
+  assertLocationInScope(session.locationId, scope);
+  return session;
+}
 
 const CASH_MOVEMENT_DELTA = sql`CASE
   WHEN ${registerTransactions.type} IN ('cash_out', 'cash_refund', 'safe_deposit', 'adjustment_out')
@@ -103,12 +126,27 @@ interface SessionSummary {
   terminalName: string | null;
   status: string;
   openingCash: number;
-  expectedCash: number;
+  expectedCash: number | null;
+  blindCount?: boolean;
   countedCash: number | null;
   difference: number | null;
   notes: string | null;
   openedAt: Date | null;
   closedAt: Date | null;
+}
+
+function formatOpenSession(summary: SessionSummary, policy: RegisterReconciliationPolicy | null): SessionSummary {
+  return policy?.blindClose && summary.status === "open"
+    ? { ...summary, expectedCash: null, blindCount: true } : summary;
+}
+
+function exceedsVarianceThreshold(difference: number, policy: RegisterReconciliationPolicy | null): boolean {
+  if (!policy) return Math.abs(difference) > 0.01;
+  return difference !== 0 && Math.abs(difference) >= (difference < 0 ? policy.shortageThreshold : policy.overageThreshold);
+}
+
+function shiftStart(session: { reopenedAt: Date | null; openedAt: Date | null }): Date {
+  return session.reopenedAt ?? session.openedAt ?? new Date(0);
 }
 
 /** Expected cash = opening + sales + cash in + safe withdrawals + adjustments in − cash out − cash refunds − safe deposits − adjustments out. */
@@ -191,6 +229,7 @@ const sessionSelect = {
   openingCash: registerSessions.openingCash,
   expectedCash: registerSessions.expectedCash,
   countedCash: registerSessions.countedCash,
+  countedDenominations: registerSessions.countedDenominations,
   difference: registerSessions.difference,
   notes: registerSessions.notes,
   openedAt: registerSessions.openedAt,
@@ -198,16 +237,22 @@ const sessionSelect = {
   reopenedAt: registerSessions.reopenedAt,
 };
 
-function sessionBaseQuery() {
+function sessionBaseQuery(executor: Pick<typeof db, "select"> = db) {
   // Composite FKs already guarantee register/location/session rows share
   // the same business, so the joins need no extra business predicate.
-  return db
+  return executor
     .select(sessionSelect)
     .from(registerSessions)
     .innerJoin(registers, eq(registers.id, registerSessions.registerId))
     .innerJoin(locations, eq(locations.id, registers.locationId))
     .innerJoin(users, eq(users.id, registerSessions.userId))
     .leftJoin(posTerminals, eq(posTerminals.id, registerSessions.terminalId));
+}
+
+export async function listClosedRegisterSessions(businessId: number, locationId: number) {
+  return sessionBaseQuery().where(and(
+    eq(registerSessions.businessId, businessId), eq(registers.locationId, locationId), eq(registerSessions.status, "closed"),
+  )).orderBy(desc(registerSessions.closedAt), desc(registerSessions.id)).limit(25);
 }
 
 /** Registers at the caller's (server-verified) location, with open sessions. */
@@ -489,7 +534,7 @@ export async function openSession(
     if (!row) {
       throw new Error("Session lookup failed.");
     }
-    return toSummary(row, Number(session.openingCash));
+    return formatOpenSession(toSummary(row, Number(session.openingCash)), await getRegisterReconciliationPolicy(businessId, tx));
   });
   publishRealtime(businessId, locationId, {
     kind: "register.changed",
@@ -513,6 +558,8 @@ export async function getCurrentSession(
     )
     .limit(1);
   if (!row) return null;
+  const policy = await getRegisterReconciliationPolicy(businessId);
+  if (policy?.blindClose) return formatOpenSession(toSummary(row), policy);
   const expected = await computeExpectedCash(
     db,
     row.id,
@@ -549,9 +596,7 @@ export async function addCashMovement(
     recipientUserId?: number | null;
     referenceNo?: string | null;
     approvalToken?: string | null;
-    actorRole?: string | null;
-    requestId?: string | null;
-  } = {},
+  } & SessionAuditContext = {},
 ): Promise<SessionSummary> {
   if (amount <= 0) {
     throw new BadRequestError("Amount must be greater than zero.");
@@ -564,19 +609,7 @@ export async function addCashMovement(
     );
   }
   return db.transaction(async (tx) => {
-    const [session] = await tx
-      .select()
-      .from(registerSessions)
-      .where(
-        and(
-          eq(registerSessions.id, sessionId),
-          eq(registerSessions.businessId, businessId),
-        ),
-      )
-      .for("update");
-    if (!session) {
-      throw new NotFoundError("Session not found.");
-    }
+    const session = await lockRegisterSession(tx, businessId, sessionId, opts.allowedLocationIds);
     assertSessionMayBeOperated(session, callerUserId, callerIsOwner);
 
     // G1-01: manager approval when the business requires it for cash
@@ -585,17 +618,23 @@ export async function addCashMovement(
     // cashier could post a movement with no token at all). Same contract as
     // refunds: required → missing token is 403; consumed inside this
     // transaction so a rollback un-burns the token.
-    if (await isApprovalRequired(businessId, "cash_movement")) {
+    let approvalId: number | null = null;
+    if (await isApprovalRequired(businessId, "cash_movement", tx)) {
       if (!opts.approvalToken) {
         throw new ForbiddenError(
           "A manager approval is required for this cash movement.",
         );
       }
-      await consumeApprovalInTx(tx, businessId, {
+      const approval = await consumeApprovalInTx(tx, businessId, {
         token: opts.approvalToken,
         opType: "cash_movement",
         payload: { type, amount: roundMoney(amount) },
+        entityType: "register_session",
+        entityId: sessionId,
+        actorUserId: callerUserId,
+        locationId: session.locationId,
       });
+      approvalId = approval.id;
     }
 
     await tx.insert(registerTransactions).values({
@@ -618,6 +657,8 @@ export async function addCashMovement(
       businessId,
       actorUserId: callerUserId,
       action: "cash.movement",
+      approvalId,
+      locationId: session.locationId,
       entityType: "register_session",
       entityId: sessionId,
       actorRole: opts.actorRole ?? null,
@@ -636,7 +677,7 @@ export async function addCashMovement(
       Number(session.openingCash),
       session.reopenedAt,
     );
-    return {
+    return formatOpenSession({
       id: session.id,
       registerId: session.registerId,
       registerName: "",
@@ -653,7 +694,7 @@ export async function addCashMovement(
       notes: session.notes,
       openedAt: session.openedAt,
       closedAt: session.closedAt,
-    };
+    }, await getRegisterReconciliationPolicy(businessId, tx));
   });
 }
 
@@ -675,6 +716,21 @@ export interface RegisterTransactionView {
   confirmedAt: Date | null;
 }
 
+interface RegisterCountView {
+  id: string;
+  countId?: number;
+  kind: "mid_shift" | "close" | "recount";
+  sourceCountId?: number | null;
+  verified?: boolean;
+  currentShift?: boolean;
+  expectedCash: number;
+  countedCash: number;
+  difference: number;
+  countedDenominations: DenominationCount[] | null;
+  notes: string | null;
+  createdAt: Date | null;
+}
+
 export async function getSessionDetail(
   businessId: number,
   callerUserId: number,
@@ -687,7 +743,7 @@ export async function getSessionDetail(
    * money data). Owners (wildcard) keep the business-wide view.
    */
   accessibleLocationIds: number[] | null = null,
-): Promise<SessionSummary & { transactions: RegisterTransactionView[] }> {
+): Promise<SessionSummary & { transactions: RegisterTransactionView[]; counts: RegisterCountView[] }> {
   const [row] = await sessionBaseQuery()
     .where(
       and(
@@ -709,15 +765,10 @@ export async function getSessionDetail(
   if (ownerId !== undefined && ownerId !== callerUserId && !callerIsOwner && !hasSettingsView) {
     throw new ForbiddenError("You can only view your own register sessions.");
   }
-  if (
-    !callerIsOwner &&
-    hasSettingsView &&
-    accessibleLocationIds !== null &&
-    (row.locationId === 0 || !accessibleLocationIds.includes(row.locationId))
-  ) {
-    throw new ForbiddenError(
-      "This register session belongs to a location you are not assigned to.",
-    );
+  if (!callerIsOwner) assertLocationInScope(row.locationId, accessibleLocationIds);
+  const policy = await getRegisterReconciliationPolicy(businessId);
+  if (row.status === "open" && policy?.blindClose) {
+    return { ...formatOpenSession(toSummary(row), policy), transactions: [], counts: [] };
   }
   const transactions = await db
     .select({
@@ -758,9 +809,54 @@ export async function getSessionDetail(
     row.status === "open"
       ? await computeExpectedCash(db, row.id, Number(row.openingCash), row.reopenedAt)
       : Number(row.expectedCash ?? 0);
+  const [recordedCounts, closures] = await Promise.all([
+    db.select().from(registerReconciliations).where(and(
+      eq(registerReconciliations.businessId, businessId), eq(registerReconciliations.sessionId, sessionId),
+    )).orderBy(desc(registerReconciliations.id)).limit(50),
+    db.select({ id: auditLog.id, metadata: auditLog.metadata, createdAt: auditLog.createdAt })
+      .from(auditLog).where(and(eq(auditLog.businessId, businessId), eq(auditLog.entityId, sessionId),
+        eq(auditLog.entityType, "register_session"), eq(auditLog.action, "register.closed")))
+      .orderBy(desc(auditLog.id)).limit(50),
+  ]);
+  const ids = recordedCounts.filter((count) => count.kind !== "mid_shift").map((count) => count.id);
+  const reviews = ids.length ? await db.select({ id: auditLog.entityId }).from(auditLog).where(and(
+    eq(auditLog.businessId, businessId), inArray(auditLog.entityId, ids),
+    eq(auditLog.entityType, "register_reconciliation"), eq(auditLog.action, "register.count_verified"),
+  )) : [];
+  const verified = new Set(reviews.map(({ id }) => id));
+  const counts: RegisterCountView[] = recordedCounts.map((count) => ({
+    id: `count-${count.id}`, countId: count.id, kind: count.kind === "closing" ? "close" : count.kind,
+    expectedCash: count.expectedCash, countedCash: count.countedCash, difference: count.difference,
+    sourceCountId: count.sourceCountId, countedDenominations: count.countedDenominations, notes: count.notes,
+    createdAt: count.createdAt, verified: verified.has(count.id),
+    currentShift: count.shiftStartedAt?.getTime() === shiftStart(row).getTime(),
+  }));
+  for (const closure of closures) {
+    const { expectedCash, countedCash, difference, countedDenominations, notes, closedAt, countId } = closure.metadata;
+    if (typeof countId === "number") continue;
+    if (typeof expectedCash !== "number" || typeof countedCash !== "number" || typeof difference !== "number") continue;
+    counts.push({
+      id: `close-${closure.id}`, kind: "close", expectedCash, countedCash, difference,
+      createdAt: typeof closedAt === "string" && Number.isFinite(Date.parse(closedAt)) ? new Date(closedAt) : closure.createdAt,
+      countedDenominations: Array.isArray(countedDenominations) ? countedDenominations as DenominationCount[] : null,
+      notes: typeof notes === "string" ? notes : null,
+    });
+  }
+  const closedAt = row.closedAt;
+  if (closedAt && row.countedCash !== null && row.difference !== null &&
+      !counts.some((count) => count.kind === "close" && count.createdAt &&
+        Math.abs(count.createdAt.getTime() - closedAt.getTime()) < 10_000 &&
+        count.countedCash === row.countedCash && count.difference === row.difference)) {
+    counts.push({
+      id: `close-current-${row.id}`, kind: "close", expectedCash: expected, countedCash: Number(row.countedCash),
+      difference: Number(row.difference), countedDenominations: row.countedDenominations, notes: row.notes, createdAt: row.closedAt,
+    });
+  }
+  counts.sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
 
   return {
     ...toSummary(row, expected),
+    counts: counts.slice(0, 50),
     transactions: transactions.map((t) => ({
       ...t,
       amount: Number(t.amount),
@@ -780,9 +876,8 @@ export async function closeSession(
   notes?: string,
   opts: {
     countedDenominations?: DenominationCount[] | null;
-    actorRole?: string | null;
-    requestId?: string | null;
-  } = {},
+    countRequestId?: string | undefined;
+  } & SessionAuditContext = {},
 ): Promise<SessionSummary> {
   if (countedCash < 0) {
     throw new BadRequestError("Counted cash cannot be negative.");
@@ -792,20 +887,25 @@ export async function closeSession(
     countedCash,
   );
   return db.transaction(async (tx) => {
-    const [session] = await tx
-      .select()
-      .from(registerSessions)
-      .where(
-        and(
-          eq(registerSessions.id, sessionId),
-          eq(registerSessions.businessId, businessId),
-        ),
-      )
-      .for("update");
-    if (!session) {
-      throw new NotFoundError("Session not found.");
+    const session = await lockRegisterSession(tx, businessId, sessionId, opts.allowedLocationIds);
+    if (opts.countRequestId) {
+      const [prior] = await tx.select().from(registerReconciliations).where(and(
+        eq(registerReconciliations.businessId, businessId), eq(registerReconciliations.sessionId, sessionId),
+        eq(registerReconciliations.requestId, opts.countRequestId),
+      ));
+      if (prior) {
+        if (prior.kind !== "closing" || prior.createdBy !== callerUserId || session.status !== "closed" ||
+          prior.shiftStartedAt?.getTime() !== shiftStart(session).getTime() || prior.countedCash !== roundMoney(countedCash) ||
+          prior.notes !== (notes ?? null) || canonicalJsonStringify(prior.countedDenominations) !== canonicalJsonStringify(countedDenominations)) {
+          throw new ConflictError("This count request was already used for different closing details.");
+        }
+        const [closed] = await sessionBaseQuery(tx).where(and(eq(registerSessions.id, sessionId), eq(registerSessions.businessId, businessId)));
+        if (!closed) throw new NotFoundError("Register session not found.");
+        return toSummary(closed);
+      }
     }
     assertSessionMayBeOperated(session, callerUserId, callerIsOwner);
+    const policy = await getRegisterReconciliationPolicy(businessId, tx);
 
     const expected = await computeExpectedCash(
       tx,
@@ -816,6 +916,13 @@ export async function closeSession(
     const counted = roundMoney(countedCash);
     const difference = roundMoney(counted - expected);
 
+    const closedAt = new Date();
+    const [closingCount] = await tx.insert(registerReconciliations).values({
+      businessId, sessionId, kind: "closing", shiftStartedAt: shiftStart(session), requestId: opts.countRequestId ?? null,
+      expectedCash: expected, countedCash: counted, difference, countedDenominations, notes: notes ?? null, createdBy: callerUserId,
+      createdAt: closedAt,
+    }).returning({ id: registerReconciliations.id });
+    if (!closingCount) throw new Error("Closing count insert returned no row.");
     await tx
       .update(registerSessions)
       .set({
@@ -824,8 +931,8 @@ export async function closeSession(
         countedCash: counted,
         difference,
         notes: notes ?? session.notes,
-        closedAt: new Date(),
-        ...(countedDenominations ? { countedDenominations } : {}),
+        closedAt,
+        countedDenominations,
       })
       .where(eq(registerSessions.id, sessionId));
 
@@ -833,16 +940,21 @@ export async function closeSession(
       businessId,
       actorUserId: callerUserId,
       action: "register.closed",
+      locationId: session.locationId,
       entityType: "register_session",
       entityId: sessionId,
       actorRole: opts.actorRole ?? null,
       requestId: opts.requestId ?? null,
       metadata: {
         registerId: session.registerId,
+        countId: closingCount.id,
         expectedCash: expected,
         countedCash: counted,
         difference,
         countedByDenominations: countedDenominations !== null,
+        countedDenominations,
+        notes: notes ?? null,
+        closedAt: closedAt.toISOString(),
       },
     });
 
@@ -870,16 +982,13 @@ export async function closeSession(
       throw new Error("Session lookup failed after close.");
     }
     const closed = toSummary(row, expected);
-    const closeDelta =
-      closed.countedCash === null
-        ? null
-        : roundMoney(closed.countedCash - closed.expectedCash);
-    if (closeDelta !== null && Math.abs(closeDelta) > 0.01) {
+    if (exceedsVarianceThreshold(difference, policy)) {
       await notifyRegisterDiscrepancy(tx, {
         businessId,
         sessionId: row.id,
         registerName: closed.registerName || `Register ${closed.registerId}`,
-        difference: closeDelta,
+        difference,
+        countKey: `close:${closingCount.id}`,
       });
     }
     publishRealtime(businessId, closed.locationId, {
@@ -904,27 +1013,16 @@ export async function reconcileSession(
   countedCash: number,
   countedDenominations?: DenominationCount[] | null,
   notes?: string,
-  auditCtx: { actorRole?: string | null; requestId?: string | null } = {},
-): Promise<{ session: SessionSummary; reconciliationId: number; expected: number; difference: number }> {
+  auditCtx: SessionAuditContext = {},
+): Promise<{ session: SessionSummary; reconciliationId: number; expected: number | null; difference: number | null }> {
   if (countedCash < 0) {
     throw new BadRequestError("Counted cash cannot be negative.");
   }
   const denominations = validateDenominationSheet(countedDenominations, countedCash);
   return db.transaction(async (tx) => {
-    const [session] = await tx
-      .select()
-      .from(registerSessions)
-      .where(
-        and(
-          eq(registerSessions.id, sessionId),
-          eq(registerSessions.businessId, businessId),
-        ),
-      )
-      .for("update");
-    if (!session) {
-      throw new NotFoundError("Session not found.");
-    }
+    const session = await lockRegisterSession(tx, businessId, sessionId, auditCtx.allowedLocationIds);
     assertSessionMayBeOperated(session, callerUserId, callerIsOwner);
+    const policy = await getRegisterReconciliationPolicy(businessId, tx);
 
     const expected = await computeExpectedCash(
       tx,
@@ -940,6 +1038,7 @@ export async function reconcileSession(
       .values({
         businessId,
         sessionId,
+        shiftStartedAt: shiftStart(session),
         expectedCash: expected,
         countedCash: counted,
         difference,
@@ -956,6 +1055,7 @@ export async function reconcileSession(
       businessId,
       actorUserId: callerUserId,
       action: "register.reconciled",
+      locationId: session.locationId,
       entityType: "register_session",
       entityId: sessionId,
       actorRole: auditCtx.actorRole ?? null,
@@ -968,17 +1068,18 @@ export async function reconcileSession(
       },
     });
 
-    if (Math.abs(difference) > 0.01) {
+    if (!policy?.blindClose && exceedsVarianceThreshold(difference, policy)) {
       await notifyRegisterDiscrepancy(tx, {
         businessId,
         sessionId,
         registerName: `Register ${session.registerId}`,
         difference,
+        countKey: `mid-shift:${reconciliation.id}`,
       });
     }
 
     return {
-      session: {
+      session: formatOpenSession({
         id: session.id,
         registerId: session.registerId,
         registerName: "",
@@ -995,11 +1096,92 @@ export async function reconcileSession(
         notes: session.notes,
         openedAt: session.openedAt,
         closedAt: session.closedAt,
-      },
+      }, policy),
       reconciliationId: reconciliation.id,
-      expected,
-      difference,
+      expected: policy?.blindClose ? null : expected,
+      difference: policy?.blindClose ? null : difference,
     };
+  });
+}
+
+export async function recordRegisterRecount(
+  businessId: number, actorUserId: number, sessionId: number,
+  input: { countId: number; requestId: string; countedCash: number; notes: string; approvalToken: string; countedDenominations?: DenominationCount[] | undefined },
+  scope: number[] | null,
+) {
+  const countedDenominations = validateDenominationSheet(input.countedDenominations, input.countedCash);
+  const countedCash = roundMoney(input.countedCash);
+  return db.transaction(async (tx) => {
+    const session = await lockRegisterSession(tx, businessId, sessionId, scope);
+    const counts = and(eq(registerReconciliations.businessId, businessId), eq(registerReconciliations.sessionId, sessionId));
+    const [prior] = await tx.select().from(registerReconciliations)
+      .where(and(counts, eq(registerReconciliations.requestId, input.requestId)));
+    if (prior) {
+      if (prior.kind !== "recount" || prior.createdBy !== actorUserId || prior.sourceCountId !== input.countId ||
+        prior.countedCash !== countedCash || prior.notes !== input.notes ||
+        canonicalJsonStringify(prior.countedDenominations) !== canonicalJsonStringify(countedDenominations)) {
+        throw new ConflictError("This count request was already used for different recount details.");
+      }
+      return { countId: prior.id, difference: prior.difference };
+    }
+    const [original] = await tx.select().from(registerReconciliations)
+      .where(and(counts, eq(registerReconciliations.id, input.countId), eq(registerReconciliations.kind, "closing")));
+    if (session.status !== "closed" || !original || original.shiftStartedAt?.getTime() !== shiftStart(session).getTime()) {
+      throw new ConflictError("Select the first closing count for the current closed shift.");
+    }
+    const approval = await consumeApprovalInTx(tx, businessId, {
+      token: input.approvalToken, opType: "register.recount", entityType: "register_session", entityId: sessionId,
+      actorUserId, locationId: session.locationId,
+      payload: { countId: input.countId, countedCash, countedDenominations, notes: input.notes, requestId: input.requestId },
+    });
+    const difference = roundMoney(countedCash - original.expectedCash);
+    const [recount] = await tx.insert(registerReconciliations).values({
+      businessId, sessionId, sourceCountId: original.id, kind: "recount", shiftStartedAt: original.shiftStartedAt,
+      requestId: input.requestId, countedCash, countedDenominations, notes: input.notes, difference,
+      expectedCash: original.expectedCash, createdBy: actorUserId,
+    }).returning({ id: registerReconciliations.id });
+    if (!recount) throw new Error("Recount insert returned no row.");
+    await recordAuditInTx(tx, {
+      businessId, actorUserId, locationId: session.locationId, action: "register.recount_recorded",
+      entityType: "register_reconciliation", entityId: recount.id, approvalId: approval.id,
+      metadata: { sessionId, sourceCountId: original.id, countedCash, expectedCash: original.expectedCash, difference },
+    });
+    return { countId: recount.id, difference };
+  });
+}
+
+export async function verifyRegisterCount(
+  businessId: number, actorUserId: number, sessionId: number, countId: number,
+  approvalToken: string, scope: number[] | null,
+) {
+  return db.transaction(async (tx) => {
+    const session = await lockRegisterSession(tx, businessId, sessionId, scope);
+    const [count] = await tx.select().from(registerReconciliations).where(and(
+      eq(registerReconciliations.businessId, businessId), eq(registerReconciliations.sessionId, sessionId),
+      eq(registerReconciliations.id, countId), inArray(registerReconciliations.kind, ["closing", "recount"]),
+    ));
+    if (!count) throw new NotFoundError("Closing count not found.");
+    const [review] = await tx.select({ id: auditLog.id }).from(auditLog).where(and(
+      eq(auditLog.businessId, businessId), eq(auditLog.entityType, "register_reconciliation"),
+      eq(auditLog.entityId, countId), eq(auditLog.action, "register.count_verified"),
+    ));
+    if (review) return { countId, verified: true };
+    if (session.status === "open" && count.shiftStartedAt?.getTime() === shiftStart(session).getTime()) {
+      throw new ConflictError("Finish the shift before verifying its count.");
+    }
+    const approval = await consumeApprovalInTx(tx, businessId, {
+      token: approvalToken, opType: "register.verify_count", entityType: "register_session", entityId: sessionId,
+      actorUserId, locationId: session.locationId, payload: { countId },
+    });
+    if (count.createdBy === approval.approverUserId || count.createdBy === actorUserId) {
+      throw new ForbiddenError("A manager who did not submit this count must verify it.");
+    }
+    await recordAuditInTx(tx, {
+      businessId, actorUserId, locationId: session.locationId, action: "register.count_verified",
+      entityType: "register_reconciliation", entityId: countId, approvalId: approval.id,
+      metadata: { sessionId, approvedBy: approval.approverUserId },
+    });
+    return { countId, verified: true };
   });
 }
 
@@ -1016,22 +1198,10 @@ export async function reopenSession(
   sessionId: number,
   approvalToken: string,
   reason?: string,
-  auditCtx: { actorRole?: string | null; requestId?: string | null } = {},
+  auditCtx: SessionAuditContext = {},
 ): Promise<SessionSummary> {
   return db.transaction(async (tx) => {
-    const [session] = await tx
-      .select()
-      .from(registerSessions)
-      .where(
-        and(
-          eq(registerSessions.id, sessionId),
-          eq(registerSessions.businessId, businessId),
-        ),
-      )
-      .for("update");
-    if (!session) {
-      throw new NotFoundError("Session not found.");
-    }
+    const session = await lockRegisterSession(tx, businessId, sessionId, auditCtx.allowedLocationIds);
     if (session.status !== "closed") {
       throw new ConflictError("Only a closed session can be reopened.");
     }
@@ -1049,6 +1219,8 @@ export async function reopenSession(
       opType: "register.reopen",
       entityType: "register_session",
       entityId: sessionId,
+      actorUserId: callerUserId,
+      locationId: session.locationId,
     });
 
     // The register must not have another open session, and must be active.
@@ -1108,6 +1280,8 @@ export async function reopenSession(
       businessId,
       actorUserId: callerUserId,
       action: "register.reopened",
+      approvalId: approval.id,
+      locationId: session.locationId,
       entityType: "register_session",
       entityId: sessionId,
       actorRole: auditCtx.actorRole ?? null,
@@ -1121,7 +1295,7 @@ export async function reopenSession(
       },
     });
 
-    return {
+    return formatOpenSession({
       id: session.id,
       registerId: session.registerId,
       registerName: register.name,
@@ -1138,7 +1312,7 @@ export async function reopenSession(
       notes: session.notes,
       openedAt: session.openedAt,
       closedAt: null,
-    };
+    }, await getRegisterReconciliationPolicy(businessId, tx));
   });
 }
 
@@ -1152,22 +1326,10 @@ export async function confirmCashDrop(
   confirmedByUserId: number,
   sessionId: number,
   transactionId: number,
-  auditCtx: { actorRole?: string | null; requestId?: string | null } = {},
+  auditCtx: SessionAuditContext = {},
 ): Promise<{ id: number; confirmedAt: Date }> {
   return db.transaction(async (tx) => {
-    const [session] = await tx
-      .select({ id: registerSessions.id })
-      .from(registerSessions)
-      .where(
-        and(
-          eq(registerSessions.id, sessionId),
-          eq(registerSessions.businessId, businessId),
-        ),
-      )
-      .for("update");
-    if (!session) {
-      throw new NotFoundError("Session not found.");
-    }
+    const session = await lockRegisterSession(tx, businessId, sessionId, auditCtx.allowedLocationIds);
     const [tx2] = await tx
       .select()
       .from(registerTransactions)
@@ -1198,6 +1360,7 @@ export async function confirmCashDrop(
       businessId,
       actorUserId: confirmedByUserId,
       action: "cash.drop_confirmed",
+      locationId: session.locationId,
       entityType: "register_transaction",
       entityId: transactionId,
       actorRole: auditCtx.actorRole ?? null,
@@ -1652,6 +1815,7 @@ export async function getRegisterSessionReport(
   businessId: number,
   from: string,
   to: string,
+  allowedLocations: number[] | null = null,
 ): Promise<{
   rows: RegisterSessionReportRow[];
   totals: {
@@ -1659,17 +1823,23 @@ export async function getRegisterSessionReport(
     expectedCash: number;
     countedCash: number;
     difference: number;
+    shortage: number;
+    overage: number;
+    varianceCount: number;
     cashSales: number;
     cashRefunds: number;
   };
 }> {
+  const policy = await getRegisterReconciliationPolicy(businessId);
   const rows = await sessionBaseQuery()
     .where(
       and(
         eq(registerSessions.businessId, businessId),
+        allowedLocations ? inArray(registers.locationId, allowedLocations) : undefined,
+        policy?.blindClose ? eq(registerSessions.status, "closed") : undefined,
         sql`(
-          (${registerSessions.status} = 'closed' AND ${registerSessions.closedAt} >= ${`${from} 00:00:00`}::timestamp
-            AND ${registerSessions.closedAt} <= ${`${to} 23:59:59.999`}::timestamp)
+          (${registerSessions.status} = 'closed' AND ${registerSessions.closedAt} >= (${from}::timestamp AT TIME ZONE 'UTC')
+            AND ${registerSessions.closedAt} <= (${to}::timestamp AT TIME ZONE 'UTC'))
           OR ${registerSessions.status} = 'open'
         )`,
       ),
@@ -1684,7 +1854,12 @@ export async function getRegisterSessionReport(
       total: sql<string>`COALESCE(SUM(${registerTransactions.amount}), 0)`,
     })
     .from(registerTransactions)
-    .where(eq(registerTransactions.businessId, businessId))
+    .innerJoin(registerSessions, and(
+      eq(registerSessions.id, registerTransactions.sessionId), eq(registerSessions.businessId, registerTransactions.businessId),
+    ))
+    .where(and(eq(registerTransactions.businessId, businessId),
+      inArray(registerTransactions.sessionId, rows.map((row) => row.id)),
+      or(isNull(registerSessions.reopenedAt), gt(registerTransactions.createdAt, registerSessions.reopenedAt))))
     .groupBy(registerTransactions.sessionId, registerTransactions.type);
   const movementsBySession = new Map<
     number,
@@ -1758,7 +1933,10 @@ export async function getRegisterSessionReport(
       userName: row.userName,
       status: row.status,
       openingCash: Number(row.openingCash),
-      expectedCash: Number(row.expectedCash ?? 0),
+      expectedCash: row.status === "closed" ? Number(row.expectedCash ?? 0) : roundMoney(
+        Number(row.openingCash) + movements.sales + movements.cashIn + movements.safeWithdrawals + movements.adjustmentsIn
+          - movements.cashOut - movements.cashRefunds - movements.safeDeposits - movements.adjustmentsOut,
+      ),
       countedCash: row.countedCash === null ? null : Number(row.countedCash),
       difference: row.difference === null ? null : Number(row.difference),
       cashSales: movements.sales,
@@ -1779,11 +1957,14 @@ export async function getRegisterSessionReport(
       sessionCount: acc.sessionCount + 1,
       expectedCash: acc.expectedCash + (row.status === "closed" ? row.expectedCash : 0),
       countedCash: acc.countedCash + (row.countedCash ?? 0),
-      difference: acc.difference + (row.difference ?? 0),
+      difference: roundMoney(acc.difference + (row.difference ?? 0)),
+      shortage: roundMoney(acc.shortage + Math.max(0, -(row.difference ?? 0))),
+      overage: roundMoney(acc.overage + Math.max(0, row.difference ?? 0)),
+      varianceCount: acc.varianceCount + Number(!!row.difference),
       cashSales: acc.cashSales + (row.status === "closed" ? row.cashSales : 0),
       cashRefunds: acc.cashRefunds + (row.status === "closed" ? row.cashRefunds : 0),
     }),
-    { sessionCount: 0, expectedCash: 0, countedCash: 0, difference: 0, cashSales: 0, cashRefunds: 0 },
+    { sessionCount: 0, expectedCash: 0, countedCash: 0, difference: 0, shortage: 0, overage: 0, varianceCount: 0, cashSales: 0, cashRefunds: 0 },
   );
 
   return { rows: reportRows, totals };
@@ -1827,5 +2008,18 @@ export async function recordPurchasePaymentCashOutInTx(
     referenceType: "purchase_payment",
     referenceId: params.paymentId,
     note: `Supplier payment (purchase #${params.purchaseId})`,
+  });
+}
+
+export async function recordSupplierAdvanceCashInTx(tx: Tx, params: {
+  businessId: number; userId: number; locationId: number; amount: number; advanceId: number; reversal: boolean;
+}) {
+  const session = await findOpenSessionForAttribution(tx, params.businessId, params.userId, params.locationId);
+  if (!session) return;
+  await tx.insert(registerTransactions).values({
+    businessId: params.businessId, sessionId: session.id, userId: params.userId,
+    type: params.reversal ? "cash_in" : "cash_out", amount: params.amount,
+    referenceType: params.reversal ? "supplier_advance_reversal" : "supplier_advance", referenceId: params.advanceId,
+    note: params.reversal ? "Supplier advance recovered" : "Supplier advance paid",
   });
 }

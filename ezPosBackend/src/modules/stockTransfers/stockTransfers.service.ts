@@ -1,4 +1,6 @@
 import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { sha256OfJson } from "../../utils/canonicalJson.js";
 import { db } from "../../db/schema/index.js";
 import { inventoryBatches } from "../../db/schema/inventoryBatches.js";
 import { inventoryMovements } from "../../db/schema/inventoryMovements.js";
@@ -9,7 +11,7 @@ import { productVariants } from "../../db/schema/productVariants.js";
 import { serialNumbers } from "../../db/schema/serialNumbers.js";
 import { variantOptions } from "../../db/schema/variantOptions.js";
 import { variantValues } from "../../db/schema/variantValues.js";
-import { stockTransferItems, type ShippedTransferLot } from "../../db/schema/stockTransfers.js";
+import { stockTransferItems, stockTransferReceipts, type ShippedTransferLot, type TransferReceiptLine } from "../../db/schema/stockTransfers.js";
 import { stockTransfers } from "../../db/schema/stockTransfers.js";
 import { transferDiscrepancies } from "../../db/schema/stockTransfers.js";
 import {
@@ -18,6 +20,7 @@ import {
   variantOptionsFromMap,
 } from "../../utils/variantDisplay.js";
 import { recordAuditInTx } from "../../services/audit.js";
+import { notifyInTx } from "../../services/notifications.js";
 import { roundMoney } from "../../utils/roundMoney.js";
 import { nextDocumentNumber } from "../../utils/documentSequence.js";
 import {
@@ -66,6 +69,8 @@ export interface TransferDetail {
   receivedAt: Date | null;
   createdAt: Date | null;
   items: TransferItemView[];
+  discrepancies: { id: number; itemId: number; shippedQty: number; receivedQty: number; difference: number; reason: string | null; createdAt: Date }[];
+  receipts: { id: number; receivedAt: Date; lines: TransferReceiptLine[] }[];
 }
 
 /**
@@ -231,11 +236,24 @@ async function getTransferDetailInTx(
     throw new NotFoundError("Transfer not found.");
   }
   const items = await listTransferItemsInTx(tx, businessId, transferId);
+  const names = await loadLocationNames(tx, businessId, [header.fromLocationId, header.toLocationId]);
+  const discrepancies = await tx.select({
+    id: transferDiscrepancies.id, itemId: transferDiscrepancies.itemId, shippedQty: transferDiscrepancies.shippedQty,
+    receivedQty: transferDiscrepancies.receivedQty, difference: transferDiscrepancies.difference,
+    reason: transferDiscrepancies.reason, createdAt: transferDiscrepancies.createdAt,
+  }).from(transferDiscrepancies).where(and(
+    eq(transferDiscrepancies.businessId, businessId), eq(transferDiscrepancies.transferId, transferId),
+  )).orderBy(asc(transferDiscrepancies.id));
+  const receipts = await tx.select({ id: stockTransferReceipts.id, receivedAt: stockTransferReceipts.receivedAt, lines: stockTransferReceipts.lines })
+    .from(stockTransferReceipts).where(and(eq(stockTransferReceipts.businessId, businessId), eq(stockTransferReceipts.transferId, transferId)))
+    .orderBy(asc(stockTransferReceipts.id));
   return {
     ...header,
-    fromLocationName: (await loadLocationNames(tx, businessId, [header.fromLocationId, header.toLocationId])).get(header.fromLocationId) ?? "",
-    toLocationName: (await loadLocationNames(tx, businessId, [header.fromLocationId, header.toLocationId])).get(header.toLocationId) ?? "",
+    fromLocationName: names.get(header.fromLocationId) ?? "",
+    toLocationName: names.get(header.toLocationId) ?? "",
     items,
+    discrepancies,
+    receipts,
   };
 }
 
@@ -550,14 +568,25 @@ export async function receiveTransfer(
     if (!transfer) {
       throw new NotFoundError("Transfer not found.");
     }
+    await assertCallerAccessesLocations(businessId, userId, callerIsOwner, [
+      transfer.toLocationId, ...(input.items?.some((item) => (item.returned ?? 0) > 0) ? [transfer.fromLocationId] : []),
+    ]);
+    const { requestId = randomUUID(), ...payload } = input;
+    const requestHash = sha256OfJson({ ...payload, items: payload.items?.slice().sort((a, b) => a.itemId - b.itemId) });
+    const [existingReceipt] = await tx.select({ requestHash: stockTransferReceipts.requestHash, receivedBy: stockTransferReceipts.receivedBy })
+      .from(stockTransferReceipts).where(and(eq(stockTransferReceipts.businessId, businessId),
+        eq(stockTransferReceipts.transferId, transferId), eq(stockTransferReceipts.requestId, requestId)));
+    if (existingReceipt) {
+      if (existingReceipt.requestHash !== requestHash || existingReceipt.receivedBy !== userId) {
+        throw new ConflictError("This receipt request was already used for different details.");
+      }
+      return getTransferDetailInTx(tx, businessId, transferId);
+    }
     if (transfer.status !== "shipped" && transfer.status !== "partially_received") {
       throw new ConflictError(
         "Only shipped transfers can be received.",
       );
     }
-    await assertCallerAccessesLocations(businessId, userId, callerIsOwner, [
-      transfer.toLocationId,
-    ]);
 
     const items = await tx
       .select()
@@ -570,155 +599,147 @@ export async function receiveTransfer(
       )
       .for("update");
 
-    const requested = new Map<number, number>();
-    if (input.items !== undefined) {
-      for (const entry of input.items) {
-        requested.set(entry.itemId, entry.quantity);
-      }
+    const requested = new Map(input.items?.map((entry) => [entry.itemId, entry]));
+    if (input.items && requested.size !== input.items.length) throw new BadRequestError("Submit each received line once.");
+    const validItemIds = new Set(items.map((item) => item.id));
+    if ([...requested.keys()].some((id) => !validItemIds.has(id))) {
+      throw new BadRequestError("One or more receipt lines do not belong to this transfer.");
     }
+    const receipt: TransferReceiptLine[] = [];
+    let fullyReceived = true;
+    let shortfall = 0;
 
     for (const item of items) {
       const outstanding = item.quantityShipped - item.quantityReceived;
+      const entry = requested.get(item.id);
+      if (entry?.expectedReceived !== undefined && entry.expectedReceived !== item.quantityReceived) {
+        throw new ConflictError("This transfer has a newer receipt. Refresh it before submitting another count.");
+      }
       const receiveNow =
-        input.items === undefined ? outstanding : (requested.get(item.id) ?? 0);
-      if (receiveNow === 0) continue;
-      if (receiveNow < 0) {
-        throw new BadRequestError("Received quantities cannot be negative.");
+        input.items === undefined ? outstanding : (entry?.quantity ?? 0);
+      const returned = entry?.returned ?? 0;
+      const damaged = entry?.damaged ?? 0;
+      if (!input.forceComplete && (returned || damaged)) throw new BadRequestError("Record returned or damaged units when closing the transfer.");
+      if (receiveNow + returned + damaged > outstanding) {
+        throw new BadRequestError(`Cannot receive more than was shipped for item ${item.id}. Outstanding: ${outstanding}`);
       }
-      if (receiveNow > outstanding) {
-        throw new BadRequestError(
-          `Cannot receive more than was shipped for item ${item.id}. Outstanding: ${outstanding}`,
-        );
+      const missing = input.forceComplete ? outstanding - receiveNow - returned - damaged : 0;
+      const reason = input.reasons?.[String(item.id)] ?? null;
+      if ((returned || damaged || missing) && (reason?.length ?? 0) < 3) {
+        throw new BadRequestError("Enter a reason for every line you are closing short.");
       }
-
-      // Upsert destination stock (one row per business+variant+location).
-      await tx
-        .insert(inventoryStock)
-        .values({
-          businessId,
-          locationId: transfer.toLocationId,
-          variantId: item.variantId,
-          quantity: receiveNow,
-        })
-        .onConflictDoUpdate({
-          target: [
-            inventoryStock.businessId,
-            inventoryStock.variantId,
-            inventoryStock.locationId,
-          ],
-          set: {
-            quantity: sql`${inventoryStock.quantity} + ${receiveNow}`,
-          },
-        });
-
+      const accounted = receiveNow + returned + damaged + missing;
+      fullyReceived &&= accounted === outstanding;
+      if (!accounted) continue;
       const legacySerials = item.serialNumbers ?? [];
-      const legacySlice = legacySerials.slice(item.quantityReceived, item.quantityReceived + receiveNow);
-      if (!item.shippedLots && legacySerials.length && legacySlice.length !== receiveNow) {
-        throw new ConflictError(`The shipped serials do not cover the receipt for item ${item.id}.`);
-      }
-      const receivedLots = item.shippedLots
-        ? sliceTransferLots(item.shippedLots, item.quantityReceived, receiveNow)
-        : [{
+      const segment = (offset: number, quantity: number): (Omit<ShippedTransferLot, "sourceBatchId"> & { sourceBatchId: number | null })[] => {
+        if (quantity === 0) return [];
+        const legacySlice = legacySerials.slice(offset, offset + quantity);
+        if (!item.shippedLots && legacySerials.length && legacySlice.length !== quantity) {
+          throw new ConflictError(`The shipped serials do not cover the receipt for item ${item.id}.`);
+        }
+        return item.shippedLots ? sliceTransferLots(item.shippedLots, offset, quantity) : [{
             sourceBatchId: null, purchasePrice: Number(item.unitCost), additionalCostPerUnit: null,
             acquiredOn: null, manufacturedOn: null, expiresOn: null, expiryKnown: false,
-            quantity: receiveNow, serials: legacySlice,
-          }];
-      for (const [index, lot] of receivedLots.entries()) {
-        const [batch] = await tx.insert(inventoryBatches).values({
-          businessId,
-          locationId: transfer.toLocationId,
-          variantId: item.variantId,
-          batchNumber: `${transfer.transferNumber}-${item.id}-${item.quantityReceived}-${index}`,
-          purchasePrice: lot.purchasePrice,
-          additionalCostPerUnit: lot.additionalCostPerUnit,
-          quantityReceived: lot.quantity,
-          quantityRemaining: lot.quantity,
-          sourceBatchId: lot.sourceBatchId,
-          originalAcquiredOn: lot.acquiredOn,
-          manufacturedDate: lot.manufacturedOn ? new Date(lot.manufacturedOn + "T00:00:00Z") : null,
-          expiryDate: lot.expiresOn ? new Date(lot.expiresOn + "T00:00:00Z") : null,
-          transferExpiryKnown: lot.expiryKnown,
-        }).returning({ id: inventoryBatches.id });
-        if (!batch) throw new ConflictError("Unable to record the received transfer lot.");
-        if (lot.serials.length) {
-          const moved = await tx.update(serialNumbers).set({
-            status: "in_stock", locationId: transfer.toLocationId, batchId: batch.id,
-          }).where(and(eq(serialNumbers.variantId, item.variantId), eq(serialNumbers.businessId, businessId),
+            quantity, serials: legacySlice,
+        }];
+      };
+      let receivedLots = segment(item.quantityReceived, receiveNow);
+      let returnedLots = segment(item.quantityReceived + receiveNow, returned);
+      let damagedLots = segment(item.quantityReceived + receiveNow + returned, damaged);
+      let missingLots = segment(item.quantityReceived + receiveNow + returned + damaged, missing);
+      const dispositionSerials = entry?.dispositionSerials ?? [];
+      const classifiedLots = [...returnedLots, ...damagedLots, ...missingLots];
+      if (classifiedLots.some((lot) => lot.serials.length > 0)) {
+        const outstandingLots = segment(item.quantityReceived, outstanding);
+        const remainingSerials = new Set(outstandingLots.flatMap((lot) => lot.serials));
+        if (remainingSerials.size !== outstanding || dispositionSerials.length !== returned + damaged + missing ||
+            new Set(dispositionSerials).size !== dispositionSerials.length || dispositionSerials.some((serial) => !remainingSerials.has(serial))) {
+          throw new BadRequestError("Confirm the shipped serials being returned, damaged, or marked missing.");
+        }
+        const selectSerialLots = (serials: string[]) => {
+          const selected = new Set(serials);
+          return outstandingLots.flatMap((lot) => {
+            const matches = lot.serials.filter((serial) => selected.has(serial));
+            return matches.length ? [{ ...lot, serials: matches, quantity: matches.length }] : [];
+          });
+        };
+        for (const serial of dispositionSerials) remainingSerials.delete(serial);
+        receivedLots = selectSerialLots([...remainingSerials]);
+        returnedLots = selectSerialLots(dispositionSerials.slice(0, returned));
+        damagedLots = selectSerialLots(dispositionSerials.slice(returned, returned + damaged));
+        missingLots = selectSerialLots(dispositionSerials.slice(returned + damaged));
+      } else if (dispositionSerials.length) {
+        throw new BadRequestError("Serial evidence only applies to unreceived serial-tracked stock.");
+      }
+      const setSerials = async (lot: (typeof receivedLots)[number], status: "in_stock" | "damaged" | "lost", locationId: number, batchId: number | null) => {
+        if (!lot.serials.length) return;
+        const moved = await tx.update(serialNumbers).set({ status, locationId, batchId })
+          .where(and(eq(serialNumbers.variantId, item.variantId), eq(serialNumbers.businessId, businessId),
             eq(serialNumbers.locationId, transfer.fromLocationId), eq(serialNumbers.status, "in_transit"),
             lot.sourceBatchId ? eq(serialNumbers.batchId, lot.sourceBatchId) : undefined,
             inArray(serialNumbers.serialNumber, lot.serials))).returning({ id: serialNumbers.id });
-          if (moved.length !== lot.serials.length) {
-            throw new ConflictError(`Some serials for transfer item ${item.id} are missing from the source shipment.`);
-          }
+        if (moved.length !== lot.serials.length) throw new ConflictError(`Some serials for transfer item ${item.id} are missing from the source shipment.`);
+      };
+      const restoreLots = async (lots: typeof receivedLots, locationId: number, quantity: number, referenceType: string) => {
+        if (!quantity) return;
+        await tx.insert(inventoryStock).values({ businessId, locationId, variantId: item.variantId, quantity })
+          .onConflictDoUpdate({ target: [inventoryStock.businessId, inventoryStock.variantId, inventoryStock.locationId],
+            set: { quantity: sql`coalesce(${inventoryStock.quantity}, 0) + ${quantity}` } });
+        for (const [index, lot] of lots.entries()) {
+          const [batch] = await tx.insert(inventoryBatches).values({
+            businessId,
+            locationId,
+            variantId: item.variantId,
+            batchNumber: `${transfer.transferNumber}-${item.id}-${item.quantityReceived}-${index}${referenceType === "stock_transfer_return" ? "-RT" : ""}`,
+            purchasePrice: lot.purchasePrice,
+            additionalCostPerUnit: lot.additionalCostPerUnit,
+            quantityReceived: lot.quantity,
+            quantityRemaining: lot.quantity,
+            sourceBatchId: lot.sourceBatchId,
+            originalAcquiredOn: lot.acquiredOn,
+            manufacturedDate: lot.manufacturedOn ? new Date(lot.manufacturedOn + "T00:00:00Z") : null,
+            expiryDate: lot.expiresOn ? new Date(lot.expiresOn + "T00:00:00Z") : null,
+            transferExpiryKnown: lot.expiryKnown,
+          }).returning({ id: inventoryBatches.id });
+          if (!batch) throw new ConflictError("Unable to record the received transfer lot.");
+          await setSerials(lot, "in_stock", locationId, batch.id);
+          await tx.insert(inventoryMovements).values({
+            businessId, variantId: item.variantId, locationId, batchId: batch.id,
+            movementType: "transfer_in", quantity: lot.quantity, referenceType, referenceId: transfer.id,
+          });
         }
-        await tx.insert(inventoryMovements).values({
-          businessId, variantId: item.variantId, locationId: transfer.toLocationId, batchId: batch.id,
-          movementType: "transfer_in", quantity: lot.quantity, referenceType: "stock_transfer", referenceId: transfer.id,
-        });
-      }
+      };
+      await restoreLots(receivedLots, transfer.toLocationId, receiveNow, "stock_transfer");
+      await restoreLots(returnedLots, transfer.fromLocationId, returned, "stock_transfer_return");
+      for (const lot of damagedLots) await setSerials(lot, "damaged", transfer.toLocationId, null);
+      for (const lot of missingLots) await setSerials(lot, "lost", transfer.fromLocationId, lot.sourceBatchId);
 
       await tx
         .update(stockTransferItems)
         .set({ quantityReceived: item.quantityReceived + receiveNow })
         .where(eq(stockTransferItems.id, item.id));
 
-      // Phase 4 (Feature 17): record any SHORTFALL as an explicit
-      // discrepancy row (reason per item when provided). Final receive of a
-      // short line writes the remaining gap.
-      const isFinalReceive = item.quantityReceived + receiveNow >= item.quantityShipped;
-      if (isFinalReceive && receiveNow < outstanding) {
+      receipt.push({ itemId: item.id, received: receiveNow, returned, damaged, missing, reason,
+        ...(dispositionSerials.length > 0 && { dispositionSerials }) });
+      if (damaged + missing > 0) {
+        shortfall += damaged + missing;
         await tx.insert(transferDiscrepancies).values({
           businessId,
           transferId,
           itemId: item.id,
           shippedQty: item.quantityShipped,
           receivedQty: item.quantityReceived + receiveNow,
-          difference: outstanding - receiveNow,
-          reason: input.reasons?.[item.id] ?? null,
+          difference: damaged + missing,
+          reason,
           recordedBy: userId,
         });
       }
     }
 
-    const refreshed = await tx
-      .select({
-        id: stockTransferItems.id,
-        quantity: stockTransferItems.quantity,
-        quantityShipped: stockTransferItems.quantityShipped,
-        quantityReceived: stockTransferItems.quantityReceived,
-      })
-      .from(stockTransferItems)
-      .where(
-        and(
-          eq(stockTransferItems.transferId, transferId),
-          eq(stockTransferItems.businessId, businessId),
-        ),
-      );
-    let fullyReceived = refreshed.every(
-      (item) => item.quantityReceived >= item.quantityShipped && item.quantityShipped > 0,
-    );
-
-    // Phase 4 (Feature 17): forceComplete closes a transfer with shortfalls
-    // — every outstanding unit becomes an EXPLICIT discrepancy row, never a
-    // silent shrinkage.
-    if (input.forceComplete && !fullyReceived) {
-      for (const item of refreshed) {
-        const outstanding = item.quantityShipped - item.quantityReceived;
-        if (outstanding <= 0) continue;
-        await tx.insert(transferDiscrepancies).values({
-          businessId,
-          transferId,
-          itemId: item.id,
-          shippedQty: item.quantityShipped,
-          receivedQty: item.quantityReceived,
-          difference: outstanding,
-          reason: input.reasons?.[String(item.id)] ?? null,
-          recordedBy: userId,
-        });
-      }
-      fullyReceived = true;
-    }
-
+    if (!receipt.length) throw new BadRequestError("Enter at least one received quantity or stock disposition.");
+    await tx.insert(stockTransferReceipts).values({ businessId, transferId, requestId, requestHash,
+      lines: receipt, receivedBy: userId });
     await tx
       .update(stockTransfers)
       .set({
@@ -728,6 +749,19 @@ export async function receiveTransfer(
       })
       .where(eq(stockTransfers.id, transferId));
 
+    await recordAuditInTx(tx, {
+      businessId, actorUserId: userId, locationId: transfer.toLocationId, action: "stock_transfer.received",
+      entityType: "stock_transfer", entityId: transferId, metadata: { receipt, shortfall, complete: fullyReceived },
+    });
+    if (shortfall > 0) {
+      await notifyInTx(tx, {
+        businessId, recipientUserId: userId, kind: "stock_transfer_discrepancy", severity: "warning",
+        title: `Transfer ${transfer.transferNumber} closed short`,
+        body: `${shortfall} units remain unreceived. Review the recorded reasons in Stock Transfers.`,
+        payload: { transferId, locationId: transfer.toLocationId, shortfall },
+        dedupeKey: `transfer-shortfall:${transferId}`,
+      });
+    }
     return getTransferDetailInTx(tx, businessId, transferId);
   });
 }

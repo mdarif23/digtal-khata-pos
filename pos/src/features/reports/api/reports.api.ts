@@ -98,6 +98,9 @@ export interface RegisterSessionReportData {
     expectedCash: number;
     countedCash: number;
     difference: number;
+    shortage: number;
+    overage: number;
+    varianceCount: number;
     cashSales: number;
     cashRefunds: number;
   };

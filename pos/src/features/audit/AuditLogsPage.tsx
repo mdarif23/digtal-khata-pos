@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router";
 import { Download, Search } from "lucide-react";
 import { toast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,8 @@ import {
 } from "@/components/ui/dialog";
 import { exportAuditLogApi, type AuditLogFilters, type AuditLogRow } from "./audit.api";
 import { useAuditLogsQuery } from "./hooks/useAuditLogs.js";
+import { SalesExceptionSummary } from "./SalesExceptionSummary";
+import { DetectionPreviewPanel } from "./DetectionPreviewPanel";
 
 function extractError(error: unknown, fallback: string): string {
   if (
@@ -44,6 +47,9 @@ function formatJson(value: Record<string, unknown> | null): string {
  * Backend gates every row by audit.view; the export needs audit.export.
  */
 export function AuditLogsPage() {
+  const [params] = useSearchParams();
+  const eventId = Number(params.get("auditEventId"));
+  const auditEventId = Number.isInteger(eventId) && eventId > 0 && eventId <= 2_147_483_647 ? eventId : null;
   const [offset, setOffset] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [detail, setDetail] = useState<AuditLogRow | null>(null);
@@ -54,6 +60,7 @@ export function AuditLogsPage() {
   const [to, setTo] = useState("");
 
   const filters: AuditLogFilters = {
+    ...(auditEventId !== null && { auditEventId }),
     ...(actionPrefix.trim() ? { actionPrefix: actionPrefix.trim() } : {}),
     ...(entityType.trim() ? { entityType: entityType.trim() } : {}),
     ...(from ? { from } : {}),
@@ -115,6 +122,9 @@ export function AuditLogsPage() {
         </Button>
       </div>
 
+      <SalesExceptionSummary />
+      {auditEventId !== null && <p className="text-sm">Audit event #{auditEventId} · <Link to="/audit-logs" className="underline">Clear event filter</Link></p>}
+      <DetectionPreviewPanel />
       <div className="grid gap-3 rounded-md border p-3 sm:grid-cols-2 lg:grid-cols-5 lg:items-end">
         <div className="grid gap-1.5">
           <Label htmlFor="audit-prefix">Event</Label>

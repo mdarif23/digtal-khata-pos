@@ -19,6 +19,7 @@ export interface TransferItem {
   quantityShipped: number;
   quantityReceived: number;
   unitCost: number;
+  serialNumbers?: string[] | null;
 }
 
 export interface TransferDiscrepancyRow {
@@ -49,6 +50,9 @@ export interface TransferDetail {
   items: TransferItem[];
   /** Phase 4: recorded receive-time shortfalls. */
   discrepancies?: TransferDiscrepancyRow[];
+  receipts?: { id: number; receivedAt: string; lines: {
+    itemId: number; received: number; damaged: number; missing: number; returned: number; reason: string | null;
+  }[] }[];
 }
 
 export interface TransferListItem {
@@ -109,10 +113,11 @@ export async function shipTransferApi(id: number): Promise<TransferDetail> {
 
 export async function receiveTransferApi(
   id: number,
-  items?: { itemId: number; quantity: number }[],
+  items?: { itemId: number; quantity: number; expectedReceived?: number; damaged?: number; returned?: number; dispositionSerials?: string[] }[],
   opts?: {
     reasons?: Record<string, string>;
     forceComplete?: boolean;
+    requestId?: string;
   },
 ): Promise<TransferDetail> {
   const res = await api.post<{ success: boolean; data: TransferDetail }>(
@@ -121,6 +126,7 @@ export async function receiveTransferApi(
       ...(items === undefined ? {} : { items }),
       ...(opts?.reasons ? { reasons: opts.reasons } : {}),
       ...(opts?.forceComplete ? { forceComplete: true } : {}),
+      ...(opts?.requestId ? { requestId: opts.requestId } : {}),
     },
   );
   return res.data.data;

@@ -20,6 +20,8 @@ const stockAdjustmentSchema = z.object({
   batchNumber: z.string().trim().min(1).max(100).optional(),
   unitCost: z.number().finite().min(0).optional(),
   serialNumbers: z.array(z.string().trim().min(1).max(100)).optional(),
+  notes: z.string().trim().max(500).optional(),
+  approvalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
 });
 export async function getProducts(req: Request, res: Response) {
   try {
@@ -136,6 +138,7 @@ export async function adjustVariantStock(req: Request, res: Response) {
       getLocationId(req),
       variantId,
       parsed.data,
+      req.user!.id,
     );
     publishRealtime(getBusinessId(req), getLocationId(req), {
       kind: "product.changed",

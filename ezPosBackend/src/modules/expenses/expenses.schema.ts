@@ -13,6 +13,7 @@ export const EXPENSE_SORT_FIELDS = [
 
 export const expenseWriteSchema = z.object({
   title: z.string().trim().min(1).max(255),
+  approvalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
   expense_date: z.iso.date(),
   amount: z.number().finite().positive(),
   category_id: z.number().int().positive().nullable(),
@@ -97,6 +98,7 @@ export const expenseVoidSchema = z.object({
 
 /** Settlement payment recorded against an existing expense. */
 export const expensePaymentCreateSchema = z.object({
+  approvalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
   amount: z.number().finite().positive(),
   payment_method: z.enum(EXPENSE_PAYMENT_METHODS),
   payment_date: z.iso.date().optional(),

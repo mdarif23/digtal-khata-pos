@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import * as saleIntentsService from "./saleIntents.service.js";
 import { getBusinessId } from "../../middleware/business.js";
+import { getAssignedLocationScope } from "../../middleware/location.js";
 import { sendSafeError } from "../../utils/safeError.js";
 
 const createIntentSchema = z.object({
@@ -39,6 +40,7 @@ export async function createIntent(req: Request, res: Response) {
       saleId,
       req.user?.id ?? null,
       parsed.data,
+      await getAssignedLocationScope(req),
     );
     return res.status(result.replayed ? 200 : 201).json({
       success: true,
@@ -63,7 +65,7 @@ export async function verifyIntent(req: Request, res: Response) {
       });
     }
     const outcome = await saleIntentsService.verifySalePaymentIntent(
-      { businessId: getBusinessId(req), intentId },
+      { businessId: getBusinessId(req), intentId, allowedLocationIds: await getAssignedLocationScope(req) },
       parsed.data.valId,
     );
     return res.status(outcome.verified ? 200 : 409).json({
@@ -86,6 +88,7 @@ export async function cancelIntent(req: Request, res: Response) {
       getBusinessId(req),
       intentId,
       req.user?.id ?? null,
+      await getAssignedLocationScope(req),
     );
     return res.status(200).json({ success: true, data: result });
   } catch (err) {
@@ -139,7 +142,7 @@ export async function verifyIntentByTranId(req: Request, res: Response) {
       });
     }
     const outcome = await saleIntentsService.verifySalePaymentIntent(
-      { businessId: getBusinessId(req), tranId: parsed.data.tranId },
+      { businessId: getBusinessId(req), tranId: parsed.data.tranId, allowedLocationIds: await getAssignedLocationScope(req) },
       parsed.data.valId,
     );
     return res.status(outcome.verified ? 200 : 409).json({

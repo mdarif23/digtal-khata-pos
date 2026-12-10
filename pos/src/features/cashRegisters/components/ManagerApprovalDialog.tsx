@@ -47,9 +47,11 @@ export function ManagerApprovalDialog(props: {
   entityId?: number;
   payload?: Record<string, unknown>;
   reason?: string;
-  onApproved: (token: string) => void;
+  reviewKey?: string;
+  onApproved: (token: string, reason: string) => void;
 }) {
   const [pin, setPin] = useState("");
+  const [reviewReason, setReviewReason] = useState("");
   const [acting, setActing] = useState(false);
   const [needsPinSetup, setNeedsPinSetup] = useState(false);
   const [setupPin, setSetupPin] = useState("");
@@ -58,6 +60,7 @@ export function ManagerApprovalDialog(props: {
   useEffect(() => {
     if (props.open) {
       setPin("");
+      setReviewReason("");
       setNeedsPinSetup(false);
       setSetupPin("");
       setSetupPin2("");
@@ -65,10 +68,14 @@ export function ManagerApprovalDialog(props: {
   }, [props.open]);
 
   async function handleVerify() {
+    if (acting) return;
     if (!/^\d{4,8}$/.test(pin)) {
       toast.add({ title: "PIN must be 4-8 digits.", type: "error" });
       return;
     }
+    const reason = props.reviewKey ? reviewReason.trim() : (props.reason ?? "");
+    if (props.reviewKey && !reason) return;
+    const payload = props.reviewKey ? { reviewKey: props.reviewKey, reason } : props.payload;
     setActing(true);
     try {
       const minted = await verifyPinApi({
@@ -76,11 +83,11 @@ export function ManagerApprovalDialog(props: {
         opType: props.opType,
         ...(props.entityType ? { entityType: props.entityType } : {}),
         ...(props.entityId !== undefined ? { entityId: props.entityId } : {}),
-        ...(props.payload ? { payload: props.payload } : {}),
-        ...(props.reason ? { reason: props.reason } : {}),
+        ...(payload ? { payload } : {}),
+        ...(reason ? { reason } : {}),
       });
-      props.onApproved(minted.approvalToken);
       props.onOpenChange(false);
+      props.onApproved(minted.approvalToken, reason);
     } catch (error) {
       const message = extractError(error, "Unable to verify the PIN.");
       if (message.toLowerCase().includes("no manager pin")) {
@@ -171,11 +178,21 @@ export function ManagerApprovalDialog(props: {
                 }}
               />
             </div>
-            {props.reason ? (
+            {props.reviewKey ? (
+              <div className="grid gap-1.5">
+                <Label htmlFor="map-review-reason">Reason for approval</Label>
+                <Input
+                  id="map-review-reason"
+                  maxLength={300}
+                  value={reviewReason}
+                  onChange={(e) => setReviewReason(e.target.value)}
+                />
+              </div>
+            ) : props.reason ? (
               <p className="text-xs text-muted-foreground">Reason: {props.reason}</p>
             ) : null}
             <DialogFooter>
-              <Button onClick={() => void handleVerify()} disabled={acting || pin.length < 4}>
+              <Button onClick={() => void handleVerify()} disabled={acting || pin.length < 4 || (!!props.reviewKey && !reviewReason.trim())}>
                 {acting ? <Spinner className="size-4" /> : "Approve"}
               </Button>
             </DialogFooter>

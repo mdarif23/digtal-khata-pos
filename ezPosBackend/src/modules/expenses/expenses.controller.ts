@@ -7,6 +7,7 @@ import * as budgetsService from "./expenses.budgets.service.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { getBusinessId } from "../../middleware/business.js";
 import {
+  getAssignedLocationScope,
   getLocationId,
   resolveOptionalLocationParam,
 } from "../../middleware/location.js";
@@ -90,6 +91,7 @@ export async function updateExpense(req: Request, res: Response) {
       id.data,
       req.user!.id,
       parsed.data,
+      await getAssignedLocationScope(req),
     );
     return res.json(updated);
   } catch (err) {
@@ -325,6 +327,7 @@ export async function createExpensePayment(req: Request, res: Response) {
       userId,
       callerIsOwner,
       parsed.data,
+      await getAssignedLocationScope(req),
     );
     // A retried identical submission returns the original settlement — 200,
     // not 201, with duplicate:true so clients can detect the replay.
