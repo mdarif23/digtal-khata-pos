@@ -35,6 +35,7 @@ import type { DbTransaction } from "./purchase.types.js";
 import {
   calculatePurchaseFinancials,
 } from "./purchaseFinancials.service.js";
+import { supplierQuotations, supplierQuotationRevisions } from "../../db/schema/supplierQuotations.js";
 import { suppliers } from "../../db/schema/suppliers.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { units } from "../../db/schema/units.js";
@@ -688,6 +689,21 @@ export async function getPurchaseDetail(businessId: number, purchaseId: number, 
     })),
   };
 
+  const [sourceQuotation] = receivingLocationId === null ? [] : await db.select({
+    requestId: supplierQuotations.requestId,
+    version: supplierQuotations.version,
+    reference: sql<string>`${supplierQuotationRevisions.terms}->>'reference'`,
+    paymentTerms: sql<string | null>`${supplierQuotationRevisions.terms}->>'paymentTerms'`,
+  }).from(supplierQuotations)
+    .innerJoin(supplierQuotationRevisions, and(
+      eq(supplierQuotationRevisions.quotationId, supplierQuotations.id),
+      eq(supplierQuotationRevisions.businessId, supplierQuotations.businessId),
+      eq(supplierQuotationRevisions.locationId, supplierQuotations.locationId),
+      eq(supplierQuotationRevisions.version, supplierQuotations.version),
+    ))
+    .where(and(eq(supplierQuotations.purchaseId, purchaseId), eq(supplierQuotations.businessId, businessId),
+      eq(supplierQuotations.locationId, receivingLocationId)));
+
   const { landedCostDocStatus, landedCostPending, ...purchaseHeader } = purchase;
   return {
     purchase: {
@@ -695,6 +711,7 @@ export async function getPurchaseDetail(businessId: number, purchaseId: number, 
       landedCostStatus: deriveLandedCostStatus({ landedCostDocStatus, landedCostPending }),
       returnStatus,
       supplierCreditBalance,
+      sourceQuotation: sourceQuotation ?? null,
     },
     items,
     returnContext,

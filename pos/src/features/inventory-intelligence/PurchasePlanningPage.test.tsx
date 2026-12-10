@@ -115,3 +115,29 @@ it("shows an expired draft without allowing approval", async () => {
   expect(screen.getByRole("button", { name: "Approve & create purchase orders" })).toBeDisabled();
   expect(approveDraft).not.toHaveBeenCalled();
 });
+
+it("passes sourcing constraints and shows why a supplier is excluded", async () => {
+  const user = userEvent.setup();
+  const variant = comparison.variants[0]!;
+  vi.mocked(compareSuppliers).mockResolvedValueOnce({
+    ...comparison,
+    scenarios: [{ ...comparison.scenarios[0]!, selected: [], total: 0, deferredVariantIds: [14] }],
+    variants: [{ ...variant, recommendedSupplierId: null,
+      alternatives: [{ ...variant.alternatives[0]!, suggestedQuantity: null,
+        exclusions: ["supplier_location_restricted"], availabilityRecent: false }],
+      demandSignal: { requests: 2, requestedUnits: 7, interestedRequests: 1 } }],
+  });
+  renderPlanner();
+  await user.selectOptions(screen.getByLabelText("Ranking priority"), "reliability");
+  await user.type(screen.getByLabelText("Required delivery by"), "2026-12-20");
+  await user.type(screen.getByLabelText("Safety stock per variant (base units)"), "10");
+  await user.click(screen.getByLabelText("Require availability recorded in the past 7 days"));
+  await user.click(screen.getByRole("button", { name: "Compare suppliers" }));
+  expect(await screen.findByText("Supplier does not serve this location.")).toBeInTheDocument();
+  expect(screen.getByText(/2 customer requests/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Choose" })).toBeDisabled();
+  expect(vi.mocked(compareSuppliers).mock.calls[0]?.slice(0, 2)).toEqual([7, {
+    variantIds: [14], window: 30, horizon: 60, budget: null, priority: "reliability", deliveryDeadline: "2026-12-20",
+    requireAvailable: true, safetyUnits: 10,
+  }]);
+});

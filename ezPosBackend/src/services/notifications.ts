@@ -41,6 +41,8 @@ export type NotificationKind =
   | "warranty_expiring"
   | "warranty_claim"
   | "supplier_warranty_claim"
+  | "procurement_savings_opportunity"
+  | "supplier_quotation_expiry"
   | "supplier_risk"
   | "supplier_issue_risk"
   | "supplier_payment_risk"
@@ -267,7 +269,7 @@ function visibleNotifications(businessId: number, userId: number, inventory?: In
   const supplierScope = locationIds.length ? sql`${notifications.payload}->>'locationId' IN (${locations})` : sql`false`;
   const supplierRisk = inventory?.supplierRisk;
   return and(
-    sql`(${notifications.kind} <> 'supplier_risk' OR (${supplierRisk?.procurement ?? false} AND ${supplierScope}))`,
+    sql`(${notifications.kind} NOT IN ('supplier_risk','procurement_savings_opportunity','supplier_quotation_expiry') OR (${supplierRisk?.procurement ?? false} AND ${supplierScope}))`,
     sql`(${notifications.kind} <> 'supplier_issue_risk' OR (${supplierRisk?.issues ?? false} AND ${supplierScope}))`,
     sql`(${notifications.kind} <> 'supplier_payment_risk' OR (${supplierRisk?.payments ?? false} AND ${supplierScope}))`,
     sql`(${notifications.kind} <> 'supplier_credit_risk' OR ${supplierRisk?.credit ?? false})`,
@@ -420,6 +422,8 @@ export async function getPrefs(businessId: number, userId: number) {
     "pricing_schedule_ended",
     "pricing_schedule_failed",
     "supplier_risk",
+    "procurement_savings_opportunity",
+    "supplier_quotation_expiry",
     "supplier_issue_risk",
     "supplier_payment_risk",
     "supplier_credit_risk",

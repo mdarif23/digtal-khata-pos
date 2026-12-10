@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../../db/schema/index.js";
+import type { DbLike } from "../../services/audit.js";
 import { allocateByBasis, amountToMicros, microsToAmount, MICROS_PER_CENT } from "../landed-cost/landed-cost.money.js";
 import { factorToMicros, microsToNumber, MICROS } from "../uom/uom.money.js";
 import { BadRequestError, NotFoundError } from "../../utils/handleError.js";
@@ -162,7 +163,7 @@ function compareSupplier(rows: CatalogRow[], lines: Line[], history: HistoricalC
   const shared = landedTotal !== null ? allocate(freight! + otherCharges) : null;
   return {
     supplierId: supplier.supplierId, supplierName: supplier.supplierName,
-    eligible, issues, notes,
+    eligible, issues, notes, locationVerified: supplier.servesLocation,
     merchandise: allPriced ? microsToAmount(gross) : null,
     orderDiscount: microsToAmount(discount),
     deliveryFee: allPriced && freight !== null ? microsToAmount(freight) : null,
@@ -185,9 +186,9 @@ function compareSupplier(rows: CatalogRow[], lines: Line[], history: HistoricalC
   };
 }
 
-export function compareSupplierBaskets({ businessId, locationId }: Scope, input: Input) {
+export function compareSupplierBaskets({ businessId, locationId }: Scope, input: Input, executor?: DbLike) {
   const variantIds = input.lines.map((line) => line.variantId);
-  return db.transaction(async (tx) => {
+  const run = async (tx: DbLike) => {
     const variantParam = sql.param(variantIds);
     const { rows: variants } = await tx.execute<{ variantId: number; name: string; sku: string; unit: string | null; soldByWeight: boolean; currency: string; today: string }>(sql`
       SELECT v.id AS "variantId", p.name, v.sku, u.name AS unit, v.sold_by_weight AS "soldByWeight",
@@ -284,6 +285,7 @@ export function compareSupplierBaskets({ businessId, locationId }: Scope, input:
         today, input.method, input.adjustments.find((row) => row.supplierId === id), weights));
     suppliers.sort((a, b) => (a.estimatedLandedTotal ?? Infinity) - (b.estimatedLandedTotal ?? Infinity) ||
       Number(b.eligible) - Number(a.eligible) || a.supplierName.localeCompare(b.supplierName) || a.supplierId - b.supplierId);
-    return { currency, method: input.method, variants, suppliers, lowestEstimatedTotal: suppliers[0]?.estimatedLandedTotal ?? null };
-  }, { isolationLevel: "repeatable read", accessMode: "read only" });
+    return { currency, today, method: input.method, variants, suppliers, lowestEstimatedTotal: suppliers[0]?.estimatedLandedTotal ?? null };
+  };
+  return executor ? run(executor) : db.transaction(run, { isolationLevel: "repeatable read", accessMode: "read only" });
 }

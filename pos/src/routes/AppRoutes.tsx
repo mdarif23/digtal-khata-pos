@@ -122,6 +122,12 @@ const StockCountPage = lazy(() =>
 const ReorderPage = lazy(() =>
   import("@/features/purchases/pages/ReorderPage").then((m2) => ({ default: m2.ReorderPage })),
 );
+const SupplierIntelligencePage = lazy(() =>
+  import("@/features/procurement/pages/SupplierIntelligencePage").then((m2) => ({ default: m2.SupplierIntelligencePage })),
+);
+const SupplierQuotationsPage = lazy(() =>
+  import("@/features/procurement/pages/SupplierQuotationsPage").then((m2) => ({ default: m2.SupplierQuotationsPage })),
+);
 const PriceMonitoringPage = lazy(() =>
   import("@/features/procurement/pages/PriceMonitoringPage").then((m2) => ({ default: m2.PriceMonitoringPage })),
 );
@@ -783,6 +789,22 @@ const routes = [
         element: (
           <RequirePermission permission="purchases.view">
             <VariantPriceHistoryPage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/suppliers/intelligence",
+        element: (
+          <RequirePermission permission="purchases.view">
+            <SupplierIntelligencePage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/procurement/quotation-requests/:requestId?",
+        element: (
+          <RequirePermission permission="purchases.view">
+            <SupplierQuotationsPage />
           </RequirePermission>
         ),
       },

@@ -1056,6 +1056,20 @@
       "when": 1796904000000,
       "tag": "0150_supplier_issue_attribution",
       "breakpoints": true
-		}
+		},
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1796907600000,
+      "tag": "0151_supplier_quotations",
+      "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1796911200000,
+      "tag": "0152_procurement_savings",
+      "breakpoints": true
+    }
 	]
 }

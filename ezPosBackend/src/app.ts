@@ -34,6 +34,8 @@ import procurementRouter from "./modules/procurement/procurement.routes.js";
 import supplierCatalogRouter from "./modules/procurement/supplierCatalog.routes.js";
 import supplierPerformanceRouter from "./modules/procurement/supplierPerformance.routes.js";
 import supplierQualityRouter from "./modules/procurement/supplierQuality.routes.js";
+import supplierQuotationRouter from "./modules/procurement/supplierQuotation.routes.js";
+import procurementIntelligenceRouter from "./modules/procurement/procurementIntelligence.routes.js";
 import supplierRiskRouter from "./modules/procurement/supplierRisk.routes.js";
 import deliveryCommitmentRouter from "./modules/purchases/deliveryCommitment.routes.js";
 import addProductRouter from "./modules/addProduct/product.routes.js";
@@ -210,6 +212,8 @@ export function buildApp() {
   app.use("/", purchasesReturnRouter);
   app.use("/", purchaseCommsRouter);
   app.use("/", procurementRouter);
+  app.use("/", supplierQuotationRouter);
+  app.use("/", procurementIntelligenceRouter);
   app.use("/", supplierCatalogRouter);
   app.use("/", supplierPerformanceRouter);
   app.use("/", supplierQualityRouter);

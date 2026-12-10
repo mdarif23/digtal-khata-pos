@@ -24,12 +24,12 @@ export async function getSupplierContext(tx: DbLike, scope: SupplierScope) {
   return supplier;
 }
 
-function financialFacts(scope: SupplierScope, allLocations: boolean) {
+export function supplierFinancialFacts(scope: { businessId: number; locationId: number; supplierId?: number }, allLocations: boolean) {
   const { businessId, supplierId, locationId } = scope;
   return sql`
-    ${supplierLedgerFacts(businessId, allLocations ? { supplierId } : { supplierId, locationId })},
+    ${supplierLedgerFacts(businessId, { ...(supplierId === undefined ? {} : { supplierId }), ...(allLocations ? {} : { locationId }) })},
     movements AS (
-      SELECT e.purchase_id,p.currency,p.status,p.purchase_order_number,
+      SELECT e.purchase_id,p.supplier_id,p.currency,p.status,p.purchase_order_number,
         SUM(amount) FILTER(WHERE kind='purchase') AS gross,
         -COALESCE(SUM(amount) FILTER(WHERE kind='return'),0) AS returns,
         -COALESCE(SUM(amount) FILTER(WHERE kind='cancellation'),0) AS cancelled,
@@ -38,7 +38,7 @@ function financialFacts(scope: SupplierScope, allLocations: boolean) {
         SUM(amount) AS balance
       FROM supplier_events e JOIN scoped_purchases p ON p.id=e.purchase_id
       WHERE e.event_at <= statement_timestamp()
-      GROUP BY e.purchase_id,p.currency,p.status,p.purchase_order_number
+      GROUP BY e.purchase_id,p.supplier_id,p.currency,p.status,p.purchase_order_number
     ), obligations AS (
       SELECT m.*,
         CASE WHEN i.count=1 AND i.reviewed AND i.clean AND i.invoice_total=m.gross-m.cancelled THEN i.due_date END AS due_date,
@@ -56,12 +56,12 @@ function financialFacts(scope: SupplierScope, allLocations: boolean) {
           bool_and(COALESCE(match_snapshot->'issues'='[]'::jsonb AND
             (match_snapshot->>'verifiedTotal')::numeric=invoiced_total,false)) AS clean,
           MAX(invoiced_total) AS invoice_total, MAX(due_date) AS due_date, MAX(invoice_number) AS invoice_number
-        FROM supplier_invoices WHERE business_id=${businessId} AND supplier_id=${supplierId}
+        FROM supplier_invoices WHERE business_id=${businessId} AND supplier_id=m.supplier_id
           AND purchase_id=m.purchase_id AND voided_at IS NULL
       ) i ON true
       CROSS JOIN LATERAL (
         SELECT EXISTS (SELECT 1 FROM supplier_issues issue
-          WHERE issue.business_id=${businessId} AND issue.supplier_id=${supplierId} AND issue.purchase_id=m.purchase_id
+          WHERE issue.business_id=${businessId} AND issue.supplier_id=m.supplier_id AND issue.purchase_id=m.purchase_id
           AND issue.category IN ('payment_dispute','incorrect_invoice','price_discrepancy','missing_credit')
           AND issue.status NOT IN ('resolved','closed_without_resolution')) AS active
       ) disputed
@@ -75,7 +75,7 @@ export async function readSupplierCredit(tx: DbLike, scope: SupplierScope, curre
   const { rows: [result] } = await tx.execute<{
     exposure: number; uncertain: number; pendingOrders: number; otherCurrencyOrders: number; available: number | null; utilization: number | null; aboveLimit: number | null;
   }>(sql`
-    ${financialFacts(scope, true)}, totals AS (
+    ${supplierFinancialFacts(scope, true)}, totals AS (
       SELECT COALESCE(SUM(balance) FILTER(WHERE currency=${currency} AND balance>0 AND status='received'),0) AS exposure,
         COALESCE(SUM(balance) FILTER(WHERE currency=${currency} AND balance>0 AND status='partially_received'),0) AS uncertain,
         COALESCE(SUM(balance) FILTER(WHERE currency=${currency} AND balance>0 AND status='ordered'),0) AS pending,
@@ -93,7 +93,7 @@ export async function readSupplierCredit(tx: DbLike, scope: SupplierScope, curre
 
 export async function readOverduePayables(tx: DbLike, scope: SupplierScope, currency: string, today: string) {
   const { rows: [row] } = await tx.execute<{ amount: number; orders: number }>(sql`
-    ${financialFacts(scope, false)}
+    ${supplierFinancialFacts(scope, false)}
     SELECT COALESCE(SUM(balance),0)::float8 AS amount,COUNT(*)::int AS orders FROM obligations
     WHERE currency=${currency} AND aging_gap IS NULL AND due_date<${today}::date AND balance>0
   `);
@@ -103,7 +103,7 @@ export async function readOverduePayables(tx: DbLike, scope: SupplierScope, curr
 export async function readSupplierFinance(tx: DbLike, scope: SupplierScope, creditAccess: boolean) {
   const supplier = await getSupplierContext(tx, scope);
   const { businessId, locationId, supplierId } = scope;
-  const facts = financialFacts(scope, false);
+  const facts = supplierFinancialFacts(scope, false);
   const { rows: balances } = await tx.execute<{
     currency: string | null; gross: number; net: number; returns: number; cancelled: number; paid: number;
     appliedAdvance: number; outstanding: number; creditBalance: number; ledgerBalance: number; orderedOutstanding: number; disputed: number;

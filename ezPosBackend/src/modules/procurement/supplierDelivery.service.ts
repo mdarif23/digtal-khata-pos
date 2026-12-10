@@ -4,6 +4,7 @@ import { sampleStandardDeviation } from "../replenishment/leadTime.calculations.
 import { roundMoney } from "../../utils/roundMoney.js";
 
 export type PerformanceScope = { businessId: number; locationId: number; supplierId: number };
+type DeliveryScope = Omit<PerformanceScope, "supplierId"> & { supplierId?: number };
 export type PerformancePeriod = { from: string; to: string; today: string };
 type DeliveryDay = { day: string; delivered: number; accepted: number };
 type Cancellation = { day: string; quantity: number; buyerRequested: boolean };
@@ -29,7 +30,7 @@ export const addCalendarDays = (day: string, amount: number) =>
 export const rate = (numerator: number, denominator: number) => denominator > 0 ? roundMoney(numerator * 100 / denominator) : null;
 const millis = (quantity: number) => Math.round(quantity * 1000);
 
-async function readOrderEvidence(db: DbLike, scope: PerformanceScope, period: PerformancePeriod) {
+async function readOrderEvidence(db: DbLike, scope: DeliveryScope, period: PerformancePeriod, limit?: number) {
   const { businessId, locationId, supplierId } = scope;
   const { from, to } = period;
   const { rows } = await db.execute<OrderEvidence>(sql`
@@ -66,7 +67,8 @@ async function readOrderEvidence(db: DbLike, scope: PerformanceScope, period: Pe
         WHERE c.business_id=p.business_id AND c.purchase_id=p.id AND c.location_id=p.location_id AND c.supplier_id=p.supplier_id
           AND c.confirmed_on <= ${to}::date ORDER BY c.id DESC LIMIT 1
       ) latest ON true
-      WHERE p.business_id=${businessId} AND p.location_id=${locationId} AND p.supplier_id=${supplierId}
+      WHERE p.business_id=${businessId} AND p.location_id=${locationId} AND p.supplier_id IS NOT NULL
+        ${supplierId === undefined ? sql`` : sql`AND p.supplier_id=${supplierId}`}
         AND (p.created_at AT TIME ZONE 'UTC') < bounds.cutoff
         AND COALESCE(first.promised_date, (issue.sent_at AT TIME ZONE 'UTC' AT TIME ZONE bounds.timezone)::date,
           (p.purchase_date AT TIME ZONE 'UTC' AT TIME ZONE bounds.timezone)::date) BETWEEN ${from}::date AND ${to}::date
@@ -110,6 +112,7 @@ async function readOrderEvidence(db: DbLike, scope: PerformanceScope, period: Pe
       WHERE i.business_id=${businessId} AND i.purchase_id=o.id AND i.quantity > 0 AND i.quantity < 'Infinity'::numeric
     ) lines ON true
     ORDER BY o.id DESC
+    ${limit === undefined ? sql`` : sql`LIMIT ${limit + 1}`}
   `);
   return rows;
 }
@@ -222,9 +225,9 @@ function leadTimeStats(records: { days: number | null; receivedOn: string | null
   };
 }
 
-export async function readSupplierDelivery(tx: DbLike, scope: PerformanceScope, period: PerformancePeriod, tolerance: number) {
-  const evidence = await readOrderEvidence(tx, scope, period);
-  const measured = evidence.map((order) => measureOrder(order, period, tolerance));
+export async function readSupplierDelivery(tx: DbLike, scope: DeliveryScope, period: PerformancePeriod, tolerance: number, limit?: number) {
+  const evidence = await readOrderEvidence(tx, scope, period, limit);
+  const measured = (limit === undefined ? evidence : evidence.slice(0, limit)).map((order) => measureOrder(order, period, tolerance));
   const completed = measured.filter((order) => order.deliveryEligible);
   const fulfillment = measured.filter((order) => order.fillRate !== null);
   const first = leadTimeStats(measured.map((order) => ({ days: order.firstLeadDays, receivedOn: order.firstDay })));
@@ -236,7 +239,7 @@ export async function readSupplierDelivery(tx: DbLike, scope: PerformanceScope, 
   const inFull = fulfillment.filter((order) => order.inFull).length;
   const overdueOpen = measured.filter((order) => order.overdue).length;
   return {
-    ordersInPeriod: measured.length, confirmedBaselineOrders: measured.filter((order) => order.confirmed).length,
+    ordersInPeriod: measured.length, sampleLimited: limit !== undefined && evidence.length > limit, confirmedBaselineOrders: measured.filter((order) => order.confirmed).length,
     incompleteEvidenceOrders: measured.filter((order) => !order.consistent).length,
     missingIssueOrders: measured.filter((order) => order.issueDay === null).length,
     buyerAdjustedOrders: measured.filter((order) => order.adjustedByBuyer).length,

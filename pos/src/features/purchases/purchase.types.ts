@@ -299,6 +299,7 @@ export interface PurchaseDetail {
      *  cancellations). Credit-only ledger, nothing consumes credits —
      *  presentation only, never treated as cash. */
     supplierCreditBalance: number;
+    sourceQuotation?: { requestId: number; version: number; reference: string; paymentTerms: string | null } | null;
   };
   items: PurchaseDetailItem[];
   returnContext: PurchaseReturnContext;

@@ -10,11 +10,25 @@ export interface SupplierOffer {
   minimumOrderValue: number | null;
   targetOrderValue: number | null;
   unitPrice: number | null;
-  priceSource: "observed_quote" | "accepted_receipt" | null;
+  priceSource: "catalog_quote" | "observed_quote" | "accepted_receipt" | null;
   priceDate: string | null;
   receiptBaseCost: number | null;
   landedBaseCost: number | null;
   suggestedQuantity: number | null;
+  unit?: { label: string; factor: number; multiple: number };
+  minimumQuantity?: number | null;
+  estimatedTotal?: number | null;
+  availabilityRecent?: boolean;
+  availabilityCheckedOn?: string | null;
+  quoteValidThrough?: string | null;
+  hasExpiredCatalogQuote?: boolean;
+  quotation?: { requestId: number; reference: string } | null;
+  exclusions?: string[];
+  projectedCoverage?: number | null;
+  qualityScore?: number | null;
+  qualitySamples?: number | null;
+  paymentTermDays?: number | null;
+  advancePaymentPercent?: number | null;
   pendingUnits: number;
   leadDays: number | null;
   leadSource: "historical" | "configured" | "unknown";
@@ -36,7 +50,17 @@ interface PlanningVariant {
   forecastDemand: number | null;
   unit: { label: string; factor: number; multiple: number };
   alternatives: SupplierOffer[];
+  available?: number | null;
   recommendedSupplierId: number | null;
+  recommendationBasis?: string | null;
+  forecastConfidence?: string;
+  health?: { classification: string; reason: string; coverageDays: number | null } | null;
+  expiringUnits?: number;
+  demandSignal?: { requests: number; requestedUnits: number; interestedRequests: number } | null;
+  split?: {
+    total: number; fastOnlyTotal: number; immediateBaseUnits: number; routineBaseUnits: number;
+    fastSupplier: string; routineSupplier: string; fastArrival: string; routineArrival: string;
+  } | null;
 }
 interface SelectedLine { variantId: number; supplierId: number; quantity: number; unitPrice: number }
 export interface Scenario {
@@ -46,6 +70,7 @@ export interface Scenario {
   selected: SelectedLine[];
   deferredVariantIds: number[];
   deferredStockoutRisks: number;
+  unknownFreightSuppliers?: number;
 }
 export interface SupplierComparison { variants: PlanningVariant[]; scenarios: Scenario[]; currency: string }
 
@@ -57,7 +82,7 @@ interface ReviewedLine extends SelectedLine {
   unit: { label: string };
   suggestedQuantity: number;
   orderBy: string | null;
-  priceSource: "observed_quote" | "accepted_receipt" | "manual" | null;
+  priceSource: "catalog_quote" | "observed_quote" | "accepted_receipt" | "manual" | null;
 }
 export interface PurchaseDraft {
   draftToken: string;
@@ -67,6 +92,7 @@ export interface PurchaseDraft {
   groups: {
     supplierId: number; supplierName: string; items: ReviewedLine[]; total: number;
     estimatedArrival: string | null; minimumOrderValue: number | null; targetOrderValue: number | null;
+    freight?: number | null; estimatedAdvance?: number | null;
   }[];
 }
 export interface ApprovedPlan {
@@ -74,8 +100,14 @@ export interface ApprovedPlan {
   replayed: boolean;
 }
 
-interface PlanOptions extends ForecastOptions { budget: number | null }
-export interface DraftLine { variantId: number; supplierId: number; quantity?: number; unitPrice?: number }
+export interface PlanOptions extends ForecastOptions {
+  budget: number | null;
+  deliveryDeadline?: string | null;
+  requireAvailable?: boolean;
+  priority?: "balanced" | "cost" | "reliability";
+  safetyUnits?: number;
+}
+export interface DraftLine { variantId: number; supplierId: number; quantity?: number; unitPrice?: number; freight?: number }
 
 async function planRequest<T>(locationId: number, action: string, input: object) {
   const { data } = await api.post<{ data: T }>(`/inventory-intelligence/purchase-plans/${action}`, input, {

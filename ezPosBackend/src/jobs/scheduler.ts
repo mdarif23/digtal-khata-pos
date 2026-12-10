@@ -19,6 +19,7 @@ import { runSteadfastRefundReminderSweep } from "../modules/finance/steadfastCod
 import { runPriceScheduleSweep } from "../modules/pricing/pricing.schedules.js";
 import { runRefundPayoutSweep } from "../modules/sales/refundAllocations.service.js";
 import { runLossPreventionSweep } from "../modules/lossPrevention/detection.worker.js";
+import { runSupplierQuotationExpiryAlerts } from "../modules/procurement/procurementIntelligence.opportunities.js";
 import { runSupplierRiskSweep } from "../modules/procurement/supplierRisk.service.js";
 
 /**
@@ -62,6 +63,7 @@ export function startScheduler(): void {
       runPriceScheduleSweep(),
       runRefundPayoutSweep(),
       runSupplierRiskSweep(),
+      runSupplierQuotationExpiryAlerts(),
     ])
       .then(([sub, commerce, integrations, deliveries, expenses, backups, warranty]) => {
         const total =

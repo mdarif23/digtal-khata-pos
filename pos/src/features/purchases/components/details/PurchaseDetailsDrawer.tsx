@@ -210,6 +210,19 @@ export function PurchaseDetailsDrawer({
               )}
             </div>
 
+            {purchase.status === "ordered" && purchase.supplierId !== null && items.length === 1 && hasPermission("purchases.edit") &&
+              <Link className="text-sm text-primary underline" to={`/suppliers/intelligence?view=savings&purchaseId=${purchase.id}`}
+                onClick={() => onOpenChange(false)}>Review a savings baseline</Link>}
+            {purchase.sourceQuotation && (
+              <div className="rounded-md border p-3 text-sm">
+                <Link className="text-primary underline" to={`/procurement/quotation-requests/${purchase.sourceQuotation.requestId}`}
+                  onClick={() => onOpenChange(false)}>
+                  Supplier quote {purchase.sourceQuotation.reference} · v{purchase.sourceQuotation.version}
+                </Link>
+                {purchase.sourceQuotation.paymentTerms && <p>Agreed payment terms {purchase.sourceQuotation.paymentTerms}</p>}
+              </div>
+            )}
+
             {/* ---- Communication (Phase P2: WhatsApp Click-to-Chat + history) ---- */}
             <CommunicationSection
               purchaseId={purchase.id}
