@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/components/ui/toast";
 import { Badge } from "@/components/ui/badge";
@@ -24,6 +24,11 @@ import {
 import { PermissionButton } from "@/components/common/PermissionGuard";
 import { formatCurrency, formatDateTime } from "@/features/reports/utils/reportUtils";
 import { useOfflineStore } from "@/features/pos/offline/offlineStore.js";
+import { RegisterCountHistory } from "./components/RegisterCountHistory";
+import { ClosedRegisterReviews } from "./components/ClosedRegisterReviews";
+import { RegisterReconciliationSettings } from "./components/RegisterReconciliationSettings";
+import { usePermissions } from "@/hooks/usePermissions";
+import { createRequestUuid } from "@/lib/createRequestUuid";
 import {
   addCashMovementApi,
   closeRegisterApi,
@@ -66,6 +71,7 @@ const MOVEMENT_TYPES: ManualMovementType[] = [
  * the quick path; this page is the full workstation view.
  */
 export function RegisterPage() {
+  const { hasPermission } = usePermissions();
   const qc = useQueryClient();
   const session = useQuery({
     queryKey: ["register", "current-session"],
@@ -83,6 +89,7 @@ export function RegisterPage() {
   const [movementAmount, setMovementAmount] = useState("");
   const [movementNote, setMovementNote] = useState("");
   const [countedCash, setCountedCash] = useState("");
+  const closeRequest = useRef<{ sessionId: number; id: string } | null>(null);
 
   // Register creation (the BE contract existed but nothing in the FE
   // called it — a fresh business hit a permanent dead-end empty state).
@@ -214,10 +221,12 @@ export function RegisterPage() {
         );
         return null;
       }
-      return closeRegisterApi(input.sessionId, input.countedCash);
+      if (closeRequest.current?.sessionId !== input.sessionId) closeRequest.current = { sessionId: input.sessionId, id: createRequestUuid() };
+      return closeRegisterApi(input.sessionId, input.countedCash, undefined, undefined, closeRequest.current.id);
     },
     onSuccess: (closed) => {
       if (closed === null) return; // queued offline
+      closeRequest.current = null;
       const difference = closed.difference ?? 0;
       toast.add({
         title:
@@ -249,6 +258,7 @@ export function RegisterPage() {
   const availableRegisters = (registers.data ?? []).filter(
     (r) => r.status === "active" && r.openSession === null,
   );
+  const blind = !!(sessionDetail.data?.blindCount || currentSession?.blindCount);
   const expected =
     sessionDetail.data?.expectedCash ?? currentSession?.expectedCash ?? 0;
 
@@ -270,6 +280,8 @@ export function RegisterPage() {
         ) : null}
       </div>
 
+      {hasPermission("settings.edit") && <RegisterReconciliationSettings />}
+      {hasPermission("cash_register.manage") && hasPermission("cash_register.view") && <ClosedRegisterReviews />}
       {currentSession === null ? (
         <div className="max-w-md space-y-4 rounded-xl border border-border p-5">
           <div className="grid gap-1.5">
@@ -342,7 +354,7 @@ export function RegisterPage() {
             </div>
             <div className="rounded-xl border border-border p-3">
               <div className="text-xs text-muted-foreground">Expected drawer cash</div>
-              <div className="text-xl font-semibold">{formatCurrency(expected)}</div>
+              <div className="text-xl font-semibold">{blind ? "Hidden until close" : formatCurrency(expected)}</div>
             </div>
             <div className="rounded-xl border border-border p-3">
               <div className="text-xs text-muted-foreground">Cashier</div>
@@ -432,8 +444,8 @@ export function RegisterPage() {
           <div className="rounded-xl border border-border p-4">
             <Label className="mb-1 block">Close register</Label>
             <p className="mb-2 text-xs text-muted-foreground">
-              Count the drawer and enter the amount. Expected:{" "}
-              <span className="font-medium">{formatCurrency(expected)}</span>
+              {blind ? "Submit the physical count to reveal expected cash." : <>Count the drawer and enter the amount. Expected{" "}
+                <span className="font-medium">{formatCurrency(expected)}</span></>}
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <Input
@@ -444,7 +456,7 @@ export function RegisterPage() {
                 value={countedCash}
                 onChange={(event) => setCountedCash(event.target.value)}
               />
-              {countedCash !== "" && Number.isFinite(Number(countedCash)) ? (
+              {!blind && countedCash !== "" && Number.isFinite(Number(countedCash)) ? (
                 <span className="text-xs text-muted-foreground">
                   Difference:{" "}
                   <span
@@ -488,7 +500,8 @@ export function RegisterPage() {
             </div>
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-border">
+          {!blind && <RegisterCountHistory counts={sessionDetail.data?.counts ?? []} />}
+          {!blind && <div className="overflow-x-auto rounded-xl border border-border">
             <table className="w-full text-sm">
               <thead className="bg-muted/50 text-left text-xs uppercase tracking-wide text-muted-foreground">
                 <tr>
@@ -538,7 +551,7 @@ export function RegisterPage() {
                 )}
               </tbody>
             </table>
-          </div>
+          </div>}
         </>
       )}
 

@@ -4,6 +4,7 @@ import {
   foreignKey,
   index,
   integer,
+  jsonb,
   numeric,
   pgTable,
   serial,
@@ -38,6 +39,13 @@ export const salePayments = pgTable(
     gatewayFee: numeric("gateway_fee", { precision: 12, scale: 2, mode: "number" }).default(0),
     paymentDate: timestamp("payment_date", { mode: "string" }).defaultNow().notNull(),
     notes: text(),
+    idempotencyKey: varchar("idempotency_key", { length: 120 }),
+    requestHash: varchar("request_hash", { length: 64 }),
+    responseSnapshot: jsonb("response_snapshot").$type<{
+      invoiceNumber: string;
+      outstandingAfter: number;
+      paymentStatus: "paid" | "partial" | "unpaid";
+    }>(),
     /**
      * Finance & Growth: the cash/bank/MFS account this capture moved
      * (payment_accounts). Nullable — rows from before Finance activation
@@ -53,6 +61,9 @@ export const salePayments = pgTable(
       name: "sale_payments_steadfast_reconciled_line_fk",
     }),
     index("sale_payments_business_id_idx").on(t.businessId),
+    unique("sale_payments_id_business_uq").on(t.id, t.businessId),
+    unique("sale_payments_business_request_uq").on(t.businessId, t.idempotencyKey),
+    check("sale_payments_request_complete", sql`num_nonnulls(${t.idempotencyKey}, ${t.requestHash}, ${t.responseSnapshot}) in (0, 3)`),
     check("sale_payments_amount_direction", sql`
       (${t.paymentMethod} = 'delivery_fee_refund' AND ${t.amount} < 0)
       OR (${t.paymentMethod} <> 'delivery_fee_refund' AND ${t.amount} > 0)

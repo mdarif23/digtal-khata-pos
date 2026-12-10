@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const paymentRequestKey = z.string().trim().min(8).max(120).optional();
 const dateString = z
   .string()
   .regex(DATE_PATTERN, "Expected date format YYYY-MM-DD.")
@@ -50,6 +51,7 @@ export const customerPaymentSchema = z
     tendered: z.coerce.number().min(0).optional().nullable(),
     notes: z.string().trim().max(500).optional().nullable(),
     paymentDate: dateString.optional().nullable(),
+    idempotencyKey: paymentRequestKey,
   })
   .superRefine((payload, ctx) => {
     if (
@@ -85,8 +87,11 @@ export const supplierPaymentSchema = z.object({
     .positive("Payment amount must be greater than zero.")
     .max(10_000_000, "Payment amount is unreasonably large."),
   method: z.enum(["cash", "bank_transfer", "cheque", "card", "other"]),
+  externalReference: z.string().trim().min(1).max(120).optional(),
+  approvalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
   notes: z.string().trim().max(500).optional().nullable(),
   paymentDate: dateString.optional().nullable(),
+  idempotencyKey: paymentRequestKey,
 });
 
 export type DueSummaryQuery = z.infer<typeof dueSummaryQuerySchema>;

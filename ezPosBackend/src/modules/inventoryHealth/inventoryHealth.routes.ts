@@ -1,9 +1,14 @@
 import { Router } from "express";
+import { z } from "zod";
 import { requireAuth } from "../../middleware/auth.js";
-import { requireBusinessContext, requireFullAccess } from "../../middleware/business.js";
-import { requirePermission } from "../../middleware/permissions.js";
+import { getBusinessId, requireBusinessContext, requireFullAccess } from "../../middleware/business.js";
+import { callerHasPermission, requirePermission } from "../../middleware/permissions.js";
 import { requireFeature } from "../../middleware/entitlements.js";
 import { requireOptionalLocation } from "../../middleware/location.js";
+import { sendSafeError } from "../../utils/safeError.js";
+import { listInventoryReconciliation, reconciliationViews } from "./inventoryReconciliation.js";
+import { resolveHealthLocations } from "./inventoryHealth.service.js";
+import { healthScopeQuery } from "./inventoryHealth.validation.js";
 import { checkStockExport, exportStockWorklist, getInsights, getRecommendation, getRecommendations, getSettings, getStockWorklist, getSummary, getVariant,
   getPurchaseWarnings, getStockBalance, priceClearance, updateRecommendation, updateSettings } from "./inventoryHealth.controller.js";
 
@@ -19,6 +24,20 @@ router.use("/api/inventory-health", (_req, res, next) => {
 });
 
 router.get("/api/inventory-health/alerts", ...read, getInventoryAlerts);
+router.get("/api/inventory-health/reconciliation", ...read, async (req, res) => {
+  const filters = healthScopeQuery.extend({
+    view: z.enum(reconciliationViews), page: z.coerce.number().int().min(1).max(10_000).default(1),
+    days: z.coerce.number().int().min(1).max(365).default(30),
+  }).safeParse(req.query);
+  if (!filters.success) return res.status(400).json({ message: "Invalid inventory reconciliation filters." });
+  try {
+    return res.json(await listInventoryReconciliation(
+      getBusinessId(req), await resolveHealthLocations(req, filters.data.locationId), callerHasPermission(req, "products.view_cost"), filters.data,
+    ));
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to load inventory reconciliation.");
+  }
+});
 router.get("/api/inventory-health/trends", ...read, getInventoryTrends);
 router.get("/api/inventory-health/alert-settings", ...read, requirePermission("settings.edit"), getAlertSettings);
 router.put("/api/inventory-health/alert-settings", ...write, updateAlertSettings);

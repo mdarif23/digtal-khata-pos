@@ -1,8 +1,14 @@
 import { raw, Router } from "express";
+import { z } from "zod";
 import { requireAuth } from "../../middleware/auth.js";
-import { requireBusinessContext } from "../../middleware/business.js";
-import { requireFullAccess } from "../../middleware/business.js";
+import { getBusinessId, requireBusinessContext, requireFullAccess } from "../../middleware/business.js";
+import { getAssignedLocationScope } from "../../middleware/location.js";
+import { sendSafeError } from "../../utils/safeError.js";
+import { listOpenRefundPayouts } from "../sales/refundAllocations.service.js";
+import { discrepancyKinds, listPaymentDiscrepancies } from "./paymentDiscrepancies.service.js";
+import { listOperationalExceptions, operationalExceptionPermissions, operationalExceptionViews } from "./operationalExceptions.js";
 import {
+  callerHasPermission,
   requirePermission,
   requireAnyPermission,
 } from "../../middleware/permissions.js";
@@ -28,6 +34,55 @@ const read = [requireAuth, requireBusinessContext()] as const;
 const write = [...read, requireFullAccess] as const;
 const reconcile = requirePermission("finance.reconcile.manage");
 const postPayoutJournal = requirePermission("finance.journal.post");
+router.get("/api/finance/operational-exceptions", ...read, reconcile, async (req, res) => {
+  const filters = z.object({
+    view: z.enum(operationalExceptionViews),
+    days: z.coerce.number().int().min(1).max(90).default(30),
+    page: z.coerce.number().int().min(1).max(10_000).default(1),
+  }).safeParse(req.query);
+  if (!filters.success) {
+    res.status(400).json({ message: "Invalid operational exception filters." });
+    return;
+  }
+  if (!callerHasPermission(req, operationalExceptionPermissions[filters.data.view])) {
+    res.status(403).json({ message: "You do not have permission to review this source." });
+    return;
+  }
+  try {
+    res.json(await listOperationalExceptions(getBusinessId(req), await getAssignedLocationScope(req), filters.data));
+  } catch (error) {
+    sendSafeError(res, error, "Unable to load operational exceptions.");
+  }
+});
+router.get("/api/finance/payment-discrepancies", ...read, reconcile, async (req, res) => {
+  const filters = z.object({
+    kind: z.enum(discrepancyKinds),
+    days: z.coerce.number().int().min(1).max(90).default(30),
+    page: z.coerce.number().int().min(1).max(10_000).default(1),
+  }).safeParse(req.query);
+  if (!filters.success) {
+    res.status(400).json({ message: "Invalid payment discrepancy filters." });
+    return;
+  }
+  try {
+    res.json(await listPaymentDiscrepancies(getBusinessId(req), await getAssignedLocationScope(req), filters.data));
+  } catch (error) {
+    sendSafeError(res, error, "Unable to load payment discrepancies.");
+  }
+});
+router.get("/api/finance/refund-payouts", ...read, reconcile, async (req, res) => {
+  const page = z.coerce.number().int().min(1).max(10_000).default(1).safeParse(req.query.page);
+  if (!page.success) {
+    res.status(400).json({ message: "Invalid payout page." });
+    return;
+  }
+  try {
+    const locations = await getAssignedLocationScope(req);
+    res.json(await listOpenRefundPayouts(getBusinessId(req), locations, page.data));
+  } catch (error) {
+    sendSafeError(res, error, "Unable to load refund payouts.");
+  }
+});
 router.get("/api/finance/steadfast-cod-refunds", ...read, reconcile, sslcommerzPayouts.listCodRefundQueue);
 const bulkCodRefundPath = "/api/finance/steadfast-cod-refunds/bulk";
 router.post(`${bulkCodRefundPath}/approval`, ...write, reconcile, (req, res) => sslcommerzPayouts.changeCodRefundBatch(req, res, "approval"));

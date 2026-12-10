@@ -41,12 +41,15 @@ services:
       EMAIL_FROM: ${EMAIL_FROM:-}
       JOBS_ENABLED: ${JOBS_ENABLED:-true}
       JOBS_INTERVAL_MINUTES: ${JOBS_INTERVAL_MINUTES:-60}
+      LOSS_PREVENTION_INTERVAL_SECONDS: ${LOSS_PREVENTION_INTERVAL_SECONDS:-60}
       # Hosted storefront platform
       STOREFRONT_BASE_DOMAIN: ${STOREFRONT_BASE_DOMAIN:-ezpos.store}
       STOREFRONT_RENDERER_TOKEN: ${STOREFRONT_RENDERER_TOKEN:?set STOREFRONT_RENDERER_TOKEN in .env}
       S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_BUCKET: ${S3_BUCKET:-ezpos-media}
+      S3_BACKUP_BUCKET: ${S3_BACKUP_BUCKET:-ezpos-backups}
+      S3_EVIDENCE_BROWSER_ENDPOINT: ${S3_EVIDENCE_BROWSER_ENDPOINT:-}
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
       S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL:-https://cdn.ezpos.store}
@@ -71,7 +74,7 @@ services:
       - minio-data:/data
     # Public reads go through the CDN host (caddy cdn.ezpos.com → :9000).
 
-  # One-shot bucket bootstrap (creates the media bucket if missing).
+  # One-shot bucket bootstrap for public media and private backups/evidence.
   minio-init:
     build:
       context: ./minio
@@ -81,12 +84,16 @@ services:
     entrypoint: >
       /bin/sh -ec "
       until (mc alias set local http://minio:9000 $$MINIO_ROOT_USER $$MINIO_ROOT_PASSWORD) do sleep 2; done;
+      test \"$$S3_BUCKET\" != \"$$S3_BACKUP_BUCKET\";
       mc mb --ignore-existing local/$${S3_BUCKET:-ezpos-media};
-      mc anonymous set download local/$${S3_BUCKET:-ezpos-media}"
+      mc anonymous set download local/$${S3_BUCKET:-ezpos-media};
+      mc mb --ignore-existing local/$${S3_BACKUP_BUCKET:-ezpos-backups};
+      mc anonymous set none local/$${S3_BACKUP_BUCKET:-ezpos-backups}"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-ezpos}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
       S3_BUCKET: ${S3_BUCKET:-ezpos-media}
+      S3_BACKUP_BUCKET: ${S3_BACKUP_BUCKET:-ezpos-backups}
 
   # Hosted storefront renderer (tenant websites).
   storefront:

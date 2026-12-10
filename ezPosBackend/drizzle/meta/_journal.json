@@ -965,6 +965,62 @@
 			"when": 1796808600000,
 			"tag": "0137_price_schedules",
 			"breakpoints": true
+		},
+		{
+			"idx": 138,
+			"version": "7",
+			"when": 1796860800000,
+			"tag": "0138_loss_prevention_foundation",
+			"breakpoints": true
+		},
+		{
+			"idx": 139,
+			"version": "7",
+			"when": 1796864400000,
+			"tag": "0139_sale_refund_allocations",
+			"breakpoints": true
+		},
+		{
+			"idx": 140,
+			"version": "7",
+			"when": 1796868000000,
+			"tag": "0140_sale_refund_method",
+			"breakpoints": true
+		},
+		{
+			"idx": 141,
+			"version": "7",
+			"when": 1796871600000,
+			"tag": "0141_register_reconciliation_policy",
+			"breakpoints": true
+		},
+		{
+			"idx": 142,
+			"version": "7",
+			"when": 1796875200000,
+			"tag": "0142_inventory_observations_and_receipts",
+			"breakpoints": true
+		},
+		{
+			"idx": 143,
+			"version": "7",
+			"when": 1796878800000,
+			"tag": "0143_financial_loss_controls",
+			"breakpoints": true
+		},
+		{
+			"idx": 144,
+			"version": "7",
+			"when": 1796882400000,
+			"tag": "0144_loss_prevention_alerts",
+			"breakpoints": true
+		},
+		{
+			"idx": 145,
+			"version": "7",
+			"when": 1796886000000,
+			"tag": "0145_loss_prevention_cases",
+			"breakpoints": true
 		}
 	]
 }

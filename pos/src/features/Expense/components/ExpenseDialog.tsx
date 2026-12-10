@@ -1,4 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod";
+import { useFinancialApproval } from "@/features/finance/components/useFinancialApproval";
 import {
   useEffect,
   useState,
@@ -87,9 +88,12 @@ export function ExpenseDialog({
     }
   }
 
-  async function onSubmit(data: ExpenseFormOutput) {
+  const { requestApproval, approvalDialog } = useFinancialApproval();
+
+  async function onSubmit(data: ExpenseFormOutput, approvalToken?: string) {
     const draft: ExpenseDraft = {
       title: data.title,
+      ...(approvalToken && { approvalToken }),
       expenseDate: data.expenseDate,
       amount: data.amount,
       categoryId: data.categoryId,
@@ -113,8 +117,8 @@ export function ExpenseDialog({
       });
       handleOpenChange(false);
       form.reset();
-    } catch {
-      // The promise toast displays the API error and keeps the form available for correction.
+    } catch (error) {
+      requestApproval(error, expense ? "expense change" : "expense", (token) => { void onSubmit(data, token); });
     }
   }
 
@@ -123,6 +127,7 @@ export function ExpenseDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
+      {approvalDialog}
       {trigger ? (
         <DialogTrigger render={trigger} />
       ) : (
@@ -138,7 +143,7 @@ export function ExpenseDialog({
       <DialogContent className="sm:max-w-xl">
         <form
           id="expense-form"
-          onSubmit={form.handleSubmit(onSubmit)}
+          onSubmit={form.handleSubmit((values) => onSubmit(values))}
           className="space-y-5"
         >
           <DialogHeader>

@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useSearchParams } from "react-router";
+import { useSessionStore } from "@/auth/sessionStore";
+import { usePermissions } from "@/hooks/usePermissions";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import {
   Card,
@@ -13,6 +17,8 @@ import { Badge } from "@/components/ui/badge.js";
 import { Skeleton } from "@/components/ui/skeleton.js";
 import { toast } from "@/components/ui/toast.js";
 import axios from "../../../api/axios.js";
+import { isAxiosError } from "axios";
+import { ManagerApprovalDialog } from "@/features/cashRegisters/components/ManagerApprovalDialog";
 import type { LookupMatch } from "@/features/barcodes/barcode.api.js";
 import { useBarcodeScanner } from "@/features/barcodes/scanning/useBarcodeScanner.js";
 import { BarcodeScannerInput } from "@/features/barcodes/scanning/BarcodeScannerInput.js";
@@ -35,17 +41,37 @@ interface CountLine {
   variantName?: string | null | undefined;
   sku: string | null;
   barcode: string | null;
-  expectedQuantity: number;
+  expectedQuantity: number | null;
   countedQuantity: number | null;
+  soldByWeight: boolean;
+  trackingType: string;
 }
+
+type CountEvidence = { batchNumber?: string; serials?: string; recountReason?: string };
+type CountHistory = { id: number; variantId: number; expectedQuantity: number | null; countedQuantity: number;
+  countedAt: string; previousId: number | null; batchId: number | null; reason: string | null };
 
 /**
  * Stock-count sessions (Module 2): barcode stocktaking + cycle counting.
  * Count by scanning (barcode/SKU search) or typing; partial counts are
- * fine; approval applies counted − CURRENT stock so concurrent sales never
- * produce a wrong adjustment (the backend guarantees this).
+ * fine. The recorded variance applies to the live balance at approval.
  */
 export function StockCountPage() {
+  const [params, setParams] = useSearchParams();
+  const activeLocationId = useSessionStore((state) => state.activeLocationId);
+  const businessId = useSessionStore((state) => state.businessId);
+  const requestedVariant = Number(params.get("variantId")) || null;
+  const requestedLocation = Number(params.get("locationId")) || null;
+  const locationMismatch = requestedVariant !== null && requestedLocation !== null && activeLocationId !== requestedLocation;
+  const [categoryId, setCategoryId] = useState("");
+  const [sampleMode, setSampleMode] = useState<"all" | "random" | "high_value">("all");
+  const [sampleSize, setSampleSize] = useState(10);
+  const { hasPermission } = usePermissions();
+  const categories = useQuery({
+    queryKey: ["stock-count", "categories", businessId],
+    enabled: businessId !== null && requestedVariant === null,
+    queryFn: async ({ signal }) => (await axios.get<{ categories: { id: number; name: string }[] }>("/product/select-options", { signal })).data.categories,
+  });
   const [sessions, setSessions] = useState<CountSession[] | null>(null);
   const [activeId, setActiveId] = useState<number | null>(null);
   const [detail, setDetail] = useState<{
@@ -53,9 +79,13 @@ export function StockCountPage() {
     counted: number;
     total: number;
     status: string;
+    history: CountHistory[];
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [counts, setCounts] = useState<Record<number, string>>({});
+  const [evidence, setEvidence] = useState<Record<number, CountEvidence>>({});
+  const [blindCount, setBlindCount] = useState(false);
+  const [approvalReview, setApprovalReview] = useState<{ sessionId: number; reviewKey: string } | null>(null);
 
   const loadSessions = useCallback(async () => {
     try {
@@ -70,13 +100,14 @@ export function StockCountPage() {
   const loadDetail = useCallback(async (sessionId: number) => {
     try {
       const res = await axios.get<{
-        data: { lines: CountLine[]; counted: number; total: number; session: CountSession };
+        data: { lines: CountLine[]; counted: number; total: number; session: CountSession; history: CountHistory[] };
       }>(`/stock-counts/${sessionId}`);
       setDetail({
         lines: res.data.data.lines,
         counted: res.data.data.counted,
         total: res.data.data.total,
         status: res.data.data.session.status,
+        history: res.data.data.history,
       });
       setCounts(
         Object.fromEntries(
@@ -85,6 +116,7 @@ export function StockCountPage() {
             .map((l) => [l.variantId, String(l.countedQuantity)]),
         ),
       );
+      setEvidence({});
     } catch {
       toast.add({ type: "error", description: "Could not load the session." });
     }
@@ -99,11 +131,15 @@ export function StockCountPage() {
   }, [activeId, loadDetail]);
 
   async function createSession() {
+    if (locationMismatch) return;
     setBusy(true);
     try {
       const res = await axios.post<{ data: { sessionId: number } }>(
         "/stock-counts",
-        {},
+        { blind: blindCount, ...(requestedVariant ? { variantIds: [requestedVariant] } : {
+          ...(categoryId ? { categoryId: Number(categoryId) } : {}),
+          ...(sampleMode !== "all" && { sample: { mode: sampleMode, size: sampleSize } }),
+        }) },
       );
       toast.add({
         type: "success",
@@ -111,6 +147,7 @@ export function StockCountPage() {
       });
       await loadSessions();
       setActiveId(res.data.data.sessionId);
+      if (requestedVariant) setParams({}, { replace: true });
     } catch (err) {
       toast.add({
         type: "error",
@@ -140,6 +177,7 @@ export function StockCountPage() {
     if (detail.status !== "open") {
       throw new Error("This count session is closed.");
     }
+    if (line.soldByWeight) throw new Error("Enter the measured weight for this variant.");
     setCounts((c) => {
       const current = Number.parseInt(c[line.variantId] ?? "", 10);
       const next = (Number.isFinite(current) ? current : 0) + 1;
@@ -201,12 +239,24 @@ export function StockCountPage() {
 
   async function submitCounts() {
     if (activeId === null || !detail) return;
-    const entries = Object.entries(counts)
-      .map(([variantId, value]) => ({
-        variantId: Number(variantId),
-        countedQuantity: Number(value),
-      }))
-      .filter((c) => Number.isInteger(c.countedQuantity) && c.countedQuantity >= 0);
+    const entries = detail.lines.flatMap((line) => {
+      const raw = counts[line.variantId]?.trim();
+      if (!raw) return [];
+      const countedQuantity = Number(raw);
+      const details = evidence[line.variantId];
+      const batchNumber = details?.batchNumber?.trim();
+      const recountReason = details?.recountReason?.trim();
+      const presentSerials = details?.serials?.split(/[\n,]+/).map((serial) => serial.trim()).filter(Boolean);
+      if (line.countedQuantity === countedQuantity && !batchNumber && !recountReason && !presentSerials?.length) return [];
+      return [{ variantId: line.variantId, countedQuantity,
+        ...(batchNumber && { batchNumber }), ...(recountReason && { recountReason }),
+        ...(line.trackingType === "serial" && (presentSerials?.length || countedQuantity === 0) && { presentSerials: presentSerials ?? [] }),
+      }];
+    });
+    if (entries.some(({ countedQuantity }) => !Number.isFinite(countedQuantity) || countedQuantity < 0)) {
+      toast.add({ type: "error", description: "Enter valid counted quantities." });
+      return;
+    }
     if (entries.length === 0) {
       toast.add({
         type: "error",
@@ -232,13 +282,13 @@ export function StockCountPage() {
     }
   }
 
-  async function approve() {
-    if (activeId === null) return;
+  async function approve(sessionId = activeId, approvalToken?: string) {
+    if (sessionId === null) return;
     setBusy(true);
     try {
       const res = await axios.post<{
         data: { countedLines: number; adjustmentsApplied: number };
-      }>(`/stock-counts/${activeId}/approve`);
+      }>(`/stock-counts/${sessionId}/approve`, approvalToken ? { approvalToken } : {});
       toast.add({
         type: "success",
         description: `Approved — ${res.data.data.adjustmentsApplied} adjustment(s) applied.`,
@@ -248,6 +298,13 @@ export function StockCountPage() {
       setActiveId(null);
       setDetail(null);
     } catch (err) {
+      if (isAxiosError<{ code?: string; details?: { reviewKey?: string } }>(err)) {
+        const response = err.response?.data;
+        if (response?.code === "STOCK_ADJUSTMENT_APPROVAL_REQUIRED" && response.details?.reviewKey) {
+          setApprovalReview({ sessionId, reviewKey: response.details.reviewKey });
+          return;
+        }
+      }
       toast.add({
         type: "error",
         description:
@@ -282,20 +339,43 @@ export function StockCountPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-4 p-4">
+      {approvalReview && <ManagerApprovalDialog open onOpenChange={(open) => { if (!open) setApprovalReview(null); }}
+        opType="inventory.adjustment" opLabel="Approve this count variance" payload={{ reviewKey: approvalReview.reviewKey }}
+        onApproved={(token) => { void approve(approvalReview.sessionId, token); }} />}
       <Card>
-        <CardHeader className="flex-row items-start justify-between space-y-0">
+        <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0">
           <div>
             <CardTitle>Stock counts</CardTitle>
             <CardDescription>
-              Count physical stock; approval corrects the system using
-              counted − current (concurrent sales never cause wrong
-              adjustments). Partial counts are fine.
+              Approval applies the difference recorded when you submit the physical count. You can submit a partial count.
             </CardDescription>
           </div>
-          <Button disabled={busy} onClick={() => void createSession()}>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={blindCount} onChange={(event) => setBlindCount(event.target.checked)} />
+            Hide expected quantities
+          </label>
+          {!requestedVariant && !!categories.data?.length && <select aria-label="Count category"
+            className="rounded-md border bg-background p-2 text-sm" value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
+            <option value="">All categories</option>
+            {categories.data.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
+          </select>}
+          {!requestedVariant && <select aria-label="Count selection"
+            className="rounded-md border bg-background p-2 text-sm" value={sampleMode}
+            onChange={(event) => setSampleMode(event.target.value as typeof sampleMode)}>
+            <option value="all">All matching stock</option>
+            <option value="random">Random verification</option>
+            {hasPermission("products.view_cost") && <option value="high_value">Highest inventory value</option>}
+          </select>}
+          {!requestedVariant && sampleMode !== "all" && <Input aria-label="Number of variants" type="number" min={1} max={100}
+            className="w-24" value={sampleSize || ""} onChange={(event) => setSampleSize(Number(event.target.value))} />}
+          <Button disabled={busy || locationMismatch || (!requestedVariant && sampleMode !== "all" &&
+            (!Number.isInteger(sampleSize) || sampleSize < 1 || sampleSize > 100))} onClick={() => void createSession()}>
             New count
           </Button>
         </CardHeader>
+        {requestedVariant && <p className="px-6 pb-3 text-sm text-muted-foreground">
+          {locationMismatch ? "Switch to the scheduled count’s location before starting." : "A count for the selected scheduled variant will be created."}
+        </p>}
         <CardContent>
           {sessions === null ? (
             <Skeleton className="h-24 w-full" />
@@ -364,9 +444,9 @@ export function StockCountPage() {
                 <span className="font-medium">
                   {scannedLine.variantName || scannedLine.productName}
                 </span>{" "}
-                <span className="text-muted-foreground">
+                {scannedLine.expectedQuantity !== null && <span className="text-muted-foreground">
                   expected {scannedLine.expectedQuantity}
-                </span>
+                </span>}
                 <Button
                   size="sm"
                   variant="outline"
@@ -380,7 +460,7 @@ export function StockCountPage() {
 
             <div className="max-h-[45vh] overflow-y-auto rounded-md border">
               <table className="w-full text-sm">
-                <thead className="bg-muted/50 text-left">
+                  <thead className="bg-muted/50 text-left">
                   <tr>
                     <th className="p-2 font-medium">Product</th>
                     <th className="p-2 text-right font-medium">Expected</th>
@@ -399,13 +479,14 @@ export function StockCountPage() {
                         )}
                       </td>
                       <td className="p-2 text-right font-mono">
-                        {line.expectedQuantity}
+                        {line.expectedQuantity ?? "—"}
                       </td>
                       <td className="p-2 text-right">
-                        {detail.status === "open" ? (
+                        {detail.status === "open" ? (<div className="space-y-2">
                           <Input
                             type="number"
                             min={0}
+                            step={line.soldByWeight ? "0.0001" : "1"}
                             className="ml-auto h-8 w-24 text-right"
                             value={counts[line.variantId] ?? ""}
                             onChange={(e) =>
@@ -416,6 +497,25 @@ export function StockCountPage() {
                             }
                             placeholder="—"
                           />
+                          <details className="text-xs text-muted-foreground">
+                            <summary className="cursor-pointer">Count evidence</summary>
+                            {line.countedQuantity === null && <Input className="mt-1" aria-label="Batch number"
+                              placeholder="Batch number (optional)" value={evidence[line.variantId]?.batchNumber ?? ""}
+                              onChange={(event) => setEvidence((previous) => ({ ...previous,
+                                [line.variantId]: { ...previous[line.variantId], batchNumber: event.target.value },
+                              }))} />}
+                            {line.trackingType === "serial" && <Input className="mt-1" aria-label="Present serials"
+                              placeholder="Present serials, separated by commas" value={evidence[line.variantId]?.serials ?? ""}
+                              onChange={(event) => setEvidence((previous) => ({ ...previous,
+                                [line.variantId]: { ...previous[line.variantId], serials: event.target.value },
+                              }))} />}
+                            {line.countedQuantity !== null && <Input className="mt-1" aria-label="Recount reason"
+                              placeholder="Reason for authorized recount" value={evidence[line.variantId]?.recountReason ?? ""}
+                              onChange={(event) => setEvidence((previous) => ({ ...previous,
+                                [line.variantId]: { ...previous[line.variantId], recountReason: event.target.value },
+                              }))} />}
+                          </details>
+                        </div>
                         ) : line.countedQuantity === null ? (
                           <span className="text-muted-foreground">—</span>
                         ) : (
@@ -428,7 +528,7 @@ export function StockCountPage() {
                           >
                             {line.countedQuantity} (
                             {tkCount(
-                              line.countedQuantity - line.expectedQuantity,
+                              line.countedQuantity - (line.expectedQuantity ?? line.countedQuantity),
                             )}
                             )
                           </span>
@@ -439,6 +539,17 @@ export function StockCountPage() {
                 </tbody>
               </table>
             </div>
+            {!!detail.history?.length && <details className="rounded-md border p-3 text-sm">
+              <summary>Observation history</summary>
+              <ul className="mt-2 space-y-1">
+                {detail.history.map((row) => <li key={row.id}>
+                  {detail.lines.find((line) => line.variantId === row.variantId)?.variantName ?? `Variant #${row.variantId}`}
+                  {row.previousId ? " · Recount" : " · First count"} · {row.countedQuantity} counted
+                  {row.expectedQuantity !== null && ` · ${row.expectedQuantity} expected`}
+                  {row.reason && ` · ${row.reason}`}
+                </li>)}
+              </ul>
+            </details>}
 
             {detail.status === "open" && (
               <div className="flex justify-end gap-2">

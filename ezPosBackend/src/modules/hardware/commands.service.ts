@@ -5,7 +5,7 @@ import {
   posTerminals,
 } from "../../db/schema/posTerminals.js";
 import { sales } from "../../db/schema/sales.js";
-import { recordAudit } from "../../services/audit.js";
+import { recordAudit, recordAuditInTx } from "../../services/audit.js";
 import {
   BadRequestError,
   ConflictError,
@@ -134,19 +134,16 @@ export async function createCommand(
     if (!row) {
       throw new Error("Hardware command insert returned no row.");
     }
+    await recordAuditInTx(tx, {
+      businessId: input.businessId,
+      actorUserId: input.requesterId,
+      locationId: terminal.locationId,
+      action: "hardware.command_created",
+      entityType: "hardware_command",
+      entityId: row.id,
+      metadata: { terminalId: input.terminalId, type: input.type, saleId, noSale: saleId === null },
+    });
     return row;
-  });
-  recordAudit({
-    businessId: input.businessId,
-    actorUserId: input.requesterId,
-    action: "hardware.command_created",
-    entityType: "hardware_command",
-    entityId: command.id,
-    metadata: {
-      terminalId: input.terminalId,
-      type: input.type,
-      saleId: command.saleId,
-    },
   });
   return toCommandView(command);
 }

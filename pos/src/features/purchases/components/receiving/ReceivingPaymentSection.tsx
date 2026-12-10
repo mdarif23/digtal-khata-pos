@@ -147,6 +147,11 @@ export function ReceivingPaymentSection({
       </div>
 
       <label className="block space-y-1.5 text-sm font-medium">
+        Payment reference
+        <input {...form.register("externalReference")} maxLength={120}
+          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-normal" />
+      </label>
+      <label className="block space-y-1.5 text-sm font-medium">
         Payment notes{" "}
         <span className="font-normal text-muted-foreground">(optional)</span>
         <textarea

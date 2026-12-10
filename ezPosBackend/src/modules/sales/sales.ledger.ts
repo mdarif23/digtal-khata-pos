@@ -2,6 +2,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { sales } from "../../db/schema/sales.js";
 import { salePayments } from "../../db/schema/salePayments.js";
 import { salePaymentIntents } from "../../db/schema/salePaymentIntents.js";
+import type { RefundLeg } from "./refundAllocations.service.js";
 import { saleItems as saleItemsForCost } from "../../db/schema/saleItems.js";
 import { journalEntries } from "../../db/schema/journalEntries.js";
 import { ConflictError } from "../../utils/handleError.js";
@@ -300,6 +301,9 @@ export interface RefundLedgerParams {
   /** Money that physically left the drawer (cash refunds / exchange surplus payouts). */
   cashOut: number;
   receivableReduction?: number;
+  /** Explicit provider payout for an exchange, whose remaining return value offsets the replacement. */
+  originalPaymentOut?: number;
+  payoutLegs?: RefundLeg[];
   /**
    * Where the NON-cash value went: 'store_credit' → 2050,
    * 'original_payment' → 1020, anything else (NULL) → 1040 customer credit
@@ -383,16 +387,31 @@ export async function postRefundLedgerEntry(
       description: "Cash refunded",
     });
   }
-  const remainder = roundMoney(refundTotal - cashOut - receivableReduction);
+  let remainder = roundMoney(refundTotal - cashOut - receivableReduction);
+  for (const leg of params.payoutLegs ?? []) {
+    if (leg.kind === "store_credit") {
+      lines.push({ accountCode: "2050", credit: leg.amount, locationId: params.locationId, description: "Refund settled as store credit" });
+    } else if (leg.kind === "electronic") {
+      const account = leg.provider === "sslcommerz"
+        ? await requireSslcommerzClearingAccount(tx, params.businessId)
+        : (await resolveCashAccountForMethod(tx, params.businessId, leg.paymentMethod ?? "card")).account;
+      lines.push({ accountId: account.id, credit: leg.amount, locationId: params.locationId, description: "Refund to original payment instrument" });
+    } else {
+      continue;
+    }
+    remainder = roundMoney(remainder - leg.amount);
+  }
   if (remainder > 0) {
-    if (params.nonCashMethod === "store_credit") {
+    if (!params.payoutLegs && params.nonCashMethod === "store_credit") {
       lines.push({
         accountCode: "2050",
         credit: remainder,
         locationId: params.locationId,
         description: "Refund settled as store credit",
       });
-    } else if (params.nonCashMethod === "original_payment") {
+      remainder = 0;
+    } else if (!params.payoutLegs && params.nonCashMethod === "original_payment" && (params.originalPaymentOut ?? remainder) > 0) {
+      const providerOut = Math.min(remainder, params.originalPaymentOut ?? remainder);
       const [capture] = await tx.select({ provider: salePaymentIntents.provider, method: salePaymentIntents.method })
         .from(salePaymentIntents).where(and(
           eq(salePaymentIntents.businessId, params.businessId),
@@ -406,11 +425,13 @@ export async function postRefundLedgerEntry(
         : (await resolveCashAccountForMethod(tx, params.businessId, "card")).account;
       lines.push({
         accountId: account.id,
-        credit: remainder,
+        credit: providerOut,
         locationId: params.locationId,
         description: "Refund to original payment instrument",
       });
-    } else {
+      remainder = roundMoney(remainder - providerOut);
+    }
+    if (remainder > 0) {
       lines.push({
         accountCode: "1040",
         credit: remainder,

@@ -547,6 +547,31 @@ describe("saleVoid integration", { skip: !runIntegration }, () => {
     assert.equal(back[0]!.n, 2);
   });
 
+  it("rejects a second partial refund of the same sold serial", async () => {
+    const available = await dbQuery(
+      "SELECT id, serial_number FROM serial_numbers WHERE variant_id = $1 AND business_id = $2 AND status = 'in_stock' ORDER BY id LIMIT 2",
+      [serialVariantId, owner.businessId],
+    );
+    const [first, second] = available;
+    assert.ok(first && second);
+    const sale = await api(owner, "POST", "/api/sales", salePayload([
+      { variantId: serialVariantId, quantity: 2, unitPrice: 100, serialNumbers: [first.serial_number, second.serial_number] },
+    ]));
+    assert.equal(sale.status, 201, JSON.stringify(sale.body));
+    const [item] = await dbQuery("SELECT id FROM sale_items WHERE sale_id = $1", [sale.body.data.sale.id]);
+    const url = `/api/sold_products/refund/${item.id}`;
+    const request = {
+      reason: "customer_request", disposition: "restock", quantities: [{ saleItemId: item.id, quantity: 1 }],
+      serialIds: [{ saleItemId: item.id, serialIds: [first.id] }],
+    };
+    assert.equal((await api(owner, "POST", url, request)).status, 200);
+    const duplicate = await api(owner, "POST", url, request);
+    assert.equal(duplicate.status, 400, JSON.stringify(duplicate.body));
+    assert.equal((await api(owner, "POST", url, {
+      ...request, serialIds: [{ saleItemId: item.id, serialIds: [second.id] }],
+    })).status, 200);
+  });
+
   it("reverses loyalty earn + gift card + store credit with void_restore rows", async () => {
     // Loyalty program active + gift card + store credit on one customer.
     const cust = await api(owner, "POST", "/api/customers", {
@@ -724,6 +749,8 @@ describe("saleVoid integration", { skip: !runIntegration }, () => {
     const verify = await api(owner, "POST", "/api/manager-approval/verify", {
       pin: "135711",
       opType: "sale.cancel",
+      entityType: "sale",
+      entityId: saleId,
       reason: "wrong customer, voiding",
     });
     assert.equal(verify.status, 200, JSON.stringify(verify.body));

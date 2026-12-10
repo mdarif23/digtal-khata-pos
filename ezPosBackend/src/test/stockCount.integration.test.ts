@@ -1,9 +1,7 @@
 /**
  * Stock-count session integration tests (Module 2: stocktaking + cycle
  * counting). Proves the count lifecycle, partial counts, and the core
- * concurrency invariant: the approved variance is counted − CURRENT stock
- * (not the frozen expectation), so a sale between counting and approval
- * cannot produce a wrong adjustment.
+ * concurrency invariant: approval applies the measured variance to live stock.
  *
  * Double-guarded: INTEGRATION_TESTS=1 AND DATABASE_URL at ezpos_test.
  */
@@ -81,7 +79,7 @@ describe("stock count sessions integration", { skip: !runIntegration }, () => {
     return { status: res.status, json: await res.json() };
   }
 
-  async function createProduct(name: string, qty: number): Promise<number> {
+  async function createProduct(name: string, qty: number, serials: string[] = []): Promise<number> {
     const prodRes = await api("POST", "/api/product", {
       name,
       categoryId: null,
@@ -90,7 +88,7 @@ describe("stock count sessions integration", { skip: !runIntegration }, () => {
       description: "",
       productType: "physical",
       hasVariants: false,
-      trackingType: "none",
+      trackingType: serials.length ? "serial" : "none",
       supplierId: null,
       status: "active",
       imageUrl: null,
@@ -109,6 +107,7 @@ describe("stock count sessions integration", { skip: !runIntegration }, () => {
           batchNumber: "",
           purchasePrice: 25,
           quantity: qty,
+          serialNumbers: serials.map((serial) => ({ serial })),
           expiryDate: null,
         },
       ],
@@ -238,7 +237,7 @@ describe("stock count sessions integration", { skip: !runIntegration }, () => {
     assert.equal(again.status, 409);
   });
 
-  it("applies counted − CURRENT stock at approval, surviving concurrent sales", async () => {
+  it("applies the submitted variance without restoring stock sold before approval", async () => {
     // 1. Open a session; the expected snapshot says 47.
     const create = await api("POST", "/api/stock-counts", {
       variantIds: [variantId],
@@ -251,7 +250,7 @@ describe("stock count sessions integration", { skip: !runIntegration }, () => {
       counts: [{ variantId, countedQuantity: 50 }],
     });
 
-    // 3. ...but a sale of 3 happens BEFORE approval (47 now on the system).
+    // 3. A sale of 3 brings the system balance to 44 before approval.
     const sale = await api("POST", "/api/sales", {
       saleDate: new Date().toISOString(),
       customerId,
@@ -263,10 +262,10 @@ describe("stock count sessions integration", { skip: !runIntegration }, () => {
     assert.equal(sale.status, 201);
     assert.equal(await stockQuantity(variantId), 44);
 
-    // 4. Approval applies 50 − 44 = +6 (NOT 50 − 47 = +3).
+    // 4. Approval adds the observed +3 to 44 and preserves the sale.
     const approve = await api("POST", `/api/stock-counts/${sessionId}/approve`);
     assert.equal(approve.status, 200);
-    assert.equal(await stockQuantity(variantId), 50);
+    assert.equal(await stockQuantity(variantId), 47);
 
     // Movement trail records the adjustment against the session.
     const { default: pg } = await import("pg");
@@ -278,7 +277,7 @@ describe("stock count sessions integration", { skip: !runIntegration }, () => {
       [sessionId],
     );
     await client.end();
-    assert.equal(Number(movements.rows[0].quantity), 6);
+    assert.equal(Number(movements.rows[0].quantity), 3);
   });
 
   it("cancels open sessions without touching stock", async () => {
@@ -286,8 +285,192 @@ describe("stock count sessions integration", { skip: !runIntegration }, () => {
     const sessionId = create.json.data.sessionId;
     const cancel = await api("POST", `/api/stock-counts/${sessionId}/cancel`);
     assert.equal(cancel.status, 200);
-    assert.equal(await stockQuantity(variantId), 50);
+    assert.equal(await stockQuantity(variantId), 47);
     const cancelAgain = await api("POST", `/api/stock-counts/${sessionId}/cancel`);
     assert.equal(cancelAgain.status, 409);
+  });
+
+  it("hides open blind expectations and reports the approved physical variance", async () => {
+    const create = await api("POST", "/api/stock-counts", { variantIds: [variantId], blind: true });
+    assert.equal(create.status, 201);
+    const path = `/api/stock-counts/${create.json.data.sessionId}`;
+    assert.equal((await api("GET", path)).json.data.lines[0].expectedQuantity, null);
+    assert.equal((await api("POST", `${path}/counts`, { counts: [{ variantId: secondVariantId, countedQuantity: 0 }] })).status, 400);
+    assert.equal((await api("POST", `${path}/counts`, { counts: [{ variantId, countedQuantity: 46 }] })).status, 200);
+    assert.equal((await api("GET", path)).json.data.lines[0].expectedQuantity, null);
+    assert.equal((await api("POST", `${path}/approve`)).status, 200);
+    assert.equal((await api("GET", path)).json.data.lines[0].expectedQuantity, 47);
+    const report = await api("GET", "/api/inventory-health/reconciliation?view=physical_counts");
+    assert.equal(report.status, 200, JSON.stringify(report.json));
+    assert.ok(report.json.rows.some((row: { sessionId: number; variance: number }) =>
+      row.sessionId === create.json.data.sessionId && row.variance === -1));
+  });
+
+  it("binds approval to the adjustment and reports its removed inventory cost", async () => {
+    assert.equal((await api("PATCH", "/api/pos-settings", { approvalRequired: { inventory_adjustment: true } })).status, 200);
+    try {
+      const path = `/api/products/variants/${variantId}/adjust-stock`;
+      const request = { newQuantity: 45, reason: "damaged", notes: "One damaged retail unit" };
+      const required = await api("POST", path, request);
+      assert.equal(required.status, 403);
+      assert.equal(required.json.code, "STOCK_ADJUSTMENT_APPROVAL_REQUIRED");
+      assert.equal((await api("POST", "/api/manager-approval/pin", { pin: "463820" })).status, 200);
+      const minted = await api("POST", "/api/manager-approval/verify", {
+        pin: "463820", opType: "inventory.adjustment", payload: { reviewKey: required.json.details.reviewKey },
+      });
+      assert.equal(minted.status, 200, JSON.stringify(minted.json));
+      const approvalToken = minted.json.data.approvalToken;
+      assert.equal((await api("POST", path, { ...request, newQuantity: 44, approvalToken })).status, 403);
+      const changed = await api("POST", path, { ...request, approvalToken });
+      assert.equal(changed.status, 200, JSON.stringify(changed.json));
+      assert.equal(await stockQuantity(variantId), 45);
+      const report = await api("GET", "/api/inventory-health/reconciliation?view=write_offs");
+      assert.equal(report.status, 200, JSON.stringify(report.json));
+      assert.equal(report.json.rows[0]?.reason, "damaged");
+      assert.equal(report.json.rows[0]?.quantity, 1);
+      assert.ok(report.json.rows[0]?.cost > 0);
+      assert.ok(report.json.rows[0]?.approvalId > 0);
+      const ledger = await api("GET", "/api/inventory-health/reconciliation?view=balances");
+      assert.equal(ledger.status, 200, JSON.stringify(ledger.json));
+      assert.ok(!ledger.json.rows.some((row: { variantId: number }) => row.variantId === variantId));
+    } finally {
+      await api("PATCH", "/api/pos-settings", { approvalRequired: { inventory_adjustment: false } });
+    }
+  });
+
+  it("rejects overlapping corrections for the same counted balance", async () => {
+    const before = await stockQuantity(secondVariantId);
+    const create = async () => (await api("POST", "/api/stock-counts", { variantIds: [secondVariantId] })).json.data.sessionId;
+    const first = await create();
+    const second = await create();
+    for (const id of [first, second]) {
+      const count = await api("POST", `/api/stock-counts/${id}/counts`, { counts: [{ variantId: secondVariantId, countedQuantity: before - 1 }] });
+      assert.equal(count.status, 200);
+    }
+    const approvals = await Promise.all([first, second].map((id) => api("POST", `/api/stock-counts/${id}/approve`)));
+    assert.deepEqual(approvals.map(({ status }) => status).sort(), [200, 409]);
+    assert.equal(await stockQuantity(secondVariantId), before - 1);
+  });
+
+  it("requires an independent recount and approval at configured thresholds", async () => {
+    const ownerToken = token;
+    const roles = await api("GET", "/api/roles");
+    const managerRole = roles.json.data.find((role: { slug: string }) => role.slug === "manager");
+    assert.ok(managerRole);
+    const locations = await api("GET", "/api/locations");
+    const locationId = locations.json.data[0].id;
+    const email = uniqueEmail();
+    const password = "strong-count-manager-123";
+    const invited = await api("POST", "/api/users", {
+      fullName: "Count Reviewer", email, password, roleIds: [managerRole.id], locationIds: [locationId],
+    });
+    assert.equal(invited.status, 201, JSON.stringify(invited.json));
+    const login = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }),
+    });
+    const managerToken = (await login.json()).accessToken;
+    assert.ok(managerToken);
+    const patch = await api("PATCH", "/api/pos-settings", {
+      inventoryLossPolicy: { locations: { [locationId]: { recountQuantity: 1, approvalQuantity: 1 } } },
+    });
+    assert.equal(patch.status, 200);
+    try {
+      const before = await stockQuantity(secondVariantId);
+      const session = await api("POST", "/api/stock-counts", { variantIds: [secondVariantId], blind: true });
+      const path = `/api/stock-counts/${session.json.data.sessionId}`;
+      const first = { variantId: secondVariantId, countedQuantity: before - 1 };
+      assert.equal((await api("POST", `${path}/counts`, { counts: [first] })).status, 200);
+      const blocked = await api("POST", `${path}/approve`);
+      assert.equal(blocked.status, 409);
+      assert.equal(blocked.json.code, "STOCK_RECOUNT_REQUIRED");
+      const recount = { counts: [{ ...first, recountReason: "Confirmed the missing unit" }] };
+      assert.equal((await api("POST", `${path}/counts`, recount)).status, 403);
+      token = managerToken;
+      const accepted = await api("POST", `${path}/counts`, recount);
+      assert.equal(accepted.status, 200, JSON.stringify(accepted.json));
+      token = ownerToken;
+      const required = await api("POST", `${path}/approve`);
+      assert.equal(required.status, 403);
+      assert.equal((await api("POST", "/api/manager-approval/pin", { pin: "463820" })).status, 200);
+      const minted = await api("POST", "/api/manager-approval/verify", {
+        pin: "463820", opType: "inventory.adjustment", payload: { reviewKey: required.json.details.reviewKey },
+      });
+      assert.equal(minted.status, 200, JSON.stringify(minted.json));
+      assert.equal((await api("POST", `${path}/approve`, { approvalToken: minted.json.data.approvalToken })).status, 200);
+      assert.equal(await stockQuantity(secondVariantId), before - 1);
+      const result = await api("GET", path);
+      const [review, original] = result.json.data.history;
+      assert.equal(review.previousId, original.id);
+      assert.notEqual(review.countedBy, original.countedBy);
+      assert.equal(original.countedQuantity, first.countedQuantity);
+    } finally {
+      token = ownerToken;
+      await api("PATCH", "/api/pos-settings", { inventoryLossPolicy: null });
+    }
+  });
+
+  it("records exactly the missing serial and clears a due count when complete", async () => {
+    const serialVariant = await createProduct("Serial count fixture", 2, ["COUNT-KEEP", "COUNT-LOST"]);
+    assert.equal((await api("PATCH", "/api/pos-settings", { inventoryLossPolicy: { defaults: { cycleCountDays: 7 } } })).status, 200);
+    const duePath = "/api/inventory-health/reconciliation?view=cycle_counts";
+    try {
+      const due = await api("GET", duePath);
+      assert.equal(due.status, 200, JSON.stringify(due.json));
+      assert.ok(due.json.rows.some((row: { variantId: number }) => row.variantId === serialVariant));
+      const session = await api("POST", "/api/stock-counts", { variantIds: [serialVariant], blind: true });
+      assert.equal(session.status, 201);
+      const path = `/api/stock-counts/${session.json.data.sessionId}`;
+      assert.equal((await api("POST", `${path}/counts`, { counts: [{
+        variantId: serialVariant, countedQuantity: 1, presentSerials: ["COUNT-KEEP"],
+      }] })).status, 200);
+      assert.equal((await api("POST", `${path}/approve`)).status, 200);
+      assert.equal(await stockQuantity(serialVariant), 1);
+      const { default: pg } = await import("pg");
+      const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+      await client.connect();
+      try {
+        const serials = await client.query(`SELECT serial_number, status FROM serial_numbers
+          WHERE business_id = $1 AND variant_id = $2 ORDER BY serial_number`, [businessId, serialVariant]);
+        assert.deepEqual(serials.rows, [{ serial_number: "COUNT-KEEP", status: "in_stock" }, { serial_number: "COUNT-LOST", status: "lost" }]);
+      } finally {
+        await client.end();
+      }
+      const refreshed = await api("GET", duePath);
+      assert.equal(refreshed.status, 200);
+      assert.ok(!refreshed.json.rows.some((row: { variantId: number }) => row.variantId === serialVariant));
+    } finally {
+      await api("PATCH", "/api/pos-settings", { inventoryLossPolicy: null });
+    }
+  });
+
+  it("creates bounded random and high-value count samples", async () => {
+    for (const mode of ["random", "high_value"]) {
+      const session = await api("POST", "/api/stock-counts", { sample: { mode, size: 1 }, blind: true });
+      assert.equal(session.status, 201, JSON.stringify(session.json));
+      assert.equal(session.json.data.lineCount, 1);
+    }
+  });
+
+  it("reports a movement-ledger difference even when the stock and lot balances agree", async () => {
+    const ledgerVariant = await createProduct("Ledger difference fixture", 10);
+    const { default: pg } = await import("pg");
+    const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await client.connect();
+    try {
+      const appended = await client.query(`INSERT INTO inventory_movements
+        (business_id, location_id, variant_id, movement_type, quantity, reference_type)
+        SELECT business_id, location_id, variant_id, 'adjustment', -2, 'test_ledger_difference'
+        FROM inventory_stock WHERE business_id = $1 AND variant_id = $2 RETURNING id`, [businessId, ledgerVariant]);
+      try {
+        const result = await api("GET", "/api/inventory-health/reconciliation?view=balances");
+        assert.equal(result.status, 200, JSON.stringify(result.json));
+        const discrepancy = result.json.rows.find((row: { variantId: number }) => row.variantId === ledgerVariant);
+        assert.deepEqual([discrepancy?.systemQuantity, discrepancy?.batchQuantity, discrepancy?.ledgerQuantity], [10, 10, 8]);
+      } finally {
+        await client.query("DELETE FROM inventory_movements WHERE id = $1 AND business_id = $2", [appended.rows[0]?.id, businessId]);
+      }
+    } finally {
+      await client.end();
+    }
   });
 });

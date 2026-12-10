@@ -3,6 +3,8 @@ const COST_KEYS = new Set([
   "purchaseCost",
   "unitCost",
   "averageCost",
+  "removedCost",
+  "shortageCost",
   "cost", // sold_products rows expose sale_items.cost_at_sale
 ]);
 

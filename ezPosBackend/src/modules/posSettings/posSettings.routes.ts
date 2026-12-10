@@ -1,5 +1,6 @@
 import express from "express";
 import { z } from "zod";
+import { financialLossPolicySchema } from "../../db/schema/financialLossPolicy.js";
 import type { Request, Response } from "express";
 import { requireAuth } from "../../middleware/auth.js";
 import {
@@ -35,6 +36,7 @@ const approvalRequiredSchema = z
     sale_refund: z.boolean().optional(),
     sale_cancel: z.boolean().optional(),
     cash_movement: z.boolean().optional(),
+    inventory_adjustment: z.boolean().optional(),
     below_minimum_price: z.boolean().optional(),
   })
   .strict();
@@ -50,13 +52,32 @@ const embeddedBarcodeSchema = z
   })
   .strict();
 
+const inventoryThresholds = z.strictObject({
+  recountQuantity: z.number().positive().max(1_000_000_000).optional(),
+  approvalQuantity: z.number().positive().max(1_000_000_000).optional(),
+  approvalCost: z.number().positive().max(1_000_000_000).optional(),
+  cycleCountDays: z.number().int().min(1).max(3650).optional(),
+});
+const thresholdOverrides = z.record(z.string().regex(/^[1-9]\d{0,9}$/), inventoryThresholds)
+  .refine((value) => Object.keys(value).length <= 500, "Use at most 500 overrides.");
 const patchSchema = z
   .object({
     requireTerminal: z.boolean().optional(),
     allowMultipleDrawerSessions: z.boolean().optional(),
     requireOpenDrawer: z.boolean().optional(),
     approvalRequired: approvalRequiredSchema.optional(),
+    registerReconciliationPolicy: z.strictObject({
+      blindClose: z.boolean(),
+      shortageThreshold: z.number().min(0).max(10_000_000),
+      overageThreshold: z.number().min(0).max(10_000_000),
+    }).nullable().optional(),
+    inventoryLossPolicy: z.strictObject({
+      defaults: inventoryThresholds.optional(),
+      locations: thresholdOverrides.optional(),
+      categories: thresholdOverrides.optional(),
+    }).nullable().optional(),
     embeddedBarcode: embeddedBarcodeSchema.nullable().optional(),
+    financialLossPolicy: financialLossPolicySchema.nullable().optional(),
     // P3 Phase 1 (F4): months until granted store credit expires; null = no
     // expiry. Positive whole months only.
     storeCreditExpiryMonths: z
@@ -77,6 +98,9 @@ const patchSchema = z
       v.allowMultipleDrawerSessions !== undefined ||
       v.requireOpenDrawer !== undefined ||
       v.approvalRequired !== undefined ||
+      v.registerReconciliationPolicy !== undefined ||
+      v.inventoryLossPolicy !== undefined ||
+      v.financialLossPolicy !== undefined ||
       v.embeddedBarcode !== undefined ||
       v.storeCreditExpiryMonths !== undefined ||
       v.expiredBatchPolicy !== undefined ||
@@ -105,7 +129,7 @@ router.patch(
           errors: parsed.error.flatten(),
         });
       }
-      const settings = await updatePosSettings(getBusinessId(req), parsed.data);
+      const settings = await updatePosSettings(getBusinessId(req), parsed.data, req.user!.id);
       res.status(200).json({ data: settings });
     } catch (err: unknown) {
       return sendSafeError(res, err, "Unable to update POS settings.");

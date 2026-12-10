@@ -17,6 +17,8 @@ import { runCommsRetrySweep, runDueReminderSweep } from "../services/comms.js";
 import { runDemandStaleSweep } from "../modules/demandTracker/demandNotifications.js";
 import { runSteadfastRefundReminderSweep } from "../modules/finance/steadfastCodRefundReminders.js";
 import { runPriceScheduleSweep } from "../modules/pricing/pricing.schedules.js";
+import { runRefundPayoutSweep } from "../modules/sales/refundAllocations.service.js";
+import { runLossPreventionSweep } from "../modules/lossPrevention/detection.worker.js";
 
 /**
  * In-process scheduler: sweeps subscription lifecycle jobs on a fixed
@@ -25,6 +27,8 @@ import { runPriceScheduleSweep } from "../modules/pricing/pricing.schedules.js";
  */
 let timer: NodeJS.Timeout | null = null;
 let running = false;
+let lossPreventionTimer: NodeJS.Timeout | null = null;
+let lossPreventionRunning = false;
 
 export function startScheduler(): void {
   if (!env.jobsEnabled) {
@@ -55,6 +59,7 @@ export function startScheduler(): void {
       runInventoryForecastSweeps(),
       runSteadfastRefundReminderSweep(),
       runPriceScheduleSweep(),
+      runRefundPayoutSweep(),
     ])
       .then(([sub, commerce, integrations, deliveries, expenses, backups, warranty]) => {
         const total =
@@ -82,6 +87,13 @@ export function startScheduler(): void {
         running = false;
       });
   }, intervalMs);
+  lossPreventionTimer = setInterval(() => {
+    if (lossPreventionRunning) return;
+    lossPreventionRunning = true;
+    void runLossPreventionSweep()
+      .catch((err) => console.error("Scheduled loss prevention sweep failed:", err))
+      .finally(() => { lossPreventionRunning = false; });
+  }, env.lossPreventionIntervalSeconds * 1000);
   // Boot catch-up: templates that came due while the server was down are
   // generated immediately (idempotent — safe across restarts).
   void generateDueExpensesForAllBusinesses().catch((err) =>
@@ -103,5 +115,9 @@ export function stopScheduler(): void {
   if (timer) {
     clearInterval(timer);
     timer = null;
+  }
+  if (lossPreventionTimer) {
+    clearInterval(lossPreventionTimer);
+    lossPreventionTimer = null;
   }
 }

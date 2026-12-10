@@ -18,6 +18,7 @@ import { Label } from "@/components/ui/label";
 import { Pencil, Plus, Save } from "lucide-react";
 import { createEntityPromiseToast } from "@/lib/toast-utils";
 import { useCustomerStore } from "@/store/useCustomerStore";
+import { usePermissions } from "@/hooks/usePermissions";
 
 const customerFormSchema = z.object({
   name: z.string().trim().min(1, "Customer name is required."),
@@ -45,6 +46,8 @@ export interface EditableCustomer {
   phone: string;
   address: string;
   creditLimit?: number | null;
+  marketingOptIn?: boolean | undefined;
+  transactionalOptOut?: boolean | undefined;
 }
 
 /**
@@ -61,6 +64,8 @@ export function CustomerDialog({
   editCustomer?: EditableCustomer;
 }) {
   const isEdit = editCustomer !== undefined;
+  const { hasPermission } = usePermissions();
+  const canManageCredit = hasPermission("customers.manage_credit");
   const [open, setOpen] = useState(false);
   const [formData, setFormData] = useState({
     name: editCustomer?.name ?? "",
@@ -123,7 +128,7 @@ export function CustomerDialog({
           name: result.data.name,
           phone: result.data.phone,
           address: result.data.address,
-          creditLimit,
+          ...(canManageCredit && { creditLimit }),
         },
         apiCall: isEdit
           ? (payload: {
@@ -131,7 +136,7 @@ export function CustomerDialog({
               name: string;
               phone: string;
               address: string;
-              creditLimit: number | null;
+              creditLimit?: number | null;
             }) => updateCustomer(payload.id, payload)
           : addCustomer,
         entityName: isEdit ? "Customer updated" : "Customer",
@@ -244,7 +249,7 @@ export function CustomerDialog({
                 }
               />
             </div>
-            <div className="space-y-2">
+            {canManageCredit && <div className="space-y-2">
               <Label htmlFor="customer-credit-limit">Credit limit</Label>
               <Input
                 id="customer-credit-limit"
@@ -262,7 +267,7 @@ export function CustomerDialog({
                 Maximum outstanding due this customer may carry. Empty means
                 unlimited; 0 blocks due sales entirely.
               </p>
-            </div>
+            </div>}
             {isEdit ? (
               // E1-012: consent is recorded on the customer — the comms
               // engine enforces it, but there was no way to SET it from the

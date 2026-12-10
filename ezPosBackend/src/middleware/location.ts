@@ -9,6 +9,19 @@ import { BadRequestError, ForbiddenError } from "../utils/handleError.js";
 
 const LOCATION_HEADER = "x-location-id";
 
+/** A business-wide scope for owners, otherwise the caller's location assignments. */
+export async function getAssignedLocationScope(req: Request): Promise<number[] | null> {
+  if (!req.membership || !req.user) throw new ForbiddenError("Business membership required.");
+  if (req.membership.permissions.includes(WILDCARD_PERMISSION)) return null;
+  return listAccessibleLocationIds(req.membership.businessId, req.user.id, false);
+}
+
+export function assertLocationInScope(locationId: number | null, allowed?: readonly number[] | null) {
+  if (allowed && (locationId === null || !allowed.includes(locationId))) {
+    throw new ForbiddenError("You do not have access to this record's location.");
+  }
+}
+
 export interface RequestLocation {
   locationId: number;
   name: string;

@@ -401,6 +401,29 @@ describe("purchase financial reconciliation", { skip: !runIntegration }, () => {
       Number(header[0]!.due_amount),
       1000 - Number(header[0]!.paid_amount) - credits,
     );
+
+    const request = { purchaseId: pid, amount: 100, method: "cash", idempotencyKey: `supplier-payment-${pid}` };
+    const [recorded, replay] = await Promise.all([
+      api(owner, "POST", "/api/due-management/supplier-payment", request),
+      api(owner, "POST", "/api/due-management/supplier-payment", request),
+    ]);
+    assert.equal(recorded.status, 201, JSON.stringify(recorded.body));
+    assert.equal(replay.status, 201, JSON.stringify(replay.body));
+    assert.deepEqual(replay.body, recorded.body);
+    assert.equal(recorded.body.data.outstandingAfter, 200);
+    const conflict = await api(owner, "POST", "/api/due-management/supplier-payment", { ...request, amount: 150 });
+    assert.equal(conflict.status, 409, JSON.stringify(conflict.body));
+    const [posted] = await dbRows(
+      "SELECT paid_amount, due_amount FROM purchases WHERE id = $1",
+      [pid],
+    );
+    assert.equal(Number(posted.paid_amount), 500);
+    assert.equal(Number(posted.due_amount), 200);
+    const [entries] = await dbRows(
+      "SELECT count(*)::int AS count FROM purchase_payments WHERE business_id = $1 AND idempotency_key = $2",
+      [owner.businessId, request.idempotencyKey],
+    );
+    assert.equal(entries.count, 1);
   });
 
   it("ties the classification view to the document and the invoice (Phase 12)", async () => {

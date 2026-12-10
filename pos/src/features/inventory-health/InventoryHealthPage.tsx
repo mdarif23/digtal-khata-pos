@@ -18,6 +18,7 @@ import { InventoryInsights } from "./InventoryInsights";
 import { insightViews, type AbcBasis, type InsightFilters } from "./inventoryInsights.api";
 import { InventoryActionCenter } from "./InventoryActionCenter";
 import { InventoryAlertPanel } from "./InventoryAlertPanel";
+import { InventoryReconciliationPanel } from "./InventoryReconciliationPanel";
 import { StockBalancing } from "./StockBalancing";
 import { ClearanceSimulator } from "./ClearanceSimulator";
 import { actionStatusFilters, actionTypes, type ActionFilters } from "./inventoryActions.api";
@@ -279,6 +280,8 @@ export default function InventoryHealthPage() {
           <Icon className="size-4" aria-hidden="true" /> {label}
         </Link>)}
       </nav>}
+      {!isDetail && <InventoryReconciliationPanel key={`reconciliation:${scopeKey}`} scopeKey={scopeKey}
+        locationId={requestedLocation} canViewCost={canViewCost} />}
       {showingAlerts ? <InventoryAlertPanel key={scopeKey} scopeKey={scopeKey} locationId={requestedLocation}
         canConfigure={canConfigureAlerts} owner={owner} enabled={Boolean(businessId)} locations={locations} variantLink={toDetail} />
       : showingTrends ? <Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Loading inventory trends…</p>}>

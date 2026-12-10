@@ -4,6 +4,7 @@ import { ArrowLeft, PackageCheck, ReceiptText } from "lucide-react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm, useWatch } from "react-hook-form";
 import { Button } from "@/components/ui/button";
+import { useFinancialApproval } from "@/features/finance/components/useFinancialApproval";
 import { createEntityPromiseToast } from "@/lib/toast-utils";
 import { toast } from "@/components/ui/toast";
 import { ItemsReceiveTable } from "../components/purchasesReceiveItems/ItemsReceiveTable";
@@ -459,7 +460,9 @@ export const ReceiveItems = () => {
 
   useScanFailureToast(scanState);
 
-  const onSubmit = async (data: ReceiveItemsFormValues) => {
+  const { requestApproval, approvalDialog } = useFinancialApproval();
+
+  const onSubmit = async (data: ReceiveItemsFormValues, approvalToken?: string) => {
     // Over-receiving requires a per-line reason — catch it before the
     // round-trip so the offending line can be corrected in its dialog.
     // Quantities are in each line's selected unit, so the check converts
@@ -492,7 +495,7 @@ export const ReceiveItems = () => {
     }
     try {
       const result = await createEntityPromiseToast({
-        data,
+        data: { ...data, ...(approvalToken && { approvalToken }) },
         apiCall: (values) => receiveMutation.mutateAsync(values),
         entityName: "Receive purchase",
         getSuccessMessage: (response) => response.message,
@@ -508,8 +511,8 @@ export const ReceiveItems = () => {
           },
         },
       });
-    } catch {
-      // The toast reports the API error; keep the form open so it can be corrected.
+    } catch (error) {
+      requestApproval(error, "payment recorded during receiving", (token) => { void onSubmit(data, token); });
     }
   };
 
@@ -551,6 +554,7 @@ export const ReceiveItems = () => {
 
   return (
     <div className="min-h-[calc(100vh-1rem)] bg-muted/30 p-4 md:p-6">
+      {approvalDialog}
       <div className="mx-auto max-w-[1500px] space-y-6">
         <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -597,7 +601,7 @@ export const ReceiveItems = () => {
         )}
 
         <form
-          onSubmit={form.handleSubmit(onSubmit)}
+          onSubmit={form.handleSubmit((values) => onSubmit(values))}
           className="space-y-6"
           noValidate
         >

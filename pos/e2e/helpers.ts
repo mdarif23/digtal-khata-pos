@@ -1,6 +1,6 @@
 import type { APIRequestContext, BrowserContext } from "@playwright/test";
 
-const BACKEND = "http://localhost:3000";
+export const BACKEND = process.env.E2E_API_ORIGIN ?? "http://localhost:3000";
 const PASSWORD = "strong-password-123";
 
 export interface E2EBusiness {

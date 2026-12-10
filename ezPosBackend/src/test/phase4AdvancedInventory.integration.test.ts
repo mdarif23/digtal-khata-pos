@@ -86,6 +86,7 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
   let variantA = 0; // ৳100 component/ordinary
   let variantB = 0; // ৳50 component
   let composite = 0; // BOM parent (A×2 + B×1)
+  let serialVariant = 0;
 
   async function dbQuery(sql: string, params: unknown[] = []): Promise<any[]> {
     const { default: pg } = await import("pg");
@@ -150,7 +151,7 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
       name: string,
       sku: string,
       price: number,
-      opts: { soldByWeight?: boolean } = {},
+      opts: { serials?: string[] } = {},
     ): Promise<number> {
       const product = await api(owner, "POST", "/api/product", {
         name,
@@ -160,7 +161,7 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
         description: "",
         productType: "physical",
         hasVariants: false,
-        trackingType: "none",
+        trackingType: opts.serials ? "serial" : "none",
         supplierId: null,
         status: "active",
         imageUrl: null,
@@ -178,9 +179,9 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
             imageFile: null,
             batchNumber: `P4-${sku}`,
             purchasePrice: Math.floor(price / 2),
-            quantity: 500,
+            quantity: opts.serials?.length ?? 500,
             expiryDate: null,
-            ...(opts.soldByWeight ? { soldByWeight: true } : {}),
+            ...(opts.serials && { serialNumbers: opts.serials.map((serial) => ({ serial })) }),
           },
         ],
       });
@@ -195,6 +196,8 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
     variantA = await makeVariant(`P4 Cola ${stamp}`, `P4A-${stamp}`, 100);
     variantB = await makeVariant(`P4 Chips ${stamp}`, `P4B-${stamp}`, 50);
     composite = await makeVariant(`P4 Gift Pack ${stamp}`, `P4C-${stamp}`, 300);
+    serialVariant = await makeVariant(`P4 Serialized ${stamp}`, `P4S-${stamp}`, 200,
+      { serials: ["P4-01", "P4-02", "P4-03", "P4-04"] });
   });
 
   // -----------------------------------------------------------------
@@ -246,14 +249,20 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
       [id],
     );
     const itemId = items[0].id as number;
+    const unexplained = await api(owner, "POST", `/api/stock-transfers/${id}/receive`, {
+      items: [{ itemId, quantity: 3, expectedReceived: 0 }], forceComplete: true,
+    });
+    assert.equal(unexplained.status, 400);
     const receive = await api(owner, "POST", `/api/stock-transfers/${id}/receive`, {
       items: [{ itemId, quantity: 3 }],
       reasons: { [String(itemId)]: "Two units damaged in transit" },
       forceComplete: true,
     });
     assert.equal(receive.status, 200, JSON.stringify(receive.body));
-    const received = payload<{ data: { status: string } }>(receive).data;
+    const received = payload<{ data: { status: string; discrepancies: { difference: number; reason: string }[] } }>(receive).data;
     assert.equal(received.status, "received");
+    assert.equal(received.discrepancies.length, 1);
+    assert.equal(received.discrepancies[0]?.difference, 2);
 
     const disc = await dbQuery(
       "SELECT shipped_qty, received_qty, difference, reason FROM transfer_discrepancies WHERE transfer_id = $1",
@@ -264,6 +273,54 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
     assert.equal(Number(disc[0].received_qty), 3);
     assert.equal(Number(disc[0].difference), 2);
     assert.match(disc[0].reason, /damaged in transit/);
+  });
+
+  it("replays mixed transfer dispositions without repeating stock changes", async () => {
+    const id = await createTransfer();
+    assert.equal((await api(owner, "POST", `/api/stock-transfers/${id}/ship`)).status, 200);
+    const [item] = await dbQuery("SELECT id, variant_id FROM stock_transfer_items WHERE transfer_id = $1", [id]);
+    const readStock = async (locationId: number) =>
+      Number((await dbQuery("SELECT quantity FROM inventory_stock WHERE location_id = $1 AND variant_id = $2", [locationId, item.variant_id]))[0]?.quantity ?? 0);
+    const sourceBefore = await readStock(locationA);
+    const destinationBefore = await readStock(locationB);
+    const request = {
+      requestId: crypto.randomUUID(), items: [{ itemId: item.id, quantity: 2, damaged: 1, returned: 1, expectedReceived: 0 }],
+      reasons: { [item.id]: "One damaged, one returned, and one missing" }, forceComplete: true,
+    };
+    const path = `/api/stock-transfers/${id}/receive`;
+    const [first, retry] = await Promise.all([api(owner, "POST", path, request), api(owner, "POST", path, request)]);
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(retry.status, 200, JSON.stringify(retry.body));
+    assert.equal((await api(owner, "POST", path, { ...request, reasons: { [item.id]: "Different evidence" } })).status, 409);
+    assert.equal(await readStock(locationA), sourceBefore + 1);
+    assert.equal(await readStock(locationB), destinationBefore + 2);
+    assert.equal(retry.body.data.receipts.length, 1);
+    assert.deepEqual(retry.body.data.receipts[0].lines[0], {
+      itemId: item.id, received: 2, damaged: 1, missing: 1, returned: 1, reason: request.reasons[item.id],
+    });
+    assert.equal(retry.body.data.discrepancies[0].difference, 2);
+  });
+
+  it("classifies exact serials even when the received unit is out of shipment order", async () => {
+    const created = await api(owner, "POST", "/api/stock-transfers", {
+      fromLocationId: locationA, toLocationId: locationB, items: [{ variantId: serialVariant, quantity: 4 }],
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const path = `/api/stock-transfers/${created.body.data.id}`;
+    const shipped = await api(owner, "POST", `${path}/ship`);
+    assert.equal(shipped.status, 200, JSON.stringify(shipped.body));
+    const item = shipped.body.data.items[0];
+    const [returned, damaged, missing, received] = item.serialNumbers;
+    const receipt = await api(owner, "POST", `${path}/receive`, {
+      requestId: crypto.randomUUID(), forceComplete: true, reasons: { [item.id]: "Confirmed each unit separately" },
+      items: [{ itemId: item.id, quantity: 1, returned: 1, damaged: 1, dispositionSerials: [returned, damaged, missing] }],
+    });
+    assert.equal(receipt.status, 200, JSON.stringify(receipt.body));
+    const serials = await dbQuery(`SELECT serial_number, status, location_id FROM serial_numbers
+      WHERE business_id = $1 AND variant_id = $2`, [owner.businessId, serialVariant]);
+    const actual = Object.fromEntries(serials.map((serial) => [serial.serial_number, [serial.status, serial.location_id]]));
+    assert.deepEqual(actual, { [returned]: ["in_stock", locationA], [damaged]: ["damaged", locationB],
+      [missing]: ["lost", locationA], [received]: ["in_stock", locationB] });
   });
 
   // -----------------------------------------------------------------
@@ -494,6 +551,19 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
       items: [{ variantId: weightVariant, quantity: 0.5, unitPrice: 120, discount: null }],
     });
     assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    const count = await api(owner, "POST", "/api/stock-counts", { variantIds: [weightVariant], blind: true });
+    assert.equal(count.status, 201, JSON.stringify(count.body));
+    const countPath = `/api/stock-counts/${count.body.data.sessionId}`;
+    const observed = await api(owner, "POST", `${countPath}/counts`, {
+      counts: [{ variantId: weightVariant, countedQuantity: 99.875, batchNumber: `P4W-${stamp}` }],
+    });
+    assert.equal(observed.status, 200, JSON.stringify(observed.body));
+    const blind = await api(owner, "GET", countPath);
+    assert.equal(blind.body.data.history[0].expectedQuantity, null);
+    const applied = await api(owner, "POST", `${countPath}/approve`);
+    assert.equal(applied.status, 200, JSON.stringify(applied.body));
+    const [balance] = await dbQuery("SELECT quantity FROM inventory_stock WHERE location_id = $1 AND variant_id = $2", [locationA, weightVariant]);
+    assert.equal(Number(balance.quantity), 99.875);
 
     // Ordinary variant: fractional rejected with a clear message.
     const bad = await api(owner, "POST", "/api/sales", {

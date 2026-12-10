@@ -102,6 +102,7 @@ export interface ExpenseListFilters {
 }
 
 export interface ExpenseDraft {
+  approvalToken?: string;
   title: string;
   expenseDate: string;
   amount: number;

@@ -11,6 +11,10 @@ import { EmptyState } from "@/components/common/EmptyState";
 import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
 import { formatCurrency, formatDateTime } from "@/lib/format";
+import { RefundPayoutQueue } from "../components/RefundPayoutQueue";
+import { PaymentDiscrepancies } from "../components/PaymentDiscrepancies";
+import { OperationalExceptions } from "../components/OperationalExceptions";
+import { FinancialLossSettings } from "../components/FinancialLossSettings";
 import {
   getCardCheckoutReviews, recordExternalCardRefund, retryCardCheckout,
   type CardCheckoutReview, type ReviewView,
@@ -76,6 +80,10 @@ export default function CardCheckoutReviewPage() {
         description="Review SSLCommerz payments that were verified without a completed sale."
         actions={<Button variant="outline" onClick={() => void queue.refetch()} disabled={queue.isFetching}>Refresh</Button>}
       />
+      <RefundPayoutQueue />
+      <PaymentDiscrepancies />
+      <OperationalExceptions />
+      <FinancialLossSettings />
       <div className="flex gap-2" aria-label="Review status">
         {(["open", "resolved"] as const).map((filter) => (
           <Button key={filter} variant={view === filter ? "default" : "outline"} aria-pressed={view === filter}

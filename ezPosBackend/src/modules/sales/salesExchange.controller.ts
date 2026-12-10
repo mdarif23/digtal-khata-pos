@@ -3,10 +3,12 @@ import { z } from "zod";
 import * as salesService from "./sales.service.js";
 import { getBusinessId } from "../../middleware/business.js";
 import { getTerminalId } from "../../middleware/terminalContext.js";
-import { getLocationId } from "../../middleware/location.js";
+import { getAssignedLocationScope, getLocationId } from "../../middleware/location.js";
 import { callerHasPermission } from "../../middleware/permissions.js";
 import { sendSafeError } from "../../utils/safeError.js";
+import { ForbiddenError } from "../../utils/handleError.js";
 import { listCounterDeliveryZones } from "../commerce/deliveryZones.service.js";
+import { saleDiscountSchema } from "./schemas/sales.schema.js";
 
 const exchangeSchema = z.object({
   returns: z
@@ -19,13 +21,7 @@ const exchangeSchema = z.object({
         variantId: z.number().int().positive(),
         // ENTERED quantity — fractional allowed only with a packaging unit.
         quantity: z.number().positive(),
-        discount: z
-          .object({
-            type: z.enum(["percentage", "fixed"]),
-            value: z.number().min(0),
-          })
-          .nullable()
-          .optional(),
+        discount: saleDiscountSchema.nullable().optional(),
         uomConversionId: z.number().int().positive().nullish(),
       }),
     )
@@ -61,6 +57,9 @@ const exchangeSchema = z.object({
   notes: z.string().trim().max(500).optional(),
   disposition: z.enum(["restock", "inspection", "damaged"]),
   idempotencyKey: z.string().trim().min(8).max(120).optional(),
+  approvalToken: z.string().max(120).optional(),
+  discountApprovalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
+  discountApprovalReason: z.string().trim().max(300).optional(),
 });
 
 export async function createExchange(req: Request, res: Response) {
@@ -77,17 +76,25 @@ export async function createExchange(req: Request, res: Response) {
         errors: parsed.error.flatten(),
       });
     }
+    if (parsed.data.replacements.some((item) => (item.discount?.value ?? 0) > 0) &&
+        !callerHasPermission(req, "pos.apply_discount")) {
+      throw new ForbiddenError("You do not have permission to apply discounts.");
+    }
     const result = await salesService.createSaleExchange(
       getBusinessId(req),
       saleId,
       req.user?.id ?? null,
       parsed.data,
       getTerminalId(req),
+      await getAssignedLocationScope(req),
     );
     return res
       .status(result.replayed ? 200 : 201)
       .json({ success: true, data: result });
   } catch (err) {
+    if (err instanceof salesService.ExchangeSettlementError) {
+      return res.status(400).json({ success: false, message: err.message, code: "EXCHANGE_SETTLEMENT_CHANGED", difference: err.difference });
+    }
     return sendSafeError(res, err, "Unable to create the exchange.");
   }
 }
@@ -103,13 +110,7 @@ const quoteSchema = z.object({
           (v) => Math.round(v * 1000) / 1000 === v,
           "Quantity supports up to 3 decimals.",
         ),
-        discount: z
-          .object({
-            type: z.enum(["percentage", "fixed"]),
-            value: z.number().min(0),
-          })
-          .nullable()
-          .optional(),
+        discount: saleDiscountSchema.nullable().optional(),
         uomConversionId: z.number().int().positive().nullish(),
         // Selected stock determines the inventory cost for the margin quote.
         batchId: z.number().int().positive().nullish(),
@@ -127,13 +128,7 @@ const quoteSchema = z.object({
     )
     .min(1)
     .max(200),
-  cartDiscount: z
-    .object({
-      type: z.enum(["percentage", "fixed"]),
-      value: z.number().min(0),
-    })
-    .nullable()
-    .optional(),
+  cartDiscount: saleDiscountSchema.nullable().optional(),
   vatPercent: z.number().min(0).max(100).nullable().optional(),
   couponCode: z.string().trim().min(1).max(60).nullable().optional(),
   customerId: z.number().int().positive().nullable().optional(),

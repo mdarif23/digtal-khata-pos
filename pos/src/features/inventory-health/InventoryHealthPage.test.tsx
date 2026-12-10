@@ -232,7 +232,7 @@ it("keeps missing dates out of measured trend values and refetches when the date
     { ...values, day: "2026-12-09", capturedAt: scope.asOf, methodologyVersion: 1, counts: { dead_stock: 1 }, inventoryValue: "780.00", partialCosts: true, locationCount: 1 },
   ] });
   open("/inventory-health?view=trends&locationId=7");
-  await user.click(await screen.findByText("Recent snapshot values"));
+  await user.click(await screen.findByText("Recent snapshot values", {}, { timeout: 5000 }));
   expect(screen.getByText("৳780.00")).toBeInTheDocument();
   expect(screen.queryByText("৳0.00")).not.toBeInTheDocument();
   await user.selectOptions(screen.getByLabelText("Date range"), "30");

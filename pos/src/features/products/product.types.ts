@@ -73,6 +73,8 @@ export type StockAdjustmentInput = {
   batchNumber?: string;
   unitCost?: number;
   serialNumbers?: string[];
+  notes?: string;
+  approvalToken?: string;
 };
 export type StockAdjustmentResult = {
   variantId: number;

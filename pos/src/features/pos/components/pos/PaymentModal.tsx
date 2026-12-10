@@ -963,7 +963,7 @@ function Due({
           <span className="text-sm text-destructive">
             {t("payment:dueOverLimit", {
               defaultValue:
-                "This due exceeds the customer's credit limit and will be rejected.",
+                "This due exceeds the customer's credit limit.",
             })}
           </span>
         )}

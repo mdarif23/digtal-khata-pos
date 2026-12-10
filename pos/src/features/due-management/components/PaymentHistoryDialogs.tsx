@@ -156,10 +156,10 @@ export function PurchasePaymentHistoryDialog({
                   <TableRow key={payment.id}>
                     <TableCell>{formatDate(payment.paymentDate)}</TableCell>
                     <TableCell className="capitalize">
-                      {payment.method.replace("_", " ")}
+                      {payment.isAdvanceAllocation ? (payment.amount < 0 ? "Advance reversed" : "Advance applied") : payment.method.replace("_", " ")}
                     </TableCell>
                     <TableCell className="max-w-40 truncate text-xs">
-                      {payment.notes ?? "—"}
+                      {payment.externalReference ?? payment.notes ?? "—"}
                     </TableCell>
                     <TableCell className="text-right font-medium tabular-nums">
                       {formatCurrency(payment.amount)}

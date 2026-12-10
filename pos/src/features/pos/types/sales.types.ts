@@ -33,6 +33,7 @@ export interface SalesStoreType {
   trackingType?: "none" | "batch" | "serial" | null;
 }
 export interface SaleRefundRequest {
+  idempotencyKey?: string;
   reason:
     | "customer_request"
     | "wrong_item"
@@ -46,10 +47,17 @@ export interface SaleRefundRequest {
    *  whole-sale behavior). Serial-tracked lines can't be partially returned
    *  without a serial selection, so the UI keeps those lines whole. */
   quantities?: { saleItemId: number; quantity: number }[];
-  refundMethod?: "cash" | "store_credit" | "original_payment";
+  refundMethod?: "cash" | "store_credit" | "original_payment" | "original_tenders";
   /** E3-009: manager approval token (sale.refund policy) — minted by the
    *  approval dialog after the first 403, same flow as void. */
   approvalToken?: string;
+}
+export interface SaleRefundResult {
+  refundId: number;
+  refundTotal: number;
+  receivableReduction: number;
+  payoutAmount: number;
+  providerPayout: { paid: boolean; reason?: string; status: string } | null;
 }
 export type CreateSaleResponse = {
   success: boolean;
@@ -76,8 +84,8 @@ export interface SalesStore {
   returnSingleItems: (
     item: SalesStoreType,
     options: SaleRefundRequest,
-  ) => Promise<void>;
-  returnProducts: (id: number, options: SaleRefundRequest) => Promise<void>;
+  ) => Promise<SaleRefundResult>;
+  returnProducts: (id: number, options: SaleRefundRequest) => Promise<SaleRefundResult>;
 }
 export interface AllSoldProduct {
   id: number;

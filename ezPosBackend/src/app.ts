@@ -4,6 +4,7 @@ import express, {
   type Response,
 } from "express";
 import cors from "cors";
+import { runAuditRequest } from "./services/audit.js";
 import { fileURLToPath } from "node:url";
 import productRouter from "./modules/products/products.routes.js";
 import salesRouter from "./modules/sales/sales.routes.js";
@@ -67,6 +68,7 @@ import ordersAdminRouter from "./modules/commerce/ordersAdmin.routes.js";
 import storefrontsRouter from "./modules/storefronts/storefronts.routes.js";
 import internalRouter from "./modules/internal/internal.routes.js";
 import financeRouter from "./modules/finance/finance.routes.js";
+import financialLossRouter from "./modules/finance/financialLoss.routes.js";
 import managerApprovalRouter from "./modules/managerApproval/managerApproval.routes.js";
 import auditLogRouter from "./modules/auditLog/auditLog.routes.js";
 import dataImportRouter from "./modules/dataImport/contactImport.routes.js";
@@ -131,6 +133,13 @@ export function buildApp() {
   );
   // Gateway IPNs (SSLCommerz) post form-urlencoded payloads.
   app.use(express.urlencoded({ extended: false }));
+
+  app.use((req, _res, next) => runAuditRequest(
+    () => req.membership && req.user
+      ? { businessId: req.membership.businessId, membershipId: req.membership.membershipId, userId: req.user.id, roleName: req.membership.roleName }
+      : null,
+    next,
+  ));
 
   // Baseline security headers (kept dependency-free; a CSP belongs to the
   // frontends, which serve the HTML).
@@ -232,6 +241,7 @@ export function buildApp() {
   app.use("/", storefrontsRouter);
   app.use("/", internalRouter);
   app.use("/", financeRouter);
+  app.use("/", financialLossRouter);
   app.use("/", managerApprovalRouter);
   app.use("/", auditLogRouter);
   app.use("/", dataImportRouter);

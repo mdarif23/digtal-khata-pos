@@ -160,6 +160,9 @@ export const createSalePayloadSchema = z.object({
   // pricing.below_minimum_override (Phase 6).
   belowMinimumReason: z.string().trim().max(300).optional(),
   pricingApprovalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
+  discountApprovalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
+  creditApprovalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
+  discountApprovalReason: z.string().trim().min(1).max(300).optional(),
   reviewedTotal: z.number().min(0).multipleOf(0.01).optional(),
 
   // ✅ Add the items array here!

@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 
 // The free-trial plan row is NOT part of migrations — the integration suites
 // seed it themselves (tenancy.integration.test.ts) and so must E2E: without
@@ -7,7 +7,10 @@ const DB_URL =
   process.env.E2E_DATABASE_URL ??
   "postgresql://postgres@localhost:5433/ezpos_test";
 
-const SQL = `INSERT INTO subscription_plans (name, slug, interval, price, currency, is_active)
+const SQL = `DO $$ BEGIN
+  IF current_database() <> 'ezpos_test' THEN RAISE EXCEPTION 'Playwright requires ezpos_test'; END IF;
+  END $$;
+  INSERT INTO subscription_plans (name, slug, interval, price, currency, is_active)
   VALUES ('Free trial', 'free-trial', 'monthly', 0, 'BDT', true)
   ON CONFLICT (slug) DO UPDATE
   SET limits = NULL,
@@ -22,7 +25,7 @@ const SQL = `INSERT INTO subscription_plans (name, slug, interval, price, curren
 function psqlBin(): string {
   if (process.platform !== "win32") return "psql";
   try {
-    execSync("psql --version", { stdio: "ignore" });
+    execFileSync("psql", ["--version"], { stdio: "ignore" });
     return "psql";
   } catch {
     return "C:\\Program Files\\PostgreSQL\\18\\bin\\psql.exe";
@@ -30,7 +33,7 @@ function psqlBin(): string {
 }
 
 export default function globalSetup(): void {
-  execSync(`"${psqlBin()}" "${DB_URL}" -v ON_ERROR_STOP=1`, {
+  execFileSync(psqlBin(), [DB_URL, "-v", "ON_ERROR_STOP=1"], {
     input: SQL,
     stdio: ["pipe", "ignore", "pipe"],
   });

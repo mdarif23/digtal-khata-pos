@@ -22,10 +22,12 @@ type Tx = DbTransaction | typeof db;
 
 export type InventoryNotificationAccess = {
   locations: number[]; cost: boolean; transfer: boolean; purchase: boolean; reports?: boolean; pricing?: boolean;
+  lossPrevention?: { ruleKeys: string[]; locations: number[] | null };
 };
 
 export type NotificationKind =
   | "inventory_health"
+  | "loss_prevention_alert"
   | "forecast_stockout"
   | "forecast_replenishment"
   | "forecast_supplier_delay"
@@ -39,6 +41,7 @@ export type NotificationKind =
   | "warranty_claim"
   | "supplier_warranty_claim"
   | "register_discrepancy"
+  | "stock_transfer_discrepancy"
   | "integration_failure"
   | "price_increase"
   | "price_decrease"
@@ -196,6 +199,7 @@ export async function notifyRegisterDiscrepancy(
     sessionId: number;
     registerName: string;
     difference: number;
+    countKey?: string;
   },
 ): Promise<void> {
   await notifyInTx(tx, {
@@ -203,9 +207,9 @@ export async function notifyRegisterDiscrepancy(
     kind: "register_discrepancy",
     severity: "warning",
     title: `Cash discrepancy on ${input.registerName}`,
-    body: `Counted vs expected differs by ৳${input.difference.toFixed(2)}.`,
+    body: `Cash ${input.difference < 0 ? "shortage" : "overage"} of ৳${Math.abs(input.difference).toFixed(2)}.`,
     payload: { sessionId: input.sessionId },
-    dedupeKey: `register:${input.sessionId}`,
+    dedupeKey: input.countKey ? `register:${input.sessionId}:${input.countKey}` : `register:${input.sessionId}`,
   });
 }
 
@@ -249,7 +253,14 @@ function visibleNotifications(businessId: number, userId: number, inventory?: In
         AND p.id::text = ${notifications.payload}->>'purchaseId' AND p.location_id::text IN (${locations})
     ))
   )` : sql`false`;
+  const access = inventory?.lossPrevention;
+  const detectionCondition = access?.ruleKeys.length ? sql`(
+    ${notifications.payload}->>'ruleKey' IN (${sql.join(access.ruleKeys.map((key) => sql`${key}`), sql`, `)})
+    AND ${access.locations === null ? sql`true` : access.locations.length ? sql`${notifications.payload}->>'locationId' IN (
+      ${sql.join(access.locations.map((id) => sql`${String(id)}`), sql`, `)})` : sql`false`}
+  )` : sql`false`;
   return and(
+    sql`(${notifications.kind} <> 'loss_prevention_alert' OR ${detectionCondition})`,
     sql`(${notifications.kind} <> 'inventory_health' OR ${inventoryCondition})`,
     sql`(${notifications.kind} NOT IN ('price_increase', 'price_decrease') OR ${priceCondition})`,
     sql`(${notifications.kind} NOT IN ('pricing_approval_requested', 'pricing_schedule_activated',
@@ -384,10 +395,12 @@ export async function markAllRead(
 export async function getPrefs(businessId: number, userId: number) {
   const kinds: NotificationKind[] = [
     "low_stock",
+    "loss_prevention_alert",
     "out_of_stock",
     "inventory_health",
     "expiring_inventory",
     "register_discrepancy",
+    "stock_transfer_discrepancy",
     "integration_failure",
     "price_increase",
     "price_decrease",

@@ -14,6 +14,7 @@ import { paymentAccounts } from "../db/schema/paymentAccounts.js";
 import { registerSessions, registers } from "../db/schema/registers.js";
 import { salePayments } from "../db/schema/salePayments.js";
 import { sales } from "../db/schema/sales.js";
+import { receivableWriteOffs } from "../db/schema/financialLoss.js";
 import { sslcommerzPayouts, sslcommerzSettlementLines } from "../db/schema/sslcommerzPayouts.js";
 
 import type { Tx } from "./audit.js";
@@ -81,6 +82,9 @@ export const FINANCE_SOURCE_TYPES = [
   "gift_card_reload",
   "purchase_receive",
   "purchase_payment",
+  "supplier_advance",
+  "supplier_advance_allocation",
+  "receivable_write_off",
   "purchase_return",
   "purchase_cancellation",
   "landed_cost",
@@ -682,7 +686,11 @@ export function reverseSaleDeliveryFeeJournalInTx(tx: Tx, params: JournalReversa
   return reverseJournalInTx(tx, params, "delivery_fee");
 }
 
-async function reverseJournalInTx(tx: Tx, params: JournalReversalInput, workflow: "standard" | "steadfast" | "delivery_fee" | "steadfast_cod_refund"): Promise<{
+export function reverseFinancialLossJournalInTx(tx: Tx, params: JournalReversalInput) {
+  return reverseJournalInTx(tx, params, "financial_loss");
+}
+
+async function reverseJournalInTx(tx: Tx, params: JournalReversalInput, workflow: "standard" | "steadfast" | "delivery_fee" | "steadfast_cod_refund" | "financial_loss"): Promise<{
   entry: PostedEntry;
   lines: PostedLine[];
   reversedEntry: PostedEntry;
@@ -726,6 +734,11 @@ async function reverseJournalInTx(tx: Tx, params: JournalReversalInput, workflow
   if ((workflow === "delivery_fee") !== (original.sourceType === "sale_delivery_fee_adjustment")) {
     throw new ConflictError("A delivery fee adjustment can only be reversed when voiding its sale.");
   }
+  const financialLossReversal = workflow === "financial_loss";
+  const financialLossJournal = original.sourceType === "supplier_advance" || original.sourceType === "supplier_advance_allocation" || original.sourceType === "receivable_write_off";
+  if (financialLossReversal !== financialLossJournal || original.sourceType === "financial_loss_reversal") {
+    throw new ConflictError("Reverse this entry through the corresponding supplier advance or receivable workflow.");
+  }
   if (original.sourceType === "sale_due_collection" && original.sourceId !== null) {
     await lockPayoutReconciliation(tx, businessId);
     const [payment] = await tx.select({ linked: salePayments.steadfastReconciledLineId }).from(salePayments)
@@ -733,6 +746,12 @@ async function reverseJournalInTx(tx: Tx, params: JournalReversalInput, workflow
     if (payment?.linked != null) throw new ConflictError("This payment was reclassified by a posted Steadfast remittance.");
   }
   if (original.sourceType === "sale" && original.sourceId !== null) {
+    await tx.select({ id: sales.id }).from(sales).where(and(eq(sales.businessId, businessId), eq(sales.id, original.sourceId),
+      inArray(sales.channel, ["pos", "offline"]))).for("update");
+    const [writeOff] = await tx.select({ id: receivableWriteOffs.id }).from(receivableWriteOffs)
+      .where(and(eq(receivableWriteOffs.businessId, businessId), eq(receivableWriteOffs.saleId, original.sourceId),
+        sql`${receivableWriteOffs.reversalJournalId} is null`)).limit(1);
+    if (writeOff) throw new ConflictError("Reverse the receivable write-off before reversing the original sale journal.");
     await lockPayoutReconciliation(tx, businessId);
     await tx.select({ id: journalEntries.id }).from(journalEntries)
       .where(eq(journalEntries.id, original.id)).for("update");
@@ -806,7 +825,7 @@ async function reverseJournalInTx(tx: Tx, params: JournalReversalInput, workflow
       entryNo: formatJournalEntryNumber(year, docNumber),
       entryDate,
       memo: `Reversal of ${original.entryNo}: ${params.reason.trim()}`,
-      sourceType: coordinated ? "steadfast_remittance_reversal" : codRefundReversal ? "steadfast_cod_refund_reversal" : "reversal",
+      sourceType: coordinated ? "steadfast_remittance_reversal" : codRefundReversal ? "steadfast_cod_refund_reversal" : financialLossReversal ? "financial_loss_reversal" : "reversal",
       cashFlowCategory: original.cashFlowCategory,
       status: "posted",
       reversalOfEntryId: original.id,

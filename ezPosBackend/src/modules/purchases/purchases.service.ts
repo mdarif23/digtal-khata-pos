@@ -1,4 +1,5 @@
 import { assertPurchaseLocationUnchanged } from "./purchaseLocationAccess.js";
+import { recordAuditInTx } from "../../services/audit.js";
 import { recordPurchaseOverstock } from "../inventoryHealth/inventoryHealth.monitor.js";
 import { db } from "../../db/schema/index.js";
 import { captureSupplierWarrantyOnReceive } from "../warranty/supplierWarranty.service.js";
@@ -21,6 +22,7 @@ import {
   postPurchasePaymentLedgerEntry,
   postPurchaseReceiveLedgerEntry,
 } from "./purchases.ledger.js";
+import { assertNewSupplierReference, assertReviewedInvoiceCoverage, financialLossPolicy, requireFinancialApproval } from "../finance/financialLossPolicy.js";
 import { products } from "../../db/schema/products.js";
 import {
   BadRequestError,
@@ -92,8 +94,17 @@ export async function createPurchase(
   businessId: number,
   data: CreatePurchaseInput,
   planningLocationId?: number,
+  actorUserId: number | null = null,
 ) {
-  const purchase = await db.transaction(async (tx) => createPurchaseInTx(tx, businessId, data));
+  const purchase = await db.transaction(async (tx) => {
+    const created = await createPurchaseInTx(tx, businessId, data);
+    await recordAuditInTx(tx, {
+      businessId, actorUserId, locationId: planningLocationId ?? null,
+      action: "purchase.created", entityType: "purchase", entityId: created.id,
+      metadata: { itemCount: data.items.length },
+    });
+    return created;
+  });
   if (planningLocationId !== undefined) {
     await recordPurchaseOverstock(businessId, planningLocationId, purchase.id, data.items)
       .catch(() => console.error("Inventory Health could not check the saved purchase order.", { purchaseId: purchase.id }));
@@ -689,7 +700,7 @@ export async function createReceivePurchase(
   actorUserId?: number,
   canOverReceive = false,
 ) {
-  const { purchaseId, items, paymentAmount, paymentMethod, paymentNotes } =
+  const { purchaseId, items, paymentAmount, paymentMethod, paymentNotes, externalReference } =
     data;
 
   // Over-receiving tolerance (migration 0052). Defaults to 0% — every
@@ -1037,6 +1048,23 @@ export async function createReceivePurchase(
       updatedDueAmount,
     );
 
+    let paymentApprovalId: number | null = null;
+    if (newPaymentAmount > 0) {
+      const policy = await financialLossPolicy(businessId, tx);
+      if (purchase.supplierId === null && (externalReference || policy?.requireSupplierReference || policy?.requireReviewedInvoice || policy?.supplierPaymentApprovalAmount !== undefined)) {
+        throw new ConflictError("Assign a supplier before recording a controlled supplier payment.");
+      }
+      if (policy?.requireSupplierReference && paymentMethod !== "cash" && !externalReference) throw new BadRequestError("Enter the supplier payment reference.");
+      await assertNewSupplierReference(tx, businessId, paymentMethod, externalReference ?? null);
+      if (policy?.requireReviewedInvoice) await assertReviewedInvoiceCoverage(tx, businessId, purchaseId, updatedPaidAmount);
+      if (newPaymentAmount >= (policy?.supplierPaymentApprovalAmount ?? Infinity)) {
+        const approval = await requireFinancialApproval(tx, { businessId, actorId: actorUserId ?? null, locationId },
+          "purchase.disbursement", { purchaseId, items, paymentMethod, paymentNotes, externalReference,
+            amount: newPaymentAmount, paidBefore: purchase.paidAmount }, data.approvalToken);
+        paymentApprovalId = approval.id;
+      }
+    }
+
     // =========================================================
     // 13. UPDATE PURCHASE
     // =========================================================
@@ -1077,6 +1105,7 @@ export async function createReceivePurchase(
         paymentMethod,
         newPaymentAmount,
         paymentNotes,
+        externalReference,
       );
     }
 
@@ -1153,6 +1182,18 @@ export async function createReceivePurchase(
     // =========================================================
     // 15. RETURN
     // =========================================================
+
+    await recordAuditInTx(tx, {
+      businessId, actorUserId: actorUserId ?? null, locationId,
+      action: "purchase.received", entityType: "purchase", entityId: purchaseId,
+      approvalId: paymentApprovalId,
+      metadata: {
+        receivingLineCount: receivingRecordInputs.length,
+        receivedAmount,
+        paymentAmount: newPaymentAmount,
+        status: newStatus,
+      },
+    });
 
     // Unified mutation envelope ({success, message, data}) — the same shape
     // the purchase-return endpoint uses.

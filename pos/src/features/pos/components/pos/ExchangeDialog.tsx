@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getErrorMessage } from "@/utils/getErrorMessage";
+import { isAxiosError } from "axios";
 import { useWatch, type UseFormReturn } from "react-hook-form";
 import {
   Dialog,
@@ -11,7 +12,9 @@ import {
 import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
 import { toast } from "@/components/ui/toast.js";
-import { createExchangeApi } from "../../sales.api.js";
+import { createExchangeApi, type ExchangePayload } from "../../sales.api.js";
+import { ManagerApprovalDialog } from "@/features/cashRegisters/components/ManagerApprovalDialog";
+import { createRequestUuid } from "@/lib/createRequestUuid";
 import { quoteSaleApi } from "../../quote.api.js";
 import { refreshStockAfterTransaction } from "../../stores/useSalesStore.js";
 import { saleKeys } from "../../hooks/useSales.js";
@@ -23,7 +26,7 @@ const EMPTY_PRODUCT_LIST: ProductType[] = [];
 import type {
   AllSoldProduct,
   SalesStoreType,
-} from "../types/sales.types.js";
+} from "../../types/sales.types.js";
 import { buildVariantName } from "@/lib/variantDisplay";
 import type { LookupMatch } from "@/features/barcodes/barcode.api.js";
 import { useBarcodeScanner } from "@/features/barcodes/scanning/useBarcodeScanner.js";
@@ -70,7 +73,16 @@ export function ExchangeDialog({
   const [notes, setNotes] = useState("");
   const [disposition, setDisposition] = useState<"restock" | "inspection" | "damaged">("restock");
   const [busy, setBusy] = useState(false);
+  const requestKey = useRef<string | null>(null);
+  const [approvalDraft, setApprovalDraft] = useState<ExchangePayload | null>(null);
+  const [approvalToken, setApprovalToken] = useState<string | null>(null);
+  const [discountReviewKey, setDiscountReviewKey] = useState<string | null>(null);
+  const [discountApproval, setDiscountApproval] = useState<{
+    discountApprovalToken: string;
+    discountApprovalReason: string;
+  } | null>(null);
   const [replacementTotal, setReplacementTotal] = useState<number | null>(null);
+  const [settlementCorrection, setSettlementCorrection] = useState<{ selection: string; difference: number } | null>(null);
   // Settlement inputs (E1-001): the backend requires unequal exchanges to
   // fully settle — collect the difference (cash/QR/card, no due) or choose
   // how the surplus goes back. Even exchanges (|diff| ≤ 0.01) skip this.
@@ -82,18 +94,18 @@ export function ExchangeDialog({
   const returnableItems = useMemo(
     () =>
       sale.items.filter(
-        (item) => item.returnedQuantity < item.soldQuantity,
+        (item) => item.returnedQuantity === 0,
       ),
     [sale],
   );
 
   const selectedReturnValue = useMemo(() => {
-    // ESTIMATE: line total of the selected returnable items. The backend
-    // computes the authoritative effective value (incl. discount/VAT share).
-    return returnableItems
-      .filter((item) => selectedReturnIds.includes(item.saleItemsId))
-      .reduce((sum, item) => sum + Number(item.lineTotal), 0);
-  }, [returnableItems, selectedReturnIds]);
+    const lineTotal = sale.items.reduce((sum, item) => sum + Number(item.lineTotal), 0);
+    const selected = returnableItems.filter((item) => selectedReturnIds.includes(item.saleItemsId));
+    if (selected.length === sale.items.length) return sale.totalAmount;
+    if (lineTotal <= 0) return 0;
+    return selected.reduce((sum, item) => sum + Number((sale.totalAmount * Number(item.lineTotal) / lineTotal).toFixed(2)), 0);
+  }, [sale.items, sale.totalAmount, returnableItems, selectedReturnIds]);
 
   // Live quote of the replacement cart (server-authoritative totals).
   useEffect(() => {
@@ -149,11 +161,13 @@ export function ExchangeDialog({
       .slice(0, 6);
   }, [products, search]);
 
-  const estimatedDifference =
-    replacementTotal === null ? null : replacementTotal - selectedReturnValue;
+  const selection = JSON.stringify([selectedReturnIds, replacements]);
+  const estimatedDifference = settlementCorrection?.selection === selection
+    ? settlementCorrection.difference
+    : replacementTotal === null ? null : Number((replacementTotal - selectedReturnValue).toFixed(2));
 
-  const collectDue = estimatedDifference !== null && estimatedDifference > 0.01;
-  const refundDue = estimatedDifference !== null && estimatedDifference < -0.01;
+  const collectDue = estimatedDifference !== null && estimatedDifference > 0;
+  const refundDue = estimatedDifference !== null && estimatedDifference < 0;
   // Confirm stays locked until the collected amount matches the quoted
   // difference (the backend requires the exact sum; a stale estimate that
   // diverges surfaces as a 400 with the amount to collect).
@@ -161,13 +175,13 @@ export function ExchangeDialog({
     estimatedDifference === null
       ? false
       : collectDue
-        ? Math.abs((Number(payAmount) || 0) - estimatedDifference) <= 0.01
+        ? Number((Number(payAmount) || 0).toFixed(2)) === estimatedDifference
         : true;
 
   // Keep the collected amount in lockstep with the quoted difference; a
   // manual edit survives until the replacement cart changes again.
   useEffect(() => {
-    if (estimatedDifference !== null && estimatedDifference > 0.01) {
+    if (estimatedDifference !== null && estimatedDifference > 0) {
       setPayAmount(Number(estimatedDifference.toFixed(2)));
     }
   }, [estimatedDifference]);
@@ -252,8 +266,7 @@ export function ExchangeDialog({
   async function submit() {
     if (selectedReturnIds.length === 0 || replacements.length === 0) return;
     setBusy(true);
-    try {
-      const result = await createExchangeApi(sale.id, {
+    const request: ExchangePayload = {
         returns: selectedReturnIds.map((saleItemId) => ({ saleItemId })),
         replacements: replacements.map((r) => ({
           variantId: r.variantId,
@@ -273,15 +286,24 @@ export function ExchangeDialog({
           : {}),
         ...(refundDue ? { refundMethod } : {}),
         reason,
-        notes: notes.trim() || undefined,
+        ...(notes.trim() && { notes: notes.trim() }),
         disposition,
         // Idempotent replay (E1-019): a network retry can never record the
         // exchange twice.
-        idempotencyKey: crypto.randomUUID(),
+        idempotencyKey: requestKey.current ??= createRequestUuid(),
+    };
+    try {
+      const result = await createExchangeApi(sale.id, {
+        ...request,
+        ...discountApproval,
+        ...(approvalToken && { approvalToken }),
       });
+      const providerReview = result.providerPayout?.paid === false;
       toast.add({
-        type: "success",
-        description: `Exchange recorded: ${result.sale.invoiceNumber} (difference ${tk(result.difference)})`,
+        type: providerReview ? "error" : "success",
+        description: providerReview
+          ? result.providerPayout?.reason ?? "Exchange recorded. Check the provider refund."
+          : `Exchange recorded: ${result.sale.invoiceNumber} (difference ${tk(result.difference)})`,
         priority: "high",
       });
       // The exchange is COMMITTED at this point — refresh failures must never
@@ -298,11 +320,28 @@ export function ExchangeDialog({
       setReplacements([]);
       setSearch("");
       setNotes("");
+      setDiscountApproval(null);
     } catch (err) {
+      const message = getErrorMessage(err);
+      const settlement = isAxiosError<{ code?: string; difference?: number; details?: { reviewKey?: string } }>(err)
+        ? err.response?.data : undefined;
+      if (settlement?.code === "DISCOUNT_APPROVAL_REQUIRED" && settlement.details?.reviewKey) {
+        setDiscountApproval(null);
+        setDiscountReviewKey(settlement.details.reviewKey);
+        return;
+      }
+      if (settlement?.code === "EXCHANGE_SETTLEMENT_CHANGED" && typeof settlement.difference === "number") {
+        setSettlementCorrection({ selection, difference: settlement.difference });
+        setApprovalToken(null);
+      }
+      if (/manager approval is required|approval was minted for different operation details/i.test(message)) {
+        setApprovalToken(null);
+        setApprovalDraft(request);
+        return;
+      }
       toast.add({
         type: "error",
-        description:
-          getErrorMessage(err),
+        description: message,
         priority: "high",
       });
     } finally {
@@ -311,6 +350,7 @@ export function ExchangeDialog({
   }
 
   return (
+    <>
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
@@ -379,23 +419,25 @@ export function ExchangeDialog({
               <div className="mt-1 max-h-32 space-y-1 overflow-y-auto rounded-md border p-2">
                 {searchResults.flatMap((product) =>
                   (product.variants ?? []).map((variant) => {
+                    const variantId = variant.id;
+                    if (variantId === undefined) return null;
                     const variantLabel = buildVariantName(
                       product.name,
                       variant.options,
                     );
                     return (
                       <button
-                        key={variant.id}
+                        key={variantId}
                         type="button"
                         className="flex w-full items-center justify-between rounded px-2 py-1 text-left text-sm hover:bg-muted"
                         onClick={() => {
                           setReplacements((current) => {
                             const existing = current.find(
-                              (r) => r.variantId === variant.id,
+                              (r) => r.variantId === variantId,
                             );
                             if (existing) {
                               return current.map((r) =>
-                                r.variantId === variant.id
+                                r.variantId === variantId
                                   ? { ...r, quantity: r.quantity + 1 }
                                   : r,
                               );
@@ -403,7 +445,7 @@ export function ExchangeDialog({
                             return [
                               ...current,
                               {
-                                variantId: variant.id,
+                                variantId,
                                 name: variantLabel,
                                 quantity: 1,
                                 unitPrice: Number(variant.sellingPrice),
@@ -630,5 +672,31 @@ export function ExchangeDialog({
         </div>
       </DialogContent>
     </Dialog>
+    <ManagerApprovalDialog
+      open={approvalDraft !== null}
+      onOpenChange={(visible) => { if (!visible) setApprovalDraft(null); }}
+      opType="sale.refund"
+      opLabel="Approve this exchange"
+      entityType="sale"
+      entityId={sale.id}
+      {...(approvalDraft && { payload: { exchange: approvalDraft } })}
+      onApproved={(token) => {
+        setApprovalToken(token);
+        setApprovalDraft(null);
+      }}
+    />
+    {discountReviewKey && (
+      <ManagerApprovalDialog
+        open
+        onOpenChange={(visible) => { if (!visible) setDiscountReviewKey(null); }}
+        opType="pricing.discount_limit"
+        opLabel="Discount above the allowed limit"
+        reviewKey={discountReviewKey}
+        onApproved={(token, reason) => {
+          setDiscountApproval({ discountApprovalToken: token, discountApprovalReason: reason });
+        }}
+      />
+    )}
+    </>
   );
 }

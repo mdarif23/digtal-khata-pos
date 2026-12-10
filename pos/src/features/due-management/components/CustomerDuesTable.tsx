@@ -49,6 +49,7 @@ export type CustomerRowActions = {
   onOpenLedger: (row: CustomerDueRow) => void;
   onMessage: (row: CustomerDueRow) => void;
   onViewSale: (row: CustomerDueRow) => void;
+  onWriteOff?: (row: CustomerDueRow) => void;
 };
 
 function createColumns(
@@ -133,9 +134,14 @@ function createColumns(
         <DataTableColumnHeader column={column} title="Status" />
       ),
       cell: ({ row }) => (
-        <StatusBadge tone={statusTone(row.original.status)}>
-          {statusLabel(row.original.status)}
-        </StatusBadge>
+        <div>
+          <StatusBadge tone={statusTone(row.original.status)}>
+            {row.original.status === "paid" && (row.original.writeOffAmount ?? 0) > 0 ? "Settled with write-off" : statusLabel(row.original.status)}
+          </StatusBadge>
+          {(row.original.writeOffAmount ?? 0) > 0 && <p className="text-xs text-muted-foreground">
+            Written off {formatCurrency(row.original.writeOffAmount ?? 0)}
+          </p>}
+        </div>
       ),
     },
     {
@@ -178,6 +184,10 @@ function RowActions({
             <History />
             Payment history
           </DropdownMenuItem>
+          {actions.onWriteOff && row.customerId !== null && <DropdownMenuItem onClick={() => actions.onWriteOff?.(row)}>
+            <BookOpen />
+            Receivable write-offs
+          </DropdownMenuItem>}
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={() => actions.onOpenLedger(row)} disabled={row.customerId === null}>
             <BookOpen />

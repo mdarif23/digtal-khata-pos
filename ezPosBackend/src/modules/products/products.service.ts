@@ -8,6 +8,15 @@ import {
   sql,
 } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
+import { createHmac } from "node:crypto";
+import { env } from "../../config/env.js";
+import { canonicalJsonStringify } from "../../utils/canonicalJson.js";
+import { consumeApprovalInTx, isApprovalRequired } from "../../services/managerApproval.js";
+import { roundMoney } from "../../utils/roundMoney.js";
+import { getBusinessTimezone } from "../../services/ledger.js";
+import { businessLocalDate } from "../../utils/money.js";
+import { inventoryLossThreshold, readInventoryLossPolicy } from "../inventory/inventoryLossPolicy.js";
+import { recordAuditInTx } from "../../services/audit.js";
 import { products } from "../../db/schema/products.js";
 import type { ProductsTypes } from "../../types/product-types.js";
 import { productVariants } from "../../db/schema/productVariants.js";
@@ -24,6 +33,7 @@ import { units } from "../../db/schema/units.js";
 import {
   BadRequestError,
   ConflictError,
+  ForbiddenError,
   NotFoundError,
 } from "../../utils/handleError.js";
 import { buildVariantNameFromLabel } from "../../utils/variantDisplay.js";
@@ -37,6 +47,8 @@ type StockAdjustment = {
   batchNumber?: string | undefined;
   unitCost?: number | undefined;
   serialNumbers?: string[] | undefined;
+  notes?: string | undefined;
+  approvalToken?: string | undefined;
 };
 
 export async function adjustVariantStock(
@@ -44,12 +56,14 @@ export async function adjustVariantStock(
   locationId: number,
   variantId: number,
   adjustment: StockAdjustment,
+  actorUserId: number | null = null,
 ) {
   return db.transaction(async (tx) => {
     const [variant] = await tx
       .select({
         id: productVariants.id,
         productName: products.name,
+        categoryId: products.categoryId,
         trackingType: products.trackingType,
         variantOptions: sql<string | null>`(
           SELECT string_agg(vo.value, ', ' ORDER BY vv.option_id)
@@ -113,6 +127,9 @@ export async function adjustVariantStock(
         "Found stock can only be used when increasing stock.",
       );
     }
+    if (adjustment.newQuantity < (stock.reservedQuantity ?? 0)) {
+      throw new ConflictError("The adjustment would remove reserved stock.");
+    }
 
     const trackingType = variant.trackingType ?? "none";
     const serialList = adjustment.serialNumbers ?? [];
@@ -149,6 +166,8 @@ export async function adjustVariantStock(
     // B's valuation while its stock row stayed untouched and later ops at B
     // hit "Not enough batch stock". Every other consumer (sale, transfer,
     // count) already filters by location.
+    const expiredBefore = adjustment.reason === "expired"
+      ? businessLocalDate(new Date(), await getBusinessTimezone(tx, businessId)) : null;
     const batches = await tx
       .select({
       id: inventoryBatches.id,
@@ -160,6 +179,7 @@ export async function adjustVariantStock(
       purchasePrice: inventoryBatches.purchasePrice,
       quantityReceived: inventoryBatches.quantityReceived,
       quantityRemaining: inventoryBatches.quantityRemaining,
+        landedCostPerUnit: inventoryBatches.landedCostPerUnit,
       manufacturedDate: inventoryBatches.manufacturedDate,
       expiryDate: inventoryBatches.expiryDate,
     })
@@ -170,11 +190,15 @@ export async function adjustVariantStock(
           eq(inventoryBatches.businessId, businessId),
           eq(inventoryBatches.locationId, locationId),
           gt(inventoryBatches.quantityRemaining, 0),
+          change < 0 && adjustment.batchNumber ? eq(inventoryBatches.batchNumber, adjustment.batchNumber) : undefined,
+          expiredBefore ? sql`${inventoryBatches.expiryDate} < ${expiredBefore}::date` : undefined,
         ),
       )
       .orderBy(asc(inventoryBatches.id))
       .for("update");
 
+    const removedLots: { batchId: number; quantity: number; unitCost: number }[] = [];
+    let increaseCost = 0;
     if (change < 0 && trackingType === "serial") {
       const selectedSerials = await tx
         .select({
@@ -230,6 +254,7 @@ export async function adjustVariantStock(
             "Serial inventory does not match its batch stock. Reconcile the batch before adjusting.",
           );
         }
+        removedLots.push({ batchId, quantity, unitCost: batch.landedCostPerUnit });
         await tx
           .update(inventoryBatches)
           .set({ quantityRemaining: batch.quantityRemaining - quantity })
@@ -245,6 +270,7 @@ export async function adjustVariantStock(
       for (const batch of batches) {
         if (remaining === 0) break;
         const take = Math.min(batch.quantityRemaining, remaining);
+        removedLots.push({ batchId: batch.id, quantity: take, unitCost: batch.landedCostPerUnit });
         await tx
           .update(inventoryBatches)
           .set({ quantityRemaining: batch.quantityRemaining - take })
@@ -258,7 +284,8 @@ export async function adjustVariantStock(
       }
       if (remaining > 0) {
         throw new BadRequestError(
-          "Not enough batch stock is available to fulfill this adjustment.",
+          expiredBefore ? "Not enough expired stock is available in the selected batches."
+            : "Not enough batch stock is available to fulfill this adjustment.",
         );
       }
     } else {
@@ -293,11 +320,12 @@ export async function adjustVariantStock(
           quantityReceived: change,
           quantityRemaining: change,
         })
-        .returning({ id: inventoryBatches.id });
+        .returning({ id: inventoryBatches.id, unitCost: inventoryBatches.landedCostPerUnit });
 
       if (!createdBatch) {
         throw new Error("Could not create an inventory batch for the adjustment.");
       }
+      increaseCost = createdBatch.unitCost * change;
 
       if (trackingType === "serial") {
         const existingSerials = await tx
@@ -305,6 +333,7 @@ export async function adjustVariantStock(
             id: serialNumbers.id,
             variantId: serialNumbers.variantId,
             status: serialNumbers.status,
+            locationId: serialNumbers.locationId,
             serialNumber: serialNumbers.serialNumber,
           })
           .from(serialNumbers)
@@ -325,11 +354,12 @@ export async function adjustVariantStock(
           const restorableSerials = existingSerials.filter(
             (serial) =>
               serial.variantId === variantId &&
+              serial.locationId === locationId &&
               (serial.status === "lost" || serial.status === "damaged"),
           );
           if (restorableSerials.length !== existingSerials.length) {
             throw new ConflictError(
-              "Existing serial numbers must belong to this variant and be marked lost or damaged before they can be restored.",
+              "Existing serial numbers must belong to this variant at this location and be marked lost or damaged before restoration.",
             );
           }
           await tx
@@ -354,12 +384,31 @@ export async function adjustVariantStock(
             newSerials.map((serialNumber) => ({
               businessId,
               variantId,
+              locationId,
               batchId: createdBatch.id,
               serialNumber,
             })),
           );
         }
       }
+    }
+
+    const removedCost = removedLots.reduce((total, lot) => total + lot.unitCost * lot.quantity, 0);
+    const policy = await readInventoryLossPolicy(businessId, tx);
+    let approvalId: number | null = null;
+    if (Math.abs(change) >= inventoryLossThreshold(policy, locationId, variant.categoryId, "approvalQuantity") ||
+      Math.max(removedCost, increaseCost) >= inventoryLossThreshold(policy, locationId, variant.categoryId, "approvalCost") ||
+      await isApprovalRequired(businessId, "inventory.adjustment", tx)) {
+      const { approvalToken, ...details } = adjustment;
+      const reviewKey = createHmac("sha256", env.jwtSecret).update("inventory-adjustment:")
+        .update(canonicalJsonStringify({ businessId, locationId, variantId, previousQuantity, removedLots, increaseCost, ...details })).digest("hex");
+      if (!approvalToken) {
+        throw new ForbiddenError("Manager approval is required for this stock adjustment.", "STOCK_ADJUSTMENT_APPROVAL_REQUIRED", { reviewKey });
+      }
+      const approved = await consumeApprovalInTx(tx, businessId, {
+        token: approvalToken, opType: "inventory.adjustment", actorUserId, locationId, payload: { reviewKey, locationId },
+      });
+      approvalId = approved.id;
     }
 
     const [updatedStock] = await tx
@@ -377,13 +426,31 @@ export async function adjustVariantStock(
       throw new Error("Failed to update variant inventory.");
     }
 
-    await tx.insert(inventoryMovements).values({
+    const [movement] = await tx.insert(inventoryMovements).values({
       businessId,
       variantId,
       locationId: stock.locationId,
       movementType: "adjustment",
       quantity: change,
       referenceType: `stock_adjustment:${adjustment.reason}`,
+    }).returning({ id: inventoryMovements.id });
+    if (!movement) throw new Error("Stock adjustment movement insert returned no row.");
+    await recordAuditInTx(tx, {
+      businessId,
+      actorUserId,
+      locationId,
+      action: "stock.adjusted",
+      approvalId,
+      entityType: "product_variant",
+      entityId: variantId,
+      beforeState: { quantity: previousQuantity },
+      afterState: { quantity: updatedStock.quantity },
+      metadata: {
+        movementId: movement.id, quantityChange: change, reason: adjustment.reason, notes: adjustment.notes ?? null,
+        ...(removedLots.length > 0 && {
+          removedLots, removedCost: roundMoney(removedCost),
+        }),
+      },
     });
 
     return {

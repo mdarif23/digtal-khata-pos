@@ -1,4 +1,5 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
+import { isAxiosError } from "axios";
 import {
   CalendarDays,
   Package,
@@ -63,6 +64,7 @@ import { LocationRequiredNotice } from "@/components/common/LocationRequiredNoti
 import { SummaryCard } from "@/components/common/SummaryCard";
 
 import { formatCurrency } from "@/lib/format";
+import { createRequestUuid } from "@/lib/createRequestUuid";
 import {
   DATE_RANGES,
   formatDate,
@@ -113,9 +115,10 @@ export function Sales() {
     SaleRefundRequest["disposition"] | null
   >(null);
   const [refundNotes, setRefundNotes] = useState("");
+  const refundRequestKey = useRef<string | null>(null);
   const [refundMethod, setRefundMethod] = useState<
-    "cash" | "store_credit" | "original_payment"
-  >("cash");
+    NonNullable<SaleRefundRequest["refundMethod"]>
+  >("original_tenders");
   // Per-line return quantities (saleItemId → units coming back). Prefilled
   // with each line's full remaining quantity; the cashier lowers a value to
   // return only part of a line ("customer bought 3, returns 1").
@@ -126,7 +129,7 @@ export function Sales() {
   const [activeReceipt, setActiveReceipt] = useState<SaleReceiptData | null>(null);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [isFetchingReceipt, setIsFetchingReceipt] = useState(false);
-  const [exchangeTarget, setExchangeTarget] = useState<SalesStoreType | null>(null);
+  const [exchangeTarget, setExchangeTarget] = useState<AllSoldProduct | null>(null);
   const [paymentTarget, setPaymentTarget] = useState<SalesStoreType | null>(null);
   // P3 Phase 3 (E1-003): void flow — reason mandatory; approval_required
   // .sale_cancel surfaces a one-time manager PIN dialog and retries.
@@ -138,6 +141,7 @@ export function Sales() {
   // E3-009: refund approvals mint a sale.refund token (the void dialog
   // mints sale.cancel — separate op types, separate dialog instance).
   const [isRefundApprovalOpen, setIsRefundApprovalOpen] = useState(false);
+  const [refundReviewKey, setRefundReviewKey] = useState<string | null>(null);
 
   const handlePrintReceipt = async (saleId: number) => {
     try {
@@ -186,9 +190,12 @@ export function Sales() {
   );
 
   const openSaleRefund = (sale: AllSoldProduct) => {
+    refundRequestKey.current = null;
+    setApprovalToken(null);
     setActionError(null);
     setRefundReason(null);
     setRefundDisposition(null);
+    setRefundMethod("original_tenders");
     setRefundNotes("");
     setRefundQuantities(
       Object.fromEntries(
@@ -238,9 +245,12 @@ export function Sales() {
   };
 
   const openItemRefund = (item: SalesStoreType) => {
+    refundRequestKey.current = null;
+    setApprovalToken(null);
     setActionError(null);
     setRefundReason(null);
     setRefundDisposition(null);
+    setRefundMethod("original_tenders");
     setRefundNotes("");
     if (remainingOf(item) > 0) {
       setRefundQuantities({ [item.saleItemsId]: remainingOf(item) });
@@ -278,6 +288,7 @@ export function Sales() {
     setBusySaleId(saleId);
     try {
       const options: SaleRefundRequest = {
+        idempotencyKey: refundRequestKey.current ??= createRequestUuid(),
         reason,
         disposition,
         ...(refundNotes.trim() ? { notes: refundNotes.trim() } : {}),
@@ -285,16 +296,17 @@ export function Sales() {
         // E3-009: consumed by the sale.refund approval policy on retry.
         ...(approvalToken ? { approvalToken } : {}),
       };
+      let result;
       if (isWholeSaleReturn) {
         // Nothing customized — one legacy whole-line request (the backend
         // defaults absent quantities to each line's full remaining).
         if (refundTarget.type === "sale") {
-          await returnProducts(refundTarget.sale.id, options);
+          result = await returnProducts(refundTarget.sale.id, options);
           setSelectedSaleId((current) =>
             current === refundTarget.sale.id ? null : current,
           );
         } else {
-          await returnSingleItems(refundTarget.item, options);
+          result = await returnSingleItems(refundTarget.item, options);
           const remainingItems = selectedSale?.items.filter(
             (item) => item.saleItemsId !== refundTarget.item.saleItemsId,
           );
@@ -307,7 +319,7 @@ export function Sales() {
         // every refundable line (0 = leave the line). The old loop fired
         // one request per line: a failure mid-way left lines 1..k-1
         // refunded with no rollback and a half-restocked sale.
-        await returnProducts(refundTarget.sale.id, {
+        result = await returnProducts(refundTarget.sale.id, {
           ...options,
           quantities: targetLines.map((item) => {
             const picked = chosen.find(
@@ -332,12 +344,21 @@ export function Sales() {
         );
       } else {
         // Single-line partial — one request is already atomic.
-        await returnSingleItems(refundTarget.item, {
+        result = await returnSingleItems(refundTarget.item, {
           ...options,
           quantities: [
             { saleItemId: refundTarget.item.saleItemsId, quantity: chosen[0]!.quantity },
           ],
         });
+      }
+      if (result.providerPayout?.paid === false) {
+        toast.add({
+          title: "Return recorded. Provider refund needs review.",
+          description: result.providerPayout.reason ?? "Check the provider's records before sending another payout.",
+          type: "error",
+        });
+      } else if (result.receivableReduction > 0) {
+        toast.add({ title: "Return recorded", description: `Outstanding balance reduced by ${formatCurrency(result.receivableReduction)}.`, type: "success" });
       }
       setRefundTarget(null);
       setApprovalToken(null);
@@ -347,6 +368,10 @@ export function Sales() {
       // approval dialog instead of dying as a toast; resubmission carries
       // the token inside `options`.
       if (/manager approval is required/i.test(message)) {
+        const response = isAxiosError<{ details?: { refundReviewKey?: string } }>(refundError)
+          ? refundError.response?.data : undefined;
+        setRefundReviewKey(response?.details?.refundReviewKey ?? null);
+        setApprovalToken(null);
         setIsRefundApprovalOpen(true);
         setActionError(null);
       } else {
@@ -629,10 +654,10 @@ export function Sales() {
                     variant="outline"
                     disabled={
                       busySaleId !== null ||
-                      selectedSale.items.every(
-                        (item) => item.returnedQuantity >= item.soldQuantity,
-                      )
+                      selectedSale.paymentStatus !== "paid" ||
+                      selectedSale.items.every((item) => item.returnedQuantity > 0)
                     }
+                    title={selectedSale.paymentStatus !== "paid" ? "Settle the outstanding balance before exchanging items." : undefined}
                     onClick={() => {
                       setExchangeTarget(selectedSale);
                       setSelectedSaleId(null);
@@ -731,6 +756,8 @@ export function Sales() {
         onOpenChange={setIsApprovalOpen}
         opType="sale.cancel"
         opLabel="Void a sale"
+        entityType="sale"
+        {...(voidTarget && { entityId: voidTarget.id })}
         reason={voidReason}
         onApproved={(token) => {
           setApprovalToken(token);
@@ -745,7 +772,12 @@ export function Sales() {
         onOpenChange={setIsRefundApprovalOpen}
         opType="sale.refund"
         opLabel="Refund a sale"
-        reason={refundReason ?? undefined}
+        entityType="sale"
+        {...(refundTarget && {
+          entityId: refundTarget.type === "sale" ? refundTarget.sale.id : refundTarget.item.saleId,
+        })}
+        {...(refundReason ? { reason: refundReason } : {})}
+        {...(refundReviewKey && { payload: { refundReviewKey } })}
         onApproved={(token) => {
           setApprovalToken(token);
           setIsRefundApprovalOpen(false);
@@ -903,7 +935,8 @@ export function Sales() {
                     if (
                       value === "cash" ||
                       value === "store_credit" ||
-                      value === "original_payment"
+                      value === "original_payment" ||
+                      value === "original_tenders"
                     ) {
                       setRefundMethod(value);
                     }
@@ -913,6 +946,9 @@ export function Sales() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="original_tenders">
+                      Original tenders (including split payments)
+                    </SelectItem>
                     <SelectItem value="cash">Cash (counter payout)</SelectItem>
                     <SelectItem value="store_credit">
                       Store credit (customer account)

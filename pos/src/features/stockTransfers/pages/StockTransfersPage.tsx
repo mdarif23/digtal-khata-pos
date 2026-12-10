@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
+import { createRequestUuid } from "@/lib/createRequestUuid";
 import { toast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -121,6 +122,8 @@ export function StockTransfersPage() {
 
   // Phase 4 (Feature 17): per-item shortfall reasons + explicit close-short.
   const [shortfallReasons, setShortfallReasons] = useState<Record<number, string>>({});
+  const [dispositions, setDispositions] = useState<Record<number, { damaged?: string; returned?: string; serials?: string }>>({});
+  const receiptRequest = useRef<{ signature: string; id: string } | null>(null);
   const [showShortfallReasons, setShowShortfallReasons] = useState(false);
   const [acting, setActing] = useState(false);
 
@@ -304,6 +307,8 @@ export function StockTransfersPage() {
         initial[item.id] = String(outstanding);
       }
       setReceiveQuantities(initial);
+      setShortfallReasons({});
+      setDispositions({});
     } catch {
       toast.add({ title: "Unable to load the transfer", type: "error" });
     } finally {
@@ -321,6 +326,7 @@ export function StockTransfersPage() {
       toast.add({ title: successTitle, type: "success" });
       setDetail(updated);
       void load();
+      return updated;
     } catch (error) {
       // WP-005: a plan-gated mutation renders the upgrade card instead of a
       // toast the user cannot act on.
@@ -337,7 +343,7 @@ export function StockTransfersPage() {
 
   async function handleReceive(forceComplete = false) {
     if (!detail) return;
-    const payload: { itemId: number; quantity: number }[] = [];
+    const payload: NonNullable<Parameters<typeof receiveTransferApi>[1]> = [];
     const reasons: Record<string, string> = {};
     let hasShortfall = false;
     for (const item of detail.items) {
@@ -345,14 +351,20 @@ export function StockTransfersPage() {
       if (outstanding <= 0) continue;
       const raw = receiveQuantities[item.id] ?? "0";
       const quantity = Number(raw);
-      if (!Number.isInteger(quantity) || quantity < 0) {
+      const damaged = forceComplete ? Number(dispositions[item.id]?.damaged ?? 0) : 0;
+      const returned = forceComplete ? Number(dispositions[item.id]?.returned ?? 0) : 0;
+      if ([quantity, damaged, returned].some((value) => !Number.isInteger(value) || value < 0) ||
+          quantity + damaged + returned > outstanding) {
         toast.add({
-          title: "Received quantities must be whole numbers ≥ 0.",
+          title: "Enter whole quantities up to the outstanding units on each line.",
           type: "error",
         });
         return;
       }
-      if (quantity > 0) payload.push({ itemId: item.id, quantity });
+      const dispositionSerials = dispositions[item.id]?.serials?.split(/[\n,]+/).map((serial) => serial.trim()).filter(Boolean);
+      if (quantity > 0 || forceComplete) payload.push({ itemId: item.id, quantity, expectedReceived: item.quantityReceived,
+        ...(damaged && { damaged }), ...(returned && { returned }),
+        ...(forceComplete && dispositionSerials?.length && { dispositionSerials }) });
       // Phase 4 (Feature 17): shortfall reason captured per item — recorded
       // as an explicit discrepancy when the transfer closes short.
       const shortfall = outstanding - quantity;
@@ -362,26 +374,29 @@ export function StockTransfersPage() {
         if (reason) reasons[String(item.id)] = reason;
       }
     }
-    if (hasShortfall && !forceComplete) {
-      toast.add({
-        title:
-          "Received less than shipped — fill shortfall reasons and confirm “Close with shortfalls” to finish with discrepancies.",
-        type: "error",
-        priority: "high",
-      });
-      return;
-    }
-    await act(
+    const signature = JSON.stringify({ transferId: detail.id, payload, reasons, forceComplete });
+    if (receiptRequest.current?.signature !== signature) receiptRequest.current = { signature, id: createRequestUuid() };
+    const requestId = receiptRequest.current.id;
+    const completed = await act(
       () =>
         receiveTransferApi(detail.id, payload, {
           ...(hasShortfall ? { reasons } : {}),
           forceComplete,
+          requestId,
         }),
       hasShortfall
-        ? "Transfer received with recorded discrepancies"
+        ? (forceComplete ? "Transfer closed with recorded discrepancies" : "Partial receipt recorded")
         : "Transfer received",
     );
-    setShowShortfallReasons(false);
+    if (completed) {
+      receiptRequest.current = null;
+      setReceiveQuantities(Object.fromEntries(completed.items.map((item) => [
+        item.id, String(item.quantityShipped - item.quantityReceived),
+      ])));
+      setShowShortfallReasons(false);
+      setShortfallReasons({});
+      setDispositions({});
+    }
   }
 
   const activeLocations = useMemo(
@@ -749,7 +764,7 @@ export function StockTransfersPage() {
                         </Label>
                         <Input
                           className="h-8"
-                          placeholder="Reason (optional)"
+                          placeholder="Reason for the difference"
                           value={shortfallReasons[item.id] ?? ""}
                           onChange={(e) =>
                             setShortfallReasons((previous) => ({
@@ -758,6 +773,26 @@ export function StockTransfersPage() {
                             }))
                           }
                         />
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="text-xs">Damaged units
+                            <Input type="number" min={0} value={dispositions[item.id]?.damaged ?? ""}
+                              onChange={(event) => setDispositions((previous) => ({
+                                ...previous, [item.id]: { ...previous[item.id], damaged: event.target.value },
+                              }))} />
+                          </label>
+                          <label className="text-xs">Units confirmed back at source
+                            <Input type="number" min={0} value={dispositions[item.id]?.returned ?? ""}
+                              onChange={(event) => setDispositions((previous) => ({
+                                ...previous, [item.id]: { ...previous[item.id], returned: event.target.value },
+                              }))} />
+                          </label>
+                        </div>
+                        {!!item.serialNumbers?.length && <label className="text-xs">Unreceived serials (returned first, then damaged, then missing)
+                          <Input value={dispositions[item.id]?.serials ?? ""} placeholder="Comma-separated serials"
+                            onChange={(event) => setDispositions((previous) => ({
+                              ...previous, [item.id]: { ...previous[item.id], serials: event.target.value },
+                            }))} />
+                        </label>}
                       </div>
                     ))}
                   <Button
@@ -770,6 +805,17 @@ export function StockTransfersPage() {
                   </Button>
                 </div>
               ) : null}
+              {!!detail.receipts?.length && <details className="rounded-md border p-3 text-sm">
+                <summary>Receipt history</summary>
+                {detail.receipts.map((receipt) => <div key={receipt.id} className="my-2 border-t pt-2">
+                  <p className="font-medium">Receipt #{receipt.id}</p>
+                  {receipt.lines.map((line) => <p key={line.itemId}>
+                    {detail.items.find((item) => item.id === line.itemId)?.variantName ?? `Item ${line.itemId}`} ·
+                    { ` ${line.received} received · ${line.damaged} damaged · ${line.missing} missing · ${line.returned} returned` }
+                    {line.reason && ` · ${line.reason}`}
+                  </p>)}
+                </div>)}
+              </details>}
               <DialogFooter className="gap-2">
                 {detail.status === "draft" ? (
                   <>

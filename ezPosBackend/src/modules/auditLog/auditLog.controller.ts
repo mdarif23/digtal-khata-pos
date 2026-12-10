@@ -1,19 +1,29 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { getBusinessId } from "../../middleware/business.js";
+import { getAssignedLocationScope } from "../../middleware/location.js";
 import { callerHasPermission } from "../../middleware/permissions.js";
-import { listAccessibleLocationIds } from "../locations/locations.service.js";
+import { stripCostData } from "../../rbac/sanitize.js";
+import { BadRequestError } from "../../utils/handleError.js";
+import { recordAuditInTx } from "../../services/audit.js";
+import { db } from "../../db/schema/index.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { safeCsvCell } from "../../utils/csv.js";
+import { describeRule, listRuleDefinitions, previewSettings } from "../lossPrevention/rules.js";
+import { previewDetectionRule } from "../lossPrevention/preview.service.js";
+import { employeeExceptionQuery, listEmployeeExceptions } from "../lossPrevention/employeeExceptions.service.js";
 import {
   exportAuditLog,
   listAuditLog,
+  salesExceptionTypes,
+  summarizeSalesExceptions,
   type AuditLogFilters,
 } from "./auditLog.service.js";
 
 const isoDate = /^\d{4}-\d{2}-\d{2}$/;
 
 const filterSchema = z.object({
+  auditEventId: z.coerce.number().int().min(1).max(2147483647).optional(),
   action: z.string().trim().max(80).optional(),
   actionPrefix: z.string().trim().max(80).optional(),
   entityType: z.string().trim().max(40).optional(),
@@ -29,13 +39,13 @@ async function filtersFromQuery(req: Request): Promise<AuditLogFilters> {
   if (!parsed.success) {
     const flat = parsed.error.flatten().fieldErrors;
     const first = Object.values(flat)[0]?.[0];
-    throw new Error(first ?? "Invalid audit filters.");
+    throw new BadRequestError(first ?? "Invalid audit filters.");
   }
   const v = parsed.data;
   return {
-    ...(!callerHasPermission(req, "*") && {
-      pricingLocationIds: await listAccessibleLocationIds(getBusinessId(req), req.user!.id, false),
-    }),
+    allowedLocationIds: await getAssignedLocationScope(req),
+    auditEventId: v.auditEventId,
+    includeDetectionHistory: callerHasPermission(req, "*"),
     action: v.action,
     actionPrefix: v.actionPrefix,
     entityType: v.entityType,
@@ -52,15 +62,68 @@ async function filtersFromQuery(req: Request): Promise<AuditLogFilters> {
 export async function getAuditLog(req: Request, res: Response) {
   try {
     const data = await listAuditLog(getBusinessId(req), await filtersFromQuery(req));
+    if (!callerHasPermission(req, "products.view_cost")) data.rows = data.rows.map(redactCosts);
     res.status(200).json({ success: true, data });
   } catch (err: unknown) {
     sendSafeError(res, err, "Unable to load the audit log.");
   }
 }
 
+function redactCosts<T extends { metadata: unknown; beforeState: unknown; afterState: unknown }>(row: T): T {
+  return { ...row, metadata: stripCostData(row.metadata), beforeState: stripCostData(row.beforeState), afterState: stripCostData(row.afterState) };
+}
+
+export async function getSalesExceptionSummary(req: Request, res: Response) {
+  try {
+    const filters = z.object({
+      event: z.enum(salesExceptionTypes),
+      days: z.coerce.number().int().min(1).max(90).default(7),
+      minimum: z.coerce.number().int().min(1).max(1000).default(3),
+    }).safeParse(req.query);
+    if (!filters.success) throw new BadRequestError("Invalid sales exception filters.");
+    const data = await summarizeSalesExceptions(getBusinessId(req), await getAssignedLocationScope(req), filters.data);
+    res.json({ data });
+  } catch (error) {
+    sendSafeError(res, error, "Unable to load sales exceptions.");
+  }
+}
+
+export function getDetectionRules(req: Request, res: Response) {
+  res.json({ data: listRuleDefinitions((permission) => callerHasPermission(req, permission)) });
+}
+
+export async function getEmployeeExceptions(req: Request, res: Response) {
+  try {
+    const filters = employeeExceptionQuery.safeParse(req.query);
+    if (!filters.success) throw new BadRequestError("Invalid employee exception filters.");
+    const data = await listEmployeeExceptions(getBusinessId(req), await getAssignedLocationScope(req), filters.data);
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.json({ data });
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to load employee exceptions.");
+  }
+}
+
+export async function previewDetection(req: Request, res: Response) {
+  try {
+    const parsed = previewSettings.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: "Invalid detection preview settings.", errors: parsed.error.flatten() });
+    if (!callerHasPermission(req, describeRule(parsed.data.ruleId).permission)) {
+      return res.status(403).json({ message: "You do not have permission to review this rule's evidence." });
+    }
+    const data = await previewDetectionRule(getBusinessId(req), await getAssignedLocationScope(req), parsed.data);
+    return res.json({ data });
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to preview the detection rule.");
+  }
+}
+
 export async function getAuditLogExport(req: Request, res: Response) {
   try {
-    const rows = await exportAuditLog(getBusinessId(req), await filtersFromQuery(req));
+    const businessId = getBusinessId(req);
+    const filters = await filtersFromQuery(req);
+    const records = await exportAuditLog(businessId, filters);
+    const rows = callerHasPermission(req, "products.view_cost") ? records : records.map(redactCosts);
     const header = [
       "id",
       "timestamp",
@@ -73,6 +136,9 @@ export async function getAuditLogExport(req: Request, res: Response) {
       "location_id",
       "location_name",
       "request_id",
+      "actor_membership_id",
+      "event_source",
+      "approval_id",
       "details",
       "before",
       "after",
@@ -92,6 +158,9 @@ export async function getAuditLogExport(req: Request, res: Response) {
           r.locationId ?? "",
           r.locationName ?? "",
           r.requestId ?? "",
+          r.actorMembershipId ?? "",
+          r.eventSource ?? "",
+          r.approvalId ?? "",
           JSON.stringify(r.metadata ?? {}),
           r.beforeState ? JSON.stringify(r.beforeState) : "",
           r.afterState ? JSON.stringify(r.afterState) : "",
@@ -100,6 +169,14 @@ export async function getAuditLogExport(req: Request, res: Response) {
           .join(","),
       ),
     ];
+    await recordAuditInTx(db, {
+      businessId,
+      actorUserId: req.user!.id,
+      actorRole: req.membership?.roleName ?? null,
+      action: "audit.export",
+      entityType: "audit_log",
+      metadata: { rowCount: rows.length },
+    });
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader(
       "Content-Disposition",

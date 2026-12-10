@@ -220,6 +220,7 @@ export function sslcommerzProviderFor(
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: form.toString(),
+          signal: AbortSignal.timeout(15_000),
         },
       );
       const body = (await response.json().catch(() => null)) as

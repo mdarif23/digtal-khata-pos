@@ -1,5 +1,7 @@
 import api from "../../api/axios.js";
 
+export const employeeExceptionPermissions = ["audit.view", "loss_prevention.review", "sales.view", "users.view"];
+
 export interface AuditLogRow {
   id: number;
   action: string;
@@ -18,6 +20,7 @@ export interface AuditLogRow {
 }
 
 export interface AuditLogFilters {
+  auditEventId?: number;
   action?: string;
   actionPrefix?: string;
   entityType?: string;
@@ -34,6 +37,7 @@ export async function getAuditLogApi(
   filters: AuditLogFilters,
 ): Promise<{ rows: AuditLogRow[]; total: number }> {
   const params: Record<string, string> = {};
+  if (filters.auditEventId !== undefined) params.auditEventId = String(filters.auditEventId);
   if (filters.action) params.action = filters.action;
   if (filters.actionPrefix) params.actionPrefix = filters.actionPrefix;
   if (filters.entityType) params.entityType = filters.entityType;
@@ -56,6 +60,7 @@ export async function getAuditLogApi(
 /** Downloads the guarded CSV export with the same filters. */
 export async function exportAuditLogApi(filters: AuditLogFilters): Promise<void> {
   const params: Record<string, string> = {};
+  if (filters.auditEventId !== undefined) params.auditEventId = String(filters.auditEventId);
   if (filters.action) params.action = filters.action;
   if (filters.actionPrefix) params.actionPrefix = filters.actionPrefix;
   if (filters.entityType) params.entityType = filters.entityType;

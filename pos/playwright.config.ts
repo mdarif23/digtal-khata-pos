@@ -1,5 +1,20 @@
 import { defineConfig } from "@playwright/test";
 
+const apiOrigin = process.env.E2E_API_ORIGIN ?? "http://localhost:3000";
+const websiteOrigin = process.env.E2E_WEBSITE_ORIGIN ?? "http://localhost:3001";
+const posOrigin = process.env.E2E_POS_ORIGIN ?? "http://localhost:5173";
+const apiPort = new URL(apiOrigin).port;
+const websitePort = new URL(websiteOrigin).port;
+const posPort = new URL(posOrigin).port;
+const testDatabaseUrl = process.env.E2E_DATABASE_URL ?? "postgresql://postgres@localhost:5433/ezpos_test";
+if (new URL(testDatabaseUrl).pathname !== "/ezpos_test") throw new Error("Playwright requires an ezpos_test database URL.");
+for (const origin of [apiOrigin, websiteOrigin, posOrigin]) {
+  const parsed = new URL(origin);
+  if (parsed.protocol !== "http:" || !["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname) || !parsed.port || parsed.origin !== origin) {
+    throw new Error("Playwright service origins must be explicit loopback HTTP origins with ports.");
+  }
+}
+
 /**
  * E2E for the POS SPA and the SaaS customer journeys. Playwright manages ALL
  * THREE dev servers:
@@ -11,9 +26,8 @@ import { defineConfig } from "@playwright/test";
  * Sessions are seeded by API (register → login → refresh cookie), because
  * the SPA keeps its access token in memory only.
  *
- * NOTE: reuseExistingServer means an already-running backend on :3000 would
- * be reused WITH ITS OWN DATABASE (the dev DB). For journeys that write, stop
- * the dev backend first so Playwright starts the isolated one.
+ * Existing servers are never reused. Set the three E2E origin variables to
+ * use isolated ports if a development server is already running.
  */
 export default defineConfig({
   testDir: "./e2e",
@@ -22,46 +36,45 @@ export default defineConfig({
   retries: 0,
   reporter: [["list"], ["html", { open: "never" }]],
   use: {
-    baseURL: "http://localhost:5173",
+    baseURL: posOrigin,
     trace: "retain-on-failure",
   },
   webServer: [
     {
-      command: "npm run dev -- --strictPort",
-      url: "http://localhost:5173",
+      command: `npm run dev -- --strictPort --port ${posPort}`,
+      url: posOrigin,
       cwd: ".",
       env: {
         ...process.env,
-        VITE_API_URL: "http://localhost:3000/api",
+        VITE_API_URL: `${apiOrigin}/api`,
       },
-      reuseExistingServer: true,
+      reuseExistingServer: false,
       timeout: 60_000,
     },
     {
       command: "npm run dev",
-      url: "http://localhost:3000/healthz",
+      url: `${apiOrigin}/healthz`,
       cwd: "../ezPosBackend",
       env: {
         ...process.env,
-        DATABASE_URL:
-          process.env.E2E_DATABASE_URL ??
-          "postgresql://postgres@localhost:5433/ezpos_test",
+        DATABASE_URL: testDatabaseUrl,
         AUTH_RATE_LIMIT_MAX: "10000",
-        CORS_ORIGINS: "http://localhost:5173,http://localhost:3001",
+        PORT: apiPort,
+        CORS_ORIGINS: `${posOrigin},${websiteOrigin}`,
       },
-      reuseExistingServer: true,
+      reuseExistingServer: false,
       timeout: 60_000,
     },
     {
-      command: "npm run dev",
-      url: "http://localhost:3001",
+      command: `node node_modules/next/dist/bin/next dev --port ${websitePort}`,
+      url: websiteOrigin,
       cwd: "../ezPosWebsite",
       env: {
         ...process.env,
-        NEXT_PUBLIC_API_BASE_URL: "http://localhost:3000",
-        API_BASE_URL: "http://localhost:3000",
+        NEXT_PUBLIC_API_BASE_URL: apiOrigin,
+        API_BASE_URL: apiOrigin,
       },
-      reuseExistingServer: true,
+      reuseExistingServer: false,
       timeout: 90_000,
     },
   ],

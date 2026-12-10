@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import * as receiptShareService from "../../services/receiptShare.js";
 import { getBusinessId } from "../../middleware/business.js";
+import { getAssignedLocationScope } from "../../middleware/location.js";
 import { sendSafeError } from "../../utils/safeError.js";
 
 const createLinkSchema = z.object({
@@ -38,6 +39,7 @@ export async function createLink(req: Request, res: Response) {
       saleId,
       req.user?.id ?? null,
       parsed.data.ttlHours ?? null,
+      await getAssignedLocationScope(req),
     );
     // The plaintext token is returned EXACTLY once — only its hash is stored.
     return res.status(201).json({ success: true, data: link });
@@ -64,6 +66,8 @@ export async function revokeLink(req: Request, res: Response) {
       getBusinessId(req),
       saleId,
       parsed.data.tokenId ?? null,
+      req.user!.id,
+      await getAssignedLocationScope(req),
     );
     return res.status(200).json({ success: true, data: result });
   } catch (err: unknown) {
@@ -80,6 +84,7 @@ export async function listLinks(req: Request, res: Response) {
     const links = await receiptShareService.listReceiptShareLinks(
       getBusinessId(req),
       saleId,
+      await getAssignedLocationScope(req),
     );
     return res.status(200).json({ success: true, data: links });
   } catch (err: unknown) {

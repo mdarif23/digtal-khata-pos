@@ -3,10 +3,11 @@ import { customers } from "../../db/schema/customers.js";
 import { db } from "../../db/schema/index.js";
 import { salePayments } from "../../db/schema/salePayments.js";
 import { sales } from "../../db/schema/sales.js";
-import { recordAudit } from "../../services/audit.js";
-import { NotFoundError } from "../../utils/handleError.js";
+import { recordAuditInTx } from "../../services/audit.js";
+import { ForbiddenError, NotFoundError } from "../../utils/handleError.js";
 import { roundMoney } from "../../utils/roundMoney.js";
 import type { DbTransaction } from "../purchases/purchase.types.js";
+import { activeWriteOffTotalSql } from "../finance/receivableWriteOffs.service.js";
 
 // Every function takes the caller's server-verified businessId (from
 // requireBusinessContext) and scopes all reads and writes to it.
@@ -23,12 +24,17 @@ export async function createCustomer(
   address: string,
   email: string | null = null,
   creditLimit: number | null = null,
+  actorUserId: number | null = null,
 ) {
-  const [customer] = await db
-    .insert(customers)
-    .values({ businessId, name, phone, address, email, creditLimit })
-    .returning();
-  return customer;
+  return db.transaction(async (tx) => {
+    const [customer] = await tx.insert(customers).values({ businessId, name, phone, address, email, creditLimit }).returning();
+    if (!customer) throw new Error("Customer insert returned no row.");
+    if (creditLimit !== null) await recordAuditInTx(tx, {
+      businessId, actorUserId, action: "customer.credit_limit_set", entityType: "customer", entityId: customer.id,
+      metadata: { creditLimit },
+    });
+    return customer;
+  });
 }
 
 /** E1-004: customer contact details were permanently uncorrectable.
@@ -48,37 +54,22 @@ export async function updateCustomer(
     creditLimit?: number | null | undefined;
   },
   actorUserId: number | null,
+  canManageCredit: boolean,
 ) {
-  const [updated] = await db
-    .update(customers)
-    .set({
-      name: data.name,
-      phone: data.phone,
-      email: data.email,
-      address: data.address,
-      creditLimit: data.creditLimit,
-    })
-    .where(
-      and(eq(customers.id, customerId), eq(customers.businessId, businessId)),
-    )
-    .returning();
-  if (!updated) {
-    throw new NotFoundError("Customer not found");
-  }
-  void recordAudit({
-    businessId,
-    actorUserId,
-    action: "customer.update",
-    entityType: "customer",
-    entityId: customerId,
-    metadata: {
-      name: updated.name,
-      phone: updated.phone,
-      creditLimit:
-        updated.creditLimit == null ? null : Number(updated.creditLimit),
-    },
+  return db.transaction(async (tx) => {
+    const scope = and(eq(customers.id, customerId), eq(customers.businessId, businessId));
+    const [previous] = await tx.select({ creditLimit: customers.creditLimit }).from(customers).where(scope).for("update");
+    if (!previous) throw new NotFoundError("Customer not found");
+    const creditChanged = data.creditLimit !== undefined && data.creditLimit !== previous.creditLimit;
+    if (creditChanged && !canManageCredit) throw new ForbiddenError("You do not have permission to change customer credit limits.");
+    const [updated] = await tx.update(customers).set({ ...data, updatedAt: new Date() }).where(scope).returning();
+    if (!updated) throw new NotFoundError("Customer not found");
+    await recordAuditInTx(tx, {
+      businessId, actorUserId, action: "customer.update", entityType: "customer", entityId: customerId,
+      metadata: creditChanged ? { previousCreditLimit: previous.creditLimit, creditLimit: updated.creditLimit } : {},
+    });
+    return updated;
   });
-  return updated;
 }
 
 /**
@@ -109,7 +100,8 @@ export async function getCustomerOutstandingInTx(
       outstanding: sql<number>`COALESCE(SUM(GREATEST(
         sales.final_total
         - COALESCE((SELECT SUM(sp.amount) FROM sale_payments sp WHERE sp.sale_id = sales.id AND sp.business_id = sales.business_id), 0)
-        - COALESCE((SELECT SUM(sr.refund_total) FROM sale_refunds sr WHERE sr.sale_id = sales.id AND sr.business_id = sales.business_id), 0),
+        - COALESCE((SELECT SUM(sr.refund_total) FROM sale_refunds sr WHERE sr.sale_id = sales.id AND sr.business_id = sales.business_id), 0)
+        - ${activeWriteOffTotalSql(sql`sales.id`, sql`sales.business_id`)},
         0
       )), 0)`.as("outstanding"),
     })

@@ -6,6 +6,7 @@ import {
   pgTable,
   serial,
   timestamp,
+  unique,
   varchar,
 } from "drizzle-orm/pg-core";
 import { businesses } from "./businesses.js";
@@ -36,6 +37,8 @@ export const auditLog = pgTable(
     actorUserId: integer("actor_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
+    /** Snapshot of the server-resolved membership, retained after membership removal. */
+    actorMembershipId: integer("actor_membership_id"),
     action: varchar({ length: 80 }).notNull(), // e.g. "sale.create", "sale.refund"
     entityType: varchar("entity_type", { length: 40 }).notNull(),
     entityId: integer("entity_id"),
@@ -48,6 +51,8 @@ export const auditLog = pgTable(
     afterState: jsonb("after_state").$type<Record<string, unknown>>(),
     /** Correlation id for tracing one request across multiple audit rows. */
     requestId: varchar("request_id", { length: 64 }),
+    eventSource: varchar("event_source", { length: 20 }),
+    approvalId: integer("approval_id"),
     metadata: jsonb()
       .$type<Record<string, unknown>>()
       .notNull()
@@ -57,6 +62,7 @@ export const auditLog = pgTable(
       .notNull(),
   },
   (table) => [
+    unique("audit_log_id_business_uq").on(table.id, table.businessId),
     index("audit_log_business_created_idx").on(
       table.businessId,
       table.createdAt,

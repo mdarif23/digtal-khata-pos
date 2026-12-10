@@ -524,7 +524,8 @@ export async function executeRestoreJob(jobId: number): Promise<void> {
       for (const tableName of group.tables) {
         if (isRemap && NEW_BUSINESS_SKIP_TABLES.has(tableName)) continue;
         const spec = TABLE_SPECS[tableName]!;
-        const rows = restoreParsed.rows?.[tableName] ?? [];
+        const packageRows = restoreParsed.rows?.[tableName] ?? [];
+        const rows = tableName === "audit_log" ? packageRows.filter((row) => row.entityType !== "loss_prevention_case") : packageRows;
         if (isRemap) {
           await insertRemapped(db, spec, rows, targetBusinessId, idMaps, warnings);
         } else {
@@ -738,6 +739,7 @@ async function upsertKeepIds(
       .onConflictDoUpdate({
         target: conflictCols as never,
         set: updateSet as never,
+        ...(spec.name === "audit_log" && { setWhere: businessScopeCondition(spec, businessId)! }),
       });
   }
 
@@ -747,12 +749,13 @@ async function upsertKeepIds(
   const keepIds = rows.map((r) => Number(r.id)).filter((n) => Number.isFinite(n));
   try {
     if (bizCol) {
+      const scope = businessScopeCondition(spec, businessId);
       if (keepIds.length > 0) {
         await dbh
           .delete(spec.table as never)
-          .where(and(eq(bizCol, businessId), notInArray(idCol, keepIds as never[])));
+          .where(and(scope, notInArray(idCol, keepIds as never[])));
       } else if (spec.name !== "_profile") {
-        await dbh.delete(spec.table as never).where(eq(bizCol, businessId));
+        await dbh.delete(spec.table as never).where(scope);
       }
     } else if (spec.name === "product_taxes" || spec.name === "variant_values") {
       // Composite-PK join tables: scope through the parent, diff by pair.

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import "@/i18n/index.js";
 import { RefreshCcw, Wallet } from "lucide-react";
@@ -29,6 +30,7 @@ import {
   getCurrentSessionApi,
   getDenominationsApi,
   getRegistersApi,
+  getSessionApi,
   MOVEMENT_LABELS,
   MOVEMENT_LABEL_KEYS,
   openRegisterApi,
@@ -40,11 +42,13 @@ import {
   type RegisterSummary,
 } from "../registers.api";
 import { ManagerApprovalDialog } from "./ManagerApprovalDialog";
+import { RegisterCountHistory } from "./RegisterCountHistory";
 import {
   DenominationSheet,
   sheetToPayload,
 } from "./DenominationSheet";
 import { formatCurrency } from "@/features/reports/utils/reportUtils";
+import { createRequestUuid } from "@/lib/createRequestUuid";
 
 function extractError(error: unknown, fallback: string): string {
   if (
@@ -84,6 +88,8 @@ export function RegisterDialog() {
   const [movementNote, setMovementNote] = useState("");
   const [dropReference, setDropReference] = useState("");
   const [countedCash, setCountedCash] = useState("");
+  const closeRequestId = useRef<{ sessionId: number; id: string } | null>(null);
+  const [closingNote, setClosingNote] = useState("");
   // G1-01: when the business requires manager approval for cash movements,
   // the backend 403s the movement — stash the submission and raise the
   // approval dialog; the approved token retries it.
@@ -99,6 +105,11 @@ export function RegisterDialog() {
   const [reconcileAmount, setReconcileAmount] = useState("");
   const [reconcileCounts, setReconcileCounts] = useState<Record<number, string>>({});
   const [reopenApprovalOpen, setReopenApprovalOpen] = useState(false);
+  const closeHistory = useQuery({
+    queryKey: ["register-close-counts", session?.id, session?.closedAt],
+    queryFn: () => getSessionApi(session!.id),
+    enabled: open && session?.status === "closed",
+  });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -191,7 +202,7 @@ export function RegisterDialog() {
         },
       );
       toast.add({
-        title: t("register:toasts.movementRecorded", {
+        title: updated.expectedCash === null ? "Cash movement recorded" : t("register:toasts.movementRecorded", {
           defaultValue: "{{label}} recorded — expected {{amount}}",
           label: t(MOVEMENT_LABEL_KEYS[pendingMovement.type], {
             defaultValue: MOVEMENT_LABELS[pendingMovement.type],
@@ -276,7 +287,9 @@ export function RegisterDialog() {
       );
       toast.add({
         title:
-          result.difference === 0
+          result.difference === null
+            ? "Count recorded. Variance will be shown after closing."
+            : result.difference === 0
             ? t("register:blindBalanced", { defaultValue: "Blind count balanced" })
             : t("register:blindVariance", {
                 defaultValue:
@@ -287,7 +300,7 @@ export function RegisterDialog() {
                 ),
                 amount: formatCurrency(Math.abs(result.difference)),
               }),
-        type: result.difference === 0 ? "success" : "error",
+        type: !result.difference ? "success" : "error",
       });
       setReconcileOpen(false);
       setReconcileAmount("");
@@ -308,7 +321,7 @@ export function RegisterDialog() {
   async function handleClose() {
     if (!session) return;
     const amount = Number(countedCash);
-    if (!Number.isFinite(amount) || amount < 0) {
+    if (!countedCash.trim() || !Number.isFinite(amount) || amount < 0) {
       toast.add({
         title: t("register:toasts.countedInvalid", {
           defaultValue: "Counted cash must be zero or more.",
@@ -319,11 +332,13 @@ export function RegisterDialog() {
     }
     setActing(true);
     try {
+      if (closeRequestId.current?.sessionId !== session.id) closeRequestId.current = { sessionId: session.id, id: createRequestUuid() };
       const closed = await closeRegisterApi(
         session.id,
         amount,
-        undefined,
+        closingNote.trim() || undefined,
         sheetToPayload(denominations, closeCounts),
+        closeRequestId.current.id,
       );
       const difference = closed.difference ?? 0;
       toast.add({
@@ -340,6 +355,8 @@ export function RegisterDialog() {
         type: difference === 0 ? "success" : "error",
       });
       setSession(closed);
+      closeRequestId.current = null;
+      setClosingNote("");
       setCloseCounts({});
       // Stay open on the closed summary so a manager can reopen under
       // approval without hunting for the session.
@@ -396,7 +413,7 @@ export function RegisterDialog() {
         {t("register:toolbar", { defaultValue: "Register" })}
         {session && session.status === "open" ? (
           <Badge variant="secondary" className="ml-1">
-            {formatCurrency(session.expectedCash)}
+            {session.blindCount ? "Blind close" : formatCurrency(session.expectedCash ?? 0)}
           </Badge>
         ) : null}
       </Button>
@@ -444,7 +461,7 @@ export function RegisterDialog() {
                   <div className="text-xs text-muted-foreground">
                     {t("register:expected", { defaultValue: "Expected" })}
                   </div>
-                  <div className="font-semibold">{formatCurrency(session.expectedCash)}</div>
+                  <div className="font-semibold">{session.blindCount ? "Hidden until close" : formatCurrency(session.expectedCash ?? 0)}</div>
                 </div>
                 <div>
                   <div className="text-xs text-muted-foreground">
@@ -552,9 +569,9 @@ export function RegisterDialog() {
                   </Button>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  {t("register:countDrawerHint", {
+                  {session.blindCount ? "Submit the physical count to reveal expected cash." : t("register:countDrawerHint", {
                     defaultValue: "Count the drawer and enter the amount. Expected cash: {{amount}}",
-                    amount: formatCurrency(session.expectedCash),
+                    amount: formatCurrency(session.expectedCash ?? 0),
                   })}
                 </p>
                 <div className="flex items-center gap-2">
@@ -578,6 +595,8 @@ export function RegisterDialog() {
                       : t("register:closeRegisterButton", { defaultValue: "Close register" })}
                   </Button>
                 </div>
+                <Input aria-label="Closing notes" placeholder="Closing notes (optional)" maxLength={500}
+                  value={closingNote} onChange={(event) => setClosingNote(event.target.value)} />
                 <DenominationSheet
                   denominations={denominations}
                   counts={closeCounts}
@@ -630,7 +649,7 @@ export function RegisterDialog() {
                   <div className="text-xs text-muted-foreground">
                     {t("register:expected", { defaultValue: "Expected" })}
                   </div>
-                  <div className="font-semibold">{formatCurrency(session.expectedCash)}</div>
+                  <div className="font-semibold">{formatCurrency(session.expectedCash ?? 0)}</div>
                 </div>
                 <div>
                   <div className="text-xs text-muted-foreground">
@@ -649,6 +668,8 @@ export function RegisterDialog() {
                   </div>
                 </div>
               </div>
+              <RegisterCountHistory counts={closeHistory.data?.counts ?? []} sessionId={session.id}
+                denominations={denominations} onUpdated={() => void closeHistory.refetch()} />
               <p className="text-xs text-muted-foreground">
                 {t("register:reopenHint", {
                   defaultValue:

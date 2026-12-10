@@ -1553,7 +1553,8 @@ export async function getRegisterCloseReport(
     INNER JOIN registers r ON r.id = rs.register_id
     INNER JOIN locations l ON l.id = r.location_id
     INNER JOIN users u ON u.id = rs.user_id
-    LEFT JOIN register_transactions rt ON rt.session_id = rs.id
+    LEFT JOIN register_transactions rt ON rt.session_id = rs.id AND rt.business_id = rs.business_id
+      AND (rs.reopened_at IS NULL OR rt.created_at > rs.reopened_at)
     LEFT JOIN LATERAL (
       -- Non-cash payments of the sales rung up by this session's cashier at
       -- this location during the shift. sale_payments has no session link, so
@@ -1565,7 +1566,7 @@ export async function getRegisterCloseReport(
       WHERE s.business_id = rs.business_id
         AND s.location_id = r.location_id
         AND s.cashier_user_id = rs.user_id
-        AND s.created_at >= rs.opened_at
+        AND s.created_at >= COALESCE(rs.reopened_at, rs.opened_at)
         AND s.created_at <= COALESCE(rs.closed_at, now())
     ) ncs ON TRUE
     LEFT JOIN LATERAL (
@@ -1573,13 +1574,16 @@ export async function getRegisterCloseReport(
       FROM sale_refunds sr
       WHERE sr.business_id = rs.business_id
         AND sr.location_id = r.location_id
-        AND sr.created_at >= rs.opened_at
+        AND sr.created_at >= COALESCE(rs.reopened_at, rs.opened_at)
         AND sr.created_at <= COALESCE(rs.closed_at, now())
     ) rf ON TRUE
     WHERE rs.business_id = ${businessId}
       AND (
         (rs.status = 'closed' AND rs.closed_at >= ${start}::timestamp AND rs.closed_at <= ${end}::timestamp)
-        OR (rs.status = 'open' AND rs.opened_at <= ${end}::timestamp)
+        OR (rs.status = 'open' AND rs.opened_at <= ${end}::timestamp AND NOT EXISTS (
+          SELECT 1 FROM pos_settings ps WHERE ps.business_id = rs.business_id
+            AND ps.register_reconciliation_policy->'blindClose' = 'true'::jsonb
+        ))
       )
       ${locationFilter("l", locationId)}
     GROUP BY rs.id, r.name, l.name, u.full_name, ncs."nonCashSales", rf.refunds

@@ -27,6 +27,7 @@ import {
   type PurchaseUnitOption,
 } from "../../hooks/usePurchaseUnits";
 import type { PurchaseDetailItem } from "../../purchase.types";
+import { SupplierInvoicesPanel } from "./SupplierInvoicesPanel";
 
 /**
  * The order line's entered-unit label, e.g. "5 Box @ ৳1,200/Box" with the
@@ -219,6 +220,7 @@ export function PurchaseDetailsDrawer({
               supplierResponseAt={purchase.supplierResponseAt}
               hasSupplier={purchase.supplierId !== null}
             />
+            {purchase.supplierId !== null && <SupplierInvoicesPanel purchaseId={purchase.id} items={items} />}
             {/* ---- Authoritative cost summary (same block as creation) ---- */}
             <section>
               <h3 className="mb-2 text-sm font-semibold">Cost summary</h3>

@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import * as salesService from "./sales.service.js";
 import { getBusinessId } from "../../middleware/business.js";
-import { getLocationId } from "../../middleware/location.js";
+import { getAssignedLocationScope, getLocationId } from "../../middleware/location.js";
 import { getTerminalId } from "../../middleware/terminalContext.js";
 import { callerHasPermission } from "../../middleware/permissions.js";
 import { resolveOptionalLocationParam } from "../../middleware/location.js";
@@ -60,7 +60,7 @@ export async function getSaleReceipt(req: Request, res: Response) {
     if (!Number.isInteger(id) || id <= 0) {
       return res.status(400).json({ message: "Invalid sale ID" });
     }
-    const receipt = await salesService.getSaleReceipt(getBusinessId(req), id);
+    const receipt = await salesService.getSaleReceipt(getBusinessId(req), id, await getAssignedLocationScope(req));
     return res.status(200).json(receipt);
   } catch (err: unknown) {
     return sendSafeError(res, err, "Unable to load the receipt.");
@@ -135,6 +135,8 @@ export async function createSingleRefund(req: Request, res: Response) {
         id,
         result.data,
         req.user?.id ?? null,
+        await getAssignedLocationScope(req),
+        getTerminalId(req),
       );
     void _internal;
     res.status(200).json(refundResult);
@@ -160,6 +162,9 @@ export async function createMultipleRefunds(req: Request, res: Response) {
       id,
       result.data,
       req.user?.id ?? null,
+      undefined,
+      await getAssignedLocationScope(req),
+      getTerminalId(req),
     );
     res.status(200).json(refundResult);
   } catch (err) {

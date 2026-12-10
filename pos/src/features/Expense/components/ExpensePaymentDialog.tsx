@@ -1,4 +1,6 @@
 import { useEffect, useState, type ReactElement } from "react";
+import { useFinancialApproval } from "@/features/finance/components/useFinancialApproval";
+import { createRequestUuid } from "@/lib/createRequestUuid";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -132,7 +134,9 @@ export function ExpensePaymentDialog({
     if (!nextOpen) form.reset();
   }
 
-  async function onSubmit(data: PaymentFormOutput) {
+  const { requestApproval, approvalDialog } = useFinancialApproval();
+
+  async function onSubmit(data: PaymentFormOutput, approvalToken?: string, requestId = createRequestUuid()) {
     if (data.amount > dueAmount + 0.005) {
       form.setError("amount", {
         message: `The payment cannot exceed the remaining balance of ${formatCurrency(dueAmount)}`,
@@ -146,7 +150,8 @@ export function ExpensePaymentDialog({
       referenceNo: data.referenceNo,
       note: data.note,
       registerSessionId,
-      clientUuid: crypto.randomUUID(),
+      clientUuid: requestId,
+      ...(approvalToken && { approvalToken }),
     };
     try {
       await createEntityPromiseToast({
@@ -158,9 +163,8 @@ export function ExpensePaymentDialog({
       });
       handleOpenChange(false);
       form.reset();
-    } catch {
-      // The promise toast displays the API error (e.g. server-side
-      // overpayment rejection) and keeps the form available for correction.
+    } catch (error) {
+      requestApproval(error, "expense payment", (token) => { void onSubmit(data, token, requestId); });
     }
   }
 
@@ -168,11 +172,12 @@ export function ExpensePaymentDialog({
 
   return (
     <Dialog open={isOpen} onOpenChange={handleOpenChange}>
+      {approvalDialog}
       {trigger ? (
         <DialogTrigger render={trigger} />
       ) : null}
       <DialogContent className="sm:max-w-md">
-        <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5">
+        <form onSubmit={form.handleSubmit((values) => onSubmit(values))} className="space-y-5">
           <DialogHeader>
             <DialogTitle>Record payment</DialogTitle>
             <DialogDescription>

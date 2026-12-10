@@ -8,6 +8,15 @@ import {
   varchar,
 } from "drizzle-orm/pg-core";
 import { businesses } from "./businesses.js";
+import type { RefundPolicy } from "./salesControlPolicy.js";
+import type { InventoryLossPolicy } from "./inventoryLossPolicy.js";
+import type { FinancialLossPolicy } from "./financialLossPolicy.js";
+
+export type RegisterReconciliationPolicy = {
+  blindClose: boolean;
+  shortageThreshold: number;
+  overageThreshold: number;
+};
 
 /**
  * Which sensitive operations demand a manager approval token (Phase 1).
@@ -19,6 +28,7 @@ export type ApprovalRequiredConfig = {
   sale_refund?: boolean;
   sale_cancel?: boolean;
   cash_movement?: boolean;
+  inventory_adjustment?: boolean;
   below_minimum_price?: boolean;
   /**
    * P3 Phase 2: NOT the expired-batch gate — the approval for selling an
@@ -72,6 +82,10 @@ export const posSettings = pgTable("pos_settings", {
     .$type<ApprovalRequiredConfig>()
     .default({})
     .notNull(),
+  refundPolicy: jsonb("refund_policy").$type<RefundPolicy>(),
+  registerReconciliationPolicy: jsonb("register_reconciliation_policy").$type<RegisterReconciliationPolicy>(),
+  inventoryLossPolicy: jsonb("inventory_loss_policy").$type<InventoryLossPolicy>(),
+  financialLossPolicy: jsonb("financial_loss_policy").$type<FinancialLossPolicy>(),
   /**
    * Phase 4 (Feature 10-B): embedded price/weight barcode parse config —
    * { prefixes, pluLength, valueLength, decimals, mode, hasCheckDigit }.

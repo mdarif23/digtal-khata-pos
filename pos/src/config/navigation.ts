@@ -347,6 +347,7 @@ export const navigation: NavItem[] = [
         modes: PHYSICAL_MODES,
       },
       { title: "Audit Log", url: "/audit-logs", permission: "audit.view" },
+      { title: "Loss Prevention", url: "/loss-prevention/alerts", permission: "audit.view" },
     ],
   },
   {

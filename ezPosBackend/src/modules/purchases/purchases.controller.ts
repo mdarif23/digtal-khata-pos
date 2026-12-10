@@ -58,6 +58,7 @@ export async function createPurchase(req: Request, res: Response) {
       getBusinessId(req),
       result.data,
       getLocationId(req),
+      req.user!.id,
     );
     return res.status(201).json({
       success: true,

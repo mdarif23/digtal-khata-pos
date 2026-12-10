@@ -30,7 +30,7 @@ interface NotificationRow {
   body: string | null;
   createdAt: string;
   readAt: string | null;
-  payload?: { payoutId?: number; lineId?: number; saleId?: number; locationId?: number; scheduleId?: number } | null;
+  payload?: { payoutId?: number; lineId?: number; saleId?: number; locationId?: number; scheduleId?: number; alertId?: number } | null;
 }
 
 const pricingAlertLabels = {
@@ -39,6 +39,7 @@ const pricingAlertLabels = {
   pricing_schedule_ended: "Schedule endings",
   pricing_schedule_failed: "Schedule failures",
 };
+const notificationPreferenceLabels: Record<string, string> = { ...pricingAlertLabels, loss_prevention_alert: "Loss prevention alerts" };
 
 export function NotificationBell({ revision = 0 }: { revision?: number }) {
   const businessId = useSessionStore((state) => state.businessId);
@@ -109,17 +110,21 @@ function NotificationBellPanel({ revision }: { revision: number }) {
     await Promise.all([loadUnread(), loadList()]);
   }
 
-  async function loadPricingPreferences() {
+  const canViewPricing = hasPermission("pricing.history.view") || hasPermission("pricing.product.manage");
+  const canViewDetection = hasPermission("audit.view");
+
+  async function loadNotificationPreferences() {
     setPreferenceError("");
     try {
       const res = await axios.get<{ data: { kind: string; muted: boolean }[] }>("/notifications/prefs");
-      setPreferences(res.data.data.filter(({ kind }) => Object.hasOwn(pricingAlertLabels, kind)));
+      setPreferences(res.data.data.filter(({ kind }) => kind === "loss_prevention_alert" ? canViewDetection
+        : canViewPricing && Object.hasOwn(pricingAlertLabels, kind)));
     } catch {
       setPreferenceError("Could not load notification preferences.");
     }
   }
 
-  async function setPricingPreference(kind: string, muted: boolean) {
+  async function setNotificationPreference(kind: string, muted: boolean) {
     setSavingPreference(true);
     setPreferenceError("");
     try {
@@ -166,16 +171,16 @@ function NotificationBellPanel({ revision }: { revision: number }) {
               Mark all read
             </Button>
           </div>
-          {(hasPermission("pricing.history.view") || hasPermission("pricing.product.manage")) && <details className="text-sm"
-            onToggle={(event) => { if (event.currentTarget.open) void loadPricingPreferences(); }}>
-            <summary className="cursor-pointer text-muted-foreground">Pricing notification preferences</summary>
+          {(canViewPricing || canViewDetection) && <details className="text-sm"
+            onToggle={(event) => { if (event.currentTarget.open) void loadNotificationPreferences(); }}>
+            <summary className="cursor-pointer text-muted-foreground">Notification preferences</summary>
             <div className="mt-2 space-y-2">
               {preferenceError && <p role="alert" className="text-destructive">{preferenceError}</p>}
               {!preferences && !preferenceError && <p role="status">Loading preferences…</p>}
               {preferences?.map(({ kind, muted }) => <label key={kind} className="flex gap-2">
                 <input type="checkbox" checked={!muted} disabled={savingPreference}
-                  onChange={(event) => void setPricingPreference(kind, !event.target.checked)} />
-                {pricingAlertLabels[kind as keyof typeof pricingAlertLabels]}
+                  onChange={(event) => void setNotificationPreference(kind, !event.target.checked)} />
+                {notificationPreferenceLabels[kind]}
               </label>)}
             </div>
           </details>}
@@ -197,7 +202,9 @@ function NotificationBellPanel({ revision }: { revision: number }) {
                   ? `/inventory-intelligence?monitor=1&locationId=${row.payload.locationId}` : null;
                 const pricingLink = hasPermission("pricing.history.view") && row.kind.startsWith("pricing_")
                   ? row.payload?.scheduleId ? "/pricing/schedules" : "/pricing/proposals" : null;
-                const link = pricingLink ?? forecastLink ?? healthLink ?? refundLink ?? (payload ? mySteadfastCodRefundQueuePath : null);
+                const detectionLink = row.kind === "loss_prevention_alert" && row.payload?.alertId && canViewDetection
+                  ? `/loss-prevention/alerts?alertId=${row.payload.alertId}` : null;
+                const link = detectionLink ?? pricingLink ?? forecastLink ?? healthLink ?? refundLink ?? (payload ? mySteadfastCodRefundQueuePath : null);
                 return (
                   <div
                     key={row.id}

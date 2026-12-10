@@ -2,11 +2,15 @@ import { createHash, randomBytes } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/schema/index.js";
 import { managerApprovals, managerPins } from "../db/schema/managerApproval.js";
+import { sales } from "../db/schema/sales.js";
+import { registers, registerSessions } from "../db/schema/registers.js";
+import { assertLocationInScope } from "../middleware/location.js";
 import {
   posSettings,
   type ApprovalRequiredConfig,
 } from "../db/schema/posSettings.js";
 import { hashPassword, verifyPassword } from "../utils/password.js";
+import { getAuditAttribution, recordAuditInTx } from "./audit.js";
 import {
   BadRequestError,
   ConflictError,
@@ -36,10 +40,20 @@ export const APPROVAL_TTL_MINUTES = 10;
 /** Operations that can demand a manager approval, with their authority. */
 export const APPROVAL_OPS = {
   "register.reopen": { permission: "cash_register.manage" },
+  "register.recount": { permission: "cash_register.manage" },
+  "inventory.adjustment": { permission: "inventory.approve_adjustment" },
+  "purchase.disbursement": { permission: "suppliers.approve_payment" },
+  "purchase.invoice_exception": { permission: "purchases.edit" },
+  "expense.exception": { permission: "expenses.approve" },
+  "sale.credit_override": { permission: "customers.manage_credit" },
+  "receivable.write_off": { permission: "customers.write_off" },
+  "loss_prevention.case_decision": { permission: "loss_prevention.case_confirm" },
+  "register.verify_count": { permission: "cash_register.manage" },
   "sale.refund": { permission: "sales.return" },
   "sale.cancel": { permission: "sales.void" },
   "cash_movement": { permission: "cash_movement.create" },
   "pricing.below_minimum": { permission: "pricing.below_minimum_override" },
+  "pricing.discount_limit": { permission: "pricing.below_minimum_override" },
   /**
    * P3 Phase 2 (D7): selling an expired batch under the
    * 'allow_with_approval' policy. NOT config-gated — the policy column
@@ -52,13 +66,17 @@ export const APPROVAL_OPS = {
 
 export type ManagerOpType = keyof typeof APPROVAL_OPS;
 
+export const financialApprovalOperations: readonly ManagerOpType[] = [
+  "purchase.disbursement", "purchase.invoice_exception", "expense.exception", "sale.credit_override", "receivable.write_off", "loss_prevention.case_decision",
+];
+
 export function isManagerOpType(value: string): value is ManagerOpType {
   return Object.prototype.hasOwnProperty.call(APPROVAL_OPS, value);
 }
 
 /** Ops that are approval-gated for every business (not configurable). */
 export function isApprovalAlwaysRequired(op: ManagerOpType): boolean {
-  return op === "register.reopen";
+  return op === "register.reopen" || op === "register.recount" || op === "register.verify_count" || op === "receivable.write_off";
 }
 
 const PIN_PATTERN = new RegExp(`^\\d{${PIN_MIN_LENGTH},${PIN_MAX_LENGTH}}$`);
@@ -140,6 +158,14 @@ export interface MintApprovalInput {
   reason?: string | undefined;
   /** Whether the verifying user holds the op's underlying permission. */
   hasRequiredPermission: boolean;
+  allowedLocationIds?: number[] | null;
+  locationId?: number;
+}
+
+function requiredApprovalEntity(opType: ManagerOpType): string | undefined {
+  if (opType === "sale.refund" || opType === "sale.cancel") return "sale";
+  if (opType === "register.reopen" || opType === "register.recount" || opType === "register.verify_count") return "register_session";
+  return undefined;
 }
 
 export interface MintedApproval {
@@ -169,6 +195,10 @@ export async function verifyPinAndMintApproval(
     throw new ForbiddenError(
       "You do not have permission to approve this operation.",
     );
+  }
+  const requiredEntity = requiredApprovalEntity(input.opType);
+  if (requiredEntity && (input.entityType !== requiredEntity || input.entityId === undefined)) {
+    throw new BadRequestError("Select the record this approval will authorize.");
   }
 
   const [pinRow] = await db
@@ -224,17 +254,49 @@ export async function verifyPinAndMintApproval(
 
   const token = randomBytes(24).toString("hex");
   const expiresAt = new Date(Date.now() + APPROVAL_TTL_MINUTES * 60_000);
-  await db.insert(managerApprovals).values({
-    businessId,
-    approverUserId,
-    opType: input.opType,
-    entityType: input.entityType ?? null,
-    entityId: input.entityId ?? null,
-    payloadHash:
-      input.payload !== undefined ? sha256(canonicalJson(input.payload)) : null,
-    reason: input.reason ?? null,
-    tokenHash: sha256(token),
-    expiresAt,
+  await db.transaction(async (tx) => {
+    let locationId = input.locationId ?? null;
+    if (requiredEntity === "sale" && input.entityId !== undefined) {
+      const [sale] = await tx.select({ locationId: sales.locationId }).from(sales)
+        .where(and(eq(sales.businessId, businessId), eq(sales.id, input.entityId)));
+      if (!sale) throw new NotFoundError("Sale not found.");
+      assertLocationInScope(sale.locationId, input.allowedLocationIds);
+      locationId = sale.locationId;
+    } else if (requiredEntity === "register_session" && input.entityId !== undefined) {
+      const [session] = await tx.select({ locationId: registers.locationId }).from(registerSessions)
+        .innerJoin(registers, and(eq(registers.id, registerSessions.registerId), eq(registers.businessId, businessId)))
+        .where(and(eq(registerSessions.businessId, businessId), eq(registerSessions.id, input.entityId)));
+      if (!session) throw new NotFoundError("Session not found.");
+      assertLocationInScope(session.locationId, input.allowedLocationIds);
+      locationId = session.locationId;
+    }
+    const attribution = await getAuditAttribution(tx, businessId, approverUserId);
+    const [approval] = await tx.insert(managerApprovals).values({
+      businessId,
+      approverUserId,
+      approverMembershipId: attribution.membershipId,
+      issuedRequestId: attribution.requestId,
+      locationId,
+      opType: input.opType,
+      entityType: input.entityType ?? null,
+      entityId: input.entityId ?? null,
+      payloadHash:
+        input.payload !== undefined ? sha256(canonicalJson(input.payload)) : null,
+      reason: input.reason ?? null,
+      tokenHash: sha256(token),
+      expiresAt,
+    }).returning({ id: managerApprovals.id });
+    if (!approval) throw new Error("Manager approval insert returned no row.");
+    await recordAuditInTx(tx, {
+      businessId,
+      actorUserId: approverUserId,
+      locationId,
+      action: "approval.issued",
+      entityType: input.opType === "loss_prevention.case_decision" ? "loss_prevention_case" : "manager_approval",
+      entityId: approval.id,
+      approvalId: approval.id,
+      metadata: { operation: input.opType },
+    });
   });
   return { token, expiresAt };
 }
@@ -246,9 +308,12 @@ export interface ConsumeApprovalInput {
   entityId?: number | undefined;
   /** Must hash-match the payload the token was minted for (either side set). */
   payload?: Record<string, unknown> | undefined;
+  actorUserId?: number | null;
+  locationId?: number | null;
 }
 
 export interface ConsumedApproval {
+  id: number;
   approverUserId: number;
   opType: ManagerOpType;
   reason: string | null;
@@ -289,16 +354,21 @@ export async function consumeApprovalInTx(
   if (approval.opType !== input.opType) {
     throw new ForbiddenError("This approval is for a different operation.");
   }
+  if (approval.locationId !== null && approval.locationId !== input.locationId) {
+    throw new ForbiddenError("This approval belongs to a different location.");
+  }
+  const requiredEntity = requiredApprovalEntity(input.opType);
+  if (requiredEntity && (approval.entityType !== requiredEntity || approval.entityId === null)) {
+    throw new ForbiddenError("This approval is missing its target record. Request a new approval.");
+  }
   if (
     approval.entityType !== null &&
-    input.entityType !== undefined &&
     approval.entityType !== input.entityType
   ) {
     throw new ForbiddenError("This approval is for a different record.");
   }
   if (
     approval.entityId !== null &&
-    input.entityId !== undefined &&
     approval.entityId !== input.entityId
   ) {
     throw new ForbiddenError("This approval is for a different record.");
@@ -311,11 +381,34 @@ export async function consumeApprovalInTx(
     );
   }
 
+  const actorUserId = input.actorUserId ?? null;
+  const attribution = await getAuditAttribution(tx, businessId, actorUserId);
   await tx
     .update(managerApprovals)
-    .set({ consumedAt: new Date() })
+    .set({
+      consumedAt: new Date(),
+      consumedByUserId: actorUserId,
+      consumedByMembershipId: attribution.membershipId,
+      consumedRequestId: attribution.requestId,
+    })
     .where(eq(managerApprovals.id, approval.id));
+  await recordAuditInTx(tx, {
+    businessId,
+    actorUserId,
+    locationId: input.locationId ?? null,
+    action: "approval.consumed",
+    entityType: input.opType === "loss_prevention.case_decision" ? "loss_prevention_case" : "manager_approval",
+    entityId: approval.id,
+    approvalId: approval.id,
+    metadata: {
+      operation: input.opType,
+      approverUserId: approval.approverUserId,
+      targetType: input.entityType ?? null,
+      targetId: input.entityId ?? null,
+    },
+  });
   return {
+    id: approval.id,
     approverUserId: approval.approverUserId,
     opType: approval.opType,
     reason: approval.reason,
@@ -330,6 +423,7 @@ const CONFIG_KEY_BY_OP: Partial<
   "sale.refund": "sale_refund",
   "sale.cancel": "sale_cancel",
   "cash_movement": "cash_movement",
+  "inventory.adjustment": "inventory_adjustment",
   "pricing.below_minimum": "below_minimum_price",
 };
 
