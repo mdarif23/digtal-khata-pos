@@ -13,6 +13,8 @@ export const financeKeys = {
   status: () => [...financeKeys.all, "status"] as const,
   overview: (from: string, to: string) => [...financeKeys.all, "overview", from, to] as const,
   cashFlow: (from: string, to: string) => [...financeKeys.all, "cash-flow", from, to] as const,
+  actualCashFlow: (from?: string, to?: string) => [...financeKeys.all, "actual-cash-flow", from, to] as const,
+  cashPosition: () => [...financeKeys.all, "cash-position"] as const,
   growth: (key: string) => [...financeKeys.all, "growth", key] as const,
   balanceSheet: (asOf: string | undefined) =>
     [...financeKeys.all, "balance-sheet", asOf ?? "now"] as const,
@@ -67,6 +69,17 @@ export function useCashFlow(from: string, to: string, enabled = true) {
     queryKey: financeKeys.cashFlow(from, to),
     queryFn: () => financeApi.getCashFlowApi(from, to),
     enabled,
+  });
+}
+
+export function useCashPosition() {
+  return useQuery({ queryKey: financeKeys.cashPosition(), queryFn: financeApi.getCashPositionApi });
+}
+
+export function useActualCashFlow(from?: string, to?: string) {
+  return useQuery({
+    queryKey: financeKeys.actualCashFlow(from, to),
+    queryFn: () => financeApi.getActualCashFlowApi(from, to),
   });
 }
 

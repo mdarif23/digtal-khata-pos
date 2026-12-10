@@ -3,6 +3,8 @@ import { db } from "../../db/schema/index.js";
 import { capitalTransactions } from "../../db/schema/ownerFinance.js";
 import { chartOfAccounts } from "../../db/schema/chartOfAccounts.js";
 import { journalEntries, journalEntryLines } from "../../db/schema/journalEntries.js";
+import { alias } from "drizzle-orm/pg-core";
+import { paymentAccounts } from "../../db/schema/paymentAccounts.js";
 import { businesses } from "../../db/schema/businesses.js";
 import { customers } from "../../db/schema/customers.js";
 import { sales } from "../../db/schema/sales.js";
@@ -171,7 +173,7 @@ export interface FinancialOverview {
  *  - P&L block: see calculateProfit (finance.profit.service) — GL-derived.
  *  - Balances: GL account balances (all posted entries, all time);
  *    credit-normal accounts are negated to natural-positive values:
- *    cash = bal(1010), bank = bal(1020), mfs = bal(1030),
+ *    cash, bank and MFS include each linked cash GL once,
  *    AR = bal(1040), inventory = bal(1050), AP = −bal(2010),
  *    VAT payable = −bal(2020), salary payable = −bal(2030),
  *    loans = −bal(2080), owner contributions = −bal(3010),
@@ -186,7 +188,7 @@ export async function getFinancialOverview(
   from: string,
   to: string,
 ): Promise<FinancialOverview> {
-  const [profit, allTimeBalances, capitalTotals, batchValuation] = await Promise.all([
+  const [profit, allTimeBalances, capitalTotals, batchValuation, accountTypes] = await Promise.all([
     calculateProfit(businessId, from, to),
     getAccountBalances(db, businessId, {}),
     db
@@ -203,9 +205,19 @@ export async function getFinancialOverview(
       })
       .from(inventoryBatches)
       .where(eq(inventoryBatches.businessId, businessId)),
+    db.selectDistinctOn([paymentAccounts.glAccountId], {
+      id: paymentAccounts.glAccountId,
+      type: paymentAccounts.type,
+    }).from(paymentAccounts).where(eq(paymentAccounts.businessId, businessId))
+      .orderBy(paymentAccounts.glAccountId, paymentAccounts.id),
   ]);
 
   const byCode = new Map(allTimeBalances.map((b) => [b.code, b]));
+  const accountTypeByGl = new Map(accountTypes.map(({ id, type }) => [id, type]));
+  const cashTotal = (type: "cash" | "bank" | "mfs", seededCode: string) => allTimeBalances
+    .filter((balance) => balance.isCash && (balance.code === seededCode ||
+      (!["1010", "1020", "1030"].includes(balance.code) && accountTypeByGl.get(balance.accountId) === type)))
+    .reduce((total, balance) => total + poisha(balance.balance), 0);
   const money = (poishaValue: number) => poishaToMoneyString(poishaValue);
 
   const contributedPoisha = poisha(capitalTotals[0]?.contributed);
@@ -224,9 +236,9 @@ export async function getFinancialOverview(
       netProfit: profit.netProfit,
     },
     balances: {
-      cash: money(poisha(byCode.get("1010")?.balance)),
-      bank: money(poisha(byCode.get("1020")?.balance)),
-      mfs: money(poisha(byCode.get("1030")?.balance)),
+      cash: money(cashTotal("cash", "1010")),
+      bank: money(cashTotal("bank", "1020")),
+      mfs: money(cashTotal("mfs", "1030")),
       accountsReceivable: money(poisha(byCode.get("1040")?.balance)),
       inventory: money(poisha(byCode.get("1050")?.balance)),
       accountsPayable: money(-poisha(byCode.get("2010")?.balance)),
@@ -273,9 +285,9 @@ export interface CashFlowReport {
 }
 
 /**
- * DIRECT-METHOD CASH FLOW: every journal line on a cash-equivalent account
- * (chart_of_accounts.is_cash: 1010 drawers / 1020 bank / 1030 MFS) in the
- * range is an inflow (debit) or outflow (credit). Classification comes from
+ * DIRECT-METHOD CASH FLOW: a journal line on a cash-equivalent account in
+ * the range is an inflow (debit) or outflow (credit). Account transfers
+ * and their reversals stay internal. Classification comes from
  * the entry's cashFlowCategory (set by the posting hooks) and sourceType
  * gives the "by source" breakdown (sales collections, owner investments,
  * supplier payments, payroll, owner withdrawals…). Credit sales are NOT
@@ -310,6 +322,7 @@ export async function getCashFlow(
     };
   }
 
+  const original = alias(journalEntries, "original_cash_journal");
   const rows = await db
     .select({
       category: journalEntries.cashFlowCategory,
@@ -326,12 +339,15 @@ export async function getCashFlow(
         inArray(journalEntries.status, ["posted", "reversed"]),
       ),
     )
+    .leftJoin(original, and(eq(original.id, journalEntries.reversalOfEntryId), eq(original.businessId, businessId)))
     .where(
       and(
         eq(journalEntryLines.businessId, businessId),
         inArray(journalEntryLines.accountId, cashIds),
         gte(journalEntries.entryDate, from),
         lte(journalEntries.entryDate, to),
+        sql`${journalEntries.sourceType} is distinct from 'payment_account_transfer'`,
+        sql`${original.sourceType} is distinct from 'payment_account_transfer'`,
       ),
     )
     .groupBy(
@@ -378,9 +394,8 @@ export async function getCashFlow(
   // Reconciliation: all-time cash balances before `from` and through `to`.
   const openingRows = await getAccountBalances(db, businessId, { toDate: prevDay(from) });
   const closingRows = await getAccountBalances(db, businessId, { toDate: to });
-  const cashCodes = new Set(["1010", "1020", "1030"]);
-  const sumCash = (balances: { code: string; balance: string }[]) =>
-    balances.filter((b) => cashCodes.has(b.code)).reduce((s, b) => s + poisha(b.balance), 0);
+  const sumCash = (balances: Awaited<ReturnType<typeof getAccountBalances>>) =>
+    balances.filter((b) => b.isCash).reduce((s, b) => s + poisha(b.balance), 0);
   const openingPoisha = sumCash(openingRows);
   const closingPoisha = sumCash(closingRows);
 

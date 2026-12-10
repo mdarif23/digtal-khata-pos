@@ -10,6 +10,7 @@ import {
   numeric,
   date,
   uniqueIndex,
+  unique,
   check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
@@ -19,6 +20,7 @@ import { locations } from "./locations.js";
 import { sales } from "./sales.js";
 import { users } from "./users.js";
 import { saleChannelEnum } from "./commerceEnums.js";
+import { expenseTemplates } from "./expenseTemplates.js";
 
 export const expenses = pgTable(
   "expenses",
@@ -48,6 +50,8 @@ export const expenses = pgTable(
     saleId: integer("sale_id"),
     note: text(),
     expenseDate: date("expense_date").notNull(),
+    expenseTemplateId: integer("expense_template_id"),
+    recurrenceDate: date("recurrence_date"),
     /**
      * Settlement ledger mirror, maintained ONLY inside the create/update/
      * payment service transactions. Authoritative source = expense_payments
@@ -86,6 +90,13 @@ export const expenses = pgTable(
     index("expenses_business_location_idx").on(table.businessId, table.locationId),
     index("expenses_business_id_idx").on(table.businessId),
     index("expenses_business_date_idx").on(table.businessId, table.expenseDate),
+    unique("expenses_recurrence_occurrence_uq").on(table.businessId, table.expenseTemplateId, table.recurrenceDate),
+    check("expenses_recurrence_pair_ck", sql`(${table.expenseTemplateId} IS NULL) = (${table.recurrenceDate} IS NULL)`),
+    foreignKey({
+      name: "expenses_recurrence_template_fk",
+      columns: [table.expenseTemplateId, table.businessId],
+      foreignColumns: [expenseTemplates.id, expenseTemplates.businessId],
+    }),
     index("expenses_business_status_idx").on(table.businessId, table.paymentStatus),
     index("expenses_business_category_idx").on(table.businessId, table.categoryId),
     foreignKey({

@@ -568,4 +568,42 @@ describe("expenses phase 6 integration", { skip: !runIntegration }, () => {
     );
     assert.equal(deniedRead.status, 403);
   });
+
+  it("reconciles a manually paid expense with one recurring occurrence and skips regeneration", async () => {
+    const initial = await api(owner, "GET", "/api/finance/calendar");
+    assert.equal(initial.status, 200, JSON.stringify(initial.body));
+    const occurrence = (initial.body as { today: string }).today;
+    const name = `Calendar rent ${stamp}`;
+    const template = await api(owner,"POST","/api/expense_templates",{
+      title: name, amount: 42, category_id: categoryId, location_id: locationA, payment_method: "Cash",
+      frequency: "monthly", start_date: occurrence,
+    },locationA);
+    assert.equal(template.status,201,JSON.stringify(template.body));
+    const templateId = (template.body as { data: { id: number } }).data.id;
+    const read = async () => {
+      const result = await api(owner,"GET",`/api/finance/calendar?kind=recurring_expense&from=${occurrence}&to=${occurrence}`);
+      assert.equal(result.status,200,JSON.stringify(result.body));
+      return (result.body as { dated: { id: string; status: string; remaining: string; sourceId: number }[] }).dated
+        .filter((row) => row.id === `recurring:${templateId}:${occurrence}`);
+    };
+    assert.equal((await read())[0]?.status,"planned");
+    const expense = await api(owner,"POST","/api/expenses",{
+      title: name, amount: 42, category_id: categoryId, location_id: locationA, payment_method: "Cash", expense_date: occurrence,
+    },locationA);
+    assert.equal(expense.status,201,JSON.stringify(expense.body));
+    const expenseId = (expense.body as { id: number }).id;
+    const link = await api(owner,"POST",`/api/finance/calendar/recurring-expense/${templateId}/reconcile`,{ expenseId, occurrence });
+    assert.equal(link.status,200,JSON.stringify(link.body));
+    const result = await read();
+    assert.equal(result.length,1);
+    assert.equal(result[0]?.sourceId,expenseId);
+    assert.equal(result[0]?.status,"settled");
+    assert.equal(Number(result[0]?.remaining),0);
+    const generated = await api(owner,"POST",`/api/expense_templates/${templateId}/generate`,undefined,locationA);
+    assert.equal(generated.status,200,JSON.stringify(generated.body));
+    assert.equal((generated.body as { data: { generated: number } }).data.generated,0);
+    const { pool } = await import("../db/schema/index.js");
+    const branch = await pool.query<{ id: number }>("INSERT INTO locations (business_id,name) VALUES ($1,'Calendar unassigned') RETURNING id",[owner.businessId]);
+    assert.equal((await api(accountant,"GET",`/api/finance/calendar?locationId=${branch.rows[0]!.id}`)).status,404);
+  });
 });

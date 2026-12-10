@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { z } from "zod";
 import { getBusinessId } from "../../middleware/business.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import {
@@ -8,6 +9,28 @@ import {
   getGrowthAnalytics,
 } from "./finance.overview.service.js";
 import type { GrowthPeriodPreset } from "./finance.overview.service.js";
+import { getActualCashFlow, getCashPosition } from "./finance.actualCash.service.js";
+
+const actualRange = z.object({ from: z.iso.date().optional(), to: z.iso.date().optional() })
+  .refine(({ from, to }) => Boolean(from) === Boolean(to));
+
+export async function getCashPositionReport(req: Request, res: Response) {
+  try {
+    res.json(await getCashPosition(getBusinessId(req)));
+  } catch (err) {
+    sendSafeError(res, err, "Failed to load the cash position.");
+  }
+}
+
+export async function getActualCashFlowReport(req: Request, res: Response) {
+  const dates = actualRange.safeParse(req.query);
+  if (!dates.success) return res.status(400).json({ message: "Provide valid from and to dates (YYYY-MM-DD)." });
+  try {
+    res.json(await getActualCashFlow(getBusinessId(req), dates.data.from, dates.data.to));
+  } catch (err) {
+    sendSafeError(res, err, "Failed to load actual cash flow.");
+  }
+}
 
 const isoDate = /^\d{4}-\d{2}-\d{2}$/;
 

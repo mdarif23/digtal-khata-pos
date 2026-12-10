@@ -30,6 +30,19 @@ export function toMoneyString(amount: number): string {
   return poishaToMoneyString(toPoisha(amount));
 }
 
+/** Convert a database decimal amount on the two-place money grid to minor units. */
+export function decimalToMinor(value: string): bigint {
+  const [whole = "0", fraction = ""] = value.replace(/^-/, "").split(".");
+  const digits = fraction.padEnd(2, "0");
+  const amount = BigInt(whole) * 100n + BigInt(digits.slice(0,2)) + ((digits[2] ?? "0") >= "5" ? 1n : 0n);
+  return value.startsWith("-") ? -amount : amount;
+}
+
+export function formatMinor(value: bigint): string {
+  const abs = value < 0n ? -value : value;
+  return `${value < 0n ? "-" : ""}${abs / 100n}.${String(abs % 100n).padStart(2, "0")}`;
+}
+
 /**
  * Assert an amount is a finite, non-negative value expressible in 2dp.
  * Rejects NaN/Infinity and amounts with sub-poisha residue introduced by

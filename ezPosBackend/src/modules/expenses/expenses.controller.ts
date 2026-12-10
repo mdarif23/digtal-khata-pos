@@ -248,7 +248,7 @@ export async function getExpense(req: Request, res: Response) {
     if (!id.success) {
       return validationError(res, "Invalid expense ID", undefined);
     }
-    const expense = await expensesService.getExpense(getBusinessId(req), id.data);
+    const expense = await expensesService.getExpense(getBusinessId(req), id.data, await getAssignedLocationScope(req));
     return res.json({ success: true, data: expense });
   } catch (err) {
     return sendSafeError(res, err, "Unable to load the expense.");

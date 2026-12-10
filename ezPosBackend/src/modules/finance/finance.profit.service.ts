@@ -96,10 +96,8 @@ export async function calculateProfit(
   const operatingProfitPoisha = grossProfitPoisha - operatingExpensesPoisha;
   const netProfitPoisha = operatingProfitPoisha - interestPoisha;
 
-  // Cash on hand = the seeded cash-equivalent system accounts (users cannot
-  // create additional cash accounts — createAccount hardcodes isCash=false).
   const availableCashPoisha = allTimeBalances
-    .filter((b) => b.code === "1010" || b.code === "1020" || b.code === "1030")
+    .filter((b) => b.isCash)
     .reduce((sum, b) => sum + poisha(b.balance), 0);
 
   return {

@@ -21,6 +21,13 @@ import * as reportsCtrl from "./finance.reports.controller.js";
 import * as cardReview from "./cardCheckoutReview.controller.js";
 import * as sslcommerzPayouts from "./sslcommerzPayouts.controller.js";
 import { MAX_NATIVE_SETTLEMENT_BYTES } from "./sslcommerzNativeSettlement.js";
+import * as paymentCtrl from "./finance.paymentAccounts.controller.js";
+import * as calendarCtrl from "./finance.calendar.controller.js";
+import * as forecastCtrl from "./finance.forecast.controller.js";
+import * as cashRiskCtrl from "./finance.cashRisk.controller.js";
+import * as scenarioCtrl from "./finance.scenario.controller.js";
+import * as planningCtrl from "./finance.planning.controller.js";
+import * as intelligenceCtrl from "./finance.intelligence.controller.js";
 
 /**
  * Finance & Growth routes (Stage 3: ledger foundation). Business-scoped via
@@ -139,10 +146,33 @@ router.post("/api/finance/activation", ...write, requirePermission("finance.acti
 // Financial overview, cash flow & growth analytics (Stage 6)
 router.get("/api/finance/overview", ...read, requireAnyPermission(["finance.overview.view", "finance.profit.view"]), overviewCtrl.getOverview);
 router.get("/api/finance/cash-flow", ...read, requirePermission("finance.overview.view"), overviewCtrl.getCashFlowReport);
+router.get("/api/finance/cash-position", ...read, requirePermission("finance.overview.view"), overviewCtrl.getCashPositionReport);
+router.get("/api/finance/calendar", ...read, requirePermission("finance.overview.view"), calendarCtrl.list);
+router.patch("/api/finance/calendar/:kind/:id/due-date", ...write, requirePermission("finance.overview.view"), calendarCtrl.schedule);
+router.post("/api/finance/calendar/recurring-expense/:id/reconcile", ...write, requirePermission("finance.overview.view"),
+  requirePermission("expenses.edit"), calendarCtrl.reconcileExpense);
+router.get("/api/finance/cash-flow/actual", ...read, requirePermission("finance.overview.view"), overviewCtrl.getActualCashFlowReport);
+router.get("/api/finance/forecasts", ...read, requirePermission("finance.overview.view"), forecastCtrl.preview);
+router.get("/api/finance/cash-risk", ...read, requirePermission("*"), cashRiskCtrl.load);
+router.put("/api/finance/cash-risk/policy", ...write, requirePermission("*"), cashRiskCtrl.save);
+router.get("/api/finance/scenarios", ...read, requirePermission("*"), scenarioCtrl.list);
+router.post("/api/finance/scenarios/preview", ...read, requirePermission("*"), scenarioCtrl.preview);
+router.post("/api/finance/scenarios", ...write, requirePermission("*"), scenarioCtrl.save);
+router.post("/api/finance/planning/preview", ...read, requirePermission("*"), planningCtrl.preview);
+router.get("/api/finance/planning/stock", ...read, requirePermission("*"), planningCtrl.stock);
+router.get("/api/finance/intelligence", ...read, requirePermission("*"), intelligenceCtrl.overview);
+router.get("/api/finance/intelligence/backtest", ...read, requirePermission("*"), intelligenceCtrl.snapshotBacktest);
+router.get("/api/finance/forecasts/backtest", ...read, requirePermission("finance.overview.view"), forecastCtrl.backtest);
+router.get("/api/finance/forecasts/snapshots", ...read, requirePermission("finance.overview.view"), forecastCtrl.list);
+router.post("/api/finance/forecasts/snapshots", ...write, requirePermission("finance.overview.view"), forecastCtrl.save);
+router.get("/api/finance/forecasts/snapshots/:id", ...read, requirePermission("finance.overview.view"), forecastCtrl.snapshot);
+router.get("/api/finance/forecasts/snapshots/:id/comparison", ...read, requirePermission("finance.overview.view"), forecastCtrl.comparison);
 router.get("/api/finance/growth", ...read, requirePermission("finance.profit.view"), overviewCtrl.getGrowth);
 
 // Loans, assets & depreciation, balance sheet (Stage 7)
 router.get("/api/finance/loans", ...read, requirePermission("loans.view"), toolsCtrl.listLoans);
+router.get("/api/finance/financing", ...read, requirePermission("loans.view"), intelligenceCtrl.financing);
+router.put("/api/finance/loans/:id/schedule", ...write, requirePermission("loans.manage"), intelligenceCtrl.saveFinancing);
 router.post("/api/finance/loans", ...write, requirePermission("loans.manage"), toolsCtrl.createLoan);
 router.get("/api/finance/loans/:id/repayments", ...read, requirePermission("loans.view"), toolsCtrl.listRepayments);
 router.post("/api/finance/loans/:id/repayments", ...write, requirePermission("loans.manage"), toolsCtrl.recordRepayment);
@@ -178,6 +208,12 @@ router.get("/api/finance/accounts/balances", ...read, requirePermission("finance
 router.get("/api/finance/payment-accounts", ...read, requireAnyPermission(["finance.journal.view", "finance.accounts.manage"]), ctrl.listPaymentAccounts);
 router.post("/api/finance/payment-accounts", ...write, requirePermission("finance.accounts.manage"), ctrl.createPaymentAccount);
 router.patch("/api/finance/payment-accounts/:id", ...write, requirePermission("finance.accounts.manage"), ctrl.updatePaymentAccount);
+router.get("/api/finance/payment-account-balances", ...read, requirePermission("finance.journal.view"), paymentCtrl.listBalances);
+router.get("/api/finance/payment-accounts/:id/reconciliations", ...read, reconcile, paymentCtrl.listChecks);
+router.post("/api/finance/payment-accounts/:id/reconciliations", ...write, reconcile, paymentCtrl.recordCheck);
+router.get("/api/finance/payment-method-mappings", ...read, requirePermission("finance.accounts.manage"), paymentCtrl.listMappings);
+router.put("/api/finance/payment-method-mappings", ...write, requirePermission("finance.accounts.manage"), paymentCtrl.setMapping);
+router.post("/api/finance/account-transfers", ...write, requirePermission("finance.accounts.manage"), postPayoutJournal, paymentCtrl.recordTransfer);
 
 // Journal
 router.get("/api/finance/journal-entries", ...read, requirePermission("finance.journal.view"), ctrl.listEntries);

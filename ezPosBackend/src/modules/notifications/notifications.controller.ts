@@ -25,12 +25,12 @@ async function inventoryAccess(req: Request): Promise<notificationsService.Inven
     credit: purchase && callerHasPermission(req, "suppliers.view_ledger") && callerHasPermission(req, "suppliers.manage_credit"),
   };
   const ruleKeys = callerHasPermission(req, "audit.view") ? listRuleDefinitions((permission) => callerHasPermission(req, permission)).map(({ id }) => id) : [];
-  if (!reports && !purchase && !pricing && ruleKeys.length === 0) return undefined;
   const isOwner = callerHasPermission(req, "*");
+  if (!isOwner && !reports && !purchase && !pricing && ruleKeys.length === 0) return undefined;
   const locations = await listAccessibleLocationIds(getBusinessId(req), req.user!.id, isOwner);
   return {
     locations,
-    cost, purchase, reports, pricing, supplierRisk, transfer: callerHasPermission(req, "inventory.transfer"),
+    cost, purchase, reports, pricing, supplierRisk, cashRisk: isOwner, transfer: callerHasPermission(req, "inventory.transfer"),
     ...(ruleKeys.length && { lossPrevention: { ruleKeys, locations: isOwner ? null : locations } }),
   };
 }

@@ -69,15 +69,17 @@ function toDraft(template: ExpenseTemplate | null): ExpenseTemplateDraft {
 }
 
 interface RecurringTemplatesDialogProps {
+  initiallyOpen?: boolean;
   categories: ExpenseCategory[];
   trigger?: ReactElement;
 }
 
 export function RecurringTemplatesDialog({
+  initiallyOpen = false,
   categories,
   trigger,
 }: RecurringTemplatesDialogProps) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initiallyOpen);
   const [mode, setMode] = useState<"closed" | "create" | "edit">("closed");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [draft, setDraft] = useState<ExpenseTemplateDraft>(toDraft(null));

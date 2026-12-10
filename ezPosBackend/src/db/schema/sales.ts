@@ -1,6 +1,7 @@
 import {
   boolean,
   check,
+  date,
   foreignKey,
   index,
   integer,
@@ -148,6 +149,8 @@ export const sales = pgTable(
         lpad(nextval('sale_invoice_number_seq')::text, 6, '0')`,
       ),
     saleDate: timestamp("purchase_date").defaultNow().notNull(),
+    collectionDueDate: date("collection_due_date"),
+    collectionDueEvidence: varchar("collection_due_evidence", { length: 500 }),
     subtotal: numeric({ precision: 10, scale: 2, mode: "number" }),
     discount: numeric({ precision: 10, scale: 2, mode: "number" }).default(0),
     vat: numeric({ precision: 10, scale: 2, mode: "number" }).default(0),
@@ -202,6 +205,7 @@ export const sales = pgTable(
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
   },
   (table) => [
+    check("sales_collection_due_pair_ck", sql`(${table.collectionDueDate} IS NULL) = (${table.collectionDueEvidence} IS NULL)`),
     foreignKey({
       columns: [table.locationId, table.businessId],
       foreignColumns: [locations.id, locations.businessId],

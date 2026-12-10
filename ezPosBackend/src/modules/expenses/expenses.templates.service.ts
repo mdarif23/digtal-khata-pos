@@ -6,6 +6,7 @@ import { and, asc, eq, lte, sql } from "drizzle-orm";
 import { BadRequestError, NotFoundError } from "../../utils/handleError.js";
 import { recordAudit, recordAuditInTx } from "../../services/audit.js";
 import { postExpenseLedgerEntry } from "./expenses.ledger.js";
+import { todayForBusiness } from "../../services/ledger.js";
 import type { ExpenseTemplateWriteInput } from "./expenses.schema.js";
 
 /**
@@ -257,8 +258,8 @@ export async function generateForTemplate(
   businessId: number,
   templateId: number,
 ): Promise<number> {
-  const cutoff = today();
   return db.transaction(async (tx) => {
+    const cutoff = await todayForBusiness(tx, businessId);
     const [template] = await tx
       .select()
       .from(expenseTemplates)
@@ -279,18 +280,20 @@ export async function generateForTemplate(
     let next = template.nextGenerationDate;
     let lastGenerated: string | null = null;
     let count = 0;
-    while (
-      next <= cutoff &&
-      (!template.endDate || next <= template.endDate) &&
-      count < MAX_CATCH_UP_PERIODS
-    ) {
+    for (let processed = 0; next <= cutoff && (!template.endDate || next <= template.endDate) &&
+      processed < MAX_CATCH_UP_PERIODS; processed++) {
+      const period = next;
+      next = advancePeriod(period, template.frequency, anchorDay);
+      lastGenerated = period;
       const inserted = await tx
         .insert(expenses)
         .values({
           businessId,
           locationId: template.locationId,
           title: template.title,
-          expenseDate: next,
+          expenseDate: period,
+          expenseTemplateId: template.id,
+          recurrenceDate: period,
           amount: Number(template.amount),
           payee: template.payee,
           categoryId: template.categoryId,
@@ -307,11 +310,10 @@ export async function generateForTemplate(
           createdBy: template.createdBy,
           updatedBy: template.createdBy,
         })
+        .onConflictDoNothing({ target: [expenses.businessId, expenses.expenseTemplateId, expenses.recurrenceDate] })
         .returning({ id: expenses.id });
       const expense = inserted[0];
-      if (!expense) {
-        throw new NotFoundError("Generated expense could not be created.");
-      }
+      if (!expense) continue;
       // GL accrual (F1-03): generated expenses are unpaid dues — without
       // the accrual posting, recurring costs (rent!) stayed invisible in
       // P&L until paid and left 2010 sinking negative on settlement. Same
@@ -338,16 +340,14 @@ export async function generateForTemplate(
         metadata: {
           templateId,
           templateTitle: template.title,
-          period: next,
+          period,
           amount: template.amount,
         },
       });
-      lastGenerated = next;
-      next = advancePeriod(next, template.frequency, anchorDay);
       count += 1;
     }
 
-    if (count > 0) {
+    if (lastGenerated !== null) {
       await tx
         .update(expenseTemplates)
         .set({

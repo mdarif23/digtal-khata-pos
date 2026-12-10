@@ -11,6 +11,7 @@ import {
   journalEntryLines,
 } from "../db/schema/journalEntries.js";
 import { paymentAccounts } from "../db/schema/paymentAccounts.js";
+import { paymentMethodMappings } from "../db/schema/paymentAccountLedger.js";
 import { registerSessions, registers } from "../db/schema/registers.js";
 import { salePayments } from "../db/schema/salePayments.js";
 import { sales } from "../db/schema/sales.js";
@@ -100,6 +101,7 @@ export const FINANCE_SOURCE_TYPES = [
   "asset",
   "asset_depreciation",
   "opening",
+  "payment_account_transfer",
   "adjustment",
   "manual",
 ] as const;
@@ -300,10 +302,11 @@ export async function resolveCashAccountForMethod(
     registerSessionId?: number | null;
   } = {},
 ): Promise<{ account: ChartAccount; paymentAccountId: number | null }> {
+  const normalizedMethod = method.trim().toLowerCase();
   const wantedType =
-    method === "cash" || method === "Cash"
+    normalizedMethod === "cash"
       ? "cash"
-      : method === "Mobile"
+      : normalizedMethod === "mobile" || normalizedMethod === "mfs"
         ? "mfs"
         : "bank";
 
@@ -319,7 +322,7 @@ export async function resolveCashAccountForMethod(
   }
 
   // 2) The drawer's account (via the register session).
-  if (opts.registerSessionId != null) {
+  if (wantedType === "cash" && opts.registerSessionId != null) {
     const [row] = await tx
       .select({
         paymentAccountId: paymentAccounts.id,
@@ -347,7 +350,22 @@ export async function resolveCashAccountForMethod(
     }
   }
 
-  // 3) Default payment account of the wanted type.
+  // 3) Business-configured method mapping. Settlement clearing paths resolve
+  // their own account before falling through to this cash resolver.
+  const [mapping] = await tx.select({ id: paymentAccounts.id, glAccountId: paymentAccounts.glAccountId })
+    .from(paymentMethodMappings)
+    .innerJoin(paymentAccounts, and(
+      eq(paymentAccounts.id, paymentMethodMappings.paymentAccountId),
+      eq(paymentAccounts.businessId, paymentMethodMappings.businessId),
+      eq(paymentAccounts.isActive, true),
+    ))
+    .where(and(eq(paymentMethodMappings.businessId, businessId), eq(paymentMethodMappings.method, normalizedMethod)))
+    .limit(1);
+  if (mapping) {
+    return { account: await requireAccountById(tx, businessId, mapping.glAccountId), paymentAccountId: mapping.id };
+  }
+
+  // 4) Default payment account of the wanted type.
   const [defaultPaymentAccount] = await tx
     .select({
       id: paymentAccounts.id,
@@ -370,7 +388,7 @@ export async function resolveCashAccountForMethod(
     };
   }
 
-  // 4) Seeded system accounts (no payment account to stamp).
+  // 5) Seeded system accounts (no payment account to stamp).
   const fallbackCode = wantedType === "cash" ? "1010" : "1020";
   return { account: await requireAccountByCode(tx, businessId, fallbackCode), paymentAccountId: null };
 }
@@ -900,6 +918,7 @@ export interface AccountBalance {
   name: string;
   type: string;
   normalBalance: string;
+  isCash: boolean;
   /** Σ debit − Σ credit across the requested window (money string). */
   balance: string;
 }
@@ -930,6 +949,7 @@ export async function getAccountBalances(
       name: chartOfAccounts.name,
       type: chartOfAccounts.type,
       normalBalance: chartOfAccounts.normalBalance,
+      isCash: chartOfAccounts.isCash,
       debit: sql<string>`coalesce(sum(${journalEntryLines.debit}), 0)`,
       credit: sql<string>`coalesce(sum(${journalEntryLines.credit}), 0)`,
     })
@@ -952,6 +972,7 @@ export async function getAccountBalances(
       chartOfAccounts.name,
       chartOfAccounts.type,
       chartOfAccounts.normalBalance,
+      chartOfAccounts.isCash,
     )
     .orderBy(chartOfAccounts.code);
 
@@ -964,6 +985,7 @@ export async function getAccountBalances(
       name: row.name,
       type: row.type,
       normalBalance: row.normalBalance,
+      isCash: row.isCash,
       balance: poishaToMoneyString(balancePoisha),
     };
   });

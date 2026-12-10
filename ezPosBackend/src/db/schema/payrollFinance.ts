@@ -223,6 +223,8 @@ export const payrollPeriods = pgTable(
     /** First of the month — the duplicate-processing guard. */
     periodStart: date("period_start", { mode: "string" }).notNull(),
     periodEnd: date("period_end", { mode: "string" }).notNull(),
+    paymentDueDate: date("payment_due_date", { mode: "string" }),
+    paymentDueEvidence: varchar("payment_due_evidence", { length: 500 }),
     status: payrollPeriodStatusEnum("status").default("draft").notNull(),
     grossTotal: numeric("gross_total", {
       precision: 14,
@@ -254,6 +256,7 @@ export const payrollPeriods = pgTable(
       table.businessId,
       table.periodStart,
     ),
+    check("payroll_periods_due_pair_ck", sql`(${table.paymentDueDate} IS NULL) = (${table.paymentDueEvidence} IS NULL)`),
     // Candidate key for the composite FK from payroll_records.
     uniqueIndex("payroll_periods_id_business_uq").on(
       table.id,

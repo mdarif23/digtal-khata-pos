@@ -684,9 +684,7 @@ export async function getBalanceSheet(
 
   // Assets: debit-normal (positive balances).
   const assetLines: BalanceSheetSectionLine[] = [
-    lineOf("1010", 1),
-    lineOf("1020", 1),
-    lineOf("1030", 1),
+    ...balances.filter((account) => account.isCash).map((account) => lineOf(account.code, 1)),
     lineOf("1040", 1),
     lineOf("1045", 1),
     lineOf("1050", 1),
