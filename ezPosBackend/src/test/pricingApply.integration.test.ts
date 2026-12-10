@@ -141,15 +141,12 @@ describe("pricing apply (bulk/proposals/auto-update) integration", { skip: !runI
     assert.equal(child.status, 201);
     childCategoryId = child.json.data.value;
 
-    const specs: { name: string; price: number; cost: number; qty: number; source: "opening" | "purchase"; categoryId: number | null }[] = [
-      { name: "Apply A", price: 100, cost: 50, qty: 30, source: "opening", categoryId: null },
-      // Cost-unavailable case for the bulk/proposal engines: registered for
-      // future purchase (source "purchase" allows qty 0; opening stock now
-      // requires a positive quantity and would create a priced batch).
-      { name: "Apply B", price: 100, cost: 50, qty: 0, source: "purchase", categoryId: null },
-      { name: "Apply Cat", price: 200, cost: 100, qty: 30, source: "opening", categoryId: childCategoryId },
-      { name: "Apply Global", price: 300, cost: 150, qty: 30, source: "opening", categoryId: null },
-      { name: "Apply Fixed", price: 400, cost: 10, qty: 30, source: "opening", categoryId: null },
+    const specs = [
+      { name: "Apply A", price: 100, cost: 50, qty: 30, categoryId: null },
+      { name: "Apply B", price: 100, cost: 50, qty: 0, categoryId: null },
+      { name: "Apply Cat", price: 200, cost: 100, qty: 30, categoryId: childCategoryId },
+      { name: "Apply Global", price: 300, cost: 150, qty: 30, categoryId: null },
+      { name: "Apply Fixed", price: 400, cost: 10, qty: 30, categoryId: null },
     ];
     const ids: number[] = [];
     for (const spec of specs) {
@@ -171,7 +168,7 @@ describe("pricing apply (bulk/proposals/auto-update) integration", { skip: !runI
         status: "active",
         imageUrl: null,
         imageFile: null,
-        source: spec.source,
+        source: "purchase",
         variants: [
           {
             sku: "",
@@ -184,7 +181,7 @@ describe("pricing apply (bulk/proposals/auto-update) integration", { skip: !runI
             imageFile: null,
             batchNumber: "",
             purchasePrice: spec.cost,
-            quantity: spec.qty,
+            quantity: 0,
             expiryDate: null,
           },
         ],
@@ -195,7 +192,11 @@ describe("pricing apply (bulk/proposals/auto-update) integration", { skip: !runI
         (p) => p.name === spec.name,
       )!;
       const detail = await api("GET", `/api/product/${found.id}`);
-      ids.push((detail.json as { variants: { id: number }[] }).variants[0]!.id);
+      const variantId = (detail.json as { variants: { id: number }[] }).variants[0]!.id;
+      ids.push(variantId);
+      if (spec.qty > 0) await pgClient!.query(`
+        INSERT INTO inventory_batches (business_id, location_id, variant_id, batch_number, purchase_price, quantity_received, quantity_remaining)
+        VALUES ($1, $2, $3, $4, $5, $6, $6)`, [businessId, locationId, variantId, `pricing-apply-${variantId}`, spec.cost, spec.qty]);
     }
     [variantA, variantB, variantCat, variantGlobal, variantFixed] = ids as [
       number,
@@ -247,6 +248,7 @@ describe("pricing apply (bulk/proposals/auto-update) integration", { skip: !runI
       dryRun: false,
       variantIds: [variantA, variantB],
       reason: "Spring repricing",
+      previewToken: preview.json.data.previewToken,
     });
     assert.equal(apply.status, 200);
     const applyData = (apply.json as { data: { appliedCount: number; rows: { variantId: number; applied: boolean }[] } }).data;
@@ -361,7 +363,7 @@ describe("pricing apply (bulk/proposals/auto-update) integration", { skip: !runI
       (r) => r.variantId === variantA,
     )!;
     assert.equal(fresh.recommendedPrice, 65);
-    const rejected = await api("POST", `/api/pricing/proposals/${fresh.id}/reject`);
+    const rejected = await api("POST", `/api/pricing/proposals/${fresh.id}/reject`, { reason: "Keep the current price." });
     assert.equal(rejected.status, 200);
     assert.equal((rejected.json as { data: { status: string } }).data.status, "rejected");
   });
@@ -539,9 +541,255 @@ describe("pricing apply (bulk/proposals/auto-update) integration", { skip: !runI
     const foreignBulk = await fetch(`${baseUrl}/api/pricing/bulk`, {
       method: "POST",
       headers: headersB,
-      body: JSON.stringify({ dryRun: false, variantIds: [variantA] }),
+      body: JSON.stringify({ dryRun: true, variantIds: [variantA] }),
     });
     assert.equal(foreignBulk.status, 200);
     assert.equal(((await foreignBulk.json()) as { data: { rows: unknown[] } }).data.rows.length, 0);
+  });
+
+  async function manager() {
+    const role = await api("POST", "/api/roles", {
+      name: `Pricing approver ${Date.now()}`, permissionKeys: ["pricing.history.view", "pricing.product.manage", "audit.view", "audit.export"],
+    });
+    assert.equal(role.status, 201, JSON.stringify(role.json));
+    const email = uniqueEmail();
+    const user = await api("POST", "/api/users", {
+      fullName: "Pricing approver", email, password: "strong-password-123",
+      roleIds: [role.json.data.id], locationIds: [locationId],
+    });
+    assert.equal(user.status, 201, JSON.stringify(user.json));
+    const login = await api("POST", "/api/auth/login", { email, password: "strong-password-123" });
+    assert.equal(login.status, 200, JSON.stringify(login.json));
+    return { Authorization: `Bearer ${login.json.accessToken}`, "X-Location-Id": String(locationId) };
+  }
+
+  async function catalogPrice(variantId: number) {
+    return Number((await pgClient!.query("SELECT selling_price FROM product_variants WHERE id=$1", [variantId])).rows[0].selling_price);
+  }
+
+  async function patchManualPrice(variantId: number, oldPrice: number, newPrice: number) {
+    const { db } = await import("../db/schema/index.js");
+    const { materializePrice } = await import("../modules/pricing/pricing.history.js");
+    await db.transaction((tx) => materializePrice(tx, {
+      businessId, actorUserId: null, variantId, oldPrice, newPrice, cost: null, ruleId: null,
+      source: "manual", auditAction: "pricing.price.manual",
+    }));
+  }
+
+  it("confirms exactly the previewed price changes and records approved changes and restorations", async () => {
+    const approver = await manager();
+    const previous = await catalogPrice(variantA);
+    const path = "/api/pricing/bulk";
+    const filter = { variantIds: [variantA], operation: { method: "amount", value: 20 }, quantityPerVariant: 10 };
+    const preview = await api("POST", path, { ...filter, dryRun: true });
+    assert.equal(preview.status, 200, JSON.stringify(preview.json));
+    assert.equal(preview.json.data.rows[0].estimatedRevenueChange, 200);
+    const withoutToken = await api("POST", path, { ...filter, dryRun: false, reason: "Cost review" });
+    assert.equal(withoutToken.status, 400);
+    await patchManualPrice(variantA, previous, previous + 2);
+    const stale = await api("POST", path, { ...filter, dryRun: false, reason: "Cost review", previewToken: preview.json.data.previewToken });
+    assert.equal(stale.status, 409);
+    const fresh = await api("POST", path, { ...filter, dryRun: true });
+    const confirmed = { ...filter, dryRun: false, reason: "Cost review", previewToken: fresh.json.data.previewToken, requestApproval: true };
+    const submit = await api("POST", path, confirmed);
+    assert.equal(submit.status, 200, JSON.stringify(submit.json));
+    assert.equal(submit.json.data.submittedCount, 1);
+    assert.equal((await api("POST", path, confirmed)).status, 409);
+    assert.equal(await catalogPrice(variantA), previous + 2);
+    const list = await api("GET", "/api/pricing/proposals?status=pending");
+    const proposal = list.json.data.rows.find((p: { variantId: number; batchToken: string }) => p.variantId === variantA && p.batchToken.startsWith("bulk-"));
+    assert.ok(proposal, JSON.stringify(list.json));
+    assert.equal(proposal.requestReason, "Cost review");
+    assert.equal((await api("POST", `/api/pricing/proposals/${proposal.id}/approve`)).status, 403);
+    assert.equal((await api("POST", `/api/pricing/proposals/${proposal.id}/reject`, {}, approver)).status, 400);
+    const approve = await api("POST", `/api/pricing/proposals/${proposal.id}/approve`, {}, approver);
+    assert.equal(approve.status, 200, JSON.stringify(approve.json));
+    assert.equal(await catalogPrice(variantA), previous + 22);
+    const history = await api("GET", `/api/pricing/history?variantId=${variantA}`);
+    assert.equal(history.status, 200, JSON.stringify(history.json));
+    const change = history.json.rows[0];
+    assert.equal(change.source, "proposal");
+    assert.equal(change.approvedBy, approve.json.data.decidedBy);
+    assert.equal(change.reason, "Cost review");
+    assert.ok(change.canRestore);
+    const restored = await api("POST", `/api/pricing/history/${change.id}/restore`, { reason: "Return to prior catalog price" }, approver);
+    assert.equal(restored.status, 200, JSON.stringify(restored.json));
+    assert.equal(await catalogPrice(variantA), previous + 2);
+    assert.equal((await api("POST", `/api/pricing/history/${change.id}/restore`, { reason: "Replay" }, approver)).status, 409);
+  });
+
+  it("scopes location-tagged history and restoration to assigned locations", async () => {
+    const approver = await manager();
+    const branch = await api("POST", "/api/locations", { name: "Restricted price history" });
+    assert.equal(branch.status, 201, JSON.stringify(branch.json));
+    const branchId = branch.json.data.id;
+    const { db } = await import("../db/schema/index.js");
+    const { materializePrice } = await import("../modules/pricing/pricing.history.js");
+    const previous = await catalogPrice(variantA);
+    const historyId = await db.transaction((tx) => materializePrice(tx, {
+      businessId, actorUserId: null, locationId: branchId, variantId: variantA, oldPrice: previous,
+      newPrice: previous + 1, cost: 50, ruleId: null, source: "manual", auditAction: "pricing.price.manual",
+    }));
+    const path = `/api/pricing/history?variantId=${variantA}`;
+    const ownerHistory = await api("GET", path);
+    const branchHistory = await api("GET", path, undefined, approver);
+    assert.equal(ownerHistory.json.rows[0].id, historyId);
+    assert.equal(branchHistory.status, 200, JSON.stringify(branchHistory.json));
+    assert.equal(branchHistory.json.meta.total, ownerHistory.json.meta.total - 1);
+    assert.ok(branchHistory.json.rows.every((row: { id: number; costAtChange?: number }) =>
+      row.id !== historyId && row.costAtChange === undefined));
+    const auditPath = `/api/audit-log?action=pricing.price.manual&locationId=${branchId}`;
+    assert.equal((await api("GET", auditPath)).json.data.total, 1);
+    const restrictedAudit = await api("GET", auditPath, undefined, approver);
+    assert.equal(restrictedAudit.status, 200, JSON.stringify(restrictedAudit.json));
+    assert.equal(restrictedAudit.json.data.total, 0);
+    const exported = await fetch(`${baseUrl}/api/audit-log/export?${auditPath.split("?")[1]}`, {
+      headers: { "X-Business-Id": String(businessId), ...approver },
+    });
+    assert.equal(exported.status, 200);
+    assert.equal((await exported.text()).trim().split("\r\n").length, 1);
+    const restore = `/api/pricing/history/${historyId}/restore`;
+    assert.equal((await api("POST", restore, { reason: "Restore catalog price" }, approver)).status, 404);
+    assert.equal(await catalogPrice(variantA), previous + 1);
+    assert.equal((await api("POST", restore, { reason: "Restore catalog price" })).status, 200);
+    assert.equal(await catalogPrice(variantA), previous);
+    const refreshed = await api("GET", path);
+    assert.equal(refreshed.json.rows[0].locationId, branchId);
+  });
+
+  const futureLocal = (minutes: number) => new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Dhaka", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+  }).format(new Date(Date.now() + minutes * 60_000)).replace(" ", "T");
+
+  it("approves schedules separately, rejects overlaps, and runs once without overriding a later price", async () => {
+    const approver = await manager();
+    const { runPriceScheduleSweep } = await import("../modules/pricing/pricing.schedules.js");
+    const path = "/api/pricing/schedules";
+    const original = await catalogPrice(variantGlobal);
+    const payload = { variantIds: [variantGlobal], price: original + 40, startsLocal: futureLocal(30),
+      endsLocal: futureLocal(60), reason: "Temporary catalog increase" };
+    const created = await api("POST", path, payload);
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    assert.equal(created.json.data.timezone, "Asia/Dhaka");
+    assert.equal(created.json.data.startsAt, new Date(`${payload.startsLocal}:00+06:00`).toISOString());
+    const id = created.json.data.id;
+    assert.equal((await api("POST", `${path}/${id}/approve`)).status, 403);
+    const approved = await api("POST", `${path}/${id}/approve`, {}, approver);
+    assert.equal(approved.status, 200, JSON.stringify(approved.json));
+    assert.equal((await api("POST", path, { ...payload, reason: "Overlapping change" })).status, 409);
+    await runPriceScheduleSweep(new Date(Date.parse(created.json.data.startsAt) - 1000));
+    assert.equal(await catalogPrice(variantGlobal), original);
+    await Promise.all([runPriceScheduleSweep(new Date(created.json.data.startsAt)), runPriceScheduleSweep(new Date(created.json.data.startsAt))]);
+    assert.equal(await catalogPrice(variantGlobal), original + 40);
+    await patchManualPrice(variantGlobal, original + 40, original + 60);
+    await runPriceScheduleSweep(new Date(created.json.data.endsAt));
+    assert.equal(await catalogPrice(variantGlobal), original + 60);
+    const activity = await api("GET", path);
+    const ended = activity.json.data.rows.find((row: { id: number }) => row.id === id);
+    assert.equal(ended.status, "ended");
+    assert.equal(ended.result.superseded, 1);
+    const events = await pgClient!.query(`
+      SELECT kind FROM notifications WHERE business_id=$1 AND payload->>'scheduleId'=$2 ORDER BY id
+    `, [businessId, String(id)]);
+    assert.deepEqual(events.rows.map((row) => row.kind), ["pricing_approval_requested", "pricing_schedule_activated", "pricing_schedule_ended"]);
+    const audit = await api("GET", `/api/pricing/history?variantId=${variantGlobal}`);
+    assert.equal(audit.json.rows.filter((row: { scheduleId: number }) => row.scheduleId === id).length, 1);
+  });
+
+  it("applies scoped prices only in their sales window and reports missed or cancelled schedules", async () => {
+    const approver = await manager();
+    const { runPriceScheduleSweep } = await import("../modules/pricing/pricing.schedules.js");
+    const path = "/api/pricing/schedules";
+    const original = await catalogPrice(variantFixed);
+    const listDraft = { name: "Regular counter list", kind: "retail", assignments: [{ locationId, channel: "pos" }],
+      rules: [{ variantId: variantFixed, method: "fixed", value: original - 5 }] };
+    const regularList = await api("POST", "/api/pricing/price-lists", listDraft);
+    assert.equal(regularList.status, 201, JSON.stringify(regularList.json));
+    const payload = { variantIds: [variantFixed], price: original + 40, startsLocal: futureLocal(120),
+      endsLocal: futureLocal(150), reason: "Counter special", locationId, channel: "pos", priceListId: regularList.json.data.id };
+    const make = async (details: typeof payload) => {
+      const created = await api("POST", path, details);
+      assert.equal(created.status, 201, JSON.stringify(created.json));
+      const approval = await api("POST", `${path}/${created.json.data.id}/approve`, {}, approver);
+      assert.equal(approval.status, 200, JSON.stringify(approval.json));
+      return created.json.data;
+    };
+    const scheduled = await make(payload);
+    await pgClient!.query("UPDATE price_schedules SET starts_at=now()-interval '1 second' WHERE id=$1", [scheduled.id]);
+    await runPriceScheduleSweep();
+    assert.equal(await catalogPrice(variantFixed), original);
+    const quote = await api("POST", "/api/sales/quote", { items: [{ variantId: variantFixed, quantity: 1 }] },
+      { "X-Location-Id": String(locationId) });
+    assert.equal(quote.status, 200, JSON.stringify(quote.json));
+    assert.equal(quote.json.data.finalTotal, original + 40);
+    const otherLocation = await api("POST", "/api/locations", { name: "Other price schedule location" });
+    const otherQuote = await api("POST", "/api/sales/quote", { items: [{ variantId: variantFixed, quantity: 1 }] },
+      { "X-Location-Id": String(otherLocation.json.data.id) });
+    assert.equal(otherQuote.json.data.finalTotal, original);
+    const updated = await api("PUT", `/api/pricing/price-lists/${regularList.json.data.id}`, {
+      ...listDraft, revision: regularList.json.data.revision, rules: [{ ...listDraft.rules[0], value: original + 10 }],
+    });
+    assert.equal(updated.status, 200, JSON.stringify(updated.json));
+    await pgClient!.query("UPDATE price_schedules SET ends_at=now() WHERE id=$1", [scheduled.id]);
+    const expired = await api("POST", "/api/sales/quote", { items: [{ variantId: variantFixed, quantity: 1 }] },
+      { "X-Location-Id": String(locationId) });
+    assert.equal(expired.json.data.finalTotal, original + 10);
+    await runPriceScheduleSweep();
+    const missed = await make({ ...payload, startsLocal: futureLocal(160), endsLocal: futureLocal(170) });
+    await runPriceScheduleSweep(new Date(missed.endsAt));
+    const cancelled = await make({ ...payload, startsLocal: futureLocal(190), endsLocal: futureLocal(220) });
+    assert.equal((await api("POST", `${path}/${cancelled.id}/cancel`, { reason: "Campaign cancelled" }, approver)).status, 200);
+    await runPriceScheduleSweep(new Date(cancelled.startsAt));
+    const states = await pgClient!.query("SELECT id,status FROM price_schedules WHERE id=ANY($1) ORDER BY id",
+      [[scheduled.id, missed.id, cancelled.id]]);
+    assert.deepEqual(states.rows.map((row) => row.status), ["ended", "failed", "cancelled"]);
+    const failures = await pgClient!.query("SELECT count(*)::int AS n FROM notifications WHERE business_id=$1 AND kind='pricing_schedule_failed'",
+      [businessId]);
+    assert.equal(failures.rows[0].n, 1);
+    const notifications = await api("GET", "/api/notifications", undefined, approver);
+    assert.ok(notifications.json.data.some((row: { kind: string }) => row.kind === "pricing_schedule_failed"));
+    assert.equal((await api("POST", "/api/notifications/prefs", { kind: "pricing_schedule_failed", muted: true }, approver)).status, 200);
+    const afterMute = await api("GET", "/api/notifications", undefined, approver);
+    assert.ok(afterMute.json.data.every((row: { kind: string }) => row.kind !== "pricing_schedule_failed"));
+    const prefs = await api("GET", "/api/notifications/prefs", undefined, approver);
+    assert.ok(prefs.json.data.some((row: { kind: string; muted: boolean }) => row.kind === "pricing_schedule_failed" && row.muted));
+  });
+
+  it("restores a temporary catalog schedule through a new price history entry", async () => {
+    const approver = await manager();
+    const { runPriceScheduleSweep } = await import("../modules/pricing/pricing.schedules.js");
+    const path = "/api/pricing/schedules";
+    const original = await catalogPrice(variantCat);
+    const created = await api("POST", path, {
+      variantIds: [variantCat], price: original + 20, startsLocal: futureLocal(240),
+      endsLocal: futureLocal(250), reason: "Short catalog window",
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    const schedule = created.json.data;
+    assert.equal((await api("POST", `${path}/${schedule.id}/approve`, {}, approver)).status, 200);
+    await runPriceScheduleSweep(new Date(schedule.startsAt));
+    assert.equal(await catalogPrice(variantCat), original + 20);
+    await runPriceScheduleSweep(new Date(schedule.endsAt));
+    assert.equal(await catalogPrice(variantCat), original);
+    const history = await api("GET", `/api/pricing/history?variantId=${variantCat}`);
+    assert.deepEqual(history.json.rows.filter((row: { scheduleId: number }) => row.scheduleId === schedule.id)
+      .map((row: { oldPrice: number; newPrice: number }) => [row.oldPrice, row.newPrice]),
+    [[original + 20, original], [original, original + 20]]);
+  });
+
+  it("previews target margins on the configured price grid and blocks below-cost adjustments", async () => {
+    const original = await catalogPrice(variantA);
+    const settings = await api("PUT", "/api/pricing/settings", { roundingIncrement: "5", roundingDirection: "up" });
+    assert.equal(settings.status, 200, JSON.stringify(settings.json));
+    const filter = { variantIds: [variantA, variantB], stockedAtLocation: true, dryRun: true };
+    const headers = { "X-Location-Id": String(locationId) };
+    const margin = await api("POST", "/api/pricing/bulk", { ...filter, operation: { method: "margin", value: 30 } }, headers);
+    assert.equal(margin.status, 200, JSON.stringify(margin.json));
+    assert.equal(margin.json.data.rows.length, 1);
+    assert.equal(margin.json.data.rows[0].recommended, 75);
+    assert.ok(margin.json.data.rows[0].proposedMargin >= 30);
+    const loss = await api("POST", "/api/pricing/bulk", { ...filter, operation: { method: "percentage", value: -80 } }, headers);
+    assert.match(loss.json.data.rows[0].blockedReason, /cost floor/);
+    assert.equal(await catalogPrice(variantA), original);
   });
 });

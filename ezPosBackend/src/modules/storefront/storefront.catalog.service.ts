@@ -1,3 +1,4 @@
+import { resolvePriceListLines } from "../pricing/priceLists.service.js";
 import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { brands } from "../../db/schema/brands.js";
@@ -59,7 +60,7 @@ export async function resolveKeyLocation(
     const [integration] = await db
       .select({ locationId: integrations.locationId })
       .from(integrations)
-      .where(eq(integrations.id, integrationId));
+      .where(and(eq(integrations.id, integrationId), eq(integrations.businessId, businessId)));
     if (integration?.locationId) return integration.locationId;
   }
   const [location] = await db
@@ -153,6 +154,13 @@ async function loadProducts(
 
   // Availability per variant, allocation-aware via the reservation engine.
   const locationId = await resolveKeyLocation(ctx.businessId, ctx.integrationId);
+  const listedVariants = [...productsMap.values()].flatMap((item) => item.variants);
+  const listedPrices = await resolvePriceListLines(db, {
+    businessId: ctx.businessId, customerId: null, locationId, channel: "custom_storefront",
+  }, listedVariants.map((variant) => ({ variantId: variant.id, quantity: 1, unitPrice: variant.price })), { catalog: true });
+  listedVariants.forEach((variant, index) => {
+    variant.price = listedPrices[index]?.unitPrice ?? variant.price;
+  });
   const availability = locationId
     ? await getOnlineAvailability(
         ctx.businessId,

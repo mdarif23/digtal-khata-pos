@@ -6,6 +6,8 @@ import {
   requireFullAccess,
 } from "../../middleware/business.js";
 import { requirePermission } from "../../middleware/permissions.js";
+import { requireLocationAccess } from "../../middleware/location.js";
+import { previewPromotionProfitability } from "../sales/salesExchange.controller.js";
 
 const router = express.Router();
 const read = [requireAuth, requireBusinessContext()] as const;
@@ -28,6 +30,14 @@ router.get(
   ...read,
   requirePermission("pos.view"),
   promotionsController.listActiveBundlePromotions,
+);
+router.post(
+  "/api/promotions/profitability-preview",
+  ...read,
+  requireLocationAccess(),
+  requirePermission("promotions.view"),
+  requirePermission("products.view_cost"),
+  previewPromotionProfitability,
 );
 router.get(
   "/api/promotions/:id",

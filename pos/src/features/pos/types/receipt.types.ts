@@ -61,7 +61,7 @@ export interface SaleReceiptItem {
    * breakdown when present.
    */
   priceAdjustments?: {
-    kind: "group" | "promotion" | "manual" | "coupon";
+    kind: "group" | "promotion" | "manual" | "coupon" | "price_list";
     refId: number | null;
     name: string | null;
     amount: number;

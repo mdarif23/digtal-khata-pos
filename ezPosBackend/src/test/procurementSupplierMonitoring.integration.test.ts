@@ -239,7 +239,7 @@ describe("supplier price monitoring integration", { skip: !runIntegration }, () 
 
     await receivePurchase(135, 4, supplierA); // +12.5% vs 120 → ALERT
     await receivePurchase(140, 3, supplierA); // +3.7% vs 135 → below threshold
-    await receivePurchase(100, 2, supplierA); // decrease → never alerts
+    await receivePurchase(100, 2, supplierA); // decrease → separate alert kind
     await receivePurchase(50, 3, supplierB); // B's first price → no baseline
 
     // A quotation from supplier A feeds the history's quotation column.

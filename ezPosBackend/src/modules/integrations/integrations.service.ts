@@ -1,4 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { resolvePriceListLines } from "../pricing/priceLists.service.js";
+import { priceLists } from "../../db/schema/priceLists.js";
 import { and, asc, eq, isNotNull, lte, sql, or } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { integrationCredentials } from "../../db/schema/integrationSync.js";
@@ -31,7 +33,7 @@ import {
   createOnlineOrder,
 } from "../commerce/orders.service.js";
 import { roundMoney } from "../../utils/roundMoney.js";
-import { NotFoundError, ConflictError } from "../../utils/handleError.js";
+import { BadRequestError, NotFoundError, ConflictError } from "../../utils/handleError.js";
 import {
   assertFeature,
   assertWithinStoreLimit,
@@ -267,7 +269,58 @@ async function credentialsFor(
 // ---------------------------------------------------------------------------
 
 /** Pushes all not-yet-mapped active products of the business to the store. */
-export async function pushProducts(integrationId: number): Promise<number> {
+async function pushMappedListPrices(client: WoocommerceClient, businessId: number, integrationId: number, locationId: number) {
+  const [activeList] = await db.select({ id: priceLists.id }).from(priceLists)
+    .where(and(eq(priceLists.businessId, businessId), eq(priceLists.isActive, true))).limit(1);
+  if (!activeList) return 0;
+  const [simple, variations] = await Promise.all([
+    db.select({
+      variantId: productVariants.id, unitPrice: productVariants.sellingPrice,
+      externalProductId: integrationProductMappings.externalProductId,
+    }).from(integrationProductMappings)
+      .innerJoin(products, and(eq(products.id, integrationProductMappings.ezProductId), eq(products.businessId, businessId), sql`NOT coalesce(${products.hasVariants}, false)`))
+      .innerJoin(productVariants, and(eq(productVariants.productId, products.id), eq(productVariants.businessId, businessId),
+        eq(productVariants.isDefault, true), eq(productVariants.status, "active")))
+      .where(and(eq(integrationProductMappings.businessId, businessId), eq(integrationProductMappings.integrationId, integrationId))),
+    db.select({
+      variantId: productVariants.id, unitPrice: productVariants.sellingPrice,
+      externalProductId: integrationVariantMappings.externalProductId,
+      externalVariationId: integrationVariantMappings.externalVariationId,
+    }).from(integrationVariantMappings)
+      .innerJoin(productVariants, and(eq(productVariants.id, integrationVariantMappings.ezVariantId),
+        eq(productVariants.businessId, businessId), eq(productVariants.status, "active")))
+      .where(and(eq(integrationVariantMappings.businessId, businessId), eq(integrationVariantMappings.integrationId, integrationId),
+        isNotNull(integrationVariantMappings.externalVariationId), isNotNull(integrationVariantMappings.externalProductId))),
+  ]);
+  const mapped = [...simple.map((row) => ({ ...row, externalVariationId: null })), ...variations];
+  const prices = await resolvePriceListLines(db, {
+    businessId, locationId, customerId: null, channel: "woocommerce",
+  }, mapped.map((row) => ({ variantId: row.variantId, quantity: 1, unitPrice: row.unitPrice })), { catalog: true });
+  let pushed = 0;
+  for (const [index, row] of mapped.entries()) {
+    const price = prices[index];
+    if (!price) continue;
+    const endpoint = row.externalVariationId
+      ? `/products/${row.externalProductId}/variations/${row.externalVariationId}`
+      : `/products/${row.externalProductId}`;
+    try {
+      await client.request("PUT", endpoint, { regular_price: price.unitPrice.toFixed(2) });
+      await logSync(integrationId, businessId, {
+        jobType: "product_push", direction: "push", entityType: "variant", entityId: row.variantId,
+        status: "success", payload: { priceListId: price.source.listId, regularPrice: price.unitPrice },
+      });
+      pushed += 1;
+    } catch (error) {
+      await logSync(integrationId, businessId, {
+        jobType: "product_push", direction: "push", entityType: "variant", entityId: row.variantId,
+        status: "error", message: (error as Error).message,
+      });
+    }
+  }
+  return pushed;
+}
+
+export async function pushProducts(integrationId: number, options: { updateMappedPrices?: boolean } = {}): Promise<number> {
   const [integration] = await db
     .select({
       businessId: integrations.businessId,
@@ -355,6 +408,18 @@ export async function pushProducts(integrationId: number): Promise<number> {
     .orderBy(asc(products.id))
     .limit(100);
 
+  const pushLines = rows.flatMap((row) => row.variantId == null ? [] : [{
+    variantId: row.variantId, quantity: 1, unitPrice: Number(row.price ?? 0),
+  }]);
+  const listedPrices = await resolvePriceListLines(db, {
+    businessId, locationId, customerId: null, channel: "woocommerce",
+  }, pushLines, { catalog: true });
+  const listedByVariant = new Map(pushLines.map((line, index) => [line.variantId, listedPrices[index]?.unitPrice ?? line.unitPrice]));
+
+  const updatedPrices = options.updateMappedPrices
+    ? await pushMappedListPrices(client, businessId, integrationId, locationId)
+    : 0;
+
   // Group rows per product.
   const grouped = new Map<
     number,
@@ -390,7 +455,7 @@ export async function pushProducts(integrationId: number): Promise<number> {
       entry.lines.push({
         variantId: row.variantId,
         sku: row.sku ?? "",
-        price: Number(row.price ?? 0),
+        price: listedByVariant.get(row.variantId) ?? Number(row.price ?? 0),
         isDefault: row.isDefault === true,
         available: Math.max(
           0,
@@ -485,7 +550,7 @@ export async function pushProducts(integrationId: number): Promise<number> {
     .update(integrations)
     .set({ lastSyncAt: new Date() })
     .where(eq(integrations.id, integrationId));
-  return pushed;
+  return pushed + updatedPrices;
 }
 
 /** Pushes current online availability for every mapped variant. */
@@ -961,15 +1026,46 @@ interface WcOrderPayload {
   id: number;
   number?: string;
   status: string;
+  currency?: string;
+  total?: string;
+  total_tax?: string;
+  shipping_total?: string;
   line_items?: {
     product_id?: number;
     variation_id?: number;
     quantity: number;
+    subtotal?: string;
+    total?: string;
+    total_tax?: string;
   }[];
   billing?: { first_name?: string; last_name?: string; email?: string; phone?: string };
   shipping?: { address_1?: string; city?: string };
   payment_method?: string;
   payment_method_title?: string;
+}
+
+export function readWooCommerceAmounts(order: WcOrderPayload) {
+  // Older/import fixtures can lack a monetary snapshot. A webhook with
+  // amounts must preserve them instead of resolving a current price list.
+  if (order.total === undefined) return undefined;
+  const amount = (value: string | undefined) => {
+    if (typeof value !== "string" || !/^\d{1,8}(\.\d{1,2})?$/.test(value)) {
+      throw new BadRequestError("WooCommerce sent an invalid order amount.");
+    }
+    return Number(value);
+  };
+  if (order.currency !== "BDT") throw new BadRequestError("WooCommerce order currency must be BDT.");
+  const lines = (order.line_items ?? []).map((line) => ({
+    subtotal: amount(line.subtotal), net: amount(line.total), vat: amount(line.total_tax),
+  }));
+  const total = amount(order.total);
+  const vat = amount(order.total_tax);
+  const deliveryFee = amount(order.shipping_total);
+  if (lines.some((line) => line.subtotal < line.net) ||
+    Math.round((lines.reduce((sum, line) => sum + line.net, 0) + vat + deliveryFee) * 100) !== Math.round(total * 100)) {
+    throw new BadRequestError("WooCommerce order amounts require reconciliation before import.");
+  }
+  return { lines, total, vat, deliveryFee };
 }
 
 interface WebhookOutcome {
@@ -1010,7 +1106,7 @@ async function processWcOrder(
       // Create the ezPos order from mapped line items.
       const lines: { variantId: number; quantity: number }[] = [];
       for (const item of order.line_items ?? []) {
-        const externalId = String(item.variation_id ?? item.product_id ?? "");
+        const externalId = String(item.variation_id || item.product_id || "");
         // Variation mapping first (variable products), then the product
         // mapping's default variant (simple products).
         const [variantMapping] = await db
@@ -1096,6 +1192,7 @@ async function processWcOrder(
             .join(", ") || null,
         },
         lines,
+        externalPricing: readWooCommerceAmounts(order),
         idempotencyKey: `wc:${integrationId}:${order.id}`,
         paymentMethod:
           order.payment_method_title ?? order.payment_method ?? null,

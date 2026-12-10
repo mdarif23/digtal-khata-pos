@@ -3,7 +3,8 @@ import { db } from "../../db/schema/index.js";
 import { categories } from "../../db/schema/categories.js";
 import { products } from "../../db/schema/products.js";
 import { productVariants } from "../../db/schema/productVariants.js";
-import { pricingRules, productPriceHistory } from "../../db/schema/pricing.js";
+import { priceChangeProposals, pricingRules, productPriceHistory } from "../../db/schema/pricing.js";
+import { users } from "../../db/schema/users.js";
 import {
   BadRequestError,
   ConflictError,
@@ -525,8 +526,16 @@ export async function applyRecommendedPrice(
 export async function listPriceHistory(
   businessId: number,
   input: { variantId?: number | null | undefined; page: number; pageSize: number },
+  accessibleLocations?: number[],
 ) {
   const filters = [eq(productPriceHistory.businessId, businessId)];
+  if (accessibleLocations) {
+    filters.push(sql`NOT EXISTS (SELECT 1 FROM audit_log a
+      WHERE a.business_id = ${productPriceHistory.businessId} AND a.entity_type = 'product_variant'
+        AND a.entity_id = ${productPriceHistory.variantId} AND a.metadata->>'historyId' = ${productPriceHistory.id}::text
+        AND a.location_id IS NOT NULL
+        ${accessibleLocations.length ? sql`AND a.location_id NOT IN (${sql.join(accessibleLocations.map((id) => sql`${id}`), sql`, `)})` : sql``})`);
+  }
   if (input.variantId != null) {
     filters.push(eq(productPriceHistory.variantId, input.variantId));
   }
@@ -541,6 +550,25 @@ export async function listPriceHistory(
       history: productPriceHistory,
       sku: productVariants.sku,
       productName: products.name,
+      actorName: users.fullName,
+      proposalApprover: priceChangeProposals.decidedBy,
+      change: sql<{
+        locationId?: number; scheduleId?: number; priceListId?: number; channel?: string; approvedBy?: number;
+        effectiveAt?: string; scoped?: boolean; method?: string; costBasis?: string;
+      } | null>`(
+        SELECT jsonb_build_object('locationId', a.location_id, 'scheduleId', a.metadata->'scheduleId',
+          'priceListId', a.metadata->'priceListId', 'channel', a.metadata->'channel', 'approvedBy', a.metadata->'approvedBy',
+          'effectiveAt', a.metadata->'effectiveAt', 'scoped', a.metadata->'scoped', 'method', a.metadata->'method',
+          'costBasis', a.metadata->'costBasis')
+        FROM audit_log a WHERE a.business_id = ${productPriceHistory.businessId}
+          AND a.entity_type = 'product_variant' AND a.entity_id = ${productPriceHistory.variantId}
+          AND a.metadata->>'historyId' = ${productPriceHistory.id}::text
+        ORDER BY a.id DESC LIMIT 1
+      )`,
+      isLatest: sql<boolean>`${productPriceHistory.id} = (
+        SELECT max(h.id) FROM product_price_history h WHERE h.business_id = ${productPriceHistory.businessId}
+          AND h.variant_id = ${productPriceHistory.variantId}
+      )`,
     })
     .from(productPriceHistory)
     .innerJoin(
@@ -551,13 +579,28 @@ export async function listPriceHistory(
       ),
     )
     .innerJoin(products, eq(products.id, productVariants.productId))
+    .leftJoin(users, eq(users.id, productPriceHistory.changedByUserId))
+    .leftJoin(priceChangeProposals, and(eq(priceChangeProposals.id, productPriceHistory.proposalId),
+      eq(priceChangeProposals.businessId, productPriceHistory.businessId)))
     .where(where)
     .orderBy(desc(productPriceHistory.createdAt), desc(productPriceHistory.id))
     .limit(input.pageSize)
     .offset((input.page - 1) * input.pageSize);
   return {
-    rows: rows.map(({ history, sku, productName }) => ({
+    rows: rows.map(({ history, sku, productName, actorName, proposalApprover, change, isLatest }) => ({
       ...history,
+      source: change?.scheduleId ? "scheduled" : history.source,
+      actorName,
+      approvedBy: change?.approvedBy ?? proposalApprover,
+      locationId: change?.locationId ?? null,
+      scheduleId: change?.scheduleId ?? null,
+      priceListId: change?.priceListId ?? null,
+      effectiveAt: change?.effectiveAt ?? history.createdAt,
+      method: change?.method ?? null,
+      channel: change?.channel ?? null,
+      scoped: change?.scoped ?? false,
+      costBasis: change?.costBasis ?? null,
+      canRestore: isLatest && change?.scoped !== true && history.oldPrice != null && history.oldPrice !== history.newPrice,
       oldPrice: history.oldPrice == null ? null : Number(history.oldPrice),
       newPrice: Number(history.newPrice),
       costAtChange:

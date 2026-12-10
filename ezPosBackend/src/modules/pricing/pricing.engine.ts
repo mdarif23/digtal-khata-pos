@@ -17,12 +17,14 @@
 
 import {
   HUNDRED_PERCENT_MILLI,
+  MICROS_PER_POISHA,
   applyFinalRounding,
   divRoundHalfUp,
   microsToMoney,
   moneyToMicros,
   moneyPercentToMilliUnits,
   percentToMilliUnits,
+  roundingIncrementMicros,
   type RoundingDirection,
   type RoundingIncrement,
 } from "./pricing.money.js";
@@ -123,6 +125,93 @@ export function finalizeRecommendedPrice(
   }
   const rounded = applyFinalRounding(result.priceMicros, increment, direction);
   return { status: "ok", price: microsToMoney(rounded) };
+}
+
+export interface ProfitabilityAssumptions {
+  fixedSellingCost: number;
+  sellingFeePercent: number;
+  targetContributionMarginPercent: number;
+}
+
+export interface ProfitabilityPreview {
+  evaluatedPrice: number;
+  grossProfit: number;
+  grossMarginPercent: number | null;
+  percentageSellingFee: number;
+  contributionProfit: number;
+  contributionMarginPercent: number | null;
+  inventoryBreakEvenPrice: number;
+  contributionBreakEvenPrice: number;
+  minimumPermittedPrice: number | null;
+  minimumPermittedPriceUnavailable: boolean;
+  targetContributionPrice: number;
+}
+
+/** Calculate a per-base-unit scenario on a price exclusive of VAT. */
+export function calculateProfitabilityPreview(input: {
+  price: number;
+  costMicros: bigint;
+  assumptions: ProfitabilityAssumptions;
+  minSellingPrice: number | null;
+  minMarginPercent: number | null;
+  roundingIncrement: RoundingIncrement;
+}): ProfitabilityPreview {
+  const { price, costMicros, assumptions, minSellingPrice, minMarginPercent } = input;
+  const fullRate = HUNDRED_PERCENT_MILLI;
+  const feeRate = percentToMilliUnits(assumptions.sellingFeePercent);
+  const target = percentToMilliUnits(assumptions.targetContributionMarginPercent);
+  const fixedCost = moneyToMicros(assumptions.fixedSellingCost);
+  const targetDenominator = fullRate - feeRate - target;
+  if (targetDenominator <= 0n) {
+    throw new RangeError("Selling fee and target contribution margin must total less than 100%.");
+  }
+
+  const grid = roundingIncrementMicros(input.roundingIncrement);
+  // Ceil the exact ratio onto the grid. Intermediate rounding could turn
+  // a value just above a grid boundary into an unsafe minimum.
+  const roundMinimum = (numerator: bigint, denominator: bigint): bigint => {
+    const step = grid * denominator;
+    return ((numerator + step - 1n) / step) * grid;
+  };
+  const inventoryBreakEven = roundMinimum(costMicros, 1n);
+  const directCost = (costMicros + fixedCost) * fullRate;
+  const contributionBreakEven = roundMinimum(directCost, fullRate - feeRate);
+  const targetContributionPrice = roundMinimum(directCost, targetDenominator);
+  const explicitFloor = roundMinimum(moneyToMicros(minSellingPrice ?? 0), 1n);
+  const marginDenominator = fullRate - percentToMilliUnits(minMarginPercent ?? 0);
+  const minimumPermittedPriceUnavailable = marginDenominator <= 0n && costMicros > 0n;
+  const marginFloor = minMarginPercent == null || minimumPermittedPriceUnavailable
+    ? 0n
+    : marginDenominator <= 0n
+      ? grid // A zero-cost item reaches 100% gross margin at any positive price.
+      : roundMinimum(costMicros * fullRate, marginDenominator);
+  const configuredFloor = minSellingPrice != null || minMarginPercent != null;
+
+  const revenue = moneyToMicros(price);
+  // Keep the fee and profit at full precision until formatting the outputs.
+  const fee = revenue * feeRate;
+  const gross = (revenue - costMicros) * fullRate;
+  const contribution = gross - fixedCost * fullRate - fee;
+  const money = (amount: bigint) =>
+    microsToMoney(divRoundHalfUp(amount, fullRate * MICROS_PER_POISHA) * MICROS_PER_POISHA);
+  const margin = (amount: bigint) =>
+    revenue === 0n ? null : Number(divRoundHalfUp(amount, revenue * 10n)) / 100;
+
+  return {
+    evaluatedPrice: price,
+    grossProfit: money(gross),
+    grossMarginPercent: margin(gross),
+    percentageSellingFee: money(fee),
+    contributionProfit: money(contribution),
+    contributionMarginPercent: margin(contribution),
+    inventoryBreakEvenPrice: microsToMoney(inventoryBreakEven),
+    contributionBreakEvenPrice: microsToMoney(contributionBreakEven),
+    minimumPermittedPrice: configuredFloor && !minimumPermittedPriceUnavailable
+      ? microsToMoney(explicitFloor > marginFloor ? explicitFloor : marginFloor)
+      : null,
+    minimumPermittedPriceUnavailable,
+    targetContributionPrice: microsToMoney(targetContributionPrice),
+  };
 }
 
 // ---------------------------------------------------------------------------

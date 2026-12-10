@@ -263,6 +263,9 @@ it("simulates a clearance scenario from the variant and leaves recommendation re
   const user = userEvent.setup();
   vi.mocked(previewClearance).mockResolvedValue({
     currency: "BDT", listPrice: 150, unitPrice: 120, quantity: 5, revenue: 600, tax: 0, cashProceeds: 600,
+    netUnitBreakEven: 100, expectedRecovery: 120, contribution: null, contributionNetUnitBreakEven: null,
+    available: 25, stockAgeDays: 80, oldestDatedLotDays: null, daysUntilExpiry: null, daysSinceLastSale: 70, dailySalesVelocity: 0.1, nextExpiry: null,
+    movement: { reason: "Stock is moving slowly." }, checkoutApprovalRequired: false,
     costReleased: 500, grossProfit: 100, marginPercent: 16.67, belowCost: false, belowMinimum: false,
     serialEstimate: false, taxMethod: "manual_vat",
   });

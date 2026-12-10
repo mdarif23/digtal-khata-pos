@@ -39,6 +39,7 @@ export interface InitiatedOrderPayment {
   invoiceNumber: string;
   paymentId: number;
   amount: number;
+  deliveryFee: number;
   currency: string;
   gatewayUrl: string;
 }
@@ -160,6 +161,7 @@ export async function initiateOrderPayment(
       invoiceNumber: sale.invoiceNumber,
       paymentId,
       amount,
+      deliveryFee: order.deliveryFee,
       currency: "BDT",
       gatewayUrl: session.gatewayUrl,
     };

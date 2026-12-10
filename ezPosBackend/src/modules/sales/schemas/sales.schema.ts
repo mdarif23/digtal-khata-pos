@@ -73,6 +73,7 @@ const cartItemPayloadSchema = z
       .object({
         unitPrice: z.number().min(0),
         reason: z.string().trim().max(300).optional(),
+        clearance: z.boolean().optional(),
       })
       .nullish(),
   })
@@ -127,6 +128,8 @@ export const createSalePayloadSchema = z.object({
   // pricing.below_minimum_override (Phase 6): the approval reason recorded on
   // the affected sale lines and in the audit log.
   belowMinimumReason: z.string().trim().max(300).optional(),
+  pricingApprovalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
+  reviewedTotal: z.number().min(0).multipleOf(0.01).optional(),
 
   // Phase 1: one-time manager approval token (from POST /api/manager-approval/
   // verify) required when pos_settings.approval_required gates the operation

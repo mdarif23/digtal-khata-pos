@@ -1,3 +1,7 @@
+import { resolvePriceListLines } from "../pricing/priceLists.service.js";
+import { evaluateMinimumFloors } from "../pricing/pricing.saleFloors.js";
+import { getPricingSettingsView } from "../pricing/pricing.service.js";
+import { calculateDeliveryFee } from "./deliveryZones.service.js";
 import { and, asc, desc, eq, gte, ilike, inArray, lte, or, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import {
@@ -26,6 +30,7 @@ import { locations } from "../../db/schema/locations.js";
 import {
   consumeStockFifo,
   insertSaleItemConsumptions,
+  previewAllocatedCosts,
 } from "../sales/sales.service.js";
 import { emitWebhookEventInTx } from "../webhooks/webhookDelivery.service.js";
 import {
@@ -101,6 +106,15 @@ export interface CreateOnlineOrderInput {
    * caller from the storefront's zones; included in final_total.
    */
   deliveryFee?: number | undefined;
+  deliveryPricing?: { rate: number; freeThreshold: number | null } | undefined;
+  reviewedTotal?: number | undefined;
+  /** Amounts received from the authenticated WooCommerce order, in input line order. */
+  externalPricing?: {
+    lines: { subtotal: number; net: number; vat: number }[];
+    vat: number;
+    deliveryFee: number;
+    total: number;
+  } | undefined;
   /** Shopper account placing the order (null/undefined = guest checkout). */
   shopperId?: number | null | undefined;
   /** Order-time shipping snapshot (module two). NULL fields fall back to the
@@ -257,6 +271,7 @@ async function findExistingOrder(
         invoiceNumber: sales.invoiceNumber,
         status: sales.status,
         finalTotal: sales.finalTotal,
+        deliveryFee: sales.deliveryFee,
         pickupStorefrontId: sales.pickupStorefrontId,
         shippingPhone: sales.shippingPhone,
       })
@@ -279,6 +294,7 @@ async function findExistingOrder(
       invoiceNumber: sales.invoiceNumber,
       status: sales.status,
       finalTotal: sales.finalTotal,
+        deliveryFee: sales.deliveryFee,
       pickupStorefrontId: sales.pickupStorefrontId,
       shippingPhone: sales.shippingPhone,
     })
@@ -300,9 +316,18 @@ function assertPickupReplay(input: CreateOnlineOrderInput, existing: { pickupSto
   }
 }
 
+export class OnlineOrderTotalChanged extends ConflictError {
+  constructor(readonly quote: {
+    subtotal: number; deliveryFee: number; total: number;
+    lines: { variantId: number; unitPrice: number; lineTotal: number }[];
+  }) {
+    super("The order total changed. Review the updated total before placing the order.", "ORDER_TOTAL_CHANGED");
+  }
+}
+
 export async function createOnlineOrder(
   input: CreateOnlineOrderInput,
-): Promise<OnlineOrderResult> {
+): Promise<OnlineOrderResult & { deliveryFee: number }> {
   if (input.lines.length === 0) {
     throw new Error("An order requires at least one line.");
   }
@@ -322,6 +347,7 @@ export async function createOnlineOrder(
         invoiceNumber: existing.invoiceNumber,
         status: existing.status as OnlineOrderResult["status"],
         total: Number(existing.finalTotal ?? 0),
+        deliveryFee: Number(existing.deliveryFee ?? 0),
         currency: "BDT" as const,
         duplicated: true,
       };
@@ -342,6 +368,7 @@ export async function createOnlineOrder(
       .select({
         id: productVariants.id,
         sellingPrice: productVariants.sellingPrice,
+        minSellingPrice: productVariants.minSellingPrice,
         trackingType: products.trackingType,
       })
       .from(productVariants)
@@ -367,16 +394,59 @@ export async function createOnlineOrder(
       }
     }
 
-    const subtotal = roundMoney(
-      input.lines.reduce(
-        (sum, line) =>
-          sum +
-          Number(variantById.get(line.variantId)!.sellingPrice) * line.quantity,
-        0,
-      ),
-    );
+    const baseLines = input.lines.map((line) => ({
+      ...line, unitPrice: Number(variantById.get(line.variantId)!.sellingPrice),
+    }));
+    // Contact details supplied at online checkout do not establish a verified
+    // link to a POS customer account. Only public price assignments apply.
+    const prices = input.channel === "custom_storefront"
+      ? await resolvePriceListLines(tx, { businessId: input.businessId, locationId, customerId: null, channel: input.channel }, baseLines)
+      : baseLines.map(() => null);
+    const pricedLines = baseLines.map((line, index) => ({
+      ...line,
+      unitPrice: prices[index]?.unitPrice ?? line.unitPrice,
+      source: prices[index]?.source,
+    }));
+    const externalPricing = input.channel === "woocommerce" ? input.externalPricing : undefined;
+    if (externalPricing && externalPricing.lines.length !== pricedLines.length) {
+      throw new BadRequestError("The WooCommerce prices do not match the order lines.");
+    }
+    const bomByVariant = await getBomsForVariants(input.businessId, variantIds, tx);
+    if (pricedLines.some((line) => line.source)) {
+      const costs = await previewAllocatedCosts(tx, input.businessId, locationId, pricedLines.map((line) => ({
+        ...line, discount: null, trackingType: variantById.get(line.variantId)!.trackingType,
+      })), bomByVariant, false);
+      const { minMarginPercent } = await getPricingSettingsView(input.businessId, tx);
+      for (const [index, line] of pricedLines.entries()) {
+        if (!line.source) continue;
+        const cost = costs[index] ?? null;
+        if (cost == null) throw new ConflictError("The available inventory could not be verified for the selected quantity.");
+        const minSellingPrice = variantById.get(line.variantId)!.minSellingPrice;
+        const violations = evaluateMinimumFloors([{
+          variantId: line.variantId, quantity: line.quantity, minSellingPrice, cost,
+        }], [roundMoney(line.unitPrice * line.quantity)], minMarginPercent);
+        if (violations.length > 0) throw new ConflictError("An item in the cart is unavailable at the listed price.");
+      }
+    }
+    const subtotal = externalPricing
+      ? roundMoney(externalPricing.lines.reduce((sum, line) => sum + line.subtotal, 0))
+      : roundMoney(pricedLines.reduce((sum, line) => sum + roundMoney(line.unitPrice * line.quantity), 0));
+    const discount = externalPricing
+      ? roundMoney(externalPricing.lines.reduce((sum, line) => sum + line.subtotal - line.net, 0))
+      : 0;
+    const deliveryFee = pickupLocation ? 0 : input.deliveryPricing
+      ? calculateDeliveryFee(input.deliveryPricing, subtotal)
+      : roundMoney(externalPricing?.deliveryFee ?? input.deliveryFee ?? 0);
+    const total = externalPricing?.total ?? roundMoney(subtotal + deliveryFee);
+    if (input.reviewedTotal !== undefined && input.reviewedTotal !== total) {
+      throw new OnlineOrderTotalChanged({
+        subtotal, deliveryFee, total,
+        lines: pricedLines.map(({ variantId, unitPrice, quantity }) => ({
+          variantId, unitPrice, lineTotal: roundMoney(unitPrice * quantity),
+        })),
+      });
+    }
     const customerId = await resolveCustomerId(tx, input.businessId, input.customer);
-    const deliveryFee = pickupLocation ? 0 : roundMoney(input.deliveryFee ?? 0);
 
     // One invoice-numbering regime for every channel: online orders used
     // to draw from the legacy GLOBAL sale_invoice_number_seq column default,
@@ -403,12 +473,12 @@ export async function createOnlineOrder(
         pickupStorefrontId: input.pickupStorefrontId ?? null,
         pickupExpiresAt,
         subtotal,
-        discount: 0,
-        vat: 0,
+        discount,
+        vat: externalPricing?.vat ?? 0,
         deliveryFee,
-        finalTotal: roundMoney(subtotal + deliveryFee),
+        finalTotal: total,
         paymentStatus: "unpaid",
-        dueAmount: roundMoney(subtotal + deliveryFee),
+        dueAmount: total,
         customerId,
         shopperId: input.shopperId ?? null,
         idempotencyKey: input.idempotencyKey,
@@ -439,6 +509,7 @@ export async function createOnlineOrder(
           invoiceNumber: sales.invoiceNumber,
           status: sales.status,
           finalTotal: sales.finalTotal,
+        deliveryFee: sales.deliveryFee,
           pickupStorefrontId: sales.pickupStorefrontId,
           shippingPhone: sales.shippingPhone,
         })
@@ -457,23 +528,28 @@ export async function createOnlineOrder(
         invoiceNumber: replay.invoiceNumber,
         status: replay.status as OnlineOrderResult["status"],
         total: Number(replay.finalTotal ?? 0),
+        deliveryFee: Number(replay.deliveryFee ?? 0),
         currency: "BDT" as const,
         duplicated: true,
       };
     }
 
-    for (const line of input.lines) {
+    for (const [index, line] of pricedLines.entries()) {
+      const external = externalPricing?.lines[index];
       await tx.insert(saleItems).values({
         businessId: input.businessId,
         saleId: sale.id,
         variantId: line.variantId,
         quantity: line.quantity,
-        sellingPrice: Number(variantById.get(line.variantId)!.sellingPrice),
+        sellingPrice: external ? Number((external.subtotal / line.quantity).toFixed(6)) : line.unitPrice,
         costAtSale: 0, // cost is computed at confirmation, when stock is consumed
-        lineTotal: roundMoney(
-          Number(variantById.get(line.variantId)!.sellingPrice) * line.quantity,
-        ),
-        discount: 0,
+        lineTotal: external?.net ?? roundMoney(line.unitPrice * line.quantity),
+        discount: external ? roundMoney(external.subtotal - external.net) : 0,
+        taxAmount: external?.vat ?? 0,
+        priceAdjustments: line.source ? [{
+          kind: "price_list", listId: line.source.listId, refId: line.source.ruleId,
+          name: line.source.name, listRevision: line.source.revision, amount: 0,
+        }] : [],
       });
     }
 
@@ -484,10 +560,6 @@ export async function createOnlineOrder(
     // reservation either (component expansion is fractional via waste%
     // while reservations are integer) — availability is enforced at
     // confirm time, mirroring the POS assemble-on-sale contract.
-    const bomByVariant = await getBomsForVariants(
-      input.businessId,
-      [...new Set(input.lines.map((line) => line.variantId))],
-    );
     if (pickupLocation && bomByVariant.size) throw new BadRequestError("Assemble-on-sale products are unavailable for store pickup.");
     if (bomByVariant.size > 0) {
       const componentIds = [
@@ -556,7 +628,8 @@ export async function createOnlineOrder(
       saleId: sale.id,
       invoiceNumber: sale.invoiceNumber,
       status: "pending" as const,
-      total: roundMoney(subtotal + deliveryFee),
+      total,
+      deliveryFee,
       currency: "BDT" as const,
       duplicated: false,
     };

@@ -101,6 +101,7 @@ export async function updateProduct(req: Request, res: Response) {
       getLocationId(req),
       id,
       result.data,
+      req.user!.id,
     );
     // Catalog edits matter to every terminal's product cache — signal
     // business-wide (after the write committed).

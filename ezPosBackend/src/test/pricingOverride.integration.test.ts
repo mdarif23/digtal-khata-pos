@@ -6,8 +6,8 @@
  * entry with signed amount + reason, audit row), the quote warnings for
  * below-minimum lines, the createSale block without
  * pricing.below_minimum_override, the mandatory reason when approved, the
- * business-wide margin floor (and its explicit skip when cost is
- * unavailable), and the receipt rendering the attribution breakdown.
+ * business-wide margin floor, selected lot cost, coupon/VAT, and the
+ * receipt rendering the attribution breakdown.
  *
  * Double-guarded: INTEGRATION_TESTS=1 AND DATABASE_URL at ezpos_test.
  */
@@ -63,7 +63,7 @@ describe("pos price override + minimum floors integration", { skip: !runIntegrat
   let businessId = 0;
   let locationId = 0;
   let variantPriced = 0; // price 100, cost 50, 30 on hand
-  let variantNoBatch = 0; // price 100, NO batches (cost unavailable)
+  let variantZeroCost = 0; // price 100, explicitly zero-cost stock
   let overriderToken = ""; // pricing.price_override + below_minimum_override
   let plainToken = ""; // no pricing permissions
   let priceOnlyToken = ""; // price_override but NOT below_minimum_override
@@ -87,7 +87,7 @@ describe("pos price override + minimum floors integration", { skip: !runIntegrat
     return { status: res.status, json: await res.json().catch(() => null) };
   }
 
-  function quoteWith(bearer: string, items: Record<string, unknown>[]) {
+  function quoteWith(bearer: string, items: Record<string, unknown>[], extra: Record<string, unknown> = {}) {
     return fetch(`${baseUrl}/api/sales/quote`, {
       method: "POST",
       headers: {
@@ -95,7 +95,7 @@ describe("pos price override + minimum floors integration", { skip: !runIntegrat
         Authorization: `Bearer ${bearer}`,
         "X-Business-Id": String(businessId),
       },
-      body: JSON.stringify({ items, cartDiscount: null, vatPercent: null }),
+      body: JSON.stringify({ items, cartDiscount: null, vatPercent: null, ...extra }),
     }).then(async (res) => ({ status: res.status, json: await res.json() }));
   }
 
@@ -179,12 +179,8 @@ describe("pos price override + minimum floors integration", { skip: !runIntegrat
 
     const variants: number[] = [];
     for (const spec of [
-      { name: "Override Priced", price: 100, qty: 30, cost: 50, source: "opening" as const },
-      // Sellable stock, but the batch cost is zeroed right after creation —
-      // the margin-floor case needs a variant with NO PRICED batches (the
-      // cost provider returns "unavailable" only for a zero/absent total),
-      // and opening stock validation rejects a 0 purchase price up front.
-      { name: "Override NoBatch", price: 100, qty: 10, cost: 50, source: "opening" as const },
+      { name: "Override Priced", price: 100, qty: 30, cost: 50 },
+      { name: "Override Zero Cost", price: 100, qty: 10, cost: 0 },
     ]) {
       const unit = await api("POST", "/api/product/unit", {
         unitName: `${spec.name} Unit ${Date.now()}`,
@@ -204,7 +200,7 @@ describe("pos price override + minimum floors integration", { skip: !runIntegrat
         status: "active",
         imageUrl: null,
         imageFile: null,
-        source: spec.source,
+        source: "purchase",
         variants: [
           {
             sku: "",
@@ -216,8 +212,8 @@ describe("pos price override + minimum floors integration", { skip: !runIntegrat
             imageUrl: null,
             imageFile: null,
             batchNumber: "",
-            purchasePrice: spec.cost,
-            quantity: spec.qty,
+            purchasePrice: 0,
+            quantity: 0,
             expiryDate: null,
           },
         ],
@@ -228,20 +224,22 @@ describe("pos price override + minimum floors integration", { skip: !runIntegrat
         (p) => p.name === spec.name,
       )!;
       const detail = await api("GET", `/api/product/${found.id}`);
-      variants.push(
-        (detail.json as { variants: { id: number }[] }).variants[0]!.id,
+      const id = (detail.json as { variants: { id: number }[] }).variants[0]!.id;
+      variants.push(id);
+      await pgClient!.query(
+        `INSERT INTO inventory_batches
+          (business_id, variant_id, location_id, batch_number, purchase_price, quantity_received, quantity_remaining)
+          VALUES ($1, $2, $3, $4, $5, $6, $6)`,
+        [businessId, id, locationId, `Override-fixture-${id}`, spec.cost, spec.qty],
+      );
+      await pgClient!.query(
+        `INSERT INTO inventory_stock (business_id, variant_id, location_id, quantity) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (business_id, variant_id, location_id) DO UPDATE SET quantity = EXCLUDED.quantity`,
+        [businessId, id, locationId, spec.qty],
       );
     }
     variantPriced = variants[0]!;
-    variantNoBatch = variants[1]!;
-
-    // Zero the NoBatch variant's batch purchase price (landed_cost_per_unit
-    // is GENERATED from it): sellable stock, but the cost provider reports
-    // "unavailable" — no priced batches on hand.
-    await pgClient!.query(
-      `UPDATE inventory_batches SET purchase_price = 0 WHERE variant_id = $1`,
-      [variantNoBatch],
-    );
+    variantZeroCost = variants[1]!;
 
     // Base sale permissions are required to reach the override/floor gates at
     // all — without pos.create_sale every sale 403s before pricing runs. The
@@ -313,6 +311,34 @@ describe("pos price override + minimum floors integration", { skip: !runIntegrat
     );
   });
 
+  it("routes a below-cost clearance through manager approval even for a privileged cashier", async () => {
+    const priceOverride = { unitPrice: 1, reason: "Inventory clearance", clearance: true };
+    const line = { variantId: variantPriced, quantity: 1, unitPrice: 100, discount: null, priceOverride };
+    const quoted = await quoteWith(overriderToken, [line]);
+    assert.equal(quoted.status, 200, JSON.stringify(quoted.json));
+    assert.equal(quoted.json.data.marginProtection.approvalRequired, true);
+    const regular = await quoteWith(overriderToken, [{ ...line, priceOverride: { ...priceOverride, clearance: false } }]);
+    assert.notEqual(quoted.json.data.marginProtection.reviewKey, regular.json.data.marginProtection.reviewKey);
+    const denied = await saleWith(overriderToken, [line], {
+      payments: [{ method: "cash", amount: 1, tendered: 1 }],
+      belowMinimumReason: "Inventory clearance",
+    });
+    assert.equal(denied.status, 403, JSON.stringify(denied.json));
+    assert.equal((await api("POST", "/api/manager-approval/pin", { pin: "483926" })).status, 200);
+    const minted = await api("POST", "/api/manager-approval/verify", {
+      pin: "483926", opType: "pricing.below_minimum",
+      payload: { reviewKey: quoted.json.data.marginProtection.reviewKey, reason: priceOverride.reason },
+    });
+    assert.equal(minted.status, 200, JSON.stringify(minted.json));
+    const approvedSale = {
+      payments: [{ method: "cash", amount: 1, tendered: 1 }],
+      reviewedTotal: 1, belowMinimumReason: priceOverride.reason, pricingApprovalToken: minted.json.data.approvalToken,
+    };
+    const accepted = await saleWith(overriderToken, [line], approvedSale);
+    assert.equal(accepted.status, 201, JSON.stringify(accepted.json));
+    assert.equal((await saleWith(overriderToken, [line], approvedSale)).status, 409);
+  });
+
   it("blocks overrides without pricing.price_override and permits with it", async () => {
     const denied = await saleWith(plainToken, [
       { variantId: variantPriced, quantity: 1, unitPrice: 100, discount: null, priceOverride: { unitPrice: 80 } },
@@ -365,7 +391,7 @@ describe("pos price override + minimum floors integration", { skip: !runIntegrat
     // stays false.
     const blocked = await saleWith(priceOnlyToken, [
       { variantId: variantPriced, quantity: 1, unitPrice: 100, discount: null, priceOverride: { unitPrice: 80 } },
-    ]);
+    ], { payments: [{ method: "cash", amount: 80, tendered: 80 }] });
     assert.equal(blocked.status, 400);
     assert.match(
       String((blocked.json as { message: string }).message),
@@ -404,7 +430,7 @@ describe("pos price override + minimum floors integration", { skip: !runIntegrat
     );
   });
 
-  it("enforces the business-wide margin floor and skips it explicitly when cost is unavailable", async () => {
+  it("enforces the business-wide margin floor and accepts genuinely zero-cost stock", async () => {
     const settings = await api("PUT", "/api/pricing/settings", { minMarginPercent: 40 });
     assert.equal(settings.status, 200, JSON.stringify(settings.json));
 
@@ -437,15 +463,12 @@ describe("pos price override + minimum floors integration", { skip: !runIntegrat
     });
     assert.equal(approved.status, 201, JSON.stringify(approved.json));
 
-    // No priced batches → the margin check CANNOT run (never priced from
-    // nothing): a low override on variantNoBatch goes through with a warning
-    // only when a price floor exists (it does not here).
-    const noBatch = await saleWith(overriderToken, [
-      { variantId: variantNoBatch, quantity: 1, unitPrice: 100, discount: null, priceOverride: { unitPrice: 10 } },
+    const zeroCost = await saleWith(overriderToken, [
+      { variantId: variantZeroCost, quantity: 1, unitPrice: 100, discount: null, priceOverride: { unitPrice: 10 } },
     ], {
       payments: [{ method: "cash", amount: 10, tendered: 10 }],
     });
-    assert.equal(noBatch.status, 201, JSON.stringify(noBatch.json));
+    assert.equal(zeroCost.status, 201, JSON.stringify(zeroCost.json));
 
     const reset = await api("PUT", "/api/pricing/settings", { minMarginPercent: null });
     assert.equal(reset.status, 200);
@@ -468,5 +491,325 @@ describe("pos price override + minimum floors integration", { skip: !runIntegrat
     assert.ok(overrideEntry);
     assert.equal(overrideEntry.amount, 30);
     assert.equal(overrideEntry.reason, "Loyalty gesture");
+  });
+
+  it("protects the selected landed-cost lot after a coupon and inclusive VAT, with one-time approval", async () => {
+    const db = pgClient!;
+    const [batch] = (await db.query(
+      `INSERT INTO inventory_batches
+        (business_id, variant_id, location_id, batch_number, purchase_price, additional_cost_per_unit,
+         quantity_received, quantity_remaining)
+       VALUES ($1, $2, $3, 'Margin-high-cost', 75, 5, 2, 2) RETURNING id`,
+      [businessId, variantPriced, locationId],
+    )).rows;
+    const [tax] = (await db.query(
+      `INSERT INTO tax_rates (business_id, name, rate, is_inclusive) VALUES ($1, 'Inclusive VAT', 20, true) RETURNING id`,
+      [businessId],
+    )).rows;
+    await db.query(
+      `INSERT INTO product_taxes (product_id, tax_rate_id) SELECT product_id, $2 FROM product_variants WHERE id = $1`,
+      [variantPriced, tax.id],
+    );
+    await db.query(
+      `INSERT INTO coupons (business_id, code, discount_type, value) VALUES ($1, 'MARGIN10', 'fixed', 10)`,
+      [businessId],
+    );
+    assert.equal((await api("PATCH", "/api/pos-settings", { approvalRequired: { below_minimum_price: true } })).status, 200);
+    assert.equal((await api("POST", "/api/manager-approval/pin", { pin: "483926" })).status, 200);
+
+    const lines = [{ variantId: variantPriced, quantity: 1, unitPrice: 100, batchId: batch.id, discount: null }];
+    const regular = await quoteWith(token, [{ variantId: variantPriced, quantity: 1 }], { couponCode: "MARGIN10" });
+    assert.equal(regular.json.data.warnings, undefined);
+    const withoutCoupon = await quoteWith(token, lines);
+    assert.equal(withoutCoupon.json.data.marginProtection.maxAdditionalCartDiscount, 4);
+    const quoted = await quoteWith(plainToken, lines, { couponCode: "MARGIN10" });
+    assert.equal(quoted.status, 200);
+    assert.equal(quoted.json.data.finalTotal, 90);
+    assert.equal(quoted.json.data.warnings[0].effectiveUnitPrice, 73.33);
+    assert.equal(quoted.json.data.warnings[0].marginPercent, null);
+    assert.equal(quoted.json.data.marginProtection.maxAdditionalCartDiscount, null);
+    const reviewKey = quoted.json.data.marginProtection.reviewKey;
+    const reason = "Approved clearance";
+    const details = { couponCode: "MARGIN10", reviewedTotal: 90, belowMinimumReason: reason,
+      payments: [{ method: "cash", amount: 90, tendered: 90 }] };
+    const blocked = await saleWith(plainToken, lines, details);
+    assert.equal(blocked.status, 400);
+    assert.match(blocked.json.message, /below the minimum/);
+    assert.equal((await db.query("SELECT quantity_remaining FROM inventory_batches WHERE id = $1", [batch.id])).rows[0].quantity_remaining, 2);
+    const minted = await api("POST", "/api/manager-approval/verify", {
+      pin: "483926", opType: "pricing.below_minimum", payload: { reviewKey, reason },
+    });
+    assert.equal(minted.status, 200);
+    const withApproval = { ...details, pricingApprovalToken: minted.json.data.approvalToken };
+    await db.query("UPDATE inventory_batches SET additional_cost_per_unit = 6 WHERE id = $1", [batch.id]);
+    const stale = await saleWith(plainToken, lines, withApproval);
+    assert.equal(stale.status, 403, JSON.stringify(stale.json));
+    await db.query("UPDATE inventory_batches SET additional_cost_per_unit = 5 WHERE id = $1", [batch.id]);
+    const accepted = await saleWith(plainToken, lines, withApproval);
+    assert.equal(accepted.status, 201, JSON.stringify(accepted.json));
+    const item = await db.query("SELECT id, cost_at_sale, price_adjustments FROM sale_items WHERE sale_id = $1", [accepted.json.data.sale.id]);
+    assert.equal(Number(item.rows[0].cost_at_sale), 80);
+    assert.ok(item.rows[0].price_adjustments.some((entry: { reason: string }) => entry.reason === reason));
+    assert.equal((await saleWith(plainToken, lines, withApproval)).status, 409);
+    await db.query("UPDATE product_variants SET selling_price = 200 WHERE id = $1", [variantPriced]);
+    const refund = await api("POST", `/api/sold_products/refund/${item.rows[0].id}`, {
+      reason: "customer_request", disposition: "restock",
+    });
+    assert.equal(refund.status, 200, JSON.stringify(refund.json));
+    const refundRows = await db.query("SELECT refund_total FROM sale_refunds WHERE sale_id = $1", [accepted.json.data.sale.id]);
+    assert.equal(Number(refundRows.rows[0].refund_total), 90);
+    assert.equal((await db.query("SELECT quantity_remaining FROM inventory_batches WHERE id = $1", [batch.id])).rows[0].quantity_remaining, 2);
+  });
+
+  it("resolves assigned lists, prices mixed units by their combined quantity, and snapshots the winning rule", async () => {
+    const db = pgClient!;
+    const otherLocation = await api("POST", "/api/locations", { name: "Wholesale Branch" });
+    assert.equal(otherLocation.status, 201, JSON.stringify(otherLocation.json));
+    const branchId = otherLocation.json.data.id;
+    const [group] = (await db.query(
+      "INSERT INTO customer_groups (business_id, name) VALUES ($1, 'Trade') RETURNING id", [businessId],
+    )).rows;
+    const [member, direct] = (await db.query(
+      "INSERT INTO customers (business_id, name, customer_group_id) VALUES ($1, 'Member', $2), ($1, 'Direct', $2) RETURNING id",
+      [businessId, group.id],
+    )).rows;
+    const list = async (
+      name: string, assignments: Record<string, unknown>[], value: number, extra: Record<string, unknown> = {},
+    ) => {
+      const result = await api("POST", "/api/pricing/price-lists", {
+        name, kind: name === "Standard retail" ? "retail" : "wholesale",
+        assignments, rules: [{ variantId: variantZeroCost, method: "fixed", value }], ...extra,
+      });
+      assert.equal(result.status, 201, JSON.stringify(result.json));
+      return result.json.data;
+    };
+    const retail = await list("Standard retail", [{}], 120);
+    await list("Counter", [{ channel: "pos" }], 110);
+    await list("Branch", [{ locationId: branchId, channel: "pos" }], 105);
+    await list("Trade group", [{ groupId: group.id }], 100, { priority: 100 });
+    const directList = await list("Direct trade", [{ customerId: direct.id, channel: "pos" }], 95, {
+      rules: [
+        { variantId: variantZeroCost, method: "fixed", value: 95, maxQuantity: 5 },
+        { variantId: variantZeroCost, method: "fixed", value: 90, minQuantity: 6 },
+      ],
+    });
+    const web = await list("Online retail", [{ channel: "custom_storefront" }], 118);
+    const { getStorefrontProduct } = await import("../modules/storefront/storefront.catalog.service.js");
+    const q = [{ variantId: variantZeroCost, quantity: 1 }];
+    assert.equal((await quoteWith(token, q)).json.data.finalTotal, 110);
+    assert.equal((await quoteWith(token, q, { customerId: member.id })).json.data.finalTotal, 100);
+    assert.equal((await quoteWith(token, q, { customerId: direct.id })).json.data.finalTotal, 95);
+    const branchQuote = await api("POST", "/api/sales/quote", { items: q }, { "X-Location-Id": String(branchId) });
+    assert.equal(branchQuote.json.data.finalTotal, 105);
+    assert.equal((await api("PUT", `/api/pricing/price-lists/${retail.id}`, { ...retail, revision: retail.revision + 1 })).status, 409);
+
+    const pack = await api("POST", "/api/product/unit", { unitName: "Trade pack", abbreviation: "tp" });
+    const [product] = (await db.query("SELECT product_id FROM product_variants WHERE id = $1", [variantZeroCost])).rows;
+    const listing = await getStorefrontProduct({
+      keyId: 0, businessId, integrationId: null, scopes: [], isPublishable: true, mode: "omnichannel",
+    }, product.product_id);
+    assert.equal(listing?.variants[0]?.price, 118);
+    const conversion = await api("POST", `/api/product/${product.product_id}/uom`, {
+      unitId: pack.json.data.value, conversionFactor: 5, isPurchaseEnabled: false, isSaleEnabled: true, salePrice: 490,
+    });
+    assert.equal(conversion.status, 201, JSON.stringify(conversion.json));
+    const mixed = [
+      { ...q[0]!, discount: null, unitPrice: 1, uomConversionId: conversion.json.data.id },
+      { ...q[0]!, discount: null, unitPrice: 1 },
+    ];
+    const quoted = await quoteWith(token, mixed, { customerId: direct.id });
+    assert.equal(quoted.json.data.finalTotal, 540);
+    assert.equal(quoted.json.data.prices[0].enteredUnitPrice, 450);
+    assert.equal(quoted.json.data.prices[0].source.quantity, 6);
+    const sale = await saleWith(token, mixed, {
+      customerId: direct.id, reviewedTotal: 540, payments: [{ method: "cash", amount: 540, tendered: 540 }],
+    });
+    assert.equal(sale.status, 201, JSON.stringify(sale.json));
+    const sold = await db.query(
+      "SELECT quantity, selling_price, price_adjustments FROM sale_items WHERE sale_id = $1 ORDER BY quantity DESC",
+      [sale.json.data.sale.id],
+    );
+    assert.deepEqual(sold.rows.map((row) => Number(row.quantity)), [5, 1]);
+    assert.ok(sold.rows.every((row) => Number(row.selling_price) === 90 &&
+      row.price_adjustments.some((adj: { listId: number }) => adj.listId === directList.id)));
+
+    const { createOnlineOrder, OnlineOrderTotalChanged } = await import("../modules/commerce/orders.service.js");
+    const request = {
+      businessId, locationId, channel: "custom_storefront" as const, integrationId: null,
+      idempotencyKey: `price-list-web-${businessId}`, lines: [{ variantId: variantZeroCost, quantity: 2 }],
+      customer: { name: "Storefront buyer" }, deliveryPricing: { rate: 15, freeThreshold: 240 },
+    };
+    await assert.rejects(createOnlineOrder({ ...request, reviewedTotal: 240 }), (error: unknown) =>
+      error instanceof OnlineOrderTotalChanged && error.quote.total === 251 && error.quote.deliveryFee === 15);
+    const order = await createOnlineOrder({ ...request, reviewedTotal: 251 });
+    assert.equal(order.total, 251);
+    const stored = await db.query("SELECT price_adjustments FROM sale_items WHERE sale_id = $1", [order.saleId]);
+    assert.equal(stored.rows[0].price_adjustments[0].listId, web.id);
+    const { readWooCommerceAmounts } = await import("../modules/integrations/integrations.service.js");
+    const upstream = {
+      id: 1, status: "processing", currency: "BDT", total: "97.00", total_tax: "8.00", shipping_total: "9.00",
+      line_items: [{ quantity: 1, subtotal: "100.00", total: "80.00", total_tax: "8.00" }],
+    };
+    assert.throws(() => readWooCommerceAmounts({ ...upstream, total: "98.00" }), /reconciliation/);
+    const imported = await createOnlineOrder({
+      businessId, locationId, integrationId: null, channel: "woocommerce",
+      idempotencyKey: `price-list-wc-${businessId}`, customer: { name: "Marketplace buyer" },
+      lines: [{ variantId: variantZeroCost, quantity: 1 }], externalPricing: readWooCommerceAmounts(upstream),
+    });
+    assert.equal(imported.total, 97);
+    const importedLines = await db.query("SELECT selling_price, discount, line_total, tax_amount FROM sale_items WHERE sale_id = $1", [imported.saleId]);
+    const { selling_price, discount, line_total, tax_amount } = importedLines.rows[0];
+    assert.deepEqual([selling_price, discount, line_total, tax_amount].map(Number), [100, 20, 80, 8]);
+    const deactivate = await api("PUT", `/api/pricing/price-lists/${directList.id}`, { ...directList, isActive: false });
+    assert.equal(deactivate.status, 200, JSON.stringify(deactivate.json));
+    assert.equal((await quoteWith(token, q, { customerId: direct.id })).json.data.finalTotal, 100);
+    const protectedSnapshot = await db.query("SELECT DISTINCT selling_price FROM sale_items WHERE sale_id = $1", [sale.json.data.sale.id]);
+    assert.deepEqual(protectedSnapshot.rows.map((row) => Number(row.selling_price)), [90]);
+  });
+
+  it("blocks cross-tenant assignments and restricts management to pricing managers", async () => {
+    const foreign = await api("POST", "/api/businesses", { name: `Foreign list tenant ${Date.now()}` });
+    assert.equal(foreign.status, 201, JSON.stringify(foreign.json));
+    const foreignBusinessId = foreign.json.business.id;
+    const [foreignCustomer] = (await pgClient!.query(
+      "INSERT INTO customers (business_id, name) VALUES ($1, 'Foreign customer') RETURNING id",
+      [foreignBusinessId],
+    )).rows;
+    const payload = {
+      name: "Foreign assignment", kind: "wholesale",
+      assignments: [{ customerId: foreignCustomer.id }],
+      rules: [{ variantId: variantZeroCost, method: "fixed", value: 50 }],
+    };
+    const unauthorized = await api("POST", "/api/pricing/price-lists", payload, { Authorization: `Bearer ${plainToken}` });
+    assert.equal(unauthorized.status, 403);
+    const invalid = await api("POST", "/api/pricing/price-lists", payload);
+    assert.equal(invalid.status, 400);
+    const lists = await api("GET", "/api/pricing/price-lists");
+    assert.ok(!lists.json.data.some((entry: { name: string }) => entry.name === payload.name));
+  });
+
+  it("reports net merchandise and sold cost after restocked returns for the selected location", async () => {
+    const location = await api("POST", "/api/locations", { name: "Profitability fixture" });
+    assert.equal(location.status, 201, JSON.stringify(location.json));
+    const outlet = location.json.data.id;
+    const headers = { "X-Location-Id": String(outlet) };
+    const db = pgClient!;
+    const [sale] = (await db.query(
+      `INSERT INTO sales (business_id, location_id, status, channel, subtotal, discount, vat, final_total, delivery_fee)
+       VALUES ($1, $2, 'completed', 'pos', 210, 20, 18, 205, 5) RETURNING id`,
+      [businessId, outlet],
+    )).rows;
+    const [line] = (await db.query(
+      `INSERT INTO sale_items (business_id, sale_id, variant_id, quantity, selling_price, cost_at_sale, line_total, discount, price_adjustments)
+       VALUES ($1, $2, $3, 2, 60, 30, 110, 10, '[{"kind":"group","amount":5}]'),
+              ($1, $2, $4, 1, 90, 40, 90, 0, '[]') RETURNING id`,
+      [businessId, sale.id, variantZeroCost, variantPriced],
+    )).rows;
+    await db.query("INSERT INTO sale_charges (business_id, sale_id, label, amount) VALUES ($1, $2, 'Service', 2)", [businessId, sale.id]);
+    const [refund] = (await db.query(
+      "INSERT INTO sale_refunds (business_id, location_id, sale_id, status, refund_total) VALUES ($1, $2, $3, 'restock', 20.50) RETURNING id",
+      [businessId, outlet, sale.id],
+    )).rows;
+    await db.query(
+      "INSERT INTO sale_refund_items (business_id, refund_id, sale_item_id, quantity, refund_total) VALUES ($1, $2, $3, 1, 20.50)",
+      [businessId, refund.id, line.id],
+    );
+    const path = "/api/pricing/intelligence/profitability?period=today&highVolume=1&targetMargin=50&channel=pos";
+    const report = await api("GET", path, undefined, headers);
+    assert.equal(report.status, 200, JSON.stringify(report.json));
+    const { totals, rows, matrix, channels, series, totalRows } = report.json.data;
+    // Merchandise is 205 - 18 VAT - 5 delivery - 2 service. The posted-return
+    // policy reverses 1.80 VAT from the 20.50 refund, leaving 18.70 net.
+    assert.deepEqual([totals.quantity, totals.revenue, totals.cogs, totals.grossProfit, totals.margin, totals.discounts, totals.contribution],
+      [2, 161.3, 70, 91.3, 56.6, 20, 96.3]);
+    assert.equal(totalRows, 2);
+    assert.ok(matrix.some((bucket: { classification: string }) => bucket.classification === "star"));
+    assert.equal(Math.round(rows.reduce((sum: number, row: { revenue: number }) => sum + row.revenue, 0) * 100), 16130);
+    assert.equal(channels[0].cogs, 70);
+    assert.equal(channels[0].contribution, 96.3);
+    assert.equal(series[0].grossProfit, 91.3);
+    const page = await api("GET", path + "&page=2&limit=1", undefined, headers);
+    assert.equal(page.json.data.rows.length, 1);
+    assert.equal(page.json.data.rows[0].variantId, rows[1].variantId);
+    const otherChannel = await api("GET", path.replace("channel=pos", "channel=woocommerce"), undefined, headers);
+    assert.equal(otherChannel.json.data.totals.revenue, 0);
+    assert.equal((await api("GET", path, undefined, { ...headers, Authorization: `Bearer ${plainToken}` })).status, 403);
+  });
+
+  it("alerts on actual supplier receipt costs and recommends a reviewable replacement price", async () => {
+    const location = await api("POST", "/api/locations", { name: "Supplier costs fixture" });
+    assert.equal(location.status, 201, JSON.stringify(location.json));
+    const outlet = location.json.data.id;
+    const db = pgClient!;
+    const { db: orm } = await import("../db/schema/index.js");
+    const { checkPriceIncreasesInTx, updateAlertSettings } = await import("../modules/procurement/priceAlerts.service.js");
+    await updateAlertSettings(businessId, { enabled: true, increaseThresholdPercent: 10 });
+    const [supplier] = (await db.query("INSERT INTO suppliers (business_id, name) VALUES ($1, 'Supplier evidence') RETURNING id",
+      [businessId])).rows;
+    async function receipt(price: number, additionalCost: number) {
+      const [purchase] = (await db.query(
+        "INSERT INTO purchases (business_id, location_id, supplier_id, status) VALUES ($1, $2, $3, 'received') RETURNING id",
+        [businessId, outlet, supplier.id],
+      )).rows;
+      const [item] = (await db.query(
+        "INSERT INTO purchase_items (business_id, purchase_id, variant_id, quantity, received_quantity, unit_cost) VALUES ($1, $2, $3, 10, 10, 80) RETURNING id",
+        [businessId, purchase.id, variantZeroCost],
+      )).rows;
+      const [batch] = (await db.query(
+        `INSERT INTO inventory_batches (business_id, variant_id, location_id, purchase_item_id, batch_number, purchase_price, additional_cost_per_unit, quantity_received, quantity_remaining)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 10, 10) RETURNING id`,
+        [businessId, variantZeroCost, outlet, item.id, `receipt-${purchase.id}`, price, additionalCost],
+      )).rows;
+      return { businessId, locationId: outlet, supplierId: supplier.id, purchaseId: purchase.id, batchIds: [batch.id] };
+    }
+    const initial = await receipt(100, 0);
+    await orm.transaction((tx) => checkPriceIncreasesInTx(tx, initial));
+    const raised = await receipt(120, 5);
+    await orm.transaction((tx) => checkPriceIncreasesInTx(tx, raised));
+    await orm.transaction((tx) => checkPriceIncreasesInTx(tx, raised));
+    const path = "/api/pricing/intelligence/recommendations?targetMargin=30";
+    const report = await api("GET", path, undefined, { "X-Location-Id": String(outlet) });
+    assert.equal(report.status, 200, JSON.stringify(report.json));
+    const suggestion = report.json.data.rows.find((row: { variantId: number }) => row.variantId === variantZeroCost);
+    assert.equal(suggestion.reason, "below_cost");
+    assert.equal(suggestion.status, "review");
+    assert.equal(suggestion.currentPrice, 100);
+    assert.equal(suggestion.cost, 125);
+    assert.equal(suggestion.supplierChange.supplierName, "Supplier evidence");
+    assert.ok(suggestion.suggestedPrice >= 178.58 && suggestion.expectedMargin >= 30);
+    assert.equal(suggestion.supplierChange.previousPurchaseId, initial.purchaseId);
+    assert.equal(suggestion.forecastAssumptions.horizonDays, 30);
+    assert.equal(suggestion.forecastAssumptions.units, null); // A receipt alone gives no demand estimate.
+    assert.ok(suggestion.onHandMargin > suggestion.replacementMargin);
+    const other = await api("GET", path, undefined, { "X-Location-Id": String(locationId) });
+    assert.equal(other.status, 200, JSON.stringify(other.json));
+    assert.ok(other.json.data.rows.every((row: { supplierChange: { supplierId: number } | null }) =>
+      row.supplierChange?.supplierId !== supplier.id));
+    const reduced = await receipt(90, 5);
+    await orm.transaction((tx) => checkPriceIncreasesInTx(tx, reduced));
+    const result = await db.query(
+      "SELECT kind, payload FROM notifications WHERE business_id = $1 AND payload->>'supplierId' = $2 ORDER BY id",
+      [businessId, String(supplier.id)],
+    );
+    assert.deepEqual(result.rows.map((row) => [row.kind, row.payload.previousLandedCost, row.payload.landedCost, row.payload.percentChange]),
+      [["price_increase", 100, 125, 25], ["price_decrease", 125, 95, -24]]);
+    const ownerAlerts = await api("GET", "/api/notifications");
+    assert.equal(ownerAlerts.status, 200);
+    assert.equal(ownerAlerts.json.data.filter((row: { payload?: { supplierId?: number } }) =>
+      row.payload?.supplierId === supplier.id).length, 2);
+    const restrictedAlerts = await api("GET", "/api/notifications", undefined, { Authorization: `Bearer ${plainToken}` });
+    assert.equal(restrictedAlerts.status, 200);
+    assert.ok(restrictedAlerts.json.data.every((row: { payload?: { supplierId?: number } }) =>
+      row.payload?.supplierId !== supplier.id));
+
+    const simulation = await api("POST", "/api/pricing/intelligence/simulate", {
+      currentPrice: suggestion.currentPrice, proposedPrice: suggestion.suggestedPrice, unitCost: suggestion.cost,
+      expectedQuantity: 200, discountPercent: 0, demandChangePercent: -10, fixedSellingCost: 0,
+      sellingFeePercent: 0, taxTreatment: "exclusive", vatPercent: 0,
+    });
+    assert.equal(simulation.status, 200, JSON.stringify(simulation.json));
+    assert.equal(simulation.json.data.proposed.quantity, 180);
+    assert.ok(simulation.json.data.proposed.grossMargin >= 30);
+    assert.equal((await db.query("SELECT selling_price FROM product_variants WHERE id = $1", [variantZeroCost])).rows[0].selling_price, "100.00");
   });
 });

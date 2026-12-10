@@ -114,7 +114,7 @@ export function settingsRowToConfiguration(
 
 /** Category chain for one product, nearest first. */
 export function categoryChainFrom(
-  context: PricingResolutionContext,
+  context: Pick<PricingResolutionContext, "categoryParents">,
   startCategoryId: number | null,
 ): number[] {
   const chain: number[] = [];

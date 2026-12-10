@@ -14,7 +14,7 @@ vi.mock("../api/onlineProfitability.api", () => ({
             completedOrders: 1,
             cancelledOrders: 0,
             refundCount: 0,
-            grossProductSales: 255000,
+            grossProductSales: 250000,
             discounts: 0,
             productRefunds: 0,
             netProductSales: 250000,

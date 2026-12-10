@@ -1,5 +1,8 @@
 import type { Request, Response } from "express";
 import { getBusinessId } from "../../middleware/business.js";
+import { getLocationId } from "../../middleware/location.js";
+import { listAccessibleLocationIds } from "../locations/locations.service.js";
+import { publishRealtime } from "../realtime/realtime.service.js";
 import { callerHasPermission } from "../../middleware/permissions.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import * as pricingService from "./pricing.service.js";
@@ -10,6 +13,7 @@ import {
   decideProposal,
   generateProposals,
   listProposals,
+  restoreHistoricalPrice,
   runAutoUpdateSweep,
 } from "./pricing.apply.service.js";
 import {
@@ -33,12 +37,17 @@ import {
 
 /** Strip cost-shaped fields from a pricing payload. */
 function stripCostFields<T extends Record<string, unknown>>(row: T): T {
-  const { cost: _cost, costAtChange: _costAtChange, ...rest } = row;
+  const { cost: _cost, costAtChange: _costAtChange, oldCost: _oldCost, newCost: _newCost,
+    currentMargin: _currentMargin, proposedMargin: _proposedMargin, estimatedProfitChange: _profit, ...rest } = row;
   return rest as T;
 }
 
 function includeCost(req: Request): boolean {
   return callerHasPermission(req, "products.view_cost");
+}
+
+function pricingLocations(req: Request) {
+  return listAccessibleLocationIds(getBusinessId(req), req.user!.id, callerHasPermission(req, "*"));
 }
 
 export async function getPricingSettings(req: Request, res: Response) {
@@ -82,15 +91,16 @@ export async function postPreview(req: Request, res: Response) {
         errors: parsed.error.flatten(),
       });
     }
+    const canViewCost = includeCost(req);
     const rows = await pricingService.previewVariantPricing(
       getBusinessId(req),
-      parsed.data,
+      canViewCost ? parsed.data : { ...parsed.data, profitability: undefined },
     );
     // Cost visibility: pricing.view callers without products.view_cost never
     // see cost figures (same rule as the product catalog).
-    const data = includeCost(req)
+    const data = canViewCost
       ? rows
-      : rows.map((row) => ({ ...row, cost: null }));
+      : rows.map((row) => ({ ...row, cost: null, profitability: null }));
     return res.status(200).json({ success: true, data });
   } catch (err) {
     return sendSafeError(res, err, "Unable to calculate price previews.");
@@ -238,11 +248,28 @@ export async function listPriceHistory(req: Request, res: Response) {
     const { rows, meta } = await pricingRulesService.listPriceHistory(
       getBusinessId(req),
       parsed.data,
+      callerHasPermission(req, "*") ? undefined : await pricingLocations(req),
     );
     const data = includeCost(req) ? rows : rows.map(stripCostFields);
     return res.status(200).json({ success: true, rows: data, meta });
   } catch (err) {
     return sendSafeError(res, err, "Unable to load the price history.");
+  }
+}
+
+export async function postRestorePrice(req: Request, res: Response) {
+  try {
+    const id = Number(req.params.id);
+    const input = applyPriceSchema.safeParse(req.body ?? {});
+    if (!Number.isInteger(id) || id <= 0 || id > 2_147_483_647 || !input.success || !input.data.reason) {
+      return res.status(400).json({ success: false, message: "Provide a valid history entry and a reason." });
+    }
+    const data = await restoreHistoricalPrice(getBusinessId(req), req.user!.id, id, input.data.reason,
+      callerHasPermission(req, "*") ? undefined : await pricingLocations(req));
+    publishRealtime(getBusinessId(req), null, { kind: "product.changed", locationId: null });
+    return res.json({ success: true, data });
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to restore this price.");
   }
 }
 
@@ -258,16 +285,16 @@ export async function postBulkUpdate(req: Request, res: Response) {
         errors: parsed.error.flatten(),
       });
     }
-    const { dryRun, variantIds, categoryIds, productIds, search, reason } =
-      parsed.data;
     const result = await bulkUpdatePrices(
       getBusinessId(req),
       req.user!.id,
-      { variantIds, categoryIds, productIds, search },
-      dryRun ? "preview" : "apply",
-      reason ?? null,
+      getLocationId(req),
+      parsed.data,
     );
-    return res.status(200).json({ success: true, data: result });
+    if (result.appliedCount) publishRealtime(getBusinessId(req), null, { kind: "product.changed", locationId: null });
+    if (result.submittedCount) publishRealtime(getBusinessId(req), null, { kind: "notification.created" });
+    return res.status(200).json({ success: true, data: includeCost(req) ? result
+      : { ...result, rows: result.rows.map((row) => stripCostFields({ ...row })) } });
   } catch (err) {
     return sendSafeError(res, err, "Unable to run the bulk update.");
   }
@@ -288,8 +315,10 @@ export async function listProposalsHandler(req: Request, res: Response) {
       parsed.data.status,
       parsed.data.page,
       parsed.data.pageSize,
+      await pricingLocations(req),
     );
-    return res.status(200).json({ success: true, data });
+    return res.status(200).json({ success: true, data: includeCost(req) ? data
+      : { ...data, rows: data.rows.map(stripCostFields) } });
   } catch (err) {
     return sendSafeError(res, err, "Unable to list proposals.");
   }
@@ -298,6 +327,7 @@ export async function listProposalsHandler(req: Request, res: Response) {
 export async function postGenerateProposals(req: Request, res: Response) {
   try {
     const data = await generateProposals(getBusinessId(req), req.user!.id);
+    if (data.created) publishRealtime(getBusinessId(req), null, { kind: "notification.created" });
     return res.status(200).json({ success: true, data });
   } catch (err) {
     return sendSafeError(res, err, "Unable to generate proposals.");
@@ -316,16 +346,21 @@ export async function postProposalDecision(req: Request, res: Response) {
         .status(404)
         .json({ success: false, message: "Unknown proposal action." });
     }
-    const reason =
-      typeof req.body?.reason === "string" ? req.body.reason : null;
+    const parsed = applyPriceSchema.safeParse(req.body ?? {});
+    if (!parsed.success || (decision === "reject" && !parsed.data.reason)) {
+      return res.status(400).json({ success: false, message: "Provide a rejection reason of up to 300 characters." });
+    }
+    const reason = parsed.data.reason ?? null;
     const data = await decideProposal(
       getBusinessId(req),
       req.user!.id,
       id,
       decision,
       reason,
+      await pricingLocations(req),
     );
-    return res.status(200).json({ success: true, data });
+    if (decision === "approve") publishRealtime(getBusinessId(req), null, { kind: "product.changed", locationId: null });
+    return res.status(200).json({ success: true, data: includeCost(req) ? data : stripCostFields({ ...data }) });
   } catch (err) {
     return sendSafeError(res, err, "Unable to decide the proposal.");
   }
@@ -345,7 +380,9 @@ export async function postBulkApproveProposals(req: Request, res: Response) {
       getBusinessId(req),
       req.user!.id,
       parsed.data.ids,
+      await pricingLocations(req),
     );
+    if (data.applied.length) publishRealtime(getBusinessId(req), null, { kind: "product.changed", locationId: null });
     return res.status(200).json({ success: true, data });
   } catch (err) {
     return sendSafeError(res, err, "Unable to approve the proposals.");

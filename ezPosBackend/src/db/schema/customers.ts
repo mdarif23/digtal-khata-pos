@@ -66,6 +66,7 @@ export const customers = pgTable(
   },
   (table) => [
     index("customers_business_id_idx").on(table.businessId),
+    unique("customers_id_business_uq").on(table.id, table.businessId),
     // Group-profitability and per-group customer listings.
     index("customers_customer_group_idx").on(table.customerGroupId),
     // Partial unique (business_id, client_uuid) WHERE NOT NULL is created

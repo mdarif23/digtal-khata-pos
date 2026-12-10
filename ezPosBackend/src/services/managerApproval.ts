@@ -342,9 +342,10 @@ const CONFIG_KEY_BY_OP: Partial<
 export async function isApprovalRequired(
   businessId: number,
   opType: ManagerOpType,
+  executor: Pick<typeof db, "select"> = db,
 ): Promise<boolean> {
   if (isApprovalAlwaysRequired(opType)) return true;
-  const [row] = await db
+  const [row] = await executor
     .select({ approvalRequired: posSettings.approvalRequired })
     .from(posSettings)
     .where(eq(posSettings.businessId, businessId))

@@ -9,10 +9,91 @@ import {
   parseNumericToMicros,
 } from "./pricing.money.js";
 import {
+  calculateProfitabilityPreview,
   computeRecommendedPrice,
   evaluateMinimumPrice,
   finalizeRecommendedPrice,
 } from "./pricing.engine.js";
+import { pricingPreviewSchema } from "./pricing.validation.js";
+
+describe("fee-aware profitability preview", () => {
+  const input = {
+    price: 146.67,
+    costMicros: moneyToMicros(100),
+    assumptions: {
+      fixedSellingCost: 10,
+      sellingFeePercent: 5,
+      targetContributionMarginPercent: 20,
+    },
+    minSellingPrice: null,
+    minMarginPercent: null,
+    roundingIncrement: "0.01",
+  } as const;
+
+  it("separates gross profit, contribution, and the three profitability prices", () => {
+    assert.deepEqual(calculateProfitabilityPreview(input), {
+      evaluatedPrice: 146.67,
+      grossProfit: 46.67,
+      grossMarginPercent: 31.82,
+      percentageSellingFee: 7.33,
+      contributionProfit: 29.34,
+      contributionMarginPercent: 20,
+      inventoryBreakEvenPrice: 100,
+      contributionBreakEvenPrice: 115.79,
+      minimumPermittedPrice: null,
+      minimumPermittedPriceUnavailable: false,
+      targetContributionPrice: 146.67,
+    });
+  });
+
+  it("rounds floors and target prices upward on the configured grid", () => {
+    const result = calculateProfitabilityPreview({
+      ...input,
+      roundingIncrement: "5",
+      minMarginPercent: 30,
+      minSellingPrice: 147,
+    });
+    assert.equal(result.contributionBreakEvenPrice, 120);
+    assert.equal(result.minimumPermittedPrice, 150);
+    assert.equal(result.targetContributionPrice, 150);
+    assert.equal(calculateProfitabilityPreview({
+      ...input,
+      costMicros: 100_000_001n,
+      assumptions: { fixedSellingCost: 0, sellingFeePercent: 0, targetContributionMarginPercent: 0 },
+    }).targetContributionPrice, 100.01);
+  });
+
+  it("returns loss amounts and undefined margins at zero revenue", () => {
+    const result = calculateProfitabilityPreview({ ...input, price: 0 });
+    assert.equal(result.grossProfit, -100);
+    assert.equal(result.grossMarginPercent, null);
+    assert.equal(result.contributionProfit, -110);
+    assert.equal(result.contributionMarginPercent, null);
+  });
+
+  it("represents a configured 100% gross margin with positive cost as unreachable", () => {
+    const result = calculateProfitabilityPreview({ ...input, minMarginPercent: 100 });
+    assert.equal(result.minimumPermittedPrice, null);
+    assert.equal(result.minimumPermittedPriceUnavailable, true);
+    assert.equal(calculateProfitabilityPreview({
+      ...input, costMicros: 0n, minMarginPercent: 100,
+    }).minimumPermittedPrice, 0.01);
+  });
+
+  it("validates fee assumptions and rejects a nonpositive denominator", () => {
+    assert.throws(() => calculateProfitabilityPreview({
+      ...input,
+      assumptions: { ...input.assumptions, targetContributionMarginPercent: 95 },
+    }), /less than 100%/);
+    const preview = (profitability: unknown) =>
+      pricingPreviewSchema.safeParse({ variantIds: [1], profitability });
+    assert.equal(preview(input.assumptions).success, true);
+    assert.equal(preview({ fixedSellingCost: 10.11, sellingFeePercent: 12.345 }).success, true);
+    assert.equal(preview({ sellingFeePercent: 99.999, targetContributionMarginPercent: 0.001 }).success, false);
+    assert.equal(preview({ sellingFeePercent: 0.0009 }).success, false);
+    assert.equal(preview({ fixedSellingCost: -1 }).success, false);
+  });
+});
 
 /**
  * The pricing engine's money truth (master prompt Part 18, Phase-1 subset).

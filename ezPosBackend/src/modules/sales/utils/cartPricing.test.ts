@@ -5,7 +5,47 @@ import {
   getCartTotals,
   getCartTotalsWithTaxRules,
   getLinePricing,
+  lineNetRevenue,
 } from "./cartPricing.js";
+import { evaluateMinimumFloors, searchSafeCartDiscount } from "../../pricing/pricing.saleFloors.js";
+
+describe("checkout margin protection", () => {
+  const item = { variantId: 1, quantity: 1, unitPrice: 120, discount: null };
+  const taxes = new Map([[1, [{ taxRateId: 1, name: "VAT", rate: 20, isInclusive: true }]]]);
+
+  it("checks revenue after inclusive VAT and a post-tax coupon", () => {
+    const totals = getCartTotalsWithTaxRules([item], null, taxes);
+    const lines = [{ ...item, minSellingPrice: null, cost: 90 }];
+    assert.deepEqual(lineNetRevenue([item], totals, 0), [100]);
+    assert.deepEqual(lineNetRevenue([item], totals, 15), [85]);
+    assert.equal(evaluateMinimumFloors(lines, [100], null).length, 0);
+    assert.equal(evaluateMinimumFloors(lines, [85], null).length, 1);
+  });
+
+  it("allocates order-level coupon cents across paid lines and excludes surcharges and exclusive VAT", () => {
+    const cart = [item, { ...item, variantId: 2, unitPrice: 80 }, { ...item, variantId: 3, unitPrice: 0 }];
+    const totals = getCartTotals(cart, null, 15, undefined, undefined, 20);
+    assert.deepEqual(lineNetRevenue(cart, totals, 10.01), [113.99, 76, 0]);
+  });
+
+  it("rejects positive-cost zero revenue and respects fractional batch costs at the boundary", () => {
+    const lines = [{ ...item, minSellingPrice: null, cost: 100.000001 }];
+    assert.equal(evaluateMinimumFloors(lines, [0], null).length, 1);
+    assert.equal(evaluateMinimumFloors(lines, [100], null).length, 1);
+    assert.equal(evaluateMinimumFloors(lines, [100.01], null).length, 0);
+  });
+
+  it("finds a safe additional discount against the full calculated stack", () => {
+    const lines = [{ ...item, minSellingPrice: null, cost: 90 }];
+    const safe = (extra: number) => {
+      const totals = getCartTotalsWithTaxRules([item], { type: "fixed", value: 6 + extra }, taxes);
+      return evaluateMinimumFloors(lines, lineNetRevenue([item], totals, 0), 5).length === 0;
+    };
+    const limit = searchSafeCartDiscount(114, safe);
+    assert.equal(limit, 0.31);
+    assert.equal(safe(limit + 0.01), false);
+  });
+});
 
 // Server-side re-computation of the client cart math. The client totals are
 // display-only; these are the values that land in the database, so the

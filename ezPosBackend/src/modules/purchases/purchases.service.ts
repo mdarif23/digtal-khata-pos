@@ -782,6 +782,7 @@ export async function createReceivePurchase(
     // Rejected goods exist ONLY here — they never reach batches, stock,
     // movements, or valuation.
     const receivingRecordInputs: ReceivingRecordInput[] = [];
+    const receivedBatchIds: number[] = [];
 
     for (const purchaseItem of existingItems) {
       const receiveItem = receiveItemMap.get(purchaseItem.id)!;
@@ -867,6 +868,7 @@ export async function createReceivePurchase(
         businessId,
         receiveItem.sellingPrice,
         purchaseItem.variantId,
+        { actorUserId: actorUserId ?? null, purchaseId, locationId, unitCost: receiveItem.unitCost },
       );
 
       await incrementStockForReceive(tx, {
@@ -894,6 +896,7 @@ export async function createReceivePurchase(
         purchaseItem.variantId,
         purchaseItem.id,
       );
+      receivedBatchIds.push(...insertedBatches.map((batch) => batch.id));
 
       if (receiveItem.trackingType === "serial") {
         const firstBatch = insertedBatches[0];
@@ -1131,28 +1134,20 @@ export async function createReceivePurchase(
     }
 
     // =========================================================
-    // 15. PRICE-INCREASE ALERTS (Smart Procurement)
-    // Factual supplier price monitoring: compares each received line's
-    // actual unit cost against this supplier's previous actual price for
-    // the variant; records a deduplicated notification when the business's
-    // configured threshold is met. Runs inside this transaction but never
-    // blocks a legitimate receive.
+    // Compare accepted costs after posted landed-cost allocations.
+    // The savepoint isolates notification failures from purchase receiving.
     // =========================================================
 
     try {
-      await checkPriceIncreasesInTx(tx, {
+      await tx.transaction((savepoint) => checkPriceIncreasesInTx(savepoint, {
         businessId,
         purchaseId,
         supplierId: purchase.supplierId,
-        items: items.map((receiveItem) => ({
-          variantId:
-            existingItems.find((pi) => pi.id === receiveItem.itemId)?.variantId ?? 0,
-          unitCost: receiveItem.unitCost,
-          receiveNow: receiveItem.receiveNow,
-        })),
-      });
+        locationId,
+        batchIds: receivedBatchIds,
+      }));
     } catch (alertError) {
-      console.error("Price-increase alert check failed:", alertError);
+      console.error("Supplier cost alert check failed:", alertError);
     }
 
     // =========================================================

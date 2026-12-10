@@ -135,6 +135,7 @@ describe("pricing integration", { skip: !runIntegration }, () => {
       sellingPrice: number;
       purchasePrice: number;
       quantity: number;
+      soldByWeight?: boolean;
       /** "opening" stocks a priced batch; "purchase" registers with no batch. */
       source?: "opening" | "purchase";
     },
@@ -159,20 +160,21 @@ describe("pricing integration", { skip: !runIntegration }, () => {
       status: "active",
       imageUrl: null,
       imageFile: null,
-      source,
+      source: "purchase",
       variants: [
         {
           sku: "",
           barcode: null,
           sellingPrice: opts.sellingPrice,
+          soldByWeight: opts.soldByWeight ?? false,
           alertQuantity: 0,
           isDefault: true,
           status: "active",
           imageUrl: null,
           imageFile: null,
-          batchNumber: source === "opening" ? "" : "",
-          purchasePrice: opts.purchasePrice,
-          quantity: opts.quantity,
+          batchNumber: "",
+          purchasePrice: 0,
+          quantity: 0,
           expiryDate: null,
         },
       ],
@@ -183,7 +185,19 @@ describe("pricing integration", { skip: !runIntegration }, () => {
       (p) => p.name === `${label} Product`,
     )!;
     const detail = await api("GET", `/api/product/${found.id}`);
-    return (detail.json as { variants: { id: number }[] }).variants[0]!.id;
+    const id = (detail.json as { variants: { id: number }[] }).variants[0]!.id;
+    if (source === "opening") {
+      // Seed the cost fixture directly. These tests exercise pricing reads,
+      // while the product and receiving suites cover creating opening stock.
+      await pgClient!.query(
+        `INSERT INTO inventory_batches
+          (business_id, variant_id, location_id, batch_number, purchase_price,
+           quantity_received, quantity_remaining)
+         VALUES ($1, $2, $3, $4, $5, $6, $6)`,
+        [businessId, id, locationId, `Pricing-fixture-${id}`, opts.purchasePrice, opts.quantity],
+      );
+    }
+    return id;
   }
 
   before(async () => {
@@ -299,6 +313,37 @@ describe("pricing integration", { skip: !runIntegration }, () => {
     assert.ok(row);
     // The product above sells at 100; the 65 recommendation was never applied.
     assert.equal(row.sellingPrice, 100);
+  });
+
+  it("previews profitability using fractional quantities from multiple landed-cost batches", async () => {
+    const fractionalId = await createProduct("Fractional", {
+      sellingPrice: 100, purchasePrice: 100, quantity: 1.5, soldByWeight: true,
+    });
+    await pgClient!.query(
+      `INSERT INTO inventory_batches
+        (business_id, variant_id, location_id, batch_number, purchase_price,
+         additional_cost_per_unit, quantity_received, quantity_remaining)
+       SELECT business_id, variant_id, location_id, 'Fractional-test-second', 125, 5, 0.75, 0.75
+       FROM inventory_batches WHERE business_id = $1 AND variant_id = $2 LIMIT 1`,
+      [businessId, fractionalId],
+    );
+    const res = await api("POST", "/api/pricing/preview", {
+      variantIds: [fractionalId, noStockVariantId],
+      method: "fixed",
+      fixedPrice: 160,
+      profitability: { fixedSellingCost: 10, sellingFeePercent: 5, targetContributionMarginPercent: 20 },
+    });
+    assert.equal(res.status, 200);
+    const [priced, unpriced] = res.json.data;
+    assert.equal(priced.currentSellingPrice, 100);
+    assert.equal(priced.cost, 110);
+    assert.equal(priced.profitability.grossProfit, 50);
+    assert.equal(priced.profitability.contributionProfit, 32);
+    assert.equal(priced.profitability.contributionBreakEvenPrice, 126.32);
+    assert.equal(priced.profitability.targetContributionPrice, 160);
+    assert.equal(unpriced.recommendedPrice, 160);
+    assert.equal(unpriced.costStatus, "unavailable");
+    assert.equal(unpriced.profitability, null);
   });
 
   it("previews a request override (margin 20% → 50/0.8 = 62.50) and fixed price", async () => {
@@ -443,12 +488,13 @@ describe("pricing integration", { skip: !runIntegration }, () => {
         "X-Business-Id": String(businessId),
         "X-Location-Id": String(locationId),
       },
-      body: JSON.stringify({ variantIds: [variantId] }),
+      body: JSON.stringify({ variantIds: [variantId], profitability: { fixedSellingCost: 10 } }),
     });
     assert.equal(res.status, 200);
-    const row = ((await res.json()) as { data: { cost: number | null }[] })
+    const row = ((await res.json()) as { data: { cost: number | null; profitability: unknown }[] })
       .data[0]!;
     assert.equal(row.cost, null); // stripped
+    assert.equal(row.profitability, null);
 
     // Same caller without pricing.view on a guarded route → 403.
     const settingsRes = await fetch(`${baseUrl}/api/pricing/settings`, {

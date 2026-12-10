@@ -30,8 +30,15 @@ interface NotificationRow {
   body: string | null;
   createdAt: string;
   readAt: string | null;
-  payload?: { payoutId?: number; lineId?: number; saleId?: number; locationId?: number } | null;
+  payload?: { payoutId?: number; lineId?: number; saleId?: number; locationId?: number; scheduleId?: number } | null;
 }
+
+const pricingAlertLabels = {
+  pricing_approval_requested: "Approval requests",
+  pricing_schedule_activated: "Schedule activations",
+  pricing_schedule_ended: "Schedule endings",
+  pricing_schedule_failed: "Schedule failures",
+};
 
 export function NotificationBell({ revision = 0 }: { revision?: number }) {
   const businessId = useSessionStore((state) => state.businessId);
@@ -46,6 +53,9 @@ function NotificationBellPanel({ revision }: { revision: number }) {
   const [unread, setUnread] = useState(0);
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<NotificationRow[] | null>(null);
+  const [preferences, setPreferences] = useState<{ kind: string; muted: boolean }[]>();
+  const [savingPreference, setSavingPreference] = useState(false);
+  const [preferenceError, setPreferenceError] = useState("");
 
   const loadUnread = useCallback(async () => {
     try {
@@ -99,6 +109,30 @@ function NotificationBellPanel({ revision }: { revision: number }) {
     await Promise.all([loadUnread(), loadList()]);
   }
 
+  async function loadPricingPreferences() {
+    setPreferenceError("");
+    try {
+      const res = await axios.get<{ data: { kind: string; muted: boolean }[] }>("/notifications/prefs");
+      setPreferences(res.data.data.filter(({ kind }) => Object.hasOwn(pricingAlertLabels, kind)));
+    } catch {
+      setPreferenceError("Could not load notification preferences.");
+    }
+  }
+
+  async function setPricingPreference(kind: string, muted: boolean) {
+    setSavingPreference(true);
+    setPreferenceError("");
+    try {
+      await axios.post("/notifications/prefs", { kind, muted });
+      setPreferences((current) => current?.map((pref) => pref.kind === kind ? { ...pref, muted } : pref));
+      await Promise.all([loadUnread(), loadList()]);
+    } catch {
+      setPreferenceError("Could not save the notification preference.");
+    } finally {
+      setSavingPreference(false);
+    }
+  }
+
   return (
     <>
       <button
@@ -132,6 +166,19 @@ function NotificationBellPanel({ revision }: { revision: number }) {
               Mark all read
             </Button>
           </div>
+          {(hasPermission("pricing.history.view") || hasPermission("pricing.product.manage")) && <details className="text-sm"
+            onToggle={(event) => { if (event.currentTarget.open) void loadPricingPreferences(); }}>
+            <summary className="cursor-pointer text-muted-foreground">Pricing notification preferences</summary>
+            <div className="mt-2 space-y-2">
+              {preferenceError && <p role="alert" className="text-destructive">{preferenceError}</p>}
+              {!preferences && !preferenceError && <p role="status">Loading preferences…</p>}
+              {preferences?.map(({ kind, muted }) => <label key={kind} className="flex gap-2">
+                <input type="checkbox" checked={!muted} disabled={savingPreference}
+                  onChange={(event) => void setPricingPreference(kind, !event.target.checked)} />
+                {pricingAlertLabels[kind as keyof typeof pricingAlertLabels]}
+              </label>)}
+            </div>
+          </details>}
           {rows === null ? (
             <Skeleton className="h-48 w-full" />
           ) : rows.length === 0 ? (
@@ -148,7 +195,9 @@ function NotificationBellPanel({ revision }: { revision: number }) {
                   ? `/inventory-health?view=alerts&locationId=${row.payload.locationId}` : null;
                 const forecastLink = row.kind.startsWith("forecast_") && row.payload?.locationId
                   ? `/inventory-intelligence?monitor=1&locationId=${row.payload.locationId}` : null;
-                const link = forecastLink ?? healthLink ?? refundLink ?? (payload ? mySteadfastCodRefundQueuePath : null);
+                const pricingLink = hasPermission("pricing.history.view") && row.kind.startsWith("pricing_")
+                  ? row.payload?.scheduleId ? "/pricing/schedules" : "/pricing/proposals" : null;
+                const link = pricingLink ?? forecastLink ?? healthLink ?? refundLink ?? (payload ? mySteadfastCodRefundQueuePath : null);
                 return (
                   <div
                     key={row.id}
@@ -168,10 +217,10 @@ function NotificationBellPanel({ revision }: { revision: number }) {
                       </div>
                     </div>
                     <div className="flex shrink-0 flex-col gap-1">
-                      {link && <Button size="sm" variant="outline" render={<Link to={link} />} onClick={() => {
+                      {link && <Button size="sm" variant="outline" nativeButton={false} render={<Link to={link} />} onClick={() => {
                         setOpen(false);
                         if (row.readAt === null) void markRead(row.id);
-                      }}>{forecastLink ? "View forecast jobs and alerts" : healthLink ? "View inventory alerts" : refundLink ? "Open refund" : "My Follow-ups"}</Button>}
+                      }}>{pricingLink ? "Open pricing" : forecastLink ? "View forecast jobs and alerts" : healthLink ? "View inventory alerts" : refundLink ? "Open refund" : "My Follow-ups"}</Button>}
                       {row.readAt === null && <Button size="sm" variant="ghost" onClick={() => void markRead(row.id)}>Mark read</Button>}
                     </div>
                   </div>

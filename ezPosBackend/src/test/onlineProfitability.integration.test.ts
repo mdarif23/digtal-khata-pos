@@ -245,7 +245,7 @@ describe("online profitability integration", { skip: !runIntegration }, () => {
     assert.equal(res.status, 200);
     const s = res.body.data;
     assert.equal(s.completedOrders, 1);
-    assert.equal(s.grossProductSales, 255000);
+    assert.equal(s.grossProductSales, 250000); // Shipping is reported separately.
     assert.equal(s.discounts, 0);
     assert.equal(s.productRefunds, 0);
     assert.equal(s.netProductSales, 250000);
@@ -403,6 +403,76 @@ describe("online profitability integration", { skip: !runIntegration }, () => {
     ).body.data;
     assert.equal(products.total, 1);
     assert.equal(products.rows[0].returnQuantity, 1);
+  });
+
+  it("reconciles a VAT-bearing partial restock in a refund-only period across views and scope", async () => {
+    const owner = await createOwnerCtx("Refund Period Reconciliation");
+    const variantId = await seedProfitVariant(owner.businessId);
+    const locationId = (await pg!.query("SELECT location_id FROM inventory_stock WHERE variant_id = $1", [variantId])).rows[0]!.location_id;
+    const sale = await pg!.query(`
+      INSERT INTO sales (business_id, location_id, channel, status, created_at, final_total, vat, discount, delivery_fee, marketplace_commission)
+      VALUES ($1, $2, 'custom_storefront', 'completed', '2026-05-01T09:00Z', 240, 20, 10, 20, 3) RETURNING id`, [owner.businessId, locationId]);
+    const saleId = sale.rows[0]!.id;
+    const line = await pg!.query(`
+      INSERT INTO sale_items (business_id, sale_id, variant_id, quantity, selling_price, line_total, cost_at_sale)
+      VALUES ($1, $2, $3, 2, 105, 200, 60) RETURNING id`, [owner.businessId, saleId, variantId]);
+    const refund = await pg!.query(`
+      INSERT INTO sale_refunds (business_id, sale_id, location_id, created_at, status, refund_total)
+      VALUES ($1, $2, $3, '2026-05-02T20:00Z', 'restock', 120) RETURNING id`, [owner.businessId, saleId, locationId]);
+    await pg!.query(`
+      INSERT INTO sale_refund_items (business_id, refund_id, sale_item_id, quantity, refund_total)
+      VALUES ($1, $2, $3, 1, 120)`, [owner.businessId, refund.rows[0]!.id, line.rows[0]!.id]);
+    const root = "/api/reports/online-profitability";
+    const scoped = `?from=2026-05-03&to=2026-05-03&locationId=${locationId}`;
+    const summary = await api(owner, "GET", root + "/summary" + scoped);
+    assert.equal(summary.status, 200, JSON.stringify(summary.body));
+    assert.equal(summary.body.data.netProductSales, -110);
+    assert.equal(summary.body.data.cogs, -60);
+    assert.equal(summary.body.data.grossProfit, -50);
+    assert.equal(summary.body.data.netContributionProfit, -50);
+    const trends = await api(owner, "GET", root + "/trends" + scoped);
+    assert.equal(trends.status, 200, JSON.stringify(trends.body));
+    assert.deepEqual(trends.body.data.map((row: { date: string; cogs: number }) => [row.date, row.cogs]), [["2026-05-03", -60]]);
+    const channels = await api(owner, "GET", root + "/channels" + scoped);
+    assert.equal(channels.status, 200, JSON.stringify(channels.body));
+    assert.equal(channels.body.data[0].netContribution, -50);
+    const product = await api(owner, "GET", root + "/products" + scoped + "&sort=margin");
+    assert.equal(product.status, 200, JSON.stringify(product.body));
+    assert.equal(product.body.data.rows[0].grossProfit, -50);
+    const woo = await api(owner, "GET", root + "/summary" + scoped + "&channel=woocommerce");
+    assert.equal(woo.body.data.refundCount, 0);
+    const branch = await api(owner, "POST", "/api/locations", { name: "Other branch" });
+    assert.equal(branch.status, 201, JSON.stringify(branch.body));
+    const other = await api(owner, "GET", root + "/summary?locationId=" + branch.body.data.id);
+    assert.equal(other.body.data.refundCount, 0);
+
+    const growth = await api(owner, "GET", "/api/finance/growth?from=2026-05-03&to=2026-05-03");
+    assert.equal(growth.status, 200, JSON.stringify(growth.body));
+    assert.deepEqual(growth.body.current.recordedSales, {
+      netMerchandiseRevenue: -110, cogs: -60, grossProfit: -50, shippingIncome: 0, contribution: -50,
+      ledgerMerchandiseRevenueDifference: 110, ledgerCogsDifference: 60,
+    });
+
+    const role = await api(owner, "POST", "/api/roles", {
+      name: "Branch finance", permissionKeys: ["reports.online_profitability.view"],
+    });
+    assert.equal(role.status, 201, JSON.stringify(role.body));
+    const email = uniqueEmail();
+    const staff = await api(owner, "POST", "/api/users", {
+      fullName: "Branch finance staff", email, password: "strong-password-123",
+      roleIds: [role.body.data.id], locationIds: [branch.body.data.id],
+    });
+    assert.equal(staff.status, 201, JSON.stringify(staff.body));
+    const login = await fetch(baseUrl + "/api/auth/login", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password: "strong-password-123" }),
+    });
+    assert.equal(login.status, 200);
+    const staffContext = { ...owner, token: (await login.json()).accessToken };
+    const staffSummary = await api(staffContext, "GET", root + "/summary");
+    assert.equal(staffSummary.status, 200, JSON.stringify(staffSummary.body));
+    assert.equal(staffSummary.body.data.refundCount, 0);
+    assert.equal((await api(staffContext, "GET", root + "/summary" + scoped)).status, 404);
   });
 
   it("isolates profitability per business and rejects foreign locations", async () => {

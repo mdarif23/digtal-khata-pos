@@ -76,6 +76,12 @@ const ProductPricingPage = lazy(() =>
 const PricingRulesPage = lazy(() =>
   import("@/features/pricing/pages/PricingRulesPage").then((m2) => ({ default: m2.PricingRulesPage })),
 );
+const PriceListsPage = lazy(() =>
+  import("@/features/pricing/pages/PriceListsPage").then((module) => ({ default: module.PriceListsPage })),
+);
+const PricingIntelligencePage = lazy(() =>
+  import("@/features/pricing/pages/PricingIntelligencePage").then((module) => ({ default: module.PricingIntelligencePage })),
+);
 const PricingSettingsPage = lazy(() =>
   import("@/features/pricing/pages/PricingSettingsPage").then((m2) => ({ default: m2.PricingSettingsPage })),
 );
@@ -99,6 +105,9 @@ const PriceProposalsPage = lazy(() =>
 );
 const BulkUpdatePage = lazy(() =>
   import("@/features/pricing/pages/BulkUpdatePage").then((m2) => ({ default: m2.BulkUpdatePage })),
+);
+const PriceSchedulesPage = lazy(() =>
+  import("@/features/pricing/pages/PriceSchedulesPage").then((module) => ({ default: module.PriceSchedulesPage })),
 );
 const PricingReportsPage = lazy(() =>
   import("@/features/pricing/pages/PricingReportsPage").then((m2) => ({ default: m2.PricingReportsPage })),
@@ -798,6 +807,22 @@ const routes = [
         ),
       },
       {
+        path: "/pricing/intelligence",
+        element: (
+          <RequirePermission permission="pricing.view">
+            <PricingIntelligencePage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/pricing/price-lists",
+        element: (
+          <RequirePermission permission="pricing.view">
+            <PriceListsPage />
+          </RequirePermission>
+        ),
+      },
+      {
         path: "/pricing/rules",
         element: (
           <RequirePermission permission="pricing.view">
@@ -866,6 +891,14 @@ const routes = [
         element: (
           <RequirePermission permission="pricing.bulk_update">
             <BulkUpdatePage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/pricing/schedules",
+        element: (
+          <RequirePermission permission="pricing.history.view">
+            <PriceSchedulesPage />
           </RequirePermission>
         ),
       },

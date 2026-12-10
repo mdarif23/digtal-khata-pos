@@ -52,6 +52,20 @@ export interface QuoteTotals {
     minPrice: number | null;
     marginPercent: number | null;
     floorMarginPercent: number | null;
+    unitCost?: number;
+    grossProfit?: number;
+  }[];
+  marginProtection?: {
+    stockCostVerified: boolean;
+    approvalRequired: boolean;
+    reviewKey: string | null;
+    maxAdditionalCartDiscount: number | null;
+  };
+  prices?: {
+    variantId: number;
+    unitId: number | null;
+    enteredUnitPrice: number;
+    source: { listId: number; ruleId: number; name: string; revision: number; quantity: number } | null;
   }[];
 }
 
@@ -63,8 +77,10 @@ export async function quoteSaleApi(payload: {
     discount: DiscountInput;
     /** Packaging-unit selling: null/undefined = base unit. */
     uomConversionId?: number | null;
+    batchId?: number | null;
+    serialNumbers?: string[] | undefined;
     /** Phase 6 preview: permitted override priced before checkout. */
-    priceOverride?: { unitPrice: number; reason?: string } | null;
+    priceOverride?: { unitPrice: number; reason?: string; clearance?: boolean } | null;
   }[];
   cartDiscount: DiscountInput;
   vatPercent: number | null;

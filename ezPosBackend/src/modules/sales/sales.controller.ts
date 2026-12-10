@@ -104,8 +104,8 @@ export async function createSale(req: Request, res: Response) {
       payload,
       getTerminalId(req),
       {
-        // Below-minimum lines are blocked unless the caller holds the
-        // override permission (then a reason is mandatory and audited).
+        // Direct exceptions need this permission. A separately minted
+        // manager approval is validated and consumed by the sale service.
         allowBelowMinimum: callerHasPermission(req, "pricing.below_minimum_override"),
       },
     );

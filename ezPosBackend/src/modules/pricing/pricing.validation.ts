@@ -73,6 +73,21 @@ export const pricingPreviewSchema = z
     method: pricingMethodSchema.optional(),
     percentage: z.number().min(0).max(100).nullable().optional(),
     fixedPrice: z.number().min(0).nullable().optional(),
+    profitability: z
+      .object({
+        fixedSellingCost: z.number().min(0).max(100_000_000).multipleOf(0.01).default(0),
+        sellingFeePercent: z.number().min(0).max(99.999).multipleOf(0.001).default(0),
+        targetContributionMarginPercent: z.number().min(0).max(99.999).multipleOf(0.001).default(0),
+      })
+      .refine(
+        ({ sellingFeePercent, targetContributionMarginPercent }) =>
+          Math.round(sellingFeePercent * 1000) + Math.round(targetContributionMarginPercent * 1000) < 100_000,
+        {
+          path: ["targetContributionMarginPercent"],
+          message: "Selling fee and target contribution margin must total less than 100%.",
+        },
+      )
+      .optional(),
   })
   .superRefine((value, ctx) => {
     if (value.method === undefined) return;
@@ -255,8 +270,21 @@ export const bulkUpdateSchema = z
     variantIds: z.array(z.coerce.number().int().positive()).max(500).optional(),
     categoryIds: z.array(z.coerce.number().int().positive()).max(100).optional(),
     productIds: z.array(z.coerce.number().int().positive()).max(500).optional(),
+    brandIds: z.array(z.number().int().positive()).max(100).optional(),
+    supplierIds: z.array(z.number().int().positive()).max(100).optional(),
+    stockedAtLocation: z.boolean().default(false),
     search: z.string().trim().max(120).optional(),
     reason: z.string().trim().max(300).optional(),
+    operation: z.discriminatedUnion("method", [
+      z.object({ method: z.literal("rule") }),
+      z.object({ method: z.literal("percentage"), value: z.number().min(-100).max(1000).multipleOf(0.001) }),
+      z.object({ method: z.literal("amount"), value: z.number().min(-100_000_000).max(100_000_000).multipleOf(0.01) }),
+      z.object({ method: z.literal("markup"), value: z.number().min(0).max(1000).multipleOf(0.001) }),
+      z.object({ method: z.literal("margin"), value: z.number().min(0).max(99.999).multipleOf(0.001) }),
+    ]).default({ method: "rule" }),
+    quantityPerVariant: z.number().min(0).max(100_000).multipleOf(0.001).default(0),
+    previewToken: z.string().regex(/^[a-f0-9]{32}\.[a-f0-9]{64}$/).optional(),
+    requestApproval: z.boolean().default(false),
   })
   .refine(
     (value) =>
@@ -264,10 +292,14 @@ export const bulkUpdateSchema = z
         value.variantIds?.length ||
           value.categoryIds?.length ||
           value.productIds?.length ||
+          value.brandIds?.length ||
+          value.supplierIds?.length ||
+          value.stockedAtLocation ||
           value.search,
       ),
-    "Provide at least one filter (variantIds, categoryIds, productIds or search).",
-  );
+    "Provide at least one catalog or stock filter.",
+  ).refine((value) => value.dryRun || Boolean(value.previewToken && value.reason),
+    "Preview the prices and enter a reason before confirming.");
 
 export type BulkUpdateInput = z.infer<typeof bulkUpdateSchema>;
 

@@ -1,17 +1,15 @@
 import type { Request, Response } from "express";
-import { and, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../../db/schema/index.js";
 import { businesses } from "../../db/schema/businesses.js";
 import { customers } from "../../db/schema/customers.js";
 import { locations } from "../../db/schema/locations.js";
-import { productVariants } from "../../db/schema/productVariants.js";
 import { sales } from "../../db/schema/sales.js";
 import { saleShipments } from "../../db/schema/saleShipments.js";
 import { STEADFAST_TRACKING_PAGE } from "../commerce/steadfast.client.js";
 import { storefronts } from "../../db/schema/storefronts.js";
 import { storefrontDeliveryZones } from "../../db/schema/storefrontDeliveryZones.js";
-import { calculateDeliveryFee } from "../commerce/deliveryZones.service.js";
 import { storefrontPages } from "../../db/schema/storefrontPages.js";
 import { storefrontPaymentMethods } from "../../db/schema/storefrontPaymentMethods.js";
 import { storefrontPublishVersions } from "../../db/schema/storefrontPublishVersions.js";
@@ -26,6 +24,7 @@ import {
   createOnlineOrder,
   confirmOnlineOrder,
   getDefaultPickupLocation,
+  OnlineOrderTotalChanged,
 } from "../commerce/orders.service.js";
 import {
   initiateOrderPayment,
@@ -311,6 +310,7 @@ const checkoutSchema = z.object({
   /** Shopper session bearer token (optional — guest checkout is default). */
   shopperToken: z.string().trim().max(200).optional(),
   idempotencyKey: z.string().trim().min(8).max(80),
+  reviewedTotal: z.number().min(0).multipleOf(0.01).optional(),
 });
 
 export async function createCheckoutOrder(req: Request, res: Response) {
@@ -326,9 +326,8 @@ export async function createCheckoutOrder(req: Request, res: Response) {
     if (input.storePickup && !storefront.storePickupEnabled) throw new BadRequestError("This storefront does not offer pickup.");
     if (input.storePickup && input.paymentMethod !== "cod") throw new BadRequestError("Store pickup requires cash payment at collection.");
 
-    // Delivery fee is computed HERE, server-side, from the storefront's zones
-    // against a server-recomputed subtotal. Client values are never trusted.
-    let deliveryFee = 0;
+    // Pass the verified zone so delivery uses the priced cart subtotal.
+    let deliveryPricing: { rate: number; freeThreshold: number | null } | undefined;
     let deliveryLabel = "Store pickup";
     if (!input.storePickup) {
       if (!input.customer.address || input.customer.address.length < 4 || !input.customer.city) throw new BadRequestError("Enter a delivery address and city.");
@@ -348,24 +347,7 @@ export async function createCheckoutOrder(req: Request, res: Response) {
         .limit(1);
       if (!zone) throw new BadRequestError("Choose a delivery area.");
 
-      const prices = await db
-        .select({ id: productVariants.id, price: productVariants.sellingPrice })
-        .from(productVariants)
-        .where(
-          and(
-            eq(productVariants.businessId, storefront.businessId),
-            inArray(
-              productVariants.id,
-              input.lines.map((line) => line.variantId),
-            ),
-          ),
-        );
-      const priceById = new Map(prices.map((row) => [row.id, Number(row.price)]));
-      const subtotal = input.lines.reduce(
-        (sum, line) => sum + (priceById.get(line.variantId) ?? 0) * line.quantity,
-        0,
-      );
-      deliveryFee = calculateDeliveryFee(zone, subtotal);
+      deliveryPricing = { rate: zone.rate, freeThreshold: zone.freeThreshold };
       deliveryLabel = zone.name;
     }
 
@@ -394,7 +376,8 @@ export async function createCheckoutOrder(req: Request, res: Response) {
       idempotencyKey: input.idempotencyKey,
       ...(input.storePickup && { pickupStorefrontId: storefront.id }),
       paymentMethod: input.paymentMethod,
-      deliveryFee,
+      deliveryPricing,
+      reviewedTotal: input.reviewedTotal,
       shopperId: shopper?.id ?? null,
       // Structured shipping snapshot (module two §5.2) — kept separately from
       // the customer record so later customer edits never rewrite the order.
@@ -404,9 +387,7 @@ export async function createCheckoutOrder(req: Request, res: Response) {
       shippingArea: input.storePickup ? null : input.customer.area ?? null,
       shippingCity: input.storePickup ? null : input.customer.city ?? null,
       deliveryInstructions: input.customer.note ?? null,
-      note: `Storefront order — delivery: ${deliveryLabel}${
-        deliveryFee > 0 ? ` (delivery ৳${deliveryFee})` : input.storePickup ? "" : " (free delivery)"
-      }${input.customer.note ? ` — ${input.customer.note}` : ""}`,
+      note: `Storefront order — delivery: ${deliveryLabel}${input.customer.note ? ` — ${input.customer.note}` : ""}`,
     };
 
     // Online payment: order stays pending/unpaid with an active reservation;
@@ -431,7 +412,7 @@ export async function createCheckoutOrder(req: Request, res: Response) {
           invoiceNumber: payment.invoiceNumber,
           status: "pending",
           total: payment.amount,
-          deliveryFee,
+          deliveryFee: payment.deliveryFee,
           currency: payment.currency,
           duplicated: false,
           payment: {
@@ -463,12 +444,15 @@ export async function createCheckoutOrder(req: Request, res: Response) {
         invoiceNumber: confirmed.invoiceNumber,
         status: confirmed.status,
         total: confirmed.total,
-        deliveryFee,
+        deliveryFee: result.deliveryFee,
         currency: confirmed.currency,
         duplicated: confirmed.duplicated,
       },
     });
   } catch (err) {
+    if (err instanceof OnlineOrderTotalChanged) {
+      return res.status(409).json({ success: false, message: err.message, quote: err.quote });
+    }
     sendSafeError(res, err, "Unable to place the order right now.");
   }
 }

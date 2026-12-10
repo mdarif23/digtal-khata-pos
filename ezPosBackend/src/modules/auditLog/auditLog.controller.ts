@@ -1,6 +1,8 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { getBusinessId } from "../../middleware/business.js";
+import { callerHasPermission } from "../../middleware/permissions.js";
+import { listAccessibleLocationIds } from "../locations/locations.service.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { safeCsvCell } from "../../utils/csv.js";
 import {
@@ -22,7 +24,7 @@ const filterSchema = z.object({
   to: z.string().regex(isoDate).optional(),
 });
 
-function filtersFromQuery(req: Request): AuditLogFilters {
+async function filtersFromQuery(req: Request): Promise<AuditLogFilters> {
   const parsed = filterSchema.safeParse(req.query);
   if (!parsed.success) {
     const flat = parsed.error.flatten().fieldErrors;
@@ -31,6 +33,9 @@ function filtersFromQuery(req: Request): AuditLogFilters {
   }
   const v = parsed.data;
   return {
+    ...(!callerHasPermission(req, "*") && {
+      pricingLocationIds: await listAccessibleLocationIds(getBusinessId(req), req.user!.id, false),
+    }),
     action: v.action,
     actionPrefix: v.actionPrefix,
     entityType: v.entityType,
@@ -46,7 +51,7 @@ function filtersFromQuery(req: Request): AuditLogFilters {
 
 export async function getAuditLog(req: Request, res: Response) {
   try {
-    const data = await listAuditLog(getBusinessId(req), filtersFromQuery(req));
+    const data = await listAuditLog(getBusinessId(req), await filtersFromQuery(req));
     res.status(200).json({ success: true, data });
   } catch (err: unknown) {
     sendSafeError(res, err, "Unable to load the audit log.");
@@ -55,7 +60,7 @@ export async function getAuditLog(req: Request, res: Response) {
 
 export async function getAuditLogExport(req: Request, res: Response) {
   try {
-    const rows = await exportAuditLog(getBusinessId(req), filtersFromQuery(req));
+    const rows = await exportAuditLog(getBusinessId(req), await filtersFromQuery(req));
     const header = [
       "id",
       "timestamp",

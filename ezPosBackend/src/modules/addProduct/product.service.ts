@@ -33,6 +33,9 @@ import type { NodePgQueryResultHKT } from "drizzle-orm/node-postgres";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
 import { assertWithinProductLimit } from "../../services/entitlements.js";
 import { recordAuditInTx } from "../../services/audit.js";
+import { materializePrice } from "../pricing/pricing.history.js";
+import { resolveVariantCost } from "../pricing/pricing.costProvider.js";
+import { roundMoney } from "../../utils/roundMoney.js";
 import { detectBarcodeFormat } from "../barcodes/barcodes.validation.js";
 import type { AddCategorySchemaType } from "./schemas/category.schema.js";
 import type { BrandSchemaType } from "./schemas/brand.schema.js";
@@ -773,6 +776,7 @@ export async function updateProduct(
   locationId: number,
   id: number,
   data: ProductType,
+  actorUserId: number | null = null,
 ) {
   return db.transaction(async (tx) => {
     const [existingProduct] = await tx
@@ -792,6 +796,7 @@ export async function updateProduct(
         id: productVariants.id,
         barcode: productVariants.barcode,
         barcodeFormat: productVariants.barcodeFormat,
+        sellingPrice: productVariants.sellingPrice,
       })
       .from(productVariants)
       .where(
@@ -799,7 +804,7 @@ export async function updateProduct(
           eq(productVariants.productId, id),
           eq(productVariants.businessId, businessId),
         ),
-      );
+      ).orderBy(asc(productVariants.id)).for("update");
     const existingVariantIds = new Set(
       existingVariants.map((variant) => variant.id),
     );
@@ -935,13 +940,14 @@ export async function updateProduct(
 
       const nextBarcode = variant.barcode?.trim() || null;
       const previous = existingVariants.find((row) => row.id === variantId);
+      const newPrice = roundMoney(variant.sellingPrice);
       await tx
         .update(productVariants)
         .set({
           sku: variant.sku.trim() || (await generateSku(tx, businessId)),
           barcode: nextBarcode,
           barcodeFormat: nextBarcode ? detectBarcodeFormat(nextBarcode) : null,
-          sellingPrice: variant.sellingPrice,
+          sellingPrice: newPrice,
           alertQuantity: variant.alertQuantity,
           isDefault: variant.isDefault,
           status: variant.status,
@@ -961,6 +967,14 @@ export async function updateProduct(
             eq(productVariants.businessId, businessId),
           ),
         );
+      if (previous && previous.sellingPrice !== newPrice) {
+        const landedCost = await resolveVariantCost(tx, businessId, variantId, null);
+        await materializePrice(tx, {
+          businessId, actorUserId, locationId, variantId, oldPrice: previous.sellingPrice, newPrice,
+          cost: landedCost.status === "available" ? landedCost.cost : null, ruleId: null,
+          source: "manual", writeCatalog: false, auditAction: "pricing.price.manual",
+        });
+      }
       // Barcode history: the old code is archived before it disappears —
       // the master prompt requires traceable barcode changes.
       if (

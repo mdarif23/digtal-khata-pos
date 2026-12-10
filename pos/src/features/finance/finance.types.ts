@@ -157,6 +157,15 @@ export interface CashFlowReport {
 }
 
 export interface GrowthMetrics {
+  recordedSales?: {
+    netMerchandiseRevenue: number;
+    cogs: number;
+    grossProfit: number;
+    shippingIncome: number;
+    contribution: number;
+    ledgerMerchandiseRevenueDifference: number;
+    ledgerCogsDifference: number;
+  };
   from: string;
   to: string;
   partial: boolean;

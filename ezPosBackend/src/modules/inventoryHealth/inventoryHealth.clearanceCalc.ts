@@ -3,6 +3,8 @@ import { roundMoney } from "../../utils/roundMoney.js";
 import { getCartTotals, getCartTotalsWithTaxRules, type TaxRuleSnapshot } from "../sales/utils/cartPricing.js";
 import type { ClearanceInput } from "./inventoryHealth.actionValidation.js";
 import { formatCost } from "./inventoryHealth.calculations.js";
+import { calculateProfitabilityPreview } from "../pricing/pricing.engine.js";
+import { moneyToMicros } from "../pricing/pricing.money.js";
 
 export interface ClearanceLayer {
   id: number;
@@ -46,10 +48,24 @@ export function clearanceAmounts(input: ClearanceInput, listPrice: number, floor
   // Sum unit cost × quantity before rounding, matching the sales cost basis.
   const costReleased = priced ? Number(formatCost((cost + 500_000n) / 1_000_000n)) : null;
   const grossProfit = costReleased === null ? null : roundMoney(revenue - costReleased);
+  const netUnitBreakEven = costReleased === null ? null : Math.ceil(costReleased * 100 / input.quantity) / 100;
+  const contribution = costReleased === null || !input.sellingCosts ? null : calculateProfitabilityPreview({
+    price: revenue, costMicros: moneyToMicros(costReleased),
+    assumptions: {
+      fixedSellingCost: input.sellingCosts.fixedTotal,
+      sellingFeePercent: input.sellingCosts.feePercent,
+      targetContributionMarginPercent: 0,
+    },
+    minSellingPrice: null, minMarginPercent: null, roundingIncrement: "0.01",
+  });
   return {
     listPrice, unitPrice, quantity: input.quantity, revenue, tax: totals.vat, cashProceeds: totals.finalTotal,
     costReleased, grossProfit, marginPercent: grossProfit !== null && revenue > 0 ? roundMoney(grossProfit / revenue * 100) : null,
-    belowCost: grossProfit === null ? null : grossProfit < 0, belowMinimum: floor !== null && unitPrice < floor,
+    belowCost: grossProfit === null ? null : grossProfit < 0, belowMinimum: floor !== null && revenue < Math.ceil(floor * input.quantity * 100 - 1e-8) / 100,
+    netUnitBreakEven, expectedRecovery: costReleased === null || costReleased === 0 ? null : roundMoney(revenue / costReleased * 100),
+    contribution: contribution?.contributionProfit ?? null,
+    contributionNetUnitBreakEven: contribution === null ? null
+      : Math.ceil(contribution.contributionBreakEvenPrice * 100 / input.quantity) / 100,
     taxMethod: rules.length ? "configured_rules" : "manual_vat", selected,
   };
 }

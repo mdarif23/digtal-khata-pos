@@ -1,5 +1,9 @@
 import express from "express";
 import * as pricingController from "./pricing.controller.js";
+import * as priceListsController from "./priceLists.controller.js";
+import * as intelligence from "./pricing.intelligence.controller.js";
+import * as schedules from "./pricing.schedules.controller.js";
+import { requireFeature } from "../../middleware/entitlements.js";
 import { requireAuth } from "../../middleware/auth.js";
 import {
   requireBusinessContext,
@@ -18,6 +22,20 @@ const read = [
 ] as const;
 // State-changing chain additionally requires full subscription access.
 const write = [...read, requireFullAccess] as const;
+const costRead = [...read, requirePermission("pricing.view"), requirePermission("products.view_cost")] as const;
+
+router.get("/api/pricing/intelligence/profitability", ...costRead, requirePermission("reports.financial.view"),
+  requireFeature("advancedReports"), intelligence.getProfitability);
+router.get("/api/pricing/intelligence/recommendations", ...costRead, intelligence.getRecommendations);
+router.post("/api/pricing/intelligence/simulate", ...read, requirePermission("pricing.view"), intelligence.postSimulation);
+router.get("/api/pricing/schedules", ...read, requirePermission("pricing.history.view"), schedules.list);
+router.post("/api/pricing/schedules", ...write, requirePermission("pricing.manage"), schedules.create);
+router.post("/api/pricing/schedules/:id/:action", ...write, requirePermission("pricing.product.manage"), schedules.decide);
+
+router.get("/api/pricing/price-lists", ...read, requirePermission("pricing.view"), priceListsController.getPriceLists);
+router.get("/api/pricing/price-lists/options", ...read, requirePermission("pricing.manage"), priceListsController.getPriceListOptions);
+router.post("/api/pricing/price-lists", ...write, requirePermission("pricing.manage"), priceListsController.putPriceList);
+router.put("/api/pricing/price-lists/:id", ...write, requirePermission("pricing.manage"), priceListsController.putPriceList);
 
 router.get(
   "/api/pricing/settings",
@@ -88,6 +106,8 @@ router.get(
   requirePermission("pricing.history.view"),
   pricingController.listPriceHistory,
 );
+router.post("/api/pricing/history/:id/restore", ...write, requirePermission("pricing.product.manage"),
+  pricingController.postRestorePrice);
 
 // --- Bulk update (Phase 8) ----------------------------------------------------
 router.post(

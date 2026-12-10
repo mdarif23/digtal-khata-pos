@@ -112,6 +112,8 @@ Keep 30 days of dumps off-host. The database is the only stateful service
 
 ## Operational notes
 
+See the [pricing operations and release guide](percentage-pricing/operator-and-release-guide.md) for checkout, schedule activation, price restoration, and reconciliation checks.
+
 - **Jobs** run in the backend on the `JOBS_INTERVAL_MINUTES` interval, which
   defaults to 60 minutes. `JOBS_ENABLED=false` disables periodic sweeps.
   Inventory Health captures one snapshot per business-local day and does not

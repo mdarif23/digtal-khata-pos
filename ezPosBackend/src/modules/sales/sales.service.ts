@@ -60,7 +60,9 @@ import {
   getTopSellingProducts,
 } from "./dashboardMatrix.service.js";
 import type { CancelSaleRequest, CreateSalePayload } from "./schemas/sales.schema.js";
-import { normalizeSaleItemsToBase } from "./sales.uom.js";
+import { createHmac } from "node:crypto";
+import { env } from "../../config/env.js";
+import { applySalePriceLists, normalizeSaleItemsToBase, type BaseSaleItem } from "./sales.uom.js";
 import type { SaleRefundRequest } from "./schemas/sales.schema.js";
 import { customers } from "../../db/schema/customers.js";
 import { getCustomerOutstandingInTx } from "../customers/customers.service.js";
@@ -134,6 +136,7 @@ import {
   recordSaleVoidCashOutInTx,
 } from "../cashRegisters/cashRegisters.service.js";
 import {
+  canonicalJson,
   consumeApprovalInTx,
   isApprovalRequired,
 } from "../../services/managerApproval.js";
@@ -157,7 +160,7 @@ import {
   getCartTotals,
   getCartTotalsWithTaxRules,
   getLinePricing,
-  lineChargeAfterAllocations,
+  lineNetRevenue,
   type DiscountInput,
   type TaxRuleSnapshot,
 } from "./utils/cartPricing.js";
@@ -169,7 +172,8 @@ import {
   evaluateSalePromotions,
   toCartPromotionInput,
 } from "../pricing/pricing.salePromotions.js";
-import { evaluateMinimumFloors } from "../pricing/pricing.saleFloors.js";
+import { getPricingSettingsView } from "../pricing/pricing.service.js";
+import { evaluateMinimumFloors, searchSafeCartDiscount } from "../pricing/pricing.saleFloors.js";
 import { taxRates } from "../../db/schema/taxRates.js";
 import { productTaxes } from "../../db/schema/productTaxes.js";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
@@ -409,6 +413,7 @@ export async function consumeStockFifo(
      * consumed for this sale — manual selection may name an expired batch.
      * FEFO NEVER auto-selects expired stock under either policy. */
     allowExpiredBatch?: boolean;
+    preview?: Map<number, number>;
   } = {},
 ) {
   // 1. FEFO — earliest valid expiry first, never-expiring batches last
@@ -443,7 +448,7 @@ export async function consumeStockFifo(
         gt(inventoryBatches.quantityRemaining, 0),
         or(isNull(inventoryBatches.expiryDate), notExpired),
       );
-  const batches = await tx
+  const query = tx
     .select({
       id: inventoryBatches.id,
       businessId: inventoryBatches.businessId,
@@ -465,8 +470,8 @@ export async function consumeStockFifo(
         ? asc(inventoryBatches.id)
         : sql`inventory_batches.expiry_date ASC NULLS LAST`,
       asc(inventoryBatches.id),
-    )
-    .for("update");
+    );
+  const batches = await (opts.preview ? query : query.for("update"));
 
   // Manual selection misses are precise, client-actionable conflicts: the
   // batch may be expired (policy), foreign (wrong variant/location/business)
@@ -505,19 +510,18 @@ export async function consumeStockFifo(
 
   // 2. Take from each batch until the quantity is covered
   for (const batch of batches) {
-    if (remaining === 0) break;
+    if (remaining <= 1e-8) break;
+    const available = opts.preview?.get(batch.id) ?? batch.quantityRemaining;
+    const take = Math.min(available, remaining);
+    if (take <= 0) continue;
 
-    const take = Math.min(batch.quantityRemaining, remaining);
-
-    await tx
-      .update(inventoryBatches)
-      .set({ quantityRemaining: batch.quantityRemaining - take })
-      .where(
-        and(
-          eq(inventoryBatches.id, batch.id),
-          eq(inventoryBatches.businessId, businessId),
-        ),
-      );
+    if (opts.preview) {
+      opts.preview.set(batch.id, available - take);
+    } else {
+      await tx.update(inventoryBatches)
+        .set({ quantityRemaining: available - take })
+        .where(and(eq(inventoryBatches.id, batch.id), eq(inventoryBatches.businessId, businessId)));
+    }
 
     // Effective cost = original purchase + landed additions (equal to
     // purchase_price while no landed cost has been allocated — zero-diff).
@@ -526,6 +530,7 @@ export async function consumeStockFifo(
     consumed.push({ batchId: batch.id, quantity: take, unitCost });
     remaining -= take;
   }
+  if (remaining <= 1e-8) remaining = 0;
 
   // 3. Not enough stock: throwing rolls back the whole sale transaction.
   //    ConflictError (409), not a bare 500 — offline terminals must be able
@@ -559,6 +564,7 @@ export async function consumeStockFifo(
   }
 
   return {
+    unroundedCost: totalCost,
     totalCost: roundMoney(totalCost),
     costAtSale: roundMoney(totalCost / quantity), // average cost per unit
     consumed,
@@ -570,6 +576,7 @@ export async function consumeSerials(
   businessId: number,
   variantId: number,
   serials: string[],
+  options: { locationId?: number; preview?: Map<number, number> } = {},
 ) {
   if (serials.length === 0)
     throw new BadRequestError("Select at least one serial number");
@@ -577,7 +584,7 @@ export async function consumeSerials(
     throw new BadRequestError("Duplicate serial number");
 
   // 1. Find and lock the serials (must be in stock, for this variant and business)
-  const rows = await tx
+  const serialQuery = tx
     .select()
     .from(serialNumbers)
     .where(
@@ -586,9 +593,10 @@ export async function consumeSerials(
         eq(serialNumbers.businessId, businessId),
         inArray(serialNumbers.serialNumber, serials),
         eq(serialNumbers.status, "in_stock"),
+        options.locationId === undefined ? undefined : eq(serialNumbers.locationId, options.locationId),
       ),
-    )
-    .for("update");
+    );
+  const rows = await (options.preview ? serialQuery : serialQuery.for("update"));
 
   if (rows.length !== serials.length) {
     // 409, not 500: an already-sold/unknown serial is a client-facing
@@ -596,7 +604,7 @@ export async function consumeSerials(
     throw new ConflictError("One or more serial numbers are not available");
   }
   if (rows.some((r) => r.batchId == null)) {
-    throw new Error("A serial number has no batch. Backfill it first.");
+    throw new ConflictError("A selected serial has no inventory batch.");
   }
 
   // 2. Count how many units come from each batch
@@ -606,7 +614,7 @@ export async function consumeSerials(
   }
 
   // 3. Lock those batches, reduce stock, add up the cost
-  const batches = await tx
+  const batchQuery = tx
     .select({
       id: inventoryBatches.id,
       businessId: inventoryBatches.businessId,
@@ -626,45 +634,50 @@ export async function consumeSerials(
       and(
         inArray(inventoryBatches.id, [...perBatch.keys()]),
         eq(inventoryBatches.businessId, businessId),
+        eq(inventoryBatches.variantId, variantId),
+        options.locationId === undefined ? undefined : eq(inventoryBatches.locationId, options.locationId),
       ),
-    )
-    .for("update");
+    );
+  const batches = await (options.preview ? batchQuery : batchQuery.for("update"));
+  if (batches.length !== perBatch.size) throw new ConflictError("A selected serial's batch is unavailable at this location.");
 
   let totalCost = 0;
   const used: { batchId: number; quantity: number; unitCost: number }[] = [];
 
   for (const batch of batches) {
     const take = perBatch.get(batch.id)!;
-    if (batch.quantityRemaining < take) {
-      throw new Error(`Batch ${batch.id} has less stock than expected`);
+    const available = options.preview?.get(batch.id) ?? batch.quantityRemaining;
+    if (available < take) {
+      throw new ConflictError("A selected serial's batch has insufficient stock.");
     }
 
-    await tx
-      .update(inventoryBatches)
-      .set({ quantityRemaining: batch.quantityRemaining - take })
-      .where(
-        and(
-          eq(inventoryBatches.id, batch.id),
-          eq(inventoryBatches.businessId, businessId),
-        ),
-      );
+    if (options.preview) {
+      options.preview.set(batch.id, available - take);
+    } else {
+      await tx.update(inventoryBatches)
+        .set({ quantityRemaining: available - take })
+        .where(and(eq(inventoryBatches.id, batch.id), eq(inventoryBatches.businessId, businessId)));
+    }
 
-    totalCost += take * Number(batch.landedCostPerUnit ?? batch.purchasePrice);
+    const unitCost = Number(batch.landedCostPerUnit ?? batch.purchasePrice);
+    totalCost += take * unitCost;
     used.push({
       batchId: batch.id,
       quantity: take,
-      unitCost: batch.purchasePrice,
+      unitCost,
     });
   }
 
   // 4. Mark as sold now. saleItemId is linked after the sale_items insert.
   const serialIds = rows.map((r) => r.id);
-  await tx
-    .update(serialNumbers)
-    .set({ status: "sold", soldAt: new Date() })
-    .where(inArray(serialNumbers.id, serialIds));
+  if (!options.preview) {
+    await tx.update(serialNumbers)
+      .set({ status: "sold", soldAt: new Date() })
+      .where(inArray(serialNumbers.id, serialIds));
+  }
 
   return {
+    unroundedCost: totalCost,
     totalCost: roundMoney(totalCost),
     costAtSale: roundMoney(totalCost / serials.length),
     used,
@@ -1194,7 +1207,7 @@ async function findSaleByIdempotencyKey(
 export async function resolveTaxRulesForSale(
   tx: DbTransaction,
   businessId: number,
-  locationId: number,
+  locationId: number | null,
   saleDate: Date,
   variantIds: number[],
 ): Promise<Map<number, TaxRuleSnapshot[]>> {
@@ -1219,7 +1232,7 @@ export async function resolveTaxRulesForSale(
         inArray(productVariants.id, variantIds),
         eq(taxRates.businessId, businessId),
         eq(taxRates.isActive, true),
-        or(isNull(taxRates.locationId), eq(taxRates.locationId, locationId)),
+        or(isNull(taxRates.locationId), locationId == null ? undefined : eq(taxRates.locationId, locationId)),
         or(isNull(taxRates.validFrom), lte(taxRates.validFrom, saleDateStr)),
         or(isNull(taxRates.validTo), gte(taxRates.validTo, saleDateStr)),
       ),
@@ -1238,6 +1251,155 @@ export async function resolveTaxRulesForSale(
 }
 
 /** CreateSaleOptions: extra context for non-POS invocations of the engine. */
+type ProtectionItem = {
+  variantId: number;
+  quantity: number;
+  unitPrice: number;
+  discount: DiscountInput;
+  trackingType: string | null;
+  listUnitPrice?: number | null | undefined;
+  overrideSnapshot?: BaseSaleItem["overrideSnapshot"];
+  priceListSource?: BaseSaleItem["priceListSource"];
+  batchId?: number | null | undefined;
+  serialNumbers?: string[] | undefined;
+  uomSnapshot?: { conversionId: number | null } | null | undefined;
+};
+
+export async function previewAllocatedCosts(
+  tx: DbTransaction,
+  businessId: number,
+  locationId: number,
+  items: ProtectionItem[],
+  boms: Awaited<ReturnType<typeof getBomsForVariants>>,
+  allowExpiredBatch: boolean,
+) {
+  const quantities = new Map<number, number>();
+  const selectedSerials = new Set<string>();
+  const costs: (number | null)[] = [];
+  for (const item of items) {
+    if (item.trackingType === "serial") {
+      const serials = item.serialNumbers ?? [];
+      const keys = serials.map((serial) => `${item.variantId}:${serial}`);
+      if (serials.length !== item.quantity || keys.some((key) => selectedSerials.has(key))) {
+        costs.push(null);
+        continue;
+      }
+      try {
+        const cost = await consumeSerials(tx, businessId, item.variantId, serials, { locationId, preview: quantities });
+        costs.push(cost.unroundedCost);
+        keys.forEach((key) => selectedSerials.add(key));
+      } catch (err) {
+        if (!(err instanceof ConflictError || err instanceof BadRequestError)) throw err;
+        costs.push(null);
+      }
+      continue;
+    }
+    const components = boms.get(item.variantId);
+    const demand = components
+      ? components.map((component) => ({
+          variantId: component.componentVariantId,
+          quantity: roundMoney(item.quantity * component.quantity * (1 + component.wastePercent / 100)),
+          batchId: null,
+        }))
+      : [item];
+    let cost = 0;
+    let missing = false;
+    for (const line of demand) {
+      const allocation = await consumeStockFifo(tx, businessId, locationId, line.variantId, line.quantity, {
+        preview: quantities,
+        allowShortfall: true,
+        allowExpiredBatch,
+        ...(line.batchId == null ? {} : { manualBatchId: line.batchId }),
+      });
+      cost += allocation.unroundedCost;
+      missing ||= (allocation.shortfall ?? 0) > 0;
+    }
+    costs.push(missing ? null : cost);
+  }
+  return costs;
+}
+
+function assessSaleMargin(
+  scope: {
+    businessId: number;
+    locationId: number;
+    customerId: number | null;
+    coupon: string | null;
+    discount: DiscountInput;
+    couponDiscount: number;
+    vat: number;
+  },
+  items: ProtectionItem[],
+  minimums: ReadonlyMap<number, number | null>,
+  costs: (number | null)[],
+  revenue: number[],
+  margin: number | null,
+  finalTotal: number,
+) {
+  const lines = items.map((item, index) => ({
+    variantId: item.variantId,
+    quantity: item.quantity,
+    minSellingPrice: minimums.get(item.variantId) ?? null,
+    cost: costs[index] ?? null,
+  }));
+  const violations = evaluateMinimumFloors(lines, revenue, margin);
+  // Keyed to prevent guessing confidential costs from a public review key.
+  const reviewKey = violations.length === 0 ? null : createHmac("sha256", env.jwtSecret)
+    .update("pos-margin-review:")
+    .update(canonicalJson({
+      scope, margin, finalTotal, revenue,
+      lines: items.map((item, index) => ({
+        ...lines[index],
+        cost: costs[index] == null ? null : Math.round(costs[index]! * 1_000_000),
+        price: item.unitPrice,
+        listUnitPrice: item.listUnitPrice ?? item.unitPrice,
+        priceListSource: item.priceListSource ?? null,
+        ...(item.overrideSnapshot?.clearance ? { clearance: true } : {}),
+        discount: item.discount ?? null,
+        batchId: item.batchId ?? null,
+        unitId: item.uomSnapshot?.conversionId ?? null,
+        serials: [...(item.serialNumbers ?? [])].sort(),
+      })),
+    }))
+    .digest("hex");
+  const clearanceRequiresApproval = violations.some(({ index }) => items[index]?.overrideSnapshot?.clearance);
+  return { violations, lines, reviewKey, locationId: scope.locationId, clearanceRequiresApproval };
+}
+
+async function authorizeMarginException(
+  tx: DbTransaction,
+  businessId: number,
+  cashierUserId: number | null,
+  data: CreateSalePayload,
+  options: CreateSaleOptions,
+  assessment: ReturnType<typeof assessSaleMargin>,
+) {
+  if (options.channel === "offline" && data.items.some((item) => item.priceOverride?.clearance)) {
+    throw new BadRequestError("Clearance pricing requires online checkout.");
+  }
+  if (!assessment.reviewKey || options.channel === "offline") return null;
+  const singleViolation = assessment.violations.length === 1 ? assessment.violations[0] : undefined;
+  const matchingLines = singleViolation ? data.items.filter((item) => item.variantId === singleViolation.variantId) : [];
+  const reason = data.belowMinimumReason?.trim() ||
+    (matchingLines.length === 1 ? matchingLines[0]?.priceOverride?.reason?.trim() : undefined);
+  if (!data.pricingApprovalToken && !options.allowBelowMinimum) {
+    throw new BadRequestError(`Sale blocked below the minimum: ${assessment.violations.map((v) => v.message).join(" ")}`);
+  }
+  if (!reason) throw new BadRequestError("A reason is required for a sale below the minimum.");
+  if (data.pricingApprovalToken) {
+    const approval = await consumeApprovalInTx(tx, businessId, {
+      token: data.pricingApprovalToken,
+      opType: "pricing.below_minimum",
+      payload: { reviewKey: assessment.reviewKey, reason, locationId: assessment.locationId },
+    });
+    return { reason, userId: approval.approverUserId };
+  }
+  if (assessment.clearanceRequiresApproval || await isApprovalRequired(businessId, "pricing.below_minimum", tx)) {
+    throw new ForbiddenError("A manager approval is required for below-minimum pricing.", "PRICING_APPROVAL_REQUIRED");
+  }
+  return { reason, userId: cashierUserId };
+}
+
 export interface CreateSaleOptions {
   /** 'offline' marks a LAN-server replica applied through /api/sync/ops. */
   channel?: "pos" | "offline";
@@ -1251,10 +1413,8 @@ export interface CreateSaleOptions {
   allowNegativeStock?: boolean;
   offlineOpId?: string;
   /**
-   * Phase 6: the controller passes callerHasPermission(req,
-   * 'pricing.below_minimum_override'). False (default) blocks sales whose
-   * lines land below the minimum floors; true allows them with a mandatory
-   * reason recorded on the line snapshots and the audit log.
+   * Authority to record a reasoned exception directly when the business
+   * does not require a one-time PIN approval.
    */
   allowBelowMinimum?: boolean;
   hostedCard?: {
@@ -1377,11 +1537,14 @@ export async function createSale(
     // base-unit lines ONCE. quantity/unitPrice on every line below are
     // BASE figures; the entered unit is preserved as an immutable
     // snapshot. Identity payloads pass through untouched.
-    const baseItems = await normalizeSaleItemsToBase(
+    const normalizedItems = await normalizeSaleItemsToBase(
       tx,
       businessId,
       existingVariants,
       items,
+    );
+    const baseItems = options.channel === "offline" ? normalizedItems : await applySalePriceLists(
+      tx, { businessId, customerId, locationId }, normalizedItems,
     );
 
     // 3. Lock inventory rows and validate stock (aggregated base demand).
@@ -1391,6 +1554,7 @@ export async function createSale(
     const bomByVariant = await getBomsForVariants(
       businessId,
       baseItems.map((i) => i.variantId),
+      tx,
     );
 
     await validateStock(tx, businessId, locationId, variantIds, baseItems, {
@@ -1580,61 +1744,7 @@ export async function createSale(
       promoEvaluation.applied.map((p) => [p.id, p.name] as const),
     );
 
-    // Minimum-price protection (Phase 6): a line whose effective per-base
-    // charge (after line discount and the group/promotion/manual layers)
-    // lands below `product_variants.min_selling_price` or the business-wide
-    // `pricing_settings.min_margin_percent` floor is BLOCKED unless the
-    // caller holds pricing.below_minimum_override — then a reason is
-    // mandatory and recorded on the line snapshots + audit log.
-    const lineCharges = lineChargeAfterAllocations(trustedItems, totals);
-    const floorViolations = await evaluateMinimumFloors(
-      tx,
-      businessId,
-      trustedItems.map((item) => ({
-        variantId: item.variantId,
-        quantity: item.quantity,
-        minSellingPrice:
-          variantMap.get(item.variantId)?.minSellingPrice == null
-            ? null
-            : Number(variantMap.get(item.variantId)!.minSellingPrice),
-      })),
-      lineCharges,
-    );
-    const payloadBelowMinimumReason = data.belowMinimumReason?.trim() || null;
-    let belowMinimumApprovedBy: number | null = null;
-    if (floorViolations.length > 0) {
-      if (!options.allowBelowMinimum) {
-        throw new BadRequestError(
-          `Sale blocked: ${floorViolations.length} line(s) priced below the minimum — ${floorViolations
-            .map((v) => `variant ${v.variantId}: ${v.message}`)
-            .join(" | ")}`,
-        );
-      }
-      const missingReason = floorViolations.some((v) => {
-        const overrideReason = trustedItems[v.index]?.overrideSnapshot?.reason ?? null;
-        return !overrideReason && !payloadBelowMinimumReason;
-      });
-      if (missingReason) {
-        throw new BadRequestError(
-          "A reason is required for a sale that prices below the minimum.",
-        );
-      }
-      // Phase 1: the business may additionally demand a one-time manager
-      // approval token for below-minimum pricing (pos_settings).
-      if (await isApprovalRequired(businessId, "pricing.below_minimum")) {
-        if (!data.approvalToken) {
-          throw new ForbiddenError(
-            "A manager approval is required for below-minimum pricing.",
-          );
-        }
-        const approval = await consumeApprovalInTx(tx, businessId, {
-          token: data.approvalToken,
-          opType: "pricing.below_minimum",
-        });
-        belowMinimumApprovedBy = approval.approverUserId;
-      }
-    }
-    // Snapshot entries for overridden lines + below-minimum approvals,
+    // Snapshot entries for overridden lines,
     // appended AFTER the group/promotion entries (application order).
     const manualAdjustmentsByLine = new Map<
       number,
@@ -1658,17 +1768,6 @@ export async function createSale(
             ((list ?? item.unitPrice) - item.unitPrice) * item.quantity,
           ),
           reason: item.overrideSnapshot.reason,
-        });
-      }
-      const violation = floorViolations.find((v) => v.index === idx);
-      if (violation) {
-        entries.push({
-          kind: "manual",
-          refId: null,
-          name: "Below-minimum approval",
-          amount: 0,
-          reason:
-            item.overrideSnapshot?.reason ?? payloadBelowMinimumReason ?? null,
         });
       }
       if (entries.length > 0) manualAdjustmentsByLine.set(idx, entries);
@@ -1704,7 +1803,24 @@ export async function createSale(
     if (options.hostedCard && options.hostedCard.amount !== finalTotalWithCoupon) {
       throw new ConflictError("The cart total changed after the card payment.", "POS_CARD_TOTAL_CHANGED");
     }
+    if (options.channel !== "offline" && data.reviewedTotal != null && data.reviewedTotal !== finalTotalWithCoupon) {
+      throw new ConflictError("The cart total changed. Review the new total before paying.", "POS_TOTAL_CHANGED");
+    }
+    const minimums = new Map(existingVariants.map((variant) => [
+      variant.id, variant.minSellingPrice == null ? null : Number(variant.minSellingPrice),
+    ]));
+    const { minMarginPercent } = await getPricingSettingsView(businessId, tx);
+    const revenue = lineNetRevenue(trustedItems, totals, couponDiscount);
+    const marginScope = { businessId, locationId, customerId, coupon: couponCode, discount, couponDiscount, vat: totals.vat };
+    const assess = (costs: (number | null)[]) =>
+      assessSaleMargin(marginScope, trustedItems, minimums, costs, revenue, minMarginPercent, finalTotalWithCoupon);
+
     if (options.checkCardTotal) {
+      const costs = await previewAllocatedCosts(tx, businessId, locationId, trustedItems, bomByVariant, allowExpiredBatch);
+      if (costs.some((cost) => cost == null)) {
+        throw new ConflictError("The card checkout stock cost could not be verified. Review the selected stock.");
+      }
+      await authorizeMarginException(tx, businessId, cashierUserId, data, options, assess(costs));
       const demand = new Map<number, number>();
       const addDemand = (variantId: number, quantity: number) => {
         if (quantity > 0) demand.set(variantId, (demand.get(variantId) ?? 0) + quantity);
@@ -1861,38 +1977,18 @@ export async function createSale(
       );
     }
 
-    // Phase 6 audit trail: permission-gated price overrides and approved
-    // below-minimum lines land in the audit log with the sale (in-tx, so it
-    // rolls back with the sale itself).
-    if (manualAdjustmentsByLine.size > 0) {
-      await recordAuditInTx(tx, {
-        businessId,
-        actorUserId: cashierUserId,
-        action: "pricing.price_override",
-        entityType: "sale",
-        entityId: saleId,
-        metadata: {
-          overrides: [...manualAdjustmentsByLine.entries()].map(([idx, entries]) => ({
-            variantId: trustedItems[idx]!.variantId,
-            entries,
-          })),
-          belowMinimum: floorViolations.map((v) => ({
-            variantId: v.variantId,
-            message: v.message,
-          })),
-        },
-      });
-    }
-
     // 9. Insert sale items with price, cost, and tax snapshots. perLine is
     // index-aligned with trustedItems (both derive from the same list; unit
     // prices are pre-validated so no line is skipped in the totals pass).
     const warrantyItems: WarrantyGenerationItem[] = [];
+    const allocatedCosts: (number | null)[] = [];
     for (const [itemIndex, item] of trustedItems.entries()) {
       const line = getLinePricing(item.unitPrice, item.quantity, item.discount);
       const lineTax = lineTaxes?.[itemIndex];
 
+      const shortfallsBeforeLine = batchShortfalls.length;
       let cost: {
+        unroundedCost: number;
         totalCost: number;
         costAtSale: number;
         serialIds?: number[];
@@ -1908,7 +2004,7 @@ export async function createSale(
             `Select exactly ${item.quantity} serial number(s) for variant ${item.variantId}.`,
           );
         }
-        cost = await consumeSerials(tx, businessId, item.variantId, serials);
+        cost = await consumeSerials(tx, businessId, item.variantId, serials, { locationId });
         cost.consumed = (cost.used ?? []).map((u) => ({
           batchId: u.batchId,
           quantity: u.quantity,
@@ -1927,6 +2023,7 @@ export async function createSale(
         }
         const consumedAll: BatchConsumption[] = [];
         let componentTotalCost = 0;
+        let unroundedComponentCost = 0;
         for (const component of components) {
           const required = roundMoney(
             item.quantity * component.quantity * (1 + component.wastePercent / 100),
@@ -1967,6 +2064,7 @@ export async function createSale(
             });
           }
           componentTotalCost += componentCost.totalCost;
+          unroundedComponentCost += componentCost.unroundedCost;
           consumedAll.push(
             ...componentCost.consumed.map((c) => ({
               batchId: c.batchId,
@@ -1986,6 +2084,7 @@ export async function createSale(
           });
         }
         cost = {
+          unroundedCost: unroundedComponentCost,
           totalCost: roundMoney(componentTotalCost),
           costAtSale: roundMoney(componentTotalCost / item.quantity),
           consumed: consumedAll,
@@ -2020,6 +2119,8 @@ export async function createSale(
         );
       }
 
+      allocatedCosts.push(batchShortfalls.length > shortfallsBeforeLine ? null : cost.unroundedCost);
+
       const [saleItem] = await tx
         .insert(saleItems)
         .values({
@@ -2044,6 +2145,14 @@ export async function createSale(
           // snapshot is self-describing. Order = application order: group
           // entries first, then promotions.
           priceAdjustments: [
+            ...(item.priceListSource ? [{
+              kind: "price_list" as const,
+              refId: item.priceListSource.ruleId,
+              name: item.priceListSource.name,
+              listId: item.priceListSource.listId,
+              listRevision: item.priceListSource.revision,
+              amount: 0,
+            }] : []),
             ...(
               "perLine" in totals
                 ? (lineTaxes?.[itemIndex]?.groupAdjustments ?? [])
@@ -2247,6 +2356,48 @@ export async function createSale(
         variantId: item.variantId,
         quantity: item.quantity,
         serialIds: item.trackingType === "serial" ? (cost.serialIds ?? []) : [],
+      });
+    }
+
+    // These are the lots consumed in this transaction. Any rejection rolls
+    // back the invoice, inventory, coupon, and manager token together.
+    const assessment = assess(allocatedCosts);
+    const approved = await authorizeMarginException(tx, businessId, cashierUserId, data, options, assessment);
+    const belowMinimumApprovedBy = approved?.userId ?? null;
+    if (options.channel === "offline" && options.offlineOpId && assessment.violations.length > 0) {
+      await tx.insert(syncConflicts).values({
+        businessId, terminalId, opId: options.offlineOpId, opType: "sale.create",
+        reason: "pricing_margin_review",
+        message: `Offline sale ${invoiceNumber} was below the minimum and needs a pricing review.`,
+        payload: { saleId, variants: assessment.violations.map((violation) => violation.variantId) },
+      });
+    }
+    for (const violation of assessment.violations) {
+      const entry = {
+        kind: "manual", refId: null,
+        name: approved ? "Below-minimum approval" : "Offline pricing review",
+        amount: 0, reason: approved?.reason ?? violation.message,
+      };
+      const saleItemId = warrantyItems[violation.index]!.saleItemId;
+      await tx.update(saleItems)
+        .set({ priceAdjustments: sql`${saleItems.priceAdjustments} || ${JSON.stringify([entry])}::jsonb` })
+        .where(and(eq(saleItems.businessId, businessId), eq(saleItems.id, saleItemId)));
+    }
+    if (manualAdjustmentsByLine.size > 0 || assessment.violations.length > 0) {
+      await recordAuditInTx(tx, {
+        businessId, actorUserId: cashierUserId, action: "pricing.price_override",
+        entityType: "sale", entityId: saleId,
+        metadata: {
+          overrides: [...manualAdjustmentsByLine.entries()].map(([idx, entries]) => ({
+            variantId: trustedItems[idx]!.variantId, entries,
+          })),
+          belowMinimum: assessment.violations.map(({ index, variantId, effectiveUnitPrice, minPrice, floorMarginPercent, message }) => ({
+            variantId, effectiveUnitPrice, minPrice, floorMarginPercent, message,
+            listedUnitPrice: trustedItems[index]!.listUnitPrice ?? trustedItems[index]!.unitPrice,
+          })),
+          approval: approved,
+          offlineReview: options.channel === "offline" && assessment.violations.length > 0,
+        },
       });
     }
 
@@ -4204,11 +4355,14 @@ export async function createSaleExchange(
     }
     // UOM boundary: identical conversion to createSale (base quantities +
     // per-base prices; entered units preserved as snapshots).
-    const baseReplacements = await normalizeSaleItemsToBase(
+    const normalizedReplacements = await normalizeSaleItemsToBase(
       tx,
       businessId,
       existingVariants,
       replacementItems,
+    );
+    const baseReplacements = await applySalePriceLists(
+      tx, { businessId, customerId: original.customerId, locationId: exchangeLocationId }, normalizedReplacements,
     );
     const trustedReplacements = baseReplacements
       .map((item) => {
@@ -4329,6 +4483,8 @@ export async function createSaleExchange(
     // must both move, plus the sale movement row — omitting the stock
     // decrement desynchronized batches from inventory_stock (audit R1).
     const exchangeWarrantyItems: WarrantyGenerationItem[] = [];
+    const exchangeRevenue = lineNetRevenue(trustedReplacements, totals, 0);
+    const { minMarginPercent } = await getPricingSettingsView(businessId, tx);
     for (const [itemIndex, item] of trustedReplacements.entries()) {
       const line = getLinePricing(item.unitPrice, item.quantity, item.discount);
       const cost = await consumeStockFifo(
@@ -4338,6 +4494,16 @@ export async function createSaleExchange(
         item.variantId,
         item.quantity,
       );
+      const floor = variantMap.get(item.variantId)?.minSellingPrice;
+      const violations = evaluateMinimumFloors([{
+        variantId: item.variantId,
+        quantity: item.quantity,
+        minSellingPrice: floor == null ? null : Number(floor),
+        cost: cost.unroundedCost,
+      }], [exchangeRevenue[itemIndex]!], minMarginPercent);
+      if (violations.length > 0) {
+        throw new BadRequestError("The replacement is below the minimum. Use regular POS checkout if a manager must approve the price.");
+      }
       if (!Number.isFinite(cost.costAtSale) || cost.costAtSale < 0) {
         throw new Error(`Invalid inventory cost for variant ${item.variantId}.`);
       }
@@ -4355,6 +4521,10 @@ export async function createSaleExchange(
           discount: line.discountAmount,
           taxAmount: lineTax?.taxAmount ?? 0,
           taxDetail: lineTax?.detail ?? [],
+          priceAdjustments: item.priceListSource ? [{
+            kind: "price_list", refId: item.priceListSource.ruleId, name: item.priceListSource.name,
+            listId: item.priceListSource.listId, listRevision: item.priceListSource.revision, amount: 0,
+          }] : [],
         })
         .returning({ id: saleItems.id });
       if (!saleItem) throw new Error("Failed to create exchange sale item.");
@@ -4590,7 +4760,9 @@ export interface SaleQuotePayload {
     quantity: number;
     discount?: DiscountInput | null | undefined;
     uomConversionId?: number | null | undefined;
-    priceOverride?: { unitPrice: number; reason?: string | undefined } | null | undefined;
+    batchId?: number | null | undefined;
+    serialNumbers?: string[] | undefined;
+    priceOverride?: { unitPrice: number; reason?: string | undefined; clearance?: boolean | undefined } | null | undefined;
   }[];
   cartDiscount?: DiscountInput | null | undefined;
   vatPercent?: number | null | undefined;
@@ -4605,6 +4777,8 @@ export async function quoteSaleTotals(
   businessId: number,
   locationId: number,
   payload: SaleQuotePayload,
+  canViewCost = false,
+  profitPreview?: { sellingCosts: { fixedTotal: number; feePercent: number } | undefined },
 ) {
   if (payload.items.length === 0) {
     throw new BadRequestError("A quote requires at least one item.");
@@ -4625,10 +4799,13 @@ export async function quoteSaleTotals(
       .select({
         id: productVariants.id,
         productId: productVariants.productId,
+        trackingType: products.trackingType,
+        soldByWeight: productVariants.soldByWeight,
         sellingPrice: productVariants.sellingPrice,
         minSellingPrice: productVariants.minSellingPrice,
       })
       .from(productVariants)
+      .innerJoin(products, eq(products.id, productVariants.productId))
       .where(
         and(
           eq(productVariants.businessId, businessId),
@@ -4648,7 +4825,7 @@ export async function quoteSaleTotals(
     }
     // UOM boundary: identical conversion to createSale, so a quoted total
     // always matches the checkout total for the same cart.
-    const baseItems = await normalizeSaleItemsToBase(
+    const normalizedItems = await normalizeSaleItemsToBase(
       tx,
       businessId,
       variants,
@@ -4658,8 +4835,14 @@ export async function quoteSaleTotals(
         discount: item.discount ?? null,
         uomConversionId: item.uomConversionId ?? null,
         priceOverride: item.priceOverride ?? null,
+        batchId: item.batchId,
+        serialNumbers: item.serialNumbers,
       })),
     );
+    const baseItems = await applySalePriceLists(
+      tx, { businessId, customerId: payload.customerId ?? null, locationId }, normalizedItems,
+    );
+    const variantsById = new Map(variants.map((variant) => [variant.id, variant]));
     const trustedItems = baseItems.map((item) => {
       const unitPrice = item.unitPrice;
       if (unitPrice === undefined || !Number.isFinite(unitPrice) || unitPrice < 0) {
@@ -4667,13 +4850,17 @@ export async function quoteSaleTotals(
           `Valid selling price not found for variant ${item.variantId}.`,
         );
       }
+      const variant = variantsById.get(item.variantId)!;
+      if (!variant.soldByWeight && item.uomSnapshot?.conversionId == null && !Number.isInteger(item.quantity)) {
+        throw new BadRequestError(`Quantity must be a whole number for variant ${item.variantId} (not sold by weight).`);
+      }
       return {
-        variantId: item.variantId,
-        quantity: item.quantity,
+        ...item,
+        trackingType: variant.trackingType,
         unitPrice,
         discount: item.discount,
       };
-    });
+    }).sort((a, b) => a.variantId - b.variantId);
 
     const taxRulesByVariant = await resolveTaxRulesForSale(
       tx,
@@ -4729,39 +4916,10 @@ export async function quoteSaleTotals(
         ? { nearMisses: promoEvaluation.nearMisses }
         : {}),
     };
-    const totals = usesTaxRules
-      ? getCartTotalsWithTaxRules(trustedItems, payload.cartDiscount ?? null, taxRulesByVariant, groupInput, promoInput, chargesTotal)
-      : getCartTotals(trustedItems, payload.cartDiscount ?? null, Number(payload.vatPercent ?? 0), groupInput, promoInput, chargesTotal);
-
-    // Minimum-price protection (Phase 6): the quote WARNS always (block or
-    // approve happens at createSale, permission-gated there).
-    const minPriceById = new Map(
-      variants.map((v) => [v.id, v.minSellingPrice == null ? null : Number(v.minSellingPrice)] as const),
-    );
-    const floorViolations = await evaluateMinimumFloors(
-      tx,
-      businessId,
-      trustedItems.map((item) => ({
-        variantId: item.variantId,
-        quantity: item.quantity,
-        minSellingPrice: minPriceById.get(item.variantId) ?? null,
-      })),
-      lineChargeAfterAllocations(trustedItems, totals),
-    );
-    const warningsBlock =
-      floorViolations.length > 0
-        ? {
-            warnings: floorViolations.map((v) => ({
-              variantId: v.variantId,
-              code: "below_minimum" as const,
-              message: v.message,
-              effectiveUnitPrice: v.effectiveUnitPrice,
-              minPrice: v.minPrice,
-              marginPercent: v.marginPercent,
-              floorMarginPercent: v.floorMarginPercent,
-            })),
-          }
-        : {};
+    const calculate = (manual: DiscountInput) => usesTaxRules
+      ? getCartTotalsWithTaxRules(trustedItems, manual, taxRulesByVariant, groupInput, promoInput, chargesTotal)
+      : getCartTotals(trustedItems, manual, Number(payload.vatPercent ?? 0), groupInput, promoInput, chargesTotal);
+    const totals = calculate(payload.cartDiscount ?? null);
 
     // Coupon preview: same evaluation rules as createSale (no lock), same
     // v1 stacking rule — a coupon excludes the MANUAL cart-level discount
@@ -4772,7 +4930,7 @@ export async function quoteSaleTotals(
     let coupon: { code: string; discountAmount: number; description: string | null } | null = null;
     let couponError: string | undefined;
     const couponCode = payload.couponCode?.trim();
-    if (couponCode && payload.cartDiscount !== null && payload.cartDiscount !== undefined) {
+    if (couponCode && (payload.cartDiscount?.value ?? 0) > 0) {
       couponError = "Use either a cart discount or a coupon — not both.";
     } else if (couponCode) {
       try {
@@ -4792,7 +4950,51 @@ export async function quoteSaleTotals(
       }
     }
     const couponDiscount = coupon?.discountAmount ?? 0;
+    const finalTotal = roundMoney(
+      Math.max(0, roundMoney(totals.finalTotal - chargesTotal) - couponDiscount) + chargesTotal + (deliveryFee ?? 0),
+    );
+    const boms = await getBomsForVariants(businessId, variantIds, tx);
+    const allowExpiredBatch = trustedItems.some((item) => item.batchId != null) &&
+      await getExpiredBatchPolicy(businessId) === "allow_with_approval";
+    const costs = await previewAllocatedCosts(tx, businessId, locationId, trustedItems, boms, allowExpiredBatch);
+    const { minMarginPercent } = await getPricingSettingsView(businessId, tx);
+    const minimums = new Map(variants.map((v) => [v.id, v.minSellingPrice == null ? null : Number(v.minSellingPrice)]));
+    const revenue = lineNetRevenue(trustedItems, totals, couponDiscount);
+    const assessment = assessSaleMargin({
+      businessId, locationId, customerId: payload.customerId ?? null,
+      coupon: couponCode ?? null, discount: payload.cartDiscount ?? null, couponDiscount, vat: totals.vat,
+    }, trustedItems, minimums, costs, revenue, minMarginPercent, finalTotal);
+    const warnings = assessment.violations.map(({ index, marginPercent, ...warning }) => ({
+      ...warning,
+      code: "below_minimum" as const,
+      marginPercent: canViewCost ? marginPercent : null,
+      ...(canViewCost && costs[index] != null && {
+        unitCost: roundMoney(costs[index]! / trustedItems[index]!.quantity),
+        grossProfit: roundMoney(revenue[index]! - costs[index]!),
+      }),
+    }));
+    const costsKnown = costs.every((cost) => cost != null);
+    const maxAdditionalCartDiscount = canViewCost && costsKnown && !couponCode
+      ? searchSafeCartDiscount(
+          calculate({ type: "fixed", value: totals.itemsTotal }).cartDiscountAmount - totals.cartDiscountAmount,
+          (extra) => evaluateMinimumFloors(
+            assessment.lines,
+            lineNetRevenue(trustedItems, calculate({ type: "fixed", value: roundMoney(totals.cartDiscountAmount + extra) }), 0),
+            minMarginPercent,
+          ).length === 0,
+        )
+      : null;
     const perLine = "perLine" in totals ? totals.perLine : [];
+    const profitability = canViewCost && profitPreview ? (() => {
+      const netRevenue = roundMoney(revenue.reduce((sum, amount) => sum + amount, 0));
+      const estimatedCost = costsKnown ? roundMoney(costs.reduce<number>((sum, cost) => sum + (cost ?? 0), 0)) : null;
+      const grossProfit = estimatedCost == null ? null : roundMoney(netRevenue - estimatedCost);
+      const grossMargin = grossProfit == null || netRevenue <= 0 ? null : roundMoney(grossProfit / netRevenue * 100);
+      const fees = profitPreview.sellingCosts;
+      const contribution = grossProfit == null || !fees ? null
+        : roundMoney(grossProfit - fees.fixedTotal - netRevenue * fees.feePercent / 100);
+      return { netRevenue, estimatedCost, grossProfit, grossMargin, contribution };
+    })() : undefined;
     return {
       itemsBase: totals.itemsBase,
       itemDiscount: totals.itemDiscount,
@@ -4804,17 +5006,28 @@ export async function quoteSaleTotals(
       charges: chargesInput,
       chargesTotal,
       ...(deliveryFee === undefined ? {} : { deliveryFee }),
-      // Charges are coupon-immune (D1): the coupon reduces the product
-      // portion only — identical math to createSale.
-      finalTotal: roundMoney(
-        Math.max(0, roundMoney(totals.finalTotal - chargesTotal) - couponDiscount) +
-          chargesTotal + (deliveryFee ?? 0),
-      ),
+      finalTotal,
       usesTaxRules,
       perLine,
+      ...(trustedItems.some((item) => item.priceListSource) ? {
+        prices: trustedItems.map((item) => ({
+          variantId: item.variantId,
+          unitId: item.uomConversionId ?? null,
+          enteredUnitPrice: item.uomSnapshot?.enteredUnitPrice ?? item.unitPrice,
+          source: item.priceListSource ?? null,
+        })),
+      } : {}),
       ...groupBlock,
       ...promotionsBlock,
-      ...warningsBlock,
+      ...(profitability ? { profitability } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
+      marginProtection: {
+        stockCostVerified: costsKnown,
+        approvalRequired: assessment.clearanceRequiresApproval ||
+          (warnings.length > 0 && await isApprovalRequired(businessId, "pricing.below_minimum", tx)),
+        reviewKey: assessment.reviewKey,
+        maxAdditionalCartDiscount,
+      },
       ...(coupon ? { coupon } : {}),
       ...(couponError ? { couponError } : {}),
     };
