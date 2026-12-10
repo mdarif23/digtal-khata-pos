@@ -24,9 +24,9 @@ import {
   type E2EBusiness,
 } from "./helpers";
 
-const BACKEND = "http://localhost:3000";
-const WEBSITE = "http://localhost:3001";
-const POS = "http://localhost:5173";
+const BACKEND = process.env.E2E_API_ORIGIN ?? "http://localhost:3000";
+const WEBSITE = process.env.E2E_WEBSITE_ORIGIN ?? "http://localhost:3001";
+const POS = process.env.E2E_POS_ORIGIN ?? "http://localhost:5173";
 const PASSWORD = "strong-password-123";
 
 const DB_URL =

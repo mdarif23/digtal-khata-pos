@@ -12,6 +12,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatCurrency, formatDateTime } from "@/lib/format";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { DetectionRuleSettings, detectionSeverities, type RuleDefinition, type RuleSettings } from "./DetectionRuleSettings";
+import { employeeExceptionPermissions } from "./audit.api";
+import { investigationPermissions } from "./investigations.api";
 
 const statusLabels = {
   open: "Open", new: "New", acknowledged: "Acknowledged", under_review: "Under review", escalated: "Escalated",
@@ -52,7 +54,7 @@ export default function LossPreventionPage() {
 function AlertCenter({ scopeKey }: { scopeKey: string }) {
   const [params, setParams] = useSearchParams();
   const locations = useSessionStore((state) => state.locations);
-  const { hasPermission } = usePermissions();
+  const { hasPermission, hasAllPermissions } = usePermissions();
   const [tab, setTab] = useState<"queue" | "rules">("queue");
   const [status, setStatus] = useState("open");
   const [minimumSeverity, setMinimumSeverity] = useState("");
@@ -82,7 +84,13 @@ function AlertCenter({ scopeKey }: { scopeKey: string }) {
   const locationName = (id: number | null) => id === null ? "Business-wide" : locations.find((location) => location.id === id)?.name ?? `Location #${id}`;
 
   return <PageContainer>
-    <PageHeader title="Loss prevention" actions={<Button variant="outline" nativeButton={false} render={<Link to="/audit-logs" />}>Preview rules</Button>} />
+    <PageHeader title="Loss prevention" actions={<>
+      {hasAllPermissions(investigationPermissions) && <Button variant="outline" nativeButton={false}
+        render={<Link to="/loss-prevention" />}>Case dashboard</Button>}
+      {hasAllPermissions(employeeExceptionPermissions) && <Button variant="outline" nativeButton={false}
+        render={<Link to="/loss-prevention/employee-exceptions" />}>Employee exceptions</Button>}
+      <Button variant="outline" nativeButton={false} render={<Link to="/audit-logs" />}>Preview rules</Button>
+    </>} />
     {canConfigure && <div className="flex gap-2" aria-label="Loss prevention views">
       <Button aria-pressed={!showingRules} variant={showingRules ? "outline" : "default"} onClick={() => setTab("queue")}>Alerts</Button>
       <Button aria-pressed={showingRules} variant={showingRules ? "default" : "outline"} onClick={() => setTab("rules")}>Rule settings</Button>

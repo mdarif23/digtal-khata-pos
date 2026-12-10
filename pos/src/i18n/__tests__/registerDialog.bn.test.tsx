@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import i18next from "i18next";
@@ -35,7 +36,8 @@ describe("RegisterDialog renders in Bangla (Phase 5)", () => {
 
   it("toolbar button, dialog chrome and open-register form render in Bangla", async () => {
     const user = userEvent.setup();
-    const { container } = render(<RegisterDialog />);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={queryClient}><RegisterDialog /></QueryClientProvider>);
     await user.click(screen.getByRole("button", { name: "রেজিস্টার" }));
     await waitFor(() =>
       expect(screen.getByText("ক্যাশ ড্রয়ার")).toBeInTheDocument(),
@@ -48,7 +50,7 @@ describe("RegisterDialog renders in Bangla (Phase 5)", () => {
     expect(
       screen.getByText("এখনো কোনো রেজিস্টার নেই — এই লোকেশনের জন্য ম্যানেজারকে তৈরি করতে বলুন।"),
     ).toBeInTheDocument();
-    expectNoRawKeys(container);
+    expectNoRawKeys(screen.getByRole("dialog"));
   });
 
   it("movement labels share one key set with MOVEMENT_LABELS (defaults match)", () => {

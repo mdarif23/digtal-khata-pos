@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { auditLog } from "../../db/schema/auditLog.js";
 import { locations } from "../../db/schema/locations.js";
@@ -89,7 +89,7 @@ export async function summarizeSalesExceptions(businessId: number, allowedLocati
 }
 
 function buildWhere(businessId: number, filters: AuditLogFilters): SQL {
-  const conditions: SQL[] = [eq(auditLog.businessId, businessId)];
+  const conditions: SQL[] = [eq(auditLog.businessId, businessId), ne(auditLog.entityType, "loss_prevention_case")];
   if (!filters.includeDetectionHistory) conditions.push(notInArray(auditLog.entityType, ["loss_prevention_alert", "loss_prevention_rule"]));
   if (filters.auditEventId !== undefined) conditions.push(eq(auditLog.id, filters.auditEventId));
   if (filters.allowedLocationIds) {

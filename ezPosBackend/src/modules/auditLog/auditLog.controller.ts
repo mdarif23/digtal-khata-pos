@@ -11,6 +11,7 @@ import { sendSafeError } from "../../utils/safeError.js";
 import { safeCsvCell } from "../../utils/csv.js";
 import { describeRule, listRuleDefinitions, previewSettings } from "../lossPrevention/rules.js";
 import { previewDetectionRule } from "../lossPrevention/preview.service.js";
+import { employeeExceptionQuery, listEmployeeExceptions } from "../lossPrevention/employeeExceptions.service.js";
 import {
   exportAuditLog,
   listAuditLog,
@@ -89,6 +90,18 @@ export async function getSalesExceptionSummary(req: Request, res: Response) {
 
 export function getDetectionRules(req: Request, res: Response) {
   res.json({ data: listRuleDefinitions((permission) => callerHasPermission(req, permission)) });
+}
+
+export async function getEmployeeExceptions(req: Request, res: Response) {
+  try {
+    const filters = employeeExceptionQuery.safeParse(req.query);
+    if (!filters.success) throw new BadRequestError("Invalid employee exception filters.");
+    const data = await listEmployeeExceptions(getBusinessId(req), await getAssignedLocationScope(req), filters.data);
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.json({ data });
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to load employee exceptions.");
+  }
 }
 
 export async function previewDetection(req: Request, res: Response) {

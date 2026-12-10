@@ -110,6 +110,7 @@ export const env = {
   /** Background sweeps (trial expiry, reminders, grace suspension). */
   jobsEnabled: process.env.JOBS_ENABLED?.trim() !== "false",
   jobsIntervalMinutes: optionalInt("JOBS_INTERVAL_MINUTES", 60),
+  lossPreventionIntervalSeconds: optionalInt("LOSS_PREVENTION_INTERVAL_SECONDS", 60),
   /**
    * LAN sync agent (Phase 2) — disabled on the cloud by default. When
    * EZPOS_SYNC_ENABLED=true the process ALSO runs the sync agent, pulling
@@ -177,6 +178,7 @@ export const env = {
   })(),
   /** S3-compatible object storage (MinIO locally, R2/S3 in production). */
   s3Endpoint: process.env.S3_ENDPOINT?.trim() || "http://localhost:9000",
+  s3EvidenceBrowserEndpoint: process.env.S3_EVIDENCE_BROWSER_ENDPOINT?.trim() || "",
   s3Region: process.env.S3_REGION?.trim() || "us-east-1",
   s3Bucket: process.env.S3_BUCKET?.trim() || "ezpos-media",
   s3AccessKeyId: process.env.S3_ACCESS_KEY_ID?.trim() || "",

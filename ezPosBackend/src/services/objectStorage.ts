@@ -35,18 +35,20 @@ function sha256Hex(data: string): string {
 
 /**
  * Builds a SigV4 presigned URL for a single-object operation.
- * Only the host header is signed and the payload is unsigned (standard for
- * browser uploads). Defaults to the media bucket; backup packages pass the
- * dedicated private backup bucket explicitly.
+ * The payload is unsigned. Callers may sign required headers and response
+ * parameters. Private callers select their bucket explicitly.
  */
 export function presignObjectUrl(
   method: "PUT" | "GET" | "HEAD" | "DELETE",
   objectKey: string,
   expiresSeconds = 600,
   bucket: string = env.s3Bucket,
+  options: { headers?: Record<string, string>; query?: Record<string, string>; endpoint?: string } = {},
 ): string {
-  const endpoint = new URL(env.s3Endpoint);
+  const endpoint = new URL(options.endpoint || env.s3Endpoint);
   const host = endpoint.host;
+  const headers = Object.entries({ ...options.headers, host }).sort(([a], [b]) => a.localeCompare(b));
+  const signedHeaders = headers.map(([name]) => name).join(";");
   const canonicalUri = `/${bucket}/${objectKey
     .split("/")
     .map(encodeURIComponent)
@@ -63,7 +65,8 @@ export function presignObjectUrl(
     ["X-Amz-Credential", `${env.s3AccessKeyId}/${scope}`],
     ["X-Amz-Date", amzDate],
     ["X-Amz-Expires", String(expiresSeconds)],
-    ["X-Amz-SignedHeaders", "host"],
+    ["X-Amz-SignedHeaders", signedHeaders],
+    ...Object.entries(options.query ?? {}),
   ];
   const canonicalQuery = [...params]
     .sort(([a], [b]) => (a < b ? -1 : 1))
@@ -77,9 +80,9 @@ export function presignObjectUrl(
     method,
     canonicalUri,
     canonicalQuery,
-    `host:${host}`,
+    headers.map(([name, value]) => `${name}:${value}`).join("\n"),
     "",
-    "host",
+    signedHeaders,
     "UNSIGNED-PAYLOAD",
   ].join("\n");
 

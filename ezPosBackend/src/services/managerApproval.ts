@@ -47,6 +47,7 @@ export const APPROVAL_OPS = {
   "expense.exception": { permission: "expenses.approve" },
   "sale.credit_override": { permission: "customers.manage_credit" },
   "receivable.write_off": { permission: "customers.write_off" },
+  "loss_prevention.case_decision": { permission: "loss_prevention.case_confirm" },
   "register.verify_count": { permission: "cash_register.manage" },
   "sale.refund": { permission: "sales.return" },
   "sale.cancel": { permission: "sales.void" },
@@ -66,7 +67,7 @@ export const APPROVAL_OPS = {
 export type ManagerOpType = keyof typeof APPROVAL_OPS;
 
 export const financialApprovalOperations: readonly ManagerOpType[] = [
-  "purchase.disbursement", "purchase.invoice_exception", "expense.exception", "sale.credit_override", "receivable.write_off",
+  "purchase.disbursement", "purchase.invoice_exception", "expense.exception", "sale.credit_override", "receivable.write_off", "loss_prevention.case_decision",
 ];
 
 export function isManagerOpType(value: string): value is ManagerOpType {
@@ -291,7 +292,7 @@ export async function verifyPinAndMintApproval(
       actorUserId: approverUserId,
       locationId,
       action: "approval.issued",
-      entityType: "manager_approval",
+      entityType: input.opType === "loss_prevention.case_decision" ? "loss_prevention_case" : "manager_approval",
       entityId: approval.id,
       approvalId: approval.id,
       metadata: { operation: input.opType },
@@ -396,7 +397,7 @@ export async function consumeApprovalInTx(
     actorUserId,
     locationId: input.locationId ?? null,
     action: "approval.consumed",
-    entityType: "manager_approval",
+    entityType: input.opType === "loss_prevention.case_decision" ? "loss_prevention_case" : "manager_approval",
     entityId: approval.id,
     approvalId: approval.id,
     metadata: {

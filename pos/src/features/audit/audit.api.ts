@@ -1,5 +1,7 @@
 import api from "../../api/axios.js";
 
+export const employeeExceptionPermissions = ["audit.view", "loss_prevention.review", "sales.view", "users.view"];
+
 export interface AuditLogRow {
   id: number;
   action: string;

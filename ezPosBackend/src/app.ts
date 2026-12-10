@@ -136,7 +136,7 @@ export function buildApp() {
 
   app.use((req, _res, next) => runAuditRequest(
     () => req.membership && req.user
-      ? { businessId: req.membership.businessId, membershipId: req.membership.membershipId, userId: req.user.id }
+      ? { businessId: req.membership.businessId, membershipId: req.membership.membershipId, userId: req.user.id, roleName: req.membership.roleName }
       : null,
     next,
   ));

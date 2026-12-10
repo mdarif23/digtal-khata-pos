@@ -26,7 +26,7 @@ async function loginAndGetCookie(
   request: any,
   creds: { email: string; password: string },
 ): Promise<string> {
-  const login = await request.post("http://localhost:3000/api/auth/login", {
+  const login = await request.post(`${process.env.E2E_API_ORIGIN ?? "http://localhost:3000"}/api/auth/login`, {
     data: { email: creds.email, password: creds.password },
   });
   if (login.status() !== 200) {
@@ -172,7 +172,7 @@ test("Workflow 8 — tenant B cannot see or touch tenant A's catalog", async ({
 
   // API: B reading A's product id must not succeed.
   const cross = await request.get(
-    `http://localhost:3000/api/product/${productA}`,
+    `${process.env.E2E_API_ORIGIN ?? "http://localhost:3000"}/api/product/${productA}`,
     { headers: authHeaders(bizB) },
   );
   expect([403, 404]).toContain(cross.status());

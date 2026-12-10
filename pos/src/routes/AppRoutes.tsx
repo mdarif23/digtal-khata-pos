@@ -50,6 +50,8 @@ const PurchasePlanningPage = lazy(() => import("@/features/inventory-intelligenc
 import ForbiddenPage from "@/pages/ForbiddenPage";
 import { RouteErrorBoundary } from "@/components/common/RouteErrorBoundary";
 import { RequirePermission } from "@/components/common/PermissionGuard";
+import { employeeExceptionPermissions } from "@/features/audit/audit.api";
+import { investigationPermissions } from "@/features/audit/investigations.api";
 import { RequireMode } from "@/components/common/ModeGuard";
 const BusinessOperationsPage = lazy(() =>
   import("@/features/business-operations/pages/BusinessOperationsPage").then((m2) => ({ default: m2.BusinessOperationsPage })),
@@ -208,6 +210,9 @@ const JournalPage = lazy(() =>
 );
 const CardCheckoutReviewPage = lazy(() => import("@/features/finance/pages/CardCheckoutReviewPage"));
 const LossPreventionPage = lazy(() => import("@/features/audit/LossPreventionPage"));
+const EmployeeExceptionsPage = lazy(() => import("@/features/audit/EmployeeExceptionsPage"));
+const InvestigationDashboard = lazy(() => import("@/features/audit/InvestigationDashboard"));
+const InvestigationCasePage = lazy(() => import("@/features/audit/InvestigationCasePage"));
 const SslcommerzPayoutsPage = lazy(() => import("@/features/finance/pages/SslcommerzPayoutsPage"));
 const SteadfastCodRefundQueuePage = lazy(() => import("@/features/finance/pages/SteadfastCodRefundQueuePage"));
 const WarrantyOverviewPage = lazy(() =>
@@ -732,6 +737,22 @@ const routes = [
             <LossPreventionPage />
           </RequirePermission>
         ),
+      },
+      {
+        path: "/loss-prevention/employee-exceptions",
+        element: (
+          <RequirePermission allPermissions={employeeExceptionPermissions}>
+            <EmployeeExceptionsPage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/loss-prevention",
+        element: <RequirePermission allPermissions={investigationPermissions}><InvestigationDashboard /></RequirePermission>,
+      },
+      {
+        path: "/loss-prevention/cases/:id",
+        element: <RequirePermission allPermissions={investigationPermissions}><InvestigationCasePage /></RequirePermission>,
       },
       {
         path: "/gift-cards",

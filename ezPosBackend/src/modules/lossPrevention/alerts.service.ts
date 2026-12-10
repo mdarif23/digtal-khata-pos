@@ -146,8 +146,8 @@ export async function getPreventionAlert(scope: Access, alertId: number) {
 }
 
 /** Same membership, location, and role-union rules that gate access to the alert. */
-async function eligibleReviewers(executor: typeof db | Tx, businessId: number, ruleKey: RuleId, locationId: number | null, userId?: number) {
-  const needed = sql.join(["audit.view", "loss_prevention.review", describeRule(ruleKey).permission].map((value) => sql`(${value}::text)`), sql`, `);
+export async function eligibleReviewers(executor: typeof db | Tx, businessId: number, permissions: readonly string[], locationId: number | null, userId?: number) {
+  const needed = sql.join(permissions.map((value) => sql`(${value}::text)`), sql`, `);
   const result = await executor.execute<{ id: number; name: string }>(sql`
     select u.id, u.full_name as name
     from business_memberships bm join roles primary_role on primary_role.id = bm.role_id join users u on u.id = bm.user_id
@@ -171,9 +171,11 @@ async function eligibleReviewers(executor: typeof db | Tx, businessId: number, r
   return result.rows;
 }
 
+const alertReviewerPermissions = (ruleKey: RuleId) => ["audit.view", "loss_prevention.review", describeRule(ruleKey).permission];
+
 export async function listPreventionReviewers(scope: Access, alertId: number) {
   const { alert, ruleKey } = await getScopedAlert(db, scope, alertId);
-  return eligibleReviewers(db, scope.businessId, ruleKey, alert.locationId);
+  return eligibleReviewers(db, scope.businessId, alertReviewerPermissions(ruleKey), alert.locationId);
 }
 
 const outgoing: Record<AlertStatus, readonly (keyof typeof statusAction)[]> = {
@@ -210,7 +212,7 @@ export async function reviewPreventionAlert(scope: Access, alertId: number, inpu
     let reviewerUserId = alert.reviewerUserId;
     if (input.action === "assign") {
       reviewerUserId = input.reviewerUserId ?? null;
-      if (reviewerUserId !== null && !(await eligibleReviewers(tx, scope.businessId, ruleKey, alert.locationId, reviewerUserId)).length) {
+      if (reviewerUserId !== null && !(await eligibleReviewers(tx, scope.businessId, alertReviewerPermissions(ruleKey), alert.locationId, reviewerUserId)).length) {
         throw new BadRequestError("Select a reviewer with access to the alert and its location.");
       }
     }

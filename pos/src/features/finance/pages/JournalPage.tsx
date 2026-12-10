@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -80,7 +81,17 @@ export function JournalPage() {
     queryKey: financeKeys.accounts(),
     queryFn: getAccountsApi,
   });
-  const [detailId, setDetailId] = useState<number | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const entryParam = searchParams.get("entryId");
+  const candidate = Number(entryParam);
+  const detailId = entryParam && /^\d+$/.test(entryParam) && candidate > 0 && candidate <= 2_147_483_647 ? candidate : null;
+  function setDetailId(id: number | null) {
+    setSearchParams((current) => {
+      if (id === null) current.delete("entryId");
+      else current.set("entryId", String(id));
+      return current;
+    }, { replace: true });
+  }
   const [manualOpen, setManualOpen] = useState(false);
   const [reverseId, setReverseId] = useState<number | null>(null);
 

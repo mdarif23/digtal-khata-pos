@@ -6,7 +6,7 @@ import { businessMemberships } from "../db/schema/businessMemberships.js";
 import { lossPreventionOutbox } from "../db/schema/lossPreventionOutbox.js";
 import { and, eq, sql } from "drizzle-orm";
 
-type RequestActor = { businessId: number; userId: number; membershipId: number };
+type RequestActor = { businessId: number; userId: number; membershipId: number; roleName: string };
 const auditRequest = new AsyncLocalStorage<{ id: string; actor: () => RequestActor | null }>();
 
 export function runAuditRequest(actor: () => RequestActor | null, next: () => void) {
@@ -57,18 +57,21 @@ export async function getAuditAttribution(tx: DbLike, businessId: number | null,
   const request = auditRequest.getStore();
   const actor = request?.actor();
   let membershipId: number | null = null;
+  let roleName: string | null = null;
   if (actor && actor.businessId === businessId && actor.userId === actorUserId) {
     membershipId = actor.membershipId;
+    roleName = actor.roleName;
   } else if (businessId !== null && actorUserId !== null) {
     const [membership] = await tx.select({ id: businessMemberships.id }).from(businessMemberships)
       .where(and(eq(businessMemberships.businessId, businessId), eq(businessMemberships.userId, actorUserId)));
     membershipId = membership?.id ?? null;
   }
-  return { membershipId, requestId: request?.id ?? null };
+  return { membershipId, roleName, requestId: request?.id ?? null };
 }
 
 async function writeAudit(tx: DbLike, entry: AuditEntry, enqueue: boolean) {
   const attribution = await getAuditAttribution(tx, entry.businessId, entry.actorUserId);
+  const roleName = entry.actorRole ?? (entry.action === "sale.create" ? attribution.roleName?.slice(0, 60) : null);
   const [event] = await tx.insert(auditLog).values({
     businessId: entry.businessId,
     actorUserId: entry.actorUserId,
@@ -80,7 +83,7 @@ async function writeAudit(tx: DbLike, entry: AuditEntry, enqueue: boolean) {
     entityId: entry.entityId ?? null,
     metadata: entry.metadata ?? {},
     ...(entry.locationId != null ? { locationId: entry.locationId } : {}),
-    ...(entry.actorRole != null ? { actorRole: entry.actorRole } : {}),
+    ...(roleName != null ? { actorRole: roleName } : {}),
     ...(entry.beforeState != null ? { beforeState: entry.beforeState } : {}),
     ...(entry.afterState != null ? { afterState: entry.afterState } : {}),
     requestId: entry.requestId ?? attribution.requestId,

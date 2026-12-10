@@ -1014,6 +1014,13 @@
 			"when": 1796882400000,
 			"tag": "0144_loss_prevention_alerts",
 			"breakpoints": true
+		},
+		{
+			"idx": 145,
+			"version": "7",
+			"when": 1796886000000,
+			"tag": "0145_loss_prevention_cases",
+			"breakpoints": true
 		}
 	]
 }

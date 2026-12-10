@@ -613,6 +613,7 @@ export function businessScopeCondition(
   spec: BackupTableSpec,
   businessId: number,
 ): SQL | undefined {
+  if (spec.name === "audit_log") return sql`${audit.auditLog.businessId} = ${businessId} AND ${audit.auditLog.entityType} <> 'loss_prevention_case'`;
   const cols = getTableColumns(spec.table as never) as Record<string, unknown>;
   if (cols["businessId"]) {
     return sql`business_id = ${businessId}`;

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, lte, ne, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { auditLog } from "../../db/schema/auditLog.js";
 import { capitalTransactions } from "../../db/schema/ownerFinance.js";
@@ -715,7 +715,7 @@ export async function listAuditTrail(
     pageSize: number;
   },
 ) {
-  const conditions = [eq(auditLog.businessId, businessId)];
+  const conditions = [eq(auditLog.businessId, businessId), ne(auditLog.entityType, "loss_prevention_case")];
   if (filters.action) conditions.push(eq(auditLog.action, filters.action));
   if (filters.entityType) {
     conditions.push(eq(auditLog.entityType, filters.entityType));

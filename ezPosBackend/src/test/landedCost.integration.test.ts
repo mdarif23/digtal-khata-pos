@@ -472,11 +472,12 @@ describe("landed cost integration", { skip: !runIntegration }, () => {
     pid: number,
     itemId: number,
     qty: number,
+    sellingPrice = 150,
   ) {
     const res = await api(owner, "POST", "/api/purchases/receive", {
       purchaseId: pid,
       items: [
-        { itemId, trackingType: "none", receiveNow: qty, unitCost: 100, sellingPrice: 150, batches: [], serialNumbers: [] },
+        { itemId, trackingType: "none", receiveNow: qty, unitCost: 100, sellingPrice, batches: [], serialNumbers: [] },
       ],
       paymentAmount: qty * 100,
       paymentMethod: "cash",
@@ -1661,6 +1662,8 @@ describe("landed cost integration", { skip: !runIntegration }, () => {
   it("traces batch valuation through the full lifecycle (Phase 8)", async () => {
     // Fresh product so the variant's batches belong solely to this test.
     const variantId = await freshVariant("P8");
+    // Keep checkout above the adjusted landed unit cost of 170.
+    const sellingPrice = 200;
     // A supplier is required because this test ends with a purchase return.
     const supplier = await api(owner, "POST", "/api/contacts/supplier", {
       supplierName: `P8 Supplier ${stamp}`,
@@ -1683,7 +1686,7 @@ describe("landed cost integration", { skip: !runIntegration }, () => {
     const pid = Number(purchase.body.data.id);
     const items = await api(owner, "GET", "/api/purchases/items");
     const itemId = (items.body as any[]).find((i) => i.purchaseId === pid)!.id;
-    await receivePurchase(pid, itemId, 10);
+    await receivePurchase(pid, itemId, 10, sellingPrice);
 
     const batchState = async () => {
       const rows = await dbRows(
@@ -1741,15 +1744,17 @@ describe("landed cost integration", { skip: !runIntegration }, () => {
     await api(owner, "POST", `/api/registers/${register.body.data.id}/open`, {
       openingCash: 5000,
     });
+    const quantitySold = 6;
+    const saleTotal = quantitySold * sellingPrice;
     const sale = await api(owner, "POST", "/api/sales", {
       saleDate: new Date().toISOString(),
       customerId: null,
-      payments: [{ method: "cash", amount: 900, tendered: 900 }],
+      payments: [{ method: "cash", amount: saleTotal, tendered: saleTotal }],
       discount: null,
       vatPercent: null,
-      items: [{ variantId, quantity: 6, unitPrice: 150, discount: null }],
+      items: [{ variantId, quantity: quantitySold, unitPrice: sellingPrice, discount: null }],
     });
-    assert.equal(sale.status, 201);
+    assert.equal(sale.status, 201, JSON.stringify(sale.body));
     batch = await batchState();
     assert.equal(Number(batch.purchase_price), 100);
     assert.equal(Number(batch.quantity_remaining), 4);
