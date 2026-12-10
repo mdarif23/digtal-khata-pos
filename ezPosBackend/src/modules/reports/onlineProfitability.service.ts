@@ -1,18 +1,18 @@
 import { sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { getBusinessTimezone } from "../../services/ledger.js";
-import { businessLocalToUtcWall } from "../../utils/money.js";
+import { allocatedRefundLinesSql, merchandiseRevenueSql, merchandiseRevenueWithChargesSql, netRefundSql } from "../sales/sales.reportingAmounts.js";
 import { variantOptionsJoinSql } from "../../utils/variantDisplay.js";
 import { expenses } from "../../db/schema/expenses.js";
 import { expenseCategories } from "../../db/schema/expenseCategories.js";
-import { and, desc, eq, gte, isNull, lte } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte } from "drizzle-orm";
 
 /**
  * Online Store Profitability (module three). All figures derive from
  * PERSISTED order-time snapshots — never current product prices:
  *
  *   Net Product Sales  = Σ(final_total − vat − delivery_fee)   [completed]
- *                      − Σ sale_refunds.refund_total
+ *                      − Σ refund value after VAT reversal
  *   COGS               = Σ(cost_at_sale × qty) − restocked cost
  *   Gross Profit       = Net Product Sales − COGS
  *   Net Contribution   = Gross Profit
@@ -36,6 +36,7 @@ export interface ProfitabilityFilters {
   from?: string | undefined;
   to?: string | undefined;
   locationId?: number | undefined;
+  accessibleLocationIds?: number[] | undefined;
   channel?: "woocommerce" | "custom_storefront" | undefined;
   courierName?: string | undefined;
   paymentMethod?: string | undefined;
@@ -121,233 +122,150 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-/** WHERE fragment scoping the online sales population (parameter-bound). */
-/**
- * Population + timezone context. I3-4: BOTH sales and refunds are windowed
- * on `created_at` (timestamptz) with BUSINESS-timezone bounds — the sales
- * side used to window on the stale naive `purchase_date` cast to
- * timestamptz in the SERVER zone while refunds used created_at, so a
- * midnight-adjacent order and its refund landed on different days.
- * Returns the tz so day buckets can follow the same calendar.
- */
-async function populationContext(
-  businessId: number,
-  filters: ProfitabilityFilters,
-): Promise<{ pop: SQL; tz: string }> {
-  const tz = await getBusinessTimezone(db, businessId);
-  const parts = [sql`s.business_id = ${businessId}`, sql`s.channel NOT IN ('pos', 'offline')`];
-  if (filters.from) {
-    parts.push(
-      sql`s.created_at >= ${businessLocalToUtcWall(filters.from, "00:00:00", tz)}::timestamp`,
-    );
-  }
-  if (filters.to) {
-    parts.push(
-      sql`s.created_at <= ${businessLocalToUtcWall(filters.to, "23:59:59.999", tz)}::timestamp`,
-    );
-  }
-  if (filters.locationId) parts.push(sql`s.location_id = ${filters.locationId}`);
-  if (filters.channel) parts.push(sql`s.channel = ${filters.channel}`);
-  if (filters.courierName) {
-    parts.push(
-      sql`exists (select 1 from sale_shipments sh where sh.sale_id = s.id and sh.courier_name = ${filters.courierName})`,
-    );
-  }
-  if (filters.paymentMethod) {
-    parts.push(
-      sql`exists (select 1 from sale_payments sp where sp.sale_id = s.id and sp.payment_method = ${filters.paymentMethod})`,
-    );
-  }
-  return { pop: sql.join(parts, sql` and `), tz };
+function eventWindow(column: ReturnType<typeof sql>, filters: ProfitabilityFilters, tz: string) {
+  const conditions = [];
+  if (filters.from) conditions.push(sql`${column} >= (${filters.from}::date::timestamp AT TIME ZONE ${tz})`);
+  if (filters.to) conditions.push(sql`${column} < ((${filters.to}::date + 1)::timestamp AT TIME ZONE ${tz})`);
+  return conditions.length ? sql.join(conditions, sql` and `) : sql`true`;
 }
 
-type SQL = ReturnType<typeof sql>;
+function scopeConditions(businessId: number, filters: ProfitabilityFilters, onlineOnly: boolean) {
+  const scope = [sql`s.business_id = ${businessId}`];
+  if (onlineOnly) scope.push(sql`s.channel in ('woocommerce', 'custom_storefront')`);
+  if (filters.locationId !== undefined) scope.push(sql`s.location_id = ${filters.locationId}`);
+  if (filters.accessibleLocationIds) scope.push(filters.accessibleLocationIds.length
+    ? sql`s.location_id in (${sql.join(filters.accessibleLocationIds.map((id) => sql`${id}`), sql`, `)})`
+    : sql`false`);
+  if (filters.channel) scope.push(sql`s.channel = ${filters.channel}`);
+  if (filters.courierName) scope.push(sql`exists (
+    select 1 from sale_shipments sh where sh.sale_id = s.id and sh.business_id = s.business_id and sh.courier_name = ${filters.courierName}
+  )`);
+  if (filters.paymentMethod) scope.push(sql`exists (
+    select 1 from sale_payments sp where sp.sale_id = s.id and sp.business_id = s.business_id and sp.payment_method = ${filters.paymentMethod}
+  )`);
+  return sql.join(scope, sql` and `);
+}
 
-// ---------------------------------------------------------------------------
-// Summary — the §9 worked example must reproduce exactly (integration test)
-// ---------------------------------------------------------------------------
-
-export async function getProfitabilitySummary(
-  businessId: number,
-  filters: ProfitabilityFilters,
-): Promise<ProfitabilitySummary> {
-  const { pop, tz } = await populationContext(businessId, filters);
-  const result = await db.execute(sql`
-    with pop as (
-      select s.id, s.status, s.final_total, s.vat, s.delivery_fee,
-             s.discount, s.marketplace_commission
-      from sales s
-      where ${pop}
-    ),
-    refunds as (
-      select count(*)::int as refund_count,
-             coalesce(sum(r.refund_total), 0)::float8 as product_refunds
-      from sale_refunds r
-      where r.business_id = ${businessId}
-        and exists (
-          select 1 from sales s2
-          where s2.id = r.sale_id and s2.business_id = ${businessId}
-            and s2.channel NOT IN ('pos', 'offline')
-        )
-        ${filters.from ? sql`and r.created_at >= ${`${filters.from}T00:00:00`}::timestamptz` : sql``}
-        ${filters.to ? sql`and r.created_at <= ${`${filters.to}T23:59:59.999`}::timestamptz` : sql``}
-    ),
-    restock as (
-      select coalesce(sum(b.purchase_price * ri.quantity), 0)::float8 as restocked_cost
-      from sale_refunds r
-      join sale_refund_items ri on ri.refund_id = r.id
-      join inventory_batches b
-        on b.batch_number = 'RETURN-' || r.id::text || '-' || ri.sale_item_id::text
-       and b.business_id = ${businessId}
-      where r.business_id = ${businessId}
-        and r.status = 'restock'
-        and exists (
-          select 1 from sales s2
-          where s2.id = r.sale_id and s2.business_id = ${businessId}
-            and s2.channel NOT IN ('pos', 'offline')
-        )
-        ${filters.from ? sql`and r.created_at >= ${`${filters.from}T00:00:00`}::timestamptz` : sql``}
-        ${filters.to ? sql`and r.created_at <= ${`${filters.to}T23:59:59.999`}::timestamptz` : sql``}
+async function getRecordedProfitabilityRows(
+  businessId: number, filters: ProfitabilityFilters, grouping: "total" | "day" | "channel", onlineOnly: boolean,
+) {
+  const tz = await getBusinessTimezone(db, businessId);
+  const scope = scopeConditions(businessId, filters, onlineOnly);
+  const saleDates = eventWindow(sql`s.created_at`, filters, tz);
+  const refundDates = eventWindow(sql`r.created_at`, filters, tz);
+  const group = grouping === "day" ? sql`day` : grouping === "channel" ? sql`channel` : null;
+  return (await db.execute(sql`
+    with refunds as materialized (
+      select r.id, s.channel::text as channel, (r.created_at at time zone ${tz})::date as day,
+             ${netRefundSql(sql`r.refund_total`, sql`s.vat`, sql`s.final_total`)} as product_refunds,
+             case when r.status = 'restock' then coalesce((
+               select sum(ri.quantity::numeric * si.cost_at_sale)
+               from sale_refund_items ri
+               join sale_items si on si.id = ri.sale_item_id and si.sale_id = s.id and si.business_id = s.business_id
+               where ri.refund_id = r.id and ri.business_id = s.business_id
+             ), 0) else 0 end as restocked_cost
+      from sale_refunds r join sales s on s.id = r.sale_id and s.business_id = r.business_id
+      where ${scope} and ${refundDates} and s.status in ('completed', 'refunded')
+    ), orders as materialized (
+      select s.id, s.channel::text as channel, (s.created_at at time zone ${tz})::date as day,
+        s.status, s.final_total, s.vat, s.discount, s.delivery_fee, s.marketplace_commission
+      from sales s where ${scope} and ${saleDates}
+    ), order_amounts as materialized (
+      select a.sale_id, sum(charges) as charges, sum(coupons) as coupons, sum(cogs) as cogs,
+        sum(courier) as courier, sum(packaging) as packaging, sum(gateway) as gateway
+      from (
+        select a.sale_id, sum(a.amount) as charges, 0 as coupons, 0 as cogs, 0 as courier, 0 as packaging, 0 as gateway
+        from sale_charges a where a.business_id = ${businessId} group by a.sale_id
+        union all
+        select a.sale_id, 0, sum(a.discount_amount), 0, 0, 0, 0
+        from coupon_redemptions a where a.business_id = ${businessId} group by a.sale_id
+        union all
+        select a.sale_id, 0, 0, sum(a.cost_at_sale * a.quantity::numeric), 0, 0, 0
+        from sale_items a where a.business_id = ${businessId} group by a.sale_id
+        union all
+        select a.sale_id, 0, 0, 0, sum(coalesce(a.shipping_cost, 0) + coalesce(a.return_shipping_cost, 0)), 0, 0
+        from sale_shipments a where a.business_id = ${businessId} group by a.sale_id
+        union all
+        select a.sale_id, 0, 0, 0, 0, sum(a.packing_cost), 0
+        from sale_packages a where a.business_id = ${businessId} group by a.sale_id
+        union all
+        select a.sale_id, 0, 0, 0, 0, 0, sum(a.gateway_fee)
+        from sale_payments a
+        where a.business_id = ${businessId} and a.steadfast_reconciled_line_id is null group by a.sale_id
+      ) a group by a.sale_id
+    ), sold as (
+      select s.channel, s.day, s.status,
+        ${merchandiseRevenueWithChargesSql(sql`a.charges`)} as merchandise,
+        coalesce(s.discount, 0) + coalesce(a.coupons, 0) as discounts,
+        coalesce(a.cogs, 0) as cogs, coalesce(s.delivery_fee, 0) as shipping_income,
+        coalesce(a.courier, 0) as courier_expense, coalesce(a.packaging, 0) as packaging_expense,
+        coalesce(a.gateway, 0) as gateway_fees, coalesce(s.marketplace_commission, 0) as commission
+      from orders s left join order_amounts a on a.sale_id = s.id
+    ), events as (
+      select channel, day, 1 as total_orders, (status in ('completed', 'refunded'))::int as completed_orders,
+        (status = 'cancelled')::int as cancelled_orders, 0 as refund_count,
+        case when status in ('completed', 'refunded') then merchandise else 0 end as net_product_sales,
+        case when status in ('completed', 'refunded') then merchandise + discounts else 0 end as gross_product_sales,
+        case when status in ('completed', 'refunded') then discounts else 0 end as discounts,
+        0 as product_refunds,
+        case when status in ('completed', 'refunded') then cogs else 0 end as cogs,
+        0 as restocked_cost,
+        case when status in ('completed', 'refunded') then shipping_income else 0 end as shipping_income,
+        courier_expense, packaging_expense, gateway_fees,
+        case when status in ('completed', 'refunded') then commission else 0 end as commission
+      from sold
+      union all
+      select channel, day, 0, 0, 0, 1, -product_refunds, 0, 0, product_refunds,
+        -restocked_cost, restocked_cost, 0, 0, 0, 0, 0
+      from refunds
     )
-    select
-      (select count(*)::int from pop) as total_orders,
-      (select count(*)::int from pop where status = 'completed') as completed_orders,
-      (select count(*)::int from pop where status = 'cancelled') as cancelled_orders,
-      (select coalesce(sum(final_total - vat - delivery_fee), 0)::float8 from pop where status in ('completed', 'refunded')) as net_product_sales,
-      (select coalesce(sum(final_total - vat), 0)::float8 from pop where status in ('completed', 'refunded')) as gross_product_sales,
-      (select coalesce(sum(discount), 0)::float8 from pop where status in ('completed', 'refunded')) as discounts,
-      (select coalesce(sum(delivery_fee), 0)::float8 from pop where status in ('completed', 'refunded')) as shipping_income,
-      (select coalesce(sum(marketplace_commission), 0)::float8 from pop where status in ('completed', 'refunded')) as marketplace_commission,
-      (select coalesce(sum(si.cost_at_sale * si.quantity), 0)::float8
-         from sale_items si join pop on pop.id = si.sale_id
-        where pop.status in ('completed', 'refunded')) as cogs_gross,
-      (select coalesce(sum(coalesce(sh.shipping_cost, 0) + sh.return_shipping_cost), 0)::float8
-         from sale_shipments sh join pop on pop.id = sh.sale_id) as courier_expense,
-      (select coalesce(sum(p.packing_cost), 0)::float8
-         from sale_packages p join pop on pop.id = p.sale_id) as packaging_expense,
-      (select coalesce(sum(sp.gateway_fee), 0)::float8
-         from sale_payments sp join pop on pop.id = sp.sale_id where sp.steadfast_reconciled_line_id is null) as gateway_fees,
-      (select refund_count from refunds) as refund_count,
-      (select product_refunds from refunds) as product_refunds,
-      (select restocked_cost from restock) as restocked_cost
-  `);
+    select ${group ? sql`${group}::text as key,` : sql``}
+      sum(total_orders) as total_orders, sum(completed_orders) as completed_orders, sum(cancelled_orders) as cancelled_orders,
+      sum(refund_count) as refund_count, sum(net_product_sales) as net_product_sales, sum(gross_product_sales) as gross_product_sales,
+      sum(discounts) as discounts, sum(product_refunds) as product_refunds, sum(cogs) as cogs, sum(restocked_cost) as restocked_cost,
+      sum(shipping_income) as shipping_income, sum(courier_expense) as courier_expense, sum(packaging_expense) as packaging_expense,
+      sum(gateway_fees) as gateway_fees, sum(commission) as commission
+    from events ${group ? sql`group by ${group} order by ${group}` : sql``}
+  `)).rows;
+}
 
-  const row = (result.rows[0] ?? {}) as Record<string, unknown>;
-  const netProductSales = round2(num(row.net_product_sales) - num(row.product_refunds));
-  const cogs = round2(Math.max(0, num(row.cogs_gross) - num(row.restocked_cost)));
+function recordedSummary(row: Record<string, unknown>): ProfitabilitySummary {
+  const netProductSales = round2(num(row.net_product_sales));
+  const cogs = round2(num(row.cogs));
   const grossProfit = round2(netProductSales - cogs);
-  const netContribution = round2(
-    grossProfit +
-      num(row.shipping_income) -
-      num(row.courier_expense) -
-      num(row.packaging_expense) -
-      num(row.gateway_fees) -
-      num(row.marketplace_commission),
-  );
-
+  const shippingIncome = round2(num(row.shipping_income));
+  const courierExpense = round2(num(row.courier_expense));
+  const packagingExpense = round2(num(row.packaging_expense));
+  const gatewayFees = round2(num(row.gateway_fees));
+  const marketplaceCommission = round2(num(row.commission));
+  const netContributionProfit = round2(grossProfit + shippingIncome - courierExpense - packagingExpense - gatewayFees - marketplaceCommission);
   return {
-    totalOrders: num(row.total_orders),
-    completedOrders: num(row.completed_orders),
-    cancelledOrders: num(row.cancelled_orders),
-    refundCount: num(row.refund_count),
-    grossProductSales: round2(num(row.gross_product_sales)),
-    discounts: round2(num(row.discounts)),
-    productRefunds: round2(num(row.product_refunds)),
-    netProductSales,
-    cogs,
-    restockedCost: round2(num(row.restocked_cost)),
-    grossProfit,
-    shippingIncome: round2(num(row.shipping_income)),
-    courierExpense: round2(num(row.courier_expense)),
-    packagingExpense: round2(num(row.packaging_expense)),
-    gatewayFees: round2(num(row.gateway_fees)),
-    marketplaceCommission: round2(num(row.marketplace_commission)),
-    netContributionProfit: netContribution,
-    grossMarginPercent:
-      netProductSales > 0 ? round2((grossProfit / netProductSales) * 100) : null,
-    contributionMarginPercent:
-      netProductSales > 0
-        ? round2((netContribution / netProductSales) * 100)
-        : null,
+    totalOrders: num(row.total_orders), completedOrders: num(row.completed_orders), cancelledOrders: num(row.cancelled_orders),
+    refundCount: num(row.refund_count), grossProductSales: round2(num(row.gross_product_sales)),
+    discounts: round2(num(row.discounts)), productRefunds: round2(num(row.product_refunds)), netProductSales,
+    cogs, restockedCost: round2(num(row.restocked_cost)), grossProfit, shippingIncome, courierExpense, packagingExpense,
+    gatewayFees, marketplaceCommission, netContributionProfit,
+    grossMarginPercent: netProductSales > 0 ? round2(grossProfit / netProductSales * 100) : null,
+    contributionMarginPercent: netProductSales > 0 ? round2(netContributionProfit / netProductSales * 100) : null,
   };
 }
 
-// ---------------------------------------------------------------------------
-// Trends — per-sale LATERAL pre-aggregation, grouped by sale day
-// ---------------------------------------------------------------------------
+export async function getProfitabilitySummary(businessId: number, filters: ProfitabilityFilters) {
+  const [row] = await getRecordedProfitabilityRows(businessId, filters, "total", true);
+  return recordedSummary(row ?? {});
+}
 
-export async function getProfitabilityTrends(
-  businessId: number,
-  filters: ProfitabilityFilters,
-): Promise<TrendPoint[]> {
-  const { pop, tz } = await populationContext(businessId, filters);
-  const result = await db.execute(sql`
-    with daily as (
-      select to_char(s.created_at AT TIME ZONE ${tz}, 'YYYY-MM-DD') as day,
-        coalesce(sum(case when s.status in ('completed', 'refunded')
-          then s.final_total - s.vat - s.delivery_fee else 0 end), 0)::float8 as revenue_gross,
-        coalesce(sum(case when s.status in ('completed', 'refunded') then x.cogs else 0 end), 0)::float8 as cogs,
-        coalesce(sum(case when s.status in ('completed', 'refunded') then s.delivery_fee else 0 end), 0)::float8 as shipping_income,
-        coalesce(sum(x.courier), 0)::float8 as courier_expense,
-        coalesce(sum(x.packaging), 0)::float8 as packaging_expense,
-        coalesce(sum(x.fees), 0)::float8 as gateway_fees,
-        coalesce(sum(case when s.status in ('completed', 'refunded') then s.marketplace_commission else 0 end), 0)::float8 as commission,
-        count(*) filter (where s.status = 'completed')::int as orders
-      from sales s
-      join lateral (
-        select
-          (select coalesce(sum(si.cost_at_sale * si.quantity), 0) from sale_items si where si.sale_id = s.id) as cogs,
-          (select coalesce(sum(coalesce(sh.shipping_cost, 0) + sh.return_shipping_cost), 0) from sale_shipments sh where sh.sale_id = s.id) as courier,
-          (select coalesce(sum(p.packing_cost), 0) from sale_packages p where p.sale_id = s.id) as packaging,
-          (select coalesce(sum(sp.gateway_fee), 0) from sale_payments sp where sp.sale_id = s.id and sp.steadfast_reconciled_line_id is null) as fees
-      ) x on true
-      where ${pop}
-      group by 1
-    ),
-    refund_days as (
-      select to_char(r.created_at AT TIME ZONE ${tz}, 'YYYY-MM-DD') as day,
-        coalesce(sum(r.refund_total), 0)::float8 as refunded
-      from sale_refunds r
-      where r.business_id = ${businessId}
-        and exists (
-          select 1 from sales s2
-          where s2.id = r.sale_id and s2.business_id = ${businessId}
-            and s2.channel NOT IN ('pos', 'offline')
-        )
-        ${filters.from ? sql`and r.created_at >= ${`${filters.from}T00:00:00`}::timestamptz` : sql``}
-        ${filters.to ? sql`and r.created_at <= ${`${filters.to}T23:59:59.999`}::timestamptz` : sql``}
-      group by 1
-    )
-    select d.*, coalesce(rd.refunded, 0)::float8 as product_refunds
-    from daily d left join refund_days rd on rd.day = d.day
-    order by d.day
-  `);
+export async function getRecordedBusinessSales(businessId: number, filters: ProfitabilityFilters) {
+  const [row] = await getRecordedProfitabilityRows(businessId, filters, "total", false);
+  return recordedSummary(row ?? {});
+}
 
-  return result.rows.map((raw) => {
-    const row = raw as Record<string, unknown>;
-    // Refunds (by refund date) deduct from the SAME policy as the summary:
-    // revenue includes refunded sales, the refund nets them out once.
-    const netProductSales = round2(
-      num(row.revenue_gross) - num(row.product_refunds),
-    );
-    const cogs = round2(num(row.cogs));
-    const grossProfit = round2(netProductSales - cogs);
-    return {
-      date: String(row.day),
-      netProductSales,
-      cogs,
-      grossProfit,
-      shippingIncome: round2(num(row.shipping_income)),
-      netContribution: round2(
-        grossProfit +
-          num(row.shipping_income) -
-          num(row.courier_expense) -
-          num(row.packaging_expense) -
-          num(row.gateway_fees) -
-          num(row.commission),
-      ),
-      orders: num(row.orders),
-    };
+export async function getProfitabilityTrends(businessId: number, filters: ProfitabilityFilters): Promise<TrendPoint[]> {
+  const rows = await getRecordedProfitabilityRows(businessId, filters, "day", true);
+  return rows.map((row) => {
+    const { netProductSales, cogs, grossProfit, shippingIncome, netContributionProfit, completedOrders } = recordedSummary(row);
+    return { date: String(row.key), netProductSales, cogs, grossProfit, shippingIncome,
+      netContribution: netContributionProfit, orders: completedOrders };
   });
 }
 
@@ -372,79 +290,83 @@ export async function getProfitabilityProducts(
   const page = Math.max(1, options.page ?? 1);
   const pageSize = Math.min(100, Math.max(1, options.pageSize ?? 25));
   const offset = (page - 1) * pageSize;
-  const { pop, tz } = await populationContext(businessId, filters);
+  const tz = await getBusinessTimezone(db, businessId);
+  const scope = scopeConditions(businessId, filters, true);
+  const pop = sql`(${scope}) and ${eventWindow(sql`s.created_at`, filters, tz)}`;
+  const refundDates = eventWindow(sql`r.created_at`, filters, tz);
   const orderClause =
     options.sort === "margin"
-      ? sql`order by case when net_revenue > 0 then gross_profit / net_revenue else -1 end desc`
+      ? sql`order by margin_percent desc nulls last, v.variant_id`
       : options.sort === "losses"
-        ? sql`order by gross_profit asc`
-        : sql`order by gross_profit desc`;
+        ? sql`order by gross_profit asc, v.variant_id`
+        : sql`order by gross_profit desc, v.variant_id`;
 
   const result = await db.execute(sql`
-    with sales_agg as (
-      select si.variant_id,
-        sum(si.quantity)::int as qty_sold,
-        coalesce(sum(si.line_total), 0)::float8 as gross_revenue,
-        coalesce(sum(si.cost_at_sale * si.quantity), 0)::float8 as cogs
-      from sale_items si
-      join sales s on s.id = si.sale_id
-      where ${pop} and s.status in ('completed', 'refunded')
-      group by si.variant_id
+    with orders as materialized (
+      select s.id, ${merchandiseRevenueSql} as merchandise
+      from sales s where ${pop} and s.status in ('completed', 'refunded')
+    ), line_values as (
+      select s.id as sale_id, si.id, si.variant_id, si.quantity::numeric, si.cost_at_sale, s.merchandise,
+        greatest(0, si.line_total - coalesce((
+          select sum((a->>'amount')::numeric) from jsonb_array_elements(si.price_adjustments) a
+          where a->>'kind' in ('group', 'promotion')
+        ), 0) - coalesce((
+          select sum((t->>'amount')::numeric) from jsonb_array_elements(si.tax_detail) t
+          where t->>'isInclusive' = 'true'
+        ), 0)) as weight
+      from orders s join sale_items si on si.sale_id = s.id and si.business_id = ${businessId}
+    ), weights as (
+      select *, case when sum(weight) over (partition by sale_id) > 0 then weight else quantity end as basis
+      from line_values
+    ), shares as (
+      select *, sum(basis) over (partition by sale_id order by id) as cumulative,
+        nullif(sum(basis) over (partition by sale_id), 0) as denominator
+      from weights
+    ), sales_agg as (
+      select variant_id, sum(quantity) as qty_sold,
+        sum(round(merchandise * cumulative / denominator, 2)
+          - round(merchandise * (cumulative - basis) / denominator, 2)) as gross_revenue,
+        sum(cost_at_sale * quantity) as cogs
+      from shares group by variant_id
     ),
-    refund_agg as (
-      select si.variant_id,
-        coalesce(sum(ri.quantity), 0)::int as return_qty,
-        coalesce(sum(ri.refund_total), 0)::float8 as refunded
-      from sale_refund_items ri
-      join sale_refunds r on r.id = ri.refund_id
-      join sales s on s.id = r.sale_id
-      join sale_items si on si.id = ri.sale_item_id
-      where r.business_id = ${businessId}
-        and s.business_id = ${businessId}
-        and s.channel NOT IN ('pos', 'offline')
-        ${filters.from ? sql`and r.created_at >= ${`${filters.from}T00:00:00`}::timestamptz` : sql``}
-        ${filters.to ? sql`and r.created_at <= ${`${filters.to}T23:59:59.999`}::timestamptz` : sql``}
-      group by si.variant_id
-    ),
-    restock_agg as (
-      select si.variant_id,
-        coalesce(sum(b.purchase_price * ri.quantity), 0)::float8 as restocked
-      from sale_refund_items ri
-      join sale_refunds r on r.id = ri.refund_id
-      join sales s on s.id = r.sale_id
-      join sale_items si on si.id = ri.sale_item_id
-      join inventory_batches b
-        on b.batch_number = 'RETURN-' || r.id::text || '-' || ri.sale_item_id::text
-       and b.business_id = ${businessId}
-      where r.business_id = ${businessId}
-        and r.status = 'restock'
-        and s.business_id = ${businessId}
-        and s.channel NOT IN ('pos', 'offline')
-        ${filters.from ? sql`and r.created_at >= ${`${filters.from}T00:00:00`}::timestamptz` : sql``}
-        ${filters.to ? sql`and r.created_at <= ${`${filters.to}T23:59:59.999`}::timestamptz` : sql``}
-      group by si.variant_id
+    refund_lines as (
+      select r.id as refund_id, ri.id as line_id, si.variant_id, ri.quantity::numeric as quantity,
+        greatest(0, coalesce(ri.refund_total, 0)) as weight,
+        ${netRefundSql(sql`r.refund_total`, sql`s.vat`, sql`s.final_total`)} as refunded,
+        case when r.status = 'restock' then si.cost_at_sale * ri.quantity::numeric else 0 end as restocked
+      from sale_refunds r
+      join sales s on s.id = r.sale_id and s.business_id = r.business_id
+      join sale_refund_items ri on ri.refund_id = r.id and ri.business_id = r.business_id
+      join sale_items si on si.id = ri.sale_item_id and si.sale_id = s.id and si.business_id = s.business_id
+      where ${scope} and ${refundDates} and s.status in ('completed', 'refunded')
+    ), refund_agg as (
+      select variant_id, sum(quantity) as return_qty, sum(net_refund) as refunded, sum(restocked) as restocked
+      from (${allocatedRefundLinesSql}) refunds group by variant_id
     )
     select count(*) over () as total_rows,
-      sa.variant_id,
+      v.variant_id,
       p.name as product_name,
       vol.option_label as variant_options,
       concat(p.name, case when vol.option_label is not null and btrim(vol.option_label) <> '' then concat(' (', vol.option_label, ')') else '' end) as variant_name,
       pv.sku,
       c.name as category_name,
-      sa.qty_sold - coalesce(ra.return_qty, 0) as quantity_sold,
-      sa.gross_revenue,
+      coalesce(sa.qty_sold, 0) - coalesce(ra.return_qty, 0) as quantity_sold,
+      coalesce(sa.gross_revenue, 0) as gross_revenue,
       coalesce(ra.return_qty, 0) as return_qty,
       coalesce(ra.refunded, 0) as refunded_revenue,
-      sa.cogs,
-      coalesce(st.restocked, 0) as restocked_cost,
-      (sa.gross_revenue - coalesce(ra.refunded, 0)) - (sa.cogs - coalesce(st.restocked, 0)) as gross_profit
-    from sales_agg sa
-    join product_variants pv on pv.id = sa.variant_id and pv.business_id = ${businessId}
+      coalesce(sa.cogs, 0) - coalesce(ra.restocked, 0) as cogs,
+      coalesce(ra.restocked, 0) as restocked_cost,
+      case when coalesce(sa.gross_revenue, 0) > coalesce(ra.refunded, 0) then
+        1 - (coalesce(sa.cogs, 0) - coalesce(ra.restocked, 0)) / (sa.gross_revenue - coalesce(ra.refunded, 0))
+      end as margin_percent,
+      (coalesce(sa.gross_revenue, 0) - coalesce(ra.refunded, 0)) - (coalesce(sa.cogs, 0) - coalesce(ra.restocked, 0)) as gross_profit
+    from (select variant_id from sales_agg union select variant_id from refund_agg) v
+    left join sales_agg sa on sa.variant_id = v.variant_id
+    join product_variants pv on pv.id = v.variant_id and pv.business_id = ${businessId}
     join products p on p.id = pv.product_id and p.business_id = ${businessId}
-    left join categories c on c.id = p.category_id
+    left join categories c on c.id = p.category_id and c.business_id = p.business_id
     ${variantOptionsJoinSql("pv", "vol")}
-    left join refund_agg ra on ra.variant_id = sa.variant_id
-    left join restock_agg st on st.variant_id = sa.variant_id
+    left join refund_agg ra on ra.variant_id = v.variant_id
     ${orderClause}
     limit ${pageSize} offset ${offset}
   `);
@@ -454,7 +376,7 @@ export async function getProfitabilityProducts(
   const rows = result.rows.map((raw) => {
     const row = raw as Record<string, unknown>;
     const netRevenue = round2(num(row.gross_revenue) - num(row.refunded_revenue));
-    const grossProfit = round2(netRevenue - num(row.cogs) + num(row.restocked_cost));
+    const grossProfit = round2(netRevenue - num(row.cogs));
     return {
       variantId: num(row.variant_id),
       productName: String(row.product_name ?? "—"),
@@ -482,79 +404,14 @@ export async function getProfitabilityProducts(
 // Channel profitability (§8.7)
 // ---------------------------------------------------------------------------
 
-export async function getProfitabilityChannels(
-  businessId: number,
-  filters: Omit<ProfitabilityFilters, "channel">,
-): Promise<ChannelProfitRow[]> {
-  const { pop, tz } = await populationContext(businessId, filters);
-  const result = await db.execute(sql`
-    with per_channel as (
-      select s.channel::text as channel,
-        count(*) filter (where s.status = 'completed')::int as orders,
-        coalesce(sum(case when s.status in ('completed', 'refunded')
-          then s.final_total - s.vat - s.delivery_fee else 0 end), 0)::float8 as revenue_gross,
-        coalesce(sum(case when s.status in ('completed', 'refunded') then x.cogs else 0 end), 0)::float8 as cogs,
-        coalesce(sum(case when s.status in ('completed', 'refunded') then s.delivery_fee else 0 end), 0)::float8 as shipping_income,
-        coalesce(sum(x.courier), 0)::float8 as courier_expense,
-        coalesce(sum(x.packaging), 0)::float8 as packaging_expense,
-        coalesce(sum(x.fees), 0)::float8 as gateway_fees,
-        coalesce(sum(case when s.status in ('completed', 'refunded') then s.marketplace_commission else 0 end), 0)::float8 as commission
-      from sales s
-      join lateral (
-        select
-          (select coalesce(sum(si.cost_at_sale * si.quantity), 0) from sale_items si where si.sale_id = s.id) as cogs,
-          (select coalesce(sum(coalesce(sh.shipping_cost, 0) + sh.return_shipping_cost), 0) from sale_shipments sh where sh.sale_id = s.id) as courier,
-          (select coalesce(sum(p.packing_cost), 0) from sale_packages p where p.sale_id = s.id) as packaging,
-          (select coalesce(sum(sp.gateway_fee), 0) from sale_payments sp where sp.sale_id = s.id and sp.steadfast_reconciled_line_id is null) as fees
-      ) x on true
-      where ${pop}
-      group by 1
-    ),
-    refund_channels as (
-      select s2.channel::text as channel,
-        coalesce(sum(r.refund_total), 0)::float8 as refunded
-      from sale_refunds r
-      join sales s2 on s2.id = r.sale_id
-      where r.business_id = ${businessId}
-        and s2.business_id = ${businessId}
-        and s2.channel NOT IN ('pos', 'offline')
-        ${filters.from ? sql`and r.created_at >= ${`${filters.from}T00:00:00`}::timestamptz` : sql``}
-        ${filters.to ? sql`and r.created_at <= ${`${filters.to}T23:59:59.999`}::timestamptz` : sql``}
-      group by 1
-    )
-    select pc.*, coalesce(rc.refunded, 0)::float8 as product_refunds
-    from per_channel pc left join refund_channels rc on rc.channel = pc.channel
-    order by pc.orders desc
-  `);
-
-  return result.rows.map((raw) => {
-    const row = raw as Record<string, unknown>;
-    const netProductSales = round2(
-      num(row.revenue_gross) - num(row.product_refunds),
-    );
-    const cogs = round2(num(row.cogs));
-    const grossProfit = round2(netProductSales - cogs);
-    return {
-      channel: String(row.channel),
-      orders: num(row.orders),
-      netProductSales,
-      cogs,
-      grossProfit,
-      shippingIncome: round2(num(row.shipping_income)),
-      courierExpense: round2(num(row.courier_expense)),
-      packagingExpense: round2(num(row.packaging_expense)),
-      gatewayFees: round2(num(row.gateway_fees)),
-      marketplaceCommission: round2(num(row.commission)),
-      netContribution: round2(
-        grossProfit +
-          num(row.shipping_income) -
-          num(row.courier_expense) -
-          num(row.packaging_expense) -
-          num(row.gateway_fees) -
-          num(row.commission),
-      ),
-    };
-  });
+export async function getProfitabilityChannels(businessId: number, filters: ProfitabilityFilters): Promise<ChannelProfitRow[]> {
+  const rows = await getRecordedProfitabilityRows(businessId, filters, "channel", true);
+  return rows.map((row) => {
+    const { netProductSales, cogs, grossProfit, shippingIncome, courierExpense, packagingExpense,
+      gatewayFees, marketplaceCommission, netContributionProfit, completedOrders } = recordedSummary(row);
+    return { channel: String(row.key), orders: completedOrders, netProductSales, cogs, grossProfit, shippingIncome,
+      courierExpense, packagingExpense, gatewayFees, marketplaceCommission, netContribution: netContributionProfit };
+  }).sort((a, b) => b.orders - a.orders);
 }
 
 // ---------------------------------------------------------------------------
@@ -570,6 +427,9 @@ export async function getProfitabilityExpenses(
     // Soft-voided expenses never count toward channel profitability.
     isNull(expenses.deletedAt),
   ];
+  if (filters.locationId !== undefined) conditions.push(eq(expenses.locationId, filters.locationId));
+  if (filters.accessibleLocationIds) conditions.push(filters.accessibleLocationIds.length
+    ? inArray(expenses.locationId, filters.accessibleLocationIds) : sql`false`);
   if (filters.from) conditions.push(gte(expenses.expenseDate, filters.from));
   if (filters.to) conditions.push(lte(expenses.expenseDate, filters.to));
   // Scope: explicit channel, else all (NULL = shared across channels).

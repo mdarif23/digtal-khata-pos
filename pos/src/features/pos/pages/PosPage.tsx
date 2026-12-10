@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { useSessionStore } from "@/auth/sessionStore";
 import { useTranslation } from "react-i18next";
 import "@/i18n/index.js";
 import { LanguageToggle } from "@/i18n/LanguageToggle.js";
@@ -31,7 +32,7 @@ import { buildCfdCartPayload, buildCfdPaidPayload } from "../cfd/cfdPayload";
 import { useCartStore } from "@/features/pos/stores/useCartStore.js";
 import { queryClient } from "@/lib/queryClient.js";
 import { customerKeys } from "@/features/customers/hooks/useCustomers.js";
-import { productKeys } from "@/features/products/hooks/useProducts.js";
+import { productCatalogActions, productKeys, useProductsQuery } from "@/features/products/hooks/useProducts.js";
 import {
   Card,
   CardContent,
@@ -68,6 +69,8 @@ import {
 } from "../cardCheckout.api.js";
 import { BanglaQrPaymentCode } from "../components/pos/BanglaQrPaymentCode.js";
 
+type ClearanceHandoff = { businessId: number; locationId: number; variantId: number; quantity: number; unitPrice: number };
+
 function Pos() {
   const { t } = useTranslation();
   const { hasPermission } = usePermissions();
@@ -86,6 +89,32 @@ function Pos() {
   // P3-002: selectors — the whole POS page must not subscribe to every
   // cart mutation (actions are stable references in zustand).
   const cart = useCartStore((s) => s.cart);
+  const route = useLocation();
+  const navigate = useNavigate();
+  const clearance = (route.state as { clearance?: ClearanceHandoff } | null)?.clearance;
+  const sessionBusiness = useSessionStore((s) => s.businessId);
+  const sessionLocation = useSessionStore((s) => s.activeLocationId);
+  const catalog = useProductsQuery();
+  const online = useOfflineStore((s) => s.online);
+  const showClearance = clearance && clearance.businessId === sessionBusiness && clearance.locationId === sessionLocation
+    && hasPermission("pricing.price_override");
+
+  function addClearance() {
+    if (!clearance || !showClearance || !navigator.onLine || !online) return;
+    const store = useCartStore.getState();
+    if (store.cart.length) return;
+    const product = catalog.data?.find((row) => row.variants.some((v) => v.id === clearance.variantId));
+    const variant = product?.variants.find((row) => row.id === clearance.variantId);
+    if (!product || !variant || product.trackingType === "serial" ||
+      !productCatalogActions.tryTakeVariantStock(clearance.variantId, clearance.quantity)) {
+      toast.add({ type: "error", title: "The clearance quantity is unavailable for quick add." });
+      return;
+    }
+    store.addToCart({ ...product, variants: [variant] }, undefined, clearance.quantity);
+    store.setLinePriceOverride(clearance.variantId, null, { unitPrice: clearance.unitPrice, clearance: true, reason: "Inventory clearance" });
+    store.setBelowMinimumReason("Inventory clearance");
+    navigate(route.pathname + route.search, { replace: true, state: null });
+  }
   const resetCart = useCartStore((s) => s.resetCart);
   const setShowCustomerInfo = useCustomerStore((s) => s.setShowCustomerInfo);
   const createSale = useSalesStore((s) => s.createSale);
@@ -294,6 +323,10 @@ function Pos() {
   async function onSubmit(data: CartSchemaType, verifiedCheckout = false, pricingApprovalToken?: string) {
     if (cardCheckoutId || cardInProgress || new URLSearchParams(window.location.search).has("cardCheckout")) return;
     const offline = !navigator.onLine || !useOfflineStore.getState().online || totals.cachedDeliveryFee;
+    if (offline && useCartStore.getState().cart.some((item) => item.priceOverride?.clearance)) {
+      toast.add({ type: "error", title: "Clearance pricing requires online checkout." });
+      return;
+    }
     const offlineEligible = data.payments.every(
       (payment) => payment.method === "cash" || payment.method === "due",
     );
@@ -596,7 +629,13 @@ function Pos() {
             </div>
             <div className="hidden h-5 w-px bg-border sm:block" />
             <div className="flex items-center gap-2">
-              <PosHotkeyManager />
+              {showClearance && <div role="status" className="fixed bottom-4 left-4 z-40 flex flex-wrap items-center gap-2 rounded-md border bg-background p-3 shadow-md">
+        <span className="text-sm">{cart.length ? "Finish or hold the current cart before adding clearance stock."
+          : online ? "Add the clearance scenario and review the updated checkout quote." : "Connect to preview clearance checkout."}</span>
+        <Button size="sm" onClick={addClearance} disabled={Boolean(cart.length) || !online || catalog.isPending}>Add clearance stock</Button>
+        <Button size="sm" variant="ghost" onClick={() => navigate(route.pathname + route.search, { replace: true, state: null })}>Dismiss</Button>
+      </div>}
+      <PosHotkeyManager />
               <LanguageToggle />
               <ThemeToggle />
             </div>

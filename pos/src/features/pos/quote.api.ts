@@ -80,7 +80,7 @@ export async function quoteSaleApi(payload: {
     batchId?: number | null;
     serialNumbers?: string[] | undefined;
     /** Phase 6 preview: permitted override priced before checkout. */
-    priceOverride?: { unitPrice: number; reason?: string } | null;
+    priceOverride?: { unitPrice: number; reason?: string; clearance?: boolean } | null;
   }[];
   cartDiscount: DiscountInput;
   vatPercent: number | null;

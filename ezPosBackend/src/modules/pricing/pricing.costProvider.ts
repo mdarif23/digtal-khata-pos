@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { inventoryBatches } from "../../db/schema/inventoryBatches.js";
 import { MICROS, parseNumericToMicros } from "./pricing.money.js";
@@ -39,42 +39,47 @@ export async function resolveVariantCost(
   variantId: number,
   locationId?: number | null,
 ): Promise<CostResolution> {
+  const costs = await resolveVariantCosts(dbe, businessId, [variantId], locationId);
+  return costs.get(variantId) ?? { status: "unavailable", reason: "No priced inventory batches are on hand for this variant." };
+}
+
+export async function resolveVariantCosts(
+  dbe: CostExecutor, businessId: number, variantIds: number[], locationId?: number | null,
+) {
+  const costs = new Map<number, Extract<CostResolution, { status: "available" }>>();
+  if (!variantIds.length) return costs;
   const filters = [
     eq(inventoryBatches.businessId, businessId),
-    eq(inventoryBatches.variantId, variantId),
+    inArray(inventoryBatches.variantId, variantIds),
     sql`${inventoryBatches.quantityRemaining} > 0`,
     sql`${inventoryBatches.quantityRemaining} < 'Infinity'::float8`,
   ];
   if (locationId != null) {
     filters.push(eq(inventoryBatches.locationId, locationId));
   }
-  const [row] = await dbe
+  const rows = await dbe
     .select({
+      variantId: inventoryBatches.variantId,
       // Keep fractional quantities in decimal arithmetic until the average
       // is calculated. Round the unit cost once, after the division.
-      averageCost: sql<string | null>`ROUND(
+      averageCost: sql<string | null>`CASE WHEN bool_and(${inventoryBatches.landedCostPerUnit} IS NOT NULL
+        AND ${inventoryBatches.landedCostPerUnit} >= 0 AND ${inventoryBatches.landedCostPerUnit} < 'Infinity'::numeric) THEN ROUND(
         SUM(${inventoryBatches.landedCostPerUnit} * ${inventoryBatches.quantityRemaining}::numeric)
         / NULLIF(SUM(${inventoryBatches.quantityRemaining}::numeric), 0), 6
-      )::text`,
+      )::text END`,
       totalQuantity: sql<string | null>`SUM(${inventoryBatches.quantityRemaining}::numeric)::text`,
       batchCount: sql<number>`COUNT(*)::int`,
     })
     .from(inventoryBatches)
-    .where(and(...filters));
+    .where(and(...filters)).groupBy(inventoryBatches.variantId);
 
-  const totalQuantity = Number(row?.totalQuantity ?? 0);
-  if (row?.averageCost == null || totalQuantity <= 0) {
-    return {
-      status: "unavailable",
-      reason: "No priced inventory batches are on hand for this variant.",
-    };
+  for (const row of rows) {
+    if (row.variantId == null || row.averageCost == null) continue;
+    const costMicros = parseNumericToMicros(row.averageCost);
+    costs.set(row.variantId, {
+      status: "available", costMicros, cost: Number(costMicros) / Number(MICROS),
+      batchCount: row.batchCount, onHandQuantity: Number(row.totalQuantity),
+    });
   }
-  const costMicros = parseNumericToMicros(row.averageCost);
-  return {
-    status: "available",
-    costMicros,
-    cost: Number(costMicros) / Number(MICROS),
-    batchCount: Number(row.batchCount ?? 0),
-    onHandQuantity: totalQuantity,
-  };
+  return costs;
 }

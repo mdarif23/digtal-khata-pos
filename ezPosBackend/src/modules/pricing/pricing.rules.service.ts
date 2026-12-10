@@ -526,8 +526,16 @@ export async function applyRecommendedPrice(
 export async function listPriceHistory(
   businessId: number,
   input: { variantId?: number | null | undefined; page: number; pageSize: number },
+  accessibleLocations?: number[],
 ) {
   const filters = [eq(productPriceHistory.businessId, businessId)];
+  if (accessibleLocations) {
+    filters.push(sql`NOT EXISTS (SELECT 1 FROM audit_log a
+      WHERE a.business_id = ${productPriceHistory.businessId} AND a.entity_type = 'product_variant'
+        AND a.entity_id = ${productPriceHistory.variantId} AND a.metadata->>'historyId' = ${productPriceHistory.id}::text
+        AND a.location_id IS NOT NULL
+        ${accessibleLocations.length ? sql`AND a.location_id NOT IN (${sql.join(accessibleLocations.map((id) => sql`${id}`), sql`, `)})` : sql``})`);
+  }
   if (input.variantId != null) {
     filters.push(eq(productPriceHistory.variantId, input.variantId));
   }

@@ -7,7 +7,7 @@ export type ProfitRow = Metrics & {
   variantId: number; name: string; sku: string; sellingPrice: number; classification: Classification;
   category: string; brand: string;
 };
-type Breakdown = { name: string; revenue: number; grossProfit: number; contribution?: number };
+type Breakdown = { name: string; revenue: number; grossProfit: number; cogs?: number; contribution?: number };
 export type PricingDashboard = {
   totals: Metrics & {
     contribution: number; belowTarget: number; lossVariants: number; pendingProposals: number | null; scheduledChanges: number | null;
@@ -25,13 +25,23 @@ export type PricingDashboard = {
 export type PricingSuggestion = {
   variantId: number; name: string; sku: string; currentPrice: number; cost: number;
   costBasis: "supplier_landed" | "sellable_on_hand"; inclusiveVat: number;
+  onHandMargin: number | null; replacementMargin: number | null;
   previousMargin: number | null; margin: number | null; suggestedPrice: number | null;
   expectedMargin: number | null; impactPerUnit: number | null; costChangePercent: number | null;
+  purchaseCostChangePercent: number | null;
   priceChangePercent: number | null;
   reason: "below_cost" | "below_target" | "supplier_increase" | "supplier_decrease";
+  forecastAssumptions: {
+    horizonDays: number;
+    units: number | null;
+    confidence: string;
+    stockout: { date: string } | null;
+    scheduledIncomingUnits: number | null;
+    inventoryReview: string | null;
+  } | null;
   supplierChange: {
-    supplierId: number; supplierName: string; purchaseId: number; previousPurchaseId: number;
-    purchaseCost: number; previousPurchaseCost: number; landedCost: number; previousLandedCost: number;
+    supplierId: number; supplierName: string; purchaseId: number; previousPurchaseId: number | null;
+    purchaseCost: number; previousPurchaseCost: number | null; landedCost: number; previousLandedCost: number | null;
   } | null;
 };
 export type PricingRecommendations = {

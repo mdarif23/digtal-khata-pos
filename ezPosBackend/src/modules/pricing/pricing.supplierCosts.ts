@@ -6,11 +6,11 @@ export interface SupplierCostChange extends Record<string, unknown> {
   supplierId: number;
   supplierName: string;
   purchaseId: number;
-  previousPurchaseId: number;
+  previousPurchaseId: number | null;
   purchaseCost: number;
-  previousPurchaseCost: number;
+  previousPurchaseCost: number | null;
   landedCost: number;
-  previousLandedCost: number;
+  previousLandedCost: number | null;
 }
 
 /**
@@ -20,7 +20,7 @@ export interface SupplierCostChange extends Record<string, unknown> {
  */
 export async function readSupplierCostChanges(
   db: DbLike,
-  scope: { businessId: number; locationId: number; supplierId?: number; variantIds?: number[]; purchaseId?: number; batchIds?: number[] },
+  scope: { businessId: number; locationId: number; supplierId?: number; variantIds?: number[]; purchaseId?: number; batchIds?: number[]; includeFirstReceipt?: boolean },
 ) {
   if (scope.batchIds?.length === 0 || scope.variantIds?.length === 0) return [];
   const asList = (ids: number[]) => sql.join(ids.map((id) => sql`${id}`), sql`, `);
@@ -54,7 +54,8 @@ export async function readSupplierCostChanges(
       purchase_cost AS "purchaseCost", previous_purchase_cost AS "previousPurchaseCost",
       landed_cost AS "landedCost", previous_landed_cost AS "previousLandedCost"
     FROM ranked JOIN suppliers s ON s.id = ranked.supplier_id AND s.business_id = ${scope.businessId}
-    WHERE position = 1 AND previous_purchase_id IS NOT NULL
+    WHERE position = 1
+      ${scope.includeFirstReceipt ? sql`` : sql`AND previous_purchase_id IS NOT NULL`}
       ${scope.purchaseId == null ? sql`` : sql`AND purchase_id = ${scope.purchaseId}`}
     ORDER BY latest_batch DESC, variant_id
   `);

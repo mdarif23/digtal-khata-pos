@@ -91,6 +91,7 @@ export async function checkPriceIncreasesInTx(
   const variants = new Map(nameRows.map((row) => [row.id, row]));
 
   for (const change of changes) {
+    if (change.previousPurchaseCost == null || change.previousLandedCost == null) continue;
     const variant = variants.get(change.variantId);
     if (!variant) continue;
     const price = Number(variant.sellingPrice);

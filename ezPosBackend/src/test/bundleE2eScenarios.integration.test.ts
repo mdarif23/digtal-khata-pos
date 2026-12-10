@@ -584,7 +584,7 @@ describe("bundle E2E scenarios + hardening (phase 5)", { skip: !runIntegration }
     await deactivateAllPromotions();
     await createBundle({
       name: `Race Pack ${stamp}`,
-      rule: { bundlePrice: 50 },
+      rule: { bundlePrice: 120 }, // Two units cost 100, so pricing permits the race.
       components: [{ variantId: variantA, quantity: 2 }],
     });
     // Exactly two units of A: two concurrent bundle carts race for them.
@@ -596,7 +596,7 @@ describe("bundle E2E scenarios + hardening (phase 5)", { skip: !runIntegration }
     const saleBody = {
       saleDate: new Date().toISOString(),
       customerId: null,
-      payments: [{ method: "cash", amount: 110, tendered: 110 }],
+      payments: [{ method: "cash", amount: 180, tendered: 180 }],
       discount: null,
       vatPercent: 0,
       items: [
@@ -611,7 +611,7 @@ describe("bundle E2E scenarios + hardening (phase 5)", { skip: !runIntegration }
     const statuses = [r1, r2].map((r) =>
       r.status === "fulfilled" ? r.value.status : 0,
     );
-    statuses.sort((a, b) => a - b); // 201 first (404 > 201 numerically)
+    statuses.sort((a, b) => a - b);
     assert.equal(statuses[0], 201, `exactly one checkout succeeds: ${JSON.stringify(statuses)}`);
     // The loser is rejected by the stock guard — validateStock throws 404
     // (NotFoundError) before FIFO consumption's 409 can fire.

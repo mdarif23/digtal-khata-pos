@@ -30,6 +30,15 @@ test("handles percentage and fixed unit discounts, taxes, and price floors", () 
   assert.equal(fixed.belowCost, true);
 });
 
+test("estimates cost recovery and contribution only with explicit selling costs", () => {
+  const quote = clearanceAmounts({ ...input, sellingCosts: { fixedTotal: 50, feePercent: 5 } }, 150, null, [], [layer], 0);
+  assert.equal(quote.netUnitBreakEven, 100);
+  assert.equal(quote.expectedRecovery, 120);
+  assert.equal(quote.contribution, 650);
+  assert.equal(quote.contributionNetUnitBreakEven, 106.32);
+  assert.equal(clearanceAmounts(input, 150, null, [], [layer], 0).contribution, null);
+});
+
 test("removes committed units from the earliest layers and preserves fractional costing", () => {
   const quote = clearanceAmounts({ ...input, quantity: 2.5 }, 150, null, [], [
     { id: 4, quantity: 2, costMicros: "100000000" },

@@ -35,6 +35,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { toast } from "@/components/ui/toast";
 import axios from "@/api/axios";
 import { extractApiError } from "../components/RuleDialog";
+import { PromotionProfitabilityDialog } from "../components/PromotionProfitabilityDialog";
 import {
   buildBundleRule,
   bundleComponentPayload,
@@ -59,6 +60,8 @@ import type { Promotion } from "../pricing.types";
 export function PromotionsPage() {
   const [params] = useSearchParams();
   const locations = useSessionStore((state) => state.locations);
+  const businessId = useSessionStore((state) => state.businessId);
+  const activeLocationId = useSessionStore((state) => state.activeLocationId);
   const draftVariantId = Number(params.get("clearanceVariant"));
   const draftLocationId = Number(params.get("locationId"));
   const draftDiscount = Number(params.get("discountPercent"));
@@ -501,10 +504,12 @@ export function PromotionsPage() {
         title="Promotions"
         description="Auto-applied at checkout — no code needed. Stacking order: group pricing → promotions → manual discounts → VAT. A promotion stacks with a customer-group discount or a coupon only when its stacking switches allow it."
         actions={
-          canManage ? (
+          (canManage || hasPermission("products.view_cost")) ? (
             <div className="flex flex-wrap gap-2">
-              {draftVariant && draftLocation && <Button variant="outline" onClick={openClearance}>Review clearance promotion</Button>}
-              <Button onClick={() => void openCreate()}>New promotion</Button>
+              {hasPermission("products.view_cost") && <PromotionProfitabilityDialog
+                key={`${businessId}-${activeLocationId}`} variants={variantOptions} />}
+              {canManage && draftVariant && draftLocation && <Button variant="outline" onClick={openClearance}>Review clearance promotion</Button>}
+              {canManage && <Button onClick={() => void openCreate()}>New promotion</Button>}
             </div>
           ) : undefined
         }

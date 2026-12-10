@@ -31,7 +31,7 @@ const matrixOrder: Classification[] = ["hidden_gem", "star", "underperformer", "
 const channels: Record<string, string> = { pos: "POS", offline: "Offline", custom_storefront: "Storefront", woocommerce: "WooCommerce" };
 const reasons: Record<PricingSuggestion["reason"], string> = {
   below_cost: "Catalog price below cost", below_target: "Below target margin",
-  supplier_increase: "Supplier landed cost increased", supplier_decrease: "Supplier landed cost decreased",
+  supplier_increase: "Accepted supplier cost increased", supplier_decrease: "Accepted supplier cost decreased",
 };
 const trends = { grossProfit: "Gross profit", margin: "Gross margin", discounts: "Booked discounts" } as const;
 
@@ -47,18 +47,22 @@ function Stat({ label, value }: { label: string; value: string | number }) {
 }
 
 function Breakdown({ title, entries }: { title: string; entries: PricingDashboard["channels"] }) {
+  const showCost = entries.some((entry) => entry.cogs != null);
   return (
     <Card>
       <CardContent>
         <h3 className="mb-2 font-semibold">{title}</h3>
         <table className="w-full text-sm">
           <thead><tr className="border-b text-muted-foreground">
-            <th className="py-2 text-left font-normal">Source</th><th className="py-2 text-right font-normal">Gross profit</th>
+            <th className="py-2 text-left font-normal">Source</th>
+            {showCost && <><th className="py-2 text-right font-normal">Net revenue</th><th className="py-2 text-right font-normal">COGS</th></>}
+            <th className="py-2 text-right font-normal">Gross profit</th>
             {entries.some((entry) => entry.contribution != null) && <th className="py-2 text-right font-normal">Recorded contribution</th>}
           </tr></thead>
           <tbody>
             {entries.map((entry) => <tr key={entry.name} className="border-b last:border-0">
               <td className="py-2">{channels[entry.name] ?? entry.name}</td>
+              {showCost && <><td className="text-right tabular-nums">{currency(entry.revenue)}</td><td className="text-right tabular-nums">{currency(entry.cogs ?? null)}</td></>}
               <td className="text-right tabular-nums">{currency(entry.grossProfit)}</td>
               {entry.contribution != null && <td className="text-right tabular-nums">{currency(entry.contribution)}</td>}
             </tr>)}
@@ -293,8 +297,19 @@ export function PricingIntelligencePage() {
                   </div>
                   <div><div className="text-muted-foreground">Estimated profit change per unit</div>{currency(row.impactPerUnit)}</div>
                 </div>
+                <p className="text-sm text-muted-foreground">On-hand margin {percent(row.onHandMargin)} · Replacement margin {percent(row.replacementMargin)}</p>
+                {row.forecastAssumptions && <div className="text-sm text-muted-foreground">
+                  <p>Forecast assumptions · {row.forecastAssumptions.horizonDays} days · {row.forecastAssumptions.units == null ? "Demand unavailable" : `${row.forecastAssumptions.units.toFixed(1)} units`}
+                    {" · "}{row.forecastAssumptions.confidence.replaceAll("_", " ")} confidence
+                    {row.forecastAssumptions.scheduledIncomingUnits == null ? "" : ` · ${row.forecastAssumptions.scheduledIncomingUnits} scheduled incoming`}
+                    {row.forecastAssumptions.stockout ? ` · Stockout ${row.forecastAssumptions.stockout.date}` : ""}
+                  </p>
+                  {row.forecastAssumptions.inventoryReview && <p>{row.forecastAssumptions.inventoryReview}</p>}
+                </div>}
+                {row.supplierChange && hasPermission("purchases.view") && <Link className="text-sm underline"
+                  to={`/procurement/suppliers/${row.supplierChange.supplierId}`}>Review supplier</Link>}
                 <p className="text-sm text-muted-foreground">{row.supplierChange
-                  ? `${row.supplierChange.supplierName} · Purchase ${currency(row.supplierChange.previousPurchaseCost)} → ${currency(row.supplierChange.purchaseCost)} · Landed ${currency(row.supplierChange.previousLandedCost)} → ${currency(row.supplierChange.landedCost)} (${percent(row.costChangePercent)}) · Prior margin ${percent(row.previousMargin)}`
+                  ? `${row.supplierChange.supplierName} · Purchase ${currency(row.supplierChange.previousPurchaseCost)} → ${currency(row.supplierChange.purchaseCost)} (${percent(row.purchaseCostChangePercent)}) · Landed ${currency(row.supplierChange.previousLandedCost)} → ${currency(row.supplierChange.landedCost)} (${percent(row.costChangePercent)}) · Prior margin ${percent(row.previousMargin)}`
                   : "Evidence uses current sellable lots. A comparable supplier receipt is unavailable."}
                 </p>
                 <Button variant="outline" size="sm" onClick={() => simulate(row)}>Simulate price</Button>

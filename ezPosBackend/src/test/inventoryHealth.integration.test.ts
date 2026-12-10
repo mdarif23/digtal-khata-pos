@@ -646,6 +646,17 @@ describe("Inventory Health integration", { skip: !enabled }, () => {
     assert.equal(result.body.data.costReleased, 5000);
     assert.equal(result.body.data.grossProfit, 0);
     assert.equal(result.body.data.taxMethod, "configured_rules");
+    assert.equal(result.body.data.netUnitBreakEven, 100);
+    assert.equal(result.body.data.expectedRecovery, 100);
+    assert.equal(result.body.data.contribution, null);
+    const liquidation = await postJson(server.baseUrl, owner, endpoint, {
+      ...payload, adjustment: { type: "price", value: 96 }, sellingCosts: { fixedTotal: 50, feePercent: 5 },
+    });
+    assert.equal(liquidation.status, 200, JSON.stringify(liquidation.body));
+    assert.equal(liquidation.body.data.grossProfit, -1000);
+    assert.equal(liquidation.body.data.contribution, -1250);
+    assert.equal(liquidation.body.data.contributionNetUnitBreakEven, 106.32);
+    assert.equal(liquidation.body.data.checkoutApprovalRequired, true);
     assert.equal((await postJson(server.baseUrl, owner, endpoint, { ...payload, quantity: 101 })).status, 400);
     assert.equal((await postJson(server.baseUrl, owner, endpoint, { ...payload, locationId: foreignLocation })).status, 403);
     assert.equal((await postJson(server.baseUrl, staff, endpoint, payload)).status, 403);

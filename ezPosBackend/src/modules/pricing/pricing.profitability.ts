@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import { allocatedRefundLinesSql, merchandiseRevenueSql, netRefundSql } from "../sales/sales.reportingAmounts.js";
 import { z } from "zod";
 import { db } from "../../db/schema/index.js";
 import { getBusinessTimezone } from "../../services/ledger.js";
@@ -61,14 +62,11 @@ export async function getPricingProfitability(businessId: number, locationId: nu
   }[query.sort];
   const result = await db.execute<Dashboard>(sql`
     WITH refund_window AS MATERIALIZED (
-      SELECT id, sale_id, status, created_at
+      SELECT id, sale_id, status, created_at, refund_total
       FROM sale_refunds
       WHERE business_id = ${businessId} AND created_at BETWEEN (${start}) AND (${end})
-        AND (location_id = ${locationId} OR location_id IS NULL)
     ), headers AS MATERIALIZED (
-      SELECT s.id, s.created_at, s.channel, s.discount, coalesce(s.final_total, 0) AS final_total,
-        greatest(0, coalesce(s.final_total, 0) - coalesce(s.vat, 0) - coalesce(s.delivery_fee, 0)
-          - coalesce((SELECT sum(sc.amount) FROM sale_charges sc WHERE sc.sale_id = s.id AND sc.business_id = s.business_id), 0)) AS net,
+      SELECT s.id, s.created_at, s.channel, s.discount, s.final_total, s.vat, ${merchandiseRevenueSql} AS net,
         s.created_at BETWEEN (${start}) AND (${end}) AS sold_in_window
       FROM sales s
       WHERE s.business_id = ${businessId} AND s.location_id = ${locationId}
@@ -107,6 +105,14 @@ export async function getPricingProfitability(businessId: number, locationId: nu
       SELECT *, coalesce(sum(basis) OVER (PARTITION BY id ORDER BY line_id) / nullif(sum(basis) OVER (PARTITION BY id), 0), 0) AS share,
         coalesce(basis / nullif(sum(basis) OVER (PARTITION BY id), 0), 0) AS unit_share
       FROM weights
+    ), refund_lines AS (
+      SELECT r.id AS refund_id, ri.id AS line_id, h.channel, r.created_at, si.variant_id, ri.quantity::numeric,
+        greatest(0, coalesce(ri.refund_total, 0)) AS weight,
+        ${netRefundSql(sql`r.refund_total`, sql`h.vat`, sql`h.final_total`)} AS refunded,
+        CASE WHEN r.status = 'restock' THEN ri.quantity::numeric * si.cost_at_sale ELSE 0 END AS restocked
+      FROM refund_window r JOIN headers h ON h.id = r.sale_id
+      JOIN sale_refund_items ri ON ri.refund_id = r.id AND ri.business_id = ${businessId}
+      JOIN sale_items si ON si.id = ri.sale_item_id AND si.sale_id = h.id AND si.business_id = ri.business_id
     ), events AS MATERIALIZED (
       SELECT channel, (created_at AT TIME ZONE ${timezone})::date AS day, variant_id, quantity,
         round(net * share, 2) - round(net * (share - unit_share), 2) AS revenue, cost AS cogs,
@@ -114,13 +120,9 @@ export async function getPricingProfitability(businessId: number, locationId: nu
         round(contribution_adjustment * share, 2) - round(contribution_adjustment * (share - unit_share), 2) AS contribution_adjustment
       FROM shares
       UNION ALL
-      SELECT h.channel, (r.created_at AT TIME ZONE ${timezone})::date, si.variant_id, -ri.quantity::numeric,
-        -coalesce(round(ri.refund_total * h.net / nullif(h.final_total, 0), 2), 0),
-        CASE WHEN r.status = 'restock' THEN -(ri.quantity::numeric * si.cost_at_sale) ELSE 0 END,
-        0, 0
-      FROM refund_window r JOIN headers h ON h.id = r.sale_id
-      JOIN sale_refund_items ri ON ri.refund_id = r.id AND ri.business_id = ${businessId}
-      JOIN sale_items si ON si.id = ri.sale_item_id AND si.sale_id = h.id AND si.business_id = ri.business_id
+      SELECT channel, (created_at AT TIME ZONE ${timezone})::date, variant_id, -quantity,
+        -net_refund, -restocked, 0, 0
+      FROM (${allocatedRefundLinesSql}) refunds
     ), variants AS MATERIALIZED (
       SELECT variant_id, sum(quantity) AS quantity, sum(revenue) AS revenue, sum(cogs) AS cogs,
         sum(revenue - cogs) AS gross_profit, round(sum(revenue - cogs)*100 / nullif(greatest(sum(revenue), 0), 0), 2) AS margin,
@@ -169,7 +171,7 @@ export async function getPricingProfitability(businessId: number, locationId: nu
           round(sum(revenue - cogs) * 100 / nullif(greatest(sum(revenue), 0), 0), 2) AS margin FROM events GROUP BY day
       ) d), '[]') AS series,
       coalesce((SELECT jsonb_agg(to_jsonb(ch) ORDER BY "grossProfit" DESC) FROM (
-        SELECT channel AS name, sum(revenue) AS revenue, sum(revenue - cogs) AS "grossProfit",
+        SELECT channel AS name, sum(revenue) AS revenue, sum(cogs) AS cogs, sum(revenue - cogs) AS "grossProfit",
           sum(revenue - cogs + contribution_adjustment) AS contribution FROM events GROUP BY channel
       ) ch), '[]') AS channels,
       ${keyBreakdown("category")} AS categories, ${keyBreakdown("brand")} AS brands,

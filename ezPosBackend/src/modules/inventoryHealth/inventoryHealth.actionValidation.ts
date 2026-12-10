@@ -43,6 +43,10 @@ export const clearanceInput = z.object({
     z.object({ type: z.literal("percentage"), value: z.number().min(0).max(100) }),
   ]),
   manualVatPercent: z.number().min(0).max(100).optional(),
+  sellingCosts: z.object({
+    fixedTotal: z.number().min(0).max(9_999_999_999.99),
+    feePercent: z.number().min(0).max(99.99).multipleOf(0.01),
+  }).strict().optional(),
 }).strict();
 
 export type ActionQuery = z.infer<typeof actionQuery>;

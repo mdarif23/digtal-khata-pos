@@ -549,7 +549,7 @@ describe("pricing apply (bulk/proposals/auto-update) integration", { skip: !runI
 
   async function manager() {
     const role = await api("POST", "/api/roles", {
-      name: `Pricing approver ${Date.now()}`, permissionKeys: ["pricing.history.view", "pricing.product.manage"],
+      name: `Pricing approver ${Date.now()}`, permissionKeys: ["pricing.history.view", "pricing.product.manage", "audit.view", "audit.export"],
     });
     assert.equal(role.status, 201, JSON.stringify(role.json));
     const email = uniqueEmail();
@@ -616,6 +616,45 @@ describe("pricing apply (bulk/proposals/auto-update) integration", { skip: !runI
     assert.equal(restored.status, 200, JSON.stringify(restored.json));
     assert.equal(await catalogPrice(variantA), previous + 2);
     assert.equal((await api("POST", `/api/pricing/history/${change.id}/restore`, { reason: "Replay" }, approver)).status, 409);
+  });
+
+  it("scopes location-tagged history and restoration to assigned locations", async () => {
+    const approver = await manager();
+    const branch = await api("POST", "/api/locations", { name: "Restricted price history" });
+    assert.equal(branch.status, 201, JSON.stringify(branch.json));
+    const branchId = branch.json.data.id;
+    const { db } = await import("../db/schema/index.js");
+    const { materializePrice } = await import("../modules/pricing/pricing.history.js");
+    const previous = await catalogPrice(variantA);
+    const historyId = await db.transaction((tx) => materializePrice(tx, {
+      businessId, actorUserId: null, locationId: branchId, variantId: variantA, oldPrice: previous,
+      newPrice: previous + 1, cost: 50, ruleId: null, source: "manual", auditAction: "pricing.price.manual",
+    }));
+    const path = `/api/pricing/history?variantId=${variantA}`;
+    const ownerHistory = await api("GET", path);
+    const branchHistory = await api("GET", path, undefined, approver);
+    assert.equal(ownerHistory.json.rows[0].id, historyId);
+    assert.equal(branchHistory.status, 200, JSON.stringify(branchHistory.json));
+    assert.equal(branchHistory.json.meta.total, ownerHistory.json.meta.total - 1);
+    assert.ok(branchHistory.json.rows.every((row: { id: number; costAtChange?: number }) =>
+      row.id !== historyId && row.costAtChange === undefined));
+    const auditPath = `/api/audit-log?action=pricing.price.manual&locationId=${branchId}`;
+    assert.equal((await api("GET", auditPath)).json.data.total, 1);
+    const restrictedAudit = await api("GET", auditPath, undefined, approver);
+    assert.equal(restrictedAudit.status, 200, JSON.stringify(restrictedAudit.json));
+    assert.equal(restrictedAudit.json.data.total, 0);
+    const exported = await fetch(`${baseUrl}/api/audit-log/export?${auditPath.split("?")[1]}`, {
+      headers: { "X-Business-Id": String(businessId), ...approver },
+    });
+    assert.equal(exported.status, 200);
+    assert.equal((await exported.text()).trim().split("\r\n").length, 1);
+    const restore = `/api/pricing/history/${historyId}/restore`;
+    assert.equal((await api("POST", restore, { reason: "Restore catalog price" }, approver)).status, 404);
+    assert.equal(await catalogPrice(variantA), previous + 1);
+    assert.equal((await api("POST", restore, { reason: "Restore catalog price" })).status, 200);
+    assert.equal(await catalogPrice(variantA), previous);
+    const refreshed = await api("GET", path);
+    assert.equal(refreshed.json.rows[0].locationId, branchId);
   });
 
   const futureLocal = (minutes: number) => new Intl.DateTimeFormat("sv-SE", {

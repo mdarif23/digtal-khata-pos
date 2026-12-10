@@ -1249,11 +1249,13 @@ function PriceOverrideDialog({
   const [open, setOpen] = useState(false);
   const [price, setPrice] = useState(current ? String(current.unitPrice) : "");
   const [reason, setReason] = useState(current?.reason ?? "");
+  const [clearance, setClearance] = useState(current?.clearance ?? false);
 
   useEffect(() => {
     setPrice(current ? String(current.unitPrice) : "");
     setReason(current?.reason ?? "");
-  }, [current?.unitPrice, current?.reason, open]);
+    setClearance(current?.clearance ?? false);
+  }, [current?.unitPrice, current?.reason, current?.clearance, open]);
 
   if (!hasPermission("pricing.price_override")) return null;
 
@@ -1271,6 +1273,7 @@ function PriceOverrideDialog({
     setOverride(variantId, lineUnit, {
       unitPrice: Math.round(value * 100) / 100,
       ...(reason.trim() ? { reason: reason.trim() } : {}),
+      ...(clearance ? { clearance: true } : {}),
     });
     setOpen(false);
   };
@@ -1331,6 +1334,10 @@ function PriceOverrideDialog({
             />
           </div>
         </div>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={clearance} onChange={(event) => setClearance(event.target.checked)} />
+          {t("pos:clearancePriceOverride", { defaultValue: "Inventory clearance price" })}
+        </label>
         <DialogFooter className="gap-2">
           {current && (
             <Button

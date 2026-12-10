@@ -25,7 +25,8 @@ export async function getRecommendations(req: Request, res: Response) {
   try {
     const target = z.coerce.number().min(0).max(99.99).optional().safeParse(req.query.targetMargin);
     if (!target.success) throw new BadRequestError("Target margin must be below 100%.");
-    const data = await getPricingRecommendations(getBusinessId(req), getLocationId(req), target.data);
+    const data = await getPricingRecommendations(getBusinessId(req), getLocationId(req), target.data,
+      { forecasts: callerHasPermission(req, "reports.inventory.view"), purchasing: callerHasPermission(req, "purchases.view") });
     return res.json({ success: true, data });
   } catch (error) {
     return sendSafeError(res, error, "Could not load pricing recommendations.");

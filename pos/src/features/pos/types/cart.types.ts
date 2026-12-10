@@ -51,7 +51,7 @@ export interface CartType extends ProductType {
    * the DB selling price for THIS line only. unitPrice is in the selected
    * sell unit; the server re-checks permission + minimum floors.
    */
-  priceOverride?: { unitPrice: number; reason?: string } | null;
+  priceOverride?: { unitPrice: number; reason?: string; clearance?: boolean } | null;
 }
 export type DiscountType = "percentage" | "fixed";
 
@@ -149,7 +149,7 @@ export interface CartStore {
   setLinePriceOverride: (
     variantId: number,
     uomConversionId: number | null | undefined,
-    override: { unitPrice: number; reason?: string } | null,
+    override: { unitPrice: number; reason?: string; clearance?: boolean } | null,
   ) => void;
   /**
    * P3 Phase 2 (F.1): attaches/clears a manual batch selection on a line

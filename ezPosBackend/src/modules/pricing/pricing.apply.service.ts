@@ -24,8 +24,8 @@ import {
   evaluateMinimumPrice,
   finalizeRecommendedPrice,
 } from "./pricing.engine.js";
-import { resolveVariantPricing } from "./pricing.resolution.js";
-import { resolveVariantCost } from "./pricing.costProvider.js";
+import { loadResolutionContext, resolveFromContext, resolveVariantPricing } from "./pricing.resolution.js";
+import { resolveVariantCost, resolveVariantCosts, type CostResolution } from "./pricing.costProvider.js";
 import { getPricingSettingsView } from "./pricing.service.js";
 import type { DbTransaction } from "../../config/db.js";
 import type { BulkUpdateInput } from "./pricing.validation.js";
@@ -67,17 +67,29 @@ export async function validateCatalogPrice(
   tx: DbTransaction, businessId: number, variantId: number, price: number, floor: number | null,
   cost: number | null, locationId: number | null, asOf = new Date(),
 ) {
+  const { settings, taxFactor } = await loadCatalogValidation(tx, businessId, [variantId], locationId, asOf);
+  return checkCatalogPrice(price, floor, cost, settings.minMarginPercent, taxFactor(variantId));
+}
+
+export async function loadCatalogValidation(
+  tx: DbTransaction, businessId: number, variantIds: number[], locationId: number | null, asOf = new Date(),
+) {
   const settings = await getPricingSettingsView(businessId, tx);
-  const taxes = await resolveTaxRulesForSale(tx, businessId, locationId, asOf, [variantId]);
-  const vat = (taxes.get(variantId) ?? []).reduce((sum, tax) => sum + (tax.isInclusive ? tax.rate : 0), 0);
-  const taxFactor = 1 + vat / 100;
+  const taxes = await resolveTaxRulesForSale(tx, businessId, locationId, asOf, variantIds);
+  return { settings, taxFactor: (variantId: number) => 1 +
+    (taxes.get(variantId) ?? []).reduce((sum, tax) => sum + (tax.isInclusive ? tax.rate : 0), 0) / 100 };
+}
+
+export function checkCatalogPrice(price: number, floor: number | null, cost: number | null,
+  minMarginPercent: number | null, taxFactor: number,
+) {
   const net = price / taxFactor;
   const margin = cost == null ? null : grossMarginAt(net, cost);
   const invalid = !Number.isFinite(price) || price < 0 || price > 9_999_999_999.99;
   const blockedReason = invalid ? "Price is outside the supported range."
     : floor != null && price < floor ? "Minimum selling price violated."
-      : cost == null && settings.minMarginPercent != null ? "Cost unavailable for margin validation."
-        : cost != null && (net + 1e-9 < cost || (margin != null && margin + 1e-9 < (settings.minMarginPercent ?? 0)))
+      : cost == null && minMarginPercent != null ? "Cost unavailable for margin validation."
+        : cost != null && (net + 1e-9 < cost || (margin != null && margin + 1e-9 < (minMarginPercent ?? 0)))
           ? "Minimum margin or cost floor violated." : null;
   return { blockedReason, margin, taxFactor };
 }
@@ -91,7 +103,6 @@ async function recommendForVariant(
   tx: DbTransaction,
   businessId: number,
   variantId: number,
-  options?: { locationId: number | null; operation: BulkUpdateInput["operation"] },
 ): Promise<Recommendation> {
   const [variant] = await tx
     .select({
@@ -124,19 +135,23 @@ async function recommendForVariant(
     categoryId: productRow.categoryId,
   });
 
-  const needsCost = options != null || resolved.config.method !== "fixed";
-  let cost: number | null = null;
-  let costMicros: bigint | null = null;
-  if (needsCost) {
-    const costResolution = await resolveVariantCost(tx, businessId, variantId, options?.locationId);
-    if (costResolution.status === "available") {
-      costMicros = costResolution.costMicros;
-      cost = costResolution.cost;
-    }
-  }
-
-  const operation = options?.operation;
+  const needsCost = resolved.config.method !== "fixed";
+  const cost = needsCost ? await resolveVariantCost(tx, businessId, variantId) : null;
   const settings = await getPricingSettingsView(businessId, tx);
+  return computeVariantRecommendation(variant, resolved, cost, settings);
+}
+
+function computeVariantRecommendation(
+  variant: { id: number; sellingPrice: number; minSellingPrice: number | null },
+  resolved: ReturnType<typeof resolveFromContext>,
+  costResolution: CostResolution | null,
+  settings: Awaited<ReturnType<typeof getPricingSettingsView>>,
+  operation?: BulkUpdateInput["operation"],
+  taxFactor = 1,
+): Recommendation {
+  const variantId = variant.id;
+  const cost = costResolution?.status === "available" ? costResolution.cost : null;
+  const costMicros = costResolution?.status === "available" ? costResolution.costMicros : null;
   const basePrice = Number(variant.sellingPrice);
   const config = operation?.method === "markup" || operation?.method === "margin"
     ? { method: operation.method, percentage: operation.value, fixedPrice: null } : resolved.config;
@@ -157,10 +172,10 @@ async function recommendForVariant(
     isFixedSource: !operation && resolved.config.method === "fixed",
   };
 
-  if (options) {
-    const checkPrice = (price: number) => validateCatalogPrice(tx, businessId, variantId, price,
-      variant.minSellingPrice, cost, options.locationId);
-    const initial = await checkPrice(basePrice);
+  if (operation) {
+    const checkPrice = (price: number) =>
+      checkCatalogPrice(price, variant.minSellingPrice, cost, settings.minMarginPercent, taxFactor);
+    const initial = checkPrice(basePrice);
     let price = finalized.status === "ok" ? finalized.price : null;
     if (operation?.method === "amount" || operation?.method === "percentage") {
       const baseMicros = moneyToMicros(basePrice);
@@ -172,7 +187,7 @@ async function recommendForVariant(
       const exactNet = engineResult.status === "ok" ? Number(engineResult.priceMicros) / 1_000_000 : null;
       price = exactNet == null ? null : finalizeFixed(exactNet * initial.taxFactor, settings, operation.method === "margin");
     }
-    const check = price == null ? null : await checkPrice(price);
+    const check = price == null ? null : checkPrice(price);
     return { ...base, recommended: price, currentMargin: initial.margin, proposedMargin: check?.margin ?? null,
       taxFactor: initial.taxFactor,
       blockedReason: price == null ? (cost == null ? "Cost unavailable." : "Calculated price is invalid.")
@@ -242,6 +257,8 @@ export async function bulkUpdatePrices(
   return db.transaction(async (tx) => {
     const found = await tx.select({
       id: productVariants.id, sku: productVariants.sku, productName: products.name,
+      productId: products.id, categoryId: products.categoryId, sellingPrice: productVariants.sellingPrice,
+      minSellingPrice: productVariants.minSellingPrice,
       revision: sql<string>`${productVariants.updatedAt}::text`,
     }).from(productVariants)
       .innerJoin(products, and(eq(products.id, productVariants.productId), eq(products.businessId, businessId)))
@@ -266,9 +283,14 @@ export async function bulkUpdatePrices(
       )).orderBy(asc(productVariants.id)).limit(501).for(input.dryRun ? "share" : "update", { of: productVariants });
 
     if (found.length > 500) throw new BadRequestError("More than 500 variants match. Narrow the filters and preview again.");
+    const ids = found.map(({ id }) => id);
+    const context = await loadResolutionContext(tx, businessId);
+    const costs = await resolveVariantCosts(tx, businessId, ids, locationId);
+    const validation = await loadCatalogValidation(tx, businessId, ids, locationId);
     const entries: { row: BulkRow; ruleId: number | null }[] = [];
     for (const variant of found) {
-      const rec = await recommendForVariant(tx, businessId, variant.id, { locationId, operation: input.operation });
+      const rec = computeVariantRecommendation(variant, resolveFromContext(context, variant),
+        costs.get(variant.id) ?? null, validation.settings, input.operation, validation.taxFactor(variant.id));
       const estimatedChange = rec.recommended == null || rec.blockedReason || !input.quantityPerVariant ? null
         : roundMoney((rec.recommended - rec.oldPrice) / (rec.taxFactor ?? 1) * input.quantityPerVariant);
       entries.push({ ruleId: rec.ruleId, row: {
@@ -348,7 +370,9 @@ export async function notifyPricingApproval(tx: DbTransaction, businessId: numbe
   }, false);
 }
 
-export async function restoreHistoricalPrice(businessId: number, actorUserId: number, historyId: number, reason: string) {
+export async function restoreHistoricalPrice(businessId: number, actorUserId: number, historyId: number, reason: string,
+  accessibleLocations?: number[],
+) {
   return db.transaction(async (tx) => {
     const [history] = await tx.select().from(productPriceHistory).where(and(
       eq(productPriceHistory.businessId, businessId), eq(productPriceHistory.id, historyId)));
@@ -359,10 +383,14 @@ export async function restoreHistoricalPrice(businessId: number, actorUserId: nu
     const [latest] = await tx.select({ id: productPriceHistory.id }).from(productPriceHistory).where(and(
       eq(productPriceHistory.businessId, businessId), eq(productPriceHistory.variantId, history.variantId)))
       .orderBy(desc(productPriceHistory.id)).limit(1);
-    const [scoped] = await tx.select({ id: auditLog.id }).from(auditLog).where(and(eq(auditLog.businessId, businessId),
+    const [change] = await tx.select({ locationId: auditLog.locationId,
+      scoped: sql<boolean>`coalesce(${auditLog.metadata}->>'scoped' = 'true', false)` }).from(auditLog).where(and(eq(auditLog.businessId, businessId),
       eq(auditLog.entityType, "product_variant"), eq(auditLog.entityId, history.variantId),
-      sql`${auditLog.metadata}->>'historyId' = ${String(historyId)} AND ${auditLog.metadata}->>'scoped' = 'true'`)).limit(1);
-    if (scoped || !variant || latest?.id !== history.id || variant.price !== history.newPrice ||
+      sql`${auditLog.metadata}->>'historyId' = ${String(historyId)}`)).orderBy(desc(auditLog.id)).limit(1);
+    if (change?.locationId != null && accessibleLocations && !accessibleLocations.includes(change.locationId)) {
+      throw new NotFoundError("Price history entry not found.");
+    }
+    if (change?.scoped || !variant || latest?.id !== history.id || variant.price !== history.newPrice ||
         history.oldPrice == null || history.oldPrice === variant.price) {
       throw new ConflictError("This price change cannot be restored because it was scoped or superseded.");
     }
@@ -372,7 +400,8 @@ export async function restoreHistoricalPrice(businessId: number, actorUserId: nu
     if (check.blockedReason) throw new BadRequestError(check.blockedReason);
     return { historyId: await materializePrice(tx, {
       businessId, actorUserId, variantId: history.variantId, oldPrice: variant.price, newPrice: history.oldPrice,
-      cost: cost.cost, ruleId: null, source: "manual", reason, auditAction: "pricing.price.restored",
+      cost: cost.cost, ruleId: null, source: "manual", reason, locationId: change?.locationId ?? null,
+      auditAction: "pricing.price.restored",
       auditMetadata: { reversesHistoryId: history.id },
     }) };
   });

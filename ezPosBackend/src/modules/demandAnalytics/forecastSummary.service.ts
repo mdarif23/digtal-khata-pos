@@ -34,6 +34,8 @@ export async function loadForecastSummary(
           stock.soldByWeight ? 0.001 : 1, suppliers?.get(variantId))
         : { projection: null };
       const plan = projection ? { availability: projection.availability, stockout: projection.stockout,
+        scheduledIncomingUnits: projection.inbound.reduce((total, supply) =>
+          total + (supply.timing === "scheduled" ? supply.quantity : 0), 0),
         coverageDays: projection.coverageDays, hasProjection: projection.projectedInventory.length > 0,
         recommendation: { quantity: projection.recommendation.quantity, orderBy: projection.recommendation.orderBy,
           status: projection.recommendation.status } } : null;

@@ -248,6 +248,7 @@ export async function listPriceHistory(req: Request, res: Response) {
     const { rows, meta } = await pricingRulesService.listPriceHistory(
       getBusinessId(req),
       parsed.data,
+      callerHasPermission(req, "*") ? undefined : await pricingLocations(req),
     );
     const data = includeCost(req) ? rows : rows.map(stripCostFields);
     return res.status(200).json({ success: true, rows: data, meta });
@@ -263,7 +264,8 @@ export async function postRestorePrice(req: Request, res: Response) {
     if (!Number.isInteger(id) || id <= 0 || id > 2_147_483_647 || !input.success || !input.data.reason) {
       return res.status(400).json({ success: false, message: "Provide a valid history entry and a reason." });
     }
-    const data = await restoreHistoricalPrice(getBusinessId(req), req.user!.id, id, input.data.reason);
+    const data = await restoreHistoricalPrice(getBusinessId(req), req.user!.id, id, input.data.reason,
+      callerHasPermission(req, "*") ? undefined : await pricingLocations(req));
     publishRealtime(getBusinessId(req), null, { kind: "product.changed", locationId: null });
     return res.json({ success: true, data });
   } catch (error) {

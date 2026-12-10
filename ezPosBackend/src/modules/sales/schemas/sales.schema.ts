@@ -73,6 +73,7 @@ const cartItemPayloadSchema = z
       .object({
         unitPrice: z.number().min(0),
         reason: z.string().trim().max(300).optional(),
+        clearance: z.boolean().optional(),
       })
       .nullish(),
   })

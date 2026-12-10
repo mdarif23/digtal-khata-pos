@@ -16,9 +16,9 @@ import { getBusinessTimezone } from "../../services/ledger.js";
 import { notifyInTx } from "../../services/notifications.js";
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "../../utils/handleError.js";
 import { computeSubscriptionState } from "../../utils/subscription.js";
-import { validateCatalogPrice } from "./pricing.apply.service.js";
+import { checkCatalogPrice, loadCatalogValidation, validateCatalogPrice } from "./pricing.apply.service.js";
 import { materializePrice } from "./pricing.history.js";
-import { resolveVariantCost } from "./pricing.costProvider.js";
+import { resolveVariantCost, resolveVariantCosts } from "./pricing.costProvider.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
 
 const id = z.number().int().positive().max(2_147_483_647);
@@ -112,17 +112,19 @@ async function readScope(tx: DbTransaction, scope: Pick<Schedule, "businessId" |
 }
 
 async function validateTargets(tx: DbTransaction, schedule: Pick<Schedule, "businessId" | "locationId" | "startsAt" | "targets">, lock: boolean) {
-  const variants = await readVariants(tx, schedule.businessId, schedule.targets.map((t) => t.variantId), lock);
+  const ids = schedule.targets.map((target) => target.variantId);
+  const variants = new Map((await readVariants(tx, schedule.businessId, ids, lock)).map((row) => [row.id, row]));
+  const availableCosts = await resolveVariantCosts(tx, schedule.businessId, ids, schedule.locationId);
+  const { settings, taxFactor } = await loadCatalogValidation(tx, schedule.businessId, ids, schedule.locationId, schedule.startsAt);
   const costs = new Map<number, number>();
   for (const target of schedule.targets) {
-    const variant = variants.find((row) => row.id === target.variantId);
+    const variant = variants.get(target.variantId);
     if (!variant || variant.price !== target.oldPrice) {
       throw new ConflictError(`Variant ${target.variantId} changed after this schedule was requested.`);
     }
-    const cost = await resolveVariantCost(tx, schedule.businessId, target.variantId, schedule.locationId);
-    if (cost.status !== "available") throw new BadRequestError(`Variant ${target.variantId} has no available cost.`);
-    const check = await validateCatalogPrice(tx, schedule.businessId, target.variantId, target.newPrice,
-      variant.floor, cost.cost, schedule.locationId, schedule.startsAt);
+    const cost = availableCosts.get(target.variantId);
+    if (!cost) throw new BadRequestError(`Variant ${target.variantId} has no available cost.`);
+    const check = checkCatalogPrice(target.newPrice, variant.floor, cost.cost, settings.minMarginPercent, taxFactor(target.variantId));
     if (check.blockedReason) throw new BadRequestError(`Variant ${target.variantId}. ${check.blockedReason}`);
     costs.set(target.variantId, cost.cost);
   }

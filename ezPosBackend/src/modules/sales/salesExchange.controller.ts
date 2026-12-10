@@ -120,6 +120,7 @@ const quoteSchema = z.object({
           .object({
             unitPrice: z.number().min(0),
             reason: z.string().trim().max(300).optional(),
+            clearance: z.boolean().optional(),
           })
           .nullish(),
       }),
@@ -148,6 +149,26 @@ const quoteSchema = z.object({
     .max(20)
     .optional(),
 });
+
+export async function previewPromotionProfitability(req: Request, res: Response) {
+  try {
+    const parsed = quoteSchema.omit({ charges: true, deliveryZoneId: true }).extend({
+      items: z.array(quoteSchema.shape.items.element.omit({ priceOverride: true }).extend({
+        quantity: quoteSchema.shape.items.element.shape.quantity.max(10_000),
+      })).min(1).max(100),
+      sellingCosts: z.object({
+        fixedTotal: z.number().min(0).max(9_999_999_999.99),
+        feePercent: z.number().min(0).max(99.99).multipleOf(0.01),
+      }).optional(),
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ success: false, message: "Invalid promotion cart." });
+    const { sellingCosts, ...cart } = parsed.data;
+    const data = await salesService.quoteSaleTotals(getBusinessId(req), getLocationId(req), cart, true, { sellingCosts });
+    return res.json({ success: true, data });
+  } catch (err) {
+    return sendSafeError(res, err, "Unable to preview promotion profitability.");
+  }
+}
 
 export async function quote(req: Request, res: Response) {
   try {

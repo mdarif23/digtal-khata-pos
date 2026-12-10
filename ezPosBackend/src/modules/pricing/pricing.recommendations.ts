@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import { loadForecastSummary } from "../demandAnalytics/forecastSummary.service.js";
 import { db } from "../../db/schema/index.js";
 import { resolveTaxRulesForSale } from "../sales/sales.service.js";
 import { getPricingSettingsView } from "./pricing.service.js";
@@ -16,16 +17,20 @@ interface CatalogCost extends Record<string, unknown> {
   onHandCost: number | null;
 }
 
-export async function getPricingRecommendations(businessId: number, locationId: number, target?: number) {
-  return db.transaction(async (tx) => {
-    const changes = await readSupplierCostChanges(tx, { businessId, locationId });
+export async function getPricingRecommendations(businessId: number, locationId: number, target?: number,
+  access: { forecasts: boolean; purchasing: boolean } = { forecasts: false, purchasing: false },
+) {
+  const result = await db.transaction(async (tx) => {
+    const changes = await readSupplierCostChanges(tx, { businessId, locationId, includeFirstReceipt: true });
     const latest = new Map<number, SupplierCostChange>();
-    for (const change of changes) if (!latest.has(change.variantId)) latest.set(change.variantId, change);
+    for (const change of changes) if (!latest.has(change.variantId) && Number.isFinite(change.landedCost) && change.landedCost >= 0) latest.set(change.variantId, change);
 
     const catalog = await tx.execute<CatalogCost>(sql`
       WITH inventory AS (
-        SELECT variant_id, (sum(quantity_remaining::numeric * landed_cost_per_unit)
-          / nullif(sum(quantity_remaining::numeric), 0))::float8 AS cost
+        SELECT variant_id, CASE WHEN bool_and(landed_cost_per_unit IS NOT NULL
+          AND landed_cost_per_unit >= 0 AND landed_cost_per_unit < 'Infinity'::numeric)
+          THEN (sum(quantity_remaining::numeric * landed_cost_per_unit)
+          / nullif(sum(quantity_remaining::numeric), 0))::float8 END AS cost
         FROM inventory_batches
         WHERE business_id = ${businessId} AND location_id = ${locationId}
           AND quantity_remaining > 0 AND quantity_remaining < 'Infinity'::float8
@@ -46,7 +51,9 @@ export async function getPricingRecommendations(businessId: number, locationId: 
       const change = latest.get(variant.variantId);
       const cost = change?.landedCost ?? variant.onHandCost;
       if (cost == null || !Number.isFinite(cost) || cost < 0) return [];
-      const delta = change && costChange(change.previousLandedCost, change.landedCost);
+      const delta = change?.previousLandedCost == null ? null : costChange(change.previousLandedCost, change.landedCost);
+      const purchaseDelta = change?.previousPurchaseCost == null ? null : costChange(change.previousPurchaseCost, change.purchaseCost);
+      const costDirection = delta?.amount || purchaseDelta?.amount || 0;
       const inclusiveVat = (taxes.get(variant.variantId) ?? []).reduce((sum, tax) => sum + (tax.isInclusive ? tax.rate : 0), 0);
       const taxFactor = 1 + inclusiveVat / 100;
       const netPrice = variant.price / taxFactor;
@@ -55,8 +62,8 @@ export async function getPricingRecommendations(businessId: number, locationId: 
       const belowTarget = margin != null && margin < targetMargin;
       const reason: "below_cost" | "below_target" | "supplier_increase" | "supplier_decrease" | null =
         belowCost ? "below_cost" : belowTarget ? "below_target"
-          : (delta?.amount ?? 0) > 0 ? "supplier_increase"
-            : (delta?.amount ?? 0) < 0 ? "supplier_decrease" : null;
+          : costDirection > 0 ? "supplier_increase"
+            : costDirection < 0 ? "supplier_decrease" : null;
       if (!reason) return [];
       const targetPrice = suggestMarginPrice(cost, targetMargin, inclusiveVat, settings.roundingIncrement);
       const minimum = variant.minimum == null ? 0 : microsToMoney(applyFinalRounding(
@@ -68,13 +75,17 @@ export async function getPricingRecommendations(businessId: number, locationId: 
       return [{
         variantId: variant.variantId, name: variant.name, sku: variant.sku, currentPrice: variant.price,
         locationId, cost, costBasis: change ? "supplier_landed" : "sellable_on_hand", inclusiveVat,
-        previousMargin: change ? grossMarginAt(netPrice, change.previousLandedCost) : null,
+        previousMargin: change?.previousLandedCost == null ? null : grossMarginAt(netPrice, change.previousLandedCost),
+        onHandMargin: variant.onHandCost == null ? null : grossMarginAt(netPrice, variant.onHandCost),
+        replacementMargin: change ? grossMarginAt(netPrice, change.landedCost) : null,
         margin, suggestedPrice, expectedMargin: suggestedPrice == null ? null : grossMarginAt(suggestedPrice / taxFactor, cost),
         priceChangePercent: suggestedPrice != null && variant.price > 0
           ? (suggestedPrice - variant.price) / variant.price * 100 : null,
         impactPerUnit: suggestedPrice == null ? null : roundMoney((suggestedPrice - variant.price) / taxFactor),
-        reason, status: "review" as const, supplierChange: change ?? null,
+        reason, status: "review" as const, supplierChange: access.purchasing ? change ?? null : null,
         costChangePercent: delta?.percent ?? null,
+        purchaseCostChangePercent: purchaseDelta?.percent ?? null,
+        supplierCostIncreased: costDirection > 0,
       }];
     });
     const priority = { below_cost: 0, below_target: 1, supplier_increase: 2, supplier_decrease: 3 } as const;
@@ -84,9 +95,25 @@ export async function getPricingRecommendations(businessId: number, locationId: 
       targetMargin,
       total: rows.length,
       belowCost: rows.filter((row) => row.reason === "below_cost").length,
-      supplierIncreases: rows.filter((row) => (row.costChangePercent ?? 0) > 0).length,
+      supplierIncreases: rows.filter((row) => row.supplierCostIncreased).length,
       missingCost: catalog.rows.length - available.length,
       rows: rows.slice(0, 30),
     };
-  });
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
+  const forecasts = access.forecasts && result.rows.length
+    ? await loadForecastSummary(businessId, locationId, result.rows.map(({ variantId }) => variantId),
+      90, 30, access.purchasing)
+    : [];
+  const byVariant = new Map(forecasts.map((entry) => [entry.variantId, entry]));
+  return { ...result, rows: result.rows.map((row) => {
+    const forecast = byVariant.get(row.variantId);
+    return { ...row, forecastAssumptions: forecast ? {
+      horizonDays: forecast.forecast.horizon,
+      units: forecast.forecast.selected?.horizonUnits ?? null,
+      confidence: forecast.forecast.confidence.level,
+      stockout: forecast.plan?.stockout ?? null,
+      scheduledIncomingUnits: forecast.plan?.scheduledIncomingUnits ?? null,
+      inventoryReview: forecast.plan?.stockout ? "Review incoming supply before running a discount." : null,
+    } : null };
+  }) };
 }

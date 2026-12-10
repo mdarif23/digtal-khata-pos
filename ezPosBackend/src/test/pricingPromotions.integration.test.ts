@@ -680,6 +680,38 @@ describe("pricing promotions integration", { skip: !runIntegration }, () => {
     await setActive(id, false);
   });
 
+  it("previews stacked quantity discounts and a free reward using every component cost", async () => {
+    const reward = await makePromotion({
+      name: "Free sample", promoKind: "buy_x_get_y", discountType: "percentage", discountValue: 100,
+      rule: { buyVariantId: variantPlain, buyQty: 2, getVariantId: variantCat, getQty: 1 },
+    });
+    const tier = await makePromotion({
+      name: "Quantity discount", promoKind: "quantity_tier", variantId: variantPlain,
+      discountType: "percentage", discountValue: 10, rule: { tiers: [{ minQty: 2, discountPercent: 10 }] },
+    });
+    try {
+      const cart = { items: [{ variantId: variantPlain, quantity: 2 }, { variantId: variantCat, quantity: 1 }] };
+      const endpoint = "/api/promotions/profitability-preview";
+      const projected = await api("POST", endpoint, { ...cart, sellingCosts: { fixedTotal: 12, feePercent: 5 } });
+      assert.equal(projected.status, 200, JSON.stringify(projected.json));
+      assert.deepEqual(projected.json.data.profitability, {
+        netRevenue: 360, estimatedCost: 150, grossProfit: 210, grossMargin: 58.33, contribution: 180,
+      });
+      const checkoutQuote = await quote(cart);
+      assert.equal(checkoutQuote.json.data.finalTotal, projected.json.data.finalTotal);
+      assert.equal(checkoutQuote.json.data.profitability, undefined);
+      const unknown = await api("POST", endpoint, { items: [{ variantId: variantPlain, quantity: 500 }] });
+      assert.equal(unknown.status, 200, JSON.stringify(unknown.json));
+      assert.equal(unknown.json.data.profitability.estimatedCost, null);
+      assert.equal(unknown.json.data.profitability.grossProfit, null);
+      const inaccessible = await api("POST", endpoint, cart, { "X-Location-Id": "2147483647" });
+      assert.equal(inaccessible.status, 400);
+    } finally {
+      await setActive(reward, false);
+      await setActive(tier, false);
+    }
+  });
+
   it("keeps promotions isolated per tenant", async () => {
     const email = uniqueEmail();
     const reg = await fetch(`${baseUrl}/api/auth/register`, {
@@ -763,5 +795,8 @@ describe("pricing promotions integration", { skip: !runIntegration }, () => {
       body: JSON.stringify({ name: "Nope", discountType: "fixed", discountValue: 1 }),
     });
     assert.equal(write.status, 403);
+    const preview = await api("POST", "/api/promotions/profitability-preview",
+      { items: [{ variantId: variantCat, quantity: 1 }] }, { Authorization: `Bearer ${viewerToken}` });
+    assert.equal(preview.status, 403);
   });
 });

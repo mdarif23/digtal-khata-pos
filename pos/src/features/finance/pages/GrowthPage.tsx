@@ -150,6 +150,27 @@ export function GrowthPage() {
         />
       </div>
 
+      {current?.recordedSales && <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Recorded sales profitability</CardTitle>
+          <p className="text-sm text-muted-foreground">Sale and refund records across the business for the current period. The growth metrics above use posted ledger entries.</p>
+        </CardHeader>
+        <CardContent>
+          <dl className="grid grid-cols-2 gap-4 md:grid-cols-3">
+            {([
+              ["Net merchandise revenue", current.recordedSales.netMerchandiseRevenue],
+              ["Booked cost of goods sold", current.recordedSales.cogs],
+              ["Merchandise gross profit", current.recordedSales.grossProfit],
+              ["Shipping income", current.recordedSales.shippingIncome],
+              ["Recorded contribution", current.recordedSales.contribution],
+              ["Ledger less recorded merchandise revenue", current.recordedSales.ledgerMerchandiseRevenueDifference],
+              ["Ledger less recorded COGS", current.recordedSales.ledgerCogsDifference],
+            ] as const).map(([label, value]) => <div key={label}>
+              <dt className="text-sm text-muted-foreground">{label}</dt><dd className="font-semibold">{formatCurrency(value)}</dd>
+            </div>)}
+          </dl>
+        </CardContent>
+      </Card>}
       <div className="grid gap-4 lg:grid-cols-3">
         <Card>
           <CardHeader className="pb-2">

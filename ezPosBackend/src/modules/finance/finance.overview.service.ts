@@ -10,6 +10,7 @@ import { inventoryBatches } from "../../db/schema/inventoryBatches.js";
 import { businessLocalDate, poishaToMoneyString, toMoneyString } from "../../utils/money.js";
 import { getAccountBalances } from "../../services/ledger.js";
 import { calculateProfit } from "./finance.profit.service.js";
+import { getRecordedBusinessSales } from "../reports/onlineProfitability.service.js";
 
 /**
  * Financial Overview, Cash Flow & Growth Analytics (Finance & Growth
@@ -445,6 +446,15 @@ interface PeriodMetrics {
   employeeCostRatioPercent: number | null;
   salesCount: number;
   averageOrderValue: string;
+  recordedSales: {
+    netMerchandiseRevenue: number;
+    cogs: number;
+    grossProfit: number;
+    shippingIncome: number;
+    contribution: number;
+    ledgerMerchandiseRevenueDifference: number;
+    ledgerCogsDifference: number;
+  };
   newCustomers: number;
   /** COGS ÷ current batch inventory value (point-in-time approximation). */
   inventoryTurnover: number | null;
@@ -459,7 +469,10 @@ async function computePeriodMetrics(
   range: DateRange,
   today: string,
 ): Promise<PeriodMetrics> {
-  const profit = await calculateProfit(businessId, range.from, range.to);
+  const [profit, recorded] = await Promise.all([
+    calculateProfit(businessId, range.from, range.to),
+    getRecordedBusinessSales(businessId, range),
+  ]);
   const netRevenuePoisha = poisha(profit.netRevenue);
   const grossProfitPoisha = poisha(profit.grossProfit);
   const netProfitPoisha = poisha(profit.netProfit);
@@ -543,6 +556,17 @@ async function computePeriodMetrics(
       salesCount === 0
         ? "0.00"
         : poishaToMoneyString(Math.round(netRevenuePoisha / salesCount)),
+    recordedSales: {
+      ledgerMerchandiseRevenueDifference: round2(-profit.breakdown
+        .filter(({ code }) => code === "4010" || code === "4020")
+        .reduce((sum, { balance }) => sum + poisha(balance), 0) / 100 - recorded.netProductSales),
+      netMerchandiseRevenue: recorded.netProductSales,
+      cogs: recorded.cogs,
+      grossProfit: recorded.grossProfit,
+      shippingIncome: recorded.shippingIncome,
+      contribution: recorded.netContributionProfit,
+      ledgerCogsDifference: round2(Number(profit.cogs) - recorded.cogs),
+    },
     newCustomers: Number(newCustomersRow?.value ?? 0),
     inventoryTurnover:
       inventoryValue <= 0 ? null : round2(netRevenuePoisha > 0 ? poisha(profit.cogs) / inventoryValue : 0),

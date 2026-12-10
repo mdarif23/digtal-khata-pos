@@ -82,6 +82,7 @@ export interface ClearanceRequest {
   quantity: number;
   adjustment: { type: "price" | "fixed" | "percentage"; value: number };
   manualVatPercent?: number;
+  sellingCosts?: { fixedTotal: number; feePercent: number };
 }
 
 export interface ClearanceQuote {
@@ -97,6 +98,19 @@ export interface ClearanceQuote {
   marginPercent: number | null;
   belowCost: boolean | null;
   belowMinimum: boolean;
+  netUnitBreakEven: number | null;
+  expectedRecovery: number | null;
+  contribution: number | null;
+  contributionNetUnitBreakEven: number | null;
+  available: number;
+  stockAgeDays: number | null;
+  oldestDatedLotDays: number | null;
+  daysUntilExpiry: number | null;
+  daysSinceLastSale: number | null;
+  dailySalesVelocity: number | null;
+  nextExpiry: string | null;
+  movement: { reason: string };
+  checkoutApprovalRequired: boolean;
   serialEstimate: boolean;
   taxMethod: "configured_rules" | "manual_vat";
 }

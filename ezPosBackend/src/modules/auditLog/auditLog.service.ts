@@ -18,6 +18,7 @@ export interface AuditLogFilters {
   entityId?: number | undefined;
   actorUserId?: number | undefined;
   locationId?: number | undefined;
+  pricingLocationIds?: number[];
   from?: string | undefined;
   to?: string | undefined;
   limit?: number | undefined;
@@ -46,6 +47,12 @@ const MAX_EXPORT_ROWS = 10_000;
 
 function buildWhere(businessId: number, filters: AuditLogFilters): SQL {
   const conditions: SQL[] = [eq(auditLog.businessId, businessId)];
+  if (filters.pricingLocationIds) {
+    conditions.push(sql`(${auditLog.action} NOT LIKE 'pricing.%' OR ${auditLog.locationId} IS NULL
+      ${filters.pricingLocationIds.length
+        ? sql`OR ${auditLog.locationId} IN (${sql.join(filters.pricingLocationIds.map((id) => sql`${id}`), sql`, `)})`
+        : sql``})`);
+  }
   if (filters.action) {
     conditions.push(eq(auditLog.action, filters.action));
   }

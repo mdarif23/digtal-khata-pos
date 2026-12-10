@@ -1258,6 +1258,7 @@ type ProtectionItem = {
   discount: DiscountInput;
   trackingType: string | null;
   listUnitPrice?: number | null | undefined;
+  overrideSnapshot?: BaseSaleItem["overrideSnapshot"];
   priceListSource?: BaseSaleItem["priceListSource"];
   batchId?: number | null | undefined;
   serialNumbers?: string[] | undefined;
@@ -1353,6 +1354,7 @@ function assessSaleMargin(
         price: item.unitPrice,
         listUnitPrice: item.listUnitPrice ?? item.unitPrice,
         priceListSource: item.priceListSource ?? null,
+        ...(item.overrideSnapshot?.clearance ? { clearance: true } : {}),
         discount: item.discount ?? null,
         batchId: item.batchId ?? null,
         unitId: item.uomSnapshot?.conversionId ?? null,
@@ -1360,7 +1362,8 @@ function assessSaleMargin(
       })),
     }))
     .digest("hex");
-  return { violations, lines, reviewKey, locationId: scope.locationId };
+  const clearanceRequiresApproval = violations.some(({ index }) => items[index]?.overrideSnapshot?.clearance);
+  return { violations, lines, reviewKey, locationId: scope.locationId, clearanceRequiresApproval };
 }
 
 async function authorizeMarginException(
@@ -1371,6 +1374,9 @@ async function authorizeMarginException(
   options: CreateSaleOptions,
   assessment: ReturnType<typeof assessSaleMargin>,
 ) {
+  if (options.channel === "offline" && data.items.some((item) => item.priceOverride?.clearance)) {
+    throw new BadRequestError("Clearance pricing requires online checkout.");
+  }
   if (!assessment.reviewKey || options.channel === "offline") return null;
   const singleViolation = assessment.violations.length === 1 ? assessment.violations[0] : undefined;
   const matchingLines = singleViolation ? data.items.filter((item) => item.variantId === singleViolation.variantId) : [];
@@ -1388,7 +1394,7 @@ async function authorizeMarginException(
     });
     return { reason, userId: approval.approverUserId };
   }
-  if (await isApprovalRequired(businessId, "pricing.below_minimum", tx)) {
+  if (assessment.clearanceRequiresApproval || await isApprovalRequired(businessId, "pricing.below_minimum", tx)) {
     throw new ForbiddenError("A manager approval is required for below-minimum pricing.", "PRICING_APPROVAL_REQUIRED");
   }
   return { reason, userId: cashierUserId };
@@ -4756,7 +4762,7 @@ export interface SaleQuotePayload {
     uomConversionId?: number | null | undefined;
     batchId?: number | null | undefined;
     serialNumbers?: string[] | undefined;
-    priceOverride?: { unitPrice: number; reason?: string | undefined } | null | undefined;
+    priceOverride?: { unitPrice: number; reason?: string | undefined; clearance?: boolean | undefined } | null | undefined;
   }[];
   cartDiscount?: DiscountInput | null | undefined;
   vatPercent?: number | null | undefined;
@@ -4772,6 +4778,7 @@ export async function quoteSaleTotals(
   locationId: number,
   payload: SaleQuotePayload,
   canViewCost = false,
+  profitPreview?: { sellingCosts: { fixedTotal: number; feePercent: number } | undefined },
 ) {
   if (payload.items.length === 0) {
     throw new BadRequestError("A quote requires at least one item.");
@@ -4978,6 +4985,16 @@ export async function quoteSaleTotals(
         )
       : null;
     const perLine = "perLine" in totals ? totals.perLine : [];
+    const profitability = canViewCost && profitPreview ? (() => {
+      const netRevenue = roundMoney(revenue.reduce((sum, amount) => sum + amount, 0));
+      const estimatedCost = costsKnown ? roundMoney(costs.reduce<number>((sum, cost) => sum + (cost ?? 0), 0)) : null;
+      const grossProfit = estimatedCost == null ? null : roundMoney(netRevenue - estimatedCost);
+      const grossMargin = grossProfit == null || netRevenue <= 0 ? null : roundMoney(grossProfit / netRevenue * 100);
+      const fees = profitPreview.sellingCosts;
+      const contribution = grossProfit == null || !fees ? null
+        : roundMoney(grossProfit - fees.fixedTotal - netRevenue * fees.feePercent / 100);
+      return { netRevenue, estimatedCost, grossProfit, grossMargin, contribution };
+    })() : undefined;
     return {
       itemsBase: totals.itemsBase,
       itemDiscount: totals.itemDiscount,
@@ -5002,10 +5019,12 @@ export async function quoteSaleTotals(
       } : {}),
       ...groupBlock,
       ...promotionsBlock,
+      ...(profitability ? { profitability } : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
       marginProtection: {
         stockCostVerified: costsKnown,
-        approvalRequired: warnings.length > 0 && await isApprovalRequired(businessId, "pricing.below_minimum", tx),
+        approvalRequired: assessment.clearanceRequiresApproval ||
+          (warnings.length > 0 && await isApprovalRequired(businessId, "pricing.below_minimum", tx)),
         reviewKey: assessment.reviewKey,
         maxAdditionalCartDiscount,
       },

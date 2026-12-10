@@ -311,6 +311,34 @@ describe("pos price override + minimum floors integration", { skip: !runIntegrat
     );
   });
 
+  it("routes a below-cost clearance through manager approval even for a privileged cashier", async () => {
+    const priceOverride = { unitPrice: 1, reason: "Inventory clearance", clearance: true };
+    const line = { variantId: variantPriced, quantity: 1, unitPrice: 100, discount: null, priceOverride };
+    const quoted = await quoteWith(overriderToken, [line]);
+    assert.equal(quoted.status, 200, JSON.stringify(quoted.json));
+    assert.equal(quoted.json.data.marginProtection.approvalRequired, true);
+    const regular = await quoteWith(overriderToken, [{ ...line, priceOverride: { ...priceOverride, clearance: false } }]);
+    assert.notEqual(quoted.json.data.marginProtection.reviewKey, regular.json.data.marginProtection.reviewKey);
+    const denied = await saleWith(overriderToken, [line], {
+      payments: [{ method: "cash", amount: 1, tendered: 1 }],
+      belowMinimumReason: "Inventory clearance",
+    });
+    assert.equal(denied.status, 403, JSON.stringify(denied.json));
+    assert.equal((await api("POST", "/api/manager-approval/pin", { pin: "483926" })).status, 200);
+    const minted = await api("POST", "/api/manager-approval/verify", {
+      pin: "483926", opType: "pricing.below_minimum",
+      payload: { reviewKey: quoted.json.data.marginProtection.reviewKey, reason: priceOverride.reason },
+    });
+    assert.equal(minted.status, 200, JSON.stringify(minted.json));
+    const approvedSale = {
+      payments: [{ method: "cash", amount: 1, tendered: 1 }],
+      reviewedTotal: 1, belowMinimumReason: priceOverride.reason, pricingApprovalToken: minted.json.data.approvalToken,
+    };
+    const accepted = await saleWith(overriderToken, [line], approvedSale);
+    assert.equal(accepted.status, 201, JSON.stringify(accepted.json));
+    assert.equal((await saleWith(overriderToken, [line], approvedSale)).status, 409);
+  });
+
   it("blocks overrides without pricing.price_override and permits with it", async () => {
     const denied = await saleWith(plainToken, [
       { variantId: variantPriced, quantity: 1, unitPrice: 100, discount: null, priceOverride: { unitPrice: 80 } },
@@ -690,13 +718,16 @@ describe("pos price override + minimum floors integration", { skip: !runIntegrat
     const report = await api("GET", path, undefined, headers);
     assert.equal(report.status, 200, JSON.stringify(report.json));
     const { totals, rows, matrix, channels, series, totalRows } = report.json.data;
+    // Merchandise is 205 - 18 VAT - 5 delivery - 2 service. The posted-return
+    // policy reverses 1.80 VAT from the 20.50 refund, leaving 18.70 net.
     assert.deepEqual([totals.quantity, totals.revenue, totals.cogs, totals.grossProfit, totals.margin, totals.discounts, totals.contribution],
-      [2, 162, 70, 92, 56.79, 20, 97]);
+      [2, 161.3, 70, 91.3, 56.6, 20, 96.3]);
     assert.equal(totalRows, 2);
     assert.ok(matrix.some((bucket: { classification: string }) => bucket.classification === "star"));
-    assert.equal(rows.reduce((sum: number, row: { revenue: number }) => sum + row.revenue, 0), 162);
-    assert.equal(channels[0].contribution, 97);
-    assert.equal(series[0].grossProfit, 92);
+    assert.equal(Math.round(rows.reduce((sum: number, row: { revenue: number }) => sum + row.revenue, 0) * 100), 16130);
+    assert.equal(channels[0].cogs, 70);
+    assert.equal(channels[0].contribution, 96.3);
+    assert.equal(series[0].grossProfit, 91.3);
     const page = await api("GET", path + "&page=2&limit=1", undefined, headers);
     assert.equal(page.json.data.rows.length, 1);
     assert.equal(page.json.data.rows[0].variantId, rows[1].variantId);
@@ -747,6 +778,9 @@ describe("pos price override + minimum floors integration", { skip: !runIntegrat
     assert.equal(suggestion.supplierChange.supplierName, "Supplier evidence");
     assert.ok(suggestion.suggestedPrice >= 178.58 && suggestion.expectedMargin >= 30);
     assert.equal(suggestion.supplierChange.previousPurchaseId, initial.purchaseId);
+    assert.equal(suggestion.forecastAssumptions.horizonDays, 30);
+    assert.equal(suggestion.forecastAssumptions.units, null); // A receipt alone gives no demand estimate.
+    assert.ok(suggestion.onHandMargin > suggestion.replacementMargin);
     const other = await api("GET", path, undefined, { "X-Location-Id": String(locationId) });
     assert.equal(other.status, 200, JSON.stringify(other.json));
     assert.ok(other.json.data.rows.every((row: { supplierChange: { supplierId: number } | null }) =>

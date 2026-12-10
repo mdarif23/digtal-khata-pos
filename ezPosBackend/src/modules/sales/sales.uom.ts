@@ -44,6 +44,7 @@ export interface SaleOverrideSnapshot {
   /** The cashier-typed price in the ENTERED selling unit. */
   enteredUnitPrice: number;
   reason: string | null;
+  clearance?: boolean;
 }
 
 export interface BaseSaleItem {
@@ -136,7 +137,7 @@ export async function normalizeSaleItemsToBase(
     serialNumbers?: string[] | undefined;
     batchId?: number | null | undefined;
     uomConversionId?: number | null | undefined;
-    priceOverride?: { unitPrice: number; reason?: string | undefined } | null | undefined;
+    priceOverride?: { unitPrice: number; reason?: string | undefined; clearance?: boolean | undefined } | null | undefined;
   }[],
 ): Promise<BaseSaleItem[]> {
   const variantById = new Map(variants.map((v) => [v.id, v]));
@@ -179,6 +180,7 @@ export async function normalizeSaleItemsToBase(
             ? {
                 enteredUnitPrice: item.priceOverride.unitPrice,
                 reason: item.priceOverride.reason?.trim() || null,
+                ...(item.priceOverride.clearance ? { clearance: true } : {}),
               }
             : null,
         listUnitPrice: item.priceOverride != null ? listPrice : null,
@@ -231,6 +233,7 @@ export async function normalizeSaleItemsToBase(
           ? {
               enteredUnitPrice: item.priceOverride.unitPrice,
               reason: item.priceOverride.reason?.trim() || null,
+              ...(item.priceOverride.clearance ? { clearance: true } : {}),
             }
           : null,
       listUnitPrice: item.priceOverride != null ? perBaseUnitPrice : null,
