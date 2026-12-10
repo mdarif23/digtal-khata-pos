@@ -53,3 +53,19 @@ test("requires explicit approval, unique variants and purchase-compatible money 
   assert.equal(draftInput.safeParse({ lines: [{ ...item, unitPrice: 2.355 }] }).success, false);
   assert.equal(approvalInput.safeParse({ draftToken: "token", approve: false }).success, false);
 });
+
+test("counts freight once and uses an affordable alternative when the recommended supplier exceeds the cap", () => {
+  const preferred = line(1, { standardDeliveryFee: 60 });
+  const alternate = line(1, { supplierId: 2, unitPrice: 23, standardDeliveryFee: 4 });
+  const scenarios = buildScenarios([preferred], 50, [preferred, alternate]);
+  const budget = scenarios.find(({ name }) => name === "budget")!;
+  assert.equal(budget.selected[0]?.supplierId, 2);
+  assert.equal(budget.total, 50);
+  const group = groupPurchaseLines([
+    line(1, { standardDeliveryFee: 30, freeDeliveryMinimum: 100 }),
+    line(2, { standardDeliveryFee: 30, freeDeliveryMinimum: 100 }),
+  ])[0]!;
+  assert.equal(group.merchandise, 100);
+  assert.equal(group.freight, 0);
+  assert.equal(group.total, 100);
+});

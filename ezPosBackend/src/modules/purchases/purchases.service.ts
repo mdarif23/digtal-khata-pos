@@ -15,6 +15,7 @@ import { purchaseReturns } from "../../db/schema/purchaseReturns.js";
 import { supplierLedger } from "../../db/schema/supplierLedger.js";
 import { purchaseReturnItems } from "../../db/schema/purchaseReturnItems.js";
 import { purchases } from "../../db/schema/purchases.js";
+import { businesses } from "../../db/schema/businesses.js";
 import { landedCosts } from "../../db/schema/landedCosts.js";
 import { and, asc, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import { roundMoney } from "../../utils/roundMoney.js";
@@ -34,6 +35,7 @@ import type { DbTransaction } from "./purchase.types.js";
 import {
   calculatePurchaseFinancials,
 } from "./purchaseFinancials.service.js";
+import { supplierQuotations, supplierQuotationRevisions } from "../../db/schema/supplierQuotations.js";
 import { suppliers } from "../../db/schema/suppliers.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { units } from "../../db/schema/units.js";
@@ -89,6 +91,12 @@ import {
 
 // Every function takes the caller's server-verified businessId (from
 // requireBusinessContext) and scopes all reads and writes to it.
+
+async function getPurchaseCurrency(tx: DbTransaction, businessId: number) {
+  const [business] = await tx.select({ currency: businesses.currency }).from(businesses).where(eq(businesses.id, businessId));
+  if (!business) throw new NotFoundError("Business not found.");
+  return business.currency;
+}
 
 export async function createPurchase(
   businessId: number,
@@ -214,6 +222,7 @@ export async function createPurchaseInTx(
         supplierId,
         purchaseOrderNumber,
         purchaseDate,
+        currency: await getPurchaseCurrency(tx, businessId),
         ...(destination ? { locationId: destination.locationId, expectedDeliveryDate: destination.expectedDeliveryDate } : {}),
         notes,
         subtotal,
@@ -663,7 +672,7 @@ export async function getPurchaseDetail(businessId: number, purchaseId: number, 
 
   // Walk-in (supplier-less) purchases are returnable too (migration 0093) —
   // only the supplier credit note is supplier-dependent.
-  const canReturn = receivingLocationId !== null;
+  const canReturn = receivingLocationId !== null && items.some((item) => Number(item.receivedQuantity) > 0);
   const returnContext = {
     locationId: receivingLocationId,
     locationName: receivingLocation?.name ?? null,
@@ -680,6 +689,21 @@ export async function getPurchaseDetail(businessId: number, purchaseId: number, 
     })),
   };
 
+  const [sourceQuotation] = receivingLocationId === null ? [] : await db.select({
+    requestId: supplierQuotations.requestId,
+    version: supplierQuotations.version,
+    reference: sql<string>`${supplierQuotationRevisions.terms}->>'reference'`,
+    paymentTerms: sql<string | null>`${supplierQuotationRevisions.terms}->>'paymentTerms'`,
+  }).from(supplierQuotations)
+    .innerJoin(supplierQuotationRevisions, and(
+      eq(supplierQuotationRevisions.quotationId, supplierQuotations.id),
+      eq(supplierQuotationRevisions.businessId, supplierQuotations.businessId),
+      eq(supplierQuotationRevisions.locationId, supplierQuotations.locationId),
+      eq(supplierQuotationRevisions.version, supplierQuotations.version),
+    ))
+    .where(and(eq(supplierQuotations.purchaseId, purchaseId), eq(supplierQuotations.businessId, businessId),
+      eq(supplierQuotations.locationId, receivingLocationId)));
+
   const { landedCostDocStatus, landedCostPending, ...purchaseHeader } = purchase;
   return {
     purchase: {
@@ -687,6 +711,7 @@ export async function getPurchaseDetail(businessId: number, purchaseId: number, 
       landedCostStatus: deriveLandedCostStatus({ landedCostDocStatus, landedCostPending }),
       returnStatus,
       supplierCreditBalance,
+      sourceQuotation: sourceQuotation ?? null,
     },
     items,
     returnContext,
@@ -714,6 +739,7 @@ export async function createReceivePurchase(
   return db.transaction(async (tx) => {
     const itemIds = basicRequestValidation(items);
     const purchase = await purchaseValidation(tx, businessId, purchaseId);
+    const currency = purchase.currency ?? await getPurchaseCurrency(tx, businessId);
 
     // Lock-order anchor: take the (optional) landed-cost document row lock
     // BEFORE the purchase items, so a concurrent landed-cost post holding
@@ -793,6 +819,7 @@ export async function createReceivePurchase(
     // Rejected goods exist ONLY here — they never reach batches, stock,
     // movements, or valuation.
     const receivingRecordInputs: ReceivingRecordInput[] = [];
+    const recordIdByItem = new Map<number, number>();
     const receivedBatchIds: number[] = [];
 
     for (const purchaseItem of existingItems) {
@@ -824,7 +851,7 @@ export async function createReceivePurchase(
       const overDecision = overReceiveDecisions.get(purchaseItem.id);
 
       if (receiveItem.receiveNow > 0 || rejectedQuantity > 0) {
-        receivingRecordInputs.push({
+        const receivingRecord: ReceivingRecordInput = {
           purchaseId,
           purchaseItemId: purchaseItem.id,
           variantId: purchaseItem.variantId,
@@ -832,6 +859,7 @@ export async function createReceivePurchase(
           acceptedQuantity: receiveItem.receiveNow,
           rejectedQuantity,
           unitCost: receiveItem.unitCost,
+          currency,
           rejectionCategory: receiveItem.rejectionCategory,
           rejectionReason: receiveItem.rejectionReason,
           overReceived: overDecision !== undefined,
@@ -844,7 +872,11 @@ export async function createReceivePurchase(
           enteredQuantity: receiveItem.uomSnapshot?.enteredQuantity ?? null,
           enteredUnitPrice: receiveItem.uomSnapshot?.enteredUnitPrice ?? null,
           conversionFactor: receiveItem.uomSnapshot?.conversionFactor ?? null,
-        });
+        };
+        receivingRecordInputs.push(receivingRecord);
+        const [inserted] = await insertReceivingRecords(tx, businessId, [receivingRecord]);
+        if (!inserted) throw new Error("Could not persist the purchase receipt.");
+        recordIdByItem.set(purchaseItem.id, inserted.id);
       }
 
       // Only ACCEPTED goods flow into inventory below — rejected goods are
@@ -906,6 +938,7 @@ export async function createReceivePurchase(
         receiveItem,
         purchaseItem.variantId,
         purchaseItem.id,
+        recordIdByItem.get(purchaseItem.id),
       );
       receivedBatchIds.push(...insertedBatches.map((batch) => batch.id));
 
@@ -930,15 +963,7 @@ export async function createReceivePurchase(
       }
     }
 
-    // Write the audit trail + over-receiving discrepancy records.
-    const insertedRecords = await insertReceivingRecords(
-      tx,
-      businessId,
-      receivingRecordInputs,
-    );
-    const recordIdByItem = new Map(
-      insertedRecords.map((row) => [row.purchaseItemId, row.id]),
-    );
+    // Link discrepancy records to the receipt written for each line.
     const discrepancyRows: (typeof purchaseDiscrepancies.$inferInsert)[] = [
       ...[...overReceiveDecisions.entries()].map(
         ([purchaseItemId, decision]) => ({

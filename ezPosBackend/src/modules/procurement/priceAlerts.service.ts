@@ -10,6 +10,7 @@ import { readSupplierCostChanges, costChange } from "../pricing/pricing.supplier
 import { grossMarginAt } from "../pricing/pricing.scenario.js";
 import { getPricingSettingsView } from "../pricing/pricing.service.js";
 import { resolveTaxRulesForSale } from "../sales/sales.service.js";
+import { readReceiptPriceChanges } from "./receiptPriceChanges.js";
 
 export interface AlertSettings {
   enabled: boolean;
@@ -73,7 +74,11 @@ export async function checkPriceIncreasesInTx(
     .where(eq(priceAlertSettings.businessId, businessId)).limit(1);
   if (!settings?.enabled) return;
   const threshold = Number(settings.increaseThresholdPercent);
-  const changes = await readSupplierCostChanges(tx, { businessId, purchaseId, supplierId, locationId, batchIds });
+  const receiptChanges = await readReceiptPriceChanges(tx, { businessId, purchaseId, supplierId, locationId, batchIds });
+  // Older batch-only callers have no receipt IDs to compare.
+  const changes = receiptChanges.length ? receiptChanges : (await readSupplierCostChanges(tx, {
+    businessId, purchaseId, supplierId, locationId, batchIds,
+  })).map((change) => ({ ...change, receiptId: null, previousReceiptId: null, currency: null }));
   if (changes.length === 0) return;
 
   const variantIds = [...new Set(changes.map((item) => item.variantId))];
@@ -91,35 +96,41 @@ export async function checkPriceIncreasesInTx(
   const variants = new Map(nameRows.map((row) => [row.id, row]));
 
   for (const change of changes) {
-    if (change.previousPurchaseCost == null || change.previousLandedCost == null) continue;
+    if (change.previousPurchaseCost == null || !Number.isFinite(change.previousPurchaseCost) || !Number.isFinite(change.purchaseCost)) continue;
     const variant = variants.get(change.variantId);
     if (!variant) continue;
     const price = Number(variant.sellingPrice);
     const embeddedVat = (taxes.get(change.variantId) ?? []).reduce((sum, tax) => sum + (tax.isInclusive ? tax.rate : 0), 0);
     const netPrice = price / (1 + embeddedVat / 100);
     const purchase = costChange(change.previousPurchaseCost, change.purchaseCost);
-    const landed = costChange(change.previousLandedCost, change.landedCost);
-    const previousMargin = grossMarginAt(netPrice, change.previousLandedCost);
-    const replacementMargin = grossMarginAt(netPrice, change.landedCost);
+    const landed = change.previousLandedCost !== null && change.landedCost !== null &&
+      Number.isFinite(change.previousLandedCost) && Number.isFinite(change.landedCost)
+      ? costChange(change.previousLandedCost, change.landedCost) : null;
+    const previousMargin = change.previousLandedCost === null ? null : grossMarginAt(netPrice, change.previousLandedCost);
+    const replacementMargin = change.landedCost === null ? null : grossMarginAt(netPrice, change.landedCost);
     const floor = pricing.minMarginPercent ?? 0;
     const brokeMargin = previousMargin != null && replacementMargin != null &&
       previousMargin >= floor && replacementMargin < floor;
-    const significant = (delta: typeof landed) => delta.amount !== 0 &&
+    const significant = (delta: typeof purchase) => delta.amount !== 0 &&
       (delta.percent == null || Math.abs(delta.percent) >= threshold);
-    if (!significant(purchase) && !significant(landed) && !brokeMargin) continue;
-    const basis = significant(landed) || brokeMargin ? "landed" : "purchase";
-    const delta = basis === "landed" ? landed : purchase;
+    const landedSignal = landed !== null && (significant(landed) || brokeMargin);
+    if (!significant(purchase) && !landedSignal) continue;
+    // An increase on one basis should not be hidden by a decrease on the other.
+    const basis = landedSignal && !(significant(purchase) && purchase.amount > 0 && landed.amount < 0) ? "landed" : "purchase";
+    const delta = basis === "landed" ? landed! : purchase;
     const increased = delta.amount > 0;
     const kind = increased ? "price_increase" : "price_decrease";
-    const oldCost = basis === "landed" ? change.previousLandedCost : change.previousPurchaseCost;
-    const newCost = basis === "landed" ? change.landedCost : change.purchaseCost;
+    const oldCost = basis === "landed" ? change.previousLandedCost! : change.previousPurchaseCost;
+    const newCost = basis === "landed" ? change.landedCost! : change.purchaseCost;
     const percentChange = delta.percent == null ? null : Number(delta.percent.toFixed(2));
     const productName = buildVariantNameFromLabel(variant.productName, variant.variantOptions);
-    const dedupeKey = `${kind}:${businessId}:${change.variantId}:${supplierId}:${purchaseId}:${change.purchaseCost}:${change.landedCost}`;
+    const evidenceKey = change.receiptId === null
+      ? `${purchaseId}:${change.purchaseCost}:${change.landedCost}` : `receipt:${change.receiptId}`;
+    const dedupeKey = `${kind}:${businessId}:${change.variantId}:${supplierId}:${evidenceKey}`;
     await notifyInTx(tx, {
       businessId, kind, severity: increased ? "warning" : "info",
       title: `${increased ? "Price increase" : "Price decrease"}: ${productName}`.slice(0, 120),
-      body: `${oldCost.toFixed(2)} → ${newCost.toFixed(2)}${percentChange == null ? "" : ` (${delta.amount > 0 ? "+" : ""}${percentChange}%)`} ${basis} cost from ${change.supplierName}.` +
+      body: `${change.currency ? `${change.currency} ` : ""}${oldCost.toFixed(2)} → ${newCost.toFixed(2)}${percentChange == null ? "" : ` (${delta.amount > 0 ? "+" : ""}${percentChange}%)`} ${basis} cost from ${change.supplierName}.` +
         (replacementMargin == null ? "" : ` Replacement gross margin: ${replacementMargin.toFixed(2)}%.`),
       payload: {
         ...change, locationId, basis, currentSellingPrice: price,

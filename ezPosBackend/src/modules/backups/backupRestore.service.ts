@@ -46,6 +46,12 @@ const RESTORE_CONFIRMATION_WORD = "RESTORE";
 const CHUNK_SIZE = 200;
 const NEW_BUSINESS_SKIP_TABLES = new Set(["storefront_api_keys"]);
 
+function skipRestoreTable(name: string, mode: string, manifest: BackupManifest) {
+  const spec = TABLE_SPECS[name];
+  return (mode === "new_business" && (NEW_BUSINESS_SKIP_TABLES.has(name) || spec?.sameBusinessHistory)) ||
+    (spec?.sameBusinessHistory && !Object.hasOwn(manifest.recordCounts, name));
+}
+
 // ---------------------------------------------------------------------------
 // FK metadata (live introspection — always in sync with migrations)
 // ---------------------------------------------------------------------------
@@ -417,6 +423,7 @@ export async function executeRestoreJob(jobId: number): Promise<void> {
       );
     }
 
+    if (job.mode === "full") await ensureProcurementReferencesSurviveRestore(job.businessId, parsed);
     await setJob(job.id, job.businessId, { status: "running", stage: "safety_backup" });
 
     let targetBusinessId = job.businessId;
@@ -437,6 +444,9 @@ export async function executeRestoreJob(jobId: number): Promise<void> {
       warnings.push(
         "Staff memberships, roles and the subscription are NOT imported — the restoring user is the new owner. Invite staff and choose a plan manually.",
       );
+      if (Object.keys(manifest.recordCounts).some((key) => TABLE_SPECS[key]?.sameBusinessHistory && manifest.recordCounts[key]! > 0)) {
+        warnings.push("Branch procurement history and receipt evidence are retained in the source business.");
+      }
     } else if (job.mode === "full") {
       // Step 5 of the pipeline: safety backup before replacing live data.
       const safety = await requestBackup({
@@ -482,7 +492,7 @@ export async function executeRestoreJob(jobId: number): Promise<void> {
     }
     const groups = MODULE_GROUPS.filter((g) => selectedKeys.includes(g.key));
     const tableNames = groups.flatMap((g) => g.tables).filter(
-      (t) => !(job.mode === "new_business" && NEW_BUSINESS_SKIP_TABLES.has(t)),
+      (t) => !skipRestoreTable(t, job.mode, manifest),
     );
 
     await setJob(job.id, job.businessId, {
@@ -522,7 +532,7 @@ export async function executeRestoreJob(jobId: number): Promise<void> {
 
     for (const group of groups) {
       for (const tableName of group.tables) {
-        if (isRemap && NEW_BUSINESS_SKIP_TABLES.has(tableName)) continue;
+        if (skipRestoreTable(tableName, restoreJob.mode, manifest)) continue;
         const spec = TABLE_SPECS[tableName]!;
         const packageRows = restoreParsed.rows?.[tableName] ?? [];
         const rows = tableName === "audit_log" ? packageRows.filter((row) => row.entityType !== "loss_prevention_case") : packageRows;
@@ -659,6 +669,39 @@ export async function executeRestoreJob(jobId: number): Promise<void> {
 // Apply strategies
 // ---------------------------------------------------------------------------
 
+/** A full restore may replace operating data. Keep purchases and receipt provenance required by retained approvals intact. */
+async function ensureProcurementReferencesSurviveRestore(businessId: number, parsed: ParsedPackage) {
+  const savedIds = (table: string) => new Set((parsed.rows?.[table] ?? []).map(({ id }) => Number(id)));
+  const saved = {
+    purchases: savedIds("purchases"),
+    purchase_items: savedIds("purchase_items"),
+    purchase_receiving_records: savedIds("purchase_receiving_records"),
+    inventory_batches: savedIds("inventory_batches"),
+  };
+  const { rows } = await db.execute<{ table: keyof typeof saved; id: number }>(sql`
+    WITH orders AS (
+      SELECT purchase_id FROM supplier_quotations WHERE business_id=${businessId} AND purchase_id IS NOT NULL
+      UNION
+      SELECT purchase_id FROM procurement_savings_baselines WHERE business_id=${businessId}
+      UNION
+      SELECT i.purchase_id FROM procurement_savings_baselines s
+      JOIN purchase_items i ON i.id=s.baseline_purchase_item_id AND i.business_id=s.business_id
+      WHERE s.business_id=${businessId}
+    ), items AS (
+      SELECT i.id FROM orders o JOIN purchase_items i ON i.purchase_id=o.purchase_id AND i.business_id=${businessId}
+    )
+    SELECT 'purchases' AS "table",p.id FROM orders o JOIN purchases p ON p.id=o.purchase_id AND p.business_id=${businessId}
+    UNION ALL SELECT 'purchase_items',i.id FROM items i
+    UNION ALL SELECT 'purchase_receiving_records',r.id FROM items i
+      JOIN purchase_receiving_records r ON r.purchase_item_id=i.id AND r.business_id=${businessId}
+    UNION ALL SELECT 'inventory_batches',b.id FROM items i JOIN inventory_batches b
+      ON b.purchase_item_id=i.id AND b.business_id=${businessId}
+  `);
+  if (rows.some(({ table, id }) => !saved[table].has(id))) {
+    throw new ConflictError("This package is missing purchase evidence referenced by retained procurement history. Use a newer full backup or restore selected modules.");
+  }
+}
+
 async function applyProfile(
   parsed: ParsedPackage,
   targetBusinessId: number,
@@ -733,6 +776,10 @@ async function upsertKeepIds(
     const conflictCols = spec.conflictTarget
       ? spec.conflictTarget.map((p) => cols[p]!)
       : [idCol];
+    if (spec.sameBusinessHistory) {
+      await dbh.insert(spec.table as never).values(chunk as never).onConflictDoNothing();
+      continue;
+    }
     await dbh
       .insert(spec.table as never)
       .values(chunk as never)
@@ -743,7 +790,7 @@ async function upsertKeepIds(
       });
   }
 
-  if (!deleteAbsent || spec.name === "locations") return 0;
+  if (!deleteAbsent || spec.name === "locations" || spec.sameBusinessHistory) return 0;
   // Delete rows absent from the package (diff-merge), tolerating FK-protected
   // rows (kept + reported — never silently lost).
   const keepIds = rows.map((r) => Number(r.id)).filter((n) => Number.isFinite(n));
@@ -1012,7 +1059,7 @@ async function verifyRestoredData(
 }> {
   const warnings: string[] = [];
   const groups = MODULE_GROUPS.filter((g) => selectedModules.includes(g.key));
-  const tableNames = groups.flatMap((g) => g.tables);
+  const tableNames = groups.flatMap((g) => g.tables).filter((name) => !skipRestoreTable(name, mode, manifest));
   const counts: CountCheck[] = [];
   for (const name of tableNames) {
     const spec = TABLE_SPECS[name];
@@ -1030,7 +1077,7 @@ async function verifyRestoredData(
         (result as unknown as Array<{ count: number }>);
       const actual = Number(rows[0]?.count ?? 0);
       const expected = Number(manifest.recordCounts[name] ?? 0);
-      counts.push({ table: name, expected, actual, match: expected === actual });
+      counts.push({ table: name, expected, actual, match: spec.sameBusinessHistory ? actual >= expected : expected === actual });
     } catch {
       warnings.push(`Could not count ${name} for verification.`);
     }

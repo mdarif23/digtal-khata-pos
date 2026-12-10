@@ -20,16 +20,35 @@ import { planningWindows, type ForecastOptions, type PlanningDays } from "./inve
 import { dateLabel, intelligencePath, positiveId, reviewReasons } from "./inventoryIntelligence.presentation";
 import {
   approveDraft, compareSuppliers, planningSelectionLimit, previewDraft,
-  type ApprovedPlan, type DraftLine, type PurchaseDraft, type Scenario, type SupplierComparison,
+  type ApprovedPlan, type DraftLine, type PlanOptions, type PurchaseDraft, type Scenario, type SupplierComparison,
 } from "./purchasePlanning.api";
 
-interface Choice { supplierId: number; quantity: string; price: string; editedPrice: boolean }
+interface Choice { supplierId: number; quantity: string; price: string; editedPrice: boolean; freight?: string }
 const scenarioLabels: Record<Scenario["name"], string> = {
   full: "Full replenishment", budget: "Within budget", critical: "Critical only", priority: "Critical and high priority",
 };
-const quoteLabels = { observed_quote: "Recorded quote", accepted_receipt: "Last accepted receipt", manual: "Entered price" };
+const quoteLabels = { catalog_quote: "Catalog quote", observed_quote: "Recorded quote", accepted_receipt: "Last accepted receipt", manual: "Entered price" };
 const unitAmount = (amount: number | null, currency: string) => healthMoney(amount === null ? null : String(amount), currency);
 const pageSize = 12;
+const exclusionLabels: Record<string, string> = {
+  supplier_inactive: "Supplier is inactive.",
+  supplier_location_restricted: "Supplier does not serve this location.",
+  catalog_unavailable: "Catalog lists this variant as unavailable.",
+  availability_unverified: "A recent availability record is required.",
+  misses_delivery_deadline: "Estimated arrival misses the deadline or is unknown.",
+  purchase_unit_changed: "Supplier purchase unit has changed or is disabled.",
+  purchase_increment_unsupported: "Supplier increment is incompatible with this purchase unit.",
+  quantity_below_supplier_minimum_or_increment: "Supplier minimum or increment exceeds forecast need.",
+  purchase_quantity_constraint: "Quantity is outside the supported purchase-unit precision.",
+  existing_slow_stock_covers_review: "Existing slow stock covers the review period.",
+};
+const recommendationLabels: Record<string, string> = {
+  before_stockout: "Estimated arrival is before the projected stockout.",
+  earliest_late_arrival: "The projected stockout precedes all estimated arrivals. This option has the shortest lead time.",
+  balanced: "Ranked by stockout timing, recent availability evidence, and cost per base unit.",
+  cost: "Ranked by stockout timing and cost per base unit.",
+  reliability: "Ranked by stockout timing and on-time performance where at least three deliveries are recorded.",
+};
 
 export default function PurchasePlanningPage() {
   const [params] = useSearchParams();
@@ -66,6 +85,10 @@ function Planner({ scope, locationId, canApprove, seedVariant, options: initialO
 }) {
   const [options, setOptions] = useState(initialOptions);
   const [budget, setBudget] = useState("");
+  const [deadline, setDeadline] = useState("");
+  const [safety, setSafety] = useState("");
+  const [requireAvailable, setRequireAvailable] = useState(false);
+  const [priority, setPriority] = useState<NonNullable<PlanOptions["priority"]>>("balanced");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<number[]>(seedVariant ? [seedVariant] : []);
@@ -88,6 +111,11 @@ function Planner({ scope, locationId, canApprove, seedVariant, options: initialO
   const busy = compare.isPending || preview.isPending || approval.isPending;
   const currency = comparison?.currency ?? catalog.data?.currency ?? "BDT";
   const budgetValue = budget === "" ? null : Number(budget);
+  const planOptions: PlanOptions = { ...options, budget: budgetValue,
+    ...(deadline ? { deliveryDeadline: deadline } : {}),
+    ...(requireAvailable ? { requireAvailable } : {}),
+    ...(priority !== "balanced" ? { priority } : {}),
+    ...(safety === "" ? {} : { safetyUnits: Number(safety) }) };
   const pageCount = Math.max(1, Math.ceil((catalog.data?.total ?? 0) / pageSize));
   const totalChoices = Object.keys(choices).length;
 
@@ -114,7 +142,7 @@ function Planner({ scope, locationId, canApprove, seedVariant, options: initialO
   async function compareSelected() {
     invalidateComparison();
     try {
-      const result = await compare.mutateAsync({ ...options, budget: budgetValue, variantIds: selected });
+      const result = await compare.mutateAsync({ ...planOptions, variantIds: selected });
       setComparison(result);
       const initial = result.scenarios.find(({ name }) => name === (budgetValue !== null ? "budget" : "full"));
       if (initial) applyScenario(initial);
@@ -144,9 +172,10 @@ function Planner({ scope, locationId, canApprove, seedVariant, options: initialO
     const lines: DraftLine[] = Object.entries(choices).map(([variantId, line]) => ({
       variantId: Number(variantId), supplierId: line.supplierId, quantity: Number(line.quantity),
       ...(line.editedPrice ? { unitPrice: Number(line.price) } : {}),
+      ...(line.freight?.trim() ? { freight: Number(line.freight) } : {}),
     }));
     try {
-      setDraft(await preview.mutateAsync({ ...options, budget: budgetValue, lines }));
+      setDraft(await preview.mutateAsync({ ...planOptions, lines }));
     } catch (failure) {
       setError(getErrorMessage(failure));
     }
@@ -210,6 +239,17 @@ function Planner({ scope, locationId, canApprove, seedVariant, options: initialO
             {planningWindows.map((days) => <option value={days} key={days}>{days} days</option>)}
           </select>
         </label>
+        <label className="grid gap-1 text-xs font-medium">Ranking priority
+          <select className={selectClass} value={priority} disabled={busy || Boolean(orders)} onChange={(event) => {
+            invalidateComparison(); setPriority(event.target.value as typeof priority);
+          }}><option value="balanced">Balanced</option><option value="cost">Lowest cost</option><option value="reliability">Delivery reliability</option></select>
+        </label>
+        <label className="grid gap-1 text-xs font-medium">Required delivery by<Input type="date" disabled={busy || Boolean(orders)} value={deadline}
+          onChange={(event) => { invalidateComparison(); setDeadline(event.target.value); }} /></label>
+        <label className="grid gap-1 text-xs font-medium">Safety stock per variant (base units)<Input type="number" min="0" step="0.001" disabled={busy || Boolean(orders)}
+          value={safety} onChange={(event) => { invalidateComparison(); setSafety(event.target.value); }} /></label>
+        <label className="flex items-center gap-2 text-xs font-medium"><input type="checkbox" checked={requireAvailable} disabled={busy || Boolean(orders)}
+          onChange={(event) => { invalidateComparison(); setRequireAvailable(event.target.checked); }} /> Require availability recorded in the past 7 days</label>
         <Button type="submit" disabled={busy || selected.length === 0 || Boolean(orders)}>{compare.isPending ? "Comparing suppliers…" : "Compare suppliers"}</Button>
         {(selected.length > 0 || orders) && <Button type="button" variant="ghost" disabled={busy} onClick={() => {
           setSelected([]);
@@ -220,7 +260,7 @@ function Planner({ scope, locationId, canApprove, seedVariant, options: initialO
     {comparison && !orders && <>
       <Card className="gap-3 p-4 shadow-none">
         <div><h2 className="text-base font-semibold">Budget scenarios</h2>
-          <p className="text-sm text-muted-foreground">The budget scenario prioritizes earlier stockouts and checks supplier order minimums. Totals cover merchandise.</p></div>
+          <p className="text-sm text-muted-foreground">The budget scenario prioritizes earlier stockouts and checks supplier order minimums. Totals include merchandise and known freight. Review missing charges before approving.</p></div>
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
           {comparison.scenarios.map((item) => <button type="button" key={item.name} aria-pressed={scenario === item.name} disabled={busy}
             onClick={() => applyScenario(item)}
@@ -228,6 +268,7 @@ function Planner({ scope, locationId, canApprove, seedVariant, options: initialO
             <span className="block text-xs font-medium">{scenarioLabels[item.name]}</span>
             <span className="block py-1 text-lg font-semibold tabular-nums">{unitAmount(item.total, currency)}</span>
             <span className="block text-xs text-muted-foreground">{item.selected.length} selected · {comparison.variants.length - item.selected.length} deferred</span>
+            {Boolean(item.unknownFreightSuppliers) && <span className="block text-xs text-warning">Freight incomplete</span>}
             {item.deferredStockoutRisks > 0 && <span className="block text-xs text-warning">{item.deferredStockoutRisks} deferred with stockout risk</span>}
             {item.remainingBudget !== null && <span className="block text-xs text-muted-foreground">
               {unitAmount(Math.abs(item.remainingBudget), currency)} {item.remainingBudget < 0 ? "over budget" : "remaining"}
@@ -240,29 +281,49 @@ function Planner({ scope, locationId, canApprove, seedVariant, options: initialO
         {comparison.variants.map((variant) => {
           const choice = choices[variant.variantId];
           const chosen = variant.alternatives.find(({ supplierId }) => supplierId === choice?.supplierId);
+          const chosenUnit = chosen?.unit ?? variant.unit;
           return <Card key={variant.variantId} className="gap-0 py-0 shadow-none">
             <div className="space-y-1 border-b p-4">
               <h3 className="text-base font-semibold">{variant.name} <span className="text-xs font-normal text-muted-foreground">{variant.sku}</span></h3>
-              <p className="text-xs text-muted-foreground">{healthQuantity(variant.onHand)} on hand · {healthQuantity(variant.forecastDemand)} forecast units</p>
+              <p className="text-xs text-muted-foreground">{healthQuantity(variant.onHand)} on hand{variant.available != null && ` · ${healthQuantity(variant.available)} available`} · {healthQuantity(variant.forecastDemand)} forecast units{variant.forecastConfidence && ` · ${variant.forecastConfidence} forecast confidence`}</p>
+              {variant.health && <p className="text-xs text-muted-foreground">{variant.health.reason} · {healthQuantity(variant.health.coverageDays)} days on hand</p>}
+              {Boolean(variant.expiringUnits) && <p className="text-xs text-warning">{healthQuantity(variant.expiringUnits!)} units expired or expiring within 14 days</p>}
+              {variant.demandSignal && <p className="text-xs text-muted-foreground">
+                {variant.demandSignal.requests} customer requests · {variant.demandSignal.requestedUnits} requested units · {variant.demandSignal.interestedRequests} expressions of interest in this branch.
+              </p>}
+              {variant.recommendationBasis && <p className="text-xs text-muted-foreground">{recommendationLabels[variant.recommendationBasis]}</p>}
+              {variant.split && <p className="text-xs text-muted-foreground">
+                Split sourcing option · {variant.split.immediateBaseUnits} base units from {variant.split.fastSupplier} by {dateLabel(variant.split.fastArrival)}, then {variant.split.routineBaseUnits} from {variant.split.routineSupplier} by {dateLabel(variant.split.routineArrival)}. Estimated {unitAmount(variant.split.total, currency)} including freight. Review separate orders to use this option.
+              </p>}
             </div>
             {variant.alternatives.length === 0 ? <p className="p-4 text-sm text-muted-foreground">No active supplier with price or lead-time evidence for this variant.</p> :
               <Table scrollLabel={`Supplier comparison for ${variant.name}`}>
-                <TableHeader><TableRow><TableHead className="pl-4">Supplier</TableHead><TableHead>Price / {variant.unit.label}</TableHead>
+                <TableHeader><TableRow><TableHead className="pl-4">Supplier</TableHead><TableHead>Price per purchase unit</TableHead>
                   <TableHead>Lead time</TableHead><TableHead>Suggested quantity</TableHead><TableHead>Selection</TableHead></TableRow></TableHeader>
                 <TableBody>{variant.alternatives.map((offer) => <TableRow key={offer.supplierId}>
                   <TableCell className="pl-4"><span className="font-medium">{offer.supplierName}</span>
                     {variant.recommendedSupplierId === offer.supplierId && <StatusBadge tone="info" className="ml-2">Suggested</StatusBadge>}
                     {offer.minimumOrderValue !== null && <p className="text-xs text-muted-foreground">{unitAmount(offer.minimumOrderValue, currency)} order minimum</p>}
                   </TableCell>
-                  <TableCell>{unitAmount(offer.unitPrice, currency)}
+                  <TableCell>{unitAmount(offer.unitPrice, currency)} / {offer.unit?.label ?? variant.unit.label}
                     {offer.priceSource && offer.priceDate && <p className="text-xs text-muted-foreground">{quoteLabels[offer.priceSource]} · {dateLabel(offer.priceDate)}</p>}
+                    {offer.estimatedTotal != null && <p className="text-xs text-muted-foreground">{unitAmount(offer.estimatedTotal, currency)} estimated with freight</p>}
+                    {offer.quoteValidThrough && <p className="text-xs text-muted-foreground">Valid through {dateLabel(offer.quoteValidThrough)}</p>}
+                    {offer.hasExpiredCatalogQuote && <p className="text-xs text-warning">Expired catalog pricing excluded</p>}
+                    {offer.quotation && <Link className="text-xs text-primary underline" to={`/procurement/quotation-requests/${offer.quotation.requestId}`}>Quotation {offer.quotation.reference}</Link>}
                     {offer.landedBaseCost !== null && <p className="text-xs text-muted-foreground">Historical landed / base unit {unitAmount(offer.landedBaseCost, currency)}</p>}
                   </TableCell>
                   <TableCell>{offer.leadDays === null ? "Unknown" : `${offer.leadDays} days · ${offer.leadSource}`}
+                    {offer.qualityScore != null && <p className="text-xs text-muted-foreground">Quality score {offer.qualityScore}/100 · {offer.qualitySamples} samples</p>}
                     {offer.onTimeRate !== null && <p className="text-xs text-muted-foreground">{Math.round(offer.onTimeRate * 100)}% on time · {offer.deliverySamples} full receipts</p>}
                     {offer.stockoutBeforeReceipt && <p className="text-xs text-warning">Stockout before arrival</p>}
                   </TableCell>
-                  <TableCell>{healthQuantity(offer.suggestedQuantity, variant.unit.label)}
+                  <TableCell>{healthQuantity(offer.suggestedQuantity, offer.unit?.label ?? variant.unit.label)}
+                    {offer.availabilityRecent ? <p className="text-xs text-muted-foreground">Availability recorded {dateLabel(offer.availabilityCheckedOn!)}</p> :
+                      offer.availabilityRecent === false && <p className="text-xs text-muted-foreground">Current stock unverified</p>}
+                    {offer.paymentTermDays != null && <p className="text-xs text-muted-foreground">Net {offer.paymentTermDays} days</p>}
+                    {offer.projectedCoverage != null && <p className="text-xs text-muted-foreground">{offer.projectedCoverage} projected coverage days</p>}
+                    {offer.exclusions?.map((issue) => <p className="text-xs text-warning" key={issue}>{exclusionLabels[issue] ?? issue}</p>)}
                     {offer.pendingUnits > 0 && <p className="text-xs text-muted-foreground">{healthQuantity(offer.pendingUnits)} base units on open orders</p>}
                     {offer.reason && <p className="max-w-60 whitespace-normal text-xs text-muted-foreground">
                       {offer.reason === "pending_orders_cover_need" ? "Open orders cover the remaining requirement." : reviewReasons[offer.reason]}
@@ -277,14 +338,18 @@ function Planner({ scope, locationId, canApprove, seedVariant, options: initialO
                 </TableRow>)}</TableBody>
               </Table>}
             {choice && chosen && <div className="flex flex-wrap gap-3 border-t p-4">
-              <label className="space-y-1 text-xs font-medium">Quantity · {variant.unit.label}
-                <Input aria-label={`Quantity for ${variant.name}`} type="number" required min={variant.unit.multiple} step={variant.unit.multiple}
+              <label className="space-y-1 text-xs font-medium">Quantity · {chosenUnit.label}
+                <Input aria-label={`Quantity for ${variant.name}`} type="number" required min={Math.ceil((chosen.minimumQuantity ?? chosenUnit.multiple) / chosenUnit.multiple) * chosenUnit.multiple} step={chosenUnit.multiple}
                   max={chosen.suggestedQuantity ?? undefined} disabled={busy} value={choice.quantity}
                   onChange={(event) => choose(variant.variantId, { ...choice, quantity: event.target.value })} />
               </label>
               <label className="space-y-1 text-xs font-medium">Unit price ({currency})
                 <Input aria-label={`Unit price for ${variant.name}`} type="number" required min="0" max="99999999.99" step="0.01" disabled={busy} value={choice.price}
                   onChange={(event) => choose(variant.variantId, { ...choice, price: event.target.value, editedPrice: true })} />
+              </label>
+              <label className="space-y-1 text-xs font-medium">Order freight override ({currency})
+                <Input aria-label={`Freight for ${variant.name}`} type="number" min="0" max="99999999.99" step="0.01" disabled={busy}
+                  value={choice.freight ?? ""} onChange={(event) => choose(variant.variantId, { ...choice, freight: event.target.value })} />
               </label>
             </div>}
           </Card>;
@@ -322,6 +387,9 @@ function DraftReview({ draft, currency, canApprove, busy, approve }: {
         <h3 className="text-sm font-semibold">{group.supplierName}</h3><p className="text-sm font-medium">{unitAmount(group.total, currency)}</p>
         <p className="w-full text-xs text-muted-foreground">
           {group.estimatedArrival ? `Estimated arrival ${dateLabel(group.estimatedArrival)}` : "Unknown arrival date"}
+          {group.freight === null && " · Freight unconfirmed"}
+          {group.freight != null && ` · Freight ${unitAmount(group.freight, currency)}`}
+          {group.estimatedAdvance != null && ` · Estimated advance ${unitAmount(group.estimatedAdvance, currency)}`}
           {group.targetOrderValue !== null && ` · Supplier order target ${unitAmount(group.targetOrderValue, currency)}`}
         </p>
       </div>

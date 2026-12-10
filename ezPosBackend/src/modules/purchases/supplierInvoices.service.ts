@@ -14,6 +14,8 @@ const money = z.number().min(0).max(99_999_999).refine((amount) => roundMoney(am
 const decimals = (value: number, factor: number) => Math.round(value * factor) / factor === value;
 export const supplierInvoiceInput = z.strictObject({
   invoiceNumber: z.string().trim().min(1).max(120), invoiceDate: z.iso.date(),
+  dueDate: z.iso.date().optional(),
+  dueDateEvidence: z.string().trim().min(3).max(500).optional(),
   orderDiscount: money.default(0), orderTax: money.default(0), freight: money.default(0), invoicedTotal: money,
   lines: z.array(z.strictObject({
     purchaseItemId: z.number().int().positive(),
@@ -21,7 +23,9 @@ export const supplierInvoiceInput = z.strictObject({
     unitPrice: z.number().min(0).max(99_999_999).refine((price) => decimals(price, 1_000_000)),
     discount: money.default(0), tax: money.default(0),
   })).min(1).max(500),
-});
+}).refine(({ invoiceDate, dueDate, dueDateEvidence }) =>
+  dueDate === undefined ? dueDateEvidence === undefined : dueDate >= invoiceDate && dueDateEvidence !== undefined,
+"Provide a contractual due date on or after the invoice date and its evidence.");
 type InvoiceInput = z.infer<typeof supplierInvoiceInput>;
 type Purchase = typeof purchases.$inferSelect;
 type Scope = { businessId: number; actorId: number; locationIds: number[] | null };
@@ -35,7 +39,7 @@ async function getPurchase(tx: Tx, scope: Scope, purchaseId: number, forUpdate =
   return purchase;
 }
 
-async function matchInvoice(tx: Tx, purchase: Purchase, input: InvoiceInput, invoiceId?: number): Promise<InvoiceMatchEvidence> {
+async function matchInvoice(tx: Tx, purchase: Purchase, input: Omit<InvoiceInput, "dueDate" | "dueDateEvidence">, invoiceId?: number): Promise<InvoiceMatchEvidence> {
   const policy = (await financialLossPolicy(purchase.businessId, tx))?.invoiceMatching;
   const items = await tx.select({
     id: purchaseItems.id, quantity: purchaseItems.quantity, unitCost: purchaseItems.unitCost,
@@ -174,5 +178,22 @@ export function reviewSupplierInvoice(scope: Scope, purchaseId: number, invoiceI
       entityType: "supplier_invoice", entityId: invoiceId, approvalId: approval?.id ?? null, metadata: { reason, match },
     });
     return { invoiceId, match, voided: voidRecord };
+  });
+}
+
+export function recordSupplierInvoiceDueDate(scope: Scope, purchaseId: number, invoiceId: number, dueDate: string | null, evidence: string) {
+  return db.transaction(async (tx) => {
+    const purchase = await getPurchase(tx, scope, purchaseId);
+    const filter = and(eq(supplierInvoices.id, invoiceId), eq(supplierInvoices.purchaseId, purchaseId),
+      eq(supplierInvoices.businessId, scope.businessId));
+    const [invoice] = await tx.select().from(supplierInvoices).where(filter).for("update");
+    if (!invoice) throw new NotFoundError("Supplier invoice not found.");
+    if (invoice.voidedAt) throw new ConflictError("A void invoice cannot have a due date.");
+    if (dueDate !== null && dueDate < invoice.invoiceDate) throw new BadRequestError("The due date precedes the invoice.");
+    await tx.update(supplierInvoices).set({ dueDate, dueDateEvidence: dueDate === null ? null : evidence }).where(filter);
+    await recordAuditInTx(tx, { businessId: scope.businessId, locationId: purchase.locationId, actorUserId: scope.actorId,
+      action: "purchase.supplier_invoice_due_date", entityType: "supplier_invoice", entityId: invoiceId,
+      beforeState: { dueDate: invoice.dueDate }, afterState: { dueDate }, metadata: { purchaseId } });
+    return { invoiceId, dueDate };
   });
 }

@@ -1,11 +1,13 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { usePermissions } from "@/hooks/usePermissions";
 import { formatNumber } from "@/lib/format";
 import type { VariantHealth } from "./inventoryHealth.api";
 import { healthMoney, healthQuantity, healthTimestamp, movementPresentation } from "./inventoryHealth.presentation";
 
 export function VariantHealthDetail({ data, simulateLink }: { data: VariantHealth; simulateLink: (variantId: number, locationId: number) => string }) {
+  const { hasPermission } = usePermissions();
   const quantity = (value: number | null) => healthQuantity(value, data.unitLabel);
   return (
     <div className="space-y-4">
@@ -34,6 +36,9 @@ export function VariantHealthDetail({ data, simulateLink }: { data: VariantHealt
               <CardDescription>{location.reason}</CardDescription>
               <Link to={`/inventory-intelligence/variants/${data.variantId}?branch=${location.locationId}`}
                 className={`${buttonVariants({ variant: "outline", size: "sm" })} mt-1 w-fit`}>View demand forecast</Link>
+              {hasPermission("purchases.view") && hasPermission("reports.inventory.view") && <Link
+                to={`/inventory-intelligence/purchase-planning?variant=${data.variantId}&branch=${location.locationId}`}
+                className={`${buttonVariants({ variant: "outline", size: "sm" })} mt-1 w-fit`}>Compare suppliers</Link>}
               {data.canViewCost && location.clearanceEligible && <Link
                 to={simulateLink(data.variantId, location.locationId)}
                 className={`${buttonVariants({ variant: "outline", size: "sm" })} mt-1 w-fit`}>

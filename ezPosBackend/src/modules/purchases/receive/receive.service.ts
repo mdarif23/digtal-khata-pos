@@ -76,6 +76,7 @@ export async function insertInventoryBatches(
   receiveItem: Items,
   variantId: number,
   purchaseItemId: number,
+  receivingRecordId?: number,
 ) {
   let rows;
 
@@ -85,6 +86,7 @@ export async function insertInventoryBatches(
       locationId,
       variantId,
       purchaseItemId,
+      receivingRecordId,
       batchNumber: batch.batchNumber,
       purchasePrice: receiveItem.unitCost,
       quantityReceived: batch.quantity,
@@ -107,6 +109,7 @@ export async function insertInventoryBatches(
               locationId,
               variantId,
               purchaseItemId,
+              receivingRecordId,
               batchNumber: `AUTO-${purchaseItemId}-${Date.now()}`, // batchNumber is notNull
               purchasePrice: receiveItem.unitCost,
               quantityReceived: quantity,
@@ -185,6 +188,7 @@ export interface ReceivingRecordInput {
   acceptedQuantity: number;
   rejectedQuantity: number;
   unitCost: number;
+  currency: string;
   rejectionCategory?: string | undefined;
   rejectionReason?: string | undefined;
   overReceived: boolean;
@@ -221,6 +225,7 @@ export async function insertReceivingRecords(
         acceptedQuantity: record.acceptedQuantity,
         rejectedQuantity: record.rejectedQuantity,
         unitCost: record.unitCost,
+        currency: record.currency,
         rejectionCategory: record.rejectionCategory ?? null,
         rejectionReason: record.rejectionReason ?? null,
         overReceived: record.overReceived,

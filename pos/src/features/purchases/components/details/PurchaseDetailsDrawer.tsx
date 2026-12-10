@@ -28,6 +28,9 @@ import {
 } from "../../hooks/usePurchaseUnits";
 import type { PurchaseDetailItem } from "../../purchase.types";
 import { SupplierInvoicesPanel } from "./SupplierInvoicesPanel";
+import { DeliveryCommitmentsPanel } from "./DeliveryCommitmentsPanel";
+import { SupplierQualityPanel } from "./SupplierQualityPanel";
+import { usePermissions } from "@/hooks/usePermissions";
 
 /**
  * The order line's entered-unit label, e.g. "5 Box @ ৳1,200/Box" with the
@@ -90,6 +93,7 @@ export function PurchaseDetailsDrawer({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const { hasPermission } = usePermissions();
   const detail = usePurchaseDetail(open ? purchaseId : null);
   const context = usePurchaseLandedCostContext(open ? purchaseId : null);
   const docId = context.data?.existingDocumentId ?? null;
@@ -206,6 +210,19 @@ export function PurchaseDetailsDrawer({
               )}
             </div>
 
+            {purchase.status === "ordered" && purchase.supplierId !== null && items.length === 1 && hasPermission("purchases.edit") &&
+              <Link className="text-sm text-primary underline" to={`/suppliers/intelligence?view=savings&purchaseId=${purchase.id}`}
+                onClick={() => onOpenChange(false)}>Review a savings baseline</Link>}
+            {purchase.sourceQuotation && (
+              <div className="rounded-md border p-3 text-sm">
+                <Link className="text-primary underline" to={`/procurement/quotation-requests/${purchase.sourceQuotation.requestId}`}
+                  onClick={() => onOpenChange(false)}>
+                  Supplier quote {purchase.sourceQuotation.reference} · v{purchase.sourceQuotation.version}
+                </Link>
+                {purchase.sourceQuotation.paymentTerms && <p>Agreed payment terms {purchase.sourceQuotation.paymentTerms}</p>}
+              </div>
+            )}
+
             {/* ---- Communication (Phase P2: WhatsApp Click-to-Chat + history) ---- */}
             <CommunicationSection
               purchaseId={purchase.id}
@@ -221,6 +238,11 @@ export function PurchaseDetailsDrawer({
               hasSupplier={purchase.supplierId !== null}
             />
             {purchase.supplierId !== null && <SupplierInvoicesPanel purchaseId={purchase.id} items={items} />}
+            {purchase.supplierId != null && <DeliveryCommitmentsPanel purchaseId={purchase.id} unassigned={detail.data?.returnContext?.locationId == null} />}
+            {purchase.supplierId != null && <SupplierQualityPanel purchaseId={purchase.id} items={items} />}
+            {purchase.supplierId != null && hasPermission("purchases.view") && hasPermission("suppliers.view_issues") &&
+              <Link className="text-sm text-primary underline" to={`/procurement/suppliers/${purchase.supplierId}?issuePurchase=${encodeURIComponent(purchase.purchaseOrderNumber)}`}
+                onClick={() => onOpenChange(false)}>Supplier issues for this purchase</Link>}
             {/* ---- Authoritative cost summary (same block as creation) ---- */}
             <section>
               <h3 className="mb-2 text-sm font-semibold">Cost summary</h3>

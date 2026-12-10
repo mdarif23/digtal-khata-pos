@@ -9,6 +9,7 @@ import {
   serial,
   text,
   timestamp,
+  unique,
   varchar,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
@@ -55,6 +56,7 @@ export const purchaseReceivingRecords = pgTable(
       .notNull()
       .default(0),
     unitCost: numeric("unit_cost", { precision: 14, scale: 6, mode: "number" }).notNull(),
+    currency: varchar({ length: 3 }),
     /**
      * UOM snapshot (migration 0062): what the operator typed at this
      * receiving session (e.g. 6 Box @ ৳1,200/box, factor 12). Stored
@@ -89,6 +91,9 @@ export const purchaseReceivingRecords = pgTable(
       .defaultNow(),
   },
   (table) => [
+    index("purchase_receiving_records_price_history_idx").on(table.businessId, table.locationId, table.variantId, table.createdAt.desc(), table.id.desc())
+      .where(sql`${table.acceptedQuantity} > 0`),
+    unique("purchase_receiving_records_provenance_uq").on(table.id, table.businessId, table.purchaseItemId),
     check(
       "purchase_receiving_records_quantities_check",
       sql`${table.acceptedQuantity} >= 0 AND ${table.rejectedQuantity} >= 0 AND ${table.deliveredQuantity} = ${table.acceptedQuantity} + ${table.rejectedQuantity}`,

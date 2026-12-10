@@ -30,18 +30,13 @@ import {
   formatNumber,
 } from "@/lib/format";
 import { PriceChangeBadge } from "../components/PriceChangeBadge";
-import { formatPercent } from "../utils/priceMath";
+import { formatPercent, formatProcurementAmount } from "../utils/priceMath";
 import { useVariantPriceHistory } from "../hooks/useProcurement";
 import type { PriceHistoryFilters } from "../api/procurement.api";
+import { SupplierComparisonPanel } from "../components/SupplierComparisonPanel";
 
 const PAGE_SIZE = 20;
 
-/**
- * Variant price history (Smart Procurement Phase 1): every RECEIVED
- * purchase line is a price event. Shows the historical summary, a trend
- * chart, a per-supplier comparison (cheapest latest price first), and the
- * paginated purchase records behind the numbers.
- */
 export function VariantPriceHistoryPage() {
   const { variantId } = useParams();
   const id = Number(variantId);
@@ -61,24 +56,12 @@ export function VariantPriceHistoryPage() {
   const chartData = useMemo(() => {
     const records = data?.records.data ?? [];
     // Records arrive newest-first; the trend reads chronologically.
-    return [...records]
+    return records.filter((record) => record.currency === data?.summary.currency)
       .reverse()
       .map((record) => ({
-        date: formatDate(record.purchaseDate),
+        date: record.receivedOn,
         price: record.unitCost,
       }));
-  }, [data]);
-
-  const bestSupplierId = useMemo(() => {
-    const suppliers = (data?.suppliers ?? []).filter(
-      (s) => s.latestPrice !== null,
-    );
-    if (suppliers.length === 0) return null;
-    return suppliers.reduce((best, current) =>
-      (current.latestPrice ?? Infinity) < (best.latestPrice ?? Infinity)
-        ? current
-        : best,
-    ).supplierId;
   }, [data]);
 
   const records = data?.records;
@@ -140,12 +123,12 @@ export function VariantPriceHistoryPage() {
         <CardContent className="grid grid-cols-2 gap-3 pt-6 md:grid-cols-4 lg:grid-cols-7">
           <SummaryStat
             label="Latest price"
-            value={isLoading ? null : formatCurrency(data?.summary.latestPrice)}
+            value={isLoading ? null : formatProcurementAmount(data?.summary.latestPrice, data?.summary.currency)}
             highlight
           />
           <SummaryStat
             label="Previous"
-            value={isLoading ? null : formatCurrency(data?.summary.previousPrice)}
+            value={isLoading ? null : formatProcurementAmount(data?.summary.previousPrice, data?.summary.currency)}
           />
           <SummaryStat
             label="Change"
@@ -158,15 +141,15 @@ export function VariantPriceHistoryPage() {
           />
           <SummaryStat
             label="Lowest"
-            value={isLoading ? null : formatCurrency(data?.summary.lowestPrice)}
+            value={isLoading ? null : formatProcurementAmount(data?.summary.lowestPrice, data?.summary.currency)}
           />
           <SummaryStat
             label="Highest"
-            value={isLoading ? null : formatCurrency(data?.summary.highestPrice)}
+            value={isLoading ? null : formatProcurementAmount(data?.summary.highestPrice, data?.summary.currency)}
           />
           <SummaryStat
             label="Average"
-            value={isLoading ? null : formatCurrency(data?.summary.averagePrice)}
+            value={isLoading ? null : formatProcurementAmount(data?.summary.averagePrice, data?.summary.currency)}
           />
           <SummaryStat
             label="Purchases"
@@ -179,11 +162,15 @@ export function VariantPriceHistoryPage() {
         </CardContent>
       </Card>
 
+      {data && <SupplierComparisonPanel variant={{
+        variantId: data.variant.variantId, productName: data.variant.variantName || data.variant.productName, sku: data.variant.sku ?? "",
+      }} />}
+
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Price trend</CardTitle>
           <CardDescription>
-            Received unit cost per purchase, oldest to newest.
+            Accepted unit costs for {data?.summary.currency ?? "receipts with unknown currency"}, oldest to newest on this page.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -194,7 +181,7 @@ export function VariantPriceHistoryPage() {
               data={chartData}
               xKey="date"
               lines={[
-                { key: "price", name: "Unit cost", color: "#059669", isCurrency: true },
+                { key: "price", name: data?.summary.currency ? `Unit cost (${data.summary.currency})` : "Unit cost", color: "#059669", isCurrency: data?.summary.currency === "BDT" },
               ]}
               height={288}
             />
@@ -204,11 +191,9 @@ export function VariantPriceHistoryPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Supplier comparison</CardTitle>
+          <CardTitle className="text-base">Historical prices by supplier</CardTitle>
           <CardDescription>
-            Same product, same unit — ordered by latest price, cheapest
-            first. Only comparable received purchases are included; latest
-            market quotations (per unit) shown beside them.
+            Actual receipt prices per base unit, with the latest market observation alongside them.
           </CardDescription>
         </CardHeader>
         <CardContent className="overflow-x-auto">
@@ -241,15 +226,10 @@ export function VariantPriceHistoryPage() {
                     <TableCell className="font-medium">
                       <div className="flex items-center gap-2">
                         {supplier.supplierName ?? "Unknown supplier"}
-                        {supplier.supplierId === bestSupplierId ? (
-                          <Badge className="bg-success/10 text-success hover:bg-success/10">
-                            Best price
-                          </Badge>
-                        ) : null}
                       </div>
                     </TableCell>
                     <TableCell className="text-right font-medium tabular-nums">
-                      {formatCurrency(supplier.latestPrice)}
+                      {formatProcurementAmount(supplier.latestPrice, supplier.currency)}
                     </TableCell>
                     <TableCell className="text-right text-muted-foreground tabular-nums">
                       {supplier.latestQuotation !== null ? (
@@ -264,19 +244,19 @@ export function VariantPriceHistoryPage() {
                       )}
                     </TableCell>
                     <TableCell className="text-right text-muted-foreground tabular-nums">
-                      {formatCurrency(supplier.previousPrice)}
+                      {formatProcurementAmount(supplier.previousPrice, supplier.currency)}
                     </TableCell>
                     <TableCell className="text-center">
                       <PriceChangeBadge value={supplier.priceChangePercent} />
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {formatCurrency(supplier.lowestPrice)}
+                      {formatProcurementAmount(supplier.lowestPrice, supplier.currency)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {formatCurrency(supplier.highestPrice)}
+                      {formatProcurementAmount(supplier.highestPrice, supplier.currency)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {formatCurrency(supplier.averagePrice)}
+                      {formatProcurementAmount(supplier.averagePrice, supplier.currency)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
                       {formatNumber(supplier.purchaseCount)}
@@ -357,8 +337,7 @@ export function VariantPriceHistoryPage() {
         <CardHeader>
           <CardTitle className="text-base">Purchase records</CardTitle>
           <CardDescription>
-            The received purchase lines behind this history. Ordered but
-            unreceived purchases are never listed.
+            Accepted receipt events and earlier purchases with recorded batch costs.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
@@ -375,24 +354,30 @@ export function VariantPriceHistoryPage() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>PO number</TableHead>
-                    <TableHead>Date</TableHead>
+                    <TableHead>Received on</TableHead>
                     <TableHead>Supplier</TableHead>
-                    <TableHead className="text-right">Unit cost</TableHead>
+                    <TableHead className="text-right">Actual unit cost</TableHead>
+                    <TableHead className="text-right">Agreed PO price</TableHead>
                     <TableHead className="text-right">Ordered</TableHead>
                     <TableHead className="text-right">Received</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {records?.data.map((record) => (
-                    <TableRow key={record.purchaseId}>
+                    <TableRow key={record.eventId}>
                       <TableCell className="font-mono text-xs">
                         {record.purchaseOrderNumber}
                       </TableCell>
-                      <TableCell>{formatDate(record.purchaseDate)}</TableCell>
+                      <TableCell>
+                        {record.receivedOn}
+                        {record.source === "legacy_batch" && <p className="text-xs text-muted-foreground">Legacy batch</p>}
+                      </TableCell>
                       <TableCell>{record.supplierName ?? "—"}</TableCell>
                       <TableCell className="text-right font-medium tabular-nums">
-                        {formatCurrency(record.unitCost)}
+                        {formatProcurementAmount(record.unitCost, record.currency)}
+                        {record.currency === null && <p className="text-xs text-muted-foreground">Unknown currency</p>}
                       </TableCell>
+                      <TableCell className="text-right tabular-nums">{formatProcurementAmount(record.agreedUnitCost, record.agreedCurrency)}</TableCell>
                       <TableCell className="text-right tabular-nums">
                         {formatNumber(record.quantity)}
                       </TableCell>

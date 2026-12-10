@@ -37,6 +37,7 @@ export const purchases = pgTable(
         lpad(nextval('purchase_order_seq')::text, 6, '0')`,
       ),
     purchaseDate: timestamp("purchase_date").defaultNow().notNull(),
+    currency: varchar({ length: 3 }),
     subtotal: numeric({ precision: 10, scale: 2, mode: "number" })
       .default(0)
       .notNull(),

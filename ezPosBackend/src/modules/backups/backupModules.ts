@@ -40,6 +40,9 @@ import * as pItems from "../../db/schema/purchaseItems.js";
 import * as pPays from "../../db/schema/purchasePayments.js";
 import * as prItems from "../../db/schema/purchaseReturnItems.js";
 import * as prs from "../../db/schema/purchaseReturns.js";
+import { purchaseReceivingRecords } from "../../db/schema/purchaseReceivingRecords.js";
+import { supplierQuotationRequests, supplierQuotations, supplierQuotationRevisions, supplierQuotationCommunications } from "../../db/schema/supplierQuotations.js";
+import { procurementSavingsBaselines } from "../../db/schema/procurementSavings.js";
 import * as purch from "../../db/schema/purchases.js";
 import * as regs from "../../db/schema/registers.js";
 import * as soe from "../../db/schema/saleOrderEvents.js";
@@ -119,6 +122,8 @@ export interface BackupTableSpec {
   strategy?: "default" | "updateOrInsert";
   /** No business_id column (join tables) — scoped via parents. */
   noBusinessId?: boolean;
+  /** Preserve existing evidence on same-business restore and omit it from tenant copies. */
+  sameBusinessHistory?: boolean;
 }
 
 const spec = (
@@ -169,6 +174,12 @@ export const TABLE_SPECS: Record<string, BackupTableSpec> = {
     generatedExclude: ["total"],
   }),
   purchase_payments: spec(pPays.purchasePayments),
+  purchase_receiving_records: spec(purchaseReceivingRecords, { sameBusinessHistory: true }),
+  supplier_quotation_requests: spec(supplierQuotationRequests, { sameBusinessHistory: true }),
+  supplier_quotations: spec(supplierQuotations, { sameBusinessHistory: true }),
+  supplier_quotation_revisions: spec(supplierQuotationRevisions, { sameBusinessHistory: true, conflictTarget: ["quotationId", "version"] }),
+  supplier_quotation_communications: spec(supplierQuotationCommunications, { sameBusinessHistory: true }),
+  procurement_savings_baselines: spec(procurementSavingsBaselines, { sameBusinessHistory: true }),
   purchase_returns: spec(prs.purchaseReturns),
   purchase_return_items: spec(prItems.purchaseReturnItems, {
     generatedExclude: ["lineTotal"],
@@ -206,6 +217,10 @@ export const TABLE_SPECS: Record<string, BackupTableSpec> = {
   inventory_stock: spec(invS.inventoryStock),
   inventory_batches: spec(invB.inventoryBatches, {
     generatedExclude: ["landedCostPerUnit"],
+    // Legacy backup packages omit receiving records. Keep live links on
+    // same-business restore and leave them unset on a restored copy.
+    exportExclude: ["receivingRecordId"],
+    preserveOnRestore: ["receivingRecordId"],
   }),
   inventory_movements: spec(invM.inventoryMovements),
   inventory_reservations: spec(invR.inventoryReservations),
@@ -366,7 +381,13 @@ export const MODULE_GROUPS: BackupModuleGroup[] = [
     tables: [
       "purchases",
       "purchase_items",
+      "purchase_receiving_records",
       "purchase_payments",
+      "supplier_quotation_requests",
+      "supplier_quotations",
+      "supplier_quotation_revisions",
+      "supplier_quotation_communications",
+      "procurement_savings_baselines",
       "purchase_returns",
       "purchase_return_items",
       "supplier_ledger",

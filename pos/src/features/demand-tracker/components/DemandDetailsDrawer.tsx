@@ -311,6 +311,9 @@ export function DemandDetailsDrawer({
                         {detail.demand.variantId && hasPermission("reports.inventory.view") &&
                           <Link className="underline underline-offset-2"
                             to={`/inventory-intelligence/variants/${detail.demand.variantId}?branch=${stock.locationId}`}>View forecast</Link>}
+                        {detail.demand.variantId && hasPermission("reports.inventory.view") && hasPermission("purchases.view") &&
+                          <Link className="underline underline-offset-2"
+                            to={`/inventory-intelligence/purchase-planning?variant=${detail.demand.variantId}&branch=${stock.locationId}`}>Compare suppliers</Link>}
                       </div>
                     </li>
                   ))}

@@ -3,7 +3,7 @@ import { rateLimit } from "express-rate-limit";
 import { requireAuth } from "../../middleware/auth.js";
 import { getBusinessId, requireBusinessContext, requireFullAccess } from "../../middleware/business.js";
 import { getLocationId, requireLocationAccess } from "../../middleware/location.js";
-import { requirePermission } from "../../middleware/permissions.js";
+import { callerHasPermission, requirePermission } from "../../middleware/permissions.js";
 import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { approvalInput, comparisonInput, draftInput } from "./purchasePlanning.schema.js";
@@ -22,7 +22,7 @@ const read = [
 ] as const;
 
 function scope(req: Request) {
-  return { businessId: getBusinessId(req), locationId: getLocationId(req), actorUserId: req.user!.id };
+  return { businessId: getBusinessId(req), locationId: getLocationId(req), actorUserId: req.user!.id, canReadDemand: callerHasPermission(req, "demand.view") };
 }
 
 router.post(`${path}/compare`, ...read, planningLimit, async (req, res) => {

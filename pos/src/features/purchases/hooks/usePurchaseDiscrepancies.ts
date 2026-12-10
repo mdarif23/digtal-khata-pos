@@ -53,6 +53,7 @@ export function useResolveOutstanding(purchaseId: number) {
         queryKey: discrepancyKeys.purchase(purchaseId),
       });
       await queryClient.invalidateQueries({ queryKey: ["due-management"] });
+      await queryClient.invalidateQueries({ queryKey: ["supplier-performance"] });
       await queryClient.invalidateQueries({ queryKey: landedCostKeys.all });
       await queryClient.invalidateQueries({
         queryKey: ["purchases", "list"],

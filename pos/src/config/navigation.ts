@@ -232,6 +232,8 @@ export const navigation: NavItem[] = [
       { title: "Reorder", url: "/reorder", permission: "purchases.view" },
       { title: "Product Price Monitoring", url: "/procurement/prices", permission: "purchases.view" },
       { title: "Price Check History", url: "/procurement/price-check", permission: "purchases.view" },
+      { title: "Supplier Intelligence", url: "/suppliers/intelligence", permission: "purchases.view" },
+      { title: "Supplier Quotations", url: "/procurement/quotation-requests", permission: "purchases.view" },
       { title: "All Purchases", url: "/purchases", permission: "purchases.create" },
       { title: "Purchases List", url: "/purchases-list", permission: "purchases.view" },
     ],

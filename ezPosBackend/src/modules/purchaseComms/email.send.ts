@@ -164,6 +164,11 @@ async function defaultDeliverer(
 
 let deliverer: EmailDeliverer = defaultDeliverer;
 
+export async function deliverSupplierEmail(businessId: number, message: Parameters<EmailDeliverer>[0]) {
+  const sender = await resolveEmailSender(businessId);
+  return deliverer(message, sender);
+}
+
 /** Test seam: swap in a fake transport (no network in CI). */
 export function setEmailDelivererForTests(fn: EmailDeliverer | null): void {
   deliverer = fn ?? defaultDeliverer;

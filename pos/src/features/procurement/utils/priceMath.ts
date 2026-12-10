@@ -1,4 +1,12 @@
-/** Shared price-math helpers for the Smart Procurement pages. */
+import { formatCurrency } from "@/lib/format";
+
+const priceNumber = new Intl.NumberFormat("en-BD", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+
+export function formatProcurementAmount(value: number | null | undefined, currency: string | null | undefined) {
+  if (value == null || !Number.isFinite(value)) return "—";
+  if ((currency === "BDT" || currency === undefined) && Number(value.toFixed(2)) === value) return formatCurrency(value);
+  return `${currency ? `${currency} ` : ""}${priceNumber.format(value)}`;
+}
 
 export type PriceDirection = "up" | "down" | "flat";
 

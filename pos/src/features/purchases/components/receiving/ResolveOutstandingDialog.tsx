@@ -16,6 +16,7 @@ import { formatCurrency } from "@/lib/format";
 import { outstandingOf } from "../../utils/receiveQuantities";
 import { formatQty, roundQuantity } from "../../utils/uom";
 import type {
+  CancellationCause,
   OutstandingResolution,
   PurchasesItems,
 } from "../../purchase.types";
@@ -54,6 +55,7 @@ export function ResolveOutstandingDialog({ item }: { item: PurchasesItems }) {
   const [resolution, setResolution] = useState<OutstandingResolution>("receive_later");
   const [quantity, setQuantity] = useState(outstandingOf(item));
   const [reason, setReason] = useState("");
+  const [cause, setCause] = useState<CancellationCause>("unknown");
   const resolve = useResolveOutstanding(item.purchaseId);
   const outstanding = outstandingOf(item);
 
@@ -70,6 +72,7 @@ export function ResolveOutstandingDialog({ item }: { item: PurchasesItems }) {
             // never floor them, or a 0.024 remainder can never be resolved.
             quantity: roundQuantity(Math.max(0, trimmed)),
             resolution,
+            ...(resolution === "cancel" ? { cancellationCause: cause } : {}),
             ...(reason.trim() ? { reason: reason.trim() } : {}),
           },
         ],
@@ -84,6 +87,7 @@ export function ResolveOutstandingDialog({ item }: { item: PurchasesItems }) {
       });
       setOpen(false);
       setReason("");
+      setCause("unknown");
     } catch (error) {
       const message =
         (error as { response?: { data?: { message?: string } } })?.response?.data
@@ -160,6 +164,13 @@ export function ResolveOutstandingDialog({ item }: { item: PurchasesItems }) {
             </span>
           </label>
 
+          {resolution === "cancel" && <label className="grid gap-1 font-medium">Cancellation cause
+            <select className="h-9 rounded-md border bg-background px-2" value={cause} onChange={(event) => setCause(event.target.value as CancellationCause)}>
+              <option value="unknown">Unknown</option>
+              <option value="buyer_requested">Buyer requested</option>
+              <option value="supplier_shortage">Supplier shortage</option>
+            </select>
+          </label>}
           <label className="block space-y-1 font-medium">
             Reason{" "}
             <span className="font-normal text-muted-foreground">(recorded)</span>
@@ -177,7 +188,7 @@ export function ResolveOutstandingDialog({ item }: { item: PurchasesItems }) {
         <DialogFooter>
           <Button
             type="button"
-            disabled={resolve.isPending || quantity <= 0}
+            disabled={resolve.isPending || quantity <= 0 || (resolution === "cancel" && cause === "buyer_requested" && !reason.trim())}
             onClick={submit}
           >
             <CircleCheckIcon />

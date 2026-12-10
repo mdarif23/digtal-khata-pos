@@ -123,12 +123,7 @@ describe("demand tracker phase 6 — trends, supplier intelligence, hardening", 
     await dbQuery(
       `UPDATE product_demand_requests
        SET created_at = now() - interval '20 days'
-       WHERE demand_id = (SELECT id FROM product_demands WHERE name = 'Trend Climber' AND business_id = $1)
-         AND created_at > now() - interval '19 days'
-         AND id <= (
-           SELECT MIN(id) FROM product_demand_requests
-           WHERE demand_id = (SELECT id FROM product_demands WHERE name = 'Trend Climber' AND business_id = $1)
-         ) + 1`,
+       WHERE demand_id = (SELECT id FROM product_demands WHERE name = 'Trend Climber' AND business_id = $1)`,
       [owner.businessId],
     );
     // 2 more today → recent 2, prior 2 → stable so far.
