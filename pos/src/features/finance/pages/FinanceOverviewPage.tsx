@@ -100,12 +100,18 @@ export function FinanceOverviewPage() {
     );
   }
 
+  if (status.isError) {
+    return <PageContainer><p role="alert">Could not load finance status.</p></PageContainer>;
+  }
+
   if (status.data && !status.data.activated) {
     return <ActivationWizard />;
   }
 
   const profit = overview.data?.profit;
   const balances = overview.data?.balances;
+  const cashPosition = overview.data?.cashPosition;
+  const cashFormatter = cashPosition && new Intl.NumberFormat("en-BD", { style: "currency", currency: cashPosition.currency });
 
   return (
     <PageContainer>
@@ -165,8 +171,14 @@ export function FinanceOverviewPage() {
 
       <section>
         <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-          Balance Sheet Position (all time)
+          Balance Sheet Position {cashPosition && `· ${cashPosition.asOf}`}
         </h2>
+        {cashPosition && cashFormatter && (
+          <p className="mb-4 text-sm text-muted-foreground">
+            Recorded cash {cashPosition.recordedCash === null ? "unavailable" : cashFormatter.format(Number(cashPosition.recordedCash))}
+            {" · "}Available cash {cashPosition.availableCash === null ? "unavailable" : cashFormatter.format(Number(cashPosition.availableCash))}
+          </p>
+        )}
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <SummaryCard
             title="Cash on Hand"

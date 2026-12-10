@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { createRequestUuid } from "@/lib/createRequestUuid";
 import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
 import {
@@ -250,6 +251,7 @@ function CreateLoanDialog({
 
 function RepayDialog({ loan, onClose }: { loan: BusinessLoan; onClose: () => void }) {
   const invalidate = useInvalidateFinance();
+  const [requestId] = useState(createRequestUuid);
   const [principalAmount, setPrincipalAmount] = useState("");
   const [interestAmount, setInterestAmount] = useState("");
   const [method, setMethod] = useState("cash");
@@ -262,6 +264,7 @@ function RepayDialog({ loan, onClose }: { loan: BusinessLoan; onClose: () => voi
           principalAmount: Number(principalAmount),
           interestAmount: interestAmount ? Number(interestAmount) : 0,
           method,
+          clientUuid: requestId,
         }),
       { success: "Repayment recorded", loading: "Posting split… " },
     );

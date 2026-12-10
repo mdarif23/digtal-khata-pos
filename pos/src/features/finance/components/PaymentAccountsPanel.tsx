@@ -1,3 +1,4 @@
+import { useScopedFinanceKey } from "../hooks/useFinance";
 import { useRef, type FormEvent } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -45,7 +46,7 @@ export function PaymentAccountsPanel() {
   const transferRequest = useRef<{ fingerprint: string; id: string }>(null);
 
   const balances = useQuery({
-    queryKey: ["finance", "payment-account-balances"],
+    queryKey: useScopedFinanceKey(["finance", "payment-account-balances"]),
     queryFn: async () => (await api.get<{
       asOf: string;
       openingDate: string | null;
@@ -54,7 +55,7 @@ export function PaymentAccountsPanel() {
     }>("/finance/payment-account-balances")).data,
   });
   const mappings = useQuery({
-    queryKey: ["finance", "payment-method-mappings"],
+    queryKey: useScopedFinanceKey(["finance", "payment-method-mappings"]),
     queryFn: async () => (await api.get<{ rows: { method: string; paymentAccountId: number }[] }>("/finance/payment-method-mappings")).data.rows,
     enabled: manage,
   });

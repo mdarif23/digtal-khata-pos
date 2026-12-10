@@ -107,6 +107,7 @@ export interface AccountingPeriod {
 
 export interface FinancialOverview {
   range: { from: string; to: string };
+  cashPosition?: { asOf: string; currency: string; recordedCash: string | null; availableCash: string | null };
   profit: {
     netRevenue: string;
     cogs: string;

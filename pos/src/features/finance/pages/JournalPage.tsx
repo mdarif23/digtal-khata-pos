@@ -45,6 +45,7 @@ import {
 import { useInvalidateFinance } from "../hooks/useFinance";
 import {
   financeKeys,
+  useScopedFinanceKey,
   useJournalEntries,
   useJournalEntry,
   usePeriods,
@@ -79,7 +80,7 @@ export function JournalPage() {
   const periods = usePeriods();
   const invalidate = useInvalidateFinance();
   const accounts = useQuery({
-    queryKey: financeKeys.accounts(),
+    queryKey: useScopedFinanceKey(financeKeys.accounts()),
     queryFn: getAccountsApi,
   });
   const [searchParams, setSearchParams] = useSearchParams();

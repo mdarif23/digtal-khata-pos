@@ -224,6 +224,22 @@ describe("finance ledger foundation integration", { skip: !runIntegration }, () 
     assert.equal(intelligence.status, 200, JSON.stringify(intelligence.body));
     assert.equal(intelligence.body.workingCapital.currentLiabilities, "80.00");
     assert.equal(intelligence.body.workingCapital.workingCapital, "98.00");
+
+    const overview = await api(business, "GET", `/api/finance/overview?from=${today}&to=${today}`);
+    assert.equal(overview.body.cashPosition.recordedCash, "178.00");
+    assert.equal(overview.body.balances.cash, "178.00");
+    assert.equal(overview.body.profit.interest, "2.00");
+    const cashFlow = await api(business, "GET", `/api/finance/cash-flow/actual?from=${today}&to=${today}`);
+    assert.equal(cashFlow.body.report.reconciliation.closingBalance, overview.body.cashPosition.recordedCash);
+    assert.equal(cashFlow.body.report.byCategory.financing.outflow, "22.00");
+
+    const finalPayment = { principalAmount: 60, interestAmount: 7, paymentDate: last, clientUuid: crypto.randomUUID() };
+    const retries = await Promise.all([api(business, "POST", repayments, finalPayment), api(business, "POST", repayments, finalPayment)]);
+    assert.deepEqual(retries.map(({ status }) => status), [201, 201]);
+    assert.deepEqual(retries.map(({ body }) => body.duplicate).sort(), [false, true]);
+    assert.equal(retries[0]!.body.repayment.id, retries[1]!.body.repayment.id);
+    assert.equal((await api(business, "POST", repayments, { ...finalPayment, interestAmount: 8 })).status, 409);
+    assert.equal((await api(business, "GET", repayments)).body.rows.length, 3);
   });
 
   it("derives scoped capital, location liquidity, and mature forecast errors from recorded evidence", async () => {
@@ -247,6 +263,12 @@ describe("finance ledger foundation integration", { skip: !runIntegration }, () 
     assert.equal(scopedBank.status, 201, JSON.stringify(scopedBank.body));
     const firstLoc = (await pool.query("SELECT id FROM locations WHERE business_id=$1 ORDER BY id LIMIT 1", [business.businessId])).rows[0].id as number;
     const secondLoc = (await pool.query("INSERT INTO locations (business_id,name) VALUES ($1,'North branch') RETURNING id", [business.businessId])).rows[0].id as number;
+    const branchAccountant = await createStaff(business, "accountant", "Assigned Branch Accountant");
+    const branchCalendar = await api(branchAccountant, "GET", `/api/finance/calendar?locationId=${firstLoc}`);
+    assert.equal(branchCalendar.status, 200, JSON.stringify(branchCalendar.body));
+    assert.equal(branchCalendar.body.canOpenPayroll, false);
+    assert.equal((await api(branchAccountant, "GET", `/api/finance/calendar?locationId=${secondLoc}`)).status, 404);
+    assert.equal((await api(branchAccountant, "GET", "/api/finance/forecasts?horizon=30")).status, 403);
     const balances = await api(business, "GET", "/api/finance/payment-account-balances");
     const shared = balances.body.rows.find((row: { name: string }) => row.name === "Shared cash");
     const bank = balances.body.rows.find((row: { name: string }) => row.name === "Branch bank");
@@ -297,7 +319,9 @@ describe("finance ledger foundation integration", { skip: !runIntegration }, () 
     const tested = await api(business, "GET", `${path}/backtest?days=30`);
     assert.equal(tested.status, 200, JSON.stringify(tested.body));
     assert.equal(tested.body.windows.length, 2);
-    assert.equal(tested.body.models[0].closing.samples, 60);
+    assert.deepEqual(tested.body.models[0].closing, { samples: 60, mae: "0.28", bias: "-0.28", wapePercent: 0.28 });
+    assert.deepEqual(tested.body.models[0].inflow, { samples: 60, mae: "0.33", bias: "-0.33", wapePercent: 100 });
+    assert.deepEqual(tested.body.models[0].outflow, { samples: 60, mae: "0.05", bias: "-0.05", wapePercent: 100 });
     assert.equal((await api(otherOwner, "GET", `${path}/backtest?days=30`)).body.windows.length, 0);
   });
 
@@ -487,6 +511,12 @@ describe("finance ledger foundation integration", { skip: !runIntegration }, () 
     assert.deepEqual(replay.body.scenarios.at(-1).daily, simulated.daily);
     assert.deepEqual(await operations(), before);
     assert.deepEqual((await api(business, "GET", positionPath)).body, beforePosition);
+
+    await pool.query("UPDATE subscriptions SET current_period_end = now() - interval '1 day' WHERE business_id = $1", [business.businessId]);
+    const expiredSave = await api(business, "POST", path, { ...saveInput, requestId: crypto.randomUUID() });
+    assert.equal(expiredSave.status, 403);
+    assert.equal(expiredSave.body.code, "TRIAL_EXPIRED");
+    assert.equal((await api(business, "GET", path)).body.rows.length, 1);
   });
 
   it("assesses available cash risk, saves owner policies, and delivers cooldown-aware in-app alerts", async () => {
@@ -813,6 +843,20 @@ describe("finance ledger foundation integration", { skip: !runIntegration }, () 
     const settledFlow = await api(business, "GET", `${flowPath}?from=${today}&to=${today}`);
     assert.equal(settledFlow.body.report.totals.inflow, "50.00");
     assert.equal(settledFlow.body.report.reconciliation.closingBalance, "150.00");
+
+    const { db } = await import("../db/schema/index.js");
+    const { postJournalEntry, reverseEntry } = await import("../services/ledger.js");
+    await db.transaction(async (tx) => {
+      const { entry } = await postJournalEntry(tx, {
+        businessId: business.businessId, entryDate: today, sourceType: "sslcommerz_payout", cashFlowCategory: "operating",
+        lines: [{ accountCode: "1020", debit: 35 }, { accountCode: "1010", credit: 40 }, { accountCode: "5080", debit: 5 }],
+      });
+      await reverseEntry(tx, { businessId: business.businessId, entryId: entry.id, entryDate: today,
+        actorUserId: business.userId, reason: "Correct settlement reconciliation" });
+    });
+    const reversed = await api(business, "GET", `${flowPath}?from=${today}&to=${today}`);
+    assert.deepEqual(reversed.body.report.totals, { inflow: "55.00", outflow: "5.00", net: "50.00" });
+    assert.equal(reversed.body.report.reconciliation.difference, "0.00");
   });
 
   it("activates: seeds CoA + payment accounts and posts a balanced opening entry", async () => {

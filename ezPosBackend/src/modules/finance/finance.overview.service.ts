@@ -1,9 +1,6 @@
-import { and, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { capitalTransactions } from "../../db/schema/ownerFinance.js";
-import { chartOfAccounts } from "../../db/schema/chartOfAccounts.js";
-import { journalEntries, journalEntryLines } from "../../db/schema/journalEntries.js";
-import { alias } from "drizzle-orm/pg-core";
 import { paymentAccounts } from "../../db/schema/paymentAccounts.js";
 import { businesses } from "../../db/schema/businesses.js";
 import { customers } from "../../db/schema/customers.js";
@@ -13,6 +10,7 @@ import { businessLocalDate, poishaToMoneyString, toMoneyString } from "../../uti
 import { getAccountBalances } from "../../services/ledger.js";
 import { calculateProfit } from "./finance.profit.service.js";
 import { getRecordedBusinessSales } from "../reports/onlineProfitability.service.js";
+import { actualMovements, getCashPosition } from "./finance.actualCash.service.js";
 
 /**
  * Financial Overview, Cash Flow & Growth Analytics (Finance & Growth
@@ -135,6 +133,7 @@ export function presetRange(preset: GrowthPeriodPreset, today: string): DateRang
 
 export interface FinancialOverview {
   range: DateRange;
+  cashPosition: { asOf: string; currency: string; recordedCash: string | null; availableCash: string | null };
   profit: {
     netRevenue: string;
     cogs: string;
@@ -171,7 +170,7 @@ export interface FinancialOverview {
 /**
  * METRIC FORMULAS:
  *  - P&L block: see calculateProfit (finance.profit.service) — GL-derived.
- *  - Balances: GL account balances (all posted entries, all time);
+ *  - Balances: GL account balances through the current business date;
  *    credit-normal accounts are negated to natural-positive values:
  *    cash, bank and MFS include each linked cash GL once,
  *    AR = bal(1040), inventory = bal(1050), AP = −bal(2010),
@@ -188,9 +187,12 @@ export async function getFinancialOverview(
   from: string,
   to: string,
 ): Promise<FinancialOverview> {
-  const [profit, allTimeBalances, capitalTotals, batchValuation, accountTypes] = await Promise.all([
+  const [position, currentBalances] = await db.transaction(async (tx) => {
+    const cashPosition = await getCashPosition(businessId, tx);
+    return [cashPosition, await getAccountBalances(tx, businessId, { toDate: cashPosition.asOf })] as const;
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
+  const [profit, capitalTotals, batchValuation, accountTypes] = await Promise.all([
     calculateProfit(businessId, from, to),
-    getAccountBalances(db, businessId, {}),
     db
       .select({
         contributed: sql<string>`coalesce(sum(${capitalTransactions.amount}) filter (where ${capitalTransactions.type} = 'investment'), 0)`,
@@ -212,9 +214,9 @@ export async function getFinancialOverview(
       .orderBy(paymentAccounts.glAccountId, paymentAccounts.id),
   ]);
 
-  const byCode = new Map(allTimeBalances.map((b) => [b.code, b]));
+  const byCode = new Map(currentBalances.map((b) => [b.code, b]));
   const accountTypeByGl = new Map(accountTypes.map(({ id, type }) => [id, type]));
-  const cashTotal = (type: "cash" | "bank" | "mfs", seededCode: string) => allTimeBalances
+  const cashTotal = (type: "cash" | "bank" | "mfs", seededCode: string) => currentBalances
     .filter((balance) => balance.isCash && (balance.code === seededCode ||
       (!["1010", "1020", "1030"].includes(balance.code) && accountTypeByGl.get(balance.accountId) === type)))
     .reduce((total, balance) => total + poisha(balance.balance), 0);
@@ -226,6 +228,9 @@ export async function getFinancialOverview(
 
   return {
     range: { from, to },
+    cashPosition: {
+      asOf: position.asOf, currency: position.currency, recordedCash: position.recordedCash, availableCash: position.availableCash,
+    },
     profit: {
       netRevenue: profit.netRevenue,
       cogs: profit.cogs,
@@ -298,63 +303,11 @@ export async function getCashFlow(
   from: string,
   to: string,
 ): Promise<CashFlowReport> {
-  const cashAccounts = await db
-    .select({ id: chartOfAccounts.id })
-    .from(chartOfAccounts)
-    .where(
-      and(eq(chartOfAccounts.businessId, businessId), eq(chartOfAccounts.isCash, true)),
-    );
-  const cashIds = cashAccounts.map((a) => a.id);
-
-  const empty = { inflow: "0.00", outflow: "0.00", net: "0.00" };
-  if (cashIds.length === 0) {
-    return {
-      range: { from, to },
-      totals: empty,
-      byCategory: { operating: empty, investing: empty, financing: empty },
-      bySource: [],
-      series: [],
-      reconciliation: {
-        openingBalance: "0.00",
-        closingBalance: "0.00",
-        netMovement: "0.00",
-      },
-    };
-  }
-
-  const original = alias(journalEntries, "original_cash_journal");
-  const rows = await db
-    .select({
-      category: journalEntries.cashFlowCategory,
-      sourceType: sql<string>`coalesce(${journalEntries.sourceType}, 'manual')`,
-      day: sql<string>`to_char(${journalEntries.entryDate}, 'YYYY-MM-DD')`,
-      inflow: sql<string>`coalesce(sum(${journalEntryLines.debit}), 0)`,
-      outflow: sql<string>`coalesce(sum(${journalEntryLines.credit}), 0)`,
-    })
-    .from(journalEntryLines)
-    .innerJoin(
-      journalEntries,
-      and(
-        eq(journalEntries.id, journalEntryLines.entryId),
-        inArray(journalEntries.status, ["posted", "reversed"]),
-      ),
-    )
-    .leftJoin(original, and(eq(original.id, journalEntries.reversalOfEntryId), eq(original.businessId, businessId)))
-    .where(
-      and(
-        eq(journalEntryLines.businessId, businessId),
-        inArray(journalEntryLines.accountId, cashIds),
-        gte(journalEntries.entryDate, from),
-        lte(journalEntries.entryDate, to),
-        sql`${journalEntries.sourceType} is distinct from 'payment_account_transfer'`,
-        sql`${original.sourceType} is distinct from 'payment_account_transfer'`,
-      ),
-    )
-    .groupBy(
-      journalEntries.cashFlowCategory,
-      sql`coalesce(${journalEntries.sourceType}, 'manual')`,
-      sql`to_char(${journalEntries.entryDate}, 'YYYY-MM-DD')`,
-    );
+  const [rows, openingRows, closingRows] = await db.transaction(async (tx) => Promise.all([
+    actualMovements(tx, businessId, from, to, true),
+    getAccountBalances(tx, businessId, { toDate: prevDay(from) }),
+    getAccountBalances(tx, businessId, { toDate: to }),
+  ]), { isolationLevel: "repeatable read", accessMode: "read only" });
 
   let inflowPoisha = 0;
   let outflowPoisha = 0;
@@ -366,13 +319,14 @@ export async function getCashFlow(
     const outP = poisha(row.outflow);
     inflowPoisha += inP;
     outflowPoisha += outP;
-    const cat = categoryTotals.get(row.category) ?? { inflow: 0, outflow: 0 };
+    const category = row.category === "unclassified" ? "none" : row.category;
+    const cat = categoryTotals.get(category) ?? { inflow: 0, outflow: 0 };
     cat.inflow += inP;
     cat.outflow += outP;
-    categoryTotals.set(row.category, cat);
-    const sourceKey = row.sourceType;
+    categoryTotals.set(category, cat);
+    const sourceKey = row.source;
     const source = sourceTotals.get(sourceKey) ?? {
-      category: row.category,
+      category,
       inflow: 0,
       outflow: 0,
     };
@@ -392,8 +346,6 @@ export async function getCashFlow(
   });
 
   // Reconciliation: all-time cash balances before `from` and through `to`.
-  const openingRows = await getAccountBalances(db, businessId, { toDate: prevDay(from) });
-  const closingRows = await getAccountBalances(db, businessId, { toDate: to });
   const sumCash = (balances: Awaited<ReturnType<typeof getAccountBalances>>) =>
     balances.filter((b) => b.isCash).reduce((s, b) => s + poisha(b.balance), 0);
   const openingPoisha = sumCash(openingRows);

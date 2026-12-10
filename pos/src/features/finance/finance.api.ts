@@ -568,7 +568,7 @@ export async function getLoanRepaymentsApi(loanId: number) {
 
 export async function recordLoanRepaymentApi(
   loanId: number,
-  payload: { principalAmount: number; interestAmount?: number; method?: string | null },
+  payload: { principalAmount: number; interestAmount?: number; method?: string | null; clientUuid?: string },
 ) {
   const { data } = await api.post<{ repayment: LoanRepayment; duplicate: boolean }>(
     `/finance/loans/${loanId}/repayments`,

@@ -1,3 +1,4 @@
+import { useScopedFinanceKey } from "../hooks/useFinance";
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router";
@@ -81,7 +82,7 @@ function CalendarView({ initialDate }: { initialDate: string }) {
   const { hasPermission } = usePermissions();
   const range = anchor ? rangeFor(anchor,view) : {};
   const params = { ...range, ...(kind && { kind }), ...(location && { locationId: location }), ...(account && { paymentAccountId: account }) };
-  const calendar = useQuery({ queryKey: ["finance", "calendar", params], queryFn: () => getCalendar(params) });
+  const calendar = useQuery({ queryKey: useScopedFinanceKey(["finance", "calendar", params]), queryFn: () => getCalendar(params) });
   const data = calendar.data;
   const anchorDate = anchor || data?.today || "";
   const saved = useMutation({

@@ -32,11 +32,11 @@ export async function getActualCashFlowReport(req: Request, res: Response) {
   }
 }
 
-const isoDate = /^\d{4}-\d{2}-\d{2}$/;
+const isoDate = z.iso.date();
 
 function dateParam(req: Request, name: string): string | undefined {
-  const value = req.query[name];
-  return typeof value === "string" && isoDate.test(value) ? value : undefined;
+  const value = isoDate.safeParse(req.query[name]);
+  return value.success ? value.data : undefined;
 }
 
 export async function getOverview(req: Request, res: Response) {

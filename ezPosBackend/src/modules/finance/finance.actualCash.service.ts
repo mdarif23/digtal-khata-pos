@@ -198,10 +198,11 @@ type MovementRow = {
   entries: number;
 };
 
-export function actualMovements(tx: Tx, businessId: number, from: string, to: string) {
+export function actualMovements(tx: Tx, businessId: number, from: string, to: string, includeOpening = false) {
   return tx.execute<MovementRow>(sql`
     WITH entry_cash AS (
       SELECT j.entry_date AS day, coalesce(j.source_type, 'manual') AS source,
+        coalesce(original.source_type, j.source_type) AS movement_source,
         CASE WHEN j.cash_flow_category = 'none' THEN 'unclassified' ELSE j.cash_flow_category::text END AS category,
         coalesce(sum(l.debit) FILTER (WHERE a.is_cash), 0) AS inflow,
         coalesce(sum(l.credit) FILTER (WHERE a.is_cash), 0) AS outflow,
@@ -212,14 +213,14 @@ export function actualMovements(tx: Tx, businessId: number, from: string, to: st
       LEFT JOIN journal_entries original ON original.id = j.reversal_of_entry_id AND original.business_id = j.business_id
       WHERE j.business_id = ${businessId} AND j.status IN ('posted', 'reversed')
         AND j.entry_date BETWEEN ${from}::date AND ${to}::date
-        AND j.source_type IS DISTINCT FROM 'opening'
+        AND (${includeOpening} OR j.source_type IS DISTINCT FROM 'opening')
         AND j.source_type IS DISTINCT FROM 'payment_account_transfer'
         AND original.source_type IS DISTINCT FROM 'payment_account_transfer'
-      GROUP BY j.id
+      GROUP BY j.id, original.id
     )
     SELECT day::text AS day, source, category,
-      sum(CASE WHEN source = 'sslcommerz_payout' THEN greatest(inflow - outflow, 0) ELSE inflow END)::text AS inflow,
-      sum(CASE WHEN source = 'sslcommerz_payout' THEN greatest(outflow - inflow, 0) ELSE outflow END)::text AS outflow,
+      sum(CASE WHEN movement_source = 'sslcommerz_payout' THEN greatest(inflow - outflow, 0) ELSE inflow END)::text AS inflow,
+      sum(CASE WHEN movement_source = 'sslcommerz_payout' THEN greatest(outflow - inflow, 0) ELSE outflow END)::text AS outflow,
       count(*)::int AS entries
     FROM entry_cash WHERE (inflow <> 0 OR outflow <> 0) AND NOT (cash_only AND inflow = outflow)
     GROUP BY day, source, category ORDER BY day, source, category

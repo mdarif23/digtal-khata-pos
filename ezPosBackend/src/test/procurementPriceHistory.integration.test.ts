@@ -13,6 +13,8 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
 import { buildApp } from "../app.js";
+import { db } from "../db/schema/index.js";
+import { todayForBusiness } from "../services/ledger.js";
 
 const runIntegration =
   process.env.INTEGRATION_TESTS === "1" && Boolean(process.env.DATABASE_URL);
@@ -328,9 +330,10 @@ describe("procurement price history integration", { skip: !runIntegration }, () 
     );
     assert.equal((noMatch.json as typeof overviewShape).data.total, 0);
 
-    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000)
-      .toISOString()
-      .slice(0, 10);
+    const businessDate = await todayForBusiness(db, ctx.businessId);
+    const nextDate = new Date(`${businessDate}T00:00:00Z`);
+    nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+    const tomorrow = nextDate.toISOString().slice(0, 10);
     const future = await api(
       "GET",
       `/api/procurement/price-overview?from=${tomorrow}`,

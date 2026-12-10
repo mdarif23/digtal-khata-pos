@@ -14,7 +14,8 @@ import {
   forecastHorizons, saveForecastSnapshot, type ErrorMetrics, type ForecastEvent, type ForecastHorizon, type ForecastRow,
 } from "../finance.forecast.api";
 
-const key = ["finance","forecast"] as const;
+import { useScopedFinanceKey } from "../hooks/useFinance";
+import { createRequestUuid } from "@/lib/createRequestUuid";
 const field = "min-h-9 rounded-md border border-input bg-background px-2 text-sm";
 const projections = { opening: "Opening cash", inflow: "Inflows", outflow: "Outflows", net: "Net movement", closing: "Closing cash" } as const;
 const exclusions: Record<string,string> = {
@@ -32,6 +33,7 @@ function metricsLine(metrics: ErrorMetrics | null, currency: string) {
 }
 
 export function CashForecastPage() {
+  const key = useScopedFinanceKey(["finance", "forecast"]);
   const [horizon,setHorizon] = useState<ForecastHorizon>("30");
   const [group,setGroup] = useState<"daily" | "monthly">("daily");
   const [selected,setSelected] = useState<number | null>(null);
@@ -47,7 +49,7 @@ export function CashForecastPage() {
   const backtest = useQuery({ queryKey: [...key,"backtest"], queryFn: backtestCashSales, enabled: false });
   const save = useMutation({
     mutationFn: () => {
-      if (saveAttempt.current?.horizon !== horizon) saveAttempt.current = { horizon, id: crypto.randomUUID() };
+      if (saveAttempt.current?.horizon !== horizon) saveAttempt.current = { horizon, id: createRequestUuid() };
       return saveForecastSnapshot(horizon,saveAttempt.current.id);
     },
     onSuccess: async (snapshot) => {

@@ -2,7 +2,7 @@ import { decimalToMinor, formatMinor } from "../../utils/money.js";
 
 export const forecastHorizons = ["7", "14", "30", "60", "90", "180", "12m"] as const;
 export type ForecastHorizon = (typeof forecastHorizons)[number];
-export const forecastModelVersion = "cash-flow-v2";
+export const forecastModelVersion = "cash-flow-v3";
 export const salesWindow = 56;
 const minimumSalesDays = 28;
 const minimumActiveDays = 4;
