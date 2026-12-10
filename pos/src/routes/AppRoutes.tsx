@@ -199,6 +199,30 @@ const PayrollPage = lazy(() =>
 const CashFlowPage = lazy(() =>
   import("@/features/finance/pages/CashFlowPage").then((m2) => ({ default: m2.CashFlowPage })),
 );
+const CashPositionPage = lazy(() =>
+  import("@/features/finance/pages/CashPositionPage").then((m2) => ({ default: m2.CashPositionPage })),
+);
+const FinancialCalendarPage = lazy(() =>
+  import("@/features/finance/pages/FinancialCalendarPage").then((m2) => ({ default: m2.FinancialCalendarPage })),
+);
+const CashForecastPage = lazy(() =>
+  import("@/features/finance/pages/CashForecastPage").then((m2) => ({ default: m2.CashForecastPage })),
+);
+const CashRiskPage = lazy(() =>
+  import("@/features/finance/pages/CashRiskPage").then((m2) => ({ default: m2.CashRiskPage })),
+);
+const FinancialScenariosPage = lazy(() =>
+  import("@/features/finance/pages/FinancialScenariosPage").then((module) => ({ default: module.FinancialScenariosPage })),
+);
+const FinancialPlanningPage = lazy(() =>
+  import("@/features/finance/pages/FinancialPlanningPage").then((module) => ({ default: module.FinancialPlanningPage })),
+);
+const FinancialIntelligencePage = lazy(() =>
+  import("@/features/finance/pages/FinancialIntelligencePage").then((module) => ({ default: module.FinancialIntelligencePage })),
+);
+const FinancingSchedulesPage = lazy(() =>
+  import("@/features/finance/pages/FinancingSchedulesPage").then((module) => ({ default: module.FinancingSchedulesPage })),
+);
 const BalanceSheetPage = lazy(() =>
   import("@/features/finance/pages/BalanceSheetPage").then((m2) => ({ default: m2.BalanceSheetPage })),
 );
@@ -489,6 +513,54 @@ const routes = [
         element: (
           <RequirePermission permission="payroll.view">
             <PayrollPage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/finance/forecasts",
+        element: (
+          <RequirePermission permission="finance.overview.view">
+            <CashForecastPage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/finance/cash-risk",
+        element: (
+          <RequirePermission permission="*">
+            <CashRiskPage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/finance/scenarios",
+        element: <RequirePermission permission="*"><FinancialScenariosPage /></RequirePermission>,
+      },
+      {
+        path: "/finance/planning",
+        element: <RequirePermission permission="*"><FinancialPlanningPage /></RequirePermission>,
+      },
+      {
+        path: "/finance/intelligence",
+        element: <RequirePermission permission="*"><FinancialIntelligencePage /></RequirePermission>,
+      },
+      {
+        path: "/finance/financing",
+        element: <RequirePermission permission="loans.view"><FinancingSchedulesPage /></RequirePermission>,
+      },
+      {
+        path: "/finance/calendar",
+        element: (
+          <RequirePermission permission="finance.overview.view">
+            <FinancialCalendarPage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/finance/cash-position",
+        element: (
+          <RequirePermission permission="finance.overview.view">
+            <CashPositionPage />
           </RequirePermission>
         ),
       },

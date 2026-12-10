@@ -14,6 +14,7 @@ import type { ReportFilters } from "@/features/reports/types/report.types";
 import api from "@/api/axios";
 import {
   financeKeys,
+  useScopedFinanceKey,
 } from "../hooks/useFinance";
 import {
   getFinanceReportApi,
@@ -88,17 +89,17 @@ export function FinanceReportsPage() {
   const to = dateRange.endDate;
 
   const pnl = useQuery({
-    queryKey: [...financeKeys.report("pnl"), from, to],
+    queryKey: useScopedFinanceKey(financeKeys.report("pnl", from, to)),
     queryFn: () => getPnlReportApi(from, to),
     enabled: tab === "pnl",
   });
   const retained = useQuery({
-    queryKey: [...financeKeys.report("retained-earnings"), from, to],
+    queryKey: useScopedFinanceKey(financeKeys.report("retained-earnings", from, to)),
     queryFn: () => getRetainedEarningsReportApi(from, to),
     enabled: tab === "retained-earnings",
   });
   const table = useQuery({
-    queryKey: [...financeKeys.report(tab), from, to],
+    queryKey: useScopedFinanceKey(financeKeys.report(tab, from, to)),
     queryFn: () => getFinanceReportApi(tab as FinanceReportTableTab, from, to),
     enabled: (TABULAR_TABS as string[]).includes(tab),
   });

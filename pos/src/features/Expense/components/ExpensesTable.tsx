@@ -88,6 +88,7 @@ const COLUMNS = [
 type ColumnKey = (typeof COLUMNS)[number]["key"];
 
 interface ExpensesTableProps {
+  initialExpenseId?: number | null;
   expenses: ExpenseRecord[];
   meta: ExpenseListMeta | undefined;
   categories: ExpenseCategory[];
@@ -99,6 +100,7 @@ interface ExpensesTableProps {
 }
 
 export function ExpensesTable({
+  initialExpenseId = null,
   expenses,
   meta,
   categories,
@@ -109,7 +111,7 @@ export function ExpensesTable({
   onPageChange,
 }: ExpensesTableProps) {
   const voidExpense = useVoidExpense();
-  const [detailId, setDetailId] = useState<number | null>(null);
+  const [detailId, setDetailId] = useState<number | null>(initialExpenseId);
   const [voidTarget, setVoidTarget] = useState<ExpenseRecord | null>(null);
   const [hiddenColumns, setHiddenColumns] = useState<ReadonlySet<ColumnKey>>(
     new Set(["method", "location"]),

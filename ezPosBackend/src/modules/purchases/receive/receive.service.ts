@@ -1,5 +1,5 @@
 import { purchaseItems } from "../../../db/schema/purchaseItems.js";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { DbTransaction } from "../purchase.types.js";
 import { inventoryBatches } from "../../../db/schema/inventoryBatches.js";
 import type { Items } from "./receive.types.js";
@@ -254,8 +254,18 @@ export async function getPurchaseReceivedAmountInTx(
   businessId: number,
   purchaseId: number,
 ): Promise<number> {
-  const [batchTotal] = await tx
+  return (await getPurchaseReceivedAmountsInTx(tx, businessId, [purchaseId])).get(purchaseId) ?? 0;
+}
+
+export async function getPurchaseReceivedAmountsInTx(
+  tx: DbTransaction,
+  businessId: number,
+  purchaseIds: number[],
+) {
+  if (purchaseIds.length === 0) return new Map<number, number>();
+  const batchTotals = await tx
     .select({
+      purchaseId: purchaseItems.purchaseId,
       total: sql<string>`COALESCE(SUM(${inventoryBatches.quantityReceived} * ${inventoryBatches.purchasePrice}), 0)`,
     })
     .from(inventoryBatches)
@@ -268,34 +278,51 @@ export async function getPurchaseReceivedAmountInTx(
     )
     .where(
       and(
-        eq(purchaseItems.purchaseId, purchaseId),
+        inArray(purchaseItems.purchaseId, purchaseIds),
         eq(purchaseItems.businessId, businessId),
       ),
-    );
+    ).groupBy(purchaseItems.purchaseId);
 
-  const [purchaseRow] = await tx
+  const purchaseRows = await tx
     .select({
+      id: purchases.id,
       discount: purchases.discount,
       tax: purchases.tax,
       shippingCost: purchases.shippingCost,
     })
     .from(purchases)
     .where(
-      and(eq(purchases.id, purchaseId), eq(purchases.businessId, businessId)),
+      and(inArray(purchases.id, purchaseIds), eq(purchases.businessId, businessId)),
     );
 
-  const lineItems = await getAllPurchaseItems(tx, businessId, purchaseId);
-
-  return invoiceAdjustedReceivedAmount({
-    baseReceivedAmount: receivedAmountFromBatches(
-      Number(batchTotal?.total ?? 0),
+  const items = await tx.select({
+    purchaseId: purchaseItems.purchaseId,
+    quantity: purchaseItems.quantity,
+    receivedQuantity: purchaseItems.receivedQuantity,
+    cancelledQuantity: purchaseItems.cancelledQuantity,
+    unitCost: purchaseItems.unitCost,
+    discount: purchaseItems.discount,
+    tax: purchaseItems.tax,
+  }).from(purchaseItems).where(and(
+    eq(purchaseItems.businessId, businessId), inArray(purchaseItems.purchaseId, purchaseIds),
+  ));
+  const itemsByPurchase = new Map<number, typeof items>();
+  for (const item of items) {
+    const group = itemsByPurchase.get(item.purchaseId) ?? [];
+    group.push(item);
+    itemsByPurchase.set(item.purchaseId, group);
+  }
+  const batchesByPurchase = new Map(batchTotals.map((row) => [row.purchaseId, Number(row.total)]));
+  return new Map(purchaseRows.map((purchase) => {
+    const lineItems = itemsByPurchase.get(purchase.id) ?? [];
+    return [purchase.id, invoiceAdjustedReceivedAmount({
+      baseReceivedAmount: receivedAmountFromBatches(batchesByPurchase.get(purchase.id) ?? 0, lineItems),
       lineItems,
-    ),
-    lineItems,
-    orderDiscount: Number(purchaseRow?.discount ?? 0),
-    orderTax: Number(purchaseRow?.tax ?? 0),
-    shippingCost: Number(purchaseRow?.shippingCost ?? 0),
-  });
+      orderDiscount: Number(purchase.discount),
+      orderTax: Number(purchase.tax),
+      shippingCost: Number(purchase.shippingCost),
+    })];
+  }));
 }
 export async function updatePurchase(
   tx: DbTransaction,

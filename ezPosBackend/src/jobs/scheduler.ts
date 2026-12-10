@@ -9,6 +9,7 @@ import { processWebhookDeliveries } from "../modules/webhooks/webhookDelivery.se
 import { generateDueExpensesForAllBusinesses } from "../modules/expenses/expenses.templates.service.js";
 import { runBackupSweeps } from "../modules/backups/backups.service.js";
 import { runBudgetAlertSweeps } from "../modules/expenses/expenses.budgets.alerts.js";
+import { runCashRiskSweep } from "../modules/finance/finance.cashRisk.service.js";
 import { runAssetDepreciationSweeps } from "../modules/finance/finance.tools.service.js";
 import { runLoyaltyExpirySweep } from "../services/loyalty.js";
 import { runStoreCreditExpirySweep } from "../services/storeCredit.js";
@@ -64,6 +65,7 @@ export function startScheduler(): void {
       runRefundPayoutSweep(),
       runSupplierRiskSweep(),
       runSupplierQuotationExpiryAlerts(),
+      runCashRiskSweep(),
     ])
       .then(([sub, commerce, integrations, deliveries, expenses, backups, warranty]) => {
         const total =

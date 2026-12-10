@@ -3,12 +3,14 @@ import type { AccountBalance } from "./finance.types";
 import type {
   AccountingPeriod,
   ActivationAccount,
+  ActualCashFlowResponse,
   BalanceSheet,
   BusinessAsset,
   BusinessLoan,
   CapitalTransaction,
   CapitalSummary,
   CashFlowReport,
+  CashPositionReport,
   Employee,
   EmployeeSalaryStructure,
   FinanceReportTable,
@@ -40,6 +42,14 @@ export interface CapitalTransactionFilters {
   ownerId?: number;
   dateFrom?: string;
   dateTo?: string;
+}
+
+export async function getCashPositionApi() {
+  return (await api.get<CashPositionReport>("/finance/cash-position")).data;
+}
+
+export async function getActualCashFlowApi(from?: string, to?: string) {
+  return (await api.get<ActualCashFlowResponse>("/finance/cash-flow/actual", { params: { from, to } })).data;
 }
 
 // --- Status & activation ------------------------------------------------------
@@ -558,7 +568,7 @@ export async function getLoanRepaymentsApi(loanId: number) {
 
 export async function recordLoanRepaymentApi(
   loanId: number,
-  payload: { principalAmount: number; interestAmount?: number; method?: string | null },
+  payload: { principalAmount: number; interestAmount?: number; method?: string | null; clientUuid?: string },
 ) {
   const { data } = await api.post<{ repayment: LoanRepayment; duplicate: boolean }>(
     `/finance/loans/${loanId}/repayments`,

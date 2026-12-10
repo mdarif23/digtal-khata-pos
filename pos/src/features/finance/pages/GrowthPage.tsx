@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router";
 import { ArrowDownRight, ArrowUpRight, Lightbulb } from "lucide-react";
 import {
   Card,
@@ -18,6 +19,7 @@ import { SummaryCard } from "@/components/common/SummaryCard";
 import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
 import { formatCurrency } from "@/lib/format";
+import { usePermissions } from "@/hooks/usePermissions";
 import { useGrowth } from "../hooks/useFinance";
 import type { GrowthMetrics } from "../finance.types";
 
@@ -53,6 +55,7 @@ function renderChangeBadge(value: number | null | undefined) {
 }
 
 export function GrowthPage() {
+  const { hasPermission } = usePermissions();
   const [period, setPeriod] = useState("this_month");
   const growth = useGrowth(period, period);
 
@@ -65,8 +68,9 @@ export function GrowthPage() {
       <PageHeader
         title="Business Growth"
         description="Verified figures only — every KPI comes from the posted ledger, with rule-based insights. Zero denominators show as insufficient data."
-        actions={
-          <Select value={period} onValueChange={setPeriod}>
+        actions={<>
+          {hasPermission("*") && <Link className="self-center text-sm underline underline-offset-4" to="/finance/planning?mode=reinvestment">Plan reinvestment</Link>}
+          <Select value={period} onValueChange={(value) => { if (value !== null) setPeriod(value); }}>
             <SelectTrigger className="w-64">
               <SelectValue />
             </SelectTrigger>
@@ -78,7 +82,7 @@ export function GrowthPage() {
               ))}
             </SelectContent>
           </Select>
-        }
+        </>}
       />
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">

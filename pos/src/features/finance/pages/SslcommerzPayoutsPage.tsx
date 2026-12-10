@@ -471,15 +471,10 @@ export default function PayoutsPage({ provider = "sslcommerz" }: { provider?: Pa
   const steadfast = provider === "steadfast";
   const label = steadfast ? "Steadfast COD Remittances" : "SSLCommerz Payouts";
   const [page, setPage] = useState(1);
-  const [selectedLocal, setSelectedLocal] = useState<number | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
-  const selected = steadfast ? readPayoutLinkId(searchParams.get("payoutId")) : selectedLocal;
+  const selected = readPayoutLinkId(searchParams.get("payoutId"));
   const refundLineId = steadfast ? readPayoutLinkId(searchParams.get("refundLineId")) : null;
   const selectPayout = (id: number | null) => {
-    if (!steadfast) {
-      setSelectedLocal(id);
-      return;
-    }
     const next = new URLSearchParams(searchParams);
     next.delete("refundLineId");
     if (id === null) next.delete("payoutId");

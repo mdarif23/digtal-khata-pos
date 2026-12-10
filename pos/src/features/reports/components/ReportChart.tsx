@@ -37,6 +37,7 @@ interface ReportTrendChartProps {
     isCurrency?: boolean;
   }[];
   height?: number;
+  formatValue?: (value: number) => string;
 }
 
 export function ReportTrendChart({
@@ -44,6 +45,7 @@ export function ReportTrendChart({
   xKey,
   lines,
   height = 320,
+  formatValue,
 }: ReportTrendChartProps) {
   if (!data || data.length === 0) {
     return (
@@ -110,7 +112,7 @@ export function ReportTrendChart({
             formatter={(value: any, name: any) => {
               const lineConf = lines.find((l) => l.name === name);
               return [
-                lineConf?.isCurrency !== false
+                formatValue ? formatValue(value) : lineConf?.isCurrency !== false
                   ? formatCurrency(value)
                   : formatNumber(value),
                 name,

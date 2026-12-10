@@ -1,5 +1,6 @@
-import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { UseQueryResult } from "@tanstack/react-query";
+import { useSessionStore } from "@/auth/sessionStore";
 import * as financeApi from "../finance.api";
 import type { CapitalTransactionFilters } from "../finance.api";
 
@@ -13,6 +14,8 @@ export const financeKeys = {
   status: () => [...financeKeys.all, "status"] as const,
   overview: (from: string, to: string) => [...financeKeys.all, "overview", from, to] as const,
   cashFlow: (from: string, to: string) => [...financeKeys.all, "cash-flow", from, to] as const,
+  actualCashFlow: (from?: string, to?: string) => [...financeKeys.all, "actual-cash-flow", from, to] as const,
+  cashPosition: () => [...financeKeys.all, "cash-position"] as const,
   growth: (key: string) => [...financeKeys.all, "growth", key] as const,
   balanceSheet: (asOf: string | undefined) =>
     [...financeKeys.all, "balance-sheet", asOf ?? "now"] as const,
@@ -47,16 +50,27 @@ export const financeKeys = {
     [...financeKeys.all, "report", key, from ?? "", to ?? ""] as const,
 };
 
+export function useScopedFinanceKey(key: readonly unknown[]) {
+  const businessId = useSessionStore((state) => state.businessId);
+  const userId = useSessionStore((state) => state.user?.id);
+  return ["finance", businessId, userId, ...key.slice(1)] as const;
+}
+
+function keepPreviousFinancePage<T>(key: ReturnType<typeof useScopedFinanceKey>) {
+  return (previous: T | undefined, query: { queryKey: readonly unknown[] } | undefined) =>
+    query?.queryKey[1] === key[1] && query?.queryKey[2] === key[2] ? previous : undefined;
+}
+
 export function useFinanceStatus() {
   return useQuery({
-    queryKey: financeKeys.status(),
+    queryKey: useScopedFinanceKey(financeKeys.status()),
     queryFn: financeApi.getFinanceStatusApi,
   });
 }
 
 export function useOverview(from: string, to: string, enabled = true) {
   return useQuery({
-    queryKey: financeKeys.overview(from, to),
+    queryKey: useScopedFinanceKey(financeKeys.overview(from, to)),
     queryFn: () => financeApi.getOverviewApi(from, to),
     enabled,
   });
@@ -64,22 +78,33 @@ export function useOverview(from: string, to: string, enabled = true) {
 
 export function useCashFlow(from: string, to: string, enabled = true) {
   return useQuery({
-    queryKey: financeKeys.cashFlow(from, to),
+    queryKey: useScopedFinanceKey(financeKeys.cashFlow(from, to)),
     queryFn: () => financeApi.getCashFlowApi(from, to),
     enabled,
   });
 }
 
+export function useCashPosition() {
+  return useQuery({ queryKey: useScopedFinanceKey(financeKeys.cashPosition()), queryFn: financeApi.getCashPositionApi });
+}
+
+export function useActualCashFlow(from?: string, to?: string) {
+  return useQuery({
+    queryKey: useScopedFinanceKey(financeKeys.actualCashFlow(from, to)),
+    queryFn: () => financeApi.getActualCashFlowApi(from, to),
+  });
+}
+
 export function useGrowth(periodKey: string, period?: string, from?: string, to?: string) {
   return useQuery({
-    queryKey: financeKeys.growth(periodKey),
+    queryKey: useScopedFinanceKey(financeKeys.growth(periodKey)),
     queryFn: () => financeApi.getGrowthApi(period, from, to),
   });
 }
 
 export function useBalanceSheet(asOf?: string) {
   return useQuery({
-    queryKey: financeKeys.balanceSheet(asOf),
+    queryKey: useScopedFinanceKey(financeKeys.balanceSheet(asOf)),
     queryFn: () => financeApi.getBalanceSheetApi(asOf),
   });
 }
@@ -93,10 +118,11 @@ export function useJournalEntries(filters: {
   page: number;
   pageSize: number;
 }) {
+  const queryKey = useScopedFinanceKey(financeKeys.journal(filters as unknown as Record<string, unknown>));
   return useQuery({
-    queryKey: financeKeys.journal(filters as unknown as Record<string, unknown>),
+    queryKey,
     queryFn: () => financeApi.getJournalEntriesApi(filters),
-    placeholderData: keepPreviousData,
+    placeholderData: keepPreviousFinancePage(queryKey),
   });
 }
 
@@ -104,45 +130,46 @@ export function useJournalEntry(id: number | null): UseQueryResult<
   JournalEntry & { lines: JournalEntry["lines"] }
 > {
   return useQuery({
-    queryKey: financeKeys.journalEntry(id ?? 0),
+    queryKey: useScopedFinanceKey(financeKeys.journalEntry(id ?? 0)),
     queryFn: () => financeApi.getJournalEntryApi(id!),
     enabled: id != null,
   });
 }
 
 export function usePeriods() {
-  return useQuery({ queryKey: financeKeys.periods(), queryFn: financeApi.getPeriodsApi });
+  return useQuery({ queryKey: useScopedFinanceKey(financeKeys.periods()), queryFn: financeApi.getPeriodsApi });
 }
 
 export function useTrialBalance(toDate?: string) {
   return useQuery({
-    queryKey: financeKeys.trialBalance(toDate),
+    queryKey: useScopedFinanceKey(financeKeys.trialBalance(toDate)),
     queryFn: () => financeApi.getTrialBalanceApi(toDate),
   });
 }
 
 export function useOwners() {
-  return useQuery({ queryKey: financeKeys.owners(), queryFn: financeApi.getOwnersApi });
+  return useQuery({ queryKey: useScopedFinanceKey(financeKeys.owners()), queryFn: financeApi.getOwnersApi });
 }
 
 export function useCapitalTransactions(filters: CapitalTransactionFilters) {
+  const queryKey = useScopedFinanceKey(financeKeys.capital(filters as unknown as Record<string, unknown>));
   return useQuery({
-    queryKey: financeKeys.capital(filters as unknown as Record<string, unknown>),
+    queryKey,
     queryFn: () => financeApi.getCapitalTransactionsApi(filters),
-    placeholderData: keepPreviousData,
+    placeholderData: keepPreviousFinancePage(queryKey),
   });
 }
 
 export function useCapitalSummary() {
   return useQuery({
-    queryKey: financeKeys.capitalSummary(),
+    queryKey: useScopedFinanceKey(financeKeys.capitalSummary()),
     queryFn: financeApi.getCapitalSummaryApi,
   });
 }
 
 export function useProfit(from: string, to: string, enabled = true) {
   return useQuery({
-    queryKey: financeKeys.profit(from, to),
+    queryKey: useScopedFinanceKey(financeKeys.profit(from, to)),
     queryFn: () => financeApi.getProfitApi(from, to),
     enabled,
   });
@@ -150,7 +177,7 @@ export function useProfit(from: string, to: string, enabled = true) {
 
 export function useProfitAllocations() {
   return useQuery({
-    queryKey: financeKeys.allocations(),
+    queryKey: useScopedFinanceKey(financeKeys.allocations()),
     queryFn: financeApi.getProfitAllocationsApi,
   });
 }
@@ -161,16 +188,17 @@ export function useEmployees(filters: {
   page: number;
   pageSize: number;
 }) {
+  const queryKey = useScopedFinanceKey(financeKeys.employees(filters as unknown as Record<string, unknown>));
   return useQuery({
-    queryKey: financeKeys.employees(filters as unknown as Record<string, unknown>),
+    queryKey,
     queryFn: () => financeApi.getEmployeesApi(filters),
-    placeholderData: keepPreviousData,
+    placeholderData: keepPreviousFinancePage(queryKey),
   });
 }
 
 export function useEmployee(id: number | null) {
   return useQuery({
-    queryKey: financeKeys.employee(id ?? 0),
+    queryKey: useScopedFinanceKey(financeKeys.employee(id ?? 0)),
     queryFn: () => financeApi.getEmployeeApi(id!),
     enabled: id != null,
   });
@@ -178,7 +206,7 @@ export function useEmployee(id: number | null) {
 
 export function useAdvances(employeeId: number | null) {
   return useQuery({
-    queryKey: financeKeys.advances(employeeId ?? 0),
+    queryKey: useScopedFinanceKey(financeKeys.advances(employeeId ?? 0)),
     queryFn: () => financeApi.listAdvancesApi(employeeId!),
     enabled: employeeId != null,
   });
@@ -186,14 +214,14 @@ export function useAdvances(employeeId: number | null) {
 
 export function usePayrollPeriods() {
   return useQuery({
-    queryKey: financeKeys.payrollPeriods(),
+    queryKey: useScopedFinanceKey(financeKeys.payrollPeriods()),
     queryFn: financeApi.getPayrollPeriodsApi,
   });
 }
 
 export function usePayrollPeriod(id: number | null) {
   return useQuery({
-    queryKey: financeKeys.payrollPeriod(id ?? 0),
+    queryKey: useScopedFinanceKey(financeKeys.payrollPeriod(id ?? 0)),
     queryFn: () => financeApi.getPayrollPeriodApi(id!),
     enabled: id != null,
   });
@@ -201,38 +229,38 @@ export function usePayrollPeriod(id: number | null) {
 
 export function usePayslip(recordId: number | null) {
   return useQuery({
-    queryKey: financeKeys.payslip(recordId ?? 0),
+    queryKey: useScopedFinanceKey(financeKeys.payslip(recordId ?? 0)),
     queryFn: () => financeApi.getPayslipApi(recordId!),
     enabled: recordId != null,
   });
 }
 
 export function useLoans() {
-  return useQuery({ queryKey: financeKeys.loans(), queryFn: financeApi.getLoansApi });
+  return useQuery({ queryKey: useScopedFinanceKey(financeKeys.loans()), queryFn: financeApi.getLoansApi });
 }
 
 export function useLoanRepayments(loanId: number | null) {
   return useQuery({
-    queryKey: financeKeys.loanRepayments(loanId ?? 0),
+    queryKey: useScopedFinanceKey(financeKeys.loanRepayments(loanId ?? 0)),
     queryFn: () => financeApi.getLoanRepaymentsApi(loanId!),
     enabled: loanId != null,
   });
 }
 
 export function useAssets() {
-  return useQuery({ queryKey: financeKeys.assets(), queryFn: financeApi.getAssetsApi });
+  return useQuery({ queryKey: useScopedFinanceKey(financeKeys.assets()), queryFn: financeApi.getAssetsApi });
 }
 
 export function useReconciliation() {
   return useQuery({
-    queryKey: financeKeys.reconciliation(),
+    queryKey: useScopedFinanceKey(financeKeys.reconciliation()),
     queryFn: financeApi.getReconciliationApi,
   });
 }
 
 export function useFinanceReport(key: financeApi.FinanceReportKey, from?: string, to?: string) {
   return useQuery({
-    queryKey: financeKeys.report(key, from, to),
+    queryKey: useScopedFinanceKey(financeKeys.report(key, from, to)),
     queryFn: () => financeApi.getFinanceReportApi(key, from, to),
   });
 }

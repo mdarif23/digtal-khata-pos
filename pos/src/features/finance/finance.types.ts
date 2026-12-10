@@ -36,6 +36,7 @@ export interface ActivationAccount {
   type: PaymentAccountType;
   provider?: string | null;
   openingBalance: number;
+  evidence?: { type: "cash_count" | "statement"; reference: string } | undefined;
 }
 
 export interface FinanceAccount {
@@ -59,6 +60,7 @@ export interface PaymentAccount {
   currency: string;
   isDefault: boolean;
   isActive: boolean;
+  restrictedAmount?: string | null;
 }
 
 export interface AccountBalance {
@@ -105,6 +107,7 @@ export interface AccountingPeriod {
 
 export interface FinancialOverview {
   range: { from: string; to: string };
+  cashPosition?: { asOf: string; currency: string; recordedCash: string | null; availableCash: string | null };
   profit: {
     netRevenue: string;
     cogs: string;
@@ -147,13 +150,62 @@ export interface CashFlowReport {
   range: { from: string; to: string };
   totals: CashFlowTotals;
   byCategory: Record<"operating" | "investing" | "financing", CashFlowTotals>;
-  bySource: { sourceType: string; category: string } & CashFlowTotals[];
-  series: { date: string } & CashFlowTotals[];
+  bySource: ({ sourceType: string; category: string } & CashFlowTotals)[];
+  series: ({ date: string } & CashFlowTotals)[];
   reconciliation: {
     openingBalance: string;
     closingBalance: string;
     netMovement: string;
   };
+}
+
+export interface CashAccountIdentity {
+  glAccountId: number;
+  name: string;
+  paymentAccountId: number | null;
+  linkedAccountNames: string[];
+  attribution: "individual" | "shared_gl" | "unmapped_gl";
+}
+
+export interface CashPositionReport {
+  asOf: string;
+  currency: string;
+  openingDate: string | null;
+  status: "recorded" | "unavailable";
+  recordedCash: string | null;
+  restrictedCash: string | null;
+  availableCash: string | null;
+  clearing: { code: string; name: string; netBalance: string }[];
+  accounts: (CashAccountIdentity & {
+    currency: string | null;
+    active: boolean | null;
+    recordedBalance: string | null;
+    availableBalance: string | null;
+    restrictedBalance: string | null;
+    openingEvidence: boolean;
+    checkDate: string | null;
+    checkStatus: "unverified" | "matched" | "difference" | "ledger_changed" | null;
+    observedBalance: string | null;
+    flags: { unknownRestriction: boolean; negativeBalance: boolean; restrictionExceedsBalance: boolean; currencyMismatch: boolean };
+  })[];
+}
+
+export interface ActualCashFlowResponse {
+  currency: string;
+  openingDate: string | null;
+  requestedRange: { from: string; to: string };
+  status: "recorded" | "unavailable";
+  reason: "ledger_unopened" | "outside_coverage" | "mixed_currency" | null;
+  report: {
+    range: { from: string; to: string };
+    totals: CashFlowTotals;
+    byCategory: CashFlowReport["byCategory"] & { unclassified: CashFlowTotals };
+    bySource: CashFlowReport["bySource"];
+    series: CashFlowReport["series"];
+    accounts: (CashAccountIdentity & CashFlowTotals & { openingBalance: string; closingBalance: string })[];
+    reconciliation: { openingBalance: string; initialOpening: string; closingBalance: string; difference: string };
+    quality: { unclassifiedEntries: number; startsBeforeLedger: boolean; endsAfterToday: boolean };
+  } | null;
 }
 
 export interface GrowthMetrics {

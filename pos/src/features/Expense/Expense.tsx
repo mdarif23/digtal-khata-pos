@@ -106,6 +106,9 @@ function getCsvValue(value: string | number) {
 }
 
 export function Expense() {
+  const [deepLink] = useState(() => new URLSearchParams(window.location.search));
+  const expenseId = Number(deepLink.get("expenseId"));
+  const initialExpenseId = Number.isInteger(expenseId) && expenseId > 0 && expenseId <= 2_147_483_647 ? expenseId : null;
   const [filters, setFilters] = useState<FilterState>(EMPTY_FILTERS);
   const [sort, setSort] = useState<SortField>("expense_date");
   const [sortDir, setSortDir] = useState<ExpenseListFilters["sortDir"]>("desc");
@@ -219,7 +222,7 @@ export function Expense() {
             {exporting ? "Exporting…" : "Export CSV"}
           </Button>
           <ExpenseCategoriesDialog />
-          <RecurringTemplatesDialog categories={categoriesQuery.data ?? []} />
+          <RecurringTemplatesDialog categories={categoriesQuery.data ?? []} initiallyOpen={deepLink.get("recurring") === "1"} />
           <ExpenseDialog categories={categoriesQuery.data ?? []} />
         </div>
       }
@@ -442,6 +445,7 @@ export function Expense() {
           </Card>
         ) : (
           <ExpensesTable
+            initialExpenseId={initialExpenseId}
             expenses={invalidDateRange ? [] : expenses}
             meta={meta}
             categories={categoriesQuery.data ?? []}

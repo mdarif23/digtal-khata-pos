@@ -60,9 +60,10 @@ export function DueManagementPage() {
   const [writeOffInvoice, setWriteOffInvoice] = useState<CustomerDueRow | null>(null);
 
   const [activeTab, setActiveTab] = useState<DueTab>("customers");
-  const [searchInput, setSearchInput] = useState("");
-  const [search, setSearch] = useState("");
-  const [status, setStatus] = useState<DueRowFilter["status"]>("all");
+  const [deepLink] = useState(() => new URLSearchParams(window.location.search));
+  const [searchInput, setSearchInput] = useState(deepLink.get("q") ?? "");
+  const [search, setSearch] = useState(deepLink.get("q") ?? "");
+  const [status, setStatus] = useState<DueRowFilter["status"]>(deepLink.get("status") === "paid" ? "paid" : "all");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
 

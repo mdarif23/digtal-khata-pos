@@ -19,6 +19,40 @@ const isoDate = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD");
 
+const ledgerMoney = money.max(999_999_999_999.99);
+const paymentAccountId = z.number().int().positive().max(2_147_483_647);
+const balanceEvidence = z.object({
+  type: z.enum(["cash_count", "statement"]),
+  reference: z.string().trim().min(3).max(255),
+});
+
+export const paymentAccountBalanceQuery = z.object({ asOf: z.iso.date().optional() });
+export const paymentAccountCheckSchema = z.strictObject({
+  asOf: z.iso.date(),
+  observedBalance: z.number().min(-999_999_999_999.99).max(999_999_999_999.99)
+    .refine((value) => ledgerMoney.safeParse(Math.abs(value)).success, "At most 2 decimal places"),
+  evidence: balanceEvidence,
+});
+export const paymentAccountTransferSchema = z.strictObject({
+  requestId: z.uuid(),
+  fromAccountId: paymentAccountId,
+  toAccountId: paymentAccountId,
+  amount: ledgerMoney.refine((value) => value > 0, "Amount must be positive"),
+  entryDate: z.iso.date(),
+  reference: z.string().trim().min(3).max(255),
+}).refine((input) => input.fromAccountId !== input.toAccountId, "Choose two different accounts");
+
+export const paymentMethodMappingSchema = z.strictObject({
+  method: z.string().trim().toLowerCase().pipe(
+    z.enum(["cash", "bank", "bank_transfer", "mobile", "mfs", "card", "bangla_qr", "cheque", "other", "woocommerce"]),
+  ),
+  paymentAccountId: paymentAccountId.nullable(),
+});
+
+export type PaymentAccountCheckInput = z.infer<typeof paymentAccountCheckSchema>;
+export type PaymentAccountTransferInput = z.infer<typeof paymentAccountTransferSchema>;
+export type PaymentMethodMappingInput = z.infer<typeof paymentMethodMappingSchema>;
+
 // --- Chart of accounts ------------------------------------------------------
 
 export const createAccountSchema = z.object({
@@ -48,7 +82,7 @@ export const createPaymentAccountSchema = z.object({
   name: z.string().trim().min(1).max(100),
   type: z.enum(["cash", "bank", "mfs"]),
   provider: z.string().trim().max(30).nullish(),
-  glAccountId: z.coerce.number().int().positive(),
+  glAccountId: z.coerce.number().int().positive().max(2_147_483_647).optional(),
   isDefault: z.boolean().default(false),
   notes: z.string().trim().max(255).nullish(),
 });
@@ -60,6 +94,7 @@ export const updatePaymentAccountSchema = z.object({
   isDefault: z.boolean().optional(),
   isActive: z.boolean().optional(),
   notes: z.string().trim().max(255).nullish(),
+  restrictedAmount: ledgerMoney.nullable().optional(),
 });
 export type UpdatePaymentAccountInput = z.infer<typeof updatePaymentAccountSchema>;
 
@@ -70,21 +105,22 @@ export const activationAccountSchema = z.object({
   type: z.enum(["cash", "bank", "mfs"]),
   provider: z.string().trim().max(30).nullish(),
   /** Opening balance ≥ 0 — overdrawn accounts cannot be opened. */
-  openingBalance: money,
+  openingBalance: ledgerMoney,
+  evidence: balanceEvidence.optional(),
 });
 export type ActivationAccountInput = z.infer<typeof activationAccountSchema>;
 
 export const activateFinanceSchema = z.object({
   /** Accounts to create with their opening balances (cash auto-created). */
   accounts: z.array(activationAccountSchema).default([]),
-  inventoryValue: money.default(0),
-  receivablesTotal: money.default(0),
-  vatInputTotal: money.default(0),
-  payablesTotal: money.default(0),
-  vatPayableTotal: money.default(0),
-  loansPayableTotal: money.default(0),
-  ownerCapital: money.default(0),
-  entryDate: isoDate.optional(),
+  inventoryValue: ledgerMoney.default(0),
+  receivablesTotal: ledgerMoney.default(0),
+  vatInputTotal: ledgerMoney.default(0),
+  payablesTotal: ledgerMoney.default(0),
+  vatPayableTotal: ledgerMoney.default(0),
+  loansPayableTotal: ledgerMoney.default(0),
+  ownerCapital: ledgerMoney.default(0),
+  entryDate: z.iso.date().optional(),
   memo: z.string().trim().max(500).nullish(),
 });
 export type ActivateFinanceInput = z.infer<typeof activateFinanceSchema>;

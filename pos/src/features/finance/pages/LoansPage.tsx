@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { createRequestUuid } from "@/lib/createRequestUuid";
+import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -118,7 +120,8 @@ export function LoansPage() {
       <PageHeader
         title="Loans"
         description="Principal repayment reduces the loan payable; interest is an expense — reported separately, never conflated."
-        actions={<Button onClick={() => setCreateOpen(true)}>Record Loan</Button>}
+        actions={<><Link to="/finance/financing" className="self-center text-sm underline underline-offset-4">Financing schedules</Link>
+          <Button onClick={() => setCreateOpen(true)}>Record Loan</Button></>}
       />
 
       <Card>
@@ -185,7 +188,7 @@ function CreateLoanDialog({
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <Label>Lender type</Label>
-              <Select value={lenderType} onValueChange={setLenderType}>
+              <Select value={lenderType} onValueChange={(value) => { if (value !== null) setLenderType(value); }}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -221,7 +224,7 @@ function CreateLoanDialog({
             </div>
             <div className="space-y-1">
               <Label>Received into</Label>
-              <Select value={method} onValueChange={setMethod}>
+              <Select value={method} onValueChange={(value) => { if (value !== null) setMethod(value); }}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -248,6 +251,7 @@ function CreateLoanDialog({
 
 function RepayDialog({ loan, onClose }: { loan: BusinessLoan; onClose: () => void }) {
   const invalidate = useInvalidateFinance();
+  const [requestId] = useState(createRequestUuid);
   const [principalAmount, setPrincipalAmount] = useState("");
   const [interestAmount, setInterestAmount] = useState("");
   const [method, setMethod] = useState("cash");
@@ -260,6 +264,7 @@ function RepayDialog({ loan, onClose }: { loan: BusinessLoan; onClose: () => voi
           principalAmount: Number(principalAmount),
           interestAmount: interestAmount ? Number(interestAmount) : 0,
           method,
+          clientUuid: requestId,
         }),
       { success: "Repayment recorded", loading: "Posting split… " },
     );
@@ -332,7 +337,7 @@ function RepayDialog({ loan, onClose }: { loan: BusinessLoan; onClose: () => voi
           </div>
           <div className="space-y-1">
             <Label>From</Label>
-            <Select value={method} onValueChange={setMethod}>
+            <Select value={method} onValueChange={(value) => { if (value !== null) setMethod(value); }}>
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>

@@ -48,7 +48,8 @@ const supplierAlertLabels = {
   supplier_payment_risk: "Overdue supplier payments",
   supplier_credit_risk: "Supplier credit utilization",
 };
-const notificationPreferenceLabels: Record<string, string> = { ...pricingAlertLabels, ...supplierAlertLabels, loss_prevention_alert: "Loss prevention alerts" };
+const notificationPreferenceLabels: Record<string, string> = { ...pricingAlertLabels, ...supplierAlertLabels,
+  loss_prevention_alert: "Loss prevention alerts", cash_flow_risk: "Cash risk alerts" };
 
 export function NotificationBell({ revision = 0 }: { revision?: number }) {
   const businessId = useSessionStore((state) => state.businessId);
@@ -123,6 +124,7 @@ function NotificationBellPanel({ revision }: { revision: number }) {
 
   const canViewPricing = hasPermission("pricing.history.view") || hasPermission("pricing.product.manage");
   const canViewDetection = hasPermission("audit.view");
+  const canViewCashRisk = hasPermission("*");
   const canViewSupplierAlerts = hasPermission("purchases.view");
 
   async function loadNotificationPreferences() {
@@ -131,6 +133,7 @@ function NotificationBellPanel({ revision }: { revision: number }) {
       const res = await axios.get<{ data: { kind: string; muted: boolean }[] }>("/notifications/prefs");
       setPreferences(res.data.data.filter(({ kind }) => {
         if (kind === "loss_prevention_alert") return canViewDetection;
+        if (kind === "cash_flow_risk") return canViewCashRisk;
         if (Object.hasOwn(pricingAlertLabels, kind)) return canViewPricing;
         if (!canViewSupplierAlerts) return false;
         if (kind === "supplier_risk" || kind === "procurement_savings_opportunity" || kind === "supplier_quotation_expiry") return true;
@@ -190,7 +193,7 @@ function NotificationBellPanel({ revision }: { revision: number }) {
               Mark all read
             </Button>
           </div>
-          {(canViewPricing || canViewDetection || canViewSupplierAlerts) && <details className="text-sm"
+          {(canViewPricing || canViewDetection || canViewSupplierAlerts || canViewCashRisk) && <details className="text-sm"
             onToggle={(event) => { if (event.currentTarget.open) void loadNotificationPreferences(); }}>
             <summary className="cursor-pointer text-muted-foreground">Notification preferences</summary>
             <div className="mt-2 space-y-2">
@@ -236,7 +239,8 @@ function NotificationBellPanel({ revision }: { revision: number }) {
                   })}` :
                   !otherLocation && row.kind === "supplier_quotation_expiry" && row.payload?.requestId
                     ? `/procurement/quotation-requests/${row.payload.requestId}` : null;
-                const link = detectionLink ?? pricingLink ?? forecastLink ?? healthLink ?? refundLink ?? intelligenceLink ?? supplierLink ?? (payload ? mySteadfastCodRefundQueuePath : null);
+                const cashRiskLink = row.kind === "cash_flow_risk" && canViewCashRisk ? "/finance/cash-risk" : null;
+                const link = cashRiskLink ?? detectionLink ?? pricingLink ?? forecastLink ?? healthLink ?? refundLink ?? intelligenceLink ?? supplierLink ?? (payload ? mySteadfastCodRefundQueuePath : null);
                 return (
                   <div
                     key={row.id}
@@ -260,7 +264,7 @@ function NotificationBellPanel({ revision }: { revision: number }) {
                       {link && <Button size="sm" variant="outline" nativeButton={false} render={<Link to={link} />} onClick={() => {
                         setOpen(false);
                         if (row.readAt === null) void markRead(row.id);
-                      }}>{pricingLink ? "Open pricing" : forecastLink ? "View forecast jobs and alerts" : healthLink ? "View inventory alerts" : refundLink ? "Open refund" : intelligenceLink ? "Review procurement alert" : supplierLink ? "Open supplier" : "My Follow-ups"}</Button>}
+                      }}>{cashRiskLink ? "Review cash risk" : pricingLink ? "Open pricing" : forecastLink ? "View forecast jobs and alerts" : healthLink ? "View inventory alerts" : refundLink ? "Open refund" : intelligenceLink ? "Review procurement alert" : supplierLink ? "Open supplier" : "My Follow-ups"}</Button>}
                       {row.readAt === null && <Button size="sm" variant="ghost" onClick={() => void markRead(row.id)}>Mark read</Button>}
                     </div>
                   </div>

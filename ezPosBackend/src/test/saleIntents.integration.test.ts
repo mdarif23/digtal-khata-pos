@@ -964,10 +964,22 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     const payoutId = unmatched!.id;
     const action = (id: number, operation: string, body?: unknown) => api(merchant.token, businessId, "POST", `${path}/${id}/${operation}`, body);
     assert.equal((await detail(payoutId)).status, "partial_deposit");
+    const calendarPath = "/api/finance/calendar?kind=settlement&from=2026-11-30&to=2026-12-08";
+    const calendar = () => api(merchant.token,businessId,"GET",calendarPath);
+    const scheduled = await api(merchant.token,businessId,"PATCH",`/api/finance/calendar/settlement/${payoutId}/due-date`,
+      { dueDate: "2026-12-08", evidence: "Provider remittance notice" });
+    assert.equal(scheduled.status,200,await scheduled.clone().text());
+    const openSchedule = await calendar();
+    assert.equal(openSchedule.status,200,await openSchedule.clone().text());
+    const beforeDeposit = (await openSchedule.json()).dated.filter((row: { sourceId: number }) => row.sourceId === payoutId);
+    assert.deepEqual(beforeDeposit.map((row: { remaining: string }) => row.remaining), ["600.00","670.00"]);
     assert.equal((await action(payoutId, "approval", { approved: true })).status, 409);
     const split = `${depositHeader}\nPAYOUT-01,DEPOSIT-01,600.00,2026-11-30,BDT\nPAYOUT-01,DEPOSIT-02,670.00,2026-12-08,BDT`;
     assert.equal((await importFile("deposit", split)).status, 201);
     assert.equal((await importFile("deposit", split)).status, 200);
+    const afterDeposit = (await (await calendar()).json()).dated.filter((row: { sourceId: number }) => row.sourceId === payoutId);
+    assert.equal(afterDeposit.length,2);
+    assert.ok(afterDeposit.every((row: { id: string }) => row.id.startsWith("settlement:deposit:")));
     const reconciled = await detail(payoutId);
     assert.equal(reconciled.status, "matched");
     assert.equal(reconciled.paymentsPoisha, 150_000);
@@ -1051,20 +1063,31 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
       { id: posted[0].deposits[1].journalId, entry_date: "2026-12-08", bank_account_id: secondBank.id },
     ]);
     assert.deepEqual(posted[1].deposits, posted[0].deposits);
+    const completedSchedule = (await (await calendar()).json()).dated.filter((row: { sourceId: number }) => row.sourceId===payoutId);
+    assert.equal(completedSchedule.length,2);
+    assert.ok(completedSchedule.every((row: { status: string; remaining: string }) => row.status==="settled" && Number(row.remaining)===0));
+    const scopedSchedule = await api(merchant.token,businessId,"GET",`${calendarPath}&paymentAccountId=${secondBank.id}`);
+    assert.deepEqual((await scopedSchedule.json()).dated.map((row: { applied: string }) => row.applied),["670.00"]);
     const balances = await pool.query(
-      `SELECT coa.code, SUM(line.debit - line.credit)::text AS net FROM journal_entry_lines line
+      `SELECT coa.id, coa.code, SUM(line.debit - line.credit)::text AS net FROM journal_entry_lines line
        JOIN chart_of_accounts coa ON coa.id = line.account_id
        JOIN journal_entries entry ON entry.id = line.entry_id
        WHERE line.business_id = $1 AND entry.status = 'posted'
-         AND (coa.code IN ('1048-SSL', '1049-SSL', '5080', '5081-SSL') OR coa.id = (SELECT gl_account_id FROM payment_accounts WHERE id = $2))
-       GROUP BY coa.code ORDER BY coa.code`,
-      [businessId, bank.id],
+         AND (coa.code IN ('1048-SSL', '1049-SSL', '5080', '5081-SSL')
+           OR coa.id IN (SELECT gl_account_id FROM payment_accounts WHERE business_id=$1 AND id IN ($2,$3)))
+       GROUP BY coa.id ORDER BY coa.code`,
+      [businessId, bank.id, secondBank.id],
     );
     assert.equal(Number(balances.rows.find((row) => row.code === "1048-SSL")?.net), 0);
     assert.equal(Number(balances.rows.find((row) => row.code === "5080")?.net), 35);
     assert.equal(Number(balances.rows.find((row) => row.code === "1049-SSL")?.net), 20);
     assert.equal(Number(balances.rows.find((row) => row.code === "5081-SSL")?.net), 75);
-    assert.equal(Number(balances.rows.find((row) => row.code === "1020")?.net), 1270);
+    const bankLedgers = await pool.query("SELECT id, gl_account_id FROM payment_accounts WHERE business_id=$1 AND id IN ($2,$3)",
+      [businessId,bank.id,secondBank.id]);
+    for (const [accountId, amount] of [[bank.id,600],[secondBank.id,670]]) {
+      const ledgerId = bankLedgers.rows.find((row) => row.id===accountId)?.gl_account_id;
+      assert.equal(Number(balances.rows.find((row) => row.id===ledgerId)?.net),amount);
+    }
     const audit = await pool.query(
       `SELECT action FROM audit_log WHERE business_id = $1 AND entity_type = 'sslcommerz_payout' AND entity_id = $2
        AND action IN ('finance.sslcommerz_payout_approved', 'finance.sslcommerz_payout_approval_reopened', 'finance.sslcommerz_payout_posted') ORDER BY id`,

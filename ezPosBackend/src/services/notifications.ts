@@ -24,6 +24,7 @@ export type InventoryNotificationAccess = {
   locations: number[]; cost: boolean; transfer: boolean; purchase: boolean; reports?: boolean; pricing?: boolean;
   lossPrevention?: { ruleKeys: string[]; locations: number[] | null };
   supplierRisk?: { procurement: boolean; issues: boolean; payments: boolean; credit: boolean };
+  cashRisk?: boolean;
 };
 
 export type NotificationKind =
@@ -57,6 +58,7 @@ export type NotificationKind =
   | "pricing_schedule_failed"
   | "pricing_schedule_ended"
   | "budget_alert"
+  | "cash_flow_risk"
   | "store_credit_expired"
   | "product_demand"
   | "steadfast_cod_refund_follow_up"
@@ -284,6 +286,7 @@ function visibleNotifications(businessId: number, userId: number, inventory?: In
       'forecast_daily_summary', 'forecast_weekly_summary') OR ${forecastCondition})`,
     eq(notifications.businessId, businessId),
     or(isNull(notifications.recipientUserId), eq(notifications.recipientUserId, userId)),
+    sql`(${notifications.kind} <> 'cash_flow_risk' OR (${inventory?.cashRisk ?? false} AND ${notifications.recipientUserId} = ${userId}))`,
     sql`(${notifications.kind} <> 'steadfast_cod_refund_follow_up' OR EXISTS (
       SELECT 1 FROM ${steadfastCodRefundFollowUps}
       WHERE ${steadfastCodRefundFollowUps.businessId} = ${notifications.businessId}
@@ -427,6 +430,7 @@ export async function getPrefs(businessId: number, userId: number) {
     "supplier_issue_risk",
     "supplier_payment_risk",
     "supplier_credit_risk",
+    "cash_flow_risk",
   ];
   const rows = await db
     .select()

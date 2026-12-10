@@ -100,12 +100,18 @@ export function FinanceOverviewPage() {
     );
   }
 
+  if (status.isError) {
+    return <PageContainer><p role="alert">Could not load finance status.</p></PageContainer>;
+  }
+
   if (status.data && !status.data.activated) {
     return <ActivationWizard />;
   }
 
   const profit = overview.data?.profit;
   const balances = overview.data?.balances;
+  const cashPosition = overview.data?.cashPosition;
+  const cashFormatter = cashPosition && new Intl.NumberFormat("en-BD", { style: "currency", currency: cashPosition.currency });
 
   return (
     <PageContainer>
@@ -165,8 +171,14 @@ export function FinanceOverviewPage() {
 
       <section>
         <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-          Balance Sheet Position (all time)
+          Balance Sheet Position {cashPosition && `· ${cashPosition.asOf}`}
         </h2>
+        {cashPosition && cashFormatter && (
+          <p className="mb-4 text-sm text-muted-foreground">
+            Recorded cash {cashPosition.recordedCash === null ? "unavailable" : cashFormatter.format(Number(cashPosition.recordedCash))}
+            {" · "}Available cash {cashPosition.availableCash === null ? "unavailable" : cashFormatter.format(Number(cashPosition.availableCash))}
+          </p>
+        )}
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <SummaryCard
             title="Cash on Hand"
@@ -315,6 +327,7 @@ function ReconciliationCard({
 function ActivationWizard() {
   const invalidate = useInvalidateFinance();
   const [accounts, setAccounts] = useState<ActivationAccount[]>(initialAccounts);
+  const [entryDate, setEntryDate] = useState("");
   const [inventoryValue, setInventoryValue] = useState("");
   const [receivablesTotal, setReceivablesTotal] = useState("");
   const [payablesTotal, setPayablesTotal] = useState("");
@@ -336,15 +349,15 @@ function ActivationWizard() {
         data: null,
         apiCall: () =>
           activateFinanceApi({
-            accounts: accounts.filter((a) => a.openingBalance > 0),
+            accounts: accounts.filter((a) => a.openingBalance > 0 || a.evidence?.reference.trim()),
             inventoryValue: num(inventoryValue),
             receivablesTotal: num(receivablesTotal),
             payablesTotal: num(payablesTotal),
             ownerCapital: num(ownerCapital),
+            ...(entryDate ? { entryDate } : {}),
           }),
         entityName: "finance ledger",
-        success: "Finance ledger activated",
-        loading: "Posting opening balances…",
+        getSuccessMessage: () => "Finance ledger activated",
       });
       invalidate();
       await new Promise((r) => setTimeout(r, 150));
@@ -368,11 +381,16 @@ function ActivationWizard() {
       <Card>
         <CardHeader>
           <CardTitle>Cash, bank &amp; wallet balances</CardTitle>
-          <CardDescription>Leave an account empty to skip it.</CardDescription>
+          <CardDescription>Use the opening day’s cash count or account statement as evidence. An empty balance without evidence is skipped.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
+          <div className="max-w-xs space-y-1">
+            <Label htmlFor="finance-opening-date">Opening date</Label>
+            <Input id="finance-opening-date" type="date" value={entryDate} onChange={(event) => setEntryDate(event.target.value)} />
+            <p className="text-sm text-muted-foreground">Leave blank to use the current business date.</p>
+          </div>
           {accounts.map((account, index) => (
-            <div key={index} className="grid grid-cols-3 items-end gap-3">
+            <div key={index} className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <Label>Account name</Label>
                 <Input
@@ -386,7 +404,12 @@ function ActivationWizard() {
                   value={account.type}
                   items={ACCOUNT_TYPE_OPTIONS}
                   onValueChange={(value) =>
-                    setAccount(index, { type: value as ActivationAccount["type"] })
+                    setAccount(index, {
+                      type: value as ActivationAccount["type"],
+                      evidence: account.evidence ? {
+                        ...account.evidence, type: value === "cash" ? "cash_count" : "statement",
+                      } : undefined,
+                    })
                   }
                 >
                   <SelectTrigger>
@@ -412,8 +435,27 @@ function ActivationWizard() {
                   }
                 />
               </div>
+              <div className="space-y-1">
+                <Label htmlFor={`opening-evidence-${index}`}>{account.type === "cash" ? "Cash count reference" : "Statement reference"}</Label>
+                <Input
+                  id={`opening-evidence-${index}`}
+                  maxLength={255}
+                  value={account.evidence?.reference ?? ""}
+                  onChange={(event) => setAccount(index, {
+                    evidence: event.target.value ? {
+                      type: account.type === "cash" ? "cash_count" : "statement",
+                      reference: event.target.value,
+                    } : undefined,
+                  })}
+                />
+              </div>
             </div>
           ))}
+          <Button type="button" variant="outline" onClick={() => setAccounts((current) => [
+            ...current, { name: "", type: "bank", openingBalance: 0 },
+          ])}>
+            Add account
+          </Button>
         </CardContent>
       </Card>
 

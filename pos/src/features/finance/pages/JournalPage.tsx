@@ -45,12 +45,14 @@ import {
 import { useInvalidateFinance } from "../hooks/useFinance";
 import {
   financeKeys,
+  useScopedFinanceKey,
   useJournalEntries,
   useJournalEntry,
   usePeriods,
 } from "../hooks/useFinance";
 import { useQuery } from "@tanstack/react-query";
 import type { FinanceAccount, JournalEntry } from "../finance.types";
+import { PaymentAccountsPanel } from "../components/PaymentAccountsPanel";
 
 /**
  * Journal & Periods: the accountant-facing view of the general ledger.
@@ -78,7 +80,7 @@ export function JournalPage() {
   const periods = usePeriods();
   const invalidate = useInvalidateFinance();
   const accounts = useQuery({
-    queryKey: financeKeys.accounts(),
+    queryKey: useScopedFinanceKey(financeKeys.accounts()),
     queryFn: getAccountsApi,
   });
   const [searchParams, setSearchParams] = useSearchParams();
@@ -102,6 +104,8 @@ export function JournalPage() {
         description="Posted entries are immutable — corrections are reversals. Replays of a posting hook can never double-post (idempotency per source event)."
         actions={<Button onClick={() => setManualOpen(true)}>New manual entry</Button>}
       />
+
+      <PaymentAccountsPanel />
 
       <div className="grid gap-4 lg:grid-cols-4">
         <Card className="lg:col-span-1">

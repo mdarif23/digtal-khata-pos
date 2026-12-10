@@ -1,9 +1,11 @@
 import { sql } from "drizzle-orm";
 import {
   boolean,
+  check,
   foreignKey,
   index,
   integer,
+  numeric,
   pgEnum,
   pgTable,
   serial,
@@ -47,6 +49,8 @@ export const paymentAccounts = pgTable(
     isDefault: boolean("is_default").default(false).notNull(),
     isActive: boolean("is_active").default(true).notNull(),
     lastReconciledAt: timestamp("last_reconciled_at", { withTimezone: true }),
+    /** Null means restrictions have not been reviewed. Zero is explicitly unrestricted. */
+    restrictedAmount: numeric("restricted_amount", { precision: 14, scale: 2 }),
     notes: varchar("notes", { length: 255 }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -57,7 +61,9 @@ export const paymentAccounts = pgTable(
   },
   (table) => [
     unique("payment_accounts_id_business_uq").on(table.id, table.businessId),
+    check("payment_accounts_restricted_amount_ck", sql`${table.restrictedAmount} is null or (${table.restrictedAmount} >= 0 and ${table.restrictedAmount} < 'Infinity'::numeric)`),
     index("payment_accounts_business_idx").on(table.businessId, table.type),
+    index("payment_accounts_business_gl_idx").on(table.businessId, table.glAccountId),
     // One default per (business, type) among active accounts.
     uniqueIndex("payment_accounts_default_per_type_uq")
       .on(table.businessId, table.type)

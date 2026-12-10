@@ -210,11 +210,8 @@ export async function recordLoanRepayment(
 ) {
   return db.transaction(async (tx) => {
     const loan = await requireLoanInBusinessTx(tx, businessId, loanId);
-    if (loan.status !== "active") {
-      throw new ConflictError(
-        `This loan is ${loan.status} — repayments are closed.`,
-      );
-    }
+    const principal = roundMoney(input.principalAmount);
+    const interest = roundMoney(input.interestAmount ?? 0);
     if (input.clientUuid) {
       const [existing] = await tx
         .select()
@@ -227,8 +224,20 @@ export async function recordLoanRepayment(
         )
         .limit(1);
       if (existing) {
+        if (existing.loanId !== loanId || existing.principalAmount !== toMoneyString(principal)
+          || existing.interestAmount !== toMoneyString(interest) || existing.method !== (input.method ?? null)
+          || existing.reference !== (input.reference ?? null)
+          || (input.paymentDate != null && existing.paymentDate !== input.paymentDate)
+          || (input.paymentAccountId != null && existing.paymentAccountId !== input.paymentAccountId)) {
+          throw new ConflictError("This request ID already recorded a different repayment.");
+        }
         return { repayment: existing, duplicate: true as const };
       }
+    }
+    if (loan.status !== "active") {
+      throw new ConflictError(
+        `This loan is ${loan.status} — repayments are closed.`,
+      );
     }
 
     const [repaidTotals] = await tx
@@ -245,13 +254,11 @@ export async function recordLoanRepayment(
     const outstanding = roundMoney(
       Number(loan.principal) - Number(repaidTotals?.principal ?? 0),
     );
-    const principal = roundMoney(input.principalAmount);
     if (principal > outstanding) {
       throw new BadRequestError(
         `Principal repayment of ${principal.toFixed(2)} exceeds the outstanding ${outstanding.toFixed(2)}.`,
       );
     }
-    const interest = roundMoney(input.interestAmount ?? 0);
     const total = roundMoney(principal + interest);
 
     const paymentDate = input.paymentDate ?? (await todayForBusiness(tx, businessId));
@@ -304,8 +311,9 @@ export async function recordLoanRepayment(
         clientUuid: input.clientUuid ?? null,
         createdByUserId: actorUserId,
       })
+      .onConflictDoNothing({ target: loanRepayments.clientUuid })
       .returning();
-    if (!created) throw new Error("Failed to record the repayment.");
+    if (!created) throw new ConflictError("This request ID cannot be reused for this repayment.");
 
     await tx
       .update(journalEntries)
@@ -684,9 +692,7 @@ export async function getBalanceSheet(
 
   // Assets: debit-normal (positive balances).
   const assetLines: BalanceSheetSectionLine[] = [
-    lineOf("1010", 1),
-    lineOf("1020", 1),
-    lineOf("1030", 1),
+    ...balances.filter((account) => account.isCash).map((account) => lineOf(account.code, 1)),
     lineOf("1040", 1),
     lineOf("1045", 1),
     lineOf("1050", 1),

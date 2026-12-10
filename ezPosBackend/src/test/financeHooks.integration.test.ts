@@ -271,12 +271,31 @@ describe("finance posting hooks integration", { skip: !runIntegration }, () => {
     // Collect the due at the counter.
     const saleId = sale.body.data?.sale?.id;
     assert.ok(saleId);
+    const due = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0,10);
+    const calendar = `/api/finance/calendar?kind=receivable&from=${due}&to=${due}`;
+    const schedule = await api(owner,"PATCH",`/api/finance/calendar/receivable/${saleId}/due-date`,
+      { dueDate: due, evidence: "Agreed customer due date" });
+    assert.equal(schedule.status, 200, JSON.stringify(schedule.body));
+    const scheduled = await api(owner,"GET",calendar);
+    assert.equal(scheduled.status, 200, JSON.stringify(scheduled.body));
+    assert.equal(scheduled.body.dated.find((event: { sourceId: number }) => event.sourceId===saleId).remaining, "100.00");
+    const forecastCollection = async () => {
+      const forecast = await api(owner,"GET","/api/finance/forecasts?horizon=7");
+      assert.equal(forecast.status,200,JSON.stringify(forecast.body));
+      return forecast.body.events.find((row: { id: string }) => row.id===`receivable:${saleId}`);
+    };
+    assert.equal((await forecastCollection()).amount,"100.00");
     const payment = await api(owner, "POST", "/api/due-management/customer-payment", {
       saleId,
       amount: 100,
       paymentMethod: "cash",
     });
     assert.equal(payment.status, 201, JSON.stringify(payment.body));
+    const reconciled = await api(owner,"GET",calendar);
+    const event = reconciled.body.dated.find((row: { sourceId: number }) => row.sourceId===saleId);
+    assert.equal(event.status, "settled");
+    assert.equal(Number(event.remaining), 0);
+    assert.equal(await forecastCollection(),undefined);
     after = await balances();
     assert.equal((after.get("1040") ?? 0) - (before.get("1040") ?? 0), 0);
     assert.equal((after.get("1010") ?? 0) - (before.get("1010") ?? 0), 200);
@@ -327,6 +346,12 @@ describe("finance posting hooks integration", { skip: !runIntegration }, () => {
     const purchaseRow = (await api(owner, "GET", "/api/due-management/suppliers"))
       .body as Array<{ purchaseId: number }>;
     const purchaseId = purchaseRow[0]!.purchaseId;
+    const schedule = async () => {
+      const result = await api(owner,"GET","/api/finance/calendar");
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      return result.body.undated.filter((row: { source: string; sourceId: number }) => row.source==="purchase" && row.sourceId===purchaseId);
+    };
+    assert.deepEqual((await schedule()).map((row: { kind: string }) => row.kind), ["commitment"]);
     const receiveItems = purchaseItems
       .filter((item) => item.purchaseId === purchaseId)
       .map((item) => ({
@@ -345,6 +370,7 @@ describe("finance posting hooks integration", { skip: !runIntegration }, () => {
       paymentMethod: "cash",
     });
     assert.equal(receive.status, 201, JSON.stringify(receive.body));
+    assert.deepEqual((await schedule()).map((row: { kind: string; remaining: string }) => [row.kind,row.remaining]), [["payable","120.00"]]);
 
     let after = await balances();
     assert.equal((after.get("1050") ?? 0) - (before.get("1050") ?? 0), 120);
@@ -364,6 +390,7 @@ describe("finance posting hooks integration", { skip: !runIntegration }, () => {
     assert.equal(payment.status, 201, JSON.stringify(payment.body));
     assert.equal(retry.status, 201, JSON.stringify(retry.body));
     assert.deepEqual(retry.body, payment.body);
+    assert.deepEqual(await schedule(), []);
     after = await balances();
     assert.equal((after.get("2010") ?? 0) - (before.get("2010") ?? 0), 0);
     assert.equal((after.get("1010") ?? 0) - (before.get("1010") ?? 0), -120);
@@ -445,7 +472,9 @@ describe("finance posting hooks integration", { skip: !runIntegration }, () => {
     const item = (await api(owner, "GET", "/api/purchases/items")).body.find((row: { purchaseId: number }) => row.purchaseId === purchaseId);
     assert.ok(item);
     const invoicePath = `/api/purchases/${purchaseId}/supplier-invoices`;
+    const dueDate = new Date(Date.now()+3*86_400_000).toISOString().slice(0,10);
     const invoice = { invoiceNumber: "SUP-INV-120", invoiceDate: new Date().toISOString().slice(0, 10), invoicedTotal: 120,
+      dueDate, dueDateEvidence: "Payment date on supplier invoice",
       lines: [{ purchaseItemId: item.id, quantity: 3, unitPrice: 40 }] };
     const entered = await api(owner, "POST", invoicePath, invoice);
     assert.equal(entered.status, 201, JSON.stringify(entered.body));
@@ -464,8 +493,22 @@ describe("finance posting hooks integration", { skip: !runIntegration }, () => {
       const review = await api(owner, "POST", `${invoicePath}/${entered.body.data.id}/review`, { reason: "Accepted goods match the invoice" });
       assert.equal(review.status, 200, JSON.stringify(review.body));
       assert.deepEqual(review.body.data.match.issues, []);
+      const readPayable = async () => {
+        const result = await api(owner,"GET",`/api/finance/calendar?kind=payable&from=${dueDate}&to=${dueDate}`);
+        assert.equal(result.status,200,JSON.stringify(result.body));
+        return result.body.dated.find((event: { sourceId: number }) => event.sourceId===purchaseId);
+      };
+      assert.equal((await readPayable()).remaining,"120.00");
+      const forecastPayable = async () => {
+        const forecast = await api(owner,"GET","/api/finance/forecasts?horizon=7");
+        assert.equal(forecast.status,200,JSON.stringify(forecast.body));
+        return forecast.body.events.find((row: { id: string }) => row.id===`payable:${purchaseId}`);
+      };
+      assert.equal((await forecastPayable()).amount,"120.00");
       const allocation = await api(owner, "POST", path, apply);
       assert.equal(allocation.status, 201, JSON.stringify(allocation.body));
+      assert.equal((await readPayable()).status,"settled");
+      assert.equal(await forecastPayable(),undefined);
       assert.equal((await api(owner, "POST", path, apply)).body.data.id, allocation.body.data.id);
       after = await balances();
       assert.equal((after.get("1070") ?? 0) - (before.get("1070") ?? 0), 0);

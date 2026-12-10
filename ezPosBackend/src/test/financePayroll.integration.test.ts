@@ -362,6 +362,19 @@ describe("payroll integration", { skip: !runIntegration }, () => {
       (r: { employeeId: number }) => r.employeeId === employeeAId,
     );
     const net = Number(recordA.netAmount as string);
+    const dueDate = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0,10);
+    const schedule = await api(owner,"PATCH",`/api/finance/calendar/payroll/${periodId}/due-date`,
+      { dueDate, evidence: "Approved pay day" });
+    assert.equal(schedule.status, 200, JSON.stringify(schedule.body));
+    const scheduledBalance = async () => {
+      const calendar = await api(owner,"GET",`/api/finance/calendar?kind=payroll&from=${dueDate}&to=${dueDate}`);
+      assert.equal(calendar.status,200,JSON.stringify(calendar.body));
+      const event = calendar.body.dated.find((row: { sourceId: number }) => row.sourceId===periodId);
+      assert.ok(event);
+      assert.equal("employeeName" in event,false);
+      return Number(event.remaining);
+    };
+    const unpaid = await scheduledBalance();
 
     const before = await balances();
     const half = await api(
@@ -371,6 +384,7 @@ describe("payroll integration", { skip: !runIntegration }, () => {
       { amount: round2(net / 2), method: "cash" },
     );
     assert.equal(half.status, 201, JSON.stringify(half.body));
+    assert.equal(await scheduledBalance(), round2(unpaid-round2(net/2)));
 
     const afterHalf = await balances();
     assert.equal(
@@ -401,6 +415,7 @@ describe("payroll integration", { skip: !runIntegration }, () => {
     assert.equal(payslip.body.paymentStatus, "paid");
     assert.equal(payslip.body.netAmount, net.toFixed(2));
     assert.equal(payslip.body.paidAmount, net.toFixed(2));
+    assert.equal(await scheduledBalance(), round2(unpaid-net));
     await assertBooksBalanced();
   });
 

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { and, asc, count, desc, eq, gte, ilike, isNull, lte, or, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { accountingPeriods } from "../../db/schema/chartOfAccounts.js";
@@ -5,6 +6,8 @@ import { chartOfAccounts } from "../../db/schema/chartOfAccounts.js";
 import { businesses } from "../../db/schema/businesses.js";
 import { journalEntries, journalEntryLines } from "../../db/schema/journalEntries.js";
 import { paymentAccounts } from "../../db/schema/paymentAccounts.js";
+import { paymentAccountChecks, paymentMethodMappings } from "../../db/schema/paymentAccountLedger.js";
+import { toMoneyString, toPoisha } from "../../utils/money.js";
 import {
   BadRequestError,
   ConflictError,
@@ -85,19 +88,16 @@ export async function activateFinance(
   input: ActivateFinanceInput,
   actorUserId: number,
 ) {
-  const [biz] = await db
-    .select({ activatedAt: businesses.ledgerActivatedAt })
-    .from(businesses)
-    .where(eq(businesses.id, businessId))
-    .limit(1);
-  if (!biz) throw new NotFoundError("Business not found.");
-  if (biz.activatedAt != null) {
-    throw new ConflictError(
-      "The Finance ledger is already activated for this business.",
-    );
-  }
-
   return db.transaction(async (tx) => {
+    const [biz] = await tx.select({ activatedAt: businesses.ledgerActivatedAt })
+      .from(businesses).where(eq(businesses.id, businessId)).for("no key update");
+    if (!biz) throw new NotFoundError("Business not found.");
+    if (biz.activatedAt) throw new ConflictError("The Finance ledger is already activated for this business.");
+
+    const today = await todayForBusiness(tx, businessId);
+    const entryDate = input.entryDate ?? today;
+    if (entryDate > today) throw new BadRequestError("Opening balances cannot be dated in the future.");
+
     // Stamp activation FIRST (same transaction — a failed posting rolls the
     // stamp back): the posting gateway refuses journal writes for businesses
     // without the marker, including this opening entry.
@@ -111,9 +111,16 @@ export async function activateFinance(
 
     // Payment accounts from the wizard (first of each type becomes default)…
     const providedTypes = new Set<string>();
-    const createdPaymentAccounts: PaymentAccountRow[] = [];
+    const lines: Parameters<typeof postJournalEntry>[1]["lines"] = [];
+    const openingChecks: (typeof paymentAccountChecks.$inferInsert)[] = [];
     for (const account of input.accounts) {
-      const gl = await requireAccountByCode(tx, businessId, accountTypeGlCode(account.type));
+      const isDefault = !providedTypes.has(account.type);
+      const gl = isDefault
+        ? await requireAccountByCode(tx, businessId, accountTypeGlCode(account.type))
+        : await createPaymentGl(tx, businessId, account.name);
+      if (account.evidence && (account.type === "cash") !== (account.evidence.type === "cash_count")) {
+        throw new BadRequestError("Use a cash count for cash accounts and a statement for bank or wallet accounts.");
+      }
       const [created] = await tx
         .insert(paymentAccounts)
         .values({
@@ -122,7 +129,8 @@ export async function activateFinance(
           type: account.type,
           provider: account.provider ?? null,
           glAccountId: gl.id,
-          isDefault: !providedTypes.has(account.type),
+          isDefault,
+          lastReconciledAt: account.evidence ? activatedAt : null,
           notes: null,
         })
         .returning();
@@ -130,7 +138,17 @@ export async function activateFinance(
         throw new Error("Failed to create the opening payment account.");
       }
       providedTypes.add(account.type);
-      createdPaymentAccounts.push(created);
+      if (account.openingBalance > 0) {
+        lines.push({ accountId: gl.id, debit: account.openingBalance, description: `Opening balance — ${account.name}` });
+      }
+      if (account.evidence) {
+        const balance = toMoneyString(account.openingBalance);
+        openingChecks.push({
+          businessId, paymentAccountId: created.id, kind: "opening", asOf: entryDate,
+          observedBalance: balance, recordedBalance: balance, evidenceType: account.evidence.type,
+          evidenceReference: account.evidence.reference, actorUserId,
+        });
+      }
     }
     // …then fill any missing type with a zero-balance default.
     await ensureDefaultPaymentAccountsInTx(tx, businessId, {
@@ -141,17 +159,6 @@ export async function activateFinance(
 
     // Opening entry: assets on the left, liabilities/equity on the right,
     // the remainder plugs into Retained Earnings (pre-ledger history).
-    const lines: Parameters<typeof postJournalEntry>[1]["lines"] = [];
-    for (const account of input.accounts) {
-      if (account.openingBalance > 0) {
-        const gl = await requireAccountByCode(tx, businessId, accountTypeGlCode(account.type));
-        lines.push({
-          accountCode: gl.code,
-          debit: account.openingBalance,
-          description: `Opening balance — ${account.name}`,
-        });
-      }
-    }
     if (input.inventoryValue > 0) {
       lines.push({ accountCode: "1050", debit: input.inventoryValue, description: "Opening inventory at cost" });
     }
@@ -173,10 +180,8 @@ export async function activateFinance(
     if (input.ownerCapital > 0) {
       lines.push({ accountCode: "3010", credit: input.ownerCapital, description: "Owner capital at activation" });
     }
-    const entryDate = input.entryDate ?? (await todayForBusiness(tx, businessId));
-    const totalDebit = lines.reduce((sum, l) => sum + (l.debit ?? 0), 0);
-    const totalCredit = lines.reduce((sum, l) => sum + (l.credit ?? 0), 0);
-    const plug = Number((totalDebit - totalCredit).toFixed(2));
+    const plug = lines.reduce((net, line) => net + toPoisha(line.debit ?? 0) - toPoisha(line.credit ?? 0), 0) / 100;
+    if (Math.abs(plug) > 999_999_999_999.99) throw new BadRequestError("The opening equity adjustment exceeds the journal amount limit.");
 
     // The retained-earnings plug balances whatever the owner entered — a
     // single cash account with no stated capital source is still a valid
@@ -205,6 +210,7 @@ export async function activateFinance(
       lines,
       actorUserId,
     });
+    if (openingChecks.length) await tx.insert(paymentAccountChecks).values(openingChecks);
 
     await recordAuditInTx(tx, {
       businessId,
@@ -370,45 +376,34 @@ export async function archiveAccount(
   accountId: number,
   actorUserId: number,
 ): Promise<AccountRow> {
-  const account = await requireAccountInBusiness(businessId, accountId);
-  const [used] = await db
-    .select({ value: count() })
-    .from(journalEntryLines)
-    .where(
-      and(
-        eq(journalEntryLines.accountId, accountId),
-        eq(journalEntryLines.businessId, businessId),
-      ),
-    );
-  if ((used?.value ?? 0) > 0) {
-    throw new ConflictError(
-      "This account has journal lines and cannot be archived.",
-    );
-  }
-  const [updated] = await db
-    .update(chartOfAccounts)
-    .set({ archivedAt: new Date(), updatedAt: new Date() })
-    .where(and(eq(chartOfAccounts.id, accountId), eq(chartOfAccounts.businessId, businessId)))
-    .returning();
-  if (!updated) {
-    throw new Error("Failed to archive the account.");
-  }
-  await recordAudit({
-    businessId,
-    actorUserId,
-    action: "finance.account.archived",
-    entityType: "chart_of_account",
-    entityId: accountId,
-    metadata: { code: account.code },
+  return db.transaction(async (tx) => {
+    await tx.select({ id: businesses.id }).from(businesses).where(eq(businesses.id, businessId)).for("no key update");
+    const account = await requireAccountInBusiness(businessId, accountId, tx);
+    const [linkedPaymentAccount] = await tx.select({ id: paymentAccounts.id }).from(paymentAccounts)
+      .where(and(eq(paymentAccounts.businessId, businessId), eq(paymentAccounts.glAccountId, accountId))).limit(1);
+    if (linkedPaymentAccount) throw new ConflictError("A GL account linked to a payment account cannot be archived.");
+    const [used] = await tx.select({ id: journalEntryLines.id }).from(journalEntryLines)
+      .where(and(eq(journalEntryLines.accountId, accountId), eq(journalEntryLines.businessId, businessId))).limit(1);
+    if (used) throw new ConflictError("This account has journal lines and cannot be archived.");
+    const [updated] = await tx.update(chartOfAccounts)
+      .set({ archivedAt: new Date(), updatedAt: new Date() })
+      .where(and(eq(chartOfAccounts.id, accountId), eq(chartOfAccounts.businessId, businessId)))
+      .returning();
+    if (!updated) throw new Error("Failed to archive the account.");
+    await recordAuditInTx(tx, {
+      businessId, actorUserId, action: "finance.account.archived",
+      entityType: "chart_of_account", entityId: accountId, metadata: { code: account.code },
+    });
+    return updated;
   });
-  return updated;
 }
 
 async function requireAccountInBusiness(
   businessId: number,
   accountId: number,
+  executor: Pick<Tx, "select"> = db,
 ): Promise<AccountRow> {
-  const [account] = await db
+  const [account] = await executor
     .select()
     .from(chartOfAccounts)
     .where(
@@ -439,13 +434,19 @@ export async function createPaymentAccount(
   input: CreatePaymentAccountInput,
   actorUserId: number,
 ): Promise<PaymentAccountRow> {
-  const gl = await requireAccountInBusiness(businessId, input.glAccountId);
-  if (!gl.isCash) {
-    throw new BadRequestError(
-      "A payment account must map to a cash-equivalent GL account (isCash).",
-    );
-  }
   return db.transaction(async (tx) => {
+    const [business] = await tx.select({ activatedAt: businesses.ledgerActivatedAt })
+      .from(businesses).where(eq(businesses.id, businessId)).for("no key update");
+    if (!business?.activatedAt) throw new ConflictError("Activate the Finance ledger before adding payment accounts.");
+    const gl = input.glAccountId == null
+      ? await createPaymentGl(tx, businessId, input.name)
+      : await requireAccountInBusiness(businessId, input.glAccountId, tx);
+    if (!gl.isCash || gl.archivedAt || gl.type !== "asset" || gl.normalBalance !== "debit") {
+      throw new BadRequestError("Choose an active cash-equivalent asset account.");
+    }
+    const [existing] = await tx.select({ id: paymentAccounts.id }).from(paymentAccounts)
+      .where(and(eq(paymentAccounts.businessId, businessId), eq(paymentAccounts.glAccountId, gl.id))).limit(1);
+    if (existing) throw new ConflictError("This GL account is already linked to a payment account.");
     if (input.isDefault) {
       await clearDefaultPaymentAccount(tx, businessId, input.type);
     }
@@ -476,25 +477,32 @@ export async function createPaymentAccount(
   });
 }
 
+async function createPaymentGl(tx: Tx, businessId: number, name: string): Promise<AccountRow> {
+  const [account] = await tx.insert(chartOfAccounts).values({
+    businessId, code: `PAY-${randomUUID().replace(/-/g, "").slice(0, 16)}`,
+    name, type: "asset", normalBalance: "debit", isCash: true,
+  }).returning();
+  if (!account) throw new Error("Failed to create the cash GL account.");
+  return account;
+}
+
 export async function updatePaymentAccount(
   businessId: number,
   paymentAccountId: number,
   input: UpdatePaymentAccountInput,
   actorUserId: number,
 ): Promise<PaymentAccountRow> {
-  const [existing] = await db
-    .select()
-    .from(paymentAccounts)
-    .where(
-      and(
-        eq(paymentAccounts.id, paymentAccountId),
-        eq(paymentAccounts.businessId, businessId),
-      ),
-    )
-    .limit(1);
-  if (!existing) throw new NotFoundError("Payment account not found.");
-
   return db.transaction(async (tx) => {
+    await tx.select({ id: businesses.id }).from(businesses).where(eq(businesses.id, businessId)).for("no key update");
+    const [existing] = await tx.select().from(paymentAccounts).where(and(
+      eq(paymentAccounts.id, paymentAccountId), eq(paymentAccounts.businessId, businessId),
+    )).for("update");
+    if (!existing) throw new NotFoundError("Payment account not found.");
+    if (input.isActive === false) {
+      const [mapping] = await tx.select({ method: paymentMethodMappings.method }).from(paymentMethodMappings)
+        .where(and(eq(paymentMethodMappings.businessId, businessId), eq(paymentMethodMappings.paymentAccountId, paymentAccountId))).limit(1);
+      if (mapping) throw new ConflictError("Remove or update this account’s payment method mappings before deactivating it.");
+    }
     if (input.isDefault === true) {
       await clearDefaultPaymentAccount(tx, businessId, existing.type);
     }
@@ -506,6 +514,9 @@ export async function updatePaymentAccount(
         isDefault: input.isDefault ?? existing.isDefault,
         isActive: input.isActive ?? existing.isActive,
         notes: input.notes !== undefined ? input.notes : existing.notes,
+        restrictedAmount: input.restrictedAmount === undefined
+          ? existing.restrictedAmount
+          : input.restrictedAmount === null ? null : toMoneyString(input.restrictedAmount),
         updatedAt: new Date(),
       })
       .where(
@@ -524,7 +535,7 @@ export async function updatePaymentAccount(
       action: "finance.payment_account.updated",
       entityType: "payment_account",
       entityId: paymentAccountId,
-      metadata: { name: updated.name },
+      metadata: { name: updated.name, previousRestrictedAmount: existing.restrictedAmount, restrictedAmount: updated.restrictedAmount },
     });
     return updated;
   });

@@ -56,6 +56,8 @@ export const sslcommerzPayouts = pgTable("sslcommerz_payouts", {
   postedBankAccountId: integer("posted_bank_account_id"),
   nonBankDisposition: varchar("non_bank_disposition", { length: 16 }).$type<NonBankDisposition>(),
   settlementDate: date("settlement_date"),
+  expectedDepositDate: date("expected_deposit_date"),
+  expectedDepositEvidence: varchar("expected_deposit_evidence", { length: 500 }),
   carryForwardReference: varchar("carry_forward_reference", { length: 120 }),
   carriedPoisha: bigint("carried_poisha", { mode: "number" }),
   completedAt: timestamp("completed_at", { withTimezone: true }),
@@ -64,6 +66,7 @@ export const sslcommerzPayouts = pgTable("sslcommerz_payouts", {
   unique().on(t.id, t.businessId),
   unique().on(t.businessId, t.provider, t.reference),
   check("payouts_provider_check", sql`${t.provider} in ('sslcommerz', 'steadfast')`),
+  check("payouts_expected_deposit_pair_ck", sql`(${t.expectedDepositDate} IS NULL) = (${t.expectedDepositEvidence} IS NULL)`),
   unique("sslcommerz_payouts_journal_uq").on(t.postedJournalId),
   check("sslcommerz_payouts_approval_pair", sql`(${t.approvedAt} is null) = (${t.approvedBy} is null)`),
   check("sslcommerz_payouts_disposition_check", sql`(${t.nonBankDisposition} IS NULL AND ${t.settlementDate} IS NULL AND ${t.carryForwardReference} IS NULL)

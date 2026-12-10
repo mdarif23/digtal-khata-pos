@@ -59,7 +59,11 @@ import type { Employee, PayrollPeriod, PayrollRecord } from "../finance.types";
 type PayrollTab = "employees" | "runs";
 
 export function PayrollPage() {
-  const [tab, setTab] = useState<PayrollTab>("employees");
+  const [linkedPeriod] = useState(() => {
+    const value = Number(new URLSearchParams(window.location.search).get("periodId"));
+    return Number.isInteger(value) && value > 0 && value <= 2_147_483_647 ? value : null;
+  });
+  const [tab, setTab] = useState<PayrollTab>(linkedPeriod ? "runs" : "employees");
   return (
     <PageContainer>
       <PageHeader
@@ -75,7 +79,7 @@ export function PayrollPage() {
           <EmployeesTab />
         </TabsContent>
         <TabsContent value="runs">
-          <RunsTab />
+          <RunsTab initialPeriod={linkedPeriod} />
         </TabsContent>
       </Tabs>
     </PageContainer>
@@ -454,11 +458,11 @@ function EmployeeManageDialog({
 // Runs tab
 // ---------------------------------------------------------------------------
 
-function RunsTab() {
+function RunsTab({ initialPeriod }: { initialPeriod: number | null }) {
   const periods = usePayrollPeriods();
   const invalidate = useInvalidateFinance();
   const [runOpen, setRunOpen] = useState(false);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(initialPeriod);
   const detail = usePayrollPeriod(selectedId);
 
   const run = async (periodStart: string, employeeIds: number[]) => {

@@ -22,7 +22,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, openSync, readdirSync } from "node:fs";
+import { appendFileSync, openSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -87,7 +87,9 @@ function spawnServer(
   return spawn(process.execPath, [TSX_CLI, "src/server.ts"], {
     cwd: BACKEND_DIR,
     env,
-    detached,
+    // Windows teardown walks child processes by PID. LAN tests can stay attached
+    // so the spawned server does not require a separate Windows console.
+    detached: detached && process.platform !== "win32",
     stdio: ["ignore", logFd, logFd],
   });
 }
@@ -170,22 +172,14 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
       await admin.query(`DROP DATABASE IF EXISTS ${db}`);
       await admin.query(`CREATE DATABASE ${db}`);
     }
-    // Migrate both in parallel (each apply-migration invocation is one node
-    // process; the loop is the repo's reliable migrator path).
-    const migrate = (db: string) => {
-      const files = readdirSync(join(BACKEND_DIR, "drizzle"))
-        .filter((f) => /^\d{4}_.*\.sql$/.test(f))
-        .sort();
-      for (const file of files) {
-        execFileSync("node", ["scripts/apply-migration.mjs", `drizzle/${file}`], {
-          cwd: BACKEND_DIR,
-          env: { ...process.env, DATABASE_URL: urlFor(db) },
-          stdio: "pipe",
-        });
-      }
-    };
     console.log("[stage5] before: DBs created, migrating...");
-    await Promise.all([migrate(CLOUD_DB), migrate(LAN_DB)]);
+    for (const db of [CLOUD_DB, LAN_DB]) {
+      execFileSync(process.execPath, ["scripts/migrate.mjs"], {
+        cwd: BACKEND_DIR,
+        env: { ...process.env, DATABASE_URL: urlFor(db) },
+        stdio: "pipe",
+      });
+    }
     console.log("[stage5] before: migrations done");
     // Plans must exist before any business can be created.
     const planSql = `INSERT INTO subscription_plans (name, slug, interval, price, currency, is_active)

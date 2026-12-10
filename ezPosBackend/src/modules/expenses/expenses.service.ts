@@ -302,7 +302,7 @@ async function loadDetail(businessId: number, expense: ExpenseRow) {
   };
 }
 
-export async function getExpense(businessId: number, id: number) {
+export async function getExpense(businessId: number, id: number, allowedLocations: number[] | null = null) {
   const [expense] = await db
     .select()
     .from(expenses)
@@ -317,6 +317,7 @@ export async function getExpense(businessId: number, id: number) {
   if (!expense) {
     throw new NotFoundError("Expense not found");
   }
+  assertLocationInScope(expense.locationId, allowedLocations);
   return loadDetail(businessId, expense);
 }
 

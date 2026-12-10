@@ -284,6 +284,13 @@ export const navigation: NavItem[] = [
       // P3-005: mirror the route guard — /finance accepts overview OR profit view.
       { title: "Financial Overview", url: "/finance", anyPermission: ["finance.overview.view", "finance.profit.view"] },
       { title: "Growth Analytics", url: "/finance/growth", permission: "finance.profit.view" },
+      { title: "Cash Position", url: "/finance/cash-position", permission: "finance.overview.view" },
+      { title: "Financial Calendar", url: "/finance/calendar", permission: "finance.overview.view" },
+      { title: "Cash Flow Forecast", url: "/finance/forecasts", permission: "finance.overview.view" },
+      { title: "Cash Risk", url: "/finance/cash-risk", permission: "*" },
+      { title: "Financial Scenarios", url: "/finance/scenarios", permission: "*" },
+      { title: "Financial Planning", url: "/finance/planning", permission: "*" },
+      { title: "Financial Intelligence", url: "/finance/intelligence", permission: "*" },
       { title: "Cash Flow", url: "/finance/cash-flow", permission: "finance.overview.view" },
       { title: "Balance Sheet & Net Worth", url: "/finance/balance-sheet", permission: "finance.overview.view" },
       { title: "Finance Reports", url: "/finance/reports", permission: "finance.profit.view" },
