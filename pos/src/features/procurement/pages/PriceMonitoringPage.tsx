@@ -39,11 +39,11 @@ import {
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { useProductSelectOptionsQuery } from "@/features/products/hooks/useProductOptions.js";
 import {
-  formatCurrency,
   formatDate,
   formatNumber,
 } from "@/lib/format";
 import { PriceChangeBadge } from "../components/PriceChangeBadge";
+import { formatProcurementAmount } from "../utils/priceMath";
 import { usePriceOverview } from "../hooks/useProcurement";
 import type { PriceOverviewFilters } from "../api/procurement.api";
 
@@ -171,7 +171,7 @@ export function PriceMonitoringPage() {
     <PageContainer>
       <PageHeader
         title="Product Price Monitoring"
-        description="Compare the latest received purchase price of every product against its history and suppliers. Only received purchase quantities count as actual prices — quotations come later from Price Check."
+        description="Review actual receipt prices by variant at the active location."
       />
 
       <Card>
@@ -360,22 +360,22 @@ export function PriceMonitoringPage() {
                               {row.categoryName}
                             </TableCell>
                             <TableCell className="text-right font-medium">
-                              {formatCurrency(row.latestPrice)}
+                              {formatProcurementAmount(row.latestPrice, row.currency)}
                             </TableCell>
                             <TableCell className="text-right text-muted-foreground tabular-nums">
-                              {formatCurrency(row.previousPrice)}
+                              {formatProcurementAmount(row.previousPrice, row.currency)}
                             </TableCell>
                             <TableCell className="text-center">
                               <PriceChangeBadge value={row.priceChangePercent} />
                             </TableCell>
                             <TableCell className="text-right tabular-nums">
-                              {formatCurrency(row.lowestPrice)}
+                              {formatProcurementAmount(row.lowestPrice, row.currency)}
                             </TableCell>
                             <TableCell className="text-right tabular-nums">
-                              {formatCurrency(row.highestPrice)}
+                              {formatProcurementAmount(row.highestPrice, row.currency)}
                             </TableCell>
                             <TableCell className="text-right tabular-nums">
-                              {formatCurrency(row.averagePrice)}
+                              {formatProcurementAmount(row.averagePrice, row.currency)}
                             </TableCell>
                             <TableCell className="text-right tabular-nums">
                               {formatNumber(row.purchaseCount)}

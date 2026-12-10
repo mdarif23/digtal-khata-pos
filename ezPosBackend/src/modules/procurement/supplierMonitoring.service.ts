@@ -30,6 +30,7 @@ export interface SupplierDetail {
   stats: {
     purchaseCount: number;
     totalReceivedValue: number;
+    currency: string | null;
     productCount: number;
     lastPurchaseDate: string | Date | null;
   };
@@ -38,6 +39,7 @@ export interface SupplierDetail {
 export async function getSupplierDetail(
   businessId: number,
   supplierId: number,
+  locationId: number,
 ): Promise<SupplierDetail> {
   const [supplier] = await db
     .select()
@@ -47,22 +49,22 @@ export async function getSupplierDetail(
   if (!supplier) throw new NotFoundError("Supplier not found.");
 
   const statsQuery = await db.execute(sql`
+    ${receivedEventsCte(businessId, { supplierId, locationId })},
+    basis AS (SELECT currency FROM all_events ORDER BY purchase_date DESC, source DESC, event_id DESC LIMIT 1)
     SELECT
-      COUNT(DISTINCT p.id)::int AS "purchaseCount",
-      COALESCE(SUM(pi.received_quantity * pi.unit_cost), 0)::float8 AS "totalReceivedValue",
-      COUNT(DISTINCT pi.variant_id)::int AS "productCount",
-      MAX(p.purchase_date) AS "lastPurchaseDate"
-    FROM purchases p
-    JOIN purchase_items pi ON pi.purchase_id = p.id
-      AND pi.business_id = p.business_id
-    WHERE p.business_id = ${businessId}
-      AND p.supplier_id = ${supplierId}
-      AND p.status IN ('received', 'partially_received')
-      AND pi.received_quantity > 0
+      COUNT(DISTINCT e.purchase_id)::int AS "purchaseCount",
+      COALESCE(SUM(e.received_quantity * e.unit_cost) FILTER (
+        WHERE e.currency IS NOT DISTINCT FROM (SELECT currency FROM basis)
+      ), 0)::float8 AS "totalReceivedValue",
+      (SELECT currency FROM basis) AS currency,
+      COUNT(DISTINCT e.variant_id)::int AS "productCount",
+      MAX(e.received_on)::text AS "lastPurchaseDate"
+    FROM all_events e
   `);
   const stats = statsQuery.rows[0] as {
     purchaseCount: number;
     totalReceivedValue: number;
+    currency: string | null;
     productCount: number;
     lastPurchaseDate: string | Date | null;
   };
@@ -89,6 +91,7 @@ export async function getSupplierDetail(
     stats: {
       purchaseCount: Number(stats?.purchaseCount ?? 0),
       totalReceivedValue: Number(stats?.totalReceivedValue ?? 0),
+      currency: stats.currency,
       productCount: Number(stats?.productCount ?? 0),
       lastPurchaseDate: stats?.lastPurchaseDate ?? null,
     },
@@ -96,6 +99,7 @@ export async function getSupplierDetail(
 }
 
 export interface SupplierPriceHistoryParams {
+  locationId: number;
   page: number;
   limit: number;
   search?: string | undefined;
@@ -120,7 +124,8 @@ export async function getSupplierPriceHistory(
     .limit(1);
   if (!supplier) throw new NotFoundError("Supplier not found.");
 
-  const overviewParams: PriceOverviewQuery = {
+  const overviewParams: PriceOverviewQuery & { locationId: number } = {
+    locationId: params.locationId,
     page: params.page,
     limit: params.limit,
     search: params.search,
@@ -144,6 +149,7 @@ export async function updateSupplierOrderSettings(
   businessId: number,
   supplierId: number,
   input: UpdateOrderSettingsInput,
+  locationId: number,
 ): Promise<SupplierDetail> {
   const [supplier] = await db
     .select({ id: suppliers.id })
@@ -170,13 +176,15 @@ export async function updateSupplierOrderSettings(
     })
     .where(and(eq(suppliers.id, supplierId), eq(suppliers.businessId, businessId)));
 
-  return getSupplierDetail(businessId, supplierId);
+  return getSupplierDetail(businessId, supplierId, locationId);
 }
 
 export interface SupplierVariantEvent {
   purchaseId: number;
   purchaseOrderNumber: string;
   purchaseDate: string | Date;
+  receivedOn: string;
+  currency: string | null;
   unitCost: number;
   receivedQuantity: number;
 }
@@ -190,21 +198,24 @@ export async function getSupplierVariantTrend(
   businessId: number,
   supplierId: number,
   variantId: number,
+  locationId: number,
 ): Promise<SupplierVariantEvent[]> {
-  const events = receivedEventsCte(businessId, { supplierId });
+  const events = receivedEventsCte(businessId, { supplierId, variantId, locationId });
   const query = await db.execute(sql`
     ${events}
-    SELECT
+    SELECT * FROM (SELECT
       e.purchase_id AS "purchaseId",
       p.purchase_order_number AS "purchaseOrderNumber",
-      e.purchase_date,
+      e.ordered_at AS "purchaseDate", e.received_on::text AS "receivedOn", e.currency,
+      e.purchase_date AS received_at, e.source, e.event_id,
       e.unit_cost::float8 AS "unitCost",
       e.received_quantity::float8 AS "receivedQuantity"
     FROM events e
     JOIN purchases p ON p.id = e.purchase_id
     WHERE e.variant_id = ${variantId}
-    ORDER BY e.purchase_date ASC, e.item_id ASC
-    LIMIT 200
+    ORDER BY e.purchase_date DESC, e.source DESC, e.event_id DESC
+    LIMIT 200) recent
+    ORDER BY received_at ASC, source ASC, event_id ASC
   `);
   return query.rows as unknown as SupplierVariantEvent[];
 }

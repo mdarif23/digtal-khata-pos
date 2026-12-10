@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 import { ArrowLeft, LineChart, NotebookPen, PackageSearch } from "lucide-react";
 import {
   Card,
@@ -42,6 +42,12 @@ import {
   formatNumber,
 } from "@/lib/format";
 import { PriceChangeBadge } from "../components/PriceChangeBadge";
+import { SupplierCatalogPanel } from "../components/SupplierCatalogPanel";
+import { SupplierPerformancePanel } from "../components/SupplierPerformancePanel";
+import { SupplierFinancePanel } from "../components/SupplierFinancePanel";
+import { SupplierRiskPanel } from "../components/SupplierRiskPanel";
+import { SupplierIssuesPanel } from "../components/SupplierIssuesPanel";
+import { formatProcurementAmount } from "../utils/priceMath";
 import {
   useSupplierDetail,
   useSupplierPriceHistory,
@@ -59,6 +65,8 @@ const PAGE_SIZE = 20;
  */
 export function SupplierDetailsPage() {
   const { supplierId } = useParams();
+  const [params] = useSearchParams();
+  const issuePurchase = params.get("issuePurchase");
   const id = Number(supplierId);
   const validId = Number.isInteger(id) && id > 0 ? id : 0;
 
@@ -89,26 +97,12 @@ export function SupplierDetailsPage() {
 
   const chartData = useMemo(
     () =>
-      (trend.data ?? []).map((event) => ({
-        date: formatDate(event.purchaseDate),
+      (trend.data ?? []).filter((event) => event.currency === trend.data?.at(-1)?.currency).map((event) => ({
+        date: event.receivedOn,
         price: event.unitCost,
       })),
     [trend.data],
   );
-
-  if (detail.isError) {
-    return (
-      <PageContainer width="narrow">
-        <BackButton />
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive"
-        >
-          Could not load the supplier. {getErrorMessage(detail.error)}
-        </div>
-      </PageContainer>
-    );
-  }
 
   const supplier = detail.data?.supplier;
   const stats = detail.data?.stats;
@@ -190,6 +184,20 @@ export function SupplierDetailsPage() {
     }
   };
 
+  if (detail.isError) {
+    return (
+      <PageContainer width="narrow">
+        <BackButton />
+        <div
+          role="alert"
+          className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive"
+        >
+          Could not load the supplier. {getErrorMessage(detail.error)}
+        </div>
+      </PageContainer>
+    );
+  }
+
   return (
     <PageContainer width="narrow">
       <BackButton />
@@ -222,6 +230,13 @@ export function SupplierDetailsPage() {
         }
       />
 
+      {supplier && hasPermission("purchases.view") && <SupplierCatalogPanel supplierId={supplier.id} canEdit={canEditSettings} />}
+      {supplier && hasPermission("purchases.view") && <SupplierPerformancePanel supplierId={supplier.id} canManage={hasPermission("suppliers.manage_scorecards")} />}
+      {supplier && hasPermission("suppliers.view_ledger") && <SupplierFinancePanel supplierId={supplier.id} />}
+      {supplier && hasPermission("purchases.view") && <SupplierRiskPanel supplierId={supplier.id} canManage={hasPermission("suppliers.manage_risk")} />}
+      {supplier && hasPermission("purchases.view") && hasPermission("suppliers.view_issues") && <SupplierIssuesPanel supplierId={supplier.id}
+        canManage={hasPermission("suppliers.manage_issues")} {...(issuePurchase ? { purchaseNumber: issuePurchase } : {})} />}
+
       <Card>
         <CardContent className="grid grid-cols-2 gap-3 pt-6 md:grid-cols-4">
           <StatCard
@@ -230,7 +245,7 @@ export function SupplierDetailsPage() {
           />
           <StatCard
             label="Received value"
-            value={detail.isLoading ? null : formatCurrency(stats?.totalReceivedValue ?? 0)}
+            value={detail.isLoading ? null : formatProcurementAmount(stats?.totalReceivedValue, stats?.currency)}
           />
           <StatCard
             label="Products supplied"
@@ -405,7 +420,7 @@ export function SupplierDetailsPage() {
                               </div>
                             </TableCell>
                             <TableCell className="text-right font-medium tabular-nums">
-                              {formatCurrency(row.latestPrice)}
+                              {formatProcurementAmount(row.latestPrice, row.currency)}
                             </TableCell>
                             <TableCell className="text-right text-muted-foreground tabular-nums">
                               {row.latestQuotation !== null ? (
@@ -420,19 +435,19 @@ export function SupplierDetailsPage() {
                               )}
                             </TableCell>
                             <TableCell className="text-right text-muted-foreground tabular-nums">
-                              {formatCurrency(row.previousPrice)}
+                              {formatProcurementAmount(row.previousPrice, row.currency)}
                             </TableCell>
                             <TableCell className="text-center">
                               <PriceChangeBadge value={row.priceChangePercent} />
                             </TableCell>
                             <TableCell className="text-right tabular-nums">
-                              {formatCurrency(row.lowestPrice)}
+                              {formatProcurementAmount(row.lowestPrice, row.currency)}
                             </TableCell>
                             <TableCell className="text-right tabular-nums">
-                              {formatCurrency(row.highestPrice)}
+                              {formatProcurementAmount(row.highestPrice, row.currency)}
                             </TableCell>
                             <TableCell className="text-right tabular-nums">
-                              {formatCurrency(row.averagePrice)}
+                              {formatProcurementAmount(row.averagePrice, row.currency)}
                             </TableCell>
                             <TableCell className="text-right tabular-nums">
                               {formatNumber(row.purchaseCount)}
@@ -507,7 +522,8 @@ export function SupplierDetailsPage() {
               data={chartData}
               xKey="date"
               lines={[
-                { key: "price", name: "Unit cost", color: "#0284c7", isCurrency: true },
+                { key: "price", name: trend.data?.at(-1)?.currency ? `Unit cost (${trend.data.at(-1)?.currency})` : "Unit cost",
+                  color: "#0284c7", isCurrency: trend.data?.at(-1)?.currency === "BDT" },
               ]}
               height={256}
             />

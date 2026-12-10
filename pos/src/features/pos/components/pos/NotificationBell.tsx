@@ -30,7 +30,7 @@ interface NotificationRow {
   body: string | null;
   createdAt: string;
   readAt: string | null;
-  payload?: { payoutId?: number; lineId?: number; saleId?: number; locationId?: number; scheduleId?: number; alertId?: number } | null;
+  payload?: { payoutId?: number; lineId?: number; saleId?: number; locationId?: number | null; scheduleId?: number; alertId?: number; supplierId?: number } | null;
 }
 
 const pricingAlertLabels = {
@@ -39,7 +39,13 @@ const pricingAlertLabels = {
   pricing_schedule_ended: "Schedule endings",
   pricing_schedule_failed: "Schedule failures",
 };
-const notificationPreferenceLabels: Record<string, string> = { ...pricingAlertLabels, loss_prevention_alert: "Loss prevention alerts" };
+const supplierAlertLabels = {
+  supplier_risk: "Supplier sourcing and delivery risks",
+  supplier_issue_risk: "Overdue supplier issues",
+  supplier_payment_risk: "Overdue supplier payments",
+  supplier_credit_risk: "Supplier credit utilization",
+};
+const notificationPreferenceLabels: Record<string, string> = { ...pricingAlertLabels, ...supplierAlertLabels, loss_prevention_alert: "Loss prevention alerts" };
 
 export function NotificationBell({ revision = 0 }: { revision?: number }) {
   const businessId = useSessionStore((state) => state.businessId);
@@ -51,6 +57,8 @@ export function NotificationBell({ revision = 0 }: { revision?: number }) {
 
 function NotificationBellPanel({ revision }: { revision: number }) {
   const { hasPermission } = usePermissions();
+  const activeLocationId = useSessionStore((state) => state.activeLocationId);
+  const locations = useSessionStore((state) => state.locations);
   const [unread, setUnread] = useState(0);
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<NotificationRow[] | null>(null);
@@ -112,13 +120,21 @@ function NotificationBellPanel({ revision }: { revision: number }) {
 
   const canViewPricing = hasPermission("pricing.history.view") || hasPermission("pricing.product.manage");
   const canViewDetection = hasPermission("audit.view");
+  const canViewSupplierAlerts = hasPermission("purchases.view");
 
   async function loadNotificationPreferences() {
     setPreferenceError("");
     try {
       const res = await axios.get<{ data: { kind: string; muted: boolean }[] }>("/notifications/prefs");
-      setPreferences(res.data.data.filter(({ kind }) => kind === "loss_prevention_alert" ? canViewDetection
-        : canViewPricing && Object.hasOwn(pricingAlertLabels, kind)));
+      setPreferences(res.data.data.filter(({ kind }) => {
+        if (kind === "loss_prevention_alert") return canViewDetection;
+        if (Object.hasOwn(pricingAlertLabels, kind)) return canViewPricing;
+        if (!canViewSupplierAlerts) return false;
+        if (kind === "supplier_risk") return true;
+        if (kind === "supplier_issue_risk") return hasPermission("suppliers.view_issues");
+        if (kind === "supplier_payment_risk") return hasPermission("suppliers.view_ledger");
+        return kind === "supplier_credit_risk" && hasPermission("suppliers.view_ledger") && hasPermission("suppliers.manage_credit");
+      }));
     } catch {
       setPreferenceError("Could not load notification preferences.");
     }
@@ -171,7 +187,7 @@ function NotificationBellPanel({ revision }: { revision: number }) {
               Mark all read
             </Button>
           </div>
-          {(canViewPricing || canViewDetection) && <details className="text-sm"
+          {(canViewPricing || canViewDetection || canViewSupplierAlerts) && <details className="text-sm"
             onToggle={(event) => { if (event.currentTarget.open) void loadNotificationPreferences(); }}>
             <summary className="cursor-pointer text-muted-foreground">Notification preferences</summary>
             <div className="mt-2 space-y-2">
@@ -204,7 +220,11 @@ function NotificationBellPanel({ revision }: { revision: number }) {
                   ? row.payload?.scheduleId ? "/pricing/schedules" : "/pricing/proposals" : null;
                 const detectionLink = row.kind === "loss_prevention_alert" && row.payload?.alertId && canViewDetection
                   ? `/loss-prevention/alerts?alertId=${row.payload.alertId}` : null;
-                const link = detectionLink ?? pricingLink ?? forecastLink ?? healthLink ?? refundLink ?? (payload ? mySteadfastCodRefundQueuePath : null);
+                const supplierAlert = Object.hasOwn(supplierAlertLabels, row.kind);
+                const otherLocation = supplierAlert && row.payload?.locationId != null && row.payload.locationId !== activeLocationId
+                  ? locations.find((entry) => entry.id === row.payload?.locationId)?.name ?? "the alert location" : null;
+                const supplierLink = supplierAlert && row.payload?.supplierId && !otherLocation ? `/procurement/suppliers/${row.payload.supplierId}` : null;
+                const link = detectionLink ?? pricingLink ?? forecastLink ?? healthLink ?? refundLink ?? supplierLink ?? (payload ? mySteadfastCodRefundQueuePath : null);
                 return (
                   <div
                     key={row.id}
@@ -217,6 +237,7 @@ function NotificationBellPanel({ revision }: { revision: number }) {
                         {row.severity === "critical" && "🔴 "}
                         {row.severity === "warning" && "🟠 "}
                         {row.title}
+                        {otherLocation && <p className="font-normal text-xs text-muted-foreground">Select {otherLocation} to review this alert.</p>}
                       </div>
                       {row.body && <div className="mt-0.5 text-xs text-muted-foreground">{row.body}</div>}
                       <div className="mt-0.5 text-xs text-muted-foreground">

@@ -1,8 +1,6 @@
 import { z } from "zod";
 
-const dateString = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be in YYYY-MM-DD format");
+const dateString = z.iso.date();
 
 export const priceOverviewQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),

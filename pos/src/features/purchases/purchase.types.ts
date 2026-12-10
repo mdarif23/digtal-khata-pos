@@ -87,6 +87,7 @@ export interface PurchasesItems {
 
 export type RejectionCategory = "damaged" | "incorrect" | "expired" | "other";
 export type OutstandingResolution = "receive_later" | "cancel" | "backordered";
+export type CancellationCause = "buyer_requested" | "supplier_shortage" | "unknown";
 export type DiscrepancyResolution = "supplier_credit" | "replacement";
 
 export interface ResolveOutstandingInput {
@@ -94,6 +95,7 @@ export interface ResolveOutstandingInput {
     purchaseItemId: number;
     quantity: number;
     resolution: OutstandingResolution;
+    cancellationCause?: CancellationCause;
     reason?: string;
   }[];
 }

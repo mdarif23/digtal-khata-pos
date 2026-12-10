@@ -18,13 +18,19 @@ async function inventoryAccess(req: Request): Promise<notificationsService.Inven
   const cost = callerHasPermission(req, "products.view_cost");
   const purchase = callerHasPermission(req, "purchases.view");
   const pricing = callerHasPermission(req, "pricing.history.view") || callerHasPermission(req, "pricing.product.manage");
+  const supplierRisk = {
+    procurement: purchase,
+    issues: purchase && callerHasPermission(req, "suppliers.view_issues"),
+    payments: purchase && callerHasPermission(req, "suppliers.view_ledger"),
+    credit: purchase && callerHasPermission(req, "suppliers.view_ledger") && callerHasPermission(req, "suppliers.manage_credit"),
+  };
   const ruleKeys = callerHasPermission(req, "audit.view") ? listRuleDefinitions((permission) => callerHasPermission(req, permission)).map(({ id }) => id) : [];
-  if (!reports && !(cost && purchase) && !pricing && ruleKeys.length === 0) return undefined;
+  if (!reports && !purchase && !pricing && ruleKeys.length === 0) return undefined;
   const isOwner = callerHasPermission(req, "*");
   const locations = await listAccessibleLocationIds(getBusinessId(req), req.user!.id, isOwner);
   return {
     locations,
-    cost, purchase, reports, pricing, transfer: callerHasPermission(req, "inventory.transfer"),
+    cost, purchase, reports, pricing, supplierRisk, transfer: callerHasPermission(req, "inventory.transfer"),
     ...(ruleKeys.length && { lossPrevention: { ruleKeys, locations: isOwner ? null : locations } }),
   };
 }

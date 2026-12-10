@@ -1,6 +1,7 @@
 import {
   doublePrecision,
   boolean,
+  check,
   foreignKey,
   index,
   pgTable,
@@ -16,6 +17,7 @@ import { purchaseItems } from "./purchaseItems.js";
 import { productVariants } from "./productVariants.js";
 import { locations } from "./locations.js";
 import { businesses } from "./businesses.js";
+import { purchaseReceivingRecords } from "./purchaseReceivingRecords.js";
 
 export const inventoryBatches = pgTable(
   "inventory_batches",
@@ -27,6 +29,7 @@ export const inventoryBatches = pgTable(
     variantId: integer("variant_id"),
     locationId: integer("location_id"),
     purchaseItemId: integer("purchase_item_id"),
+    receivingRecordId: integer("receiving_record_id"),
     batchNumber: varchar("batch_number", { length: 100 }).notNull(),
 
     // Original purchase cost — NEVER modified by the landed-cost module.
@@ -77,6 +80,13 @@ export const inventoryBatches = pgTable(
     transferExpiryKnown: boolean("transfer_expiry_known"),
   },
   (table) => [
+    check("inventory_batches_receipt_item_check", sql`${table.receivingRecordId} IS NULL OR ${table.purchaseItemId} IS NOT NULL`),
+    index("inventory_batches_receiving_record_idx").on(table.receivingRecordId).where(sql`${table.receivingRecordId} IS NOT NULL`),
+    foreignKey({
+      name: "inventory_batches_receipt_item_fk",
+      columns: [table.receivingRecordId, table.businessId, table.purchaseItemId],
+      foreignColumns: [purchaseReceivingRecords.id, purchaseReceivingRecords.businessId, purchaseReceivingRecords.purchaseItemId],
+    }),
     index("inventory_batches_business_id_idx").on(table.businessId),
     // FIFO queries filter on (variant, location) and returns on
     // (purchase_item) — index them.

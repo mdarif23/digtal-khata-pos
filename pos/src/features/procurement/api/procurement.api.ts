@@ -21,6 +21,7 @@ export interface PriceHistoryFilters {
 }
 
 export interface PriceOverviewRow {
+  currency?: string | null;
   variantId: number;
   sku: string | null;
   productId: number;
@@ -52,6 +53,7 @@ export interface PaginatedPriceOverview {
 }
 
 export interface SupplierPriceRow {
+  currency: string | null;
   supplierId: number | null;
   supplierName: string | null;
   latestPrice: number | null;
@@ -79,6 +81,12 @@ export interface ObservationRecord {
 }
 
 export interface PriceEventRecord {
+  eventId: string;
+  receivedOn: string;
+  currency: string | null;
+  source: "receipt" | "legacy_batch";
+  agreedUnitCost: number;
+  agreedCurrency: string | null;
   purchaseId: number;
   purchaseOrderNumber: string;
   purchaseDate: string;
@@ -101,6 +109,7 @@ export interface VariantPriceHistory {
     sellingPrice: number;
   };
   summary: {
+    currency: string | null;
     latestPrice: number | null;
     previousPrice: number | null;
     lowestPrice: number | null;
@@ -262,6 +271,7 @@ export interface SupplierDetail {
   stats: {
     purchaseCount: number;
     totalReceivedValue: number;
+    currency?: string | null;
     productCount: number;
     lastPurchaseDate: string | null;
   };
@@ -276,6 +286,8 @@ export interface SupplierHistoryFilters {
 }
 
 export interface SupplierVariantEvent {
+  receivedOn: string;
+  currency: string | null;
   purchaseId: number;
   purchaseOrderNumber: string;
   purchaseDate: string;

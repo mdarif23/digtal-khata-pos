@@ -1,4 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSessionStore } from "@/auth/sessionStore";
 import {
   convertSuggestionsApi,
   createObservationApi,
@@ -46,11 +47,16 @@ export const procurementKeys = {
     [...procurementKeys.all, "reorder-dashboard", filters] as const,
 };
 
+function useReceiptLocationScope() {
+  return useSessionStore((state) => `${state.businessId}:${state.activeLocationId}`);
+}
+
 export function usePriceOverview(filters: PriceOverviewFilters) {
+  const scope = useReceiptLocationScope();
   return useQuery({
-    queryKey: procurementKeys.priceOverview(filters),
+    queryKey: [...procurementKeys.priceOverview(filters), scope],
     queryFn: () => getPriceOverviewApi(filters),
-    placeholderData: keepPreviousData,
+    placeholderData: (last, query) => query?.queryKey.at(-1) === scope ? last : undefined,
   });
 }
 
@@ -58,11 +64,13 @@ export function useVariantPriceHistory(
   variantId: number,
   filters: PriceHistoryFilters,
 ) {
+  const scope = useReceiptLocationScope();
   return useQuery({
-    queryKey: procurementKeys.variantPriceHistory(variantId, filters),
+    queryKey: [...procurementKeys.variantPriceHistory(variantId, filters), scope],
     queryFn: () => getVariantPriceHistoryApi(variantId, filters),
     enabled: variantId > 0,
-    placeholderData: keepPreviousData,
+    placeholderData: (last, query) =>
+      query?.queryKey.at(-1) === scope && query.queryKey[2] === variantId ? last : undefined,
   });
 }
 
@@ -112,8 +120,9 @@ export function useDeleteObservation() {
 }
 
 export function useSupplierDetail(supplierId: number) {
+  const scope = useReceiptLocationScope();
   return useQuery({
-    queryKey: procurementKeys.supplierDetail(supplierId),
+    queryKey: [...procurementKeys.supplierDetail(supplierId), scope],
     queryFn: () => getSupplierDetailApi(supplierId),
     enabled: supplierId > 0,
   });
@@ -123,17 +132,20 @@ export function useSupplierPriceHistory(
   supplierId: number,
   filters: SupplierHistoryFilters,
 ) {
+  const scope = useReceiptLocationScope();
   return useQuery({
-    queryKey: procurementKeys.supplierPriceHistory(supplierId, filters),
+    queryKey: [...procurementKeys.supplierPriceHistory(supplierId, filters), scope],
     queryFn: () => getSupplierPriceHistoryApi(supplierId, filters),
     enabled: supplierId > 0,
-    placeholderData: keepPreviousData,
+    placeholderData: (last, query) =>
+      query?.queryKey.at(-1) === scope && query.queryKey[2] === supplierId ? last : undefined,
   });
 }
 
 export function useSupplierVariantTrend(supplierId: number, variantId: number) {
+  const scope = useReceiptLocationScope();
   return useQuery({
-    queryKey: procurementKeys.supplierVariantTrend(supplierId, variantId),
+    queryKey: [...procurementKeys.supplierVariantTrend(supplierId, variantId), scope],
     queryFn: () => getSupplierVariantTrendApi(supplierId, variantId),
     enabled: supplierId > 0 && variantId > 0,
   });

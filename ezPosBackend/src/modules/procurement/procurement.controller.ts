@@ -7,6 +7,7 @@ import * as priceCheckService from "./priceCheck.service.js";
 import * as priceHistoryService from "./priceHistory.service.js";
 import * as reorderPlanningService from "./reorderPlanning.service.js";
 import * as supplierMonitoringService from "./supplierMonitoring.service.js";
+import { compareSupplierBaskets, supplierComparisonInput } from "./supplierComparison.service.js";
 import {
   alertSettingsSchema,
   createObservationSchema,
@@ -27,6 +28,19 @@ import {
   reorderDashboardQuerySchema,
 } from "./schemas/reorderPlanning.schema.js";
 
+export async function compareSuppliers(req: Request, res: Response) {
+  try {
+    const parsed = supplierComparisonInput.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, message: parsed.error.issues[0]?.message ?? "Invalid supplier comparison." });
+    }
+    const data = await compareSupplierBaskets({ businessId: getBusinessId(req), locationId: getLocationId(req) }, parsed.data);
+    return res.set("Cache-Control", "private, no-store").json({ success: true, data });
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to compare suppliers.");
+  }
+}
+
 export async function getPriceOverview(req: Request, res: Response) {
   try {
     const parsed = priceOverviewQuerySchema.safeParse(req.query);
@@ -38,7 +52,7 @@ export async function getPriceOverview(req: Request, res: Response) {
     }
     const result = await priceHistoryService.getPriceOverview(
       getBusinessId(req),
-      parsed.data,
+      { ...parsed.data, locationId: getLocationId(req) },
     );
     return res.status(200).json({ success: true, data: result });
   } catch (err) {
@@ -65,7 +79,7 @@ export async function getVariantPriceHistory(req: Request, res: Response) {
     const result = await priceHistoryService.getVariantPriceHistory(
       getBusinessId(req),
       parsedParams.data.variantId,
-      parsedQuery.data,
+      { ...parsedQuery.data, locationId: getLocationId(req) },
     );
     return res.status(200).json({ success: true, data: result });
   } catch (err) {
@@ -194,6 +208,7 @@ export async function getSupplierDetail(req: Request, res: Response) {
     const result = await supplierMonitoringService.getSupplierDetail(
       getBusinessId(req),
       parsedParams.data.supplierId,
+      getLocationId(req),
     );
     return res.status(200).json({ success: true, data: result });
   } catch (err) {
@@ -220,7 +235,7 @@ export async function getSupplierPriceHistory(req: Request, res: Response) {
     const result = await supplierMonitoringService.getSupplierPriceHistory(
       getBusinessId(req),
       parsedParams.data.supplierId,
-      parsedQuery.data,
+      { ...parsedQuery.data, locationId: getLocationId(req) },
     );
     return res.status(200).json({ success: true, data: result });
   } catch (err) {
@@ -252,6 +267,7 @@ export async function getSupplierVariantTrend(req: Request, res: Response) {
       getBusinessId(req),
       parsedParams.data.supplierId,
       parsedQuery.data.variantId,
+      getLocationId(req),
     );
     return res.status(200).json({ success: true, data: result });
   } catch (err) {
@@ -331,6 +347,7 @@ export async function updateSupplierOrderSettings(req: Request, res: Response) {
       getBusinessId(req),
       parsedParams.data.supplierId,
       parsed.data,
+      getLocationId(req),
     );
     return res.status(200).json({
       success: true,

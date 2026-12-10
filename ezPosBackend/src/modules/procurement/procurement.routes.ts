@@ -22,6 +22,13 @@ const read = [
 ] as const;
 const write = [...read, requireFullAccess] as const;
 
+router.post(
+  "/api/procurement/supplier-comparison",
+  ...read,
+  requirePermission("purchases.view"),
+  procurementController.compareSuppliers,
+);
+
 router.get(
   "/api/procurement/price-overview",
   ...read,

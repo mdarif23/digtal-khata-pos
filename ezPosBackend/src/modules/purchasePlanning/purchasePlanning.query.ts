@@ -36,7 +36,7 @@ export async function readSupplierEvidence(tx: DbLike, businessId: number, locat
       SELECT timezone, (statement_timestamp() AT TIME ZONE timezone)::date AS today
       FROM businesses WHERE id = ${businessId}
     ), receipts AS (
-      SELECT DISTINCT ON (r.variant_id, p.supplier_id) r.variant_id, p.supplier_id,
+      SELECT DISTINCT ON (r.variant_id, p.supplier_id) r.variant_id, p.supplier_id, r.id AS receipt_id,
         r.unit_cost, (r.created_at AT TIME ZONE scope.timezone)::date AS received_on,
         r.purchase_item_id, r.created_at
       FROM purchase_receiving_records r JOIN purchases p ON p.id = r.purchase_id AND p.business_id = r.business_id
@@ -78,7 +78,8 @@ export async function readSupplierEvidence(tx: DbLike, businessId: number, locat
         SELECT SUM(b.quantity_received * b.landed_cost_per_unit)::float8 / NULLIF(SUM(b.quantity_received), 0) AS unit_cost
         FROM inventory_batches b
         WHERE b.business_id = ${businessId} AND b.location_id = ${locationId} AND b.variant_id = c.variant_id
-          AND b.purchase_item_id = r.purchase_item_id AND b.created_at = r.created_at AND b.quantity_received > 0
+          AND b.purchase_item_id = r.purchase_item_id AND b.quantity_received > 0
+          AND (b.receiving_record_id = r.receipt_id OR (b.receiving_record_id IS NULL AND b.created_at = r.created_at))
       ) landed ON true
     )
     SELECT * FROM ranked WHERE priority <= 5 ORDER BY "variantId", priority

@@ -30,6 +30,7 @@ export const supplierAdvances = pgTable("supplier_advances", {
   supplierId: integer("supplier_id").notNull(),
   locationId: integer("location_id").notNull(),
   method: paymentMethodEnum().notNull(),
+  currency: varchar({ length: 3 }),
   externalReference: varchar("external_reference", { length: 120 }),
   reason: text().notNull(),
 }, (t) => [
@@ -90,6 +91,8 @@ export const supplierInvoices = pgTable("supplier_invoices", {
   purchaseId: integer("purchase_id").notNull(),
   invoiceNumber: varchar("invoice_number", { length: 120 }).notNull(),
   invoiceDate: date("invoice_date").notNull(),
+  dueDate: date("due_date"),
+  dueDateEvidence: varchar("due_date_evidence", { length: 500 }),
   orderDiscount: money("order_discount"),
   orderTax: money("order_tax"),
   freight: money("freight"),
@@ -115,6 +118,8 @@ export const supplierInvoices = pgTable("supplier_invoices", {
   check("supplier_invoices_order_tax_check", sql`${t.orderTax} >= 0`),
   check("supplier_invoices_freight_check", sql`${t.freight} >= 0`),
   check("supplier_invoices_invoiced_total_check", sql`${t.invoicedTotal} >= 0`),
+  check("supplier_invoices_due_date_check", sql`(${t.dueDate} IS NULL AND ${t.dueDateEvidence} IS NULL)
+    OR (${t.dueDate} IS NOT NULL AND ${t.dueDate} >= ${t.invoiceDate} AND ${t.dueDateEvidence} IS NOT NULL)`),
 ]);
 
 export const supplierInvoiceLines = pgTable("supplier_invoice_lines", {

@@ -1,11 +1,11 @@
 import { and, desc, eq, gte, ilike, inArray, lte, ne, or, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
+import { readSupplierLedgerEvents } from "./supplierLedgerFacts.js";
 import { customers } from "../../db/schema/customers.js";
 import { purchaseItems } from "../../db/schema/purchaseItems.js";
 import { purchasePayments } from "../../db/schema/purchasePayments.js";
 import { receivableWriteOffs } from "../../db/schema/financialLoss.js";
 import { journalEntries } from "../../db/schema/journalEntries.js";
-import { purchaseDiscrepancies } from "../../db/schema/purchaseDiscrepancies.js";
 import { purchaseReturns } from "../../db/schema/purchaseReturns.js";
 import { purchases } from "../../db/schema/purchases.js";
 import { salePayments } from "../../db/schema/salePayments.js";
@@ -1209,102 +1209,7 @@ export async function getSupplierLedger(
     throw new NotFoundError("Supplier not found.");
   }
 
-  // Supplier ledger direction: purchases increase what the shop owes
-  // (debit); payments made and purchase returns reduce it (credit).
-  // Built from the source tables — the supplier_ledger table only holds
-  // purchase-return rows today, so reading it here would double count.
-  const purchaseRows = await db
-    .select({
-      type: sql<"purchase">`'purchase'`,
-      transactionDate: purchases.purchaseDate,
-      reference: purchases.purchaseOrderNumber,
-      description: sql<string>`'Purchase invoice'`,
-      debit: purchases.totalAmount,
-      credit: sql<number>`0`,
-      relatedId: purchases.id,
-    })
-    .from(purchases)
-    .where(
-      and(
-        eq(purchases.supplierId, supplierId),
-        eq(purchases.businessId, businessId),
-      ),
-    );
-
-  const paymentRows = await db
-    .select({
-      type: sql<"payment">`'payment'`,
-      transactionDate: purchasePayments.paymentDate,
-      reference: sql<string>`coalesce(${purchasePayments.externalReference}, 'PAY-' || ${purchasePayments.id})`,
-      description: sql<string>`CASE WHEN ${purchasePayments.isAdvanceAllocation} AND ${purchasePayments.amount} < 0 THEN 'Advance allocation reversed'
-        WHEN ${purchasePayments.isAdvanceAllocation} THEN 'Supplier advance applied' ELSE 'Payment made (' || ${purchasePayments.method} || ')' END`,
-      debit: sql<number>`greatest(0, -${purchasePayments.amount})::float8`,
-      credit: sql<number>`greatest(0, ${purchasePayments.amount})::float8`,
-      relatedId: purchasePayments.id,
-    })
-    .from(purchasePayments)
-    .innerJoin(purchases, eq(purchasePayments.purchaseId, purchases.id))
-    .where(
-      and(
-        eq(purchases.supplierId, supplierId),
-        eq(purchases.businessId, businessId),
-      ),
-    );
-
-  const returnRows = await db
-    .select({
-      type: sql<"return">`'return'`,
-      transactionDate: purchaseReturns.returnDate,
-      reference: sql<string>`'RET-' || ${purchaseReturns.id}`,
-      description: sql<string>`'Purchase return'`,
-      debit: sql<number>`0`,
-      credit: purchaseReturns.totalAmount,
-      relatedId: purchaseReturns.id,
-    })
-    .from(purchaseReturns)
-    .where(
-      and(
-        eq(purchaseReturns.supplierId, supplierId),
-        eq(purchaseReturns.businessId, businessId),
-      ),
-    );
-
-  // Cancelled outstanding quantities (Phase 3) reduce what is owed —
-  // shown as credits so the ledger's running balance matches the derived
-  // outstanding.
-  const cancellationRows = await db
-    .select({
-      type: sql<"cancellation">`'cancellation'`,
-      transactionDate: purchaseDiscrepancies.resolvedAt,
-      reference: sql<string>`'CAN-' || ${purchaseDiscrepancies.id}`,
-      description: sql<string>`'Cancelled outstanding quantity'`,
-      debit: sql<number>`0`,
-      credit: sql<number>`ROUND(
-        (${purchaseItems.quantity} * ${purchaseItems.unitCost} - ${purchaseItems.discount} + ${purchaseItems.tax}) / NULLIF(${purchaseItems.quantity}, 0)
-        * ${purchaseDiscrepancies.quantity}, 2)::float8`,
-      relatedId: purchaseDiscrepancies.id,
-    })
-    .from(purchaseDiscrepancies)
-    .innerJoin(
-      purchaseItems,
-      eq(purchaseDiscrepancies.purchaseItemId, purchaseItems.id),
-    )
-    .innerJoin(purchases, eq(purchaseDiscrepancies.purchaseId, purchases.id))
-    .where(
-      and(
-        eq(purchaseDiscrepancies.type, "shortage"),
-        eq(purchaseDiscrepancies.resolution, "cancel"),
-        eq(purchases.supplierId, supplierId),
-        eq(purchases.businessId, businessId),
-      ),
-    );
-
-  const allRows: LedgerTransactionRow[] = [
-    ...purchaseRows,
-    ...paymentRows,
-    ...returnRows,
-    ...cancellationRows,
-  ];
+  const allRows = await readSupplierLedgerEvents(db, businessId, supplierId);
 
   const hasFrom = query.from !== undefined;
   const fromDate = hasFrom ? startOfDay(query.from!).getTime() : 0;

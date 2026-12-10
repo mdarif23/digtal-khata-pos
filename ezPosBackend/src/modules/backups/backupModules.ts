@@ -206,6 +206,10 @@ export const TABLE_SPECS: Record<string, BackupTableSpec> = {
   inventory_stock: spec(invS.inventoryStock),
   inventory_batches: spec(invB.inventoryBatches, {
     generatedExclude: ["landedCostPerUnit"],
+    // Legacy backup packages omit receiving records. Keep live links on
+    // same-business restore and leave them unset on a restored copy.
+    exportExclude: ["receivingRecordId"],
+    preserveOnRestore: ["receivingRecordId"],
   }),
   inventory_movements: spec(invM.inventoryMovements),
   inventory_reservations: spec(invR.inventoryReservations),

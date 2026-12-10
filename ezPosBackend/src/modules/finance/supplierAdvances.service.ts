@@ -4,6 +4,7 @@ import { supplierAdvances, supplierAdvanceAllocations } from "../../db/schema/fi
 import { purchasePayments } from "../../db/schema/purchasePayments.js";
 import { purchases } from "../../db/schema/purchases.js";
 import { suppliers } from "../../db/schema/suppliers.js";
+import { businesses } from "../../db/schema/businesses.js";
 import { assertLocationInScope } from "../../middleware/location.js";
 import { recordAuditInTx, type Tx } from "../../services/audit.js";
 import { postJournalEntry, resolveCashAccountForMethod, reverseFinancialLossJournalInTx } from "../../services/ledger.js";
@@ -89,7 +90,8 @@ export function recordSupplierAdvance(scope: Scope, input: RecordAdvance) {
       if (prior.payloadHash !== payloadHash || prior.actorId !== actorId) throw new ConflictError("This request was already used with different details.");
       return prior;
     }
-    const [supplier] = await tx.select({ id: suppliers.id }).from(suppliers)
+    const [supplier] = await tx.select({ id: suppliers.id, currency: businesses.currency }).from(suppliers)
+      .innerJoin(businesses, eq(businesses.id, suppliers.businessId))
       .where(and(eq(suppliers.businessId, businessId), eq(suppliers.id, input.supplierId)));
     if (!supplier) throw new NotFoundError("Supplier not found.");
     if (input.method !== "cash" && externalReference === null) throw new BadRequestError("Enter the transfer or payment reference.");
@@ -97,7 +99,7 @@ export function recordSupplierAdvance(scope: Scope, input: RecordAdvance) {
     const approval = await requireFinancialApproval(tx, scope, "purchase.disbursement",
       { type: "advance", ...identity, requestId: input.requestId }, input.approvalToken);
     const [row] = await tx.insert(supplierAdvances).values({
-      ...identity, businessId, requestId: input.requestId, payloadHash, actorId, approvalId: approval.id,
+      ...identity, businessId, currency: supplier.currency, requestId: input.requestId, payloadHash, actorId, approvalId: approval.id,
     }).returning();
     if (!row) throw new Error("Supplier advance insert returned no row.");
     const { account } = await resolveCashAccountForMethod(tx, businessId, input.method === "cash" ? "cash" : "bank");

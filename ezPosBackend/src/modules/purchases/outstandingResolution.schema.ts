@@ -23,7 +23,11 @@ export const resolveOutstandingSchema = z.object({
         quantity: z.number().positive(),
         resolution: z.enum(RESOLUTION_OPTIONS),
         reason: z.string().max(300).optional(),
-      }),
+        cancellationCause: z.enum(["buyer_requested", "supplier_shortage", "unknown"]).optional(),
+      }).refine(({ resolution, cancellationCause, reason }) =>
+        cancellationCause === undefined || (resolution === "cancel" &&
+          (cancellationCause !== "buyer_requested" || Boolean(reason?.trim()))),
+      "Record a reason when approving a buyer-requested cancellation."),
     )
     .min(1, "Select at least one item to resolve."),
 });

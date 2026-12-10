@@ -136,6 +136,7 @@ export async function resolveOutstandingQuantities(
         reason: request.reason?.trim() || null,
         status: "resolved",
         resolution: request.resolution,
+        category: request.resolution === "cancel" ? request.cancellationCause ?? null : null,
         requestedByUserId: actorUserId,
         resolvedByUserId: actorUserId,
         resolvedAt: new Date(),

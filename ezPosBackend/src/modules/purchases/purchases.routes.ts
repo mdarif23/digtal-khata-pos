@@ -7,11 +7,11 @@ import {
   requireFullAccess,
   getBusinessId,
 } from "../../middleware/business.js";
-import { getAssignedLocationScope, requireLocationAccess } from "../../middleware/location.js";
+import { getAssignedLocationScope, getLocationId, requireLocationAccess } from "../../middleware/location.js";
 import { requirePermission } from "../../middleware/permissions.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { BadRequestError } from "../../utils/handleError.js";
-import { createSupplierInvoice, listSupplierInvoices, reviewSupplierInvoice, supplierInvoiceInput } from "./supplierInvoices.service.js";
+import { createSupplierInvoice, listSupplierInvoices, recordSupplierInvoiceDueDate, reviewSupplierInvoice, supplierInvoiceInput } from "./supplierInvoices.service.js";
 
 const router = express.Router();
 // Location-aware: the X-Location-Id header (or the business default) is
@@ -54,6 +54,19 @@ router.get(invoicesPath, ...read, requirePermission("purchases.view"), invoiceHa
 router.post(invoicesPath, ...write, requirePermission("purchases.edit"), invoiceHandler("create"));
 router.post(`${invoicesPath}/:invoiceId/review`, ...write, requirePermission("purchases.edit"), invoiceHandler("review"));
 router.post(`${invoicesPath}/:invoiceId/void`, ...write, requirePermission("purchases.edit"), invoiceHandler("void"));
+router.put(`${invoicesPath}/:invoiceId/due-date`, ...write, requirePermission("suppliers.edit"), requirePermission("suppliers.view_ledger"), async (req, res) => {
+  try {
+    const purchaseId = positiveId.safeParse(req.params.id);
+    const invoiceId = positiveId.safeParse(req.params.invoiceId);
+    const input = z.strictObject({ dueDate: z.iso.date().nullable(), evidence: z.string().trim().min(3).max(500) }).safeParse(req.body);
+    if (!purchaseId.success || !invoiceId.success || !input.success) throw new BadRequestError("Enter a due date and its supporting evidence.");
+    const scope = { businessId: getBusinessId(req), actorId: req.user!.id, locationIds: [getLocationId(req)] };
+    const data = await recordSupplierInvoiceDueDate(scope, purchaseId.data, invoiceId.data, input.data.dueDate, input.data.evidence);
+    return res.json({ success: true, data });
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to record the invoice due date.");
+  }
+});
 
 router.post(
   "/api/purchases",

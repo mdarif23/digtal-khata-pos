@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "@/api/axios";
 import { useSessionStore } from "@/auth/sessionStore";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { useFinancialApproval } from "@/features/finance/components/useFinancial
 import type { PurchaseDetailItem } from "../../purchase.types";
 
 type Invoice = { id: number; invoiceNumber: string; invoiceDate: string; invoicedTotal: number; reviewedAt: string | null;
+  dueDate: string | null; dueDateEvidence: string | null;
   voidedAt: string | null; match: { verifiedTotal: number; issues: { code: string; expected: number; actual: number; purchaseItemId?: number }[] } | null };
 const matchLabels: Record<string, string> = {
   quantity_over_order: "Invoiced quantity exceeds the order",
@@ -30,18 +31,43 @@ export function SupplierInvoicesPanel({ purchaseId, items }: { purchaseId: numbe
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const { hasPermission } = usePermissions();
+  const queryClient = useQueryClient();
   const { requestApproval, approvalDialog } = useFinancialApproval();
   const invoices = useQuery({
     queryKey: ["supplier-invoices", businessId, version, purchaseId], enabled: expanded && businessId !== null,
     queryFn: async () => (await api.get<{ data: Invoice[] }>(path)).data.data,
   });
 
+  async function refresh() {
+    await Promise.all([
+      invoices.refetch(),
+      queryClient.invalidateQueries({ queryKey: ["supplier-finance"] }),
+      queryClient.invalidateQueries({ queryKey: ["supplier-risk"] }),
+    ]);
+  }
+
+  async function updateDueDate(event: FormEvent<HTMLFormElement>, invoice: Invoice) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    setError("");
+    setBusy(true);
+    try {
+      await api.put(`${path}/${invoice.id}/due-date`, {
+        dueDate: String(values.get("dueDate") ?? "") || null,
+        evidence: String(values.get("dueDateEvidence") ?? "").trim(),
+      });
+      await refresh();
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally { setBusy(false); }
+  }
+
   async function reviewInvoice(invoice: Invoice, action: "review" | "void", reason: string, approvalToken?: string) {
     setError("");
     setBusy(true);
     try {
       await api.post(`${path}/${invoice.id}/${action}`, { reason, approvalToken });
-      await invoices.refetch();
+      await refresh();
     } catch (err) {
       if (!requestApproval(err, `${action} supplier invoice ${invoice.invoiceNumber}`, (token) => {
         void reviewInvoice(invoice, action, reason, token);
@@ -53,11 +79,13 @@ export function SupplierInvoicesPanel({ purchaseId, items }: { purchaseId: numbe
     event.preventDefault();
     const values = new FormData(event.currentTarget);
     const number = (key: string) => Number(values.get(key) || 0);
+    const dueDate = String(values.get("dueDate") ?? "");
     setError("");
     setBusy(true);
     try {
       await api.post(path, {
         invoiceNumber: values.get("invoiceNumber"), invoiceDate: values.get("invoiceDate"),
+        ...(dueDate ? { dueDate, dueDateEvidence: String(values.get("dueDateEvidence") ?? "").trim() } : {}),
         orderDiscount: number("orderDiscount"), orderTax: number("orderTax"), freight: number("freight"), invoicedTotal: number("invoicedTotal"),
         lines: items.flatMap((item) => {
           const quantity = number(`quantity-${item.id}`);
@@ -66,7 +94,7 @@ export function SupplierInvoicesPanel({ purchaseId, items }: { purchaseId: numbe
         }),
       });
       setAdding(false);
-      await invoices.refetch();
+      await refresh();
     } catch (err) {
       setError(getErrorMessage(err));
     } finally { setBusy(false); }
@@ -82,6 +110,16 @@ export function SupplierInvoicesPanel({ purchaseId, items }: { purchaseId: numbe
       {invoices.data?.map((invoice) => <div key={invoice.id} className="space-y-2 rounded-md border p-3 text-sm">
         <p className="font-medium">{invoice.invoiceNumber} · {formatCurrency(invoice.invoicedTotal)}</p>
         <p>{invoice.invoiceDate} · {invoice.voidedAt ? "Voided" : invoice.reviewedAt ? "Reviewed" : "Awaiting review"}</p>
+        {invoice.dueDate && <p>Contractual due date {invoice.dueDate}{invoice.dueDateEvidence && ` · ${invoice.dueDateEvidence}`}</p>}
+        {!invoice.voidedAt && hasPermission("suppliers.edit") && hasPermission("suppliers.view_ledger") &&
+          <details className="rounded border p-2">
+            <summary className="cursor-pointer">Record or correct contractual due date</summary>
+            <form key={invoice.dueDate} className="mt-2 space-y-2" onSubmit={(event) => void updateDueDate(event, invoice)}>
+              <label>Due date<Input name="dueDate" type="date" min={invoice.invoiceDate} defaultValue={invoice.dueDate ?? ""} /></label>
+              <label>Evidence or reason for removal<Input name="dueDateEvidence" required minLength={3} maxLength={500} /></label>
+              <Button type="submit" size="sm" disabled={busy}>Save due date</Button>
+            </form>
+          </details>}
         {invoice.match && <p>Verified receipt value {formatCurrency(invoice.match.verifiedTotal)}</p>}
         {invoice.match?.issues.map((issue) => <p key={`${issue.code}:${issue.purchaseItemId ?? "header"}`} className="text-warning">
           {matchLabels[issue.code] ?? issue.code}
@@ -110,6 +148,8 @@ export function SupplierInvoicesPanel({ purchaseId, items }: { purchaseId: numbe
         <div className="grid grid-cols-2 gap-2">
           <label>Invoice number<Input required maxLength={120} name="invoiceNumber" /></label>
           <label>Invoice date<Input required type="date" name="invoiceDate" /></label>
+          <label>Contractual due date<Input type="date" name="dueDate" /></label>
+          <label>Due date evidence<Input maxLength={500} name="dueDateEvidence" placeholder="Required with a due date" /></label>
           <label>Declared total<Input required type="number" name="invoicedTotal" min="0" step="0.01" /></label>
           <label>Freight<Input type="number" name="freight" min="0" step="0.01" /></label>
           <label>Invoice discount<Input type="number" name="orderDiscount" min="0" step="0.01" /></label>
