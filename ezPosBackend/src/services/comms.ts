@@ -10,7 +10,7 @@ import {
 import { customers } from "../db/schema/customers.js";
 import { sales } from "../db/schema/sales.js";
 import { env } from "../config/env.js";
-import { recordAudit } from "./audit.js";
+import { recordAudit, type Tx } from "./audit.js";
 import { BadRequestError, ConflictError, NotFoundError } from "../utils/handleError.js";
 
 /**
@@ -141,6 +141,7 @@ async function deliverViaGenericHttp(
   config: Record<string, unknown>,
   recipient: string,
   body: string,
+  signal?: AbortSignal,
 ): Promise<DeliveryResult> {
   const urlTemplate = String(config.url ?? "");
   if (!urlTemplate) {
@@ -176,6 +177,7 @@ async function deliverViaGenericHttp(
   const res = await fetch(url, {
     method,
     headers,
+    ...(signal ? { signal, redirect: "error" as const } : {}),
     ...(payload !== undefined ? { body: payload } : {}),
   });
   if (!res.ok) {
@@ -198,6 +200,7 @@ async function deliverViaResend(
   recipient: string,
   subject: string,
   body: string,
+  signal?: AbortSignal,
 ): Promise<DeliveryResult> {
   const apiKey = String(config.apiKey ?? "");
   const from = String(config.from ?? "");
@@ -206,6 +209,7 @@ async function deliverViaResend(
   }
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
+    ...(signal ? { signal, redirect: "error" as const } : {}),
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
@@ -675,8 +679,9 @@ export async function rotateWebhookSecret(
 async function defaultProviderFor(
   businessId: number,
   channel: string,
+  executor: Tx | typeof db = db,
 ): Promise<{ providerKey: string; config: Record<string, unknown> | null } | null> {
-  const [row] = await db
+  const [row] = await executor
     .select()
     .from(commProviders)
     .where(
@@ -715,6 +720,54 @@ export interface SendOutcome {
   status: "sent" | "failed" | "skipped";
   reason?: string;
   messageId?: number;
+}
+
+function campaignProviderSupported(channel: string, key: string) {
+  return (channel === "email" && key === "resend") || (channel === "sms" && key === "generic_http")
+    || (key === "console" && process.env.INTEGRATION_TESTS === "1" && !env.isProduction);
+}
+
+export async function hasCampaignProvider(businessId: number, channel: string) {
+  const provider = await defaultProviderFor(businessId, channel);
+  return !!provider && campaignProviderSupported(channel, provider.providerKey)
+    && (provider.providerKey === "console" || provider.config !== null);
+}
+
+/** Called with the campaign, audience and customer rows locked and a durable delivery claim. */
+export async function deliverCampaignMessage(tx: Tx, input: {
+  businessId: number; customerId: number; campaignId: number;
+  channel: "email" | "sms" | "whatsapp"; recipient: string; subject: string; body: string;
+}): Promise<{ outcome: "accepted" | "failed" | "uncertain" | "simulated"; messageId?: number; reason?: string }> {
+  const provider = await defaultProviderFor(input.businessId, input.channel, tx);
+  if (!provider || !campaignProviderSupported(input.channel, provider.providerKey)) {
+    return { outcome: "failed", reason: "provider_unavailable" };
+  }
+  if (provider.providerKey === "console") return { outcome: "simulated" };
+  const config = provider.config;
+  if (!config) return { outcome: "failed", reason: "provider_unavailable" };
+  let outcome: "accepted" | "uncertain";
+  let providerMessageId: string | null = null;
+  try {
+    const signal = AbortSignal.timeout(8_000);
+    const result = provider.providerKey === "resend"
+      ? await deliverViaResend(config, input.recipient, input.subject, input.body, signal)
+      : await deliverViaGenericHttp(config, input.recipient, input.body, signal);
+    providerMessageId = String(result.providerMessageId ?? "").slice(0, 120) || null;
+    outcome = "accepted";
+  } catch {
+    // A transport failure may happen after the provider accepted the message.
+    outcome = "uncertain";
+  }
+  // The audience claim is committed before dispatch. Write the communications
+  // log afterward so its customer FK cannot lock the POS customer during I/O.
+  const [message] = await tx.insert(commMessages).values({
+    businessId: input.businessId, customerId: input.customerId, entityType: "crm_campaign", entityId: input.campaignId,
+    channel: input.channel, providerKey: provider.providerKey, recipient: input.recipient, messageClass: "marketing",
+    templateKey: "crm_campaign", body: input.body, providerMessageId, status: outcome === "accepted" ? "sent" : "failed",
+    sentAt: outcome === "accepted" ? new Date() : null, error: outcome === "uncertain" ? "Provider acceptance unconfirmed." : null,
+  }).returning({ id: commMessages.id });
+  if (!message) throw new Error("Campaign message insert failed.");
+  return { outcome, messageId: message.id };
 }
 
 /** Per-customer daily cap + consent enforcement (master prompt F6-F). */
@@ -894,6 +947,7 @@ export async function runCommsRetrySweep(): Promise<{
     .where(
       and(
         eq(commMessages.status, "failed"),
+        sql`${commMessages.entityType} IS DISTINCT FROM 'crm_campaign'`,
         lt(commMessages.retryCount, COMMS_RETRY_MAX_ATTEMPTS),
         // Retry only rows that failed with a REAL provider — rows stamped
         // 'none' (nothing configured) or 'console' (dev delivery) can never

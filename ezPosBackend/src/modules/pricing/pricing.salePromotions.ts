@@ -207,6 +207,12 @@ export async function evaluateSalePromotions(
       and(
         eq(pricingPromotions.businessId, businessId),
         eq(pricingPromotions.isActive, true),
+        sql`(NOT ${pricingPromotions.crmAudienceRequired} OR (
+          ${pricingPromotions.promoKind} = 'discount' AND EXISTS (
+            SELECT 1 FROM crm_offer_audience a WHERE a.business_id=${businessId}
+              AND a.promotion_id="pricing_promotions"."id" AND a.customer_id=${context.customerId}
+          )
+        ))`,
       ),
     )) as unknown as (typeof pricingPromotions.$inferSelect)[];
   if (rows.length === 0) return NONE;

@@ -497,21 +497,23 @@ export async function trackOrder(req: Request, res: Response) {
         customerPhone: customers.phone,
       })
       .from(sales)
-      .innerJoin(customers, eq(customers.id, sales.customerId))
+      .leftJoin(customers, and(eq(customers.id, sales.customerId), eq(customers.businessId, sales.businessId)))
       .leftJoin(locations, and(eq(locations.id, sales.locationId), eq(locations.businessId, sales.businessId)))
       .leftJoin(saleShipments, and(eq(saleShipments.saleId, sales.id), eq(saleShipments.businessId, sales.businessId)))
       .where(
         and(
           eq(sales.businessId, storefront.businessId),
           eq(sales.invoiceNumber, invoiceNumber),
+          eq(sales.channel, "custom_storefront"),
           or(isNull(sales.pickupStorefrontId), eq(sales.pickupStorefrontId, storefrontId)),
         ),
       )
       .limit(1);
 
     const normalizedPhone = phone.replace(/[\s-]/g, "");
-    const customerPhone = (row?.pickupStorefrontId ? row.checkoutPhone : row?.customerPhone)?.replace(/[\s-]/g, "") ?? "";
-    if (!row || customerPhone !== normalizedPhone) {
+    const legacyPhone = row?.pickupStorefrontId ? null : row?.customerPhone;
+    const customerPhone = (row?.checkoutPhone ?? legacyPhone)?.replace(/[\s-]/g, "") ?? "";
+    if (!row || !normalizedPhone || customerPhone !== normalizedPhone) {
       // Same response for missing order and wrong phone — no enumeration oracle.
       throw new NotFoundError("No order matches those details.");
     }

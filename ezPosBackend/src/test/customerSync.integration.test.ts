@@ -1,6 +1,6 @@
 /**
  * Customer synchronization integration tests (Module 12, Phase 6): inbound
- * order-import resolution backfills contact details; outbound push sends
+ * guest imports retain order-level contact details; outbound push sends
  * created/updated customers to the connected WooCommerce store (upsert by
  * email) with the watermark advancing.
  *
@@ -180,7 +180,7 @@ describe("customer sync integration", { skip: !runIntegration }, () => {
     assert.ok(integrationId > 0, "integration created");
   });
 
-  it("backfills contact details when an online order matches by phone", async () => {
+  it("preserves the existing customer when a WooCommerce guest shares their phone", async () => {
     // Customer exists with a phone but NO email...
     const cust = await api("POST", "/api/customers", {
       name: "Backfill Customer",
@@ -261,25 +261,35 @@ describe("customer sync integration", { skip: !runIntegration }, () => {
     });
     assert.ok(order.saleId > 0, "order imported");
 
-    // The matched customer gained the email + address; no duplicate row.
+    // The guest's contact stays on the order, even with a matching directory phone.
     const { default: pg } = await import("pg");
     const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
     await client.connect();
     const rows = await client.query(
-      `SELECT email, address, name FROM customers WHERE business_id = $1 AND regexp_replace(phone, '[\\s-]', '', 'g') LIKE '%1711000090%'`,
+      `SELECT id, email, address, name FROM customers WHERE business_id = $1 AND regexp_replace(phone, '[\\s-]', '', 'g') LIKE '%1711000090%'`,
       [businessId],
+    );
+    const persisted = await client.query(
+      "SELECT customer_id, shipping_phone, shipping_email, shipping_address FROM sales WHERE business_id=$1 AND id=$2",
+      [businessId, order.saleId],
     );
     await client.end();
     assert.equal(rows.rows.length, 1, "no duplicate customer created");
-    assert.equal(rows.rows[0].email, "backfilled@example.test");
-    assert.equal(rows.rows[0].address, "12 Sync Street");
-    void customerId;
+    assert.equal(rows.rows[0].id, customerId);
+    assert.equal(rows.rows[0].email, null);
+    assert.equal(rows.rows[0].address, null);
+    assert.deepEqual(persisted.rows[0], {
+      customer_id: null,
+      shipping_phone: "+8801711000090",
+      shipping_email: "backfilled@example.test",
+      shipping_address: "12 Sync Street",
+    });
   });
 
   it("pushes customers with emails to the connected Woo store (upsert by email)", async () => {
     // Connect the integration to the mock store (mock provider bypasses
     // the SSRF guard under INTEGRATION_TESTS=1).
-    // Customers with emails exist (the backfilled one + new ones).
+    // Existing directory contacts with email are still eligible for outbound sync.
     await api("POST", "/api/customers", {
       name: "Pushable Customer",
       phone: "1711000091",

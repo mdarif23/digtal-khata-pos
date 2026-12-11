@@ -53,6 +53,7 @@ export const saleRefunds = pgTable(
       name: "sale_refunds_location_business_fkey",
     }),
     index("sale_refunds_business_location_idx").on(table.businessId, table.locationId),
+    index("crm_refunds_sale_idx").on(table.businessId, table.saleId, table.createdAt),
     index("sale_refunds_business_id_idx").on(table.businessId),
     uniqueIndex("sale_refunds_return_request_uq").on(table.businessId, table.saleId, table.returnRequestKey)
       .where(sql`${table.returnRequestKey} IS NOT NULL`),

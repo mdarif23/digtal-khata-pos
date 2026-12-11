@@ -427,6 +427,7 @@ export const pricingPromotions = pgTable(
     canStackWithCoupons: boolean("can_stack_with_coupons")
       .default(false)
       .notNull(),
+    crmAudienceRequired: boolean("crm_audience_required").notNull().default(false),
     // ---- Phase 3 extensions (master prompt Feature 8) ----
     /** discount (legacy default) | bogo | buy_x_get_y | mix_match | quantity_tier */
     promoKind: varchar("promo_kind", { length: 20 }).notNull().default("discount"),

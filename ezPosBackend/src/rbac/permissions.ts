@@ -117,6 +117,12 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { key: "customers.manage_credit", module: "customers", description: "Set or change customer credit limits" },
   { key: "customers.write_off", module: "customers", description: "Authorize and reverse customer receivable write-offs" },
   { key: "customers.delete", module: "customers", description: "Delete customers" },
+  { key: "customers.intelligence.manage_identity", module: "customers", description: "Review and link duplicate CRM identities" },
+  { key: "customers.intelligence.segments", module: "customers", description: "Save customer intelligence segments" },
+  { key: "customers.intelligence.feedback", module: "customers", description: "Record and review customer feedback" },
+  { key: "customers.intelligence.acquisition", module: "customers", description: "Manage acquisition evidence, spend, and referrals" },
+  { key: "customers.intelligence.campaigns", module: "customers", description: "Draft and preview customer campaigns" },
+  { key: "customers.intelligence.approve_campaigns", module: "customers", description: "Approve and cancel customer campaigns" },
   { key: "customers.view_ledger", module: "customers", description: "View customer ledgers and dues" },
 
   // Suppliers

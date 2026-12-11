@@ -142,14 +142,15 @@ describe("commerce core integration", { skip: !runIntegration }, () => {
     assert.equal(stock.reserved_quantity, 3); // held
 
     const sale = await pg!.query(
-      "SELECT status, channel, payment_status, customer_id FROM sales WHERE id = $1",
+      "SELECT status, channel, payment_status, customer_id, shipping_phone FROM sales WHERE id = $1",
       [order.saleId],
     );
     assert.equal(sale.rows[0]!.status, "pending");
     assert.equal(sale.rows[0]!.channel, "custom_storefront");
     assert.equal(sale.rows[0]!.payment_status, "unpaid");
-    // Customer matched (created) by phone.
-    assert.ok(sale.rows[0]!.customer_id !== null);
+    // Guest contact belongs to the order, while the sale remains anonymous in CRM.
+    assert.equal(sale.rows[0]!.customer_id, null);
+    assert.equal(sale.rows[0]!.shipping_phone, "+8801711223344");
 
     // Duplicate submission (same external order) returns the same sale.
     const duplicate = await createOnlineOrder({
@@ -164,6 +165,41 @@ describe("commerce core integration", { skip: !runIntegration }, () => {
     });
     assert.equal(duplicate.duplicated, true);
     assert.equal(duplicate.saleId, order.saleId);
+  });
+
+  it("links repeat storefront orders to the authenticated shopper's customer", async () => {
+    const owner = await createOwnerCtx(baseUrl, "Shopper Order Co");
+    const variantId = await seedVariant(owner.businessId, 10);
+    const storefront = await pg!.query(
+      "INSERT INTO storefronts (business_id, name, subdomain, theme_id) VALUES ($1, 'Test store', $2, 'fixture') RETURNING id",
+      [owner.businessId, `crm-shopper-${owner.businessId}`],
+    );
+    const shopper = await pg!.query(
+      "INSERT INTO shoppers (business_id, storefront_id, email, password_hash, full_name) VALUES ($1, $2, 'shopper@example.invalid', 'fixture', 'Test Shopper') RETURNING id",
+      [owner.businessId, storefront.rows[0].id],
+    );
+    const shopOrder = (suffix: string) => createOnlineOrder({
+      businessId: owner.businessId,
+      channel: "custom_storefront",
+      integrationId: null,
+      locationId: null,
+      shopperId: shopper.rows[0].id,
+      customer: { name: "Shipping recipient", phone: "+8801711223344" },
+      lines: [{ variantId, quantity: 1 }],
+      idempotencyKey: `crm-shopper-${owner.businessId}-${suffix}`,
+    });
+    const first = await shopOrder("first");
+    const second = await shopOrder("second");
+    const orders = await pg!.query(
+      "SELECT customer_id FROM sales WHERE business_id=$1 AND id IN ($2, $3) ORDER BY id",
+      [owner.businessId, first.saleId, second.saleId],
+    );
+    const mapping = await pg!.query(
+      "SELECT customer_id FROM crm_shopper_links WHERE business_id=$1 AND shopper_id=$2",
+      [owner.businessId, shopper.rows[0].id],
+    );
+    assert.equal(mapping.rows.length, 1);
+    assert.deepEqual(orders.rows, [mapping.rows[0], mapping.rows[0]]);
   });
 
   it("confirms an order: FIFO consumption, movement, reservation confirmed", async () => {

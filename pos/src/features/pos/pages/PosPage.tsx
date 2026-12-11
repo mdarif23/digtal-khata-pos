@@ -1,3 +1,4 @@
+import { PosCustomerAssistant } from "@/features/customers/intelligence/PosCustomerAssistant";
 import { useCallback, useEffect, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useSessionStore } from "@/auth/sessionStore";
@@ -108,6 +109,17 @@ function Pos() {
   const online = useOfflineStore((s) => s.online);
   const showClearance = clearance && clearance.businessId === sessionBusiness && clearance.locationId === sessionLocation
     && hasPermission("pricing.price_override");
+
+  function addBuyAgain(variantId: number) {
+    if (!online || !navigator.onLine) return;
+    const product = catalog.data?.find((row) => row.variants.some((variant) => variant.id === variantId));
+    const variant = product?.variants.find((row) => row.id === variantId);
+    if (!product || !variant || product.trackingType === "serial" || !productCatalogActions.tryTakeVariantStock(variantId, 1)) {
+      toast.add({ type: "error", title: "This product is unavailable for quick add." });
+      return;
+    }
+    useCartStore.getState().addToCart({ ...product, variants: [variant] }, undefined, 1);
+  }
 
   function addClearance() {
     if (!clearance || !showClearance || !navigator.onLine || !online) return;
@@ -697,6 +709,7 @@ function Pos() {
           <Card className="flex min-h-0 flex-1 flex-col overflow-hidden shadow-sm">
             <CardHeader className="shrink-0 border-b bg-muted/20 p-3">
               <CartHeader form={form} cartItemCount={cart.length} />
+              <PosCustomerAssistant online={online && !cardCheckoutId && !isPaymentDialogOpen} add={addBuyAgain} />
               {cardCheckoutId && (
                 <div role="status" className="space-y-2 rounded-md border bg-background p-3 text-sm">
                   <p>
