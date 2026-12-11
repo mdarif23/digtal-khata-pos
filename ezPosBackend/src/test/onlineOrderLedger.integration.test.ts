@@ -1358,9 +1358,12 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
     assert.equal(duplicates.status, 200, JSON.stringify(duplicates.body));
     assert.equal(duplicates.body.rows.length, 2);
     assert.ok((duplicates.body.rows as HistoryBatch[]).every((batch) => batch.outcomes.every(({ status }) => status === "duplicate")));
+    // Either concurrent submission can win. Seed only the posted outcome
+    // here so the date-filter fixture is independent of that winner.
     const { rows: [datedBatch] } = await pg!.query(`
       INSERT INTO audit_log (business_id, actor_user_id, action, entity_type, created_at, metadata)
-      SELECT business_id, actor_user_id, action, entity_type, '2026-03-01T18:00:00Z'::timestamptz, metadata
+      SELECT business_id, actor_user_id, action, entity_type, '2026-03-01T18:00:00Z'::timestamptz,
+        jsonb_set(metadata, '{outcomes}', jsonb_path_query_array(metadata, '$.outcomes[*] ? (@.status == "posted")'))
       FROM audit_log WHERE id = $1 AND business_id = $2 RETURNING id`,
     [postedBatch.id, owner.businessId]);
     const postedFilters = `from=2026-03-02&to=2026-03-02&actor=${owner.userId}&outcome=posted`;

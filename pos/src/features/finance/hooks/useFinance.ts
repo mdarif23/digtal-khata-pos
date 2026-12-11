@@ -3,6 +3,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { useSessionStore } from "@/auth/sessionStore";
 import * as financeApi from "../finance.api";
 import type { CapitalTransactionFilters } from "../finance.api";
+import type { JournalEntry } from "../finance.types";
 
 /**
  * TanStack Query hooks for Finance & Growth. Key factories per resource
@@ -148,7 +149,7 @@ export function useTrialBalance(toDate?: string) {
 }
 
 export function useOwners() {
-  return useQuery({ queryKey: useScopedFinanceKey(financeKeys.owners()), queryFn: financeApi.getOwnersApi });
+  return useQuery({ queryKey: useScopedFinanceKey(financeKeys.owners()), queryFn: () => financeApi.getOwnersApi() });
 }
 
 export function useCapitalTransactions(filters: CapitalTransactionFilters) {

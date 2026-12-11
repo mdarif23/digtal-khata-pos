@@ -130,7 +130,8 @@ export function Sales() {
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [isFetchingReceipt, setIsFetchingReceipt] = useState(false);
   const [exchangeTarget, setExchangeTarget] = useState<AllSoldProduct | null>(null);
-  const [paymentTarget, setPaymentTarget] = useState<SalesStoreType | null>(null);
+  const [paymentTarget, setPaymentTarget] = useState<{ id: number; invoiceNumber: string; dueAmount: number } | null>(null);
+  const [loadingPaymentTarget, setLoadingPaymentTarget] = useState(false);
   // P3 Phase 3 (E1-003): void flow — reason mandatory; approval_required
   // .sale_cancel surfaces a one-time manager PIN dialog and retries.
   const [voidTarget, setVoidTarget] = useState<AllSoldProduct | null>(null);
@@ -142,6 +143,23 @@ export function Sales() {
   // mints sale.cancel — separate op types, separate dialog instance).
   const [isRefundApprovalOpen, setIsRefundApprovalOpen] = useState(false);
   const [refundReviewKey, setRefundReviewKey] = useState<string | null>(null);
+
+  async function openDuePayment(sale: AllSoldProduct) {
+    setLoadingPaymentTarget(true);
+    try {
+      const { dueAmount } = await getSaleReceiptApi(sale.id);
+      if (!(dueAmount > 0)) {
+        toast.add({ type: "info", description: "This sale has no outstanding balance." });
+        return;
+      }
+      setPaymentTarget({ id: sale.id, invoiceNumber: sale.invoiceNumber, dueAmount });
+      setSelectedSaleId(null);
+    } catch (error) {
+      toast.add({ type: "error", description: getErrorMessage(error) });
+    } finally {
+      setLoadingPaymentTarget(false);
+    }
+  }
 
   const handlePrintReceipt = async (saleId: number) => {
     try {
@@ -641,13 +659,10 @@ export function Sales() {
                   {selectedSale.paymentStatus !== "paid" && (
                     <Button
                       variant="outline"
-                      disabled={busySaleId !== null}
-                      onClick={() => {
-                        setPaymentTarget(selectedSale);
-                        setSelectedSaleId(null);
-                      }}
+                      disabled={busySaleId !== null || loadingPaymentTarget}
+                      onClick={() => void openDuePayment(selectedSale)}
                     >
-                      Collect due via QR / Card
+                      {loadingPaymentTarget ? "Loading balance…" : "Collect due via QR / Card"}
                     </Button>
                   )}
                   <Button

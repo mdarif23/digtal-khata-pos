@@ -82,9 +82,6 @@ export function ReportDateFilter({
       page: 1,
       limit: 50,
       search: "",
-      paymentStatus: undefined,
-      categoryId: undefined,
-      brandId: undefined,
     });
     setCustomStart(defaultRange.startDate);
     setCustomEnd(defaultRange.endDate);
@@ -159,14 +156,13 @@ export function ReportDateFilter({
       {showPaymentStatus && (
         <select
           value={filters.paymentStatus ?? ""}
-          onChange={(e) =>
-            onFiltersChange({
-              ...filters,
-              paymentStatus:
-                (e.target.value as ReportFilters["paymentStatus"]) || undefined,
-              page: 1,
-            })
-          }
+          onChange={(e) => {
+            const next = { ...filters, page: 1 };
+            const value = e.target.value;
+            if (value === "paid" || value === "partial" || value === "unpaid") next.paymentStatus = value;
+            else delete next.paymentStatus;
+            onFiltersChange(next);
+          }}
           className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700 shadow-2xs outline-none"
         >
           <option value="">All payment statuses</option>

@@ -38,7 +38,7 @@ export function DemandMergeDialog({
   const merge = useMergeDemands();
 
   const candidatesQuery = useDemandsQuery({
-    search: debouncedSearch || undefined,
+    ...(debouncedSearch && { search: debouncedSearch }),
     pageSize: 10,
   });
   const candidates = (candidatesQuery.data?.data ?? []).filter(
@@ -57,7 +57,7 @@ export function DemandMergeDialog({
       await merge.mutateAsync({
         id: source.id,
         targetDemandId: targetId,
-        reason: reason.trim() || undefined,
+        ...(reason.trim() && { reason: reason.trim() }),
       });
       toast.add({
         type: "success",

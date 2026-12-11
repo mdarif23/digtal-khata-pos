@@ -137,7 +137,7 @@ export function VariantTableRow({
               canRemoveVariant={false}
               canEditImages={!isEditing}
               canEditStock={!isEditing}
-              inventorySummary={inventorySummary}
+              {...(inventorySummary !== undefined && { inventorySummary })}
             />
           </TableCell>
         </TableRow>

@@ -73,7 +73,7 @@ export function TerminalPairDialog(props: {
   async function mintCode() {
     try {
       const data = await mint.mutateAsync(props.terminal?.id);
-      setIssued(data);
+      setIssued({ code: data.code, expiresAt: new Date(data.expiresAt).toISOString() });
     } catch {
       toast.add({
         title: "Unable to mint a pairing code.",

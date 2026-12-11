@@ -61,9 +61,9 @@ export function DemandAnalyticsTab() {
   const locations = useLocationsQuery();
   const query = useDemandAnalytics({
     granularity,
-    dateFrom: dateFrom || undefined,
-    dateTo: dateTo || undefined,
-    locationId: locationId === "all" ? undefined : Number(locationId),
+    ...(dateFrom && { dateFrom }),
+    ...(dateTo && { dateTo }),
+    ...(locationId !== "all" && { locationId: Number(locationId) }),
   });
 
   useEffect(() => {
@@ -138,7 +138,7 @@ export function DemandAnalyticsTab() {
           </div>
           <div className="space-y-1.5">
             <Label>Location</Label>
-            <Select value={locationId} onValueChange={setLocationId}>
+            <Select value={locationId} onValueChange={(value) => setLocationId(value ?? "all")}>
               <SelectTrigger className="lg:w-48">
                 <SelectValue />
               </SelectTrigger>

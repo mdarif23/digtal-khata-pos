@@ -22,11 +22,25 @@ const transferWrite = [...write, requireFeature("multiLocation")] as const;
 // transfers are inherently cross-location, so the single X-Location-Id
 // chain does not apply here.
 router.get("/api/stock-transfers", ...read, stockTransfersController.getTransfers);
+router.get("/api/stock-transfers/lanes", ...read, requirePermission("locations.manage"), requirePermission("products.view_cost"), stockTransfersController.getTransferLanes);
+router.get("/api/stock-transfers/performance", ...read, stockTransfersController.getTransferPerformance);
+router.put("/api/stock-transfers/lanes", ...transferWrite, requirePermission("locations.manage"), requirePermission("products.view_cost"), stockTransfersController.putTransferLane);
+router.get("/api/stock-transfers/replenishment-warehouses", ...transferWrite, stockTransfersController.getReplenishmentWarehouses);
 router.get("/api/stock-transfers/:transferId", ...read, stockTransfersController.getTransfer);
+router.get("/api/stock-transfers/:transferId/expenses", ...read, requirePermission("expenses.view"), stockTransfersController.getExpensesForTransfer);
+router.post("/api/stock-transfers/:transferId/expenses", ...write, requirePermission("expenses.edit"), stockTransfersController.postTransferExpense);
 router.post("/api/stock-transfers", ...transferWrite, stockTransfersController.postTransfer);
-router.post("/api/stock-transfers/:transferId/authorize", ...transferWrite, stockTransfersController.postTransferAuthorize);
+router.post("/api/stock-transfers/:transferId/authorize", ...transferWrite, requirePermission("inventory.transfer_approve"), stockTransfersController.postTransferAuthorize);
 router.post("/api/stock-transfers/:transferId/ship", ...transferWrite, stockTransfersController.postTransferShip);
-router.post("/api/stock-transfers/:transferId/receive", ...transferWrite, stockTransfersController.postTransferReceive);
-router.post("/api/stock-transfers/:transferId/cancel", ...transferWrite, stockTransfersController.postTransferCancel);
+router.post("/api/stock-transfers/:transferId/pick", ...transferWrite, stockTransfersController.postTransferPick);
+router.post("/api/stock-transfers/:transferId/reverse", ...transferWrite,
+  requirePermission("inventory.transfer_approve"), stockTransfersController.postTransferReversal);
+// Receiving is limited to stock already dispatched, including after a plan downgrade.
+router.post("/api/stock-transfers/:transferId/receive", ...read, stockTransfersController.postTransferReceive);
+router.post("/api/stock-transfers/:transferId/exceptions/:exceptionId/write-off", ...read,
+  requirePermission("inventory.approve_adjustment"), stockTransfersController.postTransferExceptionWriteOff);
+router.post("/api/stock-transfers/:transferId/exceptions/:exceptionId/recover", ...read,
+  requirePermission("inventory.approve_adjustment"), stockTransfersController.postTransferExceptionRecovery);
+router.post("/api/stock-transfers/:transferId/cancel", ...read, stockTransfersController.postTransferCancel);
 
 export default router;

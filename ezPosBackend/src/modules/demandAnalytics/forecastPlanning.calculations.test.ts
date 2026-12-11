@@ -5,7 +5,7 @@ import { applyForecastPlanning, appliesOn, calendarDay, type Adjustment } from "
 import { adjustmentSchema } from "./forecastPlanning.schema.js";
 import { calculateDemandForecast } from "./forecasting.calculations.js";
 import { fitForecastProfile, forecastModels } from "./forecasting.models.js";
-import { transferNeed, transferableSurplus } from "../replenishment/stockBalancing.calculations.js";
+import { planStockBalance, transferNeed, transferableSurplus } from "../replenishment/stockBalancing.calculations.js";
 
 test("uses the 30-day average for planning when weekly seasonality wins the comparison", () => {
   const week = [2, 5, 9, 1, 20, 7, 4];
@@ -73,4 +73,19 @@ test("transfer surplus protects demand, holds, draft quantities, serials and the
   assert.equal(transferableSurplus({ ...stock, lots: [{ ...sound, quantity: 1, expiryDate: "2026-12-11" }, sound] }), 0);
   const days = [{ unmet: 3, ending: 0 }, { unmet: 2, ending: 0 }, { unmet: 0, ending: 1 }];
   assert.equal(transferNeed(days, 1, 4, 2), 3);
+});
+
+test("allocates earlier shortages first and shares limited stock among equally urgent branches", () => {
+  const moves = planStockBalance([
+    { id: 1, excess: 10, shortage: 0 },
+    { id: 2, excess: 0, shortage: 2, urgency: 0 },
+    { id: 3, excess: 0, shortage: 6, urgency: 1 },
+    { id: 4, excess: 0, shortage: 6, urgency: 1 },
+    { id: 5, excess: 100, shortage: 2, urgency: 2 },
+  ]);
+  assert.deepEqual(moves, [
+    { fromId: 1, toId: 2, quantity: 2 },
+    { fromId: 1, toId: 3, quantity: 4 },
+    { fromId: 1, toId: 4, quantity: 4 },
+  ]);
 });

@@ -20,6 +20,9 @@ interface PurchaseWarnings {
 
 interface StockBalancing {
   targetDays: number;
+  matrix?: { variantId: number; variantName: string; locationId: number; locationName: string; unitLabel: string | null;
+    available: number; shortage: number; surplus: number; status: string; coverageDays: number | null }[];
+  matrixTotal?: number;
   proposals: {
     variantId: number; variantName: string; unitLabel: string | null; quantity: number;
     fromId: number; fromName: string; toId: number; toName: string; sourceFree: number;

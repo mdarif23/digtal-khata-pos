@@ -1343,6 +1343,76 @@
       "when": 1797051600000,
       "tag": "0191_commission_plans_and_missing_earnings",
       "breakpoints": true
+    },
+    {
+      "idx": 192,
+      "version": "7",
+      "when": 1797055200000,
+      "tag": "0192_stock_transfer_holds",
+      "breakpoints": true
+    },
+    {
+      "idx": 193,
+      "version": "7",
+      "when": 1797058800000,
+      "tag": "0193_stock_transfer_shipments",
+      "breakpoints": true
+    },
+    {
+      "idx": 194,
+      "version": "7",
+      "when": 1797062400000,
+      "tag": "0194_stock_transfer_exception_custody",
+      "breakpoints": true
+    },
+    {
+      "idx": 195,
+      "version": "7",
+      "when": 1797066000000,
+      "tag": "0195_stock_transfer_create_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 196,
+      "version": "7",
+      "when": 1797069600000,
+      "tag": "0196_stock_transfer_fractional_quantities",
+      "breakpoints": true
+    },
+    {
+      "idx": 197,
+      "version": "7",
+      "when": 1797073200000,
+      "tag": "0197_stock_transfer_picking",
+      "breakpoints": true
+    },
+    {
+      "idx": 198,
+      "version": "7",
+      "when": 1797076800000,
+      "tag": "0198_stock_transfer_exception_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 199,
+      "version": "7",
+      "when": 1797080400000,
+      "tag": "0199_stock_transfer_linked_reversal",
+      "breakpoints": true
+    },
+    {
+      "idx": 200,
+      "version": "7",
+      "when": 1797084000000,
+      "tag": "0200_stock_transfer_routes_and_expenses",
+      "breakpoints": true
+    },
+    {
+      "idx": 201,
+      "version": "7",
+      "when": 1797087600000,
+      "tag": "0201_stock_transfer_reservation_policies",
+      "breakpoints": true
     }
 	]
 }

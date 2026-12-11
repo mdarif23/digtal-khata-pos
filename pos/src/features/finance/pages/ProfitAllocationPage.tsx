@@ -191,7 +191,7 @@ function AllocationCard({
                   <div className="flex items-center gap-1">
                     <Select
                       value={ownerProfileId}
-                      onValueChange={setOwnerProfileId}
+                      onValueChange={(value) => setOwnerProfileId(value ?? "")}
                     >
                       <SelectTrigger className="h-8 w-36 text-xs">
                         <SelectValue placeholder="Pay owner" />
@@ -318,7 +318,7 @@ function CreateAllocationDialog({
                     onValueChange={(value) =>
                       setLines((prev) =>
                         prev.map((l, i) =>
-                          i === index ? { ...l, category: value } : l,
+                          i === index && value !== null ? { ...l, category: value } : l,
                         ),
                       )
                     }

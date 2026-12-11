@@ -437,10 +437,13 @@ test("commission evidence, isolation, disputes, refund adjustments and concurren
   assert.equal(scheduled.status, 200, JSON.stringify(scheduled.body));
   assert.equal(scheduled.body.data.effectiveOn, nextMonth);
   const cappedSale = async (customerId: number | null = null, futureDay: string | null = null, calculate = true) => {
-    const { rows: [row] } = await client.query<{ id: number }>(`INSERT INTO sales (business_id, location_id, cashier_user_id,
-      salesperson_user_id, commission_attribution, final_total, due_amount, payment_status, customer_id, invoice_number, created_at)
-      VALUES ($1,$2,$3,$4,$5,100,0,'paid',$6,$7,coalesce(($8::date::timestamp + interval '12 hours') AT TIME ZONE
-        (SELECT timezone FROM businesses WHERE id=$1), now())) RETURNING id`,
+    const { rows: [row] } = await client.query<{ id: number }>(`WITH fixture_time AS (
+      SELECT coalesce(($8::date::timestamp + interval '12 hours') AT TIME ZONE timezone, now()) AS sold_at
+      FROM businesses WHERE id=$1
+    )
+    INSERT INTO sales (business_id, location_id, cashier_user_id, salesperson_user_id, commission_attribution,
+      final_total, due_amount, payment_status, customer_id, invoice_number, created_at, purchase_date)
+    SELECT $1,$2,$3,$4,$5,100,0,'paid',$6,$7,sold_at,sold_at AT TIME ZONE 'UTC' FROM fixture_time RETURNING id`,
     [owner.businessId, location.id, owner.userId, employee.userId, JSON.stringify(attribution), customerId, `FIXTURE-${randomUUID()}`, futureDay]);
     await client.query(`INSERT INTO sale_items (business_id,sale_id,variant_id,quantity,selling_price,cost_at_sale,line_total,commission_revenue,commission_cost)
       VALUES ($1,$2,$3,1,100,50,100,100,50)`, [owner.businessId, row!.id, variant!.id]);

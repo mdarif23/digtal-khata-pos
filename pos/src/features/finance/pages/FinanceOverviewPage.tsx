@@ -199,7 +199,9 @@ export function FinanceOverviewPage() {
             value={balances ? formatCurrency(balances.inventory) : "—"}
             description={
               overview.data
-                ? `Batch valuation ${formatCurrency(overview.data.inventoryBatchValuation)}`
+                ? overview.data.inventoryTotalOperationalValuation !== undefined
+                  ? `Operational valuation ${formatCurrency(overview.data.inventoryTotalOperationalValuation)} · ${formatCurrency(overview.data.inventoryInTransitValuation ?? "0")} in transit · ${formatCurrency(overview.data.inventoryExceptionValuation ?? "0")} in unresolved custody`
+                  : `Batch valuation ${formatCurrency(overview.data.inventoryBatchValuation)}`
                 : undefined
             }
             icon={<Boxes className="size-4 text-muted-foreground" />}

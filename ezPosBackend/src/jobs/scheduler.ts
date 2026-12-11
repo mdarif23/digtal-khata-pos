@@ -1,5 +1,7 @@
 import { runInventoryHealthSweeps } from "../modules/inventoryHealth/inventoryHealth.monitor.js";
 import { runInventoryForecastSweeps } from "../modules/demandAnalytics/forecastJobs.service.js";
+import { runTransferDraftSweeps } from "../modules/stockTransfers/transferAutomation.service.js";
+import { expireTransferReservations } from "../modules/stockTransfers/stockTransfers.service.js";
 import { env } from "../config/env.js";
 import { runSubscriptionSweeps } from "./subscriptionJobs.js";
 import { runCommerceSweeps } from "./commerceJobs.js";
@@ -63,6 +65,8 @@ export function startScheduler(): void {
       runDemandStaleSweep(),
       runInventoryHealthSweeps(),
       runInventoryForecastSweeps(),
+      runTransferDraftSweeps(),
+      expireTransferReservations(),
       runSteadfastRefundReminderSweep(),
       runPriceScheduleSweep(),
       runRefundPayoutSweep(),

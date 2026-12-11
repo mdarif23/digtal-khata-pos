@@ -11,6 +11,7 @@ import { getAccountBalances } from "../../services/ledger.js";
 import { calculateProfit } from "./finance.profit.service.js";
 import { getRecordedBusinessSales } from "../reports/onlineProfitability.service.js";
 import { actualMovements, getCashPosition } from "./finance.actualCash.service.js";
+import { readTransferCustodyValue } from "../stockTransfers/transferValuation.js";
 
 /**
  * Financial Overview, Cash Flow & Growth Analytics (Finance & Growth
@@ -165,6 +166,9 @@ export interface FinancialOverview {
   };
   /** Operational truth the GL inventory reconciles against. */
   inventoryBatchValuation: string;
+  inventoryInTransitValuation: string;
+  inventoryExceptionValuation: string;
+  inventoryTotalOperationalValuation: string;
 }
 
 /**
@@ -191,7 +195,7 @@ export async function getFinancialOverview(
     const cashPosition = await getCashPosition(businessId, tx);
     return [cashPosition, await getAccountBalances(tx, businessId, { toDate: cashPosition.asOf })] as const;
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
-  const [profit, capitalTotals, batchValuation, accountTypes] = await Promise.all([
+  const [profit, capitalTotals, operationalInventory, accountTypes] = await Promise.all([
     calculateProfit(businessId, from, to),
     db
       .select({
@@ -201,12 +205,16 @@ export async function getFinancialOverview(
       })
       .from(capitalTransactions)
       .where(eq(capitalTransactions.businessId, businessId)),
-    db
-      .select({
-        total: sql<string>`coalesce(sum(${inventoryBatches.quantityRemaining} * ${inventoryBatches.landedCostPerUnit}), 0)`,
-      })
-      .from(inventoryBatches)
-      .where(eq(inventoryBatches.businessId, businessId)),
+    db.transaction(async (tx) => {
+      const [batch] = await tx.select({
+        total: sql<string>`coalesce(sum(${inventoryBatches.quantityRemaining}::numeric * ${inventoryBatches.landedCostPerUnit}), 0)::text`,
+      }).from(inventoryBatches).where(eq(inventoryBatches.businessId, businessId));
+      const custody = await readTransferCustodyValue(tx, businessId);
+      const { rows: [combined] } = await tx.execute<{ total: string }>(sql`
+        SELECT (${batch?.total ?? "0"}::numeric + ${custody.inTransit}::numeric + ${custody.exceptions}::numeric)::text AS total
+      `);
+      return { onHand: batch?.total, ...custody, total: combined?.total };
+    }, { isolationLevel: "repeatable read", accessMode: "read only" }),
     db.selectDistinctOn([paymentAccounts.glAccountId], {
       id: paymentAccounts.glAccountId,
       type: paymentAccounts.type,
@@ -260,7 +268,10 @@ export async function getFinancialOverview(
       distributed: money(distributedPoisha),
       position: money(contributedPoisha - returnedPoisha - distributedPoisha),
     },
-    inventoryBatchValuation: money(poisha(batchValuation[0]?.total)),
+    inventoryBatchValuation: money(poisha(operationalInventory.onHand)),
+    inventoryInTransitValuation: money(poisha(operationalInventory.inTransit)),
+    inventoryExceptionValuation: money(poisha(operationalInventory.exceptions)),
+    inventoryTotalOperationalValuation: money(poisha(operationalInventory.total)),
   };
 }
 

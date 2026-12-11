@@ -214,7 +214,7 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
     return payload<{ data: { id: number } }>(res).data.id;
   }
 
-  it("authorizes a draft transfer; ship auto-authorizes when skipped", async () => {
+  it("requires approval and a reservation before dispatch", async () => {
     const id = await createTransfer();
     const auth = await api(owner, "POST", `/api/stock-transfers/${id}/authorize`);
     assert.equal(auth.status, 200, JSON.stringify(auth.body));
@@ -224,7 +224,7 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
     assert.equal(detail.authorizedBy, owner.userId);
     assert.ok(detail.authorizedAt);
 
-    // Re-authorization is an idempotent update (refreshes the stamp).
+    // An identical approval can be replayed without changing the hold.
     const again = await api(owner, "POST", `/api/stock-transfers/${id}/authorize`);
     assert.equal(again.status, 200);
 
@@ -232,16 +232,15 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
     const ship = await api(owner, "POST", `/api/stock-transfers/${id}/ship`);
     assert.equal(ship.status, 200, JSON.stringify(ship.body));
 
-    // A NEW transfer ships without an explicit authorize (auto).
+    // A new unapproved transfer cannot ship.
     const id2 = await createTransfer();
     const ship2 = await api(owner, "POST", `/api/stock-transfers/${id2}/ship`);
-    assert.equal(ship2.status, 200, JSON.stringify(ship2.body));
-    const detail2 = payload<{ data: { authorizedBy: number | null } }>(ship2).data;
-    assert.equal(detail2.authorizedBy, owner.userId);
+    assert.equal(ship2.status, 409, JSON.stringify(ship2.body));
   });
 
   it("records receive-time shortfalls as discrepancies", async () => {
     const id = await createTransfer();
+    assert.equal((await api(owner, "POST", `/api/stock-transfers/${id}/authorize`)).status, 200);
     await api(owner, "POST", `/api/stock-transfers/${id}/ship`);
     // Receive only 3 of 5.
     const items = await dbQuery(
@@ -277,6 +276,7 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
 
   it("replays mixed transfer dispositions without repeating stock changes", async () => {
     const id = await createTransfer();
+    assert.equal((await api(owner, "POST", `/api/stock-transfers/${id}/authorize`)).status, 200);
     assert.equal((await api(owner, "POST", `/api/stock-transfers/${id}/ship`)).status, 200);
     const [item] = await dbQuery("SELECT id, variant_id FROM stock_transfer_items WHERE transfer_id = $1", [id]);
     const readStock = async (locationId: number) =>
@@ -296,7 +296,7 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
     assert.equal(await readStock(locationB), destinationBefore + 2);
     assert.equal(retry.body.data.receipts.length, 1);
     assert.deepEqual(retry.body.data.receipts[0].lines[0], {
-      itemId: item.id, received: 2, damaged: 1, missing: 1, returned: 1, reason: request.reasons[item.id],
+      itemId: item.id, shipmentId: retry.body.data.shipments[0].id, received: 2, damaged: 1, missing: 1, returned: 1, reason: request.reasons[item.id],
     });
     assert.equal(retry.body.data.discrepancies[0].difference, 2);
   });
@@ -307,13 +307,14 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
     });
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const path = `/api/stock-transfers/${created.body.data.id}`;
+    assert.equal((await api(owner, "POST", `${path}/authorize`)).status, 200);
     const shipped = await api(owner, "POST", `${path}/ship`);
     assert.equal(shipped.status, 200, JSON.stringify(shipped.body));
     const item = shipped.body.data.items[0];
     const [returned, damaged, missing, received] = item.serialNumbers;
     const receipt = await api(owner, "POST", `${path}/receive`, {
       requestId: crypto.randomUUID(), forceComplete: true, reasons: { [item.id]: "Confirmed each unit separately" },
-      items: [{ itemId: item.id, quantity: 1, returned: 1, damaged: 1, dispositionSerials: [returned, damaged, missing] }],
+      items: [{ itemId: item.id, quantity: 1, returned: 1, damaged: 1, receivedSerials: [received], dispositionSerials: [returned, damaged, missing] }],
     });
     assert.equal(receipt.status, 200, JSON.stringify(receipt.body));
     const serials = await dbQuery(`SELECT serial_number, status, location_id FROM serial_numbers
@@ -409,6 +410,7 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
       });
       assert.equal(transfer.status, 201);
       drainTransferId = payload<{ data: { id: number } }>(transfer).data.id;
+      assert.equal((await api(owner, "POST", `/api/stock-transfers/${drainTransferId}/authorize`)).status, 200);
       await api(owner, "POST", `/api/stock-transfers/${drainTransferId}/ship`);
     }
     const sale = await api(owner, "POST", "/api/sales", {
@@ -449,6 +451,7 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
       });
       if (transfer.status === 201) {
         const transferId = payload<{ data: { id: number } }>(transfer).data.id;
+        assert.equal((await api(owner, "POST", `/api/stock-transfers/${transferId}/authorize`)).status, 200);
         await api(owner, "POST", `/api/stock-transfers/${transferId}/ship`);
         await api(owner, "POST", `/api/stock-transfers/${transferId}/receive`, {});
       }

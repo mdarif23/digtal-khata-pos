@@ -109,8 +109,8 @@ function SectionCard({
 }: {
   title: string;
   lines: { code: string; name: string; balance: string }[];
-  total?: string;
-  footnote?: string;
+  total?: string | undefined;
+  footnote?: string | undefined;
 }) {
   return (
     <Card>

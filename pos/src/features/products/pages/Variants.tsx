@@ -39,7 +39,7 @@ export function VariantManager() {
       activeId === null ||
       !productVariantOptions.some((variant) => variant.typeId === activeId)
     ) {
-      setActiveId(productVariantOptions[0].typeId);
+      setActiveId(productVariantOptions[0]?.typeId ?? null);
     }
   }, [activeId, productVariantOptions]);
 

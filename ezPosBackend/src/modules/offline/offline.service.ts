@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, pool } from "../../db/schema/index.js";
 import { posSettings } from "../../db/schema/posSettings.js";
@@ -92,8 +92,8 @@ async function activeAllocations(
   // Expire stale rows first so the views never show dead allowances.
   await pool.query(
     `UPDATE offline_allocations SET status = 'expired', updated_at = now()
-     WHERE terminal_id = $1 AND status = 'active' AND expires_at < now()`,
-    [terminalId],
+     WHERE business_id = $1 AND terminal_id = $2 AND status = 'active' AND expires_at < now()`,
+    [businessId, terminalId],
   );
   const rows = await db
     .select({
@@ -157,74 +157,72 @@ export async function grantAllocations(
   const ttlMs = Math.max(1, policies.offlineAllocationTtlHours) * 3600_000;
   const expiresAt = new Date(Date.now() + ttlMs);
 
-  await pool.query(
-    `UPDATE offline_allocations SET status = 'expired', updated_at = now()
-     WHERE terminal_id = $1 AND status = 'active' AND expires_at < now()`,
-    [terminalId],
-  );
+  await db.transaction(async (tx) => {
+    await tx.select({ id: inventoryStock.id }).from(inventoryStock).where(and(
+      eq(inventoryStock.businessId, businessId), eq(inventoryStock.locationId, locationId),
+      inArray(inventoryStock.variantId, uniqueIds),
+    )).orderBy(asc(inventoryStock.id)).for("update");
+    await tx.execute(sql`UPDATE offline_allocations SET status = 'expired', updated_at = now()
+      WHERE business_id = ${businessId} AND terminal_id = ${terminalId} AND status = 'active' AND expires_at < now()`);
 
-  const rows = await db
-    .select({
-      variantId: productVariants.id,
-      trackingType: products.trackingType,
-      policy: products.offlinePolicy,
-      quantity: inventoryStock.quantity,
-      reservedQuantity: totalReservedStockQuantity,
-      othersAllowance: sql<number>`COALESCE((
-        SELECT SUM(oa.allocated_qty) FROM offline_allocations oa
-        WHERE oa.business_id = ${businessId}
-          AND oa.variant_id = ${productVariants.id}
-          AND oa.status = 'active'
-          AND oa.terminal_id <> ${terminalId}
-      ), 0)`,
-    })
-    .from(productVariants)
-    .innerJoin(products, eq(products.id, productVariants.productId))
-    .leftJoin(
-      inventoryStock,
-      and(
-        eq(inventoryStock.variantId, productVariants.id),
-        eq(inventoryStock.businessId, businessId),
-        eq(inventoryStock.locationId, locationId),
-      ),
-    )
-    .where(
-      and(
-        eq(productVariants.businessId, businessId),
-        inArray(productVariants.id, uniqueIds),
-      ),
-    );
-
-  for (const row of rows) {
-    const eligible = row.trackingType !== "serial" && row.policy !== "blocked";
-    const allowance = eligible
-      ? Math.max(
-          0,
-          Math.floor(Number(row.quantity ?? 0) - Number(row.reservedQuantity ?? 0) - Number(row.othersAllowance ?? 0)),
-        )
-      : 0;
-    if (!eligible && allowance === 0) {
-      // Blocked variants: no active row at all (fresh grant case) — skip
-      // insert; an existing active row (policy changed) is expired below.
-      await pool.query(
-        `UPDATE offline_allocations SET status = 'expired', updated_at = now()
-         WHERE terminal_id = $1 AND variant_id = $2 AND status = 'active'`,
-        [terminalId, row.variantId],
+    const rows = await tx
+      .select({
+        variantId: productVariants.id,
+        trackingType: products.trackingType,
+        policy: products.offlinePolicy,
+        quantity: inventoryStock.quantity,
+        reservedQuantity: totalReservedStockQuantity,
+        othersAllowance: sql<number>`COALESCE((
+          SELECT SUM(GREATEST(oa.allocated_qty - oa.consumed_qty, 0)) FROM offline_allocations oa
+          WHERE oa.business_id = ${businessId}
+            AND oa.location_id = ${locationId}
+            AND oa.variant_id = ${productVariants.id}
+            AND oa.status = 'active' AND oa.expires_at > clock_timestamp()
+            AND oa.terminal_id <> ${terminalId}
+        ), 0)`,
+      })
+      .from(productVariants)
+      .innerJoin(products, eq(products.id, productVariants.productId))
+      .leftJoin(
+        inventoryStock,
+        and(
+          eq(inventoryStock.variantId, productVariants.id),
+          eq(inventoryStock.businessId, businessId),
+          eq(inventoryStock.locationId, locationId),
+        ),
+      )
+      .where(
+        and(
+          eq(productVariants.businessId, businessId),
+          inArray(productVariants.id, uniqueIds),
+        ),
       );
-      continue;
+
+    for (const row of rows) {
+      const eligible = row.trackingType !== "serial" && row.policy !== "blocked";
+      const allowance = eligible
+        ? Math.max(
+            0,
+            Math.floor(Number(row.quantity ?? 0) - Number(row.reservedQuantity ?? 0) - Number(row.othersAllowance ?? 0)),
+          )
+        : 0;
+      if (!eligible && allowance === 0) {
+        // Blocked variants: no active row at all (fresh grant case) — skip
+        // insert; an existing active row (policy changed) is expired below.
+        await tx.execute(sql`UPDATE offline_allocations SET status = 'expired', updated_at = now()
+          WHERE business_id = ${businessId} AND terminal_id = ${terminalId} AND variant_id = ${row.variantId} AND status = 'active'`);
+        continue;
+      }
+      await tx.execute(sql`INSERT INTO offline_allocations
+           (business_id, location_id, terminal_id, variant_id, allocated_qty, status, expires_at)
+         VALUES (${businessId}, ${locationId}, ${terminalId}, ${row.variantId}, ${allowance}, 'active', ${expiresAt.toISOString()}::timestamptz)
+         ON CONFLICT (terminal_id, variant_id) WHERE status = 'active'
+         DO UPDATE SET allocated_qty = EXCLUDED.allocated_qty + offline_allocations.consumed_qty,
+                       location_id = EXCLUDED.location_id,
+                       expires_at = EXCLUDED.expires_at,
+                       updated_at = now()`);
     }
-    await pool.query(
-      `INSERT INTO offline_allocations
-         (business_id, location_id, terminal_id, variant_id, allocated_qty, status, expires_at)
-       VALUES ($1, $2, $3, $4, $5, 'active', $6)
-       ON CONFLICT (terminal_id, variant_id) WHERE status = 'active'
-       DO UPDATE SET allocated_qty = EXCLUDED.allocated_qty,
-                     location_id = EXCLUDED.location_id,
-                     expires_at = EXCLUDED.expires_at,
-                     updated_at = now()`,
-      [businessId, locationId, terminalId, row.variantId, allowance, expiresAt],
-    );
-  }
+  });
 
   recordAudit({
     businessId,

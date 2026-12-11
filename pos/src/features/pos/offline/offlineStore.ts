@@ -223,7 +223,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
           if (conflictId !== undefined) entry.conflictId = conflictId;
           entry.attempts += 1;
           entry.lastError = null;
-          entry.errorCode = undefined;
+          delete entry.errorCode;
           await putOutboxEntry(entry);
           await appendSyncLog({
             at: new Date().toISOString(),
@@ -259,10 +259,8 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
           const errorCode = (
             err as { response?: { data?: { code?: string } } }
           )?.response?.data?.code;
-          entry.errorCode =
-            typeof errorCode === "string" && errorCode.length > 0
-              ? errorCode
-              : undefined;
+          if (typeof errorCode === "string" && errorCode.length > 0) entry.errorCode = errorCode;
+          else delete entry.errorCode;
           entry.lastError =
             (err as { response?: { data?: { message?: string } } })?.response?.data
               ?.message ?? "The sale was rejected by the server.";
@@ -337,8 +335,8 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
         );
         const products = readProductsCache();
         const variantIds = products
-          .flatMap((p: { variants?: { id: number }[] }) => (p.variants ?? []).map((v) => v.id))
-          .filter(Boolean);
+          .flatMap((product) => product.variants.map((variant) => variant.id))
+          .filter((id): id is number => typeof id === "number" && id > 0);
         if (variantIds.length === 0) return;
         await prepareOffline(variantIds);
         // P3 Phase 2 (D10): cache batch snapshots for batch-tracked variants

@@ -53,7 +53,7 @@ export function SaveQuotationDialog({
         customerId,
         customerNameSnapshot: customerName,
         items: cart.map((item) => {
-          const unitPrice = Number(item.unitPrice ?? item.sellingPrice) || 0;
+          const unitPrice = Number(item.unitPrice ?? item.variants[0]?.sellingPrice) || 0;
           let discount = 0;
           if (item.discount && item.discount.value > 0) {
             discount =

@@ -430,6 +430,7 @@ describe("reorder planning dashboard integration", { skip: !runIntegration }, ()
     });
     assert.equal(transfer.status, 201);
     const transferId = (transfer.json as { data: { id: number } }).data.id;
+    assert.equal((await api("POST", `/api/stock-transfers/${transferId}/authorize`)).status, 200);
     const ship = await api("POST", `/api/stock-transfers/${transferId}/ship`);
     assert.equal(ship.status, 200);
 

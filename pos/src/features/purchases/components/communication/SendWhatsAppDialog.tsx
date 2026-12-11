@@ -13,7 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { Check, Copy, ExternalLink, MessageCircle } from "lucide-react";
-import { getWhatsAppDraftApi } from "../../purchaseComms.api.js";
+import { getWhatsAppDraftApi, type PreparedWhatsAppCommunication } from "../../purchaseComms.api.js";
 import {
   useConfirmWhatsAppSent,
   useMarkWhatsAppOpened,
@@ -149,7 +149,7 @@ export function SendWhatsAppDialog({
       document.execCommand("copy");
     }
     setCopied(true);
-    toast.success("Message copied.");
+    toast.add({ type: "success", title: "Message copied." });
   };
 
   return (

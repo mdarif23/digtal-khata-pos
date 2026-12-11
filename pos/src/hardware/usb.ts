@@ -100,7 +100,7 @@ async function transfer(data: Uint8Array): Promise<void> {
   if (!device || endpointNumber === null) {
     throw new Error("No USB printer connected.");
   }
-  await device.transferOut(endpointNumber, data);
+  await device.transferOut(endpointNumber, Uint8Array.from(data));
 }
 
 export async function printReceiptUsb(

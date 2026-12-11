@@ -5,6 +5,7 @@ export type ExpenseChannel = "woocommerce" | "custom_storefront";
 export interface ExpenseCategory {
   id: number;
   categoryName: string;
+  glAccountId?: number | null;
   description?: string | null;
   color?: string | null;
   icon?: string | null;

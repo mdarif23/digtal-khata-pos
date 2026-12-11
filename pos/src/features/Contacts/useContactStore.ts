@@ -40,7 +40,7 @@ export const useContactStore = create<ContactStoreType>((set) => ({
     return result;
   },
   updateSupplier: async (id, data) => {
-    const { data: updated } = await updateSupplierApi(id, data);
+    const { data: { data: updated } } = await updateSupplierApi(id, data);
     set((state) => ({
       suppliers: state.suppliers
         .map((supplier) =>

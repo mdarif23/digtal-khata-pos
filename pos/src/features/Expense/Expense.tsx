@@ -12,6 +12,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { toast } from "@/components/ui/toast";
 import { Card, CardContent } from "@/components/ui/card";
 import { ContactListLayout } from "@/features/Contacts/components/ContactListLayout";
 import { Input } from "@/components/ui/input";
@@ -168,7 +169,7 @@ export function Expense() {
       const rows = await exportMutation.mutateAsync(queryFilters);
       exportExpenseRows(rows);
     } catch (exportError: unknown) {
-      setActionError(getErrorMessage(exportError));
+      toast.add({ type: "error", title: "Unable to export expenses", description: getErrorMessage(exportError) });
     } finally {
       setExporting(false);
     }

@@ -248,6 +248,25 @@ export async function comparePurchaseSuppliers(scope: PlanningScope, input: Comp
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
+export async function comparePurchaseAtTransferQuantity(tx: Tx, scope: PlanningScope, variantId: number,
+  options: Pick<PlanningOptions, "window" | "horizon" | "safetyUnits">, baseQuantity: number, deadline: string) {
+  const { results } = await compareInTx(tx, scope, [variantId], {
+    ...options, budget: null, deliveryDeadline: deadline, requireAvailable: false, priority: "balanced",
+  });
+  return (results[0]?.alternatives ?? []).flatMap((offer) => {
+    const entered = Math.round(baseQuantity / offer.unit.factor * 1000) / 1000;
+    if (offer.exclusions.length || !offer.estimatedArrival || entered < (offer.minimumQuantity ?? 0) ||
+      Math.abs(entered * offer.unit.factor - baseQuantity) > 1e-8 || !quantityFitsUnit(entered, offer.unit)) return [];
+    const { unitPrice, priceSource } = priceForQuantity(offer.pricing, entered);
+    if (unitPrice === null) return [];
+    const subtotal = roundMoney(unitPrice * entered);
+    if (subtotal < (offer.minimumOrderValue ?? 0)) return [];
+    const freight = estimatedFreight(subtotal, offer.standardDeliveryFee, offer.freeDeliveryMinimum);
+    return [{ supplierId: offer.supplierId, supplierName: offer.supplierName, estimatedArrival: offer.estimatedArrival,
+      quantity: baseQuantity, estimatedTotal: freight === null ? null : roundMoney(subtotal + freight), priceSource }];
+  }).sort((a, b) => (a.estimatedTotal ?? Infinity) - (b.estimatedTotal ?? Infinity) || a.supplierId - b.supplierId);
+}
+
 async function reviewInTx(tx: Tx, scope: PlanningScope, input: DraftInput) {
   const { results: variants } = await compareInTx(tx, scope, input.lines.map(({ variantId }) => variantId), input,
     new Map(input.lines.map(({ variantId, supplierId }) => [variantId, supplierId])));

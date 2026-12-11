@@ -20,6 +20,9 @@ export function sendSafeError(
   err: unknown,
   fallbackMessage: string,
 ): Response {
+  if (matchesConstraint(err, "inventory_stock_transfer_hold")) {
+    return res.status(409).json({ success: false, message: "Some of this stock is reserved for an approved transfer.", code: "TRANSFER_STOCK_HELD" });
+  }
   if (matchesConstraint(err, "inventory_stock_pickup_hold")) {
     return res.status(409).json({ success: false, message: "Some of this stock is reserved for a pickup order.", code: "PICKUP_STOCK_HELD" });
   }

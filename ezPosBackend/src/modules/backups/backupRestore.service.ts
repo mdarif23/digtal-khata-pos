@@ -895,6 +895,14 @@ async function insertRemapped(
           clone[k] = businessId;
           continue;
         }
+        if (spec.name === "stock_transfers" && (k === "reversalOfTransferId" || k === "pendingPick")) {
+          clone[k] = null;
+          continue;
+        }
+        if (spec.name === "stock_transfer_lanes" && (k === "autoDraft" || k === "autoReserve")) {
+          clone[k] = false;
+          continue;
+        }
         const parentTable = fkProps[k];
         if (parentTable) {
           if (Number.isFinite(Number(v)) && v !== null && v !== undefined) {
@@ -918,6 +926,7 @@ async function insertRemapped(
     // Polymorphic references (no FK — remapped by convention).
     for (const row of chunk) {
       remapPolyRefs(spec.name, row, idMaps);
+      remapTransferEvidence(spec.name, row, idMaps);
     }
 
     if (spec.name === "gift_cards") {
@@ -962,6 +971,16 @@ async function insertRemapped(
       const newId = Number((inserted[j] as { id?: number })?.id ?? 0);
       map.set(Number((rows[i + j] as AnyRow).id), newId);
     }
+  }
+  if (spec.name === "stock_transfers") for (const row of rows) {
+    if (row.reversalOfTransferId == null) continue;
+    const from = map.get(Number(row.id));
+    const original = map.get(Number(row.reversalOfTransferId));
+    if (!from || !original) {
+      warnings.push("A linked transfer reversal was restored without its original transfer reference.");
+      continue;
+    }
+    await dbh.execute(sql`UPDATE stock_transfers SET reversal_of_transfer_id = ${original} WHERE business_id = ${businessId} AND id = ${from}`);
   }
 }
 
@@ -1016,6 +1035,39 @@ function remapPolyRefs(
     const mapped = idMaps.get(target)?.get(oldId);
     if (mapped !== undefined) row[poly.idCol] = mapped;
   }
+}
+
+function remapTransferEvidence(table: string, row: AnyRow, idMaps: Map<string, Map<number, number>>): void {
+  if (table === "stock_transfer_shipments" && row.pickManifest && typeof row.pickManifest === "object") {
+    const pick = row.pickManifest as AnyRow;
+    if (Array.isArray(pick.items)) row.pickManifest = { ...pick, items: pick.items.map((line: AnyRow) => ({ ...line,
+      itemId: idMaps.get("stock_transfer_items")?.get(Number(line.itemId)) ?? line.itemId,
+      ...(line.batchId != null && { batchId: idMaps.get("inventory_batches")?.get(Number(line.batchId)) ?? null }),
+      ...(Array.isArray(line.batches) && { batches: line.batches.map((batch: AnyRow) => ({ ...batch,
+        id: idMaps.get("inventory_batches")?.get(Number(batch.id)) ?? null,
+      })) }),
+    })) };
+    return;
+  }
+  if (table === "transfer_discrepancies") {
+    row.itemId = idMaps.get("stock_transfer_items")?.get(Number(row.itemId)) ?? row.itemId;
+    return;
+  }
+  const field = table === "stock_transfer_items" ? "shippedLots"
+    : table === "stock_transfer_receipts" ? "lines"
+      : table === "stock_transfer_shipment_items" || table === "stock_transfer_exceptions" ? "lots" : null;
+  if (!field || !Array.isArray(row[field])) return;
+  const source = row[field] as AnyRow[];
+  if (field === "lines") {
+    row[field] = source.map((line) => ({ ...line,
+      itemId: idMaps.get("stock_transfer_items")?.get(Number(line.itemId)) ?? line.itemId,
+      ...(line.shipmentId != null && { shipmentId: idMaps.get("stock_transfer_shipments")?.get(Number(line.shipmentId)) ?? null }),
+    }));
+    return;
+  }
+  row[field] = source.map((lot) => ({ ...lot,
+    sourceBatchId: lot.sourceBatchId == null ? null : idMaps.get("inventory_batches")?.get(Number(lot.sourceBatchId)) ?? null,
+  }));
 }
 
 async function applyNewBusinessSpecials(

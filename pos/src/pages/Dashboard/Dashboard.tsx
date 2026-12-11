@@ -160,7 +160,7 @@ export default function DashboardComponent() {
     const requestId = ++channelMixRequestId.current;
     const filters: Partial<ReportFilters> = {
       period: range as ReportFilters["period"],
-      ...(locationId !== null ? { locationId } : {}),
+      ...(locationId != null && { locationId }),
     };
     void (async () => {
       try {

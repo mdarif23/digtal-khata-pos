@@ -69,12 +69,12 @@ let historyMock: {
 const retryMock = { mutate: vi.fn(), isPending: false };
 const confirmMock = { mutate: vi.fn(), isPending: false };
 
-function comm(overrides: Partial<{ id: number; channel: string; status: string; messageSnapshot: string | null; subject: string | null }> = {}) {
+function comm(overrides: Partial<{ id: number; channel: string; status: string; messageSnapshot: string | null; subject: string | null; recipient: string | null }> = {}) {
   return {
     id: overrides.id ?? 5,
     channel: overrides.channel ?? "email",
     status: overrides.status ?? "sent",
-    recipient: "acme@example.test",
+    recipient: overrides.recipient === undefined ? "acme@example.test" : overrides.recipient,
     subject: overrides.subject ?? null,
     messageSnapshot: overrides.messageSnapshot ?? null,
     errorMessage: null,

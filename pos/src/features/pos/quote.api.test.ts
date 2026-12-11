@@ -1,7 +1,8 @@
 import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 import { quoteSaleApi } from "./quote.api.js";
-import { quoteTotals, server } from "../../test/msw/server.js";
+import { server } from "../../test/msw/server.js";
+import { quoteTotals } from "../../test/msw/handlers.js";
 
 // The quote endpoint is the seam between the client's display math and the
 // backend's authoritative totals — the cashier must see exactly what the

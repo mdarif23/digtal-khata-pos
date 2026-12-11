@@ -138,6 +138,9 @@ export interface FinancialOverview {
     position: string;
   };
   inventoryBatchValuation: string;
+  inventoryInTransitValuation?: string;
+  inventoryExceptionValuation?: string;
+  inventoryTotalOperationalValuation?: string;
 }
 
 export interface CashFlowTotals {
@@ -285,6 +288,7 @@ export interface CapitalTransaction {
   txnDate: string;
   method: string | null;
   reference: string | null;
+  sourceOfFunds?: string | null;
   description: string | null;
   createdAt: string;
 }

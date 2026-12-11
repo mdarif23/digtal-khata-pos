@@ -69,7 +69,7 @@ export const useRealtimeStore = create<RealtimeState>()((set, get) => ({
 }));
 
 async function connect(
-  set: (partial: Partial<RealtimeState>) => void,
+  set: typeof useRealtimeStore.setState,
 ): Promise<void> {
   try {
     const res = await axios.post<{ data: { ticket: string } }>(

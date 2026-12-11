@@ -67,9 +67,9 @@ describe("addToCart", () => {
 
     const { cart } = useCartStore.getState();
     expect(cart).toHaveLength(1);
-    expect(cart[0].quantity).toBe(1);
-    expect(cart[0].variants).toHaveLength(1);
-    expect(cart[0].variants[0].id).toBe(11);
+    expect(cart[0]!.quantity).toBe(1);
+    expect(cart[0]!.variants).toHaveLength(1);
+    expect(cart[0]!.variants[0]!.id).toBe(11);
   });
 
   it("ignores products without variants", () => {
@@ -84,7 +84,7 @@ describe("addToCart", () => {
 
     const { cart } = useCartStore.getState();
     expect(cart).toHaveLength(1);
-    expect(cart[0].quantity).toBe(2);
+    expect(cart[0]!.quantity).toBe(2);
   });
 
   it("keeps separate lines for different variants of the same product", () => {
@@ -93,7 +93,7 @@ describe("addToCart", () => {
 
     const { cart } = useCartStore.getState();
     expect(cart).toHaveLength(2);
-    expect(cart.map((l) => l.variants[0].id).sort()).toEqual([11, 12]);
+    expect(cart.map((l) => l.variants[0]!.id).sort()).toEqual([11, 12]);
   });
 
   it("writes through to the debounced persistence on every change", () => {
@@ -110,16 +110,16 @@ describe("quantity actions", () => {
 
     const { cart } = useCartStore.getState();
     expect(cart).toHaveLength(1);
-    expect(cart[0].variants[0].id).toBe(21);
+    expect(cart[0]!.variants[0]!.id).toBe(21);
   });
 
   it("increments and decrements quantities, dropping lines that hit zero", () => {
     useCartStore.getState().addToCart(product(1, [variant(11)]));
     useCartStore.getState().addCartQuantity(11);
-    expect(useCartStore.getState().cart[0].quantity).toBe(2);
+    expect(useCartStore.getState().cart[0]!.quantity).toBe(2);
 
     useCartStore.getState().removeCartQuantity(11);
-    expect(useCartStore.getState().cart[0].quantity).toBe(1);
+    expect(useCartStore.getState().cart[0]!.quantity).toBe(1);
 
     useCartStore.getState().removeCartQuantity(11);
     expect(useCartStore.getState().cart).toHaveLength(0);
@@ -128,7 +128,7 @@ describe("quantity actions", () => {
   it("sets an exact quantity with addCustomCartQuantity", () => {
     useCartStore.getState().addToCart(product(1, [variant(11)]));
     useCartStore.getState().addCustomCartQuantity(11, 7);
-    expect(useCartStore.getState().cart[0].quantity).toBe(7);
+    expect(useCartStore.getState().cart[0]!.quantity).toBe(7);
   });
 });
 
@@ -139,8 +139,8 @@ describe("addDiscount and addSerialItem", () => {
     useCartStore.getState().addDiscount(11, 10, "percentage");
 
     const { cart } = useCartStore.getState();
-    expect(cart[0].discount).toEqual({ value: 10, type: "percentage" });
-    expect(cart[1].discount).toBeUndefined();
+    expect(cart[0]!.discount).toEqual({ value: 10, type: "percentage" });
+    expect(cart[1]!.discount).toBeUndefined();
   });
 
   it("syncs quantity to the serial count and replaces serials on re-scan", () => {
@@ -240,8 +240,8 @@ describe("resumeHeldItems", () => {
     ]);
 
     expect(lines).toHaveLength(1);
-    expect(lines[0].quantity).toBe(3);
-    expect(lines[0].variants[0].id).toBe(11);
+    expect(lines[0]!.quantity).toBe(3);
+    expect(lines[0]!.variants[0]!.id).toBe(11);
     expect(missing).toEqual(["Ghost Product"]);
   });
 
@@ -277,7 +277,7 @@ describe("restorePersistedCart", () => {
 
     const { cart, checkoutIdempotencyKey } = useCartStore.getState();
     expect(cart).toHaveLength(1);
-    expect(cart[0].quantity).toBe(2);
+    expect(cart[0]!.quantity).toBe(2);
     expect(checkoutIdempotencyKey).toBe("key-9");
   });
 
@@ -290,7 +290,7 @@ describe("restorePersistedCart", () => {
     await restorePersistedCart();
 
     expect(loadPersistedCart).not.toHaveBeenCalled();
-    expect(useCartStore.getState().cart[0].variants[0].id).toBe(21);
+    expect(useCartStore.getState().cart[0]!.variants[0]!.id).toBe(21);
   });
 
   it("leaves an empty cart alone when nothing is persisted", async () => {

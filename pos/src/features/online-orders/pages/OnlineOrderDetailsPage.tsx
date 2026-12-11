@@ -62,6 +62,7 @@ import { OrderStateBadge, OrderStatusBadge } from "../components/OrderStatusBadg
 import { OrderTimeline } from "../components/OrderTimeline";
 import { PackagingSection } from "../components/PackagingSection";
 import { ShippingSection } from "../components/ShippingSection";
+import { FulfillmentLocationPanel } from "../components/FulfillmentLocationPanel";
 import { SteadfastReturnDialog } from "../components/SteadfastReturnDialog";
 import { CHANNEL_LABELS, type SalesChannel } from "../types/onlineOrders.types";
 
@@ -587,6 +588,8 @@ export function OnlineOrderDetailsPage() {
             </Table>
           </section>
 
+          {isPending && !counterDelivery && !isPickup && order.paymentStatus === "unpaid" && hasPermission("orders.process") &&
+            <FulfillmentLocationPanel orderId={orderId} />}
           {!isPickup && <PackagingSection
             orderId={orderId}
             fulfillmentStatus={fulfillment}

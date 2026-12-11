@@ -119,11 +119,11 @@ export function MessageDialog({
       document.execCommand("copy");
     }
     setCopied(true);
-    toast.success("Message copied. Paste it into SMS, Messenger, or WhatsApp.");
+    toast.add({ type: "success", title: "Message copied. Paste it into SMS, Messenger, or WhatsApp." });
   }
 
   function handleWhatsApp() {
-    if (!phone) return;
+    if (!phone || !target) return;
     if (template) {
       const key = `${audience}-${target.invoiceNumber}-${template.key}`;
       reminderLog.set(key, Date.now());

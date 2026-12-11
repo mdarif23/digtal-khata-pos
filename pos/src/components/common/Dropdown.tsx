@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { RiArrowDropDownFill } from "react-icons/ri";
-function DropdownModal({ options, label }) {
-  const [selected, setSelected] = useState(options[0].name || "");
+function DropdownModal({ options, label }: { options: { id: number | string; name: string }[]; label: React.ReactNode }) {
+  const [selected, setSelected] = useState(options[0]?.name ?? "");
   const [isOpen, setIsOpen] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);

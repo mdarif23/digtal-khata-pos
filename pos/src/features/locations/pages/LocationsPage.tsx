@@ -43,6 +43,10 @@ const LOCATION_TYPES = [
   { value: "warehouse", label: "Warehouse" },
   { value: "outlet", label: "Outlet" },
   { value: "head_office", label: "Head Office" },
+  { value: "central_warehouse", label: "Central warehouse" },
+  { value: "regional_warehouse", label: "Regional warehouse" },
+  { value: "fulfillment_center", label: "Fulfillment center" },
+  { value: "temporary_storage", label: "Temporary storage" },
 ];
 
 interface LocationForm {

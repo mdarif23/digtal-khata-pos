@@ -6,6 +6,7 @@ import { inventoryReservations } from "../../db/schema/inventoryReservations.js"
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
 import { ConflictError } from "../../utils/handleError.js";
 import { cardHeldStockQuantity, totalReservedStockQuantity } from "../sales/posCardStockHolds.js";
+import { transferHeldStockQuantity } from "../inventory/stockAvailability.js";
 
 /**
  * Stock reservation engine (Phase 9.1).
@@ -77,7 +78,7 @@ export async function createReservationsInTx(
     .orderBy(asc(inventoryStock.id))
     .for("update");
   const stockByVariant = new Map(stockRows.map((row) => [row.variantId, row]));
-  const cardHolds = await tx.select({ id: inventoryStock.id, quantity: cardHeldStockQuantity })
+  const cardHolds = await tx.select({ id: inventoryStock.id, quantity: sql<number>`${cardHeldStockQuantity} + ${transferHeldStockQuantity}` })
     .from(inventoryStock).where(inArray(inventoryStock.id, stockRows.map((row) => row.id)));
   const cardHoldsByStock = new Map(cardHolds.map((row) => [row.id, row.quantity]));
 

@@ -235,10 +235,8 @@ export async function listGroupPricingApi(groupId: number): Promise<GroupPricing
 
 export async function createGroupPricingApi(
   groupId: number,
-  payload: Partial<PromotionInput> & {
-    discountType: "percentage" | "fixed";
-    discountValue: number;
-  },
+  payload: Pick<GroupPricingRow, "discountType" | "discountValue"> &
+    Partial<Omit<GroupPricingRow, "id" | "groupId" | "scopeLabel" | "discountType" | "discountValue">>,
 ): Promise<GroupPricingRow> {
   const res = await api.post<Envelope<GroupPricingRow>>(
     `/customer-groups/${groupId}/pricing`,

@@ -379,7 +379,7 @@ export function RegisterPage() {
                 value={movementType}
                 onValueChange={(value) =>
                   setMovementType(
-                    (MOVEMENT_TYPES as string[]).includes(value)
+                    value !== null && (MOVEMENT_TYPES as readonly string[]).includes(value)
                       ? (value as ManualMovementType)
                       : "cash_in",
                   )

@@ -15,6 +15,7 @@ export interface HealthFacts {
   onHand: number | null;
   onlineReserved: number;
   cardReserved: number;
+  transferReserved?: number;
   expired: number;
   layerQuantity: number;
   pricedQuantity: number;
@@ -57,7 +58,7 @@ export function calculateHealth(facts: HealthFacts, rules: HealthSettings, age: 
   const observationDays = observedAge === null ? null : Math.min(rules.lookbackDays, observedAge + 1);
   const velocity = facts.uncertainSales ? null : dailyVelocity(facts.netSalesQuantity, observationDays);
   const onHand = Math.max(0, facts.onHand ?? 0);
-  const { reserved, sellable, available } = stockAvailability(onHand, facts.expired, facts.onlineReserved, facts.cardReserved);
+  const { reserved, sellable, available } = stockAvailability(onHand, facts.expired, facts.onlineReserved, facts.cardReserved, facts.transferReserved);
   const mismatched = facts.onHand === null || facts.onHand < 0 ||
     Math.abs(onHand - facts.layerQuantity) > quantityTolerance || reserved > sellable + quantityTolerance;
   const unpricedQuantity = Math.max(0, onHand - facts.pricedQuantity);
@@ -71,7 +72,7 @@ export function calculateHealth(facts: HealthFacts, rules: HealthSettings, age: 
     : 0n;
   return {
     onHand: facts.onHand, reserved, available, sellable, expired: facts.expired,
-    onlineReserved: facts.onlineReserved, cardReserved: facts.cardReserved,
+    onlineReserved: facts.onlineReserved, cardReserved: facts.cardReserved, transferReserved: facts.transferReserved ?? 0,
     unpricedQuantity, mismatched, knownCost, availableCost,
     observationDays, velocity, coverageDays: velocity !== null && velocity > 0 ? available / velocity : null,
     daysSinceLastSale, observedAge, firstStockAge, firstSaleAge, firstExposureWasAcquisition,

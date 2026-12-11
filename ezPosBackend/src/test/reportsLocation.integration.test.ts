@@ -234,6 +234,7 @@ describe("reports location integration", { skip: !runIntegration }, () => {
       items: [{ variantId, quantity: 200 }],
     });
     const transferId = payload<{ data: { id: number } }>(transfer).data.id;
+    assert.equal((await api(owner, "POST", `/api/stock-transfers/${transferId}/authorize`)).status, 200);
     await api(owner, "POST", `/api/stock-transfers/${transferId}/ship`);
     const received = await api(
       owner,

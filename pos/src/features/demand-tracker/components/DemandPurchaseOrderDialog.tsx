@@ -74,7 +74,7 @@ export function DemandPurchaseOrderDialog({
   useEffect(() => {
     if (open && detail) {
       setVariantId(detail.demand.variantId ?? variants[0]?.id ?? null);
-      const lastPrice = hints[0]?.lastPurchasePrice;
+      const lastPrice = hints[0]?.lastPurchasePrice ?? 0;
       setPurchasePrice(lastPrice > 0 ? String(lastPrice) : "0");
       const suggested =
         suggestion && suggestion.suggestedQuantity > 0
@@ -109,7 +109,7 @@ export function DemandPurchaseOrderDialog({
           supplierId: supplierId === "none" ? null : Number(supplierId),
           quantity: qty,
           purchasePrice: price,
-          notes: notes.trim() || undefined,
+          ...(notes.trim() && { notes: notes.trim() }),
         },
       });
       toast.add({
@@ -188,7 +188,7 @@ export function DemandPurchaseOrderDialog({
               </div>
               <div className="space-y-1.5">
                 <Label>Supplier</Label>
-                <Select value={supplierId} onValueChange={setSupplierId}>
+                <Select value={supplierId} onValueChange={(value) => setSupplierId(value ?? "none")}>
                   <SelectTrigger className="w-full">
                     <SelectValue />
                   </SelectTrigger>
@@ -222,7 +222,7 @@ export function DemandPurchaseOrderDialog({
                   value={purchasePrice}
                   onChange={(event) => setPurchasePrice(event.target.value)}
                 />
-                {hints[0]?.lastPurchasePrice > 0 ? (
+                {(hints[0]?.lastPurchasePrice ?? 0) > 0 ? (
                   <p className="text-xs text-muted-foreground">
                     {hints[0]!.supplierName} charged{" "}
                     {formatCurrency(hints[0]!.lastPurchasePrice)} last time

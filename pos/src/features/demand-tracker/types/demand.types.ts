@@ -186,6 +186,7 @@ export interface DemandRequestRow {
   locationId: number;
   locationName: string | null;
   recordedByName: string | null;
+  notificationSentAt: string | null;
   createdAt: string | null;
 }
 
