@@ -154,7 +154,9 @@ import { QuotationsPage } from "@/features/quotations/QuotationsPage";
 import { CommsSettingsPage } from "@/features/comms/CommsSettingsPage";
 import { ReceiptSharePage } from "@/features/receipt-share/ReceiptSharePage";
 import { CfdDisplayPage } from "@/features/pos/cfd/CfdDisplayPage";
+import { PersonalCommissionPage } from "@/features/commission/PersonalCommissionPage";
 import { CommissionPage } from "@/features/commission/CommissionPage";
+import { CommissionEmployeePage } from "@/features/commission/CommissionEmployeePage";
 import { TargetsPage } from "@/features/commission/TargetsPage";
 const ProductionPage = lazy(() =>
   import("@/features/products/pages/ProductionPage").then((m2) => ({ default: m2.ProductionPage })),
@@ -791,6 +793,18 @@ const routes = [
         element: (
           <RequirePermission permission="products.view">
             <ProductionPage />
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "/my-commission",
+        element: <PersonalCommissionPage />,
+      },
+      {
+        path: "/commissions/employees/:userId",
+        element: (
+          <RequirePermission permission="commission.view">
+            <CommissionEmployeePage />
           </RequirePermission>
         ),
       },

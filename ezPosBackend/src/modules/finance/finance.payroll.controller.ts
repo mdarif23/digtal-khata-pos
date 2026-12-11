@@ -1,6 +1,8 @@
 import type { Request, Response } from "express";
 import type { ZodType } from "zod";
 import { getBusinessId } from "../../middleware/business.js";
+import { callerHasPermission } from "../../middleware/permissions.js";
+import { ForbiddenError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import * as payroll from "./finance.payroll.service.js";
 import * as periods from "./finance.payroll.periods.service.js";
@@ -209,6 +211,10 @@ export async function updateRecord(req: Request, res: Response) {
       req,
       "Invalid payroll record payload.",
     );
+    if (!input) return;
+    if (input.commissionEntryIds !== undefined && !callerHasPermission(req, "commission.manage")) {
+      throw new ForbiddenError("Commission management permission is required to link payroll obligations.");
+    }
     const record = await periods.updatePayrollRecord(
       businessId,
       parseId(req),

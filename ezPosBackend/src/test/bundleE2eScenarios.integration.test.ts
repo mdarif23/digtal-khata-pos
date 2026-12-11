@@ -307,12 +307,15 @@ describe("bundle E2E scenarios + hardening (phase 5)", { skip: !runIntegration }
 
   it("F1: partial refund of a composite sale restores component stock proportionally", async () => {
     await deactivateAllPromotions();
+    const rule = await api(owner, "POST", "/api/commission/rules", { name: "Composite profit", calcMethod: "percentage_of_profit", rate: 10 });
+    assert.equal(rule.status, 201, JSON.stringify(rule.body));
     const beforeA = await stockOf(variantA);
     const beforeB = await stockOf(variantB);
 
     const sale = await api(owner, "POST", "/api/sales", {
       saleDate: new Date().toISOString(),
       customerId: null,
+      salespersonUserId: owner.userId,
       payments: [{ method: "cash", amount: 400, tendered: 400 }],
       discount: null,
       vatPercent: 0,
@@ -321,9 +324,10 @@ describe("bundle E2E scenarios + hardening (phase 5)", { skip: !runIntegration }
     assert.equal(sale.status, 201, JSON.stringify(sale.body));
     const saleData = payload<{ data: { sale: { id: number } } }>(sale).data.sale;
     const itemRows = await dbQuery(
-      `SELECT id FROM sale_items WHERE sale_id = $1`,
+      `SELECT id,commission_cost::float AS cost FROM sale_items WHERE sale_id = $1`,
       [saleData.id],
     );
+    assert.deepEqual(itemRows.map((row) => row.cost), [160]);
 
     const refund = await api(
       owner,
@@ -348,6 +352,9 @@ describe("bundle E2E scenarios + hardening (phase 5)", { skip: !runIntegration }
     assert.equal(await stockOf(variantA), beforeA - 1);
     assert.equal(await stockOf(variantB), beforeB - 2);
     assert.equal(await stockOf(parentVariant), 0);
+    const awards = await dbQuery(`SELECT amount::float AS amount FROM commission_entries WHERE business_id=$1 AND sale_id=$2 ORDER BY id`,
+      [owner.businessId, saleData.id]);
+    assert.deepEqual(awards, [{ amount: 24 }, { amount: -12 }]);
 
     await api(owner, "POST", `/api/sales/${saleData.id}/cancel`, {
       reason: "F1 refund test cleanup",

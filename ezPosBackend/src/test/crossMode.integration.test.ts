@@ -211,6 +211,9 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
 
   // -- cloud seed ---------------------------------------------------------
   let cloudToken = "";
+  let ownerUserId = 0;
+  let overrideVariantId = 0;
+  let salesUserId = 0;
   let businessId = 0;
   let locationId = 0;
   let unitId = 0;
@@ -262,7 +265,9 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password: "strong-password-123" }),
     });
-    cloudToken = ((await login.json()) as { accessToken: string }).accessToken;
+    const session = await login.json() as { accessToken: string; user: { id: number } };
+    cloudToken = session.accessToken;
+    ownerUserId = session.user.id;
 
     // A freshly spawned server seeds its RBAC catalog asynchronously —
     // retry business creation until the seed lands (max ~15 s).
@@ -278,6 +283,15 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     assert.equal(loc.status, 201);
     const locs = await cloudApi("GET", "/api/locations");
     locationId = locs.json.data.find((l: any) => l.name === "Main Store").id;
+    const roles = await cloudApi("GET", "/api/roles");
+    const cashier = (roles.json.data as { id: number; slug: string }[]).find((role) => role.slug === "cashier")!;
+    const salesmanEmail = `stage5-sales-${Date.now()}@example.test`;
+    const createdSalesperson = await cloudApi("POST", "/api/users", { fullName: "Stage5 Salesperson", email: salesmanEmail,
+      password: "strong-password-123", roleIds: [cashier.id], locationIds: [locationId] });
+    assert.equal(createdSalesperson.status, 201, JSON.stringify(createdSalesperson.json));
+    salesUserId = (await dbQuery(CLOUD_DB, "SELECT id FROM users WHERE email=$1", [salesmanEmail])).rows[0].id;
+    const rule = await cloudApi("POST", "/api/commission/rules", { name: "LAN replay verification", calcMethod: "percentage_of_sales", rate: 10 });
+    assert.equal(rule.status, 201, JSON.stringify(rule.json));
     const unit = await cloudApi("POST", "/api/product/unit", { unitName: "Piece", abbreviation: "Pcs" });
     unitId = unit.json.data.value;
     const prod = await cloudApi("POST", "/api/product", {
@@ -294,6 +308,18 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     const found = (list.json as { id: number; name: string }[]).find((p) => p.name === "Stage5 Product")!;
     const detail = await cloudApi("GET", `/api/product/${found.id}`);
     variantId = (detail.json as { variants: { id: number }[] }).variants[0]!.id;
+    const overrideProduct = await cloudApi("POST", "/api/product", {
+      name: "Stage5 Override Product",
+      categoryId: null, brandId: null, unitId, description: "", productType: "physical",
+      hasVariants: false, trackingType: "none", supplierId: null, status: "active",
+      imageUrl: null, imageFile: null, source: "opening",
+      variants: [{ sku: "", barcode: null, sellingPrice: 100, alertQuantity: 0, isDefault: true,
+        status: "active", imageUrl: null, imageFile: null, batchNumber: "", purchasePrice: 40,
+        quantity: 5, expiryDate: null }],
+    });
+    assert.equal(overrideProduct.status, 201, JSON.stringify(overrideProduct.json));
+    overrideVariantId = (await dbQuery(CLOUD_DB, `SELECT v.id FROM product_variants v JOIN products p ON p.id=v.product_id
+      WHERE p.business_id=$1 AND p.name='Stage5 Override Product'`, [businessId])).rows[0].id;
     const registerRes2 = await cloudApi("POST", "/api/registers", { name: "Stage5 Drawer" });
     assert.equal(registerRes2.status, 201);
     registerId = registerRes2.json.data.id;
@@ -408,11 +434,13 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     const sale = await lan("POST", "/api/sales", {
       saleDate: new Date().toISOString(),
       customerId: null,
-      payments: [{ method: "cash", amount: 300, tendered: 300 }],
+      payments: [{ method: "cash", amount: 400, tendered: 400 }],
       discount: null,
       vatPercent: 0,
       idempotencyKey: key,
-      items: [{ variantId, quantity: 3, unitPrice: 100, discount: null }],
+      commissionSplit: [{ userId: salesUserId, shareBps: 6000 }, { userId: ownerUserId, shareBps: 4000 }],
+      items: [{ variantId, quantity: 3, unitPrice: 100, discount: null },
+        { variantId: overrideVariantId, quantity: 1, unitPrice: 100, discount: null, salespersonUserId: ownerUserId }],
     }, lanToken);
     assert.equal(sale.status, 201, JSON.stringify(sale.json));
 
@@ -436,6 +464,16 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
       [businessId, key],
     );
     assert.equal(replicas.rows[0].n, 1, "no duplicate on repeated sweeps");
+    const cloudSale = (await dbQuery(CLOUD_DB, `SELECT id,cashier_user_id,commission_attribution FROM sales WHERE business_id=$1 AND idempotency_key=$2`,
+      [businessId,key])).rows[0];
+    assert.equal(cloudSale.cashier_user_id, ownerUserId);
+    assert.deepEqual(cloudSale.commission_attribution.map(({ userId,shareBps }: { userId: number; shareBps: number }) => ({ userId,shareBps })),
+      [{ userId:salesUserId, shareBps:6000 }, { userId:ownerUserId, shareBps:4000 }]);
+    assert.deepEqual((await dbQuery(CLOUD_DB, `SELECT commission_user_id FROM sale_items WHERE business_id=$1 AND sale_id=$2 ORDER BY id`,
+      [businessId,cloudSale.id])).rows, [{ commission_user_id:null }, { commission_user_id:ownerUserId }]);
+    assert.deepEqual((await dbQuery(CLOUD_DB, `SELECT salesperson_user_id,amount::float AS amount FROM commission_entries
+      WHERE business_id=$1 AND sale_id=$2 ORDER BY salesperson_user_id`, [businessId,cloudSale.id])).rows,
+    [{ salesperson_user_id:ownerUserId,amount:22 }, { salesperson_user_id:salesUserId,amount:18 }]);
   });
 
   it("internet recovery: a burst of LAN sales made while the cloud is down all arrive, once each", async () => {

@@ -1,4 +1,6 @@
+import { sql } from "drizzle-orm";
 import {
+  check,
   doublePrecision,
   foreignKey,
   index,
@@ -14,6 +16,7 @@ import { sales } from "./sales.js";
 import { productVariants } from "./productVariants.js";
 import { productUnitConversions } from "./productUnitConversions.js";
 import { businesses } from "./businesses.js";
+import { businessMemberships } from "./businessMemberships.js";
 import type { SalePriceAdjustment } from "./pricing.js";
 
 export const saleItems = pgTable(
@@ -41,6 +44,10 @@ export const saleItems = pgTable(
       scale: 6,
       mode: "number",
     }).notNull(),
+    commissionRevenue: numeric("commission_revenue", { precision: 14, scale: 2 }),
+    commissionCost: numeric("commission_cost", { precision: 14, scale: 2 }),
+    commissionMembershipId: integer("commission_membership_id"),
+    commissionUserId: integer("commission_user_id"),
     lineTotal: numeric("line_total", {
       precision: 12,
       scale: 2,
@@ -108,6 +115,13 @@ export const saleItems = pgTable(
       .notNull(),
   },
   (table) => [
+    foreignKey({
+      columns: [table.commissionMembershipId, table.businessId, table.commissionUserId],
+      foreignColumns: [businessMemberships.id, businessMemberships.businessId, businessMemberships.userId],
+      name: "sale_items_commission_membership_fk",
+    }),
+    check("sale_items_commission_identity_ck",
+      sql`(${table.commissionMembershipId} IS NULL) = (${table.commissionUserId} IS NULL)`),
     index("sale_items_business_id_idx").on(table.businessId),
     index("crm_sale_items_sale_idx").on(table.businessId, table.saleId),
     // Demand analytics/conversion reads sale_items by variant (phase 6, migration 0100).

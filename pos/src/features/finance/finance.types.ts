@@ -391,6 +391,7 @@ export interface PayrollRecord {
   overtimeAmount: string;
   bonusAmount: string;
   commissionAmount: string;
+  commissionEntryIds?: number[];
   otherDeductions: string;
   advanceDeduction: string;
   grossAmount: string;

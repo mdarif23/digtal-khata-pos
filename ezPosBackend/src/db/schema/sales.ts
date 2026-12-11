@@ -5,6 +5,7 @@ import {
   foreignKey,
   index,
   integer,
+  jsonb,
   numeric,
   pgEnum,
   pgSequence,
@@ -107,6 +108,12 @@ export const sales = pgTable(
     salespersonUserId: integer("salesperson_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
+    commissionCalculatedAt: timestamp("commission_calculated_at", { withTimezone: true }),
+    commissionAttribution: jsonb("commission_attribution").$type<{
+      membershipId: number;
+      userId: number;
+      shareBps: number;
+    }[]>(),
     salespersonAssignedAt: timestamp("salesperson_assigned_at", {
       withTimezone: true,
     }),

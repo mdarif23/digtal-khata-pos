@@ -52,6 +52,8 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   // Commission & targets (routes enforce these keys)
   { key: "commission.view", module: "commission", description: "View commission entries and performance" },
   { key: "commission.manage", module: "commission", description: "Approve, pay and reassign commissions" },
+  { key: "commission.period.review", module: "commission", description: "Review business-wide commission closing evidence" },
+  { key: "commission.plan.publish", module: "commission", description: "Review and publish business-wide commission plans" },
   { key: "targets.manage", module: "commission", description: "Create and manage sales targets" },
 
   // Products

@@ -1,4 +1,4 @@
-import { integer, pgTable, serial, timestamp, unique } from "drizzle-orm/pg-core";
+import { boolean, integer, pgTable, serial, timestamp, unique } from "drizzle-orm/pg-core";
 import { membershipStatusEnum } from "./saasEnums.js";
 import { users } from "./users.js";
 import { businesses } from "./businesses.js";
@@ -17,11 +17,13 @@ export const businessMemberships = pgTable(
     roleId: integer("role_id")
       .notNull()
       .references(() => roles.id, { onDelete: "restrict" }),
+    commissionEligible: boolean("commission_eligible").notNull().default(true),
     status: membershipStatusEnum("status").default("active").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
   },
   (table) => [
+    unique("business_memberships_commission_identity_uq").on(table.id, table.businessId, table.userId),
     unique("business_memberships_user_business_unique").on(
       table.userId,
       table.businessId,

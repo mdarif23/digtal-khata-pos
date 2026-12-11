@@ -82,6 +82,7 @@ describe("uom sales integration", { skip: !runIntegration }, () => {
   }
 
   let ownerToken = "";
+  let ownerId = 0;
   let businessId = 0;
   let pcUnitId = 0;
   let boxUnitId = 0;
@@ -100,6 +101,7 @@ describe("uom sales integration", { skip: !runIntegration }, () => {
       password: "strong-password-123",
     });
     ownerToken = login.body.accessToken;
+    ownerId = login.body.user.id;
     const biz = await api(ownerToken, "POST", "/api/businesses", {
       name: `UOM Sales ${stamp}`,
     });
@@ -336,6 +338,10 @@ describe("uom sales integration", { skip: !runIntegration }, () => {
 
     // Resume = the register rebuilds the checkout payload from the hold;
     // the checkout must accept it and deduct 24 base units.
+    const perBaseUnit = await api(ownerToken, "POST", "/api/commission/rules", {
+      name: "Commission on base units", calcMethod: "fixed_per_unit", rate: 5,
+    });
+    assert.equal(perBaseUnit.status, 201, JSON.stringify(perBaseUnit.body));
     const before = await baseStock();
     const res = await api(ownerToken, "POST", "/api/sales", salePayload(
       [
@@ -348,10 +354,13 @@ describe("uom sales integration", { skip: !runIntegration }, () => {
         },
       ],
       3000,
-      { idempotencyKey: `${stamp}-hold-resume` },
+      { idempotencyKey: `${stamp}-hold-resume`, salespersonUserId: ownerId },
     ));
     assert.equal(res.status, 201, JSON.stringify(res.body));
     assert.equal(await baseStock(), before - 24);
+    const earnings = await api(ownerToken, "GET", "/api/commission/me");
+    const commission = earnings.body.data.rows.find((row: { saleId: number }) => row.saleId === res.body.data.sale.id);
+    assert.equal(commission.amount, 120);
     await api(ownerToken, "DELETE", `/api/held-sales/${holdId}`);
   });
 });

@@ -39,9 +39,19 @@ export const saleDiscountSchema = z.object({
 });
 
 // 1. Define what a single cart item should look like when sent to the DB
+export const commissionSplitSchema = z.array(z.object({
+  userId: z.number().int().positive(),
+  shareBps: z.number().int().min(1).max(10_000),
+})).min(1).max(10).refine(
+  (shares) => shares.reduce((total, share) => total + share.shareBps, 0) === 10_000
+    && new Set(shares.map((share) => share.userId)).size === shares.length,
+  "Commission shares must total 100% with one share per salesperson.",
+);
+
 const cartItemPayloadSchema = z
   .object({
     variantId: z.number().int().positive("Variant ID is required"),
+    salespersonUserId: z.number().int().positive().optional(),
     // Quantity in the ENTERED selling unit (base when uomConversionId is
     // absent). UOM lines may be fractional at the entered level (1.5 Box);
     // the server converts to whole base units authoritatively. Sold-by-weight
@@ -139,6 +149,7 @@ export const createSalePayloadSchema = z.object({
   // Phase 5 (Feature 13): the SALESPERSON on this invoice (nullable =
   // unattributed; defaults to cashier for reporting fallback).
   salespersonUserId: z.number().int().positive().nullable().optional(),
+  commissionSplit: commissionSplitSchema.optional(),
 
   // P3 Phase 1 (F1): named sale-level charges (see saleChargeSchema).
   charges: z.array(saleChargeSchema).max(20).optional(),

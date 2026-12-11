@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { hasPermission } from "@/auth/sessionStore";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -42,6 +43,7 @@ import {
   giveAdvanceApi,
   reopenPayrollPeriodApi,
   updateEmployeeApi,
+  updatePayrollRecordApi,
 } from "../finance.api";
 import {
   useEmployees,
@@ -552,6 +554,8 @@ function PeriodDetail({
   onChanged: () => void;
 }) {
   const [payslipId, setPayslipId] = useState<number | null>(null);
+  const [commissionLink, setCommissionLink] = useState<{ record: PayrollRecord; entryIds: string } | null>(null);
+  const [savingCommission, setSavingCommission] = useState(false);
   if (!period) {
     return (
       <CardContent className="py-16 text-center text-sm text-muted-foreground">
@@ -619,6 +623,11 @@ function PeriodDetail({
       header: "",
       render: (row) => (
         <div className="flex gap-1">
+          {isDraft && hasPermission("commission.manage") && hasPermission("payroll.process") && (
+            <Button variant="outline" size="sm" onClick={() => setCommissionLink({
+              record: row, entryIds: row.commissionEntryIds?.join(", ") ?? "",
+            })}>Link commission</Button>
+          )}
           {canPay && (
             <PayButton record={row} onDone={onChanged} />
           )}
@@ -672,6 +681,36 @@ function PeriodDetail({
       {payslipId != null && (
         <PayslipDialog recordId={payslipId} onClose={() => setPayslipId(null)} />
       )}
+      <Dialog open={commissionLink !== null} onOpenChange={(open) => {
+        if (!open && !savingCommission) setCommissionLink(null);
+      }}>
+        <DialogContent>
+          {commissionLink && <form className="grid gap-3" onSubmit={async (event) => {
+            event.preventDefault();
+            const ids = commissionLink.entryIds.trim() === "" ? [] : commissionLink.entryIds.split(",").map(Number);
+            setSavingCommission(true);
+            try {
+              await createEntityPromiseToast(
+                () => updatePayrollRecordApi(period.id, commissionLink.record.id, { commissionEntryIds: ids }),
+                { success: "Commission links saved.", loading: "Saving commission links…" },
+              );
+              setCommissionLink(null);
+              onChanged();
+            } finally {
+              setSavingCommission(false);
+            }
+          }}>
+            <DialogHeader>
+              <DialogTitle>Link approved commission</DialogTitle>
+              <DialogDescription>{commissionLink.record.employeeName} · Enter the entry numbers from the commission ledger.</DialogDescription>
+            </DialogHeader>
+            <Label htmlFor="payroll-commission-entries">Entry numbers, separated by commas</Label>
+            <Input id="payroll-commission-entries" pattern="[0-9]+( *, *[0-9]+)*" value={commissionLink.entryIds}
+              onChange={(event) => setCommissionLink({ ...commissionLink, entryIds: event.target.value })} />
+            <DialogFooter><Button disabled={savingCommission} type="submit">Save links</Button></DialogFooter>
+          </form>}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -38,7 +38,6 @@ import {
   postRefundLedgerEntry,
   postSaleLedgerEntry,
 } from "./sales.ledger.js";
-import { commissionEntries } from "../../db/schema/commission.js";
 import {
   type DashboardPeriod,
   getExpensesSummary,
@@ -89,11 +88,12 @@ import {
 } from "../../services/storeCredit.js";
 import { customerCredits } from "../../db/schema/customerCredits.js";
 import { promotionUsage } from "../../db/schema/pricing.js";
-import { businessMemberships } from "../../db/schema/businessMemberships.js";
+import { getCommissionAttributionMode, listEligibleSalespeople, resolveCommissionAttribution } from "../commission/commission.attribution.js";
 import { getBomsForVariants } from "../bom/bom.service.js";
 import {
   calculateCommissionsForSaleInTx,
   reverseCommissionsForRefundInTx,
+  releaseEligibleInvoiceCommissionInTx,
 } from "../commission/commission.service.js";
 import {
   computeEligibleEarnBaseInTx,
@@ -1435,6 +1435,8 @@ async function authorizeMarginException(
 export interface CreateSaleOptions {
   /** 'offline' marks a LAN-server replica applied through /api/sync/ops. */
   channel?: "pos" | "offline";
+  /** A paired LAN terminal sends the attribution already selected at its checkout. */
+  replayCommissionAttribution?: boolean;
   /**
    * Offline-originated sales (Phase 3) may exceed stock: the sale PHYSICALLY
    * happened, so it must never be dropped at sync time — inventory is
@@ -1471,8 +1473,8 @@ export async function createSale(
   options: CreateSaleOptions = {},
 ) {
   const { customerId, items, discount, vatPercent, payments, saleDate, delivery } = data;
-  // Phase 5 (Feature 13): salesperson attribution — validated at insert.
-  const salespersonUserId = data.salespersonUserId ?? null;
+  const requestedAttribution = data.commissionSplit ?? (data.salespersonUserId == null
+    ? [] : [{ userId: data.salespersonUserId, shareBps: 10_000 }]);
   const couponCode = data.couponCode?.trim() || null;
   // P3 Phase 1 (F1): named sale-level charges. The server re-derives the
   // total from the labels/amounts; nothing money-shaped is trusted from the
@@ -1599,7 +1601,7 @@ export async function createSale(
     const variantMap = new Map(existingVariants.map((v) => [v.id, v]));
 
     const trustedItems = baseItems
-      .map((item) => {
+      .map((item, inputIndex) => {
         const variant = variantMap.get(item.variantId);
         const unitPrice = item.unitPrice;
         if (!variant || !Number.isFinite(unitPrice) || unitPrice < 0) {
@@ -1612,6 +1614,7 @@ export async function createSale(
           unitPrice,
           trackingType: variant.trackingType,
           productId: variant.productId,
+          salespersonUserId: items[inputIndex]?.salespersonUserId,
         };
       })
       .sort((a, b) => a.variantId - b.variantId); // same lock order for every cashier
@@ -1919,6 +1922,26 @@ export async function createSale(
     // 8. Insert the sale header. onConflictDoNothing covers the case where a
     // concurrent request with the same idempotency key committed first; the
     // refetch below then replays that winner.
+    const attributionMode = await getCommissionAttributionMode(tx, businessId);
+    const usesSelection = options.replayCommissionAttribution || attributionMode === "selected_optional" || attributionMode === "selected_required";
+    const cashier = !usesSelection && attributionMode === "cashier" && cashierUserId !== null
+      ? (await listEligibleSalespeople(tx, businessId, locationId, [cashierUserId]))[0] : undefined;
+    const commissionAttribution = usesSelection
+      ? await resolveCommissionAttribution(tx, businessId, locationId, requestedAttribution)
+      : cashier ? [{ userId: cashier.userId, membershipId: cashier.membershipId, shareBps: 10_000 }] : [];
+    if (!options.replayCommissionAttribution && attributionMode === "selected_required" && commissionAttribution.length === 0
+      && items.some((item) => item.salespersonUserId == null)) {
+      throw new BadRequestError("Select a salesperson for this sale or assign each item.");
+    }
+    const lineUserIds = usesSelection
+      ? [...new Set(items.flatMap((item) => item.salespersonUserId == null ? [] : [item.salespersonUserId]))] : [];
+    const lineMembers = lineUserIds.length
+      ? await listEligibleSalespeople(tx, businessId, locationId, lineUserIds) : [];
+    if (lineMembers.length !== lineUserIds.length) {
+      throw new BadRequestError("Select a commission-eligible salesperson for each assigned item.");
+    }
+    const lineAttribution = new Map(lineMembers.map((member) => [member.userId, member.membershipId]));
+    const salespersonUserId = commissionAttribution[0]?.userId ?? lineUserIds[0] ?? null;
     const [newSale] = await tx
       .insert(sales)
       .values({
@@ -1947,6 +1970,7 @@ export async function createSale(
         idempotencyPayloadHash: payloadHash,
         terminalId,
         cashierUserId,
+        commissionAttribution: commissionAttribution.length || lineUserIds.length ? commissionAttribution : null,
         ...(salespersonUserId !== null
           ? {
               salespersonUserId,
@@ -2165,6 +2189,8 @@ export async function createSale(
         );
       }
 
+      const historicalCost = batchShortfalls.length > shortfallsBeforeLine || expiredBatchApprovedBy !== null
+        ? null : cost.unroundedCost;
       allocatedCosts.push(batchShortfalls.length > shortfallsBeforeLine ? null : cost.unroundedCost);
 
       const [saleItem] = await tx
@@ -2180,6 +2206,10 @@ export async function createSale(
           discount: line.discountAmount,
           taxAmount: lineTax?.taxAmount ?? 0,
           taxDetail: lineTax?.detail ?? [],
+          commissionRevenue: expiredBatchApprovedBy === null ? (revenue[itemIndex] ?? 0).toFixed(2) : null,
+          commissionCost: historicalCost?.toFixed(2) ?? null,
+          commissionUserId: usesSelection ? item.salespersonUserId ?? null : null,
+          commissionMembershipId: lineAttribution.get(item.salespersonUserId ?? 0) ?? null,
           // UOM snapshot: the selling unit the cashier selected (null =
           // base unit, every legacy line).
           uomConversionId: item.uomSnapshot?.conversionId ?? null,
@@ -2733,37 +2763,8 @@ export async function createSale(
       });
     }
 
-    // Phase 5 (Feature 13): commission calculation — validated salesperson
-    // membership, entries per matching rule, committed with the sale.
-    if (salespersonUserId !== null) {
-      const [member] = await tx
-        .select({ id: businessMemberships.id })
-        .from(businessMemberships)
-        .where(
-          and(
-            eq(businessMemberships.businessId, businessId),
-            eq(businessMemberships.userId, salespersonUserId),
-          ),
-        )
-        .limit(1);
-      if (!member) {
-        throw new BadRequestError(
-          "Salesperson is not a member of this business.",
-        );
-      }
-      const costBasisRow = await tx
-        .select({
-          cost: sql<string>`COALESCE(SUM(${saleItems.costAtSale} * ${saleItems.quantity}), 0)`,
-        })
-        .from(saleItems)
-        .where(eq(saleItems.saleId, saleId));
-      await calculateCommissionsForSaleInTx(tx, {
-        businessId,
-        saleId,
-        salespersonUserId,
-        finalTotal: Number(newSale.finalTotal ?? 0),
-        costBasis: Number(costBasisRow[0]?.cost ?? 0),
-      });
+    if (commissionAttribution.length || lineAttribution.size) {
+      await calculateCommissionsForSaleInTx(tx, { businessId, saleId, commissionAttribution });
     }
 
     // Finance & Growth: post the sale to the double-entry ledger (no-op
@@ -3236,15 +3237,14 @@ async function applySaleRefund(
     });
   }
 
-  // Phase 5 (Feature 13): commission reversal — proportional negative
-  // entries; history preserved. Only PENDING entries reverse; approved+
-  // money is handled manually per policy.
+  const cumulativeReturned = new Map(returnedByItem);
+  for (const [itemId, quantity] of requestedByItem) {
+    cumulativeReturned.set(itemId, (returnedByItem.get(itemId) ?? 0) + quantity);
+  }
   await reverseCommissionsForRefundInTx(tx, {
-    businessId,
-    saleId,
-    refundId: refund.id,
-    refundTotal,
-    saleFinalTotal: Number(sale.finalTotal ?? 0),
+    businessId, saleId, refundId: refund.id,
+    cumulativeRefundTotal: Number(priorRefunds?.total ?? 0) + refundTotal,
+    saleFinalTotal: Number(sale.finalTotal ?? 0), returnedQuantities: cumulativeReturned,
   });
 
   // Value returned to inventory (Finance & Growth ledger hook input):
@@ -3715,6 +3715,7 @@ async function applySaleRefund(
     // ends.
     await voidWarrantiesForSale(tx, { businessId, saleId, refundId: refund.id });
   }
+  await releaseEligibleInvoiceCommissionInTx(tx, businessId, saleId);
 
   // Online orders: mirror the return on the fulfillment workflow (module
   // two §6.8). Money-side truth stays in sale_refunds; POS sales keep their
@@ -5470,36 +5471,10 @@ export async function cancelSale(
       });
     }
 
-    // 7. Commissions: pending entries reversed at 100% (mirrors the refund
-    //    engine's proportional pattern; approved+paid money stays manual).
-    const pendingCommissions = await tx
-      .select()
-      .from(commissionEntries)
-      .where(
-        and(
-          eq(commissionEntries.businessId, businessId),
-          eq(commissionEntries.saleId, saleId),
-          eq(commissionEntries.status, "pending"),
-          sql`${commissionEntries.refundId} IS NULL`,
-        ),
-      )
-      .for("update");
-    for (const original of pendingCommissions) {
-      await tx.insert(commissionEntries).values({
-        businessId,
-        saleId,
-        salespersonUserId: original.salespersonUserId,
-        ruleId: original.ruleId,
-        ruleNameSnapshot: original.ruleNameSnapshot,
-        calcMethod: original.calcMethod,
-        rate: original.rate,
-        baseAmount: original.baseAmount,
-        amount: -roundMoney(Number(original.amount)),
-        status: "reversed",
-        refundId: saleId,
-        reason: "Sale voided",
-      });
-    }
+    await reverseCommissionsForRefundInTx(tx, {
+      businessId, saleId, refundId: null, cumulativeRefundTotal: 0,
+      saleFinalTotal: Number(sale.finalTotal ?? 0),
+    });
 
     // 8. Coupon + promotion usage counters — the voided sale never happened,
     //    so its usage is released (counter tables, not financial history).
@@ -5578,6 +5553,7 @@ export async function cancelSale(
         cancelledAt: new Date(),
       })
       .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)));
+    await releaseEligibleInvoiceCommissionInTx(tx, businessId, saleId);
 
     // 11b. E3-005: pending payment intents die with the sale — a gateway
     // verify racing the void is refused by saleIntents (E3-003), and any

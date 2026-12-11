@@ -352,6 +352,12 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
       `SELECT COALESCE(MAX(id),0)+100 AS base FROM users`,
     );
     const cloudUserId = Number(uidRows[0].base);
+    const { rows: [localSubscription] } = await dbClient.query(
+      `SELECT * FROM subscriptions WHERE business_id = $1`, [businessId],
+    );
+    assert.ok(localSubscription);
+    const { rows: [localTrial] } = await dbClient.query(`SELECT id FROM subscription_plans WHERE slug = 'free-trial'`);
+    const cloudPlanId = localTrial.id + 1_000_000;
     bootstrapPayload = {
       terminal: { id: 1, name: "LAN Server", locationId: mainLocationId },
       business: { id: businessId, name: "Agent Biz (cloud-updated)", slug: `agent-biz-${Date.now()}`, createdByUserId: ownerUserId },
@@ -366,8 +372,8 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
       userRoles: [],
       memberships: [],
       locationAssignments: [],
-      plans: [{ id: 1, name: "Free trial", slug: "free-trial", interval: "monthly", price: 0, currency: "BDT", isActive: true }],
-      subscription: null,
+      plans: [{ id: cloudPlanId, name: "Free trial", slug: "free-trial", interval: "monthly", price: 0, currency: "BDT", isActive: true }],
+      subscription: { ...localSubscription, planId: cloudPlanId, pendingPlanId: cloudPlanId },
       posSettings: null,
     };
     // Collision-proof cloud ids: derive from the DB's current max so two
@@ -400,6 +406,9 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
     };
 
     await runSweep(client);
+
+    const { rows: [syncedSubscription] } = await dbClient.query(`SELECT plan_id, pending_plan_id FROM subscriptions WHERE id=$1`, [localSubscription.id]);
+    assert.deepEqual(syncedSubscription, { plan_id: localTrial.id, pending_plan_id: localTrial.id });
 
     assert.ok(cloudCalls.some((c) => c.url.startsWith("/api/sync/catalog")));
     assert.ok(cloudCalls.some((c) => c.url.startsWith("/api/sync/stock")));

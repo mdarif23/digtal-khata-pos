@@ -322,6 +322,7 @@ interface CustomerCreatePayload {
 }
 
 interface SaleCreatePayload {
+  commissionAttributionRecorded?: boolean;
   locationId: number;
   cashierUserId: number | null;
   terminalName: string | null;
@@ -430,7 +431,8 @@ async function applySaleOp(
     payload.cashierUserId, // user ids match across servers (identity sync)
     payload.sale,
     null, // cloud replica: terminal identity lives in the audit trail below
-    { channel: "offline" },
+    { channel: "offline", replayCommissionAttribution: payload.commissionAttributionRecorded === true || payload.sale.commissionSplit !== undefined
+      || payload.sale.items.some((item) => item.salespersonUserId !== undefined) },
   );
   recordAudit({
     businessId: agent.businessId,

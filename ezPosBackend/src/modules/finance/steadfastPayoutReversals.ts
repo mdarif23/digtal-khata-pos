@@ -223,6 +223,7 @@ export async function postSteadfastReversal(businessId: number, payoutId: number
         updatedAt: new Date(),
       })
         .where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.id, order.shipmentId)));
+      await releaseEligibleInvoiceCommissionInTx(tx, businessId, order.id);
       const effect = { saleId: order.id, restoredDuePoisha, manualPaymentIds, shippingCostPoisha,
         ...(returnShippingCostPoisha !== undefined && { returnShippingCostPoisha }),
         ...(unexpectedCodPoisha !== undefined && { unexpectedCodPoisha }) };
@@ -250,3 +251,4 @@ export async function postSteadfastReversal(businessId: number, payoutId: number
   });
   affected.forEach((saleId) => publishRealtime(businessId, null, { kind: "order.updated", saleId }));
 }
+import { releaseEligibleInvoiceCommissionInTx } from "../commission/commission.service.js";

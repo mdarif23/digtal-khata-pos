@@ -48,6 +48,8 @@ const SYNC_SALE_COLUMNS = {
   dueAmount: sales.dueAmount,
   idempotencyKey: sales.idempotencyKey,
   cashierUserId: sales.cashierUserId,
+  salespersonUserId: sales.salespersonUserId,
+  commissionAttribution: sales.commissionAttribution,
   createdAt: sales.createdAt,
 };
 
@@ -538,6 +540,7 @@ interface SaleOpPayload {
   locationId: number;
   cashierUserId: number | null;
   terminalName: string;
+  commissionAttributionRecorded: true;
   sale: {
     saleDate: string;
     customerId: number | null;
@@ -551,6 +554,7 @@ interface SaleOpPayload {
     vatPercent: number | null;
     couponCode?: string;
     idempotencyKey: string;
+    commissionSplit?: { userId: number; shareBps: number }[];
     items: {
       variantId: number;
       /** U3: ENTERED units for UOM lines (the cloud converts once); base
@@ -560,6 +564,7 @@ interface SaleOpPayload {
       discount: { type: "fixed"; value: number } | null;
       serialNumbers?: string[];
       uomConversionId?: number | null;
+      salespersonUserId?: number;
     }[];
   };
 }
@@ -589,9 +594,11 @@ async function buildSaleOpPayload(
       uomConversionId: saleItems.uomConversionId,
       enteredQuantity: saleItems.enteredQuantity,
       enteredUnitPrice: saleItems.enteredUnitPrice,
+      commissionUserId: saleItems.commissionUserId,
     })
     .from(saleItems)
-    .where(and(eq(saleItems.businessId, businessId), eq(saleItems.saleId, saleId)));
+    .where(and(eq(saleItems.businessId, businessId), eq(saleItems.saleId, saleId)))
+    .orderBy(saleItems.id);
 
   const serialsByItem = new Map<number, string[]>();
   const itemIds = items.map((item) => item.id);
@@ -673,6 +680,7 @@ async function buildSaleOpPayload(
     locationId: agent.locationId,
     cashierUserId: sale.cashierUserId,
     terminalName: agent.name,
+    commissionAttributionRecorded: true,
     sale: {
       saleDate: (sale.saleDate ?? sale.createdAt ?? new Date()).toISOString(),
       customerId: resolvedCustomerId,
@@ -681,6 +689,10 @@ async function buildSaleOpPayload(
       vatPercent,
       ...(couponRow?.code ? { couponCode: couponRow.code } : {}),
       idempotencyKey: sale.idempotencyKey ?? `lan-${saleId}`,
+      ...(sale.commissionAttribution?.length ? {
+        commissionSplit: sale.commissionAttribution.map(({ userId, shareBps }) => ({ userId, shareBps })),
+      } : sale.commissionAttribution === null && sale.salespersonUserId !== null
+        ? { commissionSplit: [{ userId: sale.salespersonUserId, shareBps: 10_000 }] } : {}),
       items: items.map((item) => {
         const serials = serialsByItem.get(item.id);
         // U3: UOM lines replay in the operator's packaging unit (entered
@@ -701,6 +713,7 @@ async function buildSaleOpPayload(
               ? { type: "fixed" as const, value: roundMoney(Number(item.discount)) }
               : null,
           ...(isUomLine ? { uomConversionId: item.uomConversionId! } : {}),
+          ...(item.commissionUserId !== null ? { salespersonUserId: item.commissionUserId } : {}),
           ...(serials && serials.length > 0 ? { serialNumbers: serials } : {}),
         };
       }),
@@ -729,9 +742,22 @@ async function pullBootstrap(client: SyncCloudClient): Promise<void> {
   await upsertRows("user_roles", ["id"], data.userRoles);
   await upsertRows("business_memberships", ["id"], data.memberships);
   await upsertRows("user_location_assignments", ["id"], data.locationAssignments);
-  await upsertRows("subscription_plans", ["id"], data.plans);
+  // A LAN database can seed plans before it pairs with the cloud. Slugs
+  // identify the same plan even when the two databases assigned different IDs.
+  await upsertRows("subscription_plans", ["slug"], data.plans.map(({ id: _cloudId, ...plan }) => plan));
   if (data.subscription) {
-    await upsertRows("subscriptions", ["id"], [data.subscription]);
+    const { rows } = await pool.query<{ id: number; slug: string }>(
+      "SELECT id, slug FROM subscription_plans WHERE slug = ANY($1::text[])", [data.plans.map((plan) => plan.slug)],
+    );
+    const localBySlug = new Map(rows.map((plan) => [plan.slug, plan.id]));
+    const localByCloudId = new Map(data.plans.map((plan) => [Number(plan.id), localBySlug.get(String(plan.slug))]));
+    const { planId, pendingPlanId, ...subscription } = data.subscription;
+    const localPlanId = localByCloudId.get(Number(planId));
+    const localPendingId = pendingPlanId == null ? null : localByCloudId.get(Number(pendingPlanId));
+    if (localPlanId === undefined || localPendingId === undefined) {
+      throw new Error("The cloud subscription references a plan missing from its bootstrap catalog.");
+    }
+    await upsertRows("subscriptions", ["id"], [{ ...subscription, planId: localPlanId, pendingPlanId: localPendingId }]);
   }
   if (data.posSettings) {
     await upsertRows("pos_settings", ["business_id"], [data.posSettings]);
