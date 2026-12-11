@@ -175,7 +175,7 @@ function CreateAssetDialog({
             </div>
             <div className="space-y-1">
               <Label>Category</Label>
-              <Select value={category} onValueChange={setCategory}>
+              <Select value={category} onValueChange={(value) => { if (value !== null) setCategory(value); }}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -210,7 +210,7 @@ function CreateAssetDialog({
             </div>
             <div className="space-y-1">
               <Label>Paid via</Label>
-              <Select value={method} onValueChange={setMethod}>
+              <Select value={method} onValueChange={(value) => { if (value !== null) setMethod(value); }}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>

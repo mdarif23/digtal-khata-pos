@@ -361,7 +361,7 @@ function RecordTransactionDialog({
         <div className="space-y-3">
           <div className="space-y-1">
             <Label>Owner</Label>
-            <Select value={ownerProfileId} onValueChange={setOwnerProfileId}>
+            <Select value={ownerProfileId} onValueChange={(value) => setOwnerProfileId(value ?? "")}>
               <SelectTrigger>
                 <SelectValue placeholder="Select owner" />
               </SelectTrigger>
@@ -386,7 +386,7 @@ function RecordTransactionDialog({
             </div>
             <div className="space-y-1">
               <Label>Method</Label>
-              <Select value={method} onValueChange={setMethod}>
+              <Select value={method} onValueChange={(value) => { if (value !== null) setMethod(value); }}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>

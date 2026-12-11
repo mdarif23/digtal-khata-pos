@@ -64,6 +64,13 @@ test("Workflow 4 — split cash + due sale lands on the customer's balance", asy
   await expect(page.getByText(customerName).first()).toBeVisible({
     timeout: 20_000,
   });
+  const sold = await firstSoldItemId(request, biz);
+  expect(sold.invoiceNumber).toBeTruthy();
+  await page.goto("/sales");
+  await page.getByRole("row").filter({ hasText: sold.invoiceNumber }).getByRole("button", { name: "Details" }).click();
+  await page.getByRole("button", { name: "Collect due via QR / Card" }).click();
+  const collection = page.getByRole("dialog").filter({ hasText: "Collect due" });
+  await expect(collection.getByRole("spinbutton", { name: "Amount" })).toHaveValue("60.00");
 });
 
 test("Workflow 5 — purchase, receive, return shows on the purchase pages", async ({

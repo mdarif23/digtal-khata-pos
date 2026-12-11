@@ -37,6 +37,7 @@ interface PlanningInput {
   onHand: number | null;
   onlineReserved: number;
   cardReserved: number;
+  transferReserved?: number;
   lots: StockLot[];
   inbound: InboundSupply[];
   leadTime: ReturnType<typeof calculateLeadTime>;
@@ -140,7 +141,7 @@ export function calculateReplenishment(input: PlanningInput) {
   const expired = input.lots.reduce((sum, lot) => sum +
     (lot.expiryDate !== null && lot.expiryDate < input.today ? lot.quantity : 0), 0);
   const lotQuantity = input.lots.reduce((sum, lot) => sum + lot.quantity, 0);
-  const { reserved, sellable, available } = stockAvailability(input.onHand, expired, input.onlineReserved, input.cardReserved);
+  const { reserved, sellable, available } = stockAvailability(input.onHand, expired, input.onlineReserved, input.cardReserved, input.transferReserved);
   const reconciled = input.onHand !== null && input.onHand >= 0 && Math.abs(input.onHand - lotQuantity) <= stockTolerance;
   const availability = {
     onHand: input.onHand, expired, reserved, sellable: reconciled ? sellable : null,

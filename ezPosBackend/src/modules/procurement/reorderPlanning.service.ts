@@ -145,7 +145,7 @@ function reorderBaseCte(businessId: number, locationId: number): SQL {
       LEFT JOIN branch_supply supply ON supply.variant_id = pv.id
       CROSS JOIN LATERAL (
         SELECT GREATEST(COALESCE(st.quantity, 0) - COALESCE(x.quantity, 0), 0) AS sellable,
-          COALESCE(oh.quantity, 0) + COALESCE(ch.quantity, 0) AS reserved
+          COALESCE(oh.quantity, 0) + COALESCE(ch.quantity, 0) + COALESCE(st.transfer_reserved, 0) AS reserved
       ) free
       CROSS JOIN LATERAL (
         SELECT GREATEST(free.sellable - free.reserved, 0)

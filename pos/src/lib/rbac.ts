@@ -88,6 +88,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { key: "inventory.view", module: "inventory", description: "View stock levels, batches and serials" },
   { key: "inventory.adjust", module: "inventory", description: "Adjust stock quantities" },
   { key: "inventory.transfer", module: "inventory", description: "Transfer stock between locations" },
+  { key: "inventory.transfer_approve", module: "inventory", description: "Approve and reserve stock for branch transfers" },
 
   // Pricing (percentage-based pricing management; cost visibility reuses
   // products.view_cost — mirrors the backend catalog).

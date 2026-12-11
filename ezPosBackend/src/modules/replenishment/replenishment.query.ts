@@ -14,7 +14,7 @@ export async function readProjectionInventoryBatch(
 ) {
   const variants = sql`${sql.param(variantIds)}::int[]`;
   const result = await client.execute<{
-    variantId: number; onHand: number | null; onlineReserved: number; cardReserved: number; lots: StockLot[]; inbound: InboundSupply[];
+    variantId: number; onHand: number | null; onlineReserved: number; cardReserved: number; transferReserved: number; lots: StockLot[]; inbound: InboundSupply[];
     soldByWeight: boolean;
   }>(sql`
     WITH scoped_locations AS (
@@ -34,7 +34,7 @@ export async function readProjectionInventoryBatch(
       FROM inbound GROUP BY variant_id
     )
     SELECT v.id AS "variantId", st.quantity AS "onHand", COALESCE(oh.quantity, 0) AS "onlineReserved",
-      COALESCE(ch.quantity, 0) AS "cardReserved", v.sold_by_weight AS "soldByWeight",
+      COALESCE(ch.quantity, 0) AS "cardReserved", COALESCE(st.transfer_reserved, 0) AS "transferReserved", v.sold_by_weight AS "soldByWeight",
       COALESCE(layers.lots, '[]'::jsonb) AS lots, COALESCE(supply.inbound, '[]'::jsonb) AS inbound
     FROM product_variants v
     CROSS JOIN scoped_locations l

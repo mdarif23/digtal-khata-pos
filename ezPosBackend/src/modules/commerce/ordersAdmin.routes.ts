@@ -17,6 +17,9 @@ const read = [requireAuth, requireBusinessAccess()] as const;
 const write = [...read, requireFullAccess] as const;
 const orderId = "/api/businesses/:businessId/orders/:orderId";
 
+router.get(`${orderId}/fulfillment-location`, ...read, requirePermission("orders.process"), ordersAdminController.getOrderFulfillmentLocations);
+router.patch(`${orderId}/fulfillment-location`, ...write, requirePermission("orders.process"), ordersAdminController.updateOrderFulfillmentLocation);
+
 router.put("/api/businesses/:businessId/orders/couriers/steadfast", ...write, requirePermission("*"), ordersAdminController.configureSteadfast);
 router.post("/api/businesses/:businessId/orders/couriers/steadfast/webhook-token", ...write, requirePermission("*"), ordersAdminController.rotateSteadfastWebhook);
 router.post(steadfastWebhookRoute, ordersAdminController.receiveSteadfastWebhook);

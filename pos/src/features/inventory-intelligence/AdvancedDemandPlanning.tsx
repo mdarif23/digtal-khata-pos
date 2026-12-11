@@ -113,6 +113,7 @@ function AppliedAdjustments({ data, editable, pending, remove, unit, timezone }:
 }
 
 const reasons: Record<string, string> = {
+  route_disabled: "This transfer route is disabled.",
   unreconciled_inventory: "Stock and batch records need reconciliation.",
   insufficient_demand: "Destination demand is insufficient for a transfer estimate.",
   insufficient_source_demand: "The source has too little reliable demand history to protect its stock.",
@@ -122,6 +123,8 @@ const reasons: Record<string, string> = {
 
 function StockBalancing({ scope, unit, source }: { scope: PlanningScope; unit: string | null; source: number }) {
   const locations = useSessionStore((state) => state.locations);
+  const permissions = useSessionStore((state) => state.permissions);
+  const canComparePurchase = permissions.includes("*") || (permissions.includes("purchases.view") && permissions.includes("products.view_cost"));
   const sources = locations.filter(({ id, status }) => id !== scope.branch && status === "active");
   const balance = useMutation({ mutationFn: (input: BalanceInput) => checkStockBalance(scope, input) });
   const [selectionError, setSelectionError] = useState(false);
@@ -137,7 +140,7 @@ function StockBalancing({ scope, unit, source }: { scope: PlanningScope; unit: s
     setSelectionError(false);
     balance.mutate({ sourceIds, transitDays: Number(form.get("transit")), reviewDays: Number(form.get("review")),
       sourceSafetyUnits: Number(form.get("sourceSafety")), destinationSafetyUnits: Number(form.get("destSafety")),
-      transferCost: Number(form.get("cost")) });
+      transferCost: Number(form.get("cost")), comparePurchase: form.has("comparePurchase") });
   }
   return <section className="space-y-3 border-t pt-4">
     <h3 className="font-semibold">Stock balancing</h3>
@@ -155,18 +158,27 @@ function StockBalancing({ scope, unit, source }: { scope: PlanningScope; unit: s
       <label>Safety stock at each source<Input type="number" name="sourceSafety" required min={0} step="0.001" defaultValue={0} /></label>
       <label>Destination safety stock<Input type="number" name="destSafety" required min={0} step="0.001" defaultValue={0} /></label>
       <label>Estimated cost per transfer<Input type="number" name="cost" required min={0} step="0.01" defaultValue={0} /></label>
-      <Button type="submit" variant="outline" className="self-end" disabled={balance.isPending}>Check transfer options</Button>
+      {canComparePurchase && <label className="flex items-center gap-2"><input type="checkbox" name="comparePurchase" /> Compare supplier purchases</label>}
+      <Button type="submit" variant="outline" className="self-end" disabled={balance.isPending}>Simulate transfer options</Button>
     </form> : <p className="text-sm text-muted-foreground">You need access to another active location to check for surplus.</p>}
     {selectionError && <p role="alert" className="text-sm text-destructive">Select between one and six source locations.</p>}
     {balance.isError && <p role="alert" className="text-sm text-destructive">{getErrorMessage(balance.error)}</p>}
     {balance.data && <>
       <p className="text-sm">{balance.data.destinationReason ? reasons[balance.data.destinationReason] :
         `Transfer need ${healthQuantity(balance.data.need, unit)} · Remaining need ${healthQuantity(balance.data.remaining, unit)} · Arrival ${dateLabel(balance.data.arrival)}`}</p>
-      {balance.data.plannedIncoming > 0 && <p className="text-xs text-muted-foreground">{healthQuantity(balance.data.plannedIncoming, unit)} in pending transfers already offsets the suggested quantity.</p>}
+      {balance.data.plannedIncoming > 0 && <p className="text-xs text-muted-foreground">Review {healthQuantity(balance.data.plannedIncoming, unit)} in draft or undated transfers before approving more stock.</p>}
       {balance.data.stockout && balance.data.stockout.date < balance.data.arrival &&
         <p className="text-sm">Projected stockout on {dateLabel(balance.data.stockout.date)} precedes the planned arrival.</p>}
+      {balance.data.suggestedQuantity > 0 && <p className="text-sm">{healthQuantity(balance.data.destinationAvailable, unit)} available at destination today · {healthQuantity(balance.data.suggestedQuantity, unit)} proposed · Estimated transfer cost {healthMoney(balance.data.estimatedTransferSpend.toFixed(2), balance.data.currency)}</p>}
+      {!!balance.data.purchaseAlternatives?.length && <div className="rounded-md border p-3 text-sm">
+        <p className="font-medium">Purchases that can cover the same quantity by arrival</p>
+        <ul>{balance.data.purchaseAlternatives.map((offer) => <li key={offer.supplierId}>
+          {offer.supplierName} · {dateLabel(offer.estimatedArrival)} · {offer.estimatedTotal === null ? "Delivery cost unavailable" : healthMoney(offer.estimatedTotal.toFixed(2), balance.data.currency)}
+        </li>)}</ul>
+        {balance.data.estimatedPurchaseDifference !== null && <p>Estimated purchase cost minus transfer cost {healthMoney(balance.data.estimatedPurchaseDifference.toFixed(2), balance.data.currency)}</p>}
+      </div>}
       <ul className="space-y-2">{balance.data.recommendations.map((row) => <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-sm">
-        <div><strong>{row.name}</strong><p>{row.quantity > 0 ? `${healthQuantity(row.quantity, unit)} suggested · ${healthMoney(row.costPerUnit?.toFixed(2) ?? null, balance.data.currency)} per unit`
+        <div><strong>{row.name}</strong><p>{row.quantity > 0 ? `${healthQuantity(row.quantity, unit)} suggested · ${healthQuantity(row.availableAfterDispatch, unit)} left available · ${healthMoney(row.costPerUnit?.toFixed(2) ?? null, balance.data.currency)} per unit`
           : row.reason ? reasons[row.reason] : `${healthQuantity(row.surplus, unit)} available if needed`}</p></div>
         {row.quantity > 0 && <Link className={buttonVariants({ variant: "outline", size: "sm" })}
           to={`/transfers?${new URLSearchParams({ fromLocationId: String(row.id), toLocationId: String(scope.branch),

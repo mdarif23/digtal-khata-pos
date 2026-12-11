@@ -81,7 +81,7 @@ export function JournalPage() {
   const invalidate = useInvalidateFinance();
   const accounts = useQuery({
     queryKey: useScopedFinanceKey(financeKeys.accounts()),
-    queryFn: getAccountsApi,
+    queryFn: () => getAccountsApi(),
   });
   const [searchParams, setSearchParams] = useSearchParams();
   const entryParam = searchParams.get("entryId");
@@ -172,13 +172,12 @@ export function JournalPage() {
             <div className="flex flex-wrap items-center gap-2">
               <Select
                 value={filters.status ?? "all"}
-                onValueChange={(value) =>
-                  setFilters((prev) => ({
-                    ...prev,
-                    status: value === "all" ? undefined : value,
-                    page: 1,
-                  }))
-                }
+                onValueChange={(value) => setFilters((prev) => {
+                  const next = { ...prev, page: 1 };
+                  if (value === null || value === "all") delete next.status;
+                  else next.status = value;
+                  return next;
+                })}
               >
                 <SelectTrigger className="w-32">
                   <SelectValue placeholder="Status" />
@@ -447,8 +446,8 @@ function ManualEntryDialog({
             .filter((l) => (Number(l.debit) || 0) > 0 || (Number(l.credit) || 0) > 0)
             .map((l) => ({
               accountCode: l.accountCode,
-              debit: Number(l.debit) || undefined,
-              credit: Number(l.credit) || undefined,
+              ...(Number(l.debit) && { debit: Number(l.debit) }),
+              ...(Number(l.credit) && { credit: Number(l.credit) }),
               description: l.description || null,
             })),
         }),
@@ -489,7 +488,7 @@ function ManualEntryDialog({
                     value={line.accountCode}
                     onValueChange={(value) =>
                       setLines((prev) =>
-                        prev.map((l, i) => (i === index ? { ...l, accountCode: value } : l)),
+                        prev.map((l, i) => (i === index ? { ...l, accountCode: value ?? "" } : l)),
                       )
                     }
                   >

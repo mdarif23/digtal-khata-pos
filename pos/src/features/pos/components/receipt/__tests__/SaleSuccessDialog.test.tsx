@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useSessionStore } from "@/auth/sessionStore";
-import type { SaleReceiptData } from "../../types/receipt.types.js";
+import type { SaleReceiptData } from "../../../types/receipt.types.js";
 import { SaleSuccessDialog } from "../SaleSuccessDialog.js";
 
 // P0 fix #6: the sale success dialog offers a manual e-receipt send through

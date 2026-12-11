@@ -47,6 +47,7 @@ export default defineConfig({
       env: {
         ...process.env,
         VITE_API_URL: `${apiOrigin}/api`,
+        VITE_WEBSITE_URL: websiteOrigin,
       },
       reuseExistingServer: false,
       timeout: 60_000,
@@ -73,6 +74,7 @@ export default defineConfig({
         ...process.env,
         NEXT_PUBLIC_API_BASE_URL: apiOrigin,
         API_BASE_URL: apiOrigin,
+        EZPOS_PLAYWRIGHT_WEBSITE: "1",
       },
       reuseExistingServer: false,
       timeout: 90_000,

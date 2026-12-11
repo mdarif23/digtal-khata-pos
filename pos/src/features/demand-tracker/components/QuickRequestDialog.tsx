@@ -83,7 +83,7 @@ export function QuickRequestDialog({
   const debouncedName = useDebouncedValue(nameQuery.trim());
   const [serverError, setServerError] = useState<string | null>(null);
 
-  const form = useForm<QuickRequestValues>({
+  const form = useForm<QuickRequestValues, unknown, z.output<typeof quickRequestSchema>>({
     resolver: zodResolver(quickRequestSchema),
     defaultValues: {
       name: "",
@@ -156,9 +156,9 @@ export function QuickRequestDialog({
         name: values.name,
         quantity: values.quantity,
         customerId: values.customerId,
-        estimatedBudget: values.estimatedBudget,
+        ...(values.estimatedBudget !== undefined && { estimatedBudget: values.estimatedBudget }),
         interestStatus: values.interestStatus,
-        notes: values.notes || undefined,
+        ...(values.notes && { notes: values.notes }),
         clientToken,
         source: "pos_quick",
       });

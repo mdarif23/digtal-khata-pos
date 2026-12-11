@@ -268,6 +268,7 @@ export function ProductList({
       // what THIS terminal was granted; blocked products never sell offline.
       // The server re-checks and flags overages at sync time regardless.
       if (!navigator.onLine) {
+        if (variant.id === undefined) return;
         const check = await checkAllowance(variant.id, baseUnitsPerScan);
         if (!check?.allowed) {
           toast.add({ type: "error", description: check.reason, priority: "high" });

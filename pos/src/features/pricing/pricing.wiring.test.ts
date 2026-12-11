@@ -59,9 +59,11 @@ describe("pricing frontend wiring", () => {
     for (const item of section.items ?? []) {
       const gate = item.permission ?? item.anyPermission;
       expect(gate, `nav item ${item.title} has no permission gate`).toBeDefined();
-      expect(
-        gate!.startsWith("pricing.") || gate === "promotions.view",
-      ).toBe(true);
+      const permissions = Array.isArray(gate) ? gate : [gate];
+      expect(permissions.length).toBeGreaterThan(0);
+      for (const permission of permissions) {
+        expect(permission?.startsWith("pricing.") || permission === "promotions.view").toBe(true);
+      }
     }
   });
 

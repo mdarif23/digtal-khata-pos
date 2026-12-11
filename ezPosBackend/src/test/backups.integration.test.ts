@@ -4,7 +4,6 @@ import { unlink, readFile, writeFile, appendFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { connectTestDb } from "./helpers/db.js";
-import { startTestServer } from "./helpers/server.js";
 import {
   authHeaders,
   createOwnerCtx,
@@ -19,9 +18,8 @@ import {
  * restore (with pre-restore safety backup) → selective restore → tenant
  * isolation → tamper rejection.
  *
- * Object storage is NOT configured in tests, so packages take the
- * documented server-local fallback path — which also lets us tamper with
- * the stored bytes to prove integrity checking.
+ * This suite explicitly uses server-local storage so it can tamper with
+ * the stored bytes to prove integrity checking. Other suites can use S3.
  */
 
 const canRun =
@@ -85,9 +83,22 @@ test("backups pipeline", { skip: !canRun }, async (t) => {
        ON CONFLICT (slug) DO UPDATE
        SET limits = NULL, is_active = true`,
     );
-    const { ensureRbacSeed } = await import("../rbac/seed.js");
-    await ensureRbacSeed();
-    const server = startTestServer();
+    const { S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY } = process.env;
+    process.env.S3_ACCESS_KEY_ID = "";
+    process.env.S3_SECRET_ACCESS_KEY = "";
+    let server: ReturnType<typeof import("./helpers/server.js").startTestServer>;
+    try {
+      // The app snapshots its environment when imported.
+      const { startTestServer } = await import("./helpers/server.js");
+      const { ensureRbacSeed } = await import("../rbac/seed.js");
+      await ensureRbacSeed();
+      server = startTestServer();
+    } finally {
+      if (S3_ACCESS_KEY_ID === undefined) delete process.env.S3_ACCESS_KEY_ID;
+      else process.env.S3_ACCESS_KEY_ID = S3_ACCESS_KEY_ID;
+      if (S3_SECRET_ACCESS_KEY === undefined) delete process.env.S3_SECRET_ACCESS_KEY;
+      else process.env.S3_SECRET_ACCESS_KEY = S3_SECRET_ACCESS_KEY;
+    }
     baseUrl = server.baseUrl;
     close = server.close;
     owner = await createOwnerCtx(baseUrl, `Backup Biz ${Date.now()}`);
@@ -104,7 +115,7 @@ test("backups pipeline", { skip: !canRun }, async (t) => {
     const res = await getJson(baseUrl, owner, "/api/backups/modules");
     assert.equal(res.status, 200);
     assert.ok(res.body.data.groups.length >= 10);
-    assert.equal(res.body.data.storageEnabled, false); // no S3 in tests
+    assert.equal(res.body.data.storageEnabled, false);
   });
 
   let backupId: number;

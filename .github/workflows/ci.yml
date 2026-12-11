@@ -57,6 +57,7 @@ jobs:
           cache: npm
           cache-dependency-path: pos/package-lock.json
       - run: npm ci
+      - run: npm run typecheck
       - name: Tests (vitest)
         run: npm test
       - run: npm run build

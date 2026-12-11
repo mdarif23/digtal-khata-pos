@@ -91,6 +91,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { key: "inventory.adjust", module: "inventory", description: "Adjust stock quantities" },
   { key: "inventory.approve_adjustment", module: "inventory", description: "Approve reviewed stock adjustments and count variances" },
   { key: "inventory.transfer", module: "inventory", description: "Transfer stock between locations" },
+  { key: "inventory.transfer_approve", module: "inventory", description: "Approve and reserve stock for branch transfers" },
   { key: "inventory.forecasting.override", module: "inventory", description: "Manage seasonal events, launch assumptions, and forecast overrides" },
   // Pricing (percentage-based pricing management; migration 0063). Cost
   // visibility reuses products.view_cost — no separate pricing.cost.view.
@@ -326,6 +327,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<
     "inventory.adjust",
     "inventory.approve_adjustment",
     "inventory.transfer",
+    "inventory.transfer_approve",
     "taxes.view",
     "taxes.manage",
     "loyalty.view",

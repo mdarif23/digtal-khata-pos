@@ -93,7 +93,7 @@ describe("offlineStore.syncNow — sale op contract", () => {
 
     expect(synced).toBe(1);
     expect(postMock).toHaveBeenCalledTimes(1);
-    const [, body] = postMock.mock.calls[0];
+    const [, body] = postMock.mock.calls[0]!;
     expect(body.ops).toHaveLength(1);
     expect(body.ops[0]).toMatchObject({
       opId: entry.clientSaleId,

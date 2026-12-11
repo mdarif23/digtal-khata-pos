@@ -47,7 +47,7 @@ type CategoryDraft = {
 
 type AddCategoryDialogProps = {
   existingCategory?: CategoryDraft;
-  trigger?: React.ReactNode;
+  trigger?: React.ReactElement;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 };

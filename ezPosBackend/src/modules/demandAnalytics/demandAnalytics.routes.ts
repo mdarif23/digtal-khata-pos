@@ -216,7 +216,9 @@ router.post(`${planningPath}/stock-balance`, ...advancedRead, requirePermission(
     if (!options.success) throw new BadRequestError(options.error.issues[0]?.message ?? "Invalid stock balancing parameters.");
     const { businessId, locationId, variantId, window, horizon } = planningScope(req);
     const allowed = await listAccessibleLocationIds(businessId, req.user!.id, req.membership!.permissions.includes("*"));
-    const data = await loadStockBalance(businessId, locationId, variantId, window, horizon, allowed, options.data);
+    const canViewCost = callerHasPermission(req, "products.view_cost");
+    const purchaseActor = options.data.comparePurchase && callerHasPermission(req, "purchases.view") && canViewCost ? req.user!.id : null;
+    const data = await loadStockBalance(businessId, locationId, variantId, window, horizon, allowed, options.data, purchaseActor, canViewCost);
     res.json({ success: true, data });
   } catch (error) {
     sendSafeError(res, error, "Unable to assess stock balancing.");

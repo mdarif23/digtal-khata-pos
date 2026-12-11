@@ -131,7 +131,7 @@ describe("Advanced Inventory Intelligence", { skip: !enabled }, () => {
     assert.equal(projected.recommendation.reviewDays, 5);
   });
 
-  it("protects donor stock, rejects unassigned sources, and accounts for existing transfer drafts", async () => {
+  it("protects donor stock, rejects unassigned sources, and discloses transfer drafts separately", async () => {
     const request = { sourceIds: [source], transitDays: 1, reviewDays: 7, sourceSafetyUnits: 10, destinationSafetyUnits: 2, transferCost: 64 };
     assert.equal((await post("stock-balance", request, branch, variant, staff)).status, 403);
     const result = await post("stock-balance", request);
@@ -147,8 +147,8 @@ describe("Advanced Inventory Intelligence", { skip: !enabled }, () => {
     await sql.query("INSERT INTO stock_transfer_items(business_id,transfer_id,variant_id,quantity) VALUES($1,$2,$3,12)", [owner.businessId, transfer, variant]);
     const less = (await post("stock-balance", request)).body.data;
     assert.equal(less.plannedIncoming, 12);
-    assert.equal(less.need, 20);
-    assert.equal(less.recommendations[0].surplus, 162);
+    assert.equal(less.need, 32);
+    assert.equal(less.recommendations[0].surplus, 174);
   });
 
   it("matches detail calculations in a bounded branch batch and strips purchasing data for inventory-only readers", async () => {

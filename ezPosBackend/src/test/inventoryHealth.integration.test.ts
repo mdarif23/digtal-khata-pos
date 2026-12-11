@@ -8,6 +8,7 @@ import { ensureRbacSeed } from "../rbac/seed.js";
 import { captureInventoryHealth } from "../modules/inventoryHealth/inventoryHealth.monitor.js";
 import { defaultAlertSettings } from "../modules/inventoryHealth/inventoryHealth.monitorRules.js";
 import { businessLocalDate } from "../utils/money.js";
+import { runTransferDraftSweeps } from "../modules/stockTransfers/transferAutomation.service.js";
 
 const enabled = process.env.INTEGRATION_TESTS === "1" && Boolean(process.env.DATABASE_URL);
 
@@ -39,8 +40,8 @@ describe("Inventory Health integration", { skip: !enabled }, () => {
       [businessId, productId, sku]);
   }
 
-  async function stock(variantId: number, locationId: number, qty: number, cost: number) {
-    const args = [owner.businessId, variantId, locationId, qty];
+  async function stock(variantId: number, locationId: number, qty: number, cost: number, businessId = owner.businessId) {
+    const args = [businessId, variantId, locationId, qty];
     await client.query("INSERT INTO inventory_stock (business_id, variant_id, location_id, quantity) VALUES ($1,$2,$3,$4)", args);
     await client.query(`INSERT INTO inventory_movements (business_id, variant_id, location_id, quantity, movement_type, reference_type, created_at)
       VALUES ($1,$2,$3,$4,'adjustment','product_opening',now()-interval '150 days')`, args);
@@ -48,11 +49,12 @@ describe("Inventory Health integration", { skip: !enabled }, () => {
       VALUES ($1,$2,$3,$4,$4,$5,'fixture') RETURNING id`, [...args, cost]);
   }
 
-  async function sale(locationId: number, days: number, quantity: number, status = "completed", channel = "pos", variantId = variant) {
+  async function sale(locationId: number, days: number, quantity: number, status = "completed", channel = "pos", variantId = variant,
+    businessId = owner.businessId) {
     const saleId = await id(`INSERT INTO sales (business_id, location_id, status, channel, created_at)
-      VALUES ($1,$2,$3,$4,now()-make_interval(days => $5)) RETURNING id`, [owner.businessId, locationId, status, channel, days]);
+      VALUES ($1,$2,$3,$4,now()-make_interval(days => $5)) RETURNING id`, [businessId, locationId, status, channel, days]);
     const lineId = await id(`INSERT INTO sale_items (business_id, sale_id, variant_id, quantity, selling_price, cost_at_sale, line_total)
-      VALUES ($1,$2,$3,$4::float8,200,100,$4::float8 * 200) RETURNING id`, [owner.businessId, saleId, variantId, quantity]);
+      VALUES ($1,$2,$3,$4::float8,200,100,$4::float8 * 200) RETURNING id`, [businessId, saleId, variantId, quantity]);
     return { saleId, lineId, locationId };
   }
 
@@ -503,7 +505,7 @@ describe("Inventory Health integration", { skip: !enabled }, () => {
     assert.equal((await postJson(server.baseUrl, staff, endpoint, body, at(locationA))).status, 403);
   });
 
-  it("balances branch stock after reservations, purchase arrivals, and draft or shipped transfers", async () => {
+  it("balances branch stock using reservations and confirmed, dated arrivals", async () => {
     const balancing = await createVariant(owner.businessId, category, "Balance example");
     await stock(balancing, locationA, 40, 18);
     await stock(balancing, locationB, 3, 18);
@@ -525,21 +527,66 @@ describe("Inventory Health integration", { skip: !enabled }, () => {
       return result.body.data.proposals.find((row: { variantId: number }) => row.variantId === balancing);
     }
     const draft = await proposal();
-    assert.deepEqual([draft.fromId, draft.toId, draft.quantity, draft.sourceFree, draft.destinationIncoming], [locationA, locationB, 12, 15, 15]);
+    assert.deepEqual([draft.fromId, draft.toId, draft.quantity, draft.sourceFree, draft.destinationIncoming], [locationA, locationB, 20, 20, 0]);
     assert.equal((await get(owner, endpoint + "?locationId=" + foreignLocation)).status, 403);
     assert.equal((await get(staff, endpoint)).status, 403);
-    const shipped = await postJson(server.baseUrl, owner, `${stockTransfers}/${transfer.body.data.id}/ship`, {});
+    const { rows: [dates] } = await client.query("SELECT (CURRENT_DATE + 5)::text AS eta");
+    await client.query("UPDATE purchases SET expected_delivery_date=$2, supplier_response_status='accepted' WHERE id=$1", [po, dates.eta]);
+    assert.equal((await postJson(server.baseUrl, owner, `${stockTransfers}/${transfer.body.data.id}/authorize`, {})).status, 200);
+    const shipped = await postJson(server.baseUrl, owner, `${stockTransfers}/${transfer.body.data.id}/ship`, { expectedDate: dates.eta });
     assert.equal(shipped.status, 200, JSON.stringify(shipped.body));
-    assert.deepEqual(await proposal(), draft);
+    const after = await proposal();
+    assert.deepEqual([after.quantity, after.sourceFree, after.destinationIncoming], [12, 15, 15]);
 
     const blocked = await postJson(server.baseUrl, owner, stockTransfers, {
       fromLocationId: locationA, toLocationId: locationB, items: [{ variantId: balancing, quantity: 16 }],
     });
     assert.equal(blocked.status, 201, JSON.stringify(blocked.body));
-    assert.equal((await postJson(server.baseUrl, owner, `${stockTransfers}/${blocked.body.data.id}/ship`, {})).status, 400);
+    assert.equal((await postJson(server.baseUrl, owner, `${stockTransfers}/${blocked.body.data.id}/authorize`, {})).status, 400);
     const { rows } = await client.query("SELECT quantity FROM inventory_stock WHERE business_id=$1 AND variant_id=$2 AND location_id=$3",
       [owner.businessId, balancing, locationA]);
     assert.equal(rows[0].quantity, 35);
+  });
+
+  it("schedules one capped reservation and leaves physical stock at the source", async () => {
+    const scheduled = await createOwnerCtx(server.baseUrl, "Health Scheduled");
+    await client.query("UPDATE subscriptions SET plan_id=(SELECT plan_id FROM subscriptions WHERE business_id=$2) WHERE business_id=$1",
+      [scheduled.businessId, owner.businessId]);
+    async function makeLocation(name: string) {
+      const { status, body } = await postJson(server.baseUrl, scheduled, "/api/locations", { name });
+      assert.equal(status, 201, JSON.stringify(body));
+      return Number(body.data.id);
+    }
+    const sourceId = await makeLocation("Scheduled stock warehouse");
+    const destinationId = await makeLocation("Scheduled stock branch");
+    const scheduledCategory = await id("INSERT INTO categories (business_id, name) VALUES ($1,'Scheduled') RETURNING id", [scheduled.businessId]);
+    const scheduledVariant = await createVariant(scheduled.businessId, scheduledCategory, "Scheduled SKU");
+    await stock(scheduledVariant, sourceId, 50, 18, scheduled.businessId);
+    await stock(scheduledVariant, destinationId, 1, 18, scheduled.businessId);
+    await sale(destinationId, 4, 30, "completed", "pos", scheduledVariant, scheduled.businessId);
+    const lane = { sourceId, destinationId, enabled: true, autoDraft: true, autoReserve: true, reservationHours: 12,
+      leadDays: 1, minimumQuantity: 1, maximumQuantity: 6, fixedCost: 0, variableCost: 0 };
+    async function updatePolicy(enabled: boolean) {
+      return fetch(server.baseUrl + "/api/stock-transfers/lanes", {
+        method: "PUT", headers: authHeaders(scheduled), body: JSON.stringify({ ...lane, enabled }),
+      });
+    }
+    assert.equal((await updatePolicy(true)).status, 200);
+    try {
+      await Promise.all([runTransferDraftSweeps(), runTransferDraftSweeps()]);
+      const { rows } = await client.query(`SELECT t.status,i.quantity::float8,i.quantity_reserved::float8,t.reservation_expires_at,
+        s.quantity AS physical
+        FROM stock_transfers t JOIN stock_transfer_items i ON (i.business_id,i.transfer_id)=(t.business_id,t.id)
+        JOIN inventory_stock s ON s.id=i.reserved_stock_id
+        WHERE t.business_id=$1 AND t.from_location_id=$2 AND t.to_location_id=$3 AND i.variant_id=$4`,
+        [scheduled.businessId, sourceId, destinationId, scheduledVariant]);
+      assert.equal(rows.length, 1);
+      const [row] = rows;
+      assert.deepEqual([row.status, row.quantity, row.quantity_reserved, row.physical], ["draft", 6, 6, 50]);
+      assert.ok(row.reservation_expires_at > new Date());
+    } finally {
+      assert.equal((await updatePolicy(false)).status, 200);
+    }
   });
 
   it("preserves serial lot provenance and exact costs across partial transfer receipts", async () => {
@@ -561,6 +608,7 @@ describe("Inventory Health integration", { skip: !enabled }, () => {
     });
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const transfer = endpoint + "/" + created.body.data.id;
+    assert.equal((await postJson(server.baseUrl, owner, transfer + "/authorize", {})).status, 200);
     const shipped = await postJson(server.baseUrl, owner, transfer + "/ship", {});
     assert.equal(shipped.status, 200, JSON.stringify(shipped.body));
     assert.deepEqual(shipped.body.data.items[0].serialNumbers, ["earlier-1", "earlier-2", "later"]);

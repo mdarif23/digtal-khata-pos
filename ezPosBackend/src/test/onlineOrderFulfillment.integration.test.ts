@@ -222,6 +222,34 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     return order.saleId;
   }
 
+  it("moves complete live reservations atomically before fulfillment", async () => {
+    const owner = await createOwnerCtx("Fulfillment location change");
+    const variantId = await seedVariant(owner.businessId, 10);
+    const orderId = await createCodOrder(owner, variantId, "reroute");
+    const { rows: [source] } = await pg!.query("SELECT location_id FROM sales WHERE id = $1", [orderId]);
+    const destination = await api(owner, "POST", "/api/locations", { name: "Shipping warehouse", locationType: "fulfillment_center" });
+    assert.equal(destination.status, 201, JSON.stringify(destination.body));
+    const locationId = destination.body.data.id;
+    const path = `${ordersPath(owner.businessId)}/${orderId}/fulfillment-location`;
+    assert.equal((await api(owner, "PATCH", path, { locationId, expectedSourceId: source.location_id })).status, 409);
+    await pg!.query(`INSERT INTO inventory_stock (business_id, variant_id, location_id, quantity, reserved_quantity)
+      VALUES ($1, $2, $3, 5, 0)`, [owner.businessId, variantId, locationId]);
+    await pg!.query(`INSERT INTO inventory_batches (business_id, variant_id, location_id, batch_number, purchase_price,
+      quantity_received, quantity_remaining) VALUES ($1, $2, $3, 'Reroute bin', 120, 5, 5)`, [owner.businessId, variantId, locationId]);
+    const choices = await api(owner, "GET", path);
+    assert.equal(choices.status, 200, JSON.stringify(choices.body));
+    assert.ok(choices.body.data.locations.some((location: { id: number }) => location.id === locationId));
+    const moved = await api(owner, "PATCH", path, { locationId, expectedSourceId: source.location_id });
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    const { rows: holds } = await pg!.query(`SELECT location_id, status, quantity FROM inventory_reservations
+      WHERE sale_id = $1 ORDER BY id`, [orderId]);
+    assert.deepEqual(holds, [{ location_id: source.location_id, status: "released", quantity: 2 },
+      { location_id: locationId, status: "active", quantity: 2 }]);
+    const { rows: balances } = await pg!.query(`SELECT quantity, reserved_quantity FROM inventory_stock
+      WHERE business_id = $1 AND variant_id = $2 ORDER BY location_id`, [owner.businessId, variantId]);
+    assert.deepEqual(balances.map((row) => [Number(row.quantity), Number(row.reserved_quantity)]), [[10, 0], [5, 2]]);
+  });
+
   it("runs the full COD workflow: create → confirm(unpaid) → process → pack → ready → ship → deliver(collect)", async () => {
     const owner = await createOwnerCtx("Fulfillment Flow Co");
     const variantId = await seedVariant(owner.businessId, 10);

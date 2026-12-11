@@ -87,7 +87,7 @@ export function DemandLinkProductDialog({
       await link.mutateAsync({
         id: demand.id,
         productId,
-        variantId: variantId ?? undefined,
+        ...(variantId !== null && { variantId }),
       });
       toast.add({
         type: "success",

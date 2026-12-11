@@ -67,7 +67,8 @@ export async function readInsightLots(businessId: number, ids: number[], timezon
   return result.rows;
 }
 
-export async function readIncomingStock(businessId: number, ids: number[], client: DbLike = db, variants?: number[]) {
+export async function readIncomingStock(businessId: number, ids: number[], client: DbLike = db, variants?: number[],
+  arrivalWindow?: { from: string; through: string }) {
   if (!ids.length) return new Map<string, { onOrder: number; inTransit: number }>();
   const locations = locationSet(ids);
   const variantIds = variants && sql`${sql.param(variants)}::int[]`;
@@ -79,6 +80,7 @@ export async function readIncomingStock(businessId: number, ids: number[], clien
            COALESCE(SUM(quantity) FILTER (WHERE kind = 'purchase'), 0) AS "onOrder",
            COALESCE(SUM(quantity) FILTER (WHERE kind = 'transfer'), 0) AS "inTransit"
     FROM inbound
+    ${arrivalWindow ? sql`WHERE confirmed AND expected_date BETWEEN ${arrivalWindow.from}::date AND ${arrivalWindow.through}::date` : sql``}
     GROUP BY variant_id, location_id
   `);
   return new Map(result.rows.map((row) => [stockKey(row.locationId, row.variantId), row]));

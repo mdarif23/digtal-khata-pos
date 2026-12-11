@@ -34,6 +34,32 @@ import { BadRequestError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { saleRefundRequestSchema } from "../sales/schemas/sales.schema.js";
 import { createMultipleRefunds } from "../sales/sales.service.js";
+import { listAccessibleLocationIds } from "../locations/locations.service.js";
+import { callerHasPermission } from "../../middleware/permissions.js";
+import { changeFulfillmentLocation, getFulfillmentLocationOptions } from "./fulfillmentLocation.service.js";
+
+async function orderLocationScope(req: Request) {
+  const businessId = getBusinessId(req);
+  const userId = req.user!.id;
+  return { businessId, userId, accessibleLocationIds: await listAccessibleLocationIds(businessId, userId, callerHasPermission(req, "*")) };
+}
+
+export async function getOrderFulfillmentLocations(req: Request, res: Response) {
+  try {
+    const orderId = z.coerce.number().int().positive().parse(req.params.orderId);
+    return res.json({ success: true, data: await getFulfillmentLocationOptions(await orderLocationScope(req), orderId) });
+  } catch (error) { return sendSafeError(res, error, "Unable to check alternative fulfillment locations."); }
+}
+
+export async function updateOrderFulfillmentLocation(req: Request, res: Response) {
+  try {
+    const orderId = z.coerce.number().int().positive().safeParse(req.params.orderId);
+    const input = z.object({ locationId: z.number().int().positive(), expectedSourceId: z.number().int().positive() }).safeParse(req.body);
+    if (!orderId.success || !input.success) throw new BadRequestError("Select a valid fulfillment location.");
+    return res.json({ success: true, data: await changeFulfillmentLocation(await orderLocationScope(req), orderId.data,
+      input.data.locationId, input.data.expectedSourceId) });
+  } catch (error) { return sendSafeError(res, error, "Unable to move the order’s reservations."); }
+}
 
 const steadfastReturnRequestSchema = saleRefundRequestSchema.extend({ requestKey: z.uuid() });
 

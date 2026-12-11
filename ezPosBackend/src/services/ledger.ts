@@ -92,6 +92,7 @@ export const FINANCE_SOURCE_TYPES = [
   "expense",
   "expense_payment",
   "stock_count",
+  "stock_transfer_loss",
   "payroll",
   "commission_accrual",
   "commission_adjustment",

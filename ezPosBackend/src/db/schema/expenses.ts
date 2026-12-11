@@ -21,6 +21,7 @@ import { sales } from "./sales.js";
 import { users } from "./users.js";
 import { saleChannelEnum } from "./commerceEnums.js";
 import { expenseTemplates } from "./expenseTemplates.js";
+import { stockTransfers } from "./stockTransfers.js";
 
 export const expenses = pgTable(
   "expenses",
@@ -48,6 +49,7 @@ export const expenses = pgTable(
     channel: saleChannelEnum("channel"),
     /** Optional order link for order-specific expenses (estimated op. profit). */
     saleId: integer("sale_id"),
+    stockTransferId: integer("stock_transfer_id"),
     note: text(),
     expenseDate: date("expense_date").notNull(),
     expenseTemplateId: integer("expense_template_id"),
@@ -88,6 +90,10 @@ export const expenses = pgTable(
       name: "expenses_location_business_fkey",
     }),
     index("expenses_business_location_idx").on(table.businessId, table.locationId),
+    index("expenses_stock_transfer_idx").on(table.businessId, table.stockTransferId, table.expenseDate)
+      .where(sql`${table.stockTransferId} IS NOT NULL AND ${table.deletedAt} IS NULL`),
+    foreignKey({ name: "expenses_stock_transfer_fk", columns: [table.stockTransferId, table.businessId],
+      foreignColumns: [stockTransfers.id, stockTransfers.businessId] }),
     index("expenses_business_id_idx").on(table.businessId),
     index("expenses_business_date_idx").on(table.businessId, table.expenseDate),
     unique("expenses_recurrence_occurrence_uq").on(table.businessId, table.expenseTemplateId, table.recurrenceDate),

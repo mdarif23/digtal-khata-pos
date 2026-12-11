@@ -43,6 +43,7 @@ export const balanceSchema = z.object({
   sourceSafetyUnits: units,
   destinationSafetyUnits: units,
   transferCost: z.number().min(0).max(1_000_000),
+  comparePurchase: z.boolean().optional(),
 });
 
 export type BalanceInput = z.output<typeof balanceSchema>;

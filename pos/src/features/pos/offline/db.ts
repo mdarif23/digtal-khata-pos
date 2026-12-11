@@ -214,7 +214,7 @@ export async function appendSyncLog(entry: SyncLogEntry): Promise<void> {
 }
 
 export async function readSyncLog(limit = 50): Promise<SyncLogEntry[]> {
-  const all = await idbGetAll<unknown[]>(STORE_SYNC_LOG);
+  const all = await idbGetAll<unknown>(STORE_SYNC_LOG);
   const entries = all.filter(
     (v): v is SyncLogEntry => v !== null && typeof v === "object" && "at" in v,
   );

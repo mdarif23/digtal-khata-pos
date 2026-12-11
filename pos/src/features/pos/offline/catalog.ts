@@ -29,7 +29,7 @@ export function bindOfflineSession(
 
 function isNetworkError(err: unknown): boolean {
   return (
-    Boolean(err) &&
+    err !== null &&
     typeof err === "object" &&
     "response" in err &&
     (err as { response?: unknown }).response === undefined

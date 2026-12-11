@@ -72,7 +72,7 @@ export function DemandTrackerPage() {
       level,
       availability,
       sortBy,
-      search: debouncedSearch || undefined,
+      ...(debouncedSearch && { search: debouncedSearch }),
       page,
       pageSize,
     }),

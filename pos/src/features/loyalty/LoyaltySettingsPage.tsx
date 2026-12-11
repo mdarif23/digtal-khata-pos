@@ -111,6 +111,7 @@ export function LoyaltySettingsPage() {
         optionsById.get(id) ?? {
           id,
           label: `Unavailable product (${id})`,
+          sku: null,
           searchText: "",
         },
     );

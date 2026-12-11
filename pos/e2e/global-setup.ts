@@ -10,11 +10,12 @@ const DB_URL =
 const SQL = `DO $$ BEGIN
   IF current_database() <> 'ezpos_test' THEN RAISE EXCEPTION 'Playwright requires ezpos_test'; END IF;
   END $$;
-  INSERT INTO subscription_plans (name, slug, interval, price, currency, is_active)
-  VALUES ('Free trial', 'free-trial', 'monthly', 0, 'BDT', true)
+  INSERT INTO subscription_plans (name, slug, interval, price, currency, is_active, features)
+  VALUES ('Free trial', 'free-trial', 'monthly', 0, 'BDT', true,
+    '{"multiLocation":true,"advancedReports":true,"storefrontApi":true,"woocommerceIntegration":true,"customStorefront":true,"multipleOnlineStores":true,"advancedWebhooks":true}'::jsonb)
   ON CONFLICT (slug) DO UPDATE
   SET limits = NULL,
-      features = '{"multiLocation":true,"advancedReports":true,"storefrontApi":true,"woocommerceIntegration":true,"customStorefront":true,"multipleOnlineStores":true,"advancedWebhooks":true}'::jsonb,
+      features = EXCLUDED.features,
       is_active = true`;
 
 /**

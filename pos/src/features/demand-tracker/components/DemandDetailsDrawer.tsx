@@ -74,7 +74,7 @@ export function DemandDetailsDrawer({
       await patchStatus.mutateAsync({
         id: demand.id,
         status,
-        reason: reason.trim() || undefined,
+        ...(reason.trim() && { reason: reason.trim() }),
       });
       toast.add({
         type: "success",

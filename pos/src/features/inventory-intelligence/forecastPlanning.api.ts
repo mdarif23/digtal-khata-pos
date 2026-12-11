@@ -19,6 +19,7 @@ export interface PlanningDetails {
 }
 export interface BalanceInput {
   sourceIds: number[]; transitDays: number; reviewDays: number; sourceSafetyUnits: number; destinationSafetyUnits: number; transferCost: number;
+  comparePurchase?: boolean;
 }
 export interface StockBalance {
   currency: string;
@@ -29,7 +30,13 @@ export interface StockBalance {
   stockout: Replenishment["stockout"];
   destinationReason: string | null;
   transferCost: number;
-  recommendations: { id: number; name: string; available: number | null; surplus: number; reason: string | null; quantity: number; costPerUnit: number | null }[];
+  destinationAvailable: number | null;
+  suggestedQuantity: number;
+  estimatedTransferSpend: number;
+  estimatedPurchaseDifference: number | null;
+  purchaseAlternatives: { supplierId: number; supplierName: string; estimatedArrival: string; quantity: number; estimatedTotal: number | null }[];
+  recommendations: { id: number; name: string; available: number | null; availableAfterDispatch: number | null;
+    surplus: number; reason: string | null; quantity: number; costPerUnit: number | null }[];
 }
 
 function requestScope({ branch, variantId, ...params }: PlanningScope) {

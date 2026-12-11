@@ -1,7 +1,7 @@
 // cartPricing.ts
 export type DiscountKind = "percentage" | "fixed";
 export type DiscountInput =
-  | { type: DiscountKind; value: number }
+  | { type: DiscountKind; value: number | string }
   | null
   | undefined;
 

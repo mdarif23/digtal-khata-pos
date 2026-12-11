@@ -3,7 +3,7 @@ import { sql, type SQL } from "drizzle-orm";
 /** Expects scoped_locations(id). Quantities are always in base units. */
 export function stockAvailabilityCtes(businessId: number, cutoff: string | SQL, day: string | SQL, variants?: SQL) {
   return sql`stock AS (
-    SELECT s.id, s.variant_id, s.location_id,
+    SELECT s.id, s.variant_id, s.location_id, stock_transfer_held_quantity(s.id) AS transfer_reserved,
            CASE WHEN abs(s.quantity) < 'Infinity'::float8 THEN s.quantity END AS quantity
     FROM inventory_stock s JOIN scoped_locations l ON l.id = s.location_id
     WHERE s.business_id = ${businessId}
@@ -53,6 +53,18 @@ export function inboundStockCte(businessId: number, variants?: SQL) {
     JOIN scoped_locations l ON l.id = t.to_location_id
     WHERE i.business_id = ${businessId} AND t.status IN ('shipped', 'partially_received')
       AND i.quantity_shipped > i.quantity_received
+      AND NOT EXISTS (SELECT 1 FROM stock_transfer_shipments sh
+        WHERE sh.business_id = t.business_id AND sh.transfer_id = t.id)
+      ${variants ? sql`AND i.variant_id = ANY(${variants})` : sql``}
+    UNION ALL
+    SELECT si.id, sh.id, i.variant_id, t.to_location_id, 'transfer',
+           (si.quantity - si.quantity_resolved)::float8, sh.expected_date, NULL::varchar, true
+    FROM stock_transfer_shipment_items si
+    JOIN stock_transfer_shipments sh ON sh.business_id = si.business_id AND sh.transfer_id = si.transfer_id AND sh.id = si.shipment_id
+    JOIN stock_transfer_items i ON i.business_id = si.business_id AND i.transfer_id = si.transfer_id AND i.id = si.item_id
+    JOIN stock_transfers t ON t.business_id = si.business_id AND t.id = si.transfer_id
+    JOIN scoped_locations l ON l.id = t.to_location_id
+    WHERE si.business_id = ${businessId} AND si.quantity > si.quantity_resolved
       ${variants ? sql`AND i.variant_id = ANY(${variants})` : sql``}
   )`;
 }

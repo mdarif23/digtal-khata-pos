@@ -30,6 +30,16 @@ function requireBusinessId(): number {
   return businessId;
 }
 
+export async function getOrderFulfillmentLocations(orderId: number) {
+  const { data } = await api.get<ApiEnvelope<{ currentLocationId: number; locations: { id: number; name: string }[] }>>(
+    `/businesses/${requireBusinessId()}/orders/${orderId}/fulfillment-location`);
+  return data.data;
+}
+
+export async function moveOrderFulfillmentLocation(orderId: number, locationId: number, expectedSourceId: number) {
+  await api.patch(`/businesses/${requireBusinessId()}/orders/${orderId}/fulfillment-location`, { locationId, expectedSourceId });
+}
+
 function toQuery(filters: Record<string, unknown>): string {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {
