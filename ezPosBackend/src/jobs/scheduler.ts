@@ -14,6 +14,7 @@ import { runAssetDepreciationSweeps } from "../modules/finance/finance.tools.ser
 import { runLoyaltyExpirySweep } from "../services/loyalty.js";
 import { runStoreCreditExpirySweep } from "../services/storeCredit.js";
 import { runQuotationExpirySweep } from "../modules/quotations/quotations.service.js";
+import { runCampaignDispatch } from "../modules/customerIntelligence/customerCampaignDispatch.js";
 import { runCommsRetrySweep, runDueReminderSweep } from "../services/comms.js";
 import { runDemandStaleSweep } from "../modules/demandTracker/demandNotifications.js";
 import { runSteadfastRefundReminderSweep } from "../modules/finance/steadfastCodRefundReminders.js";
@@ -57,6 +58,7 @@ export function startScheduler(): void {
       runQuotationExpirySweep(),
       runDueReminderSweep(),
       runCommsRetrySweep(),
+      runCampaignDispatch(),
       runDemandStaleSweep(),
       runInventoryHealthSweeps(),
       runInventoryForecastSweeps(),

@@ -1,3 +1,5 @@
+import { Link } from "react-router";
+import { usePermissions } from "@/hooks/usePermissions";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ContactListLayout } from "../components/ContactListLayout";
@@ -10,6 +12,8 @@ import { formatCurrency } from "@/lib/format";
 import type { CustomerDue } from "@/types/customers.types";
 
 export function CustomersPage() {
+  const { hasPermission } = usePermissions();
+  const canViewIntelligence = hasPermission("reports.sales.view");
   const [search, setSearch] = useState("");
   const [dues, setDues] = useState<CustomerDue[]>([]);
   const [dueError, setDueError] = useState("");
@@ -71,7 +75,8 @@ export function CustomersPage() {
       title="Customers"
       description="Manage customer contacts and keep an eye on outstanding balances."
       action={
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {canViewIntelligence && <Link to="/customer/intelligence" className="rounded-md border px-3 py-2 text-sm font-medium hover:bg-muted">Customer intelligence</Link>}
           <ContactImportExportButtons entity="customers" />
           <CustomerDialog />
         </div>
@@ -122,6 +127,7 @@ export function CustomersPage() {
         </div>
       ) : (
         <CustomersTable
+          canViewIntelligence={canViewIntelligence}
           customers={filteredCustomers}
           dueByCustomer={dueByCustomer}
           loading={loading}

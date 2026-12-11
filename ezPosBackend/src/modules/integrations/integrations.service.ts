@@ -1024,6 +1024,7 @@ export function verifyWebhookSignature(
 
 interface WcOrderPayload {
   id: number;
+  customer_id?: number;
   number?: string;
   status: string;
   currency?: string;
@@ -1181,6 +1182,8 @@ async function processWcOrder(
         channel: "woocommerce",
         integrationId,
         externalOrderId: String(order.id),
+        externalCustomerId: typeof order.customer_id === "number" && Number.isSafeInteger(order.customer_id) && order.customer_id > 0
+          ? String(order.customer_id) : null,
         externalOrderNumber: order.number ?? null,
         locationId: integration.locationId,
         customer: {

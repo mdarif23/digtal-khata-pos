@@ -1,3 +1,4 @@
+import { Link } from "react-router";
 import {
   Table,
   TableBody,
@@ -14,6 +15,7 @@ import { formatCurrency } from "@/lib/format";
 import type { InputValue } from "@/types/customers.types";
 
 interface CustomersTableProps {
+  canViewIntelligence?: boolean;
   customers: InputValue[];
   dueByCustomer: Map<number, number>;
   loading: boolean;
@@ -22,6 +24,7 @@ interface CustomersTableProps {
 
 export function CustomersTable({
   customers,
+  canViewIntelligence,
   dueByCustomer,
   loading,
   dueStatus,
@@ -57,7 +60,9 @@ export function CustomersTable({
                       <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10 font-semibold text-primary">
                         {customer.name.slice(0, 1).toUpperCase()}
                       </div>
-                      <span className="font-medium">{customer.name}</span>
+                      {canViewIntelligence ? (
+                        <Link className="font-medium hover:underline" to={"/customers/" + customer.id}>{customer.name}</Link>
+                      ) : <span className="font-medium">{customer.name}</span>}
                     </div>
                   </TableCell>
                   <TableCell>

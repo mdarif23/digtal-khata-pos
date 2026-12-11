@@ -1,6 +1,8 @@
 import { lazy, Suspense } from "react";
 import { createBrowserRouter, RouterProvider } from "react-router";
 import Pos from "../features/pos/pages/PosPage";
+const CustomerIntelligencePage = lazy(() => import("@/features/customers/intelligence/CustomerIntelligencePage").then((m) => ({ default: m.CustomerIntelligencePage })));
+const CustomerProfilePage = lazy(() => import("@/features/customers/intelligence/CustomerProfilePage").then((m) => ({ default: m.CustomerProfilePage })));
 const CustomersPage = lazy(() =>
   import("../features/Contacts/pages/CustomersPage").then((m2) => ({ default: m2.CustomersPage })),
 );
@@ -671,6 +673,14 @@ const routes = [
             <CustomersPage />
           </RequirePermission>
         ),
+      },
+      {
+        path: "/customer/intelligence",
+        element: <RequirePermission permission="reports.sales.view"><CustomerIntelligencePage /></RequirePermission>,
+      },
+      {
+        path: "/customers/:id",
+        element: <RequirePermission permission="reports.sales.view"><CustomerProfilePage /></RequirePermission>,
       },
       {
         path: "/receive-items/:id",

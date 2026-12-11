@@ -1,3 +1,4 @@
+import { customerForShopper, normalizeEmail } from "../customerIntelligence/customerIdentity.js";
 import { resolvePriceListLines } from "../pricing/priceLists.service.js";
 import { evaluateMinimumFloors } from "../pricing/pricing.saleFloors.js";
 import { getPricingSettingsView } from "../pricing/pricing.service.js";
@@ -92,6 +93,7 @@ export interface CreateOnlineOrderInput {
   channel: "woocommerce" | "custom_storefront";
   integrationId: number | null;
   externalOrderId?: string | null;
+  externalCustomerId?: string | null | undefined;
   externalOrderNumber?: string | null;
   locationId?: number | null;
   customer: OnlineOrderCustomerInput;
@@ -193,67 +195,6 @@ export async function getDefaultPickupLocation(executor: Tx | typeof db, busines
     .from(locations).where(and(eq(locations.businessId, businessId), eq(locations.isDefault, true),
       eq(locations.locationType, "store"), eq(locations.status, "active"))).limit(1);
   return location;
-}
-
-async function resolveCustomerId(
-  tx: Tx,
-  businessId: number,
-  customer: OnlineOrderCustomerInput,
-): Promise<number | null> {
-  const phone = normalizePhone(customer.phone);
-  const email = customer.email?.trim().toLowerCase() || null;
-  if (!phone && !email) return null; // guest checkout without contact info
-
-  // Phone is the primary matching key; email secondary. Name never matches.
-  const [existing] = await tx
-    .select({ id: customers.id })
-    .from(customers)
-    .where(
-      and(
-        eq(customers.businessId, businessId),
-        phone
-          ? eq(
-              sql`regexp_replace(${customers.phone}, '[\\s-]', '', 'g')`,
-              phone,
-            )
-          : email
-            ? eq(customers.email, email)
-            : sql`false`,
-      ),
-    )
-    .limit(1);
-  if (existing) {
-    // Backfill missing contact details from the order (Module 12 sync):
-    // the matched record keeps its identity, gains what it lacked.
-    if (email || customer.address) {
-      await tx
-        .update(customers)
-        .set({
-          ...(email ? { email } : {}),
-          ...(customer.address ? { address: customer.address } : {}),
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(customers.id, existing.id),
-            eq(customers.businessId, businessId),
-          ),
-        );
-    }
-    return existing.id;
-  }
-
-  const [created] = await tx
-    .insert(customers)
-    .values({
-      businessId,
-      name: customer.name.trim() || "Online customer",
-      phone: phone ?? null,
-      email,
-      address: customer.address ?? null,
-    })
-    .returning({ id: customers.id });
-  return created?.id ?? null;
 }
 
 /** Idempotency lookup: same integration + external order id → same sale. */
@@ -446,8 +387,6 @@ export async function createOnlineOrder(
         })),
       });
     }
-    const customerId = await resolveCustomerId(tx, input.businessId, input.customer);
-
     // One invoice-numbering regime for every channel: online orders used
     // to draw from the legacy GLOBAL sale_invoice_number_seq column default,
     // which counts from 1 independently of the per-business
@@ -468,6 +407,7 @@ export async function createOnlineOrder(
         invoiceNumber,
         integrationId: input.integrationId,
         externalOrderId: input.externalOrderId ?? null,
+        externalCustomerId: input.channel === "woocommerce" && input.integrationId ? input.externalCustomerId ?? null : null,
         externalOrderNumber: input.externalOrderNumber ?? null,
         locationId,
         pickupStorefrontId: input.pickupStorefrontId ?? null,
@@ -479,12 +419,12 @@ export async function createOnlineOrder(
         finalTotal: total,
         paymentStatus: "unpaid",
         dueAmount: total,
-        customerId,
         shopperId: input.shopperId ?? null,
         idempotencyKey: input.idempotencyKey,
-        shippingName: input.shippingName ?? null,
-        shippingPhone: input.shippingPhone ?? null,
-        shippingAddress: input.shippingAddress ?? null,
+        shippingName: input.shippingName ?? (input.customer.name.trim().slice(0, 150) || null),
+        shippingPhone: input.shippingPhone ?? input.customer.phone?.slice(0, 30) ?? null,
+        shippingEmail: normalizeEmail(input.customer.email),
+        shippingAddress: input.shippingAddress ?? input.customer.address ?? null,
         shippingCity: input.shippingCity ?? null,
         shippingArea: input.shippingArea ?? null,
         deliveryInstructions: input.deliveryInstructions ?? null,
@@ -532,6 +472,11 @@ export async function createOnlineOrder(
         currency: "BDT" as const,
         duplicated: true,
       };
+    }
+
+    const customerId = await customerForShopper(tx, input.businessId, input.shopperId);
+    if (customerId !== null) {
+      await tx.update(sales).set({ customerId }).where(and(eq(sales.businessId, input.businessId), eq(sales.id, sale.id)));
     }
 
     for (const [index, line] of pricedLines.entries()) {
@@ -1129,7 +1074,7 @@ export async function listUnifiedOrders(
       fulfillmentStatus: sales.fulfillmentStatus,
       finalTotal: sales.finalTotal,
       externalOrderNumber: sales.externalOrderNumber,
-      customerName: sql<string | null>`coalesce(${customers.name}, case when ${sales.counterDelivery} then ${sales.shippingName} end)`,
+      customerName: sql<string | null>`coalesce(${customers.name}, ${sales.shippingName})`,
       locationName: locations.name,
       pickupExpiresAt: sales.pickupExpiresAt,
       createdAt: sales.createdAt,
@@ -1228,9 +1173,9 @@ export async function getOrderDetail(
       note: sales.note,
       externalOrderId: sales.externalOrderId,
       externalOrderNumber: sales.externalOrderNumber,
-      customerName: customers.name,
-      customerPhone: customers.phone,
-      customerEmail: customers.email,
+      customerName: sql<string | null>`coalesce(${customers.name}, ${sales.shippingName})`,
+      customerPhone: sql<string | null>`coalesce(${sales.shippingPhone}, ${customers.phone})`,
+      customerEmail: sql<string | null>`coalesce(${sales.shippingEmail}, ${customers.email})`,
       locationName: locations.name,
       pickupExpiresAt: sales.pickupExpiresAt,
       assignedToUserId: sales.assignedToUserId,

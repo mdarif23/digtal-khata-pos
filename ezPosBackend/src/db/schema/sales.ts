@@ -57,6 +57,7 @@ export const sales = pgTable(
       () => integrations.id,
       { onDelete: "set null" },
     ),
+    externalCustomerId: varchar("external_customer_id", { length: 32 }),
     externalOrderId: varchar("external_order_id", { length: 100 }),
     externalOrderNumber: varchar("external_order_number", { length: 100 }),
     /**
@@ -178,6 +179,7 @@ export const sales = pgTable(
      */
     shippingName: varchar("shipping_name", { length: 150 }),
     shippingPhone: varchar("shipping_phone", { length: 30 }),
+    shippingEmail: varchar("shipping_email", { length: 255 }),
     shippingAddress: text("shipping_address"),
     shippingCity: varchar("shipping_city", { length: 100 }),
     shippingArea: varchar("shipping_area", { length: 100 }),
@@ -205,6 +207,12 @@ export const sales = pgTable(
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
   },
   (table) => [
+    index("crm_woo_customer_sale_idx").on(table.businessId,table.integrationId,table.externalCustomerId)
+      .where(sql`${table.channel}='woocommerce' AND ${table.externalCustomerId} IS NOT NULL`),
+    index("crm_sales_scope_idx").on(table.businessId, table.locationId, table.createdAt.desc())
+      .where(sql`${table.status} IN ('completed', 'refunded')`),
+    index("crm_sales_customer_idx").on(table.businessId, table.customerId, table.createdAt.desc())
+      .where(sql`${table.status} IN ('completed', 'refunded')`),
     check("sales_collection_due_pair_ck", sql`(${table.collectionDueDate} IS NULL) = (${table.collectionDueEvidence} IS NULL)`),
     foreignKey({
       columns: [table.locationId, table.businessId],

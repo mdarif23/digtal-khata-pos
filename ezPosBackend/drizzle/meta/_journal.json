@@ -1119,6 +1119,48 @@
       "when": 1796936400000,
       "tag": "0159_loan_financing_schedules",
       "breakpoints": true
+    },
+    {
+      "idx": 160,
+      "version": "7",
+      "when": 1796940000000,
+      "tag": "0160_customer_intelligence",
+      "breakpoints": true
+    },
+    {
+      "idx": 161,
+      "version": "7",
+      "when": 1796943600000,
+      "tag": "0161_crm_promotion_audiences",
+      "breakpoints": true
+    },
+    {
+      "idx": 162,
+      "version": "7",
+      "when": 1796947200000,
+      "tag": "0162_online_guest_contact_snapshot",
+      "breakpoints": true
+    },
+    {
+      "idx": 163,
+      "version": "7",
+      "when": 1796950800000,
+      "tag": "0163_crm_prediction_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 164,
+      "version": "7",
+      "when": 1796954400000,
+      "tag": "0164_crm_execution_and_attribution",
+      "breakpoints": true
+    },
+    {
+      "idx": 165,
+      "version": "7",
+      "when": 1796958000000,
+      "tag": "0165_crm_woo_identity_and_feedback",
+      "breakpoints": true
     }
 	]
 }

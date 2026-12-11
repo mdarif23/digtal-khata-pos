@@ -9,6 +9,12 @@ import { roundMoney } from "../../utils/roundMoney.js";
 import type { DbTransaction } from "../purchases/purchase.types.js";
 import { activeWriteOffTotalSql } from "../finance/receivableWriteOffs.service.js";
 
+// Serialize contact/consent changes with campaign sends without locking the
+// customer row during a provider call or blocking a normal POS sale.
+export async function lockCustomerMarketing(tx: DbTransaction, customerId: number) {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(16401,${customerId})`);
+}
+
 // Every function takes the caller's server-verified businessId (from
 // requireBusinessContext) and scopes all reads and writes to it.
 export async function getCustomers(businessId: number) {
@@ -57,17 +63,42 @@ export async function updateCustomer(
   canManageCredit: boolean,
 ) {
   return db.transaction(async (tx) => {
+    await lockCustomerMarketing(tx, customerId);
     const scope = and(eq(customers.id, customerId), eq(customers.businessId, businessId));
-    const [previous] = await tx.select({ creditLimit: customers.creditLimit }).from(customers).where(scope).for("update");
+    const [previous] = await tx.select({ creditLimit: customers.creditLimit, phone: customers.phone, email: customers.email, marketingOptIn: customers.marketingOptIn }).from(customers).where(scope).for("update");
     if (!previous) throw new NotFoundError("Customer not found");
     const creditChanged = data.creditLimit !== undefined && data.creditLimit !== previous.creditLimit;
     if (creditChanged && !canManageCredit) throw new ForbiddenError("You do not have permission to change customer credit limits.");
-    const [updated] = await tx.update(customers).set({ ...data, updatedAt: new Date() }).where(scope).returning();
+    const consentReset = previous.marketingOptIn && (data.phone !== previous.phone || (data.email !== undefined && data.email !== previous.email));
+    const [updated] = await tx.update(customers).set({ ...data, ...(consentReset ? { marketingOptIn: false } : {}), updatedAt: new Date() }).where(scope).returning();
     if (!updated) throw new NotFoundError("Customer not found");
     await recordAuditInTx(tx, {
       businessId, actorUserId, action: "customer.update", entityType: "customer", entityId: customerId,
-      metadata: creditChanged ? { previousCreditLimit: previous.creditLimit, creditLimit: updated.creditLimit } : {},
+      metadata: {
+        ...(creditChanged ? { previousCreditLimit: previous.creditLimit, creditLimit: updated.creditLimit } : {}),
+        ...(consentReset ? { marketingOptInRevokedOnContactChange: true } : {}),
+      },
     });
+    return updated;
+  });
+}
+
+export async function setCustomerConsent(
+  businessId: number, customerId: number, actorUserId: number | null,
+  values: { marketingOptIn?: boolean | undefined; transactionalOptOut?: boolean | undefined },
+) {
+  return db.transaction(async (tx) => {
+    await lockCustomerMarketing(tx, customerId);
+    const scope = and(eq(customers.id, customerId), eq(customers.businessId, businessId));
+    const fields = { id: customers.id, marketingOptIn: customers.marketingOptIn, transactionalOptOut: customers.transactionalOptOut };
+    const [previous] = await tx.select(fields).from(customers).where(scope).for("update");
+    if (!previous) throw new NotFoundError("Customer not found.");
+    if ((values.marketingOptIn === undefined || values.marketingOptIn === previous.marketingOptIn) &&
+        (values.transactionalOptOut === undefined || values.transactionalOptOut === previous.transactionalOptOut)) return previous;
+    const [updated] = await tx.update(customers).set({ ...values, updatedAt: new Date() }).where(scope).returning(fields);
+    if (!updated) throw new NotFoundError("Customer not found.");
+    await recordAuditInTx(tx, { businessId, actorUserId, action: "customer.consent_updated", entityType: "customer",
+      entityId: customerId, beforeState: previous, afterState: updated });
     return updated;
   });
 }

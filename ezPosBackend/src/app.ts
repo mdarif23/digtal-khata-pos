@@ -22,6 +22,7 @@ import notificationsRouter from "./modules/notifications/notifications.routes.js
 import hardwareRouter from "./modules/hardware/hardware.routes.js";
 import terminalsRouter from "./modules/hardware/terminals.routes.js";
 import bridgeRouter from "./modules/hardware/bridge.routes.js";
+import customerIntelligenceRouter from "./modules/customerIntelligence/customerIntelligence.routes.js";
 import customersRouter from "./modules/customers/customers.routes.js";
 import expenseRouter from "./modules/expenses/expenses.routes.js";
 import landedCostRouter from "./modules/landed-cost/landed-cost.routes.js";
@@ -204,6 +205,7 @@ export function buildApp() {
   app.use("/", terminalsRouter);
   app.use("/", bridgeRouter);
   app.use("/", customersRouter);
+  app.use("/", customerIntelligenceRouter);
   app.use("/", expenseRouter);
   app.use("/", landedCostRouter);
   app.use("/", productImportRouter);
