@@ -333,6 +333,35 @@ describe("LAN sync cloud API (Phase 2)", { skip: !runIntegration }, () => {
     );
   });
 
+  it("sale.create preserves an explicit selection or no selection after checkout policy changes", async () => {
+    const { rows: [owner] } = await dbClient.query<{ user_id: number }>(`SELECT m.user_id
+      FROM business_memberships m JOIN roles r ON r.id=m.role_id WHERE m.business_id=$1 AND r.slug='owner'`, [businessId]);
+    assert.ok(owner);
+    try {
+      for (const mode of ["disabled", "cashier", "selected_required"]) {
+        const selected = mode === "disabled";
+        await dbClient.query("UPDATE businesses SET commission_attribution_mode=$1 WHERE id=$2", [mode, businessId]);
+        const key = `lan-policy-${mode}-${Date.now()}`;
+        const result = await syncApi("POST", "/api/sync/ops", { ops: [{
+          opId: key, type: "sale.create", payload: { locationId: mainLocationId, cashierUserId: owner.user_id,
+            commissionAttributionRecorded: true, terminalName: "Counter 1 (LAN)",
+            sale: { saleDate: new Date().toISOString(), customerId: null, idempotencyKey: key,
+              payments: [{ method: "cash", amount: 90, tendered: 90 }], discount: null, vatPercent: 0,
+              ...(selected ? { commissionSplit: [{ userId: owner.user_id, shareBps: 10_000 }] } : {}),
+              items: [{ variantId, quantity: 1, unitPrice: 90, discount: null }] },
+          },
+        }] });
+        assert.equal(result.status, 200);
+        assert.equal(result.json.data.results[0].status, "applied", JSON.stringify(result.json.data.results));
+        const { rows: [sale] } = await dbClient.query(`SELECT salesperson_user_id,cashier_user_id
+          FROM sales WHERE business_id=$1 AND idempotency_key=$2`, [businessId, key]);
+        assert.deepEqual(sale, { salesperson_user_id: selected ? owner.user_id : null, cashier_user_id: owner.user_id });
+      }
+    } finally {
+      await dbClient.query("UPDATE businesses SET commission_attribution_mode='selected_optional' WHERE id=$1", [businessId]);
+    }
+  });
+
   it("sale.create for another location is rejected", async () => {
     const op = {
       opId: `lan-wrongloc-${Date.now()}`,

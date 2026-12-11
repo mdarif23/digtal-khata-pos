@@ -23,6 +23,7 @@ import { runRefundPayoutSweep } from "../modules/sales/refundAllocations.service
 import { runLossPreventionSweep } from "../modules/lossPrevention/detection.worker.js";
 import { runSupplierQuotationExpiryAlerts } from "../modules/procurement/procurementIntelligence.opportunities.js";
 import { runSupplierRiskSweep } from "../modules/procurement/supplierRisk.service.js";
+import { runCommissionAlertSweep } from "../modules/commission/commission.alerts.js";
 
 /**
  * In-process scheduler: sweeps subscription lifecycle jobs on a fixed
@@ -68,6 +69,7 @@ export function startScheduler(): void {
       runSupplierRiskSweep(),
       runSupplierQuotationExpiryAlerts(),
       runCashRiskSweep(),
+      runCommissionAlertSweep(),
     ])
       .then(([sub, commerce, integrations, deliveries, expenses, backups, warranty]) => {
         const total =

@@ -132,6 +132,38 @@ export function generateCashForecastWithPosition(businessId: number, horizon: Fo
           amount: formatMinor(amount), confidence, reference: row.reference,basis });
       }
     }
+    const commission = await tx.execute<{ date: string | null; amount: string; count: number }>(sql`
+      SELECT e.due_on::text AS date, sum(balance.amount)::text AS amount, count(*)::int AS count
+      FROM commission_entries e CROSS JOIN LATERAL (
+        SELECT e.recognized_amount
+          - coalesce((SELECT sum(a.liability_reduction) FROM commission_entries a
+            WHERE a.business_id=e.business_id AND a.original_entry_id=e.id),0)
+          - coalesce((SELECT sum(p.amount-p.recovered_amount) FROM commission_settlements p
+            WHERE p.business_id=e.business_id AND p.entry_id=e.id AND p.reversed_at IS NULL),0)
+          - coalesce((SELECT sum(p.reversal_expense_credit) FROM commission_settlements p
+            WHERE p.business_id=e.business_id AND p.entry_id=e.id),0)
+          - coalesce((SELECT sum(a.amount) FROM commission_payroll_allocations a
+            WHERE a.business_id=e.business_id AND a.entry_id=e.id AND a.approved_at IS NOT NULL AND a.released_at IS NULL),0) AS amount
+      ) balance
+      WHERE e.business_id=${businessId} AND e.recognized_amount IS NOT NULL AND balance.amount > 0
+      GROUP BY e.due_on
+    `);
+    for (const row of commission.rows) {
+      if (row.date && row.date <= to) {
+        events.push({ id: `commission:${row.date}`, date: row.date < from ? from : row.date,
+          category: "commission", direction: "out", amount: row.amount, confidence: "confirmed",
+          reference: "Approved commission payable", basis: "Approved unpaid commission and expected payment date",
+        });
+      } else {
+        const reason = row.date ? "outside_horizon" : "undated";
+        const key = `${reason}:${position.currency}:out`;
+        const group = excluded.get(key) ?? { reason, currency: position.currency, direction: "out", count: 0, minor: 0n };
+        group.count += row.count;
+        group.minor += decimalToMinor(row.amount);
+        excluded.set(key, group);
+      }
+    }
+
     const posted = opening === null ? [] : await actualMovements(tx,businessId,from,to);
     const postedSales = opening === null || !receiptModel.model ? [] : await salesObservations(tx,businessId,cutoff,timezone,from,to);
     const salesByDate = new Map<string,bigint>();

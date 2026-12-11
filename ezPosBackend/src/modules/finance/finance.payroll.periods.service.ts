@@ -1,5 +1,7 @@
 import { and, asc, count, desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
+import { approvePayrollCommission, hasDraftCommissionAllocations, releasePayrollCommission,
+  replaceDraftCommissionAllocations } from "../commission/commission.payroll.js";
 import {
   employeeSalaryStructures,
   employees,
@@ -432,6 +434,11 @@ export async function getPeriod(businessId: number, periodId: number) {
       record: payrollRecords,
       employeeName: employees.fullName,
       employeeCode: employees.employeeCode,
+      commissionEntryIds: sql<number[]>`coalesce((
+        select jsonb_agg(a.entry_id order by a.entry_id) from commission_payroll_allocations a
+        where a.business_id=${payrollRecords.businessId} and a.payroll_record_id=${payrollRecords.id}
+          and a.released_at is null
+      ), '[]'::jsonb)`,
     })
     .from(payrollRecords)
     .innerJoin(employees, eq(employees.id, payrollRecords.employeeId))
@@ -466,6 +473,7 @@ export async function getPeriod(businessId: number, periodId: number) {
     ...period,
     records: records.map((row) => ({
       ...row.record,
+      commissionEntryIds: row.commissionEntryIds,
       employeeName: row.employeeName,
       employeeCode: row.employeeCode,
       paidAmount: toMoneyString(paidByRecord.get(row.record.id) ?? 0),
@@ -527,6 +535,14 @@ export async function updatePayrollRecord(
       .limit(1);
     if (!structure) throw new Error("Employee salary structure missing.");
 
+    if (input.commissionEntryIds !== undefined && input.commissionAmount !== undefined) {
+      throw new BadRequestError("Use linked obligations or a manual commission amount for this payroll record.");
+    }
+    if (input.commissionAmount !== undefined && await hasDraftCommissionAllocations(tx, businessId, record.id)) {
+      throw new ConflictError("Remove the linked commission entries before editing the amount manually.");
+    }
+    const linkedCommission = input.commissionEntryIds === undefined ? undefined
+      : await replaceDraftCommissionAllocations(tx, record, employee.userId, actorUserId, input.commissionEntryIds);
     const merged: PayrollRecordInput = {
       employeeId: employee.id,
       workedDays: input.workedDays ?? record.workedDays,
@@ -541,7 +557,7 @@ export async function updatePayrollRecord(
             ? Number(record.workedHours)
             : null,
       bonusAmount: input.bonusAmount ?? Number(record.bonusAmount),
-      commissionAmount: input.commissionAmount ?? Number(record.commissionAmount),
+      commissionAmount: linkedCommission ?? input.commissionAmount ?? Number(record.commissionAmount),
       otherDeductions: input.otherDeductions ?? Number(record.otherDeductions),
       advanceDeduction: input.advanceDeduction ?? Number(record.advanceDeduction),
     };
@@ -631,6 +647,7 @@ export async function approvePayrollPeriod(
       );
     }
 
+    const transferred = await approvePayrollCommission(tx, businessId, periodId, actorUserId);
     const grossPoisha = records.reduce((s, r) => s + Math.round(Number(r.grossAmount) * 100), 0);
     const advancePoisha = records.reduce(
       (s, r) => s + Math.round(Number(r.advanceDeduction) * 100),
@@ -639,13 +656,15 @@ export async function approvePayrollPeriod(
     const payablePoisha = grossPoisha - advancePoisha;
 
     // Accrual: DR 5020 gross | CR 2030 payable | CR 1060 advance recovery.
-    const lines: Parameters<typeof postJournalEntry>[1]["lines"] = [
-      {
+    const salaryExpensePoisha = grossPoisha - transferred.transferred;
+    const lines: Parameters<typeof postJournalEntry>[1]["lines"] = [...transferred.lines];
+    if (salaryExpensePoisha > 0) {
+      lines.push({
         accountCode: "5020",
-        debit: grossPoisha / 100,
+        debit: salaryExpensePoisha / 100,
         description: `Payroll ${period.periodStart.slice(0, 7)} (${records.length} employees)`,
-      },
-    ];
+      });
+    }
     if (payablePoisha > 0) {
       lines.push({
         accountCode: "2030",
@@ -748,6 +767,7 @@ export async function cancelPayrollPeriod(
       )
       .limit(1);
     if (!accrual) throw new Error("Payroll accrual entry not found.");
+    await releasePayrollCommission(tx, businessId, periodId, actorUserId);
     await reverseEntry(tx, {
       businessId,
       entryId: accrual.id,

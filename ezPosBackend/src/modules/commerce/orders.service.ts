@@ -632,6 +632,7 @@ export async function confirmOnlineOrderInTx(
         status: sales.status,
         finalTotal: sales.finalTotal,
         locationId: sales.locationId,
+        commissionAttribution: sales.commissionAttribution,
         pickupStorefrontId: sales.pickupStorefrontId,
         fulfillmentStatus: sales.fulfillmentStatus,
       })
@@ -749,7 +750,7 @@ export async function confirmOnlineOrderInTx(
         }
         await tx
           .update(saleItems)
-          .set({ costAtSale: roundMoney(componentTotalCost / item.quantity) })
+          .set({ costAtSale: roundMoney(componentTotalCost / item.quantity), commissionCost: roundMoney(componentTotalCost).toFixed(2) })
           .where(eq(saleItems.id, item.id));
         if (consumedAll.length) {
           await insertSaleItemConsumptions(
@@ -774,7 +775,7 @@ export async function confirmOnlineOrderInTx(
       );
       await tx
         .update(saleItems)
-        .set({ costAtSale: cost.costAtSale })
+        .set({ costAtSale: cost.costAtSale, commissionCost: cost.totalCost.toFixed(2) })
         .where(eq(saleItems.id, item.id));
       if (cost.consumed?.length) {
         await insertSaleItemConsumptions(
@@ -890,6 +891,9 @@ export async function confirmOnlineOrderInTx(
       })),
       actorUserId: options.pickupActorUserId ?? null,
     });
+    if (sale.commissionAttribution?.length) {
+      await calculateOnlineCommissionInTx(tx, businessId, saleId, sale.commissionAttribution);
+    }
 
     await recordOrderEventInTx(tx, {
       businessId,
@@ -1361,6 +1365,7 @@ export async function applyFulfillmentTransitionInTx(
     .update(sales)
     .set({ fulfillmentStatus: next })
     .where(eq(sales.id, orderId));
+  if (next === "delivered" || next === "picked_up") await releaseEligibleInvoiceCommissionInTx(tx, businessId, orderId);
   await recordOrderEventInTx(tx, {
     businessId,
     saleId: orderId,
@@ -1444,6 +1449,9 @@ export async function markOnlineOrderPaid(
     const amount = roundMoney(options.amount ?? Number(sale.dueAmount ?? 0));
     if (amount <= 0) {
       throw new BadRequestError("Collection amount must be positive.");
+    }
+    if (amount !== roundMoney(Number(sale.dueAmount ?? 0))) {
+      throw new BadRequestError("Marking the order paid requires the full outstanding amount.");
     }
     const gatewayFee = roundMoney(options.gatewayFee ?? 0);
     if (gatewayFee < 0) {
@@ -1721,3 +1729,5 @@ export async function assignOnlineOrder(
     return { id: orderId, assignedToUserId: assigneeUserId };
   });
 }
+import { calculateOnlineCommissionInTx } from "../commission/commission.online.js";
+import { releaseEligibleInvoiceCommissionInTx } from "../commission/commission.service.js";

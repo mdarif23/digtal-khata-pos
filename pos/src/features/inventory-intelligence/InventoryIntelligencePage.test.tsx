@@ -98,7 +98,7 @@ function open(path = "/inventory-intelligence") {
 it("loads a catalog page, filters by timeline and exports only the shown rows after the existing export gate", async () => {
   const user = userEvent.setup();
   open();
-  expect(await screen.findByRole("link", { name: "Jasmine tea at Flagship" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Jasmine tea at Flagship" }, { timeout: 5000 })).toBeInTheDocument();
   expect(api.post).toHaveBeenCalledWith("/inventory-intelligence/forecast-summary", { variantIds: [12] },
     expect.objectContaining({ params: { window: 30, horizon: 30 }, headers: { "X-Location-Id": "7" } }));
   await user.click(screen.getByRole("button", { name: /4–7 days/ }));

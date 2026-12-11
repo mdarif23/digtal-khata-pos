@@ -311,12 +311,14 @@ export const navigation: NavItem[] = [
     icon: Users,
     anyPermission: [
       "attendance.view",
+      "pos.create_sale",
       "commission.view",
       "users.view",
       "roles.view",
     ],
     items: [
       { title: "Attendance", url: "/attendance", permission: "attendance.view" },
+      { title: "My Commission", url: "/my-commission", permission: "pos.create_sale" },
       { title: "Commissions", url: "/commissions", permission: "commission.view" },
       { title: "Targets", url: "/targets", permission: "commission.view" },
       { title: "Users", url: "/users", permission: "users.view" },

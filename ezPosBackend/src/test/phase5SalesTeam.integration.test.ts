@@ -6,6 +6,7 @@
  * pointing at ezpos_test.
  */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
 import { buildApp } from "../app.js";
@@ -222,11 +223,11 @@ describe("phase5 sales team & BI", { skip: !runIntegration }, () => {
     assert.equal(rule.status, 201, JSON.stringify(rule.body));
   });
 
-  async function makeSale(price = 200): Promise<number> {
+  async function makeSale(price = 200, assignedUserId: number | null = salespersonUserId): Promise<number> {
     const res = await api(owner, "POST", "/api/sales", {
       saleDate: new Date().toISOString(),
       customerId: null,
-      salespersonUserId,
+      salespersonUserId: assignedUserId,
       payments: [{ method: "cash", amount: price, tendered: price }],
       discount: null,
       vatPercent: 0,
@@ -248,7 +249,7 @@ describe("phase5 sales team & BI", { skip: !runIntegration }, () => {
     assert.equal(Number(entries[0].base_amount), 200);
   });
 
-  it("moves the entry through the lifecycle pending → approved → payable → paid", async () => {
+  it("recognizes the payable and requires a documented payment to mark an entry paid", async () => {
     const saleId = await makeSale();
     const list = await api(owner, "GET", `/api/commission/entries?userId=${salespersonUserId}`);
     const rows = payload<{ data: { rows: { id: number; status: string; saleId: number }[] } }>(list).data.rows;
@@ -259,6 +260,16 @@ describe("phase5 sales team & BI", { skip: !runIntegration }, () => {
       status: "approved",
     });
     assert.equal(back.status, 403, "cashier cannot manage the lifecycle");
+
+    const premature = await api(owner, "POST", `/api/commission/entries/${entry.id}/status`, { status: "approved" });
+    assert.equal(premature.status, 409, "Finance activation is required for approval");
+    const activation = await api(owner, "POST", "/api/finance/activation", {
+      accounts: [{ name: "Cash Drawer", type: "cash", openingBalance: 1000 }], ownerCapital: 1000,
+    });
+    assert.equal(activation.status, 201);
+    const paymentAccounts = await api(owner, "GET", "/api/finance/payment-accounts");
+    const cashAccount = payload<{ rows: { id: number; type: string }[] }>(paymentAccounts).rows.find((row) => row.type === "cash");
+    assert.ok(cashAccount);
 
     const approve = await api(owner, "POST", `/api/commission/entries/${entry!.id}/status`, {
       status: "approved",
@@ -271,8 +282,14 @@ describe("phase5 sales team & BI", { skip: !runIntegration }, () => {
     const markPaid = await api(owner, "POST", `/api/commission/entries/${entry!.id}/status`, {
       status: "paid",
     });
-    assert.equal(markPaid.status, 200);
-    assert.ok(payload<{ data: { paidAt: string | null } }>(markPaid).data.paidAt);
+    assert.equal(markPaid.status, 400, "the lifecycle endpoint cannot record money");
+    const payment = await api(owner, "POST", `/api/commission/entries/${entry.id}/settlements`, {
+      clientKey: randomUUID(), paymentAccountId: cashAccount.id, amount: 10, method: "cash", reference: "phase5-test-payment",
+    });
+    assert.equal(payment.status, 201, JSON.stringify(payment.body));
+    const [paid] = await dbQuery("SELECT status, paid_at FROM commission_entries WHERE id = $1", [entry.id]);
+    assert.equal(paid.status, "paid");
+    assert.ok(paid.paid_at);
 
     // Paid is terminal — no further transition.
     const beyond = await api(owner, "POST", `/api/commission/entries/${entry!.id}/status`, {
@@ -304,7 +321,7 @@ describe("phase5 sales team & BI", { skip: !runIntegration }, () => {
     );
   });
 
-  it("supports salesperson reassignment with pending-entry move + audit", async () => {
+  it("audits unattributed-sale corrections and protects a sale with commission history", async () => {
     // Second staff member.
     const roles = await api(owner, "GET", "/api/roles");
     const cashierRole = payload<{ data: { id: number; slug: string }[] }>(roles).data.find(
@@ -325,12 +342,17 @@ describe("phase5 sales team & BI", { skip: !runIntegration }, () => {
       )
     )[0].id as number;
 
-    const saleId = await makeSale();
+    const protectedSale = await makeSale();
+    const protectedResponse = await api(owner, "POST", `/api/sales/${protectedSale}/reassign-salesperson`, {
+      salespersonUserId: newUserId, reason: "Correct incorrectly selected salesperson",
+    });
+    assert.equal(protectedResponse.status, 409);
+    const saleId = await makeSale(200, null);
     const reassign = await api(
       owner,
       "POST",
       `/api/sales/${saleId}/reassign-salesperson`,
-      { salespersonUserId: newUserId },
+      { salespersonUserId: newUserId, reason: "Record verified original salesperson" },
     );
     assert.equal(reassign.status, 200, JSON.stringify(reassign.body));
 
@@ -341,17 +363,13 @@ describe("phase5 sales team & BI", { skip: !runIntegration }, () => {
     assert.equal(rows[0].salesperson_user_id, newUserId);
     assert.equal(rows[0].salesperson_assigned_by, owner.userId);
 
-    // Pending commission moved: original reversed, new pending created via
-    // re-calculation is deferred — v1 reverses and records the audit trail.
     const entries = await dbQuery(
       "SELECT salesperson_user_id, status, amount FROM commission_entries WHERE sale_id = $1 ORDER BY id",
-      [saleId],
+      [protectedSale],
     );
-    const reversedEntry = entries.find(
-      (e) => e.salesperson_user_id === salespersonUserId,
-    );
-    assert.ok(reversedEntry);
-    assert.equal(reversedEntry.status, "reversed");
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].salesperson_user_id, salespersonUserId);
+    assert.equal(entries[0].status, "pending");
 
     const audit = await dbQuery(
       "SELECT id FROM audit_log WHERE business_id = $1 AND action = 'sale.salesperson_reassigned' AND entity_id = $2",

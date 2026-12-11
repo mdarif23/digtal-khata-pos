@@ -297,6 +297,8 @@ export async function verifyOrderPayment(options: {
     // variant — the public one would deadlock on the sale row lock we hold).
     if (sale.status === "pending") {
       await confirmOnlineOrderInTx(tx, payment.businessId, sale.id);
+    } else {
+      await releaseEligibleInvoiceCommissionInTx(tx, payment.businessId, sale.id);
     }
 
     return {
@@ -332,3 +334,4 @@ export async function handleOrderPaymentIpn(payload: {
     return { handled: false, paid: false };
   }
 }
+import { releaseEligibleInvoiceCommissionInTx } from "../commission/commission.service.js";

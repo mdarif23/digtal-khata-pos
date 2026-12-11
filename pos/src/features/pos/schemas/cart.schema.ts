@@ -105,6 +105,7 @@ const cartItemPayloadSchema = z.object({
       "Quantity supports up to 3 decimals.",
     ),
   // Advisory per-selected-unit price — the server re-resolves trusted prices.
+  salespersonUserId: z.number().int().positive().optional(),
   unitPrice: z.number().nonnegative("Unit price cannot be negative"),
   discount: z
     .object({
@@ -138,8 +139,9 @@ export const createSalePayloadSchema = z.object({
   delivery: counterDeliverySchema.extend({
     quotedFee: z.number().min(0).max(99_999_999.99).multipleOf(0.01).optional(),
   }).optional(),
-  /** Phase 5 (Feature 13): the attributed salesperson (null = cashier fallback). */
+  /** Selected salesperson for items without their own assignment. */
   salespersonUserId: z.number().nullable().optional(),
+  commissionSplit: z.array(z.object({ userId: z.number().int().positive(), shareBps: z.number().int().min(1).max(10000) })).optional(),
   payments: z.array(paymentSchema).min(1, "Select a payment method"),
   discount: z
     .object({

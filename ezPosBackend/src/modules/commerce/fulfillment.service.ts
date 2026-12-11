@@ -597,6 +597,9 @@ export async function deliverOrder(
         locationId: sale.locationId ?? null,
         actorUserId: actorUserId ?? null,
       });
+      await recordCollectionCommissionInTx(tx, { businessId, saleId: orderId, paymentId: paymentRows[0]!.id,
+        collectorId: actorUserId ?? null, amount, locationId: sale.locationId ?? null });
+      await releaseEligibleInvoiceCommissionInTx(tx, businessId, orderId);
       await recordOrderEventInTx(tx, {
         businessId,
         saleId: orderId,
@@ -810,3 +813,4 @@ export async function markOrderDeliveryFailed(
     return { id: shipment.id, status: "failed" };
   });
 }
+import { recordCollectionCommissionInTx, releaseEligibleInvoiceCommissionInTx } from "../commission/commission.service.js";

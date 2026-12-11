@@ -28,6 +28,7 @@ import { QuickRequestToolbarButton } from "@/features/demand-tracker/components/
 import { usePrintReceipt } from "../hooks/usePrintReceipt";
 import { CfdManageDialog } from "../cfd/CfdManageDialog";
 import { SalespersonSelect } from "../components/pos/SalespersonSelect";
+import { useCommissionAttributionMode } from "@/features/commission/commission.api";
 import { pushCfdPayloadApi } from "../cfd/cfd.api";
 import { buildCfdCartPayload, buildCfdPaidPayload } from "../cfd/cfdPayload";
 import { useCartStore } from "@/features/pos/stores/useCartStore.js";
@@ -183,12 +184,22 @@ function Pos() {
     }
   }, [holdsRevision]);
 
-  // Phase 5 (Feature 13): the salesperson attributed to new sales — a
-  // business member chosen per register (persisted locally).
-  const [salespersonUserId, setSalespersonUserId] = useState<number | null>(() => {
-    const stored = localStorage.getItem("ezpos.pos.salespersonUserId");
-    return stored ? Number(stored) : null;
-  });
+  const [salespersonUserId, setSalespersonUserId] = useState<number | null>(null);
+  const [secondarySalespersonId, setSecondarySalespersonId] = useState<number | null>(null);
+  const [splitEnabled, setSplitEnabled] = useState(false);
+  const [primaryShare, setPrimaryShare] = useState("50");
+  const [itemSalespeople, setItemSalespeople] = useState<Record<string, number | null>>({});
+  const attributionMode = useCommissionAttributionMode().data;
+  const useSelectedAttribution = attributionMode !== "cashier" && attributionMode !== "disabled";
+  useEffect(() => {
+    setSalespersonUserId(null);
+    setSecondarySalespersonId(null);
+    setSplitEnabled(false);
+    setItemSalespeople({});
+  }, [sessionBusiness, sessionLocation]);
+  useEffect(() => {
+    if (cart.length === 0) setItemSalespeople({});
+  }, [cart.length]);
 
   const form = useForm<CartSchemaType>({
     resolver: zodResolver(cartSchema),
@@ -408,6 +419,8 @@ function Pos() {
       reviewedTotal: !offline && totals.quoteCurrent ? totals.finalTotal : undefined,
       items: cart.map((item) => ({
         variantId: item.variants[0]?.id ?? 0,
+        salespersonUserId: useSelectedAttribution
+          ? itemSalespeople[(item.variants[0]?.id ?? 0) + ":" + (item.uomConversionId ?? 0)] ?? undefined : undefined,
         // Quantity is in the SELECTED unit (2 = two boxes); unitPrice is per
         // selected unit — both advisory, the server re-resolves them.
         quantity: item.quantity,
@@ -421,9 +434,23 @@ function Pos() {
         uomConversionId: item.uomConversionId ?? null,
         priceOverride: item.priceOverride ?? null,
       })),
-      // Phase 5 (Feature 13): salesperson attribution on the invoice.
-      salespersonUserId: salespersonUserId,
+      salespersonUserId: useSelectedAttribution ? salespersonUserId : null,
+      commissionSplit: useSelectedAttribution && splitEnabled && salespersonUserId != null && secondarySalespersonId != null
+        ? [{ userId: salespersonUserId, shareBps: Math.round(Number(primaryShare) * 100) },
+          { userId: secondarySalespersonId, shareBps: 10_000 - Math.round(Number(primaryShare) * 100) }]
+        : undefined,
     };
+
+    if (useSelectedAttribution && splitEnabled && (!rawPayload.commissionSplit || salespersonUserId === secondarySalespersonId
+      || !(Number(primaryShare) >= 0.01 && Number(primaryShare) <= 99.99))) {
+      toast.add({ type: "error", title: "Choose two salespeople and a primary share between 0 and 100%." });
+      return;
+    }
+    if (attributionMode === "selected_required" && salespersonUserId === null
+      && rawPayload.items.some((item) => item.salespersonUserId === undefined)) {
+      toast.add({ type: "error", title: "Choose a salesperson for this sale or assign every item." });
+      return;
+    }
 
     const result = createSalePayloadSchema.safeParse(rawPayload);
     if (!result.success) {
@@ -660,18 +687,33 @@ function Pos() {
                   the shop doesn't have it — F9, never blocks checkout. */}
               <QuickRequestToolbarButton />
               <RegisterDialog />
-              <SalespersonSelect
-                value={salespersonUserId}
-                onChange={(userId) => {
-                  setSalespersonUserId(userId);
-                  form.setValue("salespersonUserId", userId);
-                  if (userId === null) {
-                    localStorage.removeItem("ezpos.pos.salespersonUserId");
-                  } else {
-                    localStorage.setItem("ezpos.pos.salespersonUserId", String(userId));
-                  }
-                }}
-              />
+              {useSelectedAttribution && <SalespersonSelect value={salespersonUserId} onChange={setSalespersonUserId} />}
+              {useSelectedAttribution && salespersonUserId != null && !splitEnabled && <Button size="sm" variant="outline"
+                onClick={() => setSplitEnabled(true)}>Split</Button>}
+              {useSelectedAttribution && splitEnabled && <>
+                <SalespersonSelect value={secondarySalespersonId} onChange={setSecondarySalespersonId}
+                  label="Additional salesperson" excludedId={salespersonUserId} />
+                <input type="number" min="0.01" max="99.99" step="0.01" className="w-20 rounded border bg-background p-1 text-xs"
+                  aria-label="Primary salesperson commission percent" value={primaryShare}
+                  onChange={(event) => setPrimaryShare(event.target.value)} />
+                <Button size="sm" variant="ghost" onClick={() => {
+                  setSplitEnabled(false);
+                  setSecondarySalespersonId(null);
+                }}>Remove split</Button>
+              </>}
+              {useSelectedAttribution && cart.length > 0 && <details className="relative text-sm">
+                <summary className="cursor-pointer rounded border px-2 py-1">Item salespeople</summary>
+                <div className="absolute right-0 z-30 grid max-h-72 w-72 gap-2 overflow-auto rounded-md border bg-popover p-3 shadow-md">
+                  {cart.map((item) => {
+                    const key = (item.variants[0]?.id ?? 0) + ":" + (item.uomConversionId ?? 0);
+                    return <div className="grid gap-1" key={key}>
+                      <span>{item.name}{item.unitName ? " · " + item.unitName : ""}</span>
+                      <SalespersonSelect label={"Salesperson for " + item.name} value={itemSalespeople[key] ?? null}
+                        onChange={(userId) => setItemSalespeople((current) => ({ ...current, [key]: userId }))} />
+                    </div>;
+                  })}
+                </div>
+              </details>}
               <CfdManageDialog />
             </div>
             <div className="hidden h-5 w-px bg-border sm:block" />

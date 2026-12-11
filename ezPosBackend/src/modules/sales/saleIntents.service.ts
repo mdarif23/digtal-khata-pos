@@ -1,4 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
+import { releaseEligibleInvoiceCommissionInTx } from "../commission/commission.service.js";
 import { db } from "../../db/schema/index.js";
 import { sales } from "../../db/schema/sales.js";
 import { salePayments } from "../../db/schema/salePayments.js";
@@ -517,6 +518,7 @@ export async function verifySalePaymentIntent(
         updatedAt: new Date(),
       })
       .where(eq(salePaymentIntents.id, locked.id));
+    await releaseEligibleInvoiceCommissionInTx(tx, locked.businessId, locked.saleId);
 
     if (locked.provider === "sslcommerz") {
       await postDueCollectionLedgerEntry(tx, {

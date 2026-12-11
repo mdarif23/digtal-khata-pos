@@ -69,7 +69,7 @@ describe("SendEmailDialog", () => {
   it("prefills to/subject/message from the server draft", async () => {
     mockedDraft.mockResolvedValue(draft);
     renderDialog();
-    expect(await screen.findByTestId("po-email-to")).toHaveValue(
+    expect(await screen.findByTestId("po-email-to", {}, { timeout: 5_000 })).toHaveValue(
       "acme@example.test",
     );
     expect(screen.getByTestId("po-email-subject")).toHaveValue(

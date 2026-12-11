@@ -1,3 +1,4 @@
+import { recordCollectionCommissionInTx, releaseEligibleInvoiceCommissionInTx } from "../commission/commission.service.js";
 import { and, desc, eq, gte, ilike, inArray, lte, ne, or, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { readSupplierLedgerEvents } from "./supplierLedgerFacts.js";
@@ -668,6 +669,12 @@ export async function recordCustomerPayment(
     await postDueCollectionLedgerEntry(tx, {
       businessId, paymentId: inserted.id, amount, method: paymentMethod, locationId: sale.locationId, actorUserId,
     });
+    await recordCollectionCommissionInTx(tx, {
+      businessId, saleId, paymentId: inserted.id, collectorId: actorUserId, amount, locationId: sale.locationId,
+    });
+    if (sale.status === "completed") {
+      await releaseEligibleInvoiceCommissionInTx(tx, businessId, saleId);
+    }
     await recordAuditInTx(tx, {
       businessId, actorUserId, locationId: sale.locationId,
       action: "sale.due_payment_recorded", entityType: "sale_payment", entityId: inserted.id,

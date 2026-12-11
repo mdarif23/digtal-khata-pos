@@ -214,6 +214,8 @@ export function OnlineOrderDetailsPage() {
         }
       />
 
+      {!counterDelivery && hasPermission("commission.manage") && canAssign && <OrderCommissionAttribution key={orderId} orderId={orderId} />}
+      {!counterDelivery && hasPermission("commission.manage") && hasPermission("payroll.approve") && <OrderCommissionCosts key={`costs-${orderId}`} orderId={orderId} />}
       {/* Workflow actions */}
       {!isCancelled ? (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-4 py-3">
@@ -730,3 +732,5 @@ export function OnlineOrderDetailsPage() {
 }
 
 export default OnlineOrderDetailsPage;
+import { OrderCommissionAttribution } from "../components/OrderCommissionAttribution";
+import { OrderCommissionCosts } from "../components/OrderCommissionCosts";

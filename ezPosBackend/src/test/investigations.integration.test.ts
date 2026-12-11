@@ -316,16 +316,18 @@ test("investigation scope, concurrent review, evidence and financial reconciliat
     const exportRows = await db.select({ entity: auditLog.entityType }).from(auditLog).where(auditScope);
     assert.ok(exportRows.length > 0 && exportRows.every((event) => event.entity !== "loss_prevention_case"));
 
-    const bearer = await new SignJWT({ typ: "access" }).setProtectedHeader({ alg: "HS256" }).setSubject(String(actor.id))
-      .setIssuedAt().setExpirationTime("5m").sign(new TextEncoder().encode(env.jwtSecret));
     const { startTestServer } = await import("./helpers/server.js");
     const server = startTestServer();
     try {
-      const headers = { Authorization: `Bearer ${bearer}`, "X-Business-Id": String(tenant.id) };
       const endpoint = `${server.baseUrl}/api/loss-prevention/cases/${primary.id}`;
+      async function authorizedCaseRequest(businessId: number) {
+        const bearer = await new SignJWT({ typ: "access" }).setProtectedHeader({ alg: "HS256" }).setSubject(String(actor.id))
+          .setIssuedAt().setExpirationTime("5m").sign(new TextEncoder().encode(env.jwtSecret));
+        return actualFetch(endpoint, { headers: { Authorization: `Bearer ${bearer}`, "X-Business-Id": String(businessId) } });
+      }
       assert.equal((await actualFetch(endpoint)).status, 401);
-      assert.equal((await actualFetch(endpoint, { headers: { ...headers, "X-Business-Id": String(foreignTenant.id) } })).status, 403);
-      const response = await actualFetch(endpoint, { headers });
+      assert.equal((await authorizedCaseRequest(foreignTenant.id)).status, 403);
+      const response = await authorizedCaseRequest(tenant.id);
       assert.equal(response.status, 200);
       assert.equal(response.headers.get("cache-control"), "private, no-store");
       assert.equal((await response.json() as { data: { outcome: string } }).data.outcome, "confirmed_fraud");

@@ -136,6 +136,8 @@ export const createPayrollPeriodSchema = z.object({
 export type CreatePayrollPeriodInput = z.infer<typeof createPayrollPeriodSchema>;
 
 export const updatePayrollRecordSchema = z.object({
+  commissionEntryIds: z.array(z.number().int().positive()).max(100)
+    .refine((ids) => new Set(ids).size === ids.length, "Select each commission entry once.").optional(),
   workedDays: z.coerce.number().int().min(0).max(62).optional(),
   absentDays: z.coerce.number().int().min(0).max(31).optional(),
   leaveDays: z.coerce.number().int().min(0).max(31).optional(),

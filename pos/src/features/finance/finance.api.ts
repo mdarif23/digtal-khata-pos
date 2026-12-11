@@ -13,6 +13,7 @@ import type {
   CashPositionReport,
   Employee,
   EmployeeSalaryStructure,
+  FinanceAccount,
   FinanceReportTable,
   FinanceStatus,
   FinancialOverview,
@@ -20,7 +21,9 @@ import type {
   JournalEntry,
   LoanRepayment,
   OwnerProfile,
+  PayrollPayment,
   PayrollPeriod,
+  PayrollRecord,
   Payslip,
   PaymentAccount,
   PnlReport,
@@ -496,6 +499,7 @@ export async function updatePayrollRecordApi(
     workedHours: number | null;
     bonusAmount: number;
     commissionAmount: number;
+    commissionEntryIds: number[];
     otherDeductions: number;
     advanceDeduction: number;
   }>,

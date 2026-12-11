@@ -1,4 +1,5 @@
 import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { releaseEligibleInvoiceCommissionInTx } from "../commission/commission.service.js";
 import { journalEntries, journalEntryLines } from "../../db/schema/journalEntries.js";
 import { salePayments } from "../../db/schema/salePayments.js";
 import { sales } from "../../db/schema/sales.js";
@@ -274,6 +275,7 @@ export async function recordSteadfastRemittanceInTx(tx: Tx, input: {
       updatedAt: new Date(),
     })
       .where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.saleId, order.id)));
+    await releaseEligibleInvoiceCommissionInTx(tx, businessId, order.id);
     await recordOrderEventInTx(tx, {
       businessId, saleId: order.id, actorUserId,
       eventType: unexpectedPoisha ? "courier_unexpected_cod_held" : returnFee ? "courier_return_fee_reconciled"

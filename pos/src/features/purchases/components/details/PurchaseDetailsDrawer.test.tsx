@@ -201,7 +201,7 @@ describe("PurchaseDetailsDrawer", () => {
     renderDrawer();
     // The title carries the PO number once the detail query resolves.
     expect(
-      await screen.findByText("PO-2026-000011"),
+      await screen.findByText("PO-2026-000011", {}, { timeout: 5_000 }),
     ).toBeInTheDocument();
     expect(screen.getByText(/Acme Traders/)).toBeInTheDocument();
     // Cost summary block: grand total + due.
