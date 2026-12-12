@@ -11,6 +11,8 @@ export const defaultValues: ProductTypeInput = {
   productType: "physical",
   hasVariants: false,
   trackingType: null,
+  batchManufactureDateRequired: false,
+  batchExpiryDateRequired: true,
   status: "active",
   imageUrl: null,
   imageFile: null,

@@ -73,6 +73,8 @@ export const productSchema = z
       .refine((val) => val !== null, {
         message: "Tracking type is required. Please select a tracking type",
       }),
+    batchManufactureDateRequired: z.boolean().optional(),
+    batchExpiryDateRequired: z.boolean().optional(),
     supplierId: z.number().int().nullable(),
     status: z.enum(["draft", "active", "inactive"]),
     imageUrl: z.string().url().nullable(),

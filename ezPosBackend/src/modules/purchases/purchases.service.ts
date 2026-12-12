@@ -457,6 +457,8 @@ export async function getPurchasesItems(
       productId: products.id,
       variantSku: productVariants.sku,
       trackingType: products.trackingType,
+      batchManufactureDateRequired: products.batchManufactureDateRequired,
+      batchExpiryDateRequired: products.batchExpiryDateRequired,
       availableStock: inventoryStock.quantity,
       receiptCostAdjustment,
     })
@@ -802,7 +804,14 @@ export async function createReceivePurchase(
         overReceiveDecisions.set(purchaseItem.id, decision);
       }
 
-      if (receiveItem.receiveNow > 0 && receiveItem.trackingType === "batch") {
+      if (
+        receiveItem.receiveNow > 0 &&
+        (purchaseItem.trackingType === "batch") !== (receiveItem.trackingType === "batch")
+      ) {
+        throw new BadRequestError(`Batch tracking does not match the product for item ${purchaseItem.id}.`);
+      }
+
+      if (receiveItem.receiveNow > 0 && purchaseItem.trackingType === "batch") {
         batchValidation(purchaseItem, receiveItem);
       }
 

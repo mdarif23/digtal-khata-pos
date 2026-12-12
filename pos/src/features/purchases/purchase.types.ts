@@ -75,6 +75,8 @@ export interface PurchasesItems {
   productId: number;
   receiveNow: number;
   trackingType: string;
+  batchManufactureDateRequired?: boolean;
+  batchExpiryDateRequired?: boolean;
   availableStock: number | null;
   /**
    * UOM snapshot on the ORDER line (migration 0062). quantity/unitCost are

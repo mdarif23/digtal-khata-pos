@@ -448,6 +448,76 @@ describe("purchase receive integration", { skip: !runIntegration }, () => {
     );
   });
 
+  it("enforces the batch date requirements configured for the product", async () => {
+    const owner = await createOwnerCtx(baseUrl, "Receive Batch Date Co");
+    const supplierId = await createSupplier(owner);
+    const variantId = await seedVariant(owner.businessId, 0, "batch");
+    const purchase = await createPurchase(owner, supplierId, variantId, 2, 50);
+    const rows = await purchaseItemRows(purchase.id);
+    const itemId = rows[0]!.id;
+    const batch: {
+      batchNumber: string;
+      quantity: number;
+      manufacturedDate: string | null;
+      expiryDate: string | null;
+    } = {
+      batchNumber: "SUPPLIER-LOT",
+      quantity: 1,
+      manufacturedDate: null,
+      expiryDate: null,
+    };
+    const submit = (batchData: typeof batch, trackingType = "batch") =>
+      postJson(baseUrl, owner, "/api/purchases/receive", {
+        purchaseId: purchase.id,
+        items: [{
+          itemId,
+          trackingType,
+          receiveNow: 1,
+          unitCost: 50,
+          sellingPrice: 100,
+          batches: trackingType === "batch" ? [batchData] : [],
+          serialNumbers: [],
+        }],
+        paymentAmount: 0,
+        paymentMethod: "cash",
+      });
+
+    const missingExpiry = await submit(batch);
+    assert.equal(missingExpiry.status, 400);
+    assert.match(String(missingExpiry.body?.message), /Expiry date is required/);
+    assert.equal((await submit(batch, "none")).status, 400);
+
+    const expiryOnly = await submit({ ...batch, expiryDate: "2028-12-31" });
+    assert.equal(expiryOnly.status, 201, JSON.stringify(expiryOnly.body));
+    await pg!.query(
+      `UPDATE products SET batch_manufacture_date_required = true, batch_expiry_date_required = false
+       WHERE business_id = $1 AND id = (SELECT product_id FROM product_variants WHERE id = $2)`,
+      [owner.businessId, variantId],
+    );
+    const items = await getJson(baseUrl, owner, "/api/purchases/items");
+    assert.equal(items.status, 200);
+    const receiveLine = items.body.find((item: { id: number }) => item.id === itemId);
+    assert.equal(receiveLine.batchManufactureDateRequired, true);
+    assert.equal(receiveLine.batchExpiryDateRequired, false);
+
+    const secondBatch = { ...batch, batchNumber: "SUPPLIER-LOT-2" };
+    const missingManufacture = await submit(secondBatch);
+    assert.equal(missingManufacture.status, 400);
+    assert.match(String(missingManufacture.body?.message), /Manufacture date is required/);
+    const manufactureOnly = await submit({ ...secondBatch, manufacturedDate: "2026-01-15" });
+    assert.equal(manufactureOnly.status, 201, JSON.stringify(manufactureOnly.body));
+
+    const stored = await pg!.query(
+      `SELECT manufactured_date::text AS manufacture, expiry_date::text AS expiry
+       FROM inventory_batches WHERE purchase_item_id = $1 ORDER BY id`,
+      [itemId],
+    );
+    assert.deepEqual(stored.rows, [
+      { manufacture: null, expiry: "2028-12-31" },
+      { manufacture: "2026-01-15", expiry: null },
+    ]);
+  });
+
   it("keeps the line cost at the PO cost across sessions with different receive costs (D1)", async () => {
     const owner = await createOwnerCtx(baseUrl, "Receive D1 Co");
     const supplierId = await createSupplier(owner);

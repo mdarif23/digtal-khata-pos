@@ -16,8 +16,8 @@ export interface Items {
   batches: {
     batchNumber: string;
     quantity: number;
-    manufacturedDate: Date;
-    expiryDate: Date;
+    manufacturedDate: Date | null;
+    expiryDate: Date | null;
   }[];
   serialNumbers: string[];
   /**

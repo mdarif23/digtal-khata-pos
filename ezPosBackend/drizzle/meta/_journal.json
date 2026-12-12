@@ -1441,6 +1441,13 @@
       "when": 1797102000000,
       "tag": "0205_ai_action_proposals",
       "breakpoints": true
+    },
+    {
+      "idx": 206,
+      "version": "7",
+      "when": 1797105600000,
+      "tag": "0206_product_batch_date_requirements",
+      "breakpoints": true
     }
 	]
 }
