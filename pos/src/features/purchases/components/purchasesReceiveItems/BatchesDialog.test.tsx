@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useForm } from "react-hook-form";
 import { expect, it } from "vitest";
 import type { PurchasesItems } from "../../purchase.types";
@@ -51,4 +51,36 @@ it("validates typed dates and edits an assigned batch when all units are assigne
   expect(await dialog.findByRole("cell", { name: "2027-06-01" })).toBeInTheDocument();
   expect(dialog.getByRole("cell", { name: "2027-03-16" })).toBeInTheDocument();
   expect(dialog.getAllByRole("cell", { name: "LOT-01" })).toHaveLength(1);
+});
+
+it("uses a supplier scan to fill the draft without assigning a batch", async () => {
+  render(<TestDialog />);
+  fireEvent.click(screen.getByRole("button", { name: "Batches (0)" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  const scan = dialog.getByRole("textbox", { name: "Supplier barcode" });
+  await waitFor(() => expect(scan).toHaveFocus());
+  const batchNumber = dialog.getByRole("textbox", { name: "Batch Number" });
+  const expiry = dialog.getByRole("textbox", { name: "Expiry date" });
+  const quantity = dialog.getByRole("spinbutton", { name: "Batch quantity" });
+  fireEvent.change(quantity, { target: { value: "2" } });
+
+  fireEvent.change(scan, { target: { value: "(10)LOT-01(17)270230" } });
+  fireEvent.keyDown(scan, { key: "Enter" });
+  expect(dialog.getByText("Invalid GS1 expiry date.")).toBeInTheDocument();
+  expect(batchNumber).toHaveValue("");
+  expect(expiry).toHaveValue("");
+
+  fireEvent.change(scan, { target: { value: "]d2010951234567890110LOT-01" } });
+  fireEvent.keyDown(scan, { key: "]", code: "BracketRight", ctrlKey: true });
+  expect(scan).toHaveValue("]d2010951234567890110LOT-01\x1d");
+  fireEvent.change(scan, { target: { value: `${(scan as HTMLInputElement).value}17271231` } });
+  fireEvent.keyDown(scan, { key: "Enter" });
+  expect(batchNumber).toHaveValue("LOT-01");
+  expect(expiry).toHaveValue("2027-12-31");
+  expect(quantity).toHaveValue(2);
+  expect(dialog.getByText("No batches added yet.")).toBeInTheDocument();
+  expect(dialog.queryByText("Invalid GS1 expiry date.")).toBeNull();
+
+  fireEvent.click(dialog.getByRole("button", { name: "Add batch" }));
+  expect(await dialog.findByRole("cell", { name: "LOT-01" })).toBeInTheDocument();
 });

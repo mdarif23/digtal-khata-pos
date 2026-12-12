@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { PurchasesItems } from "../../purchase.types";
 import { Controller, useForm, useWatch, type UseFormReturn } from "react-hook-form";
 import {
@@ -29,6 +29,8 @@ import { BatchDatePicker } from "./BatchDatePicker";
 import { BatchListTable } from "./BatchListTable";
 import { ReceiveItemsFormValues } from "../../schemas/receiveItem.schema";
 import { roundQuantity } from "../../utils/uom";
+import { BarcodeScannerInput } from "@/features/barcodes/scanning/BarcodeScannerInput";
+import { parseGs1BatchLabel } from "@/features/barcodes/scanning/gs1BatchLabel";
 
 export function BatchesDialog({
   item,
@@ -41,6 +43,8 @@ export function BatchesDialog({
 }) {
   const [open, setOpen] = useState(false);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const scanInput = useRef<HTMLInputElement>(null);
   const requirements = {
     manufacture: item.batchManufactureDateRequired ?? false,
     expiry: item.batchExpiryDateRequired ?? true,
@@ -61,6 +65,7 @@ export function BatchesDialog({
   });
   function resetEditor() {
     setEditingIndex(null);
+    setScanError(null);
     batchForm.reset();
   }
 
@@ -86,6 +91,19 @@ export function BatchesDialog({
   const editingQuantity = editingIndex === null ? 0 : currentBatches[editingIndex]?.quantity ?? 0;
   const availableQuantity = Math.max(0, roundQuantity(remainingQuantity + editingQuantity));
   const batchError = form.formState.errors.items?.[index]?.batches?.message;
+
+  function handleLabelScan(raw: string) {
+    if (!raw.trim()) return;
+    try {
+      const { batchNumber, expiryDate } = parseGs1BatchLabel(raw);
+      setScanError(null);
+      batchForm.setValue("batchNumber", batchNumber, { shouldDirty: true });
+      batchForm.setValue("expiryDate", expiryDate, { shouldDirty: true });
+      void batchForm.trigger(["batchNumber", "expiryDate"]);
+    } catch (error) {
+      setScanError(error instanceof Error ? error.message : "Could not read the GS1 label.");
+    }
+  }
 
   function onSubmit(data: BatchSchemaTypeOutput) {
     if (data.quantity > availableQuantity) {
@@ -145,7 +163,7 @@ export function BatchesDialog({
           </Button>
         }
       />
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent initialFocus={scanInput} className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Batch Information</DialogTitle>
           <DialogDescription>
@@ -153,6 +171,19 @@ export function BatchesDialog({
             {remainingQuantity < 0 ? `${-remainingQuantity} overassigned.` : `${remainingQuantity} remaining.`}
           </DialogDescription>
         </DialogHeader>
+        <Field data-invalid={Boolean(scanError)}>
+          <FieldLabel htmlFor={`batch-label-${item.id}`}>Supplier barcode</FieldLabel>
+          <BarcodeScannerInput
+            ref={scanInput}
+            id={`batch-label-${item.id}`}
+            scanner={{ handleScan: handleLabelScan }}
+            captureGroupSeparator
+            placeholder="Scan a GS1 label or paste and press Enter"
+            autoComplete="off"
+            aria-invalid={Boolean(scanError)}
+          />
+          {scanError && <FieldError>{scanError}</FieldError>}
+        </Field>
         <FieldGroup onKeyDown={(event) => {
           if (event.key === "Enter" && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement) {
             event.preventDefault();

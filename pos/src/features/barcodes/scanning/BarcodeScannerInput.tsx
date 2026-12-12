@@ -3,12 +3,15 @@ import { Barcode } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import type { BarcodeScanner } from "./barcodeScannerService.js";
+import { GS1_GROUP_SEPARATOR } from "./gs1BatchLabel.js";
 
 export interface BarcodeScannerInputProps
   extends Omit<ComponentProps<"input">, "value" | "onChange"> {
-  scanner: BarcodeScanner;
+  scanner: Pick<BarcodeScanner, "handleScan">;
   /** Clear the field after each scan (default true). */
   clearOnScan?: boolean;
+  /** Some keyboard scanners send ASCII 29 as Ctrl+] rather than inserting text. */
+  captureGroupSeparator?: boolean;
 }
 
 /**
@@ -19,6 +22,7 @@ export interface BarcodeScannerInputProps
 export function BarcodeScannerInput({
   scanner,
   clearOnScan = true,
+  captureGroupSeparator = false,
   className,
   onKeyDown,
   ...props
@@ -38,6 +42,17 @@ export function BarcodeScannerInput({
         onKeyDown={(event) => {
           onKeyDown?.(event);
           if (event.defaultPrevented) return;
+          if (
+            captureGroupSeparator &&
+            event.ctrlKey && !event.metaKey && !event.altKey &&
+            (event.code === "BracketRight" || event.key === "]")
+          ) {
+            event.preventDefault();
+            const { selectionStart, selectionEnd } = event.currentTarget;
+            setValue(value.slice(0, selectionStart ?? value.length) + GS1_GROUP_SEPARATOR +
+              value.slice(selectionEnd ?? value.length));
+            return;
+          }
           if (
             event.key === "Enter" &&
             !event.shiftKey &&
