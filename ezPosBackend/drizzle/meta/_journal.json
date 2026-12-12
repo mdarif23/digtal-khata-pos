@@ -1448,6 +1448,13 @@
       "when": 1797105600000,
       "tag": "0206_product_batch_date_requirements",
       "breakpoints": true
+    },
+    {
+      "idx": 207,
+      "version": "7",
+      "when": 1797109200000,
+      "tag": "0207_purchase_write_requests",
+      "breakpoints": true
     }
 	]
 }

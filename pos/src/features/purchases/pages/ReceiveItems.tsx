@@ -10,6 +10,8 @@ import { toast } from "@/components/ui/toast";
 import { ItemsReceiveTable } from "../components/purchasesReceiveItems/ItemsReceiveTable";
 import { ReceivingSummary } from "../components/receiving/ReceivingSummary";
 import { OpenRejectionsPanel } from "../components/receiving/OpenRejectionsPanel";
+import { PurchaseRetryNotice } from "../components/PurchaseRetryNotice";
+import { purchaseWriteWasRejected, usePurchaseWriteRequest, type PurchaseWriteRequest } from "../hooks/usePurchaseWriteRequest";
 import { ReceivingPaymentSection } from "../components/receiving/ReceivingPaymentSection";
 import type { PaymentsInfoCard } from "../purchase.types";
 import {
@@ -53,6 +55,8 @@ export const ReceiveItems = () => {
   const getPurchases = usePurchasesStore((state) => state.getPurchases);
   const getPurchaseItems = usePurchasesStore((state) => state.getPurchaseItems);
   const receiveMutation = useReceivePurchase();
+  const receivingInFlight = useRef(false);
+  const receivingRequest = usePurchaseWriteRequest<ReceiveItemsFormValues>(`receive:${purchaseId}`);
 
   useEffect(() => {
     if (!Number.isInteger(purchaseId) || purchaseId <= 0) return;
@@ -168,6 +172,7 @@ export const ReceiveItems = () => {
     },
   });
   const watchedItems = useWatch({ control: form.control, name: "items" }) ?? [];
+  const hasRejectedItems = watchedItems.some((item) => Number(item.rejectedQuantity) > 0);
   const paymentAmount =
     useWatch({ control: form.control, name: "paymentAmount" }) ?? 0;
   const paidAmount = Number(purchaseOrder?.paidAmount ?? 0);
@@ -271,6 +276,15 @@ export const ReceiveItems = () => {
   // Preview the invoice using the entered receipt costs on the accepted units.
   // The server validates payment against the saved batches.
   const watchedById = new Map(watchedItems.map((item) => [item.itemId, item]));
+  const remainingUntrackedQuantities = receiveItems.flatMap((line, index) => {
+    const item = watchedById.get(line.id);
+    if (!item || item.trackingType !== "none" || Number(item.rejectedQuantity) > 0) return [];
+    const factor = item.uomConversionId == null ? 1 : unitsByVariant.get(line.variantId)
+      ?.find((unit) => unit.uomConversionId === item.uomConversionId)?.conversionFactor;
+    if (factor == null) return [];
+    const quantity = outstandingInUnitOf(line, factor);
+    return quantity > item.receiveNow ? [{ index, quantity }] : [];
+  });
   const { invoiceReceivedValue, totalAmount } = (() => {
     let orderedLineValue = 0;
     let receivedLineValue = 0;
@@ -463,7 +477,8 @@ export const ReceiveItems = () => {
 
   const { requestApproval, approvalDialog } = useFinancialApproval();
 
-  const onSubmit = async (data: ReceiveItemsFormValues, approvalToken?: string) => {
+  const onSubmit = async (data: ReceiveItemsFormValues) => {
+    if (receivingInFlight.current || receivingRequest.pending) return;
     // Over-receiving requires a per-line reason — catch it before the
     // round-trip so the offending line can be corrected in its dialog.
     // Quantities are in each line's selected unit, so the check converts
@@ -494,13 +509,30 @@ export const ReceiveItems = () => {
       });
       return;
     }
+    await submitReceipt(receivingRequest.prepare(data), false);
+  };
+
+  const submitReceipt = async (
+    request: PurchaseWriteRequest<ReceiveItemsFormValues>,
+    retry: boolean,
+    approvalToken?: string,
+  ) => {
+    if (receivingInFlight.current) return;
+    receivingInFlight.current = true;
     try {
+      try {
+        receivingRequest.remember(request);
+      } catch (error) {
+        toast.add({ type: "error", description: (error as Error).message });
+        return;
+      }
       const result = await createEntityPromiseToast({
-        data: { ...data, ...(approvalToken && { approvalToken }) },
+        data: { ...request, ...(approvalToken && { approvalToken }) },
         apiCall: (values) => receiveMutation.mutateAsync(values),
         entityName: "Receive purchase",
         getSuccessMessage: (response) => response.message,
       });
+      receivingRequest.clear();
       // Store/query refreshes happen in useReceivePurchase's onSuccess
       // (purchases, products, landed-cost, due-management). The landed-cost
       // adjustment notice is rendered by the list page from router state.
@@ -513,7 +545,12 @@ export const ReceiveItems = () => {
         },
       });
     } catch (error) {
-      requestApproval(error, "payment recorded during receiving", (token) => { void onSubmit(data, token); });
+      const approval = requestApproval(error, "payment recorded during receiving", (token) => {
+        void submitReceipt(request, retry, token);
+      });
+      if ((!retry && approval) || purchaseWriteWasRejected(error, retry)) receivingRequest.clear();
+    } finally {
+      receivingInFlight.current = false;
     }
   };
 
@@ -544,7 +581,7 @@ export const ReceiveItems = () => {
     );
   }
 
-  if (purchaseOrder.status === "received") {
+  if (purchaseOrder.status === "received" && !receivingRequest.pending) {
     return (
       <ReceiveState
         title="Order already received"
@@ -557,6 +594,14 @@ export const ReceiveItems = () => {
     <div className="min-h-[calc(100vh-1rem)] bg-muted/30 p-4 md:p-6">
       {approvalDialog}
       <div className="mx-auto max-w-[1500px] space-y-6">
+        {receivingRequest.pending && (
+          <PurchaseRetryNotice
+            pending={receiveMutation.isPending}
+            onRetry={() => {
+              if (receivingRequest.pending) void submitReceipt(receivingRequest.pending, true);
+            }}
+          />
+        )}
         <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <Button
@@ -607,7 +652,7 @@ export const ReceiveItems = () => {
           noValidate
         >
           <section className="overflow-hidden rounded-xl border bg-background shadow-sm">
-            <div className="border-b p-4 md:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b p-4 md:p-5">
               <div className="flex items-center gap-3">
                 <PackageCheck className="size-5 text-primary" />
                 <div>
@@ -618,6 +663,19 @@ export const ReceiveItems = () => {
                   </p>
                 </div>
               </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={unitsLoading || receiveMutation.isPending || remainingUntrackedQuantities.length === 0}
+                onClick={() => {
+                  for (const { index, quantity } of remainingUntrackedQuantities) {
+                    form.setValue(`items.${index}.receiveNow`, quantity, { shouldDirty: true, shouldValidate: true });
+                  }
+                }}
+              >
+                Fill remaining untracked quantities
+              </Button>
             </div>
             {receiveItems.length ? (
               <>
@@ -669,17 +727,20 @@ export const ReceiveItems = () => {
               variant={hasItemsToReceive ? "success" : "default"}
               disabled={
                 form.formState.isSubmitting ||
+                receiveMutation.isPending ||
+                Boolean(receivingRequest.pending) ||
                 receiveItems.length === 0 ||
-                (watchedItems.every((item) => Number(item.receiveNow) <= 0) &&
-                  Number(paymentAmount) <= 0)
+                (!hasItemsToReceive && !hasRejectedItems && Number(paymentAmount) <= 0)
               }
             >
               <ReceiptText />
-              {form.formState.isSubmitting
+              {form.formState.isSubmitting || receiveMutation.isPending
                 ? "Saving receipt..."
                 : hasItemsToReceive
                   ? "Receive items and update stock"
-                  : "Record payment"}
+                  : hasRejectedItems
+                    ? "Record rejected delivery"
+                    : "Record payment"}
             </Button>
           </div>
         </form>

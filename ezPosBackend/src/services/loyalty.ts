@@ -47,8 +47,9 @@ export interface LoyaltyProgramConfig {
 /** The business's program, or null when none exists (loyalty disabled). */
 export async function getLoyaltyProgram(
   businessId: number,
+  executor: typeof db | Tx = db,
 ): Promise<LoyaltyProgramConfig | null> {
-  const [program] = await db
+  const [program] = await executor
     .select({
       earnRate: loyaltyPrograms.earnRate,
       redeemValue: loyaltyPrograms.redeemValue,
@@ -183,8 +184,9 @@ export interface EarnRuleConfig {
 
 export async function getEarnRule(
   businessId: number,
+  executor: typeof db | Tx = db,
 ): Promise<EarnRuleConfig> {
-  const [row] = await db
+  const [row] = await executor
     .select()
     .from(loyaltyEarnRules)
     .where(eq(loyaltyEarnRules.businessId, businessId))
@@ -527,12 +529,12 @@ export async function earnLoyaltyPointsInTx(
   tx: Tx,
   input: EarnInput,
 ): Promise<{ points: number; bonus: number; tierMultiplier: number } | null> {
-  const program = await getLoyaltyProgram(input.businessId);
+  const program = await getLoyaltyProgram(input.businessId, tx);
   if (!program || !program.isActive || program.earnRate <= 0) return null;
   const base = roundMoney(input.eligibleBase);
   if (base <= 0) return null;
 
-  const rule = await getEarnRule(input.businessId);
+  const rule = await getEarnRule(input.businessId, tx);
   const now = new Date();
   const ruleActive =
     rule.isActive &&
@@ -649,7 +651,7 @@ export async function redeemLoyaltyPointsInTx(
     actorUserId?: number | null;
   },
 ): Promise<{ pointsSpent: number }> {
-  const program = await getLoyaltyProgram(input.businessId);
+  const program = await getLoyaltyProgram(input.businessId, tx);
   if (!program || !program.isActive || program.redeemValue <= 0) {
     throw new BadRequestError(
       "Loyalty redemption is not available for this business.",
@@ -777,7 +779,7 @@ export async function reverseLoyaltyPointsInTx(
     sourceId: number;
   },
 ): Promise<number> {
-  const program = await getLoyaltyProgram(input.businessId);
+  const program = await getLoyaltyProgram(input.businessId, tx);
   if (!program || !program.isActive || program.earnRate <= 0) return 0;
   const points = roundMoney(input.refundedAmount * program.earnRate);
   if (points <= 0) return 0;
@@ -852,7 +854,7 @@ export async function restoreRedeemedPointsInTx(
     saleFinalTotal: number;
   },
 ): Promise<number> {
-  const program = await getLoyaltyProgram(input.businessId);
+  const program = await getLoyaltyProgram(input.businessId, tx);
   if (!program || !program.isActive || input.saleFinalTotal <= 0) return 0;
   const [redeemed] = await tx
     .select({

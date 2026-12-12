@@ -108,6 +108,7 @@ export function Sales() {
     | { type: "item"; item: SalesStoreType }
     | null
   >(null);
+  const refundTrigger = useRef<HTMLButtonElement | null>(null);
   const [refundReason, setRefundReason] = useState<
     SaleRefundRequest["reason"] | null
   >(null);
@@ -619,7 +620,12 @@ export function Sales() {
                               item.returnedQuantity >= item.soldQuantity ||
                               busySaleId !== null
                             }
-                            onClick={() => hasPermission("sales.return") && openItemRefund(item)}
+                            onClick={(event) => {
+                              if (hasPermission("sales.return")) {
+                                refundTrigger.current = event.currentTarget;
+                                openItemRefund(item);
+                              }
+                            }}
                           >
                             <RotateCcw />
                             {item.returnedQuantity >= item.soldQuantity
@@ -689,7 +695,12 @@ export function Sales() {
                       (item) => item.returnedQuantity >= item.soldQuantity,
                     )
                   }
-                  onClick={() => hasPermission("sales.return") && openSaleRefund(selectedSale)}
+                  onClick={(event) => {
+                    if (hasPermission("sales.return")) {
+                      refundTrigger.current = event.currentTarget;
+                      openSaleRefund(selectedSale);
+                    }
+                  }}
                 >
                   <RotateCcw />
                   Refund entire sale
@@ -804,7 +815,7 @@ export function Sales() {
           if (!open && busySaleId === null) setRefundTarget(null);
         }}
       >
-        <DialogContent>
+        <DialogContent finalFocus={refundTrigger}>
           <DialogHeader>
             <DialogTitle>
               {refundTarget?.type === "sale"

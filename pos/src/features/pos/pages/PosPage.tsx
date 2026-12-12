@@ -1,5 +1,5 @@
 import { PosCustomerAssistant } from "@/features/customers/intelligence/PosCustomerAssistant";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useSessionStore } from "@/auth/sessionStore";
 import { useTranslation } from "react-i18next";
@@ -64,7 +64,7 @@ import { useRealtimeStore } from "@/features/pos/offline/realtime.js";
 import axios from "../../../api/axios.js";
 import { TerminalBindingDialog } from "@/features/pos/components/pos/TerminalBindingDialog.js";
 import { buildOfflineReceipt } from "../offlineReceipt.js";
-import { persistCartNow } from "../offline/cartPersistence.js";
+import { clearOnlineCheckout, loadOnlineCheckout, onlineCheckoutScope, persistCartNow, saveOnlineCheckout } from "../offline/cartPersistence.js";
 import { Button } from "@/components/ui/button.js";
 import { isAxiosError } from "axios";
 import {
@@ -98,6 +98,7 @@ function Pos() {
   const [cardCheckout, setCardCheckout] = useState<CardCheckout | null>(null);
   const [cardError, setCardError] = useState("");
   const [cardInProgress, setCardInProgress] = useState(false);
+  const checkoutInFlight = useRef(false);
   // P3-002: selectors — the whole POS page must not subscribe to every
   // cart mutation (actions are stable references in zustand).
   const cart = useCartStore((s) => s.cart);
@@ -106,13 +107,24 @@ function Pos() {
   const clearance = (route.state as { clearance?: ClearanceHandoff } | null)?.clearance;
   const sessionBusiness = useSessionStore((s) => s.businessId);
   const sessionLocation = useSessionStore((s) => s.activeLocationId);
+  const recoveryScope = onlineCheckoutScope(sessionLocation);
+  const [savedCheckout, setSavedCheckout] = useState<{ scope: string; payload: CreateSalePayload } | null>(null);
+  const [retryingCheckout, setRetryingCheckout] = useState(false);
+  const pendingCheckout = savedCheckout?.scope === recoveryScope ? savedCheckout.payload : null;
+  useEffect(() => {
+    let active = true;
+    void loadOnlineCheckout(recoveryScope).then((payload) => {
+      if (active && payload) setSavedCheckout({ scope: recoveryScope, payload });
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [recoveryScope]);
   const catalog = useProductsQuery();
   const online = useOfflineStore((s) => s.online);
-  const showClearance = clearance && clearance.businessId === sessionBusiness && clearance.locationId === sessionLocation
+  const showClearance = !pendingCheckout && clearance && clearance.businessId === sessionBusiness && clearance.locationId === sessionLocation
     && hasPermission("pricing.price_override");
 
   function addBuyAgain(variantId: number) {
-    if (!online || !navigator.onLine) return;
+    if (pendingCheckout || !online || !navigator.onLine) return;
     const product = catalog.data?.find((row) => row.variants.some((variant) => variant.id === variantId));
     const variant = product?.variants.find((row) => row.id === variantId);
     if (!product || !variant || product.trackingType === "serial" || !productCatalogActions.tryTakeVariantStock(variantId, 1)) {
@@ -219,7 +231,9 @@ function Pos() {
 
   // Phase 3 hotkeys: F6 payment, F7 reprint last receipt, F5 customer
   // search focus. The manager component renders the ? cheatsheet.
-  useHotkeyAction("payment", () => setIsPaymentDialogOpen(true));
+  useHotkeyAction("payment", () => {
+    if (!pendingCheckout) setIsPaymentDialogOpen(true);
+  });
   useHotkeyAction("customer", () => {
     document
       .querySelector<HTMLElement>('[data-hotkey-target="customer-search"]')
@@ -356,6 +370,24 @@ function Pos() {
   const creditApproval = useFinancialApproval();
 
   async function onSubmit(
+    ...args: Parameters<typeof submitCheckout>
+  ) {
+    if (checkoutInFlight.current) return;
+    checkoutInFlight.current = true;
+    try {
+      const saved = await loadOnlineCheckout(recoveryScope).catch(() => null);
+      if (saved) {
+        setSavedCheckout({ scope: recoveryScope, payload: saved });
+        setIsPaymentDialogOpen(false);
+        return;
+      }
+      await submitCheckout(...args);
+    } finally {
+      checkoutInFlight.current = false;
+    }
+  }
+
+  async function submitCheckout(
     data: CartSchemaType,
     verifiedCheckout = false,
     pricingApprovalToken?: string,
@@ -571,101 +603,133 @@ function Pos() {
     }
 
     try {
-      const response = await createEntityPromiseToast({
-        data: payload,
-        apiCall: createSale,
-        entityName: "Create Sale",
-        getSuccessMessage: (res) =>
-          `${res.data.sale.invoiceNumber} ${res.message}`,
-      });
+      await persistCartNow(cart, idempotencyKey);
+      await saveOnlineCheckout(recoveryScope, payload);
+    } catch {
+      toast.add({ type: "error", title: t("pos:checkoutStorageUnavailable") });
+      return;
+    }
 
-      // Clear checkout inputs and modal
-      resetCart();
-      setIsPaymentDialogOpen(false);
-      setShowCustomerInfo(null);
-      form.reset();
-
-      // Auto-open the drawer after cash sales (Module 9): fire-and-forget —
-      // a drawer/printer problem never touches the completed sale. The
-      // backend authors an audited command for the paired terminal; the
-      // WebUSB printer path is the fallback.
-      if (
-        payload.payments.some((payment) => payment.method === "cash")
-      ) {
-        const hardware = useHardwareStore.getState();
-        if (hardware.autoDrawerKick) {
-          void requestDrawerOpen({ saleId: response?.data?.sale?.id }).then(
-            (result) => {
-              if (result.via === "usb" && result.opened) {
-                void axios
-                  .post("/hardware/drawer-kick", {
-                    saleInvoice: response?.data?.sale?.invoiceNumber ?? null,
-                  })
-                  .catch(() => undefined);
-              }
-              if (!result.opened && result.error) {
-                toast.add({
-                  title: t("pos:drawerDidNotOpen", {
-                    defaultValue: "Drawer did not open",
-                  }),
-                  description: result.error,
-                  type: "info",
-                });
-              }
-            },
-          );
-        }
-      }
-
-      // Open professional receipt confirmation dialog if receipt exists
-      if (response?.data?.receipt) {
-        setLastReceipt(response.data.receipt);
-        setIsSuccessDialogOpen(true);
-      }
-
-      // Customer display: the authoritative post-payment screen (receipt
-      // numbers, not the cart's running estimate). Fire-and-forget — a
-      // display problem never touches the completed sale.
-      if (cfdDisplayIds.length > 0 && response?.data?.receipt) {
-        void pushCfdPayloadApi(
-          buildCfdPaidPayload(response.data.receipt.items, response.data.receipt),
-          cfdDisplayIds,
-        ).catch(() => undefined);
-      }
+    try {
+      await completeOnlineCheckout(payload, recoveryScope);
     } catch (error) {
-      if (requestDiscountApproval(error)) return;
-      if (creditApproval.requestApproval(error, "customer credit exception", (token) => {
-        void onSubmit(data, false, pricingApprovalToken, discountApproval, token);
-      })) return;
-      // Connection dropped mid-checkout: cash/due sales fall back to the
-      // outbox instead of losing the cart; everything else keeps the cart
-      // (electronic payments genuinely need connectivity).
-      const isNetworkError = isAxiosError(error) && !error.response;
-      if (isNetworkError && offlineEligible && !totals.prices?.some((price) => price.source)) {
-        await recordOffline();
+      const status = isAxiosError(error) ? error.response?.status : undefined;
+      if (status !== undefined && status >= 400 && status < 500 && ![401, 408, 425, 429].includes(status)) {
+        await forgetOnlineCheckout(recoveryScope);
+        if (requestDiscountApproval(error)) return;
+        if (creditApproval.requestApproval(error, "customer credit exception", (token) => {
+          void onSubmit(data, false, pricingApprovalToken, discountApproval, token);
+        })) return;
+        totals.retryQuote?.();
         return;
       }
-      if (!isNetworkError) totals.retryQuote?.();
-      console.error("Sale submission error:", error);
-      // Phase 1: surface server rejections (e.g. require_open_drawer 409,
-      // payment validation) — previously this was console-only.
-      const serverMessage =
-        typeof error === "object" &&
-        error !== null &&
-        "response" in error &&
-        typeof (error as { response?: { data?: { message?: string } } }).response
-          ?.data?.message === "string"
-          ? (error as { response: { data: { message: string } } }).response.data
-              .message
-          : null;
-      toast.add({
-        title:
-          serverMessage ??
-          t("pos:saleFailed", {
-            defaultValue: "The sale could not be completed.",
-          }),
-        type: "error",
-      });
+
+      // A live connection with a missing response calls for an exact online
+      // retry. If the register actually went offline, keep its cash/due path.
+      if (!navigator.onLine && status === undefined && offlineEligible && !totals.prices?.some((price) => price.source)) {
+        try {
+          await recordOffline();
+          await forgetOnlineCheckout(recoveryScope);
+          return;
+        } catch {
+          // Keep the original request when the offline outbox is unavailable.
+        }
+      }
+      setSavedCheckout({ scope: recoveryScope, payload });
+      setIsPaymentDialogOpen(false);
+    }
+  }
+
+  async function forgetOnlineCheckout(scope: string) {
+    await clearOnlineCheckout(scope).catch(() => undefined);
+    setSavedCheckout((saved) => saved?.scope === scope ? null : saved);
+  }
+
+  async function retryOnlineCheckout() {
+    if (!pendingCheckout || checkoutInFlight.current || !navigator.onLine) return;
+    checkoutInFlight.current = true;
+    setRetryingCheckout(true);
+    try {
+      await completeOnlineCheckout(pendingCheckout, recoveryScope, true);
+    } catch (error) {
+      const status = isAxiosError(error) ? error.response?.status : undefined;
+      if (status === 400 || status === 422) await forgetOnlineCheckout(recoveryScope);
+    } finally {
+      setRetryingCheckout(false);
+      checkoutInFlight.current = false;
+    }
+  }
+
+  async function completeOnlineCheckout(payload: CreateSalePayload, scope: string, recovery = false) {
+    if (scope !== onlineCheckoutScope(useSessionStore.getState().activeLocationId)) return;
+    const response = await createEntityPromiseToast({
+      data: payload,
+      apiCall: createSale,
+      entityName: "Create Sale",
+      getSuccessMessage: (res) =>
+        `${res.data.sale.invoiceNumber} ${res.message}`,
+    });
+
+    if (scope !== onlineCheckoutScope(useSessionStore.getState().activeLocationId)) {
+      await forgetOnlineCheckout(scope);
+      return;
+    }
+
+    // Clear the persisted cart before removing the pending request so a
+    // refresh between writes can still recover the confirmed sale.
+    resetCart();
+    const cartCleared = await persistCartNow([], null).then(() => true, () => false);
+    if (cartCleared) await forgetOnlineCheckout(scope);
+    setIsPaymentDialogOpen(false);
+    setShowCustomerInfo(null);
+    form.reset();
+
+    // Auto-open the drawer after cash sales (Module 9): fire-and-forget —
+    // a drawer/printer problem never touches the completed sale. The
+    // backend authors an audited command for the paired terminal; the
+    // WebUSB printer path is the fallback.
+    if (
+      !recovery && payload.payments.some((payment) => payment.method === "cash")
+    ) {
+      const hardware = useHardwareStore.getState();
+      if (hardware.autoDrawerKick) {
+        void requestDrawerOpen({ saleId: response?.data?.sale?.id }).then(
+          (result) => {
+            if (result.via === "usb" && result.opened) {
+              void axios
+                .post("/hardware/drawer-kick", {
+                  saleInvoice: response?.data?.sale?.invoiceNumber ?? null,
+                })
+                .catch(() => undefined);
+            }
+            if (!result.opened && result.error) {
+              toast.add({
+                title: t("pos:drawerDidNotOpen", {
+                  defaultValue: "Drawer did not open",
+                }),
+                description: result.error,
+                type: "info",
+              });
+            }
+          },
+        );
+      }
+    }
+
+    // Open professional receipt confirmation dialog if receipt exists
+    if (response?.data?.receipt) {
+      setLastReceipt(response.data.receipt);
+      setIsSuccessDialogOpen(true);
+    }
+
+    // Customer display: the authoritative post-payment screen (receipt
+    // numbers, not the cart's running estimate). Fire-and-forget — a
+    // display problem never touches the completed sale.
+    if (cfdDisplayIds.length > 0 && response?.data?.receipt) {
+      void pushCfdPayloadApi(
+        buildCfdPaidPayload(response.data.receipt.items, response.data.receipt),
+        cfdDisplayIds,
+      ).catch(() => undefined);
     }
   }
 
@@ -673,16 +737,24 @@ function Pos() {
     <main className="min-h-dvh bg-muted/40 p-3 sm:p-4 lg:h-dvh lg:min-h-0 lg:overflow-hidden">
       <div className="mx-auto flex min-h-[calc(100dvh-1.5rem)] max-w-[1800px] flex-col gap-3 sm:min-h-[calc(100dvh-2rem)] lg:grid lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1.55fr)_minmax(380px,0.9fr)] lg:gap-4">
         <div className="col-span-full flex flex-wrap items-center justify-between gap-2">
+          {pendingCheckout && (
+            <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border bg-background p-3">
+              <p role="status" className="text-sm">{t("pos:checkoutAwaitingConfirmation")}</p>
+              <Button type="button" disabled={retryingCheckout || !online} onClick={() => void retryOnlineCheckout()}>
+                {retryingCheckout ? t("pos:checkingCheckout") : t("pos:retryCheckout")}
+              </Button>
+            </div>
+          )}
           <LocationBadge />
           {/* Commercial toolbar pattern: same controls, grouped into scannable
               clusters (status · work · preferences) with hairline dividers. */}
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:justify-end">
             <div className="flex items-center gap-2">
               <NotificationBell revision={notificationRevision} />
               <SyncStatusIndicator />
             </div>
             <div className="hidden h-5 w-px bg-border sm:block" />
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
               {/* Demand Tracker Phase 1: record what customers ask for when
                   the shop doesn't have it — F9, never blocks checkout. */}
               <QuickRequestToolbarButton />
@@ -724,7 +796,7 @@ function Pos() {
         <Button size="sm" onClick={addClearance} disabled={Boolean(cart.length) || !online || catalog.isPending}>Add clearance stock</Button>
         <Button size="sm" variant="ghost" onClick={() => navigate(route.pathname + route.search, { replace: true, state: null })}>Dismiss</Button>
       </div>}
-      <PosHotkeyManager />
+      {!pendingCheckout && <PosHotkeyManager />}
               <LanguageToggle />
               <ThemeToggle />
             </div>
@@ -733,18 +805,19 @@ function Pos() {
         {/* Bundle & Combo Phase 2: live fixed bundles with one-tap add.
             Self-hiding — absent offline, while loading, or with no live
             bundles — so scanning and the grid keep their rhythm. */}
-        <BundleCards />
-        <section className="flex h-[60dvh] min-h-[420px] shrink-0 flex-col overflow-hidden rounded-xl border bg-background shadow-sm lg:h-full lg:min-h-0 lg:shrink">
+        {!pendingCheckout && <BundleCards />}
+        <section inert={Boolean(pendingCheckout)} className="flex h-[60dvh] min-h-[420px] shrink-0 flex-col overflow-hidden rounded-xl border bg-background shadow-sm lg:h-full lg:min-h-0 lg:shrink">
           {/* Page-scoped wedge capture pauses while checkout/receipt dialogs
               are up — scans must never edit the cart mid-payment. */}
           <SpeedKeyGrid />
           <ProductList
-            scannerEnabled={!isPaymentDialogOpen && !isSuccessDialogOpen}
+            scannerEnabled={!pendingCheckout && !isPaymentDialogOpen && !isSuccessDialogOpen}
           />
         </section>
 
         <form
           id="cart-form"
+          inert={Boolean(pendingCheckout)}
           onSubmit={form.handleSubmit((data) => onSubmit(data))}
           className="flex min-h-[620px] flex-col lg:min-h-0"
         >

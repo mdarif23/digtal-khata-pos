@@ -28,6 +28,7 @@ export async function getProducts(req: Request, res: Response) {
     const data = await productsService.getAllProducts(
       getBusinessId(req),
       getLocationId(req),
+      callerHasPermission(req, "products.view_cost"),
     );
     // Purchase cost is sensitive: callers without products.view_cost never
     // receive cost fields (backend-enforced, not just UI-hidden).

@@ -17,6 +17,9 @@ import { ShowVariants } from "@/components/common/ShowVariants";
 import { useQueryClient } from "@tanstack/react-query";
 import { createEntityPromiseToast } from "@/lib/toast-utils";
 import { PurchaseCostSummary } from "../components/purchases/PurchaseCostSummary";
+import { PurchaseRetryNotice } from "../components/PurchaseRetryNotice";
+import { purchaseWriteWasRejected, usePurchaseWriteRequest } from "../hooks/usePurchaseWriteRequest";
+import type { CreatePurchaseInput } from "../purchase.types";
 import { toast } from "@/components/ui/toast";
 import {
   ProductType,
@@ -83,6 +86,8 @@ export function PurchasesOrder() {
   const [tax, setTax] = useState(0);
   const [shippingCost, setShippingCost] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const purchaseInFlight = useRef(false);
+  const purchaseRequest = usePurchaseWriteRequest<CreatePurchaseInput>("create");
   const [purchasesCart, setPurchasesCart] = useState<PurchaseCart[]>([]);
 
   const productsQuery = useProductsQuery();
@@ -426,11 +431,12 @@ export function PurchasesOrder() {
   };
 
   const handleCreatePurchaseOrder = async () => {
-    if (!purchasesCart.length || !purchaseDate || isSubmitting) return;
+    const saved = purchaseRequest.pending;
+    if ((!saved && (!purchasesCart.length || !purchaseDate)) || purchaseInFlight.current) return;
+    purchaseInFlight.current = true;
     setIsSubmitting(true);
     try {
-      await createEntityPromiseToast({
-        data: {
+      const request = saved ?? purchaseRequest.prepare({
           items: purchasesCart.map((item) => ({
             variantId: item.variants[0].id,
             // quantity/purchasePrice are in the SELECTED packaging unit
@@ -455,18 +461,30 @@ export function PurchasesOrder() {
           discountBasis,
           tax,
           shippingCost,
-        },
+      });
+      try {
+        purchaseRequest.remember(request);
+      } catch (error) {
+        toast.add({ type: "error", description: (error as Error).message });
+        return;
+      }
+      await createEntityPromiseToast({
+        data: request,
         apiCall: createPurchase,
         entityName: "Purchase order",
         getSuccessMessage: (response) =>
           `Purchase order ${response.data.purchaseOrderNumber} created`,
       });
+      purchaseRequest.clear();
       await getPurchases();
       // The list is TanStack-cached (Phase 6) — refresh it so the new
       // order is there when the user lands back on it.
       await queryClient.invalidateQueries({ queryKey: ["purchases", "list"] });
       navigate("/purchases-list");
+    } catch (error) {
+      if (purchaseWriteWasRejected(error, Boolean(saved))) purchaseRequest.clear();
     } finally {
+      purchaseInFlight.current = false;
       setIsSubmitting(false);
     }
   };
@@ -479,6 +497,9 @@ export function PurchasesOrder() {
   return (
     <div className="min-h-[calc(100vh-1rem)] bg-muted/30 p-4 md:p-6">
       <div className="mx-auto max-w-[1600px] space-y-5">
+        {purchaseRequest.pending && (
+          <PurchaseRetryNotice pending={isSubmitting} onRetry={() => void handleCreatePurchaseOrder()} />
+        )}
         <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="text-sm font-medium text-muted-foreground">
@@ -712,11 +733,13 @@ export function PurchasesOrder() {
               <div className="space-y-3 rounded-lg bg-muted/50 p-4">
                 <p className="font-semibold">Cost summary</p>
                 <div className="grid gap-3 sm:grid-cols-3">
-                  <label className="space-y-1 text-xs text-muted-foreground">
-                    Order discount{" "}
-                    <span className="inline-flex overflow-hidden rounded-md border border-input align-middle">
+                  <div className="space-y-1 text-xs text-muted-foreground">
+                    <label htmlFor="purchase-order-discount">Order discount</label>{" "}
+                    <span role="group" aria-label="Order discount type" className="inline-flex overflow-hidden rounded-md border border-input align-middle">
                       <button
                         type="button"
+                        aria-label="Fixed amount"
+                        aria-pressed={discountBasis === "fixed"}
                         onClick={() => {
                           setDiscountBasis("fixed");
                           if (discount > 100) setDiscount(roundCurrency(itemSubtotal));
@@ -731,6 +754,8 @@ export function PurchasesOrder() {
                       </button>
                       <button
                         type="button"
+                        aria-label="Percentage"
+                        aria-pressed={discountBasis === "percentage"}
                         onClick={() => setDiscountBasis("percentage")}
                         className={`px-2 py-0.5 text-xs ${
                           discountBasis === "percentage"
@@ -742,6 +767,7 @@ export function PurchasesOrder() {
                       </button>
                     </span>
                     <Input
+                      id="purchase-order-discount"
                       min={0}
                       max={
                         discountBasis === "percentage"
@@ -764,7 +790,7 @@ export function PurchasesOrder() {
                       }}
                       className="mt-1 h-9 bg-background text-sm text-foreground"
                     />
-                  </label>
+                  </div>
                   <label className="space-y-1 text-xs text-muted-foreground">
                     Additional tax
                     <Input
@@ -823,6 +849,7 @@ export function PurchasesOrder() {
                 onClick={handleCreatePurchaseOrder}
                 disabled={
                   isSubmitting ||
+                  Boolean(purchaseRequest.pending) ||
                   !purchaseDate ||
                   purchasesCart.length === 0 ||
                   (purchaseSource === "supplier" && !supplierId)

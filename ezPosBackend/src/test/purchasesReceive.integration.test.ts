@@ -1472,7 +1472,7 @@ describe("purchase receive integration", { skip: !runIntegration }, () => {
     assert.equal(Number(stock2?.quantity), 3);
   });
 
-  it("creates serials for accepted goods only when a serial line also rejects", async () => {
+  it("tracks accepted serials through receiving, checkout and a restocked refund", async () => {
     const owner = await createOwnerCtx(baseUrl, "Receive SerialReject Co");
     const supplierId = await createSupplier(owner);
     const variantId = await seedVariant(owner.businessId, 0, "serial");
@@ -1528,6 +1528,35 @@ describe("purchase receive integration", { skip: !runIntegration }, () => {
     assert.equal(Number(line.received_quantity), 2);
     assert.equal(Number(line.delivered_quantity), 3);
     assert.equal(Number(line.rejected_quantity), 1);
+
+    const salePayload = {
+      saleDate: new Date().toISOString(), customerId: null, discount: null, vatPercent: null,
+      payments: [{ method: "cash", amount: 100 }],
+      items: [{ variantId, quantity: 1, unitPrice: 100, discount: null, serialNumbers: ["SN-ACC-2"] }],
+    };
+    const sale = await postJson(baseUrl, owner, "/api/sales", salePayload);
+    assert.equal(sale.status, 201, JSON.stringify(sale.body));
+    const soldItem = sale.body.data.receipt.items[0].id;
+    const serialState = async () => (await pg!.query(
+      "SELECT serial_number, status, sale_item_id FROM serial_numbers WHERE purchase_item_id = $1 ORDER BY serial_number",
+      [rows[0]!.id],
+    )).rows.map((serial) => [serial.serial_number, serial.status, serial.sale_item_id]);
+    assert.deepEqual(await serialState(), [["SN-ACC-1", "in_stock", null], ["SN-ACC-2", "sold", soldItem]]);
+    assert.equal(Number((await stockRow(owner.businessId, variantId))?.quantity), 1);
+
+    const refund = await postJson(baseUrl, owner, `/api/sold_products/refund/${soldItem}`, {
+      reason: "customer_request", disposition: "restock",
+    });
+    assert.equal(refund.status, 200, JSON.stringify(refund.body));
+    assert.deepEqual(await serialState(), [["SN-ACC-1", "in_stock", null], ["SN-ACC-2", "in_stock", soldItem]]);
+    assert.equal(Number((await stockRow(owner.businessId, variantId))?.quantity), 2);
+
+    const resale = await postJson(baseUrl, owner, "/api/sales", salePayload);
+    assert.equal(resale.status, 201, JSON.stringify(resale.body));
+    const resaleItem = resale.body.data.receipt.items[0].id;
+    assert.notEqual(resaleItem, soldItem);
+    assert.deepEqual(await serialState(), [["SN-ACC-1", "in_stock", null], ["SN-ACC-2", "sold", resaleItem]]);
+    assert.equal(Number((await stockRow(owner.businessId, variantId))?.quantity), 1);
   });
 });
 

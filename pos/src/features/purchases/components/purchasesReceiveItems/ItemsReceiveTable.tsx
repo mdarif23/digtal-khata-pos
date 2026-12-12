@@ -156,7 +156,7 @@ function ReceiveItemRow({
             title="Serial-tracked items are received per piece in the base unit."
           >
             {unitName}
-            <span className="mt-0.5 block text-xs text-muted-foreground/80">
+            <span className="mt-0.5 block text-xs text-muted-foreground">
               Base unit (serials)
             </span>
           </span>

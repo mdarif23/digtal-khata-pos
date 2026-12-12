@@ -45,7 +45,6 @@ import type { ParsedSheet } from "./fileParser.service.js";
 import { parseCsvUpload, parseXlsxUpload } from "./fileParser.service.js";
 
 const MAX_ROWS = Number(process.env.PRODUCT_IMPORT_MAX_ROWS ?? 2000);
-const BATCH_GROUPS = 25;
 
 type SessionRow = typeof productImportSessions.$inferSelect;
 
@@ -344,15 +343,25 @@ async function resolveMasterDataId(
 ): Promise<number | null> {
   if (name === null) return fallbackId ?? null;
   const map = cache[kind === "category" ? "categories" : kind === "brand" ? "brands" : "units"];
-  const existing = map.get(name.toLowerCase());
+  const key = name.slice(0, 100).toLowerCase();
+  const existing = map.get(key);
   if (existing) return existing;
+  const table = kind === "category" ? categoriesTable : kind === "brand" ? brandsTable : unitsTable;
+  const [matching] = await tx.select({ id: table.id }).from(table)
+    .where(and(eq(table.businessId, businessId), sql`lower(${table.name}) = ${key}`))
+    .orderBy(table.id)
+    .limit(1);
+  if (matching) {
+    map.set(key, matching.id);
+    return matching.id;
+  }
   if (!createMissing) return fallbackId ?? null;
   if (kind === "category") {
     const [row] = await tx
       .insert(categoriesTable)
       .values({ businessId, name: name.slice(0, 100), status: "active" })
       .returning({ id: categoriesTable.id });
-    map.set(name.toLowerCase(), row!.id);
+    map.set(key, row!.id);
     return row!.id;
   }
   if (kind === "brand") {
@@ -360,14 +369,14 @@ async function resolveMasterDataId(
       .insert(brandsTable)
       .values({ businessId, name: name.slice(0, 100), status: "active" })
       .returning({ id: brandsTable.id });
-    map.set(name.toLowerCase(), row!.id);
+    map.set(key, row!.id);
     return row!.id;
   }
   const [row] = await tx
     .insert(unitsTable)
     .values({ businessId, name: name.slice(0, 100), abbreviation: name.slice(0, 20) })
     .returning({ id: unitsTable.id });
-  map.set(name.toLowerCase(), row!.id);
+  map.set(key, row!.id);
   return row!.id;
 }
 
@@ -1061,82 +1070,82 @@ export async function executeImportSession(input: {
   let skipped = 0;
   const started = Date.now();
 
-  for (let i = 0; i < groups.length; i += BATCH_GROUPS) {
-    const chunk = groups.slice(i, i + BATCH_GROUPS);
-    await Promise.all(
-      chunk.map(async (group) => {
-        try {
-          const isUpdate =
-            session.mode === "update" ||
-            (session.mode === "upsert" &&
-              !!(group.product as NormalizedRow & { match?: unknown }).match);
-          const isSkip =
-            session.mode === "skip" &&
-            !!(group.product as NormalizedRow & { match?: unknown }).match;
-          if (isSkip) {
-            skipped += 1;
-            for (const row of group.rows) {
-              await db
-                .update(productImportRows)
-                .set({ status: "skipped", result: { action: "skipped" } })
-                .where(eq(productImportRows.id, row.rowDbId));
-            }
-            return;
-          }
-          const result = await db.transaction(async (tx) =>
-            isUpdate
-              ? executeGroupUpdate({
-                  tx,
-                  businessId: input.businessId,
-                  userId: input.userId,
-                  sessionId: input.sessionId,
-                  group,
-                  cache,
-                  updateFields: options.updateFields ?? null,
-                  createMissingMasterData: options.createMissingMasterData ?? true,
-                })
-              : executeGroupCreate({
-                  tx,
-                  businessId: input.businessId,
-                  userId: input.userId,
-                  sessionId: input.sessionId,
-                  group,
-                  cache,
-                  defaultLocationId: input.defaultLocationId,
-                  createMissingMasterData: options.createMissingMasterData ?? true,
-                }),
-          );
-          if (result.action === "created") created += 1;
-          else updated += 1;
-          for (const row of group.rows) {
-            await db
-              .update(productImportRows)
-              .set({
-                status: result.action === "created" ? "created" : "updated",
-                result: {
-                  action: result.action,
-                  productId: result.productId,
-                  variantId: result.variantIds[0] ?? null,
-                },
-              })
-              .where(eq(productImportRows.id, row.rowDbId));
-          }
-        } catch (err) {
-          failed += 1;
-          const message =
-            err instanceof Error ? err.message : "Import execution failed.";
-          for (const row of group.rows) {
-            await db
-              .update(productImportRows)
-              .set({
-                status: "failed",
-                errors: [{ code: "execution_failed", message }],
-              })
-              .where(eq(productImportRows.id, row.rowDbId));
-          }
+  // Later groups can reuse master data only after the group that created it commits.
+  for (const group of groups) {
+    try {
+      const isUpdate =
+        session.mode === "update" ||
+        (session.mode === "upsert" &&
+          !!(group.product as NormalizedRow & { match?: unknown }).match);
+      const isSkip =
+        session.mode === "skip" &&
+        !!(group.product as NormalizedRow & { match?: unknown }).match;
+      if (isSkip) {
+        skipped += 1;
+        for (const row of group.rows) {
+          await db
+            .update(productImportRows)
+            .set({ status: "skipped", result: { action: "skipped" } })
+            .where(eq(productImportRows.id, row.rowDbId));
         }
-      }),
-    );
+        continue;
+      }
+      const result = await db.transaction(async (tx) =>
+        isUpdate
+          ? executeGroupUpdate({
+              tx,
+              businessId: input.businessId,
+              userId: input.userId,
+              sessionId: input.sessionId,
+              group,
+              cache,
+              updateFields: options.updateFields ?? null,
+              createMissingMasterData: options.createMissingMasterData ?? true,
+            })
+          : executeGroupCreate({
+              tx,
+              businessId: input.businessId,
+              userId: input.userId,
+              sessionId: input.sessionId,
+              group,
+              cache,
+              defaultLocationId: input.defaultLocationId,
+              createMissingMasterData: options.createMissingMasterData ?? true,
+            }),
+      );
+      if (result.action === "created") created += 1;
+      else updated += 1;
+      for (const row of group.rows) {
+        await db
+          .update(productImportRows)
+          .set({
+            status: result.action === "created" ? "created" : "updated",
+            result: {
+              action: result.action,
+              productId: result.productId,
+              variantId: result.variantIds[0] ?? null,
+            },
+          })
+          .where(eq(productImportRows.id, row.rowDbId));
+      }
+    } catch (err) {
+      // An ID cached inside a failed transaction may have been rolled back.
+      cache.categories.clear();
+      cache.brands.clear();
+      cache.units.clear();
+      failed += 1;
+      const message =
+        err instanceof Error ? err.message : "Import execution failed.";
+      for (const row of group.rows) {
+        await db
+          .update(productImportRows)
+          .set({
+            status: "failed",
+            errors: [{ code: "execution_failed", message }],
+          })
+          .where(eq(productImportRows.id, row.rowDbId));
+      }
+    }
   }
 
   const totals = {

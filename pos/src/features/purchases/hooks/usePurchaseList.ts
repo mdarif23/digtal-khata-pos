@@ -47,9 +47,10 @@ function serializeParams(params: PurchaseListParams): string {
 export function usePurchaseList(params: PurchaseListParams) {
   return useQuery<PurchaseListPage>({
     queryKey: purchaseListKeys.query(params),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const { data } = await axios.get(
         `/purchases/list${serializeParams(params)}`,
+        { signal },
       );
       return data as PurchaseListPage;
     },

@@ -1,5 +1,6 @@
 import { z } from "zod";
 export const createPurchaseSchema = z.object({
+  idempotencyKey: z.uuid().optional(),
   items: z
     .array(
       z.object({
@@ -42,11 +43,14 @@ export const createPurchaseSchema = z.object({
     return sum + gross - item.discount + item.tax;
   }, 0);
 
-  if (purchase.discount > subtotal) {
+  const percentage = purchase.discountBasis === "percentage";
+  if (purchase.discount > (percentage ? 100 : subtotal)) {
     ctx.addIssue({
       code: "custom",
       path: ["discount"],
-      message: "Purchase discount cannot exceed the items subtotal",
+      message: percentage
+        ? "Purchase discount cannot exceed 100%"
+        : "Purchase discount cannot exceed the items subtotal",
     });
   }
 });

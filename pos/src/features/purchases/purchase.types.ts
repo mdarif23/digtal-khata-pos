@@ -550,6 +550,7 @@ export type CreatePurchaseItem = {
 };
 
 export type CreatePurchaseInput = {
+  idempotencyKey?: string;
   items: CreatePurchaseItem[];
   supplierId: number | null;
   purchaseDate: string;

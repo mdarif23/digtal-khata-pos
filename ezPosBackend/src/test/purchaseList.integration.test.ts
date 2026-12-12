@@ -125,6 +125,26 @@ describe("purchase list aggregation integration", { skip: !runIntegration }, () 
     return rows;
   }
 
+  it("keeps line-free purchase headers in the list and counts them once", async () => {
+    const owner = await createOwnerCtx(baseUrl, `Legacy purchase header ${Date.now()}`);
+    const [header] = await dbRows(`
+      INSERT INTO purchases (business_id, location_id, purchase_order_number, purchase_date, currency)
+      SELECT business_id, id, 'LEGACY-PO-1', now(), 'BDT'
+      FROM locations WHERE business_id = $1 AND is_default
+      RETURNING id
+    `, [owner.businessId]);
+
+    const result = await listPage(owner, "search=LEGACY-PO-1&fullyCancelled=false");
+    assert.equal(result.pagination.totalItems, 1);
+    assert.equal(result.counts.all, 1);
+    assert.equal(result.summary.totalPurchases, 1);
+    assert.equal(result.data[0].id, header.id);
+    assert.equal(result.data[0].totalItems, 0);
+    assert.equal(result.data[0].outstandingQuantity, 0);
+    assert.equal(result.data[0].fullyCancelled, false);
+    assert.equal(result.data[0].returnStatus, null);
+  });
+
   it("aggregates quantities and return status server-side (no item lines shipped)", async () => {
     const owner = await createOwnerCtx(baseUrl, `List Agg ${Date.now()}`);
     const supplierId = await createSupplier(owner);

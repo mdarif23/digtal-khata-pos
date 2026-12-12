@@ -1,7 +1,7 @@
 import { createColumnHelper } from "@tanstack/react-table";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { Package, Pencil } from "lucide-react";
+import { ChevronRight, Package, Pencil } from "lucide-react";
 import { ProductTaxCell } from "@/features/taxes/components/ProductTaxCell";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -76,6 +76,21 @@ export const columns = columnHelper.columns([
               : (row.original.variants[0]?.sku ?? "—")}
           </div>
         </div>
+        {row.getCanExpand() && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`Variants for ${row.original.name}`}
+            aria-expanded={row.getIsExpanded()}
+            onClick={(event) => {
+              event.stopPropagation();
+              row.toggleExpanded();
+            }}
+          >
+            <ChevronRight aria-hidden="true" className={row.getIsExpanded() ? "rotate-90" : undefined} />
+          </Button>
+        )}
       </div>
     ),
   }),

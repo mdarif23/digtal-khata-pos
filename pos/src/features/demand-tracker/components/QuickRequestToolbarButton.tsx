@@ -34,18 +34,18 @@ export function QuickRequestToolbarButton() {
         type="button"
         variant="outline"
         size="sm"
-        aria-label={t("pos:demand.toolbarLabel", {
-          defaultValue: "Customer requested product",
-        })}
+        aria-keyshortcuts="F9"
         onClick={() => setOpen(true)}
       >
         <PackagePlus className="size-4" aria-hidden="true" />
-        <span className="hidden md:inline">
+        <span className="sr-only md:not-sr-only">
           {t("pos:demand.toolbarButton", {
             defaultValue: "Request",
           })}
         </span>
-        <Kbd keys={["F9"]} className="ml-0.5 hidden sm:inline-flex" />
+        <span aria-hidden="true" className="ml-0.5 hidden sm:inline-flex">
+          <Kbd keys={["F9"]} />
+        </span>
       </PermissionButton>
       <QuickRequestDialog open={open} onOpenChange={setOpen} />
     </>

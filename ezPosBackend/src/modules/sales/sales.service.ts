@@ -860,7 +860,7 @@ export async function reviewOfflineDeliveryFeeInTx(
   await assertNoActiveWriteOff(tx, businessId, saleId);
   let paymentId: number | undefined;
   if (payment.kind !== "none") {
-    if (await getRequireOpenDrawer(businessId)) await assertOpenDrawerForCashInTx(tx, businessId, actorUserId, locationId, terminalId);
+    if (await getRequireOpenDrawer(businessId, tx)) await assertOpenDrawerForCashInTx(tx, businessId, actorUserId, locationId, terminalId);
     const [row] = await tx.insert(salePayments).values({
       businessId, saleId, customerId: sale.customerId,
       amount: cashCollection || -cashRefund,
@@ -1643,7 +1643,7 @@ export async function createSale(
     // sale.expired_batch approval token (approval rows are consumed
     // in-tx, so a rolled-back sale does not burn it).
     let expiredBatchApprovedBy: number | null = null;
-    const expiredBatchPolicy = await getExpiredBatchPolicy(businessId);
+    const expiredBatchPolicy = await getExpiredBatchPolicy(businessId, tx);
     const manualBatchLines = trustedItems.filter((i) => i.batchId != null);
     let allowExpiredBatch = false;
     if (manualBatchLines.length > 0) {
@@ -2626,7 +2626,7 @@ export async function createSale(
           // hands without a drawer to land in (offline replays included).
           if (
             cashAmount > 0 &&
-            (await getRequireOpenDrawer(businessId))
+            (await getRequireOpenDrawer(businessId, tx))
           ) {
             await assertOpenDrawerForCashInTx(
               tx,
@@ -2732,7 +2732,7 @@ export async function createSale(
             payment.method === "gift_card",
         )
         .reduce((sum, payment) => sum + Number(payment.amount ?? 0), 0);
-      const rule = await getEarnRule(businessId);
+      const rule = await getEarnRule(businessId, tx);
       const eligibleLines = await computeEligibleEarnBaseInTx(tx, {
         businessId,
         saleId,
@@ -3816,7 +3816,7 @@ export async function createSingleRefund(
       await applySaleRefund(tx, businessId, saleItem.saleId, [saleItem], options, { actorUserId, ...(request && { request }) });
     const cashOut = roundMoney(payoutLegs.filter((leg) => leg.kind === "cash").reduce((sum, leg) => sum + leg.amount, 0));
     if (cashOut > 0) {
-      if (actorUserId !== null && refundLocationId !== null && await getRequireOpenDrawer(businessId)) {
+      if (actorUserId !== null && refundLocationId !== null && await getRequireOpenDrawer(businessId, tx)) {
         await assertOpenDrawerForCashInTx(tx, businessId, actorUserId, refundLocationId, terminalId);
       }
       await recordCashRefundInTx(
@@ -3987,7 +3987,7 @@ export async function createMultipleRefunds(
     // Counter payout (see createSingleRefund): cash refunds leave the
     // drawer transactionally; original_payment/store_credit never do.
     if (cashOut > 0) {
-      if (actorUserId !== null && refundLocationId !== null && await getRequireOpenDrawer(businessId)) {
+      if (actorUserId !== null && refundLocationId !== null && await getRequireOpenDrawer(businessId, tx)) {
         await assertOpenDrawerForCashInTx(tx, businessId, actorUserId, refundLocationId, terminalId);
       }
       await recordCashRefundInTx(
@@ -4746,7 +4746,7 @@ export async function createSaleExchange(
         ? roundMoney(-difference)
         : 0;
     if (cashSurplusPayout > 0) {
-      if (actorUserId !== null && await getRequireOpenDrawer(businessId)) {
+      if (actorUserId !== null && await getRequireOpenDrawer(businessId, tx)) {
         await assertOpenDrawerForCashInTx(tx, businessId, actorUserId, exchangeLocationId, terminalId);
       }
       await recordCashRefundInTx(
@@ -5058,7 +5058,7 @@ export async function quoteSaleTotals(
     );
     const boms = await getBomsForVariants(businessId, variantIds, tx);
     const allowExpiredBatch = trustedItems.some((item) => item.batchId != null) &&
-      await getExpiredBatchPolicy(businessId) === "allow_with_approval";
+      await getExpiredBatchPolicy(businessId, tx) === "allow_with_approval";
     const costs = await previewAllocatedCosts(tx, businessId, locationId, trustedItems, boms, allowExpiredBatch);
     const { minMarginPercent } = await getPricingSettingsView(businessId, tx);
     const minimums = new Map(variants.map((v) => [v.id, v.minSellingPrice == null ? null : Number(v.minSellingPrice)]));

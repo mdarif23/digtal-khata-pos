@@ -342,8 +342,9 @@ export async function getStoreCreditExpiryMonths(
 /** P3 Phase 2 (D7): expired-batch selling policy ('block' | 'allow_with_approval'). */
 export async function getExpiredBatchPolicy(
   businessId: number,
+  executor: DbLike = db,
 ): Promise<"block" | "allow_with_approval"> {
-  const [row] = await db
+  const [row] = await executor
     .select({ policy: posSettings.expiredBatchPolicy })
     .from(posSettings)
     .where(eq(posSettings.businessId, businessId))

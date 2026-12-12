@@ -57,6 +57,7 @@ import {
   serialNumberValidation,
 } from "./receive/receive.validation.js";
 import { getReceivingSettings } from "./receivingSettings.service.js";
+import { runPurchaseWrite } from "./purchaseWriteRequests.js";
 import {
   getPurchaseCancelledValueInTx,
   getPurchaseReturnedValueInTx,
@@ -105,16 +106,19 @@ export async function createPurchase(
   planningLocationId?: number,
   actorUserId: number | null = null,
 ) {
-  const purchase = await db.transaction(async (tx) => {
+  const { idempotencyKey, ...payload } = data;
+  const { value: purchase, replayed } = await runPurchaseWrite({
+    businessId, actorUserId, locationId: planningLocationId ?? null, operation: "create",
+  }, idempotencyKey, payload, async (tx) => {
     const created = await createPurchaseInTx(tx, businessId, data);
     await recordAuditInTx(tx, {
       businessId, actorUserId, locationId: planningLocationId ?? null,
       action: "purchase.created", entityType: "purchase", entityId: created.id,
       metadata: { itemCount: data.items.length },
     });
-    return created;
+    return { purchaseId: created.id, value: created };
   });
-  if (planningLocationId !== undefined) {
+  if (!replayed && planningLocationId !== undefined) {
     await recordPurchaseOverstock(businessId, planningLocationId, purchase.id, data.items)
       .catch(() => console.error("Inventory Health could not check the saved purchase order.", { purchaseId: purchase.id }));
   }
@@ -731,6 +735,7 @@ export async function createReceivePurchase(
 ) {
   const { purchaseId, items, paymentAmount, paymentMethod, paymentNotes, externalReference } =
     data;
+  const { idempotencyKey, approvalToken, ...payload } = data;
 
   // Over-receiving tolerance (migration 0052). Defaults to 0% — every
   // over-receive then requires the purchases.over_receive permission.
@@ -740,7 +745,9 @@ export async function createReceivePurchase(
     canOverReceive,
   };
 
-  return db.transaction(async (tx) => {
+  const { value } = await runPurchaseWrite({
+    businessId, locationId, actorUserId: actorUserId ?? null, operation: "receive",
+  }, idempotencyKey, payload, async (tx) => {
     const itemIds = basicRequestValidation(items);
     const purchase = await purchaseValidation(tx, businessId, purchaseId);
     const currency = purchase.currency ?? await getPurchaseCurrency(tx, businessId);
@@ -1104,7 +1111,7 @@ export async function createReceivePurchase(
       if (newPaymentAmount >= (policy?.supplierPaymentApprovalAmount ?? Infinity)) {
         const approval = await requireFinancialApproval(tx, { businessId, actorId: actorUserId ?? null, locationId },
           "purchase.disbursement", { purchaseId, items, paymentMethod, paymentNotes, externalReference,
-            amount: newPaymentAmount, paidBefore: purchase.paidAmount }, data.approvalToken);
+            amount: newPaymentAmount, paidBefore: purchase.paidAmount }, approvalToken);
         paymentApprovalId = approval.id;
       }
     }
@@ -1242,7 +1249,7 @@ export async function createReceivePurchase(
 
     // Unified mutation envelope ({success, message, data}) — the same shape
     // the purchase-return endpoint uses.
-    return {
+    return { purchaseId, value: {
       success: true,
       message:
         newStatus === "received"
@@ -1261,6 +1268,7 @@ export async function createReceivePurchase(
         // Over-receiving outcome per line (empty for normal receives).
         discrepancies: discrepancySummary,
       },
-    };
+    } };
   });
+  return value;
 }

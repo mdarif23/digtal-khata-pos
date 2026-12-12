@@ -170,9 +170,9 @@ function NotificationBellPanel({ revision }: { revision: number }) {
         aria-label={`Notifications${unread > 0 ? ` (${unread} unread)` : ""}`}
         className="relative rounded-md border px-2 py-1 text-sm hover:bg-muted"
       >
-        🔔
+        <span aria-hidden="true">🔔</span>
         {unread > 0 && (
-          <span className="absolute -right-1.5 -top-1.5">
+          <span aria-hidden="true" className="absolute -right-1.5 -top-1.5">
             <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
               {unread > 99 ? "99+" : unread}
             </Badge>

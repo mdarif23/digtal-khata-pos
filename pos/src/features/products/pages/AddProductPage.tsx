@@ -87,6 +87,7 @@ const ProductStockForm = () => {
   const isDirty = form.formState.isDirty;
   const isSubmitting = form.formState.isSubmitting;
   const skipNextNavigationBlock = useRef(false);
+  const saveInFlight = useRef(false);
 
   // Barcode scan-through (Products page scan → open edit): scroll to and
   // flash the scanned variant row when navigation carried one.
@@ -193,6 +194,8 @@ const ProductStockForm = () => {
   }, [isDirty, isSubmitting]);
 
   async function onSubmit(data: ProductTypeOutput) {
+    if (saveInFlight.current) return;
+    saveInFlight.current = true;
     setSubmitError(null);
     try {
       if (productId) {
@@ -201,7 +204,13 @@ const ProductStockForm = () => {
         // Phase 5: complete the previously dead image flow — a picked File
         // goes through the presign upload now that the product id exists.
         if (data.imageFile) {
-          await attachProductImageIfAny(id, data.imageFile);
+          try {
+            await attachProductImageIfAny(id, data.imageFile);
+          } catch (error) {
+            form.reset(data);
+            setSubmitError(`Product saved. Image upload failed: ${getErrorMessage(error)}`);
+            return;
+          }
         }
         form.reset(data);
         skipNextNavigationBlock.current = true;
@@ -211,16 +220,11 @@ const ProductStockForm = () => {
 
       const created = await createProductPromiseToast(data, createProduct);
       // POST /api/product body shape: { data: { productId } }
-      const newProductId =
-        (created as { data?: { productId?: number } } | undefined)?.data
-          ?.productId ?? null;
-      if (newProductId !== null && data.imageFile) {
-        await attachProductImageIfAny(newProductId, data.imageFile);
-      }
+      const newProductId = created.data.productId;
       // Demand Tracker bridge: link the fresh product back to the demand
       // that asked for it. Non-fatal — the drawer's Link dialog can always
       // link manually.
-      if (newProductId !== null && demandPrefill) {
+      if (demandPrefill) {
         try {
           await linkDemandProductApi(demandPrefill.demandId, newProductId);
           toast.add({
@@ -234,8 +238,17 @@ const ProductStockForm = () => {
         }
       }
       form.reset(defaultValues);
+      if (data.imageFile) {
+        try {
+          await attachProductImageIfAny(newProductId, data.imageFile);
+        } catch (error) {
+          setSubmitError(`${data.name} was created. Add its image from the product’s edit page. ${getErrorMessage(error)}`);
+        }
+      }
     } catch (error: unknown) {
       setSubmitError(getErrorMessage(error));
+    } finally {
+      saveInFlight.current = false;
     }
   }
 

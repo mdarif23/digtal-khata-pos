@@ -13,6 +13,7 @@ export const REJECTION_CATEGORIES = [
 ] as const;
 
 export const receiveItemsFormSchema = z.object({
+  idempotencyKey: z.uuid().optional(),
   purchaseId: z.number(),
   items: z.array(
     z
