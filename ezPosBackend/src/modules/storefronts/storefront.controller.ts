@@ -1,5 +1,5 @@
 import type { Request, Response } from "express";
-import { and, eq } from "drizzle-orm";
+import { and, eq,sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../../db/schema/index.js";
 import { storefronts } from "../../db/schema/storefronts.js";
@@ -737,11 +737,10 @@ export async function registerMedia(req: Request, res: Response) {
       );
     }
 
-    const entitlements = await getEntitlements(businessId);
-    const usedBytes = await getMediaStorageBytes(businessId);
-    assertWithinMediaQuota(entitlements, usedBytes, input.bytes);
-
-    const [created] = await db
+    const [created] = await db.transaction(async tx=>{
+      await tx.execute(sql`select pg_advisory_xact_lock(213,${businessId})`);
+      assertWithinMediaQuota(await getEntitlements(businessId,tx),await getMediaStorageBytes(businessId,tx),input.bytes);
+      return tx
       .insert(await Promise.resolve(storefrontMediaTable))
       .values({
         businessId,
@@ -754,6 +753,7 @@ export async function registerMedia(req: Request, res: Response) {
       })
       .onConflictDoNothing()
       .returning();
+    });
 
     const row =
       created ??

@@ -4,7 +4,11 @@ const planLimitsSchema = z
   .object({
     maxUsers: z.number().int().min(1).max(100000).optional(),
     maxLocations: z.number().int().min(1).max(10000).optional(),
-    maxProducts: z.number().int().min(1).max(1000000).optional(),
+    maxProductImages: z.number().int().positive().max(1000000).optional(),
+  maxVariantImages: z.number().int().positive().max(1000000).optional(),
+  maxMediaFileMb: z.number().int().positive().max(1000000).optional(),
+  maxMediaBatch: z.number().int().positive().max(1000000).optional(),
+  maxProducts: z.number().int().min(1).max(1000000).optional(),
     maxConnectedStores: z.number().int().min(1).max(1000).optional(),
     maxWebhookEndpoints: z.number().int().min(1).max(1000).optional(),
     maxStorefronts: z.number().int().min(1).max(1000).optional(),
@@ -15,6 +19,8 @@ const planLimitsSchema = z
 
 const planFeaturesSchema = z
   .object({
+    mediaLibrary: z.boolean().optional(),
+    mediaEditing: z.boolean().optional(),
     multiLocation: z.boolean().optional(),
     aiAssistant: z.boolean().optional(),
     advancedReports: z.boolean().optional(),

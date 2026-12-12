@@ -89,7 +89,7 @@ export async function buildProductExport(
       )`,
       imageUrl: sql`(
         SELECT pi.image_url FROM product_images pi
-        WHERE pi.product_id = ${productsTable.id}
+        WHERE pi.product_id = ${productsTable.id} AND pi.option_id IS NULL
         ORDER BY pi.is_primary DESC, pi.sort_order ASC LIMIT 1
       )`,
       variantId: productVariants.id,

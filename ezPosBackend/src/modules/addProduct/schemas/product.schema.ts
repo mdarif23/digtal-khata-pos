@@ -52,6 +52,15 @@ const variantSchema = z.object({
   serialNumbers: z.array(serialNumberSchema).optional(),
 });
 
+export const gallerySchema=z.object({
+ revision:z.number().int().nonnegative(),
+ items:z.array(z.object({
+ scope:z.string().regex(/^(p|[vo]:[1-9]\d*|n:\d+(,\d+)*)$/),
+ id:z.union([z.string().uuid(),z.string().regex(/^legacy-[pv]-\d+$/)]),
+ alt:z.string().max(250),caption:z.string().max(500),visible:z.boolean(),primary:z.boolean(),
+ preview:z.string().optional()
+ })).max(3000)
+})
 export const productSchema = z
   .object({
     name: z.string().min(1, { message: "Product name is required" }).max(100),
@@ -77,6 +86,7 @@ export const productSchema = z
     batchExpiryDateRequired: z.boolean().optional(),
     supplierId: z.number().int().nullable(),
     status: z.enum(["draft", "active", "inactive"]),
+    gallery: gallerySchema.optional(),
     imageUrl: z.string().url().nullable(),
     imageFile: z.instanceof(File).nullable(),
     source: z.enum(["purchase", "opening"]),

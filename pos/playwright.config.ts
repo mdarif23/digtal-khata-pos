@@ -44,6 +44,13 @@ export default defineConfig({
     ...(process.env.E2E_BROWSER_CHANNEL ? { channel: process.env.E2E_BROWSER_CHANNEL } : {}),
   },
   webServer: [
+    ...(process.env.E2E_MEDIA_SHOP ? [{
+      command: "npm run start -- --hostname localhost",
+      cwd: "../ezPosStorefront",
+      port: 3002,
+      env: {...process.env,BACKEND_URL:apiOrigin},
+      reuseExistingServer:false
+    }]:[]),
     {
       command: process.env.E2E_POS_BUILT === "1"
         ? `npm run build && npm exec -- vite preview --strictPort --port ${posPort}`

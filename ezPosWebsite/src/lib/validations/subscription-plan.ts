@@ -11,6 +11,11 @@ import { z } from "zod";
 const planLimitsSchema = z.object({
   maxUsers: z.number().int().positive().optional(),
   maxLocations: z.number().int().positive().optional(),
+  maxProductImages: z.number().int().positive().max(1000000).optional(),
+  maxVariantImages: z.number().int().positive().max(1000000).optional(),
+  maxMediaFileMb: z.number().int().positive().max(1000000).optional(),
+  maxMediaBatch: z.number().int().positive().max(1000000).optional(),
+  maxMediaStorageMb: z.number().int().positive().max(1000000).optional(),
   maxProducts: z.number().int().positive().optional(),
 });
 

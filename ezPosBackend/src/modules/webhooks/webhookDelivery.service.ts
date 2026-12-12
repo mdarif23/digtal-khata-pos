@@ -21,6 +21,7 @@ import { NotFoundError } from "../../utils/handleError.js";
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export const WEBHOOK_EVENTS = [
+  "product.media.updated",
   "order.created",
   "order.paid",
   "order.cancelled",

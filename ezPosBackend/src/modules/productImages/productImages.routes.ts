@@ -12,16 +12,32 @@ import {
   registerProductImage,
 } from "./productImages.service.js";
 
-// Product image upload — Phase 5 of the product-module refactor. Reuses the
-// expense-attachment presign architecture: browser PUTs bytes directly to
-// S3/MinIO; Express only signs URLs and persists the reference.
-
+import { raw } from "express";
+import { requireFullAccess } from "../../middleware/business.js";
+import { requireLocationAccess } from "../../middleware/location.js";
+import { acceptUpload } from "./productImages.service.js";
+import { rateLimit } from "express-rate-limit";
 const router = Router();
+router.put(
+  "/api/media/session/:key",
+  rateLimit({ windowMs: 60000, limit: 60 }),
+  raw({
+    type: "image/*",
+    inflate: false,
+    limit: env.mediaMaxUploadMb * 1048576,
+  }),
+  async (req, res) => {
+    await acceptUpload(String(req.params.key), req.body);
+    res.sendStatus(204);
+  },
+);
 
 router.post(
   "/api/products/:id/images/presign",
   requireAuth,
   requireBusinessContext(),
+  requireLocationAccess(),
+  requireFullAccess,
   requirePermission("products.edit"),
   async (req: Request, res: Response) => {
     try {
@@ -29,6 +45,7 @@ router.post(
         businessId: getBusinessId(req),
         productId: Number(req.params.id),
         contentType: String(req.body?.contentType ?? ""),
+        actorUserId: req.user!.id,
         sizeBytes: Number(req.body?.sizeBytes ?? 0),
         maxMb: env.mediaMaxUploadMb,
       });
@@ -43,6 +60,8 @@ router.post(
   "/api/products/:id/images",
   requireAuth,
   requireBusinessContext(),
+  requireLocationAccess(),
+  requireFullAccess,
   requirePermission("products.edit"),
   async (req: Request, res: Response) => {
     try {
@@ -64,6 +83,7 @@ router.get(
   "/api/products/:id/images",
   requireAuth,
   requireBusinessContext(),
+  requireLocationAccess(),
   requirePermission("products.view"),
   async (req: Request, res: Response) => {
     try {
@@ -82,6 +102,8 @@ router.delete(
   "/api/products/:id/images/:imageId",
   requireAuth,
   requireBusinessContext(),
+  requireLocationAccess(),
+  requireFullAccess,
   requirePermission("products.edit"),
   async (req: Request, res: Response) => {
     try {

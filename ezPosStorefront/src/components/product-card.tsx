@@ -1,3 +1,5 @@
+"use client";
+import {useState} from "react";
 import Link from "next/link";
 import type { StorefrontProduct } from "@/lib/backend";
 import { formatPrice } from "@/lib/format";
@@ -5,7 +7,8 @@ import { formatPrice } from "@/lib/format";
 /** Shared product card. Price from the default variant (server-rendered). */
 export function ProductCard({ product }: { product: StorefrontProduct }) {
   const variant = product.variants.find((v) => v.isDefault) ?? product.variants[0];
-  const image = product.images[0];
+  const [broken,setBroken]=useState(false);
+  const image = !broken && product.images[0];
   const inStock = (variant?.availability ?? 0) > 0;
 
   return (
@@ -17,8 +20,8 @@ export function ProductCard({ product }: { product: StorefrontProduct }) {
           // eslint-disable-next-line @next/next/no-img-element
           <img
             src={image}
-            alt={product.name}
-            className="h-full w-full object-cover"
+            onError={()=>setBroken(true)} alt={product.gallery?.[0]?.alt||product.name}
+            className="h-full w-full object-contain"
             loading="lazy"
           />
         ) : (

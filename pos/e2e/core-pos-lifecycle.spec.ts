@@ -373,6 +373,22 @@ test("generates unique variant combinations and persists default and price edits
   const preferredOption = { name: /Wide.*Gloss|Gloss.*Wide/ };
   const preferred = combinations.getByRole("radio", preferredOption);
   await preferred.check();
+  const gallery = page.getByRole("combobox", { name: "Gallery", exact: true });
+  await gallery.selectOption({ label: "All Finish · Gloss (0)" });
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#168471";
+    ctx.fillRect(0, 0, 300, 150);
+    return canvas.toDataURL().split(",")[1]!;
+  });
+  await page.getByLabel("Choose photos", { exact: true }).setInputFiles({
+    name: "gloss.png", mimeType: "image/png", buffer: Buffer.from(png, "base64")
+  });
+  await expect(page.getByRole("button", {name:"Photo 1",exact:true})).toBeVisible();
+  await page.getByText("Share gallery with variants").click();
+  await page.getByRole("checkbox", {name:/Wide.*Matte|Matte.*Wide/}).check();
+  await page.getByRole("button",{name:"Assign managed photos"}).click();
   const created = writeResponse(page, "/product");
   await page.getByRole("button", { name: "Create Product" }).click();
   const product = await created;
@@ -393,6 +409,15 @@ test("generates unique variant combinations and persists default and price edits
   await page.goto(`/product/${productId}/edit`);
   await expect(preferred).toBeChecked();
   await expect(preferredPrice).toHaveValue("155");
+  await gallery.selectOption({label:"All Finish · Gloss (1)"});
+  await expect(page.getByRole("button",{name:"Photo 1",exact:true})).toBeVisible();
+  const response = await request.get(BACKEND + "/api/products", {headers});
+  const catalog = await response.json();
+  const savedProduct = (catalog.data ?? catalog).find((p: {id:number})=>p.id===productId);
+  const links = savedProduct.variants.map((v:{imageUrl:string|null})=>v.imageUrl).filter(Boolean);
+  expect(links).toHaveLength(3);
+  expect(new Set(links).size).toBe(1);
+  expect(links[0]).toMatch(/thumbnail$/);
   await expect(combinations.getByRole("radio")).toHaveCount(4);
 
 });

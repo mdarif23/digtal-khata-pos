@@ -56,6 +56,7 @@ async function request<T>(
 }
 
 export interface SaasOverview {
+  media: {businessId:number;name:string;bytes:number;assets:number;processing:number;unused:number;failed:number;recent:number;quota:number|null}[];
   businesses: number;
   customers: number;
   subscriptions: {
@@ -340,6 +341,8 @@ export async function updatePlan(
  * Plans-page editor.
  */
 export const PLAN_FEATURE_FLAGS: { key: string; label: string }[] = [
+  { key: "mediaLibrary", label: "Browse product media library" },
+  { key: "mediaEditing", label: "Edit product photos" },
   { key: "multiLocation", label: "Multi-location stock & transfers" },
   { key: "advancedReports", label: "Advanced reports (profit, tax)" },
   { key: "exports", label: "Data exports" },
@@ -362,6 +365,10 @@ export const PLAN_LIMIT_FIELDS: { key: string; label: string }[] = [
   { key: "maxWebhookEndpoints", label: "Max webhook endpoints" },
   { key: "maxStorefronts", label: "Max storefronts" },
   { key: "maxCustomDomains", label: "Max custom domains" },
+  { key: "maxProductImages", label: "Images per product" },
+  { key: "maxVariantImages", label: "Images per variant" },
+  { key: "maxMediaFileMb", label: "Image size (MB)" },
+  { key: "maxMediaBatch", label: "Files per selection" },
   { key: "maxMediaStorageMb", label: "Media storage (MB)" },
 ];
 

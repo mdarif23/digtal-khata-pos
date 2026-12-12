@@ -200,7 +200,7 @@ export function ShowVariants({
               <div className="overflow-hidden rounded-xl border bg-muted/20 p-2">
                 <AspectRatio ratio={4 / 3}>
                   <ProductImage
-                    src={product.imageUrl}
+                    src={selectedVariant?.imageUrl??product.imageUrl}
                     alt={product.name}
                     className="rounded-lg"
                   />

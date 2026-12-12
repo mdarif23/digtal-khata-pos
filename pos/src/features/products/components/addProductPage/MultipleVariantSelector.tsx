@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field.js";
 import {
   Combobox,
@@ -22,6 +23,7 @@ export function MultipleVariantSelector({
   onSelectionChange: (value: string[]) => void;
   disabled?: boolean;
 }) {
+  const [search, setSearch] = useState("");
   const anchor = useComboboxAnchor();
   const productVariantOptions = useProductVariantOptionsQuery().data ?? [];
   const variantTypeNames = productVariantOptions.map(
@@ -36,8 +38,16 @@ export function MultipleVariantSelector({
         autoHighlight
         disabled={disabled}
         items={variantTypeNames}
+        filteredItems={variantTypeNames.filter((name) =>
+          name.toLowerCase().includes(search.toLowerCase().trim()),
+        )}
         value={selectedVariantTypeNames}
-        onValueChange={onSelectionChange}
+        inputValue={search}
+        onInputValueChange={setSearch}
+        onValueChange={(next) => {
+          setSearch("");
+          onSelectionChange(next);
+        }}
       >
         <ComboboxChips ref={anchor} className="w-full bg-background">
           <ComboboxValue>
@@ -47,6 +57,7 @@ export function MultipleVariantSelector({
                   <ComboboxChip key={value}>{value}</ComboboxChip>
                 ))}
                 <ComboboxChipsInput
+                  onInput={(event) => setSearch(event.currentTarget.value)}
                   aria-label="Select variant options"
                   placeholder={
                     values.length > 0

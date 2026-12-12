@@ -51,7 +51,9 @@ export interface TenantConfig {
   pickupLocation?: { name: string; address: string | null; city: string | null } | null;
 }
 
+export interface GalleryImage {id:string;url:string;thumbnailUrl:string;small:string;large:string;alt:string;caption:string}
 export interface StorefrontProduct {
+  gallery?: GalleryImage[];
   id: number;
   name: string;
   description: string | null;
@@ -62,6 +64,7 @@ export interface StorefrontProduct {
   hasVariants: boolean;
   images: string[];
   variants: Array<{
+    gallery?:GalleryImage[]; imageIds?:string[];
     id: number;
     sku: string;
     price: number;
@@ -146,7 +149,7 @@ export async function fetchCatalog(
   if (query.sort) params.set("sort", query.sort);
   if (query.page) params.set("page", String(query.page));
   return internalFetch<CatalogResult>(`/api/internal/storefront/catalog?${params.toString()}`, {
-    revalidate: 60,
+    revalidate: 10,
   });
 }
 
@@ -156,7 +159,7 @@ export async function fetchProduct(
 ): Promise<StorefrontProduct | null> {
   return internalFetch<StorefrontProduct>(
     `/api/internal/storefront/products/${productId}?storefrontId=${storefrontId}`,
-    { revalidate: 60 },
+    { revalidate: 10 },
   );
 }
 

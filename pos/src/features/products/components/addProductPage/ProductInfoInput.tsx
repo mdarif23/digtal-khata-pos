@@ -5,7 +5,6 @@ import { ProductInfoInputProps } from "../../product.types";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field.js";
 import { InputField } from "./InputField";
 import { ExpiryDatePicker } from "./ExpiryDatePicker";
-import { InputFile } from "./InputFile";
 import { variantStatus } from "../../constants/form-status";
 import { SelectOptions } from "./SelectOptions";
 import { Input } from "@/components/ui/input";
@@ -25,7 +24,7 @@ export function ProductInfoInput({
   variantIndex,
   remove,
   canRemoveVariant = true,
-  canEditImages = true,
+
   canEditStock = true,
   inventorySummary = null,
 }: ProductInfoInputProps) {
@@ -218,14 +217,7 @@ export function ProductInfoInput({
       {source === "opening" && trackingType === "batch" && (
         <ExpiryDatePicker form={form} index={variantIndex} />
       )}
-      {hasVariants && canEditImages && (
-        <InputFile
-          urlName={`variants.${variantIndex}.imageUrl`}
-          fileName={`variants.${variantIndex}.imageFile`}
-          form={form}
-          label="Variant image"
-        />
-      )}
+
       <SelectOptions
         options={variantStatus}
         label="Variant status"

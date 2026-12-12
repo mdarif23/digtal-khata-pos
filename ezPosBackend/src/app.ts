@@ -1,3 +1,4 @@
+import mediaRouter from "./modules/productImages/media.routes.js";
 import express, {
   type NextFunction,
   type Request,
@@ -212,7 +213,7 @@ export function buildApp() {
   app.use("/", expenseRouter);
   app.use("/", landedCostRouter);
   app.use("/", productImportRouter);
-  app.use("/", productImagesRouter);
+  app.use("/", mediaRouter,productImagesRouter);
   app.use("/", purchasesRouter);
   app.use("/", purchasesReturnRouter);
   app.use("/", purchaseCommsRouter);

@@ -63,6 +63,11 @@ export function AdminOverview() {
 
   return (
     <div className="space-y-8">
+      {data.media&&<details className="rounded-2xl border border-slate-200 bg-white p-5">
+      <summary className="cursor-pointer font-medium">Media storage · {(data.media.reduce((sum,m)=>sum+m.bytes,0)/1048576).toFixed(2)} MB</summary>
+      <div className="mt-4 max-h-80 overflow-auto"><table className="w-full text-left text-sm"><thead><tr>{["Business","Used / limit (MB)","Ready","Unused","Processing","Failed","Added in 30 days (MB)"].map(h=><th key={h} className="p-2">{h}</th>)}</tr></thead>
+      <tbody>{data.media.map(m=><tr key={m.businessId} className="border-t"><td className="p-2">{m.name}</td><td>{(m.bytes/1048576).toFixed(2)} / {m.quota?m.quota/1048576:'—'} {m.quota&&m.bytes>=m.quota*.85?'· Near limit':''}</td><td>{m.assets}</td><td>{m.unused}</td><td>{m.processing}</td><td>{m.failed}</td><td>{(m.recent/1048576).toFixed(2)}</td></tr>)}</tbody></table></div>
+      </details>}
       <div>
         <h2 className="text-xl font-semibold tracking-tight text-slate-900">
           SaaS overview

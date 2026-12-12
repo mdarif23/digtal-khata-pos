@@ -384,14 +384,9 @@ export async function countCustomDomains(
 }
 
 /** Total bytes of object storage used by the business's storefront media. */
-export async function getMediaStorageBytes(
-  businessId: number,
-): Promise<number> {
-  const [row] = await db
-    .select({ total: sql<number>`coalesce(sum(${storefrontMedia.bytes}), 0)::bigint` })
-    .from(storefrontMedia)
-    .where(eq(storefrontMedia.businessId, businessId));
-  return Number(row?.total ?? 0);
+export async function getMediaStorageBytes(businessId:number, tx:Parameters<typeof getEntitlements>[1]=db): Promise<number> {
+ const row=await tx.execute(sql`select coalesce((select sum(bytes) from storefront_media where business_id=${businessId}),0)+coalesce((select sum(bytes) from media_assets where business_id=${businessId} and state in ('ready','processing')),0) as total`)
+ return Number(row.rows[0]?.total??0);
 }
 
 export function assertWithinStorefrontLimit(

@@ -1,3 +1,4 @@
+import {MediaImage} from "@/features/products/MediaImage";
 import { createColumnHelper } from "@tanstack/react-table";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
@@ -58,7 +59,7 @@ export const columns = columnHelper.columns([
     cell: ({ row }) => (
       <div className="flex items-center gap-3">
         {row.original.imageUrl ? (
-          <img
+          <MediaImage
             className="size-10 shrink-0 rounded-md border object-cover"
             src={row.original.imageUrl}
             alt=""

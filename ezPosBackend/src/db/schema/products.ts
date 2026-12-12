@@ -28,6 +28,7 @@ export const products = pgTable(
     businessId: integer("business_id")
       .notNull()
       .references(() => businesses.id),
+    mediaRevision: integer("media_revision").notNull().default(0),
     name: varchar({ length: 100 }).notNull(),
     categoryId: integer("category_id").references(() => categories.id),
     brandId: integer("brand_id").references(() => brands.id),

@@ -6,7 +6,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Grid } from "lucide-react";
-import { InputFile } from "./InputFile";
+import { ProductMedia } from "../../ProductMedia";
 import {
   inventorySources,
   productStatus,
@@ -39,15 +39,7 @@ export function RightColumnInfoCard({
         <CardDescription> Additional product details</CardDescription>
       </CardHeader>
       <CardContent>
-        {/* image */}
-        {!isEditing && (
-          <InputFile
-            urlName="imageUrl"
-            fileName="imageFile"
-            form={form}
-            label="Default Image"
-          />
-        )}
+        <ProductMedia form={form}/>
         {/* Tracking Type */}
         {!isEditing && (
           <SelectOptions

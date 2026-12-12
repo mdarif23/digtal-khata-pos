@@ -1,3 +1,4 @@
+import {sweep as sweepMedia} from "../modules/productImages/assets.js";
 import { runInventoryHealthSweeps } from "../modules/inventoryHealth/inventoryHealth.monitor.js";
 import { runInventoryForecastSweeps } from "../modules/demandAnalytics/forecastJobs.service.js";
 import { runTransferDraftSweeps } from "../modules/stockTransfers/transferAutomation.service.js";
@@ -77,6 +78,7 @@ export function startScheduler(): void {
       runCashRiskSweep(),
       runCommissionAlertSweep(),
       runAssistantBriefings(),
+      sweepMedia(),
       ...(env.aiAssistantMockEnabled ? [expireDraftPreviews()] : []),
     ])
       .then(([sub, commerce, integrations, deliveries, expenses, backups, warranty]) => {

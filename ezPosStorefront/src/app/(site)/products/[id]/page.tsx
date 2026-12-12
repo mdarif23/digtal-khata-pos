@@ -3,7 +3,6 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getTenant } from "@/lib/tenant";
 import { fetchProduct } from "@/lib/backend";
-import { formatPrice } from "@/lib/format";
 import { AddToCart } from "@/components/add-to-cart";
 import { AnalyticsBeacon } from "@/components/analytics-beacon";
 
@@ -105,49 +104,7 @@ export default async function ProductPage({
       </nav>
 
       <div className="mt-6 grid gap-8 lg:grid-cols-2">
-        <div className="space-y-3">
-          <div className="sf-card aspect-square overflow-hidden bg-slate-100">
-            {product.images[0] ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={product.images[0]} alt={product.name} className="h-full w-full object-cover" />
-            ) : (
-              <div className="flex h-full items-center justify-center text-6xl opacity-20">🛍️</div>
-            )}
-          </div>
-          {product.images.length > 1 ? (
-            <div className="grid grid-cols-4 gap-2">
-              {product.images.slice(1, 5).map((image) => (
-                <div key={image} className="sf-card aspect-square overflow-hidden bg-slate-100">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={image} alt={product.name} className="h-full w-full object-cover" loading="lazy" />
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </div>
-
-        <div>
-          {product.brandName ? (
-            <p className="text-xs uppercase tracking-wide opacity-60">{product.brandName}</p>
-          ) : null}
-          <h1 className="mt-1 text-2xl font-bold sm:text-3xl">{product.name}</h1>
-          {defaultVariant ? (
-            <p className="mt-3 text-2xl font-bold text-[var(--sf-primary)]">
-              {formatPrice(defaultVariant.price)}
-            </p>
-          ) : null}
-          <AddToCart product={product} />
-          {product.description ? (
-            <div className="mt-6 border-t border-black/10 pt-6">
-              <h2 className="text-sm font-semibold uppercase tracking-wide opacity-60">
-                Description
-              </h2>
-              <p className="mt-2 whitespace-pre-line text-sm leading-relaxed opacity-85">
-                {product.description}
-              </p>
-            </div>
-          ) : null}
-        </div>
+        <AddToCart product={product} />
       </div>
     </div>
   );
