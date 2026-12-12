@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
-import { dateRangeSchema } from "./reports.validation.js";
+import { batchQuery, dateRangeSchema } from "./reports.validation.js";
+import { callerHasPermission } from "../../middleware/permissions.js";
 import * as reportsService from "./reports.service.js";
 import { getBusinessId } from "../../middleware/business.js";
 import { sendSafeError } from "../../utils/safeError.js";
@@ -217,12 +218,16 @@ export async function getStockMovements(req: Request, res: Response) {
 
 export async function getBatchExpiry(req: Request, res: Response) {
   try {
-    const params = getValidatedParams(req);
+    const parsed = batchQuery.safeParse(req.query);
+    if (!parsed.success) throw new BadRequestError("Check the batch filters and expiry range.");
     const locationId = await resolveReportLocation(req);
     const data = await reportsService.getBatchExpiryReport(
       getBusinessId(req),
-      params,
+      parsed.data,
       locationId,
+      callerHasPermission(req, "products.view_cost"),
+      callerHasPermission(req, "pricing.view"),
+      undefined, callerHasPermission(req, "inventory.adjust"),
     );
     res.status(200).json({ success: true, data });
   } catch (err) {

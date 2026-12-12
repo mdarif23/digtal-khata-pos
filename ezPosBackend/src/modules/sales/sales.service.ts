@@ -12,6 +12,8 @@ import {
   or,
   sql,
 } from "drizzle-orm";
+import { layerAvailability, lockLotsAgainstRecall } from "../inventory/batchAvailability.js";
+import { batchSaleEligible, businessExpiryDateSql, expiryPolicyField } from "../inventory/batchExpiry.js";
 import { db } from "../../db/schema/index.js";
 import { products } from "../../db/schema/products.js";
 import { categories } from "../../db/schema/categories.js";
@@ -148,7 +150,6 @@ import {
   isApprovalRequired,
 } from "../../services/managerApproval.js";
 import {
-  getExpiredBatchPolicy,
   getRequireOpenDrawer,
   getStoreCreditExpiryMonths,
 } from "../posSettings/posSettings.service.js";
@@ -180,6 +181,7 @@ import {
   toCartPromotionInput,
 } from "../pricing/pricing.salePromotions.js";
 import { getPricingSettingsView } from "../pricing/pricing.service.js";
+import { applyBatchMarkdowns, rejectMarkdownStack, verifyMarkdownFloors } from "../inventory/batchMarkdown.service.js";
 import { evaluateMinimumFloors, searchSafeCartDiscount } from "../pricing/pricing.saleFloors.js";
 import { taxRates } from "../../db/schema/taxRates.js";
 import { productTaxes } from "../../db/schema/productTaxes.js";
@@ -416,45 +418,21 @@ export async function consumeStockFifo(
      * for offline-originated sales, whose physically-happened truth flows
      * through the existing batch_shortfall conflict machinery. */
     manualBatchId?: number;
-    /** P3 Phase 2 (D7): an approval token for `sale.expired_batch` was
-     * consumed for this sale — manual selection may name an expired batch.
-     * FEFO NEVER auto-selects expired stock under either policy. */
-    allowExpiredBatch?: boolean;
+    batchScan?: string | undefined;
     preview?: Map<number, number>;
   } = {},
 ) {
-  // 1. FEFO — earliest valid expiry first, never-expiring batches last
-  //    (NULLS LAST), FIFO by insertion id as the tiebreak. Expired batches
-  //    are excluded from automatic consumption entirely: an expired batch
-  //    must never be silently sold (D7) under either policy. .for("update")
-  //    locks the rows, so two sales at the same moment can't take the same
-  //    stock. Per-location: a sale only consumes batches stocked at its own
-  //    location. Explicit columns keep ordering stable regardless of new
-  //    batch columns added to the schema.
-  //    Expiry comparisons are DB-side (CURRENT_DATE, session TZ pinned to
-  //    UTC like every report query) — a JS-local-midnight boundary shifts a
-  //    day when serialized and would admit yesterday's expired batches.
-  const manualBatchId = opts.manualBatchId;
-  const notExpired = sql`inventory_batches.expiry_date >= CURRENT_DATE`;
-  const candidateWhere = manualBatchId
-    ? and(
-        eq(inventoryBatches.id, manualBatchId),
-        eq(inventoryBatches.variantId, variantId),
-        eq(inventoryBatches.businessId, businessId),
-        eq(inventoryBatches.locationId, locationId),
-        gt(inventoryBatches.quantityRemaining, 0),
-        // Expired manual selections need the consumed approval (D7).
-        ...(opts.allowExpiredBatch
-          ? []
-          : [or(isNull(inventoryBatches.expiryDate), notExpired)]),
-      )
-    : and(
-        eq(inventoryBatches.variantId, variantId),
-        eq(inventoryBatches.businessId, businessId),
-        eq(inventoryBatches.locationId, locationId),
-        gt(inventoryBatches.quantityRemaining, 0),
-        or(isNull(inventoryBatches.expiryDate), notExpired),
-      );
+  const { manualBatchId } = opts;
+  const today = businessExpiryDateSql(businessId);
+  const valid = batchSaleEligible(businessId, variantId, sql`${inventoryBatches.expiryDate}`);
+  const scope = and(
+    eq(inventoryBatches.variantId, variantId),
+    eq(inventoryBatches.businessId, businessId),
+    eq(inventoryBatches.locationId, locationId),
+    manualBatchId === undefined ? undefined : eq(inventoryBatches.id, manualBatchId),
+  );
+  const freeQuantity = layerAvailability(businessId);
+  const candidateWhere = and(scope, gt(inventoryBatches.quantityRemaining, 0), valid, sql`(${freeQuantity}) > 0`);
   const query = tx
     .select({
       id: inventoryBatches.id,
@@ -462,6 +440,10 @@ export async function consumeStockFifo(
       variantId: inventoryBatches.variantId,
       locationId: inventoryBatches.locationId,
       purchaseItemId: inventoryBatches.purchaseItemId,
+      manufacturerLotId: inventoryBatches.manufacturerLotId,
+      available: freeQuantity,
+      exactRequired: sql<boolean | null>`${expiryPolicyField(businessId, variantId, "require_exact_batch")}`,
+      scanCode: inventoryBatches.scanCode,
       batchNumber: inventoryBatches.batchNumber,
       purchasePrice: inventoryBatches.purchasePrice,
       landedCostPerUnit: inventoryBatches.landedCostPerUnit,
@@ -479,36 +461,23 @@ export async function consumeStockFifo(
       asc(inventoryBatches.id),
     );
   const batches = await (opts.preview ? query : query.for("update"));
-
-  // Manual selection misses are precise, client-actionable conflicts: the
-  // batch may be expired (policy), foreign (wrong variant/location/business)
-  // or simply gone. Distinguish expired so offline sync can flag it.
-  if (manualBatchId && batches.length === 0) {
-    const [anyBatch] = await tx
-      .select({
-        id: inventoryBatches.id,
-        batchNumber: inventoryBatches.batchNumber,
-        expiryDate: inventoryBatches.expiryDate,
-        quantityRemaining: inventoryBatches.quantityRemaining,
-      })
-      .from(inventoryBatches)
-      .where(eq(inventoryBatches.id, manualBatchId))
-      .limit(1);
-    if (anyBatch && anyBatch.expiryDate !== null) {
-      // Local-midnight dates on both sides — civil-date comparison.
-      const expiry = new Date(anyBatch.expiryDate);
-      expiry.setHours(0, 0, 0, 0);
-      const missToday = new Date();
-      missToday.setHours(0, 0, 0, 0);
-      if (expiry.getTime() < missToday.getTime()) {
-        throw new ExpiredBatchError(
-          `Expired batch ${anyBatch.batchNumber} cannot be sold${opts.allowExpiredBatch ? "" : " under the current expired-batch policy"}.`,
-        );
-      }
+  if (!opts.preview) {
+    if (batches[0]?.exactRequired && manualBatchId === undefined) {
+      throw new ConflictError("Select the physical batch before completing this sale.", "EXACT_BATCH_REQUIRED");
     }
-    throw new ConflictError(
-      `Batch ${manualBatchId} is not available for variant ${variantId} at this location.`,
-    );
+    if (batches[0]?.exactRequired && opts.batchScan !== batches[0].scanCode) {
+      throw new ConflictError("Scan the ezPos label for this exact batch.", "BATCH_SCAN_REQUIRED");
+    }
+    await lockLotsAgainstRecall(tx, businessId, batches.map((batch) => batch.manufacturerLotId));
+  }
+
+  if (manualBatchId !== undefined && batches.length === 0 && !opts.preview) {
+    const [expired] = await tx.select({ batchNumber: inventoryBatches.batchNumber })
+      .from(inventoryBatches)
+      .where(and(scope, sql`${inventoryBatches.expiryDate} < ${today}`))
+      .limit(1);
+    if (expired) throw new ExpiredBatchError(`Expired batch ${expired.batchNumber} cannot be sold.`);
+    throw new ConflictError(`Batch ${manualBatchId} is not available for variant ${variantId} at this location.`);
   }
 
   let remaining = quantity;
@@ -518,16 +487,19 @@ export async function consumeStockFifo(
   // 2. Take from each batch until the quantity is covered
   for (const batch of batches) {
     if (remaining <= 1e-8) break;
-    const available = opts.preview?.get(batch.id) ?? batch.quantityRemaining;
+    const available = opts.preview?.get(batch.id) ?? batch.available;
     const take = Math.min(available, remaining);
     if (take <= 0) continue;
 
     if (opts.preview) {
       opts.preview.set(batch.id, available - take);
     } else {
-      await tx.update(inventoryBatches)
-        .set({ quantityRemaining: available - take })
-        .where(and(eq(inventoryBatches.id, batch.id), eq(inventoryBatches.businessId, businessId)));
+      const [updated] = await tx.update(inventoryBatches)
+        .set({ quantityRemaining: batch.quantityRemaining - take })
+        .where(and(eq(inventoryBatches.id, batch.id), eq(inventoryBatches.businessId, businessId), valid,
+          sql`(${freeQuantity}) + 1e-8 >= ${take}`))
+        .returning({ id: inventoryBatches.id });
+      if (!updated) throw new ConflictError(`Batch ${batch.batchNumber} is no longer eligible. Refresh batch availability.`);
     }
 
     // Effective cost = original purchase + landed additions (equal to
@@ -548,7 +520,9 @@ export async function consumeStockFifo(
   //    Manual selection online is REJECTED, never silently topped up from
   //    other batches (D9) — the message names the batch so the cashier can
   //    re-pick.
-  if (remaining > 0 && !opts.allowShortfall) {
+  const selectedRestrictedLayer = manualBatchId !== undefined &&
+    batches.some((batch) => batch.available + 1e-8 < batch.quantityRemaining);
+  if (remaining > 0 && (!opts.allowShortfall || selectedRestrictedLayer)) {
     // Name-aware failure: "variant 31" forces the cashier to guess which
     // product the error is about — resolve the product name + SKU instead.
     const [info] = await tx
@@ -621,6 +595,8 @@ export async function consumeSerials(
   }
 
   // 3. Lock those batches, reduce stock, add up the cost
+  const valid = batchSaleEligible(businessId, variantId, sql`${inventoryBatches.expiryDate}`);
+  const freeQuantity = layerAvailability(businessId);
   const batchQuery = tx
     .select({
       id: inventoryBatches.id,
@@ -628,6 +604,8 @@ export async function consumeSerials(
       variantId: inventoryBatches.variantId,
       locationId: inventoryBatches.locationId,
       purchaseItemId: inventoryBatches.purchaseItemId,
+      manufacturerLotId: inventoryBatches.manufacturerLotId,
+      available: freeQuantity,
       batchNumber: inventoryBatches.batchNumber,
       purchasePrice: inventoryBatches.purchasePrice,
       landedCostPerUnit: inventoryBatches.landedCostPerUnit,
@@ -643,9 +621,11 @@ export async function consumeSerials(
         eq(inventoryBatches.businessId, businessId),
         eq(inventoryBatches.variantId, variantId),
         options.locationId === undefined ? undefined : eq(inventoryBatches.locationId, options.locationId),
+        valid,
       ),
     );
   const batches = await (options.preview ? batchQuery : batchQuery.for("update"));
+  if (!options.preview) await lockLotsAgainstRecall(tx, businessId, batches.map((batch) => batch.manufacturerLotId));
   if (batches.length !== perBatch.size) throw new ConflictError("A selected serial's batch is unavailable at this location.");
 
   let totalCost = 0;
@@ -653,7 +633,7 @@ export async function consumeSerials(
 
   for (const batch of batches) {
     const take = perBatch.get(batch.id)!;
-    const available = options.preview?.get(batch.id) ?? batch.quantityRemaining;
+    const available = options.preview?.get(batch.id) ?? batch.available;
     if (available < take) {
       throw new ConflictError("A selected serial's batch has insufficient stock.");
     }
@@ -661,9 +641,12 @@ export async function consumeSerials(
     if (options.preview) {
       options.preview.set(batch.id, available - take);
     } else {
-      await tx.update(inventoryBatches)
-        .set({ quantityRemaining: available - take })
-        .where(and(eq(inventoryBatches.id, batch.id), eq(inventoryBatches.businessId, businessId)));
+      const [updated] = await tx.update(inventoryBatches)
+        .set({ quantityRemaining: batch.quantityRemaining - take })
+        .where(and(eq(inventoryBatches.id, batch.id), eq(inventoryBatches.businessId, businessId), valid,
+          sql`(${freeQuantity}) >= ${take}`))
+        .returning({ id: inventoryBatches.id });
+      if (!updated) throw new ConflictError("A selected serial's batch no longer meets the expiry policy.");
     }
 
     const unitCost = Number(batch.landedCostPerUnit ?? batch.purchasePrice);
@@ -1302,7 +1285,6 @@ export async function previewAllocatedCosts(
   locationId: number,
   items: ProtectionItem[],
   boms: Awaited<ReturnType<typeof getBomsForVariants>>,
-  allowExpiredBatch: boolean,
 ) {
   const quantities = new Map<number, number>();
   const selectedSerials = new Set<string>();
@@ -1339,7 +1321,6 @@ export async function previewAllocatedCosts(
       const allocation = await consumeStockFifo(tx, businessId, locationId, line.variantId, line.quantity, {
         preview: quantities,
         allowShortfall: true,
-        allowExpiredBatch,
         ...(line.batchId == null ? {} : { manualBatchId: line.batchId }),
       });
       cost += allocation.unroundedCost;
@@ -1598,6 +1579,9 @@ export async function createSale(
       skipVariants: [...bomByVariant.keys()],
     });
 
+    await applyBatchMarkdowns(tx, businessId, locationId, baseItems, items,
+      options.channel === "offline" || !!options.hostedCard || !!options.checkCardTotal ||
+      !!couponCode || (discount?.value ?? 0) > 0, true);
     // 2. Trusted prices and tracking types come from the database
     const variantMap = new Map(existingVariants.map((v) => [v.id, v]));
 
@@ -1616,6 +1600,7 @@ export async function createSale(
           trackingType: variant.trackingType,
           productId: variant.productId,
           salespersonUserId: items[inputIndex]?.salespersonUserId,
+          batchScan: items[inputIndex]?.batchScan,
         };
       })
       .sort((a, b) => a.variantId - b.variantId); // same lock order for every cashier
@@ -1635,89 +1620,23 @@ export async function createSale(
       }
     }
 
-    // P3 Phase 2 (F.2/D7): manual batch selections. Validated against the DB
-    // (variant + business + location ownership — never trusted from the
-    // request) and the expired-batch policy. FEFO never auto-selects expired
-    // stock under either policy; manual selection of an expired batch is
-    // only possible under 'allow_with_approval' with a consumed
-    // sale.expired_batch approval token (approval rows are consumed
-    // in-tx, so a rolled-back sale does not burn it).
-    let expiredBatchApprovedBy: number | null = null;
-    const expiredBatchPolicy = await getExpiredBatchPolicy(businessId, tx);
-    const manualBatchLines = trustedItems.filter((i) => i.batchId != null);
-    let allowExpiredBatch = false;
-    if (manualBatchLines.length > 0) {
-      const unsupported = manualBatchLines.find(
-        (i) =>
-          bomByVariant.has(i.variantId) ||
-          variantMap.get(i.variantId)?.trackingType === "serial",
-      );
-      if (unsupported) {
-        throw new BadRequestError(
-          "Batch selection is not supported for composite or serial-tracked lines.",
-        );
+    if (options.channel === "offline") {
+      const [requiresOnline] = await tx.select({ id: productVariants.id })
+        .from(productVariants)
+        .where(and(eq(productVariants.businessId, businessId),
+          inArray(productVariants.id, trustedItems.map((item) => item.variantId)),
+          sql`${expiryPolicyField(businessId, sql`product_variants.id`, "require_exact_batch")} IS TRUE`)).limit(1);
+      if (requiresOnline) throw new ConflictError("This product requires live checkout with an exact batch.", "EXACT_BATCH_ONLINE_REQUIRED");
+      if (trustedItems.some((item) => variantMap.get(item.variantId)?.trackingType === "batch" && item.batchId == null)) {
+        throw new ConflictError("An offline batch sale must identify the physical batch.", "OFFLINE_BATCH_REQUIRED");
       }
-      const manualBatchIds = [
-        ...new Set(manualBatchLines.map((i) => i.batchId!)),
-      ];
-      const selectedBatches = await tx
-        .select({
-          id: inventoryBatches.id,
-          variantId: inventoryBatches.variantId,
-          locationId: inventoryBatches.locationId,
-          expiryDate: inventoryBatches.expiryDate,
-          batchNumber: inventoryBatches.batchNumber,
-        })
-        .from(inventoryBatches)
-        .where(
-          and(
-            eq(inventoryBatches.businessId, businessId),
-            inArray(inventoryBatches.id, manualBatchIds),
-          ),
-        )
-        .for("update");
-      for (const line of manualBatchLines) {
-        const batch = selectedBatches.find((b) => b.id === line.batchId);
-        if (
-          !batch ||
-          batch.variantId !== line.variantId ||
-          batch.locationId !== locationId
-        ) {
-          throw new NotFoundError(
-            `Batch ${line.batchId} is not stocked for variant ${line.variantId} at this location.`,
-          );
-        }
-      }
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const expiredSelections = selectedBatches.filter(
-        (b) =>
-          b.expiryDate !== null &&
-          new Date(b.expiryDate).getTime() < today.getTime(),
-      );
-      if (expiredSelections.length > 0) {
-        if (expiredBatchPolicy !== "allow_with_approval") {
-          const names = expiredSelections
-            .map((b) => b.batchNumber)
-            .join(", ");
-          throw new ExpiredBatchError(
-            `Expired batch ${names} cannot be sold under the current expired-batch policy.`,
-          );
-        }
-        if (!data.approvalToken) {
-          throw new ForbiddenError(
-            "A manager approval is required to sell an expired batch.",
-          );
-        }
-        const approval = await consumeApprovalInTx(tx, businessId, {
-          token: data.approvalToken,
-          opType: "sale.expired_batch",
-          actorUserId: cashierUserId,
-          locationId,
-        });
-        allowExpiredBatch = true;
-        expiredBatchApprovedBy = approval.approverUserId;
-      }
+    }
+    const unsupportedBatchSelection = trustedItems.find((item) =>
+      item.batchId != null && (bomByVariant.has(item.variantId) ||
+        variantMap.get(item.variantId)?.trackingType === "serial"),
+    );
+    if (unsupportedBatchSelection) {
+      throw new BadRequestError("Batch selection is not supported for composite or serial-tracked lines.");
     }
 
     // 5. Calculate every total from the same trusted items. When any line's
@@ -1754,6 +1673,7 @@ export async function createSale(
       Boolean(couponCode),
       { locationId, customerId },
     );
+    rejectMarkdownStack(trustedItems, groupPricing.total, promoEvaluation.total);
     const promoInput = toCartPromotionInput(promoEvaluation);
     const totals = usesTaxRules
       ? getCartTotalsWithTaxRules(trustedItems, discount, taxRulesByVariant, groupInput, promoInput, chargesTotal)
@@ -1860,7 +1780,7 @@ export async function createSale(
       assessSaleMargin(marginScope, trustedItems, minimums, costs, revenue, minMarginPercent, finalTotalWithCoupon);
 
     if (options.checkCardTotal) {
-      const costs = await previewAllocatedCosts(tx, businessId, locationId, trustedItems, bomByVariant, allowExpiredBatch);
+      const costs = await previewAllocatedCosts(tx, businessId, locationId, trustedItems, bomByVariant);
       if (costs.some((cost) => cost == null)) {
         throw new ConflictError("The card checkout stock cost could not be verified. Review the selected stock.");
       }
@@ -2173,7 +2093,7 @@ export async function createSale(
             // FEFO; validated + policy-gated above. Online partial coverage
             // is rejected (D9); offline shortfall flows to batch_shortfall.
             ...(item.batchId != null ? { manualBatchId: item.batchId } : {}),
-            ...(allowExpiredBatch ? { allowExpiredBatch: true } : {}),
+            batchScan: item.batchScan,
           },
         );
         if ("shortfall" in cost && Number(cost.shortfall) > 0) {
@@ -2190,7 +2110,7 @@ export async function createSale(
         );
       }
 
-      const historicalCost = batchShortfalls.length > shortfallsBeforeLine || expiredBatchApprovedBy !== null
+      const historicalCost = batchShortfalls.length > shortfallsBeforeLine
         ? null : cost.unroundedCost;
       allocatedCosts.push(batchShortfalls.length > shortfallsBeforeLine ? null : cost.unroundedCost);
 
@@ -2207,7 +2127,7 @@ export async function createSale(
           discount: line.discountAmount,
           taxAmount: lineTax?.taxAmount ?? 0,
           taxDetail: lineTax?.detail ?? [],
-          commissionRevenue: expiredBatchApprovedBy === null ? (revenue[itemIndex] ?? 0).toFixed(2) : null,
+          commissionRevenue: (revenue[itemIndex] ?? 0).toFixed(2),
           commissionCost: historicalCost?.toFixed(2) ?? null,
           commissionUserId: usesSelection ? item.salespersonUserId ?? null : null,
           commissionMembershipId: lineAttribution.get(item.salespersonUserId ?? 0) ?? null,
@@ -2258,6 +2178,17 @@ export async function createSale(
         })
         .returning({ id: saleItems.id });
       if (!saleItem) throw new Error("Failed to create sale item.");
+
+      if (item.markdownId) {
+        const exact = cost.consumed?.[0];
+        if (!exact || cost.consumed?.length !== 1 || exact.batchId !== item.batchId ||
+            Math.abs(exact.quantity - item.quantity) > 1e-8) {
+          throw new ConflictError("A batch offer requires a single exact allocation.");
+        }
+        await tx.execute(sql`INSERT INTO batch_markdown_allocations
+          (business_id, markdown_id, sale_item_id, quantity, net_revenue, unit_cost)
+          VALUES (${businessId}, ${item.markdownId}, ${saleItem.id}, ${exact.quantity}, ${revenue[itemIndex]}, ${exact.unitCost})`);
+      }
 
       if (cost.consumed?.length) {
         await insertSaleItemConsumptions(
@@ -2439,6 +2370,7 @@ export async function createSale(
     // These are the lots consumed in this transaction. Any rejection rolls
     // back the invoice, inventory, coupon, and manager token together.
     const assessment = assess(allocatedCosts);
+    verifyMarkdownFloors(trustedItems, allocatedCosts, assessment.violations);
     const approved = await authorizeMarginException(tx, businessId, cashierUserId, data, options, assessment);
     const belowMinimumApprovedBy = approved?.userId ?? null;
     if (options.channel === "offline" && options.offlineOpId && assessment.violations.length > 0) {
@@ -2676,9 +2608,6 @@ export async function createSale(
         ...(chargesInput.length > 0 ? { chargesTotal } : {}),
         ...(delivery?.zoneId && { deliveryZoneId: delivery.zoneId, deliveryFee }),
         ...(belowMinimumApprovedBy !== null ? { belowMinimumApprovedBy } : {}),
-        ...(expiredBatchApprovedBy !== null
-          ? { expiredBatchApprovedBy }
-          : {}),
       },
     });
 
@@ -4128,15 +4057,7 @@ export async function getAvailableSerials(
   return rows.map((r) => r.serialNumber);
 }
 
-/**
- * P3 Phase 2 (F.1): eligible batches for the POS batch picker — the serial
- * endpoint's access model (requireAnyPermission(["pos.create_sale",
- * "inventory.view"])) applied to batches. Location-scoped (a batch stocked
- * at another store is never exposed), FEFO-ordered (expiry ASC NULLS LAST,
- * id tiebreak), and expiry-aware: expired batches are hidden under the
- * 'block' policy and returned flagged under 'allow_with_approval' so the
- * picker can mark them for the approval flow.
- */
+/** Location-scoped, eligible layers in checkout allocation order. */
 export async function getAvailableBatches(
   businessId: number,
   locationId: number,
@@ -4146,23 +4067,30 @@ export async function getAvailableBatches(
     id: number;
     batchNumber: string;
     quantityRemaining: number;
+    requiresConnectedCheckout: boolean;
+    sellableUntil: number | null;
     expiryDate: string | null;
     expiryStatus: "valid" | "expiring_soon" | "expired" | "no_expiry";
   }[]
 > {
-  const [policyRow] = await Promise.all([
-    getExpiredBatchPolicy(businessId),
-  ]);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const soon = new Date(today);
-  soon.setDate(soon.getDate() + 30);
+  const today = businessExpiryDateSql(businessId);
+  const freeQuantity = layerAvailability(businessId);
   const rows = await db
     .select({
       id: inventoryBatches.id,
       batchNumber: inventoryBatches.batchNumber,
-      quantityRemaining: inventoryBatches.quantityRemaining,
-      expiryDate: inventoryBatches.expiryDate,
+      quantityRemaining: freeQuantity,
+      markdown: sql<{ id: number; price: number } | null>`(SELECT jsonb_build_object('id',m.id,'price',m.offer_price)
+        FROM inventory_batch_markdowns m JOIN product_variants v ON v.business_id=m.business_id AND v.id=${variantId}
+        WHERE m.business_id=${businessId} AND m.batch_id=inventory_batches.id AND m.state='approved'
+          AND m.list_price=v.selling_price AND ${today} BETWEEN m.starts_on AND m.ends_on LIMIT 1)`,
+      requiresConnectedCheckout: sql<boolean>`COALESCE(${expiryPolicyField(businessId, variantId, "require_exact_batch")}, false)`,
+      sellableUntil: sql<number | null>`(SELECT EXTRACT(epoch FROM (
+        (${inventoryBatches.expiryDate} + 1 - COALESCE(${expiryPolicyField(businessId, variantId, "min_sale_days")}, 0))
+          ::timestamp AT TIME ZONE biz.timezone
+        ))::float8 * 1000 FROM businesses biz WHERE biz.id = ${businessId})`,
+      expiryDate: sql<string | null>`${inventoryBatches.expiryDate}::text`,
+      daysRemaining: sql<number | null>`${inventoryBatches.expiryDate} - ${today}`,
     })
     .from(inventoryBatches)
     .where(
@@ -4171,44 +4099,18 @@ export async function getAvailableBatches(
         eq(inventoryBatches.variantId, variantId),
         eq(inventoryBatches.locationId, locationId),
         gt(inventoryBatches.quantityRemaining, 0),
-        // 'block' hides expired batches entirely; 'allow_with_approval'
-        // surfaces them flagged for the approval flow (D7). DB-side
-        // boundary — see consumeStockFifo's timezone note.
-        ...(policyRow === "allow_with_approval"
-          ? []
-          : [
-              or(
-                isNull(inventoryBatches.expiryDate),
-                sql`inventory_batches.expiry_date >= CURRENT_DATE`,
-              ),
-            ]),
+        sql`(${freeQuantity}) > 0`,
+        batchSaleEligible(businessId, variantId, sql`${inventoryBatches.expiryDate}`),
       ),
     )
     .orderBy(
       sql`inventory_batches.expiry_date ASC NULLS LAST`,
       asc(inventoryBatches.id),
     );
-  return rows.map((row) => {
-    const expiry =
-      row.expiryDate !== null ? new Date(row.expiryDate) : null;
-    const expiryStatus: "valid" | "expiring_soon" | "expired" | "no_expiry" =
-      expiry === null
-        ? "no_expiry"
-        : expiry.getTime() < today.getTime()
-          ? "expired"
-          : expiry.getTime() <= soon.getTime()
-            ? "expiring_soon"
-            : "valid";
-    return {
-      id: row.id,
-      batchNumber: row.batchNumber,
-      quantityRemaining: Number(row.quantityRemaining),
-      expiryDate: expiry
-        ? expiry.toISOString().slice(0, 10)
-        : null,
-      expiryStatus,
-    };
-  });
+  return rows.map(({ daysRemaining, ...row }) => ({
+    ...row,
+    expiryStatus: daysRemaining === null ? "no_expiry" : daysRemaining <= 30 ? "expiring_soon" : "valid",
+  }));
 }
 
 export async function updateAvailableSerial(
@@ -4858,6 +4760,7 @@ export async function createSaleExchange(
 
 export interface SaleQuotePayload {
   items: {
+    markdownId?: number | null | undefined;
     variantId: number;
     /** ENTERED quantity — in the line's selling unit (base when no UOM). */
     quantity: number;
@@ -4945,6 +4848,8 @@ export async function quoteSaleTotals(
     const baseItems = await applySalePriceLists(
       tx, { businessId, customerId: payload.customerId ?? null, locationId }, normalizedItems,
     );
+    await applyBatchMarkdowns(tx, businessId, locationId, baseItems, payload.items,
+      !!payload.couponCode?.trim() || (payload.cartDiscount?.value ?? 0) > 0, false);
     const variantsById = new Map(variants.map((variant) => [variant.id, variant]));
     const trustedItems = baseItems.map((item) => {
       const unitPrice = item.unitPrice;
@@ -4994,6 +4899,7 @@ export async function quoteSaleTotals(
       Boolean(payload.couponCode?.trim()),
       { locationId, customerId: payload.customerId ?? null },
     );
+    rejectMarkdownStack(trustedItems, groupPricing.total, promoEvaluation.total);
     const promoInput = toCartPromotionInput(promoEvaluation);
     const groupBlock =
       groupPricing.groupId != null && groupPricing.total > 0
@@ -5057,9 +4963,7 @@ export async function quoteSaleTotals(
       Math.max(0, roundMoney(totals.finalTotal - chargesTotal) - couponDiscount) + chargesTotal + (deliveryFee ?? 0),
     );
     const boms = await getBomsForVariants(businessId, variantIds, tx);
-    const allowExpiredBatch = trustedItems.some((item) => item.batchId != null) &&
-      await getExpiredBatchPolicy(businessId, tx) === "allow_with_approval";
-    const costs = await previewAllocatedCosts(tx, businessId, locationId, trustedItems, boms, allowExpiredBatch);
+    const costs = await previewAllocatedCosts(tx, businessId, locationId, trustedItems, boms);
     const { minMarginPercent } = await getPricingSettingsView(businessId, tx);
     const minimums = new Map(variants.map((v) => [v.id, v.minSellingPrice == null ? null : Number(v.minSellingPrice)]));
     const revenue = lineNetRevenue(trustedItems, totals, couponDiscount);
@@ -5067,6 +4971,7 @@ export async function quoteSaleTotals(
       businessId, locationId, customerId: payload.customerId ?? null,
       coupon: couponCode ?? null, discount: payload.cartDiscount ?? null, couponDiscount, vat: totals.vat,
     }, trustedItems, minimums, costs, revenue, minMarginPercent, finalTotal);
+    verifyMarkdownFloors(trustedItems, costs, assessment.violations);
     const warnings = assessment.violations.map(({ index, marginPercent, ...warning }) => ({
       ...warning,
       code: "below_minimum" as const,
@@ -5112,7 +5017,7 @@ export async function quoteSaleTotals(
       finalTotal,
       usesTaxRules,
       perLine,
-      ...(trustedItems.some((item) => item.priceListSource) ? {
+      ...(trustedItems.some((item) => item.priceListSource || item.markdownId) ? {
         prices: trustedItems.map((item) => ({
           variantId: item.variantId,
           unitId: item.uomConversionId ?? null,

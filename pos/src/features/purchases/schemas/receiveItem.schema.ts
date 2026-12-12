@@ -33,6 +33,10 @@ export const receiveItemsFormSchema = z.object({
             quantity: z.number().min(1),
             manufacturedDate: z.date().nullable(),
             expiryDate: z.date().nullable(),
+            manufacturerLot: z.object({
+              manufacturer: z.string().trim().min(1).max(160),
+              lotNumber: z.string().trim().min(1).max(100),
+            }).optional(),
           }),
         ),
         serialNumbers: z.array(

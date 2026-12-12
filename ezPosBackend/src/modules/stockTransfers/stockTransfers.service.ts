@@ -1,3 +1,4 @@
+import { layerAvailability, lockLotsAgainstRecall, lotIsRecalled } from "../inventory/batchAvailability.js";
 import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { sha256OfJson } from "../../utils/canonicalJson.js";
@@ -831,7 +832,13 @@ async function readTransferableStock(
       or(isNull(inventoryBatches.expiryDate), sql`inventory_batches.expiry_date >= ${today}::date`)))
     .orderBy(sql`inventory_batches.expiry_date ASC NULLS LAST`, asc(inventoryBatches.id))
     .for("update");
-  const sellable = batches.reduce((sum, batch) => sum + batch.quantityRemaining, 0);
+  await lockLotsAgainstRecall(tx, businessId, batches.map((batch) => batch.manufacturerLotId));
+  const eligible = batches.length === 0 ? [] : await tx.select({
+    id: inventoryBatches.id, available: layerAvailability(businessId),
+  }).from(inventoryBatches).where(and(eq(inventoryBatches.businessId, businessId),
+    inArray(inventoryBatches.id, batches.map((batch) => batch.id))));
+  const availability = new Map(eligible.map((batch) => [batch.id, batch.available]));
+  const sellable = eligible.reduce((sum, batch) => sum + batch.available, 0);
   if (sellable - otherHolds + stockTolerance < quantity) {
     throw new BadRequestError(`Insufficient sellable unreserved batches for variant ${variantId} at the source.`);
   }
@@ -847,11 +854,12 @@ async function readTransferableStock(
   if (tracking.type === "serial") {
     const count = await tx.select({ quantity: sql<number>`count(*)::int` }).from(serialNumbers).where(and(
       eq(serialNumbers.businessId, businessId), eq(serialNumbers.variantId, variantId), eq(serialNumbers.locationId, locationId),
-      eq(serialNumbers.status, "in_stock"), inArray(serialNumbers.batchId, batches.map((batch) => batch.id)),
+      eq(serialNumbers.status, "in_stock"), inArray(serialNumbers.batchId, eligible.filter((batch) => batch.available > 0).map((batch) => batch.id)),
     ));
     if ((count[0]?.quantity ?? 0) - otherHolds < quantity) throw new ConflictError(`Insufficient eligible serials for variant ${variantId}.`);
   }
-  return { stock, batches, available: Math.min(available, sellable - otherHolds), serialTracked: tracking.type === "serial" };
+  return { stock, batches: batches.map((batch) => ({ ...batch, available: availability.get(batch.id) ?? 0 })),
+    available: Math.min(available, sellable - otherHolds), serialTracked: tracking.type === "serial" };
 }
 
 async function consumeStockFifoAtLocation(
@@ -875,8 +883,9 @@ async function consumeStockFifoAtLocation(
     if (options.pick?.batchId && options.pick.batchId !== batch.id) continue;
     const confirmed = selection?.get(batch.id);
     if (selection && !confirmed) continue;
-    let take = confirmed?.quantity ?? Math.min(batch.quantityRemaining, remaining);
-    if (take > batch.quantityRemaining + stockTolerance) throw new ConflictError("A picked lot changed. Confirm a new pick before dispatching.");
+    let take = confirmed?.quantity ?? Math.min(batch.available, remaining);
+    if (take <= 0) continue;
+    if (take > batch.available + stockTolerance) throw new ConflictError("A picked lot changed. Confirm a new pick before dispatching.");
     let serials: string[] = [];
     if (serialTracked) {
       if (take < 1) continue;
@@ -1199,6 +1208,14 @@ async function restoreTransferLots(tx: Tx, input: { lots: TransferCustodyLot[]; 
   variantId: number; transferId: number; batchPrefix: string; referenceType: string;
   moveSerials: (lot: TransferCustodyLot, batchId: number) => Promise<void> }) {
   const { lots, businessId, locationId, variantId, transferId, batchPrefix, referenceType } = input;
+  const sourceIds = lots.flatMap((lot) => lot.sourceBatchId === null ? [] : [lot.sourceBatchId]);
+  const sources = sourceIds.length === 0 ? [] : await tx.select({
+    id: inventoryBatches.id, manufacturerLotId: inventoryBatches.manufacturerLotId,
+  }).from(inventoryBatches).where(and(
+    eq(inventoryBatches.businessId, businessId), eq(inventoryBatches.variantId, variantId),
+    inArray(inventoryBatches.id, sourceIds),
+  ));
+  const lotBySource = new Map(sources.map((batch) => [batch.id, batch.manufacturerLotId]));
   const quantity = baseQuantity(lots.reduce((sum, lot) => sum + lot.quantity, 0));
   await tx.insert(inventoryStock).values({ businessId, locationId, variantId, quantity })
     .onConflictDoUpdate({ target: [inventoryStock.businessId, inventoryStock.variantId, inventoryStock.locationId],
@@ -1208,6 +1225,7 @@ async function restoreTransferLots(tx: Tx, input: { lots: TransferCustodyLot[]; 
       businessId, locationId, variantId, batchNumber: `${batchPrefix}-${index}`, purchasePrice: lot.purchasePrice,
       additionalCostPerUnit: lot.additionalCostPerUnit, quantityReceived: lot.quantity, quantityRemaining: lot.quantity,
       sourceBatchId: lot.sourceBatchId, originalAcquiredOn: lot.acquiredOn,
+      manufacturerLotId: lot.sourceBatchId === null ? null : lotBySource.get(lot.sourceBatchId) ?? null,
       manufacturedDate: lot.manufacturedOn ? new Date(lot.manufacturedOn + "T00:00:00Z") : null,
       expiryDate: lot.expiresOn ? new Date(lot.expiresOn + "T00:00:00Z") : null, transferExpiryKnown: lot.expiryKnown,
     }).returning({ id: inventoryBatches.id });
@@ -1251,6 +1269,16 @@ export async function resolveStockTransferException(
         throw new ConflictError("Expired stock cannot be recovered into sellable inventory.");
       }
       await lockTransferStock(tx, businessId, locationId, [item.variantId]);
+      const sourceIds = exception.lots.flatMap((lot) => lot.sourceBatchId === null ? [] : [lot.sourceBatchId]);
+      if (sourceIds.length > 0) {
+        const sourceLots = await tx.select({ id: inventoryBatches.manufacturerLotId }).from(inventoryBatches)
+          .where(and(eq(inventoryBatches.businessId, businessId), inArray(inventoryBatches.id, sourceIds)));
+        await lockLotsAgainstRecall(tx, businessId, sourceLots.map((lot) => lot.id));
+        const [recalled] = await tx.select({ id: inventoryBatches.id }).from(inventoryBatches)
+          .where(and(eq(inventoryBatches.businessId, businessId), inArray(inventoryBatches.id, sourceIds),
+            lotIsRecalled(businessId, sql`${inventoryBatches.manufacturerLotId}`))).limit(1);
+        if (recalled) throw new ConflictError("A recalled lot cannot be recovered into sellable inventory.");
+      }
       await restoreTransferLots(tx, { lots: exception.lots, businessId, locationId, variantId: item.variantId,
         transferId: transfer.id, batchPrefix: `${transfer.transferNumber}-REC-${exception.id}`,
         referenceType: resolution === "received" ? "stock_transfer" : "stock_transfer_return",

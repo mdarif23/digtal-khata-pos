@@ -1,3 +1,4 @@
+import { quarantinedQuantity } from "../inventory/batchAvailability.js";
 import { and, asc, desc, eq, gt, gte, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import {
@@ -380,11 +381,11 @@ export async function submitStockCount(
         }
         const serials = await tx.select({ id: serialNumbers.id, number: serialNumbers.serialNumber, status: serialNumbers.status })
           .from(serialNumbers).where(and(eq(serialNumbers.businessId, businessId), eq(serialNumbers.locationId, locationId),
-            eq(serialNumbers.variantId, count.variantId), inArray(serialNumbers.status, ["in_stock", "reserved"]),
+            eq(serialNumbers.variantId, count.variantId), inArray(serialNumbers.status, ["in_stock", "reserved", "quarantined"]),
             batchId !== null ? eq(serialNumbers.batchId, batchId) : undefined)).orderBy(asc(serialNumbers.id)).for("update");
         const present = new Set(count.presentSerials);
         const missing = serials.filter((serial) => !present.has(serial.number));
-        if (serials.length !== expectedQuantity || missing.length !== expectedQuantity - quantity || missing.some((row) => row.status === "reserved")) {
+        if (serials.length !== expectedQuantity || missing.length !== expectedQuantity - quantity || missing.some((row) => row.status !== "in_stock")) {
           throw new ConflictError("The serials do not reconcile with this count and its reservations. Review the serial ledger.");
         }
         missingSerialIds = missing.map(({ id }) => id);
@@ -558,6 +559,7 @@ export async function approveStockCount(
           .select({
             id: inventoryBatches.id,
             quantityRemaining: inventoryBatches.quantityRemaining,
+            quarantined: quarantinedQuantity(businessId, sql`${inventoryBatches.id}`),
             landedCostPerUnit: inventoryBatches.landedCostPerUnit,
           })
           .from(inventoryBatches)
@@ -576,8 +578,10 @@ export async function approveStockCount(
         let toRemove = -delta;
         for (const batch of batches) {
           if (toRemove <= 0) break;
-          const take = missing.size ? (missing.get(batch.id) ?? 0) : Math.min(batch.quantityRemaining, toRemove);
-          if (take > batch.quantityRemaining + 0.00000001) throw new ConflictError("The counted batch has insufficient stock.");
+          const available = Math.max(0, batch.quantityRemaining - batch.quarantined);
+          const take = missing.size ? (missing.get(batch.id) ?? 0) : Math.min(available, toRemove);
+          if (take > available + 0.00000001) throw new ConflictError("The counted batch has insufficient stock outside quarantine.");
+          if (take === 0) continue;
           await tx
             .update(inventoryBatches)
             .set({ quantityRemaining: batch.quantityRemaining - take })
@@ -635,6 +639,7 @@ export async function approveStockCount(
           quantityRemaining: delta,
           ...(batch && {
             sourceBatchId: batch.id, manufacturedDate: batch.manufacturedDate, expiryDate: batch.expiryDate,
+            manufacturerLotId: batch.manufacturerLotId,
             transferExpiryKnown: batch.transferExpiryKnown, originalAcquiredOn: batch.originalAcquiredOn,
           }),
         });

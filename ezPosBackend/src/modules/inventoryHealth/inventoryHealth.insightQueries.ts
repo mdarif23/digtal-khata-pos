@@ -1,3 +1,5 @@
+import { quarantinedQuantity, lotIsRecalled } from "../inventory/batchAvailability.js";
+import { expiryPolicyField } from "../inventory/batchExpiry.js";
 import { asc, eq, sql } from "drizzle-orm";
 import { categories } from "../../db/schema/categories.js";
 import { db } from "../../db/schema/index.js";
@@ -28,13 +30,14 @@ export function inventoryInsightCategories(businessId: number) {
     .where(eq(categories.businessId, businessId)).orderBy(asc(categories.name), asc(categories.id));
 }
 
-export async function readInsightLots(businessId: number, ids: number[], timezone: string, client: DbLike = db, variantId?: number) {
+export async function readInsightLots(businessId: number, ids: number[], timezone: string, client: DbLike = db, variantId?: number, forecast = false) {
   if (!ids.length) return [];
   const locations = locationSet(ids);
   const variantFilter = variantId === undefined ? sql`` : sql`AND variant_id = ${variantId}`;
   const result = await client.execute<{
     id: number; variantId: number; locationId: number; batchNumber: string; expiryDate: string | null;
     quantity: number; costMicros: string | null; receivedDate: string | null; expiryKnown: boolean;
+    quarantined?: number; recalled?: boolean; minimumDays?: number; requiresDate?: boolean;
   }>(sql`
     WITH receipt_events AS (
       SELECT purchase_item_id, variant_id, location_id, created_at, SUM(accepted_quantity) AS accepted
@@ -50,6 +53,12 @@ export async function readInsightLots(businessId: number, ids: number[], timezon
       GROUP BY purchase_item_id, variant_id, location_id, created_at
     )
     SELECT b.id, b.variant_id AS "variantId", b.location_id AS "locationId", b.batch_number AS "batchNumber",
+           ${forecast ? sql`
+             ${quarantinedQuantity(businessId, sql`b.id`)} AS quarantined,
+             ${lotIsRecalled(businessId, sql`b.manufacturer_lot_id`)} AS recalled,
+             COALESCE(${expiryPolicyField(businessId, sql`b.variant_id`, "min_sale_days")}, 0) AS "minimumDays",
+             COALESCE(${expiryPolicyField(businessId, sql`b.variant_id`, "require_expiry")}, false) AS "requiresDate",
+           ` : sql``}
            b.expiry_date::text AS "expiryDate", b.quantity_remaining AS quantity,
            CASE WHEN b.landed_cost_per_unit >= 0 AND b.landed_cost_per_unit < 'Infinity'::numeric
              THEN ROUND(b.quantity_remaining::numeric * b.landed_cost_per_unit * 1000000)::text END AS "costMicros",

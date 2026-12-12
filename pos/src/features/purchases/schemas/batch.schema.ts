@@ -13,8 +13,16 @@ export function createBatchSchema(requirements: { manufacture: boolean; expiry: 
       quantity: z.coerce.number<string | number>().min(1, "Quantity must be at least 1."),
       manufacturedDate: typedDate,
       expiryDate: typedDate,
+      manufacturerName: z.string().trim().max(160).default(""),
+      manufacturerLotNumber: z.string().trim().max(100).default(""),
     })
-    .superRefine(({ manufacturedDate, expiryDate }, ctx) => {
+    .superRefine(({ manufacturedDate, expiryDate, manufacturerName, manufacturerLotNumber }, ctx) => {
+      if (manufacturerName && !manufacturerLotNumber) {
+        ctx.addIssue({ code: "custom", path: ["manufacturerLotNumber"], message: "Enter the lot number printed by the manufacturer." });
+      }
+      if (manufacturerLotNumber && !manufacturerName) {
+        ctx.addIssue({ code: "custom", path: ["manufacturerName"], message: "Enter the manufacturer shown on the label." });
+      }
       if (requirements.manufacture && !manufacturedDate) {
         ctx.addIssue({ code: "custom", path: ["manufacturedDate"], message: "Manufacture date is required." });
       }
@@ -29,10 +37,13 @@ export function createBatchSchema(requirements: { manufacture: boolean; expiry: 
         });
       }
     })
-    .transform((batch) => ({
+    .transform(({ manufacturerName, manufacturerLotNumber, ...batch }) => ({
       ...batch,
       manufacturedDate: batch.manufacturedDate ? new Date(batch.manufacturedDate) : null,
       expiryDate: batch.expiryDate ? new Date(batch.expiryDate) : null,
+      ...(manufacturerName && manufacturerLotNumber
+        ? { manufacturerLot: { manufacturer: manufacturerName, lotNumber: manufacturerLotNumber } }
+        : {}),
     }));
 }
 

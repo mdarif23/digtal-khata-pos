@@ -140,82 +140,46 @@ export async function runCommerceSweeps(
  * default 7 — previously a fixed window) plus batches ALREADY expired with
  * stock remaining (kind expired_inventory), deduped per batch per day.
  */
-async function sweepExpiringInventory(): Promise<number> {
+export async function sweepExpiringInventory(businessId?: number): Promise<number> {
   const { sql } = await import("drizzle-orm");
   const { db } = await import("../db/schema/index.js");
-  const { notifyExpiringBatches, notifyExpiredBatches } = await import(
-    "../services/notifications.js"
-  );
-  // Per-business window: LEFT JOIN pos_settings so absent rows keep the
-  // 7-day default — one query, per-row window.
-  const result = await db.execute(sql`
-    SELECT b.id AS "batchId", p.name AS "productName",
-           b.expiry_date::text AS "expiryDate",
-           b.quantity_remaining AS "quantity",
-           b.business_id AS "businessId"
-    FROM inventory_batches b
-    JOIN product_variants v ON v.id = b.variant_id
-    JOIN products p ON p.id = v.product_id
-    LEFT JOIN pos_settings ps ON ps.business_id = b.business_id
-    LEFT JOIN inventory_health_monitor_settings monitor ON monitor.business_id = b.business_id
-    WHERE b.quantity_remaining > 0
-      AND b.expiry_date IS NOT NULL
-      AND NOT COALESCE((monitor.settings->'enabled') ? 'upcoming_expiry',false)
-      AND b.expiry_date >= CURRENT_DATE
-      AND b.expiry_date <= (CURRENT_DATE + (COALESCE(ps.expiry_warning_days, 7) || ' days')::interval)
-    LIMIT 100
+  const { notifyInTx } = await import("../services/notifications.js");
+  // Rank within each tenant so one large catalogue cannot monopolize the sweep.
+  const { rows } = await db.execute<{
+    id: number; tenant: number; location: number; variant: number; name: string;
+    expired: boolean; expiry: string; quantity: number; token: string;
+  }>(sql`
+    WITH candidates AS (
+      SELECT b.id, b.business_id AS tenant, b.location_id AS location, v.id AS variant, p.name,
+        b.expiry_date < d.today AS expired, b.expiry_date::text AS expiry, b.quantity_remaining AS quantity,
+        (CASE WHEN b.expiry_date < d.today THEN 'expired:' ELSE 'expiring:' END) || b.id || ':' || d.today AS token
+      FROM inventory_batches b
+      JOIN businesses org ON org.id=b.business_id
+      CROSS JOIN LATERAL (SELECT (statement_timestamp() AT TIME ZONE org.timezone)::date AS today) d
+      JOIN product_variants v ON v.id=b.variant_id
+      JOIN products p ON p.id=v.product_id AND p.business_id=b.business_id
+      LEFT JOIN pos_settings ps ON ps.business_id=b.business_id
+      LEFT JOIN inventory_health_monitor_settings monitor ON monitor.business_id=b.business_id
+      WHERE ${businessId === undefined ? sql`true` : sql`b.business_id=${businessId}`}
+        AND b.quantity_remaining>0 AND b.expiry_date <= d.today + COALESCE(ps.expiry_warning_days,7)::int
+        AND NOT COALESCE((monitor.settings->'enabled') ?
+          (CASE WHEN b.expiry_date < d.today THEN 'expired' ELSE 'upcoming_expiry' END),false)
+    )
+    SELECT c.* FROM candidates c
+    WHERE NOT EXISTS (SELECT FROM notifications n WHERE n.business_id=c.tenant AND n.dedupe_key=c.token)
+    ORDER BY row_number() OVER (PARTITION BY tenant ORDER BY expired DESC, expiry, id), tenant LIMIT 200
   `);
-  const rows = result.rows as {
-    batchId: number;
-    productName: string;
-    expiryDate: string;
-    quantity: number;
-    businessId: number;
-  }[];
-  const byBusiness = new Map<number, typeof rows>();
+  let count = 0;
   for (const row of rows) {
-    const list = byBusiness.get(row.businessId) ?? [];
-    list.push(row);
-    byBusiness.set(row.businessId, list);
+    const created = await notifyInTx(db, {
+      businessId: row.tenant, kind: row.expired ? "expired_inventory" : "expiring_inventory",
+      severity: row.expired ? "critical" : "warning",
+      title: row.name + (row.expired ? " has expired stock" : " expires soon"),
+      body: row.quantity + (row.expired ? " unit(s) expired on " : " unit(s) expire on ") + row.expiry + ". Review this batch.",
+      payload: { locationId: row.location, batchId: row.id, variantId: row.variant },
+      dedupeKey: row.token, dedupeWindow: "exact",
+    });
+    if (created !== null) count++;
   }
-  for (const [businessId, list] of byBusiness) {
-    await notifyExpiringBatches(businessId, list);
-  }
-
-  // Already-expired batches with stock left — a distinct, stronger signal.
-  const expiredResult = await db.execute(sql`
-    SELECT b.id AS "batchId", p.name AS "productName",
-           b.expiry_date::text AS "expiryDate",
-           b.quantity_remaining AS "quantity",
-           b.business_id AS "businessId",
-           v.id AS "variantId", b.location_id AS "locationId"
-    FROM inventory_batches b
-    JOIN product_variants v ON v.id = b.variant_id
-    JOIN products p ON p.id = v.product_id
-    LEFT JOIN inventory_health_monitor_settings monitor ON monitor.business_id = b.business_id
-    WHERE b.quantity_remaining > 0
-      AND b.expiry_date IS NOT NULL
-      AND NOT COALESCE((monitor.settings->'enabled') ? 'expired',false)
-      AND b.expiry_date < CURRENT_DATE
-    LIMIT 100
-  `);
-  const expiredRows = expiredResult.rows as {
-    batchId: number;
-    productName: string;
-    expiryDate: string;
-    quantity: number;
-    businessId: number;
-    variantId: number;
-    locationId: number;
-  }[];
-  const expiredByBusiness = new Map<number, typeof expiredRows>();
-  for (const row of expiredRows) {
-    const list = expiredByBusiness.get(row.businessId) ?? [];
-    list.push(row);
-    expiredByBusiness.set(row.businessId, list);
-  }
-  for (const [businessId, list] of expiredByBusiness) {
-    await notifyExpiredBatches(businessId, list);
-  }
-  return rows.length + expiredRows.length;
+  return count;
 }

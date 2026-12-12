@@ -917,55 +917,143 @@ export async function getStockMovementReport(businessId: number, params: DateRan
   };
 }
 
-export async function getBatchExpiryReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
-  const page = params.page || 1;
-  const limit = params.limit || 50;
-  const offset = (page - 1) * limit;
-
-  const countQuery = await db.execute(sql`
-    SELECT COUNT(ib.id)::int AS total
-    FROM inventory_batches ib
-    WHERE ib.business_id = ${businessId}${locationFilter("ib", locationId)}
-      AND ib.quantity_remaining > 0
-  `);
-
-  const listQuery = await db.execute(sql`
-    SELECT
-      ib.id,
-      ib.batch_number AS "batchNumber",
-      p.id AS "productId",
-      p.name AS "productName",
-      pv.id AS "variantId",
-      vol.option_label AS "variantOptions",
-      ${variantNameSql(sql`p.name`, sql`vol.option_label`)} AS "variantName",
-      pv.sku,
-      ib.purchase_price::numeric AS "purchasePrice",
-      ib.quantity_received::int AS "quantityReceived",
-      ib.quantity_remaining::int AS "quantityRemaining",
-      ib.manufactured_date AS "manufacturedDate",
-      ib.expiry_date AS "expiryDate",
-      CASE
-        WHEN ib.expiry_date IS NULL THEN 'no_expiry'
-        WHEN ib.expiry_date < CURRENT_DATE THEN 'expired'
-        WHEN ib.expiry_date < CURRENT_DATE + INTERVAL '30 days' THEN 'expiring_soon'
-        ELSE 'valid'
-      END AS "expiryStatus"
-    FROM inventory_batches ib
-    INNER JOIN product_variants pv ON pv.id = ib.variant_id
-    INNER JOIN products p ON p.id = pv.product_id
-    ${variantOptionsJoinSql("pv", "vol")}
-    WHERE ib.business_id = ${businessId}${locationFilter("ib", locationId)}
-      AND ib.quantity_remaining > 0
-    ORDER BY ib.expiry_date ASC NULLS LAST
-    LIMIT ${limit} OFFSET ${offset}
-  `);
-
-  return {
-    data: listQuery.rows,
-    total: Number(countQuery.rows[0]?.total || 0),
-    page,
-    limit,
+export async function getBatchExpiryReport(businessId: number, params: import("zod").infer<typeof import("./reports.validation.js").batchQuery>,
+  locationId?: ReportLocationScope, viewCost = false, viewPricing = false, client: import("../../services/audit.js").DbLike = db, printLabel = false) {
+  const { page, limit, batchView = "all" } = params;
+  const ordering = { batchNumber: "batch_number", productName: "product", quantityRemaining: "quantity_remaining",
+    expiryDate: "expiry_date", receivedAt: "received_at" } as const;
+  const order = sql`${sql.identifier(ordering[params.sortBy ?? "expiryDate"])} ${params.sortDir === "desc" && params.sortBy ? sql`DESC` : sql`ASC`} NULLS LAST, id`;
+  const filters = {
+    all: sql`live`, today: sql`live AND days=0`, week: sql`live AND days BETWEEN 0 AND 7`,
+    month: sql`live AND days BETWEEN 0 AND 29`, expired: sql`live AND days<0`, missing: sql`live AND days IS NULL`,
+    held: sql`live AND held>0`, recall: sql`recalled`, disposed: sql`disposed>0`, history: sql`NOT live`,
+    action: sql`live AND (days<=7 OR recalled OR held>0 OR blocked)`,
+    offer: sql`live AND NOT blocked AND NOT recalled AND quantity_remaining>held AND days BETWEEN 0 AND 30`,
   };
+  const result = await client.execute<{ total: number; summary: Record<string, unknown>; data: Record<string, unknown>[];
+    calendar: Record<string, unknown>[]; today: string; currency: string; categories: unknown[]; suppliers: unknown[] }>(sql`
+    WITH clock AS MATERIALIZED (
+      SELECT (statement_timestamp() AT TIME ZONE timezone)::date AS today, currency, timezone FROM businesses WHERE id=${businessId}
+    ), catalog AS MATERIALIZED (
+      SELECT pv.id AS variant_id,pv.sku,pv.barcode,p.id AS product_id,p.name AS product,
+        cat.id AS category_id,cat.name AS category,
+        COALESCE(pp.min_sale_days,cp.min_sale_days,bp.min_sale_days,0) AS minimum,
+        COALESCE(pp.require_expiry,cp.require_expiry,bp.require_expiry,false) AS required
+      FROM product_variants pv JOIN products p ON p.business_id=pv.business_id AND p.id=pv.product_id
+      LEFT JOIN categories cat ON cat.business_id=pv.business_id AND cat.id=p.category_id
+      LEFT JOIN inventory_expiry_policies pp ON pp.business_id=p.business_id AND pp.product_id=p.id AND p.tracking_type='batch'
+      LEFT JOIN inventory_expiry_policies cp ON cp.business_id=p.business_id AND cp.category_id=p.category_id AND p.tracking_type='batch'
+      LEFT JOIN inventory_expiry_policies bp ON bp.business_id=p.business_id AND bp.product_id IS NULL AND bp.category_id IS NULL AND p.tracking_type='batch'
+      WHERE pv.business_id=${businessId}
+    ), branch AS MATERIALIZED (
+      SELECT id,name FROM locations WHERE business_id=${businessId}
+    ), holds AS MATERIALIZED (
+      SELECT batch_id,SUM(open_quantity)::float8 AS held FROM inventory_batch_quality_cases
+      WHERE business_id=${businessId} AND open_quantity>0 GROUP BY batch_id
+    ), losses AS MATERIALIZED (
+      SELECT batch_id,SUM(quantity)::float8 AS disposed,SUM(quantity::numeric*unit_cost) AS loss
+      FROM inventory_batch_quality_events WHERE business_id=${businessId} AND action='dispose' GROUP BY batch_id
+    ), base AS MATERIALIZED (
+      SELECT ib.id,CASE WHEN ${printLabel} THEN ib.scan_code END AS scan_code,ib.batch_number,ib.variant_id,ib.quantity_remaining,ib.quantity_received,ib.expiry_date,ib.manufactured_date,
+        ib.quantity_remaining>0 AS live,ib.expiry_date-clock.today AS days,
+        ib.expiry_date - c.minimum AS sale_until,
+        CASE WHEN ib.expiry_date IS NULL THEN c.required
+          OR c.minimum>0
+          ELSE ib.expiry_date-clock.today < c.minimum END AS blocked,
+        CASE WHEN ${viewCost} AND ib.landed_cost_per_unit>=0 AND ib.landed_cost_per_unit<'Infinity'::numeric
+          THEN ib.landed_cost_per_unit END AS cost,
+        CASE WHEN ${viewCost} THEN ib.purchase_price END AS purchase_price,
+        COALESCE(h.held,0) AS held,lot.recalled IS TRUE AS recalled,COALESCE(d.disposed,0) AS disposed,d.loss,
+        lot.id AS lot_id,lot.manufacturer,lot.lot_number,c.product_id,c.product,c.sku,
+        loc.name AS location,sp.id AS supplier_id,sp.name AS supplier,c.category_id,c.category,
+        (rr.created_at AT TIME ZONE clock.timezone)::date AS received_at
+      FROM inventory_batches ib CROSS JOIN clock
+      JOIN catalog c ON c.variant_id=ib.variant_id
+      LEFT JOIN branch loc ON loc.id=ib.location_id
+      LEFT JOIN purchase_receiving_records rr ON rr.business_id=ib.business_id AND rr.location_id=ib.location_id AND rr.id=ib.receiving_record_id
+      LEFT JOIN LATERAL (
+        SELECT supplier.id,supplier.name FROM purchase_items pi
+        JOIN purchases po ON po.business_id=pi.business_id AND po.id=pi.purchase_id AND po.location_id=ib.location_id
+        JOIN suppliers supplier ON supplier.business_id=pi.business_id AND supplier.id=po.supplier_id
+        WHERE ib.purchase_item_id IS NOT NULL AND pi.business_id=ib.business_id AND pi.id=ib.purchase_item_id
+        LIMIT 1
+      ) sp ON true
+      LEFT JOIN LATERAL (
+        SELECT l.id,l.manufacturer,l.lot_number,rec.id IS NOT NULL AS recalled
+        FROM inventory_manufacturer_lots l
+        LEFT JOIN inventory_lot_recalls rec ON rec.business_id=l.business_id AND rec.lot_id=l.id
+        WHERE ib.manufacturer_lot_id IS NOT NULL AND l.business_id=ib.business_id AND l.id=ib.manufacturer_lot_id
+        LIMIT 1
+      ) lot ON true
+      LEFT JOIN holds h ON h.batch_id=ib.id LEFT JOIN losses d ON d.batch_id=ib.id
+      WHERE ib.business_id=${businessId}${locationFilter("ib", locationId)}
+        ${batchView === "history" || batchView === "recall" || batchView === "disposed" ? sql`` : sql`AND (ib.quantity_remaining>0 OR d.disposed>0)`}
+        AND ib.quantity_remaining>=0 AND ib.quantity_remaining<'Infinity'::float8
+        ${params.search ? sql`AND strpos(lower(concat_ws(' ',ib.batch_number,c.product,c.sku,c.barcode,lot.manufacturer,
+          lot.lot_number,sp.name,loc.name,c.category)),lower(${params.search}))>0` : sql``}
+    ), scoped AS MATERIALIZED (
+      SELECT *, cost*quantity_remaining::numeric AS amount FROM base WHERE true
+        ${params.supplierId ? sql`AND supplier_id=${params.supplierId}` : sql``}
+        ${params.categoryId ? sql`AND category_id=${params.categoryId}` : sql``}
+    ), summary AS (
+      SELECT COUNT(*) FILTER (WHERE live)::int AS active,
+        COUNT(*) FILTER (WHERE live AND days<0)::int AS expired,
+        COUNT(*) FILTER (WHERE live AND days BETWEEN 0 AND 29)::int AS "expiringSoon",
+        COUNT(*) FILTER (WHERE live AND days IS NULL)::int AS "withoutExpiry",
+        COUNT(*) FILTER (WHERE live AND days BETWEEN 0 AND 7)::int AS critical,
+        COUNT(*) FILTER (WHERE live AND days>=30)::int AS healthy,
+        COUNT(*) FILTER (WHERE live AND held>0)::int AS held,
+        COUNT(*) FILTER (WHERE live AND recalled)::int AS recalled,
+        COUNT(*) FILTER (WHERE live AND (days<=7 OR recalled OR held>0 OR blocked))::int AS urgent,
+        COUNT(*) FILTER (WHERE live AND cost IS NULL AND ${viewCost})::int AS unpriced,
+        ROUND(SUM(amount) FILTER (WHERE live),2) AS value,
+        ROUND(SUM(amount) FILTER (WHERE live AND days<0),2) AS "expiredValue",
+        ROUND(SUM(amount) FILTER (WHERE live AND days BETWEEN 0 AND 7),2) AS "criticalValue",
+        ROUND(SUM(amount) FILTER (WHERE live AND days BETWEEN 8 AND 29),2) AS "soonValue",
+        ROUND(SUM(amount) FILTER (WHERE live AND days>=30),2) AS "laterValue",
+        ROUND(SUM(amount) FILTER (WHERE live AND days IS NULL),2) AS "undatedValue",
+        ROUND(SUM(held::numeric*cost) FILTER (WHERE live),2) AS "heldValue",
+        CASE WHEN ${viewCost} THEN ROUND(COALESCE(SUM(loss),0),2) END AS "disposalCost"
+      FROM scoped
+    ), calendar AS (
+      SELECT expiry_date AS day,COUNT(*)::int AS batches,SUM(quantity_remaining) AS quantity,
+        ROUND(SUM(amount),2) AS value,COUNT(*) FILTER (WHERE recalled OR held>0 OR blocked OR days<=7)::int AS urgent
+      FROM scoped CROSS JOIN clock WHERE live
+        AND expiry_date BETWEEN COALESCE(${params.calendarDay ?? null}::date,clock.today)-31
+          AND COALESCE(${params.calendarDay ?? null}::date,clock.today)+62 GROUP BY expiry_date
+    ), filtered AS NOT MATERIALIZED (
+      SELECT * FROM scoped WHERE ${filters[batchView]}
+        ${params.expiryFrom ? sql`AND expiry_date>=${params.expiryFrom}::date` : sql``}
+        ${params.expiryTo ? sql`AND expiry_date<=${params.expiryTo}::date` : sql``}
+    ), page_rows AS (
+      SELECT *,row_number() OVER (ORDER BY ${order}) AS ordinal FROM (
+        SELECT * FROM filtered ORDER BY ${order} LIMIT ${limit} OFFSET ${(page-1)*limit}
+      ) AS window_rows
+    ), results AS (
+      SELECT ib.ordinal,ib.id,ib.scan_code AS "scanCode",ib.batch_number AS "batchNumber",ib.lot_id AS "manufacturerLotId",ib.manufacturer,
+        ib.lot_number AS "manufacturerLotNumber",ib.product_id AS "productId",ib.product AS "productName",
+        ib.variant_id AS "variantId",vol.option_label AS "variantOptions",
+        ${variantNameSql(sql`ib.product`, sql`vol.option_label`)} AS "variantName",ib.sku,ib.location,ib.supplier,
+        ib.received_at AS "receivedAt",ib.purchase_price AS "purchasePrice",ib.cost AS "landedCost",ROUND(ib.amount,2) AS value,
+        ib.quantity_received AS "quantityReceived",ib.quantity_remaining AS "quantityRemaining",ib.held AS "quarantinedQuantity",
+        ib.recalled,ib.disposed,ib.days,ib.blocked,ib.sale_until AS "saleUntil",
+        CASE WHEN ib.blocked OR ib.recalled THEN 0 ELSE GREATEST(0,ib.quantity_remaining-ib.held) END AS eligible,
+        ib.manufactured_date AS "manufacturedDate",ib.expiry_date AS "expiryDate",
+        CASE WHEN ib.days IS NULL THEN 'no_expiry' WHEN ib.days<0 THEN 'expired' WHEN ib.days<30 THEN 'expiring_soon' ELSE 'valid' END AS "expiryStatus",
+        CASE WHEN ${viewPricing} THEN (SELECT m.state FROM inventory_batch_markdowns m CROSS JOIN clock
+          WHERE m.business_id=${businessId} AND m.batch_id=ib.id AND m.state IN ('pending','approved') AND m.ends_on>=clock.today
+          ORDER BY m.starts_on LIMIT 1) END AS offer
+      FROM page_rows ib JOIN product_variants pv ON pv.id=ib.variant_id AND pv.business_id=${businessId}
+      ${variantOptionsJoinSql("pv","vol")}
+    )
+    SELECT clock.today::text,clock.currency,to_jsonb(summary) AS summary,(SELECT COUNT(*)::int FROM filtered) AS total,
+      COALESCE((SELECT jsonb_agg(to_jsonb(results)-'ordinal' ORDER BY ordinal) FROM results),'[]') AS data,
+      COALESCE((SELECT jsonb_agg(calendar ORDER BY day) FROM calendar),'[]') AS calendar,
+      COALESCE((SELECT jsonb_agg(c ORDER BY name) FROM (SELECT DISTINCT category_id AS id,category AS name FROM base WHERE category_id IS NOT NULL) c),'[]') AS categories,
+      COALESCE((SELECT jsonb_agg(s ORDER BY name) FROM (SELECT DISTINCT supplier_id AS id,supplier AS name FROM base WHERE supplier_id IS NOT NULL) s),'[]') AS suppliers
+    FROM summary CROSS JOIN clock
+  `);
+  return { ...result.rows[0]!, page, limit };
 }
 
 // ----------------------------------------------------

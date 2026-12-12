@@ -149,7 +149,7 @@ it("opens insights, explains score coverage, and requests a new expiry horizon",
     filters.view === "score" ? { ...common, view: "score", expiryDays: 30, score: 74, measuredWeight: 90,
       factors: [{ key: "deadStock", score: 80, weight: 30, evidence: "20% of measured stock cost is exposed.", action: "Review dead stock." }] }
       : { ...common, view: "expiry", expiryDays: filters.expiryDays, expiredCost: "100.00", expiringCost: "200.00",
-        unpricedBatches: 0, transfersWithoutExpiry: 0, rows: [], total: 0, limit: 25, page: 1 }
+        urgencyWeight: 30, unpricedBatches: 0, transfersWithoutExpiry: 0, rows: [], total: 0, limit: 25, page: 1 }
   ));
   open("/inventory-health?locationId=7");
   await user.click(await screen.findByRole("link", { name: "Insights" }));
@@ -210,6 +210,7 @@ it("saves monitoring thresholds and keeps alert links in their branch", async ()
   open("/inventory-health?view=alerts&locationId=7");
   const stock = await screen.findByRole("link", { name: "View stock" });
   expect(stock).toHaveAttribute("href", expect.stringContaining("branch=7"));
+  expect(screen.getByRole("link", { name: "Review batch" })).toHaveAttribute("href", "/reports?tab=batch-expiry&locationId=7&batchId=2");
   const cooldown = await screen.findByLabelText("Cooldown (hours)");
   await user.clear(cooldown);
   await user.type(cooldown, "48");

@@ -45,11 +45,39 @@ type AnyRow = Record<string, unknown>;
 const RESTORE_CONFIRMATION_WORD = "RESTORE";
 const CHUNK_SIZE = 200;
 const NEW_BUSINESS_SKIP_TABLES = new Set(["storefront_api_keys"]);
+const PRESERVE_IF_ABSENT = new Set(["inventory_expiry_policies", "inventory_manufacturer_lots",
+  "inventory_lot_recalls", "inventory_batch_quality_cases", "inventory_batch_quality_events"]);
+
+async function ensureBatchSafetySurvivesRestore(businessId: number, snapshot: Record<string, AnyRow[]> | null) {
+  const { rows: [current] } = await db.execute<{ reviews: number[]; serials: { id: number; status: string }[]; recalls: number[]; disposals: number[]; cases: { id: number; quantity: number }[] }>(sql`
+    SELECT
+      ARRAY(SELECT id FROM inventory_batch_reviews WHERE business_id = ${businessId}) AS reviews,
+      COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'status',status)) FROM serial_numbers
+        WHERE business_id=${businessId} AND status IN ('quarantined','disposed')),'[]') AS serials,
+      ARRAY(SELECT id FROM inventory_lot_recalls WHERE business_id = ${businessId}) AS recalls,
+      ARRAY(SELECT id FROM inventory_batch_quality_events WHERE business_id = ${businessId} AND action = 'dispose') AS disposals,
+      COALESCE((SELECT jsonb_agg(jsonb_build_object('id', id, 'quantity', open_quantity))
+        FROM inventory_batch_quality_cases WHERE business_id = ${businessId} AND open_quantity > 0), '[]') AS cases
+  `);
+  if (!current) return;
+  const recallIds = new Set(snapshot?.inventory_lot_recalls?.map((row) => Number(row.id)));
+  const reviewIds = new Set(snapshot?.inventory_batch_reviews?.map(row => Number(row.id)));
+  const serials = new Map(snapshot?.serial_numbers?.map(row => [Number(row.id), row.status]));
+  if (current.reviews.some(id => !reviewIds.has(id)) || current.serials.some(row => serials.get(row.id) !== row.status)) {
+    throw new ConflictError("The package predates custody or batch review records. Use a current inventory backup.");
+  }
+  const disposalIds = new Set(snapshot?.inventory_batch_quality_events?.filter((row) => row.action === "dispose").map((row) => Number(row.id)));
+  const cases = new Map(snapshot?.inventory_batch_quality_cases?.map((row) => [Number(row.id), Number(row.openQuantity)]));
+  if (current.recalls.some((id) => !recallIds.has(id)) || current.disposals.some((id) => !disposalIds.has(id)) ||
+      current.cases.some((hold) => (cases.get(hold.id) ?? 0) < hold.quantity)) {
+    throw new ConflictError("The package omits active batch restrictions or recorded disposals. Use an up-to-date inventory backup.");
+  }
+}
 
 function skipRestoreTable(name: string, mode: string, manifest: BackupManifest) {
   const spec = TABLE_SPECS[name];
   return (mode === "new_business" && (NEW_BUSINESS_SKIP_TABLES.has(name) || spec?.sameBusinessHistory)) ||
-    (spec?.sameBusinessHistory && !Object.hasOwn(manifest.recordCounts, name));
+    ((spec?.sameBusinessHistory || PRESERVE_IF_ABSENT.has(name)) && !Object.hasOwn(manifest.recordCounts, name));
 }
 
 // ---------------------------------------------------------------------------
@@ -424,6 +452,10 @@ export async function executeRestoreJob(jobId: number): Promise<void> {
     }
 
     if (job.mode === "full") await ensureProcurementReferencesSurviveRestore(job.businessId, parsed);
+    if (manifest.modules.includes("inventory") &&
+        (job.mode !== "selective" || !job.modules || (job.modules as string[]).includes("inventory"))) {
+      await ensureBatchSafetySurvivesRestore(manifest.businessId, parsed.rows);
+    }
     await setJob(job.id, job.businessId, { status: "running", stage: "safety_backup" });
 
     let targetBusinessId = job.businessId;
@@ -750,6 +782,10 @@ async function upsertKeepIds(
   const bizCol = cols["businessId"];
   const props = insertableProps(spec);
   const updateSet = buildUpdateSet(spec);
+  if (spec.name === "inventory_batches" && !rows.some(row => Object.hasOwn(row,"scanCode"))) delete updateSet.scanCode;
+  if (spec.name === "inventory_batches" && !rows.some((row) => Object.hasOwn(row, "manufacturerLotId"))) {
+    delete updateSet.manufacturerLotId;
+  }
 
   for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
     const chunk = rows.slice(i, i + CHUNK_SIZE).map((row) => {

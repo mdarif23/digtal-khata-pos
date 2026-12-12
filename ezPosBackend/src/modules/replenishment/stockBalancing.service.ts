@@ -6,7 +6,8 @@ import type { BalanceInput } from "../demandAnalytics/forecastPlanning.schema.js
 import { readAdjustmentScope } from "../demandAnalytics/forecastPlanning.store.js";
 import type { DemandWindow, ForecastHorizon } from "../demandAnalytics/demandAnalytics.calculations.js";
 import { loadReplenishmentContext, projectForSupplier } from "./replenishment.service.js";
-import { planStockBalance, transferableSurplus, transferNeed } from "./stockBalancing.calculations.js";
+import { dispatchLayers, planStockBalance, transferableSurplus, transferNeed } from "./stockBalancing.calculations.js";
+import type { StockLot } from "./replenishment.calculations.js";
 import { comparePurchaseAtTransferQuantity } from "../purchasePlanning/purchasePlanning.service.js";
 import { roundMoney } from "../../utils/roundMoney.js";
 
@@ -52,6 +53,7 @@ export async function loadStockBalance(
     const need = destinationReason ? null : transferNeed(projection.projectedInventory.slice(0, protectionDays),
       transitDays, input.destinationSafetyUnits, 0);
     const candidates = [];
+    const sourceLots = new Map<number, StockLot[]>();
     if (need !== null && need > 0) {
       for (const source of sources.rows) {
         if (!source.enabled) {
@@ -60,6 +62,7 @@ export async function loadStockBalance(
         }
         const context = await loadReplenishmentContext(tx, businessId, source.id, variantId, { window, horizon });
         const sourceProjection = await projectForSupplier(tx, context, projectionOptions);
+        sourceLots.set(source.id, context.stock.lots);
         const statistical = context.demand.forecast.statistical?.dailyProfile;
         const effective = context.demand.forecast.selected?.dailyProfile;
         const available = sourceProjection.availability.available;
@@ -94,6 +97,7 @@ export async function loadStockBalance(
       const cost = quantity > 0 ? roundMoney((canViewCost ? source.fixedCost ?? input.transferCost : input.transferCost)
         + (canViewCost ? source.variableCost ?? 0 : 0) * quantity) : 0;
       return { id: source.id, name: source.name, available: source.available, surplus: source.surplus,
+        layers: dispatchLayers(sourceLots.get(source.id) ?? [], today, end, quantity),
         reason: source.reason, quantity, availableAfterDispatch: source.available === null ? null : source.available - quantity,
         estimatedCost: cost, costPerUnit: quantity > 0 ? cost / quantity : null };
     });

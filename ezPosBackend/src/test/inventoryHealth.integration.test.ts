@@ -351,6 +351,7 @@ describe("Inventory Health integration", { skip: !enabled }, () => {
     assert.equal(expiration.status, 200, JSON.stringify(expiration.body));
     assert.equal(expiration.body.data.expiredCost, "500.00");
     assert.equal(expiration.body.data.expiringCost, "820.00");
+    assert.equal(expiration.body.data.rows.find((row: { variantId: number }) => row.variantId === variant).onOrder, 10);
     assert.equal(expiration.body.data.rows.find((row: { variantId: number }) => row.variantId === component).unsold, null);
     assert.equal((await get(staff, `${path}/insights?view=aging&locationId=${locationB}`)).status, 403);
     const redacted = await get(staff, `${path}/insights?view=aging`);
@@ -733,7 +734,8 @@ describe("Inventory Health integration", { skip: !enabled }, () => {
     await sale(locationA, 45, 2, "completed", "pos", costly);
 
     const settingsUrl = path + "/alert-settings";
-    const savedConfig = { ...defaultAlertSettings, enabled: ["upcoming_expiry", "overstock", "purchase_overstock", "high_value_slow"], cooldownHours: 72, highValue: 500, summary: "daily" };
+    const savedConfig = { ...defaultAlertSettings, enabled: ["upcoming_expiry", "markdown", "claim_due", "recall", "quarantine", "overstock", "purchase_overstock", "high_value_slow"], cooldownHours: 72, highValue: 500, summary: "daily" };
+    await client.query("INSERT INTO inventory_batch_reviews (business_id,batch_id,kind,reason,quantity,due_on) VALUES($1,$2,'claim','Test claim',1,'2020-01-01')",[owner.businessId,batch]);
     const putSettings = (who: { token: string; businessId: number }, config: unknown) =>
       fetch(server.baseUrl + settingsUrl, { method: "PUT", headers: authHeaders(who), body: JSON.stringify(config) });
     assert.equal((await putSettings(staff, savedConfig)).status, 403);
@@ -744,6 +746,10 @@ describe("Inventory Health integration", { skip: !enabled }, () => {
     const instances = await Promise.all([captureInventoryHealth(owner.businessId, time(0)), captureInventoryHealth(owner.businessId, time(0))]);
     assert.equal(instances.filter((run) => run.captured).length, 1);
     assert.equal((await captureInventoryHealth(owner.businessId, time(1))).captured, true);
+    const review = await client.query("SELECT id FROM notifications WHERE business_id=$1 AND payload->>'inventoryKind'='markdown'", [owner.businessId]);
+    assert.ok(review.rowCount);
+    const deadline = await client.query("SELECT id FROM notifications WHERE business_id=$1 AND payload->>'inventoryKind'='claim_due'", [owner.businessId]);
+    assert.equal(deadline.rowCount,1);
     const alertCount = async () => Number((await client.query(`SELECT count(*) FROM notifications WHERE business_id=$1
       AND kind='inventory_health' AND payload->>'inventoryKind'='upcoming_expiry' AND payload->>'locationId'=$2`,
       [owner.businessId, String(locationA)])).rows[0].count);
@@ -766,7 +772,12 @@ describe("Inventory Health integration", { skip: !enabled }, () => {
     const ownerAlerts = await get(owner, path + "/alerts");
     assert.ok(ownerAlerts.body.data.some((alert: { variantId: number; kind: string }) => alert.variantId === costly && alert.kind === "high_value_slow"));
     assert.equal((await get(staff, path + "/alerts?locationId=" + locationB)).status, 403);
+    const foreignNotice = await id(`INSERT INTO notifications (business_id,kind,title,payload)
+      VALUES ($1,'expired_inventory','Restricted branch',jsonb_build_object('locationId',$2::int)) RETURNING id`,
+      [owner.businessId,locationB]);
     const bell = await get(staff, "/api/notifications");
+    assert.equal(bell.body.data.some((row: { id: number }) => row.id === foreignNotice), false);
+    assert.equal((await postJson(server.baseUrl, staff, "/api/notifications/read", { ids: [foreignNotice] })).status, 400);
     assert.equal(bell.status, 200, JSON.stringify(bell.body));
     assert.ok(bell.body.data.some((row: { kind: string }) => row.kind === "inventory_health"));
     assert.ok(bell.body.data.every((row: { kind: string; payload: { locationId: number } }) =>
@@ -814,6 +825,43 @@ describe("Inventory Health integration", { skip: !enabled }, () => {
     assert.equal((await capture(1)).alerts, 1);
     assert.equal((await capture(2)).alerts, 0);
     assert.equal((await capture(8)).alerts, 1);
+  });
+
+  it("projects unsold free stock at landed cost and redacts financial fields", async () => {
+    const sku = await createVariant(owner.businessId, category, "Forecast SKU");
+    const batch = await stock(sku, locationA, 440, 60);
+    const args = [owner.businessId, sku, locationA];
+    await client.query("UPDATE inventory_stock SET quantity=200 WHERE business_id=$1 AND variant_id=$2 AND location_id=$3", args);
+    await client.query(`UPDATE inventory_batches SET quantity_remaining=200, expiry_date=
+      (SELECT (now() AT TIME ZONE timezone)::date + 10 FROM businesses WHERE id=$1)
+      WHERE business_id=$1 AND id=$2`, [owner.businessId, batch]);
+    for (let day = 1; day <= 30; day++) {
+      const { saleId } = await sale(locationA, day, 8, "completed", "pos", sku);
+      await client.query(`INSERT INTO inventory_movements (business_id,variant_id,location_id,quantity,movement_type,reference_type,reference_id,created_at)
+        SELECT $1,$2,$3,8,'sale','sale',id,created_at AT TIME ZONE 'UTC' FROM sales WHERE id=$4`, [...args, saleId]);
+    }
+    const url = `${path}/insights?locationId=${locationA}&view=expiry`;
+    const read = async (who: typeof staff, suffix = "") => {
+      const response = await get(who, url + suffix);
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      return response.body.data.rows.find((row: { id: number }) => row.id === batch);
+    };
+    const row = await read(owner);
+    assert.equal(row.dailyDemand, 8, JSON.stringify(row));
+    assert.equal(row.expected, 80);
+    assert.equal(row.unsold, 120);
+    assert.equal(row.projectedLoss, "7200.00");
+    assert.equal(row.revenueAtRisk, "24000.00");
+    assert.equal(row.coverageDays, 25);
+    assert.equal(row.requiredDaily, 20);
+    assert.equal(row.riskScore, 62);
+    assert.equal((await read(owner, "&urgencyWeight=15")).riskScore, 61);
+    assert.equal((await get(owner, url + "&urgencyWeight=101")).status, 400);
+    const limited = await read(staff);
+    assert.equal(limited.projectedLoss, null);
+    assert.equal(limited.knownCost, null);
+    assert.equal(limited.revenueAtRisk, null);
+    assert.equal(limited.costMicros, undefined);
   });
 
 });

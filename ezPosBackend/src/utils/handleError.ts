@@ -36,10 +36,8 @@ export class ConflictError extends Error {
 }
 
 /**
- * P3 Phase 2 (D10): an expired batch was selected while the business policy
- * blocks it (or no approval accompanied it under 'allow_with_approval'). A
- * ConflictError subclass (still HTTP 409) so offline sync can single it out
- * for the `expired_batch_selected` sync-conflict reason via instanceof.
+ * An expired manual batch selection. Offline sync uses the distinct
+ * error class to record the `expired_batch_selected` conflict reason.
  */
 export class ExpiredBatchError extends ConflictError {
   constructor(message: string) {

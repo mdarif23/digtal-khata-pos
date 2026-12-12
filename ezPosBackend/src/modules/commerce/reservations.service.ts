@@ -7,6 +7,7 @@ import { inventoryStock } from "../../db/schema/inventoryStock.js";
 import { ConflictError } from "../../utils/handleError.js";
 import { cardHeldStockQuantity, totalReservedStockQuantity } from "../sales/posCardStockHolds.js";
 import { transferHeldStockQuantity } from "../inventory/stockAvailability.js";
+import { readEligibleStock } from "../inventory/batchAvailability.js";
 
 /**
  * Stock reservation engine (Phase 9.1).
@@ -78,6 +79,7 @@ export async function createReservationsInTx(
     .orderBy(asc(inventoryStock.id))
     .for("update");
   const stockByVariant = new Map(stockRows.map((row) => [row.variantId, row]));
+  const eligibleStock = await readEligibleStock(tx, input.businessId, input.locationId, variantIds, false);
   const cardHolds = await tx.select({ id: inventoryStock.id, quantity: sql<number>`${cardHeldStockQuantity} + ${transferHeldStockQuantity}` })
     .from(inventoryStock).where(inArray(inventoryStock.id, stockRows.map((row) => row.id)));
   const cardHoldsByStock = new Map(cardHolds.map((row) => [row.id, row.quantity]));
@@ -113,8 +115,9 @@ export async function createReservationsInTx(
         `No stock record for variant ${line.variantId} at this location.`,
       );
     }
-    const available =
-      (stock.quantity ?? 0) - (stock.reservedQuantity ?? 0) - (cardHoldsByStock.get(stock.id) ?? 0);
+    const physical = stock.quantity ?? 0;
+    const available = Math.min(physical, eligibleStock.get(line.variantId) ?? physical) -
+      (stock.reservedQuantity ?? 0) - (cardHoldsByStock.get(stock.id) ?? 0);
     const allocation = allocationByVariant.get(line.variantId);
     const onlineAvailable =
       allocation && allocation.mode === "reserved"

@@ -7,6 +7,7 @@ interface ReportHeaderProps {
   description: string;
   category?: string;
   onExport?: () => void;
+  exportLabel?: string;
   onRefresh?: () => void;
   onPrint?: () => void;
   loading?: boolean;
@@ -18,6 +19,7 @@ export function ReportHeader({
   description,
   category = "Reports",
   onExport,
+  exportLabel = "Export CSV",
   onRefresh,
   onPrint,
   loading = false,
@@ -69,7 +71,7 @@ export function ReportHeader({
         {onExport && (
           <Button type="button" onClick={onExport} disabled={loading}>
             <Download className="size-4" />
-            Export CSV
+            {exportLabel}
           </Button>
         )}
       </div>

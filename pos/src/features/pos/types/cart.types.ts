@@ -34,6 +34,8 @@ export interface CartType extends ProductType {
   serialNumbers?: string[];
   /** P3 Phase 2 (F.2): manual batch selection (null = FEFO default). */
   batchId?: number | null;
+  batchScan?: string | null;
+  markdownId?: number | null;
   batchNumber?: string | null;
   // --- packaging-unit selling (all optional: legacy/persisted lines are
   // --- base-unit lines and must render exactly as before) ---
@@ -158,7 +160,8 @@ export interface CartStore {
    */
   setLineBatch: (
     variantId: number,
-    batch: { id: number; batchNumber: string } | null,
+    batch: { id: number; batchNumber: string; batchScan?: string; markdownId?: number } | null,
+    uomConversionId?: number | null,
   ) => void;
   /** Mandatory approval reason when a line lands below its minimum floor. */
   belowMinimumReason: string;

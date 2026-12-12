@@ -61,6 +61,8 @@ export function BatchesDialog({
       quantity: 0,
       manufacturedDate: "",
       expiryDate: "",
+      manufacturerName: "",
+      manufacturerLotNumber: "",
     },
   });
   function resetEditor() {
@@ -106,6 +108,20 @@ export function BatchesDialog({
   }
 
   function onSubmit(data: BatchSchemaTypeOutput) {
+    if (item.receiveDay && data.expiryDate) {
+      const expiry = data.expiryDate.toISOString().slice(0, 10);
+      const days = (Date.parse(expiry) - Date.parse(item.receiveDay)) / 86_400_000;
+      const minimum = item.minReceiveDays ?? 0;
+      if (days < minimum) {
+        batchForm.setError("expiryDate", {
+          type: "validate",
+          message: days < 0
+            ? "This batch has expired. Record its units as rejected."
+            : `This batch needs at least ${minimum} days of remaining shelf life.`,
+        });
+        return;
+      }
+    }
     if (data.quantity > availableQuantity) {
       batchForm.setError("quantity", {
         type: "validate",
@@ -141,6 +157,8 @@ export function BatchesDialog({
       ...batch,
       manufacturedDate: batch.manufacturedDate?.toISOString().slice(0, 10) ?? "",
       expiryDate: batch.expiryDate?.toISOString().slice(0, 10) ?? "",
+      manufacturerName: batch.manufacturerLot?.manufacturer ?? "",
+      manufacturerLotNumber: batch.manufacturerLot?.lotNumber ?? "",
     });
   };
 
@@ -169,6 +187,7 @@ export function BatchesDialog({
           <DialogDescription>
             {item.variantName || item.productName} · Assign {receiveNow} units across batches.{" "}
             {remainingQuantity < 0 ? `${-remainingQuantity} overassigned.` : `${remainingQuantity} remaining.`}
+            {(item.minReceiveDays ?? 0) > 0 && ` Each batch needs at least ${item.minReceiveDays} days of shelf life.`}
           </DialogDescription>
         </DialogHeader>
         <Field data-invalid={Boolean(scanError)}>
@@ -240,6 +259,24 @@ export function BatchesDialog({
               required={requirements.expiry}
             />
           </div>
+          <details open={editingIndex !== null && Boolean(currentBatches[editingIndex]?.manufacturerLot) || undefined}>
+            <summary className="cursor-pointer text-sm font-medium">Manufacturer lot (optional)</summary>
+            <div className="mt-2 grid gap-3 sm:grid-cols-2">
+              {([
+                ["manufacturerName", "Manufacturer"],
+                ["manufacturerLotNumber", "Manufacturer lot number"],
+              ] as const).map(([name, label]) => (
+                <Controller key={name} name={name} control={batchForm.control}
+                  render={({ field, fieldState }) => (
+                    <Field data-invalid={fieldState.invalid}>
+                      <FieldLabel htmlFor={name}>{label}</FieldLabel>
+                      <Input id={name} {...field} value={field.value ?? ""} />
+                      {fieldState.error && <FieldError>{fieldState.error.message}</FieldError>}
+                    </Field>
+                  )} />
+              ))}
+            </div>
+          </details>
           <div className="flex justify-end gap-2">
               {editingIndex !== null && (
                 <Button type="button" variant="outline" onClick={resetEditor}>Cancel edit</Button>

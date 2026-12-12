@@ -102,6 +102,9 @@ export function InventoryAlertPanel({ scopeKey, locationId, canConfigure, owner,
                 <p className="text-sm font-semibold">{alert.title}</p>
                 <p className="text-sm text-muted-foreground">{alert.detail}</p>
               </div>
+              {["expired","upcoming_expiry","recall","quarantine","markdown","claim_due"].includes(alert.kind) && /^\d+$/.test(alert.subject) &&
+                <Link className={buttonVariants({ variant: "outline", size: "sm" })}
+                  to={`/reports?tab=batch-expiry&locationId=${alert.locationId}&batchId=${alert.subject}`}>Review batch</Link>}
               {alert.variantId && <Link className={buttonVariants({ variant: "outline", size: "sm" })}
                 to={variantLink(alert.variantId, alert.locationId)}>View stock</Link>}
             </li>)}

@@ -317,7 +317,7 @@ describe("reports location integration", { skip: !runIntegration }, () => {
     // Give a report-capable custom role but keep location scope at A only.
     const custom = await api(owner, "POST", "/api/roles", {
       name: `Report Viewer ${stamp}`,
-      permissionKeys: ["reports.sales.view"],
+      permissionKeys: ["reports.sales.view", "reports.inventory.view"],
     });
     const roleId = payload<{ data: { id: number } }>(custom).data.id;
     const patch = await api(owner, "PATCH", `/api/users/${cashier.userId}`, {
@@ -338,6 +338,32 @@ describe("reports location integration", { skip: !runIntegration }, () => {
       `/api/reports/sales/summary?locationId=${locationB}`,
     );
     assert.equal(deniedB.status, 403);
+
+    const batches = "/api/reports/inventory/batches";
+    const staffBatches = await api(cashier, "GET", batches);
+    const ownerA = await api(owner, "GET", `${batches}?locationId=${locationA}`);
+    assert.equal(staffBatches.status, 200);
+    const staffData = (staffBatches.body as { data: { data: { id: number; purchasePrice: unknown; landedCost: unknown }[]; summary: { value: unknown } } }).data;
+    assert.deepEqual(staffData.data.map((row) => row.id), (ownerA.body as { data: { data: { id: number }[] } }).data.data.map((row) => row.id));
+    assert.ok(staffData.data.every((row) => row.purchasePrice === null && row.landedCost === null));
+    assert.equal(staffData.summary.value, null);
+    assert.equal((await api(cashier, "GET", `${batches}?locationId=${locationB}`)).status, 403);
+    const ownerB = await api(owner, "GET", `${batches}?locationId=${locationB}`);
+    const branchBatch = (ownerB.body as { data: { data: { id: number }[] } }).data.data[0]!;
+    assert.equal((await api(cashier, "GET", `${batches}/${branchBatch.id}`)).status, 404);
+    const ownBatch = (staffBatches.body as { data: { data: { id: number }[] } }).data.data[0]!;
+    const ownTrace = await api(cashier, "GET", `${batches}/${ownBatch.id}`);
+    assert.equal(ownTrace.status, 200);
+    assert.equal((ownTrace.body as { data: { batch: { landedCost: unknown } } }).data.batch.landedCost, null);
+    const offers = `/api/inventory/batches/${ownBatch.id}/markdowns`;
+    assert.equal((await api(cashier, "GET", offers)).status, 403);
+    assert.equal((await api(cashier,"GET","/api/inventory/batch-recovery")).status,403);
+    assert.equal((await api(cashier,"POST",`/api/inventory/batches/${ownBatch.id}/reviews`,{kind:"close",reason:"Unauthorized"})).status,403);
+    assert.equal((await api(owner,"GET",`/api/inventory/batches/${ownBatch.id}/reviews?locationId=${locationB}`)).status,404);
+    assert.equal((await api(cashier, "POST", offers, { action: "approve", id: 1 })).status, 403);
+    assert.equal((await api(cashier, "PUT", "/api/inventory/expiry-policy", {
+      requireExpiry: false, minReceiveDays: null, minSaleDays: null,
+    })).status, 403);
   });
 
   it("location comparison lists every location with its own numbers", async () => {

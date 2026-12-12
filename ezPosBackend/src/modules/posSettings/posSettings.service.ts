@@ -35,8 +35,8 @@ export interface PosSettingsView {
    * (null = no expiry — every existing business keeps today's behavior).
    */
   storeCreditExpiryMonths: number | null;
-  /** P3 Phase 2: expired-batch selling policy ('block' | 'allow_with_approval'). */
-  expiredBatchPolicy: "block" | "allow_with_approval";
+  /** Effective policy reported for compatibility with older POS clients. */
+  expiredBatchPolicy: "block";
   /** P3 Phase 2: near-expiry notification window in days. */
   expiryWarningDays: number;
 }
@@ -131,7 +131,6 @@ export async function getPosSettings(
       financialLossPolicy: posSettings.financialLossPolicy,
       embeddedBarcode: posSettings.embeddedBarcode,
       storeCreditExpiryMonths: posSettings.storeCreditExpiryMonths,
-      expiredBatchPolicy: posSettings.expiredBatchPolicy,
       expiryWarningDays: posSettings.expiryWarningDays,
     })
     .from(posSettings)
@@ -143,7 +142,7 @@ export async function getPosSettings(
         approvalRequired: sanitizeApprovalConfig(row.approvalRequired),
         embeddedBarcode: sanitizeEmbeddedConfig(row.embeddedBarcode),
         storeCreditExpiryMonths: row.storeCreditExpiryMonths ?? null,
-        expiredBatchPolicy: row.expiredBatchPolicy,
+        expiredBatchPolicy: "block",
         expiryWarningDays: row.expiryWarningDays ?? 7,
       }
     : { ...DEFAULTS };
@@ -163,8 +162,7 @@ export async function updatePosSettings(
     embeddedBarcode?: Record<string, unknown> | null | undefined;
     /** P3 Phase 1 (F4): null clears the policy (no expiry). */
     storeCreditExpiryMonths?: number | null | undefined;
-    /** P3 Phase 2: expired-batch selling policy. */
-    expiredBatchPolicy?: "block" | "allow_with_approval" | undefined;
+    expiredBatchPolicy?: "block" | undefined;
     /** P3 Phase 2: near-expiry notification window in days (1-365). */
     expiryWarningDays?: number | undefined;
   },
@@ -258,7 +256,6 @@ export async function updatePosSettings(
       financialLossPolicy: posSettings.financialLossPolicy,
       embeddedBarcode: posSettings.embeddedBarcode,
       storeCreditExpiryMonths: posSettings.storeCreditExpiryMonths,
-      expiredBatchPolicy: posSettings.expiredBatchPolicy,
       expiryWarningDays: posSettings.expiryWarningDays,
     });
     if (patch.registerReconciliationPolicy !== undefined) {
@@ -290,7 +287,7 @@ export async function updatePosSettings(
     approvalRequired: sanitizeApprovalConfig(row.approvalRequired),
     embeddedBarcode: sanitizeEmbeddedConfig(row.embeddedBarcode),
     storeCreditExpiryMonths: row.storeCreditExpiryMonths ?? null,
-    expiredBatchPolicy: row.expiredBatchPolicy,
+    expiredBatchPolicy: "block",
     expiryWarningDays: row.expiryWarningDays ?? 7,
   };
 }
@@ -337,19 +334,6 @@ export async function getStoreCreditExpiryMonths(
     .where(eq(posSettings.businessId, businessId))
     .limit(1);
   return row?.months ?? null;
-}
-
-/** P3 Phase 2 (D7): expired-batch selling policy ('block' | 'allow_with_approval'). */
-export async function getExpiredBatchPolicy(
-  businessId: number,
-  executor: DbLike = db,
-): Promise<"block" | "allow_with_approval"> {
-  const [row] = await executor
-    .select({ policy: posSettings.expiredBatchPolicy })
-    .from(posSettings)
-    .where(eq(posSettings.businessId, businessId))
-    .limit(1);
-  return row?.policy ?? "block";
 }
 
 /** P3 Phase 2 (F.5): near-expiry notification window in days (default 7). */

@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { authHeaders, BACKEND, createCustomer, createSaleViaApi, injectSession, seedBusiness, seedProduct } from "./helpers";
+import { runE2ESql } from "./global-setup";
 
 function writeResponse(page: Page, path: string, method = "POST") {
   return page.waitForResponse((response) =>
@@ -592,17 +593,42 @@ test("receives two serials, sells the selected serial, and restocks it on refund
   const restored = await request.get(`${BACKEND}/api/variants/${variantId}/serials`, { headers });
   expect(restored.ok()).toBe(true);
   expect(await restored.json()).toEqual(["BROWSER-SERIAL-001", "BROWSER-SERIAL-002"]);
+  const batches = await request.get(`${BACKEND}/api/reports/inventory/batches`, { headers });
+  const layer = (await batches.json()).data.data.find((row: { variantId: number }) => row.variantId === variantId);
+  await page.goto("/reports?tab=batch-expiry&batchId="+layer.id);
+  const quality = page.getByRole("dialog",{name:"Batch "+layer.batchNumber});
+  await quality.getByLabel("Batch action").selectOption("quarantine");
+  await quality.getByLabel("Serial number").fill("BROWSER-SERIAL-001");
+  await quality.getByLabel("Reason", {exact:true}).fill("Inspect returned unit");
+  await quality.getByRole("button",{name:"Quarantine units"}).click();
+  await expect(quality.getByText("Quarantined · 1 unit",{exact:true})).toBeVisible();
+  const checked = await request.get(`${BACKEND}/api/variants/${variantId}/serials`, { headers });
+  expect(await checked.json()).toEqual(["BROWSER-SERIAL-002"]);
+  await quality.getByLabel("Batch action").selectOption("dispose");
+  await quality.getByLabel("Quarantine case").selectOption({index:1});
+  await quality.getByLabel("Serial number").fill("BROWSER-SERIAL-001");
+  await quality.getByLabel("Reason", {exact:true}).fill("Approved disposal of damaged return");
+  await quality.getByRole("button",{name:"Record approved disposal"}).click();
+  await expect(quality.getByText("Disposed · -1 unit",{exact:true})).toBeVisible();
+  await expect(quality.getByText("BROWSER-SERIAL-001 · Approved disposal of damaged return")).toBeVisible();
+  const remaining = await request.get(`${BACKEND}/api/variants/${variantId}/serials`,{headers});
+  expect(await remaining.json()).toEqual(["BROWSER-SERIAL-002"]);
 });
 
-test("receives dated batches and checks out against the earliest eligible expiry", async ({ page, request }) => {
-  test.setTimeout(100_000);
-  page.setDefaultTimeout(12_000);
+test("receives dated batches and checks out against the earliest eligible expiry", async ({ page, request }, testInfo) => {
+  test.setTimeout(150_000);
+  page.setDefaultTimeout(15_000);
   const business = await seedBusiness(request);
   const headers = authHeaders(business);
   const product = `Dated item ${Date.now()}`;
   const { variantId } = await seedProduct(request, business, product, 0, "batch");
+  const supplierSetup = await request.post(`${BACKEND}/api/contacts/supplier`, {
+    headers, data: { supplierName: "Expiry supplier", phone: "+8801711000000", email: null, address: null },
+  });
+  expect(supplierSetup.status()).toBe(201);
+  const supplierId = (await supplierSetup.json()).data.supplierId;
   const purchase = await request.post(`${BACKEND}/api/purchases`, { headers, data: {
-    supplierId: null, purchaseDate: new Date().toISOString(), items: [{ variantId, quantity: 3, purchasePrice: 50 }],
+    supplierId, purchaseDate: new Date().toISOString(), items: [{ variantId, quantity: 3, purchasePrice: 50 }],
   } });
   expect(purchase.status(), await purchase.text()).toBe(201);
   const { data: order } = await purchase.json();
@@ -610,11 +636,24 @@ test("receives dated batches and checks out against the earliest eligible expiry
   await page.goto(`/receive-items/${order.id}`);
   await page.getByRole("button", { name: "Batches (0)" }).click();
   const editor = page.getByRole("dialog", { name: "Batch Information" });
-  for (const [batchNumber, offset] of [["EARLY-VALID", 40], ["LATER-VALID", 80], ["ALREADY-EXPIRED", -7]] as const) {
+  for (const [batchNumber, offset] of [["EARLY-VALID", 40], ["LATER-VALID", 55], ["ALREADY-EXPIRED", 10]] as const) {
     const expiry = new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
-    await editor.getByRole("textbox", { name: "Batch Number" }).fill(batchNumber);
-    await editor.getByRole("textbox", { name: "Expiry date" }).fill(expiry);
+    if (batchNumber === "EARLY-VALID") {
+      const scanner = editor.getByPlaceholder("Scan a GS1 label or paste and press Enter");
+      await scanner.pressSequentially("]C1010951234567890117"+expiry.slice(2).replaceAll("-","")+"10"+batchNumber);
+      await scanner.press("Enter");
+      await expect(editor.getByRole("textbox",{name:"Batch Number"})).toHaveValue(batchNumber);
+      await expect(editor.getByRole("textbox",{name:"Expiry date"})).toHaveValue(expiry);
+    } else {
+      await editor.getByRole("textbox", { name: "Batch Number" }).fill(batchNumber);
+      await editor.getByRole("textbox", { name: "Expiry date" }).fill(expiry);
+    }
     await editor.getByRole("spinbutton", { name: "Batch quantity" }).fill("1");
+    if (batchNumber === "LATER-VALID") {
+      await editor.getByText("Manufacturer lot (optional)", { exact: true }).click();
+      await editor.getByRole("textbox", { name: "Manufacturer", exact: true }).fill("Test Manufacturer");
+      await editor.getByRole("textbox", { name: "Manufacturer lot number" }).fill("PRINTED-42");
+    }
     await editor.getByRole("button", { name: "Add batch" }).click();
     await expect(editor.getByRole("cell", { name: batchNumber, exact: true })).toBeVisible();
   }
@@ -623,6 +662,10 @@ test("receives dated batches and checks out against the earliest eligible expiry
   await page.getByRole("button", { name: "Receive items and update stock" }).click();
   expect((await received).status()).toBe(201);
   await expect(page).toHaveURL(/\/purchases-list$/);
+
+  // Simulate the passage of time after a successful receipt in the isolated fixture.
+  runE2ESql(`UPDATE inventory_batches SET expiry_date = CURRENT_DATE - 7
+    WHERE business_id = ${business.businessId} AND variant_id = ${variantId} AND batch_number = 'ALREADY-EXPIRED';`);
 
   await setupRegister(page);
   await page.getByText(product, { exact: true }).first().click();
@@ -644,6 +687,210 @@ test("receives dated batches and checks out against the earliest eligible expiry
   expect(available.ok()).toBe(true);
   const { data } = await available.json();
   expect(data.map((batch: { batchNumber: string }) => batch.batchNumber)).toEqual(["LATER-VALID"]);
+
+  await page.goto("/reports?tab=batch-expiry");
+  await expect(page.getByRole("heading", { name: "Batch & Expiry Tracking" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("cell", { name: "ALREADY-EXPIRED", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: /LATER-VALID.*PRINTED-42/ })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "EARLY-VALID", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("article").filter({ hasText: "Expired Lots" })).toContainText("1");
+  await expect(page.getByRole("button", { name: "Export page CSV" })).toBeEnabled();
+  if (process.env.E2E_BATCH_REPORT_SCREENSHOTS === "1") {
+    await page.screenshot({ path: testInfo.outputPath("batch-expiry-desktop.png"), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: testInfo.outputPath("batch-expiry-mobile.png"), fullPage: true });
+  }
+
+  await page.getByRole("button", { name: "Expiry policies" }).click();
+  const policy = page.getByRole("dialog", { name: "Expiry policies" });
+  await policy.getByLabel("Minimum days at receiving").fill("60");
+  await policy.getByRole("button", { name: "Save policy" }).click();
+  await expect(policy.getByRole("status")).toHaveText("Expiry policy saved.");
+  const storedPolicy = await request.get(`${BACKEND}/api/inventory/expiry-policy`, { headers });
+  expect(storedPolicy.ok()).toBe(true);
+  expect((await storedPolicy.json()).data.minReceiveDays).toBe(60);
+  if (process.env.E2E_BATCH_REPORT_SCREENSHOTS === "1") {
+    await policy.screenshot({ path: testInfo.outputPath("expiry-policy-mobile.png") });
+  }
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "LATER-VALID", exact: true }).click();
+  const trace = page.getByRole("dialog", { name: "Batch LATER-VALID" });
+  await expect(trace.getByRole("heading", { name: "Recorded history" })).toBeVisible();
+  await expect(trace.getByText("Received · 1 unit", { exact: true })).toBeVisible();
+  await trace.getByLabel("Batch action").selectOption("quarantine");
+  await trace.getByLabel("Quantity in base units").fill("1");
+  await trace.getByLabel("Reason").fill("Inspect damaged packaging");
+  await trace.getByRole("button", { name: "Quarantine units" }).click();
+  await expect(trace.getByRole("status")).toHaveText("Batch action recorded.");
+  await expect(trace.getByText("Quarantined · 1 unit", { exact: true })).toBeVisible();
+  if (process.env.E2E_BATCH_REPORT_SCREENSHOTS === "1") {
+    await trace.screenshot({ path: testInfo.outputPath("batch-quality-mobile.png") });
+  }
+  await trace.getByRole("button",{name:"Supplier claims"}).click();
+  await trace.getByLabel("Record an action").selectOption("claim");
+  await expect(trace.getByLabel("Claim units")).toHaveValue("1");
+  await expect(trace.getByLabel("Reason or evidence")).toHaveValue("Quality hold");
+  await trace.getByLabel("Return deadline").fill("2026-01-01");
+  await trace.getByLabel("Reason or evidence").fill("Contractual supplier return window");
+  await trace.getByRole("button",{name:"Record review"}).click();
+  await expect(trace.getByText(/Overdue since/)).toBeVisible();
+  await trace.getByLabel("Batch action").selectOption("recall");
+  await trace.getByLabel("Reason",{exact:true}).fill("Manufacturer recall");
+  await trace.getByRole("button",{name:"Activate lot recall"}).click();
+  await expect(trace.getByText("Manufacturer lot recalled")).toBeVisible();
+  await expect(trace.getByText(/Active recall/)).toBeVisible();
+  if (process.env.E2E_BATCH_REPORT_SCREENSHOTS === "1") {
+    await trace.screenshot({path:testInfo.outputPath("recall-claim.png")});
+  }
+  // Replay a separate SKU's completed sales so the same screen exercises a measurable forecast.
+  const forecast = await seedProduct(request, business, "Forecast example", 0, "batch");
+  const tenant = business.businessId;
+  const branch = business.locationId;
+  const sku = forecast.variantId;
+  if (!branch) throw new Error("Forecast example requires the default location");
+  runE2ESql(`BEGIN;
+    INSERT INTO inventory_stock (business_id,variant_id,location_id,quantity) VALUES (${tenant},${sku},${branch},200)
+      ON CONFLICT (business_id,variant_id,location_id) DO UPDATE SET quantity=200;
+    INSERT INTO inventory_batches (business_id,variant_id,location_id,quantity_received,quantity_remaining,purchase_price,batch_number,expiry_date)
+      SELECT id,${sku},${branch},440,200,60,'FORECAST-10',(now() AT TIME ZONE timezone)::date+10 FROM businesses WHERE id=${tenant};
+    WITH maker AS (
+      INSERT INTO inventory_manufacturer_lots (business_id,variant_id,manufacturer,lot_number)
+        VALUES (${tenant},${sku},'Sample maker','LOT-100') RETURNING id
+    ) UPDATE inventory_batches SET manufacturer_lot_id=maker.id FROM maker
+      WHERE business_id=${tenant} AND variant_id=${sku} AND batch_number='FORECAST-10';
+    INSERT INTO inventory_movements (business_id,variant_id,location_id,quantity,movement_type,reference_type,created_at)
+      VALUES (${tenant},${sku},${branch},440,'adjustment','product_opening',now()-interval '45 days');
+    WITH transactions AS (
+      INSERT INTO sales (business_id,location_id,status,channel,created_at)
+        SELECT ${tenant},${branch},'completed','pos',now()-n*interval '1 day' FROM generate_series(1,30) n RETURNING id,created_at
+    ), lines AS (
+      INSERT INTO sale_items (business_id,sale_id,variant_id,quantity,selling_price,cost_at_sale,line_total)
+        SELECT ${tenant},id,${sku},8,100,60,800 FROM transactions
+    )
+    INSERT INTO inventory_movements (business_id,variant_id,location_id,quantity,movement_type,reference_type,reference_id,created_at)
+      SELECT ${tenant},${sku},${branch},8,'sale','sale',id,created_at AT TIME ZONE 'UTC' FROM transactions;
+    COMMIT;`);
+  await page.goto("/inventory-health?view=insights&insight=expiry&expiryDays=60");
+  const measured = page.getByRole("article", { name: "FORECAST-10" });
+  await expect(measured).toContainText("High risk · 62/100");
+  await expect(measured).toContainText("7,200");
+  const held = page.getByRole("article", { name: "LATER-VALID" });
+  await expect(held.getByText("Recalled", { exact: true })).toBeVisible();
+  await expect(held).toContainText("Quarantined 1");
+  await expect(page.getByRole("article", { name: "ALREADY-EXPIRED" })).toContainText("Keep out of sale");
+  if (process.env.E2E_BATCH_REPORT_SCREENSHOTS === "1") {
+    await page.screenshot({ path: testInfo.outputPath("expiry-risk-mobile.png"), fullPage: true });
+    await page.setViewportSize({ width: 1366, height: 850 });
+    await measured.screenshot({ path: testInfo.outputPath("expiry-risk-example.png") });
+  }
+  await measured.getByRole("button", { name: "FORECAST-10", exact: true }).click();
+  const panel = page.getByRole("dialog", { name: "Batch FORECAST-10" });
+  await panel.getByText("Batch offers and recovery").click();
+  await expect(panel.getByLabel("Offer price")).toHaveValue("90");
+  await panel.getByLabel("Offer reason").fill("Ten days to expiry");
+  await panel.getByRole("button", { name: "Propose offer" }).click();
+  await panel.getByRole("button", { name: "Approve offer" }).click();
+  await expect(panel.getByRole("button", { name: "Cancel offer" })).toBeVisible();
+  const enableScan = await request.put(`${BACKEND}/api/inventory/expiry-policy`, { headers, data: {
+    requireExpiry: true, minReceiveDays: 60, minSaleDays: 0, requireExactBatch: true,
+  }});
+  expect(enableScan.ok(),await enableScan.text()).toBeTruthy();
+  const labels = await request.get(`${BACKEND}/api/reports/inventory/batches?search=FORECAST-10`,{headers});
+  const [label] = (await labels.json()).data.data;
+  expect(label.scanCode).toBeTruthy();
+  await page.goto("/");
+  await page.getByText("Forecast example", { exact: true }).first().click();
+  await page.getByRole("button", { name: "Batch: FEFO" }).click();
+  await expect(selector.getByRole("checkbox")).toBeDisabled();
+  const scanner = selector.getByLabel("Scan batch label");
+  await scanner.pressSequentially("EZB:"+label.id+":"+"-".repeat(36));
+  await scanner.press("Enter");
+  await expect(selector.getByText("No available batch matches this label.")).toBeVisible();
+  for (let scan = 0; scan < 2; scan++) {
+    await scanner.pressSequentially("EZB:"+label.id+":"+label.scanCode);
+    await scanner.press("Enter");
+    await expect(scanner).toHaveAttribute("aria-invalid","false");
+  }
+  const offer = selector.getByRole("button", { name: /Use offer at.*90/ });
+  await expect(offer).toBeVisible();
+  if (process.env.E2E_BATCH_REPORT_SCREENSHOTS === "1") {
+    await selector.screenshot({ path: testInfo.outputPath("batch-offer.png") });
+  }
+  const priced = writeResponse(page, "/sales/quote");
+  await offer.click();
+  expect((await (await priced).json()).data.finalTotal).toBe(90);
+  await page.getByRole("button", { name: /charge customer/i }).click();
+  await page.getByRole("spinbutton", { name: "Cash Receive" }).fill("90");
+  const markedSale = writeResponse(page, "/sales");
+  await page.getByRole("button", { name: "Confirm Payment" }).click();
+  expect((await markedSale).status()).toBe(201);
+  await page.goto("/reports?tab=batch-expiry");
+  await page.getByRole("button", { name: "FORECAST-10", exact: true }).click();
+  await panel.getByText("Batch offers and recovery").click();
+  await expect(panel.getByText(/1 sold.*Net sales.*90.*Gross profit.*30/)).toBeVisible();
+  await panel.getByText("Estimate avoided loss").click();
+  await panel.getByRole("slider").press("End");
+  await expect(panel.getByText(/Estimated write-off avoided.*60.*Net benefit after discount.*90/)).toBeVisible();
+  if (process.env.E2E_BATCH_REPORT_SCREENSHOTS === "1") {
+    await panel.getByText("Estimate avoided loss").locator("..").screenshot({ path: testInfo.outputPath("batch-recovery.png") });
+  }
+  await page.keyboard.press("Escape");
+  const batchView = page.getByLabel("Batch view", { exact: true });
+  await page.getByRole("button",{name:"Recovery and claims"}).click();
+  const recovery = page.getByRole("region",{name:"Recovery and claims"});
+  await expect(recovery.getByRole("row").filter({hasText:"90.00"})).toContainText("30.00");
+  if (process.env.E2E_BATCH_REPORT_SCREENSHOTS === "1") {
+    await recovery.screenshot({path:testInfo.outputPath("recovery-trends.png")});
+  }
+  await batchView.selectOption("history");
+  await expect(page.getByRole("button", { name: "EARLY-VALID", exact: true })).toBeVisible();
+  await batchView.selectOption("expired");
+  await expect(page.getByRole("button", { name: "ALREADY-EXPIRED", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Expiry calendar" }).click();
+  const calendar = page.getByRole("region", { name: "Expiry calendar" });
+  await calendar.getByRole("button", { name: "Timeline" }).click();
+  const day = calendar.getByRole("button", { name: /199 units/ });
+  await expect(day).toBeVisible();
+  await day.click();
+  await expect(page.getByRole("button", { name: "FORECAST-10", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "ALREADY-EXPIRED", exact: true })).toHaveCount(0);
+  if (process.env.E2E_BATCH_REPORT_SCREENSHOTS === "1") {
+    await calendar.screenshot({ path: testInfo.outputPath("expiry-calendar.png") });
+  }
+  await page.getByRole("checkbox", { name: "Select FORECAST-10" }).check();
+  await page.getByRole("button", { name: "Review 1 selected" }).click();
+  await page.evaluate(() => {
+    const original = window.print;
+    window.print = () => {
+      const labels = document.querySelector("#batch-labels");
+      if (labels?.textContent?.includes("FORECAST-10") && labels.querySelectorAll("svg rect").length > 10)
+        document.body.dataset.printChecked = "yes";
+      window.print = original;
+    };
+  });
+  await page.getByRole("button",{name:"Print batch labels"}).click();
+  await expect(page.locator("body")).toHaveAttribute("data-print-checked","yes");
+  await expect(page.locator("#batch-labels")).toHaveCount(0);
+  const csv = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export selected CSV" }).click();
+  expect((await csv).suggestedFilename()).toContain("batch-expiry-report");
+  await page.getByRole("button", { name: "Save view", exact: true }).click();
+  await page.getByRole("button", { name: "Reset filters" }).click();
+  await expect(page.getByRole("button", { name: "ALREADY-EXPIRED", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Restore view" }).click();
+  await expect(page.getByRole("button", { name: "ALREADY-EXPIRED", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "FORECAST-10", exact: true }).click();
+  await panel.getByLabel("Batch action").selectOption("recall");
+  await panel.getByLabel("Reason",{exact:true}).fill("Recall exercise");
+  await panel.getByRole("button",{name:"Activate lot recall"}).click();
+  await panel.getByRole("button",{name:"Recall follow-up"}).click();
+  await panel.getByText(/Prepare recall notice for/).click();
+  const draft = panel.getByRole("textbox",{name:/Recall notice for/});
+  await expect(draft).toHaveValue(/Sample maker Forecast example, lot LOT-100/);
+  if (process.env.E2E_BATCH_REPORT_SCREENSHOTS === "1") {
+    await draft.locator("..").screenshot({path:testInfo.outputPath("recall-draft.png")});
+  }
+  await expect(panel.getByText(/1 invoice unresolved/)).toBeVisible();
 });
 
 test("records an even exchange and voids a separate sale from Sales", async ({ page, request }) => {

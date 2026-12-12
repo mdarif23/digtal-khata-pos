@@ -57,15 +57,16 @@ export interface DemandSeries {
 
 export interface Replenishment {
   forecastRefreshedAt?: string;
-  availability: { onHand: number | null; expired: number; reserved: number; sellable: number | null; available: number | null };
+  availability: { onHand: number | null; expired: number; restricted?: number; reserved: number; sellable: number | null; available: number | null };
   forecast: ForecastSummary;
   stockout: { date: string; daysRemaining: number; timing: "current" | "projected" } | null;
   urgency: Urgency;
   coverageDays: number | null;
   projectedUnmetUnits: number | null;
   hasUnknownShelfLife: boolean;
-  projectedInventory: { day: string; received: number; expired: number; demand: number; unmet: number; ending: number }[];
+  projectedInventory: { day: string; received: number; expired: number; pastCutoff?: number; demand: number; unmet: number; ending: number }[];
   inbound: {
+    restricted?: number;
     kind: "purchase" | "transfer";
     sourceId: number;
     lineId: number;

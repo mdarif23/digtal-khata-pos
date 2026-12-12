@@ -21,6 +21,10 @@ import * as held from "../../db/schema/heldSales.js";
 import * as intSync from "../../db/schema/integrationSync.js";
 import * as integ from "../../db/schema/integrations.js";
 import * as invB from "../../db/schema/inventoryBatches.js";
+import { inventoryExpiryPolicies } from "../../db/schema/inventoryExpiryPolicies.js";
+import { inventoryManufacturerLots } from "../../db/schema/inventoryManufacturerLots.js";
+import { batchMarkdowns, batchMarkdownAllocations } from "../../db/schema/batchMarkdowns.js";
+import { inventoryBatchReviews, inventoryBatchQualityCases, inventoryBatchQualityEvents, inventoryLotRecalls } from "../../db/schema/inventoryBatchQuality.js";
 import * as invM from "../../db/schema/inventoryMovements.js";
 import * as invR from "../../db/schema/inventoryReservations.js";
 import * as invS from "../../db/schema/inventoryStock.js";
@@ -215,6 +219,14 @@ export const TABLE_SPECS: Record<string, BackupTableSpec> = {
 
   // --- inventory -----------------------------------------------------------
   inventory_stock: spec(invS.inventoryStock),
+  inventory_expiry_policies: spec(inventoryExpiryPolicies),
+  inventory_manufacturer_lots: spec(inventoryManufacturerLots),
+  inventory_lot_recalls: spec(inventoryLotRecalls),
+  inventory_batch_quality_cases: spec(inventoryBatchQualityCases),
+  inventory_batch_quality_events: spec(inventoryBatchQualityEvents),
+  inventory_batch_reviews: spec(inventoryBatchReviews, { sameBusinessHistory: true }),
+  inventory_batch_markdowns: spec(batchMarkdowns, { sameBusinessHistory: true }),
+  batch_markdown_allocations: spec(batchMarkdownAllocations, { sameBusinessHistory: true }),
   inventory_batches: spec(invB.inventoryBatches, {
     generatedExclude: ["landedCostPerUnit"],
     // Legacy backup packages omit receiving records. Keep live links on
@@ -429,6 +441,7 @@ export const MODULE_GROUPS: BackupModuleGroup[] = [
       "sale_packages",
       "sale_shipments",
       "sale_item_batch_consumptions",
+      "batch_markdown_allocations",
     ],
     requires: ["configuration", "catalog", "contacts"],
   },
@@ -437,7 +450,14 @@ export const MODULE_GROUPS: BackupModuleGroup[] = [
     label: "Inventory & stock",
     tables: [
       "inventory_stock",
+      "inventory_expiry_policies",
+      "inventory_manufacturer_lots",
+      "inventory_lot_recalls",
       "inventory_batches",
+      "inventory_batch_quality_cases",
+      "inventory_batch_quality_events",
+      "inventory_batch_reviews",
+      "inventory_batch_markdowns",
       "inventory_movements",
       "inventory_reservations",
       "stock_count_sessions",

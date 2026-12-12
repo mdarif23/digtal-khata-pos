@@ -78,6 +78,7 @@ export async function quoteSaleApi(payload: {
     /** Packaging-unit selling: null/undefined = base unit. */
     uomConversionId?: number | null;
     batchId?: number | null;
+    markdownId?: number | null;
     serialNumbers?: string[] | undefined;
     /** Phase 6 preview: permitted override priced before checkout. */
     priceOverride?: { unitPrice: number; reason?: string; clearance?: boolean } | null;

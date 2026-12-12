@@ -7,7 +7,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { BatchSchemaTypeOutput } from "../../schemas/batch.schema";
+import type { ReceiveItemsFormValues } from "../../schemas/receiveItem.schema";
 import { Pencil, Trash } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -16,7 +16,7 @@ export function BatchListTable({
   handleRemoveBatch,
   handleEditBatch,
 }: {
-  batchList: BatchSchemaTypeOutput[];
+  batchList: ReceiveItemsFormValues["items"][number]["batches"];
   handleRemoveBatch: (batchIndex: number) => void;
   handleEditBatch: (batchIndex: number) => void;
 }) {

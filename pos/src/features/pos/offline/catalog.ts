@@ -89,6 +89,8 @@ export interface CachedBatch {
   quantityRemaining: number;
   expiryDate: string | null;
   expiryStatus: "valid" | "expiring_soon" | "expired" | "no_expiry";
+  requiresConnectedCheckout?: boolean;
+  sellableUntil?: number | null;
 }
 
 interface BatchesBlob {
@@ -116,5 +118,8 @@ export async function readVariantBatches(
 ): Promise<CachedBatch[] | null> {
   const blob = await idbGet<BatchesBlob>(STORE_PRODUCTS, scopeKey("batches"));
   if (!blob) return null;
-  return blob.byVariant[String(variantId)] ?? null;
+  return blob.byVariant[String(variantId)]?.filter((batch) =>
+    !batch.requiresConnectedCheckout && batch.expiryStatus !== "expired" &&
+    (batch.expiryDate === null || (typeof batch.sellableUntil === "number" && batch.sellableUntil > Date.now())),
+  ) ?? null;
 }

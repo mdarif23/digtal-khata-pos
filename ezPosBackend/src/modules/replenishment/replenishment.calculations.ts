@@ -3,12 +3,18 @@ import { sampleStandardDeviation } from "./leadTime.calculations.js";
 import type { calculateLeadTime } from "./leadTime.calculations.js";
 
 export interface StockLot {
+  batchId?: number;
+  batchNumber?: string;
+  unrestricted?: number;
   quantity: number;
+  usable?: number;
+  saleUntil?: string | null;
   expiryDate: string | null;
   expiryKnown: boolean;
 }
 
 export interface InboundSupply {
+  restricted?: number;
   kind: "purchase" | "transfer";
   sourceId: number;
   lineId: number;
@@ -102,9 +108,13 @@ function simulateInventory(lots: StockLot[], dailyDemand: number, today: string,
     const day = nextDay(today, offset);
     const demand = profile?.[offset] ?? dailyDemand;
     let expired = 0;
+    let pastCutoff = 0;
     for (const lot of lots) {
       if (lot.expiryDate !== null && lot.expiryDate < day) {
         expired += lot.quantity;
+        lot.quantity = 0;
+      } else if (lot.saleUntil && lot.saleUntil < day) {
+        pastCutoff += lot.quantity;
         lot.quantity = 0;
       }
     }
@@ -112,7 +122,7 @@ function simulateInventory(lots: StockLot[], dailyDemand: number, today: string,
     if (received > 0) lots.push({ quantity: received, expiryDate: null, expiryKnown: false });
     const unmet = allocateLots(lots, demand);
     const ending = lots.reduce((sum, lot) => sum + lot.quantity, 0);
-    days.push({ day, received, expired, demand, unmet, ending });
+    days.push({ day, received, expired, pastCutoff, demand, unmet, ending });
   }
   return days;
 }
@@ -134,21 +144,23 @@ export function calculateReplenishment(input: PlanningInput) {
   const scheduled = new Map<string, number>();
   for (const supply of inbound) {
     if (supply.timing === "scheduled" && supply.expectedDate) {
-      scheduled.set(supply.expectedDate, (scheduled.get(supply.expectedDate) ?? 0) + supply.quantity);
+      scheduled.set(supply.expectedDate, (scheduled.get(supply.expectedDate) ?? 0) + Math.max(0, supply.quantity - (supply.restricted ?? 0)));
     }
   }
 
   const expired = input.lots.reduce((sum, lot) => sum +
     (lot.expiryDate !== null && lot.expiryDate < input.today ? lot.quantity : 0), 0);
   const lotQuantity = input.lots.reduce((sum, lot) => sum + lot.quantity, 0);
-  const { reserved, sellable, available } = stockAvailability(input.onHand, expired, input.onlineReserved, input.cardReserved, input.transferReserved);
+  const restricted = input.lots.reduce((sum, lot) => sum + (lot.expiryDate !== null && lot.expiryDate < input.today
+    ? 0 : lot.quantity - (lot.usable ?? lot.quantity)), 0);
+  const { reserved, sellable, available } = stockAvailability(input.onHand, expired + restricted, input.onlineReserved, input.cardReserved, input.transferReserved);
   const reconciled = input.onHand !== null && input.onHand >= 0 && Math.abs(input.onHand - lotQuantity) <= stockTolerance;
   const availability = {
-    onHand: input.onHand, expired, reserved, sellable: reconciled ? sellable : null,
+    onHand: input.onHand, expired, restricted, reserved, sellable: reconciled ? sellable : null,
     available: reconciled ? available : null, reconciled,
   };
   const lots = input.lots.filter(({ expiryDate }) => expiryDate === null || expiryDate >= input.today)
-    .map((lot) => ({ ...lot }))
+    .map((lot) => ({ ...lot, quantity: lot.usable ?? lot.quantity }))
     .sort((a, b) => a.expiryDate === null ? (b.expiryDate === null ? 0 : 1) :
       b.expiryDate === null ? -1 : a.expiryDate.localeCompare(b.expiryDate));
   // Holds have no lot identity. Apply them to sellable layers once in FEFO order.
@@ -182,7 +194,7 @@ export function calculateReplenishment(input: PlanningInput) {
     ? null : Math.max(input.targetFloor ?? 0, forecastThrough(protectionDays) + buffer.units);
   const protectedDays = blockedBy === null ? days.slice(0, protectionDays!) : [];
   const position = blockedBy === null
-    ? Math.max(0, protectedDays.reduce((units, day) => units + day.received - day.expired, available))
+    ? Math.max(0, protectedDays.reduce((units, day) => units + day.received - day.expired - day.pastCutoff, available))
     : null;
   const targetGap = target !== null && position !== null ? Math.max(0, target - position) : null;
   const threshold = Math.max(buffer.units ?? 0, input.targetFloor ?? 0);

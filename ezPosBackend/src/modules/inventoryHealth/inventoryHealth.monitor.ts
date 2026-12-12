@@ -113,7 +113,7 @@ async function persistAlerts(tx: Tx, businessId: number, settings: AlertSettings
   for (const [key, group] of notifications) {
     const { kind, locationId, destinationId } = group[0]!;
     const created = await notifyInTx(tx, {
-      businessId, kind: "inventory_health", title: alertLabels[kind], severity: kind === "expired" ? "critical" : "warning",
+      businessId, kind: "inventory_health", title: alertLabels[kind], severity: kind === "expired" || kind === "recall" ? "critical" : "warning",
       body: group.length === 1 ? group[0]!.title + " · " + group[0]!.detail : `${group.length} conditions to review in Inventory Health.`,
       payload: { inventoryKind: kind, locationId, ...(destinationId === undefined ? {} : { destinationId }) },
       dedupeKey: `inventory-health:${day}:${key}`,
@@ -142,6 +142,13 @@ function collectSnapshot(rows: LoadedHealth["rows"], lots: Map<string, Lots>, in
   let slow = 0n;
   const proposed: Alert[] = [];
   for (const { fact, metrics, classification, reason } of rows) {
+    for (const lot of lots.get(stockKey(locationId, fact.variantId)) ?? []) {
+      const base = { locationId, variantId: fact.variantId, title: fact.variantName, subject: String(lot.id) };
+      if (lot.recalled) proposed.push({ ...base, kind: "recall", fingerprint: "active",
+        detail: `Isolate recalled batch ${lot.batchNumber} and review its history.` });
+      if (Number(lot.quarantined) > 0) proposed.push({ ...base, kind: "quarantine", fingerprint: String(lot.quarantined),
+        detail: `Batch ${lot.batchNumber} has ${lot.quarantined} units on hold.` });
+    }
     counts[classification]++;
     known += metrics.knownCost;
     const isSlow = classification === "at_risk" || classification === "slow_moving";
@@ -166,6 +173,11 @@ function collectSnapshot(rows: LoadedHealth["rows"], lots: Map<string, Lots>, in
   }
   for (const row of expiry) {
     if (row.days >= 0 && row.days > settings.expiryDays) continue;
+    if (row.days >= (row.minimumDays ?? 0) && row.days <= 30 && !row.recalled && row.quantity > Number(row.quarantined ?? 0)) {
+      proposed.push({ locationId, kind: "markdown", subject: String(row.id), variantId: row.variantId,
+        title: row.variantName, fingerprint: row.days <= 7 ? "seven-days" : "upcoming",
+        detail: `Review demand and existing offers for batch ${row.batchNumber} before its ${row.expiryDate} expiry.` });
+    }
     proposed.push({ locationId, kind: row.days < 0 ? "expired" : "upcoming_expiry", subject: String(row.id), variantId: row.variantId,
       title: row.variantName, fingerprint: row.days < 0 ? "expired" : row.days <= 7 ? "seven-days" : "upcoming",
       detail: `Batch expires on ${row.expiryDate}.` });
@@ -213,7 +225,7 @@ export async function captureInventoryHealth(businessId: number, now = new Date(
     if (!ids.length) return null;
     const settings = await readAlertSettings(businessId, tx);
     const health = await loadInventoryHealth(businessId, ids, now, undefined, undefined, tx);
-    const layers = await readInsightLots(businessId, ids, business.timezone, tx);
+    const layers = await readInsightLots(businessId, ids, business.timezone, tx, undefined, true);
     const incoming = await readIncomingStock(businessId, ids, tx);
     const lots = new Map<string, Lots>();
     for (const layer of layers) {
@@ -256,6 +268,19 @@ export async function captureInventoryHealth(businessId: number, now = new Date(
       SELECT ${businessId}, ${day}::date, r.location_id, r.metrics
       FROM jsonb_to_recordset(${JSON.stringify(snapshots)}::jsonb) AS r(location_id integer, metrics jsonb)
     `);
+    if (settings.enabled.includes("claim_due")) {
+      const claims = await tx.execute<{ id: number; variant: number; location: number; batch: string; due: string; days: number }>(sql`
+        WITH latest AS (SELECT DISTINCT ON (batch_id) id,kind,batch_id,quantity,due_on FROM inventory_batch_reviews
+          WHERE business_id=${businessId} AND kind IN ('claim','withdraw') ORDER BY batch_id,id DESC)
+        SELECT b.id,b.variant_id AS variant,b.location_id AS location,b.batch_number AS batch,r.due_on::text AS due,
+          r.due_on-${day}::date AS days FROM latest r JOIN inventory_batches b ON b.id=r.batch_id AND b.business_id=${businessId}
+        WHERE r.kind='claim' AND r.due_on<=${day}::date+7 AND b.location_id=ANY(${sql.param(ids)}::int[])
+          AND r.quantity>0.00000001+COALESCE((SELECT SUM(quantity) FROM inventory_batch_reviews
+            WHERE business_id=${businessId} AND batch_id=b.id AND kind='credit' AND id>r.id),0)`);
+      for (const c of claims.rows) proposals.push({ kind:"claim_due",locationId:c.location,variantId:c.variant,
+        subject:String(c.id),title:c.batch,fingerprint:c.due+(c.days<0?"late":c.days===0?"today":"soon"),
+        detail:"Open supplier claim due "+c.due+"." });
+    }
     if (settings.enabled.includes("transfer")) {
       const plan = await stockBalance(businessId, ids, "all", tx, health);
       for (const row of plan.proposals) {
@@ -278,7 +303,7 @@ export async function captureInventoryHealth(businessId: number, now = new Date(
     if (digest) {
       const counts = new Map<number, number>();
       for (const { kind, locationId } of active) {
-        if (kind !== "transfer" && !costAlertKinds.some((costKind) => costKind === kind)) {
+        if (kind !== "transfer" && kind !== "claim_due" && !costAlertKinds.some((costKind) => costKind === kind)) {
           counts.set(locationId, (counts.get(locationId) ?? 0) + 1);
         }
       }
@@ -340,7 +365,7 @@ export async function listInventoryAlerts(businessId: number, ids: number[], acc
   const config = await readAlertSettings(businessId);
   const kinds = config.enabled.filter((kind) =>
     (access.cost || !costAlertKinds.some((value) => value === kind)) &&
-    (kind !== "transfer" || access.transfer) && (kind !== "purchase_overstock" || access.purchase));
+    (kind !== "transfer" || access.transfer) && (!["claim_due","purchase_overstock"].includes(kind) || access.purchase));
   if (!kinds.length) return [];
   const locations = sql`ARRAY[${sql.join(ids.map((id) => sql`${id}`), sql`, `)}]::int[]`;
   const allowed = sql`ARRAY[${sql.join(accessible.map((id) => sql`${id}`), sql`, `)}]::int[]`;

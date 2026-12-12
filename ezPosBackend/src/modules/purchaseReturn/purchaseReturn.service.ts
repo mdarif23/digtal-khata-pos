@@ -1,3 +1,4 @@
+import { quarantinedQuantity } from "../inventory/batchAvailability.js";
 import { assertPurchaseLocationUnchanged } from "../purchases/purchaseLocationAccess.js";
 import {
   and,
@@ -25,6 +26,7 @@ import { purchaseReturnItems } from "../../db/schema/purchaseReturnItems.js";
 import { purchaseReturns } from "../../db/schema/purchaseReturns.js";
 import { purchases } from "../../db/schema/purchases.js";
 import { serialNumbers } from "../../db/schema/serialNumbers.js";
+import { inventoryBatchReviews } from "../../db/schema/inventoryBatchQuality.js";
 import { supplierLedger } from "../../db/schema/supplierLedger.js";
 import { recordAuditInTx } from "../../services/audit.js";
 import {
@@ -262,7 +264,8 @@ export async function createPurchaseReturn(
           .select({
             id: inventoryBatches.id,
             variantId: inventoryBatches.variantId,
-            quantityRemaining: inventoryBatches.quantityRemaining,
+            quantityRemaining: sql<number>`GREATEST(0, ${inventoryBatches.quantityRemaining} -
+              ${quarantinedQuantity(businessId, sql`${inventoryBatches.id}`)})`,
             purchasePrice: inventoryBatches.purchasePrice,
             landedCostPerUnit: inventoryBatches.landedCostPerUnit,
           })
@@ -362,7 +365,7 @@ export async function createPurchaseReturn(
         // Absent → the documented auto-pick fallback (first in-stock
         // serials by id), preserved for compatibility.
         const requestedSerialIds = serialIdsByItem.get(item.id);
-        let serialsToMark: { id: number; serialNumber: string }[];
+        let serialsToMark: { id: number; serialNumber: string; batchId: number | null }[];
         if (requestedSerialIds) {
           if (new Set(requestedSerialIds).size !== requestedSerialIds.length) {
             throw new BadRequestError(
@@ -375,7 +378,7 @@ export async function createPurchaseReturn(
             );
           }
           const eligible = await tx
-            .select({ id: serialNumbers.id, serialNumber: serialNumbers.serialNumber })
+            .select({ id: serialNumbers.id, serialNumber: serialNumbers.serialNumber, batchId: serialNumbers.batchId })
             .from(serialNumbers)
             .where(
               and(
@@ -397,13 +400,14 @@ export async function createPurchaseReturn(
           serialsToMark = eligible;
         } else {
           serialsToMark = await tx
-            .select({ id: serialNumbers.id, serialNumber: serialNumbers.serialNumber })
+            .select({ id: serialNumbers.id, serialNumber: serialNumbers.serialNumber, batchId: serialNumbers.batchId })
             .from(serialNumbers)
             .where(
               and(
                 eq(serialNumbers.purchaseItemId, item.id),
                 eq(serialNumbers.businessId, businessId),
                 eq(serialNumbers.status, "in_stock"),
+                ...(locationId !== null ? [eq(serialNumbers.locationId,locationId)] : []),
               ),
             )
             .orderBy(serialNumbers.id)
@@ -418,6 +422,14 @@ export async function createPurchaseReturn(
         }
 
         if (serialsToMark.length > 0) {
+          const remaining = new Map(valuation.consumption.filter(c => c.purchaseItemId === item.id)
+            .map(c => [c.batchId,c.quantity]));
+          for (const serial of serialsToMark) {
+            if (serial.batchId === null || (remaining.get(serial.batchId) ?? 0) < 1) {
+              throw new BadRequestError("The selected serial does not match the batch being credited. Review the receipt allocation.");
+            }
+            remaining.set(serial.batchId,remaining.get(serial.batchId)! - 1);
+          }
           await markSerialsReturned(tx, {
             businessId,
             serialIds: serialsToMark.map((serial) => serial.id),
@@ -496,6 +508,27 @@ export async function createPurchaseReturn(
     // Walk-in purchases have no supplier — a credit note needs a payee;
     // recording one against nobody would be a phantom credit.
     if (purchase.supplierId !== null) {
+      // Attribute only the actual FIFO allocations. Carry each line's rounding residue to its last layer.
+      const attributed = new Map<number, { quantity: number; cents: number }>();
+      for (const [itemId, credit] of valuation.creditByItemId) {
+        const parts = valuation.consumption.filter(part => part.purchaseItemId === itemId);
+        let running = 0;
+        let posted = 0;
+        for (const [index, part] of parts.entries()) {
+          running += part.quantity * part.unitCredit;
+          const cumulative = Math.min(Math.round(credit * 100), Math.round(running * 100));
+          const cents = (index === parts.length - 1 ? Math.round(credit * 100) : cumulative) - posted;
+          posted += cents;
+          const row = attributed.get(part.batchId) ?? { quantity: 0, cents: 0 };
+          row.quantity += part.quantity;
+          row.cents += cents;
+          attributed.set(part.batchId, row);
+        }
+      }
+      if (attributed.size) await tx.insert(inventoryBatchReviews).values([...attributed].map(([batchId, row]) => ({
+        businessId, batchId, actorUserId: actorUserId ?? null, kind: "credit", returnId: purchaseReturn.id,
+        quantity: row.quantity, amount: row.cents / 100, reason: "Posted supplier return",
+      })));
       await tx.insert(supplierLedger).values({
         businessId,
         supplierId: purchase.supplierId,

@@ -18,6 +18,7 @@ interface ReportDateFilterProps {
   searchPlaceholder?: string;
   showPaymentStatus?: boolean;
   showLocationFilter?: boolean;
+  showPeriodFilter?: boolean;
   extraFilters?: React.ReactNode;
   className?: string;
 }
@@ -29,6 +30,7 @@ export function ReportDateFilter({
   searchPlaceholder = "Search...",
   showPaymentStatus = false,
   showLocationFilter = true,
+  showPeriodFilter = true,
   extraFilters,
   className = "",
 }: ReportDateFilterProps) {
@@ -96,6 +98,7 @@ export function ReportDateFilter({
         <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/50 px-2.5 py-1">
           <MapPin className="size-4 text-slate-400" />
           <select
+            aria-label="Location"
             value={filters.locationId ?? "all"}
             onChange={(e) => handleLocationChange(e.target.value)}
             className="h-7 cursor-pointer bg-transparent text-sm font-medium text-slate-700 outline-none"
@@ -110,8 +113,7 @@ export function ReportDateFilter({
         </div>
       ) : null}
 
-      {/* Period Selection */}
-      <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/50 px-2.5 py-1">
+      {showPeriodFilter && <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/50 px-2.5 py-1">
         <Calendar className="size-4 text-slate-400" />
         <select
           value={filters.period}
@@ -124,10 +126,10 @@ export function ReportDateFilter({
             </option>
           ))}
         </select>
-      </div>
+      </div>}
 
       {/* Custom Date Range Inputs */}
-      {filters.period === "custom" && (
+      {showPeriodFilter && filters.period === "custom" && (
         <div className="flex items-center gap-1.5 bg-slate-50/60 p-1 rounded-lg border border-slate-200">
           <input
             type="date"

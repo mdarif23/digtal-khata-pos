@@ -73,6 +73,8 @@ const cartItemPayloadSchema = z
     // default applies when absent. Ignored for serial-tracked and composite
     // lines.
     batchId: z.number().int().positive().nullish(),
+    batchScan: z.uuid().optional(),
+    markdownId: z.number().int().positive().nullish(),
     // UOM (migration 0062): the selling unit for this line. The server
     // resolves the authoritative factor/price — client values advisory.
     uomConversionId: z.number().int().positive().nullish(),

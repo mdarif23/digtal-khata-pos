@@ -5,6 +5,7 @@ import { posCardStockHolds } from "../../db/schema/posCardCheckouts.js";
 import type { Tx } from "../../services/audit.js";
 import { ConflictError } from "../../utils/handleError.js";
 import { transferHeldStockQuantity } from "../inventory/stockAvailability.js";
+import { readEligibleStock } from "../inventory/batchAvailability.js";
 
 export const cardHeldStockQuantity = sql<number>`pos_card_held_quantity(${inventoryStock.id})`;
 export const totalReservedStockQuantity = sql<number>`coalesce(${inventoryStock.reservedQuantity}, 0) + ${cardHeldStockQuantity} + ${transferHeldStockQuantity}`;
@@ -38,9 +39,11 @@ export async function reserveCardStockInTx(
     .from(inventoryStock).where(inArray(inventoryStock.id, stock.map((row) => row.id)));
   const heldByStock = new Map(held.map((row) => [row.id, row.quantity]));
   const byVariant = new Map(stock.map((row) => [row.variantId, row]));
+  const eligibleStock = await readEligibleStock(tx, businessId, locationId, [...demand.keys()], true);
   const rows = [...demand].map(([variantId, quantity]) => {
     const row = byVariant.get(variantId);
-    const available = Number(row?.quantity ?? 0) - Number(row?.reserved ?? 0)
+    const physical = Number(row?.quantity ?? 0);
+    const available = Math.min(physical, eligibleStock.get(variantId) ?? physical) - Number(row?.reserved ?? 0)
       - Number(heldByStock.get(row?.id ?? 0) ?? 0);
     if (!row || available + 1e-8 < quantity) {
       throw new ConflictError(`Insufficient available stock for variant ${variantId}. Refresh the cart before taking payment.`);

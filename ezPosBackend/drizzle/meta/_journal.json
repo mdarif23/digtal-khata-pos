@@ -1455,6 +1455,41 @@
       "when": 1797109200000,
       "tag": "0207_purchase_write_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 208,
+      "version": "7",
+      "when": 1797112800000,
+      "tag": "0208_inventory_expiry_policies",
+      "breakpoints": true
+    },
+    {
+      "idx": 209,
+      "version": "7",
+      "when": 1797116400000,
+      "tag": "0209_manufacturer_lot_provenance",
+      "breakpoints": true
+    },
+    {
+      "idx": 210,
+      "version": "7",
+      "when": 1797120000000,
+      "tag": "0210_batch_quality_controls",
+      "breakpoints": true
+    },
+    {
+      "idx": 211,
+      "version": "7",
+      "when": 1797120001000,
+      "tag": "0211_batch_markdowns",
+      "breakpoints": true
+    },
+    {
+      "idx": 212,
+      "version": "7",
+      "when": 1797120002000,
+      "tag": "0212_batch_lifecycle",
+      "breakpoints": true
     }
 	]
 }

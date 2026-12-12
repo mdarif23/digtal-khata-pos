@@ -1,5 +1,6 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { unlink, readFile, writeFile, appendFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
@@ -104,6 +105,24 @@ test("backups pipeline", { skip: !canRun }, async (t) => {
     owner = await createOwnerCtx(baseUrl, `Backup Biz ${Date.now()}`);
     other = await createOwnerCtx(baseUrl, `Other Biz ${Date.now()}`);
     await createCustomer("Original Customer");
+    await client.query(`WITH product AS (
+      INSERT INTO products (business_id, name, product_type, tracking_type, status)
+      VALUES ($1, 'Lot-tracked product', 'physical', 'batch', 'active') RETURNING id
+    ), variant AS (
+      INSERT INTO product_variants (business_id, product_id, sku, selling_price)
+      SELECT $1, id, 'BACKUP-LOT-SKU', 100 FROM product RETURNING id
+    ), lot AS (
+      INSERT INTO inventory_manufacturer_lots (business_id, variant_id, manufacturer, lot_number)
+      SELECT $1, id, 'Backup Manufacturer', 'LOT-42' FROM variant RETURNING id, variant_id
+    )
+    INSERT INTO inventory_batches (business_id, variant_id, location_id, batch_number, purchase_price,
+      quantity_received, quantity_remaining, manufacturer_lot_id, expiry_date)
+    SELECT $1, lot.variant_id, l.id, 'BACKUP-BATCH', 60, 5, 5, lot.id, CURRENT_DATE + 80
+    FROM lot JOIN locations l ON l.business_id = $1 AND l.is_default`, [owner.businessId]);
+    await client.query("INSERT INTO inventory_expiry_policies (business_id, min_receive_days) VALUES ($1, 30)", [owner.businessId]);
+    await client.query(`INSERT INTO inventory_batch_reviews (business_id,batch_id,actor_user_id,kind,reason,due_on,quantity)
+      SELECT business_id,id,$2,'claim','Original review',CURRENT_DATE+7,1 FROM inventory_batches
+      WHERE business_id=$1 AND batch_number='BACKUP-BATCH'`,[owner.businessId,owner.userId]);
   });
 
   after(async () => {
@@ -137,6 +156,9 @@ test("backups pipeline", { skip: !canRun }, async (t) => {
     assert.equal(manifest.businessId, owner.businessId);
     assert.equal(manifest.completion, "complete");
     assert.ok(manifest.recordCounts["customers"] >= 1);
+    assert.equal(manifest.recordCounts.inventory_manufacturer_lots, 1);
+    assert.equal(manifest.recordCounts.inventory_expiry_policies, 1);
+    assert.equal(manifest.recordCounts.inventory_batch_reviews, 1);
     assert.ok(manifest.recordCounts["_profile"] === 1);
     assert.equal(manifest.encryption.alg, "AES-256-GCM");
   });
@@ -227,7 +249,13 @@ test("backups pipeline", { skip: !canRun }, async (t) => {
 
   await t.test("full restore reverts later mutations (with safety backup)", async () => {
     // Mutate AFTER the backup: an extra customer and a rename.
+    const originalCode = (await client.query("SELECT scan_code FROM inventory_batches WHERE business_id=$1",[owner.businessId])).rows[0].scan_code;
+    await client.query("UPDATE inventory_batches SET scan_code=gen_random_uuid() WHERE business_id=$1",[owner.businessId]);
+    // Same-business history inserts missing rows but never overwrites an existing event.
+    await client.query("DELETE FROM inventory_batch_reviews WHERE business_id=$1 AND reason='Original review'",[owner.businessId]);
     await createCustomer("Second Customer");
+    await client.query("UPDATE inventory_expiry_policies SET min_receive_days = 10 WHERE business_id = $1", [owner.businessId]);
+    await client.query("UPDATE inventory_batches SET manufacturer_lot_id = NULL WHERE business_id = $1", [owner.businessId]);
     const customersBefore = await listCustomers();
     assert.equal(customersBefore.length, 2);
 
@@ -260,6 +288,15 @@ test("backups pipeline", { skip: !canRun }, async (t) => {
     const customersAfter = await listCustomers();
     assert.equal(customersAfter.length, 1, "row absent from the package was deleted");
     assert.equal(customersAfter[0]!.name, "Original Customer");
+    const { rows: [expiry] } = await client.query(`SELECT lot.lot_number, policy.min_receive_days
+      FROM inventory_batches b
+      JOIN inventory_manufacturer_lots lot ON lot.id = b.manufacturer_lot_id AND lot.business_id = b.business_id
+      JOIN inventory_expiry_policies policy ON policy.business_id = b.business_id
+      WHERE b.business_id = $1 AND b.batch_number = 'BACKUP-BATCH'`, [owner.businessId]);
+    assert.deepEqual(expiry, { lot_number: "LOT-42", min_receive_days: 30 });
+    const restored = (await client.query(`SELECT b.scan_code,r.reason FROM inventory_batches b JOIN inventory_batch_reviews r
+      ON r.business_id=b.business_id AND r.batch_id=b.id WHERE b.business_id=$1`,[owner.businessId])).rows;
+    assert.deepEqual(restored,[{scan_code:originalCode,reason:"Original review"}]);
   });
 
   await t.test("selective restore upserts without deleting newer rows", async () => {
@@ -417,6 +454,33 @@ test("backups pipeline", { skip: !canRun }, async (t) => {
       },
     });
     assert.equal(res.status, 403);
+  });
+
+  await t.test("an inventory backup made before a recall cannot remove the active block", async () => {
+    const requested = await postJson(baseUrl, owner, "/api/backups", {});
+    assert.equal(requested.status, 202, JSON.stringify(requested.body));
+    const prior = await pollBackup(requested.body.data.id);
+    assert.equal(prior.status, "completed");
+    const { rows: [lot] } = await client.query(
+      "SELECT id FROM inventory_manufacturer_lots WHERE business_id = $1 AND lot_number = 'LOT-42'",
+      [owner.businessId],
+    );
+    const recall = await postJson(baseUrl, owner, `/api/inventory/manufacturer-lots/${lot.id}/recall`, {
+      reason: "New recall after backup", requestKey: randomUUID(),
+    });
+    assert.equal(recall.status, 200, JSON.stringify(recall.body));
+    const started = await postJson(baseUrl, owner, "/api/backups/restore", {
+      backupId: prior.id, mode: "full", confirm: "RESTORE",
+    });
+    assert.equal(started.status, 202, JSON.stringify(started.body));
+    const job = await pollRestore(started.body.data.id);
+    assert.equal(job.status, "failed");
+    assert.match(job.error, /omits active batch restrictions/);
+    const { rowCount } = await client.query(
+      "SELECT id FROM inventory_lot_recalls WHERE business_id = $1 AND lot_id = $2",
+      [owner.businessId, lot.id],
+    );
+    assert.equal(rowCount, 1);
   });
 
   void unlink;

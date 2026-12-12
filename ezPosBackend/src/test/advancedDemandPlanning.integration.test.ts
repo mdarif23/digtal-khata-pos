@@ -139,6 +139,8 @@ describe("Advanced Inventory Intelligence", { skip: !enabled }, () => {
     assert.equal(result.body.data.need, 32);
     assert.equal(result.body.data.recommendations[0].surplus, 174);
     assert.equal(result.body.data.recommendations[0].quantity, 32);
+    assert.equal(result.body.data.recommendations[0].layers.reduce(
+      (total: number, layer: { quantity: number }) => total + layer.quantity, 0), 32);
     assert.equal(result.body.data.recommendations[0].costPerUnit, 2);
     const transfers = await sql.query("SELECT id FROM stock_transfers WHERE business_id=$1", [owner.businessId]);
     assert.equal(transfers.rowCount, 0);

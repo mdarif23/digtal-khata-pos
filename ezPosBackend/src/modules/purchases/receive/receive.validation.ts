@@ -3,6 +3,7 @@ import {
   eq,
   getTableColumns,
   inArray,
+  sql,
   type ExtractTablesWithRelations,
 } from "drizzle-orm";
 import { purchases } from "../../../db/schema/purchases.js";
@@ -19,6 +20,7 @@ import { purchaseItems } from "../../../db/schema/purchaseItems.js";
 import { serialNumbers } from "../../../db/schema/serialNumbers.js";
 import { productVariants } from "../../../db/schema/productVariants.js";
 import { products } from "../../../db/schema/products.js";
+import { receivingExpiryRequirements } from "../../inventory/batchExpiry.js";
 
 type Tx = PgTransaction<
   NodePgQueryResultHKT,
@@ -79,7 +81,7 @@ export async function purchaseItemsValidation(
       ...getTableColumns(purchaseItems),
       trackingType: products.trackingType,
       batchManufactureDateRequired: products.batchManufactureDateRequired,
-      batchExpiryDateRequired: products.batchExpiryDateRequired,
+      ...receivingExpiryRequirements(businessId, sql`${purchaseItems.variantId}`, sql`${products.batchExpiryDateRequired}`),
     })
     .from(purchaseItems)
     .innerJoin(productVariants, and(
@@ -173,7 +175,7 @@ export function receiveItemsValidation(
 //batchValidation
 export function batchValidation(
   purchaseItem: PurchaseItem & Pick<typeof products.$inferSelect,
-    "batchManufactureDateRequired" | "batchExpiryDateRequired">,
+    "batchManufactureDateRequired" | "batchExpiryDateRequired"> & { minReceiveDays: number; receiveDay: string },
   receiveItem: Items,
 ) {
   const batches = receiveItem.batches ?? [];
@@ -185,7 +187,7 @@ export function batchValidation(
 
   const batchQuantity = batches.reduce((sum, batch) => sum + batch.quantity, 0);
 
-  if (batchQuantity !== receiveItem.receiveNow) {
+  if (Math.abs(batchQuantity - receiveItem.receiveNow) > 1e-8) {
     throw new BadRequestError(
       `Batch quantity (${batchQuantity}) must equal ` +
         `receive quantity (${receiveItem.receiveNow}) ` +
@@ -217,6 +219,22 @@ export function batchValidation(
     }
     if (purchaseItem.batchExpiryDateRequired && !batch.expiryDate) {
       throw new BadRequestError(`Expiry date is required for batch ${batch.batchNumber}.`);
+    }
+    const manufacturedOn = batch.manufacturedDate?.toISOString().slice(0, 10);
+    if (manufacturedOn && manufacturedOn > purchaseItem.receiveDay) {
+      throw new BadRequestError(`Manufacture date is after the receiving date for batch ${batch.batchNumber}.`);
+    }
+    if (batch.expiryDate) {
+      const expiry = batch.expiryDate.toISOString().slice(0, 10);
+      const remainingDays = (Date.parse(expiry) - Date.parse(purchaseItem.receiveDay)) / 86_400_000;
+      if (remainingDays < 0) {
+        throw new BadRequestError(`Batch ${batch.batchNumber} is expired. Record the delivered units as rejected.`);
+      }
+      if (remainingDays < purchaseItem.minReceiveDays) {
+        throw new BadRequestError(
+          `Batch ${batch.batchNumber} has ${remainingDays} days remaining. At least ${purchaseItem.minReceiveDays} days are required.`,
+        );
+      }
     }
   }
 }

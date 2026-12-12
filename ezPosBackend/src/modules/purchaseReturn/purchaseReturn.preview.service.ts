@@ -1,5 +1,6 @@
+import { quarantinedQuantity } from "../inventory/batchAvailability.js";
 import { assertPurchaseLocationUnchanged } from "../purchases/purchaseLocationAccess.js";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import {
   inventoryBatches,
@@ -176,7 +177,8 @@ export async function previewPurchaseReturn(
         .select({
           id: inventoryBatches.id,
           variantId: inventoryBatches.variantId,
-          quantityRemaining: inventoryBatches.quantityRemaining,
+          quantityRemaining: sql<number>`GREATEST(0, ${inventoryBatches.quantityRemaining} -
+            ${quarantinedQuantity(businessId, sql`${inventoryBatches.id}`)})`,
           purchasePrice: inventoryBatches.purchasePrice,
         })
         .from(inventoryBatches)

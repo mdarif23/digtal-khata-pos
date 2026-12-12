@@ -277,7 +277,7 @@ export async function getStockSnapshot(agent: SyncAgentContext) {
         ),
       ),
   ]);
-  return { locationId, stock, batches, serials };
+  return { locationId, stock, batches: batches.map(({ scanCode: _code, ...row }) => row), serials };
 }
 
 // ---------------------------------------------------------------------------

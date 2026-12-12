@@ -18,6 +18,7 @@ export interface Items {
     quantity: number;
     manufacturedDate: Date | null;
     expiryDate: Date | null;
+    manufacturerLot?: { manufacturer: string; lotNumber: string } | undefined;
   }[];
   serialNumbers: string[];
   /**

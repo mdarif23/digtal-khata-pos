@@ -64,6 +64,7 @@ export const insightQuery = healthScopeQuery.extend({
     .refine((breaks) => breaks.every((end, index) => end > (breaks[index - 1] ?? 0) && end <= 3650),
       "Age bands must be strictly increasing days from 1 to 3650.").default(defaultAgeBreaks),
   coverageDays: queryInt(1, 365).default(30),
+  urgencyWeight: queryInt(0, 100).default(30),
   expiryDays: queryInt(7, 60).refine((days) => [7, 15, 30, 60].includes(days)).default(30),
   periodDays: queryInt(7, 365).default(30),
   abcBasis: z.enum(["revenue", "gross_profit", "cogs"]).default("revenue"),

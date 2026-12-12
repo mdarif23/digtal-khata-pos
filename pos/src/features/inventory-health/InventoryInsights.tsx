@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { BatchTraceDialog } from "@/features/reports/components/BatchTraceDialog";
 import { ChevronLeft, ChevronRight, CircleAlert } from "lucide-react";
 import { Link } from "react-router";
 import { EmptyState } from "@/components/common/EmptyState";
@@ -66,6 +67,8 @@ function SignedDays({ days }: { days: number }) {
 function InsightResults({ data, canViewCost, link }: {
   data: InsightData; canViewCost: boolean; link: (variantId: number, locationId?: number) => string;
 }) {
+  const [batchId, setBatchId] = useState<number | null>(null);
+  const cache = useQueryClient();
   const money = (amount: string | number | null) => healthMoney(amount === null ? null : String(amount), data.currency);
   const variant = (row: { variantId: number; variantName: string; locationId: number; locationName: string }) =>
     <><Link to={link(row.variantId, row.locationId)} className="font-medium text-primary hover:underline">{row.variantName}</Link>
@@ -118,17 +121,65 @@ function InsightResults({ data, canViewCost, link }: {
           { label: "Known expired cost", value: money(data.expiredCost) },
           { label: `Known cost expiring within ${data.expiryDays} days`, value: money(data.expiringCost) },
         ]} />}
-        <p className="text-sm text-muted-foreground">The estimate allocates expected demand once, in expiry order, after active holds. A dash indicates an unavailable estimate.</p>
+        <p className="text-sm text-muted-foreground">Each branch shares demand across batches in expiry order after holds and reservations.
+          Projected loss estimates the cost of unsold free stock. No loss has been posted by this report.</p>
+        <details className="text-sm text-muted-foreground">
+          <summary className="cursor-pointer font-medium text-foreground">How estimates and scores work</summary>
+          <p className="mt-2">Daily demand averages gross sales on at least 15 reliable days out of the last 30 completed days.
+            The forecast excludes today’s partial day and stops at the minimum shelf life for sale.
+            A dash means no estimate is available. Reconstructed history limits confidence to medium.</p>
+          <p className="mt-2">The score gives {100 - data.urgencyWeight}% weight to the predicted unsold share and {data.urgencyWeight}% to urgency.
+            Urgency rises evenly from zero at 30 sellable days to full weight at zero days.
+            The daily target includes free units in earlier batches. Revenue uses the current list price.</p>
+        </details>
         {(data.unpricedBatches > 0 || data.transfersWithoutExpiry > 0) && <p className="text-sm text-warning">
           {data.unpricedBatches} risk batches lack unit cost. {data.transfersWithoutExpiry} transferred batches lack expiry evidence.
         </p>}
-        <InsightTable title="Batch expiry risk" columns={[
-          "Variant and location", "Batch", "Expiry date", "Status", "Remaining", "Estimated unsold at expiry", ...(canViewCost ? ["Known cost"] : []),
-        ]} empty="No dated batches match this expiry window." rows={data.rows.map((row) => ({ key: row.id, cells: [
-          variant(row), row.batchNumber, row.expiryDate, <SignedDays days={row.days} />,
-          healthQuantity(row.quantity, row.unitLabel), healthQuantity(row.unsold, row.unitLabel),
-          ...(canViewCost ? [money(row.knownCost)] : []),
-        ] }))} />
+        {!data.rows.length && <p>No dated batches match this expiry window.</p>}
+        {data.rows.map((row) => {
+          const qty = (n: number | null) => healthQuantity(n, row.unitLabel);
+          const score = row.riskScore;
+          const level = score === null ? null : score >= 75 ? "Critical" : score >= 50 ? "High" : score >= 25 ? "Moderate" : "Low";
+          return <article key={row.id} aria-label={row.batchNumber} className="space-y-3 rounded-lg border bg-card p-4 text-sm">
+            <div className="flex flex-wrap justify-between gap-2">
+              <div className="min-w-0 break-words">{variant(row)}
+                <div className="mt-1 font-medium">
+                  <button type="button" className="cursor-pointer text-primary underline underline-offset-2"
+                    onClick={() => setBatchId(row.id)}>{row.batchNumber}</button> · {row.expiryDate}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-start gap-2">
+                {row.blocked !== "Expired" && <SignedDays days={row.days} />}
+                {row.blocked ? <StatusBadge tone={row.blocked === "Reserved" ? "neutral" : "danger"}>{row.blocked}</StatusBadge>
+                  : score !== null && <StatusBadge tone={score >= 75 ? "danger" : score >= 50 ? "warning" : "neutral"}>{level} risk · {score}/100</StatusBadge>}
+              </div>
+            </div>
+            <dl className="grid grid-cols-2 gap-3 border-y py-3 md:grid-cols-4">
+              {[
+                ["Remaining", qty(row.quantity)], ["Free to sell", qty(row.free)],
+                ["Expected sales", qty(row.expected)], ["Estimated unsold", qty(row.unsold)],
+                ...(canViewCost ? [["Known cost", money(row.knownCost)], ["Projected loss", money(row.projectedLoss)]] : []),
+                ...(row.revenueAtRisk !== null ? [["Revenue at risk", money(row.revenueAtRisk)]] : []),
+                ...(!row.blocked ? [["Sellable days", value(row.sellableDays)], ["Daily demand", qty(row.dailyDemand)],
+                  ["Daily target", qty(row.requiredDaily)], ["Days of cover", value(row.coverageDays)]] : []),
+              ].map(([label, amount]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt>
+                <dd className="break-words font-semibold tabular-nums">{amount}</dd></div>)}
+            </dl>
+            {(row.quarantined > 0 || row.committed > 0) && <p>Quarantined {qty(row.quarantined)} · Reserved {qty(row.committed)}</p>}
+            <p className="font-medium">{row.action}</p>
+            {batchId === row.id && <BatchTraceDialog batchId={row.id} locationId={row.locationId}
+              onClose={() => setBatchId(null)}
+              onChange={() => void cache.invalidateQueries({ queryKey: ["inventory-health-insights"] })} />}
+            {(row.onOrder > 0 || row.inTransit > 0) && <p className="rounded-md bg-muted p-2">
+              This variant has {qty(row.onOrder)} on order and {qty(row.inTransit)} in transit at this branch.
+              {row.unsold !== null && row.unsold > 0 && " Review delivery timing before reordering because current stock may go unsold."}
+            </p>}
+            {!row.blocked && <details className="text-xs text-muted-foreground">
+              <summary className="cursor-pointer">Forecast confidence · {row.confidence.replaceAll("_", " ")} · {row.eligibleDays}/30 reliable days</summary>
+              <p className="mt-2">{row.stockoutDays} days with stockouts. {row.reasons.map((reason) => reason.replaceAll("_", " ")).join(", ")}.</p>
+            </details>}
+          </article>;
+        })}
       </>;
     case "abc":
       return <>
@@ -246,6 +297,10 @@ export function InventoryInsights({ filters, scopeKey, enabled, bases, canViewCo
         <label className="grid gap-1 text-xs font-medium">Expiry horizon<select className={filterSelectClass} value={filters.expiryDays}
           onChange={(event) => change("expiryDays", event.target.value)}>
           {[7, 15, 30, 60].map((days) => <option key={days} value={days}>{days} days</option>)}
+        </select></label>}
+      {filters.view === "expiry" && <label className="grid gap-1 text-xs font-medium">Urgency weight
+        <select className={filterSelectClass} value={filters.urgencyWeight} onChange={(event) => change("urgencyWeight", event.target.value)}>
+          {[15, 30, 50].map((weight) => <option key={weight} value={weight}>{weight}%</option>)}
         </select></label>}
       {filters.view === "abc" && <>
         <label className="grid gap-1 text-xs font-medium">Contribution<select className={filterSelectClass} value={filters.abcBasis}

@@ -11,6 +11,7 @@ import { after, before, describe, it } from "node:test";
 import { ensureRbacSeed } from "../rbac/seed.js";
 import { connectTestDb } from "./helpers/db.js";
 import {
+  authHeaders,
   createOwnerCtx,
   getJson,
   postJson,
@@ -446,6 +447,122 @@ describe("purchase receive integration", { skip: !runIntegration }, () => {
       batches.map((b) => Number(b.quantity_remaining)),
       [2, 1],
     );
+  });
+
+  it("rejects an expired or short-dated layer before changing stock or receiving any other layer", async () => {
+    const owner = await createOwnerCtx(baseUrl, "Receive Shelf Life Co");
+    const variantId = await seedVariant(owner.businessId, 0, "batch");
+    const purchase = await createPurchase(owner, null, variantId, 2, 50);
+    const rows = await purchaseItemRows(purchase.id);
+    const response = await fetch(`${baseUrl}/api/inventory/expiry-policy`, {
+      method: "PUT",
+      headers: authHeaders(owner),
+      body: JSON.stringify({ requireExpiry: null, minReceiveDays: 60, minSaleDays: null }),
+    });
+    assert.equal(response.status, 200, await response.text());
+    const { rows: [dates] } = await pg!.query(`SELECT
+      ((now() AT TIME ZONE timezone)::date - 1)::text AS expired,
+      ((now() AT TIME ZONE timezone)::date + 20)::text AS short,
+      ((now() AT TIME ZONE timezone)::date + 60)::text AS minimum,
+      ((now() AT TIME ZONE timezone)::date + 120)::text AS long
+      FROM businesses WHERE id = $1`, [owner.businessId]);
+    const receive = (expiryDate: string) => postJson(baseUrl, owner, "/api/purchases/receive", {
+      purchaseId: purchase.id,
+      items: [{
+        ...receivePlan(rows, [{ receiveNow: 2, unitCost: 50, sellingPrice: 100 }], "batch")[0],
+        batches: [
+          { batchNumber: "LONG", quantity: 1, expiryDate: dates.long },
+          { batchNumber: "CHECK", quantity: 1, expiryDate },
+        ],
+      }],
+      paymentAmount: 0,
+      paymentMethod: "cash",
+    });
+    const expired = await receive(dates.expired);
+    assert.equal(expired.status, 400);
+    assert.match(expired.body.message, /expired/);
+    const short = await receive(dates.short);
+    assert.equal(short.status, 400);
+    assert.match(short.body.message, /20 days remaining.*60 days are required/);
+    assert.equal((await stockRow(owner.businessId, variantId))?.quantity, 0);
+    assert.equal(Number((await purchaseItemRows(purchase.id))[0]?.received_quantity), 0);
+    const accepted = await receive(dates.minimum);
+    assert.equal(accepted.status, 201, JSON.stringify(accepted.body));
+    assert.equal((await stockRow(owner.businessId, variantId))?.quantity, 2);
+  });
+
+  it("preserves manufacturer lot identity across valued cost layers and a branch transfer", async () => {
+    const owner = await createOwnerCtx(baseUrl, "Manufacturer Lot Co");
+    const variantId = await seedVariant(owner.businessId, 0, "batch");
+    const { rows: [dates] } = await pg!.query(`SELECT
+      ((now() AT TIME ZONE timezone)::date + 10)::text AS early,
+      ((now() AT TIME ZONE timezone)::date + 90)::text AS late,
+      ((now() AT TIME ZONE timezone)::date + 91)::text AS conflict
+      FROM businesses WHERE id = $1`, [owner.businessId]);
+    async function receive(label: string, lotNumber: string, count: number, unitCost: number, expiryDate: string) {
+      const purchase = await createPurchase(owner, null, variantId, count, unitCost);
+      const [item] = await purchaseItemRows(purchase.id);
+      return postJson(baseUrl, owner, "/api/purchases/receive", {
+        purchaseId: purchase.id,
+        items: [{
+          itemId: item!.id, trackingType: "batch", receiveNow: count, unitCost, sellingPrice: 100,
+          batches: [{
+            batchNumber: label, quantity: count, expiryDate, manufacturerLot: { manufacturer: "Test Manufacturer", lotNumber },
+          }],
+          serialNumbers: [],
+        }],
+        paymentAmount: 0, paymentMethod: "cash",
+      });
+    }
+    const first = await receive("SUPPLIER-A", "PRINTED-A", 50, 60, dates.early);
+    const second = await receive("SUPPLIER-B", "PRINTED-B", 100, 65, dates.late);
+    assert.equal(first.status, 201, JSON.stringify(first.body));
+    assert.equal(second.status, 201, JSON.stringify(second.body));
+    const sale = await postJson(baseUrl, owner, "/api/sales", {
+      saleDate: new Date().toISOString(), customerId: null, discount: null, vatPercent: 0,
+      payments: [{ method: "cash", amount: 7000, tendered: 7000 }],
+      items: [{ variantId, quantity: 70, unitPrice: 100, discount: null }],
+    });
+    assert.equal(sale.status, 201, JSON.stringify(sale.body));
+    const { rows: draws } = await pg!.query(`SELECT b.batch_number, c.quantity,
+      (c.quantity * c.unit_cost_at_consumption)::float8 AS cost, b.quantity_remaining
+      FROM sale_item_batch_consumptions c JOIN inventory_batches b
+        ON b.id = c.batch_id AND b.business_id = c.business_id
+      WHERE c.business_id = $1 AND c.sale_id = $2 ORDER BY c.id`, [owner.businessId, sale.body.data.sale.id]);
+    assert.deepEqual(draws, [
+      { batch_number: "SUPPLIER-A", quantity: 50, cost: 3000, quantity_remaining: 0 },
+      { batch_number: "SUPPLIER-B", quantity: 20, cost: 1300, quantity_remaining: 80 },
+    ]);
+
+    assert.equal((await receive("SECOND-RECEIPT", "PRINTED-B", 10, 70, dates.late)).status, 201);
+    const conflict = await receive("WRONG-EXPIRY", "PRINTED-B", 10, 70, dates.conflict);
+    assert.equal(conflict.status, 409);
+    assert.match(conflict.body.message, /dates conflict with manufacturer lot PRINTED-B/);
+    assert.equal((await stockRow(owner.businessId, variantId))?.quantity, 90);
+    const { rows: layers } = await pg!.query(`SELECT manufacturer_lot_id, purchase_price::float8 AS cost, purchase_item_id
+      FROM inventory_batches WHERE business_id = $1 AND variant_id = $2 AND quantity_remaining > 0
+      ORDER BY id`, [owner.businessId, variantId]);
+    assert.equal(layers.length, 2);
+    assert.equal(layers[0].manufacturer_lot_id, layers[1].manufacturer_lot_id);
+    assert.notEqual(layers[0].purchase_item_id, layers[1].purchase_item_id);
+    assert.deepEqual(layers.map((layer) => layer.cost), [65, 70]);
+
+    const { rows: [source] } = await pg!.query("SELECT id FROM locations WHERE business_id = $1 AND is_default", [owner.businessId]);
+    const destination = await postJson(baseUrl, owner, "/api/locations", { name: "Destination" });
+    assert.equal(destination.status, 201);
+    const transfer = await postJson(baseUrl, owner, "/api/stock-transfers", {
+      fromLocationId: source.id, toLocationId: destination.body.data.id, items: [{ variantId, quantity: 1 }],
+    });
+    assert.equal(transfer.status, 201, JSON.stringify(transfer.body));
+    const transferPath = `/api/stock-transfers/${transfer.body.data.id}`;
+    for (const action of ["authorize", "ship", "receive"]) {
+      const result = await postJson(baseUrl, owner, `${transferPath}/${action}`, {});
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+    }
+    const { rows: [destinationLayer] } = await pg!.query(`SELECT manufacturer_lot_id, expiry_date::text, landed_cost_per_unit::float8 AS cost
+      FROM inventory_batches WHERE business_id = $1 AND variant_id = $2 AND location_id = $3`,
+      [owner.businessId, variantId, destination.body.data.id]);
+    assert.deepEqual(destinationLayer, { manufacturer_lot_id: layers[0].manufacturer_lot_id, expiry_date: dates.late, cost: 65 });
   });
 
   it("enforces the batch date requirements configured for the product", async () => {

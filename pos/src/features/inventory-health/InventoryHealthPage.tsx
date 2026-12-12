@@ -115,6 +115,7 @@ export default function InventoryHealthPage() {
     ...(ageBreaks ? { ageBreaks: ageBreaks.slice(0, 50) } : {}),
     coverageDays: bounded("coverageDays", 1, 365, 30),
     expiryDays: expiryDays && [7, 15, 30, 60].includes(expiryDays) ? expiryDays : 30,
+    urgencyWeight: [15, 30, 50].includes(Number(params.get("urgencyWeight"))) ? Number(params.get("urgencyWeight")) : 30,
     periodDays: bounded("periodDays", 7, 365, 30),
     abcBasis: choice(bases, params.get("abcBasis")) ?? bases[0] ?? "revenue",
     abcLevel: params.get("abcLevel") === "product" ? "product" : "variant",

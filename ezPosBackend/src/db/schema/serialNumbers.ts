@@ -17,6 +17,8 @@ import { saleItems } from "./saleItems.js";
 import { businesses } from "./businesses.js";
 import { locations } from "./locations.js";
 export const serialStatusEnum = pgEnum("serial_status", [
+  "quarantined",
+  "disposed",
   "in_stock", // 1. Sitting on the shelf, available to be sold.
   "reserved", // 2. Held for a specific customer order or quote (not available for normal sale).
   "sold", // 3. Sold to a customer and left the store.

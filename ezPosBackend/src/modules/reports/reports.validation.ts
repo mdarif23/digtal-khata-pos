@@ -37,3 +37,13 @@ export const dateRangeSchema = z.object({
 
 export type DateRangeQuery = z.infer<typeof dateRangeSchema>;
 
+export const batchQuery = dateRangeSchema.extend({
+  search: z.string().trim().max(120).optional(),
+  batchView: z.enum(["all", "today", "week", "month", "expired", "missing", "held", "recall", "action", "offer", "history", "disposed"]).optional(),
+  expiryFrom: z.iso.date().optional(),
+  expiryTo: z.iso.date().optional(),
+  calendarDay: z.iso.date().optional(),
+  sortBy: z.enum(["batchNumber", "productName", "quantityRemaining", "expiryDate", "receivedAt"]).optional(),
+  sortDir: z.enum(["asc", "desc"]).default("asc"),
+}).refine((q) => !q.expiryFrom || !q.expiryTo || q.expiryFrom <= q.expiryTo, "Invalid expiry range");
+
