@@ -30,7 +30,7 @@ interface NotificationRow {
   body: string | null;
   createdAt: string;
   readAt: string | null;
-  payload?: { payoutId?: number; lineId?: number; saleId?: number; locationId?: number | null; scheduleId?: number; alertId?: number; supplierId?: number; requestId?: number; currentSupplierId?: number; requiredBy?: string | null; cadence?: string;
+  payload?: { batchId?: number; payoutId?: number; lineId?: number; saleId?: number; locationId?: number | null; scheduleId?: number; alertId?: number; supplierId?: number; requestId?: number; currentSupplierId?: number; requiredBy?: string | null; cadence?: string;
     period?: { from: string; to: string }; scope?: { kind: string; ids?: number[] };
     lines?: { variantId: number; quantity: number }[] } | null;
 }
@@ -49,7 +49,10 @@ const supplierAlertLabels = {
   supplier_payment_risk: "Overdue supplier payments",
   supplier_credit_risk: "Supplier credit utilization",
 };
-const notificationPreferenceLabels: Record<string, string> = { ...pricingAlertLabels, ...supplierAlertLabels,
+const inventoryAlertLabels = {
+  expiring_inventory: "Batches expiring soon", expired_inventory: "Expired stock", inventory_health: "Inventory health alerts",
+};
+const notificationPreferenceLabels: Record<string, string> = { ...pricingAlertLabels, ...supplierAlertLabels, ...inventoryAlertLabels,
   loss_prevention_alert: "Loss prevention alerts", cash_flow_risk: "Cash risk alerts", ai_business_review: "Business reviews", ai_sales_alert: "Sales alerts" };
 
 export function NotificationBell({ revision = 0 }: { revision?: number }) {
@@ -123,6 +126,7 @@ function NotificationBellPanel({ revision }: { revision: number }) {
     await Promise.all([loadUnread(), loadList()]);
   }
 
+  const canViewInventory = hasPermission("reports.inventory.view");
   const canViewPricing = hasPermission("pricing.history.view") || hasPermission("pricing.product.manage");
   const canViewDetection = hasPermission("audit.view");
   const canViewCashRisk = hasPermission("*");
@@ -136,6 +140,7 @@ function NotificationBellPanel({ revision }: { revision: number }) {
         if (kind === "loss_prevention_alert") return canViewDetection;
         if (kind === "cash_flow_risk") return canViewCashRisk;
         if (kind === "ai_business_review" || kind === "ai_sales_alert") return hasPermission("ai.assistant.use");
+        if (Object.hasOwn(inventoryAlertLabels, kind)) return canViewInventory;
         if (Object.hasOwn(pricingAlertLabels, kind)) return canViewPricing;
         if (!canViewSupplierAlerts) return false;
         if (kind === "supplier_risk" || kind === "procurement_savings_opportunity" || kind === "supplier_quotation_expiry") return true;
@@ -195,7 +200,7 @@ function NotificationBellPanel({ revision }: { revision: number }) {
               Mark all read
             </Button>
           </div>
-          {(canViewPricing || canViewDetection || canViewSupplierAlerts || canViewCashRisk) && <details className="text-sm"
+          {(canViewInventory || canViewPricing || canViewDetection || canViewSupplierAlerts || canViewCashRisk) && <details className="text-sm"
             onToggle={(event) => { if (event.currentTarget.open) void loadNotificationPreferences(); }}>
             <summary className="cursor-pointer text-muted-foreground">Notification preferences</summary>
             <div className="mt-2 space-y-2">
@@ -220,7 +225,9 @@ function NotificationBellPanel({ revision }: { revision: number }) {
                 const payload = row.kind === "steadfast_cod_refund_follow_up" ? row.payload : null;
                 const refundLink = payload?.payoutId && payload.lineId && hasPermission("finance.reconcile.manage")
                   ? steadfastCodRefundLink(payload.payoutId, payload.lineId) : null;
-                const healthLink = row.kind === "inventory_health" && row.payload?.locationId
+                const healthLink = ["expired_inventory","expiring_inventory"].includes(row.kind) && row.payload?.locationId && row.payload.batchId
+                  ? `/reports?tab=batch-expiry&locationId=${Number(row.payload.locationId)}&batchId=${Number(row.payload.batchId)}`
+                  : row.kind === "inventory_health" && row.payload?.locationId
                   ? `/inventory-health?view=alerts&locationId=${row.payload.locationId}` : null;
                 const forecastLink = row.kind.startsWith("forecast_") && row.payload?.locationId
                   ? `/inventory-intelligence?monitor=1&locationId=${row.payload.locationId}` : null;

@@ -179,7 +179,13 @@ function StockBalancing({ scope, unit, source }: { scope: PlanningScope; unit: s
       </div>}
       <ul className="space-y-2">{balance.data.recommendations.map((row) => <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-sm">
         <div><strong>{row.name}</strong><p>{row.quantity > 0 ? `${healthQuantity(row.quantity, unit)} suggested · ${healthQuantity(row.availableAfterDispatch, unit)} left available · ${healthMoney(row.costPerUnit?.toFixed(2) ?? null, balance.data.currency)} per unit`
-          : row.reason ? reasons[row.reason] : `${healthQuantity(row.surplus, unit)} available if needed`}</p></div>
+          : row.reason ? reasons[row.reason] : `${healthQuantity(row.surplus, unit)} available if needed`}</p>
+          {!!row.layers?.length && <details className="mt-2 text-xs">
+            <summary className="cursor-pointer">Expected batch picks · verify at dispatch</summary>
+            {row.layers.map((layer) => <p key={layer.batchId} className="mt-1">
+              {layer.batchNumber} · {healthQuantity(layer.quantity, unit)} · {layer.until ? `Sell through ${dateLabel(layer.until)}` : "No expiry date"}
+            </p>)}
+          </details>}</div>
         {row.quantity > 0 && <Link className={buttonVariants({ variant: "outline", size: "sm" })}
           to={`/transfers?${new URLSearchParams({ fromLocationId: String(row.id), toLocationId: String(scope.branch),
             variantId: String(scope.variantId), quantity: String(row.quantity) })}`}>Review transfer draft</Link>}

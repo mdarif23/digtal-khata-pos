@@ -1,4 +1,6 @@
 import { assertPurchaseLocationUnchanged } from "./purchaseLocationAccess.js";
+import { receivingExpiryRequirements } from "../inventory/batchExpiry.js";
+import { claimReceivingLots } from "./receive/receive.lots.js";
 import { recordAuditInTx } from "../../services/audit.js";
 import { recordPurchaseOverstock } from "../inventoryHealth/inventoryHealth.monitor.js";
 import { db } from "../../db/schema/index.js";
@@ -462,7 +464,7 @@ export async function getPurchasesItems(
       variantSku: productVariants.sku,
       trackingType: products.trackingType,
       batchManufactureDateRequired: products.batchManufactureDateRequired,
-      batchExpiryDateRequired: products.batchExpiryDateRequired,
+      ...receivingExpiryRequirements(businessId, sql`${purchaseItems.variantId}`, sql`${products.batchExpiryDateRequired}`),
       availableStock: inventoryStock.quantity,
       receiptCostAdjustment,
     })
@@ -832,6 +834,7 @@ export async function createReceivePurchase(
     await serialAvailabilityValidation(tx, businessId, [
       ...normalizedByItemId.values(),
     ]);
+    const manufacturerLotIds = await claimReceivingLots(tx, businessId, existingItems, receiveItemMap);
 
     // Per-delivery audit rows (one per item with any delivered quantity).
     // Rejected goods exist ONLY here — they never reach batches, stock,
@@ -957,6 +960,7 @@ export async function createReceivePurchase(
         purchaseItem.variantId,
         purchaseItem.id,
         recordIdByItem.get(purchaseItem.id),
+        manufacturerLotIds,
       );
       receivedBatchIds.push(...insertedBatches.map((batch) => batch.id));
 

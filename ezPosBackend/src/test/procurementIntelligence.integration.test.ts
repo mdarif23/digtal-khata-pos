@@ -220,6 +220,15 @@ describe("Procurement intelligence and savings", { skip: !enabled }, () => {
     assert.equal(quotationBasis.status, 200, JSON.stringify(quotationBasis.data));
     assert.equal(quotationBasis.data.data.scenario.savings, "400.00");
     assert.equal(quotationBasis.data.data.variants[0].quantity, 100);
+    assert.equal(quotationBasis.data.data.variants[0].shelfDays, null);
+    await client.query(`UPDATE inventory_batches l SET expiry_date=(r.created_at AT TIME ZONE b.timezone)::date+17
+      FROM purchase_receiving_records r JOIN businesses b ON b.id=r.business_id
+      WHERE l.receiving_record_id=r.id AND r.purchase_id=$1 AND l.business_id=$2`, [source.id, owner.businessId]);
+    const dated = (await api(`${root}/negotiation/${supplierA}?percent=2`)).data.data.variants[0];
+    assert.equal(dated.dated, 100);
+    assert.equal(dated.shelfDays, 17);
+    assert.equal(dated.shortDated, 100);
+    assert.equal(dated.expiredOnArrival, 0);
   });
 
   it("uses the existing in-app notification channel for quote expiry", async () => {

@@ -388,7 +388,13 @@ export default function ReportsHub() {
     <div className="min-h-screen bg-slate-50/70 p-4 sm:p-6 lg:p-8">
       <div className="mx-auto max-w-7xl space-y-6">
         {/* Navigation Selector Bar */}
-        <div className="rounded-2xl border border-slate-200/90 bg-white p-3 shadow-xs print:hidden">
+        {currentTab === "batch-expiry" && <select className="h-10 w-full rounded-lg border bg-background px-3 text-sm sm:hidden print:hidden"
+          aria-label="Report" value={currentTab} onChange={(event) => setTab(event.target.value as ReportTabId)}>
+          {REPORT_GROUPS.map((group) => <optgroup key={group.name} label={group.name}>
+            {group.items.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          </optgroup>)}
+        </select>}
+        <div className={`rounded-2xl border border-slate-200/90 bg-white p-3 shadow-xs print:hidden ${currentTab === "batch-expiry" ? "max-sm:hidden" : ""}`}>
           <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 pb-3 mb-3">
             {REPORT_GROUPS.map((group) => {
               const isGroupActive = group.items.some(

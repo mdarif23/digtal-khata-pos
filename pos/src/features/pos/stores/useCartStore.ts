@@ -277,6 +277,7 @@ export const useCartStore = create<CartStore>((set, get) => ({
           ? {
               ...p,
               quantity: convertedQuantity,
+              markdownId: null,
               enteredQuantity: convertedQuantity,
               uomConversionId: unit.uomConversionId,
               unitName: unit.unitName,
@@ -307,6 +308,7 @@ export const useCartStore = create<CartStore>((set, get) => ({
           enteredQuantity: 1,
           discount: null,
           priceOverride: null,
+          markdownId: null,
           ...unitFieldsFor(unit, Number(p.variants[0]?.sellingPrice ?? 0)),
         };
       }),
@@ -413,13 +415,15 @@ export const useCartStore = create<CartStore>((set, get) => ({
       ),
     })),
   /** P3 Phase 2 (F.1): attach / clear a manual batch selection on a line. */
-  setLineBatch: (variantId, batch) =>
+  setLineBatch: (variantId, batch, uomConversionId = null) =>
     set((state) => ({
       cart: state.cart.map((item) =>
-        item.variants.some((v) => v.id === variantId)
+        item.variants.some((v) => v.id === variantId) && lineUnitId(item) === uomConversionId
           ? {
               ...item,
               batchId: batch?.id ?? null,
+              batchScan: batch?.batchScan ?? null,
+              markdownId: item.uomConversionId ? null : batch?.markdownId ?? null,
               batchNumber: batch?.batchNumber ?? null,
             }
           : item,

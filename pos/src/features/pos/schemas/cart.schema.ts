@@ -119,6 +119,8 @@ const cartItemPayloadSchema = z.object({
   // online AND offline (the offline sync replays the same stripped payload).
   // The BE schema already accepts it and policy-gates the choice.
   batchId: z.number().int().positive().nullish(),
+  batchScan: z.string().nullish(),
+  markdownId: z.number().int().positive().nullish(),
   // Packaging-unit selling: null = base unit line.
   uomConversionId: z.number().int().positive().nullable().optional(),
   // Phase 6: permission-gated price override (unit price in the selected

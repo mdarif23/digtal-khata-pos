@@ -87,8 +87,7 @@ const patchSchema = z
       .max(240)
       .nullable()
       .optional(),
-    // P3 Phase 2 (D7): expired-batch selling policy.
-    expiredBatchPolicy: z.enum(["block", "allow_with_approval"]).optional(),
+    expiredBatchPolicy: z.literal("block", "Expired inventory sales are always blocked.").optional(),
     // P3 Phase 2 (F.5): near-expiry notification window in days.
     expiryWarningDays: z.number().int().min(1).max(365).optional(),
   })

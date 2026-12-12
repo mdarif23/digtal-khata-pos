@@ -48,6 +48,7 @@ export interface SaleOverrideSnapshot {
 }
 
 export interface BaseSaleItem {
+  markdownId?: number;
   variantId: number;
   /** BASE-unit quantity (integer for stock-tracked flows). */
   quantity: number;

@@ -69,6 +69,10 @@ test("transfer surplus protects demand, holds, draft quantities, serials and the
     arrival: "2026-12-10", protectionEnd: "2026-12-12", serialReconciled: true };
   const sound = { quantity: 30, expiryDate: null, expiryKnown: true };
   assert.equal(transferableSurplus({ ...stock, lots: [sound] }), 16);
+  assert.equal(transferableSurplus({ ...stock, lots: [{ ...sound, usable: 4 }] }), 4);
+  assert.equal(transferableSurplus({ ...stock, lots: [{ ...sound, usable: 0, unrestricted: 0 }, sound] }), 16);
+  assert.equal(transferableSurplus({ ...stock, lots: [{ ...sound, expiryDate: "2026-12-20", saleUntil: "2026-12-11" }, sound] }), 0);
+  assert.equal(transferableSurplus({ ...stock, lots: [{ ...sound, expiryDate: "2026-12-09" }, sound] }), 0);
   assert.equal(transferableSurplus({ ...stock, lots: [sound], serialReconciled: false }), 0);
   assert.equal(transferableSurplus({ ...stock, lots: [{ ...sound, quantity: 1, expiryDate: "2026-12-11" }, sound] }), 0);
   const days = [{ unmet: 3, ending: 0 }, { unmet: 2, ending: 0 }, { unmet: 0, ending: 1 }];

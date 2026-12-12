@@ -441,6 +441,18 @@ describe("UOM cart lines", () => {
       expect(second?.batchId ?? null).toBeNull();
     });
 
+    it("keeps a markdown on the selected base line only and clears it when changing batches", () => {
+      useCartStore.setState({ cart: [line(11), { ...line(11), uomConversionId: 12 }] });
+      const store = useCartStore.getState();
+      store.setLineBatch(11, { id: 71, batchNumber: "B-71", markdownId: 4, batchScan: "scan-for-71" });
+      expect(useCartStore.getState().cart[0]?.batchScan).toBe("scan-for-71");
+      expect(useCartStore.getState().cart[0]?.markdownId).toBe(4);
+      expect(useCartStore.getState().cart[1]?.batchId).toBeUndefined();
+      store.setLineBatch(11, { id: 72, batchNumber: "B-72" });
+      expect(useCartStore.getState().cart[0]?.batchScan).toBeNull();
+      expect(useCartStore.getState().cart[0]?.markdownId).toBeNull();
+    });
+
     it("replaces an existing selection and clears to null", () => {
       useCartStore.setState({ cart: [line(11)] });
       const store = useCartStore.getState();

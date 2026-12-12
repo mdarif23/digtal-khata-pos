@@ -196,12 +196,18 @@ function NegotiationPanel({ scope, dates, supplierId, chooseSupplier }: {
     {data && <section className={panel}>
       <h2 className="font-semibold">Product-level purchasing evidence</h2>
       <p className="text-sm text-muted-foreground">Average receipt price is weighted by accepted base quantity. Returns are counted on their return dates.</p>
-      {data.variants.length === 0 ? <p className="text-sm">No accepted receipts in the selected currency and period.</p> :
+      <p className="text-sm text-muted-foreground">Shelf life uses dated accepted units linked to matching receipts. Short-dated means 0–30 days left at receipt.
+        Rejections include all reasons. These figures do not change supplier scores.</p>
+      {data.variants.length === 0 ? <p className="text-sm">No receipts in the selected currency and period.</p> :
         <div className="overflow-x-auto"><table className={table}>
-          <thead><tr><th>Variant</th><th>Received base units</th><th>Returned base units</th><th>Average receipt price</th></tr></thead>
+          <thead><tr><th>Variant</th><th>Accepted units</th><th>Returned units</th><th>Average receipt price</th>
+            <th>Rejected units</th><th>Dated units</th><th>Average days left</th><th>Short-dated share</th><th>Expired share</th></tr></thead>
           <tbody>{data.variants.map((row) => <tr key={row.variantId}>
             <td><Link className="text-primary underline" to={`/procurement/prices/${row.variantId}`}>{row.name} ({row.sku})</Link></td>
-            <td>{row.quantity}</td><td>{row.returns}</td><td>{procurementMoney(row.unitPrice, data.period.currency)}</td>
+            <td>{row.quantity}</td><td>{row.returns}</td><td>{row.unitPrice === null ? "—" : procurementMoney(row.unitPrice, data.period.currency)}</td>
+            <td>{row.rejected}</td><td>{row.dated}</td><td>{row.shelfDays ?? "—"}</td>
+            <td>{procurementRate(row.dated ? 100 * row.shortDated / row.dated : null)}</td>
+            <td>{procurementRate(row.dated ? 100 * row.expiredOnArrival / row.dated : null)}</td>
           </tr>)}</tbody>
         </table></div>}
     </section>}

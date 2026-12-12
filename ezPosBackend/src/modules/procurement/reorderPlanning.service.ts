@@ -1,7 +1,8 @@
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import type { ReorderSuggestion } from "../reorder/reorder.service.js";
-import { inboundStockCte, stockAvailabilityCtes } from "../inventory/inventoryPlanningFacts.js";
+import { inboundStockCte, planningLotsCte, stockAvailabilityCtes } from "../inventory/inventoryPlanningFacts.js";
+import { businessExpiryDateSql } from "../inventory/batchExpiry.js";
 
 /**
  * Smart Reorder Planning (Smart Procurement Phase 4).
@@ -88,15 +89,16 @@ function reorderBaseCte(businessId: number, locationId: number): SQL {
   return sql`
     WITH scoped_locations AS (
       SELECT id FROM locations WHERE business_id = ${businessId} AND id = ${locationId}
-    ), ${stockAvailabilityCtes(businessId, sql`statement_timestamp()`, sql`(
-      SELECT (statement_timestamp() AT TIME ZONE timezone)::date FROM businesses WHERE id = ${businessId}
-    )`)}, ${inboundStockCte(businessId)}, branch_supply AS (
+    ), ${stockAvailabilityCtes(businessId, sql`statement_timestamp()`, businessExpiryDateSql(businessId))},
+    ${planningLotsCte(businessId, businessExpiryDateSql(businessId))},
+    ${inboundStockCte(businessId, undefined, businessExpiryDateSql(businessId))}, branch_supply AS (
       SELECT variant_id,
         COALESCE(SUM(quantity) FILTER (WHERE kind = 'purchase'), 0) AS on_order,
-        COALESCE(SUM(quantity) FILTER (WHERE kind = 'transfer'), 0) AS in_transit
+        COALESCE(SUM(quantity) FILTER (WHERE kind = 'transfer'), 0) AS in_transit,
+        SUM(GREATEST(0, quantity - restricted)) AS usable_inbound
       FROM inbound GROUP BY variant_id
-    ), expired_lots AS (
-      SELECT variant_id, SUM(quantity_remaining) AS quantity FROM live_lots WHERE NOT sellable GROUP BY variant_id
+    ), restricted_lots AS (
+      SELECT variant_id, SUM(quantity_remaining - usable) AS quantity FROM planning_lots GROUP BY variant_id
     ), metrics AS (
       SELECT
         pv.id AS variant_id,
@@ -141,7 +143,7 @@ function reorderBaseCte(businessId: number, locationId: number): SQL {
       LEFT JOIN stock st ON st.variant_id = pv.id
       LEFT JOIN online_holds oh ON oh.stock_id = st.id
       LEFT JOIN card_holds ch ON ch.stock_id = st.id
-      LEFT JOIN expired_lots x ON x.variant_id = pv.id
+      LEFT JOIN restricted_lots x ON x.variant_id = pv.id
       LEFT JOIN branch_supply supply ON supply.variant_id = pv.id
       CROSS JOIN LATERAL (
         SELECT GREATEST(COALESCE(st.quantity, 0) - COALESCE(x.quantity, 0), 0) AS sellable,
@@ -149,7 +151,7 @@ function reorderBaseCte(businessId: number, locationId: number): SQL {
       ) free
       CROSS JOIN LATERAL (
         SELECT GREATEST(free.sellable - free.reserved, 0)
-          + COALESCE(supply.on_order, 0) + COALESCE(supply.in_transit, 0) AS available
+          + COALESCE(supply.usable_inbound, 0) AS available
       ) net
       LEFT JOIN (
         SELECT DISTINCT ON (pi.variant_id)

@@ -123,7 +123,9 @@ function InboundTable({ plan, unit }: { plan: Replenishment; unit: string | null
       <TableHeader><TableRow><TableHead className="pl-4">Source</TableHead><TableHead>Open quantity</TableHead><TableHead>Expected date</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
       <TableBody>{plan.inbound.map((line) => <TableRow key={`${line.kind}:${line.lineId}`}>
         <TableCell className="pl-4">{line.kind === "purchase" ? "Purchase order" : "Transfer"} #{line.sourceId}</TableCell>
-        <TableCell>{healthQuantity(line.quantity, unit)}</TableCell><TableCell>{line.expectedDate ? dateLabel(line.expectedDate) : "—"}</TableCell>
+        <TableCell>{healthQuantity(line.quantity, unit)}
+          {!!line.restricted && <p className="text-xs text-warning">{healthQuantity(line.restricted, unit)} excluded from supply</p>}
+        </TableCell><TableCell>{line.expectedDate ? dateLabel(line.expectedDate) : "—"}</TableCell>
         <TableCell><StatusBadge tone={line.timing === "scheduled" ? "info" : line.timing === "overdue" ? "warning" : "neutral"}>{inboundTiming[line.timing]}</StatusBadge></TableCell>
       </TableRow>)}</TableBody>
     </Table> : <p className="px-4 pb-4 text-sm text-muted-foreground">No open purchases or inbound transfers for this variant at this location.</p>}
@@ -188,6 +190,9 @@ export default function VariantForecastDetail({ variantId, branch, branchName, p
           {healthQuantity(plan?.availability.onHand ?? health?.onHand ?? null, unit)} on hand · {healthQuantity(plan?.availability.reserved ?? (health ? health.onlineReserved + health.cardReserved : null), unit)} reserved
           {health?.valuation && metadata.data && ` · ${healthMoney(health.valuation.knownInventoryCost, metadata.data.currency)} known inventory value`}
         </p>}
+        {plan && (plan.availability.expired > 0 || !!plan.availability.restricted) &&
+          <p className="text-sm text-warning">Excluded from planning · {healthQuantity(plan.availability.expired, unit)} expired
+            {" · "}{healthQuantity(plan.availability.restricted ?? 0, unit)} blocked by quality or shelf-life rules</p>}
         {!canPlan && <p className="text-sm text-muted-foreground">Stockout projections and order quantities require purchase viewing access.</p>}
         {canPlan && replenishment.isPending && <p role="status" className="text-sm text-muted-foreground">Loading the inventory projection…</p>}
         {canPlan && replenishment.isError && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">

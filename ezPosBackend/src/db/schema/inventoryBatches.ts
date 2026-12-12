@@ -8,6 +8,7 @@ import {
   serial,
   integer,
   unique,
+  uuid,
   varchar,
   numeric,
   date,
@@ -18,6 +19,7 @@ import { productVariants } from "./productVariants.js";
 import { locations } from "./locations.js";
 import { businesses } from "./businesses.js";
 import { purchaseReceivingRecords } from "./purchaseReceivingRecords.js";
+import { inventoryManufacturerLots } from "./inventoryManufacturerLots.js";
 
 export const inventoryBatches = pgTable(
   "inventory_batches",
@@ -30,7 +32,9 @@ export const inventoryBatches = pgTable(
     locationId: integer("location_id"),
     purchaseItemId: integer("purchase_item_id"),
     receivingRecordId: integer("receiving_record_id"),
+    scanCode: uuid("scan_code").defaultRandom().notNull(),
     batchNumber: varchar("batch_number", { length: 100 }).notNull(),
+    manufacturerLotId: integer("manufacturer_lot_id"),
 
     // Original purchase cost — NEVER modified by the landed-cost module.
     // Widened to 6dp by migration 0062 so a per-base cost derived from a
@@ -82,6 +86,13 @@ export const inventoryBatches = pgTable(
   (table) => [
     check("inventory_batches_receipt_item_check", sql`${table.receivingRecordId} IS NULL OR ${table.purchaseItemId} IS NOT NULL`),
     index("inventory_batches_receiving_record_idx").on(table.receivingRecordId).where(sql`${table.receivingRecordId} IS NOT NULL`),
+    index("inventory_batches_manufacturer_lot_idx").on(table.manufacturerLotId).where(sql`${table.manufacturerLotId} IS NOT NULL`),
+    check("inventory_batches_manufacturer_lot_variant_check", sql`${table.manufacturerLotId} IS NULL OR ${table.variantId} IS NOT NULL`),
+    foreignKey({
+      name: "inventory_batches_manufacturer_lot_fk",
+      columns: [table.manufacturerLotId, table.businessId, table.variantId],
+      foreignColumns: [inventoryManufacturerLots.id, inventoryManufacturerLots.businessId, inventoryManufacturerLots.variantId],
+    }),
     foreignKey({
       name: "inventory_batches_receipt_item_fk",
       columns: [table.receivingRecordId, table.businessId, table.purchaseItemId],

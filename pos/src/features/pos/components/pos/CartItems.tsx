@@ -36,6 +36,7 @@ import {
 import { Label } from "@/components/ui/label.js";
 import { getCartTotals, getLinePricing, money } from "../../cartPricing.js";
 import { quoteSaleApi, type QuoteTotals } from "../../quote.api.js";
+import { getErrorMessage } from "@/utils/getErrorMessage";
 import { SerialPickerDialog } from "./SerialPickerDialog.js";
 import { BatchPickerDialog, type BatchOption } from "./BatchPickerDialog.js";
 import { SaveQuotationDialog } from "./SaveQuotationDialog.js";
@@ -93,6 +94,7 @@ export interface CartTotalsView {
   marginProtection?: QuoteTotals["marginProtection"];
   prices?: QuoteTotals["prices"];
   quoteCurrent?: boolean;
+  offerError?: string;
   retryQuote?: () => void;
 }
 
@@ -142,6 +144,7 @@ export function useCartTotals(
       uomConversionId: item.uomConversionId ?? null,
       priceOverride: item.priceOverride ?? null,
       batchId: item.batchId ?? null,
+      ...(item.markdownId ? { markdownId: item.markdownId } : {}),
       serialNumbers: item.trackingType === "serial" ? item.serialNumbers : undefined,
     })),
     cartDiscount: discount,
@@ -158,6 +161,7 @@ export function useCartTotals(
     sessionVersion: number;
     totals: QuoteTotals | null;
     networkError?: boolean;
+    message?: string;
   } | null>(null);
 
   useEffect(() => {
@@ -172,6 +176,7 @@ export function useCartTotals(
           if (!ignore) setQuote({
             request, attempt: quoteAttempt, sessionVersion, totals: null,
             networkError: isAxiosError(error) && !error.response,
+            message: getErrorMessage(error),
           });
         });
     }, 250);
@@ -197,6 +202,7 @@ export function useCartTotals(
     return {
       ...localTotals,
       quoteCurrent: false,
+      ...(cart.some((item) => item.markdownId) && isCurrentQuote && quote.message ? { offerError: quote.message } : {}),
       retryQuote: retryDeliveryQuote,
       charges: charges ?? [],
       chargesTotal: localTotals.chargesTotal,
@@ -854,8 +860,9 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
                   setDialogOpen={setIsBatchOpen}
                   variantId={variantId}
                   selectedBatchId={item.batchId ?? null}
+                  allowOffer={item.uomConversionId == null}
                   onConfirm={(batch) => {
-                    setLineBatch(variantId, batch);
+                    setLineBatch(variantId, batch, item.uomConversionId ?? null);
                     if (batch) {
                       toast.add({
                         description: t("pos:batchSelected", {
@@ -881,7 +888,7 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
                       setIsBatchOpen(true);
                     }}
                   >
-                    {t("pos:batchLabel", {
+                    {item.markdownId ? "Offer · " : ""}{t("pos:batchLabel", {
                       defaultValue: "Batch: {{batch}}",
                       batch: item.batchNumber ?? "FEFO",
                     })}
@@ -1003,13 +1010,14 @@ export function CartCalculation({
   const [quoteOpen, setQuoteOpen] = useState(false);
   const { hasPermission } = usePermissions();
   const { t } = useTranslation();
-  const quoteShown = hasPermission("quotations.create");
+  const quoteShown = hasPermission("quotations.create") && !cart.some((item) => item.markdownId);
   // Phase 3 hotkey: F4 opens the discount dialog.
   useHotkeyAction("discount", () => setDiscountSignal((n) => n + 1));
 
   return (
     <div className="space-y-1.5">
       <CartTextModal totals={totals} />
+      {totals.offerError && <p role="alert" className="text-sm text-destructive">{totals.offerError} Select the batch again to change its price.</p>}
       {/* One action line always: 4 buttons share the row (3 when quotation
           permission is absent) instead of wrapping to a second row. */}
       <div className="grid grid-cols-12 gap-1 py-1">

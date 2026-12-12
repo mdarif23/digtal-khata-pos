@@ -9,6 +9,8 @@ import { ConflictError, ForbiddenError, NotFoundError } from "../../utils/handle
 import { totalReservedStockQuantity } from "../sales/posCardStockHolds.js";
 import { createReservationsInTx, releaseReservationsForSaleInTx } from "./reservations.service.js";
 import { recordOrderEventInTx } from "./orderTimeline.service.js";
+import { unrestrictedBatchQuantity } from "../inventory/batchAvailability.js";
+import { batchSaleEligible, expiryPolicyField } from "../inventory/batchExpiry.js";
 
 const shippingLocations = ["store", "warehouse", "central_warehouse", "regional_warehouse", "fulfillment_center"];
 type Scope = { businessId: number; userId: number; accessibleLocationIds: number[] };
@@ -44,10 +46,12 @@ async function candidateLocations(tx: Tx, scope: Scope, lines: { variantId: numb
     eq(locations.status, "active"), inArray(locations.locationType, shippingLocations), inArray(locations.id, scope.accessibleLocationIds)));
   const rows = await tx.select({ variantId: inventoryStock.variantId, locationId: inventoryStock.locationId,
     available: sql<number>`greatest(0, least(coalesce(${inventoryStock.quantity},0), coalesce((
-      SELECT SUM(b.quantity_remaining) FROM inventory_batches b JOIN businesses biz ON biz.id = b.business_id
+      SELECT SUM(${unrestrictedBatchQuantity(scope.businessId, sql`b.id`, sql`b.manufacturer_lot_id`, sql`b.quantity_remaining`)})
+      FROM inventory_batches b
       WHERE b.business_id = ${scope.businessId} AND b.location_id = ${inventoryStock.locationId}
         AND b.variant_id = ${inventoryStock.variantId} AND b.quantity_remaining > 0
-        AND (b.expiry_date IS NULL OR b.expiry_date >= (now() AT TIME ZONE biz.timezone)::date)
+        AND ${batchSaleEligible(scope.businessId, sql`b.variant_id`, sql`b.expiry_date`)}
+        AND NOT COALESCE(${expiryPolicyField(scope.businessId, sql`b.variant_id`, "require_exact_batch")}, false)
     ), 0)) - ${totalReservedStockQuantity})`,
   }).from(inventoryStock).where(and(eq(inventoryStock.businessId, scope.businessId),
     inArray(inventoryStock.locationId, choices.map((choice) => choice.id)), inArray(inventoryStock.variantId, lines.map((line) => line.variantId))));

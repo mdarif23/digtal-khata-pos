@@ -14,6 +14,10 @@ export interface DateRange {
 }
 
 export interface ReportFilters {
+  batchView?: string;
+  expiryFrom?: string;
+  expiryTo?: string;
+  calendarDay?: string;
   period: ReportPeriod;
   dateRange?: DateRange;
   /** Undefined = all accessible locations; a value filters server-side
@@ -254,19 +258,48 @@ export interface StockMovementRow {
 }
 
 export interface BatchRow {
+  scanCode: string | null;
+  location: string | null;
+  supplier: string | null;
+  receivedAt: string | null;
+  saleUntil: string | null;
+  days: number | null;
+  eligible: number;
+  blocked: boolean;
+  offer: string | null;
+  disposed: number;
+  landedCost: number | null;
+  value: number | null;
   id: number;
   batchNumber: string;
+  manufacturerLotId?: number | null;
+  manufacturer?: string | null;
+  manufacturerLotNumber?: string | null;
+  recalled?: boolean;
+  quarantinedQuantity?: number;
   productName: string;
   variantId?: number | undefined;
   variantOptions?: string | null | undefined;
   variantName?: string | null | undefined;
   sku: string;
-  purchasePrice: number;
+  purchasePrice: number | null;
   quantityReceived: number;
   quantityRemaining: number;
   manufacturedDate: string | null;
   expiryDate: string | null;
   expiryStatus: "no_expiry" | "expired" | "expiring_soon" | "valid";
+}
+
+export interface BatchExpiryReportData extends PaginatedResponse<BatchRow> {
+  today: string;
+  currency: string;
+  calendar: { day: string; batches: number; quantity: number; value: number | null; urgent: number }[];
+  suppliers: { id: number; name: string }[];
+  categories: { id: number; name: string }[];
+  summary: { active: number; expired: number; expiringSoon: number; withoutExpiry: number; critical: number;
+    healthy: number; held: number; recalled: number; urgent: number; unpriced: number;
+    value: number | null; expiredValue: number | null; criticalValue: number | null; soonValue: number | null;
+    laterValue: number | null; undatedValue: number | null; heldValue: number | null; disposalCost: number | null };
 }
 
 export interface PurchaseItemRow {

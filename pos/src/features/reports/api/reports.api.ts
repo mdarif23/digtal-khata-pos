@@ -15,7 +15,7 @@ import type {
   CustomerReceivablesReportData,
   StockReportData,
   StockMovementRow,
-  BatchRow,
+  BatchExpiryReportData,
   PurchaseReportData,
   SupplierPayablesReportData,
   HourlySalesReportData,
@@ -253,8 +253,9 @@ export const reportsApi = {
     }),
 
   getBatchExpiry: (filters: Partial<ReportFilters> = {}) =>
-    api.get<{ success: boolean; data: PaginatedResponse<BatchRow> }>("/reports/inventory/batches", {
-      params: buildParams(filters),
+    api.get<{ success: boolean; data: BatchExpiryReportData }>("/reports/inventory/batches", {
+      params: { ...buildParams(filters), batchView: filters.batchView, calendarDay: filters.calendarDay,
+        expiryFrom: filters.expiryFrom || undefined, expiryTo: filters.expiryTo || undefined },
     }),
 
   getInventoryShrinkage: (filters: Partial<ReportFilters> = {}) =>

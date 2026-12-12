@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
+import { unrestrictedBatchQuantity } from "../inventory/batchAvailability.js";
 import type { DbLike } from "../../services/audit.js";
-import { inboundStockCte, stockAvailabilityCtes } from "../inventory/inventoryPlanningFacts.js";
+import { inboundStockCte, planningLotsCte, stockAvailabilityCtes } from "../inventory/inventoryPlanningFacts.js";
 import type { InboundSupply, StockLot } from "./replenishment.calculations.js";
 
 export async function readProjectionInventory(
@@ -19,17 +20,20 @@ export async function readProjectionInventoryBatch(
   }>(sql`
     WITH scoped_locations AS (
       SELECT id FROM locations WHERE business_id = ${businessId} AND id = ${locationId}
-    ), ${stockAvailabilityCtes(businessId, asOf, today, variants)}, ${inboundStockCte(businessId, variants)}
+    ), ${stockAvailabilityCtes(businessId, asOf, today, variants)}, ${planningLotsCte(businessId, today)}, ${inboundStockCte(businessId, variants, sql`${today}`)}
     , layers AS (
       SELECT l.variant_id, jsonb_agg(jsonb_build_object('quantity', l.quantity_remaining, 'expiryDate', l.expiry_date::text,
+        'usable', l.usable, 'saleUntil', l.sale_until::text,
+        'batchId', b.id, 'batchNumber', b.batch_number,
+        'unrestricted', ${unrestrictedBatchQuantity(businessId, sql`b.id`, sql`b.manufacturer_lot_id`, sql`b.quantity_remaining`)},
         'expiryKnown', COALESCE(b.transfer_expiry_known, b.batch_number NOT LIKE 'TRF-%' OR l.expiry_date IS NOT NULL))
         ORDER BY l.expiry_date NULLS LAST, l.id) AS lots
-      FROM live_lots l JOIN inventory_batches b ON b.id = l.id AND b.business_id = ${businessId}
+      FROM planning_lots l JOIN inventory_batches b ON b.id = l.id AND b.business_id = ${businessId}
       GROUP BY l.variant_id
     ), supply AS (
       SELECT variant_id, jsonb_agg(jsonb_build_object('kind', kind, 'sourceId', source_id, 'lineId', line_id,
         'quantity', quantity, 'expectedDate', expected_date::text, 'confirmed', confirmed,
-        'supplierResponse', supplier_response_status)
+        'restricted', restricted, 'supplierResponse', supplier_response_status)
         ORDER BY expected_date NULLS LAST, kind, source_id, line_id) AS inbound
       FROM inbound GROUP BY variant_id
     )

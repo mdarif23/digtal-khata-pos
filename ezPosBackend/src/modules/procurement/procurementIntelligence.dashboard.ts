@@ -190,18 +190,32 @@ export function supplierNegotiationReport(scope: IntelligenceScope & { supplierI
           ORDER BY captured_on DESC,id DESC LIMIT 24
         ) points ORDER BY day
       `),
-      tx.execute<{ variantId: number; name: string; sku: string; quantity: number; returns: number; unitPrice: string }>(sql`
+      tx.execute<{ variantId: number; name: string; sku: string; quantity: number; returns: number; unitPrice: string | null;
+        rejected: number; dated: number; shelfDays: number | null; shortDated: number; expiredOnArrival: number }>(sql`
         WITH receipts AS (
-          SELECT r.variant_id,r.accepted_quantity,r.unit_cost,r.purchase_item_id,r.purchase_id
+          SELECT r.id,r.variant_id,r.accepted_quantity,r.rejected_quantity,r.unit_cost,r.purchase_item_id,
+            (r.created_at AT TIME ZONE b.timezone)::date AS received_on
           FROM purchase_receiving_records r JOIN purchases p ON p.id=r.purchase_id AND p.business_id=r.business_id
           JOIN businesses b ON b.id=r.business_id
           WHERE r.business_id=${businessId} AND r.location_id=${locationId} AND p.supplier_id=${supplierId}
-            AND r.currency=${period.currency} AND r.accepted_quantity>0 AND r.accepted_quantity<'Infinity'::numeric
+            AND r.currency=${period.currency} AND r.accepted_quantity<'Infinity'::numeric AND r.rejected_quantity<'Infinity'::numeric
             AND r.created_at >= (${period.from}::date::timestamp AT TIME ZONE b.timezone)
             AND r.created_at < LEAST(statement_timestamp(),(${period.to}::date+1)::timestamp AT TIME ZONE b.timezone)
         ), inbound AS (
-          SELECT variant_id,SUM(accepted_quantity) AS quantity,ROUND(SUM(accepted_quantity*unit_cost)/SUM(accepted_quantity),6) AS price
+          SELECT variant_id,SUM(accepted_quantity) AS quantity,SUM(rejected_quantity) AS rejected,
+            ROUND(SUM(accepted_quantity*unit_cost)/NULLIF(SUM(accepted_quantity),0),6) AS price
           FROM receipts GROUP BY variant_id
+        ), receipt_layers AS (
+          SELECT r.variant_id,r.accepted_quantity,l.quantity_received AS units,l.expiry_date-r.received_on AS days,
+            SUM(l.quantity_received) OVER (PARTITION BY r.id) AS linked
+          FROM receipts r JOIN inventory_batches l ON l.receiving_record_id=r.id AND l.business_id=${businessId}
+            AND l.location_id=${locationId} AND l.variant_id=r.variant_id AND l.purchase_item_id=r.purchase_item_id
+        ), shelf AS (
+          SELECT variant_id,SUM(units) AS dated,SUM(days*units)/SUM(units) AS average_days,
+            SUM(units) FILTER (WHERE days BETWEEN 0 AND 30) AS short_dated,
+            SUM(units) FILTER (WHERE days<0) AS expired
+          FROM receipt_layers WHERE days IS NOT NULL AND units>0 AND abs(linked-accepted_quantity)<=1e-8
+          GROUP BY variant_id
         ), returns AS (
           SELECT i.variant_id, SUM(ri.quantity) AS quantity FROM purchase_return_items ri
           JOIN purchase_returns r ON r.id=ri.purchase_return_id AND r.business_id=ri.business_id
@@ -212,9 +226,12 @@ export function supplierNegotiationReport(scope: IntelligenceScope & { supplierI
             AND (r.return_date AT TIME ZONE 'UTC' AT TIME ZONE b.timezone)::date BETWEEN ${period.from}::date AND ${period.to}::date
           GROUP BY i.variant_id
         )
-        SELECT d.variant_id AS "variantId",p.name,v.sku,d.quantity::float8,COALESCE(r.quantity,0)::float8 AS returns,d.price::text AS "unitPrice"
+        SELECT d.variant_id AS "variantId",p.name,v.sku,d.quantity::float8,COALESCE(r.quantity,0)::float8 AS returns,d.price::text AS "unitPrice",
+          d.rejected::float8,COALESCE(s.dated,0) AS dated,ROUND(s.average_days::numeric,1)::float8 AS "shelfDays",
+          COALESCE(s.short_dated,0) AS "shortDated",COALESCE(s.expired,0) AS "expiredOnArrival"
         FROM inbound d JOIN product_variants v ON v.id=d.variant_id AND v.business_id=${businessId}
         JOIN products p ON p.id=v.product_id AND p.business_id=v.business_id
+        LEFT JOIN shelf s ON s.variant_id=d.variant_id
         LEFT JOIN returns r ON r.variant_id=d.variant_id ORDER BY d.quantity DESC,v.id LIMIT 50
       `),
     ]);

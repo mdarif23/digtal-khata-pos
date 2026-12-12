@@ -267,11 +267,23 @@ describe("purchase return integration", { skip: !runIntegration }, () => {
     ]);
 
     // Return 2 (FIFO → both from the first batch @ 100): credit 200.
+    const layer = (await pg!.query("SELECT id FROM inventory_batches WHERE purchase_item_id=$1 ORDER BY id LIMIT 1",[itemId])).rows[0];
+    const reviewPath = `/api/inventory/batches/${layer.id}/reviews`;
+    const claim = { kind:"claim",dueOn:"2025-01-01",quantity:2,reason:"Supplier agreement" };
+    assert.equal((await postJson(baseUrl,owner,reviewPath,claim)).status,200);
+    assert.equal((await postJson(baseUrl,owner,reviewPath,claim)).status,409);
     const first = await returnItems(owner, purchaseId, [
       { purchaseItemId: itemId, quantity: 2 },
     ]);
     assert.equal(first.status, 201, `return 1 failed: ${JSON.stringify(first.body)}`);
     assert.equal(Number(first.body?.data?.totalAmount), 200);
+    const evidence = await getJson(baseUrl,owner,reviewPath);
+    assert.equal(evidence.body.data.claim.credited,2);
+    const metrics = await getJson(baseUrl,owner,"/api/inventory/batch-recovery");
+    assert.equal(metrics.status,200,JSON.stringify(metrics.body));
+    assert.equal(metrics.body.data.claims.length,0);
+    assert.equal(metrics.body.data.months[0].credit,200);
+    assert.equal(metrics.body.data.months[0].mismatch,false);
     // Landed-cost feedback is always present (no document → not adjusted),
     // with the authoritative state explanation (Phase 7).
     assert.deepEqual(first.body?.data?.landedCost, {

@@ -396,11 +396,20 @@ function Pos() {
   ) {
     if (cardCheckoutId || cardInProgress || new URLSearchParams(window.location.search).has("cardCheckout")) return;
     const offline = !navigator.onLine || !useOfflineStore.getState().online || totals.cachedDeliveryFee;
-    if (offline && useCartStore.getState().cart.some((item) => item.priceOverride?.clearance)) {
+    const batchOffer = useCartStore.getState().cart.some((item) => item.markdownId);
+    if ((offline || verifiedCheckout) && useCartStore.getState().cart.some(item => item.batchScan)) {
+      toast.add({ type: "error", title: "Scanned batches require live direct checkout." });
+      return;
+    }
+    if (batchOffer && verifiedCheckout) {
+      toast.add({ type: "error", title: "Use a direct payment for a batch offer or select the regular price." });
+      return;
+    }
+    if (offline && (batchOffer || useCartStore.getState().cart.some((item) => item.priceOverride?.clearance))) {
       toast.add({ type: "error", title: "Clearance pricing requires online checkout." });
       return;
     }
-    const offlineEligible = data.payments.every(
+    const offlineEligible = !batchOffer && data.payments.every(
       (payment) => payment.method === "cash" || payment.method === "due",
     );
     if (!offline && totals.quoteCurrent === false) {
@@ -463,6 +472,8 @@ function Pos() {
         // P3 Phase 2 (F.2): manual batch selection (null = FEFO default) —
         // the server re-validates ownership, availability and expiry policy.
         batchId: item.trackingType === "batch" ? item.batchId : undefined,
+        ...(item.batchScan ? { batchScan: item.batchScan } : {}),
+        ...(item.markdownId ? { markdownId: item.markdownId } : {}),
         uomConversionId: item.uomConversionId ?? null,
         priceOverride: item.priceOverride ?? null,
       })),
@@ -542,6 +553,10 @@ function Pos() {
     // connectivity — the payload (with its claimed idempotency key) goes to
     // the durable outbox and replays safely when the connection returns.
     const recordOffline = async () => {
+      if (cart.some(item => item.trackingType === "batch" || item.trackingType === "serial")) {
+        toast.add({ type: "error", title: "Reconnect to verify holds and recalls before selling tracked stock.", priority: "high" });
+        return;
+      }
       const total = payload.payments.reduce(
         (sum, payment) => sum + Number(payment.amount ?? 0),
         0,

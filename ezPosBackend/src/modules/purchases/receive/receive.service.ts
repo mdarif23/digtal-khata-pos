@@ -73,7 +73,8 @@ export async function insertInventoryBatches(
   receiveItem: Items,
   variantId: number,
   purchaseItemId: number,
-  receivingRecordId?: number,
+  receivingRecordId: number | undefined,
+  manufacturerLotIds: ReadonlyMap<Items["batches"][number], number>,
 ) {
   let rows;
 
@@ -85,6 +86,7 @@ export async function insertInventoryBatches(
       purchaseItemId,
       receivingRecordId,
       batchNumber: batch.batchNumber,
+      manufacturerLotId: manufacturerLotIds.get(batch),
       purchasePrice: receiveItem.unitCost,
       quantityReceived: batch.quantity,
       quantityRemaining: batch.quantity,

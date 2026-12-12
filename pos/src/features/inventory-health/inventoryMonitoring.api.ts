@@ -4,6 +4,7 @@ import type { LocationScope, MovementStatus } from "./inventoryHealth.api";
 export const alertLabels = {
   dead_stock: "New dead stock", dead_capital: "Rising dead stock capital", high_value_slow: "High-value slow stock",
   overstock: "Overstock", upcoming_expiry: "Upcoming expiry", expired: "Expired inventory",
+  quarantine: "Quarantined batch", recall: "Recalled lot", markdown: "Clearance review", claim_due: "Supplier return deadline",
   declining_score: "Declining health score", transfer: "Stock transfer opportunities", purchase_overstock: "Purchases of excess stock",
 } as const;
 export type AlertKind = keyof typeof alertLabels;

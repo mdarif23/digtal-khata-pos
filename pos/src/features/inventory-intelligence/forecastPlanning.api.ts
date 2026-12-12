@@ -36,6 +36,7 @@ export interface StockBalance {
   estimatedPurchaseDifference: number | null;
   purchaseAlternatives: { supplierId: number; supplierName: string; estimatedArrival: string; quantity: number; estimatedTotal: number | null }[];
   recommendations: { id: number; name: string; available: number | null; availableAfterDispatch: number | null;
+    layers?: { batchId: number; batchNumber: string; quantity: number; expiryDate: string | null; until: string | null }[];
     surplus: number; reason: string | null; quantity: number; costPerUnit: number | null }[];
 }
 

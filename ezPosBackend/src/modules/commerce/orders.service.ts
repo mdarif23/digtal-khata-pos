@@ -356,7 +356,7 @@ export async function createOnlineOrder(
     if (pricedLines.some((line) => line.source)) {
       const costs = await previewAllocatedCosts(tx, input.businessId, locationId, pricedLines.map((line) => ({
         ...line, discount: null, trackingType: variantById.get(line.variantId)!.trackingType,
-      })), bomByVariant, false);
+      })), bomByVariant);
       const { minMarginPercent } = await getPricingSettingsView(input.businessId, tx);
       for (const [index, line] of pricedLines.entries()) {
         if (!line.source) continue;

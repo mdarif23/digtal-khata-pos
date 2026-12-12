@@ -59,12 +59,23 @@ test("reserves once, consumes FEFO, and removes expiry once after the business-l
       { quantity: 50, expiryDate: "2026-12-09", expiryKnown: true },
     ],
   });
-  assert.deepEqual(result.availability, { onHand: 80, expired: 10, reserved: 15, sellable: 70, available: 55, reconciled: true });
+  assert.deepEqual(result.availability, { onHand: 80, expired: 10, restricted: 0, reserved: 15, sellable: 70, available: 55, reconciled: true });
   assert.equal(result.projectedInventory[0]!.ending, 45);
   assert.equal(result.projectedInventory[1]!.expired, 25);
   assert.equal(result.projectedInventory[1]!.ending, 10);
   assert.equal(result.projectedInventory[2]!.expired, 0);
   assert.equal(result.recommendation.position, 30);
+});
+
+test("physical stock reconciles while quality restrictions and the sale cutoff reduce planning supply once", () => {
+  const result = plan({ onlineReserved: 2, lots: [
+    { quantity: 10, usable: 0, expiryDate: "2026-12-08", expiryKnown: true },
+    { quantity: 30, usable: 25, expiryDate: "2026-12-13", saleUntil: "2026-12-09", expiryKnown: true },
+  ] });
+  assert.deepEqual(result.availability, { onHand: 40, expired: 10, restricted: 5, reserved: 2, sellable: 25, available: 23, reconciled: true });
+  assert.equal(result.projectedInventory[1]!.pastCutoff, 13);
+  assert.equal(result.projectedInventory[4]!.expired, 0);
+  assert.equal(result.recommendation.position, 10);
 });
 
 test("rounds 50 pieces to 5 cartons and surfaces quantity limit conflicts", () => {

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useSessionStore } from "@/auth/sessionStore";
 import { SupplierIntelligencePage } from "./SupplierIntelligencePage";
 
-const api = vi.hoisted(() => ({ savings: vi.fn(), baselineOptions: vi.fn(), approveBaseline: vi.fn(), opportunities: vi.fn() }));
+const api = vi.hoisted(() => ({ savings: vi.fn(), baselineOptions: vi.fn(), approveBaseline: vi.fn(), opportunities: vi.fn(), negotiation: vi.fn() }));
 vi.mock("../api/procurementIntelligence.api", () => ({ intelligenceApi: api }));
 
 const period = { from: "2026-10-01", to: "2026-12-10", today: "2026-12-10", currency: "BDT" };
@@ -30,6 +30,20 @@ function show(url: string) {
     <MemoryRouter initialEntries={[url]}><SupplierIntelligencePage /></MemoryRouter>
   </QueryClientProvider>);
 }
+
+it("shows dated receipt coverage and flags the limits of supplier comparisons", async () => {
+  api.negotiation.mockResolvedValue({ period, supplierId: 8, supplierName: "Notebook Supply", scores: [],
+    spend: { netPurchases: "200", orders: 1 }, scenario: { reductionPercent: 2, savings: "4" },
+    delivery: { eligibleCompleted: 1, onTimeRate: 100, otifRate: 100 },
+    quality: { receipts: 1, reviewedReceipts: 0, meanVariantDefectRate: null },
+    variants: [{ variantId: 11, name: "Notebook", sku: "N1", quantity: 100, returns: 0, unitPrice: "2",
+      dated: 75, shelfDays: 17, expiredOnArrival: 0, shortDated: 25, rejected: 3 }] });
+  show("/suppliers/intelligence?view=negotiation&supplierId=8");
+  expect(await screen.findByText("Notebook (N1)")).toBeVisible();
+  expect(screen.getByText("75")).toBeVisible();
+  expect(screen.getByText("17")).toBeVisible();
+  expect(screen.getByText(/do not change supplier scores/)).toBeVisible();
+});
 
 it("reviews a purchase baseline before submitting the explicit approval", async () => {
   const user = userEvent.setup();

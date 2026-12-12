@@ -55,6 +55,23 @@ export function planStockBalance(outlets: { id: number; excess: number; shortage
   return [...proposals.values()];
 }
 
+// Dispatch uses the first physically eligible layers. Never skip a short-dated
+// layer to promise a later one when the transfer draft has no binding pick.
+export function dispatchLayers(lots: readonly StockLot[], today: string, through: string, requested: number) {
+  const layers = [];
+  let left = requested;
+  for (const lot of lots) {
+    if (left <= 1e-8) break;
+    if ((lot.expiryDate && lot.expiryDate < today) || (lot.unrestricted ?? lot.usable ?? lot.quantity) <= 0) continue;
+    const until = lot.saleUntil ?? lot.expiryDate;
+    if (!lot.expiryKnown || (until && until < through) || lot.usable === 0) break;
+    const quantity = Math.min(left, lot.usable ?? lot.quantity);
+    layers.push({ batchId: lot.batchId, batchNumber: lot.batchNumber, expiryDate: lot.expiryDate, until, quantity });
+    left -= quantity;
+  }
+  return layers;
+}
+
 export function transferableSurplus(input: {
   available: number; draftUnits: number; sourceDemand: readonly number[]; safetyUnits: number;
   today: string; arrival: string; protectionEnd: string; lots: readonly StockLot[]; serialReconciled: boolean;
@@ -62,13 +79,11 @@ export function transferableSurplus(input: {
   if (!input.serialReconciled) return 0;
   const liveLots = input.lots.filter((lot) => lot.expiryDate === null || lot.expiryDate >= input.today);
   const minimumExpiry = input.protectionEnd > input.arrival ? input.protectionEnd : input.arrival;
-  const dispatchLots = liveLots.filter((lot) => lot.expiryDate === null || lot.expiryDate >= input.arrival);
-  const firstUnsafe = dispatchLots.findIndex((lot) => !lot.expiryKnown || (lot.expiryDate !== null && lot.expiryDate < minimumExpiry));
-  const safeSupply = (firstUnsafe < 0 ? dispatchLots : dispatchLots.slice(0, firstUnsafe))
+  const safeSupply = dispatchLayers(liveLots, input.today, minimumExpiry, input.available)
     .reduce((sum, lot) => sum + lot.quantity, 0);
   const demand = input.sourceDemand.reduce((sum, units) => sum + units, 0);
-  const expiring = liveLots.filter((lot) => lot.expiryDate !== null && lot.expiryDate < input.protectionEnd)
-    .reduce((sum, lot) => sum + lot.quantity, 0);
+  const expiring = liveLots.filter((lot) => (lot.saleUntil ?? lot.expiryDate ?? "9999-12-31") < input.protectionEnd)
+    .reduce((sum, lot) => sum + (lot.usable ?? lot.quantity), 0);
   return Math.max(0, Math.floor(Math.min(safeSupply, input.available - demand - input.safetyUnits - expiring - input.draftUnits) + 1e-8));
 }
 

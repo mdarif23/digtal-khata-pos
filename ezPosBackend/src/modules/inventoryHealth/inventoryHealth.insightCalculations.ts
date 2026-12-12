@@ -29,23 +29,54 @@ export function overstock(available: number, incoming: number, velocity: number 
   return { target, excess: Math.max(0, available - target), projectedExcess: Math.max(0, available + incoming - target) };
 }
 
-export function expiryForecast<T extends { id: number; expiryDate: string | null; quantity: number }>(
-  lots: T[], today: string, reserved: number, velocity: number | null,
+type ExpiryLayer = {
+  id: number; quantity: number; expiryDate: string | null;
+  recalled?: boolean; quarantined?: number; minimumDays?: number; requiresDate?: boolean;
+};
+
+function remainingDays(lot: ExpiryLayer, today: string) {
+  return lot.expiryDate === null ? null : calendarDaysBetween(today, lot.expiryDate);
+}
+
+function eligibleUnits(lot: ExpiryLayer, days: number | null) {
+  const minimum = lot.minimumDays ?? 0;
+  if (lot.recalled || (days === null ? lot.requiresDate || minimum > 0 : days < minimum)) return 0;
+  return Math.max(0, lot.quantity - (lot.quarantined ?? 0));
+}
+
+export function expiryForecast<T extends ExpiryLayer>(
+  lots: T[], today: string, reserved: number, velocity: number | null, urgencyWeight = 30,
 ) {
   let holds = reserved;
   let allocated = 0;
+  let cumulative = 0;
+  const capacity = lots.reduce((sum, lot) => sum + eligibleUnits(lot, remainingDays(lot, today)), 0);
+  const overcommitted = reserved > capacity + 1e-8;
   return [...lots].sort((a, b) =>
     (a.expiryDate ?? "9999-12-31").localeCompare(b.expiryDate ?? "9999-12-31") || a.id - b.id,
   ).map((lot) => {
-    const days = lot.expiryDate === null ? null : calendarDaysBetween(today, lot.expiryDate);
-    if (days !== null && days < 0) return { ...lot, days, unsold: null };
-    const committed = Math.min(holds, lot.quantity);
+    const days = remainingDays(lot, today);
+    const eligible = eligibleUnits(lot, days);
+    const committed = Math.min(holds, eligible);
     holds -= committed;
-    const free = lot.quantity - committed;
-    if (days === null || velocity === null || velocity <= 0) return { ...lot, days, unsold: null };
-    const expected = Math.min(free, Math.max(0, velocity * days - allocated));
-    allocated += expected;
-    return { ...lot, days, unsold: free - expected };
+    const free = eligible - committed;
+    const remaining = days === null ? null : days - (lot.minimumDays ?? 0);
+    const sellableDays = remaining === null ? null : Math.max(0, remaining);
+    const blocked = lot.recalled ? "Recalled" : days !== null && days < 0 ? "Expired"
+      : remaining !== null && remaining < 0 ? "Past sale cutoff" : eligible === 0 ? "On hold"
+      : free === 0 ? "Reserved" : null;
+    cumulative += free;
+    const demand = overcommitted ? null : velocity;
+    const expected = blocked || sellableDays === null || demand === null ? null
+      : Math.min(free, Math.max(0, demand * sellableDays - allocated));
+    allocated += expected ?? 0;
+    const unsold = expected === null ? null : Math.max(0, free - expected);
+    const urgency = sellableDays === null ? 0 : Math.max(0, 1 - sellableDays / 30);
+    const riskScore = unsold === null ? null
+      : Math.round(urgencyWeight * urgency + (100 - urgencyWeight) * unsold / free);
+    return { ...lot, days, blocked, committed, free, overcommitted, sellableDays, expected, unsold, riskScore,
+      coverageDays: demand && free > 0 ? free / demand : null,
+      requiredDaily: sellableDays && free > 0 ? cumulative / sellableDays : null };
   });
 }
 

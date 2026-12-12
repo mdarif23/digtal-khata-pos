@@ -24,6 +24,32 @@ test("expiry uses one FEFO forecast with reservations and excludes expired stock
   assert.equal(expiryForecast(lots, "2026-12-09", 2, null)[1]?.unsold, null);
 });
 
+test("expiry skips restricted units, applies sale buffers and shares demand and reservations", () => {
+  const layers = [
+    { id: 1, quantity: 100, expiryDate: "2026-12-10", recalled: true },
+    { id: 2, quantity: 100, expiryDate: "2026-12-11", minimumDays: 3 },
+    { id: 3, quantity: 12.5, expiryDate: "2026-12-14", minimumDays: 3, quarantined: 2 },
+    { id: 4, quantity: 15, expiryDate: "2026-12-14", minimumDays: 3 },
+  ];
+  const result = expiryForecast(layers, "2026-12-09", 2.5, 5);
+  assert.deepEqual(result.map((r) => [r.free, r.expected, r.unsold, r.blocked]), [
+    [0, null, null, "Recalled"], [0, null, null, "Past sale cutoff"],
+    [8, 8, 0, null], [15, 2, 13, null],
+  ]);
+  assert.equal(result[3]?.requiredDaily, 11.5);
+  assert.equal(expiryForecast(layers, "2026-12-09", 26, 5)[3]?.unsold, null);
+});
+
+test("measured zero demand differs from missing history, including the final sale day", () => {
+  const lots = [{ id: 1, quantity: 5, expiryDate: "2026-12-09" }];
+  assert.equal(expiryForecast(lots, "2026-12-09", 0, null)[0]?.riskScore, null);
+  const last = expiryForecast(lots, "2026-12-09", 0, 0)[0]!;
+  assert.equal(last.riskScore, 100);
+  assert.equal(last.requiredDaily, null);
+  assert.equal(last.blocked, null);
+  assert.equal(last.unsold, 5);
+});
+
 test("ABC uses positive value, preserves ties and distinguishes zero from missing", () => {
   const result = rankAbc([
     { id: 1, contribution: 75n }, { id: 3, contribution: 10n }, { id: 2, contribution: 10n },

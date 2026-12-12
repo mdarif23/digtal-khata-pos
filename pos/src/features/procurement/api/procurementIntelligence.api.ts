@@ -43,7 +43,8 @@ export type Negotiation = {
   quality: { receipts: number; reviewedReceipts: number; meanVariantDefectRate: number | null };
   finance: { balances: { currency: string | null; outstanding: number; paid: number; creditBalance: number }[] } | null;
   scores: { day: string; score: number | null; delivery: number | null; quality: number | null }[];
-  variants: { variantId: number; name: string; sku: string; quantity: number; returns: number; unitPrice: string }[];
+  variants: { variantId: number; name: string; sku: string; quantity: number; returns: number; unitPrice: string | null;
+    rejected: number; dated: number; shelfDays: number | null; shortDated: number; expiredOnArrival: number }[];
 };
 export type SavingsStatus = "realized" | "pending" | "review";
 export type SavingsCategory = "supplier_switch" | "negotiated_price" | "transportation" | "other_acquisition";

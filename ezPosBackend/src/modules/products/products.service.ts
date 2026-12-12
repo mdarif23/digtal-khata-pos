@@ -1,3 +1,4 @@
+import { quarantinedQuantity } from "../inventory/batchAvailability.js";
 import {
   and,
   asc,
@@ -272,7 +273,11 @@ export async function adjustVariantStock(
       let remaining = Math.abs(change);
       for (const batch of batches) {
         if (remaining === 0) break;
-        const take = Math.min(batch.quantityRemaining, remaining);
+        const [hold] = (await tx.execute<{ quantity: number }>(sql`
+          SELECT ${quarantinedQuantity(businessId, batch.id)} AS quantity
+        `)).rows;
+        const take = Math.min(Math.max(0, batch.quantityRemaining - (hold?.quantity ?? 0)), remaining);
+        if (take === 0) continue;
         removedLots.push({ batchId: batch.id, quantity: take, unitCost: batch.landedCostPerUnit });
         await tx
           .update(inventoryBatches)

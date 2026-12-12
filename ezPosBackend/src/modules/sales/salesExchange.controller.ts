@@ -114,6 +114,7 @@ const quoteSchema = z.object({
         uomConversionId: z.number().int().positive().nullish(),
         // Selected stock determines the inventory cost for the margin quote.
         batchId: z.number().int().positive().nullish(),
+        markdownId: z.number().int().positive().nullish(),
         serialNumbers: z.array(z.string().trim().min(1).max(200)).max(2000).optional(),
         // Phase 6 preview: the quoted total reflects a permitted price
         // override before checkout (the createSale gate still applies).
@@ -148,7 +149,7 @@ const quoteSchema = z.object({
 export async function previewPromotionProfitability(req: Request, res: Response) {
   try {
     const parsed = quoteSchema.omit({ charges: true, deliveryZoneId: true }).extend({
-      items: z.array(quoteSchema.shape.items.element.omit({ priceOverride: true }).extend({
+      items: z.array(quoteSchema.shape.items.element.omit({ priceOverride: true, markdownId: true }).extend({
         quantity: quoteSchema.shape.items.element.shape.quantity.max(10_000),
       })).min(1).max(100),
       sellingCosts: z.object({

@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const alertKinds = [
   "dead_stock", "dead_capital", "high_value_slow", "overstock", "upcoming_expiry",
-  "expired", "declining_score", "transfer", "purchase_overstock",
+  "expired", "quarantine", "recall", "markdown", "claim_due", "declining_score", "transfer", "purchase_overstock",
 ] as const;
 
 export const costAlertKinds = ["dead_capital", "high_value_slow", "declining_score"] as const;
@@ -36,6 +36,7 @@ export function shouldNotify(fingerprint: string, previous: { lastFingerprint: s
 export const alertLabels: Record<AlertKind, string> = {
   dead_stock: "New dead stock", dead_capital: "Dead stock capital increased", high_value_slow: "High-value slow stock",
   overstock: "Overstock", upcoming_expiry: "Upcoming expiry", expired: "Expired inventory",
+  quarantine: "Quarantined batch", recall: "Recalled lot", markdown: "Clearance review", claim_due: "Supplier return deadline",
   declining_score: "Inventory health score declined", transfer: "Stock transfer opportunities",
   purchase_overstock: "Purchases of excess stock",
 };

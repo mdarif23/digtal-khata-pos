@@ -47,6 +47,8 @@ import dueManagementRouter from "./modules/dueManagement/dueManagement.routes.js
 import documentSettingsRouter from "./modules/documentSettings/documentSettings.routes.js";
 import reportsRouter from "./modules/reports/reports.routes.js";
 import inventoryHealthRouter from "./modules/inventoryHealth/inventoryHealth.routes.js";
+import expiryPoliciesRouter from "./modules/inventory/expiryPolicies.routes.js";
+import batchQualityRouter from "./modules/inventory/batchQuality.routes.js";
 import demandAnalyticsRouter from "./modules/demandAnalytics/demandAnalytics.routes.js";
 import purchasePlanningRouter from "./modules/purchasePlanning/purchasePlanning.routes.js";
 import subscriptionPlansRouter from "./modules/subscriptionPlans/subscriptionPlans.routes.js";
@@ -229,6 +231,8 @@ export function buildApp() {
   app.use("/", reportsRouter);
   app.use("/", aiAssistantRouter);
   app.use("/", inventoryHealthRouter);
+  app.use("/", expiryPoliciesRouter);
+  app.use("/", batchQualityRouter);
   app.use("/", demandAnalyticsRouter);
   app.use("/", purchasePlanningRouter);
   app.use("/", subscriptionPlansRouter);

@@ -12,6 +12,7 @@ export interface InsightFilters {
   ageBreaks?: string;
   coverageDays: number;
   expiryDays: number;
+  urgencyWeight?: number;
   periodDays: number;
   abcBasis: AbcBasis;
   abcLevel: "variant" | "product";
@@ -52,7 +53,12 @@ type Overstock = InsightBase & Paged<StockIdentity & {
 
 type Expiry = InsightBase & Paged<StockIdentity & {
   id: number; batchNumber: string; quantity: number; expiryDate: string; days: number; unsold: number | null; knownCost: string | null;
-}> & { view: "expiry"; expiredCost: string | null; expiringCost: string | null; unpricedBatches: number; transfersWithoutExpiry: number };
+  blocked: string | null; committed: number; free: number; quarantined: number; sellableDays: number;
+  dailyDemand: number | null; expected: number | null; requiredDaily: number | null; coverageDays: number | null;
+  onOrder: number; inTransit: number;
+  projectedLoss: string | null; revenueAtRisk: string | null; riskScore: number | null; action: string;
+  confidence: string; reasons: string[]; eligibleDays: number; stockoutDays: number;
+}> & { view: "expiry"; urgencyWeight: number; expiredCost: string | null; expiringCost: string | null; unpricedBatches: number; transfersWithoutExpiry: number };
 
 type Abc = InsightBase & Paged<{
   id: number; name: string; sku: string | null; hasStock: boolean; abc: "A" | "B" | "C" | "Unranked" | "Unavailable";

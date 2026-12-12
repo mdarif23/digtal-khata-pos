@@ -1,3 +1,4 @@
+import { loadStatisticalForecasts } from "../demandAnalytics/demandAnalytics.service.js";
 import { businessLocalDate } from "../../utils/money.js";
 import { ForbiddenError } from "../../utils/handleError.js";
 import { ageBucket, ageBucketLabels, expiryForecast, overstock, rankAbc, scoreHealth, sellThrough, valueShare } from "./inventoryHealth.insightCalculations.js";
@@ -79,13 +80,68 @@ export function overstockRows(rows: HealthRow[], supply: Awaited<ReturnType<type
 
 export function expiryRows(rows: HealthRow[], lots: Map<string, InsightLot[]>, today: string, days: number) {
   return rows.flatMap((row) => {
-    const { fact, metrics } = row;
+    const { fact } = row;
     const layers = lots.get(stockKey(fact.locationId, fact.variantId)) ?? [];
-    const velocity = !metrics.mismatched && metrics.observationDays === fact.lookbackDays ? metrics.velocity : null;
-    return expiryForecast(layers, today, metrics.reserved, velocity)
-      .filter((lot) => lot.days !== null && lot.days <= days)
-      .map((lot) => ({ ...rowIdentity(row), ...lot, days: lot.days! }));
+    return layers.flatMap((lot) => {
+      if (!lot.expiryDate) return [];
+      const remaining = calendarDaysBetween(today, lot.expiryDate);
+      return remaining > days ? [] : [{ ...rowIdentity(row), ...lot, days: remaining }];
+    });
   }).sort((a, b) => a.days - b.days || a.id - b.id);
+}
+
+// Page only the displayed rows. Earlier layers still consume this branch's demand.
+async function forecastPage(businessId: number, rows: HealthRow[], lots: Map<string, InsightLot[]>,
+  today: string, page: ReturnType<typeof expiryRows>, permissions: Permissions, urgencyWeight: number) {
+  const keys = new Set(page.map((lot) => stockKey(lot.locationId, lot.variantId)));
+  const selected = rows.filter(({ fact }) => keys.has(stockKey(fact.locationId, fact.variantId)));
+  const incoming = await readIncomingStock(businessId, [...new Set(page.map((lot) => lot.locationId))],
+    undefined, [...new Set(page.map((lot) => lot.variantId))]);
+  const displayed = new Set(page.map((lot) => lot.id));
+  const result = new Map<number, ReturnType<typeof describeProjection>>();
+  for (const [location, group] of Map.groupBy(selected, ({ fact }) => fact.locationId)) {
+    const forecasts = await loadStatisticalForecasts(businessId, location, group.map(({ fact }) => fact.variantId),
+      30, 30, undefined, true);
+    const byVariant = new Map(forecasts.filter((f) => f.forecastStart === today).map((f) => [f.variantId, f.statistical]));
+    for (const { fact, metrics } of group) {
+      const layers = lots.get(stockKey(location, fact.variantId))!;
+      const evidence = byVariant.get(fact.variantId);
+      const mismatch = metrics.mismatched ||
+        Math.abs(layers.reduce((sum, layer) => sum + layer.quantity, 0) - fact.layerQuantity) > tolerance;
+      const demand = mismatch ? null : evidence?.movingAverage.dailyUnits ?? null;
+      for (const lot of expiryForecast(layers, today, metrics.reserved, demand, urgencyWeight)) {
+        if (!displayed.has(lot.id)) continue;
+        result.set(lot.id, describeProjection(lot, demand, fact.sellingPrice, permissions, mismatch, evidence));
+      }
+    }
+  }
+  return page.map(({ costMicros, ...lot }) => ({
+    ...lot, ...result.get(lot.id)!,
+    ...(incoming.get(stockKey(lot.locationId, lot.variantId)) ?? { onOrder: 0, inTransit: 0 }),
+    knownCost: permissions.cost && costMicros !== null ? formatCost(BigInt(costMicros)) : null,
+  }));
+}
+
+function describeProjection(lot: ReturnType<typeof expiryForecast<InsightLot>>[number], demand: number | null,
+  price: string, permissions: Permissions, mismatch: boolean,
+  evidence?: Awaited<ReturnType<typeof loadStatisticalForecasts>>[number]["statistical"]) {
+  const { blocked, committed, free, sellableDays, expected, unsold, riskScore, coverageDays, requiredDaily } = lot;
+  const inconsistent = mismatch || lot.overcommitted;
+  const action = blocked === "Reserved" ? "Check outstanding reservations."
+    : blocked ? "Keep out of sale and review the batch."
+    : inconsistent ? "Reconcile stock and reservations before planning."
+    : unsold === null ? "Review manually until at least 15 days have reliable demand."
+    : unsold > tolerance ? "Review a supplier return or transfer before the sale cutoff."
+    : "Use this batch in expiry order.";
+  return { blocked, committed, free, sellableDays, expected, unsold, riskScore, coverageDays, requiredDaily, action,
+    dailyDemand: inconsistent ? null : demand,
+    confidence: inconsistent ? "insufficient_data" : evidence?.confidence.level ?? "insufficient_data",
+    reasons: inconsistent ? ["stock_or_reservation_mismatch"] : evidence?.confidence.reasons ?? ["missing_history"],
+    eligibleDays: evidence?.eligibleDays ?? 0, stockoutDays: evidence?.stockoutDays ?? 0,
+    projectedLoss: permissions.cost && unsold !== null && lot.costMicros !== null
+      ? formatCost(BigInt(Math.round(Number(lot.costMicros) * (unsold / lot.quantity)))) : null,
+    revenueAtRisk: permissions.sales && unsold !== null && price != null && Number.isFinite(Number(price)) && Number(price) >= 0
+      ? formatCost(BigInt(Math.round(Number(price) * unsold * 1e6))) : null };
 }
 
 function costExposure(part: bigint, whole: bigint, measurable: boolean, action: string, unavailable: string) {
@@ -146,7 +202,7 @@ export async function inventoryInsights(businessId: number, ids: number[], filte
   const wantsLots = filters.view !== "overstock";
   const wantsSupply = filters.view === "overstock";
   const [stockLots, incoming] = await Promise.all([
-    wantsLots ? readInsightLots(businessId, ids, scope.timezone) : [],
+    wantsLots ? readInsightLots(businessId, ids, scope.timezone, undefined, undefined, filters.view === "expiry") : [],
     wantsSupply ? readIncomingStock(businessId, ids) : new Map<string, { onOrder: number; inTransit: number }>(),
   ]);
   const lots = new Map<string, InsightLot[]>();
@@ -171,15 +227,15 @@ export async function inventoryInsights(businessId: number, ids: number[], filte
     (lots.get(stockKey(fact.locationId, fact.variantId)) ?? [])
       .filter((lot) => !lot.expiryKnown).length, 0);
   if (filters.view === "expiry") {
+    const page = pageRows(expiry, filters);
     const sumCost = (expired: boolean) => expiry.filter((row) => (row.days < 0) === expired)
       .reduce((value, row) => value + BigInt(row.costMicros ?? 0), 0n);
     return { ...base, view: filters.view, expiredCost: permissions.cost ? formatCost(sumCost(true)) : null,
       expiringCost: permissions.cost ? formatCost(sumCost(false)) : null,
       transfersWithoutExpiry,
       unpricedBatches: expiry.filter((row) => row.costMicros === null).length,
-      ...pageRows(expiry.map(({ costMicros, ...lot }) => ({
-        ...lot, knownCost: permissions.cost && costMicros !== null ? formatCost(BigInt(costMicros)) : null,
-      })), filters) };
+      ...page, urgencyWeight: filters.urgencyWeight,
+      rows: await forecastPage(businessId, rows, lots, today, page.rows, permissions, filters.urgencyWeight) };
   }
 
   const turnover = filters.annualTurns ? (await ledger()).metrics?.turnover ?? null : null;

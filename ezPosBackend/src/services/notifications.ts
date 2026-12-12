@@ -156,52 +156,6 @@ export async function notifyStockLevel(
   }
 }
 
-/** Expiring batches — swept daily by the scheduler. */
-export async function notifyExpiringBatches(
-  businessId: number,
-  batches: { batchId: number; productName: string; expiryDate: string; quantity: number }[],
-): Promise<void> {
-  for (const batch of batches) {
-    await notifyInTx(db, {
-      businessId,
-      kind: "expiring_inventory",
-      severity: "warning",
-      title: `${batch.productName} expires soon`,
-      body: `${batch.quantity} unit(s) expire on ${batch.expiryDate}.`,
-      payload: { batchId: batch.batchId },
-      dedupeKey: `expiring:${batch.batchId}`,
-    });
-  }
-}
-
-/** P3 Phase 2 (F.5): batches already expired with stock left — swept daily. */
-export async function notifyExpiredBatches(
-  businessId: number,
-  batches: {
-    batchId: number;
-    productName: string;
-    expiryDate: string;
-    quantity: number;
-    variantId: number;
-    locationId: number;
-  }[],
-): Promise<void> {
-  for (const batch of batches) {
-    await notifyInTx(db, {
-      businessId,
-      kind: "expired_inventory",
-      severity: "critical",
-      title: `${batch.productName} has expired stock`,
-      body: `${batch.quantity} unit(s) expired on ${batch.expiryDate} — expired batches can no longer be sold. Adjust or write them off.`,
-      payload: {
-        batchId: batch.batchId,
-        variantId: batch.variantId,
-        locationId: batch.locationId,
-      },
-      dedupeKey: `expired:${batch.batchId}`,
-    });
-  }
-}
 
 /** Register close with a cash discrepancy. */
 export async function notifyRegisterDiscrepancy(
@@ -250,7 +204,7 @@ function visibleNotifications(businessId: number, userId: number, inventory?: In
     AND (${notifications.payload}->>'inventoryKind' NOT IN (${sql.join(costAlertKinds.map((kind) => sql`${kind}`), sql`, `)}) OR ${inventory!.cost})
     AND (${notifications.payload}->>'inventoryKind' <> 'transfer' OR
       (${inventory!.transfer} AND ${notifications.payload}->>'destinationId' IN (${locations})))
-    AND (${notifications.payload}->>'inventoryKind' <> 'purchase_overstock' OR ${inventory!.purchase})
+    AND (${notifications.payload}->>'inventoryKind' NOT IN ('purchase_overstock','claim_due') OR ${inventory!.purchase})
   )` : sql`false`;
   const forecastCondition = locationIds.length && inventory?.reports !== false ? sql`(
     ${notifications.payload}->>'locationId' IN (${locations})
@@ -285,6 +239,7 @@ function visibleNotifications(businessId: number, userId: number, inventory?: In
     sql`(${notifications.kind} <> 'supplier_payment_risk' OR (${supplierRisk?.payments ?? false} AND ${supplierScope}))`,
     sql`(${notifications.kind} <> 'supplier_credit_risk' OR ${supplierRisk?.credit ?? false})`,
     sql`(${notifications.kind} <> 'loss_prevention_alert' OR ${detectionCondition})`,
+    sql`(${notifications.kind} NOT IN ('expired_inventory','expiring_inventory') OR ${inventory?.reports !== false ? supplierScope : sql`false`})`,
     sql`(${notifications.kind} <> 'inventory_health' OR ${inventoryCondition})`,
     sql`(${notifications.kind} NOT IN ('price_increase', 'price_decrease') OR ${priceCondition})`,
     sql`(${notifications.kind} NOT IN ('pricing_approval_requested', 'pricing_schedule_activated',
@@ -426,6 +381,7 @@ export async function getPrefs(businessId: number, userId: number) {
     "out_of_stock",
     "inventory_health",
     "expiring_inventory",
+    "expired_inventory",
     "register_discrepancy",
     "stock_transfer_discrepancy",
     "integration_failure",
