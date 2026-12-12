@@ -75,7 +75,7 @@ export function PurchaseCostSummary({
               change this supplier invoice.
             </TooltipContent>
           </Tooltip>
-          <span className="italic text-muted-foreground/70">
+          <span className="italic text-muted-foreground">
             via landed cost
           </span>
         </div>

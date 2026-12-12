@@ -89,6 +89,8 @@ export async function seedProduct(
   ctx: E2EBusiness,
   name: string,
   quantity = 10,
+  trackingType: "none" | "serial" | "batch" = "none",
+  sellingPrice = 100,
 ): Promise<{ productId: number; variantId: number; sellingPrice: number }> {
   const unit = await request.post(`${BACKEND}/api/product/unit`, {
     headers: authHeaders(ctx),
@@ -115,17 +117,17 @@ export async function seedProduct(
       description: "",
       productType: "physical",
       hasVariants: false,
-      trackingType: "none",
+      trackingType,
       supplierId: null,
       status: "active",
       imageUrl: null,
       imageFile: null,
-      source: "opening",
+      source: quantity > 0 ? "opening" : "purchase",
       variants: [
         {
           sku: "",
           barcode: "",
-          sellingPrice: 100,
+          sellingPrice,
           alertQuantity: 2,
           isDefault: true,
           status: "active",

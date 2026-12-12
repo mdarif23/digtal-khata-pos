@@ -41,7 +41,7 @@ export function ProductImage({
     return (
       <div
         className={`flex h-full w-full items-center justify-center bg-muted/50 text-muted-foreground ${className ?? ""}`}
-        aria-label={`${alt} image unavailable`}
+        aria-hidden="true"
       >
         {hasError ? (
           <ImageOff className="size-8" aria-hidden="true" />

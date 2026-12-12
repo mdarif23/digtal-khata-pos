@@ -2,9 +2,7 @@ import { BadRequestError } from "../../../utils/handleError.js";
 import { roundMoney } from "../../../utils/roundMoney.js";
 
 // Pure purchase math shared by the receive flow and due-management supplier
-// payments. No SQL here: callers supply the received value (computed from
-// inventory batches — see getPurchaseReceivedAmountInTx) so both flows agree
-// on the same definition of "value of goods received".
+// payments. Callers supply the price adjustments from inventory batches.
 
 export type PurchaseStatus = "received" | "partially_received";
 export type PaymentStatus = "paid" | "unpaid" | "partial";
@@ -119,103 +117,56 @@ export function calculatePaymentStatus(
   return roundMoney(dueAmount) <= 0 ? "paid" : "partial";
 }
 
-/**
- * Batch-authoritative received value (D1 decision): every received unit has
- * an inventory_batches row whose purchase_price is the cost entered at ITS
- * receive session, so Σ quantity_received × purchase_price is the true value
- * of goods received even across sessions at different costs.
- *
- * Fallback for legacy purchases received before batch rows were written:
- * if the purchase has received units but no batches at all, fall back to
- * Σ receivedQuantity × unit_cost (the line cost).
- */
-export function receivedAmountFromBatches(
-  batchTotal: number,
-  lineItems: (StatusItems & { unitCost: number })[],
-): number {
-  if (batchTotal > 0) return roundMoney(batchTotal);
-  const lineTotal = lineItems.reduce(
-    (sum, item) =>
-      sum + Number(item.receivedQuantity ?? 0) * Number(item.unitCost ?? 0),
-    0,
-  );
-  return roundMoney(lineTotal);
-}
-
 type InvoiceLine = StatusItems & {
   unitCost: number;
+  originalTotal?: number;
+  receiptCostAdjustment?: number;
   /** Line-level discount money (order value nets it, like the cancellation amortization). */
   discount?: number | null;
   /** Line-level tax money (order value includes it, like the cancellation amortization). */
   tax?: number | null;
 };
 
-/**
- * Invoice-adjusted received value (D1-01): batch rows price lines at
- * unit_cost only, but the invoice also carries line tax/discount and the
- * order-level discount/tax/shipping. A fully received purchase must be
- * payable in full — payment for a 10 × ৳100 invoice with ৳50 shipping was
- * capped at ৳1000 forever.
- *
- * Line components are added per line on the RECEIVED share
- * (receivedQty/orderedQty, clamped to one — over-received units stay
- * capped by the invoice total via the payment cap's min()); the order-level
- * net charges (tax + shipping − discount) are allocated proportionally to
- * the received share of the invoiced line value — the same per-unit
- * amortization the short-receive cancellation uses for its line value
- * (quantity × unitCost − discount + tax) / quantity.
- */
+/** Apply line charges by received quantity and order charges by received value. */
 export function invoiceAdjustedReceivedAmount({
-  baseReceivedAmount,
   lineItems,
   orderDiscount = 0,
   orderTax = 0,
   shippingCost = 0,
 }: {
-  baseReceivedAmount: number;
   lineItems: InvoiceLine[];
   orderDiscount?: number;
   orderTax?: number;
   shippingCost?: number;
 }): number {
   let receivedLineInvoiceValue = 0;
-  let receivedUnitCostValue = 0;
   let orderedLineInvoiceValue = 0;
+  let receivedUnits = 0;
+  let orderedUnits = 0;
   for (const item of lineItems) {
     const orderedQty = Number(item.quantity ?? 0);
     const unitCost = Number(item.unitCost ?? 0);
     const lineDiscount = Number(item.discount ?? 0);
     const lineTax = Number(item.tax ?? 0);
     if (orderedQty <= 0) continue;
-    const orderedValue = orderedQty * unitCost - lineDiscount + lineTax;
-    if (orderedValue <= 0) continue; // degenerate line — nothing to allocate
-    orderedLineInvoiceValue += orderedValue;
-
+    const costAdjustment = Number(item.receiptCostAdjustment ?? 0);
     const receivedQty = Math.min(
       Number(item.receivedQuantity ?? 0),
-      orderedQty,
+      Math.max(0, orderedQty - Number(item.cancelledQuantity ?? 0)),
     );
-    if (receivedQty <= 0) continue;
     const receivedShare = receivedQty / orderedQty;
-    receivedUnitCostValue += receivedQty * unitCost;
-    receivedLineInvoiceValue +=
-      receivedQty * unitCost + receivedShare * (lineTax - lineDiscount);
+    orderedUnits += orderedQty;
+    receivedUnits += receivedQty;
+    const originalTotal = item.originalTotal ?? roundMoney(orderedQty * unitCost + lineTax - lineDiscount);
+    orderedLineInvoiceValue += originalTotal + costAdjustment;
+    receivedLineInvoiceValue += originalTotal * receivedShare + costAdjustment;
   }
 
-  // The base is batch-authoritative (actual per-session costs); the line
-  // adjustment layer only adds the invoice components batches don't carry.
-  const lineAdjustments = receivedLineInvoiceValue - receivedUnitCostValue;
   const orderCharges =
     Number(orderTax ?? 0) + Number(shippingCost ?? 0) - Number(orderDiscount ?? 0);
-  const chargeShare =
-    orderedLineInvoiceValue > 0
-      ? (receivedLineInvoiceValue / orderedLineInvoiceValue) * orderCharges
-      : 0;
-
-  return roundMoney(
-    Math.max(
-      0,
-      Number(baseReceivedAmount ?? 0) + lineAdjustments + chargeShare,
-    ),
-  );
+  const receivedFraction = orderedLineInvoiceValue > 0
+    ? receivedLineInvoiceValue / orderedLineInvoiceValue
+    : receivedUnits / (orderedUnits || 1);
+  const chargeShare = Math.min(1, Math.max(0, receivedFraction)) * orderCharges;
+  return roundMoney(Math.max(0, receivedLineInvoiceValue + chargeShare));
 }

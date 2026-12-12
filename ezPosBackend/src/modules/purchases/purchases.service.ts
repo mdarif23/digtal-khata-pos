@@ -57,6 +57,7 @@ import {
   serialNumberValidation,
 } from "./receive/receive.validation.js";
 import { getReceivingSettings } from "./receivingSettings.service.js";
+import { runPurchaseWrite } from "./purchaseWriteRequests.js";
 import {
   getPurchaseCancelledValueInTx,
   getPurchaseReturnedValueInTx,
@@ -65,10 +66,11 @@ import {
   calculatePurchaseStatus,
   calculatePayments,
   calculatePaymentStatus,
+  invoiceAdjustedReceivedAmount,
 } from "./receive/receive.calculations.js";
 import {
+  receiptCostAdjustment,
   getAllPurchaseItems,
-  getPurchaseReceivedAmountInTx,
   insertInventoryBatches,
   insertPurchasePayments,
   insertReceivingRecords,
@@ -104,16 +106,19 @@ export async function createPurchase(
   planningLocationId?: number,
   actorUserId: number | null = null,
 ) {
-  const purchase = await db.transaction(async (tx) => {
+  const { idempotencyKey, ...payload } = data;
+  const { value: purchase, replayed } = await runPurchaseWrite({
+    businessId, actorUserId, locationId: planningLocationId ?? null, operation: "create",
+  }, idempotencyKey, payload, async (tx) => {
     const created = await createPurchaseInTx(tx, businessId, data);
     await recordAuditInTx(tx, {
       businessId, actorUserId, locationId: planningLocationId ?? null,
       action: "purchase.created", entityType: "purchase", entityId: created.id,
       metadata: { itemCount: data.items.length },
     });
-    return created;
+    return { purchaseId: created.id, value: created };
   });
-  if (planningLocationId !== undefined) {
+  if (!replayed && planningLocationId !== undefined) {
     await recordPurchaseOverstock(businessId, planningLocationId, purchase.id, data.items)
       .catch(() => console.error("Inventory Health could not check the saved purchase order.", { purchaseId: purchase.id }));
   }
@@ -456,7 +461,10 @@ export async function getPurchasesItems(
       productId: products.id,
       variantSku: productVariants.sku,
       trackingType: products.trackingType,
+      batchManufactureDateRequired: products.batchManufactureDateRequired,
+      batchExpiryDateRequired: products.batchExpiryDateRequired,
       availableStock: inventoryStock.quantity,
+      receiptCostAdjustment,
     })
     .from(purchaseItems)
     // 3. Join Variant (Purchase Items link to Variants, not directly to Products!)
@@ -727,6 +735,7 @@ export async function createReceivePurchase(
 ) {
   const { purchaseId, items, paymentAmount, paymentMethod, paymentNotes, externalReference } =
     data;
+  const { idempotencyKey, approvalToken, ...payload } = data;
 
   // Over-receiving tolerance (migration 0052). Defaults to 0% — every
   // over-receive then requires the purchases.over_receive permission.
@@ -736,7 +745,9 @@ export async function createReceivePurchase(
     canOverReceive,
   };
 
-  return db.transaction(async (tx) => {
+  const { value } = await runPurchaseWrite({
+    businessId, locationId, actorUserId: actorUserId ?? null, operation: "receive",
+  }, idempotencyKey, payload, async (tx) => {
     const itemIds = basicRequestValidation(items);
     const purchase = await purchaseValidation(tx, businessId, purchaseId);
     const currency = purchase.currency ?? await getPurchaseCurrency(tx, businessId);
@@ -800,7 +811,14 @@ export async function createReceivePurchase(
         overReceiveDecisions.set(purchaseItem.id, decision);
       }
 
-      if (receiveItem.receiveNow > 0 && receiveItem.trackingType === "batch") {
+      if (
+        receiveItem.receiveNow > 0 &&
+        (purchaseItem.trackingType === "batch") !== (receiveItem.trackingType === "batch")
+      ) {
+        throw new BadRequestError(`Batch tracking does not match the product for item ${purchaseItem.id}.`);
+      }
+
+      if (receiveItem.receiveNow > 0 && purchaseItem.trackingType === "batch") {
         batchValidation(purchaseItem, receiveItem);
       }
 
@@ -1034,15 +1052,23 @@ export async function createReceivePurchase(
     );
 
     const newStatus = calculatePurchaseStatus(allPurchaseItems);
+    const subtotal = roundMoney(Math.max(0, allPurchaseItems.reduce(
+      (sum, item) => sum + item.originalTotal + item.receiptCostAdjustment,
+      0,
+    )));
+    const orderTax = Number(purchase.tax);
+    const shippingCost = Number(purchase.shippingCost);
+    const orderDiscount = Number(purchase.discount);
+    const totalAmount = roundMoney(Math.max(0,
+      subtotal + orderTax + shippingCost - orderDiscount,
+    ));
 
-    // Payment limit is based on the value of goods ACTUALLY received
-    // (batch-authoritative, D1) capped by the invoice total net of
-    // cancelled quantities (Phase 3).
-    const receivedAmount = await getPurchaseReceivedAmountInTx(
-      tx,
-      businessId,
-      purchaseId,
-    );
+    const receivedAmount = invoiceAdjustedReceivedAmount({
+      lineItems: allPurchaseItems,
+      orderTax,
+      shippingCost,
+      orderDiscount,
+    });
     const cancelledAmount = await getPurchaseCancelledValueInTx(
       tx,
       businessId,
@@ -1062,7 +1088,7 @@ export async function createReceivePurchase(
     } = calculatePayments({
       paidAmount: purchase.paidAmount,
       paymentAmount,
-      totalAmount: purchase.totalAmount,
+      totalAmount,
       receivedAmount,
       cancelledAmount,
       returnedAmount,
@@ -1085,7 +1111,7 @@ export async function createReceivePurchase(
       if (newPaymentAmount >= (policy?.supplierPaymentApprovalAmount ?? Infinity)) {
         const approval = await requireFinancialApproval(tx, { businessId, actorId: actorUserId ?? null, locationId },
           "purchase.disbursement", { purchaseId, items, paymentMethod, paymentNotes, externalReference,
-            amount: newPaymentAmount, paidBefore: purchase.paidAmount }, data.approvalToken);
+            amount: newPaymentAmount, paidBefore: purchase.paidAmount }, approvalToken);
         paymentApprovalId = approval.id;
       }
     }
@@ -1100,6 +1126,7 @@ export async function createReceivePurchase(
       updatedPaidAmount,
       updatedDueAmount,
       paymentStatus,
+      { subtotal, totalAmount },
       businessId,
       purchaseId,
     );
@@ -1222,7 +1249,7 @@ export async function createReceivePurchase(
 
     // Unified mutation envelope ({success, message, data}) — the same shape
     // the purchase-return endpoint uses.
-    return {
+    return { purchaseId, value: {
       success: true,
       message:
         newStatus === "received"
@@ -1241,6 +1268,7 @@ export async function createReceivePurchase(
         // Over-receiving outcome per line (empty for normal receives).
         discrepancies: discrepancySummary,
       },
-    };
+    } };
   });
+  return value;
 }

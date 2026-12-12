@@ -36,6 +36,8 @@ export const products = pgTable(
     productType: varchar("product_type", { length: 20 }),
     hasVariants: boolean("has_variants").default(false),
     trackingType: varchar("tracking_type", { length: 20 }),
+    batchManufactureDateRequired: boolean("batch_manufacture_date_required").default(false).notNull(),
+    batchExpiryDateRequired: boolean("batch_expiry_date_required").default(true).notNull(),
     status: varchar({ length: 30 }),
     /**
      * Shipping & packaging defaults for online orders. COPIED into

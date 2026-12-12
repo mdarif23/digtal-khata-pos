@@ -351,6 +351,7 @@ export const PurchasesList = () => {
                     key={item.value}
                     type="button"
                     onClick={() => setFilter(item.value)}
+                    aria-pressed={filter === item.value}
                     className={`shrink-0 rounded-full px-3 py-1.5 text-sm transition-colors ${
                       filter === item.value
                         ? "bg-primary text-primary-foreground"
@@ -358,7 +359,7 @@ export const PurchasesList = () => {
                     }`}
                   >
                     {item.label}{" "}
-                    <span className="ml-1 opacity-70">{count}</span>
+                    <span className="ml-1">{count}</span>
                   </button>
                 );
               })}
@@ -675,6 +676,7 @@ function SortableHeader({
   const active = sortBy === column;
   return (
     <th
+      aria-sort={active ? (sortOrder === "asc" ? "ascending" : "descending") : undefined}
       className={`px-4 py-3 ${align === "right" ? "text-right" : "text-left"}`}
     >
       <button

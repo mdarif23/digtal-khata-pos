@@ -1,6 +1,7 @@
-import { idbGet, idbPut, scopeKey, STORE_CART } from "./db.js";
+import { idbDelete, idbGet, idbPut, scopeKey, STORE_CART } from "./db.js";
 import { currentTerminalId } from "../../../auth/terminalBinding.js";
 import type { CartType } from "../../pos/types/cart.types.js";
+import type { CreateSalePayload } from "../schemas/cart.schema.js";
 
 /**
  * Active-cart persistence (Module 1.5 / Module 10): the register's active
@@ -30,6 +31,24 @@ interface PersistedCart {
 function cartScope(): string {
   const terminalId = currentTerminalId();
   return `${scopeKey("cart")}:t${terminalId ?? "none"}`;
+}
+
+export function onlineCheckoutScope(locationId: number | null): string {
+  return `${cartScope()}:checkout:${locationId ?? "default"}`;
+}
+
+export function saveOnlineCheckout(scope: string, payload: CreateSalePayload): Promise<void> {
+  // Keep this separate from the debounced cart so edits cannot overwrite a sent request.
+  return idbPut(STORE_CART, { scope, payload });
+}
+
+export async function loadOnlineCheckout(scope: string): Promise<CreateSalePayload | null> {
+  const entry = await idbGet<{ payload: CreateSalePayload }>(STORE_CART, scope);
+  return entry?.payload ?? null;
+}
+
+export function clearOnlineCheckout(scope: string): Promise<void> {
+  return idbDelete(STORE_CART, scope);
 }
 
 export function persistCartNow(

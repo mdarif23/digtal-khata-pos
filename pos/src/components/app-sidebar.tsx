@@ -196,9 +196,9 @@ export function AppSidebar() {
                 }
                 key={item.title}
                 className="group/collapsible"
+                render={<SidebarMenuItem />}
               >
-                <SidebarMenuItem>
-                  <CollapsibleTrigger
+                <CollapsibleTrigger
                     render={
                       <SidebarMenuButton
                         tooltip={item.title}
@@ -212,9 +212,9 @@ export function AppSidebar() {
                         <ChevronRight className="ml-auto transition-transform group-data-open/collapsible:rotate-90" />
                       </SidebarMenuButton>
                     }
-                  />
+                />
 
-                  <CollapsibleContent>
+                <CollapsibleContent>
                     <SidebarMenuSub>
                       {item.items
                         .filter((subItem) => {
@@ -247,8 +247,7 @@ export function AppSidebar() {
                         </SidebarMenuSubItem>
                       ))}
                     </SidebarMenuSub>
-                  </CollapsibleContent>
-                </SidebarMenuItem>
+                </CollapsibleContent>
               </Collapsible>
             );
           })}
@@ -266,7 +265,7 @@ export function AppSidebar() {
                 </Avatar>
                 <div className="grid flex-1 text-left leading-tight">
                   <span className="truncate">{displayName}</span>
-                  <span className="text-gray-500 truncate">
+                  <span className="text-muted-foreground truncate">
                     {user?.roleName ?? user?.roleSlug ?? ""}
                   </span>
                 </div>

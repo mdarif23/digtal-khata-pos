@@ -106,11 +106,11 @@ export const productImportApi = {
 
   validate: (sessionId: number) =>
     api
-      .post<{ success: boolean; data: ImportTotals }>(
+      .post<{ success: boolean; data: { totals: ImportTotals } }>(
         `/products/import/${sessionId}/validate`,
         {},
       )
-      .then((r) => unwrap(r)),
+      .then((r) => unwrap(r).totals),
 
   execute: (sessionId: number) =>
     api

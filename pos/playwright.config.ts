@@ -27,6 +27,8 @@ for (const origin of [apiOrigin, websiteOrigin, posOrigin]) {
  * the SPA keeps its access token in memory only.
  *
  * Set E2E_POS_ONLY=1 for suites that need just POS and its backend.
+ * Set E2E_API_BUILT=1 after building the backend to run it without a file watcher.
+ * Set E2E_POS_BUILT=1 to build and serve the POS with the test API origin.
  * Existing servers are never reused. Set the three E2E origin variables to
  * use isolated ports if a development server is already running.
  */
@@ -43,7 +45,9 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: `npm run dev -- --strictPort --port ${posPort}`,
+      command: process.env.E2E_POS_BUILT === "1"
+        ? `npm run build && npm exec -- vite preview --strictPort --port ${posPort}`
+        : `npm run dev -- --strictPort --port ${posPort}`,
       url: posOrigin,
       cwd: ".",
       env: {
@@ -52,10 +56,10 @@ export default defineConfig({
         VITE_WEBSITE_URL: websiteOrigin,
       },
       reuseExistingServer: false,
-      timeout: 60_000,
+      timeout: 180_000,
     },
     {
-      command: "npm run dev",
+      command: process.env.E2E_API_BUILT === "1" ? "npm run start" : "npm run dev",
       url: `${apiOrigin}/healthz`,
       cwd: "../ezPosBackend",
       env: {

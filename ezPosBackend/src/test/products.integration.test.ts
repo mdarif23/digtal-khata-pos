@@ -11,6 +11,7 @@ import { after, before, describe, it } from "node:test";
 import { ensureRbacSeed } from "../rbac/seed.js";
 import { connectTestDb } from "./helpers/db.js";
 import {
+  authHeaders,
   createOwnerCtx,
   getJson,
   postJson,
@@ -68,6 +69,8 @@ describe("products integration", { skip: !runIntegration }, () => {
     unitId: number,
     overrides: {
       trackingType?: "none" | "batch" | "serial";
+      batchManufactureDateRequired?: boolean;
+      batchExpiryDateRequired?: boolean;
       source?: "opening" | "purchase";
       variant?: {
         sku?: string;
@@ -89,6 +92,8 @@ describe("products integration", { skip: !runIntegration }, () => {
       productType: "physical",
       hasVariants: false,
       trackingType: overrides.trackingType ?? "none",
+      batchManufactureDateRequired: overrides.batchManufactureDateRequired,
+      batchExpiryDateRequired: overrides.batchExpiryDateRequired,
       supplierId: null,
       status: "active",
       imageUrl: null,
@@ -186,6 +191,34 @@ describe("products integration", { skip: !runIntegration }, () => {
       ],
     });
     assert.equal(status, 400);
+  });
+
+  it("saves receiving date requirements when creating and editing a batch-tracked product", async () => {
+    const owner = await createOwnerCtx(baseUrl, "Products Batch Dates Co");
+    const unitId = await createUnit(owner);
+    const { productId, detail } = await createProduct(owner, unitId, {
+      trackingType: "batch",
+      source: "purchase",
+      batchManufactureDateRequired: true,
+      batchExpiryDateRequired: false,
+    });
+    assert.equal(detail.batchManufactureDateRequired, true);
+    assert.equal(detail.batchExpiryDateRequired, false);
+
+    const update = await fetch(`${baseUrl}/api/product/${productId}`, {
+      method: "PUT",
+      headers: authHeaders(owner),
+      body: JSON.stringify({
+        ...detail,
+        batchManufactureDateRequired: false,
+        batchExpiryDateRequired: true,
+      }),
+    });
+    const updateResult = await update.json();
+    assert.equal(update.status, 200, JSON.stringify(updateResult));
+    const updated = await getProduct(owner, productId);
+    assert.equal(updated.batchManufactureDateRequired, false);
+    assert.equal(updated.batchExpiryDateRequired, true);
   });
 
   it("requires serials to match the quantity for serial tracking", async () => {

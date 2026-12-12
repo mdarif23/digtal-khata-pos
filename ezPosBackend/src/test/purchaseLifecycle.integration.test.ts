@@ -113,6 +113,7 @@ describe("purchase lifecycle integration", { skip: !runIntegration }, () => {
     itemId: number,
     receiveNow: number,
     unitCost: number,
+    sellingPrice = 150,
   ) {
     const res = await postJson(baseUrl, ctx, "/api/purchases/receive", {
       purchaseId,
@@ -122,7 +123,7 @@ describe("purchase lifecycle integration", { skip: !runIntegration }, () => {
           trackingType: "none",
           receiveNow,
           unitCost,
-          sellingPrice: 150,
+          sellingPrice,
           batches: [],
           serialNumbers: [],
         },
@@ -134,14 +135,14 @@ describe("purchase lifecycle integration", { skip: !runIntegration }, () => {
     return res.body;
   }
 
-  async function sellUnits(owner: OwnerCtx, variantId: number, qty: number) {
+  async function sellUnits(owner: OwnerCtx, variantId: number, qty: number, unitPrice = 150) {
     const res = await postJson(baseUrl, owner, "/api/sales", {
       saleDate: new Date().toISOString(),
       customerId: null,
-      payments: [{ method: "cash", amount: qty * 150, tendered: qty * 150 }],
+      payments: [{ method: "cash", amount: qty * unitPrice, tendered: qty * unitPrice }],
       discount: null,
       vatPercent: null,
-      items: [{ variantId, quantity: qty, unitPrice: 150, discount: null }],
+      items: [{ variantId, quantity: qty, unitPrice, discount: null }],
     });
     assert.equal(res.status, 201, `sale failed: ${JSON.stringify(res.body)}`);
   }
@@ -163,6 +164,112 @@ describe("purchase lifecycle integration", { skip: !runIntegration }, () => {
     const { rows } = await pg!.query(query, params as never[]);
     return rows;
   }
+
+  it("commits one purchase for concurrent create retries and binds the key to the order details", async () => {
+    const owner = await createOwnerCtx(baseUrl, `Create retry ${Date.now()}`);
+    const variantId = await seedVariant(owner.businessId);
+    const order = {
+      idempotencyKey: crypto.randomUUID(),
+      supplierId: null,
+      purchaseDate: "2026-12-12",
+      items: [{ variantId, quantity: 10, purchasePrice: 25 }],
+    };
+    const requests = await Promise.all([
+      postJson(baseUrl, owner, "/api/purchases", order),
+      postJson(baseUrl, owner, "/api/purchases", { ...order, idempotencyKey: order.idempotencyKey.toUpperCase() }),
+    ]);
+    for (const response of requests) assert.equal(response.status, 201, JSON.stringify(response.body));
+    assert.deepEqual(requests[0]!.body, requests[1]!.body);
+
+    const changed = await postJson(baseUrl, owner, "/api/purchases", { ...order, purchaseDate: "2026-12-13" });
+    assert.equal(changed.status, 409);
+    assert.equal(changed.body.code, "PURCHASE_REQUEST_CONFLICT");
+    const rows = await dbRows("SELECT id FROM purchases WHERE business_id = $1", [owner.businessId]);
+    assert.deepEqual(rows.map((row) => row.id), [requests[0]!.body.data.id]);
+  });
+
+  it("replays a partial receipt once with its payment, rolls back failed attempts, and preserves the response after completion", async () => {
+    const owner = await createOwnerCtx(baseUrl, `Receive retry ${Date.now()}`);
+    const variantId = await seedVariant(owner.businessId);
+    const purchaseId = await createPurchase(owner, await createSupplier(owner), variantId, 10, 100);
+    const itemId = await purchaseItemId(purchaseId);
+    const receipt = {
+      idempotencyKey: crypto.randomUUID(),
+      purchaseId,
+      items: [{ itemId, trackingType: "none", receiveNow: 3, unitCost: 100, sellingPrice: 150, batches: [], serialNumbers: [] }],
+      paymentAmount: 100,
+      paymentMethod: "cash",
+    };
+    const failed = await postJson(baseUrl, owner, "/api/purchases/receive", { ...receipt, paymentAmount: 999 });
+    assert.equal(failed.status, 400, JSON.stringify(failed.body));
+    assert.equal((await dbRows("SELECT * FROM purchase_write_requests WHERE purchase_id = $1", [purchaseId])).length, 0);
+    const responses = await Promise.all(Array.from({ length: 3 }, () =>
+      postJson(baseUrl, owner, "/api/purchases/receive", receipt),
+    ));
+    for (const response of responses) {
+      assert.equal(response.status, 201, JSON.stringify(response.body));
+      assert.deepEqual(response.body, responses[0]!.body);
+    }
+    const changed = await postJson(baseUrl, owner, "/api/purchases/receive", { ...receipt, paymentAmount: 150 });
+    assert.equal(changed.status, 409);
+    assert.equal(changed.body.code, "PURCHASE_REQUEST_CONFLICT");
+
+    const receipts = await dbRows("SELECT accepted_quantity FROM purchase_receiving_records WHERE purchase_id = $1", [purchaseId]);
+    assert.deepEqual(receipts.map((row) => Number(row.accepted_quantity)), [3]);
+    const payments = await dbRows("SELECT amount FROM purchase_payments WHERE purchase_id = $1", [purchaseId]);
+    assert.deepEqual(payments.map((row) => Number(row.amount)), [100]);
+    const [stock] = await dbRows("SELECT quantity FROM inventory_stock WHERE variant_id = $1", [variantId]);
+    assert.equal(Number(stock.quantity), 3);
+
+    await receive(owner, purchaseId, itemId, 7, 100);
+    const afterCompletion = await postJson(baseUrl, owner, "/api/purchases/receive", receipt);
+    assert.equal(afterCompletion.status, 201);
+    assert.deepEqual(afterCompletion.body, responses[0]!.body);
+    const [finalStock] = await dbRows("SELECT quantity FROM inventory_stock WHERE variant_id = $1", [variantId]);
+    assert.equal(Number(finalStock.quantity), 10);
+  });
+
+  it("reconciles the 100-unit retail order through partial receipts, sale and refund", async () => {
+    const owner = await createOwnerCtx(baseUrl, `Retail stock ${Date.now()}`);
+    const variantId = await seedVariant(owner.businessId);
+    const supplierId = await createSupplier(owner);
+    const purchaseId = await createPurchase(owner, supplierId, variantId, 100, 100);
+    const itemId = await purchaseItemId(purchaseId);
+    const stock = async () => Number((await dbRows(
+      "SELECT quantity FROM inventory_stock WHERE business_id = $1 AND variant_id = $2",
+      [owner.businessId, variantId],
+    ))[0].quantity);
+
+    assert.equal(await stock(), 0);
+    await receive(owner, purchaseId, itemId, 60, 100);
+    assert.equal(await stock(), 60);
+    await receive(owner, purchaseId, itemId, 40, 100);
+    assert.equal(await stock(), 100);
+    await sellUnits(owner, variantId, 15);
+    assert.equal(await stock(), 85);
+
+    const [saleItem] = await dbRows(
+      "SELECT id FROM sale_items WHERE business_id = $1 AND variant_id = $2",
+      [owner.businessId, variantId],
+    );
+    const refundRequest = {
+      idempotencyKey: crypto.randomUUID(),
+      reason: "customer_request",
+      disposition: "restock",
+      quantities: [{ saleItemId: saleItem.id, quantity: 5 }],
+    };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const refund = await postJson(baseUrl, owner, `/api/sold_products/refund/${saleItem.id}`, refundRequest);
+      assert.equal(refund.status, 200, JSON.stringify(refund.body));
+      assert.equal(await stock(), 90);
+    }
+
+    const profit = await getJson(baseUrl, owner, "/api/reports/financial/profit?startDate=2020-01-01&endDate=2030-12-31");
+    assert.equal(profit.status, 200, JSON.stringify(profit.body));
+    assert.equal(Number(profit.body.data.totals.totalRefundMoney), 750);
+    assert.equal(Number(profit.body.data.totals.totalRestockedCost), 500);
+    assert.equal(Number(profit.body.data.totals.adjustedGrossProfit), 500);
+  });
 
   it("runs the full chain: create → partial receive → allocate → receive → delta → sale → return → reversal → valuation", async () => {
     const owner = await createOwnerCtx(baseUrl, `Lifecycle ${Date.now()}`);
@@ -331,9 +438,11 @@ describe("purchase lifecycle integration", { skip: !runIntegration }, () => {
       "SELECT total_amount, due_amount, paid_amount FROM purchases WHERE id = $1",
       [purchaseId],
     );
-    assert.equal(Number(header[0].total_amount), 1000);
+    // The accepted receipt costs determine the invoice (4 × 100 + 6 × 200).
+    // The third-party landed cost changes stock valuation, not supplier due.
+    assert.equal(Number(header[0].total_amount), 1600);
     assert.equal(Number(header[0].paid_amount), 0);
-    assert.equal(Number(header[0].due_amount), 400); // 1000 − 600 credit
+    assert.equal(Number(header[0].due_amount), 1000); // 1600 − 600 credit
 
     const reversal = (detail.data.adjustments as any[]).find(
       (a) => a.adjustmentType === "reversal",
@@ -345,6 +454,42 @@ describe("purchase lifecycle integration", { skip: !runIntegration }, () => {
     );
     assert.equal(postings.length, 1);
     assert.equal(Number(postings[0].amount), -60);
+  });
+
+  it("allocates shipping and reconciles landed cost, gross profit and inventory valuation", async () => {
+    const owner = await createOwnerCtx(baseUrl, `Retail costing ${Date.now()}`);
+    const variantId = await seedVariant(owner.businessId);
+    const purchaseId = await createPurchase(owner, await createSupplier(owner), variantId, 100, 80);
+    const itemId = await purchaseItemId(purchaseId);
+    await receive(owner, purchaseId, itemId, 100, 80, 120);
+
+    const draft = await postJson(baseUrl, owner, `/api/purchases/${purchaseId}/landed-cost`, {
+      method: "quantity",
+      expenses: [{ expenseType: "shipping", amount: 500, isCapitalizable: true }],
+    });
+    assert.equal(draft.status, 201, JSON.stringify(draft.body));
+    const post = await postJson(baseUrl, owner, `/api/landed-costs/${draft.body.data.id}/post`, {});
+    assert.equal(post.status, 200, JSON.stringify(post.body));
+
+    await sellUnits(owner, variantId, 20, 120);
+    const [batch] = await dbRows(
+      `SELECT purchase_price, additional_cost_per_unit, quantity_received, quantity_remaining
+       FROM inventory_batches WHERE purchase_item_id = $1`,
+      [itemId],
+    );
+    const landedUnitCost = Number(batch.purchase_price) + Number(batch.additional_cost_per_unit);
+    assert.equal(landedUnitCost, 85);
+    assert.equal(landedUnitCost * Number(batch.quantity_received), 8500);
+    assert.equal(Number(batch.quantity_remaining), 80);
+    assert.equal(landedUnitCost * Number(batch.quantity_remaining), 6800);
+
+    const profit = await getJson(baseUrl, owner, "/api/reports/financial/profit?startDate=2020-01-01&endDate=2030-12-31");
+    assert.equal(profit.status, 200, JSON.stringify(profit.body));
+    assert.equal(Number(profit.body.data.totals.adjustedGrossProfit), 700);
+    const [sale] = await dbRows("SELECT final_total FROM sales WHERE business_id = $1", [owner.businessId]);
+    const [line] = await dbRows("SELECT quantity, cost_at_sale FROM sale_items WHERE business_id = $1", [owner.businessId]);
+    assert.equal(Number(sale.final_total), 2400);
+    assert.equal(Number(line.quantity) * Number(line.cost_at_sale), 1700);
   });
 
   it("serializes concurrent receives of the same purchase (row locks)", async () => {

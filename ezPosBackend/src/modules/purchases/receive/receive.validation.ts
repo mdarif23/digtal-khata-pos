@@ -1,6 +1,7 @@
 import {
   and,
   eq,
+  getTableColumns,
   inArray,
   type ExtractTablesWithRelations,
 } from "drizzle-orm";
@@ -16,6 +17,8 @@ import type { PgTransaction } from "drizzle-orm/pg-core/session";
 import type { NodePgQueryResultHKT } from "drizzle-orm/node-postgres/session";
 import { purchaseItems } from "../../../db/schema/purchaseItems.js";
 import { serialNumbers } from "../../../db/schema/serialNumbers.js";
+import { productVariants } from "../../../db/schema/productVariants.js";
+import { products } from "../../../db/schema/products.js";
 
 type Tx = PgTransaction<
   NodePgQueryResultHKT,
@@ -72,8 +75,21 @@ export async function purchaseItemsValidation(
   itemIds: number[],
 ) {
   const existingItems = await tx
-    .select()
+    .select({
+      ...getTableColumns(purchaseItems),
+      trackingType: products.trackingType,
+      batchManufactureDateRequired: products.batchManufactureDateRequired,
+      batchExpiryDateRequired: products.batchExpiryDateRequired,
+    })
     .from(purchaseItems)
+    .innerJoin(productVariants, and(
+      eq(productVariants.id, purchaseItems.variantId),
+      eq(productVariants.businessId, purchaseItems.businessId),
+    ))
+    .innerJoin(products, and(
+      eq(products.id, productVariants.productId),
+      eq(products.businessId, productVariants.businessId),
+    ))
     .where(
       and(
         eq(purchaseItems.purchaseId, purchaseId),
@@ -81,7 +97,7 @@ export async function purchaseItemsValidation(
         inArray(purchaseItems.id, itemIds),
       ),
     )
-    .for("update");
+    .for("update", { of: purchaseItems });
 
   if (existingItems.length !== itemIds.length) {
     const foundIds = new Set(existingItems.map((item) => item.id));
@@ -155,7 +171,11 @@ export function receiveItemsValidation(
   return { overQuantity, withinTolerance };
 }
 //batchValidation
-export function batchValidation(purchaseItem: PurchaseItem, receiveItem: Items) {
+export function batchValidation(
+  purchaseItem: PurchaseItem & Pick<typeof products.$inferSelect,
+    "batchManufactureDateRequired" | "batchExpiryDateRequired">,
+  receiveItem: Items,
+) {
   const batches = receiveItem.batches ?? [];
   if (batches.length === 0) {
     throw new BadRequestError(
@@ -191,6 +211,12 @@ export function batchValidation(purchaseItem: PurchaseItem, receiveItem: Items) 
 
     if (!batch.batchNumber.trim()) {
       throw new BadRequestError(`Batch number is required.`);
+    }
+    if (purchaseItem.batchManufactureDateRequired && !batch.manufacturedDate) {
+      throw new BadRequestError(`Manufacture date is required for batch ${batch.batchNumber}.`);
+    }
+    if (purchaseItem.batchExpiryDateRequired && !batch.expiryDate) {
+      throw new BadRequestError(`Expiry date is required for batch ${batch.batchNumber}.`);
     }
   }
 }

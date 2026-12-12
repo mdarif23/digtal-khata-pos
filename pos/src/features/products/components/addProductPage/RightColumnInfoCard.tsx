@@ -14,7 +14,9 @@ import {
 } from "../../constants/form-status";
 import { SelectOptions } from "./SelectOptions";
 import { InventorySourceSelector } from "./InventorySourceSelector";
-import { UseFormReturn } from "react-hook-form";
+import { Controller, useWatch, type UseFormReturn } from "react-hook-form";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { ProductTypeInput } from "../../product.schema";
 import { EMPTY_SELECT_OPTIONS, useProductSelectOptionsQuery } from "../../hooks/useProductOptions.js";
 
@@ -26,6 +28,7 @@ export function RightColumnInfoCard({
   isEditing?: boolean;
 }) {
   const productSelectOptions = useProductSelectOptionsQuery().data ?? EMPTY_SELECT_OPTIONS;
+  const selectedTrackingType = useWatch({ control: form.control, name: "trackingType" });
   return (
     <Card>
       <CardHeader>
@@ -53,6 +56,33 @@ export function RightColumnInfoCard({
             form={form}
             name="trackingType"
           />
+        )}
+        {selectedTrackingType === "batch" && (
+          <fieldset className="my-3 space-y-2">
+            <legend className="mb-2 text-sm font-medium">Dates required when receiving</legend>
+            {([
+              ["batchManufactureDateRequired", "Manufacture date"],
+              ["batchExpiryDateRequired", "Expiry date"],
+            ] as const).map(([name, label]) => (
+              <Controller
+                key={name}
+                control={form.control}
+                name={name}
+                render={({ field }) => (
+                  <Field orientation="horizontal">
+                    <Checkbox
+                      id={field.name}
+                      ref={field.ref}
+                      checked={field.value ?? name === "batchExpiryDateRequired"}
+                      onBlur={field.onBlur}
+                      onCheckedChange={field.onChange}
+                    />
+                    <FieldLabel htmlFor={field.name}>{label}</FieldLabel>
+                  </Field>
+                )}
+              />
+            ))}
+          </fieldset>
         )}
         {/* status */}
         <SelectOptions

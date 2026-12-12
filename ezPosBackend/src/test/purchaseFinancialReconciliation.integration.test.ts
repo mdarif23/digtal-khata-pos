@@ -163,6 +163,23 @@ describe("purchase financial reconciliation", { skip: !runIntegration }, () => {
     server?.close();
   });
 
+  it("applies a percentage discount to a low-value order", async () => {
+    const variantId = await freshVariant("LOW");
+    const order = await api(owner, "POST", "/api/purchases", {
+      supplierId: null,
+      purchaseDate: new Date().toISOString(),
+      discount: 20,
+      discountBasis: "percentage",
+      items: [{ variantId, quantity: 1, purchasePrice: 5 }],
+    });
+
+    assert.equal(order.status, 201, JSON.stringify(order.body));
+    const detail = await api(owner, "GET", `/api/purchases/${order.body.data.id}`);
+    assert.equal(detail.status, 200, JSON.stringify(detail.body));
+    assert.equal(Number(detail.body.purchase.discount), 1);
+    assert.equal(Number(detail.body.purchase.totalAmount), 4);
+  });
+
   it("reconciles every ledger through the full lifecycle (Phase 12)", async () => {
     // ---- Invoice: % order discount + order tax + supplier shipping ----
     const variantA = await freshVariant("R1A");

@@ -97,6 +97,8 @@ export const productSchema = z
       .refine((val) => val !== null, {
         message: "Tracking type is required. Please select a tracking type",
       }),
+    batchManufactureDateRequired: z.boolean().optional(),
+    batchExpiryDateRequired: z.boolean().optional(),
     supplierId: z.number().int().nullable(),
     status: z.enum(["draft", "active", "inactive"]),
     imageUrl: z.string().url().nullable(),
@@ -196,6 +198,7 @@ export const productSchema = z
 export const variantDbSchema = variantSchema.safeExtend({
   id: z.number().optional(),
   purchaseCost: z.number().nullable().optional(),
+  lastPurchasePrice: z.number().nullable().optional(),
   // Server-side weight-selling flag (Phase 4): the catalog projection
   // includes it so the POS weight gates (fractional quantity input, scale
   // scans) activate. Managed by the backend — never edited from the form.

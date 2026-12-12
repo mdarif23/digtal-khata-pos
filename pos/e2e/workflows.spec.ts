@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import {
   authHeaders,
+  BACKEND,
   createCustomer,
   createPurchaseChain,
   createPurchaseReturn,
@@ -100,6 +101,60 @@ test("Workflow 5 — purchase, receive, return shows on the purchase pages", asy
   await expect(page.getByText(poNumber).first()).toBeVisible({
     timeout: 20_000,
   });
+});
+
+test("creates a discounted order and records a fully rejected delivery without stocking it", async ({
+  page,
+  request,
+}) => {
+  const biz = await seedBusiness(request);
+  const name = uniq("Receiving test item");
+  await seedProduct(request, biz, name);
+  await injectSession(page.context(), biz);
+
+  await page.goto("/purchases");
+  await page.getByRole("button", { name: new RegExp(name) }).click();
+  await page.getByRole("combobox", { name: "Purchase source" }).selectOption("walk_in");
+  await page.getByRole("spinbutton", { name: `${name} unit cost` }).fill("5");
+  await page.getByRole("button", { name: "Percentage", exact: true }).click();
+  await page.getByRole("spinbutton", { name: /order discount/i }).fill("20");
+  const created = page.waitForResponse((response) =>
+    response.url() === `${BACKEND}/api/purchases` && response.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "Create purchase order" }).click();
+  const createResponse = await created;
+  expect(createResponse.status()).toBe(201);
+  const { data: order } = await createResponse.json();
+  await expect(page.getByText(order.purchaseOrderNumber).first()).toBeVisible();
+  const createdDetail = await request.get(`${BACKEND}/api/purchases/${order.id}`, { headers: authHeaders(biz) });
+  expect(createdDetail.ok()).toBe(true);
+  expect(Number((await createdDetail.json()).purchase.totalAmount)).toBe(4);
+
+  await page.goto(`/receive-items/${order.id}`);
+  const quantity = page.getByRole("spinbutton", { name: `${name} receive quantity` });
+  await expect(quantity).toHaveValue("1");
+  await quantity.fill("0");
+  await page.getByRole("button", { name: "Fill remaining untracked quantities" }).click();
+  await expect(quantity).toHaveValue("1");
+  await quantity.fill("0");
+  await page.getByRole("button", { name: /discrepancy/i }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("spinbutton", { name: /rejected quantity/i }).fill("1");
+  await dialog.getByRole("combobox", { name: "Category" }).selectOption("damaged");
+  await dialog.getByRole("textbox", { name: "Reason", exact: true }).fill("Damaged on delivery");
+  await dialog.getByRole("button", { name: "Save discrepancy details" }).click();
+
+  const received = page.waitForResponse((response) =>
+    response.url() === `${BACKEND}/api/purchases/receive` && response.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "Record rejected delivery" }).click();
+  expect((await received).status()).toBe(201);
+  await expect(page).toHaveURL(/\/purchases-list$/);
+  const detail = await request.get(`${BACKEND}/api/purchases/${order.id}`, { headers: authHeaders(biz) });
+  expect(detail.ok()).toBe(true);
+  const { items } = await detail.json();
+  expect(Number(items[0].receivedQuantity)).toBe(0);
+  expect(Number(items[0].rejectedQuantity)).toBe(1);
 });
 
 test("Workflow 6 — sold item refunds and restocks via the sales flow", async ({

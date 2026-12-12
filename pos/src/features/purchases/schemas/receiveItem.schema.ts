@@ -8,6 +8,7 @@ export const REJECTION_CATEGORIES = [
 ] as const;
 
 export const receiveItemsFormSchema = z.object({
+  idempotencyKey: z.uuid().optional(),
   purchaseId: z.number().int().positive(),
   items: z.array(
     z
@@ -28,10 +29,10 @@ export const receiveItemsFormSchema = z.object({
         sellingPrice: z.number().finite().min(0),
         batches: z.array(
           z.object({
-            batchNumber: z.string().min(1),
+            batchNumber: z.string().trim().min(1).max(100),
             quantity: z.number().min(1),
-            manufacturedDate: z.date(),
-            expiryDate: z.date(),
+            manufacturedDate: z.date().nullable(),
+            expiryDate: z.date().nullable(),
           }),
         ),
         serialNumbers: z.array(
@@ -111,7 +112,7 @@ export const receiveItemsFormSchema = z.object({
           }
         }
         for (const [index, batch] of data.batches.entries()) {
-          if (batch.expiryDate.getTime() < batch.manufacturedDate.getTime()) {
+          if (batch.expiryDate && batch.manufacturedDate && batch.expiryDate < batch.manufacturedDate) {
             ctx.addIssue({
               code: z.ZodIssueCode.custom,
               path: ["batches", index, "expiryDate"],

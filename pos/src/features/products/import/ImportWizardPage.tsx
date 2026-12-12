@@ -209,7 +209,7 @@ export function ImportWizardPage() {
         <div className={card}>
           <Label className="text-sm font-semibold">Upload CSV or XLSX</Label>
           <label
-            className="mt-3 flex min-h-32 cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-border p-4 text-sm text-muted-foreground hover:border-success hover:bg-success/10/40"
+            className="mt-3 flex min-h-32 cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-border p-4 text-sm text-muted-foreground hover:border-success hover:bg-success/10/40 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring"
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault();
@@ -228,7 +228,9 @@ export function ImportWizardPage() {
             <input
               type="file"
               accept=".csv,.xlsx"
-              className="hidden"
+              className="sr-only"
+              aria-label="Choose product import file"
+              disabled={busy}
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 if (file) void handleFile(file);
@@ -279,6 +281,7 @@ export function ImportWizardPage() {
                 </span>
                 <span className="text-muted-foreground/60">→</span>
                 <select
+                  aria-label={`Map ${header}`}
                   className="w-44 rounded-md border border-border px-2 py-1 text-sm"
                   value={mapping[header] ?? ""}
                   onChange={(e) =>
@@ -437,18 +440,13 @@ export function ImportWizardPage() {
             </Button>
             {sessionId !== null && (
               <Button
+                type="button"
                 disabled={busy || (totals.errorRows ?? 0) > 0}
-                nativeButton={false}
-                render={
-                  <button
-                    onClick={() => {
-                      if (window.confirm(`Import ${totals.validRows} rows now? This creates/updates real products.`)) {
-                        void execute();
-                      }
-                    }}
-                    disabled={busy || (totals.errorRows ?? 0) > 0}
-                  />
-                }
+                onClick={() => {
+                  if (window.confirm(`Import ${totals.validRows} rows now? This creates/updates real products.`)) {
+                    void execute();
+                  }
+                }}
               >
                 Import now
               </Button>

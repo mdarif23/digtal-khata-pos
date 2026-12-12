@@ -45,7 +45,7 @@ export function ProductHeader({
     <header className="shrink-0 space-y-4 border-b px-4 py-4 sm:px-5">
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
-          <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-lg font-bold text-white shadow-sm">
+          <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-emerald-700 text-lg font-bold text-white shadow-sm">
             P
           </div>
           <div className="min-w-0">

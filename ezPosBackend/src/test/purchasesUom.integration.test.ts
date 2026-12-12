@@ -129,8 +129,12 @@ describe("uom purchases integration", { skip: !runIntegration }, () => {
       (u: any) => u.label === `Box ${stamp}`,
     ).value;
 
+    ({ variantId, conversionId } = await createBoxProduct("Toy Car", 1));
+  });
+
+  async function createBoxProduct(name: string, openingQuantity: number) {
     const product = await api(ownerToken, "POST", "/api/product", {
-      name: `Toy Car ${stamp}`,
+      name: `${name} ${stamp}`,
       categoryId: null,
       brandId: null,
       unitId: pcUnitId,
@@ -142,14 +146,14 @@ describe("uom purchases integration", { skip: !runIntegration }, () => {
       status: "active",
       imageUrl: null,
       imageFile: null,
-      source: "opening",
+      source: openingQuantity > 0 ? "opening" : "purchase",
       variants: [
         {
-          sku: `TCP-${stamp}`,
+          sku: `TCP-${stamp}-${openingQuantity}`,
           barcode: null,
           sellingPrice: 130,
           purchasePrice: 100,
-          quantity: 1,
+          quantity: openingQuantity,
           alertQuantity: 0,
           isDefault: true,
           status: "active",
@@ -165,7 +169,8 @@ describe("uom purchases integration", { skip: !runIntegration }, () => {
     });
     assert.equal(product.status, 201, JSON.stringify(product.body));
     const detail = await api(ownerToken, "GET", `/api/product/${product.body.data.productId}`);
-    variantId = detail.body.variants[0].id;
+    assert.equal(detail.status, 200, JSON.stringify(detail.body));
+    const variant = detail.body.variants[0].id as number;
 
     const conv = await api(ownerToken, "POST", `/api/product/${product.body.data.productId}/uom`, {
       unitId: boxUnitId,
@@ -176,7 +181,72 @@ describe("uom purchases integration", { skip: !runIntegration }, () => {
       salePrice: 1500,
     });
     assert.equal(conv.status, 201, JSON.stringify(conv.body));
-    conversionId = conv.body.data.id;
+    return { variantId: variant, conversionId: conv.body.data.id as number };
+  }
+
+  it("reconciles ten boxes through receiving, box and piece sales, and partial refunds", async () => {
+    const product = await createBoxProduct("Box and piece lifecycle", 0);
+    const purchase = await api(ownerToken, "POST", "/api/purchases", {
+      supplierId: null,
+      purchaseDate: new Date().toISOString(),
+      items: [{ variantId: product.variantId, quantity: 10, purchasePrice: 1200, uomConversionId: product.conversionId }],
+    });
+    assert.equal(purchase.status, 201, JSON.stringify(purchase.body));
+    const purchaseId = purchase.body.data.id;
+    const order = await api(ownerToken, "GET", `/api/purchases/${purchaseId}`);
+    assert.equal(order.status, 200);
+    assert.equal(await baseStock(product.variantId), 0);
+    const receive = await api(ownerToken, "POST", "/api/purchases/receive", {
+      purchaseId,
+      items: [{ itemId: order.body.items[0].id, trackingType: "none", receiveNow: 10, unitCost: 1200,
+        sellingPrice: 130, batches: [], serialNumbers: [], uomConversionId: product.conversionId }],
+      paymentAmount: 0,
+      paymentMethod: "cash",
+    });
+    assert.equal(receive.status, 201, JSON.stringify(receive.body));
+    assert.equal(await baseStock(product.variantId), 120);
+
+    async function sell(quantity: number, price: number, stockAfter: number, selectedUnit?: number) {
+      const sale = await api(ownerToken, "POST", "/api/sales", {
+        saleDate: new Date().toISOString(), customerId: null, discount: null, vatPercent: null,
+        payments: [{ method: "cash", amount: quantity * price }],
+        items: [{ variantId: product.variantId, quantity, unitPrice: price, discount: null, uomConversionId: selectedUnit }],
+      });
+      assert.equal(sale.status, 201, JSON.stringify(sale.body));
+      assert.equal(Number(sale.body.data.sale.finalTotal), quantity * price);
+      assert.equal(await baseStock(product.variantId), stockAfter);
+      return sale.body.data.receipt.items[0].id as number;
+    }
+    const boxLine = await sell(2, 1500, 96, product.conversionId);
+    const pieceLine = await sell(5, 130, 91);
+
+    for (const [line, quantity, stockAfter] of [[boxLine, 12, 103], [pieceLine, 2, 105]] as const) {
+      const refund = await api(ownerToken, "POST", `/api/sold_products/refund/${line}`, {
+        reason: "customer_request", disposition: "restock", quantities: [{ saleItemId: line, quantity }],
+      });
+      assert.equal(refund.status, 200, JSON.stringify(refund.body));
+      assert.equal(await baseStock(product.variantId), stockAfter);
+    }
+
+    const { default: pg } = await import("pg");
+    const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await client.connect();
+    try {
+      const { rows } = await client.query(`SELECT quantity, cost_at_sale, line_total, entered_quantity
+        FROM sale_items WHERE business_id = $1 AND variant_id = $2 ORDER BY id`, [businessId, product.variantId]);
+      assert.deepEqual(rows.map((row) => [Number(row.quantity), Number(row.cost_at_sale), Number(row.line_total)]),
+        [[24, 100, 3000], [5, 100, 650]]);
+      assert.equal(Number(rows[0].entered_quantity), 2);
+    } finally {
+      await client.end();
+    }
+
+    const report = await api(ownerToken, "GET", "/api/reports/financial/profit?startDate=2020-01-01&endDate=2030-12-31");
+    assert.equal(report.status, 200, JSON.stringify(report.body));
+    const totals = report.body.data.totals;
+    assert.equal(Number(totals.totalRefundMoney), 1760);
+    assert.equal(Number(totals.totalRestockedCost), 1400);
+    assert.equal(Number(totals.adjustedGrossProfit), 390);
   });
 
   it("creates a PO in Box units with base-unit storage and entered snapshots", async () => {
@@ -506,14 +576,14 @@ describe("uom purchases integration", { skip: !runIntegration }, () => {
     assert.equal(Number(batch.landed_cost_per_unit), 110);
   });
 
-  async function baseStock(): Promise<number> {
+  async function baseStock(stockVariantId = variantId): Promise<number> {
     const { default: pg } = await import("pg");
     const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
     await client.connect();
     const rows = await client.query(
       `SELECT COALESCE(SUM(quantity), 0) AS qty FROM inventory_stock
        WHERE business_id = $1 AND variant_id = $2`,
-      [businessId, variantId],
+      [businessId, stockVariantId],
     );
     client.end();
     return Number(rows.rows[0].qty);

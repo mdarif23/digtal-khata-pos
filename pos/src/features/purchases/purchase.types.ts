@@ -67,12 +67,16 @@ export interface PurchasesItems {
   rejectedQuantity: number;
   cancelledQuantity: number;
   unitCost: number;
+  /** Difference between receipt and order costs for the ordered units received. */
+  receiptCostAdjustment?: number;
   discount: number;
   tax: number;
   total: number;
   productId: number;
   receiveNow: number;
   trackingType: string;
+  batchManufactureDateRequired?: boolean;
+  batchExpiryDateRequired?: boolean;
   availableStock: number | null;
   /**
    * UOM snapshot on the ORDER line (migration 0062). quantity/unitCost are
@@ -546,6 +550,7 @@ export type CreatePurchaseItem = {
 };
 
 export type CreatePurchaseInput = {
+  idempotencyKey?: string;
   items: CreatePurchaseItem[];
   supplierId: number | null;
   purchaseDate: string;

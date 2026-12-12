@@ -1,5 +1,6 @@
 const COST_KEYS = new Set([
   "purchasePrice",
+  "lastPurchasePrice",
   "purchaseCost",
   "unitCost",
   "averageCost",

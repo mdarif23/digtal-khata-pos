@@ -868,11 +868,9 @@ describe("purchase return integration", { skip: !runIntegration }, () => {
     assert.equal(data.landedCost.expectedReversal, 350);
     // Inventory valuation reduction = full landed cost: 5 × 150 + 2 × 170 = 1090.
     assert.equal(data.inventory.valuationReduction, 1090);
-    // Supplier balance: due 0 (nothing paid, but due = grand 990? compute:
-    // grand = 10×100 − 20 + 10 = 990; payment 0 → due 990). Credit 733 < 990
-    // → outstanding drops, no credit balance created.
-    assert.equal(data.supplierBalance.outstandingBefore, 990);
-    assert.equal(data.supplierBalance.outstandingAfter, 257);
+    // The two receipts total 5 × 100 + 5 × 120 − 20 + 10 = 1090.
+    assert.equal(data.supplierBalance.outstandingBefore, 1090);
+    assert.equal(data.supplierBalance.outstandingAfter, 357);
     assert.equal(data.supplierBalance.supplierCreditCreated, 0);
     // Quantities block.
     assert.equal(data.quantities[0].eligibleQuantity, 10);
@@ -893,9 +891,9 @@ describe("purchase return integration", { skip: !runIntegration }, () => {
     assert.equal((commit.body as any).data.landedCost.reason, null);
     // Phase 3: the credit split rides the commit response.
     const balance = (commit.body as any).data.supplierBalance;
-    assert.equal(balance.outstandingBefore, 990);
+    assert.equal(balance.outstandingBefore, 1090);
     assert.equal(balance.goodsCredit, 733);
-    assert.equal(balance.outstandingAfter, 257);
+    assert.equal(balance.outstandingAfter, 357);
     assert.equal(balance.supplierCreditCreated, 0);
   });
 

@@ -1,10 +1,12 @@
 import {
   and,
   asc,
+  desc,
   eq,
-  getTableColumns,
   gt,
   inArray,
+  isNotNull,
+  isNull,
   sql,
 } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
@@ -18,6 +20,7 @@ import { businessLocalDate } from "../../utils/money.js";
 import { inventoryLossThreshold, readInventoryLossPolicy } from "../inventory/inventoryLossPolicy.js";
 import { recordAuditInTx } from "../../services/audit.js";
 import { products } from "../../db/schema/products.js";
+import { productImages } from "../../db/schema/productImages.js";
 import type { ProductsTypes } from "../../types/product-types.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { variantTypes } from "../../db/schema/variantTypes.js";
@@ -463,76 +466,104 @@ export async function adjustVariantStock(
   });
 }
 
-export async function getAllProducts(businessId: number, locationId: number) {
-  return db
-    .select({
-      ...getTableColumns(products),
-      imageUrl: sql<
-        string | null
-      >`(SELECT pi.image_url FROM product_images pi WHERE pi.product_id = ${products.id} ORDER BY pi.is_primary DESC, pi.sort_order ASC LIMIT 1)`,
-      variants: sql`
-        COALESCE(json_agg(
-          jsonb_build_object(
-            'id', ${productVariants.id},
-            'productId', ${productVariants.productId},
-            'sku', ${productVariants.sku},
-            'barcode', ${productVariants.barcode},
-            'weight', ${productVariants.weight},
-            'weightUnit', ${productVariants.weightUnit},
-            'soldByWeight', ${productVariants.soldByWeight},
-            'sellingPrice', ${productVariants.sellingPrice},
-            'alertQuantity', ${productVariants.alertQuantity},
-            'isDefault', ${productVariants.isDefault},
-            'status', ${productVariants.status},
-            'quantity', ${inventoryStock.quantity},
-            'purchaseCost', (
-                            SELECT
-                              SUM(
-                                ${inventoryBatches.landedCostPerUnit} *
-                                ${inventoryBatches.quantityRemaining}
-                              ) / NULLIF(
-                                SUM(${inventoryBatches.quantityRemaining}),
-                                0
-                              )
-                            FROM ${inventoryBatches}
-                            WHERE ${inventoryBatches.variantId} = ${productVariants.id}
-                              AND ${inventoryBatches.businessId} = ${businessId}
-                              AND ${inventoryBatches.quantityRemaining} > 0
-                          ),
-            'options', (
-              SELECT json_agg(
-                json_build_object(
-                  'typeName', ${variantTypes.name},
-                  'value', ${variantOptions.value}
-                )
-              )
-              FROM ${variantValues}
-              JOIN ${variantOptions} ON ${variantOptions.id} = ${variantValues.optionId}
-              JOIN ${variantTypes} ON ${variantTypes.id} = ${variantOptions.variantTypeId}
-              -- Removed inventoryStock from here!
-              WHERE ${variantValues.variantId} = ${productVariants.id}
-                AND ${variantValues.businessId} = ${businessId}
-            )
-          )
-        ), '[]'::json) -- Returns [] instead of null if no variants exist
-      `.as("variants"),
-    })
-    .from(products)
-    .leftJoin(productVariants, eq(productVariants.productId, products.id))
-    // Stock shown is the ACTIVE LOCATION's stock — the catalog is shared,
-    // quantities are not. Transfer-created rows for other locations are
-    // excluded here.
-    .leftJoin(
-      inventoryStock,
-      and(
-        eq(inventoryStock.variantId, productVariants.id),
-        eq(inventoryStock.businessId, businessId),
-        eq(inventoryStock.locationId, locationId),
-      ),
-    )
-    .where(eq(products.businessId, businessId))
-    .groupBy(products.id);
+export async function getAllProducts(businessId: number, locationId: number, includeCosts = true) {
+  // Keep a consistent snapshot without joining whole-tenant result sets.
+  // Independent reads and keyed assembly keep the work proportional to the
+  // tenant's rows even when stock statistics lag a bulk catalog change.
+  return db.transaction(async (tx) => {
+    const catalog = await tx.select().from(products).where(eq(products.businessId, businessId));
+    if (catalog.length === 0) return [];
+
+    const variants = await tx.select({
+      id: productVariants.id,
+      productId: productVariants.productId,
+      sku: productVariants.sku,
+      barcode: productVariants.barcode,
+      weight: productVariants.weight,
+      weightUnit: productVariants.weightUnit,
+      soldByWeight: productVariants.soldByWeight,
+      sellingPrice: productVariants.sellingPrice,
+      alertQuantity: productVariants.alertQuantity,
+      isDefault: productVariants.isDefault,
+      status: productVariants.status,
+    }).from(productVariants).where(eq(productVariants.businessId, businessId));
+
+    const stock = await tx.select({
+      variantId: inventoryStock.variantId,
+      quantity: inventoryStock.quantity,
+    }).from(inventoryStock).where(and(
+      eq(inventoryStock.businessId, businessId),
+      eq(inventoryStock.locationId, locationId),
+    ));
+    const quantityByVariant = new Map(stock.map(({ variantId, quantity }) => [variantId, quantity]));
+
+    const images = await tx.selectDistinctOn([productImages.productId], {
+      productId: productImages.productId,
+      url: productImages.imageUrl,
+    }).from(productImages)
+      .where(eq(productImages.businessId, businessId))
+      .orderBy(productImages.productId, desc(productImages.is_primary), asc(productImages.sortOrder), asc(productImages.id));
+    const imageByProduct = new Map(images.map(({ productId, url }) => [productId, url]));
+
+    const options = await tx.select({
+      variantId: variantValues.variantId,
+      typeName: variantTypes.name,
+      value: variantOptions.value,
+    }).from(variantValues)
+      .innerJoin(variantOptions, eq(variantOptions.id, variantValues.optionId))
+      .innerJoin(variantTypes, eq(variantTypes.id, variantOptions.variantTypeId))
+      .where(eq(variantValues.businessId, businessId));
+    const optionsByVariant = new Map<number, { typeName: string; value: string }[]>();
+    for (const { variantId, typeName, value } of options) {
+      const current = optionsByVariant.get(variantId);
+      if (current) current.push({ typeName, value });
+      else optionsByVariant.set(variantId, [{ typeName, value }]);
+    }
+
+    const prices = includeCosts ? await tx.selectDistinctOn([inventoryBatches.variantId], {
+      variantId: inventoryBatches.variantId,
+      price: inventoryBatches.purchasePrice,
+    }).from(inventoryBatches).where(and(
+      eq(inventoryBatches.businessId, businessId),
+      isNotNull(inventoryBatches.purchaseItemId),
+      isNull(inventoryBatches.sourceBatchId),
+      gt(inventoryBatches.quantityReceived, 0),
+    )).orderBy(inventoryBatches.variantId, desc(inventoryBatches.id)) : [];
+    const priceByVariant = new Map(prices.map(({ variantId, price }) => [variantId, price]));
+
+    const costs = includeCosts ? await tx.select({
+      variantId: inventoryBatches.variantId,
+      cost: sql<number>`SUM(${inventoryBatches.landedCostPerUnit} * ${inventoryBatches.quantityRemaining}) / NULLIF(SUM(${inventoryBatches.quantityRemaining}), 0)`.mapWith(Number),
+    }).from(inventoryBatches).where(and(
+      eq(inventoryBatches.businessId, businessId),
+      gt(inventoryBatches.quantityRemaining, 0),
+    )).groupBy(inventoryBatches.variantId) : [];
+    const costByVariant = new Map(costs.map(({ variantId, cost }) => [variantId, cost]));
+
+    const catalogVariants = variants.map((variant) => ({
+      ...variant,
+      quantity: quantityByVariant.get(variant.id) ?? null,
+      options: optionsByVariant.get(variant.id) ?? null,
+      ...(includeCosts ? {
+        lastPurchasePrice: priceByVariant.get(variant.id) ?? null,
+        purchaseCost: costByVariant.get(variant.id) ?? null,
+      } : {}),
+    }));
+    const variantsByProduct = new Map<number, typeof catalogVariants>();
+    for (const variant of catalogVariants) {
+      const current = variantsByProduct.get(variant.productId);
+      if (current) current.push(variant);
+      else variantsByProduct.set(variant.productId, [variant]);
+    }
+
+    return catalog.map((product) => ({
+      ...product,
+      imageUrl: imageByProduct.get(product.id) ?? null,
+      variants: variantsByProduct.get(product.id) ?? [],
+    }));
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
+
 export async function createProduct(businessId: number, product: ProductsTypes) {
   const [created] = await db
     .insert(products)

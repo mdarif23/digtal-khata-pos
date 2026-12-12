@@ -54,11 +54,12 @@ async function uploadProductImageFile(productId: number, file: File) {
     { contentType: file.type, sizeBytes: file.size },
   );
   const { objectKey, uploadUrl } = presign.data.data;
-  await fetch(uploadUrl, {
+  const upload = await fetch(uploadUrl, {
     method: "PUT",
     headers: { "Content-Type": file.type },
     body: file,
   });
+  if (!upload.ok) throw new Error(`Image upload failed (${upload.status}).`);
   const registered = await axios.post<{ success: boolean; data: ProductImageRow }>(
     `/products/${productId}/images`,
     { objectKey, contentType: file.type },

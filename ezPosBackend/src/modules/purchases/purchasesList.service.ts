@@ -114,29 +114,23 @@ export async function listPurchases(
 ): Promise<PurchaseListPage> {
   // ---- WHERE (row-shaping filters) -------------------------------------
   const conditions: SQL[] = [sql`p.business_id = ${businessId}`];
-  // Aggregate-dimension expressions (declared early: the receiving-status
-  // tab filter references them for its exclusions).
-  const havingConditions: SQL[] = [];
-  const returnedSum = sql`COALESCE(SUM(ret.returned_quantity), 0)`;
-  const receivedSum = sql`COALESCE(SUM(pi.received_quantity), 0)`;
-  const cancelledSum = sql`COALESCE(SUM(pi.cancelled_quantity), 0)`;
+  const tabConditions: SQL[] = [];
 
   if (query.search) {
     const pattern = `%${query.search}%`;
     // Search scope (Phase 2 §2.4): PO number, supplier name + phone, notes,
-    // plus product/SKU/barcode via an EXISTS probe (one hashed subplan per
-    // query — no item lines loaded anywhere).
+    // plus product/SKU/barcode via a tenant-scoped set of purchase IDs.
     conditions.push(sql`(
       p.purchase_order_number ILIKE ${pattern}
       OR s.name ILIKE ${pattern}
       OR s.phone ILIKE ${pattern}
       OR p.notes ILIKE ${pattern}
-      OR EXISTS (
-        SELECT 1
+      OR p.id IN (
+        SELECT sx.purchase_id
         FROM purchase_items sx
         JOIN product_variants sv ON sv.id = sx.variant_id
         JOIN products sp ON sp.id = sv.product_id
-        WHERE sx.purchase_id = p.id
+        WHERE sx.business_id = ${businessId}
           AND (sv.sku ILIKE ${pattern} OR sv.barcode ILIKE ${pattern} OR sp.name ILIKE ${pattern})
       )
     )`);
@@ -153,47 +147,22 @@ export async function listPurchases(
   // Status-dimension filters (receiving/return/cancelled) apply to the
   // DATA page only — the stats CTE keeps the full distribution so tab
   // badges stay stable regardless of the active tab.
-  const statsConditions: SQL[] = [...conditions];
   if (query.receivingStatus !== undefined) {
-    conditions.push(sql`p.status = ${query.receivingStatus}`);
+    tabConditions.push(sql`receiving_status = ${query.receivingStatus}`);
     // Tab semantics (Phase 2 §2.2): "Received" excludes fully-returned
     // and fully-cancelled orders.
     if (query.receivingStatus === "received") {
-      havingConditions.push(
-        sql`NOT (${returnedSum} > 0 AND ${returnedSum} >= ${receivedSum})`,
-      );
-      havingConditions.push(
-        sql`NOT (${receivedSum} = 0 AND ${cancelledSum} > 0)`,
-      );
+      tabConditions.push(sql`return_status IS DISTINCT FROM 'Returned'`, sql`fully_cancelled IS NOT TRUE`);
     }
   }
   const where = sql.join(conditions, sql` AND `);
-  const statsWhere = sql.join(statsConditions, sql` AND `);
-
-  // ---- HAVING (aggregate-dimension filters) -----------------------------
-  // The return status and cancellation flag are computed from aggregates,
-  // so filtering by them happens after grouping.
-  if (query.returnStatus === "Returned") {
-    havingConditions.push(
-      sql`${returnedSum} > 0 AND ${returnedSum} >= ${receivedSum}`,
-    );
-  } else if (query.returnStatus === "Partially returned") {
-    havingConditions.push(
-      sql`${returnedSum} > 0 AND ${returnedSum} < ${receivedSum}`,
-    );
+  if (query.returnStatus !== undefined) {
+    tabConditions.push(sql`return_status = ${query.returnStatus}`);
   }
   if (query.fullyCancelled !== undefined) {
-    const isCancelled = sql`(${receivedSum} = 0 AND ${cancelledSum} > 0)`;
-    havingConditions.push(
-      query.fullyCancelled === "true"
-        ? isCancelled
-        : sql`NOT ${isCancelled}`,
-    );
+    tabConditions.push(sql`(fully_cancelled IS TRUE) = ${query.fullyCancelled === "true"}`);
   }
-  const having =
-    havingConditions.length > 0
-      ? sql` HAVING ${sql.join(havingConditions, sql` AND `)}`
-      : sql``;
+  const matchesTab = tabConditions.length ? sql.join(tabConditions, sql` AND `) : sql`true`;
 
   // ---- Stable sort: whitelisted column + unique id tie-breaker ----------
   const sortColumn = SORT_COLUMNS[query.sortBy];
@@ -201,68 +170,78 @@ export async function listPurchases(
   const orderBy = sql`ORDER BY ${sql.raw(sortColumn)} ${direction}, p.id ${direction}`;
   const limitOffset = sql` LIMIT ${query.pageSize} OFFSET ${(query.page - 1) * query.pageSize}`;
 
-  const baseWhere = sql`WHERE ${where}`;
-
-  // ---- Data page ---------------------------------------------------------
-  const dataResult = await db.execute(sql`
-    SELECT
-      p.id,
-      p.purchase_order_number,
-      p.purchase_date,
-      p.supplier_id,
-      s.name AS supplier_name,
-      s.phone AS supplier_phone,
-      p.status AS receiving_status,
-      p.subtotal,
-      p.discount,
-      p.tax,
-      p.shipping_cost,
-      p.total_amount,
-      p.paid_amount,
-      p.due_amount,
-      p.payment_status,
-      p.supplier_response_status,
-      p.notes,
-      last_comm.channel AS last_comm_channel,
-      last_comm.status AS last_comm_status,
-      last_comm.created_at AS last_comm_at,
-      p.created_at,
-      p.updated_at,
-      lc.status AS landed_cost_doc_status,
-      lc.pending_allocation_amount AS landed_cost_pending,
-      COUNT(pi.id)::int AS total_items,
-      COALESCE(SUM(pi.quantity), 0)::float8 AS ordered_quantity,
-      COALESCE(SUM(pi.received_quantity), 0)::float8 AS accepted_received_quantity,
-      COALESCE(SUM(pi.rejected_quantity), 0)::float8 AS rejected_quantity,
-      COALESCE(SUM(pi.cancelled_quantity), 0)::float8 AS cancelled_quantity,
-      COALESCE(SUM(GREATEST(pi.quantity - pi.received_quantity - pi.cancelled_quantity, 0)), 0)::float8 AS outstanding_quantity,
-      COALESCE(SUM(ret.returned_quantity), 0)::float8 AS returned_quantity,
-      CASE
-        WHEN COALESCE(SUM(ret.returned_quantity), 0) = 0 THEN NULL
-        WHEN COALESCE(SUM(ret.returned_quantity), 0) >= COALESCE(SUM(pi.received_quantity), 0)
-          THEN 'Returned'
-        ELSE 'Partially returned'
-      END AS return_status,
-      (
-        COALESCE(SUM(pi.received_quantity), 0) = 0
-        AND COALESCE(SUM(pi.cancelled_quantity), 0) > 0
-      ) AS fully_cancelled
-    FROM purchases p
-    LEFT JOIN suppliers s ON s.id = p.supplier_id
-    LEFT JOIN landed_costs lc
-      ON lc.purchase_id = p.id AND lc.business_id = p.business_id
-    LEFT JOIN purchase_items pi ON pi.purchase_id = p.id
-    LEFT JOIN (
-      -- Pre-aggregated per item: joining raw return rows here would fan
-      -- out the purchase_items rows and inflate the quantity sums.
-      SELECT pri.purchase_item_id, SUM(pri.quantity) AS returned_quantity
-      FROM purchase_return_items pri
-      WHERE pri.business_id = ${businessId}
-      GROUP BY pri.purchase_item_id
-    ) ret ON ret.purchase_item_id = pi.id
-    -- UX follow-up: latest communication per purchase. LATERAL keeps this
-    -- a 1-row-per-purchase probe on the (purchase_id, created_at) index —
-    -- it cannot fan out the purchase_items aggregates.
+  // Roll up from the matched headers so orders with no lines are retained
+  // and the planner cannot rerun the aggregate while joining it back to the
+  // headers. Page rows and dashboard counts share this snapshot.
+  const result = await db.execute<Record<string, unknown>>(sql`
+    WITH matches AS MATERIALIZED (
+      SELECT p.id, p.purchase_order_number, p.purchase_date, p.status AS receiving_status,
+             p.total_amount, p.due_amount
+      FROM purchases p
+      LEFT JOIN suppliers s ON s.id = p.supplier_id
+      WHERE ${where}
+    ), metrics AS (
+      SELECT
+        m.*,
+        COUNT(pi.id)::int AS total_items,
+        COALESCE(SUM(pi.quantity), 0)::float8 AS ordered_quantity,
+        COALESCE(SUM(pi.received_quantity), 0)::float8 AS accepted_received_quantity,
+        COALESCE(SUM(pi.rejected_quantity), 0)::float8 AS rejected_quantity,
+        COALESCE(SUM(pi.cancelled_quantity), 0)::float8 AS cancelled_quantity,
+        COALESCE(SUM(GREATEST(pi.quantity - pi.received_quantity - pi.cancelled_quantity, 0)), 0)::float8 AS outstanding_quantity,
+        COALESCE(SUM(ret.returned_quantity), 0)::float8 AS returned_quantity,
+        CASE
+          WHEN COALESCE(SUM(ret.returned_quantity), 0) = 0 THEN NULL
+          WHEN COALESCE(SUM(ret.returned_quantity), 0) >= COALESCE(SUM(pi.received_quantity), 0)
+            THEN 'Returned'
+          ELSE 'Partially returned'
+        END AS return_status,
+        (
+          COALESCE(SUM(pi.received_quantity), 0) = 0
+          AND COALESCE(SUM(pi.cancelled_quantity), 0) > 0
+        ) AS fully_cancelled
+      FROM matches m
+      LEFT JOIN purchase_items pi ON pi.purchase_id = m.id AND pi.business_id = ${businessId}
+      LEFT JOIN (
+        -- Aggregate returns per item so multiple returns cannot multiply item quantities.
+        SELECT pri.purchase_item_id, SUM(pri.quantity) AS returned_quantity
+        FROM purchase_return_items pri
+        WHERE pri.business_id = ${businessId}
+        GROUP BY pri.purchase_item_id
+      ) ret ON ret.purchase_item_id = pi.id
+      GROUP BY m.id, m.purchase_order_number, m.purchase_date, m.receiving_status, m.total_amount, m.due_amount
+    ), classified AS MATERIALIZED (
+      SELECT metrics.*, (${matchesTab}) AS active
+      FROM metrics
+    ), page_orders AS (
+      SELECT p.* FROM classified p WHERE p.active ${orderBy} ${limitOffset}
+    ), stats AS (
+      SELECT
+        COUNT(*) FILTER (WHERE active)::int AS filtered_total,
+        COUNT(*) FILTER (WHERE active AND receiving_status <> 'received')::int AS filtered_awaiting,
+        COALESCE(SUM(due_amount) FILTER (WHERE active), 0)::float8 AS filtered_outstanding,
+        COUNT(*)::int AS all_count,
+        COUNT(*) FILTER (WHERE receiving_status = 'ordered')::int AS ordered,
+        COUNT(*) FILTER (WHERE receiving_status = 'partially_received')::int AS partially_received,
+        COUNT(*) FILTER (WHERE receiving_status = 'received' AND return_status IS DISTINCT FROM 'Returned'
+          AND fully_cancelled IS NOT TRUE)::int AS received,
+        COUNT(*) FILTER (WHERE return_status = 'Partially returned')::int AS partially_returned,
+        COUNT(*) FILTER (WHERE return_status = 'Returned')::int AS returned,
+        COUNT(*) FILTER (WHERE fully_cancelled)::int AS cancelled
+      FROM classified
+    )
+    SELECT stats.*, p.*, header.supplier_id, header.subtotal, header.discount, header.tax,
+           header.shipping_cost, header.paid_amount, header.payment_status,
+           header.supplier_response_status, header.notes, header.created_at, header.updated_at,
+           s.name AS supplier_name, s.phone AS supplier_phone,
+           lc.status AS landed_cost_doc_status, lc.pending_allocation_amount AS landed_cost_pending,
+           last_comm.channel AS last_comm_channel, last_comm.status AS last_comm_status,
+           last_comm.created_at AS last_comm_at
+    FROM stats
+    LEFT JOIN page_orders p ON true
+    LEFT JOIN purchases header ON header.id = p.id
+    LEFT JOIN suppliers s ON s.id = header.supplier_id
+    LEFT JOIN landed_costs lc ON lc.purchase_id = p.id AND lc.business_id = ${businessId}
     LEFT JOIN LATERAL (
       SELECT pc.channel, pc.status, pc.created_at
       FROM purchase_communications pc
@@ -270,75 +249,15 @@ export async function listPurchases(
       ORDER BY pc.created_at DESC, pc.id DESC
       LIMIT 1
     ) last_comm ON true
-    ${baseWhere}
-    GROUP BY p.id, s.name, s.phone, lc.status, lc.pending_allocation_amount,
-             last_comm.channel, last_comm.status, last_comm.created_at
-    ${having}
     ${orderBy}
-    ${limitOffset}
   `);
 
-  // ---- Counts + summary: NO pagination, two scopes ----------------------
-  // - `distribution` (search/supplier/date scope): the tab badges — stable
-  //   regardless of the active receiving/return/cancelled tab.
-  // - `filtered` (EVERY active filter): the summary cards reflect exactly
-  //   what the user filtered to, but never just the current page.
-  const aggregateSelect = sql`
-    SELECT
-      p.status AS receiving_status,
-      p.due_amount,
-      COALESCE(SUM(ret.returned_quantity), 0) AS returned_quantity,
-      COALESCE(SUM(pi.received_quantity), 0) AS received_quantity,
-      COALESCE(SUM(pi.cancelled_quantity), 0) AS cancelled_quantity
-    FROM purchases p
-    LEFT JOIN suppliers s ON s.id = p.supplier_id
-    LEFT JOIN purchase_items pi ON pi.purchase_id = p.id
-    LEFT JOIN (
-      SELECT pri.purchase_item_id, SUM(pri.quantity) AS returned_quantity
-      FROM purchase_return_items pri
-      WHERE pri.business_id = ${businessId}
-      GROUP BY pri.purchase_item_id
-    ) ret ON ret.purchase_item_id = pi.id
-  `;
-
-  const statsResult = await db.execute(sql`
-    WITH filtered AS (
-      ${aggregateSelect}
-      WHERE ${where}
-      GROUP BY p.id, p.status, p.due_amount
-      ${having}
-    ),
-    distribution AS (
-      ${aggregateSelect}
-      WHERE ${statsWhere}
-      GROUP BY p.id, p.status, p.due_amount
-    )
-    SELECT
-      (SELECT COUNT(*) FROM filtered)::int AS filtered_total,
-      (SELECT COUNT(*) FROM filtered WHERE receiving_status <> 'received')::int AS filtered_awaiting,
-      (SELECT COALESCE(SUM(due_amount), 0) FROM filtered)::float8 AS filtered_outstanding,
-      (SELECT COUNT(*) FROM distribution)::int AS total_items,
-      (SELECT COUNT(*) FROM distribution WHERE receiving_status = 'ordered')::int AS ordered,
-      (SELECT COUNT(*) FROM distribution WHERE receiving_status = 'partially_received')::int AS partially_received,
-      (SELECT COUNT(*) FROM distribution WHERE receiving_status = 'received'
-        AND NOT (returned_quantity > 0 AND returned_quantity >= received_quantity)
-        AND NOT (received_quantity = 0 AND cancelled_quantity > 0))::int AS received,
-      (SELECT COUNT(*) FROM distribution WHERE returned_quantity > 0 AND returned_quantity < received_quantity)::int AS partially_returned,
-      (SELECT COUNT(*) FROM distribution WHERE returned_quantity > 0 AND returned_quantity >= received_quantity)::int AS returned,
-      (SELECT COUNT(*) FROM distribution WHERE received_quantity = 0 AND cancelled_quantity > 0)::int AS cancelled
-  `);
-
-  const dataRows = (dataResult as unknown as { rows: Record<string, unknown>[] })
-    .rows;
-  const stats = (
-    statsResult as unknown as { rows: Record<string, unknown>[] }
-  ).rows[0] as Record<string, unknown> | undefined;
-
-  const totalItems = Number(stats?.total_items ?? 0);
+  const stats = result.rows[0];
+  const totalItems = Number(stats?.all_count ?? 0);
   const totalPages = Math.ceil(totalItems / query.pageSize);
 
   return {
-    data: dataRows.map(mapListRow),
+    data: result.rows.filter((row) => row.id != null).map(mapListRow),
     pagination: {
       page: query.page,
       pageSize: query.pageSize,

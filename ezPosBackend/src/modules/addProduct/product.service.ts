@@ -327,6 +327,8 @@ async function insertProduct(tx: Tx, businessId: number, data: ProductType) {
       productType: data.productType,
       hasVariants: data.hasVariants,
       trackingType: data.trackingType,
+      batchManufactureDateRequired: data.batchManufactureDateRequired,
+      batchExpiryDateRequired: data.batchExpiryDateRequired,
       status: data.status,
       // Shipping & packaging defaults (copied into sale packages at pack
       // time — editing these never rewrites processed orders).
@@ -736,6 +738,8 @@ export async function getProductForEdit(businessId: number, id: number) {
     productType: product.productType ?? "physical",
     hasVariants: product.hasVariants ?? false,
     trackingType: product.trackingType ?? "none",
+    batchManufactureDateRequired: product.batchManufactureDateRequired,
+    batchExpiryDateRequired: product.batchExpiryDateRequired,
     supplierId: null,
     status: product.status ?? "active",
     imageUrl: null,
@@ -909,6 +913,8 @@ export async function updateProduct(
         productType: data.productType,
         hasVariants: data.hasVariants,
         trackingType: data.trackingType,
+        batchManufactureDateRequired: data.batchManufactureDateRequired,
+        batchExpiryDateRequired: data.batchExpiryDateRequired,
         status: data.status,
         shippingWeightKg: data.shippingWeightKg ?? null,
         shippingLengthCm: data.shippingLengthCm ?? null,

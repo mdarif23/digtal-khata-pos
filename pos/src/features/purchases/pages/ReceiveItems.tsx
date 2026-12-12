@@ -10,6 +10,8 @@ import { toast } from "@/components/ui/toast";
 import { ItemsReceiveTable } from "../components/purchasesReceiveItems/ItemsReceiveTable";
 import { ReceivingSummary } from "../components/receiving/ReceivingSummary";
 import { OpenRejectionsPanel } from "../components/receiving/OpenRejectionsPanel";
+import { PurchaseRetryNotice } from "../components/PurchaseRetryNotice";
+import { purchaseWriteWasRejected, usePurchaseWriteRequest, type PurchaseWriteRequest } from "../hooks/usePurchaseWriteRequest";
 import { ReceivingPaymentSection } from "../components/receiving/ReceivingPaymentSection";
 import type { PaymentsInfoCard } from "../purchase.types";
 import {
@@ -26,6 +28,7 @@ import {
   outstandingInUnitOf,
 } from "../utils/receiveQuantities";
 import {
+  enteredToBaseQuantity,
   scanStepInLineUnit,
   unitCostFromBase,
 } from "../utils/uom";
@@ -52,6 +55,8 @@ export const ReceiveItems = () => {
   const getPurchases = usePurchasesStore((state) => state.getPurchases);
   const getPurchaseItems = usePurchasesStore((state) => state.getPurchaseItems);
   const receiveMutation = useReceivePurchase();
+  const receivingInFlight = useRef(false);
+  const receivingRequest = usePurchaseWriteRequest<ReceiveItemsFormValues>(`receive:${purchaseId}`);
 
   useEffect(() => {
     if (!Number.isInteger(purchaseId) || purchaseId <= 0) return;
@@ -167,10 +172,10 @@ export const ReceiveItems = () => {
     },
   });
   const watchedItems = useWatch({ control: form.control, name: "items" }) ?? [];
+  const hasRejectedItems = watchedItems.some((item) => Number(item.rejectedQuantity) > 0);
   const paymentAmount =
     useWatch({ control: form.control, name: "paymentAmount" }) ?? 0;
   const paidAmount = Number(purchaseOrder?.paidAmount ?? 0);
-  const dueAmount = Number(purchaseOrder?.dueAmount ?? 0);
   useEffect(() => {
     if (!purchaseOrder || receiveItems.length === 0) return;
     // UOM lines wait for their unit options so the prefill can be expressed
@@ -268,67 +273,77 @@ export const ReceiveItems = () => {
   const hasItemsToReceive = watchedItems.some(
     (item) => Number(item.receiveNow) > 0,
   );
-  // Client-side estimate of the payable limit — the backend recomputes this
-  // from the actual batch costs and is authoritative; a rejected amount
-  // surfaces as a 400 toast. The estimate mirrors the backend's
-  // invoice-adjusted received basis (D1-01): batch value alone excludes line
-  // tax/discount and the order-level charges, so a fully received purchase
-  // must be payable in full. Rounded to the 2-dp money grid: raw float sums
-  // land just below the real balance (320.33999999999997) and clamp the
-  // final ৳0.34 payment.
-  //
-  // The quantities being received RIGHT NOW live in the FORM (watchedItems),
-  // not the store rows — the old code read a phantom `item.receiveNow` off
-  // the API rows and always got 0, so the payment field clamped to zero on
-  // every first receive (fatal for walk-in purchases, whose ONLY payment
-  // path is receive time). Overlay the live entered quantities, converted
-  // to base when a packaging unit applies.
-  const liveReceiveNowBase = (() => {
-    const map = new Map<number, number>();
-    for (const watched of watchedItems) {
-      const storeItem = receiveItems.find((r) => r.id === watched.itemId);
-      if (!storeItem) continue;
-      const factor = lineUnitDefaults.get(watched.itemId)?.factor ?? 1;
-      const entered = Number(watched.receiveNow) || 0;
-      map.set(
-        storeItem.id,
-        watched.uomConversionId != null ? entered * factor : entered,
-      );
-    }
-    return map;
-  })();
-  const invoiceReceivedValue = (() => {
+  // Preview the invoice using the entered receipt costs on the accepted units.
+  // The server validates payment against the saved batches.
+  const watchedById = new Map(watchedItems.map((item) => [item.itemId, item]));
+  const remainingUntrackedQuantities = receiveItems.flatMap((line, index) => {
+    const item = watchedById.get(line.id);
+    if (!item || item.trackingType !== "none" || Number(item.rejectedQuantity) > 0) return [];
+    const factor = item.uomConversionId == null ? 1 : unitsByVariant.get(line.variantId)
+      ?.find((unit) => unit.uomConversionId === item.uomConversionId)?.conversionFactor;
+    if (factor == null) return [];
+    const quantity = outstandingInUnitOf(line, factor);
+    return quantity > item.receiveNow ? [{ index, quantity }] : [];
+  });
+  const { invoiceReceivedValue, totalAmount } = (() => {
     let orderedLineValue = 0;
     let receivedLineValue = 0;
+    let receivedUnits = 0;
+    let orderedUnits = 0;
     for (const item of receiveItems) {
       const orderedQty = Number(item.quantity) || 0;
       if (orderedQty <= 0) continue;
+      const watched = watchedById.get(item.id);
+      const selectedUnitId = watched?.uomConversionId;
+      const factor = selectedUnitId != null
+        ? unitsByVariant.get(item.variantId)
+            ?.find((unit) => unit.uomConversionId === selectedUnitId)?.conversionFactor
+          ?? lineUnitDefaults.get(item.id)?.factor ?? 1
+        : 1;
+      const receiveNow = enteredToBaseQuantity(
+        Math.max(0, Number(watched?.receiveNow) || 0),
+        factor,
+      );
       const unitCost = Number(item.unitCost) || 0;
+      const enteredUnitCost = Math.max(0, Number(watched?.unitCost) || 0);
+      const receiptUnitCost = Math.round((enteredUnitCost / factor) * 1_000_000) / 1_000_000;
+      const costAdjustment = Number(item.receiptCostAdjustment ?? 0)
+        + Math.min(receiveNow, outstandingOf(item)) * (receiptUnitCost - unitCost);
       const lineDiscount = Number(item.discount) || 0;
       const lineTax = Number(item.tax) || 0;
-      const lineValue = orderedQty * unitCost - lineDiscount + lineTax;
-      if (lineValue <= 0) continue;
-      orderedLineValue += lineValue;
-      const receivedQty = Math.min(
-        (Number(item.receivedQuantity) || 0) +
-          (liveReceiveNowBase.get(item.id) ?? 0),
-        orderedQty,
+      const originalTotal = roundMoney(
+        Number(item.enteredQuantity ?? orderedQty) * Number(item.enteredUnitPrice ?? unitCost)
+        - lineDiscount + lineTax,
       );
-      if (receivedQty <= 0) continue;
+      const receivedQty = Math.min(
+        (Number(item.receivedQuantity) || 0) + receiveNow,
+        Math.max(0, orderedQty - Number(item.cancelledQuantity ?? 0)),
+      );
+      orderedUnits += orderedQty;
+      receivedUnits += receivedQty;
       const share = receivedQty / orderedQty;
-      receivedLineValue +=
-        receivedQty * unitCost + share * (lineTax - lineDiscount);
+      orderedLineValue += originalTotal + costAdjustment;
+      receivedLineValue += originalTotal * share + costAdjustment;
     }
     const orderCharges =
       Number(purchaseOrder?.tax ?? 0) +
       Number(purchaseOrder?.shippingCost ?? 0) -
       Number(purchaseOrder?.discount ?? 0);
-    const chargeShare =
-      orderedLineValue > 0
-        ? (receivedLineValue / orderedLineValue) * orderCharges
-        : 0;
-    return roundMoney(Math.max(0, receivedLineValue + chargeShare));
+    const receivedFraction = orderedLineValue > 0
+      ? receivedLineValue / orderedLineValue
+      : receivedUnits / (orderedUnits || 1);
+    const chargeShare = Math.min(1, Math.max(0, receivedFraction)) * orderCharges;
+    return {
+      invoiceReceivedValue: roundMoney(Math.max(0, receivedLineValue + chargeShare)),
+      totalAmount: receiveItems.length > 0
+        ? roundMoney(Math.max(0, roundMoney(Math.max(0, orderedLineValue)) + orderCharges))
+        : Number(purchaseOrder?.totalAmount ?? 0),
+    };
   })();
+  const creditedAmount = Math.max(0,
+    Number(purchaseOrder?.totalAmount ?? 0) - paidAmount - Number(purchaseOrder?.dueAmount ?? 0),
+  );
+  const dueAmount = roundMoney(Math.max(0, totalAmount - paidAmount - creditedAmount));
   const paymentLimit = roundMoney(
     Math.max(0, Math.min(dueAmount, invoiceReceivedValue - paidAmount)),
   );
@@ -361,7 +376,7 @@ export const ReceiveItems = () => {
       bg: "bg-violet-50",
       circleBg: "bg-violet-500",
       title: "Order total",
-      total: Number(purchaseOrder?.totalAmount ?? 0),
+      total: totalAmount,
     },
     {
       bg: "bg-destructive/10",
@@ -462,7 +477,8 @@ export const ReceiveItems = () => {
 
   const { requestApproval, approvalDialog } = useFinancialApproval();
 
-  const onSubmit = async (data: ReceiveItemsFormValues, approvalToken?: string) => {
+  const onSubmit = async (data: ReceiveItemsFormValues) => {
+    if (receivingInFlight.current || receivingRequest.pending) return;
     // Over-receiving requires a per-line reason — catch it before the
     // round-trip so the offending line can be corrected in its dialog.
     // Quantities are in each line's selected unit, so the check converts
@@ -493,13 +509,30 @@ export const ReceiveItems = () => {
       });
       return;
     }
+    await submitReceipt(receivingRequest.prepare(data), false);
+  };
+
+  const submitReceipt = async (
+    request: PurchaseWriteRequest<ReceiveItemsFormValues>,
+    retry: boolean,
+    approvalToken?: string,
+  ) => {
+    if (receivingInFlight.current) return;
+    receivingInFlight.current = true;
     try {
+      try {
+        receivingRequest.remember(request);
+      } catch (error) {
+        toast.add({ type: "error", description: (error as Error).message });
+        return;
+      }
       const result = await createEntityPromiseToast({
-        data: { ...data, ...(approvalToken && { approvalToken }) },
+        data: { ...request, ...(approvalToken && { approvalToken }) },
         apiCall: (values) => receiveMutation.mutateAsync(values),
         entityName: "Receive purchase",
         getSuccessMessage: (response) => response.message,
       });
+      receivingRequest.clear();
       // Store/query refreshes happen in useReceivePurchase's onSuccess
       // (purchases, products, landed-cost, due-management). The landed-cost
       // adjustment notice is rendered by the list page from router state.
@@ -512,7 +545,12 @@ export const ReceiveItems = () => {
         },
       });
     } catch (error) {
-      requestApproval(error, "payment recorded during receiving", (token) => { void onSubmit(data, token); });
+      const approval = requestApproval(error, "payment recorded during receiving", (token) => {
+        void submitReceipt(request, retry, token);
+      });
+      if ((!retry && approval) || purchaseWriteWasRejected(error, retry)) receivingRequest.clear();
+    } finally {
+      receivingInFlight.current = false;
     }
   };
 
@@ -543,7 +581,7 @@ export const ReceiveItems = () => {
     );
   }
 
-  if (purchaseOrder.status === "received") {
+  if (purchaseOrder.status === "received" && !receivingRequest.pending) {
     return (
       <ReceiveState
         title="Order already received"
@@ -556,6 +594,14 @@ export const ReceiveItems = () => {
     <div className="min-h-[calc(100vh-1rem)] bg-muted/30 p-4 md:p-6">
       {approvalDialog}
       <div className="mx-auto max-w-[1500px] space-y-6">
+        {receivingRequest.pending && (
+          <PurchaseRetryNotice
+            pending={receiveMutation.isPending}
+            onRetry={() => {
+              if (receivingRequest.pending) void submitReceipt(receivingRequest.pending, true);
+            }}
+          />
+        )}
         <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <Button
@@ -581,7 +627,7 @@ export const ReceiveItems = () => {
           <div className="rounded-lg border bg-background px-4 py-3">
             <p className="text-sm text-muted-foreground">Order total</p>
             <p className="text-xl font-semibold">
-              {formatCurrency(Number(purchaseOrder.totalAmount))}
+              {formatCurrency(totalAmount)}
             </p>
           </div>
         </header>
@@ -606,7 +652,7 @@ export const ReceiveItems = () => {
           noValidate
         >
           <section className="overflow-hidden rounded-xl border bg-background shadow-sm">
-            <div className="border-b p-4 md:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b p-4 md:p-5">
               <div className="flex items-center gap-3">
                 <PackageCheck className="size-5 text-primary" />
                 <div>
@@ -617,6 +663,19 @@ export const ReceiveItems = () => {
                   </p>
                 </div>
               </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={unitsLoading || receiveMutation.isPending || remainingUntrackedQuantities.length === 0}
+                onClick={() => {
+                  for (const { index, quantity } of remainingUntrackedQuantities) {
+                    form.setValue(`items.${index}.receiveNow`, quantity, { shouldDirty: true, shouldValidate: true });
+                  }
+                }}
+              >
+                Fill remaining untracked quantities
+              </Button>
             </div>
             {receiveItems.length ? (
               <>
@@ -668,17 +727,20 @@ export const ReceiveItems = () => {
               variant={hasItemsToReceive ? "success" : "default"}
               disabled={
                 form.formState.isSubmitting ||
+                receiveMutation.isPending ||
+                Boolean(receivingRequest.pending) ||
                 receiveItems.length === 0 ||
-                (watchedItems.every((item) => Number(item.receiveNow) <= 0) &&
-                  Number(paymentAmount) <= 0)
+                (!hasItemsToReceive && !hasRejectedItems && Number(paymentAmount) <= 0)
               }
             >
               <ReceiptText />
-              {form.formState.isSubmitting
+              {form.formState.isSubmitting || receiveMutation.isPending
                 ? "Saving receipt..."
                 : hasItemsToReceive
                   ? "Receive items and update stock"
-                  : "Record payment"}
+                  : hasRejectedItems
+                    ? "Record rejected delivery"
+                    : "Record payment"}
             </Button>
           </div>
         </form>
