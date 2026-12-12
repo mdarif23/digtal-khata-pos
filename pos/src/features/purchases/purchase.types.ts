@@ -67,6 +67,8 @@ export interface PurchasesItems {
   rejectedQuantity: number;
   cancelledQuantity: number;
   unitCost: number;
+  /** Difference between receipt and order costs for the ordered units received. */
+  receiptCostAdjustment?: number;
   discount: number;
   tax: number;
   total: number;

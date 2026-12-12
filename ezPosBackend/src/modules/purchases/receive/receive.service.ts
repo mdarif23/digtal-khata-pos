@@ -10,10 +10,7 @@ import { productVariants } from "../../../db/schema/productVariants.js";
 import { purchaseReceivingRecords } from "../../../db/schema/purchaseReceivingRecords.js";
 import { materializePrice } from "../../pricing/pricing.history.js";
 import { roundMoney } from "../../../utils/roundMoney.js";
-import {
-  invoiceAdjustedReceivedAmount,
-  receivedAmountFromBatches,
-} from "./receive.calculations.js";
+import { invoiceAdjustedReceivedAmount } from "./receive.calculations.js";
 
 // Every function takes the caller's server-verified businessId (from
 // requireBusinessContext) and scopes all reads and writes to it.
@@ -157,6 +154,34 @@ export async function insertSerialNumbers(
 
   await tx.insert(serialNumbers).values(serialNumbersToInsert);
 }
+// Reprice the ordered units covered by each batch. Excess units stay in stock
+// at their receipt cost. Legacy units without batches keep their order cost.
+export const receiptCostAdjustment = sql<number>`
+  CASE WHEN purchase_items.received_quantity > 0 THEN (
+    SELECT COALESCE(SUM((batch.purchase_price - purchase_items.unit_cost) * GREATEST(0, LEAST(
+      batch.quantity_received,
+      purchase_items.quantity - purchase_items.cancelled_quantity - batch.prior_quantity
+        - GREATEST(0, purchase_items.received_quantity - batch.batched_quantity)
+    ))), 0)
+    FROM (
+      SELECT b.purchase_price, b.quantity_received::numeric AS quantity_received,
+        COALESCE(SUM(b.quantity_received::numeric) OVER (
+          ORDER BY b.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+        ), 0) AS prior_quantity,
+        SUM(b.quantity_received::numeric) OVER () AS batched_quantity
+      FROM inventory_batches b
+      WHERE b.business_id = purchase_items.business_id
+        AND b.purchase_item_id = purchase_items.id
+    ) batch
+  ) ELSE 0 END
+`.mapWith(Number);
+
+const originalLineTotal = sql<number>`ROUND(
+  COALESCE(${purchaseItems.enteredQuantity} * ${purchaseItems.enteredUnitPrice},
+           ${purchaseItems.quantity} * ${purchaseItems.unitCost})
+  - ${purchaseItems.discount} + ${purchaseItems.tax}, 2
+)`.mapWith(Number);
+
 export async function getAllPurchaseItems(
   tx: DbTransaction,
   businessId: number,
@@ -168,8 +193,8 @@ export async function getAllPurchaseItems(
       receivedQuantity: purchaseItems.receivedQuantity,
       cancelledQuantity: purchaseItems.cancelledQuantity,
       unitCost: purchaseItems.unitCost,
-      discount: purchaseItems.discount,
-      tax: purchaseItems.tax,
+      originalTotal: originalLineTotal,
+      receiptCostAdjustment,
     })
     .from(purchaseItems)
     .where(
@@ -242,12 +267,8 @@ export async function insertReceivingRecords(
 }
 
 /**
- * Value of goods received, batch-authoritative (D1): Σ quantity_received ×
- * purchase_price over this purchase's batches, adjusted to the INVOICE
- * basis (D1-01) — line tax/discount and order-level discount/tax/shipping
- * are not in batch rows, so they are allocated over the received share.
- * Legacy fallback (received units with no batch rows at all) uses the line
- * costs — see receivedAmountFromBatches in receive.calculations.ts.
+ * Payable value of the ordered units received so far, including their share of
+ * invoice discounts, tax and shipping.
  */
 export async function getPurchaseReceivedAmountInTx(
   tx: DbTransaction,
@@ -263,26 +284,6 @@ export async function getPurchaseReceivedAmountsInTx(
   purchaseIds: number[],
 ) {
   if (purchaseIds.length === 0) return new Map<number, number>();
-  const batchTotals = await tx
-    .select({
-      purchaseId: purchaseItems.purchaseId,
-      total: sql<string>`COALESCE(SUM(${inventoryBatches.quantityReceived} * ${inventoryBatches.purchasePrice}), 0)`,
-    })
-    .from(inventoryBatches)
-    .innerJoin(
-      purchaseItems,
-      and(
-        eq(inventoryBatches.purchaseItemId, purchaseItems.id),
-        eq(inventoryBatches.businessId, purchaseItems.businessId),
-      ),
-    )
-    .where(
-      and(
-        inArray(purchaseItems.purchaseId, purchaseIds),
-        eq(purchaseItems.businessId, businessId),
-      ),
-    ).groupBy(purchaseItems.purchaseId);
-
   const purchaseRows = await tx
     .select({
       id: purchases.id,
@@ -301,8 +302,8 @@ export async function getPurchaseReceivedAmountsInTx(
     receivedQuantity: purchaseItems.receivedQuantity,
     cancelledQuantity: purchaseItems.cancelledQuantity,
     unitCost: purchaseItems.unitCost,
-    discount: purchaseItems.discount,
-    tax: purchaseItems.tax,
+    originalTotal: originalLineTotal,
+    receiptCostAdjustment,
   }).from(purchaseItems).where(and(
     eq(purchaseItems.businessId, businessId), inArray(purchaseItems.purchaseId, purchaseIds),
   ));
@@ -312,11 +313,9 @@ export async function getPurchaseReceivedAmountsInTx(
     group.push(item);
     itemsByPurchase.set(item.purchaseId, group);
   }
-  const batchesByPurchase = new Map(batchTotals.map((row) => [row.purchaseId, Number(row.total)]));
   return new Map(purchaseRows.map((purchase) => {
     const lineItems = itemsByPurchase.get(purchase.id) ?? [];
     return [purchase.id, invoiceAdjustedReceivedAmount({
-      baseReceivedAmount: receivedAmountFromBatches(batchesByPurchase.get(purchase.id) ?? 0, lineItems),
       lineItems,
       orderDiscount: Number(purchase.discount),
       orderTax: Number(purchase.tax),
@@ -330,6 +329,7 @@ export async function updatePurchase(
   updatedPaidAmount: number,
   updatedDueAmount: number,
   paymentStatus: "paid" | "unpaid" | "partial",
+  totals: { subtotal: number; totalAmount: number },
   businessId: number,
   purchaseId: number,
 ) {
@@ -337,6 +337,7 @@ export async function updatePurchase(
     .update(purchases)
     .set({
       status: newStatus,
+      ...totals,
 
       paidAmount: updatedPaidAmount,
       dueAmount: updatedDueAmount,

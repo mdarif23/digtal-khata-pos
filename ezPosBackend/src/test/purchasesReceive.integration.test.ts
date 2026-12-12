@@ -469,14 +469,13 @@ describe("purchase receive integration", { skip: !runIntegration }, () => {
     assert.equal(Number(first.body?.data?.paidAmount), 400);
     assert.equal(Number(first.body?.data?.receivedAmount), 400);
 
-    // Session 2, first attempt: paying 700 in-session must be rejected —
-    // the limit is min(true received value 1600, invoice total 1000) − 400.
+    // Session 2 adds 6 × 200. The remaining payable is 1600 − 400.
     const capped = await postJson(baseUrl, owner, "/api/purchases/receive", {
       purchaseId: purchase.id,
       items: receivePlan(rows, [
         { receiveNow: 6, unitCost: 200, sellingPrice: 150 },
       ]),
-      paymentAmount: 700,
+      paymentAmount: 1200.01,
       paymentMethod: "cash",
     });
     assert.equal(capped.status, 400);
@@ -494,6 +493,7 @@ describe("purchase receive integration", { skip: !runIntegration }, () => {
     assert.equal(second.status, 201, `receive 2 failed: ${JSON.stringify(second.body)}`);
     // Batch-authoritative received value: 4×100 + 6×200 = 1600.
     assert.equal(Number(second.body?.data?.receivedAmount), 1600);
+    assert.equal(Number(second.body?.data?.dueAmount), 1200);
     assert.equal(second.body?.data?.status, "received");
     // Landed-cost feedback is always present (no document → not adjusted).
     assert.deepEqual(second.body?.data?.landedCost, {
@@ -525,6 +525,14 @@ describe("purchase receive integration", { skip: !runIntegration }, () => {
       [4, 6],
     );
 
+    const catalog = await getJson(baseUrl, owner, "/api/products");
+    assert.equal(catalog.status, 200, JSON.stringify(catalog.body));
+    const catalogVariant = catalog.body
+      .flatMap((product: { variants: { id: number }[] }) => product.variants)
+      .find((variant: { id: number }) => variant.id === variantId);
+    assert.equal(catalogVariant?.lastPurchasePrice, 200);
+    assert.equal(catalogVariant?.purchaseCost, 160);
+
     // A fully received purchase no longer accepts receives (payments for it
     // go through due-management, which shares the same limit math).
     const paymentOnly = await postJson(baseUrl, owner, "/api/purchases/receive", {
@@ -538,12 +546,12 @@ describe("purchase receive integration", { skip: !runIntegration }, () => {
     assert.equal(paymentOnly.status, 409);
 
     // Same limit on the due-management supplier-payment path (shared
-    // calculatePayments): 700 over the 600 limit → 400; 600 settles it.
+    // calculatePayments): reject anything above 1200 and allow exact settlement.
     const over = await postJson(
       baseUrl,
       owner,
       "/api/due-management/supplier-payment",
-      { purchaseId: purchase.id, amount: 700, method: "cash" },
+      { purchaseId: purchase.id, amount: 1200.01, method: "cash" },
     );
     assert.equal(over.status, 400);
     assert.match(String(over.body?.message), /Payment cannot be greater/);
@@ -552,19 +560,17 @@ describe("purchase receive integration", { skip: !runIntegration }, () => {
       baseUrl,
       owner,
       "/api/due-management/supplier-payment",
-      { purchaseId: purchase.id, amount: 600, method: "cash" },
+      { purchaseId: purchase.id, amount: 1200, method: "cash" },
     );
     assert.equal(settle.status, 201, `settle failed: ${JSON.stringify(settle.body)}`);
     assert.equal(Number(settle.body?.data?.outstandingAfter), 0);
   });
 
-  it("rejects a receive-time cost override above the invoice total cap (D1 sanity)", async () => {
-    // Order 2 @ 50 (total 100) but receive at 80: the batch value is 160,
-    // the invoice total still caps what can be paid.
+  it("accepts full payment using the edited receipt price", async () => {
     const owner = await createOwnerCtx(baseUrl, "Receive Override Co");
     const supplierId = await createSupplier(owner);
     const variantId = await seedVariant(owner.businessId);
-    const purchase = await createPurchase(owner, supplierId, variantId, 2, 50);
+    const purchase = await createPurchase(owner, supplierId, variantId, 1, 149.05);
     const rows = await purchaseItemRows(purchase.id);
 
     const { status, body } = await postJson(
@@ -574,14 +580,67 @@ describe("purchase receive integration", { skip: !runIntegration }, () => {
       {
         purchaseId: purchase.id,
         items: receivePlan(rows, [
-          { receiveNow: 2, unitCost: 80, sellingPrice: 100 },
+          { receiveNow: 1, unitCost: 200, sellingPrice: 250 },
         ]),
-        paymentAmount: 160,
+        paymentAmount: 200,
         paymentMethod: "cash",
       },
     );
-    assert.equal(status, 400);
-    assert.match(String(body?.message), /Payment cannot be greater/);
+    assert.equal(status, 201, JSON.stringify(body));
+    assert.equal(body?.data?.dueAmount, 0);
+    const list = await getJson(baseUrl, owner, "/api/purchases/list");
+    assert.equal(list.status, 200, JSON.stringify(list.body));
+    const listed = list.body?.data?.find((row: { id: number }) => row.id === purchase.id);
+    assert.equal(listed?.totalAmount, 200);
+    assert.equal(listed?.paidAmount, 200);
+  });
+
+  it("invoices zero-price lines at their accepted receipt costs", async () => {
+    const owner = await createOwnerCtx(baseUrl, "Receive Unpriced Co");
+    const supplierId = await createSupplier(owner);
+    const variantId = await seedVariant(owner.businessId);
+    const purchase = await createPurchase(owner, supplierId, variantId, 5, 0);
+    const rows = await purchaseItemRows(purchase.id);
+
+    const firstReceipt = {
+      purchaseId: purchase.id,
+      items: receivePlan(rows, [
+        { receiveNow: 2, unitCost: 25, sellingPrice: 150 },
+      ]),
+      paymentMethod: "cash",
+    };
+    const excess = await postJson(baseUrl, owner, "/api/purchases/receive", {
+      ...firstReceipt,
+      paymentAmount: 50.01,
+    });
+    assert.equal(excess.status, 400);
+    assert.match(String(excess.body?.message), /available received balance \(50\.00\)/);
+
+    const first = await postJson(baseUrl, owner, "/api/purchases/receive", {
+      ...firstReceipt,
+      paymentAmount: 20,
+    });
+    assert.equal(first.status, 201, JSON.stringify(first.body));
+    assert.equal(first.body?.data?.dueAmount, 30);
+
+    const second = await postJson(baseUrl, owner, "/api/purchases/receive", {
+      ...firstReceipt,
+      items: receivePlan(rows, [
+        { receiveNow: 3, unitCost: 40, sellingPrice: 150 },
+      ]),
+      paymentAmount: 100,
+    });
+    assert.equal(second.status, 201, JSON.stringify(second.body));
+    assert.equal(second.body?.data?.receivedAmount, 170);
+    assert.equal(second.body?.data?.dueAmount, 50);
+
+    const list = await getJson(baseUrl, owner, "/api/purchases/list");
+    assert.equal(list.status, 200, JSON.stringify(list.body));
+    const listed = list.body?.data?.find((row: { id: number }) => row.id === purchase.id);
+    assert.equal(listed?.subtotal, 170);
+    assert.equal(listed?.totalAmount, 170);
+    assert.equal(listed?.paidAmount, 120);
+    assert.equal(listed?.dueAmount, 50);
   });
 
   it("rejects serial numbers that already exist in the business", async () => {
@@ -1272,17 +1331,17 @@ describe("purchase receive integration", { skip: !runIntegration }, () => {
     assert.equal(Number(line.delivered_quantity), 13);
     assert.equal(Number(line.unit_cost), 100);
 
-    // Payment cap: received value 1300 but the invoice total is 1000.
+    // The two ordered units add 2 × 200 to the 800 already accepted.
     const header = (await pg!.query(
       "SELECT due_amount FROM purchases WHERE id = $1",
       [purchase.id],
     )).rows[0] as Record<string, string>;
-    assert.equal(Number(header.due_amount), 1000);
+    assert.equal(Number(header.due_amount), 1200);
     const settle = await postJson(
       baseUrl,
       owner,
       "/api/due-management/supplier-payment",
-      { purchaseId: purchase.id, amount: 1100, method: "cash" },
+      { purchaseId: purchase.id, amount: 1200.01, method: "cash" },
     );
     assert.equal(settle.status, 400);
     assert.match(String(settle.body?.message), /Payment cannot be greater/);

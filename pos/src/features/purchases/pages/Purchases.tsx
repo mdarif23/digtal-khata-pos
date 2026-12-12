@@ -182,7 +182,7 @@ export function PurchasesOrder() {
     const variantId = variant?.id;
     if (productId === undefined || variantId === undefined || !variant) return;
 
-    const baseUnitPrice = roundCurrency(getVariantPurchaseCost(variant));
+    const baseUnitPrice = getVariantPurchaseCost(variant);
     setPurchasesCart((current) => {
       const existing = current.find(
         (item) => item.variants[0]?.id === variantId,
@@ -202,7 +202,7 @@ export function PurchasesOrder() {
           id: productId,
           variants: [{ ...variant, id: variantId }],
           purchaseQty: 1,
-          purchasePrice: baseUnitPrice,
+          purchasePrice: roundCurrency(baseUnitPrice),
           purchaseDiscount: 0,
           purchaseTax: 0,
           // Base unit until the default-purchase-unit resolution lands.
@@ -235,7 +235,7 @@ export function PurchasesOrder() {
     setPurchasesCart((current) =>
       current.map((item) => {
         if (item.variants[0]?.id !== variantId) return item;
-        const basePrice = item.purchasePrice * item.conversionFactor;
+        const basePrice = item.purchasePrice / item.conversionFactor;
         return {
           ...item,
           uomConversionId: unit.uomConversionId,
@@ -357,7 +357,7 @@ export function PurchasesOrder() {
         const variant = row.variant;
         const variantId = variant.id;
         if (variantId === undefined) return;
-        const baseUnitPrice = roundCurrency(getVariantPurchaseCost(variant));
+        const baseUnitPrice = getVariantPurchaseCost(variant);
         setPurchasesCart((current) => [
           ...current,
           {

@@ -19,7 +19,6 @@ describe("invoiceAdjustedReceivedAmount (D1-01)", () => {
     // 10 × ৳100 + ৳50 shipping: the raw batch basis was ৳1000 — the
     // supplier could never be paid the last ৳50.
     const adjusted = invoiceAdjustedReceivedAmount({
-      baseReceivedAmount: 1000,
       lineItems: [{ quantity: 10, receivedQuantity: 10, unitCost: 100 }],
       shippingCost: 50,
     });
@@ -28,7 +27,6 @@ describe("invoiceAdjustedReceivedAmount (D1-01)", () => {
 
   it("allocates order charges proportionally for a partial receive", () => {
     const adjusted = invoiceAdjustedReceivedAmount({
-      baseReceivedAmount: 500,
       lineItems: [{ quantity: 10, receivedQuantity: 5, unitCost: 100 }],
       shippingCost: 50,
       orderTax: 30,
@@ -37,9 +35,15 @@ describe("invoiceAdjustedReceivedAmount (D1-01)", () => {
     assert.equal(adjusted, 540);
   });
 
+  it("uses the reduced receipt price for the units received so far", () => {
+    const adjusted = invoiceAdjustedReceivedAmount({
+      lineItems: [{ quantity: 2, receivedQuantity: 1, unitCost: 200, receiptCostAdjustment: -50 }],
+    });
+    assert.equal(adjusted, 150);
+  });
+
   it("adds line tax and nets line discount on the received share", () => {
     const adjusted = invoiceAdjustedReceivedAmount({
-      baseReceivedAmount: 1000,
       lineItems: [
         {
           quantity: 10,
@@ -56,7 +60,6 @@ describe("invoiceAdjustedReceivedAmount (D1-01)", () => {
 
   it("nets an order-level discount (charge share can be negative)", () => {
     const adjusted = invoiceAdjustedReceivedAmount({
-      baseReceivedAmount: 500,
       lineItems: [{ quantity: 10, receivedQuantity: 5, unitCost: 100 }],
       orderDiscount: 60,
       shippingCost: 50,
@@ -67,18 +70,14 @@ describe("invoiceAdjustedReceivedAmount (D1-01)", () => {
 
   it("clamps the order-charge share at fully received (over-receive)", () => {
     const adjusted = invoiceAdjustedReceivedAmount({
-      baseReceivedAmount: 1000,
-      lineItems: [{ quantity: 10, receivedQuantity: 10, unitCost: 100 }],
+      lineItems: [{ quantity: 10, receivedQuantity: 12, unitCost: 100 }],
       shippingCost: 50,
     });
     assert.equal(adjusted, 1050);
-    // The min() against the invoice total in calculatePayments caps any
-    // over-received value — the share itself never exceeds 1.
   });
 
   it("never returns a negative basis", () => {
     const adjusted = invoiceAdjustedReceivedAmount({
-      baseReceivedAmount: 0,
       lineItems: [
         { quantity: 5, receivedQuantity: 0, unitCost: 100, discount: 999 },
       ],

@@ -65,10 +65,11 @@ import {
   calculatePurchaseStatus,
   calculatePayments,
   calculatePaymentStatus,
+  invoiceAdjustedReceivedAmount,
 } from "./receive/receive.calculations.js";
 import {
+  receiptCostAdjustment,
   getAllPurchaseItems,
-  getPurchaseReceivedAmountInTx,
   insertInventoryBatches,
   insertPurchasePayments,
   insertReceivingRecords,
@@ -457,6 +458,7 @@ export async function getPurchasesItems(
       variantSku: productVariants.sku,
       trackingType: products.trackingType,
       availableStock: inventoryStock.quantity,
+      receiptCostAdjustment,
     })
     .from(purchaseItems)
     // 3. Join Variant (Purchase Items link to Variants, not directly to Products!)
@@ -1034,15 +1036,23 @@ export async function createReceivePurchase(
     );
 
     const newStatus = calculatePurchaseStatus(allPurchaseItems);
+    const subtotal = roundMoney(Math.max(0, allPurchaseItems.reduce(
+      (sum, item) => sum + item.originalTotal + item.receiptCostAdjustment,
+      0,
+    )));
+    const orderTax = Number(purchase.tax);
+    const shippingCost = Number(purchase.shippingCost);
+    const orderDiscount = Number(purchase.discount);
+    const totalAmount = roundMoney(Math.max(0,
+      subtotal + orderTax + shippingCost - orderDiscount,
+    ));
 
-    // Payment limit is based on the value of goods ACTUALLY received
-    // (batch-authoritative, D1) capped by the invoice total net of
-    // cancelled quantities (Phase 3).
-    const receivedAmount = await getPurchaseReceivedAmountInTx(
-      tx,
-      businessId,
-      purchaseId,
-    );
+    const receivedAmount = invoiceAdjustedReceivedAmount({
+      lineItems: allPurchaseItems,
+      orderTax,
+      shippingCost,
+      orderDiscount,
+    });
     const cancelledAmount = await getPurchaseCancelledValueInTx(
       tx,
       businessId,
@@ -1062,7 +1072,7 @@ export async function createReceivePurchase(
     } = calculatePayments({
       paidAmount: purchase.paidAmount,
       paymentAmount,
-      totalAmount: purchase.totalAmount,
+      totalAmount,
       receivedAmount,
       cancelledAmount,
       returnedAmount,
@@ -1100,6 +1110,7 @@ export async function createReceivePurchase(
       updatedPaidAmount,
       updatedDueAmount,
       paymentStatus,
+      { subtotal, totalAmount },
       businessId,
       purchaseId,
     );

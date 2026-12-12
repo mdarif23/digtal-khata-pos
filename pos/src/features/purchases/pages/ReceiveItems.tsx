@@ -26,6 +26,7 @@ import {
   outstandingInUnitOf,
 } from "../utils/receiveQuantities";
 import {
+  enteredToBaseQuantity,
   scanStepInLineUnit,
   unitCostFromBase,
 } from "../utils/uom";
@@ -170,7 +171,6 @@ export const ReceiveItems = () => {
   const paymentAmount =
     useWatch({ control: form.control, name: "paymentAmount" }) ?? 0;
   const paidAmount = Number(purchaseOrder?.paidAmount ?? 0);
-  const dueAmount = Number(purchaseOrder?.dueAmount ?? 0);
   useEffect(() => {
     if (!purchaseOrder || receiveItems.length === 0) return;
     // UOM lines wait for their unit options so the prefill can be expressed
@@ -268,67 +268,68 @@ export const ReceiveItems = () => {
   const hasItemsToReceive = watchedItems.some(
     (item) => Number(item.receiveNow) > 0,
   );
-  // Client-side estimate of the payable limit — the backend recomputes this
-  // from the actual batch costs and is authoritative; a rejected amount
-  // surfaces as a 400 toast. The estimate mirrors the backend's
-  // invoice-adjusted received basis (D1-01): batch value alone excludes line
-  // tax/discount and the order-level charges, so a fully received purchase
-  // must be payable in full. Rounded to the 2-dp money grid: raw float sums
-  // land just below the real balance (320.33999999999997) and clamp the
-  // final ৳0.34 payment.
-  //
-  // The quantities being received RIGHT NOW live in the FORM (watchedItems),
-  // not the store rows — the old code read a phantom `item.receiveNow` off
-  // the API rows and always got 0, so the payment field clamped to zero on
-  // every first receive (fatal for walk-in purchases, whose ONLY payment
-  // path is receive time). Overlay the live entered quantities, converted
-  // to base when a packaging unit applies.
-  const liveReceiveNowBase = (() => {
-    const map = new Map<number, number>();
-    for (const watched of watchedItems) {
-      const storeItem = receiveItems.find((r) => r.id === watched.itemId);
-      if (!storeItem) continue;
-      const factor = lineUnitDefaults.get(watched.itemId)?.factor ?? 1;
-      const entered = Number(watched.receiveNow) || 0;
-      map.set(
-        storeItem.id,
-        watched.uomConversionId != null ? entered * factor : entered,
-      );
-    }
-    return map;
-  })();
-  const invoiceReceivedValue = (() => {
+  // Preview the invoice using the entered receipt costs on the accepted units.
+  // The server validates payment against the saved batches.
+  const watchedById = new Map(watchedItems.map((item) => [item.itemId, item]));
+  const { invoiceReceivedValue, totalAmount } = (() => {
     let orderedLineValue = 0;
     let receivedLineValue = 0;
+    let receivedUnits = 0;
+    let orderedUnits = 0;
     for (const item of receiveItems) {
       const orderedQty = Number(item.quantity) || 0;
       if (orderedQty <= 0) continue;
+      const watched = watchedById.get(item.id);
+      const selectedUnitId = watched?.uomConversionId;
+      const factor = selectedUnitId != null
+        ? unitsByVariant.get(item.variantId)
+            ?.find((unit) => unit.uomConversionId === selectedUnitId)?.conversionFactor
+          ?? lineUnitDefaults.get(item.id)?.factor ?? 1
+        : 1;
+      const receiveNow = enteredToBaseQuantity(
+        Math.max(0, Number(watched?.receiveNow) || 0),
+        factor,
+      );
       const unitCost = Number(item.unitCost) || 0;
+      const enteredUnitCost = Math.max(0, Number(watched?.unitCost) || 0);
+      const receiptUnitCost = Math.round((enteredUnitCost / factor) * 1_000_000) / 1_000_000;
+      const costAdjustment = Number(item.receiptCostAdjustment ?? 0)
+        + Math.min(receiveNow, outstandingOf(item)) * (receiptUnitCost - unitCost);
       const lineDiscount = Number(item.discount) || 0;
       const lineTax = Number(item.tax) || 0;
-      const lineValue = orderedQty * unitCost - lineDiscount + lineTax;
-      if (lineValue <= 0) continue;
-      orderedLineValue += lineValue;
-      const receivedQty = Math.min(
-        (Number(item.receivedQuantity) || 0) +
-          (liveReceiveNowBase.get(item.id) ?? 0),
-        orderedQty,
+      const originalTotal = roundMoney(
+        Number(item.enteredQuantity ?? orderedQty) * Number(item.enteredUnitPrice ?? unitCost)
+        - lineDiscount + lineTax,
       );
-      if (receivedQty <= 0) continue;
+      const receivedQty = Math.min(
+        (Number(item.receivedQuantity) || 0) + receiveNow,
+        Math.max(0, orderedQty - Number(item.cancelledQuantity ?? 0)),
+      );
+      orderedUnits += orderedQty;
+      receivedUnits += receivedQty;
       const share = receivedQty / orderedQty;
-      receivedLineValue +=
-        receivedQty * unitCost + share * (lineTax - lineDiscount);
+      orderedLineValue += originalTotal + costAdjustment;
+      receivedLineValue += originalTotal * share + costAdjustment;
     }
     const orderCharges =
       Number(purchaseOrder?.tax ?? 0) +
       Number(purchaseOrder?.shippingCost ?? 0) -
       Number(purchaseOrder?.discount ?? 0);
-    const chargeShare =
-      orderedLineValue > 0
-        ? (receivedLineValue / orderedLineValue) * orderCharges
-        : 0;
-    return roundMoney(Math.max(0, receivedLineValue + chargeShare));
+    const receivedFraction = orderedLineValue > 0
+      ? receivedLineValue / orderedLineValue
+      : receivedUnits / (orderedUnits || 1);
+    const chargeShare = Math.min(1, Math.max(0, receivedFraction)) * orderCharges;
+    return {
+      invoiceReceivedValue: roundMoney(Math.max(0, receivedLineValue + chargeShare)),
+      totalAmount: receiveItems.length > 0
+        ? roundMoney(Math.max(0, roundMoney(Math.max(0, orderedLineValue)) + orderCharges))
+        : Number(purchaseOrder?.totalAmount ?? 0),
+    };
   })();
+  const creditedAmount = Math.max(0,
+    Number(purchaseOrder?.totalAmount ?? 0) - paidAmount - Number(purchaseOrder?.dueAmount ?? 0),
+  );
+  const dueAmount = roundMoney(Math.max(0, totalAmount - paidAmount - creditedAmount));
   const paymentLimit = roundMoney(
     Math.max(0, Math.min(dueAmount, invoiceReceivedValue - paidAmount)),
   );
@@ -361,7 +362,7 @@ export const ReceiveItems = () => {
       bg: "bg-violet-50",
       circleBg: "bg-violet-500",
       title: "Order total",
-      total: Number(purchaseOrder?.totalAmount ?? 0),
+      total: totalAmount,
     },
     {
       bg: "bg-destructive/10",
@@ -581,7 +582,7 @@ export const ReceiveItems = () => {
           <div className="rounded-lg border bg-background px-4 py-3">
             <p className="text-sm text-muted-foreground">Order total</p>
             <p className="text-xl font-semibold">
-              {formatCurrency(Number(purchaseOrder.totalAmount))}
+              {formatCurrency(totalAmount)}
             </p>
           </div>
         </header>

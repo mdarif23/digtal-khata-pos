@@ -485,6 +485,17 @@ export async function getAllProducts(businessId: number, locationId: number) {
             'isDefault', ${productVariants.isDefault},
             'status', ${productVariants.status},
             'quantity', ${inventoryStock.quantity},
+            'lastPurchasePrice', (
+              SELECT ${inventoryBatches.purchasePrice}
+              FROM ${inventoryBatches}
+              WHERE ${inventoryBatches.variantId} = ${productVariants.id}
+                AND ${inventoryBatches.businessId} = ${businessId}
+                AND ${inventoryBatches.purchaseItemId} IS NOT NULL
+                AND ${inventoryBatches.sourceBatchId} IS NULL
+                AND ${inventoryBatches.quantityReceived} > 0
+              ORDER BY ${inventoryBatches.id} DESC
+              LIMIT 1
+            ),
             'purchaseCost', (
                             SELECT
                               SUM(
