@@ -1,4 +1,5 @@
 "use client";
+import { Gallery } from "./gallery";
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
@@ -11,13 +12,56 @@ import type { StorefrontProduct } from "@/lib/backend";
  * (reservation engine); checkout revalidates stock server-side.
  */
 export function AddToCart({ product }: { product: StorefrontProduct }) {
+  const [id, setId] = useState(
+    (product.variants.find((v) => v.isDefault) ?? product.variants[0])?.id,
+  );
+  return (
+    <>
+      <Gallery
+        product={product}
+        key={
+          product.variants.find((v) => v.id === id)?.imageIds?.join() ||
+          product.id
+        }
+        variant={id}
+      />
+      <div>
+        {product.brandName && (
+          <p className="text-xs uppercase tracking-wide opacity-60">
+            {product.brandName}
+          </p>
+        )}
+        <h1 className="mt-1 text-2xl font-bold">{product.name}</h1>
+        {id && (
+          <p className="mt-3 text-2xl font-bold text-[var(--sf-primary)]">
+            {formatPrice(product.variants.find((v) => v.id === id)!.price)}
+          </p>
+        )}
+        <Controls product={product} onChange={setId} />
+        {product.description && (
+          <p className="mt-6 whitespace-pre-line border-t pt-6">
+            {product.description}
+          </p>
+        )}
+      </div>
+    </>
+  );
+}
+function Controls({
+  product,
+  onChange,
+}: {
+  product: StorefrontProduct;
+  onChange: (id: number) => void;
+}) {
   const { addItem } = useCart();
   const inStockVariants = useMemo(
     () => product.variants.filter((variant) => variant.availability > 0),
     [product.variants],
   );
   const [variantId, setVariantId] = useState<number | null>(
-    (product.variants.find((v) => v.isDefault) ?? product.variants[0])?.id ?? null,
+    (product.variants.find((v) => v.isDefault) ?? product.variants[0])?.id ??
+      null,
   );
   const [quantity, setQuantity] = useState(1);
   const [added, setAdded] = useState(false);
@@ -47,12 +91,17 @@ export function AddToCart({ product }: { product: StorefrontProduct }) {
             className="sf-input max-w-xs"
             value={variantId ?? ""}
             onChange={(event) => {
+              onChange(Number(event.target.value));
               setVariantId(Number(event.target.value));
               setAdded(false);
             }}
           >
             {product.variants.map((variant) => (
-              <option key={variant.id} value={variant.id} disabled={variant.availability <= 0}>
+              <option
+                key={variant.id}
+                value={variant.id}
+                disabled={variant.availability <= 0}
+              >
                 {[
                   variant.name || variant.options || variant.sku,
                   formatPrice(variant.price),
@@ -64,7 +113,9 @@ export function AddToCart({ product }: { product: StorefrontProduct }) {
             ))}
           </select>
           {inStockVariants.length === 0 ? (
-            <p className="mt-2 text-sm font-semibold text-red-600">Out of stock</p>
+            <p className="mt-2 text-sm font-semibold text-red-600">
+              Out of stock
+            </p>
           ) : null}
         </div>
       ) : null}
@@ -111,7 +162,7 @@ export function AddToCart({ product }: { product: StorefrontProduct }) {
                   ? selected.options || selected.sku
                   : "",
               price: selected.price,
-              image: product.images[0] ?? null,
+              image: selected.gallery?.[0]?.small ?? product.images[0] ?? null,
               quantity,
             });
             setAdded(true);
@@ -120,7 +171,10 @@ export function AddToCart({ product }: { product: StorefrontProduct }) {
           {soldOut ? "Out of stock" : "Add to cart"}
         </button>
         {added ? (
-          <Link href="/cart" className="text-sm font-semibold text-[var(--sf-primary)] hover:underline">
+          <Link
+            href="/cart"
+            className="text-sm font-semibold text-[var(--sf-primary)] hover:underline"
+          >
             Added — view cart →
           </Link>
         ) : null}

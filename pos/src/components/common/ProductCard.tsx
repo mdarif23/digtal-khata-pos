@@ -1,5 +1,6 @@
+import {MediaImage} from "@/features/products/MediaImage";
 import { useState } from "react";
-import { ImageOff, Package, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { AspectRatio } from "@/components/ui/aspect-ratio";
 import { Card } from "@/components/ui/card";
 import { SerialPickerDialog } from "@/features/pos/components/pos/SerialPickerDialog";
@@ -35,32 +36,7 @@ export function ProductImage({
   alt: string;
   className?: string;
 }) {
-  const [hasError, setHasError] = useState(false);
-
-  if (!src || hasError) {
-    return (
-      <div
-        className={`flex h-full w-full items-center justify-center bg-muted/50 text-muted-foreground ${className ?? ""}`}
-        aria-hidden="true"
-      >
-        {hasError ? (
-          <ImageOff className="size-8" aria-hidden="true" />
-        ) : (
-          <Package className="size-10" aria-hidden="true" />
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <img
-      className={`h-full w-full object-contain ${className ?? ""}`}
-      src={src}
-      alt={alt}
-      loading="lazy"
-      onError={() => setHasError(true)}
-    />
-  );
+  return <MediaImage src={src} alt={alt} className={`h-full w-full object-contain ${className??""}`}/>;
 }
 
 export function ProductCard({
@@ -151,7 +127,7 @@ export function ProductCard({
         <div className="relative overflow-hidden rounded-lg bg-muted/30">
           <AspectRatio ratio={1}>
             <ProductImage
-              src={product.imageUrl}
+              src={defaultVariant.imageUrl??product.imageUrl}
               alt={product.name}
               className="transition-transform duration-300 group-hover:scale-105"
             />

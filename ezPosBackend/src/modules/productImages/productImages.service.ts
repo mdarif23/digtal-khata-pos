@@ -1,165 +1,156 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq } from "drizzle-orm";
+import { sql, and, asc, eq, isNull } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
-import { productImages as productImagesTable } from "../../db/schema/productImages.js";
-import { products as productsTable } from "../../db/schema/products.js";
-import {
-  BadRequestError,
-  NotFoundError,
-} from "../../utils/handleError.js";
-import { recordAudit } from "../../services/audit.js";
-import {
-  MEDIA_CONTENT_TYPES,
-  mediaStorageEnabled,
-  presignObjectUrl,
-} from "../../services/objectStorage.js";
-
-/**
- * Product images (Phase 5 of the product-module refactor): completes the
- * previously dead image flow using the SAME presigned-direct-upload
- * architecture as expense attachments — browser PUTs bytes straight to
- * S3/MinIO, Express never handles the file, and only the final reference is
- * persisted into the (previously unwritten) `product_images` table.
- *
- * Ownership: the product must belong to the caller's business, and the
- * object key must live under `businesses/{id}/products/` — a client cannot
- * register an object from another tenant's prefix.
- */
-
-const PRESIGN_EXPIRES_SECONDS = 600;
-
-function assertImageStorageReady() {
-  if (!mediaStorageEnabled()) {
-    throw new BadRequestError(
-      "File storage is not configured yet. Please contact ezPos support.",
-    );
-  }
-}
-
-async function assertProductInBusiness(businessId: number, productId: number) {
-  const [product] = await db
-    .select({ id: productsTable.id })
-    .from(productsTable)
-    .where(
-      and(eq(productsTable.id, productId), eq(productsTable.businessId, businessId)),
+import { productImages as images } from "../../db/schema/productImages.js";
+import { BadRequestError, NotFoundError } from "../../utils/handleError.js";
+import { env } from "../../config/env.js";
+import { ingest } from "./assets.js";
+import { hash } from "./process.js";
+import { editGallery, saveGallery, limits } from "./gallery.js";
+import { getEntitlements } from "../../services/entitlements.js";
+import { recordAuditInTx } from "../../services/audit.js";
+type Owner = { businessId: number; productId: number; actorUserId: number };
+const digest = (key: string) => hash(Buffer.from(key));
+async function revision(b: number, p: number) {
+  const [row] = (
+    await db.execute<{ media_revision: number }>(
+      sql`select media_revision from products where business_id=${b} and id=${p}`,
     )
-    .limit(1);
-  if (!product) throw new NotFoundError("Product not found.");
+  ).rows;
+  if (!row) throw new NotFoundError("Product not found.");
+  return row.media_revision;
 }
-
-export async function presignProductImage(input: {
-  businessId: number;
-  productId: number;
-  contentType: string;
-  sizeBytes: number;
-  maxMb: number;
-}) {
-  await assertProductInBusiness(input.businessId, input.productId);
-  assertImageStorageReady();
-  const mediaType = MEDIA_CONTENT_TYPES[input.contentType];
-  if (!mediaType) {
-    throw new BadRequestError("Only JPEG, PNG or WebP images are supported.");
-  }
-  if (input.sizeBytes <= 0 || input.sizeBytes > input.maxMb * 1024 * 1024) {
-    throw new BadRequestError(
-      `Image exceeds the ${input.maxMb} MB upload limit.`,
-    );
-  }
-  const objectKey = `businesses/${input.businessId}/products/${randomUUID()}.${mediaType.ext}`;
+// Keep the existing PUT/register handshake, but never grant a browser bucket access.
+export async function presignProductImage(
+  input: Owner & { contentType: string; sizeBytes: number; maxMb: number },
+) {
+  const {
+    businessId: b,
+    productId: p,
+    actorUserId: user,
+    contentType: mime,
+    sizeBytes: bytes,
+  } = input;
+  await revision(b, p);
+  if (
+    !["image/jpeg", "image/png", "image/webp", "image/avif"].includes(mime) ||
+    !Number.isInteger(bytes) ||
+    bytes <= 0 ||
+    bytes > limits(await getEntitlements(b)).file
+  )
+    throw new BadRequestError("Invalid image type or size.");
+  const objectKey = randomUUID();
+  await db.execute(
+    sql`insert into media_upload_sessions(token_hash,business_id,product_id,actor,mime,bytes) values(${digest(objectKey)},${b},${p},${user},${mime},${bytes})`,
+  );
   return {
     objectKey,
-    uploadUrl: presignObjectUrl("PUT", objectKey),
-    expiresIn: PRESIGN_EXPIRES_SECONDS,
+    uploadUrl: env.backendUrl + "/api/media/session/" + objectKey,
+    expiresIn: 600,
   };
 }
-
-export async function registerProductImage(input: {
-  businessId: number;
-  productId: number;
-  actorUserId: number;
-  objectKey: string;
-  contentType: string;
-}) {
-  await assertProductInBusiness(input.businessId, input.productId);
-  const prefix = `businesses/${input.businessId}/products/`;
-  if (!input.objectKey.startsWith(prefix)) {
-    throw new BadRequestError("Invalid object key.");
-  }
-  if (!Object.values(MEDIA_CONTENT_TYPES).some((m) => input.objectKey.endsWith(`.${m.ext}`))) {
-    throw new BadRequestError("Invalid image object key.");
-  }
-  const existing = await db
-    .select({ id: productImagesTable.id })
-    .from(productImagesTable)
-    .where(
-      and(
-        eq(productImagesTable.productId, input.productId),
-        eq(productImagesTable.businessId, input.businessId),
-      ),
-    );
-  const [row] = await db
-    .insert(productImagesTable)
-    .values({
-      businessId: input.businessId,
-      productId: input.productId,
-      imageUrl: input.objectKey,
-      is_primary: existing.length === 0,
-      sortOrder: existing.length,
-    })
-    .returning();
-  await recordAudit({
-    businessId: input.businessId,
-    actorUserId: input.actorUserId,
-    action: "product.image.assigned",
-    entityType: "product",
-    entityId: input.productId,
-    metadata: { imageId: row!.id },
-  });
-  return row!;
+export async function acceptUpload(key: string, body: Buffer) {
+  const [s] = (
+    await db.execute<{
+      business_id: number;
+      actor: number;
+      mime: string;
+      bytes: number;
+    }>(
+      sql`select * from media_upload_sessions where token_hash=${digest(key)} and expires_at>now() and asset_id is null`,
+    )
+  ).rows;
+  if (!s || !Buffer.isBuffer(body) || body.length !== s.bytes)
+    throw new BadRequestError("Invalid or expired upload.");
+  const id = await ingest(
+    s.business_id,
+    s.actor,
+    body,
+    "Product image",
+    s.mime,
+  );
+  const saved = await db.execute(
+    sql`update media_upload_sessions set asset_id=${id} where token_hash=${digest(key)} and asset_id is null and expires_at>now()`,
+  );
+  if (!saved.rowCount) throw new BadRequestError("Expired upload.");
 }
-
-export async function listProductImages(businessId: number, productId: number) {
-  await assertProductInBusiness(businessId, productId);
+export async function listProductImages(b: number, p: number) {
+  await revision(b, p);
   return db
     .select()
-    .from(productImagesTable)
+    .from(images)
     .where(
       and(
-        eq(productImagesTable.productId, productId),
-        eq(productImagesTable.businessId, businessId),
+        eq(images.businessId, b),
+        eq(images.productId, p),
+        isNull(images.optionId),
       ),
     )
-    .orderBy(asc(productImagesTable.sortOrder));
+    .orderBy(asc(images.sortOrder));
 }
-
-export async function deleteProductImage(input: {
-  businessId: number;
-  productId: number;
-  imageId: number;
-  actorUserId: number;
-}) {
-  const [row] = await db
-    .select()
-    .from(productImagesTable)
-    .where(
-      and(
-        eq(productImagesTable.id, input.imageId),
-        eq(productImagesTable.productId, input.productId),
-        eq(productImagesTable.businessId, input.businessId),
-      ),
-    )
-    .limit(1);
-  if (!row) throw new NotFoundError("Product image not found.");
-  await db
-    .delete(productImagesTable)
-    .where(eq(productImagesTable.id, input.imageId));
-  await recordAudit({
-    businessId: input.businessId,
-    actorUserId: input.actorUserId,
-    action: "product.image.removed",
-    entityType: "product",
-    entityId: input.productId,
-    metadata: { imageId: input.imageId },
+export async function registerProductImage(
+  input: Owner & { objectKey: string; contentType: string },
+) {
+  const { businessId: b, productId: p, actorUserId: user } = input;
+  const draft = await editGallery(b, p, await revision(b, p));
+  return db.transaction(async (tx) => {
+    const [s] = (
+      await tx.execute<{ asset_id: string }>(
+        sql`delete from media_upload_sessions where token_hash=${digest(input.objectKey)} and business_id=${b} and actor=${user} and product_id=${p} and expires_at>now() and asset_id is not null returning asset_id`,
+      )
+    ).rows;
+    if (!s) throw new BadRequestError("Invalid or expired upload.");
+    if (!draft.items.some((i) => i.scope === "p" && i.id === s.asset_id)) {
+      draft.items.push({
+        id: s.asset_id,
+        scope: "p",
+        primary: false,
+        alt: "",
+        caption: "",
+        visible: true,
+      });
+      await saveGallery(tx, b, p, draft);
+    }
+    const [row] = await tx
+      .select()
+      .from(images)
+      .where(
+        and(
+          eq(images.businessId, b),
+          eq(images.productId, p),
+          isNull(images.optionId),
+          eq(images.assetId, s.asset_id),
+        ),
+      );
+    await recordAuditInTx(tx, {
+      businessId: b,
+      actorUserId: user,
+      action: "product.image.assigned",
+      entityType: "product",
+      entityId: p,
+      metadata: { imageId: row!.id },
+    });
+    return row!;
   });
-  return { imageId: input.imageId };
+}
+export async function deleteProductImage(input: Owner & { imageId: number }) {
+  const { businessId: b, productId: p, imageId } = input;
+  const draft = await editGallery(b, p, await revision(b, p));
+  const row = (await listProductImages(b, p)).find((i) => i.id === imageId);
+  if (!row) throw new NotFoundError("Image not found.");
+  draft.items = draft.items.filter(
+    (i) => i.scope !== "p" || i.id !== (row.assetId ?? "legacy-p-" + imageId),
+  );
+  await db.transaction(async (tx) => {
+    await saveGallery(tx, b, p, draft);
+    await recordAuditInTx(tx, {
+      businessId: b,
+      actorUserId: input.actorUserId,
+      action: "product.image.removed",
+      entityType: "product",
+      entityId: p,
+      metadata: { imageId },
+    });
+  });
+  return { imageId };
 }

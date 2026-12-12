@@ -83,6 +83,7 @@ export async function getAuditLogs(limit = 100) {
 // ---------------------------------------------------------------------------
 
 export interface SaasOverview {
+  media: {businessId:number;name:string;bytes:number;assets:number;processing:number;unused:number;failed:number;recent:number;quota:number|null}[];
   businesses: number;
   customers: number;
   subscriptions: {
@@ -243,6 +244,16 @@ export async function getOverview(): Promise<SaasOverview> {
     .orderBy(sql`sum(${saasInvoices.total}) DESC`);
 
   return {
+    media:(await db.execute<SaasOverview["media"][number]>(sql`
+      select b.id as "businessId",b.name,
+      (coalesce(sum(a.bytes) filter(where a.state in ('processing','ready')),0)+coalesce((select sum(bytes) from storefront_media sm where sm.business_id=b.id),0))::float as bytes,
+      count(*) filter(where a.state='ready')::int assets,
+      count(*) filter(where a.state='processing')::int processing,
+      count(*) filter(where a.state='failed')::int failed,
+      count(*) filter(where a.state='ready' and not exists(select 1 from media_links l where l.asset_id=a.id))::int unused,
+      coalesce(sum(a.bytes) filter(where a.state='ready' and a.created_at>now()-interval '30 days'),0)::float recent,
+      (select (sp.limits->>'maxMediaStorageMb')::float*1048576 from subscriptions s join subscription_plans sp on sp.id=s.plan_id where s.business_id=b.id order by s.id desc limit 1) quota
+      from businesses b left join media_assets a on a.business_id=b.id group by b.id order by bytes desc`)).rows,
     businesses: businessCount,
     customers: customerCount,
     subscriptions: {

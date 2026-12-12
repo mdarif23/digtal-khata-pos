@@ -373,8 +373,8 @@ export async function pushProducts(integrationId: number, options: { updateMappe
       isDefault: productVariants.isDefault,
       imageUrl: sql<string | null>`(
         SELECT pi.image_url FROM product_images pi
-        WHERE pi.product_id = ${products.id}
-        ORDER BY pi.sort_order ASC LIMIT 1
+        WHERE pi.product_id = ${products.id} AND pi.visible AND pi.option_id IS NULL
+        ORDER BY pi.is_primary DESC, pi.sort_order ASC LIMIT 1
       )`,
       quantity: inventoryStock.quantity,
       reservedQuantity: totalReservedStockQuantity,

@@ -753,7 +753,7 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
       <CardContent className="p-2 sm:p-3">
         <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
           <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-muted/40">
-            <ProductImage src={item.imageUrl ?? null} alt={item.name} />
+            <ProductImage src={item.variants[0]?.imageUrl??item.imageUrl ?? null} alt={item.name} />
           </div>
 
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">

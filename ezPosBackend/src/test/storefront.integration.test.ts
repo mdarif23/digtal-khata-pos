@@ -466,4 +466,85 @@ describe("storefront api integration", { skip: !runIntegration }, () => {
     }
     assert.equal(sawLimited, true);
   });
+  it("shares option photos across 12 variants and gates public delivery", async()=>{
+ const owner=await createOwnerCtx("Gallery test")
+ await setMode(owner,"omnichannel")
+ const key=await createKey(owner)
+ const b=owner.businessId
+ const first=await seedVariant(b,4)
+ const query=async (sql:string,args:unknown[])=> (await pg!.query(sql,args)).rows[0]
+ const p=(await query("select product_id from product_variants where id=$1",[first])).product_id
+ const type=(await query("insert into variant_types(business_id,name) values ($1,'Colour') returning id",[b])).id
+ const sizeType=(await query("insert into variant_types(business_id,name) values ($1,'Size') returning id",[b])).id
+ const option=async(t:number,label:string)=>(await query("insert into variant_options(business_id,variant_type_id,value) values($1,$2,$3) returning id",[b,t,label])).id
+ const sizes=await Promise.all(['S','M','L','XL'].map(label=>option(sizeType,label)))
+ const {db}=await import("../db/schema/index.js")
+ const {saveGallery,editGallery}=await import("../modules/productImages/gallery.js")
+ const {ingest}=await import("../modules/productImages/assets.js")
+ const {default:sharp}=await import("sharp")
+ const {createEndpoint}=await import('../modules/webhooks/webhookDelivery.service.js')
+ const endpoint=await createEndpoint(b,{url:'https://example.test/gallery',events:['product.media.updated']})
+ const draft=await editGallery(b,p,0)
+ const expected=new Map<number,string[]>()
+ for(let colour=0;colour<3;colour++){
+ const o=await option(type,'Colour '+colour)
+ const ids:string[]=[]
+ for(let i=0;i<4;i++){
+ const bytes=await sharp({create:{width:160,height:120,channels:3,background:{r:colour*100,g:i*70,b:100}}}).png().toBuffer()
+ const id=await ingest(b,owner.userId,bytes,'shirt.png')
+ ids.push(id)
+ draft.items.push({id,scope:'o:'+o,alt:'Colour '+colour,caption:'',primary:i===0,visible:true})
+ }
+ for(const size of sizes){
+ const v=expected.size===0?first:(await query("insert into product_variants(business_id,product_id,sku,selling_price,status) values ($1,$2,$3,50,'active') returning id",[b,p,'sku-'+expected.size])).id
+ await query("insert into variant_values(business_id,variant_id,option_id) values ($1,$2,$3),($1,$2,$4)",[b,v,o,size])
+ expected.set(v,ids)
+ }
+ }
+ await db.transaction(tx=>saveGallery(tx,b,p,draft))
+ await assert.rejects(db.transaction(tx=>saveGallery(tx,b,p,draft)),/Images changed/)
+ const event=await query("select event,payload from webhook_deliveries where endpoint_id=$1",[endpoint.id])
+ assert.equal(event.event,'product.media.updated')
+ assert.equal(event.payload.mediaRevision,1)
+ assert.equal(event.payload.productId,p)
+ assert.ok(event.payload.eventId)
+ await pg!.query("delete from webhook_deliveries where endpoint_id=$1",[endpoint.id])
+ await pg!.query("delete from webhook_endpoints where id=$1",[endpoint.id])
+ const response=await sfGet(key.publishableKey,'/api/v1/storefront/products/'+p)
+ assert.equal(response.status,200)
+ const product=response.body.data
+ assert.equal(product.variants.length,12)
+ assert.equal(product.images.length,1)
+ for(const v of product.variants)assert.deepEqual(v.imageIds,expected.get(v.id))
+ const path=new URL(product.variants[0].gallery[0].thumbnailUrl).pathname
+ assert.equal((await fetch(baseUrl+path)).status,200)
+ const second=await editGallery(b,p,1)
+ second.items.find(i=>i.id===expected.get(first)![0])!.visible=false
+ await db.transaction(tx=>saveGallery(tx,b,p,second))
+ assert.equal((await fetch(baseUrl+path)).status,404)
+ const list=await sfGet(key.publishableKey,'/api/v1/storefront/products?pageSize=1')
+ assert.equal(list.body.products[0].variants.length,12)
+ const {getAllProducts}=await import('../modules/products/products.service.js')
+ const loc=(await query('select id from locations where business_id=$1',[b])).id
+ const catalog=await getAllProducts(b,loc)
+ assert.match(catalog[0]!.variants[0]!.imageUrl!,/thumbnail$/)
+ })
+ it("reserves quota once and preserves files after downgrade",async()=>{
+ const owner=await createOwnerCtx("Media quota")
+ const b=owner.businessId
+ const plan=(await pg!.query("insert into subscription_plans(name,slug,interval,price,currency,limits) values ('test',$1,'monthly',0,'BDT',$2) returning id",['media-'+b,JSON.stringify({maxMediaStorageMb:1})])).rows[0].id
+ await pg!.query("update subscriptions set plan_id=$1 where business_id=$2",[plan,b])
+ const {ingest}=await import("../modules/productImages/assets.js")
+ const {default:sharp}=await import("sharp")
+ const {randomBytes}=await import("node:crypto")
+ const {getMediaStorageBytes}=await import('../services/entitlements.js')
+ const make=async()=>ingest(b,owner.userId,await sharp(randomBytes(650*650*3),{raw:{width:650,height:650,channels:3}}).png().toBuffer(),'large.png')
+ const results=await Promise.allSettled([make(),make()])
+ assert.equal(results.filter(r=>r.status==='fulfilled').length,1,JSON.stringify(results))
+ const used=await getMediaStorageBytes(b)
+ assert.ok(used>524288&&used<=1048576)
+ await pg!.query("update subscription_plans set limits=$1 where id=$2",[JSON.stringify({maxMediaStorageMb:0}),plan])
+ await assert.rejects(make(),/storage/)
+ assert.equal(await getMediaStorageBytes(b),used)
+ })
 });

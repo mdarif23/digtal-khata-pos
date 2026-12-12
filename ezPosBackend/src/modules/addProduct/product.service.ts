@@ -1,3 +1,4 @@
+import {saveGallery,editGallery} from "../productImages/gallery.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
 import { assertUnitNotUsedByConversions } from "../uom/uom.admin.service.js";
 import {
@@ -580,6 +581,7 @@ export async function createProductInTx(
           }
         }
       }
+      await saveGallery(tx,businessId,product.id,data.gallery);
       return { productId: product.id };
   }
 }
@@ -742,6 +744,7 @@ export async function getProductForEdit(businessId: number, id: number) {
     batchExpiryDateRequired: product.batchExpiryDateRequired,
     supplierId: null,
     status: product.status ?? "active",
+    gallery: await editGallery(businessId,id,product.mediaRevision),
     imageUrl: null,
     imageFile: null,
     source: "purchase",
@@ -1023,6 +1026,7 @@ export async function updateProduct(
       }
     }
 
+    await saveGallery(tx,businessId,id,data.gallery);
     return { productId: id, addedVariants };
   }).catch((err: unknown) => {
     throw mapVariantUniqueViolation(err);

@@ -16,6 +16,8 @@ import { billingIntervalEnum } from "./saasEnums.js";
  * and src/services/entitlements.ts — never by hiding frontend buttons alone.
  */
 export interface PlanFeatures {
+  mediaLibrary?: boolean | undefined;
+  mediaEditing?: boolean | undefined;
   /** Explicit opt-in for assistant requests. No seeded plan grants it. */
   aiAssistant?: boolean | undefined;
   /** Inter-location stock transfers and more than one location. */
@@ -45,6 +47,10 @@ export interface PlanFeatures {
 }
 
 export interface PlanLimits {
+  maxProductImages?: number | undefined;
+  maxVariantImages?: number | undefined;
+  maxMediaFileMb?: number | undefined;
+  maxMediaBatch?: number | undefined;
   maxUsers?: number | undefined;
   maxLocations?: number | undefined;
   maxProducts?: number | undefined;

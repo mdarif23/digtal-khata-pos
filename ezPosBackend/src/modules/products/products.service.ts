@@ -21,7 +21,7 @@ import { businessLocalDate } from "../../utils/money.js";
 import { inventoryLossThreshold, readInventoryLossPolicy } from "../inventory/inventoryLossPolicy.js";
 import { recordAuditInTx } from "../../services/audit.js";
 import { products } from "../../db/schema/products.js";
-import { productImages } from "../../db/schema/productImages.js";
+import {loadGalleries,thumbnail} from "../productImages/gallery.js";
 import type { ProductsTypes } from "../../types/product-types.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { variantTypes } from "../../db/schema/variantTypes.js";
@@ -502,15 +502,9 @@ export async function getAllProducts(businessId: number, locationId: number, inc
     ));
     const quantityByVariant = new Map(stock.map(({ variantId, quantity }) => [variantId, quantity]));
 
-    const images = await tx.selectDistinctOn([productImages.productId], {
-      productId: productImages.productId,
-      url: productImages.imageUrl,
-    }).from(productImages)
-      .where(eq(productImages.businessId, businessId))
-      .orderBy(productImages.productId, desc(productImages.is_primary), asc(productImages.sortOrder), asc(productImages.id));
-    const imageByProduct = new Map(images.map(({ productId, url }) => [productId, url]));
-
+    const galleries=await loadGalleries(tx,businessId,undefined,false,true);
     const options = await tx.select({
+      optionId:variantOptions.id,
       variantId: variantValues.variantId,
       typeName: variantTypes.name,
       value: variantOptions.value,
@@ -519,7 +513,9 @@ export async function getAllProducts(businessId: number, locationId: number, inc
       .innerJoin(variantTypes, eq(variantTypes.id, variantOptions.variantTypeId))
       .where(eq(variantValues.businessId, businessId));
     const optionsByVariant = new Map<number, { typeName: string; value: string }[]>();
-    for (const { variantId, typeName, value } of options) {
+    const ids=new Map<number,number[]>();
+    for (const { variantId, optionId,typeName, value } of options) {
+      ids.set(variantId,[...(ids.get(variantId)??[]),optionId]);
       const current = optionsByVariant.get(variantId);
       if (current) current.push({ typeName, value });
       else optionsByVariant.set(variantId, [{ typeName, value }]);
@@ -547,6 +543,7 @@ export async function getAllProducts(businessId: number, locationId: number, inc
 
     const catalogVariants = variants.map((variant) => ({
       ...variant,
+      imageUrl:thumbnail(galleries.get(variant.productId),businessId,variant.id,ids.get(variant.id)),
       quantity: quantityByVariant.get(variant.id) ?? null,
       options: optionsByVariant.get(variant.id) ?? null,
       ...(includeCosts ? {
@@ -563,7 +560,7 @@ export async function getAllProducts(businessId: number, locationId: number, inc
 
     return catalog.map((product) => ({
       ...product,
-      imageUrl: imageByProduct.get(product.id) ?? null,
+      imageUrl: thumbnail(galleries.get(product.id),businessId),
       variants: variantsByProduct.get(product.id) ?? [],
     }));
   }, { isolationLevel: "repeatable read", accessMode: "read only" });

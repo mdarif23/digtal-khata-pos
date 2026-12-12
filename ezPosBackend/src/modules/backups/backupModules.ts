@@ -1,3 +1,4 @@
+import {mediaAssets} from "../../db/schema/mediaAssets.js";
 import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { getTableName, type Table } from "drizzle-orm";
 import * as b from "../../db/schema/brands.js";
@@ -164,6 +165,7 @@ export const TABLE_SPECS: Record<string, BackupTableSpec> = {
     conflictTarget: ["variantId", "optionId"],
     noBusinessId: true,
   }),
+  media_assets: spec(mediaAssets,{sameBusinessHistory:true}),
   product_images: spec(prodImg.productImages),
   variant_images: spec(vimg.variantImages),
   variant_barcode_aliases: spec(vba.variantBarcodeAliases),
@@ -381,6 +383,7 @@ export const MODULE_GROUPS: BackupModuleGroup[] = [
       "product_taxes",
       "product_variants",
       "variant_values",
+      "media_assets",
       "product_images",
       "variant_images",
       "variant_barcode_aliases",

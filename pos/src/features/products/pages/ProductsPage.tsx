@@ -1,3 +1,4 @@
+import {MediaLibrary} from "../MediaLibrary";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { Search, X } from "lucide-react";
@@ -126,6 +127,7 @@ const stockFilters: { value: StockFilter; label: string }[] = [
 ];
 
 export function Products() {
+  const [showMedia,setShowMedia]=useState(false);
   const productsQuery = useProductsQuery();
   const products = productsQuery.data ?? [];
   const loading = productsQuery.isPending;
@@ -300,6 +302,7 @@ export function Products() {
   return (
     <div className="min-h-screen bg-muted/20 p-4 md:p-8">
       <div className="mx-auto max-w-[1600px] space-y-6">
+        {showMedia&&<MediaLibrary products={products} close={()=>setShowMedia(false)} refresh={()=>{}} choose={(mediaIds,id)=>navigate('/product/'+id+'/edit',{state:{mediaIds}})}/>}
         <ProductOverview
           stats={stats}
           onExport={() => exportProducts(filteredProducts)}
@@ -307,6 +310,7 @@ export function Products() {
 
         <section className="rounded-xl border bg-card p-4 shadow-sm md:p-5">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+            <Button type="button" variant="outline" onClick={()=>setShowMedia(true)}>Media library</Button>
             <div className="relative min-w-0 flex-1">
               <Search
                 className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"

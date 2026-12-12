@@ -1490,6 +1490,8 @@
       "when": 1797120002000,
       "tag": "0212_batch_lifecycle",
       "breakpoints": true
-    }
+    },
+    {"idx":213,"version":"7","when":1797120003000,"tag":"0213_product_media","breakpoints":true},
+    {"idx":214,"version":"7","when":1797120004000,"tag":"0214_media_upload_sessions","breakpoints":true}
 	]
 }

@@ -39,7 +39,7 @@ import {
   updateProductPromiseToast,
 } from "../utils/productPromiseToast.js";
 import { getProductForEditApi,
-  attachProductImageIfAny,
+
 } from "../product.api.js";
 import { getErrorMessage } from "@/utils/getErrorMessage.js";
 import { toast } from "@/components/ui/toast.js";
@@ -65,6 +65,7 @@ const ProductStockForm = () => {
       };
     } | null
   )?.demandPrefill ?? null;
+  const pendingMedia = useRef((location.state as {mediaIds?:string[]}|null)?.mediaIds);
   const initialDefaults = demandPrefill
     ? {
         ...defaultValues,
@@ -147,6 +148,13 @@ const ProductStockForm = () => {
       const product = await getProductForEditApi(id);
       if (isCancelled()) return;
       form.reset(withFormDefaults(product));
+      if(pendingMedia.current && product.gallery){
+        const items=product.gallery.items;
+        const additions=pendingMedia.current.filter(id=>!items.some(i=>i.scope==='p'&&i.id===id)).map((id,n)=>({id,scope:'p',alt:'',caption:'',visible:true,primary:n===0&&!items.some(i=>i.scope==='p'),preview:'/media/file/'+id+'/medium'}))
+        form.setValue('gallery',{...product.gallery,items:[...items,...additions]},{shouldDirty:true})
+        pendingMedia.current=undefined;
+        window.history.replaceState({...window.history.state,usr:null},'')
+      }
       // Phase 7: read-only inventory summary for the edit view (batches,
       // expiry, serial counts — never editable from the form).
       const inventory = Object.fromEntries(
@@ -194,6 +202,7 @@ const ProductStockForm = () => {
   }, [isDirty, isSubmitting]);
 
   async function onSubmit(data: ProductTypeOutput) {
+    if (form.getValues("mediaPending")) {setSubmitError("Finish or cancel image uploads before saving.");return;}
     if (saveInFlight.current) return;
     saveInFlight.current = true;
     setSubmitError(null);
@@ -201,17 +210,6 @@ const ProductStockForm = () => {
       if (productId) {
         const id = Number(productId);
         await updateProductPromiseToast(data, () => updateProduct(id, data));
-        // Phase 5: complete the previously dead image flow — a picked File
-        // goes through the presign upload now that the product id exists.
-        if (data.imageFile) {
-          try {
-            await attachProductImageIfAny(id, data.imageFile);
-          } catch (error) {
-            form.reset(data);
-            setSubmitError(`Product saved. Image upload failed: ${getErrorMessage(error)}`);
-            return;
-          }
-        }
         form.reset(data);
         skipNextNavigationBlock.current = true;
         navigate("/product");
@@ -238,13 +236,7 @@ const ProductStockForm = () => {
         }
       }
       form.reset(defaultValues);
-      if (data.imageFile) {
-        try {
-          await attachProductImageIfAny(newProductId, data.imageFile);
-        } catch (error) {
-          setSubmitError(`${data.name} was created. Add its image from the product’s edit page. ${getErrorMessage(error)}`);
-        }
-      }
+
     } catch (error: unknown) {
       setSubmitError(getErrorMessage(error));
     } finally {

@@ -4,7 +4,7 @@ import { db } from "../../db/schema/index.js";
 import { brands } from "../../db/schema/brands.js";
 import { categories } from "../../db/schema/categories.js";
 import { locations } from "../../db/schema/locations.js";
-import { productImages } from "../../db/schema/productImages.js";
+import {loadGalleries,publicGallery} from "../productImages/gallery.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { products } from "../../db/schema/products.js";
 import { integrations } from "../../db/schema/integrations.js";
@@ -28,6 +28,8 @@ import type { StorefrontContext } from "../../middleware/storefront.js";
 
 export interface StorefrontVariant {
   id: number;
+  gallery?:ReturnType<typeof publicGallery>;
+  imageIds?:string[];
   sku: string;
   price: number;
   isDefault: boolean;
@@ -48,6 +50,9 @@ export interface StorefrontProduct {
   brandName: string | null;
   hasVariants: boolean;
   images: string[];
+  mediaRevision:number;
+  primaryImage?:string|null;
+  gallery?:ReturnType<typeof publicGallery>;
   variants: StorefrontVariant[];
 }
 
@@ -82,6 +87,9 @@ async function loadProducts(
   limit?: number,
   offset?: number,
 ): Promise<StorefrontProduct[]> {
+  // Page product IDs before expanding the variant join.
+  const page = limit ? db.select({id:products.id}).from(products).where(where)
+    .orderBy(orderBy,asc(products.id)).limit(limit).offset(offset??0) : undefined
   const rows = await db
     .select({
       productId: products.id,
@@ -96,8 +104,7 @@ async function loadProducts(
       sku: productVariants.sku,
       price: productVariants.sellingPrice,
       isDefault: productVariants.isDefault,
-      imageUrl: productImages.imageUrl,
-      imageSort: productImages.sortOrder,
+      mediaRevision: products.mediaRevision,
     })
     .from(products)
     .leftJoin(categories, eq(categories.id, products.categoryId))
@@ -109,11 +116,8 @@ async function loadProducts(
         eq(productVariants.status, "active"),
       ),
     )
-    .leftJoin(productImages, eq(productImages.productId, products.id))
-    .where(where)
-    .orderBy(orderBy, asc(products.id), asc(productVariants.id), asc(productImages.sortOrder))
-    .limit(limit ?? 500)
-    .offset(offset ?? 0);
+    .where(page?and(where,inArray(products.id,page)):where)
+    .orderBy(orderBy, asc(products.id), asc(productVariants.id));
 
   const productsMap = new Map<number, StorefrontProduct>();
   const variantIds: number[] = [];
@@ -129,7 +133,7 @@ async function loadProducts(
         brandId: row.brandId,
         brandName: row.brandName,
         hasVariants: row.hasVariants === true,
-        images: [],
+        images: [],mediaRevision:row.mediaRevision,
         variants: [],
       };
       productsMap.set(row.productId, product);
@@ -147,9 +151,7 @@ async function loadProducts(
       });
       variantIds.push(row.variantId);
     }
-    if (row.imageUrl && !product.images.includes(row.imageUrl)) {
-      product.images.push(row.imageUrl);
-    }
+
   }
 
   // Availability per variant, allocation-aware via the reservation engine.
@@ -172,17 +174,19 @@ async function loadProducts(
 
   // Option labels batched per distinct variant — the shopper must be able to
   // tell "Football (Small)" from "Football (Big)".
+  const ids=new Map<number,number[]>();
   let optionsByVariant = new Map<number, string[]>();
   if (variantIds.length > 0) {
     const optRows = await db
       .select({
         variantId: variantValues.variantId,
-        value: variantOptions.value,
+        optionId:variantOptions.id, value: variantOptions.value,
       })
       .from(variantValues)
       .innerJoin(variantOptions, eq(variantValues.optionId, variantOptions.id))
       .where(inArray(variantValues.variantId, variantIds))
       .orderBy(asc(variantValues.optionId));
+    for(const r of optRows)ids.set(r.variantId,[...(ids.get(r.variantId)??[]),r.optionId]);
     optionsByVariant = foldVariantOptionRows(optRows);
   }
   for (const product of productsMap.values()) {
@@ -195,6 +199,18 @@ async function loadProducts(
   for (const product of productsMap.values()) {
     for (const variant of product.variants) {
       variant.availability = availability.get(variant.id) ?? 0;
+    }
+  }
+  const galleries=await loadGalleries(db,ctx.businessId,[...productsMap.keys()],true,limit!==undefined)
+  for(const product of productsMap.values()){
+    const groups=galleries.get(product.id)
+    const gallery=publicGallery(groups,ctx.businessId)
+    product.images=gallery.map(i=>limit?i.small:i.url)
+    product.primaryImage=product.images[0]??null
+    product.gallery=gallery
+    if(!limit)for(const v of product.variants){
+      v.gallery=publicGallery(groups,ctx.businessId,v.id,ids.get(v.id))
+      v.imageIds=v.gallery.map(i=>i.id)
     }
   }
   return [...productsMap.values()];
@@ -259,6 +275,7 @@ export async function listStorefrontProducts(
     filters.push(eq(products.brandId, options.brandId));
   }
 
+  const price=sql`(select min(pv.selling_price) from product_variants pv where pv.product_id=${products.id} and pv.status='active')`;
   const [productsPage, totalRow] = await Promise.all([
     loadProducts(
       ctx,
@@ -266,7 +283,7 @@ export async function listStorefrontProducts(
       options.sort === "name"
         ? asc(products.name)
         : options.sort === "price_asc" || options.sort === "price_desc"
-          ? asc(productVariants.sellingPrice)
+          ? (options.sort==="price_desc"?desc(price):asc(price))
           : desc(products.id),
       pageSize,
       (page - 1) * pageSize,
@@ -307,7 +324,7 @@ export async function getStorefrontProduct(
   }
   const found = await loadProducts(
     ctx,
-    and(eq(products.businessId, ctx.businessId), eq(products.id, productId)),
+    and(eq(products.businessId, ctx.businessId), eq(products.status,"active"),eq(products.id, productId)),
     asc(products.id),
   );
   return found[0] ?? null;
