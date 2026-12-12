@@ -330,7 +330,7 @@ export interface SupplierPayableRow {
 
 export interface SupplierPayablesReportData {
   suppliers: SupplierPayableRow[];
-  totals: { supplierCount: number; totalPayable: number };
+  totals: { supplierCount: number; totalPayable: number; excludedCurrencyOrders?: number };
 }
 
 

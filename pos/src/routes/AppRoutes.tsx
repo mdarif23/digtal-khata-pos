@@ -46,6 +46,7 @@ const StockAdjustment = lazy(() =>
 );
 import { DueManagementPage } from "@/features/due-management/DueManagementPage";
 const ReportsHub = lazy(() => import("@/features/reports/pages/ReportsHub"));
+const AssistantPage = lazy(() => import("@/features/ai-assistant/AssistantPage"));
 const InventoryHealthPage = lazy(() => import("@/features/inventory-health/InventoryHealthPage"));
 const InventoryIntelligencePage = lazy(() => import("@/features/inventory-intelligence/InventoryIntelligencePage"));
 const PurchasePlanningPage = lazy(() => import("@/features/inventory-intelligence/PurchasePlanningPage"));
@@ -447,6 +448,10 @@ const routes = [
             <DashboardComponent />
           </RequirePermission>
         ),
+      },
+      {
+        path: "/ai-assistant",
+        element: <RequirePermission permission="ai.assistant.use"><AssistantPage /></RequirePermission>,
       },
       {
         path: "/sales",

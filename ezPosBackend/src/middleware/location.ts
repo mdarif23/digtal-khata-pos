@@ -6,6 +6,7 @@ import { userLocationAssignments } from "../db/schema/userLocationAssignments.js
 import { WILDCARD_PERMISSION } from "../rbac/permissions.js";
 import { listAccessibleLocationIds } from "../modules/locations/locations.service.js";
 import { BadRequestError, ForbiddenError } from "../utils/handleError.js";
+import type { ReportLocationScope } from "../utils/reportLocationScope.js";
 
 const LOCATION_HEADER = "x-location-id";
 
@@ -369,4 +370,10 @@ export async function resolveOptionalLocationParam(
     throw new ForbiddenError("You do not have access to this location.");
   }
   return locationId;
+}
+
+/** Aggregate reports keep an explicit assignment set when staff select All. */
+export async function resolveReportLocationScope(req: Request): Promise<ReportLocationScope | undefined> {
+  const location = await resolveOptionalLocationParam(req);
+  return location ?? (await getAssignedLocationScope(req)) ?? undefined;
 }

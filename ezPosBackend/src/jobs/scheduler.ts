@@ -26,6 +26,8 @@ import { runLossPreventionSweep } from "../modules/lossPrevention/detection.work
 import { runSupplierQuotationExpiryAlerts } from "../modules/procurement/procurementIntelligence.opportunities.js";
 import { runSupplierRiskSweep } from "../modules/procurement/supplierRisk.service.js";
 import { runCommissionAlertSweep } from "../modules/commission/commission.alerts.js";
+import { runAssistantBriefings } from "../modules/aiAssistant/aiBriefings.js";
+import { expireDraftPreviews } from "../modules/aiAssistant/aiDrafts.js";
 
 /**
  * In-process scheduler: sweeps subscription lifecycle jobs on a fixed
@@ -74,6 +76,8 @@ export function startScheduler(): void {
       runSupplierQuotationExpiryAlerts(),
       runCashRiskSweep(),
       runCommissionAlertSweep(),
+      runAssistantBriefings(),
+      ...(env.aiAssistantMockEnabled ? [expireDraftPreviews()] : []),
     ])
       .then(([sub, commerce, integrations, deliveries, expenses, backups, warranty]) => {
         const total =

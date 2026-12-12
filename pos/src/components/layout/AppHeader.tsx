@@ -1,5 +1,6 @@
 import { useMemo } from "react";
-import { useLocation } from "react-router";
+import { Link, useLocation } from "react-router";
+import { useSessionStore } from "@/auth/sessionStore";
 import { matchesNavigationUrl, navigation } from "@/config/navigation";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
@@ -20,7 +21,7 @@ function resolveTitle(pathname: string, search: string): string {
       }
       continue;
     }
-    if (item.url && matchesNavigationUrl(item.url, pathname, search)) {
+    if (item.url && matchesNavigationUrl(item.url, pathname, search, item.matchDescendants)) {
       return item.title;
     }
   }
@@ -34,6 +35,12 @@ function resolveTitle(pathname: string, search: string): string {
 
 export function AppHeader() {
   const location = useLocation();
+  const canAsk = useSessionStore((state) => state.permissions.includes("*") || state.permissions.includes("ai.assistant.use"));
+  const context = /^\/(?:reports|dashboard)(?:\/|$)/.test(location.pathname) ? "sales"
+    : /^\/(?:inventory-health|inventory-intelligence|transfers)(?:\/|$)/.test(location.pathname) ? "inventory"
+      : location.pathname.startsWith("/pricing/") ? "pricing"
+        : location.pathname.startsWith("/customer/intelligence") ? "customers"
+          : location.pathname === "/finance/scenarios" || location.pathname === "/finance/forecasts" ? "cash" : undefined;
   const title = useMemo(
     () => resolveTitle(location.pathname, location.search),
     [location.pathname, location.search],
@@ -47,6 +54,8 @@ export function AppHeader() {
         {title}
       </span>
       <div className="ml-auto flex items-center gap-2">
+        {canAsk && context && <Link className="rounded-md px-2 py-1 text-xs font-medium text-primary hover:bg-muted"
+          to={`/ai-assistant?context=${context}`}>Ask AI</Link>}
         <NotificationBell />
         <ThemeToggle />
       </div>

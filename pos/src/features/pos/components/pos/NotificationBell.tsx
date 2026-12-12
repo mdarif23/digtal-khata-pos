@@ -30,7 +30,8 @@ interface NotificationRow {
   body: string | null;
   createdAt: string;
   readAt: string | null;
-  payload?: { payoutId?: number; lineId?: number; saleId?: number; locationId?: number | null; scheduleId?: number; alertId?: number; supplierId?: number; requestId?: number; currentSupplierId?: number; requiredBy?: string | null;
+  payload?: { payoutId?: number; lineId?: number; saleId?: number; locationId?: number | null; scheduleId?: number; alertId?: number; supplierId?: number; requestId?: number; currentSupplierId?: number; requiredBy?: string | null; cadence?: string;
+    period?: { from: string; to: string }; scope?: { kind: string; ids?: number[] };
     lines?: { variantId: number; quantity: number }[] } | null;
 }
 
@@ -49,7 +50,7 @@ const supplierAlertLabels = {
   supplier_credit_risk: "Supplier credit utilization",
 };
 const notificationPreferenceLabels: Record<string, string> = { ...pricingAlertLabels, ...supplierAlertLabels,
-  loss_prevention_alert: "Loss prevention alerts", cash_flow_risk: "Cash risk alerts" };
+  loss_prevention_alert: "Loss prevention alerts", cash_flow_risk: "Cash risk alerts", ai_business_review: "Business reviews", ai_sales_alert: "Sales alerts" };
 
 export function NotificationBell({ revision = 0 }: { revision?: number }) {
   const businessId = useSessionStore((state) => state.businessId);
@@ -134,6 +135,7 @@ function NotificationBellPanel({ revision }: { revision: number }) {
       setPreferences(res.data.data.filter(({ kind }) => {
         if (kind === "loss_prevention_alert") return canViewDetection;
         if (kind === "cash_flow_risk") return canViewCashRisk;
+        if (kind === "ai_business_review" || kind === "ai_sales_alert") return hasPermission("ai.assistant.use");
         if (Object.hasOwn(pricingAlertLabels, kind)) return canViewPricing;
         if (!canViewSupplierAlerts) return false;
         if (kind === "supplier_risk" || kind === "procurement_savings_opportunity" || kind === "supplier_quotation_expiry") return true;
@@ -240,7 +242,13 @@ function NotificationBellPanel({ revision }: { revision: number }) {
                   !otherLocation && row.kind === "supplier_quotation_expiry" && row.payload?.requestId
                     ? `/procurement/quotation-requests/${row.payload.requestId}` : null;
                 const cashRiskLink = row.kind === "cash_flow_risk" && canViewCashRisk ? "/finance/cash-risk" : null;
-                const link = cashRiskLink ?? detectionLink ?? pricingLink ?? forecastLink ?? healthLink ?? refundLink ?? intelligenceLink ?? supplierLink ?? (payload ? mySteadfastCodRefundQueuePath : null);
+                const reviewPeriod = row.payload?.period;
+                const reviewScope = row.payload?.scope;
+                const reviewLink = ["ai_business_review", "ai_sales_alert"].includes(row.kind) && hasPermission("ai.assistant.use")
+                  ? `/ai-assistant?${new URLSearchParams({ review: row.payload?.cadence ?? "daily",
+                    ...(reviewPeriod ? { from: reviewPeriod.from, to: reviewPeriod.to } : {}),
+                    ...(reviewScope ? { reviewScope: reviewScope.kind === "business" ? "business" : reviewScope.ids?.join(",") ?? "" } : {}) })}` : null;
+                const link = reviewLink ?? cashRiskLink ?? detectionLink ?? pricingLink ?? forecastLink ?? healthLink ?? refundLink ?? intelligenceLink ?? supplierLink ?? (payload ? mySteadfastCodRefundQueuePath : null);
                 return (
                   <div
                     key={row.id}

@@ -189,8 +189,12 @@ function actionAccess(req: Request) {
 
 export async function getStockBalance(req: Request, res: Response) {
   try {
-    const { locationId } = validate(healthScopeQuery, req.query);
-    const ids = await resolveHealthLocations(req, undefined);
+    const { locationId, locationIds } = validate(healthScopeQuery.extend({
+      locationIds: z.string().max(550).regex(/^\d+(?:,\d+){0,49}$/).transform((value) => value.split(","))
+        .pipe(z.array(healthId)).optional(),
+    }), req.query);
+    const allowed = await resolveHealthLocations(req, undefined);
+    const ids = locationIds ? locationIds.flatMap((id) => restrictHealthLocations(allowed, id)) : allowed;
     restrictHealthLocations(ids, locationId);
     res.json({ success: true, data: await stockBalance(getBusinessId(req), ids, locationId) });
   } catch (err) {

@@ -6,6 +6,8 @@ import { z } from "zod";
 import * as notificationsService from "../../services/notifications.js";
 import { getBusinessId } from "../../middleware/business.js";
 import { sendSafeError } from "../../utils/safeError.js";
+import { env } from "../../config/env.js";
+import { getEntitlements, planHasFeature } from "../../services/entitlements.js";
 
 const readSchema = z.object({ ids: z.array(z.number().int().positive()).min(1).max(200) });
 const prefSchema = z.object({
@@ -26,12 +28,17 @@ async function inventoryAccess(req: Request): Promise<notificationsService.Inven
   };
   const ruleKeys = callerHasPermission(req, "audit.view") ? listRuleDefinitions((permission) => callerHasPermission(req, permission)).map(({ id }) => id) : [];
   const isOwner = callerHasPermission(req, "*");
-  if (!isOwner && !reports && !purchase && !pricing && ruleKeys.length === 0) return undefined;
-  const locations = await listAccessibleLocationIds(getBusinessId(req), req.user!.id, isOwner);
+  const businessId = getBusinessId(req);
+  const reviewAccess = env.aiAssistantMockEnabled && req.subscriptionAccess?.accessMode === "full" &&
+    callerHasPermission(req, "ai.assistant.use") && callerHasPermission(req, "reports.sales.view") &&
+    planHasFeature(await getEntitlements(businessId), "aiAssistant");
+  if (!isOwner && !reports && !purchase && !pricing && !reviewAccess && ruleKeys.length === 0) return undefined;
+  const locations = await listAccessibleLocationIds(businessId, req.user!.id, isOwner);
   return {
     locations,
     cost, purchase, reports, pricing, supplierRisk, cashRisk: isOwner, transfer: callerHasPermission(req, "inventory.transfer"),
     ...(ruleKeys.length && { lossPrevention: { ruleKeys, locations: isOwner ? null : locations } }),
+    ...(reviewAccess && { assistantReviews: { businessWide: isOwner } }),
   };
 }
 

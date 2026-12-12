@@ -25,9 +25,12 @@ export type InventoryNotificationAccess = {
   lossPrevention?: { ruleKeys: string[]; locations: number[] | null };
   supplierRisk?: { procurement: boolean; issues: boolean; payments: boolean; credit: boolean };
   cashRisk?: boolean;
+  assistantReviews?: { businessWide: boolean };
 };
 
 export type NotificationKind =
+  | "ai_business_review"
+  | "ai_sales_alert"
   | "inventory_health"
   | "loss_prevention_alert"
   | "forecast_stockout"
@@ -270,6 +273,12 @@ function visibleNotifications(businessId: number, userId: number, inventory?: In
   )` : sql`false`;
   const supplierScope = locationIds.length ? sql`${notifications.payload}->>'locationId' IN (${locations})` : sql`false`;
   const supplierRisk = inventory?.supplierRisk;
+  const reviewScope = inventory?.assistantReviews;
+  const assistantScope = reviewScope ? sql`(
+    (${notifications.payload}->'scope'->>'kind' = 'business' AND ${reviewScope.businessWide}) OR
+    (${notifications.payload}->'scope'->>'kind' = 'locations'
+      AND ${JSON.stringify(inventory?.locations ?? [])}::jsonb @> (${notifications.payload}->'scope'->'ids'))
+  )` : sql`false`;
   return and(
     sql`(${notifications.kind} NOT IN ('supplier_risk','procurement_savings_opportunity','supplier_quotation_expiry') OR (${supplierRisk?.procurement ?? false} AND ${supplierScope}))`,
     sql`(${notifications.kind} <> 'supplier_issue_risk' OR (${supplierRisk?.issues ?? false} AND ${supplierScope}))`,
@@ -287,6 +296,8 @@ function visibleNotifications(businessId: number, userId: number, inventory?: In
     eq(notifications.businessId, businessId),
     or(isNull(notifications.recipientUserId), eq(notifications.recipientUserId, userId)),
     sql`(${notifications.kind} <> 'cash_flow_risk' OR (${inventory?.cashRisk ?? false} AND ${notifications.recipientUserId} = ${userId}))`,
+    sql`(${notifications.kind} NOT IN ('ai_business_review','ai_sales_alert') OR
+      (${notifications.recipientUserId} = ${userId} AND ${assistantScope}))`,
     sql`(${notifications.kind} <> 'steadfast_cod_refund_follow_up' OR EXISTS (
       SELECT 1 FROM ${steadfastCodRefundFollowUps}
       WHERE ${steadfastCodRefundFollowUps.businessId} = ${notifications.businessId}
@@ -431,6 +442,8 @@ export async function getPrefs(businessId: number, userId: number) {
     "supplier_payment_risk",
     "supplier_credit_risk",
     "cash_flow_risk",
+    "ai_business_review",
+    "ai_sales_alert",
   ];
   const rows = await db
     .select()

@@ -13,6 +13,7 @@ import {
   PackageSearch,
   Settings2,
   ShieldCheck,
+  Sparkles,
   Store,
   TrendingUp,
   Users,
@@ -63,6 +64,7 @@ export interface NavItem {
   permission?: string;
   anyPermission?: string[];
   modes?: BusinessMode[];
+  matchDescendants?: boolean;
   items?: NavSubItem[];
 }
 
@@ -75,6 +77,13 @@ export const navigation: NavItem[] = [
     url: "/dashboard",
     icon: LayoutDashboard,
     permission: "dashboard.view",
+  },
+  {
+    title: "Business Assistant",
+    url: "/ai-assistant",
+    icon: Sparkles,
+    permission: "ai.assistant.use",
+    matchDescendants: true,
   },
   {
     title: "POS",

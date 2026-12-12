@@ -54,6 +54,16 @@ export interface ReportTable<T> {
 // 1. Profit & Loss statement
 // ---------------------------------------------------------------------------
 
+export async function getProfitCoverageStart(businessId: number) {
+  const { rows: [opening] } = await db.execute<{ date: string }>(sql`
+    SELECT entry_date::text AS date FROM journal_entries j JOIN businesses b ON b.id = j.business_id
+    WHERE b.id = ${businessId} AND b.ledger_activated_at IS NOT NULL
+      AND j.source_type = 'opening' AND j.source_id = b.id AND j.status = 'posted'
+    ORDER BY j.entry_date LIMIT 1
+  `);
+  return opening?.date ?? null;
+}
+
 export async function getProfitAndLoss(businessId: number, from: string, to: string) {
   const [profit, balances] = await Promise.all([
     calculateProfit(businessId, from, to),

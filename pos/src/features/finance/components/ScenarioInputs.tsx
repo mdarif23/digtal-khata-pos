@@ -9,11 +9,12 @@ const selectClass = "min-h-9 rounded-md border border-input bg-background px-2 t
 const assumptions: ScenarioAssumptions = { salesChangePercent: 0, collectionShiftDays: 0, settlementDelayDays: 0, movements: [], supplierReschedules: [] };
 type Payable = ScenarioPreview["supplierPayments"][number];
 
-export function ScenarioInputs({ data, saved, running, onRun }: {
+export function ScenarioInputs({ data, saved, running, onRun, salesChange = 0 }: {
   data: ScenarioPreview; saved: SavedScenario[]; running: boolean; onRun: (request: ScenarioRequest) => void;
+  salesChange?: number;
 }) {
   const [horizon, setHorizon] = useState(data.horizon);
-  const [draft, setDraft] = useState(assumptions);
+  const [draft, setDraft] = useState({ ...assumptions, salesChangePercent: salesChange });
   const [selected, setSelected] = useState<number[]>([]);
   const [movementKeys, setMovementKeys] = useState<number[]>([]);
   const movementKey = useRef(0);

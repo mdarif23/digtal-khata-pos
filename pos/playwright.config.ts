@@ -26,6 +26,7 @@ for (const origin of [apiOrigin, websiteOrigin, posOrigin]) {
  * Sessions are seeded by API (register → login → refresh cookie), because
  * the SPA keeps its access token in memory only.
  *
+ * Set E2E_POS_ONLY=1 for suites that need just POS and its backend.
  * Existing servers are never reused. Set the three E2E origin variables to
  * use isolated ports if a development server is already running.
  */
@@ -38,6 +39,7 @@ export default defineConfig({
   use: {
     baseURL: posOrigin,
     trace: "retain-on-failure",
+    ...(process.env.E2E_BROWSER_CHANNEL ? { channel: process.env.E2E_BROWSER_CHANNEL } : {}),
   },
   webServer: [
     {
@@ -66,7 +68,7 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 60_000,
     },
-    {
+    ...(process.env.E2E_POS_ONLY === "1" ? [] : [{
       command: `node node_modules/next/dist/bin/next dev --port ${websitePort}`,
       url: websiteOrigin,
       cwd: "../ezPosWebsite",
@@ -78,6 +80,6 @@ export default defineConfig({
       },
       reuseExistingServer: false,
       timeout: 90_000,
-    },
+    }]),
   ],
 });
