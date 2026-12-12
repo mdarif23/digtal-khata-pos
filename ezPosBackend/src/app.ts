@@ -7,6 +7,7 @@ import cors from "cors";
 import { runAuditRequest } from "./services/audit.js";
 import { fileURLToPath } from "node:url";
 import productRouter from "./modules/products/products.routes.js";
+import aiAssistantRouter from "./modules/aiAssistant/aiAssistant.routes.js";
 import salesRouter from "./modules/sales/sales.routes.js";
 import saleIntentsRouter from "./modules/sales/saleIntents.routes.js";
 import taxRatesRouter from "./modules/taxRates/taxRates.routes.js";
@@ -226,6 +227,7 @@ export function buildApp() {
   app.use("/", dueManagementRouter);
   app.use("/", documentSettingsRouter);
   app.use("/", reportsRouter);
+  app.use("/", aiAssistantRouter);
   app.use("/", inventoryHealthRouter);
   app.use("/", demandAnalyticsRouter);
   app.use("/", purchasePlanningRouter);

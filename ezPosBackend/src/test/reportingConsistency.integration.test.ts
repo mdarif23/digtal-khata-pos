@@ -12,6 +12,7 @@
  * Plain `npm test` NEVER runs this file.
  */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
 import { buildApp } from "../app.js";
@@ -507,18 +508,18 @@ describe("reporting consistency integration", { skip: !runIntegration }, () => {
     assert.deepEqual(totals, [100, 180, 300, 500]);
   });
 
-  it("a cashier cannot scope the dashboard or reports to another location", async () => {
-    const roles = await api(owner, "GET", "/api/roles");
-    const managerRole = payload<{ data: { id: number; slug: string }[] }>(roles).data.find(
-      (r) => r.slug === "manager",
-    );
-    assert.ok(managerRole, "manager role missing");
+  it("report and dashboard permissions do not grant access to unassigned locations", async () => {
+    const role = await api(owner, "POST", "/api/roles", {
+      name: `Scoped analytics ${stamp}`,
+      permissionKeys: ["dashboard.view", "reports.sales.view", "reports.financial.view"],
+    });
+    assert.equal(role.status, 201);
     const email = `cons-manager-${stamp}@example.test`;
     const created = await api(owner, "POST", "/api/users", {
       fullName: "Cons Manager",
       email,
       password: "strong-password-123",
-      roleIds: [managerRole.id],
+      roleIds: [payload<{ data: { id: number } }>(role).data.id],
       locationIds: [locationA],
     });
     assert.equal(created.status, 201);
@@ -555,6 +556,18 @@ describe("reporting consistency integration", { skip: !runIntegration }, () => {
       `/api/reports/sales/summary?${RANGE}&locationId=${locationB}`,
     );
     assert.equal(foreignReport.status, 403);
+
+    for (const filter of ["", "&locationId=all"]) {
+      const dashboard = await api(cashier, "GET", `/api/dashboard_summary?period=365d${filter}`);
+      assert.equal(dashboard.status, 200);
+      assert.equal(Number(dashboard.body.salesSummary[0].current_net_sales), 500);
+      const summary = await api(cashier, "GET", `/api/reports/sales/summary?${RANGE}${filter}`);
+      assert.equal(summary.status, 200);
+      assert.equal(Number(summary.body.data.totals.total_net_sales), 500);
+      const branches = await api(cashier, "GET", `/api/reports/locations/comparison?${RANGE}${filter}`);
+      assert.equal(branches.status, 200);
+      assert.deepEqual(branches.body.data.rows.map((row: { locationId: number }) => row.locationId), [locationA]);
+    }
   });
 
   it("existing reports keep working without a location parameter", async () => {
@@ -568,6 +581,173 @@ describe("reporting consistency integration", { skip: !runIntegration }, () => {
     ]) {
       const res = await api(owner, "GET", path);
       assert.equal(res.status, 200, `${path} -> ${res.status}`);
+    }
+  });
+
+  it("keeps a refund header on its business date even when there are no sales that day", async () => {
+    const { connectTestDb } = await import("./helpers/db.js");
+    const client = await connectTestDb();
+    let refundId: number | undefined;
+    let refundLocation: number | undefined;
+    try {
+      const branch = await client.query<{ id: number }>("INSERT INTO locations (business_id,name) VALUES ($1,'Refund-only branch') RETURNING id",
+        [owner.businessId]);
+      refundLocation = branch.rows[0]!.id;
+      const inserted = await client.query<{ id: number; local_day: string }>(`
+        INSERT INTO sale_refunds (business_id, location_id, refund_total, status, created_at)
+        VALUES ($1, $2, 25, 'restock',
+          (((now() AT TIME ZONE 'Asia/Dhaka')::date - 1)::timestamp + interval '3 hours') AT TIME ZONE 'Asia/Dhaka')
+        RETURNING id, (created_at AT TIME ZONE 'Asia/Dhaka')::date::text AS local_day`, [owner.businessId, refundLocation]);
+      refundId = inserted.rows[0]!.id;
+      const summary = await api(owner, "GET", `/api/reports/sales/summary?period=yesterday&locationId=${refundLocation}`);
+      const dashboard = await api(owner, "GET", `/api/dashboard_summary?period=yesterday&locationId=${refundLocation}`);
+      assert.equal(summary.status, 200);
+      assert.equal(dashboard.status, 200);
+      assert.equal(summary.body.data.rows[0].sale_date, inserted.rows[0]!.local_day);
+      assert.equal(Number(summary.body.data.totals.total_net_sales), -25);
+      assert.equal(Number(dashboard.body.salesSummary[0].current_net_sales), -25);
+      assert.equal(Number(dashboard.body.salesOverview[0].sales), -25);
+    } finally {
+      try {
+        if (refundId !== undefined) await client.query("DELETE FROM sale_refunds WHERE id = $1", [refundId]);
+        if (refundLocation !== undefined) await client.query("DELETE FROM locations WHERE business_id = $1 AND id = $2", [owner.businessId, refundLocation]);
+      } finally {
+        await client.end();
+      }
+    }
+  });
+
+  it("reconciles every mock assistant tool with its report and seeded amounts", {
+    skip: process.env.AI_ASSISTANT_MOCK_ENABLED !== "1",
+  }, async () => {
+    const { connectTestDb } = await import("./helpers/db.js");
+    const client = await connectTestDb();
+    const local = { kind: "locations", ids: [locationA] };
+    const business = { kind: "business" };
+    const ask = (question: string, scope: object = local) => api(owner, "POST", "/api/ai/ask",
+      { requestId: randomUUID(), question, scope });
+    const metric = async (question: string, id: string, scope: object = local) => {
+      const response = await ask(question, scope);
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      const result = response.body.data.results[0];
+      assert.equal(result?.metric, id, JSON.stringify(response.body));
+      assert.equal(result.version, 1);
+      assert.equal(result.timezone, "Asia/Dhaka");
+      assert.ok(Number.isFinite(Date.parse(result.asOf)));
+      assert.deepEqual(result.scope, scope);
+      return result;
+    };
+    try {
+      await client.query("SET TIME ZONE 'UTC'");
+      assert.equal((await ask("Sales today")).status, 403);
+      const { id: plan } = (await client.query<{ id: number }>(`
+        INSERT INTO subscription_plans (name, slug, interval, price, features)
+        VALUES ('Phase 2 assistant fixture', $1, 'monthly', 0,
+          '{"aiAssistant":true,"advancedReports":true,"multiLocation":true}'::jsonb) RETURNING id`, [`ai-mvp-${stamp}`])).rows[0]!;
+      await client.query("UPDATE subscriptions SET plan_id=$1 WHERE business_id=$2", [plan, owner.businessId]);
+      assert.equal((await ask("Sales today", { kind: "locations", ids: [2_147_483_647] })).status, 403);
+
+      const { today } = (await client.query<{ today: string }>(
+        "SELECT (now() AT TIME ZONE 'Asia/Dhaka')::date::text AS today")).rows[0]!;
+      const query = `period=custom&startDate=${today}&endDate=${today}`;
+      const invoice = await metric("Compare today's sales", "invoiceNetSales");
+      assert.equal(invoice.current.values.netSales, "500.00");
+      const currentSales = await api(owner, "GET", `${invoice.report}?${query}&locationId=${locationA}`);
+      assert.equal(currentSales.status, 200);
+      assert.equal(invoice.current.values.netSales, Number(currentSales.body.data.totals.total_net_sales).toFixed(2));
+      assert.equal(invoice.current.values.refunds, "280.00");
+      assert.equal(invoice.current.values.invoices, 3);
+      const priorSales = await api(owner, "GET", `${invoice.report}?period=yesterday&locationId=${locationA}`);
+      assert.equal(priorSales.status, 200);
+      assert.equal(invoice.comparison.values.netSales, Number(priorSales.body.data.totals.total_net_sales).toFixed(2));
+      assert.equal(invoice.current.values.grossProfit, undefined);
+
+      const noLedger = await metric("Profit today", "postedNetProfit", business);
+      assert.deepEqual(noLedger.current, { status: "unavailable", reason: "ledger_coverage" });
+      const activation = await api(owner, "POST", "/api/finance/activation", {
+        accounts: [{ name: "Assistant Cash", type: "cash", openingBalance: 50000 }], inventoryValue: 40000, ownerCapital: 90000,
+      });
+      assert.equal(activation.status, 201, JSON.stringify(activation.body));
+      await makeSale(locationA, 1, null);
+      const profit = await metric("আজ লাভ কত?", "postedNetProfit", business);
+      const posted = await api(owner, "GET", `${profit.report}?from=${today}&to=${today}`);
+      assert.equal(posted.status, 200);
+      assert.equal(profit.current.values.netProfit, "60.00");
+      assert.deepEqual(profit.current.values, { netProfit: posted.body.netProfit, grossProfit: posted.body.grossProfit,
+        netRevenue: posted.body.revenue.net, cogs: posted.body.cogs, operatingExpenses: posted.body.operatingExpenses.total,
+        interest: posted.body.interest });
+
+      await client.query(`INSERT INTO expenses (business_id, location_id, expense_date, title, amount, deleted_at)
+        VALUES ($1,$2,$4,'Assistant expense A',17.20,NULL), ($1,$3,$4,'Assistant expense B',30,NULL),
+          ($1,$2,$4,'Voided expense',99,now())`, [owner.businessId, locationA, locationB, today]);
+      const expense = await metric("আজ expenses কত?", "incurredExpenses");
+      const expenseReport = await api(owner, "GET", `${expense.report}?${query}&locationId=${locationA}`);
+      assert.equal(expenseReport.status, 200);
+      assert.deepEqual(expense.current.values, { expenses: "17.20", expenseCount: 1 });
+      assert.equal(expense.current.values.expenses, Number(expenseReport.body.data.summary.grandTotal).toFixed(2));
+      assert.equal(expense.current.values.expenseCount, expenseReport.body.data.summary.totalCount);
+
+      await client.query("UPDATE product_variants SET alert_quantity=1000 WHERE id=$1", [variantId]);
+      const inventory = await metric("Inventory summary", "inventorySummary");
+      const health = await api(owner, "GET", `${inventory.report}?locationId=${locationA}`);
+      assert.equal(health.status, 200);
+      assert.equal(inventory.current.values.variantLocations, 1);
+      assert.ok(Number(inventory.current.values.knownInventoryCost) > 0);
+      assert.deepEqual(inventory.current.values, { variantLocations: health.body.data.variantLocationCount,
+        knownInventoryCost: Number(health.body.data.valuation.knownInventoryCost).toFixed(2),
+        inconsistentRows: health.body.data.dataQuality.inconsistentRows, unpricedRows: health.body.data.dataQuality.unpricedRows });
+
+      const lowStock = await metric("Which products are low on stock?", "lowStockOnHand");
+      const dashboard = await api(owner, "GET", `${lowStock.report}?locationId=${locationA}`);
+      assert.equal(dashboard.status, 200);
+      assert.ok(lowStock.current.rows.some((row: { id: number }) => row.id === variantId));
+      assert.deepEqual(lowStock.current.rows, dashboard.body.lowStockSummary.map((row: { id: number; variant_name: string; quantity: string }) =>
+        ({ id: row.id, label: row.variant_name, values: { onHand: Number(row.quantity) } })));
+
+      const { id: customer } = (await client.query<{ id: number }>(`
+        INSERT INTO customers (business_id,name,phone) VALUES ($1,'Fixture private contact','1234567890') RETURNING id`, [owner.businessId])).rows[0]!;
+      await client.query(`UPDATE sales SET customer_id=$3,payment_status='partial',due_amount=87.25
+        WHERE business_id=$1 AND location_id=$2 AND final_total=500`, [owner.businessId, locationA, customer]);
+      const receivable = await metric("Customer dues", "customerReceivables");
+      const ar = await api(owner, "GET", `${receivable.report}?locationId=${locationA}`);
+      assert.equal(ar.status, 200);
+      assert.deepEqual(receivable.current.values, { receivable: "87.25", customers: 1 });
+      assert.equal(receivable.current.values.receivable, Number(ar.body.data.totals.totalReceivable).toFixed(2));
+      assert.ok(!JSON.stringify(receivable).includes("1234567890"));
+
+      const { id: supplier } = (await client.query<{ id: number }>(
+        "INSERT INTO suppliers (business_id,name) VALUES ($1,'Assistant supplier') RETURNING id", [owner.businessId])).rows[0]!;
+      const { id: purchase } = (await client.query<{ id: number }>(`INSERT INTO purchases
+        (business_id,location_id,supplier_id,total_amount,due_amount,status,currency)
+        VALUES ($1,$2,$3,200,200,'received','BDT'), ($1,$4,$3,300,300,'received','BDT') RETURNING id`,
+      [owner.businessId, locationA, supplier, locationB])).rows[0]!;
+      await client.query(`INSERT INTO purchase_payments (business_id,purchase_id,method,amount)
+        VALUES ($1,$2,'cash',35)`, [owner.businessId, purchase]);
+      await client.query(`INSERT INTO purchase_returns (business_id,purchase_id,location_id,supplier_id,status,total_amount)
+        VALUES ($1,$2,$3,$4,'completed',25), ($1,$2,$3,$4,'pending',80)`, [owner.businessId, purchase, locationA, supplier]);
+      const payable = await metric("Supplier payables", "supplierPayables");
+      const ap = await api(owner, "GET", `${payable.report}?locationId=${locationA}`);
+      assert.equal(ap.status, 200);
+      assert.deepEqual(payable.current.values, { payable: "140.00", suppliers: 1 });
+      assert.equal(payable.current.values.payable, Number(ap.body.data.totals.totalPayable).toFixed(2));
+      const finance = await api(owner, "GET", `/api/procurement/suppliers/${supplier}/finance`, undefined, locationA);
+      assert.equal(finance.status, 200);
+      assert.equal(payable.current.values.payable, finance.body.data.balances[0].outstanding.toFixed(2));
+
+      const branches = await metric("Compare branches today", "locationComparison", { kind: "locations", ids: [locationA, locationB] });
+      const locations = await api(owner, "GET", `${branches.report}?${query}`);
+      assert.equal(locations.status, 200);
+      assert.equal(branches.current.rowCount, 2);
+      assert.equal(branches.current.values.netSales, "900.00");
+      assert.deepEqual(branches.current.rows, locations.body.data.rows.map((row: { locationId: number; locationName: string;
+        net: number; expenses: number; invoiceCount: number }) => ({ id: row.locationId,
+        label: row.locationName, values: { netSales: row.net.toFixed(2), expenses: row.expenses.toFixed(2), invoices: row.invoiceCount } })));
+      await client.query(`INSERT INTO purchases (business_id,location_id,supplier_id,total_amount,due_amount,status,currency)
+        VALUES ($1,$2,$3,55,55,'received','USD')`, [owner.businessId, locationA, supplier]);
+      const mixedCurrency = await metric("Supplier payables", "supplierPayables");
+      assert.deepEqual(mixedCurrency.current, { status: "unavailable", reason: "mixed_currency" });
+    } finally {
+      await client.end();
     }
   });
 });

@@ -3,7 +3,7 @@ import { dateRangeSchema } from "./reports.validation.js";
 import * as reportsService from "./reports.service.js";
 import { getBusinessId } from "../../middleware/business.js";
 import { sendSafeError } from "../../utils/safeError.js";
-import { resolveOptionalLocationParam } from "../../middleware/location.js";
+import { resolveReportLocationScope } from "../../middleware/location.js";
 import { BadRequestError } from "../../utils/handleError.js";
 import { legacyDeadStockRows, loadInventoryHealth, resolveHealthLocations } from "../inventoryHealth/inventoryHealth.service.js";
 import { healthScopeQuery } from "../inventoryHealth/inventoryHealth.validation.js";
@@ -22,7 +22,7 @@ function getValidatedParams(req: Request) {
   return parsed.data;
 }
 
-const resolveReportLocation = resolveOptionalLocationParam;
+const resolveReportLocation = resolveReportLocationScope;
 
 export async function getSalesSummary(req: Request, res: Response) {
   try {
@@ -325,6 +325,7 @@ export async function getLocationComparison(req: Request, res: Response) {
     const data = await reportsService.getLocationComparisonReport(
       getBusinessId(req),
       params,
+      await resolveReportLocation(req),
     );
     res.status(200).json({ success: true, data });
   } catch (err) {
@@ -391,6 +392,8 @@ export async function getCustomerRetention(req: Request, res: Response) {
   try {
     const data = await reportsService.getCustomerRetentionReport(
       getBusinessId(req),
+      undefined,
+      await resolveReportLocation(req),
     );
     res.status(200).json({ success: true, data });
   } catch (err) {

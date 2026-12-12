@@ -12,7 +12,7 @@ const SQL = `DO $$ BEGIN
   END $$;
   INSERT INTO subscription_plans (name, slug, interval, price, currency, is_active, features)
   VALUES ('Free trial', 'free-trial', 'monthly', 0, 'BDT', true,
-    '{"multiLocation":true,"advancedReports":true,"storefrontApi":true,"woocommerceIntegration":true,"customStorefront":true,"multipleOnlineStores":true,"advancedWebhooks":true}'::jsonb)
+    '{"multiLocation":true,"advancedReports":true,"exports":true,"storefrontApi":true,"woocommerceIntegration":true,"customStorefront":true,"multipleOnlineStores":true,"advancedWebhooks":true,"aiAssistant":${process.env.AI_ASSISTANT_MOCK_ENABLED === "1"}}'::jsonb)
   ON CONFLICT (slug) DO UPDATE
   SET limits = NULL,
       features = EXCLUDED.features,
@@ -33,9 +33,17 @@ function psqlBin(): string {
   }
 }
 
-export default function globalSetup(): void {
+export function runE2ESql(input: string): void {
+  const url = new URL(DB_URL);
+  if (url.pathname !== "/ezpos_test" || !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+    throw new Error("Playwright SQL requires a local ezpos_test database.");
+  }
   execFileSync(psqlBin(), [DB_URL, "-v", "ON_ERROR_STOP=1"], {
-    input: SQL,
+    input,
     stdio: ["pipe", "ignore", "pipe"],
   });
+}
+
+export default function globalSetup(): void {
+  runE2ESql(SQL);
 }

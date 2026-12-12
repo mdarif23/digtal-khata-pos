@@ -16,6 +16,7 @@ const planLimitsSchema = z
 const planFeaturesSchema = z
   .object({
     multiLocation: z.boolean().optional(),
+    aiAssistant: z.boolean().optional(),
     advancedReports: z.boolean().optional(),
     exports: z.boolean().optional(),
     purchaseManagement: z.boolean().optional(),

@@ -169,7 +169,7 @@ export function AppSidebar() {
               return (
                 <SidebarMenuItem key={item.title}>
                   <SidebarMenuButton
-                    isActive={matchesNavigationUrl(item.url, location.pathname, location.search)}
+                    isActive={matchesNavigationUrl(item.url, location.pathname, location.search, item.matchDescendants)}
                     tooltip={item.title}
                     render={<Link to={item.url} />}
                     size="lg"

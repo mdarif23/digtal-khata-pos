@@ -1,3 +1,4 @@
+import type { ReportLocationScope } from "../../utils/reportLocationScope.js";
 import {
   and,
   asc,
@@ -4049,7 +4050,7 @@ export async function getDashboardSummary(
   period: DashboardPeriod = "today",
   staleDays = 60,
   staleLimit = 10,
-  locationId?: number,
+  locationId?: ReportLocationScope,
 ) {
   const [
     salesOverview,

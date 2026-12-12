@@ -16,6 +16,7 @@ export interface PermissionDefinition {
 }
 
 export const PERMISSION_CATALOG: PermissionDefinition[] = [
+  { key: "ai.assistant.use", module: "ai", description: "Use the business assistant" },
   // Dashboard
   { key: "dashboard.view", module: "dashboard", description: "View the dashboard summary" },
 

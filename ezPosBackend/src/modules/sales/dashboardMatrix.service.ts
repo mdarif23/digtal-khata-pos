@@ -1,3 +1,4 @@
+import { reportLocationFilter, type ReportLocationScope } from "../../utils/reportLocationScope.js";
 import { sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { variantOptionsJoinSql, variantNameSql } from "../../utils/variantDisplay.js";
@@ -75,19 +76,15 @@ function getPreviousPeriodStart(period: DashboardPeriod, businessId: number) {
 
 /**
  * Optional location scope for dashboard queries — the same convention as the
- * reports module: undefined = business-wide, a value narrows to one
- * location's rows (access is validated in the controller, never here).
+ * reports module: undefined = business-wide. Scoped callers pass a
+ * verified location or assignment set.
  */
-function locFilter(
-  qualified: string,
-  locationId: number | undefined,
-) {
-  if (locationId === undefined) return sql``;
-  return sql` AND ${sql.raw(qualified)}.location_id = ${locationId}`;
+function locFilter(qualified: string, locationId: ReportLocationScope | undefined) {
+  return reportLocationFilter(sql`${sql.raw(qualified)}.location_id`, locationId);
 }
 
 
-export function getSalesOverview(businessId: number, period: DashboardPeriod, locationId?: number) {
+export function getSalesOverview(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
   // Buckets truncate the business-LOCAL wall clock. The timezone is joined
   // once as a CTE: Postgres cannot GROUP BY an expression containing a
   // subquery, so the bucket expression must reference biz.timezone instead.
@@ -139,17 +136,17 @@ export function getSalesOverview(businessId: number, period: DashboardPeriod, lo
       GROUP BY biz.timezone, ${bucket("timezone")}
     )
     SELECT
-      TO_CHAR(buckets.bucket, ${label}) AS month,
-      (buckets.gross - COALESCE(refund_buckets.refunded, 0)) AS sales,
-      buckets.cash AS cash
+      TO_CHAR(COALESCE(buckets.bucket, refund_buckets.bucket), ${label}) AS month,
+      (COALESCE(buckets.gross, 0) - COALESCE(refund_buckets.refunded, 0)) AS sales,
+      COALESCE(buckets.cash, 0) AS cash
     FROM buckets
-    LEFT JOIN refund_buckets ON refund_buckets.bucket = buckets.bucket
-    ORDER BY buckets.bucket
+    FULL OUTER JOIN refund_buckets ON refund_buckets.bucket = buckets.bucket
+    ORDER BY COALESCE(buckets.bucket, refund_buckets.bucket)
   `);
 }
 
 
-export function getTopCategories(businessId: number, period: DashboardPeriod, locationId?: number) {
+export function getTopCategories(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
   return db.execute(sql`
     SELECT
       COALESCE(c.name, 'Uncategorized') AS category,
@@ -170,7 +167,7 @@ export function getTopCategories(businessId: number, period: DashboardPeriod, lo
 }
 
 
-export function getProfitByCategory(businessId: number, period: DashboardPeriod, locationId?: number) {
+export function getProfitByCategory(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
   // Refund netting (refund-date attribution, same policy as getNetProfit):
   // the profit of refunded units is subtracted for refunds that HAPPENED in
   // the window, so this widget reconciles with the net-profit card instead of
@@ -208,7 +205,7 @@ export function getProfitByCategory(businessId: number, period: DashboardPeriod,
 }
 
 
-export function getTopItemsByGross(businessId: number, period: DashboardPeriod, locationId?: number) {
+export function getTopItemsByGross(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
   // Variant-level: each row is one variant (Football (Small)), so the gross
   // of Small/Medium/Big stays distinguishable. The frontend aggregates the
   // rows per product when it wants a product-level rollup.
@@ -293,7 +290,7 @@ export function getTopItemsByGross(businessId: number, period: DashboardPeriod, 
 }
 
 
-export function getProductsSummary(businessId: number, locationId?: number) {
+export function getProductsSummary(businessId: number, locationId?: ReportLocationScope) {
   return db.execute(sql`
     WITH stock_summary AS (
       SELECT
@@ -335,7 +332,7 @@ export function getProductsSummary(businessId: number, locationId?: number) {
 }
 
 
-export function getSalesSummary(businessId: number, period: DashboardPeriod, locationId?: number) {
+export function getSalesSummary(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
   return db.execute(sql`
     WITH period_sales AS (
       SELECT
@@ -389,7 +386,7 @@ export function getSalesSummary(businessId: number, period: DashboardPeriod, loc
 }
 
 
-export function getSalesActivity(businessId: number, period: DashboardPeriod, locationId?: number) {
+export function getSalesActivity(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
   return db.execute(sql`
     SELECT
       COUNT(*) AS transaction_count,
@@ -403,14 +400,14 @@ export function getSalesActivity(businessId: number, period: DashboardPeriod, lo
 }
 
 
-export function getPaymentBreakdown(businessId: number, period: DashboardPeriod, locationId?: number) {
+export function getPaymentBreakdown(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
   // sale_payments carries no location: when a location scope is requested,
   // payments are scoped through their sale's location (inner join — payments
   // always belong to a sale in this business).
   const paymentsSource =
     locationId === undefined
       ? sql`sale_payments`
-      : sql`(SELECT sp.* FROM sale_payments sp INNER JOIN sales s ON s.id = sp.sale_id AND s.business_id = sp.business_id WHERE s.location_id = ${locationId}) sale_payments`;
+      : sql`(SELECT sp.* FROM sale_payments sp INNER JOIN sales s ON s.id = sp.sale_id AND s.business_id = sp.business_id WHERE s.business_id = ${businessId}${locFilter("s", locationId)}) sale_payments`;
   return db.execute(sql`
     SELECT
       payment_method AS method,
@@ -426,7 +423,7 @@ export function getPaymentBreakdown(businessId: number, period: DashboardPeriod,
 }
 
 
-export function getNetProfit(businessId: number, period: DashboardPeriod, locationId?: number) {
+export function getNetProfit(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
   return db.execute(sql`
     WITH monthly_sales_profit AS (
       SELECT
@@ -522,7 +519,7 @@ export function getNetProfit(businessId: number, period: DashboardPeriod, locati
 }
 
 
-export function getInvoiceDues(businessId: number, locationId?: number) {
+export function getInvoiceDues(businessId: number, locationId?: ReportLocationScope) {
   return db.execute(sql`
     SELECT
       COALESCE(SUM(due_amount), 0) AS current_due,
@@ -535,7 +532,7 @@ export function getInvoiceDues(businessId: number, locationId?: number) {
 }
 
 
-export function getExpensesSummary(businessId: number, period: DashboardPeriod, locationId?: number) {
+export function getExpensesSummary(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
   return db.execute(sql`
     WITH monthly_expenses AS (
       SELECT
@@ -565,7 +562,7 @@ export function getExpensesSummary(businessId: number, period: DashboardPeriod, 
 }
 
 
-export function getPurchasesSummary(businessId: number, period: DashboardPeriod, locationId?: number) {
+export function getPurchasesSummary(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
   return db.execute(sql`
     WITH monthly_purchases AS (
       SELECT
@@ -594,7 +591,7 @@ export function getPurchasesSummary(businessId: number, period: DashboardPeriod,
 }
 
 
-export function getReturnSummary(businessId: number, period: DashboardPeriod, locationId?: number) {
+export function getReturnSummary(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
   return db.execute(sql`
     WITH monthly_returns AS (
       SELECT
@@ -624,7 +621,7 @@ export function getReturnSummary(businessId: number, period: DashboardPeriod, lo
 }
 
 
-export function getRecentSalesSummary(businessId: number, period: DashboardPeriod, locationId?: number) {
+export function getRecentSalesSummary(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
   return db.execute(sql`
     SELECT
       s.id,
@@ -648,7 +645,7 @@ export function getRecentSalesSummary(businessId: number, period: DashboardPerio
 }
 
 
-export function getLowStockSummary(businessId: number, locationId?: number) {
+export function getLowStockSummary(businessId: number, locationId?: ReportLocationScope) {
   return db.execute(sql`
     SELECT
       pv.id,
@@ -672,7 +669,7 @@ export function getLowStockSummary(businessId: number, locationId?: number) {
     ) stock ON stock.variant_id = pv.id
     WHERE pv.business_id = ${businessId}
       AND COALESCE(stock.quantity, 0) <= COALESCE(pv.alert_quantity, 0)
-    ORDER BY COALESCE(stock.quantity, 0) ASC
+    ORDER BY COALESCE(stock.quantity, 0) ASC, pv.id
     LIMIT 5
   `);
 }
@@ -682,7 +679,7 @@ export function getStaleStockSummary(
   businessId: number,
   staleDays: number,
   staleLimit: number,
-  locationId?: number,
+  locationId?: ReportLocationScope,
 ) {
   return db.execute(sql`
     WITH last_sold AS (
@@ -744,7 +741,7 @@ export function getStaleStockSummary(
 }
 
 
-export function getTopSellingProducts(businessId: number, period: DashboardPeriod, locationId?: number) {
+export function getTopSellingProducts(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
   // Variant-level rows, net of refunds: a fully refunded line is no longer a
   // "top selling" item (refund money per sale_item — the POS-005 money
   // convention — is subtracted from gross too).

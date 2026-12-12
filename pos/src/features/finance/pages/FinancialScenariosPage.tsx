@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { useSessionStore } from "@/auth/sessionStore";
 import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
@@ -138,13 +138,19 @@ function AppliedAssumptions({ data }: { data: ScenarioPreview }) {
 
 export function FinancialScenariosPage() {
   const businessId = useSessionStore((state) => state.businessId);
-  return <ScenarioWorkspace key={businessId} businessId={businessId} />;
+  const [params] = useSearchParams();
+  const raw = params.get("salesChange") ?? "";
+  const amount = /^-?\d{1,3}$/.test(raw) ? Number(raw) : null;
+  const salesChange = amount !== null && amount >= -100 && amount <= 500 ? amount : undefined;
+  return <ScenarioWorkspace key={`${businessId}:${salesChange}`} businessId={businessId} salesChange={salesChange} />;
 }
 
-function ScenarioWorkspace({ businessId }: { businessId: number | null }) {
+function ScenarioWorkspace({ businessId, salesChange }: { businessId: number | null; salesChange: number | undefined }) {
   const client = useQueryClient();
   const [name, setName] = useState("");
-  const [request, setRequest] = useState<ScenarioRequest>({ horizon: "30", savedIds: [] });
+  const [request, setRequest] = useState<ScenarioRequest>({ horizon: "30", savedIds: [], ...(salesChange === undefined ? {} : {
+    custom: { salesChangePercent: salesChange, collectionShiftDays: 0, settlementDelayDays: 0, movements: [], supplierReschedules: [] },
+  }) });
   const attempt = useRef<{ input: string; id: string }>(null);
   const savedKey = ["finance", "scenarios", businessId, "saved"] as const;
   const saved = useInfiniteQuery({ queryKey: savedKey, initialPageParam: null as number | null, queryFn: ({ pageParam }) => listScenarios(pageParam),
@@ -178,7 +184,7 @@ function ScenarioWorkspace({ businessId }: { businessId: number | null }) {
         disabled={preview.isFetching} onClick={() => setRequest({ horizon: request.horizon, savedIds: [] })}>Reload baseline</Button>}
     </div>}
     {saved.isError && <p role="alert" className="text-sm text-destructive">{getErrorMessage(saved.error)}</p>}
-    <ScenarioEditor data={data} saved={rows} running={preview.isFetching} onRun={(next) => {
+    <ScenarioEditor data={data} saved={rows} salesChange={salesChange} running={preview.isFetching} onRun={(next) => {
       save.reset();
       if (JSON.stringify(next) === JSON.stringify(request)) void preview.refetch();
       else setRequest(next);
@@ -198,11 +204,12 @@ function ScenarioWorkspace({ businessId }: { businessId: number | null }) {
   </PageContainer>;
 }
 
-function ScenarioEditor({ data, saved, running, onRun }: {
+function ScenarioEditor({ data, saved, running, onRun, salesChange }: {
   data: ScenarioPreview | undefined; saved: Parameters<typeof ScenarioInputs>[0]["saved"]; running: boolean; onRun: (request: ScenarioRequest) => void;
+  salesChange: number | undefined;
 }) {
   const [last, setLast] = useState(data);
   useEffect(() => { if (data) setLast(data); }, [data]);
   const forecast = data ?? last;
-  return forecast ? <ScenarioInputs key={forecast.currency} data={forecast} saved={saved} running={running} onRun={onRun} /> : null;
+  return forecast ? <ScenarioInputs key={forecast.currency} data={forecast} saved={saved} running={running} onRun={onRun} salesChange={salesChange ?? 0} /> : null;
 }

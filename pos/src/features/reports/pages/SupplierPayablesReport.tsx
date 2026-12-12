@@ -113,7 +113,7 @@ export function SupplierPayablesReport() {
       {/* Metric Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <ReportMetricCard
-          title="Total Supplier Payables"
+          title="Payables in Business Currency"
           value={totals?.totalPayable}
           icon={AlertCircle}
           accent="bg-rose-50 text-rose-700"
@@ -128,6 +128,12 @@ export function SupplierPayablesReport() {
           accent="bg-amber-50 text-amber-700"
         />
       </div>
+
+      {!!totals?.excludedCurrencyOrders && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {totals.excludedCurrencyOrders} open purchase balances have a different or unknown currency and are excluded.
+        </p>
+      )}
 
       <ReportTable
         columns={columns}

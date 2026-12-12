@@ -1413,6 +1413,34 @@
       "when": 1797087600000,
       "tag": "0201_stock_transfer_reservation_policies",
       "breakpoints": true
+    },
+    {
+      "idx": 202,
+      "version": "7",
+      "when": 1797091200000,
+      "tag": "0202_ai_usage_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 203,
+      "version": "7",
+      "when": 1797094800000,
+      "tag": "0203_ai_conversations",
+      "breakpoints": true
+    },
+    {
+      "idx": 204,
+      "version": "7",
+      "when": 1797098400000,
+      "tag": "0204_ai_briefing_preferences",
+      "breakpoints": true
+    },
+    {
+      "idx": 205,
+      "version": "7",
+      "when": 1797102000000,
+      "tag": "0205_ai_action_proposals",
+      "breakpoints": true
     }
 	]
 }

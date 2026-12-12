@@ -1,14 +1,15 @@
 import { sql } from "drizzle-orm";
 import type { DbLike } from "../../services/audit.js";
+import { reportLocationFilter, type ReportLocationScope } from "../../utils/reportLocationScope.js";
 
 // Shared source events for the supplier ledger and every supplier financial
 // rollup. Advance allocations already appear as signed purchase payments.
-export function supplierLedgerFacts(businessId: number, scope: { supplierId?: number; locationId?: number } = {}) {
+export function supplierLedgerFacts(businessId: number, scope: { supplierId?: number; locationId?: ReportLocationScope | undefined } = {}) {
   return sql`
     WITH scoped_purchases AS (
       SELECT p.* FROM purchases p WHERE p.business_id=${businessId}
         ${scope.supplierId === undefined ? sql`` : sql`AND p.supplier_id=${scope.supplierId}`}
-        ${scope.locationId === undefined ? sql`` : sql`AND p.location_id=${scope.locationId}`}
+        ${reportLocationFilter(sql`p.location_id`, scope.locationId)}
     ), supplier_events AS (
       SELECT p.id AS purchase_id, 'purchase'::text AS kind, p.purchase_date AT TIME ZONE 'UTC' AS event_at,
         p.purchase_order_number::text AS reference, 'Purchase invoice'::text AS description, p.total_amount AS amount,

@@ -16,6 +16,8 @@ import { billingIntervalEnum } from "./saasEnums.js";
  * and src/services/entitlements.ts — never by hiding frontend buttons alone.
  */
 export interface PlanFeatures {
+  /** Explicit opt-in for assistant requests. No seeded plan grants it. */
+  aiAssistant?: boolean | undefined;
   /** Inter-location stock transfers and more than one location. */
   multiLocation?: boolean | undefined;
   /** Profit, tax reconciliation, and location-comparison reports. */

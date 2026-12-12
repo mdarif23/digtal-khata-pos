@@ -4,7 +4,7 @@ import { getBusinessId } from "../../middleware/business.js";
 import { getAssignedLocationScope, getLocationId } from "../../middleware/location.js";
 import { getTerminalId } from "../../middleware/terminalContext.js";
 import { callerHasPermission } from "../../middleware/permissions.js";
-import { resolveOptionalLocationParam } from "../../middleware/location.js";
+import { resolveReportLocationScope } from "../../middleware/location.js";
 import { listAccessibleLocationIds } from "../locations/locations.service.js";
 import { WILDCARD_PERMISSION } from "../../rbac/permissions.js";
 import { stripCostData } from "../../rbac/sanitize.js";
@@ -208,7 +208,7 @@ export async function getDashboardSummary(req: Request, res: Response) {
     }
     // Optional location scope (?locationId) — validated against the
     // caller's server-side location assignments (403 when unauthorized).
-    const locationId = await resolveOptionalLocationParam(req);
+    const locationId = await resolveReportLocationScope(req);
     const summary = await salesService.getDashboardSummary(
       getBusinessId(req),
       selectedPeriod,

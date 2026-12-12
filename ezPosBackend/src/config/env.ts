@@ -38,6 +38,7 @@ export const env = {
     return secret;
   })(),
   isProduction: process.env.NODE_ENV === "production",
+  aiAssistantMockEnabled: process.env.AI_ASSISTANT_MOCK_ENABLED === "1",
   /** Single source of truth for the free-trial duration (days). */
   trialDays: optionalInt("TRIAL_DAYS", 14),
   /** Slug of the plan record trials are attached to (must be seeded). */

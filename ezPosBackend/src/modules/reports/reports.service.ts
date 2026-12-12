@@ -1,3 +1,5 @@
+import { supplierLedgerFacts } from "../dueManagement/supplierLedgerFacts.js";
+import { reportLocationFilter, type ReportLocationScope } from "../../utils/reportLocationScope.js";
 import { sql } from "drizzle-orm";
 import { roundMoney } from "../../utils/roundMoney.js";
 import { variantOptionsJoinSql, variantNameSql } from "../../utils/variantDisplay.js";
@@ -13,8 +15,8 @@ import type { DateRangeQuery } from "./reports.validation.js";
  * `${start}::timestamp` comparisons below pin the exact same instants the
  * Finance ledger (which posts entry_date in business-local time) uses.
  */
-export async function getDateBounds(businessId: number, params: DateRangeQuery) {
-  const tz = await getBusinessTimezone(db, businessId);
+export async function getDateBounds(businessId: number, params: DateRangeQuery, timezone?: string) {
+  const tz = timezone ?? await getBusinessTimezone(db, businessId);
   const period = params.period || "this_month";
   const today = businessLocalDate(new Date(), tz);
   if (period === "custom" && params.startDate && params.endDate) {
@@ -91,25 +93,42 @@ export async function getDateBounds(businessId: number, params: DateRangeQuery) 
 
 /**
  * Optional location scope for report queries. Undefined = business-wide
- * aggregate (the caller's access was verified in the controller); a value
- * narrows the report to one location's rows.
+ * aggregate. Scoped callers pass a verified location or assignment set.
  */
-function locationFilter(alias: string, locationId: number | undefined) {
-  if (locationId === undefined) return sql``;
-  return sql` AND ${sql.raw(alias)}.location_id = ${locationId}`;
+function locationFilter(alias: string, locationId: ReportLocationScope | undefined) {
+  return reportLocationFilter(sql`${sql.raw(alias)}.location_id`, locationId);
 }
 
 // ----------------------------------------------------
 // 1. SALES REPORTS
 // ----------------------------------------------------
 
-export async function getSalesSummaryReport(businessId: number, params: DateRangeQuery, locationId?: number) {
-  const { start, end } = await getDateBounds(businessId, params);
+export async function getSalesSummaryReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   // I1-03: day buckets follow the BUSINESS calendar — the window bounds are
   // business-local, but bucketing on the raw UTC timestamptz put every
   // 00:00–06:00 Dhaka sale into the previous day, so the rows disagreed
   // with the dashboard (which buckets with AT TIME ZONE).
   const tz = await getBusinessTimezone(db, businessId);
+  const { startDateOnly, endDateOnly } = await getDateBounds(businessId, params, tz);
+  const start = sql`(${startDateOnly}::date::timestamp AT TIME ZONE ${tz})`;
+  const end = sql`((${endDateOnly}::date + 1)::timestamp AT TIME ZONE ${tz})`;
+
+  // Invoice refunds use the recorded header, even when there are multiple
+  // detail rows or the refund contains a header-only adjustment.
+  const refundEvents = sql`
+    SELECT DATE(sr.created_at AT TIME ZONE ${tz})::text AS bucket_date,
+      sr.refund_total AS refund_money, COALESCE(cost.restocked_cost, 0) AS restocked_cost
+    FROM sale_refunds sr
+    LEFT JOIN LATERAL (
+      SELECT SUM(si.cost_at_sale * sri.quantity) AS restocked_cost
+      FROM sale_refund_items sri
+      INNER JOIN sale_items si ON si.id = sri.sale_item_id
+        AND si.sale_id = sr.sale_id AND si.business_id = sr.business_id
+      WHERE sr.status = 'restock' AND sri.refund_id = sr.id AND sri.business_id = sr.business_id
+    ) cost ON TRUE
+    WHERE sr.business_id = ${businessId}${locationFilter("sr", locationId)}
+      AND sr.created_at >= ${start} AND sr.created_at < ${end}
+  `;
 
   // Refund impact uses the POS-005 definition (refund money out, COGS back
   // only for restocked goods) and is attributed to the refund's own date —
@@ -125,8 +144,8 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
       INNER JOIN sales s ON s.id = si.sale_id
       WHERE s.status IN ('completed', 'refunded')
         AND s.business_id = ${businessId}${locationFilter("s", locationId)}
-        AND s.created_at >= ${start}::timestamp
-        AND s.created_at <= ${end}::timestamp
+        AND s.created_at >= ${start}
+        AND s.created_at < ${end}
       GROUP BY si.sale_id
     ),
     sale_stream AS (
@@ -140,25 +159,15 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
       LEFT JOIN items_cost ic ON ic.sale_id = s.id
       WHERE s.status IN ('completed', 'refunded')
         AND s.business_id = ${businessId}${locationFilter("s", locationId)}
-        AND s.created_at >= ${start}::timestamp
-        AND s.created_at <= ${end}::timestamp
+        AND s.created_at >= ${start}
+        AND s.created_at < ${end}
     ),
     refund_stream AS (
       SELECT
-        DATE(sr.created_at AT TIME ZONE ${tz})::text AS bucket_date,
-        COALESCE(SUM(sri.refund_total), 0) AS refund_money,
-        COALESCE(SUM(
-          CASE WHEN sr.status = 'restock'
-            THEN si.cost_at_sale * sri.quantity
-            ELSE 0
-          END
-        ), 0) AS restocked_cost
-      FROM sale_refunds sr
-      INNER JOIN sale_refund_items sri ON sri.refund_id = sr.id
-      INNER JOIN sale_items si ON si.id = sri.sale_item_id
-      WHERE sr.business_id = ${businessId}${locationFilter("sr", locationId)}
-        AND sr.created_at >= ${start}::timestamp
-        AND sr.created_at <= ${end}::timestamp
+        bucket_date,
+        SUM(refund_money) AS refund_money,
+        SUM(restocked_cost) AS restocked_cost
+      FROM (${refundEvents}) refunds
       GROUP BY 1
     ),
     sales_by_day AS (
@@ -172,7 +181,7 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
       GROUP BY bucket_date
     )
     SELECT
-      d.bucket_date AS sale_date,
+      COALESCE(d.bucket_date, r.bucket_date) AS sale_date,
       COALESCE(d.invoice_count, 0)::int AS invoice_count,
       COALESCE(d.gross_sales, 0)::numeric AS gross_sales,
       COALESCE(d.total_discount, 0)::numeric AS total_discount,
@@ -193,25 +202,15 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
       INNER JOIN sales s ON s.id = si.sale_id
       WHERE s.status IN ('completed', 'refunded')
         AND s.business_id = ${businessId}${locationFilter("s", locationId)}
-        AND s.created_at >= ${start}::timestamp
-        AND s.created_at <= ${end}::timestamp
+        AND s.created_at >= ${start}
+        AND s.created_at < ${end}
       GROUP BY si.sale_id
     ),
     refund_impact AS (
       SELECT
-        COALESCE(SUM(sri.refund_total), 0) AS refund_money,
-        COALESCE(SUM(
-          CASE WHEN sr.status = 'restock'
-            THEN si.cost_at_sale * sri.quantity
-            ELSE 0
-          END
-        ), 0) AS restocked_cost
-      FROM sale_refunds sr
-      INNER JOIN sale_refund_items sri ON sri.refund_id = sr.id
-      INNER JOIN sale_items si ON si.id = sri.sale_item_id
-      WHERE sr.business_id = ${businessId}${locationFilter("sr", locationId)}
-        AND sr.created_at >= ${start}::timestamp
-        AND sr.created_at <= ${end}::timestamp
+        COALESCE(SUM(refund_money), 0) AS refund_money,
+        COALESCE(SUM(restocked_cost), 0) AS restocked_cost
+      FROM (${refundEvents}) refunds
     ),
     sale_totals AS (
       SELECT
@@ -223,8 +222,8 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
       LEFT JOIN items_cost ic ON ic.sale_id = s.id
       WHERE s.status IN ('completed', 'refunded')
         AND s.business_id = ${businessId}${locationFilter("s", locationId)}
-        AND s.created_at >= ${start}::timestamp
-        AND s.created_at <= ${end}::timestamp
+        AND s.created_at >= ${start}
+        AND s.created_at < ${end}
     )
     SELECT
       st.total_invoices,
@@ -251,7 +250,7 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
   };
 }
 
-export async function getSalesByInvoiceReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getSalesByInvoiceReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const { start, end } = await getDateBounds(businessId, params);
   const page = params.page || 1;
   const limit = params.limit || 50;
@@ -328,7 +327,7 @@ export async function getSalesByInvoiceReport(businessId: number, params: DateRa
   };
 }
 
-export async function getProductSalesReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getProductSalesReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const { start, end } = await getDateBounds(businessId, params);
   const page = params.page || 1;
   const limit = params.limit || 50;
@@ -413,7 +412,7 @@ export async function getProductSalesReport(businessId: number, params: DateRang
   };
 }
 
-export async function getCustomerSalesReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getCustomerSalesReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const { start, end } = await getDateBounds(businessId, params);
   const page = params.page || 1;
   const limit = params.limit || 50;
@@ -461,7 +460,7 @@ export async function getCustomerSalesReport(businessId: number, params: DateRan
   };
 }
 
-export async function getPaymentMethodReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getPaymentMethodReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const { start, end } = await getDateBounds(businessId, params);
 
   // sale_payments carries no location: when a location scope is requested it
@@ -483,7 +482,7 @@ export async function getPaymentMethodReport(businessId: number, params: DateRan
   return result.rows;
 }
 
-export async function getSaleRefundsReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getSaleRefundsReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const { start, end } = await getDateBounds(businessId, params);
   const page = params.page || 1;
   const limit = params.limit || 50;
@@ -528,7 +527,7 @@ export async function getSaleRefundsReport(businessId: number, params: DateRange
 // 2. FINANCIAL & PROFITABILITY REPORTS
 // ----------------------------------------------------
 
-export async function getProfitReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getProfitReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const { start, end } = await getDateBounds(businessId, params);
 
   // Refund accounting (POS-005): profit = item profit − refund money paid
@@ -663,7 +662,7 @@ export async function getProfitReport(businessId: number, params: DateRangeQuery
   };
 }
 
-export async function getExpenseReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getExpenseReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const { startDateOnly, endDateOnly } = await getDateBounds(businessId, params);
   const page = params.page || 1;
   const limit = params.limit || 50;
@@ -713,7 +712,19 @@ export async function getExpenseReport(businessId: number, params: DateRangeQuer
     ORDER BY "totalAmount" DESC
   `);
 
-  const grandTotal = await db.execute(sql`
+  const grandTotal = await getExpenseTotals(businessId, startDateOnly, endDateOnly, locationId);
+  return {
+    data: listQuery.rows,
+    total: Number(countQuery.rows[0]?.total || 0),
+    categoryTotals: categoryTotals.rows,
+    summary: grandTotal,
+    page,
+    limit,
+  };
+}
+
+export async function getExpenseTotals(businessId: number, startDateOnly: string, endDateOnly: string, locationId?: ReportLocationScope) {
+  const { rows } = await db.execute(sql`
     SELECT 
       COUNT(e.id)::int AS "totalCount",
       COALESCE(SUM(e.amount), 0)::numeric AS "grandTotal"
@@ -723,18 +734,10 @@ export async function getExpenseReport(businessId: number, params: DateRangeQuer
       AND e.expense_date >= ${startDateOnly}::date
       AND e.expense_date <= ${endDateOnly}::date
   `);
-
-  return {
-    data: listQuery.rows,
-    total: Number(countQuery.rows[0]?.total || 0),
-    categoryTotals: categoryTotals.rows,
-    summary: grandTotal.rows[0] || {},
-    page,
-    limit,
-  };
+  return rows[0] ?? {};
 }
 
-export async function getCustomerReceivablesReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getCustomerReceivablesReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const searchFilter = params.search ? `%${params.search}%` : null;
 
   const result = await db.execute(sql`
@@ -757,7 +760,15 @@ export async function getCustomerReceivablesReport(businessId: number, params: D
     ORDER BY "outstandingDue" DESC
   `);
 
-  const totals = await db.execute(sql`
+  const totals = await getCustomerReceivablesTotals(businessId, locationId);
+  return {
+    customers: result.rows,
+    totals,
+  };
+}
+
+export async function getCustomerReceivablesTotals(businessId: number, locationId?: ReportLocationScope) {
+  const { rows } = await db.execute(sql`
     SELECT 
       COUNT(DISTINCT c.id)::int AS "customerCount",
       COALESCE(SUM(s.due_amount), 0)::numeric AS "totalReceivable"
@@ -767,18 +778,14 @@ export async function getCustomerReceivablesReport(businessId: number, params: D
       AND s.business_id = ${businessId}${locationFilter("s", locationId)}
       AND s.payment_status IN ('unpaid', 'partial')
   `);
-
-  return {
-    customers: result.rows,
-    totals: totals.rows[0] || {},
-  };
+  return rows[0] ?? {};
 }
 
 // ----------------------------------------------------
 // 3. INVENTORY REPORTS
 // ----------------------------------------------------
 
-export async function getStockReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getStockReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const page = params.page || 1;
   const limit = params.limit || 50;
   const offset = (page - 1) * limit;
@@ -809,8 +816,8 @@ export async function getStockReport(businessId: number, params: DateRangeQuery,
       COALESCE(pv.barcode, '-') AS barcode,
       pv.selling_price::numeric AS "sellingPrice",
       COALESCE(pv.alert_quantity, 0)::int AS "alertQuantity",
-      COALESCE(ist.quantity, 0)::int AS "currentStock",
-      COALESCE(ist.reserved_quantity, 0)::int AS reserved,
+      COALESCE(ist.quantity, 0)::double precision AS "currentStock",
+      COALESCE(ist.reserved_quantity, 0)::double precision AS reserved,
       COALESCE(ib.stock_value, 0)::numeric AS "stockValue",
       CASE
         WHEN COALESCE(ist.quantity, 0) <= 0 THEN 'out_of_stock'
@@ -863,7 +870,7 @@ export async function getStockReport(businessId: number, params: DateRangeQuery,
   };
 }
 
-export async function getStockMovementReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getStockMovementReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const { start, end } = await getDateBounds(businessId, params);
   const page = params.page || 1;
   const limit = params.limit || 50;
@@ -910,7 +917,7 @@ export async function getStockMovementReport(businessId: number, params: DateRan
   };
 }
 
-export async function getBatchExpiryReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getBatchExpiryReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const page = params.page || 1;
   const limit = params.limit || 50;
   const offset = (page - 1) * limit;
@@ -969,7 +976,7 @@ export async function getBatchExpiryReport(businessId: number, params: DateRange
  * Purchase item report: one row per purchase line (variant-level), with the
  * supplier, order and the line's own historical unit cost.
  */
-export async function getPurchaseItemsReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getPurchaseItemsReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const { start, end } = await getDateBounds(businessId, params);
   const page = params.page || 1;
   const limit = params.limit || 50;
@@ -1043,7 +1050,7 @@ export async function getPurchaseItemsReport(businessId: number, params: DateRan
  * variant comes through sale_refund_items.sale_item_id → sale_items — the
  * only reliable variant reference on refund rows.
  */
-export async function getSaleRefundItemsReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getSaleRefundItemsReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const { start, end } = await getDateBounds(businessId, params);
   const page = params.page || 1;
   const limit = params.limit || 50;
@@ -1112,7 +1119,7 @@ export async function getSaleRefundItemsReport(businessId: number, params: DateR
   };
 }
 
-export async function getPurchaseSummaryReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getPurchaseSummaryReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const { start, end } = await getDateBounds(businessId, params);
   const page = params.page || 1;
   const limit = params.limit || 50;
@@ -1171,51 +1178,43 @@ export async function getPurchaseSummaryReport(businessId: number, params: DateR
   };
 }
 
-export async function getSupplierPayablesReport(businessId: number, locationId?: number) {
-  const result = await db.execute(sql`
-    SELECT 
-      s.id,
-      s.name,
-      s.phone,
-      s.email,
-      COUNT(p.id)::int AS "purchaseCount",
-      COALESCE(SUM(p.total_amount), 0)::numeric AS "totalPurchased",
-      COALESCE(SUM(p.paid_amount), 0)::numeric AS "totalPaid",
-      COALESCE(SUM(p.due_amount), 0)::numeric AS "outstandingDue"
-    FROM suppliers s
-    INNER JOIN purchases p ON p.supplier_id = s.id
-    WHERE s.business_id = ${businessId}${locationFilter("s", locationId)}
-      AND p.business_id = ${businessId}${locationFilter("p", locationId)}
-      AND p.payment_status IN ('unpaid', 'partial')
-    GROUP BY s.id, s.name, s.phone, s.email
-    HAVING SUM(p.due_amount) > 0
-    ORDER BY "outstandingDue" DESC
+export async function getSupplierPayablesReport(businessId: number, locationId?: ReportLocationScope, includeRows = true) {
+  const { rows } = await db.execute(sql`
+    ${supplierLedgerFacts(businessId, { locationId })}, purchase_balances AS (
+      SELECT p.id, p.supplier_id, p.currency,
+        SUM(e.amount) FILTER (WHERE e.kind = 'purchase') AS purchased,
+        -COALESCE(SUM(e.amount) FILTER (WHERE e.kind = 'payment'), 0) AS paid,
+        SUM(e.amount) AS balance
+      FROM scoped_purchases p
+      JOIN supplier_events e ON e.purchase_id = p.id
+      WHERE p.supplier_id IS NOT NULL AND e.event_at <= statement_timestamp()
+      GROUP BY p.id, p.supplier_id, p.currency
+      HAVING SUM(e.amount) > 0
+    ), supplier_balances AS (
+      SELECT s.id, s.name, s.phone, s.email, COUNT(*)::int AS "purchaseCount",
+        SUM(p.purchased)::numeric AS "totalPurchased", SUM(p.paid)::numeric AS "totalPaid",
+        SUM(p.balance)::numeric AS "outstandingDue"
+      FROM purchase_balances p
+      JOIN suppliers s ON s.id = p.supplier_id AND s.business_id = ${businessId}
+      JOIN businesses b ON b.id = s.business_id AND p.currency = b.currency
+      GROUP BY s.id, s.name, s.phone, s.email
+    )
+    SELECT ${includeRows ? sql`COALESCE((SELECT jsonb_agg(to_jsonb(s) ORDER BY s."outstandingDue" DESC, s.id)
+      FROM supplier_balances s), '[]'::jsonb)` : sql`'[]'::jsonb`} AS suppliers,
+      (SELECT COUNT(*)::int FROM supplier_balances) AS "supplierCount",
+      (SELECT COALESCE(SUM("outstandingDue"), 0)::numeric FROM supplier_balances) AS "totalPayable",
+      (SELECT COUNT(*)::int FROM purchase_balances p JOIN businesses b ON b.id = ${businessId}
+        WHERE p.currency IS DISTINCT FROM b.currency) AS "excludedCurrencyOrders"
   `);
-
-  const totals = await db.execute(sql`
-    SELECT 
-      COUNT(DISTINCT s.id)::int AS "supplierCount",
-      COALESCE(SUM(p.due_amount), 0)::numeric AS "totalPayable"
-    FROM suppliers s
-    INNER JOIN purchases p ON p.supplier_id = s.id
-    WHERE s.business_id = ${businessId}${locationFilter("s", locationId)}
-      AND p.business_id = ${businessId}${locationFilter("p", locationId)}
-      AND p.payment_status IN ('unpaid', 'partial')
-  `);
-
-  return {
-    suppliers: result.rows,
-    totals: totals.rows[0] || {},
-  };
+  const { suppliers, ...totals } = rows[0]!;
+  return { suppliers, totals };
 }
-
-
 
 // ----------------------------------------------------
 // 5. COMMERCIAL ADDITIONS: HOURLY, TAX, SHRINKAGE, REGISTER CLOSE
 // ----------------------------------------------------
 
-export async function getHourlySalesReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getHourlySalesReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const { start, end } = await getDateBounds(businessId, params);
   // I1-03: hours bucket in the business timezone — raw UTC hours shifted
   // every peak-hour chart by the Dhaka offset.
@@ -1308,7 +1307,7 @@ export async function getHourlySalesReport(businessId: number, params: DateRange
   };
 }
 
-export async function getTaxReconciliationReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getTaxReconciliationReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const { start, end } = await getDateBounds(businessId, params);
   // I1-03/I1-04: buckets follow the business calendar and the (optional)
   // location filter is actually applied — the controller resolved and
@@ -1389,7 +1388,7 @@ export async function getTaxReconciliationReport(businessId: number, params: Dat
   };
 }
 
-export async function getInventoryShrinkageReport(businessId: number, params: DateRangeQuery, locationId?: number) {
+export async function getInventoryShrinkageReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
   const { start, end } = await getDateBounds(businessId, params);
   const page = params.page || 1;
   const limit = params.limit || 50;
@@ -1507,7 +1506,7 @@ export async function getInventoryShrinkageReport(businessId: number, params: Da
 export async function getRegisterCloseReport(
   businessId: number,
   params: DateRangeQuery,
-  locationId?: number,
+  locationId?: ReportLocationScope,
 ) {
   const { start, end, startDateOnly, endDateOnly } = await getDateBounds(businessId, params);
 
@@ -1585,7 +1584,7 @@ export async function getRegisterCloseReport(
             AND ps.register_reconciliation_policy->'blindClose' = 'true'::jsonb
         ))
       )
-      ${locationFilter("l", locationId)}
+      ${locationFilter("r", locationId)}
     GROUP BY rs.id, r.name, l.name, u.full_name, ncs."nonCashSales", rf.refunds
     ORDER BY rs.id DESC
     LIMIT 200
@@ -1717,8 +1716,13 @@ export async function getRegisterCloseReport(
 export async function getLocationComparisonReport(
   businessId: number,
   params: DateRangeQuery,
+  locationId?: ReportLocationScope,
 ) {
-  const { start, end } = await getDateBounds(businessId, params);
+  const tz = await getBusinessTimezone(db, businessId);
+  const bounds = await getDateBounds(businessId, params, tz);
+  const { startDateOnly, endDateOnly } = bounds;
+  const start = sql`(${startDateOnly}::date::timestamp AT TIME ZONE ${tz})`;
+  const end = sql`((${endDateOnly}::date + 1)::timestamp AT TIME ZONE ${tz})`;
 
   const result = await db.execute(sql`
     WITH sales_by_location AS (
@@ -1729,9 +1733,9 @@ export async function getLocationComparisonReport(
         COALESCE(SUM(s.discount), 0)::numeric AS discount
       FROM sales s
       WHERE s.status IN ('completed', 'refunded')
-        AND s.business_id = ${businessId}
-        AND s.created_at >= ${start}::timestamp
-        AND s.created_at <= ${end}::timestamp
+        AND s.business_id = ${businessId}${locationFilter("s", locationId)}
+        AND s.created_at >= ${start}
+        AND s.created_at < ${end}
       GROUP BY s.location_id
     ),
     refunds_by_location AS (
@@ -1739,9 +1743,9 @@ export async function getLocationComparisonReport(
         sr.location_id,
         COALESCE(SUM(sr.refund_total), 0)::numeric AS refunds
       FROM sale_refunds sr
-      WHERE sr.business_id = ${businessId}
-        AND sr.created_at >= ${start}::timestamp
-        AND sr.created_at <= ${end}::timestamp
+      WHERE sr.business_id = ${businessId}${locationFilter("sr", locationId)}
+        AND sr.created_at >= ${start}
+        AND sr.created_at < ${end}
       GROUP BY sr.location_id
     ),
     expenses_by_location AS (
@@ -1749,10 +1753,10 @@ export async function getLocationComparisonReport(
         e.location_id,
         COALESCE(SUM(e.amount), 0)::numeric AS expenses
       FROM expenses e
-      WHERE e.business_id = ${businessId}
+      WHERE e.business_id = ${businessId}${locationFilter("e", locationId)}
         AND e.deleted_at IS NULL
-        AND e.expense_date >= ${start}::date
-        AND e.expense_date <= ${end}::date
+        AND e.expense_date >= ${startDateOnly}::date
+        AND e.expense_date <= ${endDateOnly}::date
       GROUP BY e.location_id
     )
     SELECT
@@ -1769,7 +1773,7 @@ export async function getLocationComparisonReport(
     LEFT JOIN sales_by_location sl ON sl.location_id = l.id
     LEFT JOIN refunds_by_location sr ON sr.location_id = l.id
     LEFT JOIN expenses_by_location e ON e.location_id = l.id
-    WHERE l.business_id = ${businessId}
+    WHERE l.business_id = ${businessId}${reportLocationFilter(sql`l.id`, locationId)}
     ORDER BY l.id
   `);
 
@@ -1797,7 +1801,7 @@ export async function getLocationComparisonReport(
     { invoiceCount: 0, gross: 0, discounts: 0, refunds: 0, net: 0, expenses: 0 },
   );
 
-  return { rows, totals, periodBounds: { start, end } };
+  return { rows, totals, periodBounds: { start: bounds.start, end: bounds.end } };
 }
 
 
@@ -1828,7 +1832,7 @@ export interface InventoryAgingRow {
  */
 export async function getInventoryAgingReport(
   businessId: number,
-  locationId?: number,
+  locationId?: ReportLocationScope,
 ): Promise<{ rows: InventoryAgingRow[]; buckets: Record<string, { quantity: number; value: number }> }> {
   const result = await db.execute(sql`
     SELECT b.id AS "batchId", b.variant_id AS "variantId", p.name AS "productName",
@@ -1850,7 +1854,7 @@ export async function getInventoryAgingReport(
     ${variantOptionsJoinSql("v", "vol")}
     WHERE b.business_id = ${businessId}
       AND b.quantity_remaining > 0
-      ${locationId !== undefined ? sql`AND b.location_id = ${locationId}` : sql``}
+      ${locationFilter("b", locationId)}
     ORDER BY b.created_at ASC
   `);
   const rows = (result.rows as Record<string, unknown>[]).map((row) => {
@@ -1898,7 +1902,7 @@ export interface ChannelPerformanceRow {
 export async function getChannelPerformanceReport(
   businessId: number,
   params: DateRangeQuery,
-  locationId?: number,
+  locationId?: ReportLocationScope,
 ): Promise<ChannelPerformanceRow[]> {
   const { start, end } = await getDateBounds(businessId, params);
   const result = await db.execute(sql`
@@ -1912,7 +1916,7 @@ export async function getChannelPerformanceReport(
       -- the naive purchase_date column shifted these windows by the tz offset.
       AND s.created_at >= ${start}::timestamp
       AND s.created_at <= ${end}::timestamp
-      ${locationId !== undefined ? sql`AND s.location_id = ${locationId}` : sql``}
+      ${locationFilter("s", locationId)}
     GROUP BY s.channel
     ORDER BY revenue DESC
   `);
@@ -1941,7 +1945,7 @@ export interface ClvRow {
 
 export async function getCustomerLifetimeValueReport(
   businessId: number,
-  locationId?: number,
+  locationId?: ReportLocationScope,
 ): Promise<ClvRow[]> {
   const result = await db.execute(sql`
     SELECT c.id AS "customerId", c.name AS "customerName", c.phone AS "phone",
@@ -1954,7 +1958,7 @@ export async function getCustomerLifetimeValueReport(
     JOIN sales s ON s.customer_id = c.id AND s.business_id = c.business_id
     WHERE c.business_id = ${businessId}
       AND s.status IN ('completed', 'refunded')
-      ${locationId !== undefined ? sql`AND s.location_id = ${locationId}` : sql``}
+      ${locationFilter("s", locationId)}
     GROUP BY c.id, c.name, c.phone
     ORDER BY "totalSpent" DESC
     LIMIT 200
@@ -1985,6 +1989,7 @@ export interface RetentionRow {
 export async function getCustomerRetentionReport(
   businessId: number,
   months = 6,
+  locationId?: ReportLocationScope,
 ): Promise<RetentionRow[]> {
   // I3-3: buckets follow the BUSINESS calendar — bare date_trunc cut in the
   // server zone, putting late-evening Dhaka sales into the previous month.
@@ -1994,7 +1999,7 @@ export async function getCustomerRetentionReport(
       SELECT date_trunc('month', s.created_at AT TIME ZONE ${tz}) AS month,
              s.customer_id
       FROM sales s
-      WHERE s.business_id = ${businessId}
+      WHERE s.business_id = ${businessId}${locationFilter("s", locationId)}
         AND s.status IN ('completed', 'refunded')
         AND s.customer_id IS NOT NULL
         AND (s.created_at AT TIME ZONE ${tz})
@@ -2041,7 +2046,7 @@ export interface StaffPerformanceRow {
 export async function getStaffPerformanceReport(
   businessId: number,
   params: DateRangeQuery,
-  locationId?: number,
+  locationId?: ReportLocationScope,
 ): Promise<StaffPerformanceRow[]> {
   const { start, end } = await getDateBounds(businessId, params);
   const result = await db.execute(sql`
@@ -2056,7 +2061,7 @@ export async function getStaffPerformanceReport(
       -- I1-13: created_at, not the stale naive purchase_date.
       AND s.created_at >= ${start}::timestamp
       AND s.created_at <= ${end}::timestamp
-      ${locationId !== undefined ? sql`AND s.location_id = ${locationId}` : sql``}
+      ${locationFilter("s", locationId)}
     GROUP BY s.cashier_user_id, u.full_name
     ORDER BY revenue DESC
   `);
@@ -2092,7 +2097,7 @@ export interface SalesForecast {
  */
 export async function getSalesForecastReport(
   businessId: number,
-  locationId?: number,
+  locationId?: ReportLocationScope,
 ): Promise<SalesForecast> {
   // I3-3: business-calendar day buckets (see the retention note above).
   const tz = await getBusinessTimezone(db, businessId);
@@ -2108,7 +2113,7 @@ export async function getSalesForecastReport(
       ON date_trunc('day', s.created_at AT TIME ZONE ${tz}) = d
       AND s.business_id = ${businessId}
       AND s.status IN ('completed', 'refunded')
-      ${locationId !== undefined ? sql`AND s.location_id = ${locationId}` : sql``}
+      ${locationFilter("s", locationId)}
     GROUP BY d
     ORDER BY d
   `);
@@ -2193,7 +2198,7 @@ export interface GroupProfitabilityRow {
 export async function getGroupProfitabilityReport(
   businessId: number,
   params: DateRangeQuery,
-  locationId?: number,
+  locationId?: ReportLocationScope,
 ): Promise<{ rows: GroupProfitabilityRow[] }> {
   const { start, end } = await getDateBounds(businessId, params);
 
@@ -2292,7 +2297,7 @@ export interface PromotionPerformanceRow {
 export async function getPromotionPerformanceReport(
   businessId: number,
   params: DateRangeQuery,
-  locationId?: number,
+  locationId?: ReportLocationScope,
 ): Promise<{ rows: PromotionPerformanceRow[] }> {
   const { start, end } = await getDateBounds(businessId, params);
 
@@ -2352,7 +2357,7 @@ export interface CampaignPerformanceRow {
 export async function getCampaignPerformanceReport(
   businessId: number,
   params: DateRangeQuery,
-  locationId?: number,
+  locationId?: ReportLocationScope,
 ): Promise<{ rows: CampaignPerformanceRow[] }> {
   const { start, end } = await getDateBounds(businessId, params);
 
