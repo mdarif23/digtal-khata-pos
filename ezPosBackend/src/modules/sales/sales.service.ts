@@ -1,3 +1,4 @@
+import { containsText, matchingVariants } from "../products/catalogSearch.js";
 import { runCheckout } from "./checkoutQueue.js";
 import type { ReportLocationScope } from "../../utils/reportLocationScope.js";
 import {
@@ -82,6 +83,7 @@ import { releaseCardStockInTx } from "./posCardStockHolds.js";
 import { receiptShareTokens } from "../../db/schema/receiptShare.js";
 import { resolveRefundProvider as resolveIntentProvider } from "./refundProvider.js";
 import {
+  buildVariantOptionsLabel,
   foldVariantOptionRows,
   variantNameFromMap,
   variantOptionsFromMap,
@@ -92,7 +94,9 @@ import {
 } from "../../services/storeCredit.js";
 import { customerCredits } from "../../db/schema/customerCredits.js";
 import { promotionUsage } from "../../db/schema/pricing.js";
-import { getCommissionAttributionMode, listEligibleSalespeople, resolveCommissionAttribution } from "../commission/commission.attribution.js";
+import { businesses } from "../../db/schema/businesses.js";
+import { pricingSettings } from "../../db/schema/pricing.js";
+import { listEligibleSalespeople, resolveCommissionAttribution } from "../commission/commission.attribution.js";
 import { getBomsForVariants } from "../bom/bom.service.js";
 import {
   calculateCommissionsForSaleInTx,
@@ -249,18 +253,17 @@ export async function getSalesData(
     // invoice. Qualify invoices by access first and assemble one snapshot.
     const { page } = opts;
     const search = page?.search.toLowerCase();
-    const matched = search ? sql`(
-      strpos(lower(${sales.invoiceNumber}), ${search}) > 0 OR strpos(${sales.id}::text, ${search}) > 0
-      OR ${sales.id} IN (
-        SELECT i.sale_id FROM sale_items i
-        JOIN product_variants v ON v.id = i.variant_id
-        JOIN products p ON p.id = v.product_id
-        WHERE i.business_id = ${businessId} AND (
-          strpos(lower(p.name), ${search}) > 0 OR strpos(lower(v.sku), ${search}) > 0
-          OR v.id IN (SELECT vv.variant_id FROM variant_values vv JOIN variant_options vo ON vo.id = vv.option_id
-            WHERE vv.business_id = ${businessId} AND strpos(lower(vo.value), ${search}) > 0)
-        )
-      )
+    const term = search && containsText(search);
+    const matched = term ? sql`${sales.id} IN (
+      SELECT h.id FROM sales h WHERE h.business_id = ${businessId}
+        AND lower(h.invoice_number) LIKE lower(${term}) ESCAPE '!'
+      ${search && /^\d+$/.test(search) ? sql`
+        UNION ALL SELECT h.id FROM sales h WHERE h.business_id = ${businessId}
+          AND strpos(h.id::text, ${search}) > 0
+      ` : sql``}
+      UNION ALL
+      SELECT i.sale_id FROM sale_items i WHERE i.business_id = ${businessId}
+        AND i.variant_id IN (${matchingVariants(businessId, term, { barcode: false, option: true })})
     )` : undefined;
     const returned = sql`${sales.id} IN (SELECT sale_id FROM sale_refunds WHERE business_id = ${businessId})`;
     const refundFilter = page?.refund === "refunded" ? eq(sales.status, "refunded")
@@ -455,11 +458,17 @@ export async function consumeStockFifo(
     manualBatchId?: number;
     batchScan?: string | undefined;
     preview?: Map<number, number>;
+    /** Only from validateVariants under the product row lock, never from a request. */
+    lockedUntracked?: boolean;
   } = {},
 ) {
   const { manualBatchId } = opts;
   const today = businessExpiryDateSql(businessId);
-  const valid = batchSaleEligible(businessId, variantId, sql`${inventoryBatches.expiryDate}`);
+  // Expiry policy fields always resolve to NULL for non-batch products.
+  // Keep the business-date check even on untracked stock with dated layers.
+  const valid = opts.lockedUntracked
+    ? sql`(${inventoryBatches.expiryDate} IS NULL OR ${inventoryBatches.expiryDate} >= ${today})`
+    : batchSaleEligible(businessId, variantId, sql`${inventoryBatches.expiryDate}`);
   const scope = and(
     eq(inventoryBatches.variantId, variantId),
     eq(inventoryBatches.businessId, businessId),
@@ -471,21 +480,14 @@ export async function consumeStockFifo(
   const query = tx
     .select({
       id: inventoryBatches.id,
-      businessId: inventoryBatches.businessId,
-      variantId: inventoryBatches.variantId,
-      locationId: inventoryBatches.locationId,
-      purchaseItemId: inventoryBatches.purchaseItemId,
       manufacturerLotId: inventoryBatches.manufacturerLotId,
       available: freeQuantity,
-      exactRequired: sql<boolean | null>`${expiryPolicyField(businessId, variantId, "require_exact_batch")}`,
+      exactRequired: opts.lockedUntracked ? sql<boolean | null>`NULL::boolean` : sql<boolean | null>`${expiryPolicyField(businessId, variantId, "require_exact_batch")}`,
       scanCode: inventoryBatches.scanCode,
       batchNumber: inventoryBatches.batchNumber,
       purchasePrice: inventoryBatches.purchasePrice,
       landedCostPerUnit: inventoryBatches.landedCostPerUnit,
-      quantityReceived: inventoryBatches.quantityReceived,
       quantityRemaining: inventoryBatches.quantityRemaining,
-      manufacturedDate: inventoryBatches.manufacturedDate,
-      expiryDate: inventoryBatches.expiryDate,
     })
     .from(inventoryBatches)
     .where(candidateWhere)
@@ -936,6 +938,11 @@ export async function getSaleReceipt(businessId: number, saleId: number, allowed
       customerPhone: customers.phone,
       customerAddress: customers.address,
       cashierName: users.fullName,
+      charges: sql<{ id: number; label: string; amount: number }[]>`COALESCE((
+        SELECT json_agg(json_build_object('id', sc.id, 'label', sc.label, 'amount', sc.amount)
+                        ORDER BY sc.sort_order, sc.id)
+        FROM sale_charges sc WHERE sc.business_id = ${sales.businessId} AND sc.sale_id = ${sales.id}
+      ), '[]'::json)`,
     })
     .from(sales)
     .leftJoin(customers, eq(sales.customerId, customers.id))
@@ -957,6 +964,12 @@ export async function getSaleReceipt(businessId: number, saleId: number, allowed
         variantId: saleItems.variantId,
         productName: products.name,
         sku: productVariants.sku,
+        optionValues: sql<string[]>`ARRAY(
+          SELECT coalesce(vo.value, '') FROM variant_values vv
+          JOIN variant_options vo ON vo.id = vv.option_id AND vo.business_id = vv.business_id
+          WHERE vv.variant_id = ${saleItems.variantId} AND vv.business_id = ${saleItems.businessId}
+          ORDER BY vv.option_id
+        )`,
         barcode: productVariants.barcode,
         quantity: saleItems.quantity,
         unitPrice: saleItems.sellingPrice,
@@ -1016,22 +1029,6 @@ export async function getSaleReceipt(businessId: number, saleId: number, allowed
       .orderBy(asc(salePayments.id)),
   ]);
 
-  const variantIds = items.map((i) => i.variantId);
-  let optionsMap = new Map<number, string[]>();
-
-  if (variantIds.length > 0) {
-    const optRows = await db
-      .select({
-        variantId: variantValues.variantId,
-        value: variantOptions.value,
-      })
-      .from(variantValues)
-      .innerJoin(variantOptions, eq(variantValues.optionId, variantOptions.id))
-      .where(inArray(variantValues.variantId, variantIds))
-      .orderBy(asc(variantValues.optionId));
-    optionsMap = foldVariantOptionRows(optRows);
-  }
-
   const totalPaid = payments.reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
   const change = payments.reduce((max, p) => {
     if (p.method === 'cash' && p.tendered != null) {
@@ -1043,20 +1040,7 @@ export async function getSaleReceipt(businessId: number, saleId: number, allowed
 
   // P3 Phase 1 (F1): named sale-level charges ride along for the receipt /
   // invoice renderers and the CFD paid screen.
-  const chargeRows = await db
-    .select({
-      id: saleCharges.id,
-      label: saleCharges.label,
-      amount: saleCharges.amount,
-    })
-    .from(saleCharges)
-    .where(
-      and(
-        eq(saleCharges.saleId, saleId),
-        eq(saleCharges.businessId, businessId),
-      ),
-    )
-    .orderBy(asc(saleCharges.sortOrder), asc(saleCharges.id));
+  const chargeRows = sale.charges;
   const chargesTotal = roundMoney(
     chargeRows.reduce((sum, c) => sum + Number(c.amount), 0),
   );
@@ -1118,7 +1102,7 @@ export async function getSaleReceipt(businessId: number, saleId: number, allowed
     business: branding,
     documentSettings,
     items: items.map((item) => {
-      const optLabel = variantOptionsFromMap(optionsMap, item.variantId);
+      const optLabel = buildVariantOptionsLabel(item.optionValues);
       const variantName = optLabel !== "" ? optLabel : (item.sku || null);
       return {
         id: item.id,
@@ -1524,6 +1508,10 @@ export async function createSale(
     // the pre-check cannot cover — a losing concurrent insert conflicts,
     // and the caller below refetches and replays the winner.
     if (idempotencyKey) {
+      // Serialize the replay lookup across API instances before validating stock.
+      // A retry of the last unit must see the committed receipt, even at zero stock.
+      const lockKey = "sale:" + businessId + ":" + idempotencyKey;
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
       const replay = await findSaleByIdempotencyKey(
         tx,
         businessId,
@@ -1814,7 +1802,15 @@ export async function createSale(
     const minimums = new Map(existingVariants.map((variant) => [
       variant.id, variant.minSellingPrice == null ? null : Number(variant.minSellingPrice),
     ]));
-    const { minMarginPercent } = await getPricingSettingsView(businessId, tx);
+    // Read checkout settings in one transaction-local snapshot. Do not cache
+    // permissions or business rules across requests.
+    const [rules] = await tx.select({
+      mode: businesses.commissionAttributionMode,
+      margin: pricingSettings.minMarginPercent,
+    }).from(businesses)
+      .leftJoin(pricingSettings, eq(pricingSettings.businessId, businesses.id))
+      .where(eq(businesses.id, businessId));
+    const minMarginPercent = rules?.margin == null ? null : Number(rules.margin);
     const revenue = lineNetRevenue(trustedItems, totals, couponDiscount);
     const marginScope = { businessId, locationId, customerId, coupon: couponCode, discount, couponDiscount, vat: totals.vat };
     const assess = (costs: (number | null)[]) =>
@@ -1873,18 +1869,8 @@ export async function createSale(
       locationId, actorId: cashierUserId, requestHash: payloadHash ?? sha256OfJson(idempotencyPayload), token: creditApprovalToken,
     });
 
-    // 7. Per-business invoice number from the business's own
-    // document_sequences counter inside this transaction (rollback-safe).
-    // The year in the prefix is the issue year from the document date.
-    const invoiceNumber = formatSaleInvoiceNumber(
-      new Date(saleDate).getFullYear(),
-      await nextDocumentNumber(tx, businessId, "sale_invoice"),
-    );
-
-    // 8. Insert the sale header. onConflictDoNothing covers the case where a
-    // concurrent request with the same idempotency key committed first; the
-    // refetch below then replays that winner.
-    const attributionMode = await getCommissionAttributionMode(tx, businessId);
+    // Resolve commission eligibility before locking the invoice sequence.
+    const attributionMode = rules?.mode ?? "selected_optional";
     const usesSelection = options.replayCommissionAttribution || attributionMode === "selected_optional" || attributionMode === "selected_required";
     const cashier = !usesSelection && attributionMode === "cashier" && cashierUserId !== null
       ? (await listEligibleSalespeople(tx, businessId, locationId, [cashierUserId]))[0] : undefined;
@@ -1904,6 +1890,15 @@ export async function createSale(
     }
     const lineAttribution = new Map(lineMembers.map((member) => [member.userId, member.membershipId]));
     const salespersonUserId = commissionAttribution[0]?.userId ?? lineUserIds[0] ?? null;
+    // 7. Per-business invoice number from the business's own
+    // document_sequences counter inside this transaction (rollback-safe).
+    // The year in the prefix is the issue year from the document date.
+    const invoiceNumber = formatSaleInvoiceNumber(
+      new Date(saleDate).getFullYear(),
+      await nextDocumentNumber(tx, businessId, "sale_invoice"),
+    );
+
+    // 8. The unique constraint still backstops concurrent inserts.
     const [newSale] = await tx
       .insert(sales)
       .values({
@@ -2130,6 +2125,7 @@ export async function createSale(
           item.quantity,
           {
             ...(options.allowNegativeStock ? { allowShortfall: true } : {}),
+            lockedUntracked: variantMap.get(item.variantId)?.trackingType === "none",
             // P3 Phase 2 (F.2): manual batch selection takes precedence over
             // FEFO; validated + policy-gated above. Online partial coverage
             // is rejected (D9); offline shortfall flows to batch_shortfall.

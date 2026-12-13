@@ -24,7 +24,7 @@ const ReceiveItems = lazy(() =>
 const PurchaseViewItems = lazy(() =>
   import("../pages/PurchasesOrder/PurchasesReturn").then((m2) => ({ default: m2.PurchaseViewItems })),
 );
-import AppLayout from "@/layouts/AppLayout";
+const AppLayout = lazy(() => import("@/layouts/AppLayout"));
 const Products = lazy(() => import("../features/products/pages/ProductsPage"));
 const Categories = lazy(() =>
   import("@/features/products/pages/Categories").then((m2) => ({ default: m2.Categories })),

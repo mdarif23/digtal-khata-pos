@@ -20,7 +20,11 @@ const bundle = await build({
         export default { post: async (_, body) => {
           (window.calls ??= []).push(body.variantIds.length);
           if (window.fail && body.variantIds.includes(2001)) throw new Error("interrupted");
-          return { data: { data: window.grants } };
+          const requested = new Set(body.variantIds);
+          const rows = window.large
+            ? body.variantIds.map(variantId => ({ ...window.grants[0], variantId }))
+            : window.grants.filter(g => requested.has(g.variantId));
+          return { data: { data: window.badResponse ?? rows } };
         } };
       ` }));
     },
@@ -102,10 +106,55 @@ try {
   });
   assert.deepEqual(paging, [[2000, 2000, 1, 2000, 2000], true, 4001, 0]);
   console.log("PASS 4001 grants in three requests, interrupted refresh preserved snapshot, branch isolated");
-  const recovered = await page.evaluate(async () => {
+  const large = await page.evaluate(async () => {
+    window.calls = [];
+    window.fail = false;
+    window.large = true;
+    window.grants = [{ variantId: 12, policy: "allocated", allocatedQty: 3, consumedQty: 0, remainingQty: 3,
+      expiresAt: new Date(Date.now() + 600000).toISOString() }];
+    const started = performance.now();
+    const count = (await offline.prepareOffline(Array.from({ length: 187501 }, (_, i) => i + 1))).length;
+    const ready = performance.now();
+    const g = window.grants[0];
+    const attempts = [];
+    for (const bad of [[g, g], [{ ...g, variantId: 99 }], [{ ...g, remainingQty: 99 }], [{ ...g, expiresAt: "bad" }]]) {
+      window.badResponse = bad;
+      attempts.push(await offline.prepareOffline([12]).then(() => false, () => true));
+    }
+    window.badResponse = null;
+    const sale = performance.now();
+    await offline.reserveOfflineSale({
+      scope: offline.registerScope("outbox"), clientSaleId: "large", kind: "sale", status: "pending", recordedAt: new Date().toISOString(),
+    }, [12, 268, 187501].map(variantId => ({ variantId, baseQty: 2 })));
+    const committed = performance.now();
+    const balances = [];
+    for (const id of [12, 268, 187501, 524]) balances.push((await offline.getGrants(id))[0]?.remainingQty);
+    return { count, calls: window.calls.length - attempts.length, attempts, balances,
+      refreshMs: Math.round(ready-started), debitMs: Math.round(committed-sale) };
+  });
+  assert.equal(large.count, 187501);
+  assert.equal(large.calls, 94);
+  assert.deepEqual(large.attempts, [true, true, true, true]);
+  assert.deepEqual(large.balances, [1, 1, 1, 3]);
+  console.log("PASS large download, invalid response rejection and atomic multi-bucket debit", JSON.stringify(large));
+  await page.close();
+  await context.setOffline(true);
+  const reopened = await restored.evaluate(async () => {
+    offline.bindOutboxScope(2, 6);
+    const rows = await offline.listOutbox();
+    const grant = (await offline.getGrants(187501))[0];
+    await offline.clearGrants();
+    const emptied = (await offline.getGrants()).length;
+    offline.bindOutboxScope(3, 8);
+    return [navigator.onLine, rows[0]?.clientSaleId, grant.remainingQty, emptied, (await offline.listOutbox()).length];
+  });
+  assert.deepEqual(reopened, [false, "large", 1, 0, 0]);
+  console.log("PASS closed selling tab, offline recovery on original register, grant clearing and device handover");
+  await context.setOffline(false);
+  const recovered = await restored.evaluate(async () => {
     const key = crypto.randomUUID();
     await offline.putOutboxEntry({ clientSaleId: key, status: "pending", recordedAt: new Date().toISOString(),
-      payload: { idempotencyKey: key, businessId: 7, terminalId: 6, locationId: 2 }, summary: { total: 120 } });
+      payload: { idempotencyKey: key, businessId: 7, terminalId: 8, locationId: 3 }, summary: { total: 120 } });
     const attempt = amount => offline.recoverLegacySale(key, amount).then(() => true, () => false);
     const hidden = [(await offline.listOutbox()).length, !!await offline.getOutboxEntry(key), await offline.legacyPendingCount()];
     offline.bindSessionScope(5, 8);

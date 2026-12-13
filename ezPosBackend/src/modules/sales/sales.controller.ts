@@ -42,9 +42,10 @@ export async function getSalesData(req: Request, res: Response) {
     const paged = ["page", "pageSize", "search", "refund", "from", "until"].some(key => req.query[key] !== undefined);
     const parsed = paged ? historyPage.safeParse(req.query) : undefined;
     if (parsed && !parsed.success) return res.status(400).json({ message: "Invalid sales history filters." });
-    const result = await readBulkList(getBusinessId(req), () => salesService.getSalesData(businessId, {
+    const read = () => salesService.getSalesData(businessId, {
       accessibleLocationIds, page: parsed?.data,
-    }));
+    });
+    const result = paged ? await read() : await readBulkList(businessId, read);
     const salesData = paged ? result : result.items;
     // Q1-1: per-line cost is margin data — callers without
     // products.view_cost never receive it (same rule as the catalog).

@@ -42,7 +42,7 @@ const servers: NonNullable<PlaywrightTestConfig["webServer"]> = [
         NODE_ENV: "test",
         E2E_ISOLATED_PORTS: isolated ? "1" : "0",
         E2E_SUSTAINED_SERVER: sustained ? "1" : "0",
-        ACCESS_TOKEN_TTL_MINUTES: sustained ? "30" : "15",
+        ACCESS_TOKEN_TTL_MINUTES: sustained ? "45" : "15",
         DATABASE_URL: db.href,
         AUTH_JWT_SECRET: randomUUID(),
         STOREFRONT_RENDERER_TOKEN: token,
@@ -93,5 +93,8 @@ export default defineConfig({
   timeout: 120000,
   expect: { timeout: 12000 },
   use: { baseURL: pos, actionTimeout: 12000 },
-  webServer: sustained ? servers.slice(0, 1) : process.env.E2E_CORE_POS_LOAD === "1" ? [servers[0]!, servers[3]!] : servers,
+  webServer: process.env.E2E_MULTI_API === "1" ? [
+    servers[0]!,
+    { ...servers[0]!, url: "http://localhost:3018/healthz", env: { ...servers[0]!.env, E2E_SECOND_API: "1" } },
+  ] : sustained ? servers.slice(0, 1) : process.env.E2E_CORE_POS_LOAD === "1" ? [servers[0]!, servers[3]!] : servers,
 });

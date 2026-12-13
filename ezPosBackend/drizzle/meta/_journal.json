@@ -1505,6 +1505,8 @@
     {"idx":224,"version":"7","when":1797120014000,"tag":"0224_delivery_refund_rule","breakpoints":true},
     {"idx":225,"version":"7","when":1797120015000,"tag":"0225_history_lookup","breakpoints":true},
     {"idx":226,"version":"7","when":1797120016000,"tag":"0226_catalog_search","breakpoints":true},
-    {"idx":227,"version":"7","when":1797120017000,"tag":"0227_receipt_payments","breakpoints":true}
+    {"idx":227,"version":"7","when":1797120017000,"tag":"0227_receipt_payments","breakpoints":true},
+    {"idx":228,"version":"7","when":1797120018000,"tag":"0228_history_search","breakpoints":true},
+    {"idx":229,"version":"7","when":1797120019000,"tag":"0229_payment_clock","breakpoints":true}
   ]
 }

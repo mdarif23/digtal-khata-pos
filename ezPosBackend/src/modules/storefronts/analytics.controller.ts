@@ -154,7 +154,8 @@ export async function getStorefrontAnalytics(req: Request, res: Response) {
        and prev.id<s.id and prev.status='completed' and prev.payment_status='paid'))::int repeat_buyers,
        coalesce(sum(s.final_total) filter(where s.status in ('completed','refunded')),0)::float confirmed,
        coalesce(sum((select sum(r.refund_total) from sale_refunds r where r.sale_id=s.id and r.business_id=s.business_id and r.created_at<${until})),0)::float refunds,
-       coalesce(sum((select sum(p.amount) from sale_payments p where p.sale_id=s.id and p.business_id=s.business_id and p.amount>0 and p.payment_date<${until})),0)::float collected
+       coalesce(sum((select sum(p.amount) from sale_payments p where p.sale_id=s.id and p.business_id=s.business_id and p.amount>0 and p.payment_method <> 'delivery_fee_refund'
+        and p.payment_date < (${until} at time zone 'UTC'))),0)::float collected
       from sales s left join storefront_attribution a on a.sale_id=s.id and a.storefront_id=s.origin_storefront_id
       where ${scope} and s.created_at>=${from} and s.created_at<${until}
       group by 1,2 order by 3 desc`)).rows;

@@ -27,6 +27,9 @@ const api = axios.create({
  * the instance baseURL so non-axios requests work in dev, LAN, and prod.
  */
 export const API_BASE_URL = baseURL;
+// Token-only public surfaces must never initiate a staff refresh or send
+// the currently bound register's headers.
+export const publicApi = axios.create({ baseURL });
 
 /**
  * Session bootstrap (multi-tenancy).

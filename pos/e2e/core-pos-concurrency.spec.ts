@@ -120,3 +120,120 @@ test("resolves an off-page barcode, reserves once and recovers from a failed pag
   await expect(page.getByText("Out of stock", {exact: true}).first()).toBeVisible();
   await expect(page.getByRole("button", {name: /charge customer/i})).toBeEnabled();
 });
+
+test("replays and competing carts reconcile across two API processes", async ({ request }) => {
+  test.skip(process.env.E2E_MULTI_API !== "1", "Requires two isolated local API processes");
+  const owner = await seedBusiness(request);
+  const headers = authHeaders(owner);
+  const b = owner.businessId;
+  expect(Number.isSafeInteger(b) && b > 0).toBeTruthy();
+  const roots = [BACKEND, "http://localhost:3018"];
+  const variants: number[] = [];
+  for (let i = 0; i < 6; i++) {
+    variants.push((await seedProduct(request, owner, "Parallel receipt !%_ " + i, i < 2 ? 1 : 10)).variantId);
+  }
+  const post = async (path: string, data: object) => {
+    const res = await request.post(BACKEND + "/api/" + path, { headers, data });
+    expect(res.ok(), (await res.text()).slice(0, 220)).toBeTruthy();
+    return (await res.json()).data;
+  };
+  await post("finance/activation", {
+    accounts: [{ name: "Till", type: "cash", openingBalance: 1000 }, { name: "Bank", type: "bank", openingBalance: 0 }],
+    inventoryValue: 1680, ownerCapital: 2680,
+  });
+  const drawer = await post("registers", { name: "Shared counter" });
+  await post("registers/" + drawer.id + "/open", { openingCash: 500 });
+  const sale = (variantId: number) => ({
+    saleDate: new Date().toISOString(), customerId: null, discount: null, vatPercent: null,
+    idempotencyKey: crypto.randomUUID(), reviewedTotal: 100,
+    payments: [{ method: "cash", amount: 100, tendered: 100 }],
+    items: [{ variantId, quantity: 1, unitPrice: 100, discount: null }],
+  });
+  const send = (index: number, data: object) => request.post(roots[index % 2] + "/api/sales", { headers, data });
+  const retry = sale(variants[0]!);
+  const responses = await Promise.all([send(0, retry), send(1, retry)]);
+  expect(responses.map(r => r.status())).toEqual([201, 201]);
+  const ids = await Promise.all(responses.map(async r => (await r.json()).data.sale.id));
+  expect(ids[0]).toBeGreaterThan(0);
+  expect(ids[0]).toBe(ids[1]);
+  expect((await send(1, { ...sale(variants[1]!), idempotencyKey: retry.idempotencyKey })).status()).toBe(409);
+  const race = await Promise.all(roots.map((_, i) => send(i, sale(variants[1]!))));
+  expect(race.map(r => r.status()).sort()).toEqual([201, 404]);
+  expect((await race.find(r => r.status() === 404)!.json()).message).toMatch(/Insufficient stock/);
+  const start = performance.now();
+  const times = await Promise.all(Array.from({ length: 40 }, async (_, i) => {
+    const response = await send(i, sale(variants[2 + (i % 4)]!));
+    expect(response.status(), (await response.text()).slice(0, 200)).toBe(201);
+    return Math.round(performance.now() - start);
+  }));
+  console.log("Two-process ledger checkout ms", times.sort((a,b) => a-b)[37], Math.max(...times));
+  const history = async (access: Record<string, string>, term: string) => {
+    const res = await request.get(roots[1] + "/api/sold_products?pageSize=25&search=" + encodeURIComponent(term), { headers: access });
+    expect(res.status()).toBe(200);
+    return (await res.json()).items as Array<{ saleId: number; cost?: number }>;
+  };
+  const matches = await history(headers, "!%_ 0");
+  expect(matches).toHaveLength(1);
+  expect(matches[0]?.saleId).toBe(ids[0]);
+  expect(matches[0]).toHaveProperty("cost");
+  expect(await history(headers, "receipt % 0")).toEqual([]);
+  const other = await seedBusiness(request);
+  expect(await history(authHeaders(other), "!%_ 0")).toEqual([]);
+  const employee = await createStaffUser(request, owner, "cashier");
+  const login = await request.post(BACKEND + "/api/auth/login", { data: employee });
+  const restricted = await history({ ...headers, Authorization: "Bearer " + (await login.json()).accessToken }, "!%_ 0");
+  expect(restricted).toHaveLength(1);
+  expect(restricted[0]).not.toHaveProperty("cost");
+  const session = await request.get(roots[1] + "/api/sessions/current", { headers });
+  expect(Number((await session.json()).data.expectedCash)).toBe(4700);
+  runE2ESql(`DO $$ BEGIN
+    IF current_database() <> 'ezpos_test'
+      OR (SELECT count(DISTINCT idempotency_key) FROM sales WHERE business_id = ${b}) <> 42
+      OR (SELECT count(*) FROM sale_payments WHERE business_id = ${b}) <> 42
+      OR (SELECT sum(amount) FROM sale_payments WHERE business_id = ${b}) IS DISTINCT FROM 4200
+      OR EXISTS (SELECT FROM inventory_stock WHERE business_id = ${b} AND quantity <> 0)
+      OR (SELECT count(*) FROM journal_entries WHERE business_id = ${b} AND status = 'posted') < 42
+      OR EXISTS (SELECT j.id FROM journal_entries j LEFT JOIN journal_entry_lines l ON l.entry_id=j.id
+        WHERE j.business_id=${b} AND j.status='posted' GROUP BY j.id HAVING sum(l.debit-l.credit) IS DISTINCT FROM 0)
+      THEN RAISE EXCEPTION 'Multi-process ledger, payments or stock did not reconcile'; END IF;
+  END $$;`);
+});
+
+test("opens a public receipt and customer display without a staff session", async ({ page, request }) => {
+  const owner = await seedBusiness(request);
+  const headers = authHeaders(owner);
+  const { variantId } = await seedProduct(request, owner, "Shared notebook");
+  const sale = await request.post(BACKEND + "/api/sales", { headers, data: {
+    saleDate: new Date().toISOString(), customerId: null, discount: null, vatPercent: null,
+    idempotencyKey: crypto.randomUUID(), reviewedTotal: 100,
+    payments: [{ method: "cash", amount: 100, tendered: 100 }],
+    items: [{ variantId, quantity: 1, unitPrice: 100, discount: null }],
+  } });
+  expect(sale.status()).toBe(201);
+  const path = BACKEND + "/api/sales/" + (await sale.json()).data.sale.id + "/receipt-link";
+  const link = await request.post(path, { headers, data: {} });
+  expect(link.status()).toBe(201);
+  const { url } = (await link.json()).data;
+  const staffCalls: string[] = [];
+  page.on("request", req => {
+    const target = new URL(req.url());
+    if (target.pathname.startsWith("/api/") && !target.pathname.startsWith("/api/public/")) staffCalls.push(target.pathname);
+  });
+  await page.goto(url);
+  await expect(page.getByRole("button", { name: "Print / Save PDF" })).toBeVisible();
+  await expect(page.frameLocator("iframe").getByText(/Shared notebook/).first()).toBeVisible();
+  await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+  expect((await request.post(path + "/revoke", { headers, data: {} })).ok()).toBe(true);
+  await page.reload();
+  await expect(page.getByText("Receipt link unavailable")).toBeVisible();
+  await page.goto("/cfd");
+  await expect(page.getByRole("button", { name: "Pair this screen" })).toBeVisible();
+  expect(staffCalls).toEqual([]);
+  expect(await page.evaluate(async () => {
+    for (const key of await caches.keys()) {
+      const cache = await caches.open(key);
+      if ((await cache.keys()).some(req => req.url.includes("/receipt/t/"))) return false;
+    }
+    return true;
+  })).toBe(true);
+});

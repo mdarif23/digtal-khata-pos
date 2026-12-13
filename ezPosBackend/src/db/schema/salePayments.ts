@@ -37,7 +37,7 @@ export const salePayments = pgTable(
     tendered: numeric("tendered", { precision: 10, scale: 2, mode: "number" }), // cash only
     /** Gateway/processor fee for this capture (online profitability input). */
     gatewayFee: numeric("gateway_fee", { precision: 12, scale: 2, mode: "number" }).default(0),
-    paymentDate: timestamp("payment_date", { mode: "string" }).defaultNow().notNull(),
+    paymentDate: timestamp("payment_date", { mode: "string" }).default(sql`(now() AT TIME ZONE 'UTC')`).notNull(),
     notes: text(),
     idempotencyKey: varchar("idempotency_key", { length: 120 }),
     requestHash: varchar("request_hash", { length: 64 }),

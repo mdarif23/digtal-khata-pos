@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Monitor, WifiOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { API_BASE_URL } from "@/api/axios";
 import { claimCfdApi } from "./cfd.api";
 
 interface CfdPayload {
@@ -51,7 +52,7 @@ export function CfdDisplayPage() {
 
   const connect = useCallback((displayToken: string) => {
     sourceRef.current?.close();
-    const source = new EventSource(`/api/cfd/stream?token=${displayToken}`);
+    const source = new EventSource(`${API_BASE_URL.replace(/\/$/, "")}/cfd/stream?token=${encodeURIComponent(displayToken)}`);
     sourceRef.current = source;
     source.onopen = () => setConnected(true);
     source.onerror = () => {
@@ -59,7 +60,9 @@ export function CfdDisplayPage() {
       // EventSource auto-reconnects; a revoked token keeps failing until
       // the display re-pairs (the error state shows the pairing form).
       setTimeout(() => {
-        if (source.readyState === EventSource.CLOSED) {
+        if (sourceRef.current === source && source.readyState === EventSource.CLOSED) {
+          if (localStorage.getItem(TOKEN_KEY) === displayToken) localStorage.removeItem(TOKEN_KEY);
+          setPayload(null);
           source.close();
           setToken((current) => (current === displayToken ? null : current));
         }

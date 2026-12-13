@@ -43,3 +43,19 @@ it("handles absent tracking, unavailable status and the courier's legacy return 
   assert.equal(event.updated_at.toISOString(), "2026-12-13T09:00:00.000Z");
   assert.equal(event.status, "partial_delivered");
 });
+
+it("never applies another parcel's delivery or return status", async t => {
+  const ref = { invoice: order.invoice, consignmentId: "106" };
+  let patch: object = {};
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    status: 200, delivery_status: "Partial Delivered", return_status: "Partial Delivered Return Received",
+    invoice: ref.invoice, consignment_id: 106, ...patch,
+  }));
+  assert.equal(await checkSteadfast(auth, ref), "partial_delivered");
+  assert.equal(await checkSteadfastReturn(auth, "106"), "partial_delivered_return_received");
+  patch = { invoice: "OTHER" };
+  await assert.rejects(checkSteadfast(auth, ref), /unavailable/);
+  patch = { consignment_id: 107 };
+  await assert.rejects(checkSteadfast(auth, ref), /unavailable/);
+  await assert.rejects(checkSteadfastReturn(auth, "106"), /unavailable/);
+});

@@ -92,39 +92,37 @@ export async function resolveWarrantyConfig(
   productId: number,
   variantId: number,
 ): Promise<ResolvedWarrantyConfig | null> {
-  const rows = await tx
-    .select({
-      variantId: productWarrantyConfigs.variantId,
-      enabled: productWarrantyConfigs.enabled,
-      provider: productWarrantyConfigs.provider,
-      warrantyType: productWarrantyConfigs.warrantyType,
-      duration: productWarrantyConfigs.duration,
-      durationUnit: productWarrantyConfigs.durationUnit,
-      terms: productWarrantyConfigs.terms,
-    })
-    .from(productWarrantyConfigs)
-    .where(
-      and(
-        eq(productWarrantyConfigs.businessId, businessId),
-        eq(productWarrantyConfigs.productId, productId),
-        eq(productWarrantyConfigs.status, "active"),
-        sql`(${productWarrantyConfigs.variantId} = ${variantId} OR ${productWarrantyConfigs.variantId} IS NULL)`,
-      ),
-    )
-    .orderBy(sql`${productWarrantyConfigs.variantId} NULLS LAST`)
-    .limit(2);
+  const configs = await loadWarrantyConfigs(tx, businessId, [{ productId, variantId }]);
+  return configs(productId, variantId);
+}
 
-  const variantRow = rows.find((r) => r.variantId === variantId);
-  const productRow = rows.find((r) => r.variantId === null);
-  const resolved = variantRow ?? productRow;
-  if (!resolved || !resolved.enabled) return null;
-  return {
-    enabled: true,
-    provider: resolved.provider,
-    warrantyType: resolved.warrantyType,
-    duration: resolved.duration,
-    durationUnit: resolved.durationUnit as DurationUnit,
-    terms: resolved.terms ?? null,
+async function loadWarrantyConfigs(
+  tx: Executor,
+  businessId: number,
+  items: { productId: number; variantId: number }[],
+) {
+  // Load defaults and overrides for the cart in one query. An explicit
+  // disabled override must still take precedence over an enabled default.
+  const products = [...new Set(items.map(item => item.productId))];
+  const variants = [...new Set(items.map(item => item.variantId))];
+  const rows = await tx.select().from(productWarrantyConfigs).where(and(
+    eq(productWarrantyConfigs.businessId, businessId),
+    eq(productWarrantyConfigs.status, "active"),
+    inArray(productWarrantyConfigs.productId, products),
+    sql`(${productWarrantyConfigs.variantId} IS NULL OR ${inArray(productWarrantyConfigs.variantId, variants)})`,
+  ));
+  const byKey = new Map(rows.map(row => [row.productId + ":" + row.variantId, row]));
+  return (productId: number, variantId: number): ResolvedWarrantyConfig | null => {
+    const resolved = byKey.get(productId + ":" + variantId) ?? byKey.get(productId + ":null");
+    if (!resolved || !resolved.enabled) return null;
+    return {
+      enabled: true,
+      provider: resolved.provider,
+      warrantyType: resolved.warrantyType,
+      duration: resolved.duration,
+      durationUnit: resolved.durationUnit as DurationUnit,
+      terms: resolved.terms ?? null,
+    };
   };
 }
 
@@ -158,26 +156,12 @@ export async function createWarrantiesForSaleItems(
 ): Promise<number> {
   if (params.items.length === 0) return 0;
 
-  // Memoize config resolution per (productId, variantId) — a sale rarely
-  // repeats variants, but multi-line UOM carts can.
-  const configCache = new Map<string, ResolvedWarrantyConfig | null>();
+  const configFor = await loadWarrantyConfigs(tx, params.businessId, params.items);
   const serialTextCache = new Map<number, string>();
   let created = 0;
 
   for (const item of params.items) {
-    const cacheKey = `${item.productId}:${item.variantId}`;
-    if (!configCache.has(cacheKey)) {
-      configCache.set(
-        cacheKey,
-        await resolveWarrantyConfig(
-          tx,
-          params.businessId,
-          item.productId,
-          item.variantId,
-        ),
-      );
-    }
-    const config = configCache.get(cacheKey);
+    const config = configFor(item.productId, item.variantId);
     if (!config) continue;
 
     const expiryDate = addWarrantyDuration(

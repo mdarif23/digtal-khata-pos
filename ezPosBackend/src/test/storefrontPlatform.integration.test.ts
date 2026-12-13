@@ -2714,11 +2714,21 @@ describe("storefront platform integration", { skip: !runIntegration }, () => {
     // Simulate separate collection rows on an already-confirmed COD order.
     await pg!.query("insert into sale_payments(business_id,sale_id,amount,payment_method) values ($1,$2,60,'cash'),($1,$2,100,'cash')",[b,orderId]);
     await pg!.query("update sales set payment_status='paid',due_amount=0 where id=$1",[orderId]);
-    assert.equal((await analytics(a.base)).collected,160);
+    const collected = await analytics(a.base);
+    assert.equal(collected.collected,160);
+    assert.equal(collected.campaigns[0].collected,160);
     await pg!.query("insert into sale_refunds(business_id,sale_id,refund_total) values ($1,$2,25),($1,$2,15)",[b,orderId]);
     const net = await analytics(a.base);
     assert.equal(net.netSalesIncludingShipping, net.revenue + net.shipping);
     assert.deepEqual([net.refunds,net.revenue,net.collected,net.paidConversionRate],[40,160,160,100]);
+    // One microsecond before midnight belongs to today. An exact midnight
+    // collection is part of tomorrow in both the cash and campaign totals.
+    await pg!.query(`insert into sale_payments(business_id,sale_id,amount,payment_method,payment_date)
+      select $1,$2,amount,'cash',((($3::date+1)::timestamp at time zone b.timezone) at time zone 'UTC') - lag_by
+      from businesses b cross join (values (11,interval '1 microsecond'),(19,interval '0')) x(amount,lag_by)
+      where b.id=$1`,[b,orderId,total.to]);
+    const boundary = await analytics(a.base);
+    assert.deepEqual([boundary.collected,boundary.campaigns[0].collected],[171,171]);
     await api(owner,"PATCH",other.base,{analyticsEnabled:false});
     const untracked = await checkout(other,"phase-one-order-3");
     assert.equal(untracked.status,201);

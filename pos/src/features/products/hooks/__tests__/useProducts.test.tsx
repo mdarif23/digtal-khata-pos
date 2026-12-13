@@ -96,10 +96,24 @@ describe("useProductsQuery (Phase 6 Feature 1 — products catalog domain)", () 
   });
 
   it("rejects an in-flight catalog after a register change without overwriting the cache", async () => {
-    vi.mocked(registerScope).mockReturnValueOnce("products:l1:t2").mockReturnValueOnce("products:l1:t3");
+    vi.mocked(registerScope).mockReturnValueOnce("products:l1:t2").mockReturnValueOnce("products:l1:t2").mockReturnValueOnce("products:l1:t3");
     mockedGet.mockResolvedValueOnce({ data: [product(1, 11, 1)] } as never);
     await expect(fetchProductsWithOfflineCache()).rejects.toThrow("Register changed");
     expect(cacheCatalog).not.toHaveBeenCalled();
+  });
+
+  it("keeps online products usable without advertising a failed disk write", async () => {
+    vi.mocked(cacheCatalog).mockRejectedValueOnce(new Error("quota exceeded"));
+    mockedGet.mockResolvedValueOnce({ data: [product(1, 11, 1)] } as never);
+    const result = await fetchProductsWithOfflineCache();
+    expect(result.data).toHaveLength(1);
+    expect(result.persisted).toBe(false);
+  });
+
+  it("keeps a second register out of the first register's full query cache", () => {
+    queryClient.setQueryData(productKeys.catalog(), { data: [product(1, 11, 1)], persisted: true });
+    vi.mocked(registerScope).mockReturnValueOnce("products:l1:t3");
+    expect(queryClient.getQueryData(productKeys.catalog())).toBeUndefined();
   });
 
   it("keeps the prior full cache when a later page loses its connection", async () => {
@@ -158,7 +172,7 @@ describe("useProductsQuery (Phase 6 Feature 1 — products catalog domain)", () 
 
   it("keys the catalog by business + location scope", () => {
     expect(productKeys.all).toEqual(["products"]);
-    expect(productKeys.catalog()).toEqual(["products", 1, 2, "catalog"]);
+    expect(productKeys.catalog()).toEqual(["products", 1, 2, "catalog", "products"]);
   });
 
   it("optimistic stock actions patch the catalog cache with the same math", async () => {

@@ -150,7 +150,7 @@ export async function createCommand(
 
 /**
  * Server-side sweep: unclaimed commands past their expiry die. Claimed
- * commands (received/validated) that were never settled fall to
+ * commands (received/validated/executing) that were never settled fall to
  * unknown_outcome — we cannot know whether the drawer physically opened.
  */
 export async function expireStaleCommands(terminalId: number): Promise<void> {
@@ -171,7 +171,7 @@ export async function expireStaleCommands(terminalId: number): Promise<void> {
     .where(
       and(
         eq(hardwareCommands.terminalId, terminalId),
-        inArray(hardwareCommands.status, ["received", "validated"]),
+        inArray(hardwareCommands.status, ["received", "validated", "executing"]),
         lt(hardwareCommands.expiresAt, now),
       ),
     );
@@ -236,6 +236,11 @@ export async function ackCommand(input: AckInput): Promise<HardwareCommandView> 
     if (!command || command.terminalId !== input.terminalId) {
       // Foreign command vs missing one are indistinguishable on purpose.
       throw new NotFoundError("Command not found.");
+    }
+    // Do not start a stale physical action even if the periodic sweep has
+    // not run yet. A late report of an actual outcome remains admissible.
+    if ((input.status === "validated" || input.status === "executing") && command.expiresAt.getTime() <= Date.now()) {
+      throw new ConflictError("The drawer command has expired.");
     }
     if (!canAck(command.status, input.status)) {
       throw new ConflictError(

@@ -63,27 +63,37 @@ export async function executeCommand(
   const onError = hooks.onError ?? log;
   const ack = async (status: AckStatus, detail?: Record<string, unknown>) => {
     try {
-      await ackCommand(
+      const confirmed = await ackCommand(
         config.backendUrl,
         credentials,
         command.id,
         status,
         detail,
       );
+      if (confirmed?.id !== command.id || confirmed.status !== status || confirmed.terminalId !== credentials.terminalId) {
+        throw new Error("Unexpected command acknowledgement.");
+      }
+      return true;
     } catch (error) {
+      if (error instanceof AuthError) throw error;
       // A failed ack leaves the backend to sweep the command to
       // unknown_outcome — the safe default. Log and continue.
       onError(
         `Command #${command.id}: ack ${status} failed — ${error instanceof Error ? error.message : String(error)}`,
       );
+      return false;
     }
   };
 
+  if (command.terminalId !== credentials.terminalId || command.status !== "received") {
+    onError("Ignoring an unclaimed command or a command for another terminal.");
+    return;
+  }
   if (command.type !== "drawer_open") {
     await ack("failed", { reason: `unsupported command type ${command.type}` });
     return;
   }
-  await ack("validated");
+  if (!await ack("validated")) return;
 
   const adapter: DrawerAdapter | null = pickAdapter(config, adapterFactory);
   if (adapter === null) {
@@ -91,14 +101,19 @@ export async function executeCommand(
     return;
   }
 
-  await ack("executing");
   try {
+    if (!await ack("executing")) return;
     const result = await adapter.kick();
+    if (!result.sent) {
+      await ack("unknown_outcome", result.detail);
+      return;
+    }
     // Bytes were handed to the printer/spooler — report completed with the
     // honest caveat that no drawer-open sensor confirms the physics.
-    await ack("completed", result.detail);
+    if (!await ack("completed", result.detail)) return;
     log(`Command #${command.id}: drawer kick delivered via ${String(result.detail.adapter)}.`);
   } catch (error) {
+    if (error instanceof AuthError) throw error;
     if (error instanceof DrawerKickError && !error.bytesSent) {
       // Nothing left this machine — a plain, retryable failure.
       await ack("failed", { adapter: adapter.printer.kind, error: error.message });

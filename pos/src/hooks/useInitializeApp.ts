@@ -2,7 +2,6 @@ import { useEffect } from "react";
 import { usePermissions } from "./usePermissions";
 import {
   fetchProductSelectOptions,
-  fetchProductVariantOptions,
 } from "@/features/products/hooks/useProductOptions.js";
 import { getActiveBusinessId, getActiveLocationId, getSessionUser } from "@/api/axios";
 import { useHoldCartStore } from "@/features/pos/stores/useCartStore";
@@ -68,10 +67,6 @@ export function useInitializeApp(enabled: boolean) {
       void queryClient.prefetchQuery({
         queryKey: productKeys.selectOptions(),
         queryFn: fetchProductSelectOptions,
-      });
-      void queryClient.prefetchQuery({
-        queryKey: productKeys.variantOptions(),
-        queryFn: fetchProductVariantOptions,
       });
     }
     if (customers) {

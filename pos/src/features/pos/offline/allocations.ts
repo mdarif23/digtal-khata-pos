@@ -1,7 +1,6 @@
 import axios, { getBoundTerminalId, getActiveLocationId } from "../../../api/axios.js";
 import {
   idbGet,
-  idbPut,
   registerScope,
   STORE_GRANTS,
   STORE_OUTBOX,
@@ -33,6 +32,32 @@ interface GrantsBlob {
   allocations: GrantAllocation[];
   savedAt: string;
   revision?: string;
+  sharded?: boolean;
+}
+
+// Preserve the existing store and its legacy single-record format on read.
+// Only rewrite the buckets touched by a cart. The header and outbox still
+// participate in the same IndexedDB transaction as every changed bucket.
+const bucket = (scope: string, id: number) => scope + "/v/" + (id % 256);
+const bucketRange = (scope: string) => IDBKeyRange.bound(scope + "/v/", scope + "/v/\uffff");
+type Bucket = Pick<GrantsBlob, "scope" | "allocations">;
+
+function writeBuckets(store: IDBObjectStore, scope: string, rows: GrantAllocation[]) {
+  const groups = new Map<string, GrantAllocation[]>();
+  for (const grant of rows) {
+    const key = bucket(scope, grant.variantId);
+    const group = groups.get(key) ?? [];
+    group.push(grant);
+    groups.set(key, group);
+  }
+  for (const [key, allocations] of groups) store.put({ scope: key, allocations } satisfies Bucket);
+}
+
+function validGrant(g: GrantAllocation) {
+  return ["open", "allocated", "blocked"].includes(g.policy) &&
+    [g.allocatedQty, g.consumedQty, g.remainingQty].every(n => Number.isFinite(n) && n >= 0) &&
+    Math.abs(g.remainingQty - Math.max(0, Math.round((g.allocatedQty - g.consumedQty) * 1000) / 1000)) < 1e-8 &&
+    Number.isFinite(Date.parse(g.expiresAt));
 }
 
 export async function prepareOffline(variantIds: number[]): Promise<GrantAllocation[]> {
@@ -51,7 +76,12 @@ export async function prepareOffline(variantIds: number[]): Promise<GrantAllocat
     });
     const requested = new Set(variantIds);
     for (const grant of res.data.data) {
-      if (requested.has(grant.variantId)) byVariant.set(grant.variantId, grant);
+      // Blocked and serial variants may be absent. Unexpected rows or
+      // contradictory quantities invalidate the entire refresh.
+      if (!requested.has(grant.variantId) || byVariant.has(grant.variantId) || !validGrant(grant)) {
+        throw new Error("Invalid offline allowance response.");
+      }
+      byVariant.set(grant.variantId, grant);
     }
   }
   const allocations = [...byVariant.values()];
@@ -63,22 +93,37 @@ export async function prepareOffline(variantIds: number[]): Promise<GrantAllocat
     tx.onabort = () => reject(tx.error ?? new Error("Could not refresh offline allowances."));
     const grants = tx.objectStore(STORE_GRANTS);
     const current = grants.get(scope);
-    const pending = tx.objectStore(STORE_OUTBOX).index("status").getAll("pending");
+    const status = tx.objectStore(STORE_OUTBOX).index("status");
+    const failed = status.getAll("failed");
+    const pending = status.getAll("pending");
     pending.onsuccess = () => {
       // A late response must never replenish units spent since the request.
       if (scope !== registerScope("grants") || current.result?.revision !== before?.revision ||
-          pending.result.some((e: OutboxEntry) => e.kind === "sale" && (!e.scope || e.scope === registerScope("outbox")))) return;
-      grants.put({ scope, allocations, savedAt: new Date().toISOString(), revision: crypto.randomUUID() } satisfies GrantsBlob);
+          [...failed.result, ...pending.result].some((e: OutboxEntry) => (!e.kind || e.kind === "sale") && (!e.scope || e.scope === registerScope("outbox")))) return;
+      grants.delete(bucketRange(scope));
+      writeBuckets(grants, scope, allocations);
+      grants.put({ scope, sharded: true, allocations: [], savedAt: new Date().toISOString(), revision: crypto.randomUUID() } satisfies GrantsBlob);
     };
   });
-  return getGrants();
+  return scope === registerScope("grants") ? getGrants() : [];
 }
 
-export async function getGrants(): Promise<GrantAllocation[]> {
-  const blob = await idbGet<GrantsBlob>(STORE_GRANTS, registerScope("grants"));
-  if (!blob) return [];
+export async function getGrants(variantId?: number): Promise<GrantAllocation[]> {
+  const scope = registerScope("grants");
+  const db = await openDb();
+  const rows = await new Promise<GrantAllocation[]>((resolve, reject) => {
+    const tx = db.transaction(STORE_GRANTS);
+    const store = tx.objectStore(STORE_GRANTS);
+    const header = store.get(scope);
+    const groups = store.getAll(variantId === undefined ? bucketRange(scope) : bucket(scope, variantId));
+    tx.onabort = () => reject(tx.error ?? new Error("Could not read offline allowances."));
+    tx.oncomplete = () => resolve(header.result?.sharded
+      ? (groups.result as Bucket[]).flatMap(g => g.allocations)
+      : header.result?.allocations ?? []);
+  });
+  if (scope !== registerScope("grants")) return [];
   const now = Date.now();
-  return blob.allocations.filter((a) => new Date(a.expiresAt).getTime() > now);
+  return rows.filter(a => (variantId === undefined || a.variantId === variantId) && Date.parse(a.expiresAt) > now);
 }
 
 export type AllowanceCheck =
@@ -90,7 +135,7 @@ export async function checkAllowance(
   variantId: number,
   quantity: number,
 ): Promise<AllowanceCheck> {
-  const grants = await getGrants();
+  const grants = await getGrants(variantId);
   const grant = grants.find((g) => g.variantId === variantId);
   if (!grant) return { allowed: false, reason: "Reconnect to refresh the offline allowance for this product." };
   if (grant.policy === "blocked") {
@@ -106,12 +151,16 @@ export async function checkAllowance(
 }
 
 export async function clearGrants(): Promise<void> {
-  await idbPut(STORE_GRANTS, {
-    scope: registerScope("grants"),
-    allocations: [],
-    revision: crypto.randomUUID(),
-    savedAt: new Date().toISOString(),
-  } satisfies GrantsBlob);
+  const scope = registerScope("grants");
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_GRANTS, "readwrite");
+    tx.onabort = () => reject(tx.error ?? new Error("Could not clear allowances."));
+    tx.oncomplete = () => resolve();
+    const store = tx.objectStore(STORE_GRANTS);
+    store.delete(bucketRange(scope));
+    store.put({ scope, allocations: [], revision: crypto.randomUUID(), savedAt: new Date().toISOString() } satisfies GrantsBlob);
+  });
 }
 
 export type OfflineDemand = { variantId: number; baseQty: number };
@@ -153,17 +202,23 @@ export async function reserveOfflineSale(entry: OutboxEntry, demand: OfflineDema
     const grants = tx.objectStore(STORE_GRANTS);
     const outbox = tx.objectStore(STORE_OUTBOX);
     const existing = outbox.get(entry.clientSaleId);
+    const keys = new Set(demand.map(item => bucket(scope, item.variantId)));
+    const groups = [...keys].map(key => grants.get(key));
     const request = grants.get(scope);
     let reason: unknown;
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(reason ?? tx.error ?? new Error("Could not save offline sale."));
     request.onsuccess = () => {
       try {
-        if (entry.scope !== registerScope("outbox")) throw new Error("Register changed. Reopen checkout.");
+        if (scope !== registerScope("grants") || entry.scope !== registerScope("outbox")) throw new Error("Register changed. Reopen checkout.");
         if (existing.result) throw new Error("This sale is already recorded. Check sync history.");
         const blob: GrantsBlob | undefined = request.result;
-        const allocations = debitGrants(blob?.allocations ?? [], demand);
-        grants.put({ ...blob, scope, allocations, revision: crypto.randomUUID() });
+        const rows = blob?.sharded
+          ? groups.flatMap(group => (group.result as Bucket | undefined)?.allocations ?? [])
+          : blob?.allocations ?? [];
+        const allocations = debitGrants(rows, demand);
+        if (blob?.sharded) writeBuckets(grants, scope, allocations);
+        grants.put({ ...blob, scope, allocations: blob?.sharded ? [] : allocations, revision: crypto.randomUUID() });
         outbox.add(entry);
       } catch (err) {
         reason = err;

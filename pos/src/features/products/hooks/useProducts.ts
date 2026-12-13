@@ -31,6 +31,7 @@ import type { ProductTypeOutput } from "@/features/products/product.schema.js";
 export interface ProductsCache {
   data: ProductType[];
   fromCache: boolean;
+  persisted?: boolean;
 }
 
 export const productKeys = {
@@ -41,6 +42,7 @@ export const productKeys = {
       getActiveBusinessId(),
       getActiveLocationId(),
       "catalog",
+      registerScope("products"),
     ] as const,
   // Aligned with the pre-existing ["product","select-options"] TanStack key
   // (useProductUom / BarcodeGeneratorPage) — one cache for the same payload
@@ -51,9 +53,12 @@ export const productKeys = {
 
 /** Shared queryFn — also used by useInitializeApp's warm-start prefetch. */
 export function fetchProductsWithOfflineCache(): Promise<ProductsCache> {
+  const scope = registerScope("products");
   return loadProductsWithCache<ProductType>(getProductsApi).then(result => {
     // The bootstrap may have run before the first catalog was available.
-    if (!result.fromCache) setTimeout(() => window.dispatchEvent(new Event("ezpos:catalog-ready")), 0);
+    if (result.persisted) setTimeout(() => {
+      if (scope === registerScope("products")) window.dispatchEvent(new Event("ezpos:catalog-ready"));
+    }, 0);
     return result;
   });
 }
@@ -72,7 +77,7 @@ export function useProductsQuery(enabled = true) {
  * useProductStore.getState().products reads in non-reactive contexts
  * (barcode scan chains, cart restore, offline allowance prep).
  */
-export const registerKey = () => [...productKeys.catalog(), "register", registerScope("products")] as const;
+export const registerKey = () => [...productKeys.catalog(), "register"] as const;
 
 export function useRegisterProducts() {
   return useQuery<ProductsCache>({
@@ -83,6 +88,11 @@ export function useRegisterProducts() {
 
 export function readProductsCache(): ProductType[] {
   return queryClient.getQueryData<ProductsCache>(registerKey())?.data ?? readCompleteProductsCache();
+}
+
+export function readPreparedProducts() {
+  const cached = queryClient.getQueryData<ProductsCache>(productKeys.catalog());
+  return cached?.persisted ? cached.data : [];
 }
 
 export function readCompleteProductsCache(): ProductType[] {
@@ -108,7 +118,7 @@ function withStock(rows: ProductType[], variantId: number, update: (quantity: nu
 
 function patchCatalogCache(map: (rows: ProductType[]) => ProductType[]): void {
   queryClient.setQueriesData<ProductsCache>({ queryKey: productKeys.catalog(),
-    predicate: query => query.queryKey[4] !== "overview",
+    predicate: query => query.queryKey[5] !== "overview",
   }, (current) => {
     if (!current || !Array.isArray(current.data)) return current;
     const data = map(current.data);

@@ -6,12 +6,13 @@ import { expect, test, type APIRequestContext } from "@playwright/test";
 import { authHeaders, BACKEND, createStaffUser, injectSession, seedBusiness, seedProduct } from "./helpers";
 import { runE2ESql } from "./global-setup";
 
-const extended = process.env.E2E_PHASE14 === "1";
+const phase15 = process.env.E2E_PHASE15 === "1";
+const extended = phase15 || process.env.E2E_PHASE14 === "1";
 const scale = process.env.E2E_COMMERCIAL_SCALE === "1";
-const productCount = extended ? 100_000 : scale ? 50_000 : 10_000;
-const saleCount = extended ? 100_000 : scale ? 50_000 : 6_000;
+const productCount = phase15 ? 150_000 : extended ? 100_000 : scale ? 50_000 : 10_000;
+const saleCount = phase15 ? 250_000 : extended ? 100_000 : scale ? 50_000 : 6_000;
 const purchaseCount = 2_000;
-const cashierCount = extended ? 30 : scale ? 20 : 8;
+const cashierCount = phase15 ? 50 : extended ? 30 : scale ? 20 : 8;
 const salesPerCashier = 10;
 const largeOrderLines = 80;
 
@@ -46,11 +47,11 @@ function responseTimer(request: APIRequestContext) {
   };
 }
 
-function seedHistory(business: number, location: number, variant: number) {
+function seedHistory(business: number, location: number, variant: number, catalogOnly = false) {
   if (![business, location, variant].every((id) => Number.isSafeInteger(id) && id > 0)) {
     throw new Error("Expected IDs from the new load-test business");
   }
-  runE2ESql(`BEGIN;
+  const catalogSql = `BEGIN;
     DO $$ BEGIN
       IF current_database() <> 'ezpos_test' OR NOT EXISTS (
         SELECT 1 FROM locations WHERE id = ${location} AND business_id = ${business}
@@ -67,8 +68,9 @@ function seedHistory(business: number, location: number, variant: number) {
       RETURNING id
     )
     INSERT INTO inventory_stock (business_id, variant_id, location_id, quantity, reserved_quantity)
-    SELECT ${business}, id, ${location}, 10, 0 FROM variants;
-
+    SELECT ${business}, id, ${location}, 10, 0 FROM variants;`;
+  if (catalogOnly) return runE2ESql(catalogSql + ' ANALYZE products, product_variants, inventory_stock; COMMIT;');
+  runE2ESql(catalogSql + `
     WITH invoices AS (
       INSERT INTO sales (business_id, location_id, invoice_number, created_at, purchase_date, subtotal, final_total)
       SELECT ${business}, ${location}, 'LOAD-SALE-' || n, now() - n * interval '1 minute', now() - n * interval '1 minute', 300, 300
@@ -94,11 +96,11 @@ function seedHistory(business: number, location: number, variant: number) {
 test("sustains mixed core POS traffic", async ({ request }, testInfo) => {
   test.skip(process.env.E2E_CORE_POS_SUSTAINED !== "1", "Opt in to sustained writes on the local test database");
   const minutes = Number(process.env.E2E_CORE_POS_LOAD_MINUTES ?? 5);
-  if (!Number.isInteger(minutes) || minutes < 5 || minutes > 15) {
-    throw new Error("Set E2E_CORE_POS_LOAD_MINUTES to an integer from 5 to 15");
+  if (!Number.isInteger(minutes) || minutes < 5 || minutes > 30) {
+    throw new Error("Set E2E_CORE_POS_LOAD_MINUTES to an integer from 5 to 30");
   }
   const durationMs = minutes * 60_000;
-  test.setTimeout(durationMs + 180_000);
+  test.setTimeout(durationMs + (phase15 ? 600_000 : 180_000));
   const dbUrl = process.env.E2E_DATABASE_URL;
   const url = dbUrl && new URL(dbUrl);
   if (!url || url.pathname !== "/ezpos_test" || !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
@@ -106,7 +108,7 @@ test("sustains mixed core POS traffic", async ({ request }, testInfo) => {
   }
   const backendRequire = createRequire(new URL("../../ezPosBackend/package.json", import.meta.url));
   const { Client } = backendRequire("pg");
-  const db = new Client({ connectionString: dbUrl, statement_timeout: 4_000, application_name: "ezpos_sustained_sampler" });
+  const db = new Client({ connectionString: dbUrl, statement_timeout: 15_000, application_name: "ezpos_sustained_sampler" });
   await db.connect();
   try {
     expect((await db.query("SELECT current_database() AS name")).rows[0].name).toBe("ezpos_test");
@@ -263,7 +265,8 @@ test("measures large catalogs, histories and orders alongside concurrent cashier
   test.setTimeout(extended ? 900_000 : 360_000);
   page.setDefaultTimeout(20_000);
   const business = await seedBusiness(request);
-  const sellingProduct = await seedProduct(request, business, "Cashier load item", 500);
+  const initialStock = 200 + cashierCount * salesPerCashier;
+  const sellingProduct = await seedProduct(request, business, "Cashier load item", initialStock);
   const location = business.locationId;
   expect(location).toBeTruthy();
   seedHistory(business.businessId, location!, sellingProduct.variantId);
@@ -351,6 +354,11 @@ test("measures large catalogs, histories and orders alongside concurrent cashier
   const paths = {
     catalog: "/products?pageSize=500",
     salesHistory: "/sold_products?pageSize=25",
+    ...(phase15 ? {
+      invoiceSearch: "/sold_products?pageSize=25&search=LOAD-SALE-" + saleCount,
+      purchaseSearch: "/purchases/list?search=LOAD-PO-2000",
+      productSearch: "/products?pageSize=48&search=Load%20catalog%20item%20" + productCount,
+    } : {}),
     purchaseList: "/purchases/list?page=1&pageSize=50",
     receivingItems: "/purchases/items?purchaseId=" + receivingId,
   };
@@ -429,7 +437,7 @@ test("measures large catalogs, histories and orders alongside concurrent cashier
     IF current_database() <> 'ezpos_test' THEN RAISE EXCEPTION 'Expected ezpos_test'; END IF;
     IF (SELECT count(*) FROM sales WHERE business_id = ${business.businessId}) <> ${saleCount + cashierCount * salesPerCashier}
       OR (SELECT sum(quantity) FROM inventory_stock WHERE business_id = ${business.businessId} AND variant_id = ${sellingProduct.variantId})
-        IS DISTINCT FROM ${500 - cashierCount * salesPerCashier}
+        IS DISTINCT FROM ${initialStock - cashierCount * salesPerCashier}
       THEN RAISE EXCEPTION 'Cashier writes did not reconcile to the expected sales and stock'; END IF;
     IF (SELECT count(*) FROM sale_payments WHERE business_id = ${business.businessId} AND sale_id IN (${checkoutIds.join(",")})) <> ${checkoutIds.length}
       OR (SELECT sum(amount) FROM sale_payments WHERE business_id = ${business.businessId} AND sale_id IN (${checkoutIds.join(",")}))
@@ -491,7 +499,7 @@ test("measures large catalogs, histories and orders alongside concurrent cashier
     await expect(checkout.getByRole("heading", {name: "Load catalog item 48", exact: true})).toBeVisible();
     await pages.getByText("Previous", {exact: true}).click();
     await expect(result).toBeVisible();
-    const remaining = 500 - cashierCount * salesPerCashier - 1;
+    const remaining = initialStock - cashierCount * salesPerCashier - 1;
     await expect(checkout.getByRole("button", { name: new RegExp("Cashier load item.*" + remaining + " in stock") })).toBeVisible();
     await expect(checkout.getByRole("button", {name: /charge customer/i})).toBeEnabled();
   } finally {
@@ -553,4 +561,81 @@ test("measures large catalogs, histories and orders alongside concurrent cashier
   console.log("PASS grants for " + requested.length + " variants in " + allocations.length + " requests");
   await writeFile(filename, JSON.stringify(metrics, null, 2));
   await testInfo.attach("Core POS load results", { path: filename, contentType: "application/json" });
+});
+
+test("a bound register records cash offline and replays once after a tab closes", async ({ browser, request }) => {
+  test.skip(process.env.E2E_BOUND_REGISTER !== "1", "Opt in to a complete browser download");
+  test.setTimeout(600_000);
+  const owner = await seedBusiness(request);
+  const label = "Register notebook";
+  const { variantId } = await seedProduct(request, owner, label, 10);
+  const b = owner.businessId;
+  const l = owner.locationId!;
+  if (phase15) seedHistory(b, l, variantId, true);
+  const { Client } = createRequire(new URL("../../ezPosBackend/package.json", import.meta.url))("pg");
+  const db = new Client({ connectionString: process.env.E2E_DATABASE_URL });
+  await db.connect();
+  const context = await browser.newContext();
+  try {
+    expect((await db.query("select current_database() as name")).rows[0].name).toBe("ezpos_test");
+    const user = (await db.query("select id from users where email=$1", [owner.email])).rows[0].id;
+    const terminal = (await db.query("insert into pos_terminals(business_id,location_id,name,status) values($1,$2,'Offline test','active') returning id",
+      [b, l])).rows[0].id;
+    await injectSession(context, owner);
+    await context.addInitScript(value => localStorage.setItem("ezpos-terminal", value), "u" + user + "b" + b + "t" + terminal);
+    const page = await context.newPage();
+    const started = performance.now();
+    let pages = 0;
+    let grants = 0;
+    page.on("response", res => {
+      const target = new URL(res.url());
+      if (target.pathname === "/api/products" && target.searchParams.get("pageSize") === "500" && res.ok()) pages++;
+      if (target.pathname === "/api/offline/allocations" && res.ok()) grants++;
+    });
+    await page.goto("/");
+    const item = page.getByRole("heading", { name: label, exact: true }).first();
+    await expect(item).toBeVisible({ timeout: 30000 });
+    const firstMs = Math.round(performance.now() - started);
+    const scope = "grants:" + user + ":" + b + ":l" + l + ":t" + terminal;
+    await expect.poll(async () => page.evaluate(key => new Promise<boolean>((resolve, reject) => {
+      const open = indexedDB.open("ezpos-offline");
+      open.onsuccess = () => {
+        const db = open.result;
+        const read = db.transaction("offline_grants").objectStore("offline_grants").get(key);
+        read.onsuccess = () => resolve(!!read.result?.sharded);
+        read.onerror = () => reject(read.error);
+        db.close();
+      };
+    }), scope), { timeout: 300000, intervals: [500, 1000, 2000] }).toBe(true);
+    const readyMs = Math.round(performance.now() - started);
+    const expected = phase15 ? 187501 : 1;
+    expect(grants).toBe(Math.ceil(expected / 2000));
+    const allocated = await db.query("select count(*)::int as n from offline_allocations where business_id=$1 and terminal_id=$2 and status='active'", [b, terminal]);
+    expect(allocated.rows[0].n).toBe(expected);
+    console.log("Bound register download", JSON.stringify({ firstMs, readyMs, pages, grants, expected }));
+    await context.setOffline(true);
+    await item.click();
+    await page.getByRole("button", { name: /charge customer/i }).click();
+    await page.getByRole("spinbutton", { name: "Cash Receive" }).fill("100");
+    await page.getByRole("button", { name: "Confirm Payment" }).click();
+    await expect(page.getByText(/Sale Recorded Offline/i).first()).toBeVisible();
+    await page.close();
+    const reopened = await context.newPage();
+    const synced = reopened.waitForResponse(r => r.url().endsWith("/api/offline/sync") && r.request().method() === "POST", { timeout: 45000 });
+    await context.setOffline(false);
+    await reopened.goto("/");
+    const result = await synced;
+    expect(result.ok()).toBeTruthy();
+    expect((await result.json()).data.results[0].saleId).toBeGreaterThan(0);
+    await reopened.reload();
+    await expect(reopened.getByRole("heading", { name: label, exact: true }).first()).toBeVisible();
+    const totals = await db.query(`select
+      (select count(*)::int from sales where business_id=$1 and terminal_id=$2) sales,
+      (select sum(amount)::int from sale_payments where business_id=$1) cash,
+      (select sum(quantity)::int from inventory_stock where business_id=$1 and variant_id=$3) stock`, [b, terminal, variantId]);
+    expect(totals.rows[0]).toEqual({ sales: 1, cash: 100, stock: 9 });
+  } finally {
+    await context.close();
+    await db.end();
+  }
 });

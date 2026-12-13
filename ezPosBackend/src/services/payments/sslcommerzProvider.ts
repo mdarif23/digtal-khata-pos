@@ -121,13 +121,15 @@ export function sslcommerzProviderFor(
       const body = (await response
         .json()
         .catch(() => null)) as InitResponse | null;
-      if (!body || body.status !== "SUCCESS" || !body.GatewayPageURL) {
+      const page = typeof body?.GatewayPageURL === "string" ? URL.parse(body.GatewayPageURL) : null;
+      if (!response.ok || body?.status !== "SUCCESS" || !page ||
+          page.origin !== baseUrl(creds.sandbox) || page.username || page.password) {
         throw new Error(
           `SSLCommerz session init failed: ${body?.failedreason ?? `HTTP ${response.status}`}`,
         );
       }
       return {
-        gatewayUrl: body.GatewayPageURL,
+        gatewayUrl: page.href,
         sessionId: body.sessionkey ?? "",
       };
     },
@@ -191,6 +193,7 @@ export function sslcommerzProviderFor(
       const result = await response.json().catch(() => null) as { APIConnect?: string; element?: ValidationResponse[] };
       if (!result || result.APIConnect !== "DONE" || !Array.isArray(result.element)) return {};
       const transactions = result.element.filter((entry) => entry?.tran_id === tranId);
+      if (transactions.length !== 1) return {};
       const valid = transactions.filter((entry) => entry.status === "VALID" || entry.status === "VALIDATED");
       if (valid.length === 1 && typeof valid[0]?.val_id === "string" && valid[0].val_id.trim()) return { validationId: valid[0].val_id };
       if (transactions.length === 1) {
@@ -228,17 +231,21 @@ export function sslcommerzProviderFor(
         },
       );
       const body = (await response.json().catch(() => null)) as
-        | { status?: string; refund_ref?: string; errorReason?: string }
+        | { status?: string; refund_ref?: string; bank_tran_id?: unknown; refund_amount?: unknown }
         | null;
       const status = response.ok && typeof body?.status === "string" ? body.status : "UNREACHABLE";
-      const accepted =
-        status === "success" ||
-        status === "refunded" ||
-        status === "processing" ||
-        status === "Validation-Created";
+      // An ambiguous provider result must remain reviewable. Never complete
+      // a different bank transaction or a partial amount under this request.
+      const amount = body?.refund_amount;
+      const reference = body?.refund_ref;
+      const accepted = ["success", "refunded", "processing", "Validation-Created"].includes(status) &&
+        typeof reference === "string" && /^[!-~]{1,120}$/.test(reference) &&
+        (body?.bank_tran_id === undefined || body.bank_tran_id === input.transactionId) &&
+        (amount === undefined || ((typeof amount === "number" ||
+          (typeof amount === "string" && /^\d+(?:\.\d{1,2})?$/.test(amount))) && Number(amount) === input.amount));
       return {
         accepted,
-        refundId: accepted && typeof body?.refund_ref === "string" ? body.refund_ref : null,
+        refundId: accepted ? reference : null,
         status,
         raw: (body ?? {}) as Record<string, unknown>,
       };

@@ -22,8 +22,11 @@ const consignment = z.object({
   status: status.optional(),
 });
 const bookingResponse = z.object({ status: z.literal(200), consignment });
-const trackingResponse = z.object({ status: z.literal(200), delivery_status: status });
-const returnResponse = trackingResponse.extend({ return_status: status.nullish() });
+const trackingResponse = z.object({
+  status: z.literal(200), delivery_status: webhookStatus,
+  invoice: z.string().optional(), consignment_id: consignmentId.optional(),
+});
+const returnResponse = trackingResponse.extend({ return_status: webhookStatus.nullish() });
 
 const dhakaTimestamp = z.iso.datetime({ local: true, precision: 0 });
 const timestampWithOffset = z.iso.datetime({ offset: true });
@@ -83,7 +86,11 @@ export async function checkSteadfast(credentials: SteadfastCredentials, referenc
   const response = await request(credentials, path);
   if (response.status === 404) return null;
   const parsed = trackingResponse.safeParse(await response.json());
-  if (!response.ok || !parsed.success) throw new Error("Steadfast tracking response unavailable.");
+  if (!response.ok || !parsed.success ||
+      (parsed.data.invoice !== undefined && parsed.data.invoice !== reference.invoice) ||
+      (reference.consignmentId && parsed.data.consignment_id !== undefined && parsed.data.consignment_id !== reference.consignmentId)) {
+    throw new Error("Steadfast tracking response unavailable.");
+  }
   return parsed.data.delivery_status;
 }
 
@@ -91,6 +98,8 @@ export async function checkSteadfastReturn(credentials: SteadfastCredentials, id
   const response = await request(credentials, `status_with_return_status_by_cid/${encodeURIComponent(id)}`, {}, 3_000);
   if (response.status === 404) return null;
   const parsed = returnResponse.safeParse(await response.json());
-  if (!response.ok || !parsed.success) throw new Error("Steadfast return status unavailable.");
+  if (!response.ok || !parsed.success || (parsed.data.consignment_id !== undefined && parsed.data.consignment_id !== id)) {
+    throw new Error("Steadfast return status unavailable.");
+  }
   return steadfastReturnStatus(parsed.data.return_status) ?? steadfastReturnStatus(parsed.data.delivery_status);
 }

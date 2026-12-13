@@ -90,10 +90,9 @@ export async function getPurchasesItems(req: Request, res: Response) {
   try {
     const id = selectedOrder(req.query.purchaseId);
     if (id === null) return res.status(400).json({ message: "Invalid purchase order." });
-    const result = await readBulkList(getBusinessId(req), () => purchasesService.getPurchasesItems(
-      getBusinessId(req),
-      getLocationId(req), id,
-    ));
+    const businessId = getBusinessId(req);
+    const read = () => purchasesService.getPurchasesItems(businessId, getLocationId(req), id);
+    const result = id === undefined ? await readBulkList(businessId, read) : await read();
     res.status(200).json(result);
   } catch (err) {
     sendSafeError(res, err, "Unable to load purchase items.");

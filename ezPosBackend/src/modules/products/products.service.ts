@@ -1,3 +1,4 @@
+import { containsText } from "./catalogSearch.js";
 import { quarantinedQuantity } from "../inventory/batchAvailability.js";
 import {
   and,
@@ -516,7 +517,7 @@ export async function getAllProducts(businessId: number, locationId: number, inc
   return db.transaction(async (tx) => {
     const status = page?.status ?? (page?.search ? "active" : "all");
     // Escape SQL wildcards while preserving literal barcode and SKU searches.
-    const term = page?.search && "%" + page.search.replace(/[!%_]/g, character => "!" + character) + "%";
+    const term = page?.search && containsText(page.search);
     const query = tx.select().from(products).where(and(
       eq(products.businessId, businessId),
       page ? gt(products.id, page.afterId) : undefined,

@@ -7,7 +7,22 @@ import { Toaster } from "./components/ui/toast.js";
 import { bootstrapSession, SessionPaused } from "./api/axios.js";
 import { useSessionStore } from "./auth/sessionStore";
 
+const PublicReceipt = React.lazy(() => import("./features/receipt-share/ReceiptSharePage").then(m => ({ default: m.ReceiptSharePage })));
+const CustomerDisplay = React.lazy(() => import("./features/pos/cfd/CfdDisplayPage").then(m => ({ default: m.CfdDisplayPage })));
+
 function App() {
+  // Public pages have no cashier session. Only mount their dedicated view,
+  // never the authenticated router or its startup queries.
+  const path = window.location.pathname;
+  if (path === "/cfd" || /^\/receipt\/t\/[^/]+$/.test(path)) {
+    return <React.Suspense fallback={<div role="status">Loading…</div>}>
+      {path === "/cfd" ? <CustomerDisplay /> : <PublicReceipt />}
+    </React.Suspense>;
+  }
+  return <StaffApp />;
+}
+
+function StaffApp() {
   const [pause, setPause] = useState(0);
   const locationId = useSessionStore(s => s.activeLocationId);
   useEffect(() => {

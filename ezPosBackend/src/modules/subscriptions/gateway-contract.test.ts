@@ -35,7 +35,7 @@ it("constructs a sandbox checkout with server terms and callback links", async (
         assert.equal(form.get(key + "_url"), url);
       return Response.json({
         status: "SUCCESS",
-        GatewayPageURL: "https://example.invalid/checkout",
+        GatewayPageURL: "https://sandbox.sslcommerz.com/checkout",
         sessionkey: "example",
       });
     },
@@ -49,7 +49,7 @@ it("constructs a sandbox checkout with server terms and callback links", async (
     description: "Fixture",
     customer: { name: "Example", email: "sample@example.invalid" },
   });
-  assert.equal(session.gatewayUrl, "https://example.invalid/checkout");
+  assert.equal(session.gatewayUrl, "https://sandbox.sslcommerz.com/checkout");
 });
 it("checks provider validation against the original invoice before granting access", async (t) => {
   const valid = {
@@ -117,4 +117,45 @@ it("does not reconcile ambiguous or unreadable payment lookups", async t => {
   });
   assert.deepEqual(await adapter.lookupPayment!("one"), {});
   assert.deepEqual(await adapter.lookupPayment!("one"), {});
+});
+
+it("rejects gateway sessions on HTTP errors, foreign origins and the wrong environment", async t => {
+  const targets = [
+    ["https://sandbox.sslcommerz.com/pay", 503],
+    ["https://example.invalid/pay", 200],
+    ["https://securepay.sslcommerz.com/pay", 200],
+    ["not a URL", 200],
+  ] as const;
+  let response: Response;
+  t.mock.method(globalThis, "fetch", async () => response);
+  for (const [url, status] of targets) {
+    response = Response.json({ status: "SUCCESS", GatewayPageURL: url }, { status });
+    await assert.rejects(adapter.initiateSession({
+      tranId: "invoice", amount: 100, currency: "BDT", description: "Fixture",
+      urls: { success: "success", fail: "fail", cancel: "cancel" }, ipnUrl: "ipn",
+      customer: { name: "Example", email: "sample@example.invalid" },
+    }), /session init failed/);
+  }
+});
+
+it("does not reconcile conflicting successful and failed events", async t => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ APIConnect: "DONE", element: [
+    { tran_id: "one", status: "VALID", val_id: "v" }, { tran_id: "one", status: "FAILED" },
+  ] }));
+  assert.deepEqual(await adapter.lookupPayment!("one"), {});
+});
+
+it("requires a usable refund reference and checks any echoed amount and bank transaction", async t => {
+  let patch: object = {};
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    status: "success", refund_ref: "R-1", bank_tran_id: "bank", refund_amount: "20.00", ...patch,
+  }));
+  const refund = () => adapter.refundPayment!({ transactionId: "bank", amount: 20 });
+  assert.equal((await refund()).accepted, true);
+  for (patch of [{ refund_ref: " " }, { refund_ref: null }, { bank_tran_id: "other" },
+    { refund_amount: 21 }, { refund_amount: "2e1" }, { refund_amount: "20.009" }]) {
+    const result = await refund();
+    assert.equal(result.accepted, false);
+    assert.equal(result.refundId, null);
+  }
 });

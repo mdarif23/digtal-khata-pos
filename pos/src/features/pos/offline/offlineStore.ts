@@ -360,10 +360,15 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
     void get().refresh().catch(() => undefined);
     // Reconnect + periodic retry with backoff. The engine never overlaps.
     let preparing = false;
+    let queued = false;
     let prepared = "";
     let renewAt = Infinity;
     const refreshGrants = async (force = true) => {
-      if (preparing || getBoundTerminalId() === null) return;
+      if (getBoundTerminalId() === null) return;
+      if (preparing) {
+        queued = true;
+        return;
+      }
       preparing = true;
       // Phase 3: keep this terminal's offline allowances fresh WHILE online
       // so they are in place the moment the connection drops.
@@ -371,10 +376,10 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
         const { prepareOffline } = await import("./allocations.js");
         // Lazy import keeps the offlineStore → catalog → offlineStore cycle
         // broken (the catalog hook module must not load statically here).
-        const { readCompleteProductsCache } = await import(
+        const { readPreparedProducts } = await import(
           "@/features/products/hooks/useProducts.js"
         );
-        const products = readCompleteProductsCache();
+        const products = readPreparedProducts();
         const variantIds = products
           .flatMap((product) => product.variants.map((variant) => variant.id))
           .filter((id): id is number => typeof id === "number" && id > 0);
@@ -385,7 +390,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
         const grants = await prepareOffline(variantIds);
         if (scope !== registerScope("grants")) return;
         const firstExpiry = grants.reduce((time, grant) => Math.min(time, Date.parse(grant.expiresAt)), Infinity);
-        renewAt = Math.max(Date.now() + 60_000, firstExpiry - 5 * 60_000);
+        const renewal = Number.isFinite(firstExpiry) ? firstExpiry - 5 * 60_000 : Date.now() + 300_000;
         // P3 Phase 2 (D10): cache batch snapshots for batch-tracked variants
         // so offline batch selling carries real batch selection (sync
         // re-validates; a stale pick becomes a reviewable conflict).
@@ -400,7 +405,9 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
           if (scope !== registerScope("grants")) return;
           await cacheVariantBatches(entries);
         }
+        if (scope !== registerScope("grants")) return;
         prepared = version;
+        renewAt = Math.max(Date.now() + 60_000, renewal);
         await appendSyncLog({
           at: new Date().toISOString(),
           kind: "recorded_offline",
@@ -409,14 +416,22 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
         });
         await get().refresh();
       } catch {
-        // Missing or expired allowances are rejected at checkout.
+        // A failed page or batch snapshot must not postpone the next attempt until expiry.
+        renewAt = Date.now() + 60_000;
       } finally {
         preparing = false;
+        if (queued) {
+          queued = false;
+          if (get().online) void refreshGrants();
+        }
       }
     };
     window.addEventListener("online", () => {
       set({ online: true });
-      backoffTimer !== null && clearTimeout(backoffTimer);
+      // Restart the single retry loop even when the first sync fails.
+      if (backoffTimer !== null) clearTimeout(backoffTimer);
+      backoffMs = 5_000;
+      backoffTimer = setTimeout(tick, backoffMs);
       void get().syncNow().then(() => refreshGrants());
     });
     window.addEventListener("offline", () => set({ online: false, offlineMode: true }));

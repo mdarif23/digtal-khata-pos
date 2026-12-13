@@ -44,15 +44,18 @@ function isNetworkError(err: unknown): boolean {
  */
 export async function loadProductsWithCache<T>(
   fetcher: () => Promise<T[]>,
-): Promise<{ data: T[]; fromCache: boolean }> {
+): Promise<{ data: T[]; fromCache: boolean; persisted?: boolean }> {
   const scope = registerScope("products");
   try {
     const data = await fetcher();
     if (scope !== registerScope("products")) throw new Error("Register changed during catalog refresh.");
-    void cacheCatalog(STORE_PRODUCTS, scope, data as unknown[]).catch(() => undefined);
+    // Only advertise a completed download after IndexedDB commits. A full
+    // disk must not prevent the cashier from using the online catalog.
+    const persisted = await cacheCatalog(STORE_PRODUCTS, scope, data).then(() => true, () => false);
+    if (scope !== registerScope("products")) throw new Error("Register changed during catalog save.");
     useOfflineStore.getState().offlineMode === true &&
       useOfflineStore.setState({ offlineMode: false });
-    return { data, fromCache: false };
+    return { data, fromCache: false, persisted };
   } catch (err) {
     if (!isNetworkError(err)) throw err;
     if (scope !== registerScope("products")) throw err;
