@@ -20,7 +20,10 @@ const sustained = process.env.E2E_CORE_POS_SUSTAINED === "1";
 const isolated = process.env.E2E_ISOLATED_PORTS === "1";
 const api = sustained ? "http://localhost:3014" : isolated ? "http://localhost:3015" : "http://localhost:3000";
 const website = isolated ? "http://localhost:3016" : "http://localhost:3001";
-const pos = "http://localhost:5173";
+// Keep the test bundle, service worker and IndexedDB off the live register origin.
+const posPort = isolated ? 5185 : 5173;
+const pos = "http://localhost:" + posPort;
+process.env.E2E_POS_ORIGIN = pos;
 process.env.E2E_API_ORIGIN = api;
 const shop = (process.env.MERCHANT_FIXTURE ??= "paper-" + randomUUID().slice(0, 12));
 if (!/^paper-[a-f0-9-]{12}$/.test(shop)) throw new Error("Invalid local merchant fixture");
@@ -73,9 +76,9 @@ const servers: NonNullable<PlaywrightTestConfig["webServer"]> = [
     },
     {
       command:
-        "node node_modules/vite/bin/vite.js preview --outDir node_modules/.cache/" + (isolated ? "merchant-isolated" : "merchant-pos") + " --host localhost --port 5173 --strictPort",
+        "node node_modules/vite/bin/vite.js preview --outDir node_modules/.cache/" + (isolated ? "merchant-isolated" : "merchant-pos") + " --host localhost --port " + posPort + " --strictPort",
       cwd: ".",
-      port: 5173,
+      port: posPort,
       env: { VITE_API_URL: api + "/api", VITE_WEBSITE_URL: website },
       reuseExistingServer: false,
     },

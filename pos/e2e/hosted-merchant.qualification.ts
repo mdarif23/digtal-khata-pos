@@ -38,7 +38,7 @@ test(`merchant publishes, ${member ? "member" : "guest"} orders and staff reconc
       if (url.port === "3000" && BACKEND !== url.origin) {
         return route.continue({ url: BACKEND + url.pathname + url.search });
       }
-      return [site, shop, BACKEND, "http://localhost:5173"].includes(url.origin)
+      return [site, shop, BACKEND, process.env.E2E_POS_ORIGIN ?? "http://localhost:5173"].includes(url.origin)
         ? route.continue() : route.abort();
     });
     client.on("pageerror", (err) => errors.push(err.message.slice(0, 180)));
