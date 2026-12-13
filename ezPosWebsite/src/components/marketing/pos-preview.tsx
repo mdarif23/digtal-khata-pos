@@ -1,97 +1,86 @@
-/**
- * Decorative, non-functional mock of the ezPos counter screen.
- * Purely presentational — hidden from assistive technology.
- */
+"use client";
+import { useState } from "react";
+import { ScanBarcode, Search, Check } from "lucide-react";
+import { useBn } from "../locale";
+const goods = [
+  ["Milk", "দুধ", 90, "#e4f3ff"],
+  ["Tea", "চা", 160, "#e3f5e5"],
+  ["Rice", "চাল", 75, "#ffeadc"],
+  ["Oil", "তেল", 185, "#fff3ce"],
+  ["Coffee", "কফি", 320, "#f7e6dc"],
+  ["Soap", "সাবান", 60, "#eeeaff"],
+] as const;
 export function PosPreview() {
+  const bn = useBn(),
+    [cart, set] = useState([2, 1, 0, 0, 0, 0]);
+  const formatter = new Intl.NumberFormat(bn ? "bn-BD" : "en-BD");
+  const money = (n: number) => "৳" + formatter.format(n);
   return (
-    <div
-      aria-hidden="true"
-      className="pointer-events-none select-none rounded-2xl border border-slate-200 bg-white shadow-xl"
-    >
-      <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
-        <div className="flex items-center gap-2">
-          <span className="size-2.5 rounded-full bg-red-400" />
-          <span className="size-2.5 rounded-full bg-amber-400" />
-          <span className="size-2.5 rounded-full bg-green-500" />
-        </div>
-        <p className="text-xs font-semibold text-slate-500">New sale · Counter 1</p>
-        <span className="rounded-md bg-indigo-50 px-2 py-1 text-xs font-medium text-indigo-700">
-          Today
-        </span>
-      </div>
-
-      <div className="grid gap-0 sm:grid-cols-[1fr_260px]">
-        <div className="border-slate-200 p-5 sm:border-r">
-          <div className="grid grid-cols-3 gap-3">
-            {[
-              "Coffee 500g",
-              "Sugar 1kg",
-              "Milk 1L",
-              "Tea 250g",
-              "Rice 5kg",
-              "Salt 1kg",
-            ].map((item, index) => (
-              <div
-                key={item}
-                className={`rounded-xl border p-3 text-left ${
-                  index === 0
-                    ? "border-indigo-300 bg-indigo-50"
-                    : "border-slate-200 bg-slate-50"
-                }`}
+    <figure className="studio">
+      <div className="register">
+        <aside aria-hidden="true">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <span key={i} style={{ backgroundPositionX: -17 * i }} />
+          ))}
+        </aside>
+        <div className="shelf">
+          <div className="flex justify-between items-center mb-3">
+            <b>{bn ? "নতুন বিক্রয়" : "New sale"}</b>
+            <ScanBarcode size={18} />
+          </div>
+          <div className="flex gap-2 items-center bg-slate-100 p-2 rounded-lg mb-3">
+            <Search size={14} />
+            {bn ? "পণ্য খুঁজুন" : "Search products"}
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {goods.map(([en, bd, price], i) => (
+              <button
+                key={en}
+                aria-pressed={!!cart[i]}
+                onClick={() =>
+                  set(cart.map((n, j) => (i === j ? (n + 1) % 4 : n)))
+                }
               >
-                <div
-                  className={`mb-2 size-7 rounded-lg ${
-                    index === 0 ? "bg-indigo-200" : "bg-slate-200"
-                  }`}
+                <span
+                  aria-hidden="true"
+                  className="pack block rounded-lg"
+                  style={{
+                    backgroundColor: goods[i][3],
+                    backgroundPosition: i * 20 + "% center",
+                  }}
                 />
-                <p className="text-xs font-medium text-slate-700">{item}</p>
-                <p className="mt-0.5 text-xs text-slate-400">In stock</p>
-              </div>
+                <b>{bn ? bd : en}</b> {money(price)}
+              </button>
             ))}
           </div>
         </div>
-
-        <div className="flex flex-col p-5">
-          <div className="space-y-3 text-sm">
-            {[
-              { name: "Coffee 500g", qty: 2, price: "৳1,200" },
-              { name: "Milk 1L", qty: 1, price: "৳95" },
-              { name: "Sugar 1kg", qty: 1, price: "৳140" },
-            ].map((line) => (
-              <div key={line.name} className="flex items-baseline justify-between gap-2">
-                <span className="text-slate-600">
-                  {line.name}
-                  <span className="text-slate-400"> ×{line.qty}</span>
+        <div className="basket">
+          <b>{bn ? "ঝুড়ি" : "Current sale"}</b>
+          {goods.map(([en, bd, price], i) =>
+            cart[i] ? (
+              <div key={en}>
+                <span>
+                  {bn ? bd : en} × {cart[i]}
                 </span>
-                <span className="font-medium text-slate-800">{line.price}</span>
+                <b>{money(price * cart[i])}</b>
               </div>
-            ))}
+            ) : null,
+          )}
+          <div aria-live="polite">
+            <b>{bn ? "মোট" : "Total"}</b>
+            <b>{money(cart.reduce((a, n, i) => a + n * goods[i][2], 0))}</b>
           </div>
-
-          <div className="mt-4 space-y-1.5 border-t border-dashed border-slate-200 pt-4 text-sm">
-            <div className="flex justify-between text-slate-500">
-              <span>Subtotal</span>
-              <span>৳1,435</span>
-            </div>
-            <div className="flex justify-between font-semibold text-slate-900">
-              <span>Total</span>
-              <span>৳1,435</span>
-            </div>
-          </div>
-
-          <div className="mt-4 flex gap-2">
-            <span className="flex-1 rounded-lg bg-indigo-600 py-2 text-center text-xs font-semibold text-white">
-              Cash
-            </span>
-            <span className="flex-1 rounded-lg border border-slate-200 py-2 text-center text-xs font-medium text-slate-500">
-              Card
-            </span>
-            <span className="flex-1 rounded-lg border border-slate-200 py-2 text-center text-xs font-medium text-slate-500">
-              bKash
-            </span>
-          </div>
+          <span className="flex items-center justify-center gap-1 bg-indigo-100 text-indigo-900 rounded-lg py-2">
+            <Check size={14} />
+            {bn ? "নগদ" : "Cash"}
+          </span>
         </div>
       </div>
-    </div>
+      <figcaption>
+        {bn
+          ? "নমুনা বিক্রয় · পরিমাণ বদলাতে পণ্য চাপুন"
+          : "Illustrative checkout · Tap a product to change quantity"}
+      </figcaption>
+    </figure>
   );
 }

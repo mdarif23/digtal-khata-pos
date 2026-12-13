@@ -1,6 +1,11 @@
 "use client";
+import { VerificationNotice } from "@/components/forms/verification-notice";
+import { track } from "@/lib/events";
 
 import { Suspense, useEffect, useState } from "react";
+import { useBn } from "@/components/locale";
+import { label } from "@/lib/labels";
+import { Intent } from "@/components/pricing/intent";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ExternalLink, Plus, Store, LogOut, Trash2 } from "lucide-react";
@@ -10,7 +15,7 @@ import { Button, ButtonLink } from "@/components/ui/button";
 import { TextField } from "@/components/forms/text-field";
 import { useAuth } from "@/components/providers/auth-provider";
 import { createBusiness } from "@/lib/api/auth";
-import { deleteBusiness, resendVerificationEmail } from "@/lib/api/account";
+import { deleteBusiness } from "@/lib/api/account";
 import type { BusinessMode } from "@/lib/api/account";
 
 const POS_URL = process.env.NEXT_PUBLIC_POS_URL ?? "http://localhost:5173";
@@ -21,33 +26,53 @@ const OPERATING_MODES: { value: BusinessMode; label: string }[] = [
   { value: "omnichannel", label: "Physical + online" },
 ];
 
-function subscriptionLabel(status: string, trial: boolean): string {
-  if (trial && status === "trialing") return "Free trial — full access";
-  if (trial && status === "expired") return "Trial ended — read-only";
-  if (status === "active") return "Active subscription";
-  if (status === "past_due") return "Payment due — read-only";
+function subscriptionLabel(
+  status: string,
+  trial: boolean,
+  bn: boolean,
+): string {
+  if (trial && status === "trialing")
+    return bn ? "ফ্রি ট্রায়াল চলছে, পূর্ণ সুবিধা" : "Free trial — full access";
+  if (trial && status === "expired")
+    return bn ? "ট্রায়াল শেষ, শুধু দেখতে পারবেন" : "Trial ended — read-only";
+  if (status === "active") return bn ? "সাবস্ক্রিপশন চালু" : "Active subscription";
+  if (status === "past_due")
+    return bn ? "বিল বাকি, শুধু দেখতে পারবেন" : "Payment due — read-only";
   if (status === "canceled" || status === "expired")
-    return "Subscription ended — read-only";
-  return "No plan yet — read-only";
+    return bn
+      ? "সাবস্ক্রিপশন শেষ, শুধু দেখতে পারবেন"
+      : "Subscription ended — read-only";
+  return bn ? "প্ল্যান নেই, শুধু দেখতে পারবেন" : "No plan yet — read-only";
 }
 
 function DashboardContent() {
+  const bn = useBn();
   const router = useRouter();
   const searchParams = useSearchParams();
   const { status, user, businesses, refresh, onSignedOut } = useAuth();
   const [businessName, setBusinessName] = useState(
-    () => searchParams.get("create") ?? "",
+    () =>
+      searchParams.get("create") ??
+      (typeof window === "undefined"
+        ? null
+        : sessionStorage.getItem("ez-new-business")) ??
+      "",
   );
   const [businessMode, setBusinessMode] = useState<BusinessMode>(() => {
-    const mode = searchParams.get("mode");
-    return mode === "online_only" || mode === "omnichannel" || mode === "physical_only"
+    const mode =
+      searchParams.get("mode") ??
+      (typeof window === "undefined"
+        ? null
+        : sessionStorage.getItem("ez-mode"));
+    return mode === "online_only" ||
+      mode === "omnichannel" ||
+      mode === "physical_only"
       ? mode
       : "physical_only";
   });
   const [creating, setCreating] = useState(false);
   const [createMessage, setCreateMessage] = useState<string | null>(null);
   const [createError, setCreateError] = useState(false);
-  const [verificationSent, setVerificationSent] = useState(false);
   // Delete confirmations are per-business: the id awaiting confirmation.
   const [deleteTarget, setDeleteTarget] = useState<number | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -66,7 +91,13 @@ function DashboardContent() {
       <section className="py-24">
         <Container>
           <p className="text-center text-sm text-slate-500" role="status">
-            {status === "loading" ? "Loading your workspace…" : "Redirecting…"}
+            {status === "loading"
+              ? bn
+                ? "ড্যাশবোর্ড লোড হচ্ছে…"
+                : "Loading your workspace…"
+              : bn
+                ? "অন্য পৃষ্ঠায় নিয়ে যাওয়া হচ্ছে…"
+                : "Redirecting…"}
           </p>
         </Container>
       </section>
@@ -75,7 +106,9 @@ function DashboardContent() {
 
   const onCreate = async () => {
     if (businessName.trim().length < 2) {
-      setCreateMessage("Enter your business name first.");
+      setCreateMessage(
+        bn ? "আগে ব্যবসার নাম দিন।" : "Enter your business name first.",
+      );
       setCreateError(true);
       return;
     }
@@ -85,12 +118,17 @@ function DashboardContent() {
       name: businessName.trim(),
       mode: businessMode,
     });
-    setCreating(false);
     if (result.ok && result.businessId) {
+      sessionStorage.removeItem("ez-new-business");
+      track("business_created");
+      if (result.trialStarted) track("trial_started");
+      await refresh();
       // Straight into the setup wizard — steps are skippable.
+      localStorage.setItem("ezpos-active-business", String(result.businessId));
       router.push(`/onboarding?business=${result.businessId}`);
       return;
     }
+    setCreating(false);
     setCreateMessage(result.message);
     setCreateError(!result.ok);
   };
@@ -111,33 +149,14 @@ function DashboardContent() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h1 className="text-3xl font-semibold tracking-tight text-slate-900">
-              Welcome, {user.fullName}
+              {bn ? "স্বাগতম," : "Welcome,"} {user.fullName}
             </h1>
             <p className="mt-2 text-sm text-slate-600">
-              Signed in as {user.email}
+              {bn ? "ইমেইল" : "Signed in as"} {user.email}
             </p>
             {!user.emailVerified ? (
               <div className="mt-3">
-                <Alert tone="warning" title="Email not verified">
-                  {verificationSent ? (
-                    "Verification email sent — check your inbox."
-                  ) : (
-                    <>
-                      Verify your email to secure your account.{" "}
-                      <button
-                        type="button"
-                        className="font-semibold underline underline-offset-2"
-                        onClick={() => {
-                          void resendVerificationEmail().then(() =>
-                            setVerificationSent(true),
-                          );
-                        }}
-                      >
-                        Send verification email
-                      </button>
-                    </>
-                  )}
-                </Alert>
+                <VerificationNotice />
               </div>
             ) : null}
           </div>
@@ -149,19 +168,22 @@ function DashboardContent() {
             }}
           >
             <LogOut className="size-4" aria-hidden="true" />
-            Sign out
+            {bn ? "লগআউট" : "Sign out"}
           </Button>
         </div>
 
+        <Intent />
         <div className="mt-10 grid gap-8 lg:grid-cols-[1fr_360px]">
           {/* Businesses */}
           <div>
             <h2 className="text-lg font-semibold text-slate-900">
-              Your businesses
+              {bn ? "আপনার ব্যবসা" : "Your businesses"}
             </h2>
             {businesses.length === 0 ? (
               <p className="mt-4 rounded-xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
-                No businesses yet — create your first one to start using ezPos.
+                {bn
+                  ? "প্রথম ব্যবসা তৈরি করুন।"
+                  : "No businesses yet — create your first one to start using ezPos."}
               </p>
             ) : (
               <ul className="mt-4 space-y-4">
@@ -181,38 +203,63 @@ function DashboardContent() {
                         </p>
                         <p className="mt-1 text-xs text-slate-500">
                           {business.roleName} ·{" "}
-                          {OPERATING_MODES.find(
-                            (option) => option.value === business.mode,
-                          )?.label ?? "Physical shop"}{" "}
+                          {label(
+                            bn,
+                            OPERATING_MODES.find(
+                              (option) => option.value === business.mode,
+                            )?.label ?? "Physical shop",
+                          )}{" "}
                           ·{" "}
                           {subscriptionLabel(
                             business.subscription.status,
                             business.subscription.trial,
+                            bn,
                           )}
                           {business.subscription.currentPeriodEnd
-                            ? ` · until ${new Date(
-                                business.subscription.currentPeriodEnd,
-                              ).toLocaleDateString()}`
+                            ? bn
+                              ? ` · ${new Date(business.subscription.currentPeriodEnd).toLocaleDateString("bn-BD")} পর্যন্ত`
+                              : ` · until ${new Date(
+                                  business.subscription.currentPeriodEnd,
+                                ).toLocaleDateString()}`
                             : ""}
                         </p>
                       </div>
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap gap-2">
                         <ButtonLink
                           href={`/onboarding?business=${business.businessId}`}
                           variant="outline"
                           size="sm"
                         >
-                          Settings
+                          {bn ? "সেটিংস" : "Settings"}
                         </ButtonLink>
-                        <ButtonLink href={POS_URL} target="_blank" size="sm">
+                        <ButtonLink
+                          size="sm"
+                          href="/account/subscription"
+                          onClick={() =>
+                            localStorage.setItem(
+                              "ezpos-active-business",
+                              String(business.businessId),
+                            )
+                          }
+                        >
+                          {bn ? "সাবস্ক্রিপশন" : "Subscription"}
+                        </ButtonLink>
+                        <ButtonLink
+                          onClick={() => track("pos_opened")}
+                          href={POS_URL}
+                          target="_blank"
+                          size="sm"
+                        >
                           <ExternalLink className="size-4" aria-hidden="true" />
-                          Open POS
+                          {bn ? "POS খুলুন" : "Open POS"}
                         </ButtonLink>
                         {business.roleSlug === "owner" ? (
                           deleteTarget === business.businessId ? (
-                            <span className="flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2 py-1">
+                            <span className="flex flex-wrap items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2 py-1">
                               <span className="text-xs font-medium text-red-800">
-                                Delete this business?
+                                {bn
+                                  ? "এই ব্যবসা মুছে ফেলবেন?"
+                                  : "Delete this business?"}
                               </span>
                               <Button
                                 variant="ghost"
@@ -222,7 +269,13 @@ function DashboardContent() {
                                   void onDelete(business.businessId)
                                 }
                               >
-                                {deleting ? "Deleting…" : "Yes, delete"}
+                                {deleting
+                                  ? bn
+                                    ? "মুছে ফেলা হচ্ছে…"
+                                    : "Deleting…"
+                                  : bn
+                                    ? "হ্যাঁ, মুছে ফেলুন"
+                                    : "Yes, delete"}
                               </Button>
                               <Button
                                 variant="ghost"
@@ -230,7 +283,7 @@ function DashboardContent() {
                                 disabled={deleting}
                                 onClick={() => setDeleteTarget(null)}
                               >
-                                Cancel
+                                {bn ? "বাতিল" : "Cancel"}
                               </Button>
                             </span>
                           ) : (
@@ -246,7 +299,7 @@ function DashboardContent() {
                                 className="size-4 text-red-600"
                                 aria-hidden="true"
                               />
-                              Delete
+                              {bn ? "মুছে ফেলুন" : "Delete"}
                             </Button>
                           )
                         ) : null}
@@ -265,9 +318,9 @@ function DashboardContent() {
                   title="Read-only access"
                   className="border-amber-200 bg-amber-50 text-amber-900"
                 >
-                  A business without an active subscription can view its data
-                  but not make changes. Plan selection opens when billing goes
-                  live.
+                  {bn
+                    ? "ব্যবসার সাবস্ক্রিপশন থেকে প্ল্যান দেখুন।"
+                    : "Choose Subscription beside your business to review available plans and billing."}
                 </Alert>
               </div>
             ) : null}
@@ -276,7 +329,15 @@ function DashboardContent() {
               <div className="mt-6">
                 <Alert
                   tone={deleteMessage.ok ? "info" : "warning"}
-                  title={deleteMessage.ok ? "Business deleted" : "Delete failed"}
+                  title={
+                    deleteMessage.ok
+                      ? bn
+                        ? "ব্যবসা মুছে ফেলা হয়েছে"
+                        : "Business deleted"
+                      : bn
+                        ? "মুছে ফেলা যায়নি"
+                        : "Delete failed"
+                  }
                 >
                   {deleteMessage.text}
                 </Alert>
@@ -288,25 +349,26 @@ function DashboardContent() {
           <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
             <h2 className="flex items-center gap-2 text-lg font-semibold text-slate-900">
               <Plus className="size-4 text-indigo-600" aria-hidden="true" />
-              Create a business
+              {bn ? "ব্যবসা তৈরি করুন" : "Create a business"}
             </h2>
             <p className="mt-2 text-sm text-slate-600">
-              You become the owner and can set up products, sales, and
-              purchases right away.
+              {bn
+                ? "ব্যবসা তৈরির পর প্ল্যান ও প্রবেশাধিকার যাচাই করুন।"
+                : "You’ll be the owner. Check access after creating the business."}
             </p>
             <div className="mt-4 space-y-4">
               <TextField
                 id="dashboard-business-name"
                 label="Business name"
-                placeholder="Arif General Store"
+                placeholder={bn ? "আরিফ জেনারেল স্টোর" : "Arif General Store"}
                 value={businessName}
                 onChange={(event) => setBusinessName(event.target.value)}
               />
               <fieldset>
                 <legend className="text-sm font-medium text-slate-700">
-                  How will you sell?
+                  {label(bn, "How will you sell?")}
                 </legend>
-                <div className="mt-2 grid grid-cols-3 gap-2">
+                <div className="mt-2 grid sm:grid-cols-3 gap-2">
                   {OPERATING_MODES.map((option) => (
                     <button
                       key={option.value}
@@ -318,13 +380,14 @@ function DashboardContent() {
                           : "rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-medium text-slate-600 hover:border-slate-400"
                       }
                     >
-                      {option.label}
+                      {label(bn, option.label)}
                     </button>
                   ))}
                 </div>
                 <p className="mt-1.5 text-xs text-slate-500">
-                  A starting point — switch anytime in Settings → Business
-                  Operations.
+                  {bn
+                    ? "পরে বিক্রয় মাধ্যম বদলানো যাবে।"
+                    : "You can change channels in Business Operations."}
                 </p>
               </fieldset>
               <Button
@@ -332,7 +395,13 @@ function DashboardContent() {
                 onClick={onCreate}
                 disabled={creating || businessName.trim().length < 2}
               >
-                {creating ? "Creating…" : "Create business"}
+                {bn
+                  ? creating
+                    ? "তৈরি হচ্ছে…"
+                    : "ব্যবসা তৈরি করুন"
+                  : creating
+                    ? "Creating…"
+                    : "Create business"}
               </Button>
               {createMessage ? (
                 <p
@@ -347,12 +416,12 @@ function DashboardContent() {
                 </p>
               ) : null}
               <p className="text-xs leading-5 text-slate-500">
-                New to ezPos?{" "}
+                {bn ? "ezPos-এ নতুন?" : "New to ezPos?"}{" "}
                 <Link
                   href="/features"
                   className="font-medium text-indigo-700 hover:underline"
                 >
-                  See what the POS can do
+                  {bn ? "POS-এর সুবিধা দেখুন" : "See what the POS can do"}
                 </Link>
                 .
               </p>
@@ -365,13 +434,14 @@ function DashboardContent() {
 }
 
 export default function DashboardPage() {
+  const bn = useBn();
   return (
     <Suspense
       fallback={
         <section className="py-24">
           <Container>
             <p className="text-center text-sm text-slate-500" role="status">
-              Loading your workspace…
+              {bn ? "ড্যাশবোর্ড লোড হচ্ছে…" : "Loading your workspace…"}
             </p>
           </Container>
         </section>

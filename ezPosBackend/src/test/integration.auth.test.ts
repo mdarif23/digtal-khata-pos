@@ -18,6 +18,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
+import { ensureRbacSeed } from "../rbac/seed.js";
+import { env } from "../config/env.js";
 import { buildApp } from "../app.js";
 
 const runIntegration =
@@ -26,6 +28,7 @@ const runIntegration =
 describe("auth + business integration", { skip: !runIntegration }, () => {
   let server: import("node:http").Server | undefined;
   let baseUrl = "";
+  let trialConfigured = false;
 
   before(async () => {
     // Fail closed: refuse to write to anything but ezpos_test.
@@ -33,13 +36,24 @@ describe("auth + business integration", { skip: !runIntegration }, () => {
     const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
     await client.connect();
     const db = (await client.query("SELECT current_database() AS db")).rows[0].db;
-    await client.end();
     if (db !== "ezpos_test") {
+      await client.end();
       throw new Error(
         `SAFETY ABORT: connected to "${db}" — integration tests may only run against ezpos_test.`,
       );
     }
 
+    try {
+      const plans = await client.query(
+        "SELECT id FROM subscription_plans WHERE slug = $1 AND is_active = true",
+        [env.trialPlanSlug],
+      );
+      trialConfigured = plans.rows.length > 0;
+    } finally {
+      await client.end();
+    }
+    // buildApp omits the startup permission catalog initialization in server.ts.
+    await ensureRbacSeed();
     const app = buildApp();
     server = app.listen(0);
     const address = server!.address() as AddressInfo;
@@ -159,7 +173,7 @@ describe("auth + business integration", { skip: !runIntegration }, () => {
     assert.equal(body.user.email, testEmail);
   });
 
-  it("creates a business with an owner membership and no unapproved trial", async () => {
+  it("creates an owner membership and grants only a configured trial", async () => {
     const res = await fetch(`${baseUrl}/api/businesses`, {
       method: "POST",
       headers: {
@@ -173,19 +187,33 @@ describe("auth + business integration", { skip: !runIntegration }, () => {
       business: { id: number; slug: string };
       ownerRoleSlug: string;
       trialSkipped: boolean;
-      subscription: { status: string };
+      subscription: { status: string; trial: boolean; currentPeriodEnd: string | null };
     };
     assert.equal(body.ownerRoleSlug, "owner");
-    // 'none' when the trial plan is not seeded; 'trialing' when it is
-    // (the tenancy suite seeds it as a fixture). Both are valid outcomes.
-    assert.ok(
-      ["none", "trialing"].includes(body.subscription.status),
-      `unexpected subscription status: ${body.subscription.status}`,
-    );
+    assert.equal(body.subscription.status, trialConfigured ? "trialing" : "none");
+    assert.equal(body.subscription.trial, trialConfigured);
+    assert.equal(body.trialSkipped, !trialConfigured);
+    if (trialConfigured) {
+      const end = Date.parse(body.subscription.currentPeriodEnd ?? "");
+      assert.ok(Math.abs(end - Date.now() - env.trialDays * 86400000) < 60_000);
+    }
+  });
+
+  it("does not grant another trial for a second business owned by the same user", async () => {
+    const res = await fetch(`${baseUrl}/api/businesses`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ name: `Second shop ${Date.now()}` }),
+    });
+    assert.equal(res.status, 201);
+    const body = await res.json() as { trialSkipped: boolean; subscription: {status:string;trial:boolean} };
+    assert.equal(body.subscription.status, "none");
+    assert.equal(body.subscription.trial, false);
+    assert.equal(body.trialSkipped, true);
   });
 
   it("rejects business access for a business the user does not belong to", async () => {
-    // The user has exactly one membership (id 1 is likely another business;
+    // The user has two memberships (id 1 is likely another business;
     // use an implausibly large id to avoid touching real rows).
     const res = await fetch(`${baseUrl}/api/businesses/999999999`, {
       headers: { Authorization: `Bearer ${accessToken}` },

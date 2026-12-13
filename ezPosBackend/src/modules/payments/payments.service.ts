@@ -1,4 +1,7 @@
-import { and, eq } from "drizzle-orm";
+import { matchesGatewayInvoice } from "../subscriptions/checkout-policy.js";
+import { subscriptionEvents } from "../../db/schema/subscriptionEvents.js";
+import { subscriptionPlans } from "../../db/schema/subscriptionPlans.js";
+import { sql, and, eq } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { saasInvoices } from "../../db/schema/saasInvoices.js";
 import { subscriptionPayments } from "../../db/schema/subscriptionPayments.js";
@@ -13,7 +16,11 @@ import {
 import { getPaymentProvider } from "../../services/payments/index.js";
 import { recordAuditInTx } from "../../services/audit.js";
 import { recordEvent } from "../subscriptions/subscription.service.js";
-import { notifyPaymentSucceeded, notifySubscriptionActivated } from "../../services/email/email.hooks.js";
+import {
+  notifyPaymentSucceeded,
+  notifySubscriptionActivated,
+  notifySubscriptionRenewed,
+} from "../../services/email/email.hooks.js";
 import { env } from "../../config/env.js";
 
 /**
@@ -74,7 +81,9 @@ export async function initiatePayment(
       );
     }
     if (!invoice.subscriptionId) {
-      throw new BadRequestError("This invoice is not linked to a subscription.");
+      throw new BadRequestError(
+        "This invoice is not linked to a subscription.",
+      );
     }
 
     const [customer] = await tx
@@ -134,6 +143,8 @@ export async function initiatePayment(
         .update(subscriptionPayments)
         .set({
           status: "initiated",
+          amount: invoice.total,
+          currency: invoice.currency,
           failureReason: null,
           provider: provider.name,
         })
@@ -175,6 +186,7 @@ export async function initiatePayment(
 }
 
 export interface PaymentVerificationOutcome {
+  subscriptionEffect?: "activated" | "renewed" | "unchanged";
   verified: boolean;
   alreadyVerified: boolean;
   paymentId: number;
@@ -192,12 +204,19 @@ export interface PaymentVerificationOutcome {
  */
 export async function verifyAndActivate(
   valId: string,
-  options: { businessId?: number | null; paymentId?: number | null; tranId?: string | null } = {},
+  options: {
+    businessId?: number | null;
+    paymentId?: number | null;
+    tranId?: string | null;
+  } = {},
 ): Promise<PaymentVerificationOutcome> {
-  return db.transaction(async (tx) => {
+  // Only queue mail for a newly verified payment, and dispatch after commit.
+  const afterCommit: Array<() => void> = [];
+  const outcome = await db.transaction<PaymentVerificationOutcome>(async (tx) => {
     const paymentRow = tx
       .select({
         id: subscriptionPayments.id,
+        idempotencyKey: subscriptionPayments.idempotencyKey,
         subscriptionId: subscriptionPayments.subscriptionId,
         invoiceId: subscriptionPayments.invoiceId,
         amount: subscriptionPayments.amount,
@@ -290,6 +309,40 @@ export async function verifyAndActivate(
       };
     }
 
+    if (
+      provider.name !== "mock" &&
+      !matchesGatewayInvoice(verification, payment)
+    )
+      throw new ConflictError("The gateway did not confirm this invoice.");
+    const [invoice] = await tx
+      .select()
+      .from(saasInvoices)
+      .where(
+        and(
+          eq(saasInvoices.id, payment.invoiceId ?? -1),
+          eq(saasInvoices.businessId, payment.businessId),
+          eq(saasInvoices.subscriptionId, payment.subscriptionId),
+        ),
+      )
+      .for("update");
+    if (
+      !invoice ||
+      invoice.status !== "pending" ||
+      invoice.total !== payment.amount ||
+      invoice.currency !== payment.currency
+    )
+      throw new ConflictError("Invoice changed. Contact billing support.");
+    const [renewal] = await tx
+      .select()
+      .from(subscriptionEvents)
+      .where(
+        and(
+          eq(subscriptionEvents.subscriptionId, payment.subscriptionId),
+          eq(subscriptionEvents.eventType, "renewal_requested"),
+          sql`${subscriptionEvents.metadata}->>'invoiceId' = ${String(invoice.id)}`,
+        ),
+      )
+      .limit(1);
     // Mark the payment succeeded.
     await tx
       .update(subscriptionPayments)
@@ -311,11 +364,55 @@ export async function verifyAndActivate(
 
     // Activate the subscription when it is in a payable state.
     const [subscription] = await tx
-      .select({ status: subscriptions.status })
+      .select({
+        status: subscriptions.status,
+        planId: subscriptions.planId,
+        pendingPlanId: subscriptions.pendingPlanId,
+      })
       .from(subscriptions)
       .where(eq(subscriptions.id, payment.subscriptionId))
       .for("update");
-    if (
+    let subscriptionEffect: NonNullable<
+      PaymentVerificationOutcome["subscriptionEffect"]
+    > = "unchanged";
+    if (renewal) {
+      const [plan] = await tx
+        .select()
+        .from(subscriptionPlans)
+        .where(eq(subscriptionPlans.id, Number(renewal.metadata?.planId)));
+      if (
+        !subscription ||
+        subscription.status === "suspended" ||
+        !plan?.isActive ||
+        plan.slug === env.trialPlanSlug ||
+        (subscription.pendingPlanId ?? subscription.planId) !== plan.id ||
+        plan.interval !== renewal.metadata?.interval ||
+        plan.price !== invoice.total ||
+        plan.currency !== invoice.currency ||
+        !invoice.periodStart ||
+        !invoice.periodEnd
+      )
+        throw new ConflictError(
+          "Renewal terms changed. Contact billing support.",
+        );
+      subscriptionEffect = "renewed";
+      const periodEnd = invoice.periodEnd;
+      afterCommit.push(() =>
+        notifySubscriptionRenewed(payment.businessId, plan.name, periodEnd),
+      );
+      await tx
+        .update(subscriptions)
+        .set({
+          status: "active",
+          planId: plan.id,
+          pendingPlanId: null,
+          currentPeriodStart: invoice.periodStart,
+          currentPeriodEnd: invoice.periodEnd,
+          cancelAtPeriodEnd: false,
+          updatedAt: new Date(),
+        })
+        .where(eq(subscriptions.id, payment.subscriptionId));
+    } else if (
       subscription &&
       // A suspended, expired, or canceled customer who completes a VERIFIED
       // payment is back in good standing — taking money without restoring
@@ -324,6 +421,15 @@ export async function verifyAndActivate(
         subscription.status,
       )
     ) {
+      subscriptionEffect = "activated";
+      const [activePlan] = await tx
+        .select({ name: subscriptionPlans.name })
+        .from(subscriptionPlans)
+        .where(eq(subscriptionPlans.id, subscription.planId));
+      if (activePlan)
+        afterCommit.push(() =>
+          notifySubscriptionActivated(payment.businessId, activePlan.name),
+        );
       await tx
         .update(subscriptions)
         .set({ status: "active", updatedAt: new Date() })
@@ -360,25 +466,26 @@ export async function verifyAndActivate(
       },
     });
 
-    // Best-effort notifications.
-    notifyPaymentSucceeded(
-      payment.businessId,
-      `${payment.currency} ${payment.amount.toLocaleString()}`,
-      options.tranId ?? `payment-${payment.id}`,
+    afterCommit.push(() =>
+      notifyPaymentSucceeded(
+        payment.businessId,
+        `${payment.currency} ${payment.amount.toLocaleString()}`,
+        invoice.invoiceNumber,
+      ),
     );
-    if (subscription && subscription.status === "trialing") {
-      notifySubscriptionActivated(payment.businessId, "your plan");
-    }
 
     return {
       verified: true,
       alreadyVerified: false,
+      subscriptionEffect,
       paymentId: payment.id,
       invoiceId: payment.invoiceId,
       invoiceStatus: "paid",
       subscriptionStatus: "active",
     };
   });
+  for (const notify of afterCommit) notify();
+  return outcome;
 }
 
 /**
@@ -392,7 +499,10 @@ export async function markPaymentAbandoned(
 ): Promise<void> {
   return db.transaction(async (tx) => {
     const [payment] = await tx
-      .select({ id: subscriptionPayments.id, status: subscriptionPayments.status })
+      .select({
+        id: subscriptionPayments.id,
+        status: subscriptionPayments.status,
+      })
       .from(subscriptionPayments)
       .innerJoin(
         subscriptions,

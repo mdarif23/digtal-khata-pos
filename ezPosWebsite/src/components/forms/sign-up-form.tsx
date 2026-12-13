@@ -1,6 +1,9 @@
 "use client";
+import { track } from "@/lib/events";
 
-import { useState } from "react";
+import { useBn } from "../locale";
+import { label as t } from "@/lib/labels";
+import { useSyncExternalStore, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -32,11 +35,21 @@ const OPERATING_MODES = [
 type OperatingMode = (typeof OPERATING_MODES)[number]["value"];
 
 export function SignUpForm() {
+  const bn = useBn();
   const router = useRouter();
   const { onSignedIn } = useAuth();
   const [serverError, setServerError] = useState<string | null>(null);
-  const [operatingMode, setOperatingMode] =
-    useState<OperatingMode>("physical_only");
+  const [selectedMode, setOperatingMode] = useState<OperatingMode>();
+  const stored = useSyncExternalStore(
+    () => () => {},
+    () => sessionStorage.getItem("ez-mode"),
+    () => null,
+  );
+  const operatingMode =
+    selectedMode ??
+    (stored === "online_only" || stored === "omnichannel"
+      ? stored
+      : "physical_only");
   const {
     register,
     handleSubmit,
@@ -69,6 +82,9 @@ export function SignUpForm() {
           setServerError(registered.message);
           return;
         }
+        track("signup_completed");
+        sessionStorage.setItem("ez-mode", operatingMode);
+        sessionStorage.setItem("ez-new-business", values.businessName);
         // 2. Sign in to establish the session.
         const session = await signIn({
           email: values.email,
@@ -83,7 +99,6 @@ export function SignUpForm() {
         // Carry the intended business name and operating model into the
         // dashboard's setup form.
         const query = new URLSearchParams({
-          create: values.businessName,
           mode: operatingMode,
         });
         router.push(`/dashboard?${query.toString()}`);
@@ -91,8 +106,11 @@ export function SignUpForm() {
       className="space-y-5"
     >
       {serverError ? (
-        <Alert tone="warning" title="Registration failed" role="alert">
-          {serverError}
+        <Alert tone="warning" title={t(bn, "Registration failed")} role="alert">
+          {serverError}{" "}
+          <a className="underline" href="/sign-in">
+            {bn ? "লগইন করুন" : "Sign in"}
+          </a>
         </Alert>
       ) : null}
 
@@ -158,13 +176,14 @@ export function SignUpForm() {
 
       <fieldset>
         <legend className="text-sm font-medium text-slate-700">
-          How will you sell?
+          {t(bn, "How will you sell?")}
         </legend>
         <div className="mt-2 grid gap-2 sm:grid-cols-3">
           {OPERATING_MODES.map((option) => (
             <button
               key={option.value}
               type="button"
+              aria-pressed={operatingMode === option.value}
               onClick={() => setOperatingMode(option.value)}
               className={
                 operatingMode === option.value
@@ -173,23 +192,25 @@ export function SignUpForm() {
               }
             >
               <span className="block text-sm font-medium text-slate-900">
-                {option.label}
+                {t(bn, option.label)}
               </span>
-              <span className="mt-0.5 block text-xs text-slate-500">
-                {option.hint}
+              <span className="mt-0.5 block text-xs text-slate-600">
+                {t(bn, option.hint)}
               </span>
             </button>
           ))}
         </div>
-        <p className="mt-1.5 text-xs text-slate-500">
-          Just a starting point — you can switch anytime in Settings →
-          Business Operations without losing any data.
+        <p className="mt-1.5 text-xs text-slate-600">
+          {bn
+            ? "পরে ব্যবসার সেটিং থেকে পরিবর্তন করতে পারবেন।"
+            : "You can review this later in Business Operations."}
         </p>
       </fieldset>
 
-      <p className="text-xs leading-5 text-slate-500">
-        The business name is saved for your workspace — you will set it up as
-        the owner right after your account is created.
+      <p className="text-xs leading-5 text-slate-600">
+        {bn
+          ? "পরের ধাপে ব্যবসার নাম নিশ্চিত করুন।"
+          : "Confirm the business name on your dashboard after registration."}
       </p>
 
       <Button
@@ -198,7 +219,7 @@ export function SignUpForm() {
         className="w-full"
         disabled={isSubmitting}
       >
-        {isSubmitting ? "Creating account…" : "Create account"}
+        {isSubmitting ? t(bn, "Creating account…") : t(bn, "Create account")}
       </Button>
     </form>
   );

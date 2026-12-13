@@ -6,6 +6,8 @@
  *
  * Plain `npm test` NEVER runs this file.
  */
+import { selectTestBillingPlan } from "./paid-plan-fixture.js";
+import { env } from "../config/env.js";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
@@ -117,9 +119,15 @@ describe("payments integration", { skip: !runIntegration }, () => {
     assert.equal(biz.status, 201);
     ctx.businessId = biz.body.business.id;
 
-    // Renew (trial plan, price 0) creates a pending invoice for the period.
+    const originalEnd = await selectTestBillingPlan(pg!, ctx.businessId);
     const renew = await api(ctx, "POST", `/api/businesses/${ctx.businessId}/subscription/renew`);
     assert.equal(renew.status, 200);
+    const before = await pg!.query(
+      "SELECT status, current_period_end FROM subscriptions WHERE business_id = $1",
+      [ctx.businessId],
+    );
+    assert.equal(before.rows[0].status, "trialing");
+    assert.deepEqual(before.rows[0].current_period_end, originalEnd);
     const invoices = await api(ctx, "GET", `/api/businesses/${ctx.businessId}/invoices`);
     assert.ok(invoices.body.data.length >= 1);
     const invoice = invoices.body.data[0];
@@ -166,6 +174,7 @@ describe("payments integration", { skip: !runIntegration }, () => {
     assert.equal(verify.status, 200);
     assert.equal(verify.body.data.verified, true);
     assert.equal(verify.body.data.invoiceStatus, "paid");
+    assert.equal(verify.body.data.subscriptionEffect, "renewed");
     assert.equal(verify.body.data.subscriptionStatus, "active");
 
     const invoice = await pg!.query(
@@ -199,12 +208,20 @@ describe("payments integration", { skip: !runIntegration }, () => {
     assert.ok(events.rows.length >= 1);
   });
 
-  it("double callbacks are idempotent — one success, no double activation", async () => {
+  it("double callbacks are idempotent — one success, no double activation", async (t) => {
     const { ctx, invoiceId, amount } = await createPayableCtx("Pay Double Co");
     const initiate = await api(ctx, "POST", `/api/businesses/${ctx.businessId}/payments/initiate`, {
       invoiceId,
     });
     const paymentId = initiate.body.data.paymentId as number;
+
+    const previous = env.emailProvider;
+    const outbox: string[] = [];
+    t.mock.method(console, "info", (text: string) => {
+      if (typeof text === "string" && text.includes("To: " + ctx.email)) outbox.push(text);
+    });
+    Object.assign(env, { emailProvider: "console" });
+    t.after(() => { Object.assign(env, { emailProvider: previous }); });
 
     const first = await api(
       ctx,
@@ -225,6 +242,14 @@ describe("payments integration", { skip: !runIntegration }, () => {
     assert.equal(second.status, 200);
     assert.equal(second.body.data.verified, true);
     assert.equal(second.body.data.alreadyVerified, true);
+    const invoice = await pg!.query("SELECT invoice_number FROM saas_invoices WHERE id = $1", [invoiceId]);
+    for (let i = 0; i < 60 && outbox.length < 2; i++)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    const receipts = outbox.filter((entry) => entry.includes("Subject: Payment received"));
+    assert.equal(receipts.length, 1);
+    assert.ok(receipts[0]?.includes(invoice.rows[0].invoice_number));
+    assert.equal(outbox.filter((entry) => entry.includes("Subject: Subscription renewed")).length, 1);
+    assert.equal(outbox.filter((entry) => entry.includes("Subject: Subscription activated")).length, 0);
 
     const payments = await pg!.query(
       "SELECT count(*)::int AS n FROM subscription_payments WHERE invoice_id = $1 AND status = 'succeeded'",
@@ -256,8 +281,8 @@ describe("payments integration", { skip: !runIntegration }, () => {
       [invoiceId],
     );
     assert.equal(invoice.rows[0]!.status, "pending");
-    // The subscription stays as it was (renew already set it active);
-    // the invoice remains unpaid, which is the real gate.
+    const unchanged = await pg!.query("SELECT status FROM subscriptions WHERE business_id = $1", [ctx.businessId]);
+    assert.equal(unchanged.rows[0].status, "trialing");
     const payment = await pg!.query(
       "SELECT status FROM subscription_payments WHERE id = $1",
       [paymentId],

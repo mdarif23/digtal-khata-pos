@@ -1,4 +1,6 @@
 "use client";
+import { useBn } from "../locale";
+import { scheduleLoad } from "@/lib/schedule-load";
 
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
@@ -19,6 +21,7 @@ import {
  * number is unavailable it shows as 0/— with an explanation.
  */
 export function StoreAnalytics() {
+  const bn = useBn();
   const params = useParams<{ id: string }>();
   const storeId = Number(params?.id);
   const { businessId } = useActiveBusiness();
@@ -44,7 +47,7 @@ export function StoreAnalytics() {
   }, [businessId, storeId, days]);
 
   useEffect(() => {
-    void load();
+    return scheduleLoad(() => load());
   }, [load]);
 
   async function toggleTracking() {
@@ -65,26 +68,32 @@ export function StoreAnalytics() {
       {message ? <Alert tone="warning" title={message} role="alert" /> : null}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold text-slate-900">Store analytics</h2>
+        <h2 className="font-semibold text-slate-900">
+          {bn ? "স্টোরের পরিসংখ্যান" : "Store analytics"}
+        </h2>
         <div className="flex items-center gap-2 text-sm">
           {enabled === false ? (
             <Button size="sm" onClick={() => void toggleTracking()}>
-              Enable tracking
+              {bn ? "ট্র্যাকিং চালু করুন" : "Enable tracking"}
             </Button>
           ) : enabled === true ? (
-            <Button size="sm" variant="outline" onClick={() => void toggleTracking()}>
-              Pause tracking
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void toggleTracking()}
+            >
+              {bn ? "ট্র্যাকিং বন্ধ রাখুন" : "Pause tracking"}
             </Button>
           ) : null}
           <select
             value={days}
             onChange={(event) => setDays(Number(event.target.value))}
-            aria-label="Period"
+            aria-label={bn ? "সময়কাল" : "Period"}
             className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
           >
-            <option value={7}>Last 7 days</option>
-            <option value={30}>Last 30 days</option>
-            <option value={90}>Last 90 days</option>
+            <option value={7}>{bn ? "শেষ ৭ দিন" : "Last 7 days"}</option>
+            <option value={30}>{bn ? "শেষ ৩০ দিন" : "Last 30 days"}</option>
+            <option value={90}>{bn ? "শেষ ৯০ দিন" : "Last 90 days"}</option>
           </select>
         </div>
       </div>
@@ -92,28 +101,50 @@ export function StoreAnalytics() {
       {enabled === false ? (
         <Alert
           tone="info"
-          title="Tracking is paused. Enable it to collect visits and product views — orders and revenue are always counted."
+          title={
+            bn
+              ? "ট্র্যাকিং বন্ধ আছে। ভিজিট ও পণ্য দেখার তথ্য পেতে চালু করুন। অর্ডার ও আয় সব সময় গণনা করা হয়।"
+              : "Tracking is paused. Enable it to collect visits and product views — orders and revenue are always counted."
+          }
         />
       ) : null}
 
       {analytics === null ? (
-        <p className="text-sm text-slate-500" role="status">Loading analytics…</p>
+        <p className="text-sm text-slate-500" role="status">
+          {bn ? "পরিসংখ্যান লোড হচ্ছে…" : "Loading analytics…"}
+        </p>
       ) : (
         <>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Metric label="Store visits" value={String(analytics.tracked.visits)} tracked />
-            <Metric label="Product views" value={String(analytics.tracked.productViews)} tracked />
-            <Metric label="Online orders" value={String(analytics.orders)} tracked />
             <Metric
-              label="Conversion rate"
-              value={analytics.conversionRate === null ? "—" : `${analytics.conversionRate}%`}
+              label={bn ? "স্টোরে ভিজিট" : "Store visits"}
+              value={String(analytics.tracked.visits)}
+              tracked
+            />
+            <Metric
+              label={bn ? "পণ্য দেখা হয়েছে" : "Product views"}
+              value={String(analytics.tracked.productViews)}
+              tracked
+            />
+            <Metric
+              label={bn ? "অনলাইন অর্ডার" : "Online orders"}
+              value={String(analytics.orders)}
+              tracked
+            />
+            <Metric
+              label={bn ? "অর্ডারে রূপান্তরের হার" : "Conversion rate"}
+              value={
+                analytics.conversionRate === null
+                  ? "—"
+                  : `${analytics.conversionRate}%`
+              }
               tracked={analytics.conversionRate !== null}
             />
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="rounded-xl border border-slate-200 bg-white p-5">
               <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
-                Revenue (online channel)
+                {bn ? "অনলাইন আয়" : "Revenue (online channel)"}
               </p>
               <p className="mt-1 text-xl font-bold text-slate-900">
                 {formatPrice(analytics.revenue, "BDT")}
@@ -121,10 +152,12 @@ export function StoreAnalytics() {
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-5">
               <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
-                Cart activity
+                {bn ? "কার্টের কার্যক্রম" : "Cart activity"}
               </p>
               <p className="mt-1 text-sm text-slate-700">
-                Add-to-cart events: {analytics.tracked.addToCarts} · Checkouts started:{" "}
+                {bn ? "কার্টে যোগ করা হয়েছে" : "Add-to-cart events:"}{" "}
+                {analytics.tracked.addToCarts}{" "}
+                {bn ? "· চেকআউট শুরু" : "· Checkouts started:"}{" "}
                 {analytics.tracked.checkoutStarts}
               </p>
             </div>
@@ -132,14 +165,21 @@ export function StoreAnalytics() {
 
           {analytics.bestSellers.length > 0 ? (
             <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <h3 className="font-semibold text-slate-900">Best sellers</h3>
+              <h3 className="font-semibold text-slate-900">
+                {bn ? "সবচেয়ে বেশি বিক্রি" : "Best sellers"}
+              </h3>
               <ul className="mt-3 space-y-1 text-sm">
                 {analytics.bestSellers.map((product, index) => (
-                  <li key={product.productId} className="flex justify-between gap-2">
+                  <li
+                    key={product.productId}
+                    className="flex justify-between gap-2"
+                  >
                     <span>
                       {index + 1}. {product.name}
                     </span>
-                    <span className="text-slate-500">{product.quantity} sold</span>
+                    <span className="text-slate-500">
+                      {product.quantity} {bn ? "টি বিক্রি" : "sold"}
+                    </span>
                   </li>
                 ))}
               </ul>

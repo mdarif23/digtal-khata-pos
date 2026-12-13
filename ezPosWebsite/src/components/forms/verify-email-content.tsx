@@ -1,5 +1,6 @@
 "use client";
 
+import { useBn } from "../locale";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { CheckCircle2, XCircle } from "lucide-react";
@@ -11,18 +12,22 @@ type State =
   | { kind: "failed"; message: string };
 
 export function VerifyEmailContent() {
+  const bn = useBn();
   const searchParams = useSearchParams();
-  const [state, setState] = useState<State>({ kind: "working" });
+  const [resultState, setState] = useState<State>({ kind: "working" });
 
+  const valid = searchParams.get("token");
+  const state: State = valid
+    ? resultState
+    : {
+        kind: "failed",
+        message: bn
+          ? "ইমেইলের সম্পূর্ণ লিংক খুলুন।"
+          : "This link is missing its verification token.",
+      };
   useEffect(() => {
     const token = searchParams.get("token");
-    if (!token) {
-      setState({
-        kind: "failed",
-        message: "This link is missing its verification token.",
-      });
-      return;
-    }
+    if (!token) return;
     let cancelled = false;
     void (async () => {
       const result = await verifyEmailToken(token);
@@ -34,20 +39,24 @@ export function VerifyEmailContent() {
               kind: "failed",
               message:
                 result.status === 0
-                  ? result.message
-                  : "This verification link is invalid or has expired. Request a new one from your account page.",
+                  ? bn
+                    ? "সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।"
+                    : result.message
+                  : bn
+                    ? "লিংকটি সঠিক নয় বা মেয়াদ শেষ হয়েছে। অ্যাকাউন্ট থেকে নতুন লিংক নিন।"
+                    : "This verification link is invalid or has expired. Request a new one from your account page.",
             },
       );
     })();
     return () => {
       cancelled = true;
     };
-  }, [searchParams]);
+  }, [searchParams, bn]);
 
   if (state.kind === "working") {
     return (
       <p className="text-sm text-slate-500" role="status">
-        Checking your verification link…
+        {bn ? "লিংক যাচাই হচ্ছে…" : "Checking your verification link…"}
       </p>
     );
   }
@@ -57,11 +66,10 @@ export function VerifyEmailContent() {
       <div className="flex flex-col items-center py-4 text-center">
         <CheckCircle2 className="size-10 text-green-600" aria-hidden="true" />
         <h1 className="mt-3 text-lg font-semibold text-slate-900">
-          Email verified
+          {bn ? "ইমেইল যাচাই হয়েছে" : "Email verified"}
         </h1>
         <p className="mt-2 text-sm text-slate-600">
-          Your email address is confirmed. Everything on your account is good
-          to go.
+          {bn ? "ইমেইল নিশ্চিত হয়েছে।" : "Your email address is confirmed."}
         </p>
       </div>
     );
@@ -71,7 +79,7 @@ export function VerifyEmailContent() {
     <div className="flex flex-col items-center py-4 text-center">
       <XCircle className="size-10 text-red-500" aria-hidden="true" />
       <h1 className="mt-3 text-lg font-semibold text-slate-900">
-        Verification failed
+        {bn ? "যাচাই হয়নি" : "Verification failed"}
       </h1>
       <p className="mt-2 text-sm text-slate-600">{state.message}</p>
     </div>

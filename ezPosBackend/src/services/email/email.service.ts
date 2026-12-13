@@ -43,6 +43,7 @@ async function sendWithResend(message: EmailMessage): Promise<EmailDeliveryResul
   try {
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
+      signal: AbortSignal.timeout(10_000),
       headers: {
         Authorization: `Bearer ${env.resendApiKey}`,
         "Content-Type": "application/json",
@@ -66,12 +67,16 @@ async function sendWithResend(message: EmailMessage): Promise<EmailDeliveryResul
         error: `Resend responded ${response.status}: ${body.slice(0, 300)}`,
       };
     }
-    // Resend answers { data: { id } } — captured so callers can log/track
-    // the provider message id.
+    // Support the HTTP response and wrapped provider responses.
     const payload = (await response.json().catch(() => null)) as {
+      id?: string;
       data?: { id?: string };
     } | null;
-    return { ok: true, provider: "resend", messageId: payload?.data?.id ?? null };
+    const id = payload?.id ?? payload?.data?.id;
+    if (typeof id !== "string" || !id.trim()) {
+      return { ok: false, provider: "resend", error: "Email provider did not acknowledge the message." };
+    }
+    return { ok: true, provider: "resend", messageId: id };
   } catch (err) {
     return {
       ok: false,
@@ -109,4 +114,12 @@ export async function sendEmail(
     default:
       return sendWithConsole(message);
   }
+}
+
+// A console preview or a discarded test email never reaches an inbox.
+export function verificationDelivery(result: EmailDeliveryResult) {
+  if (!result.ok) return "failed";
+  return result.provider === "resend" && result.messageId
+    ? "accepted"
+    : "unavailable";
 }

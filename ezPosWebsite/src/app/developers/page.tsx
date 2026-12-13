@@ -34,7 +34,7 @@ function Section({
 
 export default function DevelopersPage() {
   return (
-    <section className="py-16 sm:py-24">
+    <section lang="en" className="py-16 sm:py-24">
       <Container className="max-w-3xl">
         <p className="text-sm font-semibold uppercase tracking-wide text-indigo-600">
           Developers
@@ -45,16 +45,16 @@ export default function DevelopersPage() {
         <p className="mt-4 text-base leading-7 text-slate-600">
           Build a custom storefront on top of ezPos. The API exposes your
           product catalog and online-available stock, and accepts orders that
-          flow through the same inventory, refund, and accounting rules as
-          your physical counter — ezPos is always the source of truth.
+          flow through the same inventory, refund, and accounting rules as your
+          physical counter — ezPos is always the source of truth.
         </p>
 
         <Section title="1. Get your API keys">
           <p>
-            In your ezPos account, open{" "}
-            <strong>Account → Integrations</strong> and switch your business
-            mode to <code>online_only</code> or <code>omnichannel</code>.
-            Then create an API key. You get two credentials:
+            In your ezPos account, open <strong>Account → Integrations</strong>{" "}
+            and switch your business mode to <code>online_only</code> or{" "}
+            <code>omnichannel</code>. Then create an API key. You get two
+            credentials:
           </p>
           <ul className="list-disc space-y-1 pl-5">
             <li>
@@ -63,9 +63,9 @@ export default function DevelopersPage() {
               domain-restricted.
             </li>
             <li>
-              <code>ezpos_sk_…</code> — <strong>secret</strong>: server-to-server
-              only (never in browser JavaScript). Required to create orders.
-              Shown once at creation.
+              <code>ezpos_sk_…</code> — <strong>secret</strong>:
+              server-to-server only (never in browser JavaScript). Required to
+              create orders. Shown once at creation.
             </li>
           </ul>
         </Section>
@@ -90,8 +90,8 @@ GET /api/v1/storefront/categories
 GET /api/v1/storefront/brands
 GET /api/v1/storefront/inventory?variantIds=12,13`}</Code>
           <p>
-            Every variant carries an <code>availability</code> number: the
-            stock your storefront may sell right now (shared stock, or your
+            Every variant carries an <code>availability</code> number: the stock
+            your storefront may sell right now (shared stock, or your
             per-variant allocation). Availability changes the moment your
             counter sells — always re-check before checkout; never trust a
             cached quantity.
@@ -170,10 +170,11 @@ export async function POST(request: Request) {
 
         <Section title="6. Webhooks">
           <p>
-            Register an endpoint under <strong>Account → Integrations →
-            Webhooks</strong> to receive <code>order.created</code>,{" "}
-            <code>order.paid</code>, and <code>order.cancelled</code> events.
-            Deliveries are signed with your endpoint secret:
+            Register an endpoint under{" "}
+            <strong>Account → Integrations → Webhooks</strong> to receive{" "}
+            <code>order.created</code>, <code>order.paid</code>, and{" "}
+            <code>order.cancelled</code> events. Deliveries are signed with your
+            endpoint secret:
           </p>
           <Code>{`import { createHmac, timingSafeEqual } from "node:crypto";
 

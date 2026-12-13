@@ -1,10 +1,14 @@
 "use client";
+import { accountText as tr } from "@/lib/account-text";
+import { managementText as mt } from "@/lib/management-text";
+import { useBn } from "../locale";
+import { scheduleLoad } from "@/lib/schedule-load";
 
 import { useCallback, useEffect, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/forms/text-field";
-import { useAuth } from "@/components/providers/auth-provider";
+import { useActiveBusiness } from "@/hooks/useActiveBusiness";
 import {
   connectWoocommerce,
   createStorefrontKey,
@@ -33,14 +37,16 @@ const statusStyle: Record<string, string> = {
 };
 
 export function IntegrationsCenter() {
-  const { businesses } = useAuth();
-  const businessId = businesses[0]?.businessId ?? null;
+  const bn = useBn();
+  const { businessId } = useActiveBusiness();
 
   const [integrations, setIntegrations] = useState<Integration[] | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [logs, setLogs] = useState<SyncLog[]>([]);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
+  const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(
+    null,
+  );
 
   // Business mode
   const [mode, setMode] = useState<string>("");
@@ -86,7 +92,6 @@ export function IntegrationsCenter() {
   );
 
   useEffect(() => {
-    void reload();
     if (businessId) {
       void (async () => {
         const detail = await fetchBusiness(businessId);
@@ -102,11 +107,16 @@ export function IntegrationsCenter() {
         setKeys(keyList.data ?? []);
       })();
     }
+    return scheduleLoad(() => reload());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [businessId]);
 
   if (!businessId) {
-    return <p className="text-sm text-slate-500">Create a business first.</p>;
+    return (
+      <p className="text-sm text-slate-500">
+        {bn ? "আগে ব্যবসা যোগ করুন।" : "Create a business first."}
+      </p>
+    );
   }
 
   async function connect() {
@@ -146,28 +156,33 @@ export function IntegrationsCenter() {
     <div className="space-y-8">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-          Integrations
+          {bn ? "ইন্টিগ্রেশন" : "Integrations"}
         </h1>
         <p className="mt-1 text-sm text-slate-500">
-          Connect your WooCommerce store or a custom website. ezPos stays the
-          source of truth for stock and prices; credentials are encrypted and
-          never shown again.
+          {bn
+            ? "WooCommerce স্টোর বা নিজের ওয়েবসাইট যুক্ত করুন। স্টক ও মূল্য ezPos থেকে নেওয়া হয়। সংযোগের গোপন তথ্য এনক্রিপ্ট করা হয় এবং আর দেখানো হয় না।"
+            : "Connect your WooCommerce store or a custom website. ezPos stays the source of truth for stock and prices; credentials are encrypted and never shown again."}
         </p>
       </div>
 
       {message ? (
-        <Alert tone={message.ok ? "info" : "warning"} title={message.ok ? "Done" : "Action failed"}>
+        <Alert
+          tone={message.ok ? "info" : "warning"}
+          title={message.ok ? mt(bn, "Done") : mt(bn, "Action failed")}
+        >
           {message.text}
         </Alert>
       ) : null}
 
       {/* Business operating mode */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-sm font-semibold text-slate-900">Business mode</h2>
+        <h2 className="text-sm font-semibold text-slate-900">
+          {bn ? "বিক্রির ধরন" : "Business mode"}
+        </h2>
         <p className="mt-1 text-xs text-slate-500">
-          How this business sells. Online features need an online-capable
-          mode; switching to physical-only requires disconnecting stores
-          first.
+          {bn
+            ? "অনলাইন সুবিধার জন্য অনলাইন বিক্রি চালু থাকতে হবে। শুধু দোকানে বিক্রিতে ফিরতে আগে অনলাইন স্টোরের সংযোগ বিচ্ছিন্ন করুন।"
+            : "How this business sells. Online features need an online-capable mode; switching to physical-only requires disconnecting stores first."}
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
           {[
@@ -199,7 +214,7 @@ export function IntegrationsCenter() {
                 })();
               }}
             >
-              {option.label}
+              {mt(bn, option.label)}
             </button>
           ))}
         </div>
@@ -209,14 +224,18 @@ export function IntegrationsCenter() {
       <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">API keys</h2>
+            <h2 className="text-sm font-semibold text-slate-900">
+              {bn ? "API কী" : "API keys"}
+            </h2>
             <p className="text-xs text-slate-500">
-              For custom websites — see the{" "}
+              {bn
+                ? "নিজের ওয়েবসাইটের জন্য দেখুন"
+                : "For custom websites — see the"}{" "}
               <a
                 href="/developers"
                 className="font-medium text-indigo-700 hover:underline"
               >
-                developer documentation
+                {bn ? "ডেভেলপার নির্দেশিকা" : "developer documentation"}
               </a>
               .
             </p>
@@ -226,17 +245,19 @@ export function IntegrationsCenter() {
             variant="outline"
             onClick={() => setShowKeyForm((v) => !v)}
           >
-            {showKeyForm ? "Cancel" : "Create API key"}
+            {showKeyForm ? mt(bn, "Cancel") : mt(bn, "Create API key")}
           </Button>
         </div>
 
         {shownSecret ? (
           <div className="border-b border-slate-100 bg-indigo-50/60 px-5 py-4">
             <p className="text-sm font-semibold text-indigo-900">
-              Secret key — shown once, store it now
+              {bn
+                ? "গোপন কী একবারই দেখানো হবে। এখনই সংরক্ষণ করুন"
+                : "Secret key — shown once, store it now"}
             </p>
             <pre className="mt-2 overflow-x-auto rounded-lg bg-white p-3 text-xs text-slate-800">
-{`Publishable (browser): ${shownSecret.publishableKey}
+              {`Publishable (browser): ${shownSecret.publishableKey}
 Secret (server only):  ${shownSecret.secretKey}`}
             </pre>
           </div>
@@ -246,10 +267,10 @@ Secret (server only):  ${shownSecret.secretKey}`}
           <div className="space-y-3 border-b border-slate-100 bg-slate-50 px-5 py-4">
             <TextField
               id="api-key-name"
-              label="Key name"
+              label={bn ? "কী-এর নাম" : "Key name"}
               value={keyName}
               onChange={(event) => setKeyName(event.target.value)}
-              placeholder="My website"
+              placeholder={bn ? "আমার ওয়েবসাইট" : "My website"}
             />
             <Button
               disabled={busy || keyName.trim().length < 2}
@@ -282,16 +303,20 @@ Secret (server only):  ${shownSecret.secretKey}`}
                 })();
               }}
             >
-              {busy ? "Creating…" : "Create key"}
+              {busy ? mt(bn, "Creating…") : mt(bn, "Create key")}
             </Button>
           </div>
         ) : null}
 
         {keys === null ? (
-          <p className="px-5 py-6 text-sm text-slate-500">Loading…</p>
+          <p className="px-5 py-6 text-sm text-slate-500">
+            {bn ? "লোড হচ্ছে…" : "Loading…"}
+          </p>
         ) : keys.length === 0 ? (
           <p className="px-5 py-6 text-sm text-slate-500">
-            No API keys yet. Create one to connect a custom website.
+            {bn
+              ? "এখনও API কী নেই। ওয়েবসাইট যুক্ত করতে একটি তৈরি করুন।"
+              : "No API keys yet. Create one to connect a custom website."}
           </p>
         ) : (
           <ul className="divide-y divide-slate-100">
@@ -311,7 +336,8 @@ Secret (server only):  ${shownSecret.secretKey}`}
                     {key.publishableKey}
                   </p>
                   <p className="text-xs text-slate-400">
-                    {key.requestCount.toLocaleString()} requests
+                    {key.requestCount.toLocaleString()}{" "}
+                    {bn ? "অনুরোধ" : "requests"}
                     {key.lastUsedAt
                       ? ` · last used ${new Date(key.lastUsedAt).toLocaleString()}`
                       : ""}
@@ -319,7 +345,7 @@ Secret (server only):  ${shownSecret.secretKey}`}
                 </div>
                 {key.revokedAt ? (
                   <span className="text-xs font-medium text-slate-400">
-                    revoked
+                    {bn ? "বাতিল" : "revoked"}
                   </span>
                 ) : (
                   <Button
@@ -340,7 +366,7 @@ Secret (server only):  ${shownSecret.secretKey}`}
                       })();
                     }}
                   >
-                    Revoke
+                    {bn ? "বাতিল করুন" : "Revoke"}
                   </Button>
                 )}
               </li>
@@ -351,9 +377,15 @@ Secret (server only):  ${shownSecret.secretKey}`}
 
       <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3">
-          <h2 className="text-sm font-semibold text-slate-900">Connected stores</h2>
-          <Button size="sm" variant="outline" onClick={() => setShowForm((v) => !v)}>
-            {showForm ? "Cancel" : "Connect WooCommerce"}
+          <h2 className="text-sm font-semibold text-slate-900">
+            {bn ? "যুক্ত স্টোর" : "Connected stores"}
+          </h2>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setShowForm((v) => !v)}
+          >
+            {showForm ? mt(bn, "Cancel") : mt(bn, "Connect WooCommerce")}
           </Button>
         </div>
 
@@ -362,44 +394,52 @@ Secret (server only):  ${shownSecret.secretKey}`}
             <div className="grid gap-4 sm:grid-cols-2">
               <TextField
                 id="wc-name"
-                label="Store name"
+                label={bn ? "স্টোরের নাম" : "Store name"}
                 value={storeName}
                 onChange={(event) => setStoreName(event.target.value)}
-                placeholder="My WooCommerce store"
+                placeholder={
+                  bn ? "আমার WooCommerce স্টোর" : "My WooCommerce store"
+                }
               />
               <TextField
                 id="wc-url"
-                label="Store URL"
+                label={bn ? "স্টোরের লিংক" : "Store URL"}
                 value={storeUrl}
                 onChange={(event) => setStoreUrl(event.target.value)}
                 placeholder="https://mystore.com"
               />
               <TextField
                 id="wc-key"
-                label="Consumer key"
+                label={bn ? "কনজিউমার কী" : "Consumer key"}
                 value={consumerKey}
                 onChange={(event) => setConsumerKey(event.target.value)}
-                hint="WooCommerce → Settings → Advanced → REST API. Never your WordPress password."
+                hint={
+                  bn
+                    ? "WooCommerce → Settings → Advanced → REST API। WordPress পাসওয়ার্ড দেবেন না।"
+                    : "WooCommerce → Settings → Advanced → REST API. Never your WordPress password."
+                }
               />
               <TextField
                 id="wc-secret"
-                label="Consumer secret"
+                label={bn ? "কনজিউমার সিক্রেট" : "Consumer secret"}
                 type="password"
                 value={consumerSecret}
                 onChange={(event) => setConsumerSecret(event.target.value)}
               />
             </div>
             <Button onClick={connect} disabled={busy}>
-              {busy ? "Connecting…" : "Connect store"}
+              {busy ? mt(bn, "Connecting…") : mt(bn, "Connect store")}
             </Button>
           </div>
         ) : null}
 
         {integrations === null ? (
-          <p className="px-5 py-6 text-sm text-slate-500">Loading…</p>
+          <p className="px-5 py-6 text-sm text-slate-500">
+            {bn ? "লোড হচ্ছে…" : "Loading…"}
+          </p>
         ) : integrations.length === 0 ? (
           <p className="px-5 py-6 text-sm text-slate-500">
-            No stores connected yet.
+            {bn ? "এখনও কোনো স্টোর যুক্ত হয়নি।" : "No stores connected yet."}
           </p>
         ) : (
           <ul className="divide-y divide-slate-100">
@@ -426,7 +466,7 @@ Secret (server only):  ${shownSecret.secretKey}`}
                       {integration.name}
                     </p>
                     <p className="text-xs text-slate-500">
-                      {integration.storeUrl} · last sync{" "}
+                      {integration.storeUrl} {bn ? "· শেষ সিঙ্ক" : "· last sync"}{" "}
                       {integration.lastSyncAt
                         ? new Date(integration.lastSyncAt).toLocaleString()
                         : "never"}
@@ -434,7 +474,7 @@ Secret (server only):  ${shownSecret.secretKey}`}
                   </button>
                   <div className="flex items-center gap-2">
                     <span className={statusStyle[integration.status] ?? ""}>
-                      {integration.status}
+                      {tr(bn, integration.status)}
                     </span>
                     {integration.status === "connected" ? (
                       <>
@@ -449,7 +489,7 @@ Secret (server only):  ${shownSecret.secretKey}`}
                             )
                           }
                         >
-                          Sync products
+                          {bn ? "পণ্য সিঙ্ক করুন" : "Sync products"}
                         </Button>
                         <Button
                           size="sm"
@@ -462,7 +502,7 @@ Secret (server only):  ${shownSecret.secretKey}`}
                             )
                           }
                         >
-                          Push stock
+                          {bn ? "স্টক পাঠান" : "Push stock"}
                         </Button>
                         <Button
                           size="sm"
@@ -479,7 +519,7 @@ Secret (server only):  ${shownSecret.secretKey}`}
                             )
                           }
                         >
-                          Disconnect
+                          {bn ? "সংযোগ বিচ্ছিন্ন করুন" : "Disconnect"}
                         </Button>
                       </>
                     ) : null}
@@ -493,16 +533,22 @@ Secret (server only):  ${shownSecret.secretKey}`}
 
       <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
         <h2 className="border-b border-slate-100 px-5 py-3 text-sm font-semibold text-slate-900">
-          Synchronization log {selectedId ? "" : "— select a store"}
+          {bn ? "সিঙ্কের ইতিহাস" : "Synchronization log"}{" "}
+          {selectedId ? "" : "— select a store"}
         </h2>
         {logs.length === 0 ? (
           <p className="px-5 py-6 text-sm text-slate-500">
-            {selectedId ? "No sync activity yet." : "No store selected."}
+            {selectedId
+              ? mt(bn, "No sync activity yet.")
+              : mt(bn, "No store selected.")}
           </p>
         ) : (
           <ul className="max-h-96 divide-y divide-slate-100 overflow-y-auto">
             {logs.map((log) => (
-              <li key={log.id} className="flex items-baseline justify-between gap-4 px-5 py-2.5 text-sm">
+              <li
+                key={log.id}
+                className="flex items-baseline justify-between gap-4 px-5 py-2.5 text-sm"
+              >
                 <span className="flex-1">
                   <span
                     className={

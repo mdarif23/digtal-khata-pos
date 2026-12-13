@@ -3,7 +3,7 @@ import path from "node:path";
 
 const nextConfig: NextConfig = {
   ...(process.env.EZPOS_PLAYWRIGHT_WEBSITE === "1" && { distDir: ".next/e2e" }),
-  /* config options here */
+  experimental: { inlineCss: true },
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

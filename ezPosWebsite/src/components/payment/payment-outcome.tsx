@@ -1,5 +1,7 @@
 "use client";
 
+import { useAuth } from "../providers/auth-provider";
+import { useBn } from "../locale";
 import { useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -15,24 +17,44 @@ import { reportPaymentOutcome } from "@/lib/api/portal";
  */
 function ReportOutcome({ outcome }: { outcome: "failed" | "canceled" }) {
   const params = useSearchParams();
+  const { businesses, status } = useAuth();
   useEffect(() => {
     const paymentId = Number(params.get("paymentId"));
     const businessId = Number(params.get("businessId"));
-    if (paymentId > 0 && businessId > 0) {
+    if (
+      status === "authenticated" &&
+      businesses.some((b) => b.businessId === businessId) &&
+      Number.isSafeInteger(paymentId) &&
+      paymentId > 0
+    ) {
       void reportPaymentOutcome(businessId, paymentId, outcome).catch(
         () => undefined,
       );
     }
-  }, [params, outcome]);
+  }, [params, outcome, businesses, status]);
   return null;
 }
 
-export function PaymentOutcomePage({ outcome }: { outcome: "failed" | "canceled" }) {
-  const title = outcome === "failed" ? "Payment failed" : "Payment canceled";
-  const description =
-    outcome === "failed"
+export function PaymentOutcomePage({
+  outcome,
+}: {
+  outcome: "failed" | "canceled";
+}) {
+  const bn = useBn();
+  const title = bn
+    ? outcome === "failed"
+      ? "পেমেন্ট ব্যর্থ হয়েছে"
+      : "পেমেন্ট বাতিল হয়েছে"
+    : outcome === "failed"
+      ? "Payment failed"
+      : "Payment canceled";
+  const description = bn
+    ? outcome === "failed"
+      ? "পেমেন্ট সম্পন্ন হয়নি।"
+      : "পেমেন্ট বাতিল হয়েছে। আবার চেষ্টা করার আগে বিল দেখুন।"
+    : outcome === "failed"
       ? "Your ezPos payment did not go through."
-      : "Your ezPos payment was canceled — nothing was charged.";
+      : "Checkout was canceled. Review billing before retrying.";
   return (
     <Container className="py-16">
       <ReportOutcome outcome={outcome} />
@@ -41,21 +63,23 @@ export function PaymentOutcomePage({ outcome }: { outcome: "failed" | "canceled"
           {title}
         </h1>
         <Alert tone="warning" title={title}>
-          {description} If you were charged or believe this is an error, contact
-          support with your invoice number before retrying.
+          {description}{" "}
+          {bn
+            ? "টাকা কেটে নিলে বা ভুল মনে হলে আবার চেষ্টা করার আগে ইনভয়েস নম্বর দিয়ে সহায়তা নিন।"
+            : "If you were charged or believe this is an error, contact support with your invoice number before retrying."}
         </Alert>
-        <div className="flex justify-center gap-3">
+        <div className="flex flex-wrap justify-center gap-3">
           <Link
             href="/account/billing"
             className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500"
           >
-            Back to billing
+            {bn ? "বিলে ফিরুন" : "Back to billing"}
           </Link>
           <Link
             href="/account/support"
             className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
           >
-            Contact support
+            {bn ? "সহায়তা নিন" : "Contact support"}
           </Link>
         </div>
       </div>

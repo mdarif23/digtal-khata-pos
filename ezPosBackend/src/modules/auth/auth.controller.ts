@@ -81,12 +81,10 @@ export async function register(req: Request, res: Response) {
       });
     }
     const user = await registerUser(parsed.data);
-    // 201: account created. Email delivery is not configured yet, so no
-    // verification link is sent and none is claimed.
     return res.status(201).json({
       success: true,
       message:
-        "Account created. You can sign in now; email verification will open once email delivery is configured.",
+        "Account created. You can sign in now.",
       user,
     });
   } catch (err) {
@@ -194,17 +192,28 @@ export async function resendVerification(req: Request, res: Response) {
         .status(401)
         .json({ success: false, message: "Authentication required." });
     }
-    const { throttled } = await resendVerificationEmail(req.user.id);
-    if (throttled) {
+    const result = await resendVerificationEmail(req.user.id);
+    if (result.throttled) {
       return res.status(429).json({
         success: false,
         message:
-          "A verification email was just sent. Please wait a minute before requesting another.",
+          "Please wait a minute before requesting another verification email.",
+      });
+    }
+    if (result.delivery === "failed") {
+      return res.status(503).json({
+        success: false,
+        message: "Could not send the verification email. Please try again later.",
       });
     }
     return res.status(200).json({
       success: true,
-      message: "Verification email sent. Check your inbox.",
+      delivery: result.delivery,
+      message: result.delivery === "accepted"
+        ? "Verification email accepted for delivery. Check your inbox."
+        : result.delivery === "verified"
+          ? "Your email is already verified."
+          : "Email delivery is unavailable.",
     });
   } catch (err) {
     return sendSafeError(

@@ -5,7 +5,11 @@
  * onboarding. Business-scoped requests carry the X-Business-Id header —
  * the backend treats it as a selector and verifies membership server-side.
  */
-import { API_BASE, getAccessToken, SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/auth";
+import {
+  API_BASE,
+  getAccessToken,
+  SERVER_UNREACHABLE_MESSAGE,
+} from "@/lib/api/auth";
 
 interface ApiResult<T> {
   ok: boolean;
@@ -28,7 +32,11 @@ async function request<T>(
   }
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, { ...rest, headers });
+    res = await fetch(`${API_BASE}${path}`, {
+      ...rest,
+      headers,
+      signal: rest.signal ?? AbortSignal.timeout(20000),
+    });
   } catch {
     return {
       ok: false,
@@ -37,19 +45,26 @@ async function request<T>(
     };
   }
   const body = (await res.json().catch(() => null)) as
-    | (T & { success?: boolean; message?: string })
-    | null;
+    (T & { success?: boolean; message?: string }) | null;
+  if (res.ok && (body?.success === false || (!body && res.status !== 204)))
+    return {
+      ok: false,
+      status: res.status,
+      message:
+        body?.message ??
+        "Could not confirm the result. Refresh before trying again.",
+    };
   const message =
     res.status === 0
       ? SERVER_UNREACHABLE_MESSAGE
       : (body?.message ??
         (res.ok ? "Done." : "Something went wrong. Please try again."));
   if (!res.ok) {
-      // Error envelopes carry no data — never pass the { success, message }
-      // object through as data (same crash class as the integrations centers).
-      return { ok: false, status: res.status, message, data: undefined };
-    }
-    return { ok: res.ok, status: res.status, message, data: body ?? undefined };
+    // Error envelopes carry no data — never pass the { success, message }
+    // object through as data (same crash class as the integrations centers).
+    return { ok: false, status: res.status, message, data: undefined };
+  }
+  return { ok: res.ok, status: res.status, message, data: body ?? undefined };
 }
 
 export interface UpdateBusinessInput {
@@ -68,6 +83,10 @@ export interface BusinessDetailPayload {
     id: number;
     name: string;
     slug: string;
+    phone?: string | null;
+    address?: string | null;
+    businessType?: string | null;
+    currency?: string;
     status: string;
     mode: "physical_only" | "online_only" | "omnichannel";
     subscription: {
@@ -83,10 +102,20 @@ export interface BusinessDetailPayload {
 export async function fetchBusiness(
   businessId: number,
 ): Promise<ApiResult<BusinessDetailPayload>> {
-  return request<BusinessDetailPayload>(`/api/businesses/${businessId}`, {
-    method: "GET",
-    businessId,
-  });
+  const result = await request<BusinessDetailPayload>(
+    `/api/businesses/${businessId}`,
+    {
+      method: "GET",
+      businessId,
+    },
+  );
+  if (result.ok && result.data?.business?.id !== businessId)
+    return {
+      ok: false,
+      status: result.status,
+      message: "Business details could not be confirmed.",
+    };
+  return result;
 }
 
 export async function deleteBusiness(
@@ -120,14 +149,11 @@ export async function updateBusinessMode(
   businessId: number,
   mode: BusinessMode,
 ): Promise<ApiResult<BusinessDetailPayload>> {
-  return request<BusinessDetailPayload>(
-    `/api/businesses/${businessId}/mode`,
-    {
-      method: "PATCH",
-      businessId,
-      body: JSON.stringify({ mode }),
-    },
-  );
+  return request<BusinessDetailPayload>(`/api/businesses/${businessId}/mode`, {
+    method: "PATCH",
+    businessId,
+    body: JSON.stringify({ mode }),
+  });
 }
 
 export interface BusinessOperationsSnapshot {
@@ -207,13 +233,32 @@ export interface SubscriptionPayload {
 export async function fetchSubscription(
   businessId: number,
 ): Promise<ApiResult<SubscriptionPayload>> {
-  return request<SubscriptionPayload>(
+  const result = await request<SubscriptionPayload>(
     `/api/businesses/${businessId}/subscription`,
     { method: "GET", businessId },
   );
+  const sub = result.data?.subscription;
+  if (
+    result.ok &&
+    (!sub ||
+      typeof sub.status !== "string" ||
+      !["full", "read_only"].includes(sub.accessMode) ||
+      typeof sub.trial !== "boolean")
+  )
+    return {
+      ok: false,
+      status: result.status,
+      message: "Subscription unavailable.",
+    };
+  return result;
 }
 
-export async function resendVerificationEmail(): Promise<ApiResult<unknown>> {
+export async function resendVerificationEmail(): Promise<
+  ApiResult<{
+    success: boolean;
+    delivery?: "accepted" | "unavailable" | "verified";
+  }>
+> {
   return request("/api/auth/resend-verification", { method: "POST" });
 }
 

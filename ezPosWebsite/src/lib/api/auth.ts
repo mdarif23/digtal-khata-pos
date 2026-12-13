@@ -59,7 +59,7 @@ export function clearAccessToken(): void {
 
 /** Shown whenever the backend cannot be reached at all (server down, wrong URL). */
 export const SERVER_UNREACHABLE_MESSAGE =
-  "Cannot reach the ezPos server. Make sure the backend is running (ezPosBackend: npm run dev).";
+  "We couldn’t reach ezPos. Check your connection and try again.";
 
 /**
  * Auth calls must never hang forever: a half-open keep-alive socket (e.g.
@@ -108,6 +108,7 @@ async function request<T>(
 export async function refreshSession(): Promise<boolean> {
   if (refreshPromise) return refreshPromise;
   refreshPromise = (async () => {
+    const before = accessToken;
     const attempt = async () => {
       try {
         const res = await fetch(`${API_BASE}/api/auth/refresh`, {
@@ -129,7 +130,8 @@ export async function refreshSession(): Promise<boolean> {
       await new Promise((resolve) => setTimeout(resolve, 300));
       token = await attempt();
     }
-    accessToken = token;
+    // A login can finish while the initial anonymous refresh is retrying.
+    if (accessToken === before) accessToken = token;
     return Boolean(accessToken);
   })();
   const result = await refreshPromise;
@@ -143,28 +145,28 @@ export async function signUp(input: {
   password: string;
   phone?: string;
 }): Promise<{ ok: boolean; status: number; message: string }> {
-  const { status, body } = await request<{ success?: boolean; message?: string }>(
-    "/api/auth/register",
-    { method: "POST", body: JSON.stringify(input) },
-  );
+  const { status, body } = await request<{
+    success?: boolean;
+    message?: string;
+  }>("/api/auth/register", { method: "POST", body: JSON.stringify(input) });
   const message =
     status === 0
       ? SERVER_UNREACHABLE_MESSAGE
       : (body?.message ??
-        (status === 201
+        (status === 201 && body?.success === true
           ? "Account created."
           : "Unable to create the account right now."));
-  return { ok: status === 201, status, message };
+  return { ok: status === 201 && body?.success === true, status, message };
 }
 
 export async function signIn(input: {
   email: string;
   password: string;
 }): Promise<{ ok: boolean; status: number; message: string }> {
-  const { status, body } = await request<{ accessToken?: string; message?: string }>(
-    "/api/auth/login",
-    { method: "POST", body: JSON.stringify(input) },
-  );
+  const { status, body } = await request<{
+    accessToken?: string;
+    message?: string;
+  }>("/api/auth/login", { method: "POST", body: JSON.stringify(input) });
   if (status === 200 && body?.accessToken) {
     accessToken = body.accessToken;
     return { ok: true, status, message: "Signed in." };
@@ -202,20 +204,38 @@ export async function createBusiness(input: {
   phone?: string;
   /** Operating model chosen at signup — never permanent, switchable later. */
   mode?: "physical_only" | "online_only" | "omnichannel";
-}): Promise<{ ok: boolean; status: number; message: string; businessId?: number }> {
+}): Promise<{
+  ok: boolean;
+  status: number;
+  message: string;
+  businessId?: number;
+  trialStarted?: boolean;
+}> {
   const { status, body } = await request<{
     success?: boolean;
     message?: string;
     business?: { id: number };
+    subscription?: { status: string; trial: boolean };
   }>("/api/businesses", { method: "POST", body: JSON.stringify(input) });
   const message =
     status === 0
       ? SERVER_UNREACHABLE_MESSAGE
       : (body?.message ?? "Unable to create the business right now.");
+  const id = body?.business?.id;
+  const ok =
+    status === 201 &&
+    body?.success !== false &&
+    typeof id === "number" &&
+    Number.isSafeInteger(id) &&
+    id > 0;
   return {
-    ok: status === 201,
+    ok,
     status,
     message,
-    businessId: body?.business?.id,
+    businessId: ok ? id : undefined,
+    trialStarted:
+      ok &&
+      body?.subscription?.status === "trialing" &&
+      body.subscription.trial === true,
   };
 }

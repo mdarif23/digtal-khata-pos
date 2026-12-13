@@ -1,4 +1,7 @@
 "use client";
+import { accountText as tr } from "@/lib/account-text";
+import { managementText as mt } from "@/lib/management-text";
+import { useBn } from "../locale";
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
@@ -36,6 +39,7 @@ const STATUS_STYLES: Record<string, string> = {
  * Children fetch their own data.
  */
 export function StoreShell({ children }: { children: React.ReactNode }) {
+  const bn = useBn();
   const params = useParams<{ id: string }>();
   const pathname = usePathname();
   const { businessId } = useActiveBusiness();
@@ -67,7 +71,12 @@ export function StoreShell({ children }: { children: React.ReactNode }) {
     : "";
 
   if (!Number.isInteger(storeId) || storeId <= 0) {
-    return <Alert tone="warning" title="Invalid store link." />;
+    return (
+      <Alert
+        tone="warning"
+        title={bn ? "স্টোরের লিংক সঠিক নয়।" : "Invalid store link."}
+      />
+    );
   }
   if (message) {
     return <Alert tone="warning" title={message} role="alert" />;
@@ -75,7 +84,7 @@ export function StoreShell({ children }: { children: React.ReactNode }) {
   if (!store) {
     return (
       <p className="text-sm text-slate-500" role="status">
-        Loading store…
+        {bn ? "স্টোর লোড হচ্ছে…" : "Loading store…"}
       </p>
     );
   }
@@ -87,7 +96,7 @@ export function StoreShell({ children }: { children: React.ReactNode }) {
           href="/account/online-store"
           className="text-sm text-indigo-700 hover:underline"
         >
-          ← All stores
+          {bn ? "← সব স্টোর" : "← All stores"}
         </Link>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <h1 className="text-xl font-semibold text-slate-900">{store.name}</h1>
@@ -96,7 +105,9 @@ export function StoreShell({ children }: { children: React.ReactNode }) {
               STATUS_STYLES[store.status] ?? STATUS_STYLES.draft
             }`}
           >
-            {STATUS_LABELS[store.status] ?? store.status}
+            {bn
+              ? tr(bn, store.status)
+              : (STATUS_LABELS[store.status] ?? store.status)}
           </span>
           {store.publishedVersionNumber ? (
             <span className="text-xs text-slate-400">
@@ -110,7 +121,10 @@ export function StoreShell({ children }: { children: React.ReactNode }) {
         </p>
       </div>
 
-      <nav aria-label="Store sections" className="border-b border-slate-200">
+      <nav
+        aria-label={bn ? "স্টোরের বিভাগ" : "Store sections"}
+        className="border-b border-slate-200"
+      >
         <ul className="flex gap-1 overflow-x-auto pb-px">
           {TABS.map((tab) => {
             const href = tab.segment ? `${base}/${tab.segment}` : base;
@@ -127,7 +141,7 @@ export function StoreShell({ children }: { children: React.ReactNode }) {
                       : "text-slate-600 hover:text-slate-900",
                   )}
                 >
-                  {tab.label}
+                  {mt(bn, tab.label)}
                 </Link>
               </li>
             );

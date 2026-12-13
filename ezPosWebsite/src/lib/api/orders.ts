@@ -1,8 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { useAuth } from "@/components/providers/auth-provider";
-import { API_BASE, getAccessToken, SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/auth";
+import {
+  API_BASE,
+  getAccessToken,
+  SERVER_UNREACHABLE_MESSAGE,
+} from "@/lib/api/auth";
 
 export interface ApiResult<T> {
   ok: boolean;
@@ -29,7 +31,10 @@ async function request<T>(
   } catch {
     return { ok: false, status: 0, message: SERVER_UNREACHABLE_MESSAGE };
   }
-  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  const body = (await res.json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
   let data: unknown = body;
   let message: string;
   if (body && typeof body === "object" && "success" in body && "data" in body) {

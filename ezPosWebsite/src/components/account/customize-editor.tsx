@@ -1,4 +1,7 @@
 "use client";
+import { managementText as mt } from "@/lib/management-text";
+import { useBn } from "../locale";
+import { scheduleLoad } from "@/lib/schedule-load";
 
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
@@ -77,13 +80,18 @@ const PROP_FIELDS: Record<
 };
 
 export function CustomizeEditor() {
+  const bn = useBn();
   const params = useParams<{ id: string }>();
   const storeId = Number(params?.id);
   const { businessId } = useActiveBusiness();
   const [store, setStore] = useState<StorefrontDetail | null>(null);
   const [config, setConfig] = useState<StorefrontConfig | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [message, setMessage] = useState<{ tone: "info" | "warning"; text: string; role?: "alert" } | null>(null);
+  const [message, setMessage] = useState<{
+    tone: "info" | "warning";
+    text: string;
+    role?: "alert";
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [pickerFor, setPickerFor] = useState<string | null>(null);
 
@@ -99,7 +107,7 @@ export function CustomizeEditor() {
   }, [businessId, storeId]);
 
   useEffect(() => {
-    void load();
+    return scheduleLoad(() => load());
   }, [load]);
 
   async function save(): Promise<boolean> {
@@ -109,7 +117,9 @@ export function CustomizeEditor() {
     setBusy(false);
     setMessage({
       tone: result.ok ? "info" : "warning",
-      text: result.ok ? "Draft saved. Publish to make it live." : result.message,
+      text: result.ok
+        ? mt(bn, "Draft saved. Publish to make it live.")
+        : result.message,
       role: result.ok ? undefined : "alert",
     });
     return result.ok;
@@ -131,28 +141,44 @@ export function CustomizeEditor() {
 
   function patch(sectionId: string, key: string, value: unknown) {
     setConfig((current) =>
-      current ? updateSectionProps(current, sectionId, { [key]: value }) : current,
+      current
+        ? updateSectionProps(current, sectionId, { [key]: value })
+        : current,
     );
   }
 
   if (!store || !config) {
     return message ? (
-      <Alert tone={message.tone} title={message.text} role={message.role ?? "status"} />
+      <Alert
+        tone={message.tone}
+        title={message.text}
+        role={message.role ?? "status"}
+      />
     ) : (
-      <p className="text-sm text-slate-500" role="status">Loading editor…</p>
+      <p className="text-sm text-slate-500" role="status">
+        {bn ? "এডিটর লোড হচ্ছে…" : "Loading editor…"}
+      </p>
     );
   }
 
   return (
     <div className="space-y-8">
       {message ? (
-        <Alert tone={message.tone} title={message.text} role={message.role ?? "status"} />
+        <Alert
+          tone={message.tone}
+          title={message.text}
+          role={message.role ?? "status"}
+        />
       ) : null}
 
       <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <h2 className="font-semibold text-slate-900">Design</h2>
+        <h2 className="font-semibold text-slate-900">
+          {bn ? "ডিজাইন" : "Design"}
+        </h2>
         <p className="mt-1 text-sm text-slate-600">
-          Colors, typography and layout for your whole store.
+          {bn
+            ? "পুরো স্টোরের রং, ফন্ট ও বিন্যাস।"
+            : "Colors, typography and layout for your whole store."}
         </p>
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {TOKEN_FIELDS.map((field) => {
@@ -163,14 +189,16 @@ export function CustomizeEditor() {
                   htmlFor={`token-${field.key}`}
                   className="block text-sm font-medium text-slate-700"
                 >
-                  {field.label}
+                  {mt(bn, field.label)}
                 </label>
                 {field.kind === "color" ? (
                   <span className="mt-1 flex items-center gap-2">
                     <input
                       id={`token-${field.key}`}
                       type="color"
-                      value={/^#[0-9a-fA-F]{6}$/.test(value) ? value : "#000000"}
+                      value={
+                        /^#[0-9a-fA-F]{6}$/.test(value) ? value : "#000000"
+                      }
                       onChange={(event) =>
                         setConfig((current) =>
                           current
@@ -202,7 +230,7 @@ export function CustomizeEditor() {
                         )
                       }
                       className="w-28 rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
-                      aria-label={`${field.label} hex value`}
+                      aria-label={`${mt(bn, field.label)} hex value`}
                     />
                   </span>
                 ) : (
@@ -224,10 +252,10 @@ export function CustomizeEditor() {
                     }
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   >
-                    <option value="">Default</option>
+                    <option value="">{bn ? "ডিফল্ট" : "Default"}</option>
                     {field.options?.map((option) => (
                       <option key={option.value} value={option.value}>
-                        {option.label}
+                        {mt(bn, option.label)}
                       </option>
                     ))}
                   </select>
@@ -240,8 +268,14 @@ export function CustomizeEditor() {
 
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-semibold text-slate-900">Homepage sections</h2>
-          <span className="text-xs text-slate-500">Top to bottom = live order</span>
+          <h2 className="font-semibold text-slate-900">
+            {bn ? "হোমপেজের অংশগুলো" : "Homepage sections"}
+          </h2>
+          <span className="text-xs text-slate-500">
+            {bn
+              ? "উপর থেকে নিচের ক্রমে দেখা যাবে"
+              : "Top to bottom = live order"}
+          </span>
         </div>
 
         <ul className="mt-4 space-y-2">
@@ -255,24 +289,56 @@ export function CustomizeEditor() {
                   {SECTION_TYPE_LABELS[section.type] ?? section.type}
                   {section.enabled ? null : (
                     <span className="ml-2 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-500">
-                      hidden
+                      {bn ? "লুকানো" : "hidden"}
                     </span>
                   )}
                 </span>
-                <Button size="sm" variant="ghost" onClick={() => setExpandedId(expandedId === section.id ? null : section.id)}>
-                  {expandedId === section.id ? "Close" : "Edit"}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    setExpandedId(expandedId === section.id ? null : section.id)
+                  }
+                >
+                  {expandedId === section.id ? mt(bn, "Close") : mt(bn, "Edit")}
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => setConfig((c) => (c ? moveSection(c, section.id, -1) : c))} disabled={index === 0}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setConfig((c) => (c ? moveSection(c, section.id, -1) : c))
+                  }
+                  disabled={index === 0}
+                >
                   ↑
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => setConfig((c) => (c ? moveSection(c, section.id, 1) : c))} disabled={index === config.sections.length - 1}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setConfig((c) => (c ? moveSection(c, section.id, 1) : c))
+                  }
+                  disabled={index === config.sections.length - 1}
+                >
                   ↓
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => setConfig((c) => (c ? toggleSection(c, section.id) : c))}>
-                  {section.enabled ? "Hide" : "Show"}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    setConfig((c) => (c ? toggleSection(c, section.id) : c))
+                  }
+                >
+                  {section.enabled ? mt(bn, "Hide") : mt(bn, "Show")}
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => setConfig((c) => (c ? removeSection(c, section.id) : c))}>
-                  Remove
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    setConfig((c) => (c ? removeSection(c, section.id) : c))
+                  }
+                >
+                  {bn ? "সরান" : "Remove"}
                 </Button>
               </div>
 
@@ -284,19 +350,24 @@ export function CustomizeEditor() {
                     if (field.kind === "select") {
                       return (
                         <div key={field.key}>
-                          <label htmlFor={fieldId} className="block text-sm font-medium text-slate-700">
-                            {field.label}
+                          <label
+                            htmlFor={fieldId}
+                            className="block text-sm font-medium text-slate-700"
+                          >
+                            {mt(bn, field.label)}
                           </label>
                           <select
                             id={fieldId}
                             value={String(value ?? "")}
-                            onChange={(event) => patch(section.id, field.key, event.target.value)}
+                            onChange={(event) =>
+                              patch(section.id, field.key, event.target.value)
+                            }
                             className="mt-1 w-full max-w-sm rounded-lg border border-slate-300 px-3 py-2 text-sm"
                           >
-                            <option value="">Default</option>
+                            <option value="">{bn ? "ডিফল্ট" : "Default"}</option>
                             {field.options?.map((option) => (
                               <option key={option.value} value={option.value}>
-                                {option.label}
+                                {mt(bn, option.label)}
                               </option>
                             ))}
                           </select>
@@ -306,13 +377,18 @@ export function CustomizeEditor() {
                     if (field.kind === "textarea") {
                       return (
                         <div key={field.key}>
-                          <label htmlFor={fieldId} className="block text-sm font-medium text-slate-700">
-                            {field.label}
+                          <label
+                            htmlFor={fieldId}
+                            className="block text-sm font-medium text-slate-700"
+                          >
+                            {mt(bn, field.label)}
                           </label>
                           <textarea
                             id={fieldId}
                             value={String(value ?? "")}
-                            onChange={(event) => patch(section.id, field.key, event.target.value)}
+                            onChange={(event) =>
+                              patch(section.id, field.key, event.target.value)
+                            }
                             maxLength={240}
                             rows={2}
                             className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
@@ -323,19 +399,32 @@ export function CustomizeEditor() {
                     if (field.kind === "image") {
                       return (
                         <div key={field.key}>
-                          <label htmlFor={fieldId} className="block text-sm font-medium text-slate-700">
-                            {field.label}
+                          <label
+                            htmlFor={fieldId}
+                            className="block text-sm font-medium text-slate-700"
+                          >
+                            {mt(bn, field.label)}
                           </label>
                           <div className="mt-1 flex items-center gap-2">
                             <input
                               id={fieldId}
                               value={String(value ?? "")}
-                              onChange={(event) => patch(section.id, field.key, event.target.value)}
-                              placeholder="Upload or paste an image URL"
+                              onChange={(event) =>
+                                patch(section.id, field.key, event.target.value)
+                              }
+                              placeholder={
+                                bn
+                                  ? "ছবি আপলোড করুন বা ছবির লিংক দিন"
+                                  : "Upload or paste an image URL"
+                              }
                               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                             />
-                            <Button size="sm" variant="outline" onClick={() => setPickerFor(section.id)}>
-                              Browse
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setPickerFor(section.id)}
+                            >
+                              {bn ? "বেছে নিন" : "Browse"}
                             </Button>
                           </div>
                         </div>
@@ -343,8 +432,11 @@ export function CustomizeEditor() {
                     }
                     return (
                       <div key={field.key}>
-                        <label htmlFor={fieldId} className="block text-sm font-medium text-slate-700">
-                          {field.label}
+                        <label
+                          htmlFor={fieldId}
+                          className="block text-sm font-medium text-slate-700"
+                        >
+                          {mt(bn, field.label)}
                         </label>
                         <input
                           id={fieldId}
@@ -371,7 +463,9 @@ export function CustomizeEditor() {
         </ul>
 
         <div className="mt-4">
-          <p className="text-sm font-medium text-slate-700">Add a section</p>
+          <p className="text-sm font-medium text-slate-700">
+            {bn ? "অংশ যোগ করুন" : "Add a section"}
+          </p>
           <div className="mt-2 flex flex-wrap gap-2">
             {ADDABLE_SECTION_TYPES.map((type) => (
               <Button
@@ -396,14 +490,19 @@ export function CustomizeEditor() {
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <h2 className="font-semibold text-slate-900">Navigation menu</h2>
+        <h2 className="font-semibold text-slate-900">
+          {bn ? "নেভিগেশন মেনু" : "Navigation menu"}
+        </h2>
         <p className="mt-1 text-sm text-slate-600">
-          Links shown in your store header and footer. Use paths like{" "}
-          <code className="rounded bg-slate-100 px-1">/products</code> or full
-          page links like <code className="rounded bg-slate-100 px-1">/pages/about-us</code>.
+          {bn
+            ? "স্টোরের উপরে ও নিচে যে লিংকগুলো দেখা যাবে। যেমন"
+            : "Links shown in your store header and footer. Use paths like"}{" "}
+          <code className="rounded bg-slate-100 px-1">/products</code>{" "}
+          {bn ? "বা পৃষ্ঠার পূর্ণ পথ যেমন" : "or full page links like"}{" "}
+          <code className="rounded bg-slate-100 px-1">/pages/about-us</code>.
         </p>
         <NavLinksEditor
-          title="Header links"
+          title={bn ? "হেডারের লিংক" : "Header links"}
           links={config.navigation?.header ?? []}
           max={8}
           onChange={(links) =>
@@ -421,7 +520,7 @@ export function CustomizeEditor() {
           }
         />
         <NavLinksEditor
-          title="Footer links"
+          title={bn ? "ফুটারের লিংক" : "Footer links"}
           links={config.navigation?.footer ?? []}
           max={12}
           onChange={(links) =>
@@ -442,13 +541,19 @@ export function CustomizeEditor() {
 
       <div className="sticky bottom-4 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white/95 p-3 shadow-sm backdrop-blur">
         <Button onClick={() => void save()} disabled={busy}>
-          {busy ? "Saving…" : "Save draft"}
+          {busy ? mt(bn, "Saving…") : mt(bn, "Save draft")}
         </Button>
-        <Button variant="outline" onClick={() => void saveAndPublish()} disabled={busy}>
-          Save & publish
+        <Button
+          variant="outline"
+          onClick={() => void saveAndPublish()}
+          disabled={busy}
+        >
+          {bn ? "সংরক্ষণ ও প্রকাশ করুন" : "Save & publish"}
         </Button>
         <span className="text-xs text-slate-500">
-          Drafts never affect your live store until you publish.
+          {bn
+            ? "প্রকাশ করার আগে খসড়ার পরিবর্তন ক্রেতারা দেখবেন না।"
+            : "Drafts never affect your live store until you publish."}
         </span>
       </div>
 
@@ -463,7 +568,8 @@ export function CustomizeEditor() {
   );
 }
 
-function NavLinksEditor({  title,
+function NavLinksEditor({
+  title,
   links,
   max,
   onChange,
@@ -473,6 +579,7 @@ function NavLinksEditor({  title,
   max: number;
   onChange: (links: Array<{ label: string; href: string }>) => void;
 }) {
+  const bn = useBn();
   return (
     <div className="mt-4">
       <p className="text-sm font-medium text-slate-700">{title}</p>
@@ -488,7 +595,7 @@ function NavLinksEditor({  title,
                 onChange(next);
               }}
               className="w-40 rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
-              placeholder="Label"
+              placeholder={bn ? "লেবেল" : "Label"}
             />
             <input
               value={link.href}
@@ -506,7 +613,7 @@ function NavLinksEditor({  title,
               variant="ghost"
               onClick={() => onChange(links.filter((_, i) => i !== index))}
             >
-              Remove
+              {bn ? "সরান" : "Remove"}
             </Button>
           </li>
         ))}
@@ -518,7 +625,7 @@ function NavLinksEditor({  title,
           className="mt-2"
           onClick={() => onChange([...links, { label: "", href: "" }])}
         >
-          + Add link
+          {bn ? "+ লিংক যোগ করুন" : "+ Add link"}
         </Button>
       ) : null}
     </div>

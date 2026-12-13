@@ -1,3 +1,5 @@
+import { language } from "@/lib/language";
+import { Intent } from "@/components/pricing/intent";
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -11,16 +13,20 @@ export const metadata: Metadata = {
   robots: { index: false },
 };
 
-export default function SignInPage() {
+export default async function SignInPage() {
+  const bn = await language();
   return (
-    <section className="py-16 sm:py-24">
+    <section className="mist py-10 sm:py-16">
       <Container className="max-w-md">
-        <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+        <Intent />
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-8 shadow-sm">
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-            Welcome back
+            {bn ? "আবার স্বাগতম" : "Welcome back"}
           </h1>
           <p className="mt-2 text-sm text-slate-600">
-            Sign in to open your ezPos workspace.
+            {bn
+              ? "ব্যবসার হিসাব দেখতে লগইন করুন।"
+              : "Sign in to open your ezPos workspace."}
           </p>
 
           <Suspense fallback={null}>
@@ -33,12 +39,12 @@ export default function SignInPage() {
         </div>
 
         <p className="mt-6 text-center text-sm text-slate-600">
-          New to ezPos?{" "}
+          {bn ? "নতুন ব্যবহারকারী?" : "New to ezPos?"}{" "}
           <Link
             href="/sign-up"
             className="font-medium text-indigo-700 hover:underline"
           >
-            Create an account
+            {bn ? "অ্যাকাউন্ট খুলুন" : "Create an account"}
           </Link>
         </p>
         <p className="mt-2 text-center text-sm">
@@ -46,7 +52,7 @@ export default function SignInPage() {
             href="/forgot-password"
             className="font-medium text-slate-500 hover:text-indigo-700 hover:underline"
           >
-            Forgot your password?
+            {bn ? "পাসওয়ার্ড ভুলেছেন?" : "Forgot your password?"}
           </Link>
         </p>
       </Container>

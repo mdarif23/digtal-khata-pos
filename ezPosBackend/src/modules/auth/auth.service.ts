@@ -10,7 +10,7 @@ import { refreshTokens } from "../../db/schema/refreshTokens.js";
 import { emailVerificationTokens } from "../../db/schema/emailVerificationTokens.js";
 import { passwordResetTokens } from "../../db/schema/passwordResetTokens.js";
 import { env } from "../../config/env.js";
-import { sendEmail } from "../../services/email/email.service.js";
+import { sendEmail, verificationDelivery } from "../../services/email/email.service.js";
 import { renderVerifyEmail, renderPasswordReset } from "../../services/email/email.templates.js";
 import { generateOpaqueToken, hashToken } from "../../utils/tokens.js";
 import { hashPassword, verifyPassword } from "../../utils/password.js";
@@ -216,7 +216,7 @@ export async function registerUser(input: RegisterInput): Promise<SafeUser> {
  */
 export async function resendVerificationEmail(
   userId: number,
-): Promise<{ throttled: boolean }> {
+): Promise<{ throttled: true } | { throttled: false; delivery: ReturnType<typeof verificationDelivery> | "verified" }> {
   const [user] = await db
     .select({
       id: users.id,
@@ -229,7 +229,7 @@ export async function resendVerificationEmail(
     throw new UnauthorizedError("Your session is invalid or has expired.");
   }
   if (user.emailVerifiedAt !== null) {
-    return { throttled: false }; // already verified — nothing to do
+    return { throttled: false, delivery: "verified" }; // already verified — nothing to do
   }
 
   const lastIssued = await latestVerificationTokenIssuedAt(userId);
@@ -258,7 +258,7 @@ export async function resendVerificationEmail(
       `Verification email delivery failed for ${user.email}: ${delivery.error}`,
     );
   }
-  return { throttled: false };
+  return { throttled: false, delivery: verificationDelivery(delivery) };
 }
 
 /**

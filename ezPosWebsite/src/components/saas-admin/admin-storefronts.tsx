@@ -1,4 +1,8 @@
 "use client";
+import { accountText as tr } from "@/lib/account-text";
+import { managementText as mt } from "@/lib/management-text";
+import { useBn } from "../locale";
+import { scheduleLoad } from "@/lib/schedule-load";
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
@@ -26,9 +30,13 @@ const STATUS_STYLES: Record<string, string> = {
  * backend-side; admins cannot edit tenant content.
  */
 export function AdminStorefronts() {
+  const bn = useBn();
   const [rows, setRows] = useState<AdminStorefront[] | null>(null);
   const [search, setSearch] = useState("");
-  const [message, setMessage] = useState<{ tone: "info" | "warning"; text: string } | null>(null);
+  const [message, setMessage] = useState<{
+    tone: "info" | "warning";
+    text: string;
+  } | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
 
   const load = useCallback(async (term: string) => {
@@ -38,14 +46,17 @@ export function AdminStorefronts() {
   }, []);
 
   useEffect(() => {
-    void load("");
+    return scheduleLoad(() => load(""));
   }, [load]);
 
   async function act(storefrontId: number, action: "suspend" | "reactivate") {
     setBusyId(storefrontId);
     const result =
       action === "suspend"
-        ? await suspendAdminStorefront(storefrontId, "Suspended from SaaS admin")
+        ? await suspendAdminStorefront(
+            storefrontId,
+            "Suspended from SaaS admin",
+          )
         : await reactivateAdminStorefront(storefrontId);
     setBusyId(null);
     setMessage({ tone: result.ok ? "info" : "warning", text: result.message });
@@ -55,10 +66,13 @@ export function AdminStorefronts() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-semibold text-slate-900">Storefronts</h1>
+        <h1 className="text-xl font-semibold text-slate-900">
+          {bn ? "অনলাইন স্টোর" : "Storefronts"}
+        </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Every hosted storefront on the platform. Suspend/reactivate actions
-          are recorded in the audit log.
+          {bn
+            ? "প্ল্যাটফর্মের সব অনলাইন স্টোর। স্থগিত করা ও আবার চালুর তথ্য অডিট লগে থাকে।"
+            : "Every hosted storefront on the platform. Suspend/reactivate actions are recorded in the audit log."}
         </p>
       </div>
 
@@ -76,19 +90,27 @@ export function AdminStorefronts() {
         <input
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          placeholder="Search by store, subdomain or business…"
-          aria-label="Search storefronts"
+          placeholder={
+            bn
+              ? "স্টোর, সাবডোমেইন বা ব্যবসা দিয়ে খুঁজুন…"
+              : "Search by store, subdomain or business…"
+          }
+          aria-label={bn ? "স্টোর খুঁজুন" : "Search storefronts"}
           className="w-full max-w-sm rounded-lg border border-slate-300 px-3 py-2 text-sm"
         />
         <Button type="submit" variant="outline">
-          Search
+          {bn ? "খুঁজুন" : "Search"}
         </Button>
       </form>
 
       {rows === null ? (
-        <p className="text-sm text-slate-500" role="status">Loading…</p>
+        <p className="text-sm text-slate-500" role="status">
+          {bn ? "লোড হচ্ছে…" : "Loading…"}
+        </p>
       ) : rows.length === 0 ? (
-        <p className="text-sm text-slate-500">No storefronts found.</p>
+        <p className="text-sm text-slate-500">
+          {bn ? "কোনো স্টোর পাওয়া যায়নি।" : "No storefronts found."}
+        </p>
       ) : (
         <ul className="space-y-2">
           {rows.map((row) => (
@@ -114,10 +136,11 @@ function AdminStorefrontRow({
   busy: boolean;
   onAct: (id: number, action: "suspend" | "reactivate") => Promise<void>;
 }) {
+  const bn = useBn();
   const [open, setOpen] = useState(false);
-  const [detail, setDetail] = useState<Awaited<
-    ReturnType<typeof fetchAdminStorefront>
-  >["data"] | null>(null);
+  const [detail, setDetail] = useState<
+    Awaited<ReturnType<typeof fetchAdminStorefront>>["data"] | null
+  >(null);
 
   async function toggle() {
     if (open) {
@@ -145,17 +168,18 @@ function AdminStorefrontRow({
                 STATUS_STYLES[row.status] ?? STATUS_STYLES.draft
               }`}
             >
-              {row.status}
+              {tr(bn, row.status)}
             </span>
             {row.businessStatus === "suspended" ? (
               <span className="rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700">
-                business suspended
+                {bn ? "ব্যবসা স্থগিত" : "business suspended"}
               </span>
             ) : null}
           </div>
           <p className="mt-1 truncate text-sm text-slate-500">
-            {row.subdomain} · {row.businessName} · {row.domainCount} domain
-            {row.domainCount === 1 ? "" : "s"}
+            {row.subdomain} · {row.businessName} · {row.domainCount}{" "}
+            {bn ? "ডোমেইন" : "domain"}
+            {bn || row.domainCount === 1 ? "" : "s"}
             {row.publishedAt
               ? ` · published ${new Date(row.publishedAt).toLocaleDateString()}`
               : ""}
@@ -168,7 +192,7 @@ function AdminStorefrontRow({
               disabled={busy}
               onClick={() => void onAct(row.id, "reactivate")}
             >
-              Reactivate
+              {bn ? "আবার চালু করুন" : "Reactivate"}
             </Button>
           ) : (
             <Button
@@ -177,11 +201,11 @@ function AdminStorefrontRow({
               disabled={busy}
               onClick={() => void onAct(row.id, "suspend")}
             >
-              Suspend
+              {bn ? "স্থগিত করুন" : "Suspend"}
             </Button>
           )}
           <Button size="sm" variant="ghost" onClick={() => void toggle()}>
-            {open ? "Hide" : "Details"}
+            {open ? mt(bn, "Hide") : mt(bn, "Details")}
           </Button>
         </div>
       </div>
@@ -189,16 +213,18 @@ function AdminStorefrontRow({
       {open && detail ? (
         <div className="mt-3 grid gap-3 border-t border-slate-100 pt-3 text-sm sm:grid-cols-2">
           <div>
-            <p className="font-medium text-slate-700">Domains</p>
+            <p className="font-medium text-slate-700">
+              {bn ? "ডোমেইন" : "Domains"}
+            </p>
             {detail.domains.length === 0 ? (
-              <p className="text-slate-500">None.</p>
+              <p className="text-slate-500">{bn ? "নেই।" : "None."}</p>
             ) : (
               <ul className="mt-1 space-y-1">
                 {detail.domains.map((domain) => (
                   <li key={domain.id}>
                     <span className="font-mono text-xs">{domain.domain}</span>{" "}
                     <span className="text-xs text-slate-500">
-                      {domain.status}
+                      {tr(bn, domain.status)}
                       {domain.sslStatus === "issued" ? " · SSL" : ""}
                       {domain.lastError ? ` · ${domain.lastError}` : ""}
                     </span>
@@ -208,14 +234,21 @@ function AdminStorefrontRow({
             )}
           </div>
           <div className="space-y-1 text-slate-600">
-            <p>Theme: {detail.themeId}</p>
             <p>
-              Media: {detail.media.files} files (
+              {bn ? "থিম" : "Theme:"} {detail.themeId}
+            </p>
+            <p>
+              {bn ? "মিডিয়া" : "Media:"} {detail.media.files}{" "}
+              {bn ? "টি ফাইল (" : "files ("}
               {(detail.media.bytes / 1024 / 1024).toFixed(1)} MB)
             </p>
-            <p>Shopper accounts: {detail.shoppers}</p>
             <p>
-              Tracking: {detail.analyticsEnabled ? "on" : "off"} · Accounts:{" "}
+              {bn ? "ক্রেতার অ্যাকাউন্ট" : "Shopper accounts:"} {detail.shoppers}
+            </p>
+            <p>
+              {bn ? "ট্র্যাকিং" : "Tracking:"}{" "}
+              {detail.analyticsEnabled ? "on" : "off"}{" "}
+              {bn ? "· অ্যাকাউন্ট" : "· Accounts:"}{" "}
               {detail.shopperAccountsEnabled ? "on" : "off"}
             </p>
           </div>
