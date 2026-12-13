@@ -25,11 +25,8 @@ export function useReceivePurchase() {
     mutationFn: (data: ReceiveItemsFormValues) =>
       usePurchasesStore.getState().createReceivePurchase(data),
     onSuccess: async () => {
-      const { getPurchases, getPurchaseItems } =
-        usePurchasesStore.getState();
+      await queryClient.invalidateQueries({ queryKey: ["purchases", "receiving"] });
       await Promise.all([
-        getPurchases(),
-        getPurchaseItems(),
         queryClient.invalidateQueries({ queryKey: productKeys.catalog() }),
       ]);
       await queryClient.invalidateQueries({ queryKey: landedCostKeys.all });

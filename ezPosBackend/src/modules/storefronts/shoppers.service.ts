@@ -146,10 +146,10 @@ export async function resolveShopper(
   const [row] = await db
     .select({ shopper: shoppers, expiresAt: shopperSessions.expiresAt })
     .from(shopperSessions)
-    .innerJoin(shoppers, eq(shoppers.id, shopperSessions.shopperId))
+    .innerJoin(shoppers, eq(shoppers.id, shopperSessions.shopperId)).innerJoin(storefronts,eq(storefronts.id,shoppers.storefrontId))
     .where(
       and(
-        eq(shopperSessions.tokenHash, tokenHash),
+        eq(shopperSessions.tokenHash, tokenHash),eq(storefronts.shopperAccountsEnabled,true),eq(storefronts.status,"published"),
         eq(shoppers.storefrontId, storefrontId),
         eq(shoppers.status, "active"),
       ),
@@ -174,7 +174,7 @@ export async function listShopperOrders(
 
   return db
     .select({
-      invoiceNumber: sales.invoiceNumber,
+      id:sales.id,invoiceNumber: sales.invoiceNumber,
       status: sales.status,
       paymentStatus: sales.paymentStatus,
       fulfillmentStatus: sales.fulfillmentStatus,
@@ -185,7 +185,7 @@ export async function listShopperOrders(
     .where(
       and(
         eq(sales.businessId, storefront.businessId),
-        eq(sales.shopperId, shopperId),
+        eq(sales.shopperId, shopperId),eq(sales.originStorefrontId,storefrontId),
       ),
     )
     .orderBy(desc(sales.id))

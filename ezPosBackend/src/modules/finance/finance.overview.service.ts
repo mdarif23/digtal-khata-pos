@@ -314,11 +314,11 @@ export async function getCashFlow(
   from: string,
   to: string,
 ): Promise<CashFlowReport> {
-  const [rows, openingRows, closingRows] = await db.transaction(async (tx) => Promise.all([
-    actualMovements(tx, businessId, from, to, true),
-    getAccountBalances(tx, businessId, { toDate: prevDay(from) }),
-    getAccountBalances(tx, businessId, { toDate: to }),
-  ]), { isolationLevel: "repeatable read", accessMode: "read only" });
+  const [rows, openingRows, closingRows] = await db.transaction(async (tx) => [
+    await actualMovements(tx, businessId, from, to, true),
+    await getAccountBalances(tx, businessId, { toDate: prevDay(from) }),
+    await getAccountBalances(tx, businessId, { toDate: to }),
+  ] as const, { isolationLevel: "repeatable read", accessMode: "read only" });
 
   let inflowPoisha = 0;
   let outflowPoisha = 0;

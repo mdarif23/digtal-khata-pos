@@ -29,6 +29,8 @@ export const storefrontDeliveryZones = pgTable(
       .references(() => storefronts.id, { onDelete: "cascade" }),
     name: varchar({ length: 100 }).notNull(),
     areas: text().array().notNull(),
+    branchId: integer("branch_id"),
+    remoteFee: numeric("remote_fee",{precision:10,scale:2,mode:"number"}).default(0).notNull(),
     rate: numeric({ precision: 10, scale: 2, mode: "number" }).notNull(),
     estimatedDaysMin: integer("estimated_days_min"),
     estimatedDaysMax: integer("estimated_days_max"),

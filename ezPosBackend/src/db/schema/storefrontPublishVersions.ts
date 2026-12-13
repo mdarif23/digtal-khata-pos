@@ -27,6 +27,7 @@ export const storefrontPublishVersions = pgTable(
     versionNumber: integer("version_number").notNull(),
     themeId: varchar("theme_id", { length: 50 }).notNull(),
     /** Full validated theme config captured at publish time. */
+    pages: jsonb().$type<Array<{id:number;slug:string;title:string;blocks:Record<string,unknown>[];seoTitle:string|null;seoDescription:string|null;isPublished:boolean}>>(),
     config: jsonb().$type<Record<string, unknown>>().notNull(),
     seo: jsonb().$type<Record<string, unknown>>(),
     /** Contact/social snapshot so the live site is fully self-contained. */

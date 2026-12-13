@@ -11,7 +11,7 @@ export async function POST(request: Request) {
   const payload = (await request.json().catch(() => null)) as
     | (Record<string, unknown> & { action?: string })
     | null;
-  if (!payload || typeof payload.storefrontId !== "number") {
+  if (!payload || payload.storefrontId!==Number(request.headers.get("x-storefront-id")) || typeof payload.storefrontId !== "number") {
     return NextResponse.json({ ok: false, message: "Invalid request." }, { status: 400 });
   }
   const action = payload.action === "register" ? "register" : "login";
@@ -26,7 +26,7 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const storefrontId = Number(url.searchParams.get("storefrontId") ?? "");
   const auth = request.headers.get("authorization") ?? "";
-  if (!Number.isInteger(storefrontId) || storefrontId <= 0 || !auth.startsWith("Bearer ")) {
+  if (storefrontId!==Number(request.headers.get("x-storefront-id")) || !Number.isInteger(storefrontId) || storefrontId <= 0 || !auth.startsWith("Bearer ")) {
     return NextResponse.json({ ok: false, message: "Not signed in." }, { status: 401 });
   }
   const result = await shopperMe(storefrontId, auth.slice(7));

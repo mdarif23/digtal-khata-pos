@@ -49,9 +49,9 @@ async function loadCandidates(tx: Tx, businessId: number, paymentReferences: str
     )).where(and(
       eq(salePaymentIntents.businessId, businessId),
       eq(salePaymentIntents.status, "captured"),
-      eq(salePaymentIntents.provider, "sslcommerz"),
+      inArray(salePaymentIntents.provider, ["sslcommerz","hosted_sslcommerz"]),
       eq(salePaymentIntents.currency, "BDT"),
-      inArray(salePaymentIntents.method, ["card", "bangla_qr"]),
+      inArray(salePaymentIntents.method, ["card", "bangla_qr","sslcommerz"]),
       or(inArray(salePaymentIntents.idempotencyKey, paymentReferences),
         inArray(salePaymentIntents.providerTxnId, paymentReferences),
         inArray(salePayments.reference, paymentReferences), inArray(bankReference, paymentReferences)),
@@ -97,7 +97,7 @@ async function loadCandidates(tx: Tx, businessId: number, paymentReferences: str
       eq(saleRefundAllocations.businessId, businessId), eq(saleRefundAllocations.kind, "electronic"),
       inArray(saleRefundAllocations.status, ["completed", "submitted"]),
       inArray(saleRefundAllocations.providerRefundId, refundReferences),
-      eq(salePaymentIntents.provider, "sslcommerz"), eq(salePaymentIntents.currency, "BDT"),
+      inArray(salePaymentIntents.provider, ["sslcommerz","hosted_sslcommerz"]), eq(salePaymentIntents.currency, "BDT"),
     ));
     for (const refund of allocated) {
       add("refund", refund.reference, {
@@ -121,9 +121,9 @@ async function loadCandidates(tx: Tx, businessId: number, paymentReferences: str
         eq(salePaymentIntents.businessId, businessId),
         eq(salePaymentIntents.saleId, saleRefunds.saleId),
         eq(salePaymentIntents.status, "captured"),
-        eq(salePaymentIntents.provider, "sslcommerz"),
+        inArray(salePaymentIntents.provider, ["sslcommerz","hosted_sslcommerz"]),
         eq(salePaymentIntents.currency, "BDT"),
-        inArray(salePaymentIntents.method, ["card", "bangla_qr"]),
+        inArray(salePaymentIntents.method, ["card", "bangla_qr","sslcommerz"]),
         isNotNull(salePaymentIntents.capturedSalePaymentId),
       ))),
     ));

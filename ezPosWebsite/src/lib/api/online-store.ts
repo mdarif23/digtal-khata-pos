@@ -67,6 +67,15 @@ export type StorefrontStatus =
   | "suspended"
   | "archived";
 
+export type StoreAccess={tracking?:boolean;manage:boolean;design:boolean;catalog:boolean;orders:boolean;customers:boolean;marketing:boolean;reports:boolean;domains:boolean;premium:boolean;hosted:boolean;limit:number|null};
+export type StoreQueue="open"|"confirmation"|"dispatch"|"pickup"|"failed"|"returns"|"cod";
+export type StoreIndexRow=StorefrontSummary & {color?:string;attention:number;purchasable:number;changed:boolean};
+export function fetchStoreWorkspace(businessId:number){
+ return request<{access:StoreAccess;stores:StoreIndexRow[]}>("/api/businesses/"+businessId+"/storefronts?workspace=1",{businessId});
+}
+export function createStorePreview(businessId:number,id:number){
+ return request<{token:string}>("/api/businesses/"+businessId+"/storefronts/"+id+"/preview-token",{businessId,method:"POST"});
+}
 export interface StorefrontSummary {
   id: number;
   name: string;
@@ -93,7 +102,33 @@ export interface StorefrontDomainRow {
   createdAt: string;
 }
 
+export interface StoreReadiness {
+  lowStock?:{id:number;name:string;stock:number}[];
+  branches?:Array<{id:number;name:string;locationType:string}>;
+  pickupBranch?:string|null;
+  ready:boolean;
+  checkedAt:string;
+  published:number;
+  purchasable:number;
+  soldOut:number;
+  checks:Array<{key:string;status:"pass"|"blocker"|"warning";message:string;href:string}>;
+  issues:Array<{id:number;name:string;reason:string;href:string}>;
+  sample:{id:number;name:string;delivery:boolean;pickup:boolean}|null;
+  methods:Array<{method:string;label:string|null}>;
+  zones:Array<{id:number;name:string;areas:string[]}>;
+}
+export async function testCheckout(businessId:number,storefrontId:number,input:{
+  lines:{variantId:number;quantity:number}[];storePickup:boolean;paymentMethod:string;deliveryZoneId?:number;city:string;area:string;
+}):Promise<ApiResult<{test:true;total:number;subtotal:number;deliveryFee:number}>> {
+  return request(`/api/businesses/${businessId}/storefronts/${storefrontId}/test-checkout`,
+    {method:"POST",businessId,body:JSON.stringify(input)});
+}
 export interface StorefrontDetail {
+  operations?:{courier?:number;overdue:number;money:number;dispatch:number;notices:number;payouts:number;untracked:number;orders:number;alerts:string[];
+   methods:Array<{method:string;attempts:number;accepted:number;changed:number;errors:number;placed:number;completed:number}>}|null;
+  serialSalesEnabled?:boolean;designRevision?:number;differences?:string[];
+  access?:StoreAccess; changed?:boolean;queues?: (Record<StoreQueue,number>&{codDue:number|null})|null;
+  readiness?:StoreReadiness;
   id: number;
   businessId: number;
   name: string;
@@ -107,6 +142,7 @@ export interface StorefrontDetail {
   storePickupEnabled: boolean;
   analyticsEnabled: boolean;
   searchIndexingEnabled: boolean;
+  refundDeliveryOnFullReturn?: boolean;
   shopperAccountsEnabled: boolean;
   publishedAt: string | null;
   createdAt: string;
@@ -173,6 +209,7 @@ export interface ProductRow {
 }
 
 export interface DeliveryZone {
+  branchId?:number|null;remoteFee?:number;
   id: number;
   storefrontId: number;
   name: string;
@@ -265,6 +302,8 @@ export async function updateStorefront(
     storePickupEnabled?: boolean;
     analyticsEnabled?: boolean;
     searchIndexingEnabled?: boolean;
+    serialSalesEnabled?:boolean;
+    refundDeliveryOnFullReturn?: boolean;
     shopperAccountsEnabled?: boolean;
   },
 ): Promise<ApiResult<StorefrontDetail>> {
@@ -278,11 +317,11 @@ export async function updateStorefront(
 export async function updateDraftConfig(
   businessId: number,
   storefrontId: number,
-  draftConfig: unknown,
+  draftConfig: unknown,expectedRevision?:number,
 ): Promise<ApiResult<StorefrontDetail>> {
   return request(
     `/api/businesses/${businessId}/storefronts/${storefrontId}/draft-config`,
-    { method: "PATCH", businessId, body: JSON.stringify({ draftConfig }) },
+    { method: "PATCH", businessId, body: JSON.stringify({ draftConfig,expectedRevision }) },
   );
 }
 
@@ -298,11 +337,11 @@ export async function archiveStorefront(
 
 export async function publishStorefront(
   businessId: number,
-  storefrontId: number,
+  storefrontId: number,expectedRevision?:number,
 ): Promise<ApiResult<{ versionNumber: number }>> {
   return request(
     `/api/businesses/${businessId}/storefronts/${storefrontId}/publish`,
-    { method: "POST", businessId },
+    { method: "POST", businessId,body:JSON.stringify({expectedRevision}) },
   );
 }
 
@@ -548,7 +587,7 @@ export async function createZone(
     name: string;
     areas: string[];
     rate: number;
-    freeThreshold?: number;
+    branchId?:number;remoteFee?:number;freeThreshold?: number;
     estimatedDaysMin?: number;
     estimatedDaysMax?: number;
   },
@@ -599,7 +638,7 @@ export async function fetchPaymentMethods(
 export async function updatePaymentMethods(
   businessId: number,
   storefrontId: number,
-  methods: Array<{ method: "cod" | "sslcommerz"; enabled: boolean; label?: string }>,
+  methods: Array<{ method: "cod" | "sslcommerz"; enabled: boolean; cashAtPickup?:boolean; label?: string }>,
 ): Promise<ApiResult<PaymentMethodRow[]>> {
   return request(
     `/api/businesses/${businessId}/storefronts/${storefrontId}/payment-methods`,
@@ -710,8 +749,30 @@ export async function uploadMediaFile(
 // ---------------------------------------------------------------------------
 
 export interface StorefrontAnalytics {
+  campaigns?:{campaign:string;source:string;orders:number;referrals:number;repeat_buyers:number;cancellations:number;confirmed:number;refunds:number;collected:number}[];
+  timezone: string;
+  from: string;
+  to: string;
+  placedValue: number;
+  pendingValue: number;
+  confirmedValue: number;
+  pendingOrders: number;
+  confirmedOrders: number;
+  outstanding: number;
+  deliveredDue: number;
+  collected: number;
+  discounts: number;
+  grossMerchandise: number;
+  netSalesIncludingShipping?: number;
+  shipping: number;
+  refunds: number;
+  paidConversionRate: number | null;
+  deliveredConversionRate: number | null;
   days: number;
   tracked: {
+    sessions: number;
+    orders: number;
+    convertedSessions: number;
     visits: number;
     productViews: number;
     addToCarts: number;
@@ -728,9 +789,18 @@ export async function fetchStorefrontAnalytics(
   businessId: number,
   storefrontId: number,
   days = 30,
+  previous=false,
 ): Promise<ApiResult<StorefrontAnalytics>> {
   return request(
-    `/api/businesses/${businessId}/storefronts/${storefrontId}/analytics?days=${days}`,
+    `/api/businesses/${businessId}/storefronts/${storefrontId}/analytics?days=${days}${previous?'&period=previous':''}`,
     { method: "GET", businessId },
   );
+}
+
+export function catalogRequest<T>(businessId:number,storeId:number,query:string,items?:unknown[]){
+ return request<T>("/api/businesses/"+businessId+"/storefronts/"+storeId+"/catalog"+(query?"?"+query:""),{businessId,...(items?{method:"POST",body:JSON.stringify({items})}:{})});
+}
+
+export function growthRequest<T>(businessId:number,id:number,method:"GET"|"POST"|"PUT"="GET",data?:unknown){
+ return request<T>("/api/businesses/"+businessId+"/storefronts/"+id+"/growth",{businessId,method,...(data!==undefined?{body:JSON.stringify(data)}:{})});
 }

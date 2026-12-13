@@ -13,6 +13,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage --testTimeout=15000",
     "test:e2e": "playwright test",
+    "test:merchant": "playwright test -c playwright.merchant.config.ts",
     "test:ui": "vitest --ui"
   },
   "dependencies": {

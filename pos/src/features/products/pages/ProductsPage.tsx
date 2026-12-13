@@ -10,7 +10,6 @@ import { DataTable } from "../components/ProductsPage/Table/data-table.js";
 import { columns } from "../components/ProductsPage/Table/columns.js";
 
 import {
-  productKeys,
   readProductsCache,
   useProductsQuery,
 } from "@/features/products/hooks/useProducts.js";
@@ -18,10 +17,12 @@ import {
   EMPTY_SELECT_OPTIONS,
   useProductSelectOptionsQuery,
 } from "@/features/products/hooks/useProductOptions.js";
-import { queryClient } from "@/lib/queryClient.js";
+import { findCatalogVariant, useCatalogPage } from "@/features/products/hooks/useCatalogPage.js";
 import type { ProductType } from "../product.schema.js";
-import { calculateProductStats } from "../utils/calculateProductStats.js";
-import { getProductStockState } from "../utils/getProductStockState.js";
+import { useQuery } from "@tanstack/react-query";
+import api from "@/api/axios.js";
+import { productKeys } from "../hooks/useProducts.js";
+import type { ProductStats } from "../utils/calculateProductStats.js";
 import { buildVariantOptionsLabel } from "@/lib/variantDisplay";
 import { toast } from "@/components/ui/toast";
 import type { LookupMatch } from "@/features/barcodes/barcode.api";
@@ -128,14 +129,6 @@ const stockFilters: { value: StockFilter; label: string }[] = [
 
 export function Products() {
   const [showMedia,setShowMedia]=useState(false);
-  const productsQuery = useProductsQuery();
-  const products = productsQuery.data ?? [];
-  const loading = productsQuery.isPending;
-  const error = productsQuery.error
-    ? productsQuery.error instanceof Error
-      ? productsQuery.error.message
-      : String(productsQuery.error)
-    : null;
   const productSelectOptions =
     useProductSelectOptionsQuery().data ?? EMPTY_SELECT_OPTIONS;
   const [search, setSearch] = useState("");
@@ -143,6 +136,16 @@ export function Products() {
   const [stockFilter, setStockFilter] = useState<StockFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [brandFilter, setBrandFilter] = useState("all");
+  const productsQuery = useCatalogPage({ search, status: statusFilter, stock: stockFilter, categoryId: categoryFilter, brandId: brandFilter });
+  const mediaProducts = useProductsQuery(showMedia);
+  const [exporting, setExporting] = useState(false);
+  const products = productsQuery.data ?? [];
+  const loading = productsQuery.isPending;
+  const error = productsQuery.error
+    ? productsQuery.error instanceof Error
+      ? productsQuery.error.message
+      : String(productsQuery.error)
+    : null;
   const navigate = useNavigate();
 
   /**
@@ -160,12 +163,8 @@ export function Products() {
           )
           .find(({ variant }) => variant.id === match.variantId);
 
-      let row = findRow(readProductsCache());
-      if (!row) {
-        // Scanned variant newer than the loaded catalog — refresh once.
-        await queryClient.invalidateQueries({ queryKey: productKeys.catalog() });
-        row = findRow(readProductsCache());
-      }
+      const matchProduct = await findCatalogVariant(match.variantId, "all");
+      const row = findRow(matchProduct ? [matchProduct] : []);
       if (!row) {
         throw new Error(`${match.productName} is not in the loaded catalog.`);
       }
@@ -212,62 +211,13 @@ export function Products() {
     }
   }, [scanner.state.last]);
 
-  const stats = useMemo(() => calculateProductStats(products), [products]);
-  const stockCounts = useMemo(
-    () => ({
-      "all": products.length,
-      "in-stock": products.filter(
-        (product) => getProductStockState(product) === "in-stock",
-      ).length,
-      "low-stock": products.filter(
-        (product) => getProductStockState(product) === "low-stock",
-      ).length,
-      "out-of-stock": products.filter(
-        (product) => getProductStockState(product) === "out-of-stock",
-      ).length,
-    }),
-    [products],
-  );
-
-  const filteredProducts = useMemo(() => {
-    const query = search.trim().toLocaleLowerCase();
-    return products.filter((product) => {
-      const matchesSearch =
-        query.length === 0 ||
-        product.name.toLocaleLowerCase().includes(query) ||
-        product.variants.some((variant) =>
-          [variant.sku, variant.barcode ?? ""]
-            .join(" ")
-            .toLocaleLowerCase()
-            .includes(query),
-        );
-      const matchesStatus =
-        statusFilter === "all" || product.status === statusFilter;
-      const matchesStock =
-        stockFilter === "all" || getProductStockState(product) === stockFilter;
-      const matchesCategory =
-        categoryFilter === "all" ||
-        String(product.categoryId) === categoryFilter;
-      const matchesBrand =
-        brandFilter === "all" || String(product.brandId) === brandFilter;
-
-      return (
-        matchesSearch &&
-        matchesStatus &&
-        matchesStock &&
-        matchesCategory &&
-        matchesBrand
-      );
-    });
-  }, [
-    brandFilter,
-    categoryFilter,
-    products,
-    search,
-    statusFilter,
-    stockFilter,
-  ]);
-
+  const totals = useQuery({
+    queryKey: [...productKeys.catalog(), "overview"],
+    queryFn: async ({ signal }) => (await api.get<ProductStats & { stockCounts: Record<StockFilter, number> }>(
+      "/products/overview", { signal },
+    )).data,
+  });
+  const filteredProducts = products;
   const hasActiveFilters =
     search !== "" ||
     statusFilter !== "all" ||
@@ -302,10 +252,18 @@ export function Products() {
   return (
     <div className="min-h-screen bg-muted/20 p-4 md:p-8">
       <div className="mx-auto max-w-[1600px] space-y-6">
-        {showMedia&&<MediaLibrary products={products} close={()=>setShowMedia(false)} refresh={()=>{}} choose={(mediaIds,id)=>navigate('/product/'+id+'/edit',{state:{mediaIds}})}/>}
+        {showMedia&&<MediaLibrary products={mediaProducts.data ?? products} close={()=>setShowMedia(false)} refresh={()=>{}} choose={(mediaIds,id)=>navigate('/product/'+id+'/edit',{state:{mediaIds}})}/>}
+        <p className="text-sm text-muted-foreground" role="status">{exporting ? "Preparing all matching products…" : "Totals cover this location. Sorting applies to this page. Export includes all matching products."}</p>
+        {totals.isError && <button type="button" onClick={() => void totals.refetch()}>Inventory totals unavailable. Retry</button>}
         <ProductOverview
-          stats={stats}
-          onExport={() => exportProducts(filteredProducts)}
+          stats={totals.data}
+          onExport={async () => {
+            if (exporting) return;
+            setExporting(true);
+            try { exportProducts(await productsQuery.exportAll()); }
+            catch { toast.add({ type: "error", title: "Export interrupted. Check your connection and retry." }); }
+            finally { setExporting(false); }
+          }}
         />
 
         <section className="rounded-xl border bg-card p-4 shadow-sm md:p-5">
@@ -418,7 +376,7 @@ export function Products() {
               >
                 {filter.label}
                 <span className="ml-1 rounded-full bg-background px-1.5 py-0.5 text-xs text-muted-foreground">
-                  {stockCounts[filter.value]}
+                  {totals.data?.stockCounts[filter.value] ?? "–"}
                 </span>
               </Button>
             ))}
@@ -460,14 +418,15 @@ export function Products() {
         <section className="rounded-xl border bg-card p-3 shadow-sm sm:p-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm text-muted-foreground" aria-live="polite">
-              Showing{" "}
-              <span className="font-medium text-foreground">
-                {filteredProducts.length.toLocaleString()}
-              </span>{" "}
-              of {products.length.toLocaleString()} products
+              Page {productsQuery.pageNumber} · {products.length} products
             </p>
+            <nav aria-label="Catalog pages" className="flex gap-2">
+              <Button size="sm" variant="outline" disabled={productsQuery.pageNumber === 1} onClick={productsQuery.previous}>Previous products</Button>
+              <Button size="sm" variant="outline" disabled={!productsQuery.hasNext} onClick={productsQuery.next}>Next products</Button>
+            </nav>
           </div>
           <DataTable
+            key={JSON.stringify([search, categoryFilter, brandFilter, statusFilter, stockFilter, productsQuery.pageNumber])}
             columns={columns}
             data={filteredProducts}
             loading={loading && products.length === 0}

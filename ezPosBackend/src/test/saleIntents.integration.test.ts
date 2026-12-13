@@ -553,6 +553,7 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
       assert.equal(url.pathname, "/validator/api/validationserverAPI.php");
       const wrongTransaction = url.searchParams.get("val_id") === "wrong-transaction";
       return Response.json({
+        val_id: url.searchParams.get("val_id") === "missing-reference" ? undefined : url.searchParams.get("val_id"),
         status: "VALID", tran_id: wrongTransaction ? "some-other-transaction" : transactionId,
         amount: url.searchParams.get("val_id") === "wrong-amount" ? "101.00" : gatewayAmount,
         currency: "BDT", card_brand: "VISA", risk_level: "0", bank_tran_id: `BANK${transactionId}`,
@@ -604,6 +605,8 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
       "SELECT id FROM sales WHERE business_id = $1 AND idempotency_key = $2",
       [merchant.businessId, checkoutId],
     );
+    assert.equal((await callback("missing-reference")).status, 200);
+    assert.equal((await findSales()).rows.length, 0);
     assert.equal((await callback("wrong-transaction")).status, 200);
     assert.equal((await findSales()).rows.length, 0);
     await pool.query("UPDATE storefront_delivery_zones SET rate = 50 WHERE id = $1", [zone!.id]);

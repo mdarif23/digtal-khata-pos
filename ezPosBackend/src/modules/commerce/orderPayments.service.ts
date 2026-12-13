@@ -1,3 +1,6 @@
+import {salePaymentIntents} from "../../db/schema/salePaymentIntents.js";
+import { recordOrderEventInTx } from "./orderTimeline.service.js";
+import { recordGatewayFailure } from "../storefronts/sellability.js";
 import { and, eq } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { onlineOrderPayments } from "../../db/schema/onlineOrderPayments.js";
@@ -11,6 +14,7 @@ import {
 import { getPaymentProvider } from "../../services/payments/index.js";
 import { env } from "../../config/env.js";
 import {
+  cancelOnlineOrderInTx,
   confirmOnlineOrderInTx,
   type CreateOnlineOrderInput,
   createOnlineOrder,
@@ -56,12 +60,12 @@ export async function initiateOrderPayment(
   const provider = getPaymentProvider();
   const idempotencyKey = orderTranId(order.saleId);
 
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [sale] = await tx
       .select({
         id: sales.id,
         invoiceNumber: sales.invoiceNumber,
-        finalTotal: sales.finalTotal,
+        finalTotal: sales.finalTotal,gatewayExpiresAt:sales.gatewayExpiresAt,
         paymentStatus: sales.paymentStatus,
         status: sales.status,
       })
@@ -74,7 +78,7 @@ export async function initiateOrderPayment(
     if (sale.paymentStatus === "paid") {
       throw new ConflictError("This order is already paid.");
     }
-    if (sale.status !== "pending") {
+    if (sale.status !== "pending" || !sale.gatewayExpiresAt || sale.gatewayExpiresAt.getTime()<=Date.now()) {
       throw new BadRequestError("This order can no longer be paid online.");
     }
 
@@ -149,7 +153,15 @@ export async function initiateOrderPayment(
         email: input.customer.email ?? "shopper@ezpos.store",
         phone: input.customer.phone ?? null,
       },
-    });
+    }).catch(() => null);
+    if (!session) {
+      recordGatewayFailure(input.storefrontId);
+      // Preserve an existing session on retry. Never release a hold that may already be paying.
+      if (existing) throw new BadRequestError("Online payment is unavailable. Check your existing payment before retrying.");
+      await tx.update(onlineOrderPayments).set({status:"failed"}).where(eq(onlineOrderPayments.id,paymentId));
+      await cancelOnlineOrderInTx(tx,input.businessId,sale.id,"Gateway session unavailable",{actorType:"system"});
+      return null;
+    }
 
     await tx
       .update(onlineOrderPayments)
@@ -162,10 +174,12 @@ export async function initiateOrderPayment(
       paymentId,
       amount,
       deliveryFee: order.deliveryFee,
-      currency: "BDT",
+      currency: "BDT" as const,
       gatewayUrl: session.gatewayUrl,
     };
   });
+  if (!result) throw new ConflictError("Online payment is temporarily unavailable. Choose another payment method or retry in a minute.","GATEWAY_UNAVAILABLE");
+  return result;
 }
 
 export interface OrderPaymentVerification {
@@ -183,6 +197,7 @@ export interface OrderPaymentVerification {
  * the same val_id return the already-paid result.
  */
 export async function verifyOrderPayment(options: {
+  storefrontId?: number;
   tranId: string;
   valId: string;
 }): Promise<OrderPaymentVerification> {
@@ -190,12 +205,8 @@ export async function verifyOrderPayment(options: {
   const outcome = await provider.verifyPayment({ valId: options.valId });
 
   return db.transaction(async (tx) => {
-    const [payment] = await tx
-      .select()
-      .from(onlineOrderPayments)
-      .where(eq(onlineOrderPayments.idempotencyKey, options.tranId))
-      .for("update");
-    if (!payment) {
+    const [session] = await tx.select({saleId:onlineOrderPayments.saleId,businessId:onlineOrderPayments.businessId}).from(onlineOrderPayments).where(eq(onlineOrderPayments.idempotencyKey,options.tranId));
+    if (!session) {
       throw new NotFoundError("No payment session matches this order.");
     }
 
@@ -206,14 +217,14 @@ export async function verifyOrderPayment(options: {
         status: sales.status,
         paymentStatus: sales.paymentStatus,
         finalTotal: sales.finalTotal,
-        dueAmount: sales.dueAmount,
+        gatewayExpiresAt:sales.gatewayExpiresAt, dueAmount: sales.dueAmount,
         customerId: sales.customerId,
       })
       .from(sales)
       .where(
         and(
-          eq(sales.id, payment.saleId),
-          eq(sales.businessId, payment.businessId),
+          eq(sales.id, session.saleId),
+          eq(sales.businessId, session.businessId),
         ),
       )
       .for("update");
@@ -222,7 +233,13 @@ export async function verifyOrderPayment(options: {
       throw new NotFoundError("Order not found for this payment.");
     }
 
-    if (payment.status === "succeeded" && sale.paymentStatus === "paid") {
+    const [payment]=await tx.select().from(onlineOrderPayments).where(eq(onlineOrderPayments.idempotencyKey,options.tranId)).for("update");
+    if(!payment || (options.storefrontId !== undefined && payment.storefrontId !== options.storefrontId)) throw new NotFoundError("Payment missing.");
+    if (payment.status==="succeeded" && sale.status==="cancelled") return {
+      paid:false,saleId:sale.id,invoiceNumber:sale.invoiceNumber,amount:payment.amount,status:"cancelled",
+      message:"Payment received after cancellation. Contact the store for the refund status."
+    };
+    if (payment.status === "succeeded") {
       return {
         paid: true,
         saleId: sale.id,
@@ -234,6 +251,7 @@ export async function verifyOrderPayment(options: {
     }
 
     if (!outcome.valid) {
+      if (payment.status==="cancelled" || outcome.status==="UNREACHABLE") throw new BadRequestError("Payment is cancelled or temporarily unverifiable.");
       await tx
         .update(onlineOrderPayments)
         .set({ status: "failed" })
@@ -251,7 +269,9 @@ export async function verifyOrderPayment(options: {
     // Amount match: the gateway-reported amount (when the provider returns
     // one) must equal our stored amount.
     if (
-      outcome.amount !== null &&
+      outcome.currency !== payment.currency || outcome.amount === null || !Number.isFinite(outcome.amount) ||
+      (provider.name!=="mock" && outcome.raw.tran_id !== options.tranId) ||
+      (provider.name==="mock" && options.valId.startsWith("MOCK-VALID-T-") && !options.valId.startsWith("MOCK-VALID-T-"+options.tranId+"-")) ||
       Math.abs(outcome.amount - Number(payment.amount)) > 0.001
     ) {
       await tx
@@ -263,11 +283,27 @@ export async function verifyOrderPayment(options: {
       );
     }
 
+    const receipt={status:"succeeded",valId:options.valId,gatewayReference:outcome.transactionId,verifiedAt:new Date()};
+    await tx.update(onlineOrderPayments).set(receipt).where(eq(onlineOrderPayments.id,payment.id));
+    // Preserve a verified capture even if order confirmation must roll back.
+    const review = async (reason:string) => {
+      if(sale.status==="pending") await cancelOnlineOrderInTx(tx,payment.businessId,sale.id,reason,{actorType:"system"});
+      await recordOrderEventInTx(tx,{businessId:payment.businessId,saleId:sale.id,eventType:"capture_review",
+        actorType:"system",note:reason,metadata:{amount:payment.amount,reference:outcome.transactionId,paymentId:payment.id}});
+      return {paid:false,saleId:sale.id,invoiceNumber:sale.invoiceNumber,amount:payment.amount,status:"cancelled",
+        message:"Payment received but the order cannot be fulfilled. Contact the store for refund review."};
+    };
+    if(sale.status==="cancelled" || (sale.gatewayExpiresAt && sale.gatewayExpiresAt.getTime()<=Date.now()))
+      return review("Payment verified after cancellation or expiry. Reconcile the capture.");
+    if(sale.status!=="pending" || Number(sale.finalTotal)!==payment.amount || sale.paymentStatus==="paid")
+      throw new ConflictError("Review existing order payment before posting.");
+    try {
+      return await tx.transaction(async (tx)=>{
     // Ledger + order in ONE transaction: sale_payments row (per-business
     // reference uniqueness applies), sale paid, then FIFO stock consumption
     // via the shared confirm workflow. gatewayFee stays 0 unless the
     // provider surface reports a processor fee (SSLCommerz does not).
-    await tx.insert(salePayments).values({
+    const [posted]=await tx.insert(salePayments).values({
       businessId: payment.businessId,
       saleId: sale.id,
       customerId: sale.customerId,
@@ -276,31 +312,21 @@ export async function verifyOrderPayment(options: {
       reference: outcome.transactionId ?? options.valId,
       gatewayFee: 0,
       notes: `Online payment via ${payment.provider} (val_id ${options.valId})`,
+    }).returning({id:salePayments.id});
+    // A source for the existing refund allocator, never a second receipt.
+    const bank=provider.name==="mock"?outcome.transactionId:outcome.raw.bank_tran_id;
+    if(!posted) throw new Error("Missing payment receipt.");
+    await tx.insert(salePaymentIntents).values({
+      businessId:payment.businessId,saleId:sale.id,amount:payment.amount,method:"sslcommerz",
+      status:"captured",provider:"hosted_"+provider.name,capturedSalePaymentId:posted.id,
+      idempotencyKey:payment.idempotencyKey,providerTxnId:typeof bank==="string" && bank.length<=120 ? bank:null,
     });
-
     await tx
       .update(sales)
       .set({ paymentStatus: "paid", dueAmount: 0 })
       .where(eq(sales.id, sale.id));
 
-    await tx
-      .update(onlineOrderPayments)
-      .set({
-        status: "succeeded",
-        valId: options.valId,
-        gatewayReference: outcome.transactionId,
-        verifiedAt: new Date(),
-      })
-      .where(eq(onlineOrderPayments.id, payment.id));
-
-    // Consume stock + complete the order INSIDE this transaction (the tx
-    // variant — the public one would deadlock on the sale row lock we hold).
-    if (sale.status === "pending") {
-      await confirmOnlineOrderInTx(tx, payment.businessId, sale.id);
-    } else {
-      await releaseEligibleInvoiceCommissionInTx(tx, payment.businessId, sale.id);
-    }
-
+    await confirmOnlineOrderInTx(tx,payment.businessId,sale.id,{gatewayVerified:true,paymentMode:"prepaid"});
     return {
       paid: true,
       saleId: sale.id,
@@ -309,6 +335,12 @@ export async function verifyOrderPayment(options: {
       status: "completed",
       message: "Payment verified. The order is confirmed.",
     };
+      });
+    } catch(error) {
+      if(error instanceof ConflictError || (error instanceof Error && /stock|inventory|batch|reservation/i.test(error.message)))
+        return review("Payment verified but stock confirmation failed. Reconcile the capture.");
+      throw error;
+    }
   });
 }
 
@@ -334,4 +366,3 @@ export async function handleOrderPaymentIpn(payload: {
     return { handled: false, paid: false };
   }
 }
-import { releaseEligibleInvoiceCommissionInTx } from "../commission/commission.service.js";

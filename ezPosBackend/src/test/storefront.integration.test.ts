@@ -477,7 +477,8 @@ describe("storefront api integration", { skip: !runIntegration }, () => {
  const type=(await query("insert into variant_types(business_id,name) values ($1,'Colour') returning id",[b])).id
  const sizeType=(await query("insert into variant_types(business_id,name) values ($1,'Size') returning id",[b])).id
  const option=async(t:number,label:string)=>(await query("insert into variant_options(business_id,variant_type_id,value) values($1,$2,$3) returning id",[b,t,label])).id
- const sizes=await Promise.all(['S','M','L','XL'].map(label=>option(sizeType,label)))
+ const sizes: number[] = []
+ for(const label of ['S','M','L','XL']) sizes.push(await option(sizeType,label))
  const {db}=await import("../db/schema/index.js")
  const {saveGallery,editGallery}=await import("../modules/productImages/gallery.js")
  const {ingest}=await import("../modules/productImages/assets.js")

@@ -35,7 +35,7 @@ export async function lockLotsAgainstRecall(tx: Pick<Tx, "select">, businessId: 
 
 /** A stock row can contain expired or restricted layers even while its physical quantity is positive. */
 export async function readEligibleStock(
-  tx: Tx, businessId: number, locationId: number, variantIds: number[], allowExactSelection: boolean,
+  tx: Pick<Tx,"execute">, businessId: number, locationId: number, variantIds: number[], allowExactSelection: boolean,
 ) {
   if (variantIds.length === 0) return new Map<number, number>();
   const usable = unrestrictedBatchQuantity(businessId, sql`b.id`, sql`b.manufacturer_lot_id`, sql`b.quantity_remaining`);

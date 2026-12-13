@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import {AccountTools,OrderTools} from "./experience";
+import { useState,useEffect } from "react";
 import { useShopper } from "./shopper-context";
 import { formatPrice } from "@/lib/format";
 
@@ -13,7 +14,8 @@ const STATUS_LABELS: Record<string, string> = {
 
 /** Shopper account: sign in / register, then order history. */
 export function ShopperAccount({ enabled }: { enabled: boolean }) {
-  const { profile, ready, signIn, signOut } = useShopper();
+  const { profile, ready, signIn, signOut,refresh } = useShopper();
+  useEffect(()=>{if(enabled)void refresh()},[enabled,refresh]);
   const [mode, setMode] = useState<"login" | "register">("login");
   const [form, setForm] = useState({ email: "", password: "", fullName: "", phone: "" });
   const [error, setError] = useState<string | null>(null);
@@ -60,6 +62,7 @@ export function ShopperAccount({ enabled }: { enabled: boolean }) {
           </button>
         </div>
 
+        <AccountTools/>
         <h2 className="text-lg font-semibold">Your orders</h2>
         {orders.length === 0 ? (
           <p className="text-sm opacity-70">No orders yet.</p>
@@ -74,6 +77,7 @@ export function ShopperAccount({ enabled }: { enabled: boolean }) {
                 <span className="text-xs opacity-60">
                   {new Date(order.createdAt).toLocaleDateString()}
                 </span>
+                <OrderTools order={order}/>
               </li>
             ))}
           </ul>

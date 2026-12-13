@@ -8,7 +8,7 @@ import { saleRefunds } from "../../db/schema/saleRefunds.js";
 import { saleRefundAllocations as allocations, type RefundAllocationKind } from "../../db/schema/saleRefundAllocations.js";
 import { recordAuditInTx, type Tx } from "../../services/audit.js";
 import { claimAuditEvents, completeAuditEventInTx, REFUND_PAYOUT_EVENT, retryAuditEvent } from "../../services/lossPreventionOutbox.js";
-import { resolveIntentProvider } from "../../services/payments/saleProviders.js";
+import { resolveRefundProvider as resolveIntentProvider } from "./refundProvider.js";
 import { ConflictError } from "../../utils/handleError.js";
 import { toPoisha } from "../../utils/money.js";
 

@@ -1492,6 +1492,19 @@
       "breakpoints": true
     },
     {"idx":213,"version":"7","when":1797120003000,"tag":"0213_product_media","breakpoints":true},
-    {"idx":214,"version":"7","when":1797120004000,"tag":"0214_media_upload_sessions","breakpoints":true}
-	]
+    {"idx":214,"version":"7","when":1797120004000,"tag":"0214_media_upload_sessions","breakpoints":true},
+    {"idx":215,"version":"7","when":1797120005000,"tag":"0215_storefront_attribution","breakpoints":true},
+    {"idx":216,"version":"7","when":1797120006000,"tag":"0216_storefront_deadlines","breakpoints":true},
+    {"idx":217,"version":"7","when":1797120007000,"tag":"0217_hosted_refund_source","breakpoints":true},
+    {"idx":218,"version":"7","when":1797120008000,"tag":"0218_storefront_merchandising","breakpoints":true},
+    {"idx":219,"version":"7","when":1797120009000,"tag":"0219_storefront_operations","breakpoints":true},
+    {"idx":220,"version":"7","when":1797120010000,"tag":"0220_storefront_growth","breakpoints":true},
+    {"idx":221,"version":"7","when":1797120011000,"tag":"0221_storefront_operations_metrics","breakpoints":true},
+    {"idx":222,"version":"7","when":1797120012000,"tag":"0222_purchase_item_lookup","breakpoints":true},
+    {"idx":223,"version":"7","when":1797120013000,"tag":"0223_offline_weight_allowances","breakpoints":true},
+    {"idx":224,"version":"7","when":1797120014000,"tag":"0224_delivery_refund_rule","breakpoints":true},
+    {"idx":225,"version":"7","when":1797120015000,"tag":"0225_history_lookup","breakpoints":true},
+    {"idx":226,"version":"7","when":1797120016000,"tag":"0226_catalog_search","breakpoints":true},
+    {"idx":227,"version":"7","when":1797120017000,"tag":"0227_receipt_payments","breakpoints":true}
+  ]
 }

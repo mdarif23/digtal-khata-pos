@@ -166,6 +166,12 @@ router.get(
   requireAnyPermission(["pos.create_sale", "inventory.view"]),
   salesController.getAvailableBatches,
 );
+router.post(
+  "/api/variants/batch-snapshots",
+  ...read,
+  requireAnyPermission(["pos.create_sale", "inventory.view"]),
+  salesController.getBatchSnapshots,
+);
 // P3 Phase 3 (E1-003): sale void — atomic batch-aware reversal. Backend
 // permission enforcement (sales.void); UI visibility is not authorization.
 router.post(

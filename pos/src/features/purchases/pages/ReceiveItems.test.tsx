@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import axios from "@/api/axios";
 import { ReceiveItems } from "./ReceiveItems";
 
-vi.mock("@/api/axios", () => ({ default: { get: vi.fn() } }));
+vi.mock("@/api/axios", () => ({ default: { get: vi.fn() }, getActiveBusinessId: () => 1, getActiveLocationId: () => 2 }));
 
 it.each([0, 149.05])("updates Maximum payable from ৳%s to the entered cost", async (orderCost) => {
   vi.mocked(axios.get).mockImplementation(async (url) => {
@@ -55,6 +55,9 @@ it.each([0, 149.05])("updates Maximum payable from ৳%s to the entered cost", a
 
   const unitCost = await screen.findByRole("spinbutton", { name: "Notebook unit cost" });
   expect(screen.getByText(`Maximum payable: ৳${orderCost.toFixed(2)}`)).toBeInTheDocument();
+  for (const endpoint of ["/purchases", "/purchases/items"]) {
+    expect(axios.get).toHaveBeenCalledWith(endpoint, { params: { purchaseId: 6 } });
+  }
   fireEvent.change(unitCost, { target: { value: "200" } });
   expect(screen.getByText("Maximum payable: ৳200.00")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Pay full balance" }));

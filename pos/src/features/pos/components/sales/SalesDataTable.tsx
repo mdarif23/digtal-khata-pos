@@ -17,7 +17,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { DataTablePagination } from "@/features/products/components/ProductsPage/Table/data-table-pagination.js";
 import { DataTableViewOptions } from "@/features/products/components/ProductsPage/Table/data-table-view-options.js";
 import {
   features,
@@ -200,6 +199,7 @@ export function SalesDataTable({
   );
   const table = useTable({
     features,
+    manualPagination: true,
     data,
     columns,
     onSortingChange: setSorting,
@@ -268,7 +268,6 @@ export function SalesDataTable({
           </TableBody>
         </Table>
       </div>
-      <DataTablePagination table={table} showSelectedRowCount={false} />
     </div>
   );
 }

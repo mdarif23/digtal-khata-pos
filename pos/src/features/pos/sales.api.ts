@@ -8,6 +8,11 @@ import type {
 } from "@/features/pos/types/sales.types.js";
 import type { SaleReceiptData } from "./types/receipt.types.js";
 
+export async function getInvoicePage(params: Record<string, string | number>, signal: AbortSignal) {
+  const { data } = await axios.get<{ items: SalesStoreType[]; hasMore: boolean }>("/sold_products", { params, signal });
+  return data;
+}
+
 export async function getSalesApi(): Promise<SalesStoreType[]> {
   const { data } = await axios.get<SalesStoreType[]>("/sold_products");
   return data;

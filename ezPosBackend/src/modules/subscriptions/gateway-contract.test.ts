@@ -71,11 +71,16 @@ it("checks provider validation against the original invoice before granting acce
       payment,
     );
   assert.equal(await check(), true);
+  body = [valid, valid];
+  assert.equal(await check(), false);
   for (const patch of [
     { status: "FAILED" },
     { amount: null },
     { amount: "N/A" },
     { amount: "500" },
+    { amount: "5.255e2" },
+    { val_id: "other" },
+    { val_id: null },
     { currency: "USD" },
     { tran_id: "unrelated" },
   ]) {
@@ -92,4 +97,24 @@ it("does not approve unavailable or malformed validation responses", async (t) =
   const result = await adapter.verifyPayment({ valId: "fixture" });
   assert.equal(result.valid, false);
   assert.equal(matchesGatewayInvoice(result, payment), false);
+});
+
+it("does not approve a refund-shaped response on an HTTP failure", async t => {
+  t.mock.method(globalThis, "fetch", async (_target: string, init: RequestInit) => {
+    assert.equal(init.redirect, "error");
+    return Response.json({ status: "success", refund_ref: "ambiguous" }, { status: 503 });
+  });
+  const result = await adapter.refundPayment!({ transactionId: "test", amount: 20 });
+  assert.equal(result.accepted, false);
+  assert.equal(result.refundId, null);
+});
+it("does not reconcile ambiguous or unreadable payment lookups", async t => {
+  const entry = { status: "VALID", tran_id: "one", val_id: "fixture" };
+  const responses = [new Response("unknown"), Response.json({ APIConnect: "DONE", element: [entry, entry] })];
+  t.mock.method(globalThis, "fetch", async (_target: URL, init: RequestInit) => {
+    assert.equal(init.redirect, "error");
+    return responses.shift()!;
+  });
+  assert.deepEqual(await adapter.lookupPayment!("one"), {});
+  assert.deepEqual(await adapter.lookupPayment!("one"), {});
 });

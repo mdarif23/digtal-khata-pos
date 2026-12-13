@@ -19,6 +19,7 @@ vi.mock("@/features/pos/offline/db.js", () => ({
   idbGet: vi.fn(),
   idbPut: vi.fn(),
   readCatalog: vi.fn(async () => null),
+  registerScope: (prefix: string) => prefix,
   scopeKey: (prefix: string) => prefix,
   STORE_CUSTOMERS: "catalog_customers",
   STORE_PRODUCTS: "catalog_products",

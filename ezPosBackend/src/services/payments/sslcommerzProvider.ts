@@ -112,7 +112,7 @@ export function sslcommerzProviderFor(
       const response = await fetch(
         `${baseUrl(creds.sandbox)}/gwprocess/v4/api.php`,
         {
-          method: "POST",
+          method: "POST", redirect: "error",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: form.toString(),
           signal: AbortSignal.timeout(15_000),
@@ -151,7 +151,7 @@ export function sslcommerzProviderFor(
         | null;
       // The validator returns an object for a single val_id (an array only
       // for batch requests).
-      const result = Array.isArray(body) ? body[0] : body;
+      const result = Array.isArray(body) ? (body.length === 1 ? body[0] : null) : body;
       if (!result) {
         return {
           valid: false,
@@ -162,14 +162,18 @@ export function sslcommerzProviderFor(
           raw: {},
         };
       }
-      const valid =
-        result.status === "VALIDATED" ||
-        result.status === "VALID" ||
-        result.status === "COMPLETED";
+      const amount = typeof result.amount === "number" || (typeof result.amount === "string" && /^\d+(?:\.\d{1,2})?$/.test(result.amount))
+        ? Number(result.amount) : NaN;
+      const valid = result.val_id === input.valId && !!input.valId.trim() &&
+        typeof result.tran_id === "string" && !!result.tran_id.trim() &&
+        typeof result.currency === "string" && /^[A-Z]{3}$/.test(result.currency) &&
+        Number.isFinite(amount) && amount > 0 && Number.isSafeInteger(Math.round(amount * 100)) &&
+        Math.abs(amount * 100 - Math.round(amount * 100)) < 1e-6 &&
+        ["VALIDATED", "VALID", "COMPLETED"].includes(result.status ?? "");
       return {
         valid,
         status: result.status ?? "UNKNOWN",
-        amount: result.amount !== undefined ? Number(result.amount) : null,
+        amount: Number.isFinite(amount) ? amount : null,
         currency: result.currency ?? null,
         transactionId: result.val_id ?? null,
         raw: result as Record<string, unknown>,
@@ -182,13 +186,13 @@ export function sslcommerzProviderFor(
       url.search = new URLSearchParams({
         tran_id: tranId, store_id: creds.storeId, store_passwd: creds.storePassword, format: "json",
       }).toString();
-      const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+      const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10_000) });
       if (!response.ok) return {};
-      const result = await response.json() as { APIConnect?: string; element?: ValidationResponse[] };
-      if (result.APIConnect !== "DONE" || !Array.isArray(result.element)) return {};
-      const transactions = result.element.filter((entry) => entry.tran_id === tranId);
+      const result = await response.json().catch(() => null) as { APIConnect?: string; element?: ValidationResponse[] };
+      if (!result || result.APIConnect !== "DONE" || !Array.isArray(result.element)) return {};
+      const transactions = result.element.filter((entry) => entry?.tran_id === tranId);
       const valid = transactions.filter((entry) => entry.status === "VALID" || entry.status === "VALIDATED");
-      if (valid.length === 1 && valid[0]?.val_id) return { validationId: valid[0].val_id };
+      if (valid.length === 1 && typeof valid[0]?.val_id === "string" && valid[0].val_id.trim()) return { validationId: valid[0].val_id };
       if (transactions.length === 1) {
         if (transactions[0]?.status === "FAILED") return { status: "failed" };
         if (transactions[0]?.status === "CANCEL" || transactions[0]?.status === "CANCELLED") {
@@ -217,7 +221,7 @@ export function sslcommerzProviderFor(
       const response = await fetch(
         `${baseUrl(creds.sandbox)}/validator/api/merchantRefundAPI.php`,
         {
-          method: "POST",
+          method: "POST", redirect: "error",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: form.toString(),
           signal: AbortSignal.timeout(15_000),
@@ -226,7 +230,7 @@ export function sslcommerzProviderFor(
       const body = (await response.json().catch(() => null)) as
         | { status?: string; refund_ref?: string; errorReason?: string }
         | null;
-      const status = body?.status ?? "UNREACHABLE";
+      const status = response.ok && typeof body?.status === "string" ? body.status : "UNREACHABLE";
       const accepted =
         status === "success" ||
         status === "refunded" ||
@@ -234,7 +238,7 @@ export function sslcommerzProviderFor(
         status === "Validation-Created";
       return {
         accepted,
-        refundId: body?.refund_ref ?? null,
+        refundId: accepted && typeof body?.refund_ref === "string" ? body.refund_ref : null,
         status,
         raw: (body ?? {}) as Record<string, unknown>,
       };

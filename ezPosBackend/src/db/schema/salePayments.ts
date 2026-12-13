@@ -61,6 +61,7 @@ export const salePayments = pgTable(
       name: "sale_payments_steadfast_reconciled_line_fk",
     }),
     index("sale_payments_business_id_idx").on(t.businessId),
+    index("sale_payments_receipt_idx").on(t.businessId, t.saleId, t.id),
     unique("sale_payments_id_business_uq").on(t.id, t.businessId),
     unique("sale_payments_business_request_uq").on(t.businessId, t.idempotencyKey),
     check("sale_payments_request_complete", sql`num_nonnulls(${t.idempotencyKey}, ${t.requestHash}, ${t.responseSnapshot}) in (0, 3)`),

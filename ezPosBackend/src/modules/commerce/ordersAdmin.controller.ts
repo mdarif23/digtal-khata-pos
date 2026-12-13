@@ -1,3 +1,8 @@
+import { and, eq } from "drizzle-orm";
+import { db } from "../../db/schema/index.js";
+import { sales } from "../../db/schema/sales.js";
+import { NotFoundError } from "../../utils/handleError.js";
+import { workQueue, storeFilter } from "./storefrontScope.js";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import {
@@ -44,6 +49,16 @@ async function orderLocationScope(req: Request) {
   return { businessId, userId, accessibleLocationIds: await listAccessibleLocationIds(businessId, userId, callerHasPermission(req, "*")) };
 }
 
+async function requireOrderBranch(req: Request, orderId: number) {
+  if (callerHasPermission(req, "*")) return;
+  const { businessId, accessibleLocationIds } = await orderLocationScope(req);
+  const [order] = await db.select({ locationId: sales.locationId }).from(sales)
+    .where(and(eq(sales.businessId, businessId), eq(sales.id, orderId)));
+  if (!order?.locationId || !accessibleLocationIds.includes(order.locationId)) {
+    throw new NotFoundError("Order not found.");
+  }
+}
+
 export async function getOrderFulfillmentLocations(req: Request, res: Response) {
   try {
     const orderId = z.coerce.number().int().positive().parse(req.params.orderId);
@@ -78,7 +93,15 @@ export async function recordSteadfastReturn(req: Request, res: Response) {
   }
 }
 
+function serialScans(req:Request){
+ const parsed=z.record(z.string().regex(/^\d+$/),z.array(z.string().trim().min(1).max(100)).max(500)).optional().safeParse(req.body?.serials);
+ if(!parsed.success)throw new BadRequestError("Invalid serial scan list.");
+ if(parsed.data&&Object.keys(parsed.data).length&&!callerHasPermission(req,"orders.pack"))throw new BadRequestError("Packing permission required to assign serials.");
+ return parsed.data;
+}
 const listSchema = z.object({
+  storefrontId: storeFilter,
+  queue:workQueue.optional(),
   channel: z.enum(["woocommerce", "custom_storefront", "counter_delivery"]).optional(),
   status: z.string().optional(),
   fulfillmentStatus: z.string().optional(),
@@ -102,6 +125,7 @@ const listSchema = z.object({
 });
 
 const summarySchema = listSchema.omit({
+  queue:true,
   status: true,
   fulfillmentStatus: true,
   search: true,
@@ -120,7 +144,7 @@ export async function getOrderSummary(req: Request, res: Response) {
   try {
     res.status(200).json({
       success: true,
-      data: await getOrdersSummary(getBusinessId(req), parsed.data),
+      data: await getOrdersSummary(getBusinessId(req), {...parsed.data,accessible:parsed.data.storefrontId && !callerHasPermission(req,'*')?(await orderLocationScope(req)).accessibleLocationIds:undefined}),
     });
   } catch (err) {
     sendSafeError(res, err, "Unable to load the orders summary right now.");
@@ -154,6 +178,7 @@ export async function getOrders(req: Request, res: Response) {
       ...((await listUnifiedOrders(getBusinessId(req), {
         ...rest,
         includeCounter: includeCounter(req),
+        accessible: rest.storefrontId && !callerHasPermission(req,"*") ? (await orderLocationScope(req)).accessibleLocationIds : undefined,
         assignee: assigneeFilter,
       })) as object),
     });
@@ -170,6 +195,7 @@ export async function getOrder(req: Request, res: Response) {
       .json({ success: false, message: "A valid order ID is required." });
   }
   try {
+    await requireOrderBranch(req,orderId);
     res.status(200).json({
       success: true,
       data: await getOrderDetail(getBusinessId(req), orderId, includeCounter(req)),
@@ -207,6 +233,7 @@ export async function setFulfillmentStatus(req: Request, res: Response) {
     });
   }
   try {
+    await requireOrderBranch(req, orderId);
     await updateFulfillmentStatus(
       getBusinessId(req),
       orderId,
@@ -243,6 +270,7 @@ export async function markPaid(req: Request, res: Response) {
       .json({ success: false, message: "Invalid payment details." });
   }
   try {
+    await requireOrderBranch(req, orderId);
     await markOnlineOrderPaid(getBusinessId(req), orderId, {
       method: parsed.data.method,
       reference: parsed.data.reference ?? null,
@@ -275,7 +303,8 @@ export async function confirmOrder(req: Request, res: Response) {
     // stay unpaid — record the collection explicitly (mark-paid/deliver).
     // For prepaid gateways the verify core is the normal path; a direct
     // confirm is an explicit staff action and marks the sale paid.
-    await confirmOnlineOrder(getBusinessId(req), orderId);
+    await requireOrderBranch(req, orderId);
+    await confirmOnlineOrder(getBusinessId(req), orderId,{actorUserId:req.user!.id,serials:serialScans(req)});
     res.status(200).json({
       success: true,
       message: "Order confirmed. Stock deducted and reservations locked in.",
@@ -293,6 +322,7 @@ export async function startProcessing(req: Request, res: Response) {
       .json({ success: false, message: "A valid order ID is required." });
   }
   try {
+    await requireOrderBranch(req, orderId);
     await startOrderProcessing(getBusinessId(req), orderId, {
       actorUserId: req.user?.id ?? null,
     });
@@ -323,6 +353,7 @@ export async function cancelOrder(req: Request, res: Response) {
       .json({ success: false, message: "Invalid cancellation details." });
   }
   try {
+    await requireOrderBranch(req, orderId);
     await cancelOnlineOrder(
       getBusinessId(req),
       orderId,
@@ -357,7 +388,7 @@ export async function collectPickup(req: Request, res: Response) {
     const parsed = z.object({ code: z.string().trim().regex(/^[a-f\d]{12}$/i), cashReceived: z.literal(true) }).safeParse(req.body);
     if (!parsed.success) throw new BadRequestError("Enter the pickup code and confirm cash collection.");
     const { locationId } = await resolveRequestLocation(req);
-    await confirmPickup(getBusinessId(req), orderId, locationId, req.user!.id, parsed.data.code.toUpperCase());
+    await confirmPickup(getBusinessId(req), orderId, locationId, req.user!.id, parsed.data.code.toUpperCase(),serialScans(req));
     res.json({ success: true, message: "Pickup confirmed." });
   } catch (err) {
     sendSafeError(res, err, "Unable to confirm the pickup.");
@@ -443,6 +474,7 @@ export async function createPackage(req: Request, res: Response) {
       .json({ success: false, message: "Invalid package details." });
   }
   try {
+    await requireOrderBranch(req, orderId);
     const pkg = await addOrderPackage(
       getBusinessId(req),
       orderId,
@@ -475,6 +507,7 @@ export async function patchPackage(req: Request, res: Response) {
       .json({ success: false, message: "Invalid package details." });
   }
   try {
+    await requireOrderBranch(req, orderId);
     await updateOrderPackage(
       getBusinessId(req),
       orderId,
@@ -518,6 +551,7 @@ export async function readyToShip(req: Request, res: Response) {
       .json({ success: false, message: "A valid order ID is required." });
   }
   try {
+    await requireOrderBranch(req, orderId);
     await markOrderReadyToShip(getBusinessId(req), orderId, {
       actorUserId: req.user?.id ?? null,
     });
@@ -560,6 +594,7 @@ export async function ship(req: Request, res: Response) {
     });
   }
   try {
+    await requireOrderBranch(req, orderId);
     const shipment = await shipOrder(
       getBusinessId(req),
       orderId,
@@ -609,6 +644,7 @@ export async function bookSteadfast(req: Request, res: Response) {
   try {
     const orderId = parseOrderId(req);
     if (orderId === null) throw new BadRequestError("A valid order ID is required.");
+    await requireOrderBranch(req, orderId);
     const shipment = await bookSteadfastOrder(getBusinessId(req), orderId, req.user!.id);
     res.json({ success: true, data: shipment });
   } catch (err) {
@@ -620,6 +656,7 @@ export async function refreshSteadfast(req: Request, res: Response) {
   try {
     const orderId = parseOrderId(req);
     if (orderId === null) throw new BadRequestError("A valid order ID is required.");
+    await requireOrderBranch(req, orderId);
     const shipment = await refreshSteadfastOrder(getBusinessId(req), orderId, req.user!.id);
     res.json({ success: true, data: shipment });
   } catch (err) {
@@ -651,6 +688,7 @@ export async function patchShipment(req: Request, res: Response) {
       .json({ success: false, message: "Invalid shipment details." });
   }
   try {
+    await requireOrderBranch(req, orderId);
     const shipment = await updateOrderShipment(
       getBusinessId(req),
       orderId,
@@ -663,6 +701,7 @@ export async function patchShipment(req: Request, res: Response) {
 }
 
 const deliverSchema = z.object({
+  idempotencyKey: z.string().uuid().optional(),
   codCollected: z.boolean().optional(),
   codAmount: z.coerce.number().positive().optional(),
   codMethod: z.enum(["cash", "bangla_qr", "card", "sslcommerz"]).optional(),
@@ -684,8 +723,12 @@ export async function deliver(req: Request, res: Response) {
       .json({ success: false, message: "Invalid delivery details." });
   }
   try {
+    if(parsed.data.codCollected && !callerHasPermission(req,"orders.mark_paid"))
+      return res.status(403).json({success:false,message:"Payment collection permission required."});
+    await requireOrderBranch(req, orderId);
     await deliverOrder(getBusinessId(req), orderId, req.user?.id ?? null, {
       codCollected: parsed.data.codCollected,
+      idempotencyKey: parsed.data.idempotencyKey,
       codAmount: parsed.data.codAmount,
       codMethod: parsed.data.codMethod,
       codReference: parsed.data.codReference ?? null,
@@ -723,11 +766,13 @@ export async function assignOrder(req: Request, res: Response) {
       .json({ success: false, message: "A valid assignee user ID is required." });
   }
   try {
+    const { accessibleLocationIds } = await orderLocationScope(req);
     await assignOnlineOrder(
       getBusinessId(req),
       orderId,
       parsed.data.userId,
       req.user?.id ?? null,
+      accessibleLocationIds,
     );
     res.status(200).json({
       success: true,
@@ -747,7 +792,8 @@ export async function unassignOrder(req: Request, res: Response) {
       .json({ success: false, message: "A valid order ID is required." });
   }
   try {
-    await assignOnlineOrder(getBusinessId(req), orderId, null, req.user?.id ?? null);
+    const { accessibleLocationIds } = await orderLocationScope(req);
+    await assignOnlineOrder(getBusinessId(req), orderId, null, req.user?.id ?? null, accessibleLocationIds);
     res.status(200).json({
       success: true,
       message: "Order unassigned.",
@@ -764,9 +810,19 @@ export async function unassignOrder(req: Request, res: Response) {
  */
 export async function getAssignableStaff(req: Request, res: Response) {
   try {
+    const { businessId, accessibleLocationIds } = await orderLocationScope(req);
+    let branches = accessibleLocationIds;
+    if (req.query.orderId !== undefined) {
+      const parsed = z.coerce.number().int().positive().safeParse(req.query.orderId);
+      if (!parsed.success) throw new BadRequestError("Invalid order.");
+      const [order] = await db.select({ locationId: sales.locationId }).from(sales)
+        .where(and(eq(sales.businessId, businessId), eq(sales.id, parsed.data)));
+      if (!order?.locationId || !branches.includes(order.locationId)) throw new NotFoundError("Order not found.");
+      branches = [order.locationId];
+    }
     res.status(200).json({
       success: true,
-      data: await listAssignableStaff(getBusinessId(req)),
+      data: await listAssignableStaff(businessId, branches),
     });
   } catch (err) {
     sendSafeError(res, err, "Unable to load the team right now.");
@@ -799,6 +855,7 @@ export async function deliveryFailed(req: Request, res: Response) {
       .json({ success: false, message: "Invalid delivery-failure details." });
   }
   try {
+    await requireOrderBranch(req, orderId);
     await markOrderDeliveryFailed(
       getBusinessId(req),
       orderId,

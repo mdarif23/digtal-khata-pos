@@ -1,3 +1,7 @@
+import {storefrontPages} from "../../db/schema/storefrontPages.js";
+import {isDeepStrictEqual} from "node:util";
+import { storefrontPaymentMethods } from "../../db/schema/storefrontPaymentMethods.js";
+import { readiness, requireReady } from "./readiness.js";
 import { and, asc, desc, eq, ne, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { storefronts } from "../../db/schema/storefronts.js";
@@ -187,7 +191,7 @@ export async function listStorefronts(businessId: number) {
       updatedAt: storefronts.updatedAt,
       publishedProductCount: sql<number>`(
         select count(*)::int from ${storefrontProductVisibility}
-        where ${storefrontProductVisibility.storefrontId} = ${storefronts.id}
+        where ${storefrontProductVisibility.storefrontId} = "storefronts"."id"
           and ${storefrontProductVisibility.published} = true
       )`,
     })
@@ -198,22 +202,17 @@ export async function listStorefronts(businessId: number) {
         ne(storefronts.status, "archived"),
       ),
     )
-    .orderBy(desc(storefronts.id))
-    .limit(50);
+    .orderBy(desc(storefronts.id));
 }
 
+function pageSnapshot(reader:Pick<typeof db,"select">,id:number){
+ const {id:pageId,slug,title,blocks,seoTitle,seoDescription,isPublished}=storefrontPages;
+ return reader.select({id:pageId,slug,title,blocks,seoTitle,seoDescription,isPublished}).from(storefrontPages).where(eq(storefrontPages.storefrontId,id)).orderBy(asc(pageId));
+}
 export async function getStorefrontDetail(businessId: number, storefrontId: number) {
   const storefront = await requireStorefront(businessId, storefrontId);
-  const [productCountRow] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(storefrontProductVisibility)
-    .where(
-      and(
-        eq(storefrontProductVisibility.storefrontId, storefrontId),
-        eq(storefrontProductVisibility.published, true),
-      ),
-    );
-  const [domains, version] = await Promise.all([
+  const [health, domains, version] = await Promise.all([
+    readiness(storefront),
     db
       .select({
         id: storefrontDomains.id,
@@ -231,7 +230,7 @@ export async function getStorefrontDetail(businessId: number, storefrontId: numb
       .orderBy(desc(storefrontDomains.isPrimary), asc(storefrontDomains.id)),
     storefront.publishedVersionId
       ? db
-          .select({ versionNumber: storefrontPublishVersions.versionNumber })
+          .select()
           .from(storefrontPublishVersions)
           .where(eq(storefrontPublishVersions.id, storefront.publishedVersionId))
           .limit(1)
@@ -239,9 +238,15 @@ export async function getStorefrontDetail(businessId: number, storefrontId: numb
   ]);
   return {
     ...storefront,
+    ...await (async()=>{
+      const v=version[0];
+      const differences=v?Object.entries({theme:storefront.themeId!==v.themeId,design:!isDeepStrictEqual(storefront.draftConfig,v.config),seo:!isDeepStrictEqual(storefront.seo,v.seo),contact:!isDeepStrictEqual(storefront.contact,v.contact),pages:v.pages!==null&&!isDeepStrictEqual(await pageSnapshot(db,storefrontId),v.pages)}).filter(([,changed])=>changed).map(([key])=>key):[];
+      return {changed:!!differences.length,differences};
+    })(),
     domains,
     publishedVersionNumber: version[0]?.versionNumber ?? null,
-    publishedProductCount: productCountRow?.count ?? 0,
+    publishedProductCount: health.published,
+    readiness: health,
   };
 }
 
@@ -309,6 +314,11 @@ export async function createStorefront(
         .returning();
       if (!created) throw new Error("Storefront insert returned no row.");
 
+      // Only pre-existing stores with no payment rows get the historic COD default.
+      await tx.insert(storefrontPaymentMethods).values([
+        { storefrontId: created.id, method:"cod",enabled:false },
+        { storefrontId: created.id, method:"sslcommerz",enabled:false },
+      ]);
       await tx.insert(storefrontDomains).values({
         storefrontId: created.id,
         kind: "subdomain",
@@ -333,12 +343,15 @@ export async function createStorefront(
 export interface UpdateStorefrontPatch {
   name?: string | undefined;
   themeId?: string | undefined;
+  expectedRevision?: number|undefined;
+  serialSalesEnabled?:boolean|undefined;
   draftConfig?: unknown;
   seo?: Record<string, unknown> | null | undefined;
   contact?: Record<string, unknown> | null | undefined;
   storePickupEnabled?: boolean | undefined;
   analyticsEnabled?: boolean | undefined;
   searchIndexingEnabled?: boolean | undefined;
+  refundDeliveryOnFullReturn?: boolean | undefined;
   shopperAccountsEnabled?: boolean | undefined;
 }
 
@@ -353,6 +366,7 @@ export async function updateStorefront(
     updatedAt: new Date(),
   };
 
+  if(patch.serialSalesEnabled!==undefined)update.serialSalesEnabled=patch.serialSalesEnabled;
   if (patch.themeId !== undefined) {
     const entitlements = await getEntitlements(businessId);
     const theme = getTheme(patch.themeId);
@@ -394,20 +408,25 @@ export async function updateStorefront(
   if (patch.searchIndexingEnabled !== undefined) {
     update.searchIndexingEnabled = patch.searchIndexingEnabled;
   }
+  if (patch.refundDeliveryOnFullReturn !== undefined) {
+    update.refundDeliveryOnFullReturn = patch.refundDeliveryOnFullReturn;
+  }
   if (patch.shopperAccountsEnabled !== undefined) {
     update.shopperAccountsEnabled = patch.shopperAccountsEnabled;
   }
 
   const [updated] = await db
     .update(storefronts)
-    .set(update)
+    .set({...update,...(patch.draftConfig!==undefined||patch.themeId!==undefined?{designRevision:sql`${storefronts.designRevision}+1`}:{})})
     .where(
       and(
         eq(storefronts.id, storefrontId),
         eq(storefronts.businessId, businessId),
+        patch.expectedRevision===undefined?undefined:eq(storefronts.designRevision,patch.expectedRevision),
       ),
     )
     .returning();
+  if(!updated&&patch.expectedRevision!==undefined)throw new ConflictError("Another editor changed this draft. Reload before saving.");
   if (!updated) throw new NotFoundError("Storefront not found.");
   return updated;
 }
@@ -437,15 +456,17 @@ export async function archiveStorefront(
 export async function publishStorefront(
   businessId: number,
   userId: number,
-  storefrontId: number,
+  storefrontId: number,expectedRevision?:number,
 ): Promise<{ versionNumber: number }> {
   const storefront = await requireStorefront(businessId, storefrontId);
+  if(expectedRevision!==undefined&&storefront.designRevision!==expectedRevision)throw new ConflictError("Review the latest draft before publishing.");
   if (storefront.status === "suspended") {
     throw new ForbiddenError(
       "This store is suspended. Contact ezPos support to restore it.",
     );
   }
 
+  await requireReady(storefront);
   // Re-validate at publish time: snapshots must always be renderable.
   const parsed = storefrontThemeConfigSchema.safeParse(storefront.draftConfig);
   if (!parsed.success) {
@@ -457,6 +478,10 @@ export async function publishStorefront(
 
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${businessId})`);
+    const [locked] = await tx.select({revision: storefronts.designRevision})
+      .from(storefronts).where(eq(storefronts.id, storefrontId)).for("update");
+    if (locked?.revision !== storefront.designRevision)
+      throw new ConflictError("Review the latest draft before publishing.");
     const [maxRow] = await tx
       .select({
         max: sql<number>`coalesce(max(${storefrontPublishVersions.versionNumber}), 0)::int`,
@@ -471,6 +496,7 @@ export async function publishStorefront(
         storefrontId,
         versionNumber: nextVersionNumber,
         themeId: storefront.themeId,
+        pages:await pageSnapshot(tx,storefrontId),
         config: parsed.data as unknown as Record<string, unknown>,
         seo: (storefront.seo ?? null) as Record<string, unknown> | null,
         contact: (storefront.contact ?? null) as Record<string, unknown> | null,
@@ -493,6 +519,8 @@ export async function publishStorefront(
       })
       .where(eq(storefronts.id, storefrontId));
 
+    const [current]=await tx.select({revision:storefronts.designRevision}).from(storefronts).where(eq(storefronts.id,storefrontId));
+    if(current?.revision!==storefront.designRevision)throw new ConflictError("The design changed. Review before publishing.");
     return { versionNumber: version.versionNumber };
   });
 }
@@ -540,7 +568,7 @@ export async function restoreStorefrontVersion(
   storefrontId: number,
   versionId: number,
 ): Promise<{ versionNumber: number }> {
-  await requireStorefront(businessId, storefrontId);
+  const store = await requireStorefront(businessId, storefrontId);
   const [snapshot] = await db
     .select()
     .from(storefrontPublishVersions)
@@ -552,6 +580,7 @@ export async function restoreStorefrontVersion(
     )
     .limit(1);
   if (!snapshot) throw new NotFoundError("Version not found.");
+  await requireReady(store,snapshot.config,snapshot.themeId);
 
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${businessId})`);
@@ -569,6 +598,11 @@ export async function restoreStorefrontVersion(
         storefrontId,
         versionNumber: nextVersionNumber,
         themeId: snapshot.themeId,
+        // Historical versions predate page snapshots. Never expose unpublished edits on restore.
+        pages: snapshot.pages ?? (await tx.select({ pages: storefrontPublishVersions.pages })
+          .from(storefronts).innerJoin(storefrontPublishVersions,
+            eq(storefronts.publishedVersionId, storefrontPublishVersions.id))
+          .where(eq(storefronts.id, storefrontId)).limit(1))[0]?.pages ?? [],
         config: snapshot.config,
         seo: snapshot.seo,
         contact: snapshot.contact,
@@ -584,6 +618,7 @@ export async function restoreStorefrontVersion(
     await tx
       .update(storefronts)
       .set({
+        designRevision:sql`${storefronts.designRevision}+1`,
         publishedVersionId: created.id,
         status: "published",
         publishedAt: now,

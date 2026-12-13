@@ -18,6 +18,7 @@ const consignment = z.object({
   invoice: z.string(),
   consignment_id: consignmentId,
   tracking_code: trackingCode,
+  cod_amount: z.union([z.number().finite().nonnegative(), z.string().regex(/^\d+(?:\.\d{1,2})?$/)]).optional(),
   status: status.optional(),
 });
 const bookingResponse = z.object({ status: z.literal(200), consignment });
@@ -57,9 +58,11 @@ async function request(credentials: SteadfastCredentials, path: string, options:
 export async function bookSteadfast(credentials: SteadfastCredentials, booking: Booking) {
   const response = await request(credentials, "create_order", { method: "POST", body: JSON.stringify(booking) });
   if (response.status === 401 || response.status === 403) return { kind: "rejected" } as const;
-  const payload: unknown = await response.json();
+  const payload: unknown = await response.json().catch(() => null);
   const parsed = bookingResponse.safeParse(payload);
   if (response.ok && parsed.success && parsed.data.consignment.invoice === booking.invoice) {
+    const echoed = parsed.data.consignment.cod_amount;
+    if (echoed !== undefined && Number(echoed) !== booking.cod_amount) return { kind: "review" } as const;
     return { kind: "booked", data: parsed.data.consignment } as const;
   }
   // An invoice conflict can mean an earlier booking succeeded. Only clear the

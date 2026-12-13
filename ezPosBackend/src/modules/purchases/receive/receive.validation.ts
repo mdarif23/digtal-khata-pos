@@ -81,7 +81,7 @@ export async function purchaseItemsValidation(
       ...getTableColumns(purchaseItems),
       trackingType: products.trackingType,
       batchManufactureDateRequired: products.batchManufactureDateRequired,
-      ...receivingExpiryRequirements(businessId, sql`${purchaseItems.variantId}`, sql`${products.batchExpiryDateRequired}`),
+      ...receivingExpiryRequirements(businessId, sql`${purchaseItems.variantId}`, sql`${products.batchExpiryDateRequired}`, sql`${products.trackingType}`),
     })
     .from(purchaseItems)
     .innerJoin(productVariants, and(

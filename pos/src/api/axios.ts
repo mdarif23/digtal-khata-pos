@@ -413,6 +413,8 @@ async function initializeOfflinePos(businessId: number): Promise<void> {
   // Terminal binding (multi-terminal): resolve BEFORE cart restore so the
   // persisted cart scope matches the bound terminal.
   bindTerminalScope(getSessionUser()?.id ?? "anon", businessId);
+  const { bindOutboxScope } = await import("../features/pos/offline/db.js");
+  bindOutboxScope(activeLocationId, currentTerminalId());
   useOfflineStore.getState().startWatchers();
   // Cart recovery (Module 1.5): restore a checkout interrupted by a
   // refresh/crash. After the offline scope is bound, before the first UI.

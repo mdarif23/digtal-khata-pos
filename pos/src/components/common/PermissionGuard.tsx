@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Navigate } from "react-router";
+import { Navigate,useLocation } from "react-router";
 import { Button } from "@/components/ui/button";
 import { useSessionStore } from "@/auth/sessionStore";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -95,6 +95,11 @@ export function RequirePermission({
   void version;
   const perms = usePermissions();
 
+  const {pathname,search}=useLocation();
+  const current=useSessionStore(s=>s.businessId);
+  const expected=new URLSearchParams(search).get("business");
+  if(expected&&(pathname.startsWith("/online-orders")||pathname==="/customer"||pathname==="/pricing/campaigns")&&Number(expected)!==current)
+    return <p role="alert">Switch to business #{expected} in POS to open this link.</p>;
   if (denies(perms, permissionProps)) {
     return <Navigate to={redirectTo} replace />;
   }

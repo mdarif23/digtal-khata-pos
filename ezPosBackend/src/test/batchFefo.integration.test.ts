@@ -343,6 +343,13 @@ describe("batchFefo integration", { skip: !runIntegration }, () => {
     const batches = payload<
       { id: number; batchNumber: string; quantityRemaining: number; expiryStatus: string }[]
     >(res);
+    const bulk = "/api/variants/batch-snapshots";
+    const snapshot = await api(owner, "POST", bulk, { variantIds: [batchVariantId, batchVariantId, 2147483647] });
+    assert.equal(snapshot.status, 200);
+    assert.deepEqual(snapshot.body.data, batches.map(batch => ({ variantId: batchVariantId, ...batch })));
+    for (const variantIds of [[], [0], [1.5], ["1"], Array(251).fill(batchVariantId)]) {
+      assert.equal((await api(owner, "POST", bulk, { variantIds })).status, 400);
+    }
     const numbers = batches.map((b) => b.batchNumber);
     // FEFO: earliest valid expiry first, NULLS LAST (the OPEN- batch sits
     // with B-NULL among the never-expiring rows, id order); expired hidden.

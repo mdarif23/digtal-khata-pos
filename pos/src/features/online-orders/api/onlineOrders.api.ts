@@ -66,7 +66,7 @@ export async function listOrdersApi(
 }
 
 export async function getOrdersSummaryApi(
-  filters: Pick<OnlineOrdersFilters, "channel" | "locationId" | "from" | "to">,
+  filters: Pick<OnlineOrdersFilters, "channel" | "storefrontId" | "locationId" | "from" | "to">,
 ): Promise<OrdersSummary> {
   const businessId = requireBusinessId();
   const { data } = await api.get<ApiEnvelope<OrdersSummary>>(
@@ -141,8 +141,8 @@ async function postAction(
   );
 }
 
-export async function confirmOrderApi(orderId: number): Promise<void> {
-  await postAction(orderId, "confirm");
+export async function confirmOrderApi(orderId: number,serials?:Record<string,string[]>): Promise<void> {
+  await postAction(orderId, "confirm",{serials});
 }
 
 export async function startProcessingApi(orderId: number): Promise<void> {
@@ -164,8 +164,8 @@ export async function readyForPickupApi(orderId: number): Promise<void> {
   await postAction(orderId, "ready-for-pickup");
 }
 
-export async function confirmPickupApi(orderId: number, code: string): Promise<void> {
-  await postAction(orderId, "confirm-pickup", { code, cashReceived: true });
+export async function confirmPickupApi(orderId: number, code: string,serials?:Record<string,string[]>): Promise<void> {
+  await postAction(orderId, "confirm-pickup", { code, cashReceived: true,serials });
 }
 
 export async function markOrderPaidApi(
@@ -263,12 +263,12 @@ export interface AssignableStaffMember {
   email: string;
 }
 
-export async function listAssignableStaffApi(): Promise<
+export async function listAssignableStaffApi(orderId: number): Promise<
   AssignableStaffMember[]
 > {
   const businessId = requireBusinessId();
   const { data } = await api.get<ApiEnvelope<AssignableStaffMember[]>>(
-    `/businesses/${businessId}/orders/assignable-staff`,
+    `/businesses/${businessId}/orders/assignable-staff`, { params: { orderId } },
   );
   return data.data;
 }
@@ -290,4 +290,17 @@ export async function deliveryFailedApi(
   note?: string | undefined,
 ): Promise<void> {
   await postAction(orderId, "delivery-failed", { note: note ?? null });
+}
+
+export function recordParcel(orderId:number,body:unknown){return postAction(orderId,"parcel",body)}
+export type StatementRow=Record<string,string|number|null>;
+export type Review={outcomes:StatementRow[];parcels:StatementRow[];totals:StatementRow[]};
+export async function reviewStatements(rows?:unknown):Promise<Review>{
+ const url="/businesses/"+requireBusinessId()+"/orders/statement-review";
+ const response=rows===undefined?await api.get<ApiEnvelope<Review>>(url):await api.post<ApiEnvelope<Review>>(url,{rows});
+ return response.data.data;
+}
+
+export async function serviceHistory(id:number){
+ return (await api.get<ApiEnvelope<StatementRow[]>>("/businesses/"+requireBusinessId()+"/orders/"+id+"/service-updates")).data.data;
 }

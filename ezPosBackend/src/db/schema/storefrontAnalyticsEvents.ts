@@ -1,5 +1,5 @@
 import {
-  index,
+  index, uuid, uniqueIndex,
   integer,
   pgTable,
   serial,
@@ -24,13 +24,15 @@ export const storefrontAnalyticsEvents = pgTable(
     eventType: storefrontAnalyticsEventTypeEnum("event_type").notNull(),
     path: varchar({ length: 300 }),
     productId: integer("product_id"),
-    /** First-party visitor cookie id — random, not PII-linked. */
+    /** Anonymous tab session — random, not PII-linked. */
+    eventId: uuid("event_id"),
     visitorRef: varchar("visitor_ref", { length: 64 }),
     occurredAt: timestamp("occurred_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
   },
   (table) => [
+    uniqueIndex("storefront_event_once").on(table.storefrontId,table.eventId),
     index("storefront_analytics_events_storefront_idx").on(
       table.storefrontId,
       table.occurredAt,

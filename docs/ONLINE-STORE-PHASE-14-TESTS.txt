@@ -1,0 +1,169 @@
+PHASE 14  |  LOCAL QUALIFICATION  |  13 DEC 2026
+
+Backend tests ran serially per group against loopback-only PostgreSQL.
+The first seven groups ran during implementation. Affected paths received additional checks after migration 228.
+
+offlineTerminal offlineReplay multiTerminal terminals
+40 passed, 0 failed, 0 skipped
+
+storefrontPlatform cashRegisters onlineOrderLedger onlineOrderFulfillment orderAssignment storefront
+78 passed, 0 failed, 0 skipped
+
+cashManagement commerce exchanges locations onlineProfitability rbac stockTransfers storefrontScheduler financeLedger financeOverview financeReports due-management
+127 passed, 0 failed, 0 skipped
+
+payments webhooks saleIntents salesUom salesReportingAmounts
+32 passed, 0 failed, 0 skipped
+
+batchFefo purchaseList purchasesReceive purchaseLifecycle
+73 passed, 0 failed, 0 skipped
+
+reportingConsistency saleVoid variantVisibility
+28 passed, 0 failed, 0 skipped
+
+backups
+19 passed, 0 failed, 0 skipped
+
+variantVisibility batchFefo salesUom saleVoid offlineReplay
+Repeat coverage, excluded from totals. 50 passed, 0 failed, 0 skipped
+
+phase3CheckoutSpeed heldSales receiptShare saleCharges weightSale
+29 passed, 0 failed, 0 skipped
+
+bundleE2eScenarios loyalty promotionsBundles pricingGroups
+49 passed, 0 failed, 0 skipped
+
+Backend integration and scheduler total  475
+
+contracts  24 passed
+bridge  21 passed
+pos14  289 passed
+posTargeted  60 passed (59 repeats plus one new network fallback case)
+offlineScan  17 passed (16 repeats plus one new offline scanner case)
+Website  50 passed
+Storefront  19 passed
+
+Total excluding repeated cases  880
+
+Payment, courier, sale validation and queue tests
+✔ books only a matching courier invoice and keeps uncertain bookings in review (87.6662ms)
+✔ handles absent tracking, unavailable status and the courier's legacy return spelling (15.9875ms)
+✔ serializes overlapping carts in arrival order and releases successors after rollback (5.5172ms)
+✔ lets a sale finish ahead of waiting bulk reads and releases failed readers (2.636ms)
+✔ requires at least one payment row (2.9347ms)
+✔ rejects duplicate payment methods (0.6827ms)
+✔ requires a transaction reference for card and QR payments (0.5315ms)
+✔ does not demand a reference for zero-amount card rows (0.5642ms)
+✔ requires the full code for gift card payments (0.3693ms)
+✔ requires a customer for due payments (0.3312ms)
+✔ requires a customer for store credit and loyalty payments (0.5235ms)
+✔ rejects payments that do not settle exactly (over and under) (0.5972ms)
+✔ accepts an exact cash sale (1.7164ms)
+✔ survives floating-point amounts via poisha integers (0.5424ms)
+✔ splits cash and due for a customer (0.3688ms)
+✔ returns change for excess tendered and none when not tendered (0.4434ms)
+✔ rejects cash tendered below the payment amount (0.3516ms)
+✔ rejects negative amounts (0.2871ms)
+✔ rejects a non-due method row without an amount (0.3675ms)
+✔ constructs a sandbox checkout with server terms and callback links (75.0555ms)
+✔ checks provider validation against the original invoice before granting access (130.3167ms)
+✔ does not approve unavailable or malformed validation responses (0.9951ms)
+✔ does not approve a refund-shaped response on an HTTP failure (2.1864ms)
+✔ does not reconcile ambiguous or unreadable payment lookups (11.3495ms)
+
+workspace
+PASS plan cap and direct queue
+PASS entitled merchant creates second store
+PASS owner alerts and same-business store switching
+PASS desktop live
+PASS mobile tracking off
+PASS error recovery
+PASS packing view
+PASS pause existing store
+PASS checkout simulation progress survives reload and publishing refreshes dashboard
+PASS Bangla mobile workspace
+PASS draft and suspended
+PASS switch business
+PASS select all, review and retry only failed IDs
+PASS reorder, autosave, undo and redo
+PASS preview sizing
+PASS stale save blocked with recovery
+PASS branch policy, service channels and routing controls
+PASS restore a design version and refresh history
+PASS save online offers, preview test measurement and moderate a review
+
+shopper
+PASS mobile English, Bangla and named collection navigation
+PASS product sitemap
+PASS published feed XML escaping, pricing and availability
+PASS preview isolation, no indexing, analytics, payment verification or orders
+PASS return to published content
+QUALIFY production fixture / n=20 p50_ms=43 p95_ms=77
+QUALIFY production fixture /products n=20 p50_ms=64 p95_ms=315
+QUALIFY production fixture /checkout n=20 p50_ms=37 p95_ms=74
+PASS mobile checkout routing, pickup switch and free-threshold surcharge
+PASS 320px reflow, 200% CSS zoom and checkout button contrast 6.37
+PASS Bangla mobile checkout, delayed quote, back navigation, keyboard, confirmation, social source and disabled analytics
+PASS cancelled payment cart restoration and verified success UI
+PASS response loss and reload reuse one checkout key
+
+offline14
+PASS two tabs, one sale, three base units debited, refresh and duplicate blocked, other terminal isolated
+PASS offline after reload retains the pending sale and spent grant on its original terminal
+PASS missing, invalid, expired, blocked, open overage, invalid quantities and fractional stock
+PASS 4001 grants in three requests, interrupted refresh preserved snapshot, branch isolated
+PASS legacy quarantine, amount and merchant checks, receipt match, manual retry required
+
+member14
+PASS merchant checkout simulation without a sale, shift handover visible
+PHASE12 day {"totals":{"sales":4,"due":0,"cash":540,"refunds":120,"holds":0,"fifo":6,"conflicts":0},"ledger":{"balance":0,"revenue":420,"cost":160},"journals":{"posted":8,"unbalanced":0},"main":3,"branch":3,"closes":[720,300,400]}
+ok 1 e2e\hosted-merchant.qualification.ts:25:1 › merchant publishes, member orders and staff reconcile a COD sale (47.1s)
+1 passed (1.3m)
+
+guest14
+PASS merchant checkout simulation without a sale, shift handover visible
+PASS stale policy requote, frozen rule, partial 90 plus final 150
+PHASE10 POS return, payment replay and close {"member":false,"countedCash":500,"difference":0,"stock":10,"refunded":240}
+ok 1 e2e\hosted-merchant.qualification.ts:25:1 › merchant publishes, guest orders and staff reconcile a COD sale (42.3s)
+1 passed (1.5m)
+
+registerFinal
+ok 1 e2e\core-pos-concurrency.spec.ts:5:1 › two browser cashiers cannot sell and charge for the same last unit (5.5s)
+ok 2 e2e\core-pos-concurrency.spec.ts:65:1 › scopes catalog pages and batch snapshots to the current merchant and branch (626ms)
+ok 3 e2e\core-pos-concurrency.spec.ts:89:1 › resolves an off-page barcode, reserves once and recovers from a failed page (2.4s)
+3 passed (22.5s)
+
+complete14
+ok 1 e2e\core-pos-concurrency.spec.ts:5:1 › two browser cashiers cannot sell and charge for the same last unit (3.9s)
+PASS paged invoice boundaries, oldest receipt, refund filter and receiving beyond latest 500
+PASS grants for 125000 variants in 63 requests
+ok 2 e2e\core-pos-load.spec.ts:261:1 › measures large catalogs, histories and orders alongside concurrent cashiers (1.6m)
+2 passed (1.8m)
+
+soak
+ok 1 e2e\core-pos-load.spec.ts:93:1 › sustains mixed core POS traffic (15.6m)
+1 passed (15.8m)
+
+soakFinal
+ok 1 e2e\core-pos-load.spec.ts:94:1 › sustains mixed core POS traffic (17.1m)
+1 passed (17.6m)
+
+Final restore checks, table counts
+sales 340
+sale_items 323
+sale_payments 227
+sale_refunds 59
+inventory_stock 226
+inventory_movements 563
+products 20212
+journal_entries 262
+journal_entry_lines 890
+online_order_payments 8
+pos_terminals 17
+drizzle.__drizzle_migrations 228
+PASS equal counts and digests. Dump seconds 4.7171527 restore and verify seconds 23.8638118
+
+Production-mode local build and static checks
+Backend TypeScript, POS app TypeScript, strict ES2024 Playwright scenarios and configuration, POS Vite build and git diff --check passed.
+Browser timings and reconciliation are in ONLINE-STORE-PHASE-14-METRICS.json.
+No provider credentials, session data, customer records or raw database backups are included.

@@ -283,6 +283,37 @@ describe("variant visibility integration", { skip: !runIntegration }, () => {
     assert.equal(sale.status, 201, JSON.stringify(sale.body));
   });
 
+  it("scopes product cursors, literal searches, exact variant lookups and stock filters", async () => {
+    const list = (suffix: string) => api(owner, "GET", "/api/products?pageSize=1&" + suffix, undefined, locationId);
+    const overview = await api(owner, "GET", "/api/products/overview", undefined, locationId);
+    assert.equal(overview.status, 200);
+    assert.equal(overview.body.totalProducts, 2);
+    assert.equal(overview.body.totalVariants, 4);
+    assert.equal(overview.body.stockCounts["in-stock"], 2);
+    assert.ok(overview.body.inventoryValue > 0);
+    const first = await list("status=all");
+    assert.equal(first.status, 200);
+    assert.equal(first.body.items.length, 1);
+    assert.equal(first.body.nextAfterId, first.body.items[0].id);
+    const second = await list("afterId=" + first.body.nextAfterId);
+    assert.equal(second.body.nextAfterId, null);
+    assert.ok(second.body.items[0].id > first.body.nextAfterId);
+    for (const query of ["variantId=" + mediumId, "search=vv-m-" + stamp, "search=" + encodeURIComponent(FOOTBALL)]) {
+      const result = await list(query);
+      assert.equal(result.status, 200);
+      assert.equal(result.body.items[0].name, FOOTBALL);
+      assert.equal(result.body.items[0].variants.length, 3);
+    }
+    for (const suffix of ["search=%25", "search=_", "status=inactive", "status=draft", "stock=out-of-stock",
+      "stock=low-stock", "brandId=2147483647", "categoryId=2147483647", "variantId=2147483647"]) {
+      assert.deepEqual((await list(suffix)).body.items, [], suffix);
+    }
+    assert.equal((await list("stock=in-stock&status=active")).body.items.length, 1);
+    for (const suffix of ["variantId=0", "status=hidden", "categoryId=-1", "stock=none", "brandId=2147483648"]) {
+      assert.equal((await list(suffix)).status, 400, suffix);
+    }
+  });
+
   it("sold_products rows identify the variant (name, options, sku)", async () => {
     const res = await api(owner, "GET", "/api/sold_products");
     assert.equal(res.status, 200);

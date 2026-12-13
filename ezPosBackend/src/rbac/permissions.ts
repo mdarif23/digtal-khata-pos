@@ -214,6 +214,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
 
   // Online Store (hosted storefront platform)
   { key: "storefront.view", module: "storefront", description: "View the online store, its settings and orders" },
+  { key: "storefront.design", module: "storefront", description: "Edit and preview hosted store drafts without publishing" },
   { key: "storefront.manage", module: "storefront", description: "Create and manage the online store, domains and publishing" },
 
   // Online Orders (order management & fulfillment)

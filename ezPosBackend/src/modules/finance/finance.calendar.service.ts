@@ -343,15 +343,13 @@ export function getFinancialCalendar(access: CalendarAccess, query: CalendarQuer
     // can change after approval and cannot establish historic branch balances.
     const showPayroll = scope === null;
     const showSettlements = scope === null && access.canReconcile;
-    const [receivables, payables, recurring, planned, payroll, settlements, financing] = await Promise.all([
-      wants("receivable") ? readReceivables(tx, businessId, scope, owner.currency, owner.timezone, window) : [],
-      wants("payable") || wants("commitment") ? readPayables(tx, businessId, scope, owner.currency, owner.timezone, window) : [],
-      wants("recurring_expense") ? readRecurringExpenses(tx, businessId, scope, owner.currency, window) : [],
-      wants("recurring_expense") ? projectRecurringExpenses(tx, businessId, scope, owner.currency, window) : [],
-      wants("payroll") && showPayroll ? readPayroll(tx, businessId, owner.currency, window) : [],
-      wants("settlement") && showSettlements ? readSettlements(tx, businessId, window) : [],
-      wants("financing") && scope === null ? readFinancingEvents(tx, businessId, owner.currency, today, access.includeBookedFinancing ? to : today) : [],
-    ]);
+    const receivables = await (wants("receivable") ? readReceivables(tx, businessId, scope, owner.currency, owner.timezone, window) : []);
+    const payables = await (wants("payable") || wants("commitment") ? readPayables(tx, businessId, scope, owner.currency, owner.timezone, window) : []);
+    const recurring = await (wants("recurring_expense") ? readRecurringExpenses(tx, businessId, scope, owner.currency, window) : []);
+    const planned = await (wants("recurring_expense") ? projectRecurringExpenses(tx, businessId, scope, owner.currency, window) : []);
+    const payroll = await (wants("payroll") && showPayroll ? readPayroll(tx, businessId, owner.currency, window) : []);
+    const settlements = await (wants("settlement") && showSettlements ? readSettlements(tx, businessId, window) : []);
+    const financing = await (wants("financing") && scope === null ? readFinancingEvents(tx, businessId, owner.currency, today, access.includeBookedFinancing ? to : today) : []);
     const byId = new Map(planned.map((row) => [row.id, row]));
     for (const row of [...receivables, ...payables, ...recurring, ...payroll, ...settlements, ...financing]) byId.set(row.id, row);
     const recordedAccountIds = new Set([...byId.values()].map((row) => row.paymentAccountId));

@@ -12,7 +12,7 @@ export default async function robots(): Promise<MetadataRoute.Robots> {
       ? await fetchTenantConfig(storefrontId)
       : null;
 
-  const indexing = tenant?.available && tenant.storefront.flags.searchIndexingEnabled;
+  const indexing = !headerList.has("x-storefront-preview") && tenant?.available && tenant.storefront.flags.searchIndexingEnabled;
   return {
     rules: indexing
       ? [

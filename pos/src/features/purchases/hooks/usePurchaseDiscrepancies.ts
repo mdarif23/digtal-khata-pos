@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import axios from "@/api/axios.js";
-import { usePurchasesStore } from "../usePurchaseStore";
 import { landedCostKeys } from "@/features/landed-cost/hooks/useLandedCost";
 import type {
   PurchaseDiscrepancyResponse,
@@ -46,9 +45,7 @@ export function useResolveOutstanding(purchaseId: number) {
       return data as ResolveOutstandingResponse;
     },
     onSuccess: async () => {
-      const { getPurchases, getPurchaseItems } =
-        usePurchasesStore.getState();
-      await Promise.all([getPurchases(), getPurchaseItems()]);
+      await queryClient.invalidateQueries({ queryKey: ["purchases", "receiving"] });
       await queryClient.invalidateQueries({
         queryKey: discrepancyKeys.purchase(purchaseId),
       });

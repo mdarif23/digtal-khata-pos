@@ -1,3 +1,4 @@
+import { storeFilter } from "../commerce/storefrontScope.js";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { listAccessibleLocationIds } from "../locations/locations.service.js";
@@ -9,6 +10,7 @@ import * as report from "./onlineProfitability.service.js";
 
 const dateParam = z.iso.date();
 const querySchema = z.object({
+  storefrontId: storeFilter,
   from: dateParam.optional(),
   to: dateParam.optional(),
   locationId: z.coerce.number().int().positive().optional(),

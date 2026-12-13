@@ -76,6 +76,7 @@ export const productVariants = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    index("product_variants_catalog_page_idx").on(table.businessId, table.productId, table.id),
     index("product_variants_business_id_idx").on(table.businessId),
     // Candidate key for composite FKs from sale_items / purchase_items /
     // inventory_batches / inventory_movements / inventory_stock /

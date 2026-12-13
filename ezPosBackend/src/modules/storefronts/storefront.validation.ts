@@ -47,9 +47,11 @@ export const updateStorefrontSchema = z
     themeId: z.string().trim().min(1).max(50).optional(),
     seo: seoSchema.optional(),
     contact: contactSchema.optional(),
+    serialSalesEnabled:z.boolean().optional(),
     storePickupEnabled: z.boolean().optional(),
     analyticsEnabled: z.boolean().optional(),
     searchIndexingEnabled: z.boolean().optional(),
+    refundDeliveryOnFullReturn: z.boolean().optional(),
     shopperAccountsEnabled: z.boolean().optional(),
   })
   .strict();
@@ -131,6 +133,11 @@ export const updatePageSchema = z
 // ---------------------------------------------------------------------------
 
 export const upsertVisibilitySchema = z.object({
+  merchandising:z.object({
+    description:z.string().trim().max(5000).optional(),collection:z.string().trim().max(80).optional(),
+    related:z.array(z.number().int().positive()).max(12).optional(),hideSoldOut:z.boolean().optional(),
+    start:z.string().datetime().nullable().optional(),end:z.string().datetime().nullable().optional()
+  }).refine(m=>!m.start||!m.end||Date.parse(m.start)<Date.parse(m.end),"End must follow start").optional(),
   published: z.boolean().optional(),
   featured: z.boolean().optional(),
   seoTitle: z.string().trim().max(200).nullable().optional(),
@@ -144,8 +151,10 @@ export const upsertVisibilitySchema = z.object({
 // ---------------------------------------------------------------------------
 
 export const createZoneSchema = z.object({
+ branchId:z.number().int().positive().nullable().optional(),
+ remoteFee:z.number().nonnegative().max(1000000).optional(),
   name: z.string().trim().min(1).max(100),
-  areas: z.array(pageText(100)).min(1).max(50),
+  areas: z.array(z.string().trim().min(1).max(100)).min(1).max(50),
   rate: z.number().min(0).max(1_000_000),
   freeThreshold: z.number().min(0).max(1_000_000).optional(),
   estimatedDaysMin: z.number().int().min(0).max(60).optional(),
@@ -168,11 +177,23 @@ export const updatePaymentMethodsSchema = z.object({
     .array(
       z.object({
         method: paymentMethodEnum,
+        confirmation: z.enum(["automatic","manual","threshold"]).optional(),
+        confirmMinutes: z.number().int().min(5).max(1440).optional(),
+        confirmThreshold: z.number().positive().max(10000000).optional(),
+        pickupHours: z.string().trim().max(160).optional(),
+        pickupInstructions: z.string().trim().max(500).optional(),
+        preparationMinutes: z.number().int().min(0).max(1440).optional(),
+        holdHours: z.number().int().min(1).max(168).optional(),
+        readyHours: z.number().int().min(1).max(168).optional(),
+        serviceChannels:z.array(z.enum(["sms","email","whatsapp"])).max(3).optional(),
+        serviceLanguage:z.enum(["bn","en"]).optional(),
+        pickupBranches:z.array(z.object({id:z.number().int().positive(),open:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),cutoff:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),capacity:z.number().int().min(1).max(10000)}).refine(b=>b.open<b.cutoff,"Opening time must precede cutoff")).max(100).refine(rows=>new Set(rows.map(r=>r.id)).size===rows.length,"Duplicate pickup branch").optional(),
+        cashAtPickup: z.boolean().optional(),
         enabled: z.boolean(),
         label: z.string().trim().max(100).optional(),
-      }),
+      }).refine(v => v.confirmation !== "threshold" || !!v.confirmThreshold,"Set the order value for manual confirmation."),
     )
-    .max(2),
+    .min(1).max(2).refine(rows => new Set(rows.map(r => r.method)).size === rows.length, "Duplicate payment method"),
 });
 
 // ---------------------------------------------------------------------------

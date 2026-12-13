@@ -23,12 +23,12 @@ export async function createPurchaseApi(data: CreatePurchaseInput) {
 export async function createReceivePurchaseApi(data: ReceiveItemsFormValues) {
   return axios.post("/purchases/receive", data);
 }
-export async function getPurchasesApi(): Promise<PurchasesSummary> {
-  const { data } = await axios.get("/purchases");
+export async function getPurchasesApi(purchaseId?: number): Promise<PurchasesSummary> {
+  const { data } = await axios.get("/purchases", { params: { purchaseId } });
   return data;
 }
-export async function getPurchasesItemsApi(): Promise<PurchasesItems[]> {
-  const { data } = await axios.get("/purchases/items");
+export async function getPurchasesItemsApi(purchaseId?: number): Promise<PurchasesItems[]> {
+  const { data } = await axios.get("/purchases/items", { params: { purchaseId } });
   return data;
 }
 export async function getPurchasesReturnItemsApi(): Promise<

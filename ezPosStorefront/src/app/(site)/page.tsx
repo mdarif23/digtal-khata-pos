@@ -8,8 +8,8 @@ import type { StorefrontSection } from "@/lib/sections-schema";
  * Storefront homepage: renders the tenant's configured sections top-to-bottom.
  * All data is fetched server-side (SSR) for SEO and fast first paint.
  */
-// Client-rendered per tenant — excluded from prerender.
-export const instant = false;
+// Server-rendered per tenant — excluded from prerender.
+export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
   const tenant = await getTenant();

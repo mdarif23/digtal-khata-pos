@@ -3,6 +3,7 @@ import { AddCategorySchemaType } from "./addCategory.schema.js";
 import { BrandSchemaType } from "./brand.schema.js";
 import { ProductTypeInput, ProductTypeOutput } from "./product.schema.js";
 import {
+  type ProductType,
   StockAdjustmentInput,
   StockAdjustmentResult,
 } from "./product.types.js";
@@ -12,8 +13,25 @@ import {
   VariantTypeSchemaType,
 } from "./schemas/variant.schema.js";
 export async function getProductsApi() {
-  const { data } = await axios.get("/products");
-  return data;
+  // Publish the complete list to TanStack and IndexedDB only after every
+  // page succeeds. Legacy servers may still return a single array.
+  const products: ProductType[] = [];
+  let afterId = 0;
+  for (;;) {
+    const { data } = await axios.get<ProductType[] | { items: ProductType[]; nextAfterId: number | null }>(
+      "/products", { params: { pageSize: 500, afterId } },
+    );
+    if (Array.isArray(data) && afterId === 0) return data;
+    if (Array.isArray(data) || !Array.isArray(data?.items)) throw new Error("Invalid catalog page.");
+    for (const product of data.items) {
+      if (!Number.isSafeInteger(product.id) || product.id == null || product.id <= afterId)
+        throw new Error("Invalid catalog order.");
+      afterId = product.id;
+      products.push(product);
+    }
+    if (data.nextAfterId === null) return products;
+    if (!data.items.length || data.nextAfterId !== afterId) throw new Error("Invalid catalog cursor.");
+  }
 }
 export async function getProductSelectOptionsApi() {
   const { data } = await axios.get("/product/select-options");

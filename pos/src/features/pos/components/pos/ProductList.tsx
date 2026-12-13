@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import api from "@/api/axios.js";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { PackageSearch } from "lucide-react";
 import { buildVariantName } from "@/lib/variantDisplay";
 import { ProductHeader } from "./ProductHeader";
-import api from "../../../../api/axios.js";
 import { useCartStore } from "@/features/pos/stores/useCartStore";
 import {
   useProductSelectOptionsQuery,
@@ -16,12 +16,9 @@ const EMPTY_SELECT_OPTIONS: ProductSelectOptions = {
   units: [],
 };
 import {
-  productKeys,
   productCatalogActions,
-  readProductsCache,
-  useProductsQuery,
 } from "@/features/products/hooks/useProducts.js";
-import { queryClient } from "@/lib/queryClient.js";
+import { findCatalogVariant, lookupRegisterBarcode, useCatalogPage } from "@/features/products/hooks/useCatalogPage.js";
 
 const EMPTY_PRODUCT_LIST: ProductType[] = [];
 import { ProductCard } from "../../../../components/common/ProductCard";
@@ -32,6 +29,7 @@ import {
   ProductVariantType,
 } from "@/features/products/product.schema";
 import { toast } from "@/components/ui/toast";
+import { cartQuantityByVariant } from "@/features/pos/bundleCart.js";
 import { checkAllowance } from "@/features/pos/offline/allocations.js";
 import { readVariantBatches } from "@/features/pos/offline/catalog.js";
 import type { LookupMatch } from "@/features/barcodes/barcode.api";
@@ -43,7 +41,6 @@ import {
 import { useBarcodeScanner } from "@/features/barcodes/scanning/useBarcodeScanner";
 import { BarcodeScanFeedback } from "@/features/barcodes/scanning/BarcodeScanFeedback";
 import {
-  createCatalogLookup,
   getScannedUnit,
 } from "@/features/barcodes/scanning/catalogLookup";
 import {
@@ -57,6 +54,11 @@ type ActiveSerialProduct = {
 
 const EMPTY_SERIALS: string[] = [];
 
+async function checkOfflineCart(variantId: number, baseQuantity: number) {
+  const alreadyHeld = cartQuantityByVariant(useCartStore.getState().cart).get(variantId) ?? 0;
+  return checkAllowance(variantId, alreadyHeld + baseQuantity);
+}
+
 export function ProductList({
   scannerEnabled = true,
 }: {
@@ -65,7 +67,6 @@ export function ProductList({
   // P3-002: selector subscription — the whole-grid form re-renders on
   // every cart keystroke otherwise.
   const addToCart = useCartStore((s) => s.addToCart);
-  const products = useProductsQuery().data ?? EMPTY_PRODUCT_LIST;
   const productSelectOptions =
     useProductSelectOptionsQuery().data ?? EMPTY_SELECT_OPTIONS;
   const [searchProducts, setSearchProducts] = useState("");
@@ -73,35 +74,9 @@ export function ProductList({
   const [activeSerialProduct, setActiveSerialProduct] =
     useState<ActiveSerialProduct | null>(null);
 
-  const filteredProducts = useMemo(() => {
-    const query = searchProducts.trim().toLowerCase();
-
-    return products.filter(
-      (product) => {
-        // B3-008: the POS catalog sells only ACTIVE products — the list
-        // endpoint serves every status (the Products page needs them), so
-        // draft/inactive rows used to appear here and sell. Legacy rows
-        // with no status stay sellable.
-        if (product.status === "draft" || product.status === "inactive") {
-          return false;
-        }
-        const matchesQuery =
-          !query ||
-          product.name.toLowerCase().includes(query) ||
-          product.variants.some(
-            (variant) =>
-              variant.sku.toLowerCase().includes(query) ||
-              variant.barcode?.toLowerCase().includes(query),
-          );
-        const matchesCategory =
-          selectedCategory === "all" ||
-          product.categoryId === Number(selectedCategory);
-
-        return matchesQuery && matchesCategory;
-      },
-    );
-  }, [products, searchProducts, selectedCategory]);
-
+  const catalog = useCatalogPage({ search: searchProducts, categoryId: selectedCategory, status: "active" }, true);
+  const products = catalog.data ?? EMPTY_PRODUCT_LIST;
+  const filteredProducts = products.filter(row => row.status !== "draft" && row.status !== "inactive");
   const activeCategories = productSelectOptions.categories.filter(
     (category) => category.status === "active",
   );
@@ -121,6 +96,13 @@ export function ProductList({
       }
       const unit = await resolveDefaultSaleUnit(variant.id);
       const baseQuantity = unit?.conversionFactor ?? 1;
+      if (!navigator.onLine) {
+        const allowance = await checkOfflineCart(variant.id, baseQuantity);
+        if (!allowance.allowed) {
+          toast.add({ type: "error", description: allowance.reason, priority: "high" });
+          return false;
+        }
+      }
       // P3 Phase 2 (D10): offline batch selling requires cached batch truth —
       // a batch line without it is blocked (mirrors the serial hard block).
       // The FEFO-first cached batch attaches automatically; the cashier can
@@ -180,14 +162,8 @@ export function ProductList({
           )
           .find(({ variant }) => variant.id === match.variantId);
 
-      // The cart entry is built from the full local catalog row; refresh
-      // it when the scanned variant is newer than the loaded catalog.
-      let row = findRow(readProductsCache());
-      if (!row) {
-        // Scanned variant newer than the loaded catalog — refresh once.
-        await queryClient.invalidateQueries({ queryKey: productKeys.catalog() });
-        row = findRow(readProductsCache());
-      }
+      const matchProduct = await findCatalogVariant(match.variantId);
+      const row = findRow(matchProduct ? [matchProduct] : []);
       if (!row) {
         throw new Error(`${match.productName} is not in the loaded catalog.`);
       }
@@ -203,33 +179,22 @@ export function ProductList({
         scannedUnit == null && variant.soldByWeight === true
           ? (embeddedWeightRef.current ?? 0)
           : null;
-      if (weightQuantity !== null && weightQuantity > 0) {
-        addToCart(
-          {
-            ...product,
-            name: buildVariantName(product.name, variant.options),
-            variants: [variant],
-          },
-          undefined,
-          weightQuantity,
-        );
-        embeddedWeightRef.current = null;
-        setSearchProducts("");
-        toast.add({
-          description: `${buildVariantName(product.name, variant.options)} × ${weightQuantity} added.`,
-        });
-        return;
-      }
-      if (variant.quantity < baseUnitsPerScan) {
-        throw new Error(`${product.name} is out of stock.`);
-      }
-
+      const quantity = weightQuantity && weightQuantity > 0 ? weightQuantity : baseUnitsPerScan;
+      if (variant.id == null || variant.quantity < quantity) throw new Error(`${product.name} is out of stock.`);
       if (product.trackingType === "serial") {
         setSearchProducts("");
         setActiveSerialProduct({ product, variantId: variant.id });
         return;
       }
-
+      if (!navigator.onLine) {
+        const allowance = await checkOfflineCart(variant.id, quantity);
+        if (!allowance.allowed) throw new Error(allowance.reason);
+      }
+      const reserve = () => {
+        if (!productCatalogActions.tryTakeVariantStock(match.variantId, quantity)) {
+          throw new Error(`${product.name} is out of stock.`);
+        }
+      };
       // P3 Phase 2 (D10): offline batch scans need cached batch truth and
       // auto-attach the FEFO-first cached batch (server re-validates at sync).
       if (!navigator.onLine && product.trackingType === "batch") {
@@ -240,6 +205,7 @@ export function ProductList({
             `${product.name}: no cached batch info offline.`,
           );
         }
+        reserve();
         const batchVariantName = buildVariantName(product.name, variant.options);
         addToCart(
           { ...product, name: batchVariantName, variants: [variant] },
@@ -252,6 +218,7 @@ export function ProductList({
                 salePrice: scannedUnit.salePrice,
               }
             : undefined,
+          weightQuantity && weightQuantity > 0 ? weightQuantity : undefined,
         );
         useCartStore
           .getState()
@@ -264,16 +231,13 @@ export function ProductList({
       }
 
       const variantName = buildVariantName(product.name, variant.options);
-      // Offline allowance gate (Phase 3): allocated products can only take
-      // what THIS terminal was granted; blocked products never sell offline.
-      // The server re-checks and flags overages at sync time regardless.
-      if (!navigator.onLine) {
-        if (variant.id === undefined) return;
-        const check = await checkAllowance(variant.id, baseUnitsPerScan);
-        if (!check?.allowed) {
-          toast.add({ type: "error", description: check.reason, priority: "high" });
-          return;
-        }
+      reserve();
+      if (weightQuantity !== null && weightQuantity > 0) {
+        addToCart({ ...product, name: variantName, variants: [variant] }, undefined, weightQuantity);
+        embeddedWeightRef.current = null;
+        setSearchProducts("");
+        toast.add({ description: `${variantName} × ${weightQuantity} added.` });
+        return;
       }
       addToCart(
         { ...product, name: variantName, variants: [variant] },
@@ -293,10 +257,7 @@ export function ProductList({
     [addToCart],
   );
 
-  // Local-first identification: loaded catalog matches never hit the
-  // network; everything else resolves against the server (alias barcodes,
-  // codes newer than the catalog).
-  const lookup = useCallback(createCatalogLookup(readProductsCache), []);
+  const lookup = lookupRegisterBarcode;
 
   // Phase 4 (Feature 10-B): embedded price/weight barcodes — parse first,
   // fall back to normal identification when the shape doesn't match. The
@@ -449,7 +410,7 @@ export function ProductList({
             className="whitespace-nowrap text-xs text-muted-foreground"
             aria-live="polite"
           >
-            {filteredProducts.length}
+            {catalog.isPending ? "Loading catalog…" : filteredProducts.length}
           </span>
         </div>
         {/* Commercial pattern: category chips, one tap — the dropdown needed
@@ -490,7 +451,22 @@ export function ProductList({
             );
           })}
         </div>
-        {filteredProducts.length === 0 ? (
+        {(catalog.hasNext || catalog.pageNumber > 1) && (
+          <nav aria-label="Product pages" className="mb-3 flex items-center justify-between gap-2 text-sm">
+            <button type="button" className="rounded border px-3 py-2 disabled:opacity-50" disabled={catalog.pageNumber === 1}
+              onClick={catalog.previous}>Previous</button>
+            <span aria-live="polite">Page {catalog.pageNumber}</span>
+            <button type="button" className="rounded border px-3 py-2 disabled:opacity-50" disabled={!catalog.hasNext}
+              onClick={catalog.next}>Next</button>
+          </nav>
+        )}
+        {catalog.isPending ? (
+          <div role="status" className="space-y-3 rounded-xl border p-4">
+            <p className="text-sm text-muted-foreground">Loading stock…</p>
+          </div>
+        ) : catalog.isError && !catalog.data ? (
+          <button type="button" className="rounded border p-3" onClick={() => void catalog.refetch()}>Catalog unavailable. Retry</button>
+        ) : filteredProducts.length === 0 ? (
           <div className="flex min-h-64 flex-col items-center justify-center rounded-xl border border-dashed bg-muted/20 px-6 text-center">
             <PackageSearch className="mb-3 size-10 text-muted-foreground" />
             <h3 className="font-medium">No products found</h3>

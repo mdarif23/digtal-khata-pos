@@ -1,6 +1,6 @@
 import { lazy, Suspense } from "react";
 import { createBrowserRouter, RouterProvider } from "react-router";
-import Pos from "../features/pos/pages/PosPage";
+const Pos = lazy(() => import("../features/pos/pages/PosPage"));
 const CustomerIntelligencePage = lazy(() => import("@/features/customers/intelligence/CustomerIntelligencePage").then((m) => ({ default: m.CustomerIntelligencePage })));
 const CustomerProfilePage = lazy(() => import("@/features/customers/intelligence/CustomerProfilePage").then((m) => ({ default: m.CustomerProfilePage })));
 const CustomersPage = lazy(() =>
@@ -11,7 +11,7 @@ const DashboardComponent = lazy(() => import("../pages/Dashboard/Dashboard"));
 const Sales = lazy(() =>
   import("../features/pos/pages/Sales").then((m2) => ({ default: m2.Sales })),
 );
-import { Expense } from "../features/Expense/Expense";
+const Expense = lazy(() => import("../features/Expense/Expense").then(m => ({ default: m.Expense })));
 const PurchasesOrder = lazy(() =>
   import("../features/purchases/pages/Purchases").then((m2) => ({ default: m2.PurchasesOrder })),
 );
@@ -44,7 +44,7 @@ const VariantManager = lazy(() =>
 const StockAdjustment = lazy(() =>
   import("@/features/products/pages/StockAdjustment").then((m2) => ({ default: m2.StockAdjustment })),
 );
-import { DueManagementPage } from "@/features/due-management/DueManagementPage";
+const DueManagementPage = lazy(() => import("@/features/due-management/DueManagementPage").then(m => ({ default: m.DueManagementPage })));
 const ReportsHub = lazy(() => import("@/features/reports/pages/ReportsHub"));
 const AssistantPage = lazy(() => import("@/features/ai-assistant/AssistantPage"));
 const InventoryHealthPage = lazy(() => import("@/features/inventory-health/InventoryHealthPage"));
@@ -71,7 +71,7 @@ const StockTransfersPage = lazy(() =>
 const RolesPage = lazy(() =>
   import("@/features/roles/pages/RolesPage").then((m2) => ({ default: m2.RolesPage })),
 );
-import { PaymentIntentReturn } from "@/features/pos/pages/PaymentIntentReturn";
+const PaymentIntentReturn = lazy(() => import("@/features/pos/pages/PaymentIntentReturn").then(m => ({ default: m.PaymentIntentReturn })));
 const TaxRatesPage = lazy(() =>
   import("@/features/taxes/pages/TaxRatesPage").then((m2) => ({ default: m2.TaxRatesPage })),
 );
@@ -149,16 +149,16 @@ const ReorderDashboardPage = lazy(() =>
 const GiftCardsPage = lazy(() =>
   import("@/features/pos/pages/GiftCardsPage").then((m2) => ({ default: m2.GiftCardsPage })),
 );
-import { AuditLogsPage } from "@/features/audit/AuditLogsPage";
-import { LoyaltySettingsPage } from "@/features/loyalty/LoyaltySettingsPage";
-import { QuotationsPage } from "@/features/quotations/QuotationsPage";
-import { CommsSettingsPage } from "@/features/comms/CommsSettingsPage";
-import { ReceiptSharePage } from "@/features/receipt-share/ReceiptSharePage";
-import { CfdDisplayPage } from "@/features/pos/cfd/CfdDisplayPage";
-import { PersonalCommissionPage } from "@/features/commission/PersonalCommissionPage";
-import { CommissionPage } from "@/features/commission/CommissionPage";
-import { CommissionEmployeePage } from "@/features/commission/CommissionEmployeePage";
-import { TargetsPage } from "@/features/commission/TargetsPage";
+const AuditLogsPage = lazy(() => import("@/features/audit/AuditLogsPage").then(m => ({ default: m.AuditLogsPage })));
+const LoyaltySettingsPage = lazy(() => import("@/features/loyalty/LoyaltySettingsPage").then(m => ({ default: m.LoyaltySettingsPage })));
+const QuotationsPage = lazy(() => import("@/features/quotations/QuotationsPage").then(m => ({ default: m.QuotationsPage })));
+const CommsSettingsPage = lazy(() => import("@/features/comms/CommsSettingsPage").then(m => ({ default: m.CommsSettingsPage })));
+const ReceiptSharePage = lazy(() => import("@/features/receipt-share/ReceiptSharePage").then(m => ({ default: m.ReceiptSharePage })));
+const CfdDisplayPage = lazy(() => import("@/features/pos/cfd/CfdDisplayPage").then(m => ({ default: m.CfdDisplayPage })));
+const PersonalCommissionPage = lazy(() => import("@/features/commission/PersonalCommissionPage").then(m => ({ default: m.PersonalCommissionPage })));
+const CommissionPage = lazy(() => import("@/features/commission/CommissionPage").then(m => ({ default: m.CommissionPage })));
+const CommissionEmployeePage = lazy(() => import("@/features/commission/CommissionEmployeePage").then(m => ({ default: m.CommissionEmployeePage })));
+const TargetsPage = lazy(() => import("@/features/commission/TargetsPage").then(m => ({ default: m.TargetsPage })));
 const ProductionPage = lazy(() =>
   import("@/features/products/pages/ProductionPage").then((m2) => ({ default: m2.ProductionPage })),
 );
@@ -177,9 +177,9 @@ const OnlineOrderDetailsPage = lazy(() =>
 const LandedCostPage = lazy(() =>
   import("@/features/landed-cost/pages/LandedCostPage").then((m2) => ({ default: m2.LandedCostPage })),
 );
-import { ImportWizardPage } from "@/features/products/import/ImportWizardPage";
-import { ImportHistoryPage } from "@/features/products/import/ImportHistoryPage";
-import { RegisterPage } from "@/features/cashRegisters/RegisterPage";
+const ImportWizardPage = lazy(() => import("@/features/products/import/ImportWizardPage").then(m => ({ default: m.ImportWizardPage })));
+const ImportHistoryPage = lazy(() => import("@/features/products/import/ImportHistoryPage").then(m => ({ default: m.ImportHistoryPage })));
+const RegisterPage = lazy(() => import("@/features/cashRegisters/RegisterPage").then(m => ({ default: m.RegisterPage })));
 const HardwareSettingsPage = lazy(() =>
   import("@/features/hardware/pages/HardwareSettingsPage").then((m2) => ({ default: m2.HardwareSettingsPage })),
 );

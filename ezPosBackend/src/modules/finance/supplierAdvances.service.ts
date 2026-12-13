@@ -190,9 +190,8 @@ export function reverseSupplierAdvance(scope: Scope, advanceId: number, reason: 
       await tx.insert(purchasePayments).values({ businessId, purchaseId: purchase.id, amount: -allocation.amount,
         method: advance.method, isAdvanceAllocation: true, notes: `Reversed supplier advance allocation #${allocation.id}` });
       const paidAmount = Math.max(0, roundMoney(purchase.paidAmount - allocation.amount));
-      const [cancelledAmount, returnedAmount] = await Promise.all([
-        getPurchaseCancelledValueInTx(tx, businessId, purchase.id), getPurchaseReturnedValueInTx(tx, businessId, purchase.id),
-      ]);
+      const cancelledAmount = await getPurchaseCancelledValueInTx(tx, businessId, purchase.id);
+      const returnedAmount = await getPurchaseReturnedValueInTx(tx, businessId, purchase.id);
       const dueAmount = Math.max(0, roundMoney(purchase.totalAmount - cancelledAmount - returnedAmount - paidAmount));
       await tx.update(purchases).set({ paidAmount, dueAmount, paymentStatus: calculatePaymentStatus(paidAmount, dueAmount), updatedAt: new Date() })
         .where(eq(purchases.id, purchase.id));

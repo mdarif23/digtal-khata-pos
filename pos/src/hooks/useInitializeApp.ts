@@ -1,13 +1,9 @@
 import { useEffect } from "react";
-import {
-  saleKeys,
-} from "@/features/pos/hooks/useSales.js";
-import { getSalesApi } from "@/features/pos/sales.api.js";
+import { usePermissions } from "./usePermissions";
 import {
   fetchProductSelectOptions,
   fetchProductVariantOptions,
 } from "@/features/products/hooks/useProductOptions.js";
-import { usePurchasesStore } from "@/features/purchases/usePurchaseStore";
 import { getActiveBusinessId, getActiveLocationId, getSessionUser } from "@/api/axios";
 import { useHoldCartStore } from "@/features/pos/stores/useCartStore";
 import { useReceiptSettingsStore } from "@/features/pos/stores/useReceiptSettingsStore";
@@ -18,7 +14,6 @@ import {
 } from "@/features/customers/hooks/useCustomers.js";
 import {
   productKeys,
-  fetchProductsWithOfflineCache,
 } from "@/features/products/hooks/useProducts.js";
 
 const LAST_SESSION_KEY = "ezpos-last-session";
@@ -59,35 +54,31 @@ function enforceSessionScope(): void {
 // `enabled` gates the startup data fetches on the session bootstrap: firing
 // them without a restored token produces doomed 401s and redirect cascades.
 export function useInitializeApp(enabled: boolean) {
-  const { getPurchases, getPurchaseItems, getPurchasesReturnItems } =
-    usePurchasesStore();
+  const { hasPermission } = usePermissions();
+  const catalog = hasPermission("products.view");
+  const customers = hasPermission("customers.view");
   useEffect(() => {
     if (!enabled) return;
     enforceSessionScope();
-    // Products + customers + sales lists: TanStack Query warm-starts (same
-    // fetch the old store actions performed, same order position).
-    void queryClient.prefetchQuery({
-      queryKey: productKeys.catalog(),
-      queryFn: fetchProductsWithOfflineCache,
-    });
-    void queryClient.prefetchQuery({
-      queryKey: customerKeys.list(),
-      queryFn: fetchCustomersWithOfflineCache,
-    });
-    void queryClient.prefetchQuery({
-      queryKey: productKeys.selectOptions(),
-      queryFn: fetchProductSelectOptions,
-    });
-    void queryClient.prefetchQuery({
-      queryKey: productKeys.variantOptions(),
-      queryFn: fetchProductVariantOptions,
-    });
-    void queryClient.prefetchQuery({
-      queryKey: saleKeys.list(),
-      queryFn: getSalesApi,
-    });
-    getPurchases();
-    getPurchaseItems();
-    getPurchasesReturnItems();
-  }, [enabled]);
+    // Sales history is only consumed by the Sales route. Loading every
+    // invoice here competes with the stock and customer lists at checkout.
+    // Non-checkout entry points load only their own queries.
+    if (window.location.pathname !== "/") return;
+    if (catalog) {
+      void queryClient.prefetchQuery({
+        queryKey: productKeys.selectOptions(),
+        queryFn: fetchProductSelectOptions,
+      });
+      void queryClient.prefetchQuery({
+        queryKey: productKeys.variantOptions(),
+        queryFn: fetchProductVariantOptions,
+      });
+    }
+    if (customers) {
+      void queryClient.prefetchQuery({
+        queryKey: customerKeys.list(),
+        queryFn: fetchCustomersWithOfflineCache,
+      });
+    }
+  }, [enabled, catalog, customers]);
 }

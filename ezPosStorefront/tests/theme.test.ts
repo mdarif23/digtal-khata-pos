@@ -29,3 +29,11 @@ describe("theme skins", () => {
     expect(getSkin("nonexistent-theme").headingClass.length).toBeGreaterThan(0);
   });
 });
+
+it("preserves legible text on custom store and action backgrounds",()=>{
+ const dark=tokensToStyle({primaryColor:"#111",backgroundColor:"#000000",textColor:"#222222"}) as Record<string,string>;
+ expect(dark["--sf-on-primary"]).toBe("#ffffff");
+ expect(dark["--sf-text"]).toBe("#ffffff");
+ const light=tokensToStyle({primaryColor:"#ffddcc"}) as Record<string,string>;
+ expect(light["--sf-on-primary"]).toBe("#000000");
+});

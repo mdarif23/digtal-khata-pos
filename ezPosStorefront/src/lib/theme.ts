@@ -9,6 +9,7 @@ import type { CSSProperties } from "react";
  */
 
 const FONT_STACKS: Record<string, string> = {
+  bengali: "'Noto Sans Bengali Variable', sans-serif",
   system: "system-ui, sans-serif",
   inter: "'Inter Variable', 'Inter', system-ui, sans-serif",
   poppins: "'Poppins', system-ui, sans-serif",
@@ -45,12 +46,34 @@ export interface ThemeTokens {
   productCardStyle?: string;
 }
 
+function luminance(color: string) {
+  const hex = color.replace(/^#/, "");
+  const expanded =
+    hex.length === 3
+      ? hex
+          .split("")
+          .map((c) => c + c)
+          .join("")
+      : hex;
+  if (!/^[a-f0-9]{6}$/i.test(expanded)) return 0;
+  return [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
+    const v = parseInt(expanded.slice(i * 2, i * 2 + 2), 16) / 255;
+    return sum + weight * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  }, 0);
+}
+function foreground(bg: string, preferred?: string) {
+  const l = luminance(bg),
+    p = luminance(preferred ?? "#000");
+  if (preferred && (Math.max(l, p) + 0.05) / (Math.min(l, p) + 0.05) >= 4.5) return preferred;
+  return l > 0.179 ? "#000000" : "#ffffff";
+}
 export function tokensToStyle(tokens: ThemeTokens): CSSProperties {
   const style: Record<string, string> = {
     "--sf-primary": tokens.primaryColor ?? "#16a34a",
     "--sf-secondary": tokens.secondaryColor ?? "#0f172a",
     "--sf-bg": tokens.backgroundColor ?? "#ffffff",
-    "--sf-text": tokens.textColor ?? "#0f172a",
+    "--sf-text": foreground(tokens.backgroundColor ?? "#ffffff", tokens.textColor ?? "#0f172a"),
+    "--sf-on-primary": foreground(tokens.primaryColor ?? "#16a34a"),
     "--sf-font-heading": FONT_STACKS[tokens.fontHeading ?? "inter"] ?? FONT_STACKS.inter!,
     "--sf-font-body": FONT_STACKS[tokens.fontBody ?? "inter"] ?? FONT_STACKS.inter!,
     "--sf-radius": RADIUS[tokens.radius ?? "md"] ?? RADIUS.md!,

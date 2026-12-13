@@ -6,8 +6,10 @@ import {
   appendSyncLog,
   getOutboxEntry,
   listOutbox,
+  legacyPendingCount,
   putOutboxEntry,
   readSyncLog,
+  registerScope,
   requestPersistentStorage,
   type OutboxEntry,
   type SyncLogEntry,
@@ -30,6 +32,7 @@ import {
  */
 
 export interface OfflineSaleInput {
+  demand: import("./allocations.js").OfflineDemand[];
   opId?: string;
   payload: unknown; // CreateSalePayload
   summary: OutboxEntry["summary"];
@@ -38,6 +41,7 @@ export interface OfflineSaleInput {
 export type OfflineOpKind = Exclude<import("./db.js").OutboxEntry["kind"], undefined>;
 
 export interface OfflineOpInput {
+  demand?: OfflineSaleInput["demand"];
   kind: OfflineOpKind;
   opId?: string;
   payload: unknown;
@@ -50,6 +54,7 @@ interface OfflineState {
   offlineMode: boolean;
   pendingCount: number;
   failedCount: number;
+  legacyCount: number;
   syncing: boolean;
   lastSyncAt: string | null;
   history: OutboxEntry[];
@@ -79,6 +84,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
   offlineMode: false,
   pendingCount: 0,
   failedCount: 0,
+  legacyCount: 0,
   syncing: false,
   lastSyncAt: null,
   history: [],
@@ -86,9 +92,11 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
 
   refresh: async () => {
     const entries = await listOutbox();
+    const legacyCount = await legacyPendingCount();
     set({
       pendingCount: entries.filter((e) => e.status === "pending").length,
       failedCount: entries.filter((e) => e.status === "failed").length,
+      legacyCount,
       history: entries.slice(-100).reverse(),
     });
     set({ log: await readSyncLog(30) });
@@ -99,6 +107,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
     // allocation-aware, conflict-recorded — never dropped for oversell.
     return get().recordOfflineOp({
       kind: "sale",
+      demand: input.demand,
       ...(input.opId && { opId: input.opId }),
       payload: input.payload,
       summary: input.summary,
@@ -109,6 +118,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
     await requestPersistentStorage();
     const clientSaleId = input.opId ?? crypto.randomUUID();
     const entry: OutboxEntry = {
+      scope: registerScope("outbox"),
       clientSaleId,
       status: "pending",
       kind: input.kind,
@@ -125,7 +135,12 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
         customerName: input.summary?.customerName ?? null,
       },
     };
-    await putOutboxEntry(entry);
+    if (input.kind === "sale") {
+      const { reserveOfflineSale } = await import("./allocations.js");
+      await reserveOfflineSale(entry, input.demand ?? []);
+    } else {
+      await putOutboxEntry(entry);
+    }
     await appendSyncLog({
       at: new Date().toISOString(),
       kind: "recorded_offline",
@@ -134,7 +149,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
         input.kind === "sale"
           ? `Offline sale recorded — ৳${entry.summary.total.toFixed(2)}, ${entry.summary.itemCount} item(s)`
           : `Offline ${input.kind} recorded`,
-    });
+    }).catch(() => undefined);
     // Terminal binding gates SYNC (allocations are terminal-scoped) — a
     // device that records offline while unbound can never replay until it
     // binds. Warn at record time so the cashier knows BEFORE reopening.
@@ -147,7 +162,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
           "This device has no bound terminal — sync requires one. Bind this computer in Settings → Hardware when back online.",
       });
     }
-    await get().refresh();
+    await get().refresh().catch(() => undefined);
     return clientSaleId;
   },
 
@@ -162,10 +177,12 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
         set({ online: false, offlineMode: true });
         return { synced, failed };
       }
+      const scope = registerScope("outbox");
       const entries = (await listOutbox()).filter((e) => e.status === "pending");
       // Sequential replay preserves the order the sales were recorded in —
       // stock consumption on the server must match the register's history.
       for (const entry of entries) {
+        if (scope !== registerScope("outbox") || entry.scope !== scope) break;
         try {
           let invoiceNumber: string | null = null;
           let conflictId: number | undefined;
@@ -202,7 +219,16 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
               ],
             });
             const result = res.data?.data?.results?.[0];
-            if (!result) throw new Error("The sync endpoint returned no result.");
+            if (scope !== registerScope("outbox")) break;
+            if (!result || result.opId !== entry.clientSaleId || res.data.data.results.length !== 1 ||
+              !["applied", "duplicate", "failed"].includes(result.status)) {
+              // The original operation may have committed. Retry its key,
+              // never mark another operation's acknowledgement as success.
+              entry.attempts += 1;
+              entry.lastError = "Unconfirmed sync response. Waiting to verify the same operation.";
+              await putOutboxEntry(entry);
+              break;
+            }
             if (result.status === "failed") {
               const error = new Error(result.error ?? "The op was rejected.");
               (error as { response?: unknown }).response = { data: { message: result.error } };
@@ -215,7 +241,14 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
             const res = await axios.post<{
               data: { sale: { invoiceNumber: string } };
             }>("/sales", entry.payload as never);
+            if (scope !== registerScope("outbox")) break;
             invoiceNumber = res.data?.data?.sale?.invoiceNumber ?? null;
+            if (!invoiceNumber) {
+              entry.attempts += 1;
+              entry.lastError = "Missing receipt. Waiting for confirmation.";
+              await putOutboxEntry(entry);
+              break;
+            }
           }
           entry.status = "synced";
           entry.syncedAt = new Date().toISOString();
@@ -242,10 +275,11 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
             });
           }
         } catch (err) {
+          if (scope !== registerScope("outbox")) break;
           entry.attempts += 1;
-          if (isAxiosError(err) && !err.response) {
+          if (isAxiosError(err) && (!err.response || [408, 429, 500, 502, 503, 504].includes(err.response.status))) {
             // Network down again mid-sync — keep pending for the next round.
-            entry.lastError = "Network unavailable during sync.";
+            entry.lastError = "Sync interrupted. Retrying the same operation when available.";
             await putOutboxEntry(entry);
             break;
           }
@@ -274,6 +308,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
           failed += 1;
         }
       }
+      if (scope !== registerScope("outbox")) return { synced, failed };
       if (synced > 0 || failed > 0) {
         set({ lastSyncAt: new Date().toISOString() });
       }
@@ -322,67 +357,61 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
     // change, since loadSession re-runs this). One loop per page load.
     if (watchersStarted) return;
     watchersStarted = true;
+    void get().refresh().catch(() => undefined);
     // Reconnect + periodic retry with backoff. The engine never overlaps.
-    const refreshGrants = async () => {
+    let preparing = false;
+    let prepared = "";
+    let renewAt = Infinity;
+    const refreshGrants = async (force = true) => {
+      if (preparing || getBoundTerminalId() === null) return;
+      preparing = true;
       // Phase 3: keep this terminal's offline allowances fresh WHILE online
       // so they are in place the moment the connection drops.
       try {
         const { prepareOffline } = await import("./allocations.js");
         // Lazy import keeps the offlineStore → catalog → offlineStore cycle
         // broken (the catalog hook module must not load statically here).
-        const { readProductsCache } = await import(
+        const { readCompleteProductsCache } = await import(
           "@/features/products/hooks/useProducts.js"
         );
-        const products = readProductsCache();
+        const products = readCompleteProductsCache();
         const variantIds = products
           .flatMap((product) => product.variants.map((variant) => variant.id))
           .filter((id): id is number => typeof id === "number" && id > 0);
         if (variantIds.length === 0) return;
-        await prepareOffline(variantIds);
+        const scope = registerScope("grants");
+        const version = scope + ":" + variantIds.join(",");
+        if (!force && prepared === version && Date.now() < renewAt) return;
+        const grants = await prepareOffline(variantIds);
+        if (scope !== registerScope("grants")) return;
+        const firstExpiry = grants.reduce((time, grant) => Math.min(time, Date.parse(grant.expiresAt)), Infinity);
+        renewAt = Math.max(Date.now() + 60_000, firstExpiry - 5 * 60_000);
         // P3 Phase 2 (D10): cache batch snapshots for batch-tracked variants
         // so offline batch selling carries real batch selection (sync
         // re-validates; a stale pick becomes a reviewable conflict).
         const batchVariantIds = products
           .filter((p) => p.trackingType === "batch")
           .flatMap((p) => p.variants.map((v) => v.id))
-          .filter((id): id is number => typeof id === "number" && Number.isInteger(id) && id > 0)
-          .slice(0, 500);
+          .filter((id): id is number => typeof id === "number" && Number.isInteger(id) && id > 0);
         if (batchVariantIds.length > 0) {
           const { cacheVariantBatches } = await import("./catalog.js");
-          type BatchList = {
-            variantId: number;
-            batches: {
-              id: number;
-              batchNumber: string;
-              quantityRemaining: number;
-              expiryDate: string | null;
-              expiryStatus: "valid" | "expiring_soon" | "expired" | "no_expiry";
-            }[];
-          };
-          const lists = await Promise.allSettled(
-            batchVariantIds.map((variantId: number) =>
-              axios
-                .get<{
-                  data: BatchList["batches"];
-                }>(`variants/${variantId}/batches`)
-                .then((res) => ({ variantId, batches: res.data.data ?? [] })),
-            ),
-          );
-          const entries: BatchList[] = lists
-            .filter((r): r is PromiseFulfilledResult<BatchList> => r.status === "fulfilled")
-            .map((r) => r.value);
-          if (entries.length > 0) await cacheVariantBatches(entries);
+          const { fetchBatchSnapshots } = await import("./batchSnapshots.js");
+          const entries = await fetchBatchSnapshots(batchVariantIds, () => scope === registerScope("grants"));
+          if (scope !== registerScope("grants")) return;
+          await cacheVariantBatches(entries);
         }
+        prepared = version;
         await appendSyncLog({
           at: new Date().toISOString(),
           kind: "recorded_offline",
           clientSaleId: "allocations",
-          detail: `Offline allowances refreshed (${variantIds.length} variants).`,
+          detail: `Offline allowances refreshed (${grants.length} grants for ${variantIds.length} variants).`,
         });
         await get().refresh();
       } catch {
-        // Best effort — stale grants only ever UNDER-sell (the server
-        // re-checks and flags overages at sync time).
+        // Missing or expired allowances are rejected at checkout.
+      } finally {
+        preparing = false;
       }
     };
     window.addEventListener("online", () => {
@@ -391,12 +420,16 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
       void get().syncNow().then(() => refreshGrants());
     });
     window.addEventListener("offline", () => set({ online: false, offlineMode: true }));
+    window.addEventListener("ezpos:catalog-ready", () => {
+      if (get().online) void refreshGrants(false);
+    });
     if (get().online) void refreshGrants();
     const tick = () => {
       if (navigator.onLine && get().pendingCount > 0 && !get().syncing) {
-        void get().syncNow();
+        void get().syncNow().then(() => refreshGrants());
       }
       if (navigator.onLine) {
+        if (!get().pendingCount && Date.now() >= renewAt) void refreshGrants(false);
         backoffTimer = setTimeout(tick, currentBackoff());
       } else {
         backoffTimer = setTimeout(tick, 15_000);

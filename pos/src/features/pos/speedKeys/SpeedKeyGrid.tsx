@@ -1,3 +1,4 @@
+import { findCatalogVariant } from "@/features/products/hooks/useCatalogPage.js";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "@/components/ui/toast";
@@ -19,7 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useProductsQuery } from "@/features/products/hooks/useProducts.js";
+import { productCatalogActions, useProductsQuery } from "@/features/products/hooks/useProducts.js";
 import type { ProductType } from "@/features/products/product.types.js";
 
 const EMPTY_PRODUCT_LIST: ProductType[] = [];
@@ -58,7 +59,8 @@ export function SpeedKeyGrid() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [draft, setDraft] = useState<SpeedKeyTile[]>([]);
   const [saving, setSaving] = useState(false);
-  const products = useProductsQuery().data ?? EMPTY_PRODUCT_LIST;
+  const picker = useProductsQuery(editorOpen);
+  const products = editorOpen && picker.data ? picker.data : EMPTY_PRODUCT_LIST;
   // Variant picker options built from the loaded catalog (variantId →
   // "Product · SKU") — no dependency on the add-product option groups.
   const variantPickerOptions = useMemo(
@@ -89,9 +91,7 @@ export function SpeedKeyGrid() {
 
   const handleTileClick = useCallback(
     async (tile: SpeedKeyTile) => {
-      const product = products.find((p) =>
-        p.variants.some((v) => v.id === tile.variantId),
-      );
+      const product = await findCatalogVariant(tile.variantId).catch(() => undefined);
       if (!product) {
         toast.add({
           title: "Product not in the loaded catalog — search for it instead.",
@@ -100,18 +100,18 @@ export function SpeedKeyGrid() {
         return;
       }
       const variant = product.variants.find((v) => v.id === tile.variantId);
-      if (!variant || variant.id === undefined) {
-        addToCart(product);
+      if (!variant?.id || product.trackingType === "serial" || (!navigator.onLine && product.trackingType === "batch")) {
+        toast.add({ title: "Select this item in the product grid to choose its tracking details.", type: "error" });
         return;
       }
-      try {
-        const unit = await resolveDefaultSaleUnit(variant.id);
-        addToCart(product, unit ?? undefined);
-      } catch {
-        addToCart(product);
+      const unit = await resolveDefaultSaleUnit(variant.id).catch(() => undefined);
+      if (!productCatalogActions.tryTakeVariantStock(variant.id, unit?.conversionFactor ?? 1)) {
+        toast.add({ title: "Insufficient stock for this speed key.", type: "error" });
+        return;
       }
+      addToCart({ ...product, variants: [variant] }, unit ?? undefined);
     },
-    [products, addToCart],
+    [addToCart],
   );
 
   const sortedTiles = useMemo(

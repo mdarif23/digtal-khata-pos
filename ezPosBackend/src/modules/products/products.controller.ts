@@ -1,3 +1,4 @@
+import { readBulkList } from "../sales/checkoutQueue.js";
 import type { Request, Response } from "express";
 import * as productsService from "./products.service.js";
 import { getBusinessId } from "../../middleware/business.js";
@@ -23,20 +24,50 @@ const stockAdjustmentSchema = z.object({
   notes: z.string().trim().max(500).optional(),
   approvalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
 });
+const catalogId = z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(z.number().max(2147483647)).optional();
+const catalogPage = z.object({
+  categoryId: catalogId, brandId: catalogId, variantId: catalogId,
+  status: z.enum(["all", "active", "inactive", "draft"]).optional(),
+  stock: z.enum(["in-stock", "low-stock", "out-of-stock"]).optional(),
+  search: z.string().trim().min(1).max(120).optional(),
+  pageSize: z.string().regex(/^[1-9]\d{0,3}$/).transform(Number).pipe(z.number().max(500)),
+  afterId: z.string().regex(/^(0|[1-9]\d{0,9})$/).transform(Number).pipe(z.number().max(2147483647)).optional(),
+});
+
+export async function getCatalogOverview(req: Request, res: Response) {
+  try {
+    const business = getBusinessId(req);
+    const location = getLocationId(req);
+    const costs = callerHasPermission(req, "products.view_cost");
+    const overview = await readBulkList(business, () => productsService.getCatalogOverview(business, location, costs));
+    res.json(overview);
+  } catch (err) {
+    sendSafeError(res, err, "Unable to calculate inventory totals.");
+  }
+}
+
 export async function getProducts(req: Request, res: Response) {
   try {
-    const data = await productsService.getAllProducts(
-      getBusinessId(req),
-      getLocationId(req),
-      callerHasPermission(req, "products.view_cost"),
+    const businessId = getBusinessId(req);
+    const locationId = getLocationId(req);
+    const includeCosts = callerHasPermission(req, "products.view_cost");
+    const paging = Object.keys(catalogPage.shape).some(key => req.query[key] !== undefined);
+    const parsed = paging ? catalogPage.safeParse(req.query) : undefined;
+    if (parsed && !parsed.success) {
+      res.status(400).json({ message: "Provide a page size from 1 to 500 and a valid product cursor." });
+      return;
+    }
+    const page = parsed?.data;
+    const read = () => productsService.getAllProducts(
+      businessId, locationId, includeCosts, page && { ...page, afterId: page.afterId ?? 0, limit: page.pageSize + 1 },
     );
-    // Purchase cost is sensitive: callers without products.view_cost never
-    // receive cost fields (backend-enforced, not just UI-hidden).
-    res.json(
-      callerHasPermission(req, "products.view_cost")
-        ? data
-        : stripCostData(data),
-    );
+    const data = page && page.pageSize <= 100 ? await read() : await readBulkList(businessId, read);
+    const items = page ? data.slice(0, page.pageSize) : data;
+    const visible = includeCosts ? items : stripCostData(items);
+    res.json(page ? {
+      items: visible,
+      nextAfterId: data.length > page.pageSize ? items.at(-1)!.id : null,
+    } : visible);
   } catch (err) {
     sendSafeError(res, err, "Unable to load products.");
   }

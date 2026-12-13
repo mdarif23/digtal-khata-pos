@@ -396,7 +396,12 @@ function withLandedCostStatus<
   };
 }
 
-export async function getPurchasesSummary(businessId: number) {
+export async function getPurchasesSummary(businessId: number, purchaseId?: number) {
+  if (purchaseId !== undefined) {
+    const order = await purchasesWithLandedCostQuery()
+      .where(and(eq(purchases.businessId, businessId), eq(purchases.id, purchaseId)));
+    return { orderedPurchase: [], allPurchases: order.map(withLandedCostStatus), partiallyPaidPurchase: [], completedPurchase: [] };
+  }
   // D3-007: this legacy endpoint served FOUR unbounded full-table loads
   // per request. The receive flow only works from the recent end anyway —
   // cap each bucket to the most recent 500 (the paginated /purchases/list
@@ -450,6 +455,7 @@ export async function getPurchasesSummary(businessId: number) {
 export async function getPurchasesItems(
   businessId: number,
   locationId: number,
+  purchaseId?: number,
 ) {
   const rows = await db
     .select({
@@ -464,7 +470,7 @@ export async function getPurchasesItems(
       variantSku: productVariants.sku,
       trackingType: products.trackingType,
       batchManufactureDateRequired: products.batchManufactureDateRequired,
-      ...receivingExpiryRequirements(businessId, sql`${purchaseItems.variantId}`, sql`${products.batchExpiryDateRequired}`),
+      ...receivingExpiryRequirements(businessId, sql`${purchaseItems.variantId}`, sql`${products.batchExpiryDateRequired}`, sql`${products.trackingType}`),
       availableStock: inventoryStock.quantity,
       receiptCostAdjustment,
     })
@@ -486,7 +492,7 @@ export async function getPurchasesItems(
         eq(inventoryStock.locationId, locationId),
       ),
     )
-    .where(eq(purchaseItems.businessId, businessId)); // leftJoin is safer in case a product has no unit
+    .where(and(eq(purchaseItems.businessId, businessId), purchaseId === undefined ? undefined : eq(purchaseItems.purchaseId, purchaseId)));
 
   // Option labels batched per distinct variant — a direct join would fan out
   // one row per option value.

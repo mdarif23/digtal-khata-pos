@@ -255,8 +255,10 @@ export async function getOnlineAvailability(
   locationId: number,
   integrationId: number | null,
   variantIds: number[],
+  reader?: Pick<typeof db,"select"|"execute">,
 ): Promise<Map<number, number>> {
-  const stockRows = await db
+  const eligible = reader ? await readEligibleStock(reader,businessId,locationId,variantIds,false) : new Map<number,number>();
+  const stockRows = await (reader ?? db)
     .select({
       variantId: inventoryStock.variantId,
       quantity: inventoryStock.quantity,
@@ -292,7 +294,7 @@ export async function getOnlineAvailability(
 
   const result = new Map<number, number>();
   for (const row of stockRows) {
-    const available = (row.quantity ?? 0) - (row.reservedQuantity ?? 0);
+    const available = Math.min(row.quantity ?? 0,eligible.get(row.variantId) ?? Infinity) - (row.reservedQuantity ?? 0);
     const allocation = allocationByVariant.get(row.variantId);
     result.set(
       row.variantId,

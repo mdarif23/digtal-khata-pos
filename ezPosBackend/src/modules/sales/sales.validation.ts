@@ -64,8 +64,11 @@ export async function validateVariants(
       productId: productVariants.productId,
       sellingPrice: productVariants.sellingPrice,
       minSellingPrice: productVariants.minSellingPrice,
+      alertQuantity: productVariants.alertQuantity,
+      productName: products.name,
       soldByWeight: productVariants.soldByWeight,
       trackingType: products.trackingType,
+      offlinePolicy: products.offlinePolicy,
       // B3-008: sellability travels with the PRODUCT status.
       productStatus: products.status,
     })
@@ -77,6 +80,7 @@ export async function validateVariants(
         eq(productVariants.businessId, businessId),
       ),
     )
+    .orderBy(productVariants.id)
     .for("update");
   if (existingVariants.length !== uniqueVariantIds.length) {
     const foundIds = new Set(existingVariants.map((v) => v.id));
@@ -112,7 +116,7 @@ export async function validateStock(
   const stockRows = await tx
     .select({
       variantId: inventoryStock.variantId,
-      quantity: inventoryStock.quantity,
+      quantity: inventoryStock.quantity, held:inventoryStock.reservedQuantity,
     })
     .from(inventoryStock)
     .where(
@@ -122,7 +126,8 @@ export async function validateStock(
         eq(inventoryStock.locationId, locationId),
       ),
     )
-    .for("update");
+    .orderBy(inventoryStock.id).for("update");
+  const reserved=new Map(stockRows.map(r=>[r.variantId,Number(r.held??0)]));
   const stockMap = new Map(
     stockRows.map((row) => [row.variantId, Number(row.quantity)]),
   );
@@ -149,6 +154,8 @@ export async function validateStock(
     if (!Number.isFinite(quantity) || quantity <= 0) {
       throw new NotFoundError(`Invalid quantity for variant ${variantId}`);
     }
+    const held=reserved.get(variantId)??0;
+    if(held>0 && quantity>available-held+1e-8) throw new ConflictError("Stock is reserved for an online order. Review the physical handoff before retrying.","ONLINE_STOCK_HELD");
     if (quantity > available && !opts.allowNegative) {
       throw new NotFoundError(
         `Insufficient stock for variant ${variantId}. Available: ${available}`,

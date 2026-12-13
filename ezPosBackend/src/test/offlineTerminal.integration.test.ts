@@ -267,8 +267,8 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
        WHERE terminal_id = $1 AND variant_id = $2 AND status = 'active'`,
       [terminalA, allocatedVariantId],
     );
-    assert.equal(allocation.rows[0].consumed_qty, 6);
-    assert.equal(allocation.rows[0].allocated_qty, 10);
+    assert.equal(Number(allocation.rows[0].consumed_qty), 6);
+    assert.equal(Number(allocation.rows[0].allocated_qty), 10);
     const conflictCount = await dbClient.query(
       `SELECT count(*)::int AS n FROM sync_conflicts WHERE business_id = $1 AND status = 'open'`,
       [businessId],
@@ -288,6 +288,52 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
       [over.results[0].conflictId],
     );
     assert.equal(conflict.rows[0].reason, "allocation_exceeded");
+  });
+
+  it("debits a prepared allowance once across retries and flags expired grants without losing the sale", async () => {
+    const variant = await createProduct("Offline retry", 60, 6, "none");
+    const grant = await api("POST", "/api/offline/allocations", { variantIds: [variant] },
+      { "X-Terminal-Id": String(terminalA) });
+    assert.equal(grant.status, 200);
+    const key = "grant-retry-" + Date.now();
+    const op = { opId: key, type: "sale.create", payload: saleOpPayload(key, variant, 2) };
+    const first = (await syncOps(terminalA, [op])).results[0];
+    assert.equal(first.status, "applied");
+    assert.equal((await syncOps(terminalA, [op])).results[0].saleId, first.saleId);
+    const row = await dbClient.query(
+      "UPDATE offline_allocations SET expires_at=now()-interval '1 minute' WHERE business_id=$1 AND terminal_id=$2 AND variant_id=$3 RETURNING consumed_qty",
+      [businessId, terminalA, variant],
+    );
+    assert.equal(Number(row.rows[0].consumed_qty), 2);
+    const late = key + "-late";
+    const retry = { opId: late, type: "sale.create", payload: saleOpPayload(late, variant, 1) };
+    const applied = (await syncOps(terminalA, [retry])).results[0];
+    assert.equal(applied.status, "applied");
+    assert.ok(applied.conflictId);
+    await syncOps(terminalA, [retry]);
+    const count = await dbClient.query(
+      "SELECT count(*)::int n FROM sync_conflicts WHERE business_id=$1 AND op_id=$2 AND reason='allocation_exceeded'",
+      [businessId, late],
+    );
+    assert.equal(count.rows[0].n, 1);
+    const stock = await dbClient.query("SELECT quantity FROM inventory_stock WHERE business_id=$1 AND variant_id=$2",
+      [businessId, variant]);
+    assert.equal(Number(stock.rows[0].quantity), 3);
+  });
+
+  it("keeps three-decimal weight through grant, sync, retry and refresh", async () => {
+    const variant = await createProduct("Offline by weight", 60, 3, "none");
+    await dbClient.query("UPDATE product_variants SET sold_by_weight=true WHERE business_id=$1 AND id=$2", [businessId, variant]);
+    const auth = { "X-Terminal-Id": String(terminalA) };
+    const grant = () => api("POST", "/api/offline/allocations", { variantIds: [variant] }, auth);
+    assert.equal((await grant()).status, 200);
+    const key = "weight-retry-" + Date.now();
+    const op = { opId: key, type: "sale.create", payload: saleOpPayload(key, variant, 1.125) };
+    const first = (await syncOps(terminalA, [op])).results[0];
+    assert.equal(first.status, "applied", JSON.stringify(first));
+    assert.equal((await syncOps(terminalA, [op])).results[0].saleId, first.saleId);
+    const row = (await grant()).json.data.find((r: { variantId: number }) => r.variantId === variant);
+    assert.deepEqual([row.allocatedQty, row.consumedQty, row.remainingQty], [3, 1.125, 1.875]);
   });
 
   it("accepts a bare sale payload (pre-contract outbox back-compat)", async () => {

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  fetchStorefronts,
+  fetchStorefronts,fetchStoreWorkspace,fetchStorefrontAnalytics,createStorePreview,
+  testCheckout,
+  updatePaymentMethods,
   createStorefront,
   checkSubdomainAvailability,
   presignMedia,
@@ -32,6 +34,36 @@ describe("online store client", () => {
     // X-Business-Id header is attached from the argument.
     const init = (fetch as ReturnType<typeof vi.fn>).mock.calls[0]?.[1];
     expect(init.headers.get("X-Business-Id")).toBe("7");
+  });
+
+  it("keeps workspace, previous period and preview requests business scoped",async()=>{
+    const mock=vi.fn().mockImplementation(()=>Promise.resolve(Response.json({success:true,data:{}})));
+    vi.stubGlobal("fetch",mock);
+    await fetchStoreWorkspace(7);
+    await fetchStorefrontAnalytics(7,11,7,true);
+    await createStorePreview(7,11);
+    expect(mock.mock.calls.map(([url])=>url.split("/businesses/")[1])).toEqual([
+      "7/storefronts?workspace=1","7/storefronts/11/analytics?days=7&period=previous","7/storefronts/11/preview-token"
+    ]);
+    for(const [,options] of mock.mock.calls)expect(options.headers.get("X-Business-Id")).toBe("7");
+    expect(mock.mock.calls[2][1].method).toBe("POST");
+  });
+
+  it("sends simulations only to the authenticated store test route",async()=>{
+    const mock=vi.fn().mockResolvedValue(Response.json({success:true,data:{test:true,total:100}}));
+    vi.stubGlobal("fetch",mock);
+    const res=await testCheckout(7,8,{storePickup:true,city:"",area:"",paymentMethod:"cod",lines:[{variantId:4,quantity:1}]});
+    expect(res.data?.test).toBe(true);
+    expect(mock.mock.calls[0][0]).toMatch(/businesses\/7\/storefronts\/8\/test-checkout$/);
+    expect(mock.mock.calls[0][1].headers.get("X-Business-Id")).toBe("7");
+  });
+
+  it("preserves explicit false for pickup and delivery cash choices",async()=>{
+    const mock=vi.fn().mockResolvedValue(Response.json({success:true,data:[]}));
+    vi.stubGlobal("fetch",mock);
+    const methods=[{method:"cod" as const,enabled:false,cashAtPickup:false}];
+    await updatePaymentMethods(1,2,methods);
+    expect(JSON.parse(mock.mock.calls[0][1].body)).toEqual({methods});
   });
 
   it("creates stores with a JSON body", async () => {

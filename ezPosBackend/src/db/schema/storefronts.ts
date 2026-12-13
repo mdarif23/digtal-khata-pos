@@ -1,5 +1,5 @@
 import {
-  boolean,
+  boolean, unique,
   index,
   integer,
   jsonb,
@@ -54,6 +54,8 @@ export const storefronts = pgTable(
     status: storefrontStatusEnum("status").default("draft").notNull(),
     /** Theme registry id (e.g. "fashion-aura"); validated against the registry. */
     themeId: varchar("theme_id", { length: 50 }).notNull(),
+    serialSalesEnabled:boolean("serial_sales_enabled").notNull().default(false),
+    designRevision:integer("design_revision").notNull().default(0),
     draftConfig: jsonb("draft_config")
       .$type<Record<string, unknown>>()
       .default({})
@@ -70,6 +72,7 @@ export const storefronts = pgTable(
       .default(true)
       .notNull(),
     /** Optional shopper accounts: customers can register/login on the store. */
+    refundDeliveryOnFullReturn: boolean("refund_delivery_on_full_return").notNull().default(false),
     shopperAccountsEnabled: boolean("shopper_accounts_enabled")
       .default(false)
       .notNull(),
@@ -79,5 +82,5 @@ export const storefronts = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
   },
-  (table) => [index("storefronts_business_idx").on(table.businessId)],
+  (table) => [unique("storefronts_business_identity").on(table.businessId, table.id), index("storefronts_business_idx").on(table.businessId)],
 );

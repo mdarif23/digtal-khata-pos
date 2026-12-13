@@ -22,6 +22,23 @@ const row: OnlineOrderRow = {
 };
 
 describe("OnlineOrdersTable", () => {
+  it("shows the acceptance deadline on pending COD orders",()=>{
+    render(<OnlineOrdersTable orders={[{...row,status:"pending",channel:"custom_storefront",codConfirmBy:"2026-12-15T11:00:00Z"}]}
+      isLoading={false} isError={false} onRetry={()=>{}} onOpenOrder={()=>{}}/>);
+    expect(screen.getByText(/Confirm by/)).toBeInTheDocument();
+  });
+  it("distinguishes hosted sales from orders without a known store", () => {
+    render(<OnlineOrdersTable
+      orders={[
+        { ...row, channel: "custom_storefront", originStorefrontId: 14 },
+        { ...row, id: 43, channel: "custom_storefront", originStorefrontId: null },
+      ]}
+      isLoading={false} isError={false} onRetry={() => {}} onOpenOrder={() => {}}
+    />);
+    expect(screen.getByText(/#14/)).toBeInTheDocument();
+    expect(screen.getByText(/Unattributed/)).toBeInTheDocument();
+  });
+
   it("renders order rows with independent payment and fulfillment badges", () => {
     render(
       <OnlineOrdersTable

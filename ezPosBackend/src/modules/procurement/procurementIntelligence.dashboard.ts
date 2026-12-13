@@ -156,11 +156,10 @@ export function supplierIntelligenceDashboard(scope: IntelligenceScope, filter: 
   return db.transaction(async (tx) => {
     const period = await intelligencePeriod(tx, scope, filter);
     const settings = await readScoreSettings(tx, scope.businessId);
-    const [spend, branch, payables, delivery] = await Promise.all([
-      spendReport(tx, scope, period), branchSummary(tx, scope, period, access),
-      access.ledger ? currentPayables(tx, scope, period.today, period.currency) : null,
-      readSupplierDelivery(tx, scope, period, settings.lateToleranceDays, 300),
-    ]);
+    const spend = await spendReport(tx, scope, period);
+    const branch = await branchSummary(tx, scope, period, access);
+    const payables = await (access.ledger ? currentPayables(tx, scope, period.today, period.currency) : null);
+    const delivery = await readSupplierDelivery(tx, scope, period, settings.lateToleranceDays, 300);
     const { eligibleCompleted, onTimeRate, otifRate, sampleLimited, ordersInPeriod, overdueOpen, recentOrders } = delivery;
     return { period, spend, branch, payables, delivery: { eligibleCompleted, onTimeRate, otifRate, sampleLimited, ordersInPeriod,
       overdueOpen, overdue: recentOrders.filter((order) => order.overdue).slice(0, 6).map(({ purchaseId, purchaseOrderNumber, originalPromise }) =>
@@ -176,10 +175,11 @@ export function supplierNegotiationReport(scope: IntelligenceScope & { supplierI
     const period = await intelligencePeriod(tx, scope, filter, 365);
     const settings = await readScoreSettings(tx, scope.businessId);
     const { businessId, locationId, supplierId } = scope;
-    const [spend, delivery, quality, finance, scores, profile] = await Promise.all([
-      spendReport(tx, scope, period, supplierId), readSupplierDelivery(tx, scope, period, settings.lateToleranceDays),
-      readQuality(tx, scope, period), access.ledger ? readSupplierFinance(tx, scope, false) : null,
-      tx.execute<{ day: string; score: number | null; delivery: number | null; quality: number | null }>(sql`
+    const spend = await spendReport(tx, scope, period, supplierId);
+    const delivery = await readSupplierDelivery(tx, scope, period, settings.lateToleranceDays);
+    const quality = await readQuality(tx, scope, period);
+    const finance = await (access.ledger ? readSupplierFinance(tx, scope, false) : null);
+    const scores = await tx.execute<{ day: string; score: number | null; delivery: number | null; quality: number | null }>(sql`
         SELECT captured_on::text AS day,(evidence#>>'{score,score}')::float8 AS score,
           (evidence#>>'{delivery,onTimeRate}')::float8 AS delivery,
           (evidence#>>'{quality,meanVariantDefectRate}')::float8 AS quality
@@ -189,8 +189,8 @@ export function supplierNegotiationReport(scope: IntelligenceScope & { supplierI
             AND captured_on BETWEEN ${period.from}::date AND ${period.to}::date
           ORDER BY captured_on DESC,id DESC LIMIT 24
         ) points ORDER BY day
-      `),
-      tx.execute<{ variantId: number; name: string; sku: string; quantity: number; returns: number; unitPrice: string | null;
+      `);
+    const profile = await tx.execute<{ variantId: number; name: string; sku: string; quantity: number; returns: number; unitPrice: string | null;
         rejected: number; dated: number; shelfDays: number | null; shortDated: number; expiredOnArrival: number }>(sql`
         WITH receipts AS (
           SELECT r.id,r.variant_id,r.accepted_quantity,r.rejected_quantity,r.unit_cost,r.purchase_item_id,
@@ -233,8 +233,7 @@ export function supplierNegotiationReport(scope: IntelligenceScope & { supplierI
         JOIN products p ON p.id=v.product_id AND p.business_id=v.business_id
         LEFT JOIN shelf s ON s.variant_id=d.variant_id
         LEFT JOIN returns r ON r.variant_id=d.variant_id ORDER BY d.quantity DESC,v.id LIMIT 50
-      `),
-    ]);
+      `);
     const projection = await tx.execute<{ savings: string }>(sql`
       SELECT ROUND(GREATEST(0,${spend.netPurchases}::numeric)*${reductionPercent}::numeric/100,2)::text AS savings
     `);

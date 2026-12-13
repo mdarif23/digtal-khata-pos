@@ -1,3 +1,4 @@
+import { offers, purchasePaths,scheduled } from "../storefronts/sellability.js";
 import { resolvePriceListLines } from "../pricing/priceLists.service.js";
 import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
@@ -38,9 +39,12 @@ export interface StorefrontVariant {
   /** Display label "Football (Small)" — the variant the shopper is picking. */
   name: string;
   availability: number;
+  unavailableReason?: string | null;
+  pickupEligible?: boolean;
 }
 
 export interface StorefrontProduct {
+  seoTitle?:string|null;seoDescription?:string|null;collection?:string;related?:number[];serial?:boolean;
   id: number;
   name: string;
   description: string | null;
@@ -86,6 +90,7 @@ async function loadProducts(
   orderBy: ReturnType<typeof asc> | ReturnType<typeof desc>,
   limit?: number,
   offset?: number,
+  storefrontId?: number,
 ): Promise<StorefrontProduct[]> {
   // Page product IDs before expanding the variant join.
   const page = limit ? db.select({id:products.id}).from(products).where(where)
@@ -157,13 +162,14 @@ async function loadProducts(
   // Availability per variant, allocation-aware via the reservation engine.
   const locationId = await resolveKeyLocation(ctx.businessId, ctx.integrationId);
   const listedVariants = [...productsMap.values()].flatMap((item) => item.variants);
-  const listedPrices = await resolvePriceListLines(db, {
+  const hosted = storefrontId ? await offers(await purchasePaths(storefrontId),{variantIds}) : null;
+  const listedPrices = hosted ? [] : await resolvePriceListLines(db, {
     businessId: ctx.businessId, customerId: null, locationId, channel: "custom_storefront",
   }, listedVariants.map((variant) => ({ variantId: variant.id, quantity: 1, unitPrice: variant.price })), { catalog: true });
   listedVariants.forEach((variant, index) => {
     variant.price = listedPrices[index]?.unitPrice ?? variant.price;
   });
-  const availability = locationId
+  const availability = !hosted && locationId
     ? await getOnlineAvailability(
         ctx.businessId,
         locationId,
@@ -198,7 +204,21 @@ async function loadProducts(
   }
   for (const product of productsMap.values()) {
     for (const variant of product.variants) {
-      variant.availability = availability.get(variant.id) ?? 0;
+      const option = hosted?.get(variant.id);
+      if (hosted) {
+        variant.price = option?.price ?? variant.price;
+        variant.availability = option && !option.reason ? option.stock : 0;
+        variant.unavailableReason = option?.reason ?? (option ? null : "Unavailable");
+        variant.pickupEligible = !!option?.pickup;
+      } else variant.availability = availability.get(variant.id) ?? 0;
+    }
+  }
+  if(storefrontId&&productsMap.size){
+    const overrides=await db.select().from(storefrontProductVisibility).where(and(eq(storefrontProductVisibility.storefrontId,storefrontId),inArray(storefrontProductVisibility.productId,[...productsMap.keys()])));
+    for(const row of overrides){
+      const product=productsMap.get(row.productId)!;
+      if(row.merchandising.hideSoldOut&&!product.variants.some(v=>v.availability>0)){productsMap.delete(product.id);continue}
+      Object.assign(product,{description:row.merchandising.description||product.description,collection:row.merchandising.collection,related:row.merchandising.related,seoTitle:row.seoTitle,seoDescription:row.seoDescription,serial:product.variants.some(v=>hosted?.get(v.id)?.serial)});
     }
   }
   const galleries=await loadGalleries(db,ctx.businessId,[...productsMap.keys()],true,limit!==undefined)
@@ -219,6 +239,7 @@ async function loadProducts(
 export async function listStorefrontProducts(
   ctx: StorefrontContext,
   options: {
+    sitemap?:boolean;collection?:string|undefined;
     search?: string | undefined;
     categoryId?: number | undefined;
     brandId?: number | undefined;
@@ -233,7 +254,7 @@ export async function listStorefrontProducts(
     storefrontId?: number | undefined;
   } = {},
 ): Promise<{
-  products: StorefrontProduct[];
+  ids?:number[];products: StorefrontProduct[];
   total: number;
   page: number;
   pageSize: number;
@@ -246,19 +267,25 @@ export async function listStorefrontProducts(
     eq(products.status, "active"),
   ];
   if (options.storefrontId !== undefined) {
-    const visible = await db
+    const hidden:number[]=[];
+    const conditional=await db.select({id:storefrontProductVisibility.productId}).from(storefrontProductVisibility).where(and(eq(storefrontProductVisibility.storefrontId,options.storefrontId),eq(storefrontProductVisibility.published,true),sql`${storefrontProductVisibility.merchandising}->>'hideSoldOut'='true'`));
+    if(conditional.length){
+      const stock=await offers(await purchasePaths(options.storefrontId),{productIds:conditional.map(v=>v.id)});
+      const available=new Set([...stock.values()].filter(v=>!v.reason).map(v=>v.productId));
+      for(const entry of conditional)if(!available.has(entry.id))hidden.push(entry.id);
+    }
+    if(hidden.length)filters.push(sql`${products.id} not in (${sql.join(hidden.map(i=>sql`${i}`),sql`,`)})`);
+    const visible = db
       .select({ productId: storefrontProductVisibility.productId })
       .from(storefrontProductVisibility)
       .where(
         and(
           eq(storefrontProductVisibility.storefrontId, options.storefrontId),
-          eq(storefrontProductVisibility.published, true),
+          options.collection?sql`${storefrontProductVisibility.merchandising}->>'collection'=${options.collection}`:undefined,
+          eq(storefrontProductVisibility.published, true),scheduled(),
         ),
-      )
-      .limit(5000);
-    const ids = visible.map((row) => row.productId);
-    // Opt-in catalog: an empty allowlist means nothing is published yet.
-    filters.push(ids.length > 0 ? inArray(products.id, ids) : sql`false`);
+      );
+    filters.push(inArray(products.id,visible));
   }
   if (options.search) {
     filters.push(
@@ -275,6 +302,10 @@ export async function listStorefrontProducts(
     filters.push(eq(products.brandId, options.brandId));
   }
 
+  if(options.sitemap&&options.storefrontId){
+    const rows=await db.select({id:products.id}).from(products).where(and(...filters)).orderBy(asc(products.id)).limit(49000);
+    return {products:[],total:rows.length,page,pageSize,ids:rows.map(r=>r.id)};
+  }
   const price=sql`(select min(pv.selling_price) from product_variants pv where pv.product_id=${products.id} and pv.status='active')`;
   const [productsPage, totalRow] = await Promise.all([
     loadProducts(
@@ -284,9 +315,10 @@ export async function listStorefrontProducts(
         ? asc(products.name)
         : options.sort === "price_asc" || options.sort === "price_desc"
           ? (options.sort==="price_desc"?desc(price):asc(price))
-          : desc(products.id),
+          : options.storefrontId?sql`(select case when v.featured then 0 else 1 end from storefront_product_visibility v where v.storefront_id=${options.storefrontId} and v.product_id=${products.id}), (select v.sort_order from storefront_product_visibility v where v.storefront_id=${options.storefrontId} and v.product_id=${products.id}), ${products.id} desc`:desc(products.id),
       pageSize,
       (page - 1) * pageSize,
+      options.storefrontId,
     ),
     db
       .select({ n: sql<number>`count(DISTINCT ${products.id})::int` })
@@ -315,7 +347,7 @@ export async function getStorefrontProduct(
         and(
           eq(storefrontProductVisibility.storefrontId, options.storefrontId),
           eq(storefrontProductVisibility.productId, productId),
-          eq(storefrontProductVisibility.published, true),
+          eq(storefrontProductVisibility.published, true),scheduled(),
         ),
       )
       .limit(1);
@@ -325,7 +357,7 @@ export async function getStorefrontProduct(
   const found = await loadProducts(
     ctx,
     and(eq(products.businessId, ctx.businessId), eq(products.status,"active"),eq(products.id, productId)),
-    asc(products.id),
+    asc(products.id), undefined, undefined, options.storefrontId,
   );
   return found[0] ?? null;
 }

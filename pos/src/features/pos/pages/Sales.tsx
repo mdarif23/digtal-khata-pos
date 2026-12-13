@@ -47,7 +47,7 @@ import { getErrorMessage } from "@/utils/getErrorMessage";
 import { toast } from "@/components/ui/toast";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useSalesStore } from "../stores/useSalesStore.js";
-import { saleKeys, useSalesQuery } from "../hooks/useSales.js";
+import { saleKeys, useInvoicePage } from "../hooks/useSales.js";
 import { queryClient } from "@/lib/queryClient.js";
 import type {
   AllSoldProduct,
@@ -72,13 +72,11 @@ import {
   isRefundDisposition,
   isRefundFilter,
   isRefundReason,
-  isInDateRange,
   REFUND_DISPOSITIONS,
   REFUND_DISPOSITION_LABELS,
   REFUND_FILTERS,
   REFUND_REASONS,
   REFUND_REASON_LABELS,
-  refundStateOf,
   remainingOf,
   summarizeSales,
   type DateRange,
@@ -88,8 +86,12 @@ import {
 
 export function Sales() {
   const { hasPermission } = usePermissions();
-  const salesQuery = useSalesQuery();
-  const sales = salesQuery.data ?? [];
+  const [query, setQuery] = useState("");
+  const [dateRange, setDateRange] = useState<DateRange>("all");
+  const [refundFilter, setRefundFilter] = useState<RefundFilter>("all");
+  const [page, setPage] = useState(1);
+  const salesQuery = useInvoicePage(page, query, dateRange, refundFilter);
+  const sales = salesQuery.data?.items ?? [];
   const loading = salesQuery.isPending;
   const error = salesQuery.error
     ? salesQuery.error instanceof Error
@@ -98,9 +100,6 @@ export function Sales() {
     : null;
   const returnProducts = useSalesStore((state) => state.returnProducts);
   const returnSingleItems = useSalesStore((state) => state.returnSingleItems);
-  const [query, setQuery] = useState("");
-  const [dateRange, setDateRange] = useState<DateRange>("all");
-  const [refundFilter, setRefundFilter] = useState<RefundFilter>("all");
   const [selectedSaleId, setSelectedSaleId] = useState<number | null>(null);
   const [busySaleId, setBusySaleId] = useState<number | null>(null);
   const [refundTarget, setRefundTarget] = useState<
@@ -177,25 +176,7 @@ export function Sales() {
   };
 
   const allSales = useMemo(() => summarizeSales(sales), [sales]);
-  const visibleSales = useMemo(() => {
-    const normalizedQuery = query.trim().toLocaleLowerCase();
-    return allSales.filter((sale) => {
-      if (!isInDateRange(sale, dateRange)) return false;
-      if (refundFilter !== "all" && refundStateOf(sale) !== refundFilter) {
-        return false;
-      }
-      if (!normalizedQuery) return true;
-      return (
-        String(sale.id).includes(normalizedQuery) ||
-        sale.invoiceNumber.toLocaleLowerCase().includes(normalizedQuery) ||
-        sale.items.some((item) =>
-          item.productName.toLocaleLowerCase().includes(normalizedQuery) ||
-          (item.variantName ?? "").toLocaleLowerCase().includes(normalizedQuery) ||
-          (item.sku ?? "").toLocaleLowerCase().includes(normalizedQuery),
-        )
-      );
-    });
-  }, [allSales, dateRange, refundFilter, query]);
+  const visibleSales = allSales;
   const selectedSale =
     allSales.find((sale) => sale.id === selectedSaleId) ?? null;
 
@@ -450,19 +431,19 @@ export function Sales() {
         <SummaryCard
           title="Sales value"
           value={formatCurrency(totalAmount)}
-          description="Completed sales in this view"
+          description="Invoice totals on this page"
           icon={<TrendingUp className="size-4 text-muted-foreground" />}
         />
         <SummaryCard
           title="Transactions"
           value={visibleSales.length.toLocaleString()}
-          description="Completed sale receipts"
+          description="Receipts on this page"
           icon={<ReceiptText className="size-4 text-muted-foreground" />}
         />
         <SummaryCard
           title="Units sold"
           value={totalUnits.toLocaleString()}
-          description="Total quantity across transactions"
+          description="Units on this page"
           icon={<Package className="size-4 text-muted-foreground" />}
         />
       </section>
@@ -483,14 +464,15 @@ export function Sales() {
                 aria-label="Search sales"
                 placeholder="Search receipt or product..."
                 value={query}
-                onChange={(event) => setQuery(event.target.value)}
+                maxLength={180}
+                onChange={(event) => { setQuery(event.target.value); setPage(1); }}
                 className="pl-9 sm:w-64"
               />
             </div>
             <Select
               value={dateRange}
               onValueChange={(value) => {
-                if (isDateRange(value)) setDateRange(value);
+                if (isDateRange(value)) { setDateRange(value); setPage(1); }
               }}
             >
               <SelectTrigger
@@ -510,7 +492,7 @@ export function Sales() {
             <Select
               value={refundFilter}
               onValueChange={(value) => {
-                if (isRefundFilter(value)) setRefundFilter(value);
+                if (isRefundFilter(value)) { setRefundFilter(value); setPage(1); }
               }}
             >
               <SelectTrigger
@@ -529,6 +511,11 @@ export function Sales() {
           </div>
         </CardHeader>
         <CardContent>
+          <nav aria-label="Sales history" className="mb-3 flex flex-wrap items-center justify-end gap-3 text-sm">
+            <span aria-live="polite">Page {page} · Sort and totals apply to this page</span>
+            <Button variant="outline" disabled={loading || page === 1} onClick={() => setPage(page - 1)}>Previous</Button>
+            <Button variant="outline" disabled={loading || !salesQuery.data?.hasMore} onClick={() => setPage(page + 1)}>Next</Button>
+          </nav>
           <SalesDataTable
             data={visibleSales}
             loading={loading}

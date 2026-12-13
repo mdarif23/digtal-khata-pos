@@ -1,4 +1,5 @@
 "use client";
+import {OrderPolicy,type Branch,type CodPolicy} from "./store-order-policy";
 import { managementText as mt } from "@/lib/management-text";
 import { useBn } from "../locale";
 import { scheduleLoad } from "@/lib/schedule-load";
@@ -51,6 +52,8 @@ export function StoreSettings() {
   // SEO + contact
   const [seoTitle, setSeoTitle] = useState("");
   const [seoDescription, setSeoDescription] = useState("");
+  const [pickup,setPickup] = useState(false);
+  const [refundDeliveryOnFullReturn, setDeferredRefund] = useState(false);
   const [shopperAccountsEnabled, setShopperAccountsEnabled] = useState(false);
 
   const ready = businessId && Number.isInteger(storeId) && storeId > 0;
@@ -63,6 +66,8 @@ export function StoreSettings() {
       setSubdomain(result.data.subdomain);
       setSeoTitle(result.data.seo?.title ?? "");
       setSeoDescription(result.data.seo?.description ?? "");
+      setPickup(result.data.storePickupEnabled);
+      setDeferredRefund(result.data.refundDeliveryOnFullReturn === true);
       setShopperAccountsEnabled(result.data.shopperAccountsEnabled === true);
     } else {
       setMessage({ tone: "warning", text: result.message, role: "alert" });
@@ -76,7 +81,10 @@ export function StoreSettings() {
     return scheduleLoad(() => load());
   }, [load]);
 
-  if (!store) {
+  useEffect(()=>{
+    const target=window.location.hash;
+    if(store && (target==="#payments"||target==="#delivery")) document.getElementById(target.slice(1))?.scrollIntoView();
+  },[store]);  if (!store) {
     return message ? (
       <Alert
         tone={message.tone}
@@ -89,6 +97,8 @@ export function StoreSettings() {
       </p>
     );
   }
+
+
 
   async function checkAvailability() {
     if (!businessId || !looksLikeSubdomain(subdomain)) {
@@ -130,6 +140,8 @@ export function StoreSettings() {
         title: seoTitle || undefined,
         description: seoDescription || undefined,
       },
+      storePickupEnabled:pickup,
+      refundDeliveryOnFullReturn,
       shopperAccountsEnabled,
     });
     setBusy(false);
@@ -224,6 +236,15 @@ export function StoreSettings() {
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
           </div>
+          <label className="block space-y-1 text-sm text-slate-700">
+            <span className="font-medium">{bn ? "ডেলিভারি ফি ফেরত" : "Delivery refunds"}</span>
+            <select className="w-full rounded-lg border p-2" value={refundDeliveryOnFullReturn ? "full" : "share"}
+              onChange={e => setDeferredRefund(e.target.value === "full")}>
+              <option value="share">{bn ? "প্রতিটি ফেরতে আনুপাতিক অংশ" : "Proportional share with each return"}</option>
+              <option value="full">{bn ? "সব পণ্য ফেরতের পর সম্পূর্ণ ফি" : "Full delivery fee when all items are returned"}</option>
+            </select>
+            <span className="block text-xs">{bn ? "শুধু নতুন অনলাইন অর্ডারের জন্য।" : "Applies to new online orders only."}</span>
+          </label>
           <label className="flex items-center gap-2 text-sm text-slate-700">
             <input
               type="checkbox"
@@ -236,6 +257,10 @@ export function StoreSettings() {
               ? "ক্রেতাদের অ্যাকাউন্ট তৈরি ও অর্ডারের ইতিহাস দেখার অনুমতি দিন"
               : "Allow customers to create accounts and see their order history"}
           </label>
+          <label className="flex gap-2 text-sm">
+            <input type="checkbox" checked={pickup} onChange={e=>setPickup(e.target.checked)} />
+            {bn?"ডিফল্ট দোকান থেকে সংগ্রহের সুবিধা দিন":"Offer pickup at configured branches. Enable cash at pickup below too."}
+          </label>
           <div>
             <Button onClick={() => void saveSeoAndFlags()} disabled={busy}>
               {bn ? "স্টোরের সেটিংস সংরক্ষণ করুন" : "Save store settings"}
@@ -244,9 +269,9 @@ export function StoreSettings() {
         </div>
       </section>
 
-      <PaymentMethodsSection storeId={storeId} />
+      <div id="payments"><PaymentMethodsSection branches={store.readiness?.branches} key={storeId} storeId={storeId} branch={store.readiness?.pickupBranch??undefined} />
 
-      <DeliveryZonesSection storeId={storeId} />
+      </div><div id="delivery"><DeliveryZonesSection branches={store.readiness?.branches} storeId={storeId} /></div>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <h2 className="font-semibold text-slate-900">
@@ -257,6 +282,7 @@ export function StoreSettings() {
             ? "প্রতিবার প্রকাশে একটি কপি সংরক্ষিত হয়। পুরোনো কপি ফিরিয়ে আনলে তা নতুন সংস্করণ হিসেবে প্রকাশিত হয়।"
             : "Every publish creates a snapshot. Restoring republishes an old snapshot as a new version — history is never lost."}
         </p>
+        <p className="text-sm text-amber-800">{bn?"থিম, নকশা, মেনু, পেজ, যোগাযোগ ও এসইও পুনঃপ্রকাশ হবে। খসড়া, স্টক ও অর্ডার বদলাবে না।":"Restore republishes theme, design, menus, saved pages, contact and SEO as a new version. Older snapshots without pages retain the current page set. Draft edits, stock, prices and orders stay unchanged."}</p>
         {versions.length === 0 ? (
           <p className="mt-3 text-sm text-slate-500">
             {bn ? "কোনো প্রকাশিত সংস্করণ নেই।" : "No published versions yet."}
@@ -407,7 +433,7 @@ function SubdomainSection({
   );
 }
 
-function PaymentMethodsSection({ storeId }: { storeId: number }) {
+function PaymentMethodsSection({ storeId,branch,branches }: {branches?:Branch[]; storeId: number;branch?:string }) {
   const bn = useBn();
   const { businessId } = useActiveBusiness();
   const [methods, setMethods] = useState<PaymentMethodRow[] | null>(null);
@@ -424,7 +450,7 @@ function PaymentMethodsSection({ storeId }: { storeId: number }) {
   }, [businessId, storeId]);
 
   async function save(
-    updates: Array<{ method: "cod" | "sslcommerz"; enabled: boolean }>,
+    updates: Array<{ method: "cod" | "sslcommerz"; enabled: boolean;cashAtPickup?:boolean } & Partial<CodPolicy>>,
   ) {
     if (!businessId) return;
     setBusy(true);
@@ -434,6 +460,7 @@ function PaymentMethodsSection({ storeId }: { storeId: number }) {
     if (result.ok) {
       const refreshed = await fetchPaymentMethods(businessId, storeId);
       if (refreshed.ok && refreshed.data) setMethods(refreshed.data);
+      setMessage(bn?"সংরক্ষিত হয়েছে":"Payment and order settings saved.");
     }
   }
 
@@ -453,9 +480,19 @@ function PaymentMethodsSection({ storeId }: { storeId: number }) {
         </p>
       ) : (
         <div className="mt-3 space-y-2">
+          <OrderPolicy branches={branches} method={methods.find(m=>m.method==="cod")} branch={branch} busy={busy} save={async policy=>{
+            await save([{method:"cod",enabled:methods.length===0||methods.some(m=>m.method==="cod" && m.enabled),...policy}]);
+          }}/>
+          {methods.length===0 && <p className="text-xs">{bn?"ডিফল্ট পদ্ধতি ক্যাশ অন ডেলিভারি":"Cash on delivery is the default until you save a payment preference."}</p>}
+          <label className="flex gap-2 text-sm">
+            <input type="checkbox" disabled={busy || (!!methods.length && !methods.some(m=>m.method==="cod"&&m.enabled))}
+              checked={methods.some(m=>m.method==="cod" && m.enabled && m.config.cashAtPickup===true)}
+              onChange={e=>void save([{method:"cod",enabled:true,cashAtPickup:e.target.checked}])}/>
+            {bn?"সংগ্রহের সময় নগদ গ্রহণ করুন":"Accept cash at pickup (requires cash on delivery)"}
+          </label>
           {(["cod", "sslcommerz"] as const).map((method) => {
             const row = methods.find((m) => m.method === method);
-            const enabled = row?.enabled ?? false;
+            const enabled = row?.enabled ?? (methods.length===0 && method==="cod");
             return (
               <label
                 key={method}
@@ -472,7 +509,7 @@ function PaymentMethodsSection({ storeId }: { storeId: number }) {
                         m === method
                           ? event.target.checked
                           : (methods.find((x) => x.method === m)?.enabled ??
-                            false),
+                            (methods.length===0 && m==="cod")),
                     }));
                     void save(next);
                   }}
@@ -481,13 +518,7 @@ function PaymentMethodsSection({ storeId }: { storeId: number }) {
                   {method === "cod"
                     ? mt(bn, "Cash on delivery")
                     : mt(bn, "Online payment (SSLCommerz)")}
-                  {method === "sslcommerz" && enabled ? (
-                    <span className="ml-2 text-xs text-slate-500">
-                      {bn
-                        ? "(পেমেন্ট সুবিধা চালু হলে টাকা গ্রহণ সক্রিয় হবে)"
-                        : "(capture activates with the payments rollout)"}
-                    </span>
-                  ) : null}
+
                 </span>
               </label>
             );
@@ -499,13 +530,13 @@ function PaymentMethodsSection({ storeId }: { storeId: number }) {
   );
 }
 
-function DeliveryZonesSection({ storeId }: { storeId: number }) {
+function DeliveryZonesSection({ storeId,branches=[] }: {branches?:Branch[]; storeId: number }) {
   const bn = useBn();
   const { businessId } = useActiveBusiness();
   const [zones, setZones] = useState<DeliveryZone[] | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState({ name: "", areas: "", rate: "" });
+  const [draft, setDraft] = useState({ name: "", areas: "", rate: "", threshold: "",remote:"",branch:"",min:"",max:"" });
 
   const load = useCallback(async () => {
     if (!businessId) return;
@@ -528,6 +559,8 @@ function DeliveryZonesSection({ storeId }: { storeId: number }) {
     if (
       !draft.name.trim() ||
       areas.length === 0 ||
+      !draft.rate.trim() ||
+      !Number.isFinite(Number(draft.threshold)) || Number(draft.threshold)<0 ||
       !Number.isFinite(rate) ||
       rate < 0
     ) {
@@ -539,10 +572,13 @@ function DeliveryZonesSection({ storeId }: { storeId: number }) {
       name: draft.name.trim(),
       areas,
       rate,
+      remoteFee:Number(draft.remote),...(draft.branch&&{branchId:Number(draft.branch)}),
+      ...(draft.min&&{estimatedDaysMin:Number(draft.min)}),...(draft.max&&{estimatedDaysMax:Number(draft.max)}),
+      ...(draft.threshold.trim() && {freeThreshold:Number(draft.threshold)}),
     });
     setBusy(false);
     if (result.ok) {
-      setDraft({ name: "", areas: "", rate: "" });
+      setDraft({ name: "", areas: "", rate: "", threshold: "",remote:"",branch:"",min:"",max:"" });
       setMessage(null);
       await load();
     } else {
@@ -558,7 +594,7 @@ function DeliveryZonesSection({ storeId }: { storeId: number }) {
       <p className="mt-1 text-sm text-slate-600">
         {bn
           ? "চেকআউটের সময় ক্রেতার এলাকা অনুযায়ী সার্ভারে খরচ গণনা হয়।"
-          : "Charges are applied at checkout based on the shopper's area — always calculated on the server."}
+          : "List exact cities or areas separated by commas. The shopper’s city or area must match one of them."}
       </p>
 
       {zones === null ? (
@@ -579,12 +615,13 @@ function DeliveryZonesSection({ storeId }: { storeId: number }) {
                       {zone.name}
                     </span>
                     <span className="ml-2 text-slate-500">
-                      {zone.areas.join(", ")}
+                      {branches.find(b=>b.id===zone.branchId)?.name??"Default branch"} · Remote ৳{zone.remoteFee??0} · {zone.areas.join(", ")}
                     </span>
                   </span>
                   <span className="flex items-center gap-2">
                     <span className="text-slate-700">
                       ৳{Number(zone.rate).toLocaleString()}
+                      {zone.freeThreshold != null && <span> · {bn?"ফ্রি ডেলিভারি":"Free from"} ৳{zone.freeThreshold}</span>}
                     </span>
                     <Button
                       size="sm"
@@ -652,6 +689,13 @@ function DeliveryZonesSection({ storeId }: { storeId: number }) {
               inputMode="decimal"
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
+            <p className="col-span-full text-sm">Use District/Area, area, thana, district, Outside Dhaka or * in that order of priority. The oldest matching zone wins ties. Remote fees still apply above the free threshold.</p>
+            <select aria-label="Dispatch branch" className="rounded border p-2" value={draft.branch} onChange={e=>setDraft({...draft,branch:e.target.value})}><option value="">Default branch</option>{branches.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select>
+            {(["remote","min","max"] as const).map((k,i)=><label key={k} className="text-sm">{["Remote fee ৳","Minimum days","Maximum days"][i]}<input type="number" min="0" className="block w-full rounded border p-2" value={draft[k]} onChange={e=>setDraft({...draft,[k]:e.target.value})}/></label>)}
+            <input value={draft.threshold} onChange={e=>setDraft({...draft,threshold:e.target.value})}
+              placeholder={bn?"ফ্রি ডেলিভারি শুরু ৳":"Free delivery from ৳ (optional)"}
+              aria-label={bn?"ফ্রি ডেলিভারি শুরু":"Free delivery threshold"} inputMode="decimal"
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"/>
             <Button onClick={() => void addZone()} disabled={busy}>
               {bn ? "অঞ্চল যোগ করুন" : "Add zone"}
             </Button>

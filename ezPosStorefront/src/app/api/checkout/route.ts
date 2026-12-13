@@ -10,7 +10,8 @@ import { submitCheckout } from "@/lib/backend";
  */
 export async function POST(request: Request) {
   const payload = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!payload || typeof payload.storefrontId !== "number") {
+  if (!payload || request.headers.has("x-storefront-preview") ||
+      payload.storefrontId !== Number(request.headers.get("x-storefront-id")) || !payload.storefrontId) {
     return NextResponse.json(
       { ok: false, message: "Invalid checkout request." },
       { status: 400 },
@@ -19,7 +20,7 @@ export async function POST(request: Request) {
 
   const result = await submitCheckout(payload);
   return NextResponse.json(
-    { ok: result.ok, message: result.message, data: result.data, quote: result.quote },
-    { status: result.ok ? 201 : result.quote ? 409 : 400 },
+    { ok: result.ok, message: result.message, data: result.data, code:result.code, quote: result.quote },
+    { status: result.ok ? payload.reviewOnly === true ? 200 : 201 : result.quote ? 409 : 400 },
   );
 }

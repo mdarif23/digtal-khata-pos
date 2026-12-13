@@ -1,3 +1,5 @@
+import { cancelOnlineOrderInTx } from "../modules/commerce/orders.service.js";
+import {notifyInTx} from "../services/notifications.js";
 import { and, eq, isNotNull, lt, notExists, sql } from "drizzle-orm";
 import { db } from "../db/schema/index.js";
 import { inventoryReservations } from "../db/schema/inventoryReservations.js";
@@ -23,8 +25,41 @@ import { sweepExpiredPickups } from "../modules/commerce/pickup.service.js";
  */
 export async function sweepExpiredReservations(
   now: Date = new Date(),
+  hostedOnly = false,
 ): Promise<number> {
   return db.transaction(async (tx) => {
+    // Hosted orders own their deadline. Take the sale lock first, including
+    // when a hold has already disappeared or expired before the deadline.
+    const hosted=await tx.select({id:sales.id,businessId:sales.businessId,invoice:sales.invoiceNumber,
+      cod:sales.codConfirmBy,gateway:sales.gatewayExpiresAt,assigned:sales.assignedToUserId})
+      .from(sales).where(and(eq(sales.status,"pending"),
+        sql`payment_status='unpaid' and not exists(select 1 from online_order_payments p where p.sale_id=sales.id and p.status='succeeded') and (cod_confirm_by is not null or gateway_expires_at is not null)
+        and (coalesce(cod_confirm_by,gateway_expires_at)<=${now.toISOString()}::timestamptz
+          or exists (select 1 from inventory_reservations r where r.sale_id=sales.id and r.status='active' and r.expires_at<=${now.toISOString()}::timestamptz)
+          or not exists (select 1 from inventory_reservations r where r.sale_id=sales.id and r.status='active')
+          or (cod_confirm_by <= ${new Date(now.getTime()+600000).toISOString()}::timestamptz and not exists
+            (select 1 from sale_order_events e where e.sale_id=sales.id and e.event_type='confirmation_reminder'
+             and (e.metadata->>'assigned')::int is not distinct from sales.assigned_to_user_id)))`))
+      .orderBy(sales.id).limit(250).for("update",{skipLocked:true});
+    let expired=0;
+    for(const order of hosted){
+      const holds=await tx.select({expiresAt:inventoryReservations.expiresAt}).from(inventoryReservations)
+        .where(and(eq(inventoryReservations.saleId,order.id),eq(inventoryReservations.status,"active"))).for("update");
+      const deadline=(order.cod??order.gateway)!;
+      if(deadline<=now || !holds.length || holds.some(h=>h.expiresAt<=now)){
+        await cancelOnlineOrderInTx(tx,order.businessId,order.id,order.cod?"COD confirmation expired":"Online payment hold expired",{actorType:"system"});
+        expired+=holds.length;
+        await recordOrderEventInTx(tx,{businessId:order.businessId,saleId:order.id,eventType:order.cod?"cod_expired":"payment_expired",actorType:"system"});
+      } else if(order.cod){
+        await notifyInTx(tx,{businessId:order.businessId,...(order.assigned?{recipientUserId:order.assigned}:{}),
+          kind:"system",severity:"warning",title:"COD confirmation due",body:order.invoice+" · "+deadline.toISOString(),
+          payload:{saleId:order.id},dedupeKey:"cod-due-"+order.id+"-"+order.assigned,dedupeWindow:"exact"});
+        await recordOrderEventInTx(tx,{businessId:order.businessId,saleId:order.id,eventType:"confirmation_reminder",
+          actorType:"system",metadata:{assigned:order.assigned}});
+      }
+      publishRealtime(order.businessId,null,{kind:"order.updated",saleId:order.id});
+    }
+    if(hostedOnly)return expired;
     const due = await tx
       .select({
         id: inventoryReservations.id,
@@ -38,12 +73,10 @@ export async function sweepExpiredReservations(
           eq(inventoryReservations.status, "active"),
           lt(inventoryReservations.expiresAt, now),
           notExists(tx.select({ id: sales.id }).from(sales)
-            .where(and(eq(sales.id, inventoryReservations.saleId), isNotNull(sales.pickupStorefrontId)))),
+            .where(and(eq(sales.id, inventoryReservations.saleId), sql`(pickup_storefront_id is not null or cod_confirm_by is not null or gateway_expires_at is not null)`))),
         ),
       )
-      .for("update", { skipLocked: true });
-
-    let expired = 0;
+      .orderBy(inventoryReservations.saleId,inventoryReservations.id);
     for (const reservation of due) {
       if (reservation.saleId) {
         // Lock the sale first (same order as confirmation) and cancel it
@@ -54,6 +87,9 @@ export async function sweepExpiredReservations(
           .from(sales)
           .where(eq(sales.id, reservation.saleId))
           .for("update");
+        const [locked]=await tx.select({id:inventoryReservations.id}).from(inventoryReservations)
+          .where(and(eq(inventoryReservations.id,reservation.id),eq(inventoryReservations.status,"active"),lt(inventoryReservations.expiresAt,now))).for("update");
+        if(!locked) continue;
         if (sale && sale.status === "pending") {
           // C3-002: COD orders carry no gateway intent — the money comes at
           // delivery, staff confirm on their own clock.
@@ -83,10 +119,11 @@ export async function sweepExpiredReservations(
           }
         }
       }
-      await tx
+      const changed=await tx
         .update(inventoryReservations)
         .set({ status: "expired" })
-        .where(eq(inventoryReservations.id, reservation.id));
+        .where(and(eq(inventoryReservations.id,reservation.id),eq(inventoryReservations.status,"active"))).returning({id:inventoryReservations.id});
+      if(!changed.length)continue;
       await tx
         .update(inventoryStock)
         .set({

@@ -77,7 +77,7 @@ export function SectionRenderer({
           {image ? (
             <>
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={image} alt="" className="absolute inset-0 h-full w-full object-cover" />
+              <img src={image} alt={String(section.props.imageAlt??"")} style={{objectPosition:String(section.props.cropX??50)+"% "+String(section.props.cropY??50)+"%"}} className="absolute inset-0 h-full w-full object-cover" />
               {overlay > 0 ? (
                 <div
                   className="absolute inset-0 bg-black"

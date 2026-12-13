@@ -191,7 +191,7 @@ export const TOKEN_FIELDS: Array<{
     kind: "select",
     options: [
       { value: "system", label: "System" },
-      { value: "inter", label: "Inter" },
+      { value: "inter", label: "Inter" },{value:"bengali",label:"Noto Sans Bengali"},
       { value: "poppins", label: "Poppins" },
       { value: "roboto", label: "Roboto" },
       { value: "playfair", label: "Playfair" },
@@ -204,7 +204,7 @@ export const TOKEN_FIELDS: Array<{
     kind: "select",
     options: [
       { value: "system", label: "System" },
-      { value: "inter", label: "Inter" },
+      { value: "inter", label: "Inter" },{value:"bengali",label:"Noto Sans Bengali"},
       { value: "poppins", label: "Poppins" },
       { value: "roboto", label: "Roboto" },
       { value: "playfair", label: "Playfair" },

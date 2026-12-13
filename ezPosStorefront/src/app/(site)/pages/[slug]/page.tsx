@@ -23,8 +23,8 @@ export async function generateMetadata({
  * structured data from the backend — React escapes all text, and no block
  * type can carry raw HTML/JS.
  */
-// Client-rendered per tenant — excluded from prerender.
-export const instant = false;
+// Server-rendered per tenant — excluded from prerender.
+export const dynamic = "force-dynamic";
 
 export default async function ContentPage({
   params,

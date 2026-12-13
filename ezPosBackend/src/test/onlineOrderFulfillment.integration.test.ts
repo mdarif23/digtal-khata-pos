@@ -696,9 +696,17 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     const due = await submit({ ...base, delivery, payments: [{ method: "cash", amount: 50 }, { method: "due", amount: 210 }] });
     assert.equal(due.status, 201, JSON.stringify(due.body));
     const dueId = due.body.data.sale.id;
-    const offline = await createSale(owner.businessId, location!.id, owner.userId, {
-      ...base, delivery: { ...delivery, zoneId: undefined }, payments: [{ method: "cash", amount: 50 }, { method: "due", amount: 150 }],
+    const offlineSale = (batchId?: number) => createSale(owner.businessId, location!.id, owner.userId, {
+      ...base, items: base.items.map(item => batchId ? { ...item, batchId } : item),
+      delivery: { ...delivery, zoneId: undefined }, payments: [{ method: "cash", amount: 50 }, { method: "due", amount: 150 }],
     }, null, { channel: "offline" });
+    await assert.rejects(offlineSale(), { code: "OFFLINE_BATCH_REQUIRED" });
+    const batch = await pg!.query(
+      "SELECT id FROM inventory_batches WHERE business_id=$1 AND variant_id=$2 AND location_id=$3 AND quantity_remaining>0",
+      [owner.businessId, variantId, location!.id],
+    );
+    assert.equal(batch.rowCount, 1);
+    const offline = await offlineSale(batch.rows[0].id);
     await pg!.query("UPDATE storefront_delivery_zones SET rate = 75 WHERE id = $1", [zoneId]);
     assert.equal((await submit(paidPayload)).body.data.receipt.deliveryFee, 60);
 

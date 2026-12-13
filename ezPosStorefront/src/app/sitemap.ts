@@ -14,6 +14,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const storefrontId = Number(headerList.get("x-storefront-id") ?? "");
   if (!Number.isInteger(storefrontId) || storefrontId <= 0) return [];
 
+  if(headerList.has("x-storefront-preview"))return [];
   const tenant = await fetchTenantConfig(storefrontId);
   if (!tenant?.available || !tenant.storefront.flags.searchIndexingEnabled) {
     return [];
@@ -31,5 +32,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       priority: 0.4,
     })),
   ];
+  const {sitemapProducts}=await import("@/lib/backend");
+  const data=await sitemapProducts(storefrontId);
+  for(const id of data?.ids??[])entries.push({url:origin+"/products/"+id,changeFrequency:"daily",priority:0.8});
   return entries;
 }

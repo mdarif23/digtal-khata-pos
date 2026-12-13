@@ -1,4 +1,5 @@
 "use client";
+import {preferredVariant} from "@/lib/purchase-options";
 import {useState} from "react";
 import Link from "next/link";
 import type { StorefrontProduct } from "@/lib/backend";
@@ -6,7 +7,7 @@ import { formatPrice } from "@/lib/format";
 
 /** Shared product card. Price from the default variant (server-rendered). */
 export function ProductCard({ product }: { product: StorefrontProduct }) {
-  const variant = product.variants.find((v) => v.isDefault) ?? product.variants[0];
+  const variant = preferredVariant(product);
   const [broken,setBroken]=useState(false);
   const image = !broken && product.images[0];
   const inStock = (variant?.availability ?? 0) > 0;
@@ -45,7 +46,7 @@ export function ProductCard({ product }: { product: StorefrontProduct }) {
           </span>
           {!inStock ? (
             <span className="text-[11px] font-semibold uppercase text-red-600">
-              Out of stock
+              {variant?.unavailableReason ?? "Unavailable"}
             </span>
           ) : null}
         </div>

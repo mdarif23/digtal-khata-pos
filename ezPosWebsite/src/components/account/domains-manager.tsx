@@ -1,4 +1,6 @@
 "use client";
+import {useStoreWorkspace} from "./store-shell";
+import {STOREFRONT_BASE_DOMAIN} from "@/lib/api/online-store";
 import { managementText as mt } from "@/lib/management-text";
 import { useBn } from "../locale";
 import { scheduleLoad } from "@/lib/schedule-load";
@@ -25,6 +27,7 @@ const STATUS_BADGES: Record<string, string> = {
 };
 
 export function DomainsManager() {
+  const {store}=useStoreWorkspace();
   const bn = useBn();
   const params = useParams<{ id: string }>();
   const storeId = Number(params?.id);
@@ -148,7 +151,8 @@ export function DomainsManager() {
                 ) : null}
               </div>
 
-              {row.status === "pending" ? (
+              <p className="text-xs">HTTPS · {row.sslStatus} · {row.isPrimary?"Primary URL":"Redirects to primary when active"}</p>
+              {row.status !== "verified" ? (
                 <div className="mt-3 rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
                   <p className="font-medium">
                     {bn
@@ -235,7 +239,7 @@ export function DomainsManager() {
                       : "At your domain provider, create a CNAME record:"}
                   </p>
                   <p className="mt-1 font-mono text-xs">
-                    {row.domain} → CNAME → your-store-subdomain.ezpos.store
+                    {row.domain} → CNAME → {store.subdomain}.{STOREFRONT_BASE_DOMAIN}
                   </p>
                   <p className="mt-2 text-xs text-slate-500">
                     {bn
@@ -243,7 +247,7 @@ export function DomainsManager() {
                       : "SSL is issued automatically on the first visit after the record propagates. HTTPS is always enforced."}
                   </p>
                   <div className="mt-2 flex flex-wrap gap-2">
-                    {!row.isPrimary ? (
+                    {row.sslStatus!=="issued"?<p className="text-sm">Check DNS, then <a className="underline" href={"https://"+row.domain} target="_blank" rel="noopener noreferrer">open HTTPS</a> and refresh before switching the primary address. The hosted URL remains active.</p>:!row.isPrimary ? (
                       <Button
                         size="sm"
                         variant="outline"

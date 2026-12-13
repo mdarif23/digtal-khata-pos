@@ -2,8 +2,8 @@ import { getTenant } from "@/lib/tenant";
 import { TrackOrderForm } from "@/components/track-order-form";
 
 
-// Client-rendered per tenant — excluded from prerender.
-export const instant = false;
+// Server-rendered per tenant — excluded from prerender.
+export const dynamic = "force-dynamic";
 
 export default async function TrackOrderPage() {
   const tenant = await getTenant();

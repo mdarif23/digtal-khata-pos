@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ArrowLeft, PackageCheck, ReceiptText } from "lucide-react";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -18,7 +18,9 @@ import {
   receiveItemsFormSchema,
   type ReceiveItemsFormValues,
 } from "../schemas/receiveItem.schema";
-import { usePurchasesStore } from "../usePurchaseStore";
+import { useQuery } from "@tanstack/react-query";
+import { getPurchasesApi, getPurchasesItemsApi } from "../purchase.api.js";
+import { getActiveBusinessId, getActiveLocationId } from "@/api/axios.js";
 import { roundMoney } from "@/features/purchases/utils/formatCurrency";
 import { formatCurrency } from "@/lib/format";
 import { useReceivePurchase } from "../hooks/useReceivePurchase";
@@ -47,32 +49,25 @@ export const ReceiveItems = () => {
   const { id } = useParams();
   const purchaseId = Number(id);
   const navigate = useNavigate();
-  const [isLoadingOrder, setIsLoadingOrder] = useState(true);
-  const purchases = usePurchasesStore((state) => state.purchases);
-  const purchasesItems = usePurchasesStore((state) => state.purchasesItems);
-  const loading = usePurchasesStore((state) => state.loading);
-  const error = usePurchasesStore((state) => state.error);
-  const getPurchases = usePurchasesStore((state) => state.getPurchases);
-  const getPurchaseItems = usePurchasesStore((state) => state.getPurchaseItems);
+  const validOrder = Number.isSafeInteger(purchaseId) && purchaseId > 0;
+  const order = useQuery({
+    queryKey: ["purchases", "receiving", getActiveBusinessId(), getActiveLocationId(), purchaseId],
+    enabled: validOrder,
+    queryFn: async () => {
+      const [summary, items] = await Promise.all([getPurchasesApi(purchaseId), getPurchasesItemsApi(purchaseId)]);
+      return {
+        purchase: summary.allPurchases.find(row => row.id === purchaseId),
+        items: items.filter(row => row.purchaseId === purchaseId),
+      };
+    },
+    refetchOnWindowFocus: false,
+  });
+  const purchaseOrder = order.data?.purchase;
+  const receiveItems = useMemo(() => order.data?.items ?? [], [order.data]);
+  const error = order.error?.message;
   const receiveMutation = useReceivePurchase();
   const receivingInFlight = useRef(false);
   const receivingRequest = usePurchaseWriteRequest<ReceiveItemsFormValues>(`receive:${purchaseId}`);
-
-  useEffect(() => {
-    if (!Number.isInteger(purchaseId) || purchaseId <= 0) return;
-    setIsLoadingOrder(true);
-    Promise.all([getPurchases(), getPurchaseItems()]).finally(() =>
-      setIsLoadingOrder(false),
-    );
-  }, [getPurchaseItems, getPurchases, purchaseId]);
-
-  const purchaseOrder = purchases.allPurchases.find(
-    (purchase) => purchase.id === purchaseId,
-  );
-  const receiveItems = useMemo(
-    () => purchasesItems.filter((item) => item.purchaseId === purchaseId),
-    [purchaseId, purchasesItems],
-  );
 
   // UOM (migration 0062): only the variants whose PO lines were ordered in
   // a packaging unit need unit options — legacy documents fetch nothing.
@@ -563,7 +558,7 @@ export const ReceiveItems = () => {
     );
   }
 
-  if ((isLoadingOrder || loading) && !purchaseOrder) {
+  if ((validOrder && order.isPending) && !purchaseOrder) {
     return (
       <ReceiveState
         title="Loading purchase order"

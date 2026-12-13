@@ -1,0 +1,621 @@
+{
+  "date": "2026-12-13",
+  "scope": "Local disposable PostgreSQL only. No external transactions. All times in milliseconds unless noted.",
+  "before": {
+    "description": "Phase 13 backend with the expanded fixture. Other builds and suites shared the PC.",
+    "sustained": {
+      "durationMs": 900000,
+      "elapsedMs": 900633,
+      "fixture": {
+        "products": 100001,
+        "saleCount": 100000,
+        "purchaseCount": 2000,
+        "cashierCount": 30,
+        "readers": 5
+      },
+      "workloads": {
+        "checkout": {
+          "count": 7187,
+          "medianMs": 237,
+          "p95Ms": 770,
+          "maxMs": 2327,
+          "responseBytes": 2903,
+          "nonSuccesses": 0,
+          "elapsedMs": 900633,
+          "requestsPerSecond": 8
+        },
+        "catalog": {
+          "count": 300,
+          "medianMs": 202,
+          "p95Ms": 751,
+          "maxMs": 910,
+          "responseBytes": 470164,
+          "nonSuccesses": 0,
+          "elapsedMs": 900633,
+          "requestsPerSecond": 0.3
+        },
+        "salesHistory": {
+          "count": 299,
+          "medianMs": 73,
+          "p95Ms": 399,
+          "maxMs": 1039,
+          "responseBytes": 39958,
+          "nonSuccesses": 0,
+          "elapsedMs": 900633,
+          "requestsPerSecond": 0.3
+        },
+        "purchaseList": {
+          "count": 299,
+          "medianMs": 107,
+          "p95Ms": 177,
+          "maxMs": 574,
+          "responseBytes": 34472,
+          "nonSuccesses": 0,
+          "elapsedMs": 900633,
+          "requestsPerSecond": 0.3
+        },
+        "purchaseSearch": {
+          "count": 299,
+          "medianMs": 757,
+          "p95Ms": 972,
+          "maxMs": 1217,
+          "responseBytes": 959,
+          "nonSuccesses": 0,
+          "elapsedMs": 900633,
+          "requestsPerSecond": 0.3
+        },
+        "receivingItems": {
+          "count": 299,
+          "medianMs": 133,
+          "p95Ms": 766,
+          "maxMs": 1178,
+          "responseBytes": 4025,
+          "nonSuccesses": 0,
+          "elapsedMs": 900633,
+          "requestsPerSecond": 0.3
+        }
+      },
+      "reconciliation": {
+        "sales": 107187,
+        "payments": 7187,
+        "paid": 718700,
+        "stock": 7813
+      },
+      "telemetry": {
+        "observations": 449,
+        "errors": 0,
+        "minHostFreeMiB": 26,
+        "peakBlockingEdges": 0,
+        "peakDbConnections": 10
+      },
+      "minuteP95Ms": [
+        191,
+        218,
+        167,
+        980,
+        735,
+        718,
+        543,
+        806,
+        776,
+        923,
+        828,
+        843,
+        898,
+        752,
+        709
+      ]
+    }
+  },
+  "development": {
+    "description": "Paged browser build before receipt index. Shared host with the baseline soak.",
+    "burst": {
+      "pagination": {
+        "count": 201,
+        "medianMs": 125,
+        "p95Ms": 400,
+        "maxMs": 512,
+        "responseBytes": 478513,
+        "nonSuccesses": 0,
+        "elapsedMs": 40440,
+        "requestsPerSecond": 5,
+        "firstMs": 432,
+        "totalBytes": 95541075,
+        "original": {
+          "ms": 10207.377500000002,
+          "bytes": 95534865,
+          "status": 200
+        }
+      },
+      "productCount": 100000,
+      "variants": 125000,
+      "saleCount": 100000,
+      "saleLines": 300000,
+      "purchaseCount": 2000,
+      "purchaseLines": 12000,
+      "cashierCount": 30,
+      "salesPerCashier": 10,
+      "largeOrderLines": 80,
+      "mixedElapsedMs": 27414,
+      "workloads": {
+        "warm_catalog": {
+          "count": 12,
+          "medianMs": 122,
+          "p95Ms": 160,
+          "maxMs": 160,
+          "responseBytes": 470165,
+          "nonSuccesses": 0,
+          "elapsedMs": 1483,
+          "requestsPerSecond": 8.1
+        },
+        "warm_salesHistory": {
+          "count": 12,
+          "medianMs": 33,
+          "p95Ms": 53,
+          "maxMs": 53,
+          "responseBytes": 45317,
+          "nonSuccesses": 0,
+          "elapsedMs": 434,
+          "requestsPerSecond": 27.7
+        },
+        "warm_purchaseList": {
+          "count": 12,
+          "medianMs": 103,
+          "p95Ms": 123,
+          "maxMs": 123,
+          "responseBytes": 34622,
+          "nonSuccesses": 0,
+          "elapsedMs": 1261,
+          "requestsPerSecond": 9.5
+        },
+        "warm_receivingItems": {
+          "count": 12,
+          "medianMs": 36,
+          "p95Ms": 45,
+          "maxMs": 45,
+          "responseBytes": 3953,
+          "nonSuccesses": 0,
+          "elapsedMs": 460,
+          "requestsPerSecond": 26.1
+        },
+        "mixed_checkout": {
+          "count": 300,
+          "medianMs": 2708,
+          "p95Ms": 3760,
+          "maxMs": 4813,
+          "responseBytes": 2898,
+          "nonSuccesses": 0,
+          "elapsedMs": 27414,
+          "requestsPerSecond": 10.9
+        },
+        "mixed_catalog": {
+          "count": 6,
+          "medianMs": 1219,
+          "p95Ms": 1522,
+          "maxMs": 1522,
+          "responseBytes": 470165,
+          "nonSuccesses": 0,
+          "elapsedMs": 27414,
+          "requestsPerSecond": 0.2
+        },
+        "mixed_salesHistory": {
+          "count": 6,
+          "medianMs": 1214,
+          "p95Ms": 1278,
+          "maxMs": 1278,
+          "responseBytes": 44116,
+          "nonSuccesses": 0,
+          "elapsedMs": 27414,
+          "requestsPerSecond": 0.2
+        },
+        "mixed_purchaseList": {
+          "count": 6,
+          "medianMs": 132,
+          "p95Ms": 1042,
+          "maxMs": 1042,
+          "responseBytes": 34622,
+          "nonSuccesses": 0,
+          "elapsedMs": 27414,
+          "requestsPerSecond": 0.2
+        },
+        "mixed_receivingItems": {
+          "count": 6,
+          "medianMs": 1210,
+          "p95Ms": 1882,
+          "maxMs": 1882,
+          "responseBytes": 3953,
+          "nonSuccesses": 0,
+          "elapsedMs": 27414,
+          "requestsPerSecond": 0.2
+        },
+        "large_purchase": {
+          "count": 5,
+          "medianMs": 41,
+          "p95Ms": 53,
+          "maxMs": 53,
+          "responseBytes": 116,
+          "nonSuccesses": 0,
+          "elapsedMs": 2773,
+          "requestsPerSecond": 1.8
+        },
+        "large_receive": {
+          "count": 5,
+          "medianMs": 489,
+          "p95Ms": 529,
+          "maxMs": 529,
+          "responseBytes": 239,
+          "nonSuccesses": 0,
+          "elapsedMs": 2773,
+          "requestsPerSecond": 1.8
+        }
+      },
+      "browser": {
+        "firstMatchMs": 229,
+        "coldToSellableMs": 1765,
+        "checkoutSearchMs": 241,
+        "readySearchMs": 111,
+        "checkoutAddToCartMs": 170,
+        "catalogColdMs": 1355,
+        "catalogSearchMs": 309,
+        "salesHistoryColdMs": 2077,
+        "salesHistorySearchMs": 1012,
+        "purchaseListColdMs": 2918,
+        "purchaseListSearchMs": 1523
+      },
+      "fixtureNote": "Generated counts plus one cashier product with one variant.",
+      "allocationRequests": 2,
+      "allocationTimeMs": 1107,
+      "allocationP95Ms": 1061,
+      "allocationErrors": 0,
+      "roundP95Ms": [
+        4725,
+        3859,
+        3694,
+        3013,
+        2962,
+        2706,
+        2872,
+        2728,
+        1695,
+        2146
+      ]
+    }
+  },
+  "after": {
+    "description": "228 migrations. Final 15-minute paced run shared with local work. Final 30-cashier burst on separate instance after soak.",
+    "sustained": {
+      "durationMs": 900000,
+      "elapsedMs": 900098,
+      "fixture": {
+        "products": 100001,
+        "saleCount": 100000,
+        "purchaseCount": 2000,
+        "cashierCount": 30,
+        "readers": 5
+      },
+      "workloads": {
+        "checkout": {
+          "count": 7188,
+          "medianMs": 95,
+          "p95Ms": 295,
+          "maxMs": 946,
+          "responseBytes": 2903,
+          "nonSuccesses": 0,
+          "elapsedMs": 900098,
+          "requestsPerSecond": 8
+        },
+        "catalog": {
+          "count": 300,
+          "medianMs": 93,
+          "p95Ms": 273,
+          "maxMs": 597,
+          "responseBytes": 470164,
+          "nonSuccesses": 0,
+          "elapsedMs": 900098,
+          "requestsPerSecond": 0.3
+        },
+        "salesHistory": {
+          "count": 300,
+          "medianMs": 25,
+          "p95Ms": 239,
+          "maxMs": 398,
+          "responseBytes": 39958,
+          "nonSuccesses": 0,
+          "elapsedMs": 900098,
+          "requestsPerSecond": 0.3
+        },
+        "purchaseList": {
+          "count": 299,
+          "medianMs": 63,
+          "p95Ms": 137,
+          "maxMs": 364,
+          "responseBytes": 34622,
+          "nonSuccesses": 0,
+          "elapsedMs": 900098,
+          "requestsPerSecond": 0.3
+        },
+        "purchaseSearch": {
+          "count": 299,
+          "medianMs": 420,
+          "p95Ms": 954,
+          "maxMs": 1165,
+          "responseBytes": 962,
+          "nonSuccesses": 0,
+          "elapsedMs": 900098,
+          "requestsPerSecond": 0.3
+        },
+        "receivingItems": {
+          "count": 299,
+          "medianMs": 28,
+          "p95Ms": 156,
+          "maxMs": 395,
+          "responseBytes": 4025,
+          "nonSuccesses": 0,
+          "elapsedMs": 900098,
+          "requestsPerSecond": 0.3
+        }
+      },
+      "reconciliation": {
+        "sales": 107188,
+        "invoices": 107188,
+        "keys": 7188,
+        "payments": 7188,
+        "paid": 718800,
+        "stock": 7812
+      },
+      "telemetry": {
+        "observations": 449,
+        "errors": 0,
+        "minHostFreeMiB": 333,
+        "peakBlockingEdges": 0,
+        "peakDbConnections": 6
+      },
+      "minuteP95Ms": [
+        427,
+        217,
+        411,
+        435,
+        362,
+        242,
+        168,
+        259,
+        405,
+        107,
+        103,
+        97,
+        114,
+        119,
+        118
+      ]
+    },
+    "burst": {
+      "pagination": {
+        "count": 201,
+        "medianMs": 45,
+        "p95Ms": 62,
+        "maxMs": 94,
+        "responseBytes": 478513,
+        "nonSuccesses": 0,
+        "elapsedMs": 10217,
+        "requestsPerSecond": 19.7,
+        "firstMs": 78,
+        "totalBytes": 95541075,
+        "original": {
+          "ms": 3316.092199999999,
+          "bytes": 95534865,
+          "status": 200
+        }
+      },
+      "productCount": 100000,
+      "variants": 125000,
+      "saleCount": 100000,
+      "saleLines": 300000,
+      "purchaseCount": 2000,
+      "purchaseLines": 12000,
+      "cashierCount": 30,
+      "salesPerCashier": 10,
+      "largeOrderLines": 80,
+      "mixedElapsedMs": 10318,
+      "workloads": {
+        "warm_catalog": {
+          "count": 12,
+          "medianMs": 43,
+          "p95Ms": 66,
+          "maxMs": 66,
+          "responseBytes": 470165,
+          "nonSuccesses": 0,
+          "elapsedMs": 555,
+          "requestsPerSecond": 21.6
+        },
+        "warm_salesHistory": {
+          "count": 12,
+          "medianMs": 12,
+          "p95Ms": 17,
+          "maxMs": 17,
+          "responseBytes": 45317,
+          "nonSuccesses": 0,
+          "elapsedMs": 165,
+          "requestsPerSecond": 72.7
+        },
+        "warm_purchaseList": {
+          "count": 12,
+          "medianMs": 35,
+          "p95Ms": 41,
+          "maxMs": 41,
+          "responseBytes": 34622,
+          "nonSuccesses": 0,
+          "elapsedMs": 438,
+          "requestsPerSecond": 27.4
+        },
+        "warm_receivingItems": {
+          "count": 12,
+          "medianMs": 13,
+          "p95Ms": 19,
+          "maxMs": 19,
+          "responseBytes": 3953,
+          "nonSuccesses": 0,
+          "elapsedMs": 167,
+          "requestsPerSecond": 71.8
+        },
+        "mixed_checkout": {
+          "count": 300,
+          "medianMs": 935,
+          "p95Ms": 1343,
+          "maxMs": 1522,
+          "responseBytes": 2898,
+          "nonSuccesses": 0,
+          "elapsedMs": 10318,
+          "requestsPerSecond": 29.1
+        },
+        "mixed_catalog": {
+          "count": 6,
+          "medianMs": 1100,
+          "p95Ms": 1140,
+          "maxMs": 1140,
+          "responseBytes": 470165,
+          "nonSuccesses": 0,
+          "elapsedMs": 10318,
+          "requestsPerSecond": 0.6
+        },
+        "mixed_salesHistory": {
+          "count": 6,
+          "medianMs": 1114,
+          "p95Ms": 1130,
+          "maxMs": 1130,
+          "responseBytes": 44116,
+          "nonSuccesses": 0,
+          "elapsedMs": 10318,
+          "requestsPerSecond": 0.6
+        },
+        "mixed_purchaseList": {
+          "count": 6,
+          "medianMs": 62,
+          "p95Ms": 321,
+          "maxMs": 321,
+          "responseBytes": 34622,
+          "nonSuccesses": 0,
+          "elapsedMs": 10318,
+          "requestsPerSecond": 0.6
+        },
+        "mixed_receivingItems": {
+          "count": 6,
+          "medianMs": 1109,
+          "p95Ms": 1132,
+          "maxMs": 1132,
+          "responseBytes": 3953,
+          "nonSuccesses": 0,
+          "elapsedMs": 10318,
+          "requestsPerSecond": 0.6
+        },
+        "large_purchase": {
+          "count": 5,
+          "medianMs": 21,
+          "p95Ms": 57,
+          "maxMs": 57,
+          "responseBytes": 116,
+          "nonSuccesses": 0,
+          "elapsedMs": 1452,
+          "requestsPerSecond": 3.4
+        },
+        "large_receive": {
+          "count": 5,
+          "medianMs": 240,
+          "p95Ms": 281,
+          "maxMs": 281,
+          "responseBytes": 239,
+          "nonSuccesses": 0,
+          "elapsedMs": 1452,
+          "requestsPerSecond": 3.4
+        }
+      },
+      "browser": {
+        "firstMatchMs": 135,
+        "coldToSellableMs": 1286,
+        "checkoutSearchMs": 152,
+        "readySearchMs": 87,
+        "checkoutAddToCartMs": 161,
+        "catalogColdMs": 1241,
+        "catalogSearchMs": 133,
+        "salesHistoryColdMs": 1751,
+        "salesHistorySearchMs": 1104,
+        "purchaseListColdMs": 1749,
+        "purchaseListSearchMs": 669
+      },
+      "fixtureNote": "Generated counts plus one cashier product with one variant.",
+      "allocationRequests": 63,
+      "allocationTimeMs": 21618,
+      "allocationP95Ms": 381,
+      "allocationErrors": 0,
+      "roundP95Ms": [
+        1477,
+        1212,
+        1367,
+        1186,
+        1074,
+        950,
+        935,
+        937,
+        861,
+        866
+      ]
+    }
+  },
+  "earlierBurst": {
+    "description": "The SQL check following the 63 allocation requests had a syntax error. An independent count found 125000 active distinct rows. Browser timings were not written. Values below cover the completed mixed workload only.",
+    "checkout": {
+      "count": 300,
+      "medianMs": 923,
+      "p95Ms": 1782,
+      "maxMs": 2331,
+      "responseBytes": 2897,
+      "nonSuccesses": 0,
+      "elapsedMs": 10610,
+      "requestsPerSecond": 28.3
+    },
+    "roundP95Ms": [
+      2301,
+      1782,
+      972,
+      1000,
+      988,
+      987,
+      913,
+      922,
+      954,
+      1003
+    ]
+  },
+  "receiptSql": {
+    "description": "301 executed payment reads per run. Shared host pre-index and post-index, different planner statistics and host contention. Post-index burst SQL completed before a hidden-text browser assertion was fixed.",
+    "before": {
+      "calls": 301,
+      "meanMs": 22.609,
+      "sharedHits": 280952
+    },
+    "after": {
+      "calls": 301,
+      "meanMs": 0.0293,
+      "sharedHits": 902
+    },
+    "index": "sale_payments_receipt_idx"
+  },
+  "restore": {
+    "database": "PostgreSQL 16",
+    "sourceAndDumpSeconds": 4.717,
+    "restoreAndVerifySeconds": 23.864,
+    "matchedTables": {
+      "sales": 340,
+      "sale_items": 323,
+      "sale_payments": 227,
+      "sale_refunds": 59,
+      "inventory_stock": 226,
+      "inventory_movements": 563,
+      "products": 20212,
+      "journal_entries": 262,
+      "journal_entry_lines": 890,
+      "online_order_payments": 8,
+      "pos_terminals": 17,
+      "drizzle.__drizzle_migrations": 228
+    }
+  }
+}

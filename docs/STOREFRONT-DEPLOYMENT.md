@@ -24,7 +24,7 @@ token shown in the portal. The portal walks them through both steps.
 Add to `.env` (see `.env.production.example`):
 
 - `STOREFRONT_RENDERER_TOKEN` — shared secret between backend, renderer and
-  the edge (`openssl rand -base64 48`).
+  the edge (`openssl rand -hex 48`).
 - `STOREFRONT_BASE_DOMAIN` — defaults to `ezpos.store`.
 - `S3_*` + `MINIO_*` — object storage (MinIO runs in compose).
 - `ACME_EMAIL` — certificate notice email.
@@ -49,24 +49,13 @@ Non-Cloudflare providers need a matching `tls dns <provider>` line in
 `caddy/Caddyfile` — adjust it when changing the plugin, and pass the token
 env through the `caddy` service in `docker-compose.yml`.
 
-## 4. First deployment / migration from nginx
+## 4. Deployment and recovery
 
-1. **Stop nginx** on the host (it owns ports 80/443):
-   `docker compose stop nginx && docker compose rm -f nginx`
-   (Keep `nginx/ezpos.conf` — rollback is `docker compose up -d nginx` after
-   stopping caddy.)
-2. `docker compose build caddy storefront`
-3. `docker compose up -d` — Caddy obtains the wildcard + platform certs on
-   first start (DNS-01 needs the API token to work; check
-   `docker compose logs caddy`).
-4. Migrations: `docker compose run --rm backend npm run db:migrate`
-   (0017 creates all storefront tables).
-5. Verify: `https://ezpos.com` (cert ok), any `https://<subdomain>.ezpos.store`
-   (wildcard cert ok; unassigned subdomains show the parked page).
-
-Rollback to nginx: `docker compose stop caddy && docker compose up -d nginx`.
-Certificates issued by Caddy are unaffected (stored in the `caddy-data`
-volume); certbot renews resume on the next nginx run.
+1. Follow the [operations runbook](ONLINE-STORE-OPERATIONS.md). Save the current revision, environment, database backup and media. If an existing container holds product images under /home/node/.ezpos/media, copy them out and seed the private product-media volume **before replacing it**. Verify the service account can read and write it. This volume is separate from the public media bucket.
+2. Check Compose configuration and build the application and Caddy images. The renderer token is supplied at runtime. The default Caddyfile uses ezpos.store for hosted shops and cdn.ezpos.com for MinIO. Keep both Next builds and backend domains aligned. Supply per-store advertising credentials only in a private backend environment override when qualified.
+3. Start PostgreSQL and object storage, verify bucket initialization and run `docker compose run --rm backend npm run db:migrate`. Check the migration journal through 0221 before starting the updated scheduler and serving traffic. Review subsequent migrations if deploying a newer revision.
+4. Start application services and test in staging. Before the edge cutover, verify ports, certificate issuance and DNS. Keep the earlier edge configuration and volumes available. The current Compose file supplies Caddy. Reverting to a legacy nginx deployment requires the previous manifest and certificate configuration.
+5. Test the platform, customer subdomain, unassigned host, image upload, checkout and callback routing. Enable intake only after support and reconciliation checks pass. Use the rollback steps in the runbook if a gate fails.
 
 ## 5. Tenant domain lifecycle (what happens automatically)
 
@@ -87,6 +76,8 @@ volume); certbot renews resume on the next nginx run.
    parked page; data retained; reactivation restores instantly.
 
 ## 6. Media pipeline
+
+The backend uses S3_ENDPOINT internally for metadata checks. Set S3_MEDIA_BROWSER_ENDPOINT to a browser-visible origin without a bucket path, such as https://cdn.ezpos.com. S3_PUBLIC_BASE_URL must include the public bucket for path-style MinIO reads, for example https://cdn.ezpos.com/ezpos-media. Verify a signed PUT with the exact content type, then registration against HEAD metadata and a public read.
 
 - Portal uploads go **directly** browser → MinIO via presigned PUT.
   `MINIO_API_CORS_ALLOW_ORIGIN` must include the portal origin.

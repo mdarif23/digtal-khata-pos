@@ -41,8 +41,7 @@ function scenarioIssues(supplier: BasketSupplier, today: string, requiredBy: str
 export const compareSavingsOpportunities = (scope: IntelligenceScope, input: OpportunityInput) => db.transaction(async (tx) => {
   const compare = (lines: OpportunityInput["lines"]) => compareSupplierBaskets(scope, { lines, method: "value", adjustments: [] }, tx);
   const basket = await compare(input.lines);
-  const [evidence, ...separate] = await Promise.all([
-    tx.execute<{ supplierId: number; paymentDays: number | null; scoreDate: string | null; qualityScore: number | null; eligibleDeliveryOrders: number | null; onTime: number | null }>(sql`
+  const evidence = await tx.execute<{ supplierId: number; paymentDays: number | null; scoreDate: string | null; qualityScore: number | null; eligibleDeliveryOrders: number | null; onTime: number | null }>(sql`
       SELECT suppliers.id AS "supplierId",t.payment_term_days AS "paymentDays",score.captured_on::text AS "scoreDate",
         (score.evidence#>>'{delivery,eligibleCompleted}')::int AS "eligibleDeliveryOrders",
         (score.evidence#>>'{delivery,onTimeRate}')::float8 AS "onTime",
@@ -60,9 +59,11 @@ export const compareSavingsOpportunities = (scope: IntelligenceScope, input: Opp
         WHERE dimension->>'key'='quality' AND dimension->>'usable'='true' LIMIT 1
       ) quality ON true
       WHERE suppliers.business_id=${scope.businessId} AND suppliers.id=ANY(${sql.param(basket.suppliers.map(({ supplierId }) => supplierId))}::int[])
-    `),
-    ...(input.lines.length > 1 ? input.lines.map((line) => compare([line])) : []),
-  ]);
+    `);
+  const separate: Awaited<ReturnType<typeof compare>>[] = [];
+  if (input.lines.length > 1) {
+    for (const line of input.lines) separate.push(await compare([line]));
+  }
   const suppliers = basket.suppliers.map((supplier) => {
     const issues = scenarioIssues(supplier, basket.today, input.requiredBy);
     const singleOrders = separate.map((single) => single.suppliers.find(({ supplierId }) => supplierId === supplier.supplierId));

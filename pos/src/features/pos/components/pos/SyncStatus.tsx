@@ -14,7 +14,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog.js";
 import { useOfflineStore } from "../../offline/offlineStore.js";
-import api, { bindThisTerminal } from "../../../../api/axios.js";
+import { recoverLegacySale } from "../../offline/db.js";
+import api, { bindThisTerminal, getBoundTerminalId } from "../../../../api/axios.js";
 
 /**
  * Register-side offline status (Module 10): an offline pill when the
@@ -26,6 +27,7 @@ import api, { bindThisTerminal } from "../../../../api/axios.js";
 export function SyncStatusIndicator() {
   const offlineMode = useOfflineStore((s) => s.offlineMode);
   const online = useOfflineStore((s) => s.online);
+  const legacyCount = useOfflineStore(s => s.legacyCount);
   const pendingCount = useOfflineStore((s) => s.pendingCount);
   const failedCount = useOfflineStore((s) => s.failedCount);
   const syncing = useOfflineStore((s) => s.syncing);
@@ -45,6 +47,7 @@ export function SyncStatusIndicator() {
         {!isOffline && !syncing && pendingCount === 0 && failedCount === 0 && (
           <Cloud aria-hidden="true" className="size-4 text-muted-foreground" />
         )}
+        {legacyCount > 0 && <Badge variant="outline">Unassigned · {legacyCount}</Badge>}
         {isOffline && (
           <Badge variant="outline" className="border-amber-500 text-amber-600">
             ● Offline mode
@@ -65,6 +68,37 @@ export function SyncStatusIndicator() {
   );
 }
 
+function OlderSales({ count, refresh }: { count: number; refresh: () => Promise<void> }) {
+  const { hasPermission } = usePermissions();
+  const [reference, setReference] = useState("");
+  const [amount, setAmount] = useState("");
+  const [verified, setVerified] = useState(false);
+  const [error, setError] = useState("");
+  if (!count) return null;
+  const bound = getBoundTerminalId() !== null;
+  return <section className="space-y-2 rounded-lg border border-amber-300 p-3 text-sm">
+    <h3 className="font-semibold">Unassigned offline records · {count}</h3>
+    <p>Automatic sync is paused for older records without a register identity. Keep this browser’s storage intact. Ask the original operator and manager to verify the receipt and register.</p>
+    {hasPermission("pos_terminal.manage") && bound && <details>
+      <summary className="cursor-pointer font-medium">Match an older sale to this register</summary>
+      <p>Use the full copied reference, not the eight-character slip. Contact support if the original record cannot be verified.</p>
+      <Label>Full offline reference<Input value={reference} onChange={e => { setReference(e.target.value); setVerified(false); }} /></Label>
+      <Label>Receipt total (৳)<Input type="number" min="0.01" step="0.01" value={amount} onChange={e => { setAmount(e.target.value); setVerified(false); }} /></Label>
+      <label className="my-2 flex items-start gap-2"><input type="checkbox" checked={verified} onChange={e => setVerified(e.target.checked)} />
+        I verified the business, branch, operator and register and checked for an existing payment.
+      </label>
+      <Button type="button" disabled={!verified || !reference.trim() || !(Number(amount) > 0)} onClick={async () => {
+        try {
+          await recoverLegacySale(reference.trim(), Number(amount));
+          setReference(""); setAmount(""); setVerified(false); setError("");
+          await refresh();
+        } catch (err) { setError(err instanceof Error ? err.message : "Recovery unavailable."); }
+      }}>Move to review</Button>
+      {error && <p role="alert">{error}</p>}
+    </details>}
+  </section>;
+}
+
 function SyncHistoryDialog({
   open,
   onOpenChange,
@@ -75,6 +109,7 @@ function SyncHistoryDialog({
   const history = useOfflineStore((s) => s.history);
   const log = useOfflineStore((s) => s.log);
   const syncing = useOfflineStore((s) => s.syncing);
+  const legacyCount = useOfflineStore(s => s.legacyCount);
   const pendingCount = useOfflineStore((s) => s.pendingCount);
   const failedCount = useOfflineStore((s) => s.failedCount);
   const syncNow = useOfflineStore((s) => s.syncNow);
@@ -131,14 +166,14 @@ function SyncHistoryDialog({
           <DialogTitle>Offline sales & synchronization</DialogTitle>
           <DialogDescription>
             Sales recorded offline are queued here with their own transaction
-            ids and replayed safely (duplicates are impossible).{" "}
+            IDs. Review rejected entries before retrying.{" "}
             {lastSyncAt
               ? `Last sync: ${new Date(lastSyncAt).toLocaleTimeString()}.`
               : ""}
           </DialogDescription>
         </DialogHeader>
-
-        <div className="flex gap-2">
+        <OlderSales count={legacyCount} refresh={refresh} />
+        <div className="flex flex-wrap gap-2">
           <Button
             size="sm"
             variant="outline"

@@ -11,6 +11,9 @@ export async function POST(request: Request) {
   if (!payload) {
     return NextResponse.json({ ok: false, message: "Invalid request." }, { status: 400 });
   }
+  if (!payload?.storefrontId || payload.storefrontId !== Number(request.headers.get("x-storefront-id"))) {
+    return Response.json({ success: false }, { status: 400 });
+  }
   const result = await verifyOrderPayment(payload);
   return NextResponse.json(
     { ok: result.ok, message: result.message, data: result.data },
