@@ -970,7 +970,20 @@ function Pos() {
   );
 }
 
-export default Pos;
+export default function Counter() {
+  const location = useSessionStore(s => s.activeLocationId);
+  const shop = useSessionStore(s => s.businessName ?? ("#" + s.businessId));
+  if (location !== null) return <Pos />;
+  return (
+    <main className="mx-auto mt-16 max-w-lg space-y-4 rounded-xl border p-8">
+      <p className="font-medium">{shop}</p>
+      <h1 className="text-xl font-semibold">Choose a location before selling</h1>
+      <p>Create your first location or ask the owner for access to a counter.</p>
+      <a className="mr-6 underline" href="/locations">Manage locations</a>
+      <a className="underline" href="/dashboard">Dashboard</a>
+    </main>
+  );
+}
 
 /** Locally-persisted target display for the POS cart push (Phase 3). */
 /** P3 Phase 4 (N1-08): the register may push to SEVERAL authorized displays

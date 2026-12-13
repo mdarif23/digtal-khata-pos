@@ -71,7 +71,9 @@ export async function createBusiness(req: Request, res: Response) {
 
     return res.status(201).json({
       success: true,
-      message: result.trialSkipped
+      message: result.trialAlreadyUsed
+        ? "Business created. Your trial has already been used. Select a plan to start this subscription."
+        : result.trialSkipped
         ? "Business created. Free-trial activation is pending until the trial plan is configured."
         : "Business created. Your free trial is active.",
       ...result,

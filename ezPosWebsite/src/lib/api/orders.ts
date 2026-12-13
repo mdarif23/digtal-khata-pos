@@ -107,7 +107,7 @@ export async function fetchOrders(
   businessId: number,
   filters: { channel?: string; status?: string },
 ): Promise<ApiResult<{ orders: UnifiedOrder[]; total: number }>> {
-  const params = new URLSearchParams();
+  const params = new URLSearchParams({scope: "all-sales"});
   if (filters.channel) params.set("channel", filters.channel);
   if (filters.status) params.set("status", filters.status);
   return request(`/api/businesses/${businessId}/orders?${params}`, {
@@ -120,7 +120,7 @@ export async function fetchOrderDetail(
   businessId: number,
   orderId: number,
 ): Promise<ApiResult<OrderDetail>> {
-  return request(`/api/businesses/${businessId}/orders/${orderId}`, {
+  return request(`/api/businesses/${businessId}/orders/${orderId}?scope=all-sales`, {
     method: "GET",
     businessId,
   });

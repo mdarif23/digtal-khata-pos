@@ -50,7 +50,7 @@ export default async function SignInPage() {
         <p className="mt-2 text-center text-sm">
           <Link
             href="/forgot-password"
-            className="font-medium text-slate-500 hover:text-indigo-700 hover:underline"
+            className="font-medium text-slate-700 hover:text-indigo-700 hover:underline"
           >
             {bn ? "পাসওয়ার্ড ভুলেছেন?" : "Forgot your password?"}
           </Link>

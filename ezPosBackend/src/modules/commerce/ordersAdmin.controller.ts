@@ -127,8 +127,16 @@ export async function getOrderSummary(req: Request, res: Response) {
   }
 }
 
+// The owner portal includes walk-in sales across locations. Keep fulfillment
+// screens and location-restricted staff on their existing scope.
+function includeCounter(req: Request) {
+  return req.query.scope === "all-sales" && req.membership?.permissions?.includes("*") === true;
+}
+
 export async function getOrders(req: Request, res: Response) {
-  const parsed = listSchema.safeParse(req.query);
+  const parsed = listSchema.extend({
+    channel: z.enum(["woocommerce", "custom_storefront", "counter_delivery", "pos"]).optional(),
+  }).safeParse(req.query);
   if (!parsed.success) {
     return res
       .status(400)
@@ -137,12 +145,15 @@ export async function getOrders(req: Request, res: Response) {
   try {
     // "me" never travels as a client-chosen id — resolve the caller here.
     const { assignee, ...rest } = parsed.data;
+    if (rest.channel === "pos" && !includeCounter(req))
+      return res.status(403).json({ success: false, message: "Business-wide sales require owner access." });
     const assigneeFilter =
       assignee === "me" ? (req.user?.id as number) : assignee;
     res.status(200).json({
       success: true,
       ...((await listUnifiedOrders(getBusinessId(req), {
         ...rest,
+        includeCounter: includeCounter(req),
         assignee: assigneeFilter,
       })) as object),
     });
@@ -161,7 +172,7 @@ export async function getOrder(req: Request, res: Response) {
   try {
     res.status(200).json({
       success: true,
-      data: await getOrderDetail(getBusinessId(req), orderId),
+      data: await getOrderDetail(getBusinessId(req), orderId, includeCounter(req)),
     });
   } catch (err) {
     sendSafeError(res, err, "Order not found.");

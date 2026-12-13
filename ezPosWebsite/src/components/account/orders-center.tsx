@@ -4,7 +4,7 @@ import { managementText as mt } from "@/lib/management-text";
 import { useBn } from "../locale";
 import { scheduleLoad } from "@/lib/schedule-load";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useActiveBusiness } from "@/hooks/useActiveBusiness";
@@ -52,6 +52,8 @@ export function OrdersCenter() {
   const [channel, setChannel] = useState("");
   const [status, setStatus] = useState("");
   const [orders, setOrders] = useState<UnifiedOrder[] | null>(null);
+  const latest = useRef(0);
+  const [loadError, setLoadError] = useState(false);
   const [detail, setDetail] = useState<OrderDetail | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(
@@ -61,8 +63,17 @@ export function OrdersCenter() {
   const reload = useCallback(
     async (selectId?: number) => {
       if (!businessId) return;
+      const sequence = ++latest.current;
+      setOrders(null);
+      setDetail(null);
+      setLoadError(false);
       const result = await fetchOrders(businessId, { channel, status });
-      setOrders(result.data?.orders ?? []);
+      if (sequence !== latest.current) return;
+      if (!result.ok || !Array.isArray(result.data?.orders)) {
+        setLoadError(true);
+        return;
+      }
+      setOrders(result.data.orders);
       if (selectId) {
         const d = await fetchOrderDetail(businessId, selectId);
         setDetail(d.ok && d.data ? d.data : null);
@@ -142,7 +153,12 @@ export function OrdersCenter() {
       </div>
 
       <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
-        {orders === null ? (
+        {loadError ? (
+          <p role="alert" className="p-5">
+            {bn ? "অর্ডার পাওয়া যায়নি। অনুমতি যাচাই করুন।" : "Could not load orders. Check your permissions."}{" "}
+            <button className="underline" onClick={() => void reload()}>{bn ? "আবার চেষ্টা করুন" : "Retry"}</button>
+          </p>
+        ) : orders === null ? (
           <p className="px-5 py-8 text-sm text-slate-500">
             {bn ? "লোড হচ্ছে…" : "Loading…"}
           </p>
@@ -153,7 +169,7 @@ export function OrdersCenter() {
         ) : (
           <table className="w-full text-sm">
             <thead>
-              <tr className="text-left text-xs uppercase tracking-wide text-slate-400">
+              <tr className="text-left text-xs uppercase tracking-wide text-slate-600">
                 <th className="px-5 py-2 font-medium">
                   {bn ? "ইনভয়েস" : "Invoice"}
                 </th>
@@ -195,7 +211,7 @@ export function OrdersCenter() {
                       {order.invoiceNumber}
                     </button>
                     {order.externalOrderNumber ? (
-                      <span className="block text-xs text-slate-400">
+                      <span className="block text-xs text-slate-600">
                         #{order.externalOrderNumber}
                       </span>
                     ) : null}
@@ -291,7 +307,7 @@ export function OrdersCenter() {
 
           <div className="mt-4 grid gap-6 lg:grid-cols-2">
             <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
                 {bn ? "পণ্য" : "Items"}
               </h3>
               <ul className="mt-2 divide-y divide-slate-100">
@@ -302,7 +318,7 @@ export function OrdersCenter() {
                   >
                     <span className="text-slate-700">
                       {item.productName}
-                      <span className="block text-xs text-slate-400">
+                      <span className="block text-xs text-slate-600">
                         {item.sku} · ×{item.quantity}
                       </span>
                     </span>
@@ -324,7 +340,7 @@ export function OrdersCenter() {
               </div>
             </div>
             <div className="text-sm text-slate-600">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
                 {bn ? "বিস্তারিত" : "Details"}
               </h3>
               <div className="mt-2 space-y-1">
@@ -332,7 +348,7 @@ export function OrdersCenter() {
                 {detailRow(
                   tr(bn, "Placed"),
                   detail.createdAt
-                    ? new Date(detail.createdAt).toLocaleString()
+                    ? new Date(detail.createdAt).toLocaleString(bn ? "bn-BD" : "en-GB", { timeZone: "Asia/Dhaka" })
                     : "—",
                 )}
                 {detail.externalOrderNumber
@@ -344,7 +360,7 @@ export function OrdersCenter() {
                 {detail.note ? detailRow(tr(bn, "Note"), detail.note) : null}
                 {detailRow(
                   tr(bn, "Fulfillment"),
-                  tr(bn, detail.fulfillmentStatus),
+                  detail.channel === "pos" ? "—" : tr(bn, detail.fulfillmentStatus),
                 )}
               </div>
             </div>

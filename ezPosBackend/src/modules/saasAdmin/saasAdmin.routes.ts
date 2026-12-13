@@ -64,6 +64,7 @@ router.post("/api/saas/storefronts/:storefrontId/suspend", ...admin, sfAdminCont
 router.post("/api/saas/storefronts/:storefrontId/reactivate", ...admin, sfAdminController.reactivateStorefront);
 
 router.get("/api/saas/payments", ...admin, adminController.getPayments);
+router.post("/api/saas/payments/:paymentId/review", ...admin, adminController.reviewPayment);
 router.get("/api/saas/invoices", ...admin, adminController.getInvoices);
 
 router.get("/api/saas/support/tickets", ...admin, adminController.getTickets);

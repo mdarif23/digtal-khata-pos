@@ -227,7 +227,7 @@ export function SupportCenter() {
                       {msg.authorType === "customer"
                         ? tr(bn, "You")
                         : tr(bn, "ezPos team")}{" "}
-                      · {new Date(msg.createdAt).toLocaleString()}
+                      · {new Date(msg.createdAt).toLocaleString(bn ? "bn-BD" : "en-GB", { timeZone: "Asia/Dhaka" })}
                     </p>
                   </div>
                 ))}

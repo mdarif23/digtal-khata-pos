@@ -585,3 +585,9 @@ a.panel:hover {
     min-height: 1.75rem;
   }
 }
+
+@media print {
+  body > header, body > footer, body > a[href="#main-content"], nextjs-portal {
+    display: none !important;
+  }
+}

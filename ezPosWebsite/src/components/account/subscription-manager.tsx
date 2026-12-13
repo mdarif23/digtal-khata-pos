@@ -4,7 +4,7 @@ import { accountText as tr } from "@/lib/account-text";
 import { scheduleLoad } from "@/lib/schedule-load";
 
 import Link from "next/link";
-import { catalog, matchesIntent } from "@/lib/catalog";
+import { catalog, matchesIntent, planDescription } from "@/lib/catalog";
 import { useCallback, useEffect, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,8 @@ import {
   changePlan,
   cancelSubscription,
   fetchOpenSubscription,
+  fetchInvoices,
+  type InvoiceSummary,
   fetchPublicPlans,
   reactivateSubscription,
   renewSubscription,
@@ -62,6 +64,7 @@ export function SubscriptionManager() {
   const [payload, setPayload] = useState<SubscriptionDetail | null>(null);
   const [openSub, setOpenSub] = useState<OpenSubscription | null>(null);
   const [plans, setPlans] = useState<PublicPlan[]>([]);
+  const [pending, setPending] = useState<InvoiceSummary | null>(null);
   const [failed, fail] = useState(false);
   const [preferred, prefer] = useState<number | null>(null);
   const [yearly, setYearly] = useState(false);
@@ -73,13 +76,15 @@ export function SubscriptionManager() {
 
   const reload = useCallback(async () => {
     if (!businessId) return;
-    const [subRes, plansRes, openRes] = await Promise.all([
+    const [subRes, plansRes, openRes, bills] = await Promise.all([
       fetchSubscription(businessId),
       fetchPublicPlans(),
       fetchOpenSubscription(businessId),
+      fetchInvoices(businessId),
     ]);
     if (subRes.ok && subRes.data) setPayload(subRes.data);
-    fail(!subRes.ok || !subRes.data || !openRes.ok);
+    fail(!subRes.ok || !subRes.data || !openRes.ok || !bills.ok || !plansRes.ok);
+    setPending(bills.data?.find(bill => bill.status === "pending") ?? null);
     if (!openRes.ok) return;
     const available = catalog(plansRes.data ?? []).paid;
     const intent = localStorage.getItem("ez-plan"),
@@ -102,12 +107,13 @@ export function SubscriptionManager() {
   const currentPlanId = payload?.plan?.id ?? null;
   const scheduledPlanId = openSub?.pendingPlanId ?? null;
 
-  async function act(action: () => Promise<{ ok: boolean; message: string }>) {
+  async function act(action: () => Promise<{ ok: boolean; message: string } | undefined>) {
     if (busy) return;
     setBusy(true);
     setMessage(null);
     try {
       const result = await action();
+      if (!result) return;
       setMessage({ text: result.message, ok: result.ok });
       if (result.ok) await reload();
     } finally {
@@ -157,6 +163,9 @@ export function SubscriptionManager() {
     subscription.status === "trialing" &&
     subscription.accessMode === "full";
   const lapsed = subscription.accessMode === "read_only";
+  const planForRenewal = plans.find(p => p.id === (scheduledPlanId ?? currentPlanId));
+  const available = plans.some(p => p.onlinePayment);
+  const date = (value: string) => new Date(value).toLocaleDateString(bn ? "bn-BD" : "en-GB", {timeZone:"Asia/Dhaka"});
 
   const visiblePlans = plans.filter((p) =>
     yearly ? p.interval === "yearly" : p.interval === "monthly",
@@ -186,6 +195,21 @@ export function SubscriptionManager() {
         </p>
       </div>
 
+      {pending ? (
+        <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-950">
+          <p className="font-semibold">{bn ? "অপরিশোধিত ইনভয়েস" : "Outstanding invoice"} · {pending.invoiceNumber} · {pending.currency} {pending.total.toLocaleString(bn ? "bn-BD" : "en-BD")}</p>
+          {pending.dueAt && <p>{bn ? "পরিশোধের তারিখ " : "Due "}{date(pending.dueAt)}</p>}
+          {pending.periodStart && pending.periodEnd && <p>{date(pending.periodStart)} – {date(pending.periodEnd)}</p>}
+          <p>{bn ? "যাচাইয়ের পরেই নতুন মেয়াদ চালু হবে। স্বয়ংক্রিয়ভাবে টাকা কাটা হবে না।" : "Your new term requires verified payment. There is no automatic charge."}</p>
+          <Link className="jump mr-4" href={"/account/invoices/" + pending.id}>{bn ? "ইনভয়েস দেখুন" : "View invoice"}</Link>
+          <Link className="jump" href={available ? "/account/billing" : "/account/support"}>
+            {available ? (bn ? "বিল" : "Billing") : (bn ? "বিলিং সহায়তা" : "Contact billing support")}
+          </Link>
+        </div>
+      ) : <p className="text-sm text-slate-700">
+        {bn ? "নবায়নের জন্য ইনভয়েস পরিশোধ করুন। স্বয়ংক্রিয়ভাবে টাকা কাটা হয় না।" : "Renew by paying an invoice. There are no automatic charges."}
+        {!available && (bn ? " অনলাইন পেমেন্ট বন্ধ। সহায়তা নিন।" : " Online checkout is unavailable. Contact support for payment help.")}
+      </p>}
       {openSub?.cancelAtPeriodEnd && !isCanceled && (
         <p role="status" className="rounded-xl bg-amber-50 p-4 text-amber-900">
           {bn
@@ -229,8 +253,8 @@ export function SubscriptionManager() {
               {plan?.name ?? tr(bn, "No plan")}
             </p>
             <p className="mt-1 text-sm text-slate-500">
-              {tr(bn, subscription.status)}
-              {subscription.currentPeriodEnd
+              {pending && lapsed ? (bn ? "পেমেন্টের অপেক্ষায়" : "Read-only · awaiting payment") : tr(bn, subscription.status)}
+              {subscription.currentPeriodEnd && !(pending && lapsed)
                 ? bn
                   ? ` · ${isCanceled ? "মেয়াদ শেষ " : "মেয়াদ শেষ হবে "}${new Date(subscription.currentPeriodEnd).toLocaleDateString("bn-BD")}`
                   : ` · ${isCanceled ? "period ended" : "period ends"} ${new Date(subscription.currentPeriodEnd).toLocaleDateString("en-GB")}`
@@ -238,10 +262,8 @@ export function SubscriptionManager() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            {(!openSub?.cancelAtPeriodEnd || isCanceled) &&
-              plans.some(
-                (p) => p.id === currentPlanId && p.currency === "BDT",
-              ) && (
+            {!pending && (!openSub?.cancelAtPeriodEnd || isCanceled) &&
+              subscription.status !== "suspended" && planForRenewal?.currency === "BDT" && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -250,20 +272,18 @@ export function SubscriptionManager() {
                     act(async () => {
                       if (
                         !window.confirm(
-                          bn
-                            ? business?.businessName +
-                                " এর জন্য নবায়নের ইনভয়েস চান?"
-                            : "Request a renewal invoice for " +
-                                business?.businessName +
-                                "?",
+                          [business?.businessName, planForRenewal.name,
+                            "BDT " + planForRenewal.price.toLocaleString(bn ? "bn-BD" : "en-BD"),
+                            planForRenewal.interval === "yearly" ? (bn ? "বার্ষিক" : "yearly") : (bn ? "মাসিক" : "monthly"),
+                            bn ? "৭ দিনের মধ্যে পরিশোধযোগ্য ইনভয়েস চান?" : "Request an invoice due in 7 days?",
+                          ].join(" · "),
                         )
                       )
-                        return {
-                          ok: false,
-                          message: tr(bn, "No invoice requested."),
-                        };
+                        return;
                       const r = await renewSubscription(businessId);
-                      return { ok: r.ok, message: r.message };
+                      return { ok: r.ok, message: r.ok && !available
+                        ? (bn ? "ইনভয়েস তৈরি হয়েছে। বিলিং সহায়তা নিন।" : "Invoice ready. Contact billing support for payment instructions.")
+                        : r.message };
                     })
                   }
                 >
@@ -438,7 +458,7 @@ export function SubscriptionManager() {
                     ) : null}
                   </div>
                   <p className="mt-2 text-2xl font-semibold tracking-tight text-slate-900">
-                    {p.currency} {p.price.toLocaleString()}
+                    {p.currency} {p.price.toLocaleString(bn ? "bn-BD" : "en-BD")}
                   </p>
                   <p className="text-xs text-slate-500">
                     {bn ? "প্রতি" : "per"}{" "}
@@ -446,32 +466,32 @@ export function SubscriptionManager() {
                   </p>
                   {p.description ? (
                     <p className="mt-2 text-xs leading-5 text-slate-600">
-                      {p.description}
+                      {planDescription(p, bn)}
                     </p>
                   ) : null}
                   <ul className="mt-3 space-y-1 text-xs text-slate-600">
                     {p.limits?.maxUsers !== undefined ? (
                       <li>
-                        {bn ? "সর্বোচ্চ" : "Up to"} {p.limits.maxUsers}{" "}
+                        {bn ? "সর্বোচ্চ" : "Up to"} {p.limits.maxUsers.toLocaleString(bn ? "bn-BD" : "en-BD")}{" "}
                         {bn ? "জন ব্যবহারকারী" : "users"}
                       </li>
                     ) : (
                       <li>
                         {bn
-                          ? "ব্যবহারকারীর সীমা উল্লেখ নেই"
-                          : "User limit unspecified"}
+                          ? "সীমাহীন ব্যবহারকারী"
+                          : "Unlimited users"}
                       </li>
                     )}
                     {p.limits?.maxLocations !== undefined ? (
                       <li>
-                        {p.limits.maxLocations} {bn ? "টি শাখা" : "location"}
+                        {p.limits.maxLocations.toLocaleString(bn ? "bn-BD" : "en-BD")} {bn ? "টি শাখা" : "location"}
                         {bn || p.limits.maxLocations === 1 ? "" : "s"}
                       </li>
                     ) : (
                       <li>
                         {bn
-                          ? "শাখার সীমা উল্লেখ নেই"
-                          : "Location limit unspecified"}
+                          ? "সীমাহীন শাখা"
+                          : "Unlimited locations"}
                       </li>
                     )}
                     {p.features?.advancedReports ? (
@@ -508,6 +528,7 @@ export function SubscriptionManager() {
                         className="w-full"
                         disabled={
                           busy ||
+                          !!pending ||
                           p.currency !== "BDT" ||
                           subscription.status === "suspended" ||
                           subscription.status === "past_due"
@@ -531,10 +552,7 @@ export function SubscriptionManager() {
                                       "?",
                               )
                             )
-                              return {
-                                ok: false,
-                                message: tr(bn, "No change made."),
-                              };
+                              return;
                             const r = await changePlan(businessId, p.id, {
                               price: p.price,
                               currency: p.currency,
@@ -547,6 +565,8 @@ export function SubscriptionManager() {
                       >
                         {p.currency !== "BDT"
                           ? tr(bn, "Contact support")
+                          : subscription.status === "none"
+                            ? (bn ? "প্ল্যান শুরু করুন" : "Start subscription")
                           : subscription.status === "trialing"
                             ? tr(bn, "Switch to this plan")
                             : Number(p.price) > (openSub?.planPrice ?? 0)

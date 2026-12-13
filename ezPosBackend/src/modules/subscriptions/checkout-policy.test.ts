@@ -33,6 +33,7 @@ it("blocks inactive plans, billing currency mismatches and the signup trial", ()
     { isActive: false },
     { currency: "USD" },
     { slug: "trial" },
+    { slug: "test-plan" },
   ]) {
     assert.throws(() => validateCustomerPlan({ ...plan, ...patch }, "trial"));
   }

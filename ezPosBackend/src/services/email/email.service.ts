@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import { env } from "../../config/env.js";
 
 /**
@@ -7,7 +10,7 @@ import { env } from "../../config/env.js";
  * returned result surface problems.
  *
  * Providers:
- * - "console" (default): logs the full message. Development mode — the log
+ * - "console" (default): logs a redacted summary. Development mode — the log
  *   is explicit that nothing was sent, so we never pretend delivery happened.
  * - "resend": POSTs to the Resend HTTP API (no SDK dependency).
  * - "none": discards (e.g. test environments that assert DB state instead).
@@ -86,19 +89,21 @@ async function sendWithResend(message: EmailMessage): Promise<EmailDeliveryResul
   }
 }
 
-function sendWithConsole(message: EmailMessage): EmailDeliveryResult {
-  // Deliberately loud: this mode exists so developers see exactly what
-  // WOULD be delivered. It never claims the email was sent.
-  console.info(
-    [
-      "--- EMAIL (console provider — NOT sent) ---",
-      `To: ${message.to}`,
-      `Subject: ${message.subject}`,
-      `Text: ${message.text}`,
-      `Attachments: ${message.attachments?.length ?? 0}`,
-      "-------------------------------------------",
-    ].join("\n"),
-  );
+async function sendWithConsole(message: EmailMessage): Promise<EmailDeliveryResult> {
+  // Optional local QA inbox. Never write production mail, customer addresses
+  // or verification links into logs, the public web root or browser responses.
+  const dir = process.env.EMAIL_PREVIEW_DIR?.trim();
+  if (!env.isProduction && dir && isAbsolute(dir) && /@example\.test$/i.test(message.to)) {
+    try {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await writeFile(join(dir, randomUUID() + ".json"), JSON.stringify(message), {
+        flag: "wx", mode: 0o600,
+      });
+    } catch {
+      return { ok: false, provider: "console", error: "Local preview unavailable." };
+    }
+  }
+  console.info("EMAIL (console provider — NOT sent)");
   return { ok: true, provider: "console", messageId: null };
 }
 

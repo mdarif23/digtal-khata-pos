@@ -117,6 +117,7 @@ export async function refresh(req: Request, res: Response) {
   try {
     const presented = readRefreshCookie(req);
     if (!presented) {
+      if (req.query.optional === "1") return res.status(204).end();
       throw new UnauthorizedError("No active session found.");
     }
     const { user, tokens } = await rotateRefreshToken(

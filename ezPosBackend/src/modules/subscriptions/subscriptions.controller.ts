@@ -95,7 +95,7 @@ export async function reactivateMySubscription(req: Request, res: Response) {
     await reactivateSubscription(getBusinessId(req), actor(req));
     res.status(200).json({
       success: true,
-      message: "Subscription reactivated — it will renew as usual.",
+      message: "Cancellation removed. Renew by paying your next invoice.",
     });
   } catch (err) {
     sendSafeError(res, err, "Unable to reactivate the subscription right now.");

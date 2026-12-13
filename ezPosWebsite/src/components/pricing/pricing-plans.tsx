@@ -4,6 +4,8 @@ import { useState } from "react";
 import Link from "next/link";
 import {
   catalog,
+  planDescription,
+  supportLabel,
   fits,
   type displayPlans,
   flags,
@@ -34,15 +36,26 @@ export function PricingPlans({
     : [];
   const num = (n: number) => n.toLocaleString(bn ? "bn-BD" : "en-BD");
   const unknown = bn ? "উল্লেখ নেই" : "Unspecified";
-  const rows: [string, (p: Plan) => string][] = [
-    ...Object.entries(limits).map(([k, v]): [string, (p: Plan) => string] => [
+  const rows: [string, (p: Plan) => string, string][] = [
+    ...Object.entries(limits).map(([k, v]): [string, (p: Plan) => string, string] => [
       v[+bn],
       (p) => {
-        const n = p.limits?.[k as keyof typeof limits];
-        return n == null ? unknown : num(n);
+        if (p.limits == null) return unknown;
+        const n = p.limits[k as keyof typeof limits];
+        const f = p.features;
+        const enabled: Record<string, boolean | undefined> = {
+          maxStorefronts: f?.hostedStorefront,
+          maxConnectedStores: f?.woocommerceIntegration || f?.storefrontApi,
+          maxWebhookEndpoints: f?.advancedWebhooks,
+          maxCustomDomains: f?.storefrontCustomDomains,
+          maxMediaStorageMb: f?.mediaLibrary,
+        };
+        if (k in enabled && !enabled[k]) return bn ? "নেই" : "Unavailable";
+        return n == null ? (bn ? "সীমাহীন" : "Unlimited") : num(n);
       },
+      k,
     ]),
-    ...Object.entries(flags).map(([k, v]): [string, (p: Plan) => string] => [
+    ...Object.entries(flags).map(([k, v]): [string, (p: Plan) => string, string] => [
       v[+bn],
       (p) =>
         p.features?.[k]
@@ -52,8 +65,9 @@ export function PricingPlans({
           : bn
             ? "নেই"
             : "Unavailable",
+      k,
     ]),
-    [bn ? "সহায়তা" : "Support", (p) => p.supportLevel || unknown],
+    [bn ? "সহায়তা" : "Support", (p) => p.supportLevel ? supportLabel(p.supportLevel, bn) : unknown, "support"],
   ];
   const period =
     cycle === "monthly" ? (bn ? "মাসিক" : "Monthly") : bn ? "বার্ষিক" : "Yearly";
@@ -189,7 +203,7 @@ export function PricingPlans({
               )}
             </div>
             <p>
-              {p.description ||
+              {planDescription(p, bn) ||
                 (p.features?.multiLocation
                   ? bn
                     ? "একাধিক শাখার জন্য"
@@ -219,7 +233,7 @@ export function PricingPlans({
                 ))}
               {p.supportLevel && (
                 <li>
-                  {bn ? "সহায়তা" : "Support"} · {p.supportLevel}
+                  {bn ? "সহায়তা" : "Support"} · {supportLabel(p.supportLevel, bn)}
                 </li>
               )}
             </ul>
@@ -276,8 +290,8 @@ export function PricingPlans({
                 </tr>
               </thead>
               <tbody>
-                {rows.map(([key, value]) => (
-                  <tr className="border-t border-slate-200" key={key}>
+                {rows.map(([key, value, id]) => (
+                  <tr className="border-t border-slate-200" key={id}>
                     <th
                       scope="row"
                       className="sticky left-0 bg-white py-3 min-w-32"

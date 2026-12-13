@@ -37,7 +37,7 @@ function enforceSessionScope(): void {
   // Held carts are location-specific: switching stores must not leak carts
   // across locations of the same user.
   const currentScope =
-    (user?.id != null ? `u${user.id}` : `b${businessId}`) +
+    `u${user?.id ?? "unknown"}b${businessId}` +
     (locationId !== null ? `l${locationId}` : "");
   let previousScope: string | null = null;
   try {
@@ -46,6 +46,10 @@ function enforceSessionScope(): void {
   } catch {
     return; // localStorage unavailable — nothing persisted, nothing to leak.
   }
+  // Legacy keys lacked the business. The location ID is globally unique
+  // and was just validated against the selected membership. Preserve that
+  // cashier's held carts on their first upgrade at this same counter.
+  if (user?.id != null && locationId !== null && previousScope === `u${user.id}l${locationId}`) return;
   if (previousScope !== null && previousScope !== currentScope) {
     useHoldCartStore.getState().clearHoldCarts();
     useReceiptSettingsStore.getState().resetSettings();

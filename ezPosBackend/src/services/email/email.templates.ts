@@ -117,8 +117,8 @@ export function renderRenewalReminder(
 ): RenderedEmail {
   return render(
     "Upcoming renewal",
-    `${businessName}: your ${planName} plan renews soon`,
-    `${p(`Your ${planName} subscription renews on ${periodEnd.toDateString()}. The invoice will be issued automatically — no action is needed unless your payment details changed.`)}${button(`${env.appUrl}/account/billing`, "Review billing")}${p("If your payment fails, your account stays fully available during a short grace period while we retry.")}`,
+    `${businessName}: your ${planName} plan ends soon`,
+    `${p(`Your ${planName} subscription ends on ${periodEnd.toLocaleDateString("en-GB", {timeZone: "Asia/Dhaka"})}. Request a renewal invoice and pay it to keep full access. No automatic charge will be made.`)}${button(`${env.appUrl}/account/subscription`, "Review subscription")}`,
   );
 }
 

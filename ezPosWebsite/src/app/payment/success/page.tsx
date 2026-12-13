@@ -1,7 +1,6 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { language } from "@/lib/language";
-import Link from "next/link";
 import { Container } from "@/components/ui/container";
 import { PaymentSuccessContent } from "@/components/payments/payment-success-content";
 
@@ -27,14 +26,6 @@ export default async function PaymentSuccessPage() {
             <PaymentSuccessContent />
           </Suspense>
         </div>
-        <p className="mt-6 text-center text-sm text-slate-600">
-          <Link
-            href="/account/billing"
-            className="font-medium text-indigo-700 hover:underline"
-          >
-            {bn ? "বিলে ফিরুন" : "Back to billing"}
-          </Link>
-        </p>
       </Container>
     </section>
   );

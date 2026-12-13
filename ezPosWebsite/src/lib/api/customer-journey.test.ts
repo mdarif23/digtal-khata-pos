@@ -219,7 +219,11 @@ it("checks invoice and provider details before leaving billing", () => {
     gatewayUrl,
     idempotencyKey: "test",
   };
-  expect(checkoutDestination(invoice, session)).toBe(gatewayUrl);
+  expect(checkoutDestination(invoice, session, "sandbox")).toBe(gatewayUrl);
+  expect(checkoutDestination(invoice, session, "live")).toBeNull();
+  const live = { ...session, gatewayUrl: "https://securepay.sslcommerz.com/fixture" };
+  expect(checkoutDestination(invoice, live, "sandbox")).toBeNull();
+  expect(checkoutDestination(invoice, live, "live")).toBe(live.gatewayUrl);
   for (const change of [
     { gatewayUrl: "https://example.invalid" },
     { gatewayUrl: "http://sandbox.sslcommerz.com" },

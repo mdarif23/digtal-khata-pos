@@ -4,9 +4,17 @@ import AppRoutes from "./routes/AppRoutes.js";
 import { useInitializeApp } from "./hooks/useInitializeApp.js";
 import { TooltipProvider } from "./components/ui/tooltip.js";
 import { Toaster } from "./components/ui/toast.js";
-import { bootstrapSession } from "./api/axios.js";
+import { bootstrapSession, SessionPaused } from "./api/axios.js";
+import { useSessionStore } from "./auth/sessionStore";
 
 function App() {
+  const [pause, setPause] = useState(0);
+  const locationId = useSessionStore(s => s.activeLocationId);
+  useEffect(() => {
+    if (!pause) return;
+    const timer = setTimeout(() => window.location.reload(), pause * 1000);
+    return () => clearTimeout(timer);
+  }, [pause]);
   const [sessionState, setSessionState] = useState<
     "loading" | "ready" | "failed"
   >("loading");
@@ -21,7 +29,8 @@ function App() {
       .then(() => {
         if (!cancelled) setSessionState("ready");
       })
-      .catch(() => {
+      .catch((error) => {
+        if (!cancelled && error instanceof SessionPaused) setPause(error.seconds);
         if (!cancelled) setSessionState("failed");
       });
     return () => {
@@ -31,7 +40,7 @@ function App() {
 
   // Startup data fetches wait until the session bootstrap has restored the
   // token and the active business.
-  useInitializeApp(sessionState === "ready");
+  useInitializeApp(sessionState === "ready" && locationId !== null);
 
   if (sessionState !== "ready") {
     return (
@@ -46,7 +55,7 @@ function App() {
           color: "#64748b",
         }}
       >
-        {sessionState === "loading"
+        {pause ? "Session temporarily busy. Retrying automatically in " + pause + " seconds." : sessionState === "loading"
           ? "Restoring your session…"
           : "Session could not be restored — redirecting to sign-in…"}
       </div>

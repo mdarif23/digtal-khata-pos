@@ -12,7 +12,7 @@ export function validateCustomerPlan(
   quote?: ChangePlanInput["quote"],
 ) {
   // The existing invoice service settles in BDT. Route other currencies to support.
-  if (!plan.isActive || plan.slug === trialSlug || plan.currency !== "BDT") {
+  if (!plan.isActive || plan.slug === "test-plan" || plan.slug === trialSlug || plan.currency !== "BDT") {
     throw new BadRequestError(
       "Choose an active billing plan or contact support.",
     );

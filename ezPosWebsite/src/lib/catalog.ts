@@ -1,4 +1,20 @@
 import type { SubscriptionPlan as Plan } from "@/lib/validations/subscription-plan";
+export function planDescription(plan: Plan, bn: boolean) {
+  if (!bn) return plan.description;
+  const descriptions: Record<string,string> = {
+    starter: "ছোট দোকানের জন্য দ্রুত বিল, স্টক ও প্রয়োজনীয় রিপোর্ট।",
+    professional: "বর্ধনশীল ব্যবসার জন্য একাধিক শাখার স্টক, ক্রয় ও উন্নত রিপোর্ট।",
+    enterprise: "বড় ব্যবসার জন্য উন্নত অনুমতি ও অগ্রাধিকার ভিত্তিক সহায়তা।",
+  };
+  return descriptions[plan.slug.replace(/-(monthly|yearly)$/, "")] ?? plan.description;
+}
+export function supportLabel(level: string, bn: boolean) {
+  if (!bn) return level;
+  const labels: Record<string,string> = {
+    email: "ইমেইল", "priority email": "অগ্রাধিকার ভিত্তিক ইমেইল", priority: "অগ্রাধিকার ভিত্তিক সহায়তা",
+  };
+  return labels[level] ?? level;
+}
 export function catalog<
   T extends Pick<
     Plan,
@@ -32,7 +48,7 @@ export const flags = {
   multiLocation: ["Multiple locations", "একাধিক শাখা"],
   advancedReports: ["Advanced reports", "উন্নত রিপোর্ট"],
   exports: ["Data export", "তথ্য রপ্তানি"],
-  hostedStorefront: ["Hosted online store", "অনলাইন স্টোর"],
+  hostedStorefront: ["Hosted online store", "অনলাইন স্টোর সুবিধা"],
   woocommerceIntegration: ["WooCommerce", "WooCommerce"],
   storefrontApi: ["Storefront API", "স্টোরফ্রন্ট API"],
   advancedWebhooks: ["Webhooks", "ওয়েবহুক"],
@@ -47,7 +63,7 @@ export const limits = {
   maxUsers: ["Users", "ব্যবহারকারী"],
   maxProducts: ["Products", "পণ্য"],
   maxConnectedStores: ["Connections", "সংযোগ"],
-  maxStorefronts: ["Online stores", "অনলাইন স্টোর"],
+  maxStorefronts: ["Online stores", "অনলাইন স্টোরের সংখ্যা"],
   maxWebhookEndpoints: ["Webhook endpoints", "ওয়েবহুক ঠিকানা"],
   maxCustomDomains: ["Domains", "ডোমেইন"],
   maxMediaStorageMb: ["Storage (MB)", "স্টোরেজ (MB)"],
@@ -66,15 +82,15 @@ export function fits(p: Plan, n: Needs) {
     p.isActive !== false &&
     !p.signupTrialDays &&
     !!l &&
-    (l.maxLocations ?? 0) >= n.locations &&
-    (l.maxUsers ?? 0) >= n.users &&
-    (l.maxProducts ?? 0) >= n.products &&
+    (l.maxLocations ?? Infinity) >= n.locations &&
+    (l.maxUsers ?? Infinity) >= n.users &&
+    (l.maxProducts ?? Infinity) >= n.products &&
     (n.locations === 1 || f?.multiLocation === true) &&
     (!n.online ||
       !!(
-        (f?.hostedStorefront && l.maxStorefronts) ||
+        (f?.hostedStorefront && l.maxStorefronts !== 0) ||
         ((f?.woocommerceIntegration || f?.storefrontApi) &&
-          l.maxConnectedStores)
+          l.maxConnectedStores !== 0)
       )) &&
     n.required.every((key) => f?.[key] === true)
   );

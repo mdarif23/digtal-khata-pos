@@ -30,7 +30,8 @@ export function BillingHistory() {
   const [billingFailed, setBillingFailed] = useState(false);
   const [invoices, setInvoices] = useState<InvoiceSummary[] | null>(null);
   const [payments, setPayments] = useState<PaymentSummary[] | null>(null);
-  const [online, enable] = useState(false);
+  const [mode, setMode] = useState<"sandbox" | "live" | "disabled">("disabled");
+  const online = mode !== "disabled";
   const [payingId, setPayingId] = useState<number | null>(null);
   const [payError, setPayError] = useState<string | null>(null);
 
@@ -47,8 +48,8 @@ export function BillingHistory() {
     setPayingId(invoiceId);
     const result = await initiatePayment(businessId, invoiceId);
     const destination =
-      result.ok && result.data
-        ? checkoutDestination(invoice, result.data)
+      result.ok && result.data && mode !== "disabled"
+        ? checkoutDestination(invoice, result.data, mode)
         : null;
     if (!destination) {
       setPayingId(null);
@@ -74,7 +75,7 @@ export function BillingHistory() {
         fetchPayments(businessId),
         fetchPublicPlans(),
       ]);
-      enable(catalog.data?.some((p) => p.onlinePayment === true) ?? false);
+      setMode(catalog.data?.find(p => p.onlinePayment)?.checkoutMode ?? "disabled");
       const valid =
         invoiceRes.ok &&
         paymentRes.ok &&
@@ -105,6 +106,9 @@ export function BillingHistory() {
   return (
     <div className="space-y-8">
       <div>
+        {mode === "sandbox" && <p role="status" className="rounded-lg bg-amber-50 p-3 text-amber-950">
+          {bn ? "পরীক্ষামূলক পেমেন্ট। আসল টাকা বা কার্ড ব্যবহার করবেন না।" : "SSLCommerz sandbox · Test payments only. Never use real payment details."}
+        </p>}
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
           {bn ? "বিল ও পেমেন্ট" : "Billing & payments"}
         </h1>
@@ -204,7 +208,10 @@ export function BillingHistory() {
                       data-title={bn ? "বিকল্প" : "Actions"}
                       className="px-6 py-3 text-right"
                     >
-                      {online && invoice.status === "pending" ? (
+                      {online && invoice.status === "pending" && payments.some(payment =>
+                        payment.invoiceNumber === invoice.invoiceNumber &&
+                        ["initiated", "verification_failed"].includes(payment.status)
+                      ) ? <span>{bn ? "যাচাইয়ের অপেক্ষায়" : "Awaiting verification"}</span> : online && invoice.status === "pending" ? (
                         <button
                           type="button"
                           className="mr-3 min-h-11 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
@@ -213,7 +220,7 @@ export function BillingHistory() {
                         >
                           {payingId === invoice.id
                             ? tr(bn, "Opening…")
-                            : tr(bn, "Pay now")}
+                            : mode === "sandbox" ? (bn ? "পরীক্ষামূলক পেমেন্ট" : "Test payment") : tr(bn, "Pay now")}
                         </button>
                       ) : null}
                       <Link

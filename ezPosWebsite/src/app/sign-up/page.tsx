@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { language } from "@/lib/language";
 import { Intent } from "@/components/pricing/intent";
 import type { Metadata } from "next";
@@ -13,7 +14,15 @@ export const metadata: Metadata = {
   robots: { index: false },
 };
 
-export default async function SignUpPage() {
+export default function SignUpPage() {
+  return (
+    <Suspense fallback={<div className="min-h-24 animate-pulse bg-slate-50" aria-busy="true" />}>
+      <SignUpPageContent />
+    </Suspense>
+  );
+}
+
+async function SignUpPageContent() {
   const bn = await language(),
     r = await getSubscriptionPlans(),
     days = r.status === "ok" ? catalog(r.plans).trial?.signupTrialDays : null;

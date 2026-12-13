@@ -133,6 +133,25 @@ describe("background jobs integration", { skip: !runIntegration }, () => {
     );
   }
 
+  it("ends paid terms once and respects cancellation at the period boundary", async () => {
+    for (const cancel of [false, true]) {
+      const owner = await createOwnerCtx("Paid end test");
+      const end = new Date();
+      await pg!.query("UPDATE subscriptions SET status = 'active', cancel_at_period_end = $1, current_period_end = $3 WHERE business_id = $2", [cancel, owner.businessId, end]);
+      // The final millisecond is inclusive. Never race the database clock.
+      await runSubscriptionSweeps(end);
+      const before = await pg!.query("SELECT status FROM subscriptions WHERE business_id = $1", [owner.businessId]);
+      assert.equal(before.rows[0].status, "active");
+      const afterEnd = new Date(end.getTime() + 1);
+      const result = await runSubscriptionSweeps(afterEnd);
+      assert.ok(result.endedTerms >= 1);
+      assert.equal((await runSubscriptionSweeps(afterEnd)).endedTerms, 0);
+      const rows = await pg!.query("SELECT status, cancel_at_period_end FROM subscriptions WHERE business_id = $1", [owner.businessId]);
+      assert.equal(rows.rows[0].status, cancel ? "canceled" : "expired");
+      assert.equal(rows.rows[0].cancel_at_period_end, false);
+    }
+  });
+
   it("expires lapsed trials with an audit event", async () => {
     const owner = await createOwnerCtx("Expiry Sweep Co");
     await pg!.query(

@@ -7,13 +7,14 @@ export async function getSubscriptionPlans(_req: Request, res: Response) {
     const plans = await subscriptionPlansService.getPublicSubscriptionPlans();
     const onlinePayment =
       env.paymentProvider === "sslcommerz" &&
-      !env.sslcommerzSandbox &&
+      (!env.sslcommerzSandbox || !env.isProduction) &&
       Boolean(env.sslcommerzStoreId && env.sslcommerzStorePassword);
     res.json(
       plans.map((plan) => ({
         ...plan,
         signupTrialDays: plan.slug === env.trialPlanSlug ? env.trialDays : null,
         onlinePayment,
+        checkoutMode: onlinePayment ? (env.sslcommerzSandbox ? "sandbox" : "live") : "disabled",
       })),
     );
   } catch (err) {

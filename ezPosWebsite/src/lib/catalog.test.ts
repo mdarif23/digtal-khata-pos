@@ -67,6 +67,7 @@ it("requires comparable annual terms", () => {
 });
 it("requires positive evidence for recommendations", () => {
   expect(fits(basic, needs)).toBe(true);
+  expect(fits({ ...basic, limits: {} }, { ...needs, products: 99999 })).toBe(true);
   expect(fits({ ...basic, limits: null }, needs)).toBe(false);
   for (const n of [
     { users: 4 },

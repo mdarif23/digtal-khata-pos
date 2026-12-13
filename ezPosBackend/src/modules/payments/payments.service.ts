@@ -1,5 +1,6 @@
 import { matchesGatewayInvoice } from "../subscriptions/checkout-policy.js";
 import { subscriptionEvents } from "../../db/schema/subscriptionEvents.js";
+import { saasAdminAudit } from "../../db/schema/saasAdminAudit.js";
 import { subscriptionPlans } from "../../db/schema/subscriptionPlans.js";
 import { sql, and, eq } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
@@ -15,7 +16,7 @@ import {
 } from "../../utils/handleError.js";
 import { getPaymentProvider } from "../../services/payments/index.js";
 import { recordAuditInTx } from "../../services/audit.js";
-import { recordEvent } from "../subscriptions/subscription.service.js";
+import { addInterval, recordEvent } from "../subscriptions/subscription.service.js";
 import {
   notifyPaymentSucceeded,
   notifySubscriptionActivated,
@@ -100,6 +101,9 @@ export async function initiatePayment(
     }
 
     const provider = getPaymentProvider();
+    if (provider.name === "sslcommerz" && env.sslcommerzSandbox && env.isProduction) {
+      throw new BadRequestError("Sandbox subscription checkout is disabled in production.");
+    }
     const idempotencyKey = `inv-${invoice.id}`;
 
     // One payment row per invoice: reuse it if a previous attempt failed,
@@ -116,6 +120,10 @@ export async function initiatePayment(
     if (existing && existing.status === "succeeded") {
       throw new ConflictError("This invoice is already paid.");
     }
+    if (provider.name !== "mock" && existing &&
+        !["failed", "canceled", "rejected"].includes(existing.status)) {
+      throw new ConflictError("A payment is awaiting verification. Review billing or contact support.");
+    }
 
     const gatewayInput = (paymentId: number) => ({
       tranId: idempotencyKey,
@@ -128,9 +136,11 @@ export async function initiatePayment(
       },
       description: `ezPos subscription — invoice ${invoice.invoiceNumber}`,
       urls: {
-        success: `${env.appUrl}/payment/success?paymentId=${paymentId}&businessId=${businessId}`,
-        fail: `${env.appUrl}/payment/failed?paymentId=${paymentId}&businessId=${businessId}`,
-        cancel: `${env.appUrl}/payment/canceled?paymentId=${paymentId}&businessId=${businessId}`,
+        success: provider.name === "sslcommerz"
+          ? `${env.backendUrl}/api/payments/return/success?paymentId=${paymentId}&businessId=${businessId}`
+          : `${env.appUrl}/payment/success?paymentId=${paymentId}&businessId=${businessId}`,
+        fail: `${env.backendUrl}/api/payments/return/failed?paymentId=${paymentId}&businessId=${businessId}`,
+        cancel: `${env.backendUrl}/api/payments/return/canceled?paymentId=${paymentId}&businessId=${businessId}`,
       },
       ipnUrl: `${env.backendUrl}/api/payments/ipn`,
     });
@@ -170,6 +180,12 @@ export async function initiatePayment(
 
     // Gateway session (server-side, credentials never reach the browser).
     const session = await provider.initiateSession(gatewayInput(paymentId));
+    if (provider.name === "sslcommerz") {
+      const dest = new URL(session.gatewayUrl);
+      const host = env.sslcommerzSandbox ? "sandbox.sslcommerz.com" : "securepay.sslcommerz.com";
+      if (dest.origin !== "https://" + host || dest.username || dest.password)
+        throw new ConflictError("Unexpected checkout destination. Contact support.");
+    }
     await tx
       .update(subscriptionPayments)
       .set({ gatewaySessionId: session.sessionId })
@@ -208,6 +224,7 @@ export async function verifyAndActivate(
     businessId?: number | null;
     paymentId?: number | null;
     tranId?: string | null;
+    adminUserId?: number;
   } = {},
 ): Promise<PaymentVerificationOutcome> {
   // Only queue mail for a newly verified payment, and dispatch after commit.
@@ -217,6 +234,7 @@ export async function verifyAndActivate(
       .select({
         id: subscriptionPayments.id,
         idempotencyKey: subscriptionPayments.idempotencyKey,
+        provider: subscriptionPayments.provider,
         subscriptionId: subscriptionPayments.subscriptionId,
         invoiceId: subscriptionPayments.invoiceId,
         amount: subscriptionPayments.amount,
@@ -265,7 +283,14 @@ export async function verifyAndActivate(
     }
 
     const provider = getPaymentProvider();
+    if (payment.provider !== provider.name ||
+        (provider.name === "sslcommerz" && env.isProduction && env.sslcommerzSandbox))
+      throw new ConflictError("Payment environment changed. Contact support.");
     const verification = await provider.verifyPayment({ valId });
+    if (provider.name === "sslcommerz" &&
+        (verification.status === "UNREACHABLE" || verification.raw.tran_id !== payment.idempotencyKey)) {
+      throw new ConflictError("Payment could not be matched. Check again later.");
+    }
     if (!verification.valid) {
       await tx
         .update(subscriptionPayments)
@@ -396,7 +421,13 @@ export async function verifyAndActivate(
           "Renewal terms changed. Contact billing support.",
         );
       subscriptionEffect = "renewed";
-      const periodEnd = invoice.periodEnd;
+      // An initial invoice confers no service until its verified payment.
+      const periodStart = renewal.metadata?.initial === true ? new Date() : invoice.periodStart;
+      const periodEnd = renewal.metadata?.initial === true
+        ? addInterval(periodStart, plan.interval) : invoice.periodEnd;
+      if (renewal.metadata?.initial === true) {
+        await tx.update(saasInvoices).set({ periodStart, periodEnd }).where(eq(saasInvoices.id, invoice.id));
+      }
       afterCommit.push(() =>
         notifySubscriptionRenewed(payment.businessId, plan.name, periodEnd),
       );
@@ -406,8 +437,8 @@ export async function verifyAndActivate(
           status: "active",
           planId: plan.id,
           pendingPlanId: null,
-          currentPeriodStart: invoice.periodStart,
-          currentPeriodEnd: invoice.periodEnd,
+          currentPeriodStart: periodStart,
+          currentPeriodEnd: periodEnd,
           cancelAtPeriodEnd: false,
           updatedAt: new Date(),
         })
@@ -450,11 +481,17 @@ export async function verifyAndActivate(
       },
     });
 
-    // Platform audit trail: gateway-verified money movement. Actor is the
-    // system (IPN callback or redirect verify), never a user session.
+    if (options.adminUserId) {
+      await tx.insert(saasAdminAudit).values({
+        adminUserId: options.adminUserId, action: "payment.approved",
+        entityType: "subscription_payment", entityId: payment.id,
+        metadata: { invoiceId: invoice.id, businessId: payment.businessId,
+          amount: payment.amount, currency: payment.currency, provider: payment.provider },
+      });
+    }
     await recordAuditInTx(tx, {
       businessId: payment.businessId,
-      actorUserId: null,
+      actorUserId: options.adminUserId ?? null,
       action: "subscription.payment.verified",
       entityType: "subscription_payment",
       entityId: payment.id,
@@ -527,4 +564,56 @@ export async function markPaymentAbandoned(
       })
       .where(eq(subscriptionPayments.id, paymentId));
   });
+}
+
+/** Never accept a browser or operator's claim as proof of settlement.
+ * Resolve the stored merchant reference, then validate the provider result.
+ * A negative decision also requires a terminal result from the gateway.
+ */
+export async function reconcilePayment(
+  paymentId: number, action: "approve" | "reject" | "recheck",
+  actor: { adminUserId: number } | { businessId: number },
+) {
+  const [row] = await db.select({
+    businessId: subscriptions.businessId, invoiceId: subscriptionPayments.invoiceId,
+    reference: subscriptionPayments.idempotencyKey, provider: subscriptionPayments.provider,
+    status: subscriptionPayments.status, session: subscriptionPayments.gatewaySessionId,
+  }).from(subscriptionPayments)
+    .innerJoin(subscriptions, eq(subscriptions.id, subscriptionPayments.subscriptionId))
+    .where(eq(subscriptionPayments.id, paymentId));
+  if (!row || ("businessId" in actor && actor.businessId !== row.businessId))
+    throw new NotFoundError("Payment not found.");
+  if (row.status === "succeeded") throw new ConflictError("Payment already verified.");
+  const provider = getPaymentProvider();
+  if (!row.reference || !row.invoiceId || row.provider !== "sslcommerz" ||
+      provider.name !== row.provider || !provider.lookupPayment ||
+      (env.isProduction && env.sslcommerzSandbox))
+    throw new ConflictError("Provider verification unavailable for this payment.");
+  const result = await provider.lookupPayment(row.reference);
+  if (result.validationId) {
+    if (action === "reject") throw new ConflictError("Gateway reports a payment. Recheck before proceeding.");
+    const verified = await verifyAndActivate(result.validationId, {
+      paymentId, businessId: row.businessId, ...("adminUserId" in actor ? actor : {}),
+    });
+    if (!verified.verified) throw new ConflictError("Verification failed. Review payment details.");
+    return "succeeded";
+  }
+  if (action === "approve" || !result.status)
+    throw new ConflictError("No conclusive gateway evidence for this decision. Check again later.");
+  const status = result.status === "cancelled" ? "canceled" : "failed";
+  await db.transaction(async tx => {
+    const [locked] = await tx.select().from(subscriptionPayments)
+      .where(eq(subscriptionPayments.id, paymentId)).for("update");
+    if (!locked || locked.gatewaySessionId !== row.session ||
+        !["initiated", "verification_failed"].includes(locked.status))
+      throw new ConflictError("Payment changed. Refresh the ledger.");
+    await tx.update(subscriptionPayments).set({status, failureReason: "Gateway confirmed " + status})
+      .where(eq(subscriptionPayments.id, paymentId));
+    if ("adminUserId" in actor) await tx.insert(saasAdminAudit).values({
+      adminUserId: actor.adminUserId, action: "payment.rejected",
+      entityType: "subscription_payment", entityId: paymentId,
+      metadata: { invoiceId: row.invoiceId, businessId: row.businessId, status, action },
+    });
+  });
+  return status;
 }

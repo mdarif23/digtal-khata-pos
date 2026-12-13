@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, readdir, unlink, rmdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 /**
  * Phase 3 integration tests: email verification, password reset, and the
  * onboarding business profile — against a REAL PostgreSQL database.
@@ -52,6 +55,33 @@ describe("onboarding and account recovery integration", { skip: !runIntegration 
   let counter = 0;
   const uniqueEmail = () =>
     `onb-${Date.now()}-${(counter += 1)}@example.test`;
+
+  it("opens a local test inbox link exactly once without reporting external delivery", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ezpos-inbox-"));
+    const previous = process.env.EMAIL_PREVIEW_DIR;
+    const provider = env.emailProvider;
+    try {
+      process.env.EMAIL_PREVIEW_DIR = dir;
+      Object.assign(env, { emailProvider: "console" });
+      const email = uniqueEmail();
+      await register(email);
+      const names = await readdir(dir);
+      assert.equal(names.length, 1);
+      const preview = JSON.parse(await readFile(join(dir, names[0]!), "utf8"));
+      assert.equal(preview.to, email);
+      const url = preview.html.match(/href="([^"]+\/verify-email\?token=[^"]+)"/)?.[1];
+      assert.ok(url);
+      const verify = () => fetch(baseUrl + "/api/auth/verify-email" + new URL(url).search);
+      assert.equal((await verify()).status, 200);
+      assert.equal((await verify()).status, 400);
+    } finally {
+      if (previous === undefined) delete process.env.EMAIL_PREVIEW_DIR;
+      else process.env.EMAIL_PREVIEW_DIR = previous;
+      Object.assign(env, { emailProvider: provider });
+      for (const name of await readdir(dir)) await unlink(join(dir, name));
+      await rmdir(dir);
+    }
+  });
 
   async function register(email: string): Promise<{ token: string }> {
     const reg = await fetch(`${baseUrl}/api/auth/register`, {

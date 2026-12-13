@@ -119,6 +119,7 @@ export function buildApp() {
   app.use(
     cors({
       origin: env.corsOrigins,
+      exposedHeaders: ["Retry-After"],
       credentials: true,
     }),
   );

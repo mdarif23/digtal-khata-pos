@@ -84,7 +84,7 @@ export function AccountShell({ children }: { children: React.ReactNode }) {
     <div className="py-10 sm:py-14">
       <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 lg:px-8">
         {businessId && (
-          <label className="mb-5 block text-sm font-semibold">
+          <label className="mb-5 block text-sm font-semibold print:hidden">
             {bn ? "ব্যবসা" : "Business"}{" "}
             <select
               className="max-w-full p-2 border rounded-lg"
@@ -99,8 +99,8 @@ export function AccountShell({ children }: { children: React.ReactNode }) {
             </select>
           </label>
         )}
-        <div className="grid grid-cols-1 gap-8 lg:grid-cols-[220px_minmax(0,1fr)]">
-          <nav className="min-w-0" aria-label={tr(bn, "Account navigation")}>
+        <div className="grid grid-cols-1 gap-8 lg:grid-cols-[220px_minmax(0,1fr)] print:block">
+          <nav className="min-w-0 print:hidden" aria-label={tr(bn, "Account navigation")}>
             <ul
               ref={navigation}
               className="flex gap-1 overflow-x-auto lg:flex-col"

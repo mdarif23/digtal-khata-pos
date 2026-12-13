@@ -25,6 +25,9 @@ export const authRateLimit = rateLimit({
  * token expires, so it gets a higher ceiling than credential endpoints.
  */
 export const refreshRateLimit = rateLimit({
+  // Missing-cookie requests cannot rotate a session. Keep the IP budget
+  // available to users who actually present a credential.
+  skip: req => !/(?:^|;\s*)ezpos_refresh_token=[^;]+/.test(req.headers.cookie ?? ""),
   windowMs: 15 * 60 * 1000,
   limit: env.refreshRateLimitMax,
   standardHeaders: true,

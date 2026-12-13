@@ -18,7 +18,7 @@ import { createBusiness } from "@/lib/api/auth";
 import { deleteBusiness } from "@/lib/api/account";
 import type { BusinessMode } from "@/lib/api/account";
 
-const POS_URL = process.env.NEXT_PUBLIC_POS_URL ?? "http://localhost:5173";
+import { posUrl } from "@/lib/pos-url";
 
 const OPERATING_MODES: { value: BusinessMode; label: string }[] = [
   { value: "physical_only", label: "Physical shop" },
@@ -125,6 +125,9 @@ function DashboardContent() {
       await refresh();
       // Straight into the setup wizard — steps are skippable.
       localStorage.setItem("ezpos-active-business", String(result.businessId));
+      setCreating(false);
+      setBusinessName("");
+      setBusinessMode("physical_only");
       router.push(`/onboarding?business=${result.businessId}`);
       return;
     }
@@ -220,7 +223,7 @@ function DashboardContent() {
                               ? ` · ${new Date(business.subscription.currentPeriodEnd).toLocaleDateString("bn-BD")} পর্যন্ত`
                               : ` · until ${new Date(
                                   business.subscription.currentPeriodEnd,
-                                ).toLocaleDateString()}`
+                                ).toLocaleDateString("en-GB", { timeZone: "Asia/Dhaka" })}`
                             : ""}
                         </p>
                       </div>
@@ -246,7 +249,7 @@ function DashboardContent() {
                         </ButtonLink>
                         <ButtonLink
                           onClick={() => track("pos_opened")}
-                          href={POS_URL}
+                          href={posUrl(business.businessId)}
                           target="_blank"
                           size="sm"
                         >

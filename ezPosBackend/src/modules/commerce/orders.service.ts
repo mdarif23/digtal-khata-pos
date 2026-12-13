@@ -993,7 +993,8 @@ export interface UnifiedOrderRow {
 }
 
 export interface UnifiedOrderFilters {
-  channel?: "counter_delivery" | "woocommerce" | "custom_storefront" | undefined;
+  channel?: "pos" | "counter_delivery" | "woocommerce" | "custom_storefront" | undefined;
+  includeCounter?: boolean;
   status?: string | undefined;
   fulfillmentStatus?: string | undefined;
   search?: string | undefined;
@@ -1016,7 +1017,7 @@ export async function listUnifiedOrders(
 
   const conditions = [
     eq(sales.businessId, businessId),
-    fulfillmentOrderScope(),
+    filters.includeCounter ? sql`${sales.status} <> 'held'` : fulfillmentOrderScope(),
   ];
   if (filters.channel) {
     conditions.push(filters.channel === "counter_delivery" ? eq(sales.counterDelivery, true) : eq(sales.channel, filters.channel));
@@ -1159,6 +1160,7 @@ export interface OrderDetail {
 export async function getOrderDetail(
   businessId: number,
   orderId: number,
+  includeCounter = false,
 ): Promise<OrderDetail> {
   const [order] = await db
     .select({
@@ -1197,7 +1199,8 @@ export async function getOrderDetail(
     .leftJoin(customers, eq(customers.id, sales.customerId))
     .leftJoin(locations, eq(locations.id, sales.locationId))
     .leftJoin(users, eq(users.id, sales.assignedToUserId))
-    .where(and(eq(sales.id, orderId), eq(sales.businessId, businessId), fulfillmentOrderScope()));
+    .where(and(eq(sales.id, orderId), eq(sales.businessId, businessId),
+      includeCounter ? sql`${sales.status} <> 'held'` : fulfillmentOrderScope()));
   if (!order) throw new NotFoundError("Order not found.");
 
   const items = await db

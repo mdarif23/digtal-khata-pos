@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, readdir, unlink, rmdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 /**
  * Phase 5 integration tests: payment initiation, server-side verification,
  * idempotent activation, IPN handling — against a REAL PostgreSQL database
@@ -134,6 +137,31 @@ describe("payments integration", { skip: !runIntegration }, () => {
     return { ctx, invoiceId: invoice.id, amount: Number(invoice.total) };
   }
 
+  it("serializes first purchase for a second business and grants no access until verification", async () => {
+    const { ctx } = await createPayableCtx("First shop");
+    const plan = await pg!.query("SELECT plan_id FROM subscriptions WHERE business_id = $1", [ctx.businessId]);
+    const second = await api(ctx, "POST", "/api/businesses", { name: "Second shop" });
+    assert.equal(second.status, 201);
+    ctx.businessId = second.body.business.id;
+    const path = "/api/businesses/" + ctx.businessId;
+    const request = () => api(ctx, "POST", path + "/subscription/change-plan", { planId: plan.rows[0].plan_id });
+    const responses = await Promise.all([request(), request()]);
+    assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+    const invoices = (await api(ctx, "GET", path + "/invoices")).body.data;
+    assert.equal(invoices.length, 1);
+    assert.equal(invoices[0].status, "pending");
+    const state = async () => (await pg!.query("SELECT status FROM subscriptions WHERE business_id = $1", [ctx.businessId])).rows[0].status;
+    assert.equal(await state(), "expired");
+    const session = await api(ctx, "POST", path + "/payments/initiate", { invoiceId: invoices[0].id });
+    assert.equal(session.status, 200);
+    assert.equal(await state(), "expired");
+    const verified = await api(ctx, "POST", path + "/payments/" + session.body.data.paymentId + "/verify", {
+      valId: "MOCK-VALID-" + Number(invoices[0].total),
+    });
+    assert.equal(verified.body.data.verified, true);
+    assert.equal(await state(), "active");
+  });
+
   it("initiates a payment session (idempotently) and verifies it server-side", async () => {
     const { ctx, invoiceId, amount } = await createPayableCtx("Pay Flow Co");
 
@@ -216,12 +244,17 @@ describe("payments integration", { skip: !runIntegration }, () => {
     const paymentId = initiate.body.data.paymentId as number;
 
     const previous = env.emailProvider;
-    const outbox: string[] = [];
-    t.mock.method(console, "info", (text: string) => {
-      if (typeof text === "string" && text.includes("To: " + ctx.email)) outbox.push(text);
-    });
+    const dir = await mkdtemp(join(tmpdir(), "ezpos-receipts-"));
+    const originalDir = process.env.EMAIL_PREVIEW_DIR;
+    process.env.EMAIL_PREVIEW_DIR = dir;
     Object.assign(env, { emailProvider: "console" });
-    t.after(() => { Object.assign(env, { emailProvider: previous }); });
+    t.after(async () => {
+      Object.assign(env, { emailProvider: previous });
+      if (originalDir === undefined) delete process.env.EMAIL_PREVIEW_DIR;
+      else process.env.EMAIL_PREVIEW_DIR = originalDir;
+      for (const name of await readdir(dir)) await unlink(join(dir, name));
+      await rmdir(dir);
+    });
 
     const first = await api(
       ctx,
@@ -243,13 +276,18 @@ describe("payments integration", { skip: !runIntegration }, () => {
     assert.equal(second.body.data.verified, true);
     assert.equal(second.body.data.alreadyVerified, true);
     const invoice = await pg!.query("SELECT invoice_number FROM saas_invoices WHERE id = $1", [invoiceId]);
-    for (let i = 0; i < 60 && outbox.length < 2; i++)
+    let outbox: { to: string; subject: string; text: string }[] = [];
+    for (let i = 0; i < 60 && outbox.length < 2; i++) {
       await new Promise((resolve) => setTimeout(resolve, 50));
-    const receipts = outbox.filter((entry) => entry.includes("Subject: Payment received"));
+      const messages = await Promise.all((await readdir(dir)).map(async name =>
+        JSON.parse(await readFile(join(dir, name), "utf8"))));
+      outbox = messages.filter(m => m.to === ctx.email);
+    }
+    const receipts = outbox.filter(m => m.subject.includes("Payment received"));
     assert.equal(receipts.length, 1);
-    assert.ok(receipts[0]?.includes(invoice.rows[0].invoice_number));
-    assert.equal(outbox.filter((entry) => entry.includes("Subject: Subscription renewed")).length, 1);
-    assert.equal(outbox.filter((entry) => entry.includes("Subject: Subscription activated")).length, 0);
+    assert.ok(receipts[0]?.text.includes(invoice.rows[0].invoice_number));
+    assert.equal(outbox.filter(m => m.subject.includes("Subscription renewed")).length, 1);
+    assert.equal(outbox.filter(m => m.subject.includes("Subscription activated")).length, 0);
 
     const payments = await pg!.query(
       "SELECT count(*)::int AS n FROM subscription_payments WHERE invoice_id = $1 AND status = 'succeeded'",

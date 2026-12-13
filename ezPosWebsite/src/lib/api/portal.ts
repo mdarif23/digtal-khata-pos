@@ -287,10 +287,11 @@ export interface InitiatedPayment {
   gatewayUrl: string;
 }
 
-/** Live checkout is only offered for the configured SSLCommerz provider. */
+/** Restrict redirects to the merchant environment shown before checkout. */
 export function checkoutDestination(
   invoice: Pick<InvoiceSummary, "total" | "currency" | "status">,
   session: InitiatedPayment,
+  mode: "sandbox" | "live" = "sandbox",
 ) {
   if (
     invoice.status !== "pending" ||
@@ -307,10 +308,7 @@ export function checkoutDestination(
       url.password ||
       url.protocol !== "https:" ||
       url.port ||
-      !(
-        url.hostname === "sslcommerz.com" ||
-        url.hostname.endsWith(".sslcommerz.com")
-      )
+      url.hostname !== (mode === "sandbox" ? "sandbox.sslcommerz.com" : "securepay.sslcommerz.com")
     )
       return null;
     return url.href;

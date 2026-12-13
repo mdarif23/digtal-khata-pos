@@ -20,7 +20,7 @@ import {
   type BusinessMode,
 } from "@/lib/api/account";
 
-const POS_URL = process.env.NEXT_PUBLIC_POS_URL ?? "http://localhost:5173";
+import { posUrl } from "@/lib/pos-url";
 
 const BUSINESS_TYPES = [
   "Retail shop",
@@ -597,7 +597,7 @@ function OnboardingContent() {
               className="flex-1"
               onClick={() => {
                 track("pos_opened");
-                window.open(POS_URL, "_blank", "noopener");
+                window.open(posUrl(businessId), "_blank", "noopener");
               }}
             >
               {t(bn, "Open POS")}

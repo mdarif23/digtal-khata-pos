@@ -38,13 +38,13 @@ export default function TermsPage() {
           bangla: [
             "নতুন অ্যাকাউন্টে নিবন্ধনের সময় প্রযোজ্য সুবিধার বিনা মূল্যের ট্রায়াল শুরু হয়। সাইন আপের সময় মেয়াদ দেখানো হয়।",
             "মূল্য তালিকায় মাসিক ও বার্ষিক প্যাকেজের সুবিধা, ব্যবহারের সীমা ও দাম দেখানো হয়। অন্যথা বলা না থাকলে দাম বাংলাদেশি টাকায় (BDT)। আইনে প্রয়োজন হলে প্রযোজ্য কর অন্তর্ভুক্ত থাকতে পারে।",
-            "নবায়নের তারিখের আগে বাতিল না করলে পরবর্তী মেয়াদের জন্য সাবস্ক্রিপশন নবায়ন হয়। পেমেন্ট ব্যর্থ হলে আপনাকে জানানো হবে এবং সাবস্ক্রিপশন স্থগিতের আগে টাকা পরিশোধের জন্য অতিরিক্ত সময় দেওয়া হবে।",
+            "নবায়ন করতে অ্যাকাউন্ট থেকে ইনভয়েস নিয়ে বিল পরিশোধ করুন। স্বয়ংক্রিয়ভাবে টাকা কাটা হয় না। মেয়াদ শেষে পেমেন্ট যাচাই না হওয়া পর্যন্ত শুধু তথ্য দেখতে পারবেন।",
             "প্যাকেজ কমানো, বাড়ানো, বাতিল করা ও টাকা ফেরতের ক্ষেত্রে আমাদের ফেরত নীতির প্রক্রিয়া প্রযোজ্য। ওই নীতি এই শর্তের অংশ।",
           ],
           paragraphs: [
             "New accounts start with a free trial of the features in effect at the time of registration. The duration of the trial is shown when you sign up.",
             "Paid subscription plans are offered on monthly and yearly terms, with the features, usage limits, and prices described on the pricing page. Prices are stated in Bangladeshi Taka (BDT) unless stated otherwise and may include applicable taxes where required by law.",
-            "Subscriptions renew for successive periods unless cancelled before the renewal date. If a payment fails, you will be notified and given a grace period to complete payment before the subscription is suspended.",
+            "Request a renewal invoice under Account → Subscription and pay it in Billing. We do not charge you automatically. When your term ends, access becomes read-only until renewal is verified.",
             "Downgrades, upgrades, cancellations, and refunds follow the process described in our Refund Policy, which forms part of these terms.",
           ],
         },

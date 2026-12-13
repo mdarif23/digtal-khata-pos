@@ -48,6 +48,10 @@ export const API_BASE =
 
 let accessToken: string | null = null;
 let refreshPromise: Promise<boolean> | null = null;
+let resumeAt = 0;
+export function refreshDelay() {
+  return Math.max(0, resumeAt - Date.now());
+}
 
 export function getAccessToken(): string | null {
   return accessToken;
@@ -107,30 +111,28 @@ async function request<T>(
 /** Silent refresh using the HttpOnly cookie. Concurrent callers share one request. */
 export async function refreshSession(): Promise<boolean> {
   if (refreshPromise) return refreshPromise;
+  if (refreshDelay()) return false;
   refreshPromise = (async () => {
     const before = accessToken;
     const attempt = async () => {
       try {
-        const res = await fetch(`${API_BASE}/api/auth/refresh`, {
+        const res = await fetch(`${API_BASE}/api/auth/refresh?optional=1`, {
           method: "POST",
           credentials: "include",
           signal: AbortSignal.timeout(AUTH_FETCH_TIMEOUT_MS),
         });
-        if (!res.ok) return null;
+        if (res.status === 429) {
+          resumeAt = Date.now() + (Number(res.headers.get("Retry-After")) || 60) * 1000;
+        }
+        if (!res.ok || res.status === 204) return null;
         const body = (await res.json()) as { accessToken?: string };
         return body.accessToken ?? null;
       } catch {
         return null;
       }
     };
-    let token = await attempt();
-    if (!token) {
-      // A concurrent refresh may have just rotated the cookie — the winner's
-      // new cookie is already in the jar, so retry once.
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      token = await attempt();
-    }
-    // A login can finish while the initial anonymous refresh is retrying.
+    const token = await attempt();
+    // A login can finish while the initial refresh is in flight.
     if (accessToken === before) accessToken = token;
     return Boolean(accessToken);
   })();
@@ -168,6 +170,7 @@ export async function signIn(input: {
     message?: string;
   }>("/api/auth/login", { method: "POST", body: JSON.stringify(input) });
   if (status === 200 && body?.accessToken) {
+    resumeAt = 0;
     accessToken = body.accessToken;
     return { ok: true, status, message: "Signed in." };
   }

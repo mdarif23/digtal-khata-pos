@@ -10,6 +10,7 @@ import {
 } from "../../db/schema/subscriptionPlans.js";
 import { subscriptionEvents } from "../../db/schema/subscriptionEvents.js";
 import { subscriptions } from "../../db/schema/subscriptions.js";
+import { businesses } from "../../db/schema/businesses.js";
 import { subscriptionPayments } from "../../db/schema/subscriptionPayments.js";
 import {
   BadRequestError,
@@ -56,13 +57,14 @@ export interface Actor {
   userId?: number | null;
 }
 
-function addInterval(date: Date, interval: "monthly" | "yearly"): Date {
+export function addInterval(date: Date, interval: "monthly" | "yearly"): Date {
   const next = new Date(date.getTime());
-  if (interval === "monthly") {
-    next.setUTCMonth(next.getUTCMonth() + 1);
-  } else {
-    next.setUTCFullYear(next.getUTCFullYear() + 1);
-  }
+  // Clamp month-end renewals (31 January -> last day of February).
+  next.setUTCDate(1);
+  next.setUTCMonth(next.getUTCMonth() + (interval === "monthly" ? 1 : 12));
+  const end = new Date(next);
+  end.setUTCMonth(end.getUTCMonth() + 1, 0);
+  next.setUTCDate(Math.min(date.getUTCDate(), end.getUTCDate()));
   return next;
 }
 
@@ -301,9 +303,30 @@ async function changeLapsedSubscriptionPlan(
     .limit(1)
     .for("update");
   if (!lapsed) {
-    throw new NotFoundError(
-      "This business has no subscription to change. Start a new subscription instead.",
-    );
+    if (actor.type !== "customer" || await getLatestSubscription(businessId, tx)) {
+      throw new BadRequestError("This subscription requires support before a plan can be selected.");
+    }
+    const plan = await requirePlan(targetPlanId, tx);
+    validateSelection(plan, actor, quote);
+    const start = new Date();
+    // There is no pending enum. The initial term has zero access until
+    // verification installs the dates from the pending invoice.
+    const [created] = await tx.insert(subscriptions).values({
+      businessId, planId: plan.id, status: "expired", startsAt: start,
+      currentPeriodStart: start, currentPeriodEnd: start,
+    }).returning({ id: subscriptions.id });
+    if (!created) throw new ConflictError("Unable to start subscription.");
+    const invoice = await issueInvoice(tx, {
+      businessId, subscriptionId: created.id, total: plan.price, currency: plan.currency,
+      periodStart: start, periodEnd: addInterval(start, plan.interval), dueAt: addDays(start, 7),
+    });
+    await recordEvent(tx, {
+      subscriptionId: created.id, eventType: "renewal_requested", actor,
+      metadata: { invoiceId: invoice.id, planId: plan.id, interval: plan.interval, initial: true },
+    });
+    const subscription = await getLatestSubscription(businessId, tx);
+    if (!subscription) throw new ConflictError("Unable to start subscription.");
+    return { outcome: "upgraded", subscription, invoice };
   }
   const target = await requirePlan(targetPlanId, tx);
   validateSelection(target, actor, quote);
@@ -426,6 +449,9 @@ export async function changePlan(
 ): Promise<ChangePlanResult> {
   return db.transaction(async (tx) => {
     if (actor.type === "customer") {
+      // Serialize first purchases even when no subscription row exists yet.
+      await tx.select({ id: businesses.id }).from(businesses)
+        .where(eq(businesses.id, businessId)).for("update");
       await tx
         .select({ id: subscriptions.id })
         .from(subscriptions)
@@ -803,6 +829,8 @@ export async function renewSubscription(
         .from(subscriptions)
         .where(eq(subscriptions.id, current.id))
         .for("update");
+      if (locked?.cancelAtPeriodEnd)
+        throw new ConflictError("Reactivate before requesting a renewal.");
       if (
         !locked ||
         locked.status !== current.status ||

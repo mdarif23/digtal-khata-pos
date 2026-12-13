@@ -14,6 +14,7 @@ import {
   clearAccessToken,
   fetchMe,
   refreshSession,
+  refreshDelay,
   signOut as authSignOut,
   type BusinessMembership,
   type SessionUser,
@@ -39,6 +40,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>("loading");
   const [user, setUser] = useState<SessionUser | null>(null);
   const [businesses, setBusinesses] = useState<BusinessMembership[]>([]);
+  const [paused, setPaused] = useState(false);
 
   const refresh = useCallback(async () => {
     const me = await fetchMe();
@@ -55,15 +57,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    async function restore() {
       // Restore the session from the HttpOnly refresh cookie on first load.
       const restored = await refreshSession();
       if (cancelled) return;
+      if (!restored && refreshDelay()) {
+        setPaused(true);
+        retry = setTimeout(restore, refreshDelay() + 100);
+        return;
+      }
+      setPaused(false);
       if (restored) await refresh();
       else setStatus("anonymous");
-    })();
+    }
+    void restore();
     return () => {
       cancelled = true;
+      clearTimeout(retry);
     };
   }, [refresh]);
 
@@ -90,6 +101,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider value={value}>
+      {paused && <p role="status" className="bg-amber-50 p-3 text-center text-amber-950">
+        Session temporarily busy. Retrying automatically. · কিছুক্ষণ পর আবার চেষ্টা করা হবে।
+      </p>}
       <SignedInContext.Provider value={status === "authenticated"}>
         {children}
       </SignedInContext.Provider>

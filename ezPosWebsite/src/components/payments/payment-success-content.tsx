@@ -17,7 +17,7 @@ type State =
   | { kind: "pending"; reason?: string }
   | { kind: "failed"; message: string };
 
-function PaymentSuccessInner() {
+function PaymentSuccessInner({ historyOnly }: { historyOnly: boolean }) {
   const bn = useBn();
   const searchParams = useSearchParams();
   const { status, businesses } = useAuth();
@@ -28,7 +28,7 @@ function PaymentSuccessInner() {
   const paymentId = Number(searchParams.get("paymentId"));
   const businessId = Number(searchParams.get("businessId"));
   // The gateway appends its own params (val_id, tran_id, status).
-  const valId = searchParams.get("val_id") ?? "";
+  const valId = historyOnly ? "" : searchParams.get("val_id") ?? "";
 
   const valid =
     Number.isSafeInteger(paymentId) &&
@@ -75,7 +75,9 @@ function PaymentSuccessInner() {
           return;
         }
         const match = history.data.find((p) => p.id === paymentId);
-        if (match?.status === "succeeded")
+        if (!match) {
+          setState({ kind: "failed", message: bn ? "পেমেন্টের তথ্য পাওয়া যায়নি।" : "No matching payment was found. Review billing." });
+        } else if (match.status === "succeeded")
           setState({ kind: "verified", already: true });
         else if (
           match &&
@@ -207,15 +209,15 @@ function PaymentSuccessInner() {
   );
 }
 
-export function PaymentSuccessContent() {
+export function PaymentSuccessContent({ historyOnly = false }: { historyOnly?: boolean } = {}) {
   return (
     <Suspense fallback={null}>
-      <PaymentReference />
+      <PaymentReference historyOnly={historyOnly} />
     </Suspense>
   );
 }
 
-function PaymentReference() {
+function PaymentReference({ historyOnly }: { historyOnly: boolean }) {
   const params = useSearchParams();
-  return <PaymentSuccessInner key={params.toString()} />;
+  return <PaymentSuccessInner historyOnly={historyOnly} key={params.toString()} />;
 }

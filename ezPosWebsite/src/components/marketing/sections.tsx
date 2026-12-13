@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { features, industries } from "@/lib/workflows";
@@ -10,7 +11,15 @@ import { PricingPlans } from "../pricing/pricing-plans";
 import { Scene } from "./tour";
 import { Start } from "./start";
 
-export async function Closing({ demo = true }: { demo?: boolean }) {
+export function Closing(props: { demo?: boolean }) {
+  return (
+    <Suspense fallback={<div className="min-h-24 animate-pulse bg-slate-50" aria-busy="true" />}>
+      <ClosingContent {...props} />
+    </Suspense>
+  );
+}
+
+async function ClosingContent({ demo = true }: { demo?: boolean }) {
   const bn = await language(),
     result = await getSubscriptionPlans();
   return (
@@ -34,7 +43,15 @@ export async function Closing({ demo = true }: { demo?: boolean }) {
     </section>
   );
 }
-export async function Offers({ preview = false }) {
+export function Offers(props: { preview?: boolean }) {
+  return (
+    <Suspense fallback={<div className="min-h-24 animate-pulse bg-slate-50" aria-busy="true" />}>
+      <OffersContent {...props} />
+    </Suspense>
+  );
+}
+
+async function OffersContent({ preview = false }) {
   const bn = await language(),
     r = await getSubscriptionPlans(),
     plans = r.status === "ok" ? r.plans : [],
@@ -69,6 +86,9 @@ export async function Offers({ preview = false }) {
             {bn ? "যোগাযোগ" : "Contact sales"}
           </Link>
         </div>
+      )}
+      {plans.some(p => p.checkoutMode === "sandbox") && (
+        <p role="status">{bn ? "পরীক্ষামূলক পেমেন্ট চালু আছে।" : "SSLCommerz sandbox · Test payments only"}</p>
       )}
       {onlinePayment === false && !preview && (
         <p className="my-4">
@@ -303,7 +323,15 @@ export async function Detail({
     </div>
   );
 }
-export async function Questions({ short = false, standalone = false }) {
+export function Questions(props: { short?: boolean; standalone?: boolean }) {
+  return (
+    <Suspense fallback={<div className="min-h-24 animate-pulse bg-slate-50" aria-busy="true" />}>
+      <QuestionsContent {...props} />
+    </Suspense>
+  );
+}
+
+async function QuestionsContent({ short = false, standalone = false }) {
   const bn = await language(),
     r = await getSubscriptionPlans(),
     days = r.status === "ok" ? catalog(r.plans).trial?.signupTrialDays : null;

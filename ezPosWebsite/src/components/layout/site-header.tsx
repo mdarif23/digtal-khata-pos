@@ -6,6 +6,7 @@ import { useState, useRef, useEffect } from "react";
 import { ScanBarcode, Menu, X, ChevronDown } from "lucide-react";
 import { Language, useBn } from "../locale";
 import { useAuth, useSignedIn } from "../providers/auth-provider";
+import { posUrl } from "@/lib/pos-url";
 import { links } from "@/lib/directory";
 
 export function Brand() {
@@ -46,7 +47,7 @@ function SignedInActions() {
       {businesses.length === 1 && (
         <a
           className="action"
-          href={process.env.NEXT_PUBLIC_POS_URL ?? "http://localhost:5173"}
+          href={posUrl(businesses[0].businessId)}
           onClick={() => track("pos_opened")}
         >
           {bn ? "POS খুলুন" : "Open POS"}

@@ -1,3 +1,4 @@
+import { publicPlanCondition } from "../modules/subscriptionPlans/subscriptionPlans.service.js";
 import type { NextFunction, Request, Response } from "express";
 import { eq } from "drizzle-orm";
 import { getEntitlements, type PlanFeatureKey } from "../services/entitlements.js";
@@ -14,7 +15,7 @@ async function plansWithFeature(feature: PlanFeatureKey): Promise<string[]> {
   const rows = await db
     .select({ name: subscriptionPlans.name, features: subscriptionPlans.features })
     .from(subscriptionPlans)
-    .where(eq(subscriptionPlans.isActive, true));
+    .where(publicPlanCondition);
   return rows
     .filter((row) => row.features?.[feature] === true)
     .map((row) => row.name);

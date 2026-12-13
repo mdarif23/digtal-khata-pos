@@ -36,6 +36,7 @@ export const subscriptionPlanSchema = z.object({
   isActive: z.boolean().optional(),
   signupTrialDays: z.number().int().positive().nullish(),
   onlinePayment: z.boolean().optional(),
+  checkoutMode: z.enum(["sandbox", "live", "disabled"]).optional(),
   features: z.record(z.string(), z.boolean()).nullish(),
   limits: planLimitsSchema.nullish().transform((value) => value ?? null),
 });

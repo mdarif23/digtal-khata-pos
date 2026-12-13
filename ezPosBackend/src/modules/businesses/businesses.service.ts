@@ -45,6 +45,7 @@ export interface CreatedBusinessResult {
     currentPeriodEnd: Date | null;
   } | null;
   trialSkipped: boolean;
+  trialAlreadyUsed: boolean;
 }
 
 async function generateUniqueSlug(
@@ -277,6 +278,7 @@ export async function createBusinessForUser(
         currentPeriodEnd: trial.currentPeriodEnd,
       },
       trialSkipped: trial.trialSkipped,
+      trialAlreadyUsed: userAlreadyUsedTrial,
     };
   });
 }
