@@ -1,7 +1,7 @@
 "use client";
 
 import { useBn } from "../locale";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { CheckCircle2, XCircle } from "lucide-react";
 import { verifyEmailToken } from "@/lib/api/account";
@@ -16,6 +16,12 @@ export function VerifyEmailContent() {
   const searchParams = useSearchParams();
   const [resultState, setState] = useState<State>({ kind: "working" });
 
+  // One-time links must survive Strict Mode's effect replay and locale changes.
+  // Share the request only within this component and only for this token.
+  const verification = useRef<{
+    token: string;
+    request: ReturnType<typeof verifyEmailToken>;
+  } | null>(null);
   const valid = searchParams.get("token");
   const state: State = valid
     ? resultState
@@ -26,11 +32,14 @@ export function VerifyEmailContent() {
           : "This link is missing its verification token.",
       };
   useEffect(() => {
-    const token = searchParams.get("token");
-    if (!token) return;
+    if (!valid) return;
+    if (verification.current?.token !== valid) {
+      verification.current = { token: valid, request: verifyEmailToken(valid) };
+    }
+    const { request } = verification.current;
     let cancelled = false;
     void (async () => {
-      const result = await verifyEmailToken(token);
+      const result = await request;
       if (cancelled) return;
       setState(
         result.ok
@@ -51,7 +60,7 @@ export function VerifyEmailContent() {
     return () => {
       cancelled = true;
     };
-  }, [searchParams, bn]);
+  }, [valid, bn]);
 
   if (state.kind === "working") {
     return (

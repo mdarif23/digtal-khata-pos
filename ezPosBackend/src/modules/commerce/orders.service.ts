@@ -976,6 +976,7 @@ export async function cancelOnlineOrderInTx(
 export interface UnifiedOrderRow {
   id: number;
   invoiceNumber: string;
+  counterDelivery: boolean;
   channel: "pos" | "woocommerce" | "custom_storefront" | "offline";
   status: "pending" | "completed" | "held" | "cancelled" | "refunded";
   paymentStatus: "paid" | "unpaid" | "partial";
@@ -1020,7 +1021,11 @@ export async function listUnifiedOrders(
     filters.includeCounter ? sql`${sales.status} <> 'held'` : fulfillmentOrderScope(),
   ];
   if (filters.channel) {
-    conditions.push(filters.channel === "counter_delivery" ? eq(sales.counterDelivery, true) : eq(sales.channel, filters.channel));
+    if (filters.includeCounter && filters.channel === "pos") {
+      conditions.push(inArray(sales.channel, ["pos", "offline"]));
+    } else {
+      conditions.push(filters.channel === "counter_delivery" ? eq(sales.counterDelivery, true) : eq(sales.channel, filters.channel));
+    }
   }
   if (
     filters.status &&
@@ -1074,6 +1079,7 @@ export async function listUnifiedOrders(
       id: sales.id,
       invoiceNumber: sales.invoiceNumber,
       channel: sales.channel,
+      counterDelivery: sales.counterDelivery,
       status: sales.status,
       paymentStatus: sales.paymentStatus,
       fulfillmentStatus: sales.fulfillmentStatus,
@@ -1112,6 +1118,7 @@ export async function listUnifiedOrders(
 export interface OrderDetail {
   id: number;
   invoiceNumber: string;
+  counterDelivery: boolean;
   channel: string;
   status: string;
   paymentStatus: string;
@@ -1167,6 +1174,7 @@ export async function getOrderDetail(
       id: sales.id,
       invoiceNumber: sales.invoiceNumber,
       channel: sales.channel,
+      counterDelivery: sales.counterDelivery,
       status: sales.status,
       paymentStatus: sales.paymentStatus,
       fulfillmentStatus: sales.fulfillmentStatus,

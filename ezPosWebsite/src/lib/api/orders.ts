@@ -63,7 +63,8 @@ async function request<T>(
 export interface UnifiedOrder {
   id: number;
   invoiceNumber: string;
-  channel: "pos" | "woocommerce" | "custom_storefront";
+  counterDelivery: boolean;
+  channel: "pos" | "offline" | "woocommerce" | "custom_storefront";
   status: string;
   paymentStatus: string;
   fulfillmentStatus: string;
@@ -77,6 +78,7 @@ export interface UnifiedOrder {
 export interface OrderDetail {
   id: number;
   invoiceNumber: string;
+  counterDelivery: boolean;
   channel: string;
   status: string;
   paymentStatus: string;

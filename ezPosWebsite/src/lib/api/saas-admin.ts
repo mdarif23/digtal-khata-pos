@@ -39,6 +39,10 @@ async function request<T>(
         ? SERVER_UNREACHABLE_MESSAGE
         : ((body.message as string | undefined) ??
           (res.ok ? "Done." : "Something went wrong. Please try again."));
+  } else if (res.status === 409 && body?.success === false &&
+      typeof body.message === "string" && body.message.trim()) {
+    // Safe conflict envelopes omit data. Preserve the gateway decision reason.
+    message = body.message;
   } else {
     message =
       res.status === 0

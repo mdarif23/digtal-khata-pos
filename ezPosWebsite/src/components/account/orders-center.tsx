@@ -28,9 +28,14 @@ const STATUSES = ["", "pending", "completed", "cancelled", "refunded"] as const;
 
 const channelLabel: Record<string, string> = {
   pos: "POS",
+  offline: "POS (offline)",
   woocommerce: "WooCommerce",
   custom_storefront: "Storefront",
 };
+
+function needsFulfillment(order: { channel: string; counterDelivery: boolean }) {
+  return order.counterDelivery || order.channel === "woocommerce" || order.channel === "custom_storefront";
+}
 
 function money(amount: number | null): string {
   return `BDT ${Number(amount ?? 0).toLocaleString()}`;
@@ -229,7 +234,7 @@ export function OrdersCenter() {
                     {tr(bn, order.paymentStatus)}
                   </td>
                   <td className="px-5 py-3 text-slate-600">
-                    {order.channel === "pos"
+                    {!needsFulfillment(order)
                       ? "—"
                       : tr(bn, order.fulfillmentStatus)}
                   </td>
@@ -260,7 +265,7 @@ export function OrdersCenter() {
                 </p>
               ) : null}
             </div>
-            {detail.channel !== "pos" && detail.status === "pending" ? (
+            {needsFulfillment(detail) && detail.status === "pending" ? (
               <Button
                 size="sm"
                 disabled={busy}
@@ -271,7 +276,7 @@ export function OrdersCenter() {
                 {bn ? "পরিশোধিত চিহ্নিত করুন (COD)" : "Mark paid (COD)"}
               </Button>
             ) : null}
-            {detail.channel !== "pos" && detail.status === "completed" ? (
+            {needsFulfillment(detail) && detail.status === "completed" ? (
               <div className="flex gap-2">
                 {(["processing", "shipped", "delivered"] as const)
                   .filter(
@@ -360,7 +365,7 @@ export function OrdersCenter() {
                 {detail.note ? detailRow(tr(bn, "Note"), detail.note) : null}
                 {detailRow(
                   tr(bn, "Fulfillment"),
-                  detail.channel === "pos" ? "—" : tr(bn, detail.fulfillmentStatus),
+                  !needsFulfillment(detail) ? "—" : tr(bn, detail.fulfillmentStatus),
                 )}
               </div>
             </div>
