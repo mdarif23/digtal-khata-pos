@@ -1,4 +1,5 @@
 "use client";
+import {channelRequest} from "./channel-request";
 
 /**
  * Customer-portal client for the hosted storefront platform
@@ -29,7 +30,7 @@ async function request<T>(
   }
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, { ...rest, headers });
+    res=businessId&&rest.method==="DELETE" && /\/storefronts\/\d+$/.test(path) ? await channelRequest(path,businessId,rest,headers,token) : await fetch(API_BASE+path,{...rest,headers});
   } catch {
     return { ok: false, status: 0, message: SERVER_UNREACHABLE_MESSAGE };
   }

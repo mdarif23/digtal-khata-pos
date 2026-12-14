@@ -1,0 +1,113 @@
+{
+  "date": "2026-12-14",
+  "environment": "Isolated PostgreSQL 18 and synthetic data on loopback. No deployment.",
+  "backend": {
+    "method": "Last result by suite and test name across reruns. Earlier failures were retested.",
+    "passed": 389,
+    "suites": {
+      "commerce core integration": 14,
+      "customer sync integration": 2,
+      "pos price override + minimum floors integration": 11,
+      "storefront api integration": 25,
+      "storefront platform integration": 42,
+      "unified orders integration": 4,
+      "woocommerce integration": 18,
+      "standalone": 14,
+      "business operating model (Phase 1)": 14,
+      "exchanges and refund methods integration": 13,
+      "integration entitlements": 5,
+      "tenant isolation (consolidated)": 7,
+      "locations integration": 13,
+      "offline terminals (Phase 3)": 14,
+      "online order fulfillment integration": 8,
+      "online order GL posting (Phase 4)": 5,
+      "online order assignment (Phase 3)": 6,
+      "purchase receive integration": 30,
+      "rbac integration": 18,
+      "saleCharges integration": 6,
+      "sale payment intents integration": 14,
+      "saleVoid integration": 11,
+      "phase 9 security & load": 4,
+      "outbound webhooks integration": 5,
+      "batchFefo integration": 21,
+      "bundle E2E scenarios + hardening (phase 5)": 8,
+      "cash registers integration": 8,
+      "shared held sales integration": 4,
+      "background jobs integration": 7,
+      "offline sale replay (sync safety)": 3,
+      "payments integration": 7,
+      "uom sales integration": 7,
+      "stock transfers integration": 14,
+      "sold-by-weight sales integration": 7
+    }
+  },
+  "load": {
+    "method": "Sequential request groups with concurrent clients. p95 ranges span rounds. Excludes fixture setup, real providers and WAN latency.",
+    "extended": {
+      "rounds": 30,
+      "clients": 24,
+      "requests": 15600,
+      "activeMs": 218472,
+      "accepted": 2400,
+      "stockConflicts": 600,
+      "successfulRetries": 2400,
+      "duplicateSales": 0,
+      "p95RangeMs": {
+        "reads": [
+          270,
+          809
+        ],
+        "quote": [
+          171,
+          520
+        ],
+        "checkout": [
+          573,
+          1631
+        ],
+        "replay": [
+          143,
+          475
+        ]
+      },
+      "processRssMiB": {
+        "first": 457,
+        "last": 578,
+        "maximum": 716
+      }
+    },
+    "finalPilot": {
+      "rounds": 3,
+      "clients": 16,
+      "requests": 1560,
+      "activeMs": 18829,
+      "accepted": 240,
+      "stockConflicts": 60,
+      "successfulRetries": 240,
+      "duplicateSales": 0,
+      "p95RangeMs": {
+        "reads": [
+          160,
+          511
+        ],
+        "quote": [
+          104,
+          203
+        ],
+        "checkout": [
+          369,
+          747
+        ],
+        "replay": [
+          82,
+          156
+        ]
+      },
+      "processRssMiB": {
+        "first": 452,
+        "last": 465,
+        "maximum": 465
+      }
+    }
+  }
+}

@@ -332,8 +332,26 @@ describe("purchase receive integration", { skip: !runIntegration }, () => {
     assert.equal(Number(ok.body?.data?.dueAmount), 0);
   });
 
+  // Give only these fixtures a second branch. Never depend on a different
+  // suite overwriting the shared free trial's limits.
+  async function multiBranchOwner(name: string) {
+    const owner = await createOwnerCtx(baseUrl, name);
+    const result = await pg!.query(
+      `WITH plan AS (
+         INSERT INTO subscription_plans (name, slug, interval, price, currency, features, is_active)
+         VALUES ('Receiving test', $1, 'monthly', 500, 'BDT', '{"multiLocation":true}', true)
+         RETURNING id
+       )
+       UPDATE subscriptions SET plan_id=plan.id FROM plan
+       WHERE business_id=$2 AND status IN ('trialing','active')`,
+      ["receiving-" + owner.businessId, owner.businessId],
+    );
+    assert.equal(result.rowCount, 1);
+    return owner;
+  }
+
   it("locks the purchase to the first receiving location", async () => {
-    const owner = await createOwnerCtx(baseUrl, "Receive Lock Co");
+    const owner = await multiBranchOwner("Receive Lock Co");
     const supplierId = await createSupplier(owner);
     const variantId = await seedVariant(owner.businessId);
     const purchase = await createPurchase(owner, supplierId, variantId, 2, 50);
@@ -492,7 +510,7 @@ describe("purchase receive integration", { skip: !runIntegration }, () => {
   });
 
   it("preserves manufacturer lot identity across valued cost layers and a branch transfer", async () => {
-    const owner = await createOwnerCtx(baseUrl, "Manufacturer Lot Co");
+    const owner = await multiBranchOwner("Manufacturer Lot Co");
     const variantId = await seedVariant(owner.businessId, 0, "batch");
     const { rows: [dates] } = await pg!.query(`SELECT
       ((now() AT TIME ZONE timezone)::date + 10)::text AS early,

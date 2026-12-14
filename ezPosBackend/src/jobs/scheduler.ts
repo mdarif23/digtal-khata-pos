@@ -1,3 +1,4 @@
+import {scheduleNightly} from "../modules/integrations/nightly.js";
 import { storeAlerts } from "../modules/storefronts/operations.js";
 import { retention, conversions } from "../modules/storefronts/retention.js";
 import { sweep as sweepMedia } from "../modules/productImages/assets.js";
@@ -10,7 +11,10 @@ import { runSubscriptionSweeps } from "./subscriptionJobs.js";
 import { independentSweep } from "./independentSweep.js";
 import { sweepExpiredPickups } from "../modules/commerce/pickup.service.js";
 import { sweepExpiredReservations, runCommerceSweeps } from "./commerceJobs.js";
+import { processSyncJobs } from "../modules/integrations/integrations.service.js";
 import { runIntegrationSweeps } from "./integrationJobs.js";
+import {monitorWebhooks} from "../modules/webhooks/monitor.js";
+import {webhookRetention} from "../modules/webhooks/retention.js";
 import { processWebhookDeliveries } from "../modules/webhooks/webhookDelivery.service.js";
 import { generateDueExpensesForAllBusinesses } from "../modules/expenses/expenses.templates.service.js";
 import { runBackupSweeps } from "../modules/backups/backups.service.js";
@@ -42,6 +46,13 @@ import { expireDraftPreviews } from "../modules/aiAssistant/aiDrafts.js";
 let timer: NodeJS.Timeout | null = null;
 let running = false;
 const storeTasks = [
+ [60000,independentSweep("webhook monitoring",monitorWebhooks)],
+ [3600000,independentSweep("webhook retention",webhookRetention)],
+ [60000,independentSweep("nightly reconciliation",async()=>{await scheduleNightly();await processSyncJobs(new Date(),"nightly");})],
+  [15000, independentSweep("outgoing events", () => processWebhookDeliveries())],
+  [15000, independentSweep("WooCommerce exports", () => runIntegrationSweeps())],
+  [15000, independentSweep("WooCommerce order recovery", () => processSyncJobs(new Date(), "orders"))],
+  [60000, independentSweep("channel holds", () => sweepExpiredReservations(new Date()))],
   [60_000, independentSweep("hosted deadlines", () => sweepExpiredReservations(new Date(), true))],
   [60_000, independentSweep("pickup deadlines", () => sweepExpiredPickups(new Date()))],
   [60_000, independentSweep("store notices", sendStorefrontNotices)],
@@ -72,8 +83,6 @@ export function startScheduler(): void {
     const jobs = [
       runSubscriptionSweeps(),
       runCommerceSweeps(),
-      runIntegrationSweeps(),
-      processWebhookDeliveries(),
       generateDueExpensesForAllBusinesses(),
       runBackupSweeps(),
       runBudgetAlertSweeps(),
@@ -103,7 +112,7 @@ export function startScheduler(): void {
     // Keep the overlap guard until every job settles, even if a provider fails early.
     void Promise.allSettled(jobs)
       .then(() => Promise.all(jobs))
-      .then(([sub, commerce, integrations, deliveries, expenses, backups, budget]) => {
+      .then(([sub, commerce, expenses, backups, budget]) => {
         const total =
           sub.expiredTrials +
           sub.trialReminders +
@@ -112,11 +121,6 @@ export function startScheduler(): void {
           commerce.reservationsExpired +
           commerce.heldSalesExpired +
           commerce.expiryNotifications +
-          integrations.processedJobs +
-          integrations.stockPushes +
-          integrations.customerPushes +
-          deliveries.delivered +
-          deliveries.failed +
           expenses.expensesGenerated +
           backups.backupsStarted +
           backups.expiredDeleted;

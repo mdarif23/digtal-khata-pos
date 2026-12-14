@@ -37,7 +37,7 @@ it("handles absent tracking, unavailable status and the courier's legacy return 
   const reference = { invoice: order.invoice, consignmentId: "106" };
   assert.equal(await checkSteadfast(auth, reference), null);
   await assert.rejects(checkSteadfast(auth, reference), /unavailable/);
-  assert.equal(await checkSteadfastReturn(auth, "106"), "partial_delivered_return_processing");
+  assert.equal(await checkSteadfastReturn(auth, "106", order.invoice), "partial_delivered_return_processing");
   const event = steadfastWebhookSchema.parse({ invoice: order.invoice, consignment_id: 106,
     status: "Partial Delivered", updated_at: "2026-12-13 15:00:00" });
   assert.equal(event.updated_at.toISOString(), "2026-12-13T09:00:00.000Z");
@@ -52,10 +52,11 @@ it("never applies another parcel's delivery or return status", async t => {
     invoice: ref.invoice, consignment_id: 106, ...patch,
   }));
   assert.equal(await checkSteadfast(auth, ref), "partial_delivered");
-  assert.equal(await checkSteadfastReturn(auth, "106"), "partial_delivered_return_received");
+  assert.equal(await checkSteadfastReturn(auth, "106", order.invoice), "partial_delivered_return_received");
   patch = { invoice: "OTHER" };
   await assert.rejects(checkSteadfast(auth, ref), /unavailable/);
+  await assert.rejects(checkSteadfastReturn(auth, "106", order.invoice), /unavailable/);
   patch = { consignment_id: 107 };
   await assert.rejects(checkSteadfast(auth, ref), /unavailable/);
-  await assert.rejects(checkSteadfastReturn(auth, "106"), /unavailable/);
+  await assert.rejects(checkSteadfastReturn(auth, "106", order.invoice), /unavailable/);
 });

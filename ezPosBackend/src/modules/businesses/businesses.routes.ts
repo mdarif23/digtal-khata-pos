@@ -8,7 +8,9 @@ import {
 import { requirePermission } from "../../middleware/permissions.js";
 import { authRateLimit } from "../../middleware/rateLimit.js";
 
+import {trackChannelWrite, channelReceipt} from "../../middleware/channelReceipt.js";
 const router = express.Router();
+router.get("/api/businesses/:businessId/channel-operations/:operationId",requireAuth,requireBusinessAccess(),channelReceipt);
 
 // POST /api/businesses   (Authorization: Bearer <accessToken>)
 // Body: { name, phone?, email?, address? }
@@ -51,16 +53,14 @@ router.put(
 
 // PATCH /api/businesses/:businessId/mode   (auth + membership + settings.edit)
 // Operating-model switch (physical_only | online_only | omnichannel).
-// Deliberately reachable WITHOUT requireFullAccess: the mode is
-// configuration, not data, so a read-only (expired-trial) tenant may still
-// switch it while every other write stays blocked.
-// Body: { mode }. 200 -> { success, business }
+// Revalidate the impact preview and subscription before committing.
 router.patch(
   "/api/businesses/:businessId/mode",
   requireAuth,
   requireBusinessAccess(),
+  requireFullAccess,
   requirePermission("settings.edit"),
-  businessesController.changeBusinessMode,
+  trackChannelWrite("changeBusinessMode"), businessesController.changeBusinessMode,
 );
 
 // GET /api/businesses/:businessId/operations   (auth + membership; read-only OK)

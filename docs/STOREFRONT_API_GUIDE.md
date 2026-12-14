@@ -1,5 +1,9 @@
 # Using the ezPos Storefront API from a Custom Website
 
+**New integrations** should start with [v2 commercial checkout](INTEGRATIONS-COMMERCE.md), the [OpenAPI reference](../ezPosWebsite/public/storefront.openapi.json) and the examples at `/developers`. V2 adds reviewed quotes, SSLCommerz payments, delivery zones, split COD and per-shipment payments, returns and exchanges. Keep your secret on the server.
+
+## Legacy v1
+
 This guide explains how to connect **your own website** (not the hosted
 storefront) to ezPos: show products, check stock, and submit orders through
 the public Storefront API v1, and receive order events via webhooks.
@@ -15,20 +19,34 @@ Everything here is verified against the backend code
 |---|---|---|
 | Plan feature `storefrontApi` ON | SaaS Admin → `/saas-admin/plans` → edit plan → Features (the **pro** plan ships with it; **basic** does not) | Key creation → 403 |
 | Business mode `online_only` or `omnichannel` | Account → Integrations → mode selector | Every v1 call → 403 "not configured for online sales" |
-| Subscription `active` or `trialing` | Account → Billing | Key management → 403 (read-only) |
+| Subscription `active` or `trialing` | Account → Billing | Creation, reactivation and public usage require full access. Authorized list and revoke remain available during read-only access. |
 | `advancedWebhooks` feature ON (only if you also want webhooks) | Same plans editor | Webhook endpoints → 403 |
 
 ---
 
 ## 2. Create your API keys
 
-In the portal (**Account → Integrations → API keys**), or with the API:
+**Choose the environment first.** In Account → Integrations → I have a developer, choose Create sandbox key and add order access for checkout tests. A sandbox has ten synthetic units of variant 1 at BDT 250, isolated per key. Use only a fictional customer name. Reset clears its orders. Legacy test keys and live credentials can reserve real stock.
+
+**Browser access.** Use a publishable key with the Authorization header and omit cookies. Catalog, category, brand and stock GET requests accept preflight from a browser. A restricted key must match the approved hostname or its subdomains. Keep checkout, status and after-sales calls on your backend.
+
+**New websites** should use the [v2 instructions](../ezPosWebsite/src/app/developers/page.tsx) at /developers and the [OpenAPI contract](../ezPosWebsite/public/storefront.openapi.json). Request a quote, show the buyer the BDT total and send quoteToken within ten minutes, reviewedTotal, paymentMethod cod and a unique Idempotency-Key on checkout. Retry the identical payload with the same reference. Keep the order ID inside a trusted buyer session. The separate orders:manage scope allows a reasoned cancellation or a staff-reviewed return request. Choose New website and a branch on live issuance. Reuse the website ID to rotate its keys. Shared keys share orders. No v1 sunset date has been set.
+
+The following guide covers v1 compatibility. Unknown order fields generate a warning in v1. V2 rejects them. Inventory requests beyond 200 unique IDs are truncated and flagged in v1 and rejected in v2.
+
+1. Select the correct business. Open **Account → Integrations → I have a developer → Create API key**. The owner can grant `storefront.manage` to a trusted staff member. That permission also allows hosted store changes.
+2. Name the website, enter the hostname without a protocol and choose an expiry. Browser access includes its subdomains. Leaving the domain blank allows any origin. Domain restrictions apply to the publishable key only.
+3. Start with catalog and stock reads. Enable orders only if the server needs to submit and look up orders. Review the live data warning before issuing the key.
+4. Save the secret in a server-side secret manager and dismiss it. If you lose it, issue a replacement, verify the new credential, then revoke the old one. In an emergency, revoke the compromised key immediately.
+5. Check the key's last use after your first catalog request. Physical-only mode pauses keys. Returning online requires an explicit **Resume** on each valid key. Revoked or expired keys require replacement.
+
+For an authenticated management client, the equivalent request is
 
 ```
 POST /api/businesses/{businessId}/storefront/keys
 Authorization: Bearer <your portal access token>
 X-Business-Id: {businessId}
-{ "name": "my website", "scopes": ["products:read","inventory:read","orders:read","orders:write"] }
+{ "name": "my website", "expiresInDays": 90, "allowedDomains": ["shop.example.com"], "acknowledgeLiveData": true, "scopes": ["products:read","inventory:read","orders:read","orders:write"] }
 ```
 
 Response — **the secret is shown exactly once** (only a SHA-256 hash is
@@ -43,7 +61,7 @@ Two key types, and the backend enforces the split:
 | | Publishable `ezpos_pk_…` | Secret `ezpos_sk_…` |
 |---|---|---|
 | Where it lives | In the browser (your React/Vue/HTML JS) | On your server only — never in browser code |
-| Allowed scopes | `products:read`, `inventory:read` **only** (hard-coded, regardless of what you select) | All four scopes |
+| Allowed scopes | `products:read`, `inventory:read` only, limited to selected scopes | Selected scopes only, including optional `orders:manage` for v2 |
 | For | Catalog + stock display | Order submission + order status |
 | Extra | Optional `allowedDomains` (max 10) — requests whose `Origin`/`Referer` doesn't match are rejected 403 | — |
 
@@ -70,7 +88,8 @@ GET /brands
 ```
 
 - `sort` ∈ `newest | price_asc | price_desc | name`; `pageSize` max 50.
-- Only products with status `active` are returned.
+- Price sorting uses the lowest active variant price shown for one unit, including applicable website price lists. The server sorts before it paginates. For v2, supply positive integer page and filter IDs and a page size from 1 to 50. An invalid value or sort option returns HTTP 400.
+- The website catalog includes active physical products without serial tracking. A specific product selection also limits the categories and brands the site can list. Selecting no products hides both directories. An unrestricted catalog retains the active business directories.
 - List response: `{ success, products: [...], total, page, pageSize }`;
   single/category/brand responses use `{ success, data: ... }`.
 
@@ -80,10 +99,15 @@ GET /brands
 GET /inventory?variantIds=12,13,14
 ```
 
-Response: `{ "success": true, "data": { "availability": { "12": 5, "13": 0 } } }`
-— available-to-sell numbers (stock minus active reservations; channel
-allocations apply if the key belongs to a WooCommerce integration).
-Max 200 variant ids per call. Order by these ids, not by product id.
+For a request that includes variant 12, 13 and an unknown ID, the response can look like this.
+
+```json
+{ "success": true, "data": { "availability": { "12": 5, "13": 0 }, "truncated": false } }
+```
+
+Use **variant IDs** and send up to 200 per request. V2 rejects empty, malformed and oversized lists with HTTP 400, including in the sandbox. Only sample variant 1 exists there. V1 can truncate a long list. Check the `X-Ezpos-Truncated` header before relying on the response.
+
+Treat missing and zero quantities as unavailable. Availability accounts for active holds, stock buffers, eligible stock and channel allocations. Serialized products and assemblies that require component consumption cannot be sold through this API. A read or quote does not reserve units. Check the order response before confirming the sale to the buyer.
 
 ### 3.3 Submit an order (secret key, from your server)
 
@@ -119,7 +143,7 @@ Rules and responses:
   batch-tracked items need available batches or you get the stock error.
 - What happens inside: the order is created **pending** and the stock is
   **reserved** (two-phase). You (the merchant) confirm it in **Account →
-  Orders** — confirmation deducts stock; cancelling releases the reservation.
+  Orders**. Confirmation deducts stock. Cancellation releases the reservation. A stock hold can expire after 30 minutes while the order remains pending. Recheck availability before confirming and record payment only after verifying collection.
 
 ### 3.4 Order status (secret key)
 
@@ -176,36 +200,12 @@ app.post("/api/checkout", express.json(), async (req, res) => {
 
 ## 5. Webhooks — get notified of order changes
 
-1. Run a receiver that answers `POST` with any 2xx within 10 seconds.
-2. **Account → Webhooks → Create endpoint**: paste the URL, pick events —
-   `order.created`, `order.paid`, `order.cancelled`, `order.shipped`,
-   `order.delivered` (or `*` for all). The **signing secret is shown once**.
-3. ezPos POSTs this envelope; the signature covers the **raw** request body:
+1. Open **Account → Webhooks → Add endpoint** and use a public HTTPS URL. Choose a scope and subscriptions. A test environment never receives real orders.
+2. Store the signing secret on your server. Verify the signature on the original request bytes. Follow the [receiver guide](/developers/webhooks) for runnable starters. Reject invalid sent times and clock skew over five minutes. Compare X-Ezpos-Signature-V2 in constant time with v2= plus lowercase hex HMAC-SHA256 of the exact X-Ezpos-Sent-At header, a period and the raw body.
+3. On a signed sample return 204 with X-Ezpos-Confirmation set to hex HMAC-SHA256 of X-Ezpos-Attempt-Id using the signing key. Skip business actions. Activate after verification. Save live event IDs once in durable storage before acknowledging. Retries keep the event timestamp and ID.
 
-```
-X-Ezpos-Event: order.paid
-X-Ezpos-Signature: sha256=8f4a…        ← HMAC-SHA256(rawBody, endpointSecret)
-
-{ "event": "order.paid", "data": { "orderId": 523, … }, "timestamp": "2026-11-11T…" }
-```
-
-Verify before trusting:
-
-```js
-const expected = "sha256=" + crypto.createHmac("sha256", SECRET).update(rawBody).digest("hex");
-if (!crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(req.headers["x-ezpos-signature"]))) {
-  return res.status(401).end();
-}
-```
-
-Also check `timestamp` is recent (e.g. 5 minutes) on your side — signature
-authenticates the body, freshness is your check.
-
-4. Delivery behaviour: attempts up to 5 (per endpoint), exponential backoff
-   15s → 30s → … capped at 1 hour; after the last failure the delivery is
-   dead-lettered and the business is notified. Inspect every attempt in
-   **Account → Webhooks → endpoint → deliveries** (`GET …/webhooks/{endpointId}/deliveries`).
-   `POST …/webhooks/{endpointId}/test` sends a sample `order.created` to
+4. There are up to five attempts. A failed request becomes eligible for retry after 30, 60, 120 and 240 seconds respectively. Processing can take longer when workers are busy. The final failure appears in **Account → Webhooks → Delivery history**.
+   `POST …/webhooks/{endpointId}/test` sends a subscribed sample event to
    verify your wiring end to end.
 
 ---
@@ -227,7 +227,6 @@ authenticates the body, freshness is your check.
 ## 7. Localhost notes
 
 - All URLs above assume the backend on `http://localhost:3000`.
-- The `environment` field you may see on keys (test/live) is **not used yet** —
-  one key set serves both for now.
+- New keys are labeled `live`. A legacy `test` label does not isolate inventory, orders or payments.
 - Rate limiting is in-memory per backend process — restarting the backend
   resets counters (dev convenience, known production limitation).

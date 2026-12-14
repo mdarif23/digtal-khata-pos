@@ -1,4 +1,5 @@
 import { and, eq, inArray, type ExtractTablesWithRelations } from "drizzle-orm";
+import { protectOtherHolds } from "../inventory/stockCommitments.js";
 import { customers } from "../../db/schema/customers.js";
 import {
   BadRequestError,
@@ -81,7 +82,10 @@ export async function validateVariants(
       ),
     )
     .orderBy(productVariants.id)
-    .for("update");
+    // Protect price, status and tracking while allowing a concurrent online
+    // sale holding the stock row to take the foreign key reference lock.
+    // Neither checkout changes the catalog keys. Stock stays FOR UPDATE.
+    .for("no key update");
   if (existingVariants.length !== uniqueVariantIds.length) {
     const foundIds = new Set(existingVariants.map((v) => v.id));
     const missingIds = uniqueVariantIds.filter((id) => !foundIds.has(id));
@@ -116,7 +120,7 @@ export async function validateStock(
   const stockRows = await tx
     .select({
       variantId: inventoryStock.variantId,
-      quantity: inventoryStock.quantity, held:inventoryStock.reservedQuantity,
+      quantity: inventoryStock.quantity,
     })
     .from(inventoryStock)
     .where(
@@ -127,7 +131,6 @@ export async function validateStock(
       ),
     )
     .orderBy(inventoryStock.id).for("update");
-  const reserved=new Map(stockRows.map(r=>[r.variantId,Number(r.held??0)]));
   const stockMap = new Map(
     stockRows.map((row) => [row.variantId, Number(row.quantity)]),
   );
@@ -154,14 +157,14 @@ export async function validateStock(
     if (!Number.isFinite(quantity) || quantity <= 0) {
       throw new NotFoundError(`Invalid quantity for variant ${variantId}`);
     }
-    const held=reserved.get(variantId)??0;
-    if(held>0 && quantity>available-held+1e-8) throw new ConflictError("Stock is reserved for an online order. Review the physical handoff before retrying.","ONLINE_STOCK_HELD");
     if (quantity > available && !opts.allowNegative) {
       throw new NotFoundError(
         `Insufficient stock for variant ${variantId}. Available: ${available}`,
       );
     }
   }
+  for (const id of skip) demandByVariant.delete(id);
+  await protectOtherHolds(tx,businessId,locationId,demandByVariant);
   return stockMap;
 }
 type Payments = {

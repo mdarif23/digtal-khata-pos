@@ -141,6 +141,22 @@ export async function refreshSession(): Promise<boolean> {
   return result;
 }
 
+/** Share the existing refresh lock. A write with an uncertain result must never be replayed. */
+export async function sendPortalRequest(
+  send: () => Promise<Response>,
+  method: string | undefined,
+  headers: Headers,
+  token: string | null,
+): Promise<Response> {
+  const response = await send();
+  if (response.status !== 401 || method !== "GET") return response;
+  if (getAccessToken() === token && !(await refreshSession())) return response;
+  const renewed = getAccessToken();
+  if (!renewed) return response;
+  headers.set("Authorization", "Bearer " + renewed);
+  return send();
+}
+
 export async function signUp(input: {
   fullName: string;
   email: string;

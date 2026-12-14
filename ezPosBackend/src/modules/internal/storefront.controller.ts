@@ -215,8 +215,8 @@ export async function getCatalog(req: Request, res: Response) {
         pageSize: req.query.feed==="1"?50:12,
         storefrontId,
       }),
-      req.query.feed==="1"?[]:listStorefrontCategories(storefront.businessId),
-      req.query.feed==="1"?[]:listStorefrontBrands(storefront.businessId),
+      req.query.feed==="1"?[]:listStorefrontCategories(ctx, storefrontId),
+      req.query.feed==="1"?[]:listStorefrontBrands(ctx, storefrontId),
     ]);
 
     res.status(200).json({

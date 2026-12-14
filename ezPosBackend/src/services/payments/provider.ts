@@ -72,3 +72,9 @@ export interface PaymentProvider {
     raw: Record<string, unknown>;
   }>;
 }
+
+// The gateway may send zero as JSON number or string. Do not coerce arrays
+// or other malformed values into a successful risk decision.
+export function hasClearPaymentRisk(value: unknown): boolean {
+  return value === 0 || value === "0";
+}

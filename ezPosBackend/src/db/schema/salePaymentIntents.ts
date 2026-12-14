@@ -84,7 +84,7 @@ export const salePaymentIntents = pgTable(
     ),
     check(
       "sale_payment_intents_method_valid",
-      sql`${t.method} in ('bangla_qr','card') or (${t.method}='sslcommerz' and ${t.provider} in ('hosted_mock','hosted_sslcommerz') and ${t.status}='captured' and ${t.capturedSalePaymentId} is not null)`,
+      sql`${t.method} in ('bangla_qr','card') or (${t.method}='sslcommerz' and (${t.provider} in ('hosted_mock','hosted_sslcommerz') or ${t.provider} ~ '^web_[a-f0-9]{24}$') and ${t.status}='captured' and ${t.capturedSalePaymentId} is not null)`,
     ),
     index("sale_payment_intents_business_idx").on(t.businessId, t.createdAt),
     index("sale_payment_intents_sale_idx").on(t.saleId),

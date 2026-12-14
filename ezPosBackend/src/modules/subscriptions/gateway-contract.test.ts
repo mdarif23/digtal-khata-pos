@@ -138,6 +138,24 @@ it("rejects gateway sessions on HTTP errors, foreign origins and the wrong envir
   }
 });
 
+it("rejects malformed session keys and keeps gateway failure details out of errors", async t => {
+  const replies = [
+    { status: "FAILED", failedreason: "fixture-only" },
+    { status: "SUCCESS", sessionkey: ["unexpected"] },
+    { status: "SUCCESS", sessionkey: " " },
+  ];
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    GatewayPageURL: "https://sandbox.sslcommerz.com/pay", ...replies.shift(),
+  }));
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(adapter.initiateSession({
+      tranId: "invoice", amount: 100, currency: "BDT", description: "Fixture",
+      urls: { success: "success", fail: "fail", cancel: "cancel" }, ipnUrl: "ipn",
+      customer: { name: "Example", email: "sample@example.invalid" },
+    }), {message:"SSLCommerz session init failed (HTTP 200)."});
+  }
+});
+
 it("does not reconcile conflicting successful and failed events", async t => {
   t.mock.method(globalThis, "fetch", async () => Response.json({ APIConnect: "DONE", element: [
     { tran_id: "one", status: "VALID", val_id: "v" }, { tran_id: "one", status: "FAILED" },

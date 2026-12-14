@@ -1,3 +1,4 @@
+import {recordAudit as recordChannelAudit} from "../../services/audit.js";
 import {workspaceDetail,workspaceIndex} from "./workspace.js";
 import { createOnlineOrder, OnlineOrderTotalChanged } from "../commerce/orders.service.js";
 import { purchasePaths, offers } from "./sellability.js";
@@ -170,6 +171,7 @@ export async function archiveStorefront(req: Request, res: Response) {
       getBusinessId(req),
       parseId(req.params.storefrontId, "storefront ID"),
     );
+    await recordChannelAudit({businessId:getBusinessId(req),actorUserId:req.user!.id,action:"storefront.archived",entityType:"storefront",entityId:parseId(req.params.storefrontId,"storefront ID")});
     res.status(200).json({ success: true, message: "Online store archived." });
   } catch (err) {
     sendSafeError(res, err, "Unable to archive the online store right now.");

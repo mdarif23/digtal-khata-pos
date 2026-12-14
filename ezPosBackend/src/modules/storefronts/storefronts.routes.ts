@@ -21,6 +21,7 @@ import { requireAnyPermission, requirePermission } from "../../middleware/permis
  * Public shopper-facing reads go through /api/internal/* (renderer token),
  * NOT through these routes.
  */
+import {trackChannelWrite} from "../../middleware/channelReceipt.js";
 const router = express.Router();
 
 const read = [
@@ -54,7 +55,7 @@ router.delete(`${sf}/media/:mediaId`, ...write, controller.deleteMedia);
 router.get(`${sf}/:storefrontId`, ...read, controller.getStorefront);
 router.patch(`${sf}/:storefrontId`, ...write, controller.updateStorefront);
 router.patch(`${sf}/:storefrontId/draft-config`, ...design, controller.updateDraftConfig);
-router.delete(`${sf}/:storefrontId`, ...write, controller.archiveStorefront);
+router.delete(`${sf}/:storefrontId`, requireAuth, requireBusinessAccess(), requirePermission("storefront.manage"), trackChannelWrite("archiveStorefront"), controller.archiveStorefront);
 router.post(`${sf}/:storefrontId/test-checkout`, ...write, controller.testCheckout);
 router.post(`${sf}/:storefrontId/publish`, ...write, controller.publishStorefront);
 router.post(`${sf}/:storefrontId/unpublish`, ...write, controller.unpublishStorefront);

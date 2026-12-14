@@ -85,19 +85,19 @@ export async function createLocation(
     }
   }
 
-  const [existingCount] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(locations)
-    .where(eq(locations.businessId, businessId));
-  const isFirstLocation = Number(existingCount?.count ?? 0) === 0;
-
-  // The first location of a business automatically becomes the default;
-  // thereafter the default only moves through an explicit isDefault flag.
-  const makeDefault = isFirstLocation || input.isDefault === true;
-
   return db.transaction(async (tx) => {
-    // Plan limit: location count vs the subscription plan's maxLocations,
-    // checked inside the insert transaction (advisory-locked).
+    // Serialize quota and default selection with mode auto-provisioning.
+    await tx.execute(sql`SELECT id FROM businesses WHERE id=${businessId} FOR UPDATE`);
+    const [existingCount] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(locations)
+      .where(eq(locations.businessId, businessId));
+    const isFirstLocation = Number(existingCount?.count ?? 0) === 0;
+
+    // The first location of a business automatically becomes the default;
+    // thereafter the default only moves through an explicit isDefault flag.
+    const makeDefault = isFirstLocation || input.isDefault === true;
+
     await assertWithinLocationLimit(businessId, tx);
     if (makeDefault && !isFirstLocation) {
       await tx

@@ -103,7 +103,9 @@ export function queue(businessId: number, accessible: number[] | null, id?: numb
         and (abs(s.final_total-coalesce(s.due_amount,0)-coalesce((select sum(amount) from sale_payments where sale_id=s.id),0))>0.005
         or abs(s.final_total-coalesce(s.delivery_fee,0)+coalesce((select sum(cr.discount_amount) from coupon_redemptions cr where cr.sale_id=s.id and cr.business_id=s.business_id),0)-coalesce((select sum(line_total) from sale_items where sale_id=s.id),0))>0.005))
     ) problem(kind,open)
-    where s.business_id=${businessId} and s.origin_storefront_id is not null and ${storeId?sql`s.origin_storefront_id=${storeId}`:sql`true`} and ${accessible?sql`s.location_id in (${sql.join(
+    where s.business_id=${businessId} and (s.origin_storefront_id is not null or
+      (problem.kind='capture_review' and s.channel='custom_storefront' and s.integration_id is not null))
+    and ${storeId?sql`s.origin_storefront_id=${storeId}`:sql`true`} and ${accessible?sql`s.location_id in (${sql.join(
       accessible.map((i) => sql`${i}`),
       sql`,`,
     )})`:sql`true`}

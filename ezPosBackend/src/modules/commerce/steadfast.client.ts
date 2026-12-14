@@ -94,11 +94,13 @@ export async function checkSteadfast(credentials: SteadfastCredentials, referenc
   return parsed.data.delivery_status;
 }
 
-export async function checkSteadfastReturn(credentials: SteadfastCredentials, id: string) {
+export async function checkSteadfastReturn(credentials: SteadfastCredentials, id: string, invoice: string) {
   const response = await request(credentials, `status_with_return_status_by_cid/${encodeURIComponent(id)}`, {}, 3_000);
   if (response.status === 404) return null;
   const parsed = returnResponse.safeParse(await response.json());
-  if (!response.ok || !parsed.success || (parsed.data.consignment_id !== undefined && parsed.data.consignment_id !== id)) {
+  if (!response.ok || !parsed.success ||
+      (parsed.data.invoice !== undefined && parsed.data.invoice !== invoice) ||
+      (parsed.data.consignment_id !== undefined && parsed.data.consignment_id !== id)) {
     throw new Error("Steadfast return status unavailable.");
   }
   return steadfastReturnStatus(parsed.data.return_status) ?? steadfastReturnStatus(parsed.data.delivery_status);

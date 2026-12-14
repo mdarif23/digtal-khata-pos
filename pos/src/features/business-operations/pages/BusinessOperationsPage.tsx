@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { CheckCircle2, CircleDashed, ExternalLink, Store } from "lucide-react";
@@ -11,7 +12,7 @@ import { useSessionStore, type BusinessMode } from "@/auth/sessionStore";
 import { refreshSessionContext } from "@/api/axios";
 import {
   apiErrorMessage,
-  type BusinessOperationsSummary,
+  type BusinessOperationsSummary, type ModeChange,
 } from "../businessOperations.api";
 import { useBusinessOperations, useChangeBusinessMode } from "../hooks/useBusinessOperations";
 
@@ -24,7 +25,7 @@ const MODE_OPTIONS: {
     value: "physical_only",
     label: "Physical shop only",
     description:
-      "Counter sales at your store. Online integrations are hidden — no online store needed.",
+      "Sell at the counter. New online sales stop.",
   },
   {
     value: "online_only",
@@ -105,13 +106,6 @@ function ModeCard({
   );
 }
 
-/**
- * Settings → Business Operations: the operating-model switch plus a
- * read-only snapshot of what each channel needs. Switching the mode never
- * creates or deletes data — it only configures which surfaces are active
- * (and auto-provisions one stock location when an online-capable mode is
- * chosen with none existing).
- */
 export function BusinessOperationsPage() {
   const { hasPermission } = usePermissions();
   const businessMode = useSessionStore((state) => state.businessMode);
@@ -130,31 +124,33 @@ export function BusinessOperationsPage() {
   const effectiveMode: BusinessMode | null =
     operations?.mode ?? businessMode ?? null;
 
-  async function selectMode(mode: BusinessMode) {
-    if (!canManage || mode === effectiveMode) return;
-    try {
-      await changeMode.mutateAsync(mode);
-    } catch (err) {
-      toast.add({
-        type: "error",
-        description: apiErrorMessage(err, "Could not update the business mode."),
-        priority: "high",
-      });
-    }
+  const [pending,review]=useState<ModeChange>();
+  const impact=operations?.channels?.impact;
+  const allowed=canManage && operations?.channels?.blocked.mode===null && !operationsQuery.isError && !changeMode.isPending;
+  const closing=pending?.mode==="physical_only";
+  const counter=pending?.mode==="online_only";
+  const stale=impact?.revision!==pending?.revision;
+  const blockers=impact && (closing ? impact.stores.length+impact.hosted.length+impact.orders+impact.holds+impact.unpaid :
+    counter ? impact.shifts+impact.carts+impact.allocations+impact.conflicts : 0);
+  const disabled=!allowed||!!blockers||stale||!!(counter&&impact?.terminals&&!pending?.devicesSynced);
+  async function confirmMode(){
+    if(!pending||disabled)return;
+    try{await changeMode.mutateAsync(pending)}
+    catch(err){toast.add({type:"error",description:apiErrorMessage(err,"Refresh business operations to verify the current mode."),priority:"high"})}
+    finally{review(undefined)}
   }
 
   return (
     <PageContainer width="narrow">
       <PageHeader
         title="Business Operations"
-        description="Choose how this business sells. The mode is a configuration, not a permanent type — switch anytime without losing data."
+        description="Review open work and channel access before changing how you sell."
       />
 
       {operations && operations.subscription.accessMode !== "full" ? (
         <Card>
           <CardContent className="text-sm text-muted-foreground">
-            This business is in read-only mode. You can still switch the
-            operating model; other changes need an active subscription.
+            Renew this subscription before switching business mode.
           </CardContent>
         </Card>
       ) : null}
@@ -167,11 +163,37 @@ export function BusinessOperationsPage() {
                 key={option.value}
                 option={option}
                 active={effectiveMode === option.value}
-                disabled={!canManage || changeMode.isPending}
-                onSelect={() => void selectMode(option.value)}
+                disabled={!allowed}
+                onSelect={() => impact&&review({mode:option.value,revision:impact.revision,devicesSynced:false})}
               />
             ))}
           </div>
+          {pending&&impact&&<section className="space-y-3 rounded-xl bg-muted p-4 text-sm" aria-live="polite">
+            <h3 className="font-semibold">{impact.name} → {MODE_OPTIONS.find(o=>o.value===pending.mode)?.label}</h3>
+            {stale&&<p role="alert">Business activity changed. Choose the mode again to review current work.</p>}
+            <p>Stock and sales history stay in place. Your plan stays the same.</p>
+            {!impact.sources&&!closing&&<p>We will create a {counter?"warehouse":"store"} for online fulfillment.</p>}
+            {!counter&&!impact.registers&&<Link to="/locations" className="underline">Set up a store and register before selling at the counter.</Link>}
+            {closing?<div className="space-y-2">
+              <p>Pause checkout on external sites. {impact.keys} keys and {impact.hooks} webhooks will pause until you resume them individually.</p>
+              {impact.stores.map(s=><p key={s.id}>Disconnect {s.name} ({s.status})</p>)}
+              {impact.hosted.map(s=><p key={s.id}>Archive {s.name} ({s.status})</p>)}
+              <a className="block underline" href={WEBSITE_URL+"/account/integrations"}>Manage stores and keys</a>
+              <a className="block underline" href={WEBSITE_URL+"/account/orders"}>Review {impact.orders} open orders, {impact.holds} stock holds and {impact.unpaid} unpaid orders</a>
+            </div>:counter?<div className="space-y-2">
+              <p>New counter sales and shifts will stop. Check any promised pickups.</p>
+              <Link className="block underline" to="/register">Close open shifts ({impact.shifts})</Link>
+              <Link className="block underline" to="/">Finish held sales ({impact.carts})</Link>
+              <p>Reconcile offline allocations ({impact.allocations}) and sync conflicts ({impact.conflicts}).</p>
+              {impact.terminals>0&&<label><input type="checkbox" checked={pending.devicesSynced} onChange={e=>review({...pending,devicesSynced:e.target.checked})}/> I synced all {impact.terminals} terminals and verified no sales are waiting.</label>}
+            </div>:<p>Both channels will be available. Set up each website and resume paused credentials separately.</p>}
+            {!!blockers&&<p role="alert">Finish the open work above, then refresh.</p>}
+            <div className="flex flex-wrap gap-4">
+              <button disabled={disabled} className="rounded-lg bg-primary px-4 py-2 text-primary-foreground disabled:opacity-50" onClick={confirmMode}>Confirm change</button>
+              <button disabled={changeMode.isPending} onClick={()=>review(undefined)}>Cancel</button>
+              <button disabled={changeMode.isPending} onClick={()=>{review(undefined);void operationsQuery.refetch()}}>Refresh review</button>
+            </div>
+          </section>}
           {!canManage ? (
             <p className="text-xs text-muted-foreground">
               Only roles with settings edit permission can change the
@@ -230,7 +252,7 @@ export function BusinessOperationsPage() {
                 <ReadinessRow
                   done={operations.readiness.onlineChannelConnected}
                   label="Channel connected"
-                  hint={`${operations.counts.connectedChannels} WooCommerce / custom-site integration${operations.counts.connectedChannels === 1 ? "" : "s"}`}
+                  hint={"Store connections "+operations.counts.connectedChannels+" · Enabled keys "+operations.channels.impact.keys+" · Published sites "+operations.channels.impact.hosted.filter(s=>s.status==="published").length}
                 />
                 <ReadinessRow
                   done={operations.readiness.hostedStorefrontCreated}

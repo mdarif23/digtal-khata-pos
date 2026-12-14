@@ -123,9 +123,10 @@ export function sslcommerzProviderFor(
         .catch(() => null)) as InitResponse | null;
       const page = typeof body?.GatewayPageURL === "string" ? URL.parse(body.GatewayPageURL) : null;
       if (!response.ok || body?.status !== "SUCCESS" || !page ||
-          page.origin !== baseUrl(creds.sandbox) || page.username || page.password) {
+          page.origin !== baseUrl(creds.sandbox) || page.username || page.password ||
+          (body.sessionkey !== undefined && (typeof body.sessionkey !== "string" || !body.sessionkey.trim()))) {
         throw new Error(
-          `SSLCommerz session init failed: ${body?.failedreason ?? `HTTP ${response.status}`}`,
+          `SSLCommerz session init failed (HTTP ${response.status}).`,
         );
       }
       return {

@@ -1,33 +1,94 @@
-import { NextRequest, NextResponse } from "next/server";
+import { receipt, sandbox, StoreError } from "../../sandbox";
 
-// Server-side order creation: the secret key never reaches the browser.
-export async function POST(request: NextRequest) {
-  const cart = (await request.json()) as {
-    idempotencyKey: string;
-    lines: { variantId: number; quantity: number }[];
-    customer: { name: string; phone?: string; email?: string };
-  };
+function reply(data: object, status = 200) {
+  return Response.json(data, {
+    status,
+    headers: { "Cache-Control": "no-store" },
+  });
+}
 
-  const res = await fetch(
-    `${process.env.EZPOS_API_URL}/api/v1/storefront/orders`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${process.env.EZPOS_SECRET_KEY}`,
-        "Idempotency-Key": cart.idempotencyKey,
-      },
-      body: JSON.stringify({
-        lines: cart.lines,
-        customer: cart.customer,
-      }),
-    },
-  );
-
-  if (res.status === 409) {
-    const { message } = (await res.json()) as { message: string };
-    return NextResponse.json({ error: message }, { status: 409 });
+export async function POST(request: Request) {
+  // Next can normalize the internal URL to localhost. Compare the actual loopback host.
+  const host = request.headers.get("host") || "";
+  if (
+    !/^(127\.0\.0\.1|localhost):\d+$/.test(host) ||
+    request.headers.get("origin") !== "http://" + host ||
+    request.headers.get("content-type") !== "application/json"
+  )
+    return reply({ error: "Open the shop in this browser." }, 403);
+  const input = await request.json().catch(() => null);
+  const invalid = () =>
+    reply({ error: "Review your cart and try again." }, 400);
+  if (!input || typeof input !== "object") return invalid();
+  const {
+    action,
+    quantity,
+    quoteToken,
+    reviewedTotal,
+    reference,
+    orderId,
+    proof,
+  } = input;
+  try {
+    if (action === "track") {
+      if (
+        !Number.isSafeInteger(orderId) ||
+        orderId < 1 ||
+        proof !== receipt(orderId)
+      )
+        return invalid();
+      const { data } = await sandbox("orders/" + orderId);
+      return reply({
+        status: data.status,
+        paymentStatus: data.paymentStatus,
+        total: data.total,
+        invoiceNumber: data.invoiceNumber,
+        orderId,
+        proof,
+      });
+    }
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 10)
+      return invalid();
+    const cart = {
+      lines: [{ variantId: 1, quantity }],
+      customer: { name: "Demo buyer" },
+      paymentMethod: "cod",
+    };
+    if (action === "quote") {
+      const { data } = await sandbox("quote", cart);
+      return reply({
+        total: data.total,
+        quoteToken: data.quoteToken,
+        expires: data.quoteExpiresAt,
+      });
+    }
+    if (
+      action !== "buy" ||
+      typeof reference !== "string" ||
+      !/^[0-9a-f-]{36}$/.test(reference) ||
+      typeof quoteToken !== "string" ||
+      quoteToken.length > 100 ||
+      !Number.isSafeInteger(reviewedTotal)
+    )
+      return invalid();
+    const { data } = await sandbox(
+      "orders",
+      { ...cart, reviewedTotal, quoteToken },
+      reference,
+    );
+    return reply({ ...data, proof: receipt(data.orderId) });
+  } catch (e) {
+    const status = e instanceof StoreError ? e.status : 502;
+    const error =
+      status === 409
+        ? "Your quote or stock has changed. Refresh the shop and review again."
+        : status === 429
+          ? "Too many requests. Wait a minute and try again."
+          : status === 404
+            ? "This sample order is no longer available."
+            : status === 401 || status === 403
+              ? "Check the sandbox key and order permissions."
+              : "Could not confirm the result. Retry here to keep the same order reference.";
+    return reply({ error }, status);
   }
-  const order = await res.json();
-  return NextResponse.json(order, { status: res.status });
 }

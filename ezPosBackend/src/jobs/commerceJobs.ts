@@ -28,6 +28,9 @@ export async function sweepExpiredReservations(
   hostedOnly = false,
 ): Promise<number> {
   return db.transaction(async (tx) => {
+    // Expire only redirect secrets. Keep the financial records for late IPNs.
+    if(!hostedOnly)await tx.execute(sql`DELETE FROM channel_payment_sessions WHERE payment_id IN (
+      SELECT payment_id FROM channel_payment_sessions WHERE expires_at<=now() ORDER BY expires_at LIMIT 500 FOR UPDATE SKIP LOCKED)`);
     // Hosted orders own their deadline. Take the sale lock first, including
     // when a hold has already disappeared or expired before the deadline.
     const hosted=await tx.select({id:sales.id,businessId:sales.businessId,invoice:sales.invoiceNumber,

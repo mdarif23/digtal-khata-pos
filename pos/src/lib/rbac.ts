@@ -193,6 +193,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
 
   // Online Store (hosted storefront platform)
   { key: "storefront.view", module: "storefront", description: "View the online store, its settings and orders" },
+  { key: "integrations.manage", module: "storefront", description: "Connect, sync and disconnect WooCommerce stores" },
   { key: "storefront.manage", module: "storefront", description: "Create and manage the online store, domains and publishing" },
 
   // Online Orders (order management & fulfillment)

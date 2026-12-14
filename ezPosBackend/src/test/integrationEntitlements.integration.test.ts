@@ -46,6 +46,7 @@ describe("integration entitlements", { skip: !runIntegration }, () => {
     const address = server!.address() as AddressInfo;
     baseUrl = `http://127.0.0.1:${address.port}`;
 
+    let nextHook=55;
     wcServer = createServer((req, res) => {
       const auth = (req.headers.authorization ?? "").replace("Basic ", "");
       const ok =
@@ -57,7 +58,7 @@ describe("integration entitlements", { skip: !runIntegration }, () => {
         return;
       }
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true }));
+      res.end(JSON.stringify(req.method==="GET" ? [] : { ok: true, id: nextHook++ }));
     });
     wcServer.listen(0);
     const wcAddress = wcServer.address() as AddressInfo;
@@ -231,6 +232,16 @@ describe("integration entitlements", { skip: !runIntegration }, () => {
     assert.equal(allowed.status, 201);
   });
 
+  it("serializes branch creation against the last location slot",async()=>{
+    const owner=await createOwnerCtx("Last branch slot");
+    await setBusinessPlan(owner.businessId,{features:{multiLocation:true},limits:{maxLocations:2}});
+    const attempts=await Promise.all(["North","South"].map(name=>api(owner,"POST","/api/locations",{name})));
+    assert.deepEqual(attempts.map(r=>r.status).sort(),[201,403]);
+    const rows=await pg!.query("SELECT id,is_default FROM locations WHERE business_id=$1",[owner.businessId]);
+    assert.equal(rows.rowCount,2);
+    assert.equal(rows.rows.filter(row=>row.is_default).length,1);
+  });
+
   it("enforces maxConnectedStores", async () => {
     const owner = await createOwnerCtx("Ent Store Limit Co");
     await api(owner, "PATCH", `/api/businesses/${owner.businessId}/mode`, {
@@ -241,30 +252,11 @@ describe("integration entitlements", { skip: !runIntegration }, () => {
       limits: { maxConnectedStores: 1 },
     });
 
-    const first = await api(
-      owner,
-      "POST",
-      `/api/businesses/${owner.businessId}/integrations/woocommerce/connect`,
-      {
-        name: "Store one",
-        storeUrl: wcBaseUrl,
-        consumerKey: wcCredentials.key,
-        consumerSecret: wcCredentials.secret,
-      },
-    );
-    assert.equal(first.status, 201);
-
-    const second = await api(
-      owner,
-      "POST",
-      `/api/businesses/${owner.businessId}/integrations/woocommerce/connect`,
-      {
-        name: "Store two",
-        storeUrl: wcBaseUrl,
-        consumerKey: wcCredentials.key,
-        consumerSecret: wcCredentials.secret,
-      },
-    );
+    const attempts=await Promise.all(["One","Two"].map(name=>api(owner,"POST",
+      "/api/businesses/"+owner.businessId+"/integrations/woocommerce/connect",
+      {name:"Store "+name,storeUrl:wcBaseUrl,consumerKey:wcCredentials.key,consumerSecret:wcCredentials.secret})));
+    const [first,second] = attempts.sort((a,b)=>a.status-b.status) as [typeof attempts[number],typeof attempts[number]];
+    assert.equal(first.status,201);
     assert.equal(second.status, 403);
     assert.equal(second.body?.code, "PLAN_LIMIT_REACHED");
 
@@ -317,7 +309,7 @@ describe("integration entitlements", { skip: !runIntegration }, () => {
       owner,
       "POST",
       `/api/businesses/${owner.businessId}/storefront/keys`,
-      { name: "Allowed key", scopes: ["products:read"] },
+      { name: "Allowed key", acknowledgeLiveData: true, scopes: ["products:read"] },
     );
     assert.equal(key.status, 201);
 
@@ -328,6 +320,8 @@ describe("integration entitlements", { skip: !runIntegration }, () => {
       { url: "http://127.0.0.1:9/one", events: ["order.created"] },
     );
     assert.equal(hookOne.status, 201);
+    // Model a previously verified merchant switching modes.
+    await pg!.query("update webhook_endpoints set status='active',verify_required=false where id=$1",[hookOne.body.data.id]);
     const hookTwo = await api(
       owner,
       "POST",
@@ -336,6 +330,19 @@ describe("integration entitlements", { skip: !runIntegration }, () => {
     );
     assert.equal(hookTwo.status, 403);
     assert.equal(hookTwo.body?.code, "PLAN_LIMIT_REACHED");
+    const root="/api/businesses/"+owner.businessId;
+    const review=(await api(owner,"GET",root+"/operations")).body.operations.channels.impact;
+    assert.equal(review.hooks,1);
+    assert.equal((await api(owner,"PATCH",root+"/mode",{mode:"physical_only",revision:review.revision})).status,200);
+    const resume=root+"/webhooks/"+hookOne.body.data.id+"/resume";
+    assert.equal((await api(owner,"POST",resume,{})).status,409);
+    assert.equal((await api(owner,"PATCH",root+"/mode",{mode:"omnichannel"})).status,200);
+    assert.equal((await api(owner,"GET",root+"/webhooks")).body.data[0].status,"paused");
+    assert.equal((await api(owner,"POST",resume,{})).status,200);
+    assert.equal((await api(owner,"GET",root+"/webhooks")).body.data[0].status,"active");
+    await setBusinessPlan(owner.businessId,{features:{}});
+    assert.equal((await api(owner,"POST",root+"/storefront/keys/"+key.body.data.id+"/revoke",{})).status,200);
+    assert.equal((await api(owner,"DELETE",root+"/webhooks/"+hookOne.body.data.id)).status,200);
   });
 
   it("pauses outbound sync when the entitlement expires (data stays reachable)", async () => {
@@ -361,6 +368,8 @@ describe("integration entitlements", { skip: !runIntegration }, () => {
 
     // Entitlement removed → pushProducts skips (returns 0) and logs.
     await setBusinessPlan(owner.businessId, { features: {} });
+    const manual=await api(owner,"POST","/api/businesses/"+owner.businessId+"/integrations/"+integrationId+"/sync-products");
+    assert.equal(manual.status,403);
     const pushed = await pushProducts(integrationId);
     assert.equal(pushed, 0);
     const logs = await pg!.query(

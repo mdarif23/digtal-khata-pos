@@ -1,0 +1,8 @@
+import express from "express";
+import {receive} from "./node.mjs";
+export const app=express();
+// Mount before express.json().
+app.post("/ezpos",express.raw({type:"application/json",limit:"1mb"}),(req,res)=>{
+ try{res.writeHead(...receive(req.body,k=>req.get(k))).end()}catch{res.sendStatus(503)}
+});
+if(process.argv.includes("--serve"))app.listen(8090,"127.0.0.1");

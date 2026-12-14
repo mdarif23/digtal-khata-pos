@@ -1083,6 +1083,15 @@ describe("storefront platform integration", { skip: !runIntegration }, () => {
     const visibleVariant = await seedVariantWithStock(owner.businessId, 10, 100);
     const hiddenVariant = await seedVariantWithStock(owner.businessId, 5, 50);
 
+    for (const [variant, label] of [[visibleVariant,"Public"],[hiddenVariant,"Private"]] as const) {
+      await pg!.query(
+        `WITH c AS (INSERT INTO categories(business_id,name,status) VALUES($1,$2,'active') RETURNING id),
+           br AS (INSERT INTO brands(business_id,name,status) VALUES($1,$2,'active') RETURNING id)
+         UPDATE products SET category_id=c.id,brand_id=br.id FROM c,br
+           WHERE products.id=(SELECT product_id FROM product_variants WHERE id=$3)`,
+        [owner.businessId,label,variant]);
+    }
+
     // Publish the visible product to the storefront.
     const visibility = await api(owner, "PUT", `${sfBase}/products/${
       (
@@ -1116,6 +1125,8 @@ describe("storefront platform integration", { skip: !runIntegration }, () => {
     const catalog = await internalApi("GET", `/api/internal/storefront/catalog?storefrontId=${sfId}`, internalToken);
     assert.equal(catalog.status, 200);
     assert.equal(catalog.body.data.products.length, 1);
+    for (const field of ["categories", "brands"])
+      assert.deepEqual(catalog.body.data[field].map((row:{name:string})=>row.name),["Public"]);
     const hiddenProductId = (
       await pg!.query("SELECT product_id FROM product_variants WHERE id = $1", [hiddenVariant])
     ).rows[0]!.product_id as number;
@@ -1564,7 +1575,7 @@ describe("storefront platform integration", { skip: !runIntegration }, () => {
     const wrongAmount = await fetch(`${baseUrl}/api/internal/storefront/orders/pay/verify`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-internal-token": internalToken },
-      body: JSON.stringify({ storefrontId: sfId, saleId: checkoutBody.data.saleId, valId: "MOCK-VALID-999" }),
+      body: JSON.stringify({ storefrontId: sfId, saleId: checkoutBody.data.saleId, valId: "MOCK-VALID-T-ord-"+checkoutBody.data.saleId+"-999" }),
     });
     assert.equal(wrongAmount.status, 400);
 
@@ -1572,7 +1583,7 @@ describe("storefront platform integration", { skip: !runIntegration }, () => {
     const verify = await fetch(`${baseUrl}/api/internal/storefront/orders/pay/verify`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-internal-token": internalToken },
-      body: JSON.stringify({ storefrontId: sfId, saleId: checkoutBody.data.saleId, valId: "MOCK-VALID-160" }),
+      body: JSON.stringify({ storefrontId: sfId, saleId: checkoutBody.data.saleId, valId: "MOCK-VALID-T-ord-"+checkoutBody.data.saleId+"-160" }),
     });
     assert.equal(verify.status, 200);
     const verifyBody = (await verify.json()) as { data: { paid: boolean; status: string } };
@@ -1595,7 +1606,7 @@ describe("storefront platform integration", { skip: !runIntegration }, () => {
     const verifyAgain = await fetch(`${baseUrl}/api/internal/storefront/orders/pay/verify`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-internal-token": internalToken },
-      body: JSON.stringify({ storefrontId: sfId, saleId: checkoutBody.data.saleId, valId: "MOCK-VALID-160" }),
+      body: JSON.stringify({ storefrontId: sfId, saleId: checkoutBody.data.saleId, valId: "MOCK-VALID-T-ord-"+checkoutBody.data.saleId+"-160" }),
     });
     assert.equal(verifyAgain.status, 200);
     const ledgerAgain = await pg!.query(

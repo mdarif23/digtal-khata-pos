@@ -1,4 +1,5 @@
 "use client";
+import {channelRequest} from "./channel-request";
 
 /**
  * Account- and business-scoped API calls for the customer portal and
@@ -8,6 +9,7 @@
 import {
   API_BASE,
   getAccessToken,
+  sendPortalRequest,
   SERVER_UNREACHABLE_MESSAGE,
 } from "@/lib/api/auth";
 
@@ -32,11 +34,7 @@ async function request<T>(
   }
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, {
-      ...rest,
-      headers,
-      signal: rest.signal ?? AbortSignal.timeout(20000),
-    });
+    res=businessId&&path.endsWith("/mode") ? await channelRequest(path,businessId,rest,headers,token) : await sendPortalRequest(()=>fetch(API_BASE+path,{...rest,headers,signal:rest.signal??AbortSignal.timeout(20000)}),rest.method,headers,token);
   } catch {
     return {
       ok: false,
@@ -141,22 +139,23 @@ export async function updateBusiness(
 export type BusinessMode = "physical_only" | "online_only" | "omnichannel";
 
 /**
- * Operating-model switch via the dedicated PATCH /mode endpoint. Works even
- * while the subscription is read-only (the backend deliberately omits
- * requireFullAccess there) — the mode is configuration, not data.
+ * Save the reviewed mode with the current business revision.
  */
 export async function updateBusinessMode(
   businessId: number,
   mode: BusinessMode,
+  revision: string,
+  devicesSynced = false,
 ): Promise<ApiResult<BusinessDetailPayload>> {
   return request<BusinessDetailPayload>(`/api/businesses/${businessId}/mode`, {
     method: "PATCH",
     businessId,
-    body: JSON.stringify({ mode }),
+    body: JSON.stringify({ mode, revision, devicesSynced }),
   });
 }
 
 export interface BusinessOperationsSnapshot {
+  channels: ChannelAccess;
   mode: BusinessMode;
   subscription: {
     status: string;
@@ -287,4 +286,29 @@ export async function resetPassword(
     method: "POST",
     body: JSON.stringify({ token, password }),
   });
+}
+
+export type AccessReason = "permission" | "subscription" | "mode" | "plan" | "limit" | "location" | "paused" | null;
+export interface ChannelAccess {
+  businessId:number;
+  verifiedAt:string;
+  plan:string|null;
+  canReview:boolean;
+  manageWoo:boolean;
+  manageKeys:boolean;
+  sharedKeys?:boolean;
+  keySites?:{id:number;name:string}[];
+  webhookSummary?:{active:number;failed:number;delivered:number;issues:number};
+  webhookAccess?: string[];
+  webhookSites?: {id:number;name:string}[];
+  quotas:Record<"woo"|"hosted"|"webhooks",{used:number;max:number|null}>;
+  blocked:Record<"mode"|"woo"|"keys"|"hosted"|"webhooks"|"sync",AccessReason>;
+  sources:{id:number;name:string;type:string;isDefault:boolean}[];
+  impact:{
+    mode:BusinessMode;name:string;revision:string;lastApiUse:string|null;
+    stores:{id:number;name:string;status:string}[];
+    hosted:{id:number;name:string;status:string}[];
+    keys:number;hooks:number;shifts:number;carts:number;allocations:number;conflicts:number;
+    terminals:number;orders:number;holds:number;unpaid:number;sources:number;registers:number;
+  };
 }

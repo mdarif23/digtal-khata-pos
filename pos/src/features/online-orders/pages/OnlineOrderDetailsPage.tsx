@@ -1,5 +1,6 @@
 import { createRequestUuid } from "@/lib/createRequestUuid";
 import { ParcelEvidence,ServiceUpdates } from "../components/DispatchDesk";
+import {WebsiteExchanges} from "../components/WebsiteExchanges";
 import {BranchStock} from "../components/StoreOperations";
 import { useState } from "react";
 import { isAxiosError } from "axios";
@@ -227,6 +228,8 @@ export function OnlineOrderDetailsPage() {
 
       {!counterDelivery && hasPermission("commission.manage") && canAssign && <OrderCommissionAttribution key={orderId} orderId={orderId} />}
       {!counterDelivery && hasPermission("commission.manage") && hasPermission("payroll.approve") && <OrderCommissionCosts key={`costs-${orderId}`} orderId={orderId} />}
+      {!hosted&&order.channel==="custom_storefront"&&hasPermission("sales.return")&&
+        <WebsiteExchanges key={order.id} order={order} refresh={()=>{void orderQuery.refetch();void timelineQuery.refetch();void fulfillmentQuery.refetch()}}/>}
       {hosted&&<ServiceUpdates key={orderId} id={orderId}/>}
       {hosted&&!isPickup&&isCompleted&&hasPermission("orders.manage_shipping")&&<ParcelEvidence key={order.id} order={order} failed={snapshot?.shipment?.status==="failed"&&!snapshot.shipment.courierProvider} refresh={()=>{void fulfillmentQuery.refetch();void timelineQuery.refetch()}}/>}
       {tracked.map(i=><div key={i.id} className="rounded-lg border p-4 text-sm">{i.variantName||i.productName} · {i.quantity} serials

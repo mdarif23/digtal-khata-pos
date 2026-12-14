@@ -318,7 +318,7 @@ export async function countWebhookEndpoints(
   const [row] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(webhookEndpoints)
-    .where(eq(webhookEndpoints.businessId, businessId));
+    .where(and(eq(webhookEndpoints.businessId, businessId),sql`webhook_endpoints.status <> 'archived'`));
   return row?.count ?? 0;
 }
 

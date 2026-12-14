@@ -1,44 +1,17 @@
 "use client";
-import { managementText as mt } from "@/lib/management-text";
+import { ModeReview } from "./mode-review";
 import { useBn } from "../locale";
 import { scheduleLoad } from "@/lib/schedule-load";
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { CheckCircle2, CircleDashed, Store } from "lucide-react";
+import { CheckCircle2, CircleDashed } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { useActiveBusiness } from "@/hooks/useActiveBusiness";
 import {
   fetchBusinessOperations,
-  updateBusinessMode,
-  type BusinessMode,
   type BusinessOperationsSnapshot,
 } from "@/lib/api/account";
-
-const MODE_OPTIONS: {
-  value: BusinessMode;
-  label: string;
-  description: string;
-}[] = [
-  {
-    value: "physical_only",
-    label: "Physical shop only",
-    description:
-      "Counter sales at your store. Online integrations stay hidden — no online store needed.",
-  },
-  {
-    value: "online_only",
-    label: "Online only",
-    description:
-      "Sell through WooCommerce or a storefront. No register required — one stock location serves fulfillment.",
-  },
-  {
-    value: "omnichannel",
-    label: "Physical + online",
-    description:
-      "Run the register and online channels side by side on shared inventory.",
-  },
-];
 
 type Operations = BusinessOperationsSnapshot;
 
@@ -66,24 +39,12 @@ function ReadinessRow({
   );
 }
 
-/**
- * Settings → Business Operations (customer portal): the operating-model
- * switch plus a snapshot of what each channel needs. Switching is
- * configuration only — it never creates or deletes data; activating online
- * operations with zero locations auto-provisions a single "Online Store"
- * stock location (backend-side, idempotent).
- */
 export function BusinessOperationsCenter() {
   const bn = useBn();
   const { businessId } = useActiveBusiness();
 
   const [operations, setOperations] = useState<Operations | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(
-    null,
-  );
-
   const reload = useCallback(async () => {
     if (!businessId) return;
     const result = await fetchBusinessOperations(businessId);
@@ -95,16 +56,6 @@ export function BusinessOperationsCenter() {
     if (!businessId) return;
     return scheduleLoad(() => reload());
   }, [businessId, reload]);
-
-  async function selectMode(mode: BusinessMode) {
-    if (!businessId || !operations || mode === operations.mode) return;
-    setBusy(true);
-    setMessage(null);
-    const result = await updateBusinessMode(businessId, mode);
-    setBusy(false);
-    setMessage({ text: result.message, ok: result.ok });
-    if (result.ok) await reload();
-  }
 
   if (!businessId) {
     return (
@@ -131,7 +82,7 @@ export function BusinessOperationsCenter() {
     );
   }
 
-  if (!operations) {
+  if (!operations || operations.channels?.businessId !== businessId) {
     return (
       <Alert
         tone="warning"
@@ -141,7 +92,8 @@ export function BusinessOperationsCenter() {
       >
         {bn
           ? "সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।"
-          : "Make sure the ezPos backend is running, then try again."}
+          : "Check your connection and try again."}
+        <button className="ml-2 underline" onClick={reload}>{bn?"আবার চেষ্টা করুন":"Retry"}</button>
       </Alert>
     );
   }
@@ -155,60 +107,11 @@ export function BusinessOperationsCenter() {
         <p className="mt-1 text-sm text-slate-500">
           {bn
             ? "কীভাবে বিক্রি করবেন বেছে নিন। তথ্য না হারিয়ে যেকোনো সময় বিক্রির ধরন বদলাতে পারবেন।"
-            : "Choose how this business sells. The mode is a configuration, not a permanent type — switch anytime without losing data."}
+            : "Review open work and channel access before changing how you sell."}
         </p>
       </div>
 
-      {message ? (
-        <Alert
-          tone={message.ok ? "info" : "warning"}
-          title={message.ok ? mt(bn, "Done") : mt(bn, "Action failed")}
-        >
-          {message.text}
-        </Alert>
-      ) : null}
-
-      {operations.subscription.accessMode !== "full" ? (
-        <Alert title={bn ? "শুধু দেখার অনুমতি" : "Read-only mode"}>
-          {bn
-            ? "বিক্রির ধরন বদলাতে পারবেন। অন্য পরিবর্তনের জন্য সক্রিয় সাবস্ক্রিপশন লাগবে।"
-            : "You can still switch the operating model; other changes need an active subscription."}
-        </Alert>
-      ) : null}
-
-      <div className="grid gap-4 sm:grid-cols-3">
-        {MODE_OPTIONS.map((option) => {
-          const active = operations.mode === option.value;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              disabled={busy || active}
-              onClick={() => void selectMode(option.value)}
-              className={
-                active
-                  ? "rounded-2xl border-2 border-indigo-600 bg-indigo-50/60 p-5 text-left"
-                  : "rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:border-indigo-400 disabled:cursor-not-allowed disabled:opacity-60"
-              }
-            >
-              <div className="flex items-center gap-2">
-                <Store className="size-4 text-indigo-600" aria-hidden="true" />
-                <span className="text-sm font-semibold text-slate-900">
-                  {mt(bn, option.label)}
-                </span>
-                {active ? (
-                  <span className="ml-auto rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-medium text-white">
-                    {bn ? "চালু" : "Active"}
-                  </span>
-                ) : null}
-              </div>
-              <p className="mt-2 text-xs leading-5 text-slate-500">
-                {mt(bn, option.description)}
-              </p>
-            </button>
-          );
-        })}
-      </div>
+      <ModeReview key={businessId} access={operations.channels} onSaved={reload}/>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -259,10 +162,8 @@ export function BusinessOperationsCenter() {
               label={bn ? "বিক্রয় মাধ্যম যুক্ত হয়েছে" : "Channel connected"}
               hint={
                 bn
-                  ? operations.counts.connectedChannels.toLocaleString(
-                      "bn-BD",
-                    ) + "টি WooCommerce বা নিজস্ব সাইট সংযুক্ত"
-                  : `${operations.counts.connectedChannels} WooCommerce / custom-site integration${operations.counts.connectedChannels === 1 ? "" : "s"}`
+                  ? "স্টোর "+operations.counts.connectedChannels+" · চালু কী "+operations.channels.impact.keys+" · প্রকাশিত সাইট "+operations.channels.impact.hosted.filter(s=>s.status==="published").length
+                  : "Store connections "+operations.counts.connectedChannels+" · Enabled keys "+operations.channels.impact.keys+" · Published sites "+operations.channels.impact.hosted.filter(s=>s.status==="published").length
               }
             />
             <ReadinessRow

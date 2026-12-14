@@ -36,6 +36,7 @@ export class WoocommerceClient {
   constructor(
     private readonly credentials: WoocommerceCredentials,
     private readonly fetchFn: FetchFn = fetch,
+    private readonly beforeRequest?: () => Promise<void>,
   ) {}
 
   private endpoint(path: string): string {
@@ -48,6 +49,7 @@ export class WoocommerceClient {
     path: string,
     body?: unknown,
   ): Promise<T> {
+    await this.beforeRequest?.();
     const auth = Buffer.from(
       `${this.credentials.consumerKey}:${this.credentials.consumerSecret}`,
     ).toString("base64");
@@ -56,6 +58,7 @@ export class WoocommerceClient {
     try {
       const response = await this.fetchFn(this.endpoint(path), {
         method,
+        redirect: "error",
         headers: {
           Authorization: `Basic ${auth}`,
           "Content-Type": "application/json",
@@ -95,6 +98,9 @@ export class WoocommerceClient {
   /** Lightweight authenticated read used by the connect flow. */
   async validateConnection(): Promise<void> {
     await this.request<unknown>("GET", "/data");
+    for(const resource of ["orders","products"]){
+      if(!Array.isArray(await this.request("GET","/"+resource+"?per_page=1&_fields=id")))throw new Error("Missing read permission");
+    }
   }
 
   /**
@@ -135,14 +141,30 @@ export class WoocommerceClient {
     return { id: created.id, created: true };
   }
 
-  async createWebhook(secret: string, deliveryUrl: string): Promise<{ id: number }> {
-    const webhook = await this.request<{ id: number }>("POST", "/webhooks", {
+  async createWebhook(secret: string, deliveryUrl: string, topic: 'order.created'|'order.updated'): Promise<{ id: number; active: boolean }> {
+    const webhook = await this.request<{ id: number; status?: unknown; topic?: unknown; delivery_url?: unknown }>("POST", "/webhooks", {
       name: "ezPos order sync",
-      topic: "order.updated",
+      topic,
+      status: 'active',
       secret,
       delivery_url: deliveryUrl,
     });
-    return { id: webhook.id };
+    return {
+      id: webhook.id,
+      active: (webhook.status === undefined || webhook.status === "active") &&
+        (webhook.topic === undefined || webhook.topic === topic) &&
+        (webhook.delivery_url === undefined || webhook.delivery_url === deliveryUrl),
+    };
+  }
+
+  // IDs may have been reused after a shop restore. Never delete another
+  // integration's subscription on the strength of the old ID alone.
+  async removeOwnedHook(id: number, topic: string, deliveryUrl: string) {
+    const path = "/webhooks/" + id;
+    const current = await this.request<{id: number; topic: string; delivery_url: string}>("GET", path);
+    if (current.id !== id || current.topic !== topic || current.delivery_url !== deliveryUrl) return false;
+    await this.request("DELETE", path + "?force=true");
+    return true;
   }
 
   /** Re-fetches an order — used by the order_webhook_retry job so a missed

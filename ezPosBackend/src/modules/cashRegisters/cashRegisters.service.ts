@@ -1,3 +1,4 @@
+import { lockCounterMode } from "../businesses/checkoutAccess.js";
 import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { publishRealtime } from "../realtime/realtime.service.js";
 import { notifyRegisterDiscrepancy } from "../../services/notifications.js";
@@ -415,6 +416,7 @@ export async function openSession(
     openingCash,
   );
   const summary = await db.transaction(async (tx) => {
+    await lockCounterMode(tx,businessId);
     const [register] = await tx
       .select()
       .from(registers)

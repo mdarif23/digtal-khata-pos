@@ -1,3 +1,4 @@
+import { lockCounterMode } from "../businesses/checkoutAccess.js";
 import { containsText, matchingVariants } from "../products/catalogSearch.js";
 import { runCheckout } from "./checkoutQueue.js";
 import type { ReportLocationScope } from "../../utils/reportLocationScope.js";
@@ -1525,6 +1526,7 @@ export async function createSale(
       }
     }
 
+    if (options.channel !== 'offline' && !options.hostedCard) await lockCounterMode(tx,businessId);
     if (options.hostedCard) {
       const [checkout] = await tx.select({
         reference: posCardCheckouts.providerReference,
@@ -4225,6 +4227,7 @@ export async function updateAvailableSerial(
 // ---------------------------------------------------------------------------
 
 export interface ExchangePayload {
+  websiteExchangeId?:string|undefined;
   /** Full-item returns (the existing refund model is per sale item). */
   returns: { saleItemId: number }[];
   replacements: {
@@ -4336,6 +4339,16 @@ export async function createSaleExchange(
       tx, businessId, saleId, exchangeLocationId, actorUserId, payload.approvalToken, { exchange: exchangePayload },
     );
 
+    if(payload.websiteExchangeId){
+       if(!actorUserId||!idempotencyKey||payload.replacements.some(item=>item.uomConversionId||item.discount))
+         throw new BadRequestError("Use a staff identity, checkout reference and unchanged replacement lines.");
+       const valid=await tx.execute(sql`SELECT 1 FROM channel_exchange_requests
+         WHERE id=${payload.websiteExchangeId} AND business_id=${businessId} AND sale_id=${saleId} AND status='requested'
+           AND reason=${payload.reason} AND items=${JSON.stringify(payload.returns)}::jsonb
+           AND replacements=${JSON.stringify(payload.replacements.map(({variantId,quantity})=>({variantId,quantity})))}::jsonb FOR UPDATE`);
+       if(!valid.rowCount)throw new ConflictError("Exchange request changed, closed or does not match the submitted items.");
+       if(payload.reason==="damaged"&&payload.disposition==="restock")throw new BadRequestError("Send damaged goods to inspection or damaged inventory.");
+    }
     // 2. Returned items must belong to this sale and not be refunded yet.
     const returnIds = payload.returns.map((r) => r.saleItemId);
     const returnable = await tx
@@ -4794,6 +4807,12 @@ export async function createSaleExchange(
       actorUserId,
     });
 
+    if(payload.websiteExchangeId){
+      await tx.execute(sql`UPDATE channel_exchange_requests SET status='exchanged',reviewed_by=${actorUserId},reviewed_at=now(),replacement_sale_id=${exchangeSale.id}
+        WHERE id=${payload.websiteExchangeId} AND business_id=${businessId} AND sale_id=${saleId}`);
+      await recordOrderEventInTx(tx,{businessId,saleId,eventType:"website_exchange_completed",actorType:"user",actorUserId,
+        metadata:{requestId:payload.websiteExchangeId,replacementSaleId:exchangeSale.id,refundId,difference,disposition:payload.disposition}});
+    }
     return {
       replayed: false as const,
       sale: exchangeSale,

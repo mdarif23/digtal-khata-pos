@@ -1507,6 +1507,18 @@
     {"idx":226,"version":"7","when":1797120016000,"tag":"0226_catalog_search","breakpoints":true},
     {"idx":227,"version":"7","when":1797120017000,"tag":"0227_receipt_payments","breakpoints":true},
     {"idx":228,"version":"7","when":1797120018000,"tag":"0228_history_search","breakpoints":true},
-    {"idx":229,"version":"7","when":1797120019000,"tag":"0229_payment_clock","breakpoints":true}
+    {"idx":229,"version":"7","when":1797120019000,"tag":"0229_payment_clock","breakpoints":true},
+    {"idx":230,"version":"7","when":1797120020000,"tag":"0230_integration_safety","breakpoints":true},
+    {"idx":231,"version":"7","when":1797120021000,"tag":"0231_channel_controls","breakpoints":true},
+    {"idx":232,"version":"7","when":1797120022000,"tag":"0232_channel_receipts","breakpoints":true},
+    {"idx":233,"version":"7","when":1797120023000,"tag":"0233_channel_operations","breakpoints":true},
+    {"idx":234,"version":"7","when":1797120024000,"tag":"0234_channel_commerce","breakpoints":true},
+    {"idx":235,"version":"7","when":1797120025000,"tag":"0235_website_payment_accounts","breakpoints":true},
+    {"idx":236,"version":"7","when":1797120026000,"tag":"0236_webhook_journal","breakpoints":true},
+    {"idx":237,"version":"7","when":1797120027000,"tag":"0237_webhook_sources","breakpoints":true},
+    {"idx":238,"version":"7","when":1797120028000,"tag":"0238_webhook_rotation","breakpoints":true},
+    {"idx":239,"version":"7","when":1797120029000,"tag":"0239_webhook_retention","breakpoints":true},
+    {"idx":240,"version":"7","when":1797120030000,"tag":"0240_webhook_health","breakpoints":true},
+    {"idx":241,"version":"7","when":1797120031000,"tag":"0241_webhook_stock_scope","breakpoints":true}
   ]
 }

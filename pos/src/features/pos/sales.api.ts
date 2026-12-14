@@ -53,6 +53,7 @@ export const voidSaleApi = async (id: number, reason: string, approvalToken?: st
 // --- exchanges (Module 5) ---------------------------------------------------
 
 export interface ExchangePayload {
+  websiteExchangeId?: string;
   returns: { saleItemId: number }[];
   replacements: {
     variantId: number;

@@ -41,6 +41,8 @@ export type CreateBusinessInput = z.infer<typeof createBusinessSchema>;
 
 export const changeBusinessModeSchema = z.object({
   mode: businessModeField,
+  revision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  devicesSynced: z.boolean().optional(),
 });
 
 export type ChangeBusinessModeInput = z.infer<typeof changeBusinessModeSchema>;

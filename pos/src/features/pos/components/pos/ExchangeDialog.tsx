@@ -52,10 +52,19 @@ const EXCHANGE_REASONS = [
  */
 export function ExchangeDialog({
   sale,
+  website,
   open,
   onOpenChange,
 }: {
-  sale: AllSoldProduct;
+  sale: Pick<AllSoldProduct,"id"|"invoiceNumber"|"totalAmount"> & {
+    items: Pick<SalesStoreType,"returnedQuantity"|"saleItemsId"|"lineTotal"|"productName"|"variantName"|"soldQuantity">[];
+  };
+  website?: {
+    websiteExchangeId:string;
+    reason: ExchangePayload["reason"];
+    returns:{saleItemId:number}[];
+    replacements:{variantId:number;quantity:number;name:string;unitPrice:number}[];
+  };
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -64,16 +73,16 @@ export function ExchangeDialog({
   // getSales caught internally; the invalidate is wrapped the same way below).
   const refreshSales = () =>
     queryClient.invalidateQueries({ queryKey: saleKeys.list() });
-  const [selectedReturnIds, setSelectedReturnIds] = useState<number[]>([]);
+  const [selectedReturnIds, setSelectedReturnIds] = useState<number[]>(()=>website?.returns.map(row=>row.saleItemId)??[]);
   const [replacements, setReplacements] = useState<
     { variantId: number; name: string; quantity: number; unitPrice: number }[]
-  >([]);
+  >(()=>website?.replacements??[]);
   const [search, setSearch] = useState("");
-  const [reason, setReason] = useState<(typeof EXCHANGE_REASONS)[number]>("customer_request");
+  const [reason, setReason] = useState<(typeof EXCHANGE_REASONS)[number]>(website?.reason??"customer_request");
   const [notes, setNotes] = useState("");
-  const [disposition, setDisposition] = useState<"restock" | "inspection" | "damaged">("restock");
+  const [disposition, setDisposition] = useState<"restock" | "inspection" | "damaged">(website?"inspection":"restock");
   const [busy, setBusy] = useState(false);
-  const requestKey = useRef<string | null>(null);
+  const requestKey = useRef<string | null>(website?.websiteExchangeId??null);
   const [approvalDraft, setApprovalDraft] = useState<ExchangePayload | null>(null);
   const [approvalToken, setApprovalToken] = useState<string | null>(null);
   const [discountReviewKey, setDiscountReviewKey] = useState<string | null>(null);
@@ -129,6 +138,7 @@ export function ExchangeDialog({
         })
         .catch(() => {
           if (!ignore) {
+            if (website) { setReplacementTotal(null); return; }
             setReplacementTotal(
               replacements.reduce(
                 (sum, r) => sum + r.unitPrice * r.quantity,
@@ -142,7 +152,7 @@ export function ExchangeDialog({
       ignore = true;
       clearTimeout(timer);
     };
-  }, [replacements]);
+  }, [replacements,website]);
 
   const searchResults = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -232,7 +242,7 @@ export function ExchangeDialog({
   // Wedge capture only while the dialog is up.
   const { scanner, state: scanState } = useBarcodeScanner({
     capture: "window",
-    enabled: open,
+    enabled: open && !website,
     onResolve: handleResolved,
   });
 
@@ -267,6 +277,7 @@ export function ExchangeDialog({
     if (selectedReturnIds.length === 0 || replacements.length === 0) return;
     setBusy(true);
     const request: ExchangePayload = {
+        ...(website && { websiteExchangeId: website.websiteExchangeId }),
         returns: selectedReturnIds.map((saleItemId) => ({ saleItemId })),
         replacements: replacements.map((r) => ({
           variantId: r.variantId,
@@ -371,13 +382,14 @@ export function ExchangeDialog({
                   Nothing left to return on this sale.
                 </div>
               )}
-              {returnableItems.map((item: SalesStoreType) => (
+              {returnableItems.map((item) => (
                 <label
                   key={item.saleItemsId}
                   className="flex cursor-pointer items-center gap-2 text-sm"
                 >
                   <input
                     type="checkbox"
+                    disabled={!!website}
                     checked={selectedReturnIds.includes(item.saleItemsId)}
                     onChange={(e) =>
                       setSelectedReturnIds((current) =>
@@ -401,7 +413,7 @@ export function ExchangeDialog({
           {/* Step 2 — replacements */}
           <div>
             <div className="mb-1 text-sm font-medium">2. Replacement items</div>
-            <div className="space-y-2">
+            {!website&&<><div className="space-y-2">
               <BarcodeScannerInput
                 scanner={scanner}
                 placeholder="Scan a barcode to add the replacement…"
@@ -465,6 +477,8 @@ export function ExchangeDialog({
                 )}
               </div>
             )}
+            </>}
+            {website&&replacementTotal===null&&<p role="status">Waiting for the replacement quote. If unavailable, check stock and reopen this request.</p>}
             {replacements.length > 0 && (
               <div className="mt-2 space-y-1">
                 {replacements.map((r) => (
@@ -477,6 +491,7 @@ export function ExchangeDialog({
                       type="number"
                       min={1}
                       className="h-8 w-20"
+                      disabled={!!website}
                       value={r.quantity}
                       onChange={(e) =>
                         setReplacements((current) =>
@@ -492,6 +507,7 @@ export function ExchangeDialog({
                       }
                     />
                     <Button
+                      disabled={!!website}
                       variant="outline"
                       size="sm"
                       onClick={() =>
@@ -514,6 +530,7 @@ export function ExchangeDialog({
               <span className="mb-1 block font-medium">Reason</span>
               <select
                 className="w-full rounded-md border bg-background p-2 text-sm"
+                disabled={!!website}
                 value={reason}
                 onChange={(e) =>
                   setReason(e.target.value as (typeof EXCHANGE_REASONS)[number])
@@ -537,7 +554,7 @@ export function ExchangeDialog({
                   )
                 }
               >
-                <option value="restock">Restock</option>
+                {(!website||reason!=="damaged")&&<option value="restock">Restock</option>}
                 <option value="inspection">Inspection</option>
                 <option value="damaged">Damaged</option>
               </select>

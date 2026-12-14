@@ -10,7 +10,9 @@ import {
 import { requirePermission } from "../../middleware/permissions.js";
 import { steadfastWebhookRoute } from "./steadfast.service.js";
 
+import {reviewExchanges} from "../storefront/websiteExchanges.js";
 const router = express.Router();
+
 
 // Unified order management — reads stay available in read-only mode;
 // fulfillment and payment actions mutate. Every route is permission-gated
@@ -19,6 +21,8 @@ const read = [requireAuth, requireBusinessAccess()] as const;
 const write = [...read, requireFullAccess] as const;
 const orderId = "/api/businesses/:businessId/orders/:orderId";
 
+router.get(orderId+"/exchanges",...read,requirePermission("orders.view"),requirePermission("sales.return"),reviewExchanges);
+router.post(orderId+"/exchanges/:requestId/decline",...write,requirePermission("orders.view"),requirePermission("sales.return"),reviewExchanges);
 router.get("/api/businesses/:businessId/orders/statement-review",...read,requirePermission("*"),statementReview);
 router.post("/api/businesses/:businessId/orders/statement-review",...write,requirePermission("*"),statementReview);
 router.get(`${orderId}/service-updates`,...read,requirePermission("orders.view"),serviceHistory);

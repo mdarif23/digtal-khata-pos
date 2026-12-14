@@ -49,7 +49,7 @@ async function loadCandidates(tx: Tx, businessId: number, paymentReferences: str
     )).where(and(
       eq(salePaymentIntents.businessId, businessId),
       eq(salePaymentIntents.status, "captured"),
-      inArray(salePaymentIntents.provider, ["sslcommerz","hosted_sslcommerz"]),
+      sql`(${salePaymentIntents.provider} in ('sslcommerz','hosted_sslcommerz') OR ${salePaymentIntents.provider} ~ '^web_[a-f0-9]{24}$')`,
       eq(salePaymentIntents.currency, "BDT"),
       inArray(salePaymentIntents.method, ["card", "bangla_qr","sslcommerz"]),
       or(inArray(salePaymentIntents.idempotencyKey, paymentReferences),
@@ -97,7 +97,7 @@ async function loadCandidates(tx: Tx, businessId: number, paymentReferences: str
       eq(saleRefundAllocations.businessId, businessId), eq(saleRefundAllocations.kind, "electronic"),
       inArray(saleRefundAllocations.status, ["completed", "submitted"]),
       inArray(saleRefundAllocations.providerRefundId, refundReferences),
-      inArray(salePaymentIntents.provider, ["sslcommerz","hosted_sslcommerz"]), eq(salePaymentIntents.currency, "BDT"),
+      sql`(${salePaymentIntents.provider} in ('sslcommerz','hosted_sslcommerz') OR ${salePaymentIntents.provider} ~ '^web_[a-f0-9]{24}$')`, eq(salePaymentIntents.currency, "BDT"),
     ));
     for (const refund of allocated) {
       add("refund", refund.reference, {
@@ -121,7 +121,7 @@ async function loadCandidates(tx: Tx, businessId: number, paymentReferences: str
         eq(salePaymentIntents.businessId, businessId),
         eq(salePaymentIntents.saleId, saleRefunds.saleId),
         eq(salePaymentIntents.status, "captured"),
-        inArray(salePaymentIntents.provider, ["sslcommerz","hosted_sslcommerz"]),
+        sql`(${salePaymentIntents.provider} in ('sslcommerz','hosted_sslcommerz') OR ${salePaymentIntents.provider} ~ '^web_[a-f0-9]{24}$')`,
         eq(salePaymentIntents.currency, "BDT"),
         inArray(salePaymentIntents.method, ["card", "bangla_qr","sslcommerz"]),
         isNotNull(salePaymentIntents.capturedSalePaymentId),
