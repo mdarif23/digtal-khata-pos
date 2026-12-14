@@ -1,9 +1,22 @@
+import { protectOtherHolds } from "../inventory/stockCommitments.js";
+import {websitePrices} from "./websitePricing.js";
+import { readPolicy } from "../integrations/channelPolicy.js";
+import { lockOnlineCheckout, type OnlineAccess } from "../businesses/checkoutAccess.js";
+import { recordDueCollectionInTx } from "../cashRegisters/cashRegisters.service.js";
+import {quoteGrowth,saveGrowth,type GrowthInput} from "../storefronts/growth.js";
+import {serialNumbers} from "../../db/schema/serialNumbers.js";
+import {createWarrantiesForSaleItems} from "../warranty/warrantyEngine.service.js";
+import { inventoryReservations } from "../../db/schema/inventoryReservations.js";
+import { onlineOrderPayments } from "../../db/schema/onlineOrderPayments.js";
+import { purchasePaths, requirePath, offers } from "../storefronts/sellability.js";
+import { getBusinessTimezone } from "../../services/ledger.js";
+import { queueWhere, type WorkQueue, orderWindow, storeScope, type StoreFilter } from "./storefrontScope.js";
 import { customerForShopper, normalizeEmail } from "../customerIntelligence/customerIdentity.js";
 import { resolvePriceListLines } from "../pricing/priceLists.service.js";
 import { evaluateMinimumFloors } from "../pricing/pricing.saleFloors.js";
 import { getPricingSettingsView } from "../pricing/pricing.service.js";
 import { calculateDeliveryFee } from "./deliveryZones.service.js";
-import { and, asc, desc, eq, gte, ilike, inArray, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, or, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import {
   foldVariantOptionRows,
@@ -67,7 +80,7 @@ import { pushFulfillmentToWoocommerce } from "../integrations/integrations.servi
  *
  * Client-submitted prices are ignored: every price is fetched from
  * product_variants inside the transaction. Serial-tracked variants are
- * rejected in v1 (serial selection is a POS workflow). VAT is treated as
+ * assigned in POS at packing or collection after an opt-in reservation. VAT is treated as
  * tax-inclusive in v1 (architecture doc §11.2).
  */
 
@@ -89,6 +102,9 @@ export interface OnlineOrderCustomerInput {
 }
 
 export interface CreateOnlineOrderInput {
+  requestHash?:string;
+  // Public ingress sets this from the authenticated context, never the request body.
+  onlineAccess?: OnlineAccess;
   businessId: number;
   channel: "woocommerce" | "custom_storefront";
   integrationId: number | null;
@@ -102,6 +118,8 @@ export interface CreateOnlineOrderInput {
   idempotencyKey: string;
   /** Payment method recorded for the eventual payment ("cod", "online", …). */
   paymentMethod?: string | null;
+  originStorefrontId?: number;
+  storefrontSession?: string | undefined;
   pickupStorefrontId?: number;
   /**
    * Storefront delivery charge (stage 5) — computed SERVER-side by the
@@ -109,6 +127,15 @@ export interface CreateOnlineOrderInput {
    */
   deliveryFee?: number | undefined;
   deliveryPricing?: { rate: number; freeThreshold: number | null } | undefined;
+  couponCode?:string|undefined;
+  splitPart?:boolean;
+  apiGatewayAccount?:string|undefined;
+  apiGatewayOrigin?:string|undefined;
+  quoteOnly?: boolean;
+  acceptsQuote?:((snapshot:OnlineOrderTotalChanged["quote"])=>boolean)|undefined;
+  deliveryZoneId?: number | null | undefined;
+  reviewedLines?: {variantId:number;unitPrice:number}[] | undefined;
+  reviewedFullReturn?: boolean | undefined;
   reviewedTotal?: number | undefined;
   /** Amounts received from the authenticated WooCommerce order, in input line order. */
   externalPricing?: {
@@ -123,6 +150,9 @@ export interface CreateOnlineOrderInput {
    * customer record in the UI; editing the customer never rewrites these. */
   shippingName?: string | null | undefined;
   shippingPhone?: string | null | undefined;
+  growth?:GrowthInput;
+  pickupBranchId?: number|undefined;
+  thana?:string|undefined;
   shippingAddress?: string | null | undefined;
   shippingCity?: string | null | undefined;
   shippingArea?: string | null | undefined;
@@ -137,6 +167,8 @@ export interface OnlineOrderResult {
   total: number;
   currency: "BDT";
   duplicated: boolean;
+  codConfirmBy?:Date|null;
+  gatewayExpiresAt?:Date|null;
 }
 
 function normalizePhone(phone?: string | null): string | null {
@@ -162,6 +194,7 @@ async function resolveLocationId(
       .where(
         and(
           eq(locations.id, requested),
+          eq(locations.status,"active"),
           eq(locations.businessId, businessId),
         ),
       );
@@ -172,8 +205,9 @@ async function resolveLocationId(
     const [integration] = await tx
       .select({ locationId: integrations.locationId })
       .from(integrations)
-      .where(eq(integrations.id, integrationId));
-    if (integration?.locationId) return integration.locationId;
+      .where(and(eq(integrations.id, integrationId),eq(integrations.businessId,businessId)));
+    if (!integration)throw new BadRequestError("Store unavailable for this business.");
+    if (integration.locationId) return resolveLocationId(tx,businessId,null,integration.locationId);
   }
   const [defaultLocation] = await tx
     .select({ id: locations.id })
@@ -182,6 +216,7 @@ async function resolveLocationId(
       and(
         eq(locations.businessId, businessId),
         eq(locations.isDefault, true),
+        eq(locations.status,"active"),
       ),
     );
   if (!defaultLocation) {
@@ -209,11 +244,13 @@ async function findExistingOrder(
     const [row] = await tx
       .select({
         id: sales.id,
-        invoiceNumber: sales.invoiceNumber,
+        invoiceNumber: sales.invoiceNumber,requestHash:sales.idempotencyPayloadHash,channel:sales.channel,integrationId:sales.integrationId,
         status: sales.status,
         finalTotal: sales.finalTotal,
         deliveryFee: sales.deliveryFee,
-        pickupStorefrontId: sales.pickupStorefrontId,
+        originStorefrontId: sales.originStorefrontId,
+        codConfirmBy:sales.codConfirmBy,gatewayExpiresAt:sales.gatewayExpiresAt,
+        pickupStorefrontId: sales.pickupStorefrontId,locationId:sales.locationId,
         shippingPhone: sales.shippingPhone,
       })
       .from(sales)
@@ -232,11 +269,13 @@ async function findExistingOrder(
   const [byKey] = await tx
     .select({
       id: sales.id,
-      invoiceNumber: sales.invoiceNumber,
+      invoiceNumber: sales.invoiceNumber,requestHash:sales.idempotencyPayloadHash,channel:sales.channel,integrationId:sales.integrationId,
       status: sales.status,
       finalTotal: sales.finalTotal,
         deliveryFee: sales.deliveryFee,
-      pickupStorefrontId: sales.pickupStorefrontId,
+      originStorefrontId: sales.originStorefrontId,
+      codConfirmBy:sales.codConfirmBy,gatewayExpiresAt:sales.gatewayExpiresAt,
+      pickupStorefrontId: sales.pickupStorefrontId,locationId:sales.locationId,
       shippingPhone: sales.shippingPhone,
     })
     .from(sales)
@@ -250,8 +289,11 @@ async function findExistingOrder(
   return byKey ?? null;
 }
 
-function assertPickupReplay(input: CreateOnlineOrderInput, existing: { pickupStorefrontId: number | null; shippingPhone: string | null }) {
-  if (existing.pickupStorefrontId !== (input.pickupStorefrontId ?? null) || (input.pickupStorefrontId
+function assertOrderReplay(input: CreateOnlineOrderInput, existing: { requestHash:string|null;channel:string|null;integrationId:number|null;locationId:number|null; gatewayExpiresAt:Date|null; originStorefrontId: number | null; pickupStorefrontId: number | null; shippingPhone: string | null }) {
+  if(existing.channel!==input.channel||existing.integrationId!==input.integrationId||
+     (input.requestHash&&existing.requestHash!==input.requestHash))throw new ConflictError("This checkout ID belongs to a different request. Review the order before starting another checkout.","CHECKOUT_CONFLICT");
+  if ((input.pickupStorefrontId && input.pickupBranchId && input.pickupBranchId!==existing.locationId) || (input.originStorefrontId && !!existing.gatewayExpiresAt !== (input.paymentMethod==="sslcommerz")) || existing.originStorefrontId !== (input.originStorefrontId ?? input.pickupStorefrontId ?? null) ||
+      existing.pickupStorefrontId !== (input.pickupStorefrontId ?? null) || (input.pickupStorefrontId
     && normalizePhone(existing.shippingPhone) !== normalizePhone(input.shippingPhone))) {
     throw new ConflictError("This checkout key is already in use. Start a new checkout.");
   }
@@ -259,7 +301,9 @@ function assertPickupReplay(input: CreateOnlineOrderInput, existing: { pickupSto
 
 export class OnlineOrderTotalChanged extends ConflictError {
   constructor(readonly quote: {
-    subtotal: number; deliveryFee: number; total: number;
+    policyRevision?:number;locationId?:number;vat?:number;discount?:number;
+    refundDeliveryOnFullReturn?: boolean;
+    couponDiscount?:number;subtotal: number; deliveryFee: number; total: number;
     lines: { variantId: number; unitPrice: number; lineTotal: number }[];
   }) {
     super("The order total changed. Review the updated total before placing the order.", "ORDER_TOTAL_CHANGED");
@@ -267,14 +311,20 @@ export class OnlineOrderTotalChanged extends ConflictError {
 }
 
 export async function createOnlineOrder(
-  input: CreateOnlineOrderInput,
+  input: CreateOnlineOrderInput, parent?:Tx,
 ): Promise<OnlineOrderResult & { deliveryFee: number }> {
   if (input.lines.length === 0) {
     throw new Error("An order requires at least one line.");
   }
 
-  return db.transaction(async (tx) => {
-    const existing = await findExistingOrder(
+  const perform=async(tx:Tx)=>{
+    if(input.requestHash&&!input.quoteOnly){
+      // Match concurrent submissions before either reserves the last unit.
+      const keys=["key:"+input.idempotencyKey];
+      if(input.integrationId&&input.externalOrderId)keys.push("external:"+input.integrationId+":"+input.externalOrderId);
+      for(const key of keys.sort())await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"online:"+input.businessId+":"+key},0))`);
+    }
+    const existing = input.quoteOnly ? undefined : await findExistingOrder(
       tx,
       input.businessId,
       input.integrationId,
@@ -282,9 +332,9 @@ export async function createOnlineOrder(
       input.idempotencyKey,
     );
     if (existing) {
-      assertPickupReplay(input, existing);
+      assertOrderReplay(input, existing);
       return {
-        saleId: existing.id,
+        saleId: existing.id,codConfirmBy:existing.codConfirmBy,gatewayExpiresAt:existing.gatewayExpiresAt,
         invoiceNumber: existing.invoiceNumber,
         status: existing.status as OnlineOrderResult["status"],
         total: Number(existing.finalTotal ?? 0),
@@ -294,29 +344,76 @@ export async function createOnlineOrder(
       };
     }
 
+    const origin=input.onlineAccess??(input.originStorefrontId?{kind:"hostedStorefront" as const}:null);
+    if(origin&&!input.quoteOnly)await lockOnlineCheckout(tx,input.businessId,origin,input.integrationId);
+
     if (input.pickupStorefrontId && (input.channel !== "custom_storefront" || input.paymentMethod !== "cod")) {
       throw new BadRequestError("Store pickup requires cash payment at collection.");
     }
-    const pickupLocation = input.pickupStorefrontId ? await getDefaultPickupLocation(tx, input.businessId) : undefined;
+    let extraFee=0;
+    let deliveryPricing = input.deliveryPricing;
+    let policy: Awaited<ReturnType<typeof purchasePaths>> | undefined;
+    if (input.originStorefrontId) {
+      const paths = await purchasePaths(input.originStorefrontId,tx);
+      policy=paths;
+      if (paths.businessId !== input.businessId || (!input.quoteOnly && paths.status !== "published"))
+        throw new BadRequestError("This store is not accepting orders.");
+      const zone = requirePath(paths, !!input.pickupStorefrontId, input.paymentMethod ?? "", input.deliveryZoneId,
+        input.shippingCity,input.shippingArea,input.thana);
+      extraFee=Number(zone?.remoteFee??0);
+      if(input.pickupStorefrontId){
+        const selected=paths.pickupBranches.find(b=>b.id===(input.pickupBranchId??paths.pickupBranches[0]?.id));
+        if(!selected)throw new BadRequestError("Select an available pickup branch.");
+        paths.branch=paths.branches.find(b=>b.id===selected.id);
+        if(selected.rule){
+          await tx.execute(sql`select id from locations where id=${selected.id} for update`);
+          const now=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Dhaka",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(new Date());
+          if(now<selected.rule.open||now>=selected.rule.cutoff)throw new BadRequestError("Pickup is closed. Choose another branch or delivery.");
+          const count=await tx.execute(sql`select count(*) n from sales where location_id=${selected.id} and pickup_storefront_id=${paths.storeId} and status='pending' and pickup_expires_at>now()`);
+          if(Number(count.rows[0]?.n)>=selected.rule.capacity)throw new BadRequestError("Pickup capacity reached. Choose another branch or delivery.");
+        }
+      }else if(zone?.branchId)paths.branch=paths.branches.find(b=>b.id===zone.branchId);
+      deliveryPricing = zone && {rate:zone.rate,freeThreshold:zone.freeThreshold};
+      const options = await offers(paths,{cart:input.lines,variantIds:input.lines.map(l=>l.variantId)},tx);
+      for (const [id,lines] of Map.groupBy(input.lines,l=>l.variantId)) {
+        const offer = options.get(id);
+        if (!offer || !(input.pickupStorefrontId ? offer.pickup : offer.delivery))
+          throw new BadRequestError(offer?.reason ?? "An item is unavailable for this fulfillment option. Review your cart.");
+        if (offer.stock < lines.reduce((n,l)=>n+l.quantity,0))
+          throw new BadRequestError("The requested quantity is unavailable. Review your cart.");
+      }
+    }
+    const pickupLocation = input.pickupStorefrontId ? (policy?.branch??await getDefaultPickupLocation(tx, input.businessId)) : undefined;
     if (input.pickupStorefrontId && !pickupLocation) throw new BadRequestError("Store pickup is unavailable at this storefront.");
-    const locationId = pickupLocation?.id ?? await resolveLocationId(tx, input.businessId, input.integrationId, input.locationId);
-    const pickupExpiresAt = pickupLocation ? new Date(Date.now() + PICKUP_RESERVATION_HOURS * 60 * 60 * 1000) : null;
+    const locationId = pickupLocation?.id ?? policy?.branch?.id ?? await resolveLocationId(tx, input.businessId, input.integrationId, input.locationId);
+    const sitePolicy=await readPolicy(tx,input.businessId,input.integrationId);
+    const website=origin?.kind==="storefrontApi"?sitePolicy?.checkout:null;
+    if(website&&!input.quoteOnly&&!input.acceptsQuote&&(website.deliveryFee||website.taxPercent||website.zones?.length))throw new ConflictError("Review delivery and tax using a v2 quote before ordering.");
+    if(input.shippingArea&&origin?.kind==="storefrontApi"&&!website)throw new BadRequestError("No shipping areas configured.");
+    if(website?.zones?.length&&!input.customer.address?.trim())throw new BadRequestError("Enter the delivery address.");
+    if(input.couponCode&&!website)throw new BadRequestError("No promotions configured for this website.");
+    if(input.apiGatewayOrigin&&website?.returnOrigin!==input.apiGatewayOrigin)throw new ConflictError("Website payments changed. Review a fresh quote.");
+    if(sitePolicy&&sitePolicy.location_id!==locationId&&!(input.splitPart&&website?.branches.includes(locationId)))throw new BadRequestError("Choose the assigned channel location.");
+    const pickupExpiresAt = pickupLocation ? new Date(Date.now() + (policy?.pickupInfo.holdHours ?? PICKUP_RESERVATION_HOURS) * 60 * 60 * 1000) : null;
 
     // Server-side prices and validation. Serial-tracked variants are
-    // rejected — serial selection is a POS workflow (v1).
+    // restricted to eligible cash orders and assigned during fulfillment.
     const variantIds = [...new Set(input.lines.map((l) => l.variantId))];
     const variants = await tx
       .select({
         id: productVariants.id,
         sellingPrice: productVariants.sellingPrice,
         minSellingPrice: productVariants.minSellingPrice,
+        productType:products.productType,
         trackingType: products.trackingType,
       })
       .from(productVariants)
       .innerJoin(products, eq(products.id, productVariants.productId))
       .where(
         and(
-          eq(productVariants.businessId, input.businessId),
+          eq(productVariants.businessId, input.businessId),eq(products.businessId,input.businessId),
+          eq(productVariants.status,"active"),eq(products.status,"active"),
+          sitePolicy?.product_ids?inArray(products.id,sitePolicy.product_ids):undefined,
           inArray(productVariants.id, variantIds),
         ),
       );
@@ -326,21 +423,17 @@ export async function createOnlineOrder(
         "One or more products do not exist for this business.",
       );
     }
-    for (const line of input.lines) {
-      const variant = variantById.get(line.variantId)!;
-      if (variant.trackingType === "serial") {
-        throw new Error(
-          "Serial-tracked products cannot be sold through storefronts yet.",
-        );
-      }
-    }
+    if((origin?.kind==="storefrontApi"||origin?.kind==="woocommerceIntegration")&&variants.some(v=>v.productType!=="physical"||v.trackingType==="serial"))
+      throw new BadRequestError("Select physical products without serial tracking for this channel.");
+    const serialized=variants.some(v=>v.trackingType==="serial");
+    if(serialized&&(!policy?.serialSalesEnabled||input.paymentMethod!=="cod"))throw new BadRequestError("Serial items require an enabled store and payment on delivery or pickup.");
 
     const baseLines = input.lines.map((line) => ({
       ...line, unitPrice: Number(variantById.get(line.variantId)!.sellingPrice),
     }));
     // Contact details supplied at online checkout do not establish a verified
     // link to a POS customer account. Only public price assignments apply.
-    const prices = input.channel === "custom_storefront"
+    const prices = input.channel === "custom_storefront" && sitePolicy?.price_mode!=="base"
       ? await resolvePriceListLines(tx, { businessId: input.businessId, locationId, customerId: null, channel: input.channel }, baseLines)
       : baseLines.map(() => null);
     const pricedLines = baseLines.map((line, index) => ({
@@ -348,24 +441,26 @@ export async function createOnlineOrder(
       unitPrice: prices[index]?.unitPrice ?? line.unitPrice,
       source: prices[index]?.source,
     }));
-    const externalPricing = input.channel === "woocommerce" ? input.externalPricing : undefined;
+    const apiPrices=website?websitePrices(website,pricedLines,input.couponCode,input.shippingArea):undefined;
+    const externalPricing = input.channel === "woocommerce" ? input.externalPricing : apiPrices;
     if (externalPricing && externalPricing.lines.length !== pricedLines.length) {
       throw new BadRequestError("The WooCommerce prices do not match the order lines.");
     }
     const bomByVariant = await getBomsForVariants(input.businessId, variantIds, tx);
-    if (pricedLines.some((line) => line.source)) {
+    if(origin?.kind==="storefrontApi"&&bomByVariant.size)throw new BadRequestError("Assemble-on-sale products require a supported fulfillment channel.");
+    if (input.couponCode||pricedLines.some((line) => line.source)) {
       const costs = await previewAllocatedCosts(tx, input.businessId, locationId, pricedLines.map((line) => ({
         ...line, discount: null, trackingType: variantById.get(line.variantId)!.trackingType,
       })), bomByVariant);
       const { minMarginPercent } = await getPricingSettingsView(input.businessId, tx);
       for (const [index, line] of pricedLines.entries()) {
-        if (!line.source) continue;
+        if (!line.source&&!input.couponCode) continue;
         const cost = costs[index] ?? null;
         if (cost == null) throw new ConflictError("The available inventory could not be verified for the selected quantity.");
         const minSellingPrice = variantById.get(line.variantId)!.minSellingPrice;
         const violations = evaluateMinimumFloors([{
           variantId: line.variantId, quantity: line.quantity, minSellingPrice, cost,
-        }], [roundMoney(line.unitPrice * line.quantity)], minMarginPercent);
+        }], [apiPrices?.lines[index]?.net??roundMoney(line.unitPrice * line.quantity)], minMarginPercent);
         if (violations.length > 0) throw new ConflictError("An item in the cart is unavailable at the listed price.");
       }
     }
@@ -375,17 +470,40 @@ export async function createOnlineOrder(
     const discount = externalPricing
       ? roundMoney(externalPricing.lines.reduce((sum, line) => sum + line.subtotal - line.net, 0))
       : 0;
-    const deliveryFee = pickupLocation ? 0 : input.deliveryPricing
-      ? calculateDeliveryFee(input.deliveryPricing, subtotal)
+    const baseFee = pickupLocation ? 0 : deliveryPricing
+      ? roundMoney(calculateDeliveryFee(deliveryPricing, subtotal)+extraFee)
       : roundMoney(externalPricing?.deliveryFee ?? input.deliveryFee ?? 0);
-    const total = externalPricing?.total ?? roundMoney(subtotal + deliveryFee);
-    if (input.reviewedTotal !== undefined && input.reviewedTotal !== total) {
-      throw new OnlineOrderTotalChanged({
-        subtotal, deliveryFee, total,
+    const customerId = await customerForShopper(tx, input.businessId, input.shopperId);
+    const offer=input.originStorefrontId?await quoteGrowth(tx,input.originStorefrontId,input.businessId,input.shopperId??null,customerId,input.growth??{},subtotal,baseFee):null;
+    const couponDiscount=offer?.coupon?.discountAmount??0;
+    const deliveryFee=roundMoney(baseFee-(offer?.shippingSaved??0));
+    const total = externalPricing?.total ?? roundMoney(subtotal + deliveryFee-couponDiscount);
+    if(offer&&total<=0)throw new BadRequestError("This checkout requires a positive balance.");
+    // The server chooses the rule. A stale browser must review a change,
+    // even when the total has not changed.
+    const refundDeliveryOnFullReturn = deliveryFee > 0 && policy?.refundDeliveryOnFullReturn === true;
+    const rule=policy?.confirmation;
+    const manual=rule && !pickupLocation && input.paymentMethod==="cod" &&
+      (serialized||rule.mode==="manual" || (rule.mode==="threshold" && total>=rule.threshold));
+    const codConfirmBy=manual ? new Date(Date.now()+rule.minutes*60000) : null;
+    const gatewayExpiresAt=(policy||input.apiGatewayOrigin) && input.paymentMethod==="sslcommerz" ? new Date(Date.now()+DEFAULT_RESERVATION_MINUTES*60000):null;
+    const heldLines=policy && !pickupLocation ? hostedHoldLines(input.lines,bomByVariant) : null;
+    if ((input.originStorefrontId||input.requestHash) && pricedLines.some(l => !(l.unitPrice > 0))) throw new BadRequestError("An item has no valid price.");
+    const snapshot={
+        ...(input.acceptsQuote||input.quoteOnly?{policyRevision:sitePolicy?.revision??0,locationId}:{}),
+        ...(apiPrices?.zone?{shippingArea:apiPrices.zone.area,estimatedDays:apiPrices.zone.days}:{}),
+        ...(apiPrices?{vat:apiPrices.vat,discount}:{}),
+        subtotal, deliveryFee, total,couponDiscount, refundDeliveryOnFullReturn,
         lines: pricedLines.map(({ variantId, unitPrice, quantity }) => ({
           variantId, unitPrice, lineTotal: roundMoney(unitPrice * quantity),
         })),
-      });
+    };
+    if ((input.acceptsQuote&&!input.acceptsQuote(snapshot)) || (input.originStorefrontId && deliveryFee > 0 && (input.reviewedFullReturn ?? false) !== refundDeliveryOnFullReturn) ||
+        input.quoteOnly || (input.originStorefrontId && (input.reviewedTotal === undefined || !input.reviewedLines)) ||
+        (input.reviewedTotal !== undefined && input.reviewedTotal !== total) ||
+        (input.reviewedLines && pricedLines.some((l,i) => input.reviewedLines?.[i]?.variantId !== l.variantId ||
+          input.reviewedLines?.[i]?.unitPrice !== l.unitPrice))) {
+      throw new OnlineOrderTotalChanged(snapshot);
     }
     // One invoice-numbering regime for every channel: online orders used
     // to draw from the legacy GLOBAL sale_invoice_number_seq column default,
@@ -394,6 +512,13 @@ export async function createOnlineOrder(
     // hand the same business the same INV-YYYY-NNNNNN and the unique
     // constraint then 500'd one side. Allocate from document_sequences like
     // createSale does (migration 0049 repaired the counters first).
+    {
+      // Match counter checkout lock order before advancing invoice numbering.
+      const demand=heldLines??stockDemand(input.lines,bomByVariant);
+      await tx.select({id:inventoryStock.id}).from(inventoryStock).where(and(eq(inventoryStock.businessId,input.businessId),
+        eq(inventoryStock.locationId,locationId),inArray(inventoryStock.variantId,demand.map(l=>l.variantId))))
+        .orderBy(inventoryStock.id).for("update");
+    }
     const invoiceNumber = formatSaleInvoiceNumber(
       new Date().getFullYear(),
       await nextDocumentNumber(tx, input.businessId, "sale_invoice"),
@@ -410,8 +535,11 @@ export async function createOnlineOrder(
         externalCustomerId: input.channel === "woocommerce" && input.integrationId ? input.externalCustomerId ?? null : null,
         externalOrderNumber: input.externalOrderNumber ?? null,
         locationId,
+        refundDeliveryOnFullReturn,
+        originStorefrontId: input.originStorefrontId ?? input.pickupStorefrontId ?? null,
+        storefrontSession: input.storefrontSession ?? null,
         pickupStorefrontId: input.pickupStorefrontId ?? null,
-        pickupExpiresAt,
+        pickupExpiresAt,codConfirmBy,gatewayExpiresAt,pickupReadyHours:pickupLocation?policy?.pickupInfo.readyHours ?? 48:null,
         subtotal,
         discount,
         vat: externalPricing?.vat ?? 0,
@@ -420,13 +548,13 @@ export async function createOnlineOrder(
         paymentStatus: "unpaid",
         dueAmount: total,
         shopperId: input.shopperId ?? null,
-        idempotencyKey: input.idempotencyKey,
+        idempotencyKey: input.idempotencyKey,idempotencyPayloadHash:input.requestHash??null,
         shippingName: input.shippingName ?? (input.customer.name.trim().slice(0, 150) || null),
         shippingPhone: input.shippingPhone ?? input.customer.phone?.slice(0, 30) ?? null,
         shippingEmail: normalizeEmail(input.customer.email),
         shippingAddress: input.shippingAddress ?? input.customer.address ?? null,
         shippingCity: input.shippingCity ?? null,
-        shippingArea: input.shippingArea ?? null,
+        shippingArea: apiPrices?.zone?.area ?? input.shippingArea ?? null,
         deliveryInstructions: input.deliveryInstructions ?? null,
         note:
           input.note ??
@@ -446,11 +574,12 @@ export async function createOnlineOrder(
       const [replay] = await tx
         .select({
           id: sales.id,
-          invoiceNumber: sales.invoiceNumber,
+          invoiceNumber: sales.invoiceNumber,requestHash:sales.idempotencyPayloadHash,channel:sales.channel,integrationId:sales.integrationId,
           status: sales.status,
           finalTotal: sales.finalTotal,
         deliveryFee: sales.deliveryFee,
-          pickupStorefrontId: sales.pickupStorefrontId,
+          originStorefrontId: sales.originStorefrontId,codConfirmBy:sales.codConfirmBy,gatewayExpiresAt:sales.gatewayExpiresAt,
+          pickupStorefrontId: sales.pickupStorefrontId,locationId:sales.locationId,
           shippingPhone: sales.shippingPhone,
         })
         .from(sales)
@@ -462,9 +591,9 @@ export async function createOnlineOrder(
         )
         .limit(1);
       if (!replay) throw new Error("Sale insert returned no row.");
-      assertPickupReplay(input, replay);
+      assertOrderReplay(input, replay);
       return {
-        saleId: replay.id,
+        saleId: replay.id,codConfirmBy:replay.codConfirmBy,gatewayExpiresAt:replay.gatewayExpiresAt,
         invoiceNumber: replay.invoiceNumber,
         status: replay.status as OnlineOrderResult["status"],
         total: Number(replay.finalTotal ?? 0),
@@ -474,7 +603,7 @@ export async function createOnlineOrder(
       };
     }
 
-    const customerId = await customerForShopper(tx, input.businessId, input.shopperId);
+    if(offer&&input.originStorefrontId)await saveGrowth(tx,offer,input.originStorefrontId,input.businessId,sale.id,input.shopperId??null,customerId);
     if (customerId !== null) {
       await tx.update(sales).set({ customerId }).where(and(eq(sales.businessId, input.businessId), eq(sales.id, sale.id)));
     }
@@ -533,7 +662,8 @@ export async function createOnlineOrder(
     let reservableLines = input.lines.filter(
       (line) => !bomByVariant.has(line.variantId),
     );
-    if (pickupLocation) reservableLines = [...Map.groupBy(reservableLines, (line) => line.variantId)].map(([variantId, group]) => ({
+    if (heldLines) reservableLines=heldLines;
+    if (reservableLines.length>1) reservableLines = [...Map.groupBy(reservableLines, (line) => line.variantId)].map(([variantId, group]) => ({
       variantId, quantity: group.reduce((sum, line) => sum + line.quantity, 0),
     }));
     if (reservableLines.length > 0) {
@@ -543,8 +673,8 @@ export async function createOnlineOrder(
         integrationId: input.integrationId,
         saleId: sale.id,
         lines: reservableLines,
-        idempotencyKey: pickupLocation ? null : input.idempotencyKey,
-        expiresAt: pickupExpiresAt ?? new Date(
+        idempotencyKey: policy || pickupLocation ? null : input.idempotencyKey,
+        expiresAt: pickupExpiresAt ?? codConfirmBy ?? gatewayExpiresAt ?? new Date(
           Date.now() + DEFAULT_RESERVATION_MINUTES * 60 * 1000,
         ),
       });
@@ -564,7 +694,7 @@ export async function createOnlineOrder(
       note: input.note ?? null,
       metadata: {
         externalOrderId: input.externalOrderId ?? null,
-        paymentMethod: input.paymentMethod ?? null,
+        paymentMethod: input.paymentMethod ?? null,codConfirmBy,gatewayExpiresAt,
         ...(pickupLocation && { fulfillmentMethod: "pickup", locationId, pickupExpiresAt }),
       },
     });
@@ -587,7 +717,44 @@ export async function createOnlineOrder(
       channel: input.channel,
       externalOrderId: input.externalOrderId ?? null,
     });
-    return result;
+    if (policy && input.paymentMethod==="cod" && !pickupLocation && !manual) {
+      return {...await confirmOnlineOrderInTx(tx,input.businessId,sale.id,{paymentMode:"cod"}),deliveryFee};
+    }
+    return {...result,codConfirmBy,gatewayExpiresAt};
+  };
+  return parent?perform(parent):db.transaction(perform);
+}
+
+function stockDemand(
+  lines: OnlineOrderLineInput[],
+  boms: Awaited<ReturnType<typeof getBomsForVariants>>,
+) {
+  const quantities = new Map<number, number>();
+  for (const line of lines) {
+    const parts = boms.get(line.variantId);
+    if (!parts) quantities.set(line.variantId, (quantities.get(line.variantId) ?? 0) + line.quantity);
+    else
+      for (const part of parts) {
+        const qty = roundMoney(line.quantity * part.quantity * (1 + part.wastePercent / 100));
+        quantities.set(
+          part.componentVariantId,
+          roundMoney((quantities.get(part.componentVariantId) ?? 0) + qty),
+        );
+      }
+  }
+  return [...quantities].map(([variantId, quantity]) => ({ variantId, quantity }));
+}
+
+function hostedHoldLines(
+  lines: OnlineOrderLineInput[],
+  boms: Awaited<ReturnType<typeof getBomsForVariants>>,
+) {
+  return stockDemand(lines, boms).map(({ variantId, quantity }) => {
+    if (!Number.isInteger(quantity) || quantity <= 0)
+      throw new BadRequestError(
+        "This assembly requires fractional stock and cannot be reserved online.",
+      );
+    return { variantId, quantity };
   });
 }
 
@@ -605,7 +772,7 @@ export async function createOnlineOrder(
 export async function confirmOnlineOrder(
   businessId: number,
   saleId: number,
-  options: { paymentMode?: "prepaid" | "cod" | undefined } = {},
+  options: { serials?: Record<string,string[]>|undefined; actorUserId?: number; gatewayVerified?: boolean; paymentMode?: "prepaid" | "cod" | undefined } = {},
 ): Promise<OnlineOrderResult> {
   return db.transaction((tx) =>
     confirmOnlineOrderInTx(tx, businessId, saleId, options),
@@ -622,7 +789,7 @@ export async function confirmOnlineOrderInTx(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
   businessId: number,
   saleId: number,
-  options: { paymentMode?: "prepaid" | "cod" | undefined; pickupActorUserId?: number | undefined } = {},
+  options: { serials?: Record<string,string[]>|undefined; actorUserId?: number; gatewayVerified?: boolean; paymentMode?: "prepaid" | "cod" | undefined; pickupActorUserId?: number | undefined } = {},
 ): Promise<OnlineOrderResult> {
   {
     const [sale] = await tx
@@ -632,7 +799,11 @@ export async function confirmOnlineOrderInTx(
         status: sales.status,
         finalTotal: sales.finalTotal,
         locationId: sales.locationId,
+        customerId: sales.customerId,
         commissionAttribution: sales.commissionAttribution,
+        originStorefrontId: sales.originStorefrontId,
+        codConfirmBy: sales.codConfirmBy,
+        gatewayExpiresAt: sales.gatewayExpiresAt,
         pickupStorefrontId: sales.pickupStorefrontId,
         fulfillmentStatus: sales.fulfillmentStatus,
       })
@@ -651,12 +822,22 @@ export async function confirmOnlineOrderInTx(
       };
     }
     if (sale.status !== "pending") {
-      throw new Error(
-        `Order ${sale.invoiceNumber} is ${sale.status} and cannot be confirmed.`,
-      );
+      throw new ConflictError(`Order ${sale.invoiceNumber} is ${sale.status} and cannot be confirmed.`);
     }
+    if (sale.gatewayExpiresAt && !options.gatewayVerified)
+      throw new ConflictError("Wait for verified gateway payment.");
+    if (
+      sale.codConfirmBy &&
+      (sale.codConfirmBy.getTime() <= Date.now() ||
+        !options.actorUserId ||
+        options.paymentMode === "prepaid")
+    )
+      throw new ConflictError("This order requires staff acceptance before its deadline.");
     const collectingPickup = options.pickupActorUserId !== undefined;
-    if (sale.pickupStorefrontId !== null && (!collectingPickup || sale.fulfillmentStatus !== "ready_for_pickup")) {
+    if (
+      sale.pickupStorefrontId !== null &&
+      (!collectingPickup || sale.fulfillmentStatus !== "ready_for_pickup")
+    ) {
       throw new ConflictError("This order can only be completed through pickup confirmation.");
     }
 
@@ -664,9 +845,13 @@ export async function confirmOnlineOrderInTx(
       .select({
         id: saleItems.id,
         variantId: saleItems.variantId,
+        productId: products.id,
+        trackingType: products.trackingType,
         quantity: saleItems.quantity,
       })
       .from(saleItems)
+      .innerJoin(productVariants, eq(productVariants.id, saleItems.variantId))
+      .innerJoin(products, eq(products.id, productVariants.productId))
       .where(eq(saleItems.saleId, saleId));
 
     const locationId = sale.locationId;
@@ -678,9 +863,72 @@ export async function confirmOnlineOrderInTx(
     const bomByVariant = await getBomsForVariants(
       businessId,
       items.map((item) => item.variantId),
+      tx,
     );
+    if (sale.codConfirmBy || sale.gatewayExpiresAt) {
+      const holds = await tx
+        .select()
+        .from(inventoryReservations)
+        .where(
+          and(
+            eq(inventoryReservations.saleId, saleId),
+            eq(inventoryReservations.businessId, businessId),
+            eq(inventoryReservations.status, "active"),
+          ),
+        )
+        .for("update");
+      const required = hostedHoldLines(
+        items.map((i) => ({ variantId: i.variantId!, quantity: Number(i.quantity) })),
+        bomByVariant,
+      );
+      if (
+        holds.length !== required.length ||
+        required.some(
+          (l) =>
+            !holds.some(
+              (h) =>
+                h.locationId === locationId &&
+                h.variantId === l.variantId &&
+                h.quantity === l.quantity &&
+                h.expiresAt.getTime() > Date.now(),
+            ),
+        )
+      )
+        throw new ConflictError("The full order is no longer reserved. Review the order.");
+    }
+    // An expired COD reservation leaves the invoice pending. Even after staff
+    // acceptance it must not consume stock committed to a newer order.
+    const demand = stockDemand(
+      items.map((item) => ({ variantId: item.variantId, quantity: Number(item.quantity) })),
+      bomByVariant,
+    );
+    const requiredStock = new Map(demand.map((line) => [line.variantId, line.quantity]));
+    const lockedStock = await tx
+      .select({ variantId: inventoryStock.variantId, quantity: inventoryStock.quantity })
+      .from(inventoryStock)
+      .where(
+        and(
+          eq(inventoryStock.businessId, businessId),
+          eq(inventoryStock.locationId, locationId),
+          inArray(inventoryStock.variantId, [...requiredStock.keys()]),
+        ),
+      )
+      .orderBy(asc(inventoryStock.id))
+      .for("update");
+    if (
+      !requiredStock.size ||
+      lockedStock.length !== requiredStock.size ||
+      lockedStock.some((row) => Number(row.quantity ?? 0) + 1e-8 < requiredStock.get(row.variantId)!)
+    )
+      throw new ConflictError(
+        "Insufficient stock to confirm this order. Review availability at the fulfillment branch.",
+      );
+    await protectOtherHolds(tx, businessId, locationId, requiredStock, saleId);
     if (collectingPickup) {
-      if (bomByVariant.size) throw new ConflictError("A pickup item now requires assembly. Cancel the order and place a new one.");
+      if (bomByVariant.size)
+        throw new ConflictError(
+          "A pickup item now requires assembly. Cancel the order and place a new one.",
+        );
       // Inventory decreases for this transaction may consume this order's
       // hold. The database continues to protect every other pickup and card hold.
       await tx.execute(sql`select set_config('ezpos.collected_pickup_id', ${String(saleId)}, true)`);
@@ -703,9 +951,7 @@ export async function confirmOnlineOrderInTx(
         }[] = [];
         for (const component of components) {
           const required = roundMoney(
-            item.quantity *
-              component.quantity *
-              (1 + component.wastePercent / 100),
+            item.quantity * component.quantity * (1 + component.wastePercent / 100),
           );
           const [stock] = await tx
             .select({ quantity: inventoryStock.quantity })
@@ -730,6 +976,16 @@ export async function confirmOnlineOrderInTx(
             component.componentVariantId,
             required,
           );
+          await tx
+            .update(inventoryStock)
+            .set({ quantity: sql`${inventoryStock.quantity} - ${required}` })
+            .where(
+              and(
+                eq(inventoryStock.businessId, businessId),
+                eq(inventoryStock.locationId, locationId),
+                eq(inventoryStock.variantId, component.componentVariantId),
+              ),
+            );
           componentTotalCost += componentCost.totalCost;
           consumedAll.push(
             ...(componentCost.consumed ?? []).map((c) => ({
@@ -750,42 +1006,68 @@ export async function confirmOnlineOrderInTx(
         }
         await tx
           .update(saleItems)
-          .set({ costAtSale: roundMoney(componentTotalCost / item.quantity), commissionCost: roundMoney(componentTotalCost).toFixed(2) })
+          .set({
+            costAtSale: roundMoney(componentTotalCost / item.quantity),
+            commissionCost: roundMoney(componentTotalCost).toFixed(2),
+          })
           .where(eq(saleItems.id, item.id));
         if (consumedAll.length) {
-          await insertSaleItemConsumptions(
-            tx,
-            businessId,
-            saleId,
-            item.id,
-            item.variantId,
-            consumedAll,
-          );
+          await insertSaleItemConsumptions(tx, businessId, saleId, item.id, item.variantId, consumedAll);
         }
         continue;
       }
 
-      // Same FIFO batch consumption the POS uses (locks the batches).
-      const cost = await consumeStockFifo(
-        tx,
-        businessId,
-        locationId,
-        item.variantId,
-        item.quantity,
-      );
+      // Consume the scanned unit's actual batch instead of charging an unrelated FIFO layer.
+      const cost =
+        item.trackingType === "serial"
+          ? await (async () => {
+              const scans = options.serials?.[String(item.id)] ?? [];
+              if (
+                !sale.originStorefrontId ||
+                (!sale.codConfirmBy && !collectingPickup) ||
+                scans.length !== Number(item.quantity) ||
+                new Set(scans).size !== scans.length
+              )
+                throw new ConflictError("Scan one distinct serial per unit at the fulfillment branch.");
+              const { consumeSerials } = await import("../sales/sales.service.js");
+              const used = await consumeSerials(tx, businessId, item.variantId, scans, { locationId });
+              const linked = await tx
+                .update(serialNumbers)
+                .set({ saleItemId: item.id })
+                .where(
+                  and(
+                    eq(serialNumbers.businessId, businessId),
+                    eq(serialNumbers.locationId, locationId),
+                    inArray(serialNumbers.id, used.serialIds),
+                  ),
+                )
+                .returning({ id: serialNumbers.id });
+              if (linked.length !== scans.length) throw new ConflictError("Serial assignment changed.");
+              await createWarrantiesForSaleItems(tx, {
+                businessId,
+                locationId,
+                saleId,
+                customerId: sale.customerId,
+                saleDate: new Date(),
+                items: [
+                  {
+                    saleItemId: item.id,
+                    productId: item.productId,
+                    variantId: item.variantId,
+                    quantity: item.quantity,
+                    serialIds: used.serialIds,
+                  },
+                ],
+              });
+              return { ...used, consumed: used.used };
+            })()
+          : await consumeStockFifo(tx, businessId, locationId, item.variantId, item.quantity);
       await tx
         .update(saleItems)
         .set({ costAtSale: cost.costAtSale, commissionCost: cost.totalCost.toFixed(2) })
         .where(eq(saleItems.id, item.id));
       if (cost.consumed?.length) {
-        await insertSaleItemConsumptions(
-          tx,
-          businessId,
-          saleId,
-          item.id,
-          item.variantId,
-          cost.consumed,
-        );
+        await insertSaleItemConsumptions(tx, businessId, saleId, item.id, item.variantId, cost.consumed);
       }
 
       const updated = await tx
@@ -803,7 +1085,8 @@ export async function confirmOnlineOrderInTx(
         )
         .returning({ id: inventoryStock.id });
       if (updated.length !== 1) {
-        if (collectingPickup) throw new ConflictError("Reserved items are no longer available for this pickup.");
+        if (collectingPickup)
+          throw new ConflictError("Reserved items are no longer available for this pickup.");
         throw new Error(`Stock update failed for variant ${item.variantId}.`);
       }
       await tx.insert(inventoryMovements).values({
@@ -819,7 +1102,8 @@ export async function confirmOnlineOrderInTx(
 
     // Physical quantity drop replaces the hold.
     await confirmReservationsForSaleInTx(tx, businessId, saleId);
-    if (collectingPickup) await tx.execute(sql`select set_config('ezpos.collected_pickup_id', '', true)`);
+    if (collectingPickup)
+      await tx.execute(sql`select set_config('ezpos.collected_pickup_id', '', true)`);
 
     // WB-01: derive the payment mode from the sale's payment rows when the
     // caller doesn't state it. A COD order has NO captured payments at
@@ -827,17 +1111,12 @@ export async function confirmOnlineOrderInTx(
     // full total as due (the delivery collection settles it later). callers
     // that skip this (portal confirm, Woo webhook) used to mark COD orders
     // paid, leaving an uncollectable 1040 receivable and a 409 at delivery.
-    let paymentMode = options.paymentMode;
+    let paymentMode = sale.codConfirmBy ? ("cod" as const) : options.paymentMode;
     if (paymentMode === undefined) {
       const [captured] = await tx
         .select({ count: sql<number>`count(*)::int` })
         .from(salePayments)
-        .where(
-          and(
-            eq(salePayments.saleId, saleId),
-            eq(salePayments.businessId, businessId),
-          ),
-        );
+        .where(and(eq(salePayments.saleId, saleId), eq(salePayments.businessId, businessId)));
       paymentMode = Number(captured?.count ?? 0) > 0 ? "prepaid" : "cod";
     }
 
@@ -873,23 +1152,18 @@ export async function confirmOnlineOrderInTx(
         gatewayFee: salePayments.gatewayFee,
       })
       .from(salePayments)
-      .where(
-        and(
-          eq(salePayments.saleId, saleId),
-          eq(salePayments.businessId, businessId),
-        ),
-      );
+      .where(and(eq(salePayments.saleId, saleId), eq(salePayments.businessId, businessId)));
     await postSaleLedgerEntry(tx, {
       saleId,
       businessId,
       locationId,
       payments: salePaymentRows.map((payment) => ({
         method: payment.method,
+        sslcommerzClearing: !!sale.gatewayExpiresAt && payment.method === "sslcommerz",
         amount: Number(payment.amount),
-        gatewayFee:
-          payment.gatewayFee == null ? null : Number(payment.gatewayFee),
+        gatewayFee: payment.gatewayFee == null ? null : Number(payment.gatewayFee),
       })),
-      actorUserId: options.pickupActorUserId ?? null,
+      actorUserId: options.pickupActorUserId ?? options.actorUserId ?? null,
     });
     if (sale.commissionAttribution?.length) {
       await calculateOnlineCommissionInTx(tx, businessId, saleId, sale.commissionAttribution);
@@ -950,14 +1224,18 @@ export async function cancelOnlineOrderInTx(
   actor: FulfillmentActor = {},
 ): Promise<void> {
   const [sale] = await tx
-    .select({ status: sales.status, fulfillmentStatus: sales.fulfillmentStatus, pickupStorefrontId: sales.pickupStorefrontId })
+    .select({ status: sales.status, fulfillmentStatus: sales.fulfillmentStatus, pickupStorefrontId: sales.pickupStorefrontId,codConfirmBy:sales.codConfirmBy,gatewayExpiresAt:sales.gatewayExpiresAt })
     .from(sales)
     .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)))
     .for("update");
   if (!sale) throw new NotFoundError("Order not found.");
   const isPickup = sale.pickupStorefrontId !== null;
-  if (sale.status === "cancelled" && isPickup) return;
+  if (sale.status === "cancelled" && (isPickup || sale.codConfirmBy || sale.gatewayExpiresAt)) return;
+  if(sale.codConfirmBy && !reason?.trim()) throw new BadRequestError("Enter a rejection reason.");
   if (sale.status !== "pending") throw new ConflictError(`Order is ${sale.status}; only pending orders can be cancelled.`);
+  await tx.execute(sql`with released as (delete from coupon_redemptions r using storefront_attribution a where a.sale_id=r.sale_id and r.sale_id=${saleId} and r.business_id=${businessId} and a.coupon_id=r.coupon_id returning r.coupon_id)
+    update coupons set used_count=greatest(0,used_count-1) where business_id=${businessId} and id in(select coupon_id from released)`);
+  if(sale.gatewayExpiresAt) await tx.update(onlineOrderPayments).set({status:"cancelled"}).where(and(eq(onlineOrderPayments.saleId,saleId),eq(onlineOrderPayments.status,"pending")));
   await releaseReservationsForSaleInTx(tx, businessId, saleId);
   await tx.update(sales).set({ status: "cancelled", ...(isPickup && { pickupCode: null, fulfillmentStatus: "unfulfilled" as const }) })
     .where(eq(sales.id, saleId));
@@ -976,6 +1254,8 @@ export async function cancelOnlineOrderInTx(
 export interface UnifiedOrderRow {
   id: number;
   invoiceNumber: string;
+  originStorefrontId: number | null;
+  counterDelivery: boolean;
   channel: "pos" | "woocommerce" | "custom_storefront" | "offline";
   status: "pending" | "completed" | "held" | "cancelled" | "refunded";
   paymentStatus: "paid" | "unpaid" | "partial";
@@ -985,6 +1265,7 @@ export interface UnifiedOrderRow {
   customerName: string | null;
   locationName: string | null;
   pickupExpiresAt: Date | null;
+  codConfirmBy:Date|null; gatewayExpiresAt:Date|null;
   createdAt: Date | null;
   itemsCount: number;
   /** Current fulfillment owner (migration 0088); null = unassigned. */
@@ -993,7 +1274,11 @@ export interface UnifiedOrderRow {
 }
 
 export interface UnifiedOrderFilters {
-  channel?: "counter_delivery" | "woocommerce" | "custom_storefront" | undefined;
+  queue?:WorkQueue|undefined;
+  accessible?:number[]|undefined;
+  storefrontId?: StoreFilter;
+  channel?: "pos" | "counter_delivery" | "woocommerce" | "custom_storefront" | undefined;
+  includeCounter?: boolean;
   status?: string | undefined;
   fulfillmentStatus?: string | undefined;
   search?: string | undefined;
@@ -1016,10 +1301,16 @@ export async function listUnifiedOrders(
 
   const conditions = [
     eq(sales.businessId, businessId),
-    fulfillmentOrderScope(),
+    filters.includeCounter ? sql`${sales.status} <> 'held'` : fulfillmentOrderScope(),
   ];
+  if(filters.queue) conditions.push(queueWhere[filters.queue]);
+  if(filters.accessible) conditions.push(inArray(sales.locationId,filters.accessible));
   if (filters.channel) {
-    conditions.push(filters.channel === "counter_delivery" ? eq(sales.counterDelivery, true) : eq(sales.channel, filters.channel));
+    if (filters.includeCounter && filters.channel === "pos") {
+      conditions.push(inArray(sales.channel, ["pos", "offline"]));
+    } else {
+      conditions.push(filters.channel === "counter_delivery" ? eq(sales.counterDelivery, true) : eq(sales.channel, filters.channel));
+    }
   }
   if (
     filters.status &&
@@ -1052,11 +1343,11 @@ export async function listUnifiedOrders(
   } else if (typeof filters.assignee === "number") {
     conditions.push(eq(sales.assignedToUserId, filters.assignee));
   }
-  if (filters.from) {
-    conditions.push(gte(sales.saleDate, new Date(`${filters.from}T00:00:00`)));
-  }
-  if (filters.to) {
-    conditions.push(lte(sales.saleDate, new Date(`${filters.to}T23:59:59.999`)));
+  const scoped = storeScope(filters.storefrontId);
+  if (scoped) conditions.push(scoped);
+  if (filters.from || filters.to) {
+    const tz = await getBusinessTimezone(db, businessId);
+    conditions.push(orderWindow(sql`${sales.createdAt}`, tz, filters.from, filters.to)!);
   }
   if (filters.search) {
     conditions.push(
@@ -1072,7 +1363,9 @@ export async function listUnifiedOrders(
     .select({
       id: sales.id,
       invoiceNumber: sales.invoiceNumber,
+      originStorefrontId: sales.originStorefrontId,
       channel: sales.channel,
+      counterDelivery: sales.counterDelivery,
       status: sales.status,
       paymentStatus: sales.paymentStatus,
       fulfillmentStatus: sales.fulfillmentStatus,
@@ -1080,7 +1373,7 @@ export async function listUnifiedOrders(
       externalOrderNumber: sales.externalOrderNumber,
       customerName: sql<string | null>`coalesce(${customers.name}, ${sales.shippingName})`,
       locationName: locations.name,
-      pickupExpiresAt: sales.pickupExpiresAt,
+      pickupExpiresAt: sales.pickupExpiresAt, codConfirmBy:sales.codConfirmBy,gatewayExpiresAt:sales.gatewayExpiresAt,
       createdAt: sales.createdAt,
       itemsCount: sql<number>`(select coalesce(sum(${saleItems.quantity}), 0)::int from ${saleItems} where ${saleItems.saleId} = ${sales.id})`,
       assignedToUserId: sales.assignedToUserId,
@@ -1111,6 +1404,8 @@ export async function listUnifiedOrders(
 export interface OrderDetail {
   id: number;
   invoiceNumber: string;
+  originStorefrontId: number | null;
+  counterDelivery: boolean;
   channel: string;
   status: string;
   paymentStatus: string;
@@ -1120,6 +1415,7 @@ export interface OrderDetail {
   vat: number | null;
   finalTotal: number | null;
   dueAmount: number | null;
+  refundDeliveryOnFullReturn: boolean;
   deliveryFee: number | null;
   note: string | null;
   externalOrderId: string | null;
@@ -1129,6 +1425,7 @@ export interface OrderDetail {
   customerEmail: string | null;
   locationName: string | null;
   pickupExpiresAt: Date | null;
+  codConfirmBy:Date|null; gatewayExpiresAt:Date|null;
   /** Current fulfillment owner (migration 0088); null = unassigned. */
   assignedToUserId: number | null;
   assignedToName: string | null;
@@ -1159,12 +1456,15 @@ export interface OrderDetail {
 export async function getOrderDetail(
   businessId: number,
   orderId: number,
+  includeCounter = false,
 ): Promise<OrderDetail> {
   const [order] = await db
     .select({
       id: sales.id,
       invoiceNumber: sales.invoiceNumber,
+      originStorefrontId: sales.originStorefrontId,
       channel: sales.channel,
+      counterDelivery: sales.counterDelivery,
       status: sales.status,
       paymentStatus: sales.paymentStatus,
       fulfillmentStatus: sales.fulfillmentStatus,
@@ -1174,6 +1474,7 @@ export async function getOrderDetail(
       finalTotal: sales.finalTotal,
       dueAmount: sales.dueAmount,
       deliveryFee: sales.deliveryFee,
+      refundDeliveryOnFullReturn: sales.refundDeliveryOnFullReturn,
       note: sales.note,
       externalOrderId: sales.externalOrderId,
       externalOrderNumber: sales.externalOrderNumber,
@@ -1181,7 +1482,7 @@ export async function getOrderDetail(
       customerPhone: sql<string | null>`coalesce(${sales.shippingPhone}, ${customers.phone})`,
       customerEmail: sql<string | null>`coalesce(${sales.shippingEmail}, ${customers.email})`,
       locationName: locations.name,
-      pickupExpiresAt: sales.pickupExpiresAt,
+      pickupExpiresAt: sales.pickupExpiresAt, codConfirmBy:sales.codConfirmBy,gatewayExpiresAt:sales.gatewayExpiresAt,
       assignedToUserId: sales.assignedToUserId,
       assignedToName: users.fullName,
       assignedAt: sales.assignedAt,
@@ -1197,7 +1498,8 @@ export async function getOrderDetail(
     .leftJoin(customers, eq(customers.id, sales.customerId))
     .leftJoin(locations, eq(locations.id, sales.locationId))
     .leftJoin(users, eq(users.id, sales.assignedToUserId))
-    .where(and(eq(sales.id, orderId), eq(sales.businessId, businessId), fulfillmentOrderScope()));
+    .where(and(eq(sales.id, orderId), eq(sales.businessId, businessId),
+      includeCounter ? sql`${sales.status} <> 'held'` : fulfillmentOrderScope()));
   if (!order) throw new NotFoundError("Order not found.");
 
   const items = await db
@@ -1211,6 +1513,7 @@ export async function getOrderDetail(
         FROM ${saleRefundItems} WHERE ${saleRefundItems.saleItemId} = ${saleItems.id}
         AND ${saleRefundItems.businessId} = ${saleItems.businessId}), 0)::float8`,
       trackingType: products.trackingType,
+      assignedSerials:sql<string[]>`array(select serial_number from serial_numbers where sale_item_id=${saleItems.id} order by id)`,
       sellingPrice: saleItems.sellingPrice,
       lineTotal: saleItems.lineTotal,
     })
@@ -1333,6 +1636,7 @@ export async function applyFulfillmentTransitionInTx(
       channel: sales.channel,
       counterDelivery: sales.counterDelivery,
       locationId: sales.locationId,
+      originStorefrontId: sales.originStorefrontId,
       pickupStorefrontId: sales.pickupStorefrontId,
     })
     .from(sales)
@@ -1430,14 +1734,16 @@ export async function markOnlineOrderPaid(
       .select({
         id: sales.id,
         status: sales.status,
-        channel: sales.channel,
+        channel: sales.channel,codConfirmBy:sales.codConfirmBy,gatewayExpiresAt:sales.gatewayExpiresAt,
         dueAmount: sales.dueAmount,
         customerId: sales.customerId,
+        locationId: sales.locationId,
       })
       .from(sales)
       .where(and(eq(sales.id, orderId), eq(sales.businessId, businessId)))
       .for("update");
     if (!sale) throw new NotFoundError("Order not found.");
+    if (sale.codConfirmBy || sale.gatewayExpiresAt) throw new ConflictError("Use the required confirmation or payment workflow.");
     if (sale.channel === "pos") {
       throw new BadRequestError("POS sales are paid at the counter.");
     }
@@ -1459,7 +1765,7 @@ export async function markOnlineOrderPaid(
     }
     // The collection becomes a first-class payment row — COD money-in is
     // tracked in the SAME ledger as gateway captures (audit gap closed).
-    await tx.insert(salePayments).values({
+    const [payment] = await tx.insert(salePayments).values({
       businessId,
       saleId: orderId,
       customerId: sale.customerId ?? null,
@@ -1468,7 +1774,11 @@ export async function markOnlineOrderPaid(
       reference: options.reference ?? null,
       gatewayFee,
       notes: "Online order payment collection",
-    });
+    }).returning({ id: salePayments.id });
+    if (method === "cash") {
+      await recordDueCollectionInTx(tx, businessId, options.actorUserId ?? null, sale.locationId,
+        amount, payment!.id, null, orderId);
+    }
     await recordOrderEventInTx(tx, {
       businessId,
       saleId: orderId,
@@ -1536,10 +1846,13 @@ export async function getOrdersSummary(
     eq(sales.businessId, businessId),
     fulfillmentOrderScope(),
   ];
+  if(filters.accessible) conditions.push(inArray(sales.locationId,filters.accessible));
   if (filters.channel) conditions.push(filters.channel === "counter_delivery" ? eq(sales.counterDelivery, true) : eq(sales.channel, filters.channel));
   if (filters.locationId) conditions.push(eq(sales.locationId, filters.locationId));
-  if (filters.from) conditions.push(gte(sales.saleDate, new Date(`${filters.from}T00:00:00`)));
-  if (filters.to) conditions.push(lte(sales.saleDate, new Date(`${filters.to}T23:59:59.999`)));
+  const tz = await getBusinessTimezone(db, businessId);
+  const scoped = storeScope(filters.storefrontId);
+  if (scoped) conditions.push(scoped);
+  if (filters.from || filters.to) conditions.push(orderWindow(sql`${sales.createdAt}`, tz, filters.from, filters.to)!);
 
   const [orderStats] = await db
     .select({
@@ -1556,7 +1869,7 @@ export async function getOrdersSummary(
       cancelled: sql<number>`count(*) filter (where ${sales.status} = 'cancelled')::int`,
       returnRequests: sql<number>`count(*) filter (where ${sales.fulfillmentStatus} in ('return_requested','partially_returned','returned'))::int`,
       completed: sql<number>`count(*) filter (where ${sales.status} = 'completed')::int`,
-      grossSales: sql<number>`coalesce(sum(${sales.finalTotal}) filter (where ${sales.status} = 'completed'), 0)::float8`,
+      grossSales: sql<number>`coalesce(sum(${sales.finalTotal}) filter (where ${sales.status} in ('completed','refunded')), 0)::float8`,
       unpaidCount: sql<number>`count(*) filter (where ${sales.status} = 'completed' and ${sales.paymentStatus} <> 'paid')::int`,
       unassignedCount: sql<number>`count(*) filter (
         where ${sales.status} = 'completed'
@@ -1578,8 +1891,10 @@ export async function getOrdersSummary(
         eq(sales.businessId, businessId),
         fulfillmentOrderScope(),
         filters.channel === "counter_delivery" ? eq(sales.counterDelivery, true) : filters.channel ? eq(sales.channel, filters.channel) : undefined,
-        gte(saleRefunds.createdAt, filters.from ? new Date(`${filters.from}T00:00:00`) : new Date(0)),
-        lte(saleRefunds.createdAt, filters.to ? new Date(`${filters.to}T23:59:59.999`) : new Date()),
+        storeScope(filters.storefrontId),
+        filters.accessible?inArray(sales.locationId,filters.accessible):undefined,
+        filters.locationId ? eq(sales.locationId, filters.locationId) : undefined,
+        orderWindow(sql`${saleRefunds.createdAt}`, tz, filters.from, filters.to),
       ),
     );
 
@@ -1616,8 +1931,17 @@ export async function getOrdersSummary(
  * orders.assign at the route — this exists so the assignee picker does not
  * require users.view (a picker needs names, not the staff admin).
  */
+function assignableAt(branches: number[]) {
+  if (!branches.length) return sql`false`;
+  return sql`(exists (select 1 from roles r where r.id=${businessMemberships.roleId} and r.slug='owner' and r.is_system)
+    or exists (select 1 from user_location_assignments a
+      where a.business_id=${businessMemberships.businessId} and a.user_id=${businessMemberships.userId}
+      and a.location_id in (${sql.join(branches.map(id => sql`${id}`), sql`,`)})))`;
+}
+
 export async function listAssignableStaff(
   businessId: number,
+  branches: number[],
 ): Promise<{ id: number; fullName: string; email: string }[]> {
   return db
     .select({
@@ -1631,6 +1955,7 @@ export async function listAssignableStaff(
       and(
         eq(businessMemberships.businessId, businessId),
         eq(businessMemberships.status, "active"),
+        assignableAt(branches),
       ),
     )
     .orderBy(asc(users.fullName));
@@ -1649,11 +1974,13 @@ export async function assignOnlineOrder(
   orderId: number,
   assigneeUserId: number | null,
   actorUserId: number | null,
+  accessibleBranches: number[],
 ): Promise<{ id: number; assignedToUserId: number | null }> {
   return db.transaction(async (tx) => {
     const [sale] = await tx
       .select({
         id: sales.id,
+        locationId: sales.locationId,
         status: sales.status,
         channel: sales.channel,
         counterDelivery: sales.counterDelivery,
@@ -1663,7 +1990,7 @@ export async function assignOnlineOrder(
       .from(sales)
       .where(and(eq(sales.id, orderId), eq(sales.businessId, businessId)))
       .for("update");
-    if (!sale) {
+    if (!sale?.locationId || !accessibleBranches.includes(sale.locationId)) {
       throw new NotFoundError("Order not found.");
     }
     if (!isFulfillmentOrder(sale)) {
@@ -1687,12 +2014,13 @@ export async function assignOnlineOrder(
             eq(businessMemberships.businessId, businessId),
             eq(businessMemberships.userId, assigneeUserId),
             eq(businessMemberships.status, "active"),
+            assignableAt([sale.locationId]),
           ),
         )
         .limit(1);
       if (!assignee) {
         throw new BadRequestError(
-          "The assignee must be an active member of this business.",
+          "Choose an active employee assigned to this order’s branch.",
         );
       }
     }

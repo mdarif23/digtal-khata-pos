@@ -200,6 +200,15 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
 
   // Settings
   { key: "settings.view", module: "settings", description: "View business settings" },
+  { key: "webhooks.view", module: "storefront", description: "Webhooks · view" },
+  { key: "webhooks.history", module: "storefront", description: "Webhooks · history" },
+  { key: "webhooks.create", module: "storefront", description: "Webhooks · create" },
+  { key: "webhooks.edit", module: "storefront", description: "Webhooks · edit" },
+  { key: "webhooks.test", module: "storefront", description: "Webhooks · test" },
+  { key: "webhooks.replay", module: "storefront", description: "Webhooks · replay" },
+  { key: "webhooks.rotate", module: "storefront", description: "Webhooks · rotate" },
+  { key: "webhooks.archive", module: "storefront", description: "Webhooks · archive" },
+  { key: "webhooks.audit", module: "storefront", description: "Webhooks · audit" },
   { key: "settings.edit", module: "settings", description: "Edit business settings" },
 
   // Locations
@@ -214,6 +223,8 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
 
   // Online Store (hosted storefront platform)
   { key: "storefront.view", module: "storefront", description: "View the online store, its settings and orders" },
+  { key: "storefront.design", module: "storefront", description: "Edit and preview hosted store drafts without publishing" },
+  { key: "integrations.manage", module: "storefront", description: "Connect, sync and disconnect WooCommerce stores" },
   { key: "storefront.manage", module: "storefront", description: "Create and manage the online store, domains and publishing" },
 
   // Online Orders (order management & fulfillment)

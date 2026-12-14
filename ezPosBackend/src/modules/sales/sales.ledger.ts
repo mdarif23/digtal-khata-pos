@@ -1,3 +1,4 @@
+import {websiteAccount} from "../../services/payments/websiteGateway.js";
 import { and, desc, eq } from "drizzle-orm";
 import { sales } from "../../db/schema/sales.js";
 import { salePayments } from "../../db/schema/salePayments.js";
@@ -392,7 +393,7 @@ export async function postRefundLedgerEntry(
     if (leg.kind === "store_credit") {
       lines.push({ accountCode: "2050", credit: leg.amount, locationId: params.locationId, description: "Refund settled as store credit" });
     } else if (leg.kind === "electronic") {
-      const account = leg.provider === "sslcommerz"
+      const account = (leg.provider === "sslcommerz" || leg.provider === "hosted_sslcommerz" || leg.provider === "hosted_mock" || websiteAccount(leg.provider??""))
         ? await requireSslcommerzClearingAccount(tx, params.businessId)
         : (await resolveCashAccountForMethod(tx, params.businessId, leg.paymentMethod ?? "card")).account;
       lines.push({ accountId: account.id, credit: leg.amount, locationId: params.locationId, description: "Refund to original payment instrument" });
@@ -420,7 +421,7 @@ export async function postRefundLedgerEntry(
         )).orderBy(desc(salePaymentIntents.id)).limit(1);
       // Match the same latest captured intent chosen by the provider refund
       // path. Manual and other-provider refunds retain their existing GL.
-      const account = capture?.provider === "sslcommerz" && (capture.method === "card" || capture.method === "bangla_qr")
+      const account = (capture?.provider === "sslcommerz" && (capture.method === "card" || capture.method === "bangla_qr")) || capture?.provider === "hosted_sslcommerz" || capture?.provider === "hosted_mock" || websiteAccount(capture?.provider??"")
         ? await requireSslcommerzClearingAccount(tx, params.businessId)
         : (await resolveCashAccountForMethod(tx, params.businessId, "card")).account;
       lines.push({

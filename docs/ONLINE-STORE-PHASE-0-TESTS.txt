@@ -1,0 +1,135 @@
+=== ezPosWebsite ===
+ ✓ src/lib/online-store-helpers.test.ts (5 tests) 27ms
+ ✓ src/lib/api/online-store.test.ts (4 tests) 71ms
+ ✓ src/lib/api/integrations.test.ts (3 tests) 38ms
+ ✓ src/lib/seo.test.ts (3 tests) 79ms
+ ✓ src/lib/api/customer-journey.test.ts (16 tests) 111ms
+ ✓ src/lib/catalog.test.ts (8 tests) 153ms
+      Tests  39 passed (39)
+=== ezPosStorefront ===
+      Tests  5 passed (5)
+=== pos ===
+ ✓ src/features/online-orders/components/OrderStatusBadge.test.tsx (4 tests) 230ms
+ ✓ src/features/online-orders/lib/printSteadfastLabel.test.ts (2 tests) 197ms
+ ✓ src/features/online-orders/components/OnlineOrdersTable.test.tsx (4 tests) 1422ms
+ ✓ src/features/online-orders/components/SteadfastReturnDialog.test.tsx (1 test) 2504ms
+ ✓ src/features/finance/components/SteadfastRefundFollowUp.test.tsx (2 tests) 3657ms
+ ✓ src/features/finance/pages/SteadfastCodRefundQueuePage.test.tsx (4 tests) 14051ms
+      Tests  17 passed (17)
+=== storefrontPlatform.seed ===
+  ✔ requires authentication and plan feature (440.9953ms)
+  ✔ creates a storefront with theme defaults, auto subdomain and a verified subdomain row (255.6738ms)
+  ✔ rejects reserved/duplicate subdomains and enforces maxStorefronts (285.4463ms)
+  ✔ publishes versioned snapshots, keeps drafts off the live config, restores old versions (317.3683ms)
+  ✔ unpublishes and archives (351.3605ms)
+  ✔ isolates storefronts across businesses (407.8072ms)
+  ✔ custom domains: feature gate, pending + token, verification failure recorded, primary rules, removal (421.8844ms)
+  ✔ internal resolve: unknown host unresolved; published host serves snapshot; preview serves draft; token required (270.758ms)
+  ✔ subdomain change validates and detects conflicts (208.0004ms)
+  ✔ pages: create with structured blocks, duplicate slug conflict, update, delete (257.3935ms)
+  ✔ product visibility: upsert per storefront, cost fields never exposed, cross-business product rejected (409.0787ms)
+  ✔ delivery zones and payment methods CRUD (250.1368ms)
+  ✔ media: presign issues scoped SigV4 URLs, quota enforced, register requires a real upload (378.5347ms)
+  ✔ internal shopper surface: visibility-scoped catalog, COD checkout with server-side delivery fee, stock consumption, tracking (817.3352ms)
+  ✔ holds storefront pickup stock, marks orders ready, and records collection once (970.7576ms)
+  ✔ edge policy: suspension stops serving, primary-domain redirect info, ssl-reported flips status only for verified domains (275.8252ms)
+  ✔ online payments + shoppers: gateway session, verify-once core, IPN routing, shopper accounts (794.135ms)
+  ✔ stage 6 hardening: analytics scoping, admin suspend/reactivate with audit, cross-tenant walls (586.3586ms)
+ℹ tests 18
+ℹ pass 18
+ℹ fail 0
+ℹ skipped 0
+ℹ duration_ms 17951.0821
+=== storefront.seed ===
+  ✔ creates keys: secret shown once, listing never contains it, revocation is immediate (575.206ms)
+  ✔ rejects requests without/with-invalid keys and gates by business mode (408.9083ms)
+  ✔ serves the catalog with availability and never leaks cost or supplier data (359.6166ms)
+  ✔ publishable keys cannot submit orders; scopes are enforced (256.0435ms)
+  ✔ submits orders idempotently and isolates cross-tenant reads (549.8991ms)
+  ✔ publishable keys honor domain restrictions (211.775ms)
+  ✔ rate-limits per key (7819.7473ms)
+  ✔ shares option photos across 12 variants and gates public delivery (1247.2093ms)
+  ✔ reserves quota once and preserves files after downgrade (1366.2526ms)
+ℹ tests 9
+ℹ pass 9
+ℹ fail 0
+ℹ skipped 0
+ℹ duration_ms 22390.1348
+=== onlineOrderLedger.seed ===
+  ✔ posts a COD confirmation to 1040 receivable with revenue and COGS (255.4649ms)
+  ✖ imports Steadfast Excel and CSV reports and posts matched COD remittances once (2633.0917ms)
+  ✔ refunds unexpected returned COD and restores payable once per reversed refund (7981.9093ms)
+  ✔ settles COD at delivery into cash net of the gateway fee (fee → 5080) (152.3437ms)
+  ✔ posts a prepaid (mark-paid) confirmation net of the gateway fee (102.2433ms)
+ℹ tests 5
+ℹ pass 4
+ℹ fail 1
+ℹ skipped 0
+ℹ duration_ms 24573.9347
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  403 !== 200
+=== onlineOrderFulfillment.seed ===
+  ✖ moves complete live reservations atomically before fulfillment (564.8289ms)
+  ✔ runs the full COD workflow: create → confirm(unpaid) → process → pack → ready → ship → deliver(collect) (790.4806ms)
+  ✔ books Steadfast once, tracks delivery and returns through webhooks, and recovers uncertain bookings by invoice (2763.4135ms)
+  ✖ handles counter checkout deliveries through booking, staff confirmation, and verified COD delivery (1794.0479ms)
+  ✔ rejects invalid transitions and ready-to-ship without packages (337.8927ms)
+  ✔ mirrors refunds onto the fulfillment workflow (partial + full returns) (430.081ms)
+  ✔ isolates orders, timeline and fulfillment per business (460.5155ms)
+  ✔ mark-paid records a ledger row and confirms an unpaid COD order (247.9294ms)
+ℹ tests 8
+ℹ pass 6
+ℹ fail 2
+ℹ skipped 0
+ℹ duration_ms 18123.1375
+  AssertionError [ERR_ASSERTION]: {"success":false,"message":"Your plan allows up to 1 locations. Upgrade your plan to add more.","code":"PLAN_LIMIT_REACHED"}
+  403 !== 201
+  Error [ConflictsError]: An offline batch sale must identify the physical batch.
+=== onlineOrderLedger.expanded ===
+  ✔ posts a COD confirmation to 1040 receivable with revenue and COGS (257.0367ms)
+  ✔ imports Steadfast Excel and CSV reports and posts matched COD remittances once (4290.1741ms)
+  ✔ refunds unexpected returned COD and restores payable once per reversed refund (7661.1143ms)
+  ✔ settles COD at delivery into cash net of the gateway fee (fee → 5080) (139.2393ms)
+  ✔ posts a prepaid (mark-paid) confirmation net of the gateway fee (85.4003ms)
+ℹ tests 5
+ℹ pass 5
+ℹ fail 0
+ℹ skipped 0
+ℹ duration_ms 22825.1956
+=== onlineOrderFulfillment.expanded ===
+  ✔ moves complete live reservations atomically before fulfillment (843.3152ms)
+  ✔ runs the full COD workflow: create → confirm(unpaid) → process → pack → ready → ship → deliver(collect) (599.7451ms)
+  ✔ books Steadfast once, tracks delivery and returns through webhooks, and recovers uncertain bookings by invoice (1582.6585ms)
+  ✖ handles counter checkout deliveries through booking, staff confirmation, and verified COD delivery (916.8126ms)
+  ✔ rejects invalid transitions and ready-to-ship without packages (338.5747ms)
+  ✔ mirrors refunds onto the fulfillment workflow (partial + full returns) (425.2664ms)
+  ✔ isolates orders, timeline and fulfillment per business (643.7965ms)
+  ✔ mark-paid records a ledger row and confirms an unpaid COD order (322.1757ms)
+ℹ tests 8
+ℹ pass 7
+ℹ fail 1
+ℹ skipped 0
+ℹ duration_ms 17036.7823
+  Error [ConflictsError]: An offline batch sale must identify the physical batch.
+=== extra ===
+  ✔ F1: voiding a composite sale restores component stock, never the parent (595.6082ms)
+  ✔ F1: partial refund of a composite sale restores component stock proportionally (418.3546ms)
+  ✔ Scenario 1: school package — special price, per-component stock, profit (326.8267ms)
+  ✔ Scenario 2: buy 10 get 1 free — boundary, sale, inventory, accounting (237.1237ms)
+  ✔ Scenario 3: campaign window — before, during, after (221.8567ms)
+  ✔ Scenario 4: combo partial return — refund, inventory, accounting reversal (278.5257ms)
+  ✔ Scenario 5: overlapping promotions stack deterministically, never negative (93.13ms)
+  ✔ Concurrency: two bundle checkouts on exactly-emptied stock — one wins (152.1251ms)
+  ✔ creates a pending online order with an active reservation (idempotent) (660.1336ms)
+  ✔ links repeat storefront orders to the authenticated shopper's customer (345.6822ms)
+  ✔ confirms an order: FIFO consumption, movement, reservation confirmed (380.6597ms)
+  ✔ cancelling releases the reservation and restores availability (212.706ms)
+  ✔ concurrent online orders cannot oversell the same stock (265.8631ms)
+  ✔ reserved channel allocation caps online availability (295.4303ms)
+  ✔ the sweep expires stale reservations — cancels abandoned prepaid, keeps COD for staff (C3-002) (315.7152ms)
+  ✔ mode changes: online_only auto-creates a location; downgrade blocked with integrations (439.661ms)
+ℹ tests 16
+ℹ pass 16
+ℹ fail 0
+ℹ skipped 0
+ℹ duration_ms 25871.5834

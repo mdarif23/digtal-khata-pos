@@ -5,6 +5,7 @@ import { ProductCard } from "@/components/product-card";
 
 
 interface SearchParams {
+  collection?:string;
   search?: string;
   categoryId?: string;
   brandId?: string;
@@ -12,8 +13,8 @@ interface SearchParams {
   page?: string;
 }
 
-// Client-rendered per tenant — excluded from prerender.
-export const instant = false;
+// Server-rendered per tenant — excluded from prerender.
+export const dynamic = "force-dynamic";
 
 export default async function ProductsPage({
   searchParams,
@@ -30,7 +31,7 @@ export default async function ProductsPage({
   const page = params.page ? Number(params.page) : 1;
   const catalog = await fetchCatalog({
     storefrontId,
-    search: params.search,
+    collection:params.collection,search: params.search,
     categoryId,
     brandId,
     sort: params.sort,
@@ -50,7 +51,7 @@ export default async function ProductsPage({
   const activeBrand = catalog.brands.find((b) => b.id === brandId);
 
   function pageLink(target: number): string {
-    const query = new URLSearchParams();
+    const query = new URLSearchParams();if(params.collection)query.set("collection",params.collection);
     if (params.search) query.set("search", params.search);
     if (categoryId) query.set("categoryId", String(categoryId));
     if (brandId) query.set("brandId", String(brandId));
@@ -121,7 +122,7 @@ export default async function ProductsPage({
                 { value: "price_desc", label: "Price: high to low" },
                 { value: "name", label: "Name A–Z" },
               ].map((option) => {
-                const query = new URLSearchParams();
+                const query = new URLSearchParams();if(params.collection)query.set("collection",params.collection);
                 if (params.search) query.set("search", params.search);
                 if (categoryId) query.set("categoryId", String(categoryId));
                 if (brandId) query.set("brandId", String(brandId));
@@ -161,7 +162,7 @@ export default async function ProductsPage({
 
           {totalPages > 1 ? (
             <nav aria-label="Pagination" className="mt-8 flex justify-center gap-2 text-sm">
-              {Array.from({ length: Math.min(totalPages, 10) }, (_, index) => index + 1).map((target) => (
+              {Array.from({ length: Math.min(totalPages, 5) }, (_, index) => index + Math.max(1,Math.min(totalPages-4,catalog.page-2))).map((target) => (
                 <Link
                   key={target}
                   href={pageLink(target)}

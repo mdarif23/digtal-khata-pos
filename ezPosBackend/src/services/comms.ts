@@ -705,6 +705,7 @@ async function defaultProviderFor(
 // ---------------------------------------------------------------------------
 
 export interface SendInput {
+  serviceBody?:string;
   businessId: number;
   channel: "sms" | "whatsapp" | "email";
   customerId?: number | null | undefined;
@@ -833,7 +834,7 @@ export async function queueAndSend(input: SendInput): Promise<SendOutcome> {
   if (skip) {
     return { status: "skipped", reason: skip };
   }
-  const body = await renderTemplate(
+  const body = input.serviceBody ?? await renderTemplate(
     input.businessId,
     input.templateKey,
     input.channel,
@@ -853,8 +854,9 @@ export async function queueAndSend(input: SendInput): Promise<SendOutcome> {
       body,
       status: "queued",
     })
+    .onConflictDoNothing()
     .returning({ id: commMessages.id });
-  if (!row) throw new Error("Message insert returned no row.");
+  if (!row) return {status:"skipped",reason:"already_queued"};
 
   try {
     const provider = await defaultProviderFor(input.businessId, input.channel);
@@ -947,7 +949,7 @@ export async function runCommsRetrySweep(): Promise<{
     .where(
       and(
         eq(commMessages.status, "failed"),
-        sql`${commMessages.entityType} IS DISTINCT FROM 'crm_campaign'`,
+        sql`${commMessages.entityType} IS DISTINCT FROM 'crm_campaign' and ${commMessages.entityType} is distinct from 'storefront_member'`,
         lt(commMessages.retryCount, COMMS_RETRY_MAX_ATTEMPTS),
         // Retry only rows that failed with a REAL provider — rows stamped
         // 'none' (nothing configured) or 'console' (dev delivery) can never

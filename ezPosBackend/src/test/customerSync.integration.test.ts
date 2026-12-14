@@ -50,7 +50,7 @@ describe("customer sync integration", { skip: !runIntegration }, () => {
       const url = req.url ?? "";
       let raw = "";
       req.on("data", (chunk) => (raw += chunk));
-      req.on("end", () => {
+      req.on("end", async () => {
         let body: unknown = null;
         try {
           body = raw ? JSON.parse(raw) : null;
@@ -58,6 +58,19 @@ describe("customer sync integration", { skip: !runIntegration }, () => {
           body = raw;
         }
         wcReceived.push({ method: req.method ?? "GET", path: url, body });
+        if (url === "/wp-json/wc/v3/webhooks" && req.method === "POST") {
+          const registration=body as {topic:string;secret:string;delivery_url:string};
+          const hookId=registration.topic==="order.created"?55:56;
+          const probe="webhook_id="+hookId;
+          const signature=(await import("node:crypto")).createHmac("sha256",registration.secret).update(probe).digest("base64");
+          const reply=await fetch(baseUrl+new URL(registration.delivery_url).pathname,{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded","x-wc-webhook-signature":signature},body:probe});
+          assert.equal(reply.status,200);
+          res.writeHead(201, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ id: hookId }));
+          return;
+        }
+        if(req.method==="GET"&&/(orders|products)[?]/.test(url)){res.writeHead(200,{"Content-Type":"application/json"});res.end("[]");return;}
+        if(req.method==="DELETE"&&url.includes("/webhooks/")){res.writeHead(200,{"Content-Type":"application/json"});res.end("{}");return;}
         if (url.startsWith("/wp-json/wc/v3/data")) {
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ environment: { version: "8.0.0" } }));
@@ -286,7 +299,7 @@ describe("customer sync integration", { skip: !runIntegration }, () => {
     });
   });
 
-  it("pushes customers with emails to the connected Woo store (upsert by email)", async () => {
+  it("pushes customers with emails to the connected Woo store (upsert by email)", async (t) => {
     // Connect the integration to the mock store (mock provider bypasses
     // the SSRF guard under INTEGRATION_TESTS=1).
     // Existing directory contacts with email are still eligible for outbound sync.
@@ -302,8 +315,28 @@ describe("customer sync integration", { skip: !runIntegration }, () => {
     const { pushCustomerUpdates } = await import(
       "../modules/integrations/integrations.service.js"
     );
+    const { default: pg } = await import("pg");
+    const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await client.connect();
+    t.after(() => client.end());
+    const before = wcReceived.length;
+    assert.equal(await pushCustomerUpdates(integrationId), 0);
+    await client.query("UPDATE integrations SET customer_sync_enabled=true WHERE id=$1", [integrationId]);
+    assert.equal(await pushCustomerUpdates(integrationId), 0, "legacy true flag alone cannot authorize sharing");
+    assert.equal(wcReceived.length, before);
+    const url="/api/businesses/"+businessId+"/integrations/"+integrationId+"/policy";
+    const approval={revision:0,buffer:0,priceMode:"channel",productIds:null,currency:"BDT",customerProfiles:true};
+    assert.equal((await api("PUT",url,approval)).status,200);
+    process.env.EZPOS_PAUSE_CUSTOMERS = String(businessId);
+    try {
+      await assert.rejects(pushCustomerUpdates(integrationId), /no longer approved/);
+      assert.equal(wcReceived.length, before);
+    } finally {
+      delete process.env.EZPOS_PAUSE_CUSTOMERS;
+    }
+    await client.query("INSERT INTO customers (business_id, name, email, phone) SELECT $1, 'Approved sample', 'sample' || n || '@example.test', '170000' || (1000+n) FROM generate_series(1,51) n", [businessId]);
     const pushed = await pushCustomerUpdates(integrationId);
-    assert.ok(pushed >= 1, "customers pushed");
+    assert.ok(pushed >= 52, "all customer pages processed");
     // A second immediate push is a no-op — the watermark advanced.
     const pushedAgain = await pushCustomerUpdates(integrationId);
     assert.equal(pushedAgain, 0, "watermark prevents re-push");
@@ -326,5 +359,9 @@ describe("customer sync integration", { skip: !runIntegration }, () => {
       (r) => r.method === "POST" && r.path === "/wp-json/wc/v3/customers",
     ).length;
     assert.equal(created.length, createdAfter, "no duplicate Woo customers");
+    assert.equal((await api("PUT",url,{...approval,revision:1,customerProfiles:false})).status,200);
+    const stopped=wcReceived.length;
+    assert.equal(await pushCustomerUpdates(integrationId),0);
+    assert.equal(wcReceived.length,stopped);
   });
 });

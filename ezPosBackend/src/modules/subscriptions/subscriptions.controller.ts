@@ -42,12 +42,13 @@ export async function changeSubscriptionPlan(req: Request, res: Response) {
       getBusinessId(req),
       parsed.data.planId,
       actor(req),
+      parsed.data.quote,
     );
     res.status(200).json({
       success: true,
       message:
         result.outcome === "upgraded"
-          ? "Plan upgraded. A prorated invoice was issued."
+          ? "Review your plan invoice in Billing."
           : result.outcome === "scheduled"
             ? "Downgrade scheduled — it takes effect at the end of the current period."
             : "Plan changed.",
@@ -94,7 +95,7 @@ export async function reactivateMySubscription(req: Request, res: Response) {
     await reactivateSubscription(getBusinessId(req), actor(req));
     res.status(200).json({
       success: true,
-      message: "Subscription reactivated — it will renew as usual.",
+      message: "Cancellation removed. Renew by paying your next invoice.",
     });
   } catch (err) {
     sendSafeError(res, err, "Unable to reactivate the subscription right now.");
@@ -109,7 +110,7 @@ export async function renewMySubscription(req: Request, res: Response) {
     );
     res.status(200).json({
       success: true,
-      message: "Subscription renewed. An invoice was issued for the new period.",
+      message: "Renewal invoice ready. Complete payment in Billing to confirm renewal.",
       data: subscription,
     });
   } catch (err) {

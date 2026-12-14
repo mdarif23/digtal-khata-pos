@@ -28,6 +28,7 @@ interface MockState {
   acks: { commandId: number; status: string; detail?: Record<string, unknown> }[];
   nextId: number;
   authMode: "ok" | "reject";
+  failAck?: string;
 }
 
 function startMockBackend(): Promise<{ url: string; state: MockState; close: () => Promise<void> }> {
@@ -71,7 +72,9 @@ function startMockBackend(): Promise<{ url: string; state: MockState; close: () 
           detail: payload.detail as Record<string, unknown> | undefined,
         });
         response.writeHead(200, { "Content-Type": "application/json" });
-        response.end(JSON.stringify({ success: true, data: { id: Number(ackMatch[1]), status } }));
+        response.end(JSON.stringify({ success: true, data: {
+          id: Number(ackMatch[1]), status, terminalId: state.failAck === status ? 99 : 1,
+        } }));
         return;
       }
       response.writeHead(404, { "Content-Type": "application/json" });
@@ -146,6 +149,30 @@ describe("command loop", () => {
       detail: { adapter: "scripted", note: "kick delivered" },
     })));
     assert.deepEqual(acksFor(commandId), ["validated", "executing", "completed"]);
+  });
+
+  it("requires matching validation and execution acknowledgements before sending bytes", async () => {
+    let kicks = 0;
+    try {
+      for (const status of ["validated", "executing", "completed"]) {
+        backend.state.failAck = status;
+        const id = issueCommand();
+        await runOnce(config(), credentials, {}, makeAdapter(async () => {
+          kicks++;
+          return { sent: true, detail: {} };
+        }));
+        assert.equal(acksFor(id).at(-1), status);
+        assert.equal(kicks, status === "completed" ? 1 : 0);
+      }
+    } finally {
+      delete backend.state.failAck;
+    }
+  });
+
+  it("does not claim success when the adapter cannot confirm transmission", async () => {
+    const id = issueCommand();
+    await runOnce(config(), credentials, {}, makeAdapter(async () => ({ sent: false, detail: {} })));
+    assert.deepEqual(acksFor(id), ["validated", "executing", "unknown_outcome"]);
   });
 
   it("acks failed for unsupported command types without executing", async () => {

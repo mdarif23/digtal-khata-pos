@@ -1,3 +1,7 @@
+import {recordAudit as recordChannelAudit} from "../../services/audit.js";
+import {workspaceDetail,workspaceIndex} from "./workspace.js";
+import { createOnlineOrder, OnlineOrderTotalChanged } from "../commerce/orders.service.js";
+import { purchasePaths, offers } from "./sellability.js";
 import type { Request, Response } from "express";
 import { and, eq,sql } from "drizzle-orm";
 import { z } from "zod";
@@ -111,7 +115,7 @@ export async function createStorefront(req: Request, res: Response) {
 
 export async function listStorefronts(req: Request, res: Response) {
   try {
-    const data = await service.listStorefronts(getBusinessId(req));
+    const data = req.query.workspace==="1" ? await workspaceIndex(req,getBusinessId(req)) : await service.listStorefronts(getBusinessId(req));
     res.status(200).json({ success: true, data });
   } catch (err) {
     sendSafeError(res, err, "Unable to load online stores right now.");
@@ -120,7 +124,7 @@ export async function listStorefronts(req: Request, res: Response) {
 
 export async function getStorefront(req: Request, res: Response) {
   try {
-    const data = await service.getStorefrontDetail(
+    const data = await workspaceDetail(req,
       getBusinessId(req),
       parseId(req.params.storefrontId, "storefront ID"),
     );
@@ -146,14 +150,14 @@ export async function updateStorefront(req: Request, res: Response) {
 
 export async function updateDraftConfig(req: Request, res: Response) {
   try {
-    const { draftConfig } = parseBody(
-      z.object({ draftConfig: z.unknown() }),
+    const { draftConfig,expectedRevision } = parseBody(
+      z.object({ draftConfig: z.unknown().refine(v=>v!==undefined),expectedRevision:z.number().int().nonnegative().optional() }),
       req.body,
     );
     const updated = await service.updateStorefront(
       getBusinessId(req),
       parseId(req.params.storefrontId, "storefront ID"),
-      { draftConfig },
+      { draftConfig, expectedRevision: expectedRevision ?? 0 },
     );
     res.status(200).json({ success: true, data: updated });
   } catch (err) {
@@ -167,6 +171,7 @@ export async function archiveStorefront(req: Request, res: Response) {
       getBusinessId(req),
       parseId(req.params.storefrontId, "storefront ID"),
     );
+    await recordChannelAudit({businessId:getBusinessId(req),actorUserId:req.user!.id,action:"storefront.archived",entityType:"storefront",entityId:parseId(req.params.storefrontId,"storefront ID")});
     res.status(200).json({ success: true, message: "Online store archived." });
   } catch (err) {
     sendSafeError(res, err, "Unable to archive the online store right now.");
@@ -178,7 +183,7 @@ export async function publishStorefront(req: Request, res: Response) {
     const result = await service.publishStorefront(
       getBusinessId(req),
       req.user!.id,
-      parseId(req.params.storefrontId, "storefront ID"),
+      parseId(req.params.storefrontId, "storefront ID"),req.body?.expectedRevision,
     );
     res.status(200).json({
       success: true,
@@ -459,6 +464,7 @@ export async function listVisibility(req: Request, res: Response) {
     // Deliberately excludes cost/supplier fields — website-only view.
     const data = await db
       .select({
+        merchandising: storefrontProductVisibility.merchandising,
         visibilityId: storefrontProductVisibility.id,
         productId: products.id,
         productName: products.name,
@@ -495,9 +501,14 @@ export async function upsertVisibility(req: Request, res: Response) {
     if (!product) throw new NotFoundError("Product not found.");
 
     const patch = parseBody(upsertVisibilitySchema, req.body);
+    if (patch.published === true) {
+      const options = [...(await offers(await purchasePaths(storefrontId), {productId})).values()];
+      if (!options.some(v => v.supported))
+        throw new BadRequestError(options[0]?.reason ?? "Activate the product and at least one variant before publishing.");
+    }
     const [row] = await db
       .insert(storefrontProductVisibility)
-      .values({ businessId, storefrontId, productId, ...patch })
+      .values({ businessId, storefrontId, productId, published:false, ...patch })
       .onConflictDoUpdate({
         target: [
           storefrontProductVisibility.storefrontId,
@@ -552,11 +563,16 @@ export async function listZones(req: Request, res: Response) {
   }
 }
 
+async function validBranch(req:Request,id?:number|null,pickup=false){
+ if(!id)return;
+ const result=await db.execute(sql`select id from locations where business_id=${getBusinessId(req)} and id=${id} and status='active' and location_type in ('store','warehouse','fulfillment_center','central_warehouse','regional_warehouse') and (${!pickup} or location_type='store')`);
+ if(!result.rows.length)throw new BadRequestError("Choose an active fulfillment branch in this business.");
+}
 export async function createZone(req: Request, res: Response) {
   try {
     const storefrontId = parseId(req.params.storefrontId, "storefront ID");
     await service.requireStorefront(getBusinessId(req), storefrontId);
-    const input = parseBody(createZoneSchema, req.body);
+    const input = parseBody(createZoneSchema, req.body);await validBranch(req,input.branchId);
     const [created] = await db
       .insert(storefrontDeliveryZones)
       .values({ storefrontId, ...input })
@@ -572,7 +588,7 @@ export async function updateZone(req: Request, res: Response) {
     const storefrontId = parseId(req.params.storefrontId, "storefront ID");
     const zoneId = parseId(req.params.zoneId, "zone ID");
     await service.requireStorefront(getBusinessId(req), storefrontId);
-    const patch = parseBody(updateZoneSchema, req.body);
+    const patch = parseBody(updateZoneSchema, req.body);await validBranch(req,patch.branchId);
     const [updated] = await db
       .update(storefrontDeliveryZones)
       .set(patch)
@@ -634,19 +650,23 @@ export async function updatePaymentMethods(req: Request, res: Response) {
     const storefrontId = parseId(req.params.storefrontId, "storefront ID");
     await service.requireStorefront(getBusinessId(req), storefrontId);
     const { methods } = parseBody(updatePaymentMethodsSchema, req.body);
+    for(const method of methods)for(const b of method.pickupBranches??[])await validBranch(req,b.id,true);
 
     const updated = await db.transaction(async (tx) => {
       const rows: Array<typeof storefrontPaymentMethods.$inferSelect> = [];
       for (const method of methods) {
+        const {method:kind,enabled,label,...settings}=method;
+        const config = kind==="cod" ? {config:settings} : {};
         const [row] = await tx
           .insert(storefrontPaymentMethods)
-          .values({ storefrontId, method: method.method, enabled: method.enabled, label: method.label ?? null })
+          .values({ storefrontId, method: method.method, enabled: method.enabled, ...config, label: method.label ?? null })
           .onConflictDoUpdate({
             target: [
               storefrontPaymentMethods.storefrontId,
               storefrontPaymentMethods.method,
             ],
-            set: { enabled: method.enabled, label: method.label ?? null },
+            set: { enabled: method.enabled, ...(method.label !== undefined && {label:method.label}),
+              ...(config.config && {config:sql`${storefrontPaymentMethods.config} || ${JSON.stringify(config.config)}::jsonb`}) },
           })
           .returning();
         if (row) rows.push(row);
@@ -691,7 +711,7 @@ export async function presignMedia(req: Request, res: Response) {
       success: true,
       data: {
         objectKey,
-        uploadUrl: presignObjectUrl("PUT", objectKey),
+        uploadUrl: presignObjectUrl("PUT", objectKey,600,env.s3Bucket,{endpoint:env.s3MediaBrowserEndpoint,headers:{"content-type":input.contentType}}),
         publicUrl: publicMediaUrl(objectKey),
         expiresIn: 600,
       },
@@ -724,7 +744,10 @@ export async function registerMedia(req: Request, res: Response) {
 
     // Confirm the object actually exists in storage before registering it.
     try {
-      const head = await fetch(presignObjectUrl("HEAD", input.objectKey));
+      const head = await fetch(presignObjectUrl("HEAD", input.objectKey),{method:"HEAD",signal:AbortSignal.timeout(8000)});
+      if(head.ok&&(Number(head.headers.get("content-length"))!==input.bytes||head.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!==input.contentType)){
+        throw new BadRequestError("Uploaded image size or type does not match. Upload the file again.");
+      }
       if (!head.ok) {
         throw new BadRequestError(
           "Upload not found — finish uploading the file first, then register it.",
@@ -819,5 +842,29 @@ export async function deleteMedia(req: Request, res: Response) {
     res.status(200).json({ success: true, message: "Image deleted." });
   } catch (err) {
     sendSafeError(res, err, "Unable to delete the image right now.");
+  }
+}
+
+/** Authenticated simulation. The order service exits at its price-review boundary. */
+export async function testCheckout(req: Request, res: Response) {
+  try {
+    const businessId = getBusinessId(req);
+    const storeId = parseId(req.params.storefrontId, "storefront ID");
+    await service.requireStorefront(businessId,storeId);
+    const input = parseBody(z.object({
+      lines:z.array(z.object({variantId:z.number().int().positive(),quantity:z.number().int().min(1).max(99)})).min(1).max(50),
+      paymentMethod:z.enum(["cod","sslcommerz"]), storePickup:z.boolean(),
+      deliveryZoneId:z.number().int().positive().optional(),city:z.string().trim().max(100).optional(),
+      area:z.string().trim().max(100).optional()
+    }),req.body);
+    if (!input.storePickup && !input.city) throw new BadRequestError("Enter a delivery city.");
+    await createOnlineOrder({ businessId, channel:"custom_storefront",integrationId:null, originStorefrontId:storeId,
+      customer:{name:"Test checkout"}, lines:input.lines, paymentMethod:input.paymentMethod,
+      shippingCity:input.city,shippingArea:input.area,deliveryZoneId:input.deliveryZoneId,
+      ...(input.storePickup && {pickupStorefrontId:storeId}),idempotencyKey:"simulation",quoteOnly:true });
+  } catch (err) {
+    if (err instanceof OnlineOrderTotalChanged)
+      return res.status(200).json({success:true,data:{test:true,...err.quote}});
+    sendSafeError(res,err,"Unable to test checkout.");
   }
 }

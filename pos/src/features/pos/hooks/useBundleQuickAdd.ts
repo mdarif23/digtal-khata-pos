@@ -1,8 +1,8 @@
+import { findCatalogVariant } from "@/features/products/hooks/useCatalogPage.js";
 import { useCallback } from "react";
 import { useCartStore } from "../stores/useCartStore.js";
 import {
   productCatalogActions,
-  readProductsCache,
 } from "@/features/products/hooks/useProducts.js";
 import { toast } from "@/components/ui/toast";
 import {
@@ -27,7 +27,9 @@ export function useBundleQuickAdd() {
 
   return useCallback(
     async (bundle: PosBundle): Promise<boolean> => {
-      const products = readProductsCache();
+      const products = (await Promise.all(bundle.components.map(component =>
+        findCatalogVariant(component.variantId).catch(() => undefined),
+      ))).filter(product => product !== undefined);
       const productByVariantId = new Map(
         products.flatMap((product) =>
           product.variants

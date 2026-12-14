@@ -1,3 +1,5 @@
+import { storefronts } from "./storefronts.js";
+import { uuid } from "drizzle-orm/pg-core";
 import {
   boolean,
   check,
@@ -143,7 +145,13 @@ export const sales = pgTable(
     fulfillmentStatus: fulfillmentStatusEnum("fulfillment_status")
       .default("unfulfilled")
       .notNull(),
+    refundDeliveryOnFullReturn: boolean("refund_delivery_on_full_return").notNull().default(false),
+    originStorefrontId: integer("origin_storefront_id"),
+    storefrontSession: uuid("storefront_session"),
     pickupStorefrontId: integer("pickup_storefront_id"),
+    codConfirmBy: timestamp("cod_confirm_by",{withTimezone:true}),
+    gatewayExpiresAt: timestamp("gateway_expires_at",{withTimezone:true}),
+    pickupReadyHours: integer("pickup_ready_hours"),
     pickupExpiresAt: timestamp("pickup_expires_at", { withTimezone: true }),
     pickupCode: varchar("pickup_code", { length: 12 }),
     // Owning outlet for this transaction. Nullable for legacy rows; the
@@ -214,6 +222,7 @@ export const sales = pgTable(
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
   },
   (table) => [
+    index("sales_history_page_idx").on(table.businessId, table.createdAt.desc(), table.id.desc()),
     index("crm_woo_customer_sale_idx").on(table.businessId,table.integrationId,table.externalCustomerId)
       .where(sql`${table.channel}='woocommerce' AND ${table.externalCustomerId} IS NOT NULL`),
     index("crm_sales_scope_idx").on(table.businessId, table.locationId, table.createdAt.desc())
@@ -227,6 +236,11 @@ export const sales = pgTable(
       name: "sales_location_business_fkey",
     }),
     index("sales_business_location_idx").on(table.businessId, table.locationId),
+    foreignKey({name: "sales_origin_store_fk", columns:[table.businessId,table.originStorefrontId], foreignColumns:[storefronts.businessId,storefronts.id]}).onDelete("restrict"),
+    check("sales_origin_shape", sql`(${table.originStorefrontId} IS NULL AND ${table.storefrontSession} IS NULL) OR
+      (${table.originStorefrontId} IS NOT NULL AND ${table.channel}='custom_storefront' AND
+      (${table.pickupStorefrontId} IS NULL OR ${table.pickupStorefrontId}=${table.originStorefrontId}))`),
+    index("sales_origin_window_idx").on(table.businessId,table.originStorefrontId,table.createdAt).where(sql`${table.channel}='custom_storefront'`),
     index("sales_pickup_expiry_idx").on(table.pickupExpiresAt, table.id)
       .where(sql`${table.pickupStorefrontId} IS NOT NULL AND ${table.status} = 'pending'`),
     check("sales_pickup_shape_check", sql`(${table.pickupStorefrontId} IS NULL AND ${table.pickupExpiresAt} IS NULL AND ${table.pickupCode} IS NULL)

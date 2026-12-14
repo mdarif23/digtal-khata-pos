@@ -13,7 +13,7 @@
  * stylesheet — token/redesign changes never reached browsers until the cache
  * was manually cleared.
  */
-const CACHE = "ezpos-shell-v2";
+const CACHE = "ezpos-shell-v3";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -25,7 +25,7 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))),
+      Promise.all(keys.filter((k) => k.startsWith("ezpos-shell-") && k !== CACHE).map((k) => caches.delete(k))),
     ),
   );
   self.clients.claim();
@@ -43,7 +43,8 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response.ok) {
+          // Never retain receipt, display or payment callback URLs in the shell cache.
+          if (response.ok && !response.redirected && !url.search && ["/", "/index.html"].includes(url.pathname)) {
             const copy = response.clone();
             caches.open(CACHE)
               .then((cache) => cache.put(request, copy))
@@ -52,9 +53,7 @@ self.addEventListener("fetch", (event) => {
           return response;
         })
         .catch(() =>
-          caches
-            .match(request)
-            .then((cached) => cached ?? caches.match("/index.html")),
+          caches.open(CACHE).then((cache) => cache.match("/index.html")),
         ),
     );
     return;
@@ -67,7 +66,7 @@ self.addEventListener("fetch", (event) => {
   if (!isHashedAsset) return;
 
   event.respondWith(
-    caches.match(request).then((cached) => {
+    caches.open(CACHE).then((cache) => cache.match(request)).then((cached) => {
       if (cached) return cached;
       return fetch(request).then((response) => {
         if (response.ok) {

@@ -52,7 +52,7 @@ async function resolveHost(
 ): Promise<{ storefrontId: number | null; primaryDomain: string | null }> {
   const cacheKey = `${host}|${preview ? "preview" : "live"}`;
   const cached = cache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
+  if (!preview && cached && cached.expiresAt > Date.now()) {
     return { storefrontId: cached.storefrontId, primaryDomain: cached.primaryDomain };
   }
 
@@ -84,7 +84,7 @@ async function resolveHost(
     storefrontId = null;
   }
 
-  cache.set(cacheKey, {
+  if(!preview)cache.set(cacheKey, {
     storefrontId,
     primaryDomain,
     expiresAt:
@@ -109,14 +109,21 @@ function reportSslIssued(host: string): void {
     headers: { "x-internal-token": internalToken(), "Content-Type": "application/json" },
     body: JSON.stringify({ domain: host }),
     cache: "no-store",
-  }).catch(() => undefined);
+  }).then(r=>{if(!r.ok)sslReported.delete(host)}).catch(()=>sslReported.delete(host));
 }
 
 export async function proxy(request: NextRequest) {
   const rawHost = (request.headers.get("host") ?? "")
     .toLowerCase()
     .split(":")[0] ?? "";
-  const preview = request.nextUrl.searchParams.get("preview") ?? "";
+  const isTrackingOrCheckout = request.nextUrl.pathname.startsWith("/api/");
+  const token=request.nextUrl.searchParams.get("preview");
+  if(request.nextUrl.searchParams.has("exitPreview")){
+    const result=NextResponse.redirect(new URL("/",request.url));result.cookies.delete("ez-preview");return result;
+  }
+  const preview=token??request.cookies.get("ez-preview")?.value??"";
+  if(preview&&isTrackingOrCheckout)return NextResponse.json({ok:false,message:"Preview is read-only."},{status:403});
+  if(preview&&request.nextUrl.pathname==="/checkout")return NextResponse.redirect(new URL("/",request.url));
 
   let host = rawHost;
   let isLocalDev = false;
@@ -139,10 +146,12 @@ export async function proxy(request: NextRequest) {
     return NextResponse.rewrite(new URL("/parked", request.url));
   }
 
+  if(!isLocalDev&&request.headers.get("x-forwarded-proto")==="https")reportSslIssued(host);
   // Canonical-host redirect: send every non-primary host of this tenant to
   // the primary domain (preserving path/query). Never applied in preview
   // mode or local development.
   if (
+    !isTrackingOrCheckout &&
     !preview &&
     !isLocalDev &&
     primaryDomain &&
@@ -154,20 +163,24 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(target, 301);
   }
 
-  // First HTTPS request for a domain proves the certificate exists.
-  if (!isLocalDev && request.headers.get("x-forwarded-proto") === "https") {
-    reportSslIssued(host);
-  }
-
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-storefront-id", String(storefrontId));
+  requestHeaders.delete("x-storefront-preview");
   if (preview) requestHeaders.set("x-storefront-preview", preview);
-  return NextResponse.next({ request: { headers: requestHeaders } });
+  requestHeaders.set("x-storefront-path",request.nextUrl.pathname);
+  const result=NextResponse.next({request:{headers:requestHeaders}});
+  if(preview){
+    if(token)result.cookies.set("ez-preview",token,{httpOnly:true,secure:!isLocalDev,sameSite:isLocalDev?"lax":"none",maxAge:14400,path:"/"});
+    result.headers.set("Referrer-Policy","no-referrer");result.headers.set("X-Robots-Tag","noindex,nofollow");result.headers.set("Cache-Control","private,no-store");
+  }
+  return result;
 }
 
 export const config = {
   matcher: [
-    // Everything except Next internals, API routes and the parked page itself.
-    "/((?!_next/static|_next/image|api/|parked|favicon.ico|robots.txt|sitemap.xml).*)",
+    // Resolve attribution on the same host as the shopper, including these POST routes.
+    "/api/checkout","/api/track","/api/shopper","/api/member",
+    "/api/analytics","/api/pay/verify","/robots.txt","/sitemap.xml",
+    "/((?!_next/|api/|parked|favicon.ico|robots.txt|sitemap.xml).*)",
   ],
 };

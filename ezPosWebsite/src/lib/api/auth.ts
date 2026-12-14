@@ -48,6 +48,10 @@ export const API_BASE =
 
 let accessToken: string | null = null;
 let refreshPromise: Promise<boolean> | null = null;
+let resumeAt = 0;
+export function refreshDelay() {
+  return Math.max(0, resumeAt - Date.now());
+}
 
 export function getAccessToken(): string | null {
   return accessToken;
@@ -59,7 +63,7 @@ export function clearAccessToken(): void {
 
 /** Shown whenever the backend cannot be reached at all (server down, wrong URL). */
 export const SERVER_UNREACHABLE_MESSAGE =
-  "Cannot reach the ezPos server. Make sure the backend is running (ezPosBackend: npm run dev).";
+  "We couldn’t reach ezPos. Check your connection and try again.";
 
 /**
  * Auth calls must never hang forever: a half-open keep-alive socket (e.g.
@@ -107,34 +111,50 @@ async function request<T>(
 /** Silent refresh using the HttpOnly cookie. Concurrent callers share one request. */
 export async function refreshSession(): Promise<boolean> {
   if (refreshPromise) return refreshPromise;
+  if (refreshDelay()) return false;
   refreshPromise = (async () => {
+    const before = accessToken;
     const attempt = async () => {
       try {
-        const res = await fetch(`${API_BASE}/api/auth/refresh`, {
+        const res = await fetch(`${API_BASE}/api/auth/refresh?optional=1`, {
           method: "POST",
           credentials: "include",
           signal: AbortSignal.timeout(AUTH_FETCH_TIMEOUT_MS),
         });
-        if (!res.ok) return null;
+        if (res.status === 429) {
+          resumeAt = Date.now() + (Number(res.headers.get("Retry-After")) || 60) * 1000;
+        }
+        if (!res.ok || res.status === 204) return null;
         const body = (await res.json()) as { accessToken?: string };
         return body.accessToken ?? null;
       } catch {
         return null;
       }
     };
-    let token = await attempt();
-    if (!token) {
-      // A concurrent refresh may have just rotated the cookie — the winner's
-      // new cookie is already in the jar, so retry once.
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      token = await attempt();
-    }
-    accessToken = token;
+    const token = await attempt();
+    // A login can finish while the initial refresh is in flight.
+    if (accessToken === before) accessToken = token;
     return Boolean(accessToken);
   })();
   const result = await refreshPromise;
   refreshPromise = null;
   return result;
+}
+
+/** Share the existing refresh lock. A write with an uncertain result must never be replayed. */
+export async function sendPortalRequest(
+  send: () => Promise<Response>,
+  method: string | undefined,
+  headers: Headers,
+  token: string | null,
+): Promise<Response> {
+  const response = await send();
+  if (response.status !== 401 || method !== "GET") return response;
+  if (getAccessToken() === token && !(await refreshSession())) return response;
+  const renewed = getAccessToken();
+  if (!renewed) return response;
+  headers.set("Authorization", "Bearer " + renewed);
+  return send();
 }
 
 export async function signUp(input: {
@@ -143,29 +163,30 @@ export async function signUp(input: {
   password: string;
   phone?: string;
 }): Promise<{ ok: boolean; status: number; message: string }> {
-  const { status, body } = await request<{ success?: boolean; message?: string }>(
-    "/api/auth/register",
-    { method: "POST", body: JSON.stringify(input) },
-  );
+  const { status, body } = await request<{
+    success?: boolean;
+    message?: string;
+  }>("/api/auth/register", { method: "POST", body: JSON.stringify(input) });
   const message =
     status === 0
       ? SERVER_UNREACHABLE_MESSAGE
       : (body?.message ??
-        (status === 201
+        (status === 201 && body?.success === true
           ? "Account created."
           : "Unable to create the account right now."));
-  return { ok: status === 201, status, message };
+  return { ok: status === 201 && body?.success === true, status, message };
 }
 
 export async function signIn(input: {
   email: string;
   password: string;
 }): Promise<{ ok: boolean; status: number; message: string }> {
-  const { status, body } = await request<{ accessToken?: string; message?: string }>(
-    "/api/auth/login",
-    { method: "POST", body: JSON.stringify(input) },
-  );
+  const { status, body } = await request<{
+    accessToken?: string;
+    message?: string;
+  }>("/api/auth/login", { method: "POST", body: JSON.stringify(input) });
   if (status === 200 && body?.accessToken) {
+    resumeAt = 0;
     accessToken = body.accessToken;
     return { ok: true, status, message: "Signed in." };
   }
@@ -202,20 +223,38 @@ export async function createBusiness(input: {
   phone?: string;
   /** Operating model chosen at signup — never permanent, switchable later. */
   mode?: "physical_only" | "online_only" | "omnichannel";
-}): Promise<{ ok: boolean; status: number; message: string; businessId?: number }> {
+}): Promise<{
+  ok: boolean;
+  status: number;
+  message: string;
+  businessId?: number;
+  trialStarted?: boolean;
+}> {
   const { status, body } = await request<{
     success?: boolean;
     message?: string;
     business?: { id: number };
+    subscription?: { status: string; trial: boolean };
   }>("/api/businesses", { method: "POST", body: JSON.stringify(input) });
   const message =
     status === 0
       ? SERVER_UNREACHABLE_MESSAGE
       : (body?.message ?? "Unable to create the business right now.");
+  const id = body?.business?.id;
+  const ok =
+    status === 201 &&
+    body?.success !== false &&
+    typeof id === "number" &&
+    Number.isSafeInteger(id) &&
+    id > 0;
   return {
-    ok: status === 201,
+    ok,
     status,
     message,
-    businessId: body?.business?.id,
+    businessId: ok ? id : undefined,
+    trialStarted:
+      ok &&
+      body?.subscription?.status === "trialing" &&
+      body.subscription.trial === true,
   };
 }

@@ -91,12 +91,13 @@ function previousMonths(today: string) {
 }
 
 async function historicalRunway(tx: Tx, businessId: number, today: string, available: string | null) {
-  const months = await Promise.all(previousMonths(today).map(async ({ from, to, month }) => {
+  const months: Array<Parameters<typeof operatingRunway>[0][number] & { available: boolean }> = [];
+  for (const { from, to, month } of previousMonths(today)) {
     const { report } = await getActualCashFlow(businessId, from, to, tx);
     const totals = report?.byCategory.operating;
-    return { month, inflow: totals?.inflow ?? "0.00", outflow: totals?.outflow ?? "0.00", available: Boolean(report),
-      complete: Boolean(report && report.range.from === from && report.range.to === to && report.quality.unclassifiedEntries === 0 && report.reconciliation.difference === "0.00") };
-  }));
+    months.push({ month, inflow: totals?.inflow ?? "0.00", outflow: totals?.outflow ?? "0.00", available: Boolean(report),
+      complete: Boolean(report && report.range.from === from && report.range.to === to && report.quality.unclassifiedEntries === 0 && report.reconciliation.difference === "0.00") });
+  }
   const burn = operatingRunway(months, available);
   return { ...burn, monthly: burn.monthly.map((row, index) => months[index]!.available ? row : { ...row, inflow: null, outflow: null, net: null }) };
 }
@@ -108,13 +109,11 @@ export async function getFinancialIntelligence(businessId: number, days: "30" | 
   const to = shiftDay(forecast.origin, -1);
   const from = shiftDay(to, 1 - Number(days));
   return db.transaction(async (tx) => {
-    const [evidence, accounts, loans, burn, actual] = await Promise.all([
-      readCapitalEvidence(tx, businessId, from, forecast.origin),
-      getAccountBalances(tx, businessId, { toDate: forecast.origin }),
-      readFinancingPortfolio(tx, businessId, forecast.origin, forecast.origin),
-      historicalRunway(tx, businessId, forecast.origin, position.availableCash),
-      getActualCashFlow(businessId, from, to, tx),
-    ]);
+    const evidence = await readCapitalEvidence(tx, businessId, from, forecast.origin);
+    const accounts = await getAccountBalances(tx, businessId, { toDate: forecast.origin });
+    const loans = await readFinancingPortfolio(tx, businessId, forecast.origin, forecast.origin);
+    const burn = await historicalRunway(tx, businessId, forecast.origin, position.availableCash);
+    const actual = await getActualCashFlow(businessId, from, to, tx);
     const historic = actual.report?.range.from === from && actual.report.range.to === to && actual.report.reconciliation.difference === "0.00";
     const currencySupported = position.recordedCash !== null && actual.reason !== "mixed_currency";
     const cycle = analyzeCashCycle(evidence.filter((row) => row.date === null || row.date <= to), from, to, position.openingDate, currencySupported);

@@ -1,3 +1,4 @@
+import { hasClearPaymentRisk } from "../../services/payments/provider.js";
 import { randomBytes } from "node:crypto";
 import { and, eq, inArray, isNull, lt, type SQL } from "drizzle-orm";
 import { env } from "../../config/env.js";
@@ -206,7 +207,7 @@ export async function reconcileCardCheckout(checkout: Checkout, validationId?: s
     && (payment.raw.currency_type == null || payment.raw.currency_type === "BDT")
     && typeof bankReference === "string" && bankReference.trim().length >= 6 && bankReference.length <= 100;
   const supportedCard = ["VISA", "MASTER", "MASTERCARD", "AMEX"].includes(String(payment.raw.card_brand).toUpperCase());
-  const clearRisk = String(payment.raw.risk_level) === "0";
+  const clearRisk = hasClearPaymentRisk(payment.raw.risk_level);
   const verifiedReference = matchesCheckout && (checkout.paymentMethod === "bangla_qr" || supportedCard) && clearRisk
     ? bankReference.trim() : null;
   const blockedReason = verifiedReference ? null : "provider_details";

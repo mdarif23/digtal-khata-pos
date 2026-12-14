@@ -574,8 +574,7 @@ export async function recordCustomerPayment(
       );
     }
 
-    const [paidRows, refundRows] = await Promise.all([
-      tx
+    const paidRows = await tx
         .select({
           paidTotal: sql<number>`COALESCE(SUM(${salePayments.amount}), 0)::float8`,
         })
@@ -585,8 +584,8 @@ export async function recordCustomerPayment(
             eq(salePayments.saleId, saleId),
             eq(salePayments.businessId, businessId),
           ),
-        ),
-      tx
+        );
+    const refundRows = await tx
         .select({
           refundTotal: sql<number>`COALESCE(SUM(${saleRefunds.refundTotal}), 0)::float8`,
         })
@@ -596,8 +595,7 @@ export async function recordCustomerPayment(
             eq(saleRefunds.saleId, saleId),
             eq(saleRefunds.businessId, businessId),
           ),
-        ),
-    ]);
+        );
 
     const finalTotal = roundMoney(toNumber(sale.finalTotal));
     const paid = roundMoney(toNumber(paidRows[0]?.paidTotal));

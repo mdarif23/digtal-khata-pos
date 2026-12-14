@@ -1,3 +1,4 @@
+import { QueryClient,QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { OnlineStoreProfitabilityReport } from "./OnlineStoreProfitabilityReport";
@@ -61,7 +62,7 @@ vi.mock("../api/onlineProfitability.api", () => ({
 
 describe("OnlineStoreProfitabilityReport", () => {
   it("renders the profitability KPIs from the server summary", async () => {
-    render(<OnlineStoreProfitabilityReport />);
+    render(<QueryClientProvider client={new QueryClient()}><OnlineStoreProfitabilityReport /></QueryClientProvider>);
     await waitFor(() => {
       expect(screen.getByText("Net contribution profit")).toBeInTheDocument();
     });
@@ -75,7 +76,7 @@ describe("OnlineStoreProfitabilityReport", () => {
   });
 
   it("carries the calculation-policy disclaimer and contribution caveat", async () => {
-    render(<OnlineStoreProfitabilityReport />);
+    render(<QueryClientProvider client={new QueryClient()}><OnlineStoreProfitabilityReport /></QueryClientProvider>);
     await waitFor(() => {
       expect(
         screen.getByText(/not your full net\s*business profit/i),

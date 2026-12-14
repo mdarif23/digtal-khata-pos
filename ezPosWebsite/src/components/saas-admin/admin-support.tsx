@@ -1,4 +1,8 @@
 "use client";
+import { accountText as tr } from "@/lib/account-text";
+import { managementText as mt } from "@/lib/management-text";
+import { useBn } from "../locale";
+import { scheduleLoad } from "@/lib/schedule-load";
 
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -15,6 +19,7 @@ import {
 const STATUSES = ["open", "pending", "resolved", "closed"] as const;
 
 export function AdminSupport() {
+  const bn = useBn();
   const [tickets, setTickets] = useState<AdminTicket[] | null>(null);
   const [selected, setSelected] = useState<AdminTicketDetail | null>(null);
   const [reply, setReply] = useState("");
@@ -30,7 +35,7 @@ export function AdminSupport() {
   }, []);
 
   useEffect(() => {
-    void reload();
+    return scheduleLoad(() => reload());
   }, [reload]);
 
   async function sendReply() {
@@ -54,23 +59,28 @@ export function AdminSupport() {
     <div className="space-y-6">
       <div>
         <h2 className="text-xl font-semibold tracking-tight text-slate-900">
-          Support
+          {bn ? "সহায়তা" : "Support"}
         </h2>
         <p className="mt-1 text-sm text-slate-500">
-          Tickets from the public contact form and the customer portal.
-          Replying marks a ticket pending (awaiting customer).
+          {bn
+            ? "যোগাযোগ ফর্ম ও গ্রাহক পোর্টালের টিকিট। উত্তর দিলে টিকিট গ্রাহকের জবাবের অপেক্ষায় থাকবে।"
+            : "Tickets from the public contact form and the customer portal. Replying marks a ticket pending (awaiting customer)."}
         </p>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[320px_1fr]">
         <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
           <h3 className="border-b border-slate-100 px-5 py-3 text-sm font-semibold text-slate-900">
-            All tickets
+            {bn ? "সব টিকিট" : "All tickets"}
           </h3>
           {tickets === null ? (
-            <p className="px-5 py-6 text-sm text-slate-500">Loading…</p>
+            <p className="px-5 py-6 text-sm text-slate-500">
+              {bn ? "লোড হচ্ছে…" : "Loading…"}
+            </p>
           ) : tickets.length === 0 ? (
-            <p className="px-5 py-6 text-sm text-slate-500">No tickets.</p>
+            <p className="px-5 py-6 text-sm text-slate-500">
+              {bn ? "টিকিট নেই।" : "No tickets."}
+            </p>
           ) : (
             <ul className="divide-y divide-slate-100">
               {tickets.map((ticket) => (
@@ -94,8 +104,8 @@ export function AdminSupport() {
                       {ticket.subject}
                     </p>
                     <p className="mt-0.5 text-xs text-slate-500">
-                      {ticket.name} ({ticket.source}) · {ticket.status} ·{" "}
-                      {new Date(ticket.updatedAt).toLocaleDateString()}
+                      {ticket.name} ({ticket.source}) · {tr(bn, ticket.status)}{" "}
+                      · {new Date(ticket.updatedAt).toLocaleDateString()}
                     </p>
                   </button>
                 </li>
@@ -107,7 +117,7 @@ export function AdminSupport() {
         <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
           {!selected ? (
             <p className="px-6 py-10 text-center text-sm text-slate-500">
-              Select a ticket to work it.
+              {bn ? "কাজ করতে টিকিট বেছে নিন।" : "Select a ticket to work it."}
             </p>
           ) : (
             <div className="flex h-full flex-col">
@@ -116,18 +126,20 @@ export function AdminSupport() {
                   {selected.subject}
                 </p>
                 <p className="text-xs text-slate-500">
-                  {selected.name} · {selected.email} · {selected.status}
+                  {selected.name} · {selected.email} · {tr(bn, selected.status)}
                 </p>
                 <div className="mt-2 flex gap-1.5">
                   {STATUSES.map((status) => (
                     <Button
                       key={status}
                       size="sm"
-                      variant={selected.status === status ? "primary" : "outline"}
+                      variant={
+                        selected.status === status ? "primary" : "outline"
+                      }
                       disabled={busy}
                       onClick={() => void changeStatus(status)}
                     >
-                      {status}
+                      {tr(bn, status)}
                     </Button>
                   ))}
                 </div>
@@ -144,7 +156,8 @@ export function AdminSupport() {
                   >
                     <p className="whitespace-pre-wrap">{msg.body}</p>
                     <p className="mt-1 text-right text-[10px] uppercase tracking-wide opacity-60">
-                      {msg.authorType} · {new Date(msg.createdAt).toLocaleString()}
+                      {msg.authorType} ·{" "}
+                      {new Date(msg.createdAt).toLocaleString()}
                     </p>
                   </div>
                 ))}
@@ -152,7 +165,9 @@ export function AdminSupport() {
               <div className="border-t border-slate-100 p-4">
                 <TextareaField
                   id="admin-ticket-reply"
-                  label="Reply as ezPos team"
+                  label={
+                    bn ? "ezPos টিম হিসেবে উত্তর দিন" : "Reply as ezPos team"
+                  }
                   rows={3}
                   value={reply}
                   onChange={(event) => setReply(event.target.value)}
@@ -162,7 +177,7 @@ export function AdminSupport() {
                   onClick={sendReply}
                   disabled={busy || reply.trim() === ""}
                 >
-                  {busy ? "Sending…" : "Send reply"}
+                  {busy ? mt(bn, "Sending…") : mt(bn, "Send reply")}
                 </Button>
               </div>
             </div>

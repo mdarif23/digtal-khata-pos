@@ -18,11 +18,15 @@ const consignment = z.object({
   invoice: z.string(),
   consignment_id: consignmentId,
   tracking_code: trackingCode,
+  cod_amount: z.union([z.number().finite().nonnegative(), z.string().regex(/^\d+(?:\.\d{1,2})?$/)]).optional(),
   status: status.optional(),
 });
 const bookingResponse = z.object({ status: z.literal(200), consignment });
-const trackingResponse = z.object({ status: z.literal(200), delivery_status: status });
-const returnResponse = trackingResponse.extend({ return_status: status.nullish() });
+const trackingResponse = z.object({
+  status: z.literal(200), delivery_status: webhookStatus,
+  invoice: z.string().optional(), consignment_id: consignmentId.optional(),
+});
+const returnResponse = trackingResponse.extend({ return_status: webhookStatus.nullish() });
 
 const dhakaTimestamp = z.iso.datetime({ local: true, precision: 0 });
 const timestampWithOffset = z.iso.datetime({ offset: true });
@@ -57,9 +61,11 @@ async function request(credentials: SteadfastCredentials, path: string, options:
 export async function bookSteadfast(credentials: SteadfastCredentials, booking: Booking) {
   const response = await request(credentials, "create_order", { method: "POST", body: JSON.stringify(booking) });
   if (response.status === 401 || response.status === 403) return { kind: "rejected" } as const;
-  const payload: unknown = await response.json();
+  const payload: unknown = await response.json().catch(() => null);
   const parsed = bookingResponse.safeParse(payload);
   if (response.ok && parsed.success && parsed.data.consignment.invoice === booking.invoice) {
+    const echoed = parsed.data.consignment.cod_amount;
+    if (echoed !== undefined && Number(echoed) !== booking.cod_amount) return { kind: "review" } as const;
     return { kind: "booked", data: parsed.data.consignment } as const;
   }
   // An invoice conflict can mean an earlier booking succeeded. Only clear the
@@ -80,14 +86,22 @@ export async function checkSteadfast(credentials: SteadfastCredentials, referenc
   const response = await request(credentials, path);
   if (response.status === 404) return null;
   const parsed = trackingResponse.safeParse(await response.json());
-  if (!response.ok || !parsed.success) throw new Error("Steadfast tracking response unavailable.");
+  if (!response.ok || !parsed.success ||
+      (parsed.data.invoice !== undefined && parsed.data.invoice !== reference.invoice) ||
+      (reference.consignmentId && parsed.data.consignment_id !== undefined && parsed.data.consignment_id !== reference.consignmentId)) {
+    throw new Error("Steadfast tracking response unavailable.");
+  }
   return parsed.data.delivery_status;
 }
 
-export async function checkSteadfastReturn(credentials: SteadfastCredentials, id: string) {
+export async function checkSteadfastReturn(credentials: SteadfastCredentials, id: string, invoice: string) {
   const response = await request(credentials, `status_with_return_status_by_cid/${encodeURIComponent(id)}`, {}, 3_000);
   if (response.status === 404) return null;
   const parsed = returnResponse.safeParse(await response.json());
-  if (!response.ok || !parsed.success) throw new Error("Steadfast return status unavailable.");
+  if (!response.ok || !parsed.success ||
+      (parsed.data.invoice !== undefined && parsed.data.invoice !== invoice) ||
+      (parsed.data.consignment_id !== undefined && parsed.data.consignment_id !== id)) {
+    throw new Error("Steadfast return status unavailable.");
+  }
   return steadfastReturnStatus(parsed.data.return_status) ?? steadfastReturnStatus(parsed.data.delivery_status);
 }

@@ -7,6 +7,7 @@
  *
  * Plain `npm test` NEVER runs this file.
  */
+import { selectTestBillingPlan } from "./paid-plan-fixture.js";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
@@ -124,6 +125,7 @@ describe("tenant isolation (consolidated)", { skip: !runIntegration }, () => {
     const ownerA = await createOwnerCtx("Iso A");
     const foreign = await createOwnerCtx("Iso Foreign");
 
+    await selectTestBillingPlan(pg!, ownerA.businessId);
     const renew = await fetch(`${baseUrl}/api/businesses/${ownerA.businessId}/subscription/renew`, {
       method: "POST",
       headers: {

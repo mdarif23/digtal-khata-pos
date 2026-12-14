@@ -132,10 +132,8 @@ export function getCashPosition(businessId: number, executor?: Tx) {
       return { ...base, status: "unavailable" as const, recordedCash: null, availableCash: null, restrictedCash: null, clearing: [], accounts: [] };
     }
 
-    const [ledger, bindings] = await Promise.all([
-      cashGlBalances(tx, businessId, openingDate, today),
-      cashAccountBindings(tx, businessId, today),
-    ]);
+    const ledger = await cashGlBalances(tx, businessId, openingDate, today);
+    const bindings = await cashAccountBindings(tx, businessId, today);
     let recorded = 0n;
     let available = 0n;
     let restricted = 0n;
@@ -239,11 +237,9 @@ export function getActualCashFlow(businessId: number, requestedFrom?: string, re
       return { ...base, status: "unavailable" as const, report: null, reason: !openingDate ? "ledger_unopened" : "outside_coverage" };
     }
     const effectiveFrom = from < openingDate ? openingDate : from;
-    const [ledger, bindings, movement] = await Promise.all([
-      cashGlBalances(tx, businessId, effectiveFrom, effectiveTo),
-      cashAccountBindings(tx, businessId, null),
-      actualMovements(tx, businessId, effectiveFrom, effectiveTo),
-    ]);
+    const ledger = await cashGlBalances(tx, businessId, effectiveFrom, effectiveTo);
+    const bindings = await cashAccountBindings(tx, businessId, null);
+    const movement = await actualMovements(tx, businessId, effectiveFrom, effectiveTo);
     const cash = ledger.filter((gl) => gl.isCash);
     if (cash.some((gl) => (minor(gl.closing) !== 0n || minor(gl.prior) !== 0n || minor(gl.inflow) !== 0n || minor(gl.outflow) !== 0n) &&
       bindings.get(gl.id)?.some((account) => account.currency !== currency))) {

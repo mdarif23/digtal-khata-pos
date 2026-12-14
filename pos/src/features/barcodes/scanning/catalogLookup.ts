@@ -53,15 +53,14 @@ export function findCatalogVariant(
   catalog: ProductType[],
   normalizedCode: string,
 ): { product: ProductType; variant: ProductVariantType } | undefined {
-  return catalog
-    .flatMap((product) =>
-      product.variants.map((variant) => ({ product, variant })),
-    )
-    .find(
-      ({ variant }) =>
-        variant.barcode?.trim().toLowerCase() === normalizedCode ||
-        variant.sku.trim().toLowerCase() === normalizedCode,
+  for (const product of catalog) {
+    const variant = product.variants.find(v =>
+      v.barcode?.trim().toLowerCase() === normalizedCode ||
+      v.sku.trim().toLowerCase() === normalizedCode,
     );
+    if (variant) return { product, variant };
+  }
+  return undefined;
 }
 
 /** Catalog row → lookup payload (variant identity + display data). */

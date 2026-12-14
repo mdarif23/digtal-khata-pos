@@ -1,5 +1,7 @@
+import { readPolicy } from "../integrations/channelPolicy.js";
+import { offers, purchasePaths,scheduled } from "../storefronts/sellability.js";
 import { resolvePriceListLines } from "../pricing/priceLists.service.js";
-import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ilike, inArray, or, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { brands } from "../../db/schema/brands.js";
 import { categories } from "../../db/schema/categories.js";
@@ -38,9 +40,12 @@ export interface StorefrontVariant {
   /** Display label "Football (Small)" — the variant the shopper is picking. */
   name: string;
   availability: number;
+  unavailableReason?: string | null;
+  pickupEligible?: boolean;
 }
 
 export interface StorefrontProduct {
+  seoTitle?:string|null;seoDescription?:string|null;collection?:string;related?:number[];serial?:boolean;
   id: number;
   name: string;
   description: string | null;
@@ -66,7 +71,11 @@ export async function resolveKeyLocation(
       .select({ locationId: integrations.locationId })
       .from(integrations)
       .where(and(eq(integrations.id, integrationId), eq(integrations.businessId, businessId)));
-    if (integration?.locationId) return integration.locationId;
+    if(!integration)return null;
+    if(integration.locationId){
+      const [source]=await db.select({id:locations.id}).from(locations).where(and(eq(locations.id,integration.locationId),eq(locations.businessId,businessId),eq(locations.status,"active")));
+      return source?.id??null;
+    }
   }
   const [location] = await db
     .select({ id: locations.id })
@@ -74,7 +83,7 @@ export async function resolveKeyLocation(
     .where(
       and(
         eq(locations.businessId, businessId),
-        eq(locations.isDefault, true),
+        eq(locations.isDefault,true),eq(locations.status,"active"),
       ),
     );
   return location?.id ?? null;
@@ -86,6 +95,7 @@ async function loadProducts(
   orderBy: ReturnType<typeof asc> | ReturnType<typeof desc>,
   limit?: number,
   offset?: number,
+  storefrontId?: number,
 ): Promise<StorefrontProduct[]> {
   // Page product IDs before expanding the variant join.
   const page = limit ? db.select({id:products.id}).from(products).where(where)
@@ -157,18 +167,21 @@ async function loadProducts(
   // Availability per variant, allocation-aware via the reservation engine.
   const locationId = await resolveKeyLocation(ctx.businessId, ctx.integrationId);
   const listedVariants = [...productsMap.values()].flatMap((item) => item.variants);
-  const listedPrices = await resolvePriceListLines(db, {
+  const hosted = storefrontId ? await offers(await purchasePaths(storefrontId),{variantIds}) : null;
+  const listedPrices = hosted || (await readPolicy(db,ctx.businessId,ctx.integrationId))?.price_mode==="base" ? [] : await resolvePriceListLines(db, {
     businessId: ctx.businessId, customerId: null, locationId, channel: "custom_storefront",
   }, listedVariants.map((variant) => ({ variantId: variant.id, quantity: 1, unitPrice: variant.price })), { catalog: true });
   listedVariants.forEach((variant, index) => {
     variant.price = listedPrices[index]?.unitPrice ?? variant.price;
   });
-  const availability = locationId
+  const availability = !hosted && locationId
     ? await getOnlineAvailability(
         ctx.businessId,
         locationId,
         ctx.integrationId,
         variantIds,
+        db,
+        { websiteOnly: true },
       )
     : new Map<number, number>();
 
@@ -198,7 +211,21 @@ async function loadProducts(
   }
   for (const product of productsMap.values()) {
     for (const variant of product.variants) {
-      variant.availability = availability.get(variant.id) ?? 0;
+      const option = hosted?.get(variant.id);
+      if (hosted) {
+        variant.price = option?.price ?? variant.price;
+        variant.availability = option && !option.reason ? option.stock : 0;
+        variant.unavailableReason = option?.reason ?? (option ? null : "Unavailable");
+        variant.pickupEligible = !!option?.pickup;
+      } else variant.availability = availability.get(variant.id) ?? 0;
+    }
+  }
+  if(storefrontId&&productsMap.size){
+    const overrides=await db.select().from(storefrontProductVisibility).where(and(eq(storefrontProductVisibility.storefrontId,storefrontId),inArray(storefrontProductVisibility.productId,[...productsMap.keys()])));
+    for(const row of overrides){
+      const product=productsMap.get(row.productId)!;
+      if(row.merchandising.hideSoldOut&&!product.variants.some(v=>v.availability>0)){productsMap.delete(product.id);continue}
+      Object.assign(product,{description:row.merchandising.description||product.description,collection:row.merchandising.collection,related:row.merchandising.related,seoTitle:row.seoTitle,seoDescription:row.seoDescription,serial:product.variants.some(v=>hosted?.get(v.id)?.serial)});
     }
   }
   const galleries=await loadGalleries(db,ctx.businessId,[...productsMap.keys()],true,limit!==undefined)
@@ -216,9 +243,55 @@ async function loadProducts(
   return [...productsMap.values()];
 }
 
+// Sort before applying the page boundary. Reuse the checkout resolver so
+// channel offers, quantity tiers and cost rules agree with the displayed price.
+// Only resolve candidates covered by an active website rule. Plain catalogs
+// keep their database-only price sort.
+async function websitePriceOrder(ctx: StorefrontContext, where: ReturnType<typeof and>) {
+  const locationId = await resolveKeyLocation(ctx.businessId, ctx.integrationId);
+  const eligible = sql`exists (
+    select 1 from price_list_assignments a
+    join price_lists p on p.id=a.list_id and p.business_id=a.business_id
+    join price_list_rules r on r.list_id=p.id and r.business_id=p.business_id
+    where a.business_id=${ctx.businessId} and p.is_active
+      and a.customer_id is null and a.group_id is null
+      and (a.location_id is null or a.location_id=${locationId})
+      and (a.channel is null or a.channel='custom_storefront')
+      and r.min_quantity<=1 and (r.max_quantity is null or r.max_quantity>=1)
+      and (r.variant_id is null or r.variant_id=${productVariants.id})
+      and (r.product_id is null or r.product_id=${products.id})
+      and (r.brand_id is null or r.brand_id=${products.brandId})
+  )`;
+  const overrides: Record<string,number> = {};
+  let cursor = 0;
+  for (;;) {
+    const batch = await db.select({
+      variantId: productVariants.id, unitPrice: productVariants.sellingPrice,
+    }).from(products).innerJoin(productVariants, and(
+      eq(productVariants.productId, products.id),
+      eq(productVariants.businessId, ctx.businessId),
+      eq(productVariants.status, "active"),
+    )).where(and(where, eligible, gt(productVariants.id, cursor))).orderBy(asc(productVariants.id)).limit(1000);
+    if (!batch.length) break;
+    const prices = await resolvePriceListLines(db, {
+      businessId: ctx.businessId, customerId: null, locationId, channel: "custom_storefront",
+    }, batch.map(v => ({variantId:v.variantId, quantity:1, unitPrice:Number(v.unitPrice)})), { catalog: true });
+    batch.forEach((v,index) => {
+      const price = prices[index]?.unitPrice;
+      if (price !== undefined && price !== Number(v.unitPrice)) overrides[v.variantId] = price;
+    });
+    if (batch.length < 1000) break;
+    cursor = batch[batch.length-1]!.variantId;
+  }
+  if (!Object.keys(overrides).length) return undefined;
+  return sql`(select min(coalesce((${JSON.stringify(overrides)}::jsonb ->> pv.id::text)::numeric,pv.selling_price))
+    from product_variants pv where pv.product_id=${products.id} and pv.status='active')`;
+}
+
 export async function listStorefrontProducts(
   ctx: StorefrontContext,
   options: {
+    sitemap?:boolean;collection?:string|undefined;
     search?: string | undefined;
     categoryId?: number | undefined;
     brandId?: number | undefined;
@@ -233,7 +306,7 @@ export async function listStorefrontProducts(
     storefrontId?: number | undefined;
   } = {},
 ): Promise<{
-  products: StorefrontProduct[];
+  ids?:number[];products: StorefrontProduct[];
   total: number;
   page: number;
   pageSize: number;
@@ -241,24 +314,34 @@ export async function listStorefrontProducts(
   const page = Math.max(1, options.page ?? 1);
   const pageSize = Math.min(50, Math.max(1, options.pageSize ?? 20));
 
+  const sitePolicy = await readPolicy(db,ctx.businessId,ctx.integrationId);
+  const selected = sitePolicy?.product_ids;
   const filters = [
+    ...(selected?[inArray(products.id,selected)]:[]),
+    ...(options.storefrontId===undefined?[eq(products.productType,"physical"),sql`${products.trackingType} IS DISTINCT FROM 'serial'`]:[]),
     eq(products.businessId, ctx.businessId),
     eq(products.status, "active"),
   ];
   if (options.storefrontId !== undefined) {
-    const visible = await db
+    const hidden:number[]=[];
+    const conditional=await db.select({id:storefrontProductVisibility.productId}).from(storefrontProductVisibility).where(and(eq(storefrontProductVisibility.storefrontId,options.storefrontId),eq(storefrontProductVisibility.published,true),sql`${storefrontProductVisibility.merchandising}->>'hideSoldOut'='true'`));
+    if(conditional.length){
+      const stock=await offers(await purchasePaths(options.storefrontId),{productIds:conditional.map(v=>v.id)});
+      const available=new Set([...stock.values()].filter(v=>!v.reason).map(v=>v.productId));
+      for(const entry of conditional)if(!available.has(entry.id))hidden.push(entry.id);
+    }
+    if(hidden.length)filters.push(sql`${products.id} not in (${sql.join(hidden.map(i=>sql`${i}`),sql`,`)})`);
+    const visible = db
       .select({ productId: storefrontProductVisibility.productId })
       .from(storefrontProductVisibility)
       .where(
         and(
           eq(storefrontProductVisibility.storefrontId, options.storefrontId),
-          eq(storefrontProductVisibility.published, true),
+          options.collection?sql`${storefrontProductVisibility.merchandising}->>'collection'=${options.collection}`:undefined,
+          eq(storefrontProductVisibility.published, true),scheduled(),
         ),
-      )
-      .limit(5000);
-    const ids = visible.map((row) => row.productId);
-    // Opt-in catalog: an empty allowlist means nothing is published yet.
-    filters.push(ids.length > 0 ? inArray(products.id, ids) : sql`false`);
+      );
+    filters.push(inArray(products.id,visible));
   }
   if (options.search) {
     filters.push(
@@ -275,7 +358,14 @@ export async function listStorefrontProducts(
     filters.push(eq(products.brandId, options.brandId));
   }
 
-  const price=sql`(select min(pv.selling_price) from product_variants pv where pv.product_id=${products.id} and pv.status='active')`;
+  if(options.sitemap&&options.storefrontId){
+    const rows=await db.select({id:products.id}).from(products).where(and(...filters)).orderBy(asc(products.id)).limit(49000);
+    return {products:[],total:rows.length,page,pageSize,ids:rows.map(r=>r.id)};
+  }
+  const channelSort = options.storefrontId === undefined && sitePolicy?.price_mode !== "base" &&
+    (options.sort === "price_asc" || options.sort === "price_desc");
+  const channelPrice = channelSort ? await websitePriceOrder(ctx, and(...filters)) : undefined;
+  const price=channelPrice ?? sql`(select min(pv.selling_price) from product_variants pv where pv.product_id=${products.id} and pv.status='active')`;
   const [productsPage, totalRow] = await Promise.all([
     loadProducts(
       ctx,
@@ -284,12 +374,14 @@ export async function listStorefrontProducts(
         ? asc(products.name)
         : options.sort === "price_asc" || options.sort === "price_desc"
           ? (options.sort==="price_desc"?desc(price):asc(price))
-          : desc(products.id),
+          : options.storefrontId?sql`(select case when v.featured then 0 else 1 end from storefront_product_visibility v where v.storefront_id=${options.storefrontId} and v.product_id=${products.id}), (select v.sort_order from storefront_product_visibility v where v.storefront_id=${options.storefrontId} and v.product_id=${products.id}), ${products.id} desc`:desc(products.id),
       pageSize,
       (page - 1) * pageSize,
+      options.storefrontId,
     ),
     db
-      .select({ n: sql<number>`count(DISTINCT ${products.id})::int` })
+      // This count reads products alone. Each row already has a unique ID.
+      .select({ n: sql<number>`count(*)::int` })
       .from(products)
       .where(and(...filters)),
   ]);
@@ -315,35 +407,66 @@ export async function getStorefrontProduct(
         and(
           eq(storefrontProductVisibility.storefrontId, options.storefrontId),
           eq(storefrontProductVisibility.productId, productId),
-          eq(storefrontProductVisibility.published, true),
+          eq(storefrontProductVisibility.published, true),scheduled(),
         ),
       )
       .limit(1);
     // Opt-in catalog: unpublished products are not addressable at all.
     if (!visible) return null;
   }
+  const selected=(await readPolicy(db,ctx.businessId,ctx.integrationId))?.product_ids;
+  if(selected&&!selected.includes(productId))return null;
   const found = await loadProducts(
     ctx,
-    and(eq(products.businessId, ctx.businessId), eq(products.status,"active"),eq(products.id, productId)),
-    asc(products.id),
+    and(eq(products.businessId, ctx.businessId), eq(products.status,"active"),eq(products.id, productId),
+       options.storefrontId===undefined?and(eq(products.productType,"physical"),sql`${products.trackingType} IS DISTINCT FROM 'serial'`):undefined),
+    asc(products.id), undefined, undefined, options.storefrontId,
   );
   return found[0] ?? null;
 }
 
-export async function listStorefrontCategories(businessId: number) {
+// A curated website must not enumerate names from other product collections.
+// Keep the full active directory for businesses using an unrestricted catalog.
+async function selectedDirectory(ctx: StorefrontContext, field: "categoryId" | "brandId", storefrontId?: number) {
+  const selected = (await readPolicy(db, ctx.businessId, ctx.integrationId))?.product_ids;
+  if (storefrontId !== undefined) {
+    const visible = db.select({ id: products[field] }).from(products)
+      .innerJoin(storefrontProductVisibility, eq(storefrontProductVisibility.productId, products.id))
+      .where(and(
+        eq(products.businessId, ctx.businessId),
+        eq(products.status, "active"),
+        eq(storefrontProductVisibility.storefrontId, storefrontId),
+        eq(storefrontProductVisibility.published, true),
+        scheduled(),
+      ));
+    return inArray(field === "categoryId" ? categories.id : brands.id, visible);
+  }
+  if (!selected) return undefined;
+  return inArray(field === "categoryId" ? categories.id : brands.id,
+    db.select({ id: products[field] }).from(products).where(and(
+      eq(products.businessId, ctx.businessId),
+      eq(products.status, "active"),
+      eq(products.productType,"physical"),
+      sql`${products.trackingType} IS DISTINCT FROM 'serial'`,
+      inArray(products.id,selected),
+    )),
+  );
+}
+
+export async function listStorefrontCategories(ctx: StorefrontContext, storefrontId?: number) {
   return db
     .select({ id: categories.id, name: categories.name })
     .from(categories)
     .where(
-      and(eq(categories.businessId, businessId), eq(categories.status, "active")),
+      and(eq(categories.businessId, ctx.businessId), eq(categories.status, "active"), await selectedDirectory(ctx, "categoryId", storefrontId)),
     )
     .orderBy(asc(categories.name));
 }
 
-export async function listStorefrontBrands(businessId: number) {
+export async function listStorefrontBrands(ctx: StorefrontContext, storefrontId?: number) {
   return db
     .select({ id: brands.id, name: brands.name })
     .from(brands)
-    .where(and(eq(brands.businessId, businessId), eq(brands.status, "active")))
+    .where(and(eq(brands.businessId, ctx.businessId), eq(brands.status, "active"), await selectedDirectory(ctx, "brandId", storefrontId)))
     .orderBy(asc(brands.name));
 }

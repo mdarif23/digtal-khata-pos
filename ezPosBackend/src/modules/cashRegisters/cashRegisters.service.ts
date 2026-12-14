@@ -1,3 +1,4 @@
+import { lockCounterMode } from "../businesses/checkoutAccess.js";
 import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { publishRealtime } from "../realtime/realtime.service.js";
 import { notifyRegisterDiscrepancy } from "../../services/notifications.js";
@@ -28,7 +29,7 @@ import {
 } from "../../utils/handleError.js";
 import { roundMoney } from "../../utils/roundMoney.js";
 import { assertLocationInScope } from "../../middleware/location.js";
-import { getRegisterReconciliationPolicy } from "../posSettings/posSettings.service.js";
+import { getRegisterReconciliationPolicy, getRequireOpenDrawer } from "../posSettings/posSettings.service.js";
 import type { RegisterReconciliationPolicy } from "../../db/schema/posSettings.js";
 import { canonicalJsonStringify } from "../../utils/canonicalJson.js";
 
@@ -415,6 +416,7 @@ export async function openSession(
     openingCash,
   );
   const summary = await db.transaction(async (tx) => {
+    await lockCounterMode(tx,businessId);
     const [register] = await tx
       .select()
       .from(registers)
@@ -1617,6 +1619,7 @@ export async function recordDueCollectionInTx(
   cashAmount: number,
   paymentId: number,
   terminalId: number | null = null,
+  onlineOrderId?: number,
 ): Promise<void> {
   if (cashAmount <= 0 || userId === null || locationId === null) return;
   const session = await findOpenSessionForAttribution(
@@ -1626,7 +1629,23 @@ export async function recordDueCollectionInTx(
     locationId,
     terminalId,
   );
-  if (!session) return;
+  if (!session) {
+    if (onlineOrderId !== undefined) {
+      // A courier settlement or an automated gateway capture never enters this path.
+      const [business] = await tx.select({ mode: businesses.mode }).from(businesses)
+        .where(eq(businesses.id, businessId));
+      if (business?.mode === "online_only") return;
+      if (await getRequireOpenDrawer(businessId, tx)) {
+        throw new ConflictError("Open a register at the order branch before collecting cash.");
+      }
+      await recordAuditInTx(tx, {
+        businessId, actorUserId: userId, action: "cash.unattributed",
+        entityType: "sale", entityId: onlineOrderId, locationId,
+        metadata: { cashAmount: roundMoney(cashAmount), paymentId, reason: "no_open_register_session" },
+      });
+    }
+    return;
+  }
   await tx.insert(registerTransactions).values({
     businessId,
     sessionId: session.id,
@@ -1770,6 +1789,7 @@ export async function findOpenSessionForAttribution(
       and(
         eq(registerSessions.businessId, businessId),
         eq(registerSessions.userId, userId),
+        eq(registers.locationId, locationId),
         eq(registerSessions.status, "open"),
       ),
     )

@@ -1,4 +1,5 @@
 import { and, eq, inArray, type ExtractTablesWithRelations } from "drizzle-orm";
+import { protectOtherHolds } from "../inventory/stockCommitments.js";
 import { customers } from "../../db/schema/customers.js";
 import {
   BadRequestError,
@@ -64,8 +65,11 @@ export async function validateVariants(
       productId: productVariants.productId,
       sellingPrice: productVariants.sellingPrice,
       minSellingPrice: productVariants.minSellingPrice,
+      alertQuantity: productVariants.alertQuantity,
+      productName: products.name,
       soldByWeight: productVariants.soldByWeight,
       trackingType: products.trackingType,
+      offlinePolicy: products.offlinePolicy,
       // B3-008: sellability travels with the PRODUCT status.
       productStatus: products.status,
     })
@@ -77,7 +81,11 @@ export async function validateVariants(
         eq(productVariants.businessId, businessId),
       ),
     )
-    .for("update");
+    .orderBy(productVariants.id)
+    // Protect price, status and tracking while allowing a concurrent online
+    // sale holding the stock row to take the foreign key reference lock.
+    // Neither checkout changes the catalog keys. Stock stays FOR UPDATE.
+    .for("no key update");
   if (existingVariants.length !== uniqueVariantIds.length) {
     const foundIds = new Set(existingVariants.map((v) => v.id));
     const missingIds = uniqueVariantIds.filter((id) => !foundIds.has(id));
@@ -122,7 +130,7 @@ export async function validateStock(
         eq(inventoryStock.locationId, locationId),
       ),
     )
-    .for("update");
+    .orderBy(inventoryStock.id).for("update");
   const stockMap = new Map(
     stockRows.map((row) => [row.variantId, Number(row.quantity)]),
   );
@@ -155,6 +163,8 @@ export async function validateStock(
       );
     }
   }
+  for (const id of skip) demandByVariant.delete(id);
+  await protectOtherHolds(tx,businessId,locationId,demandByVariant);
   return stockMap;
 }
 type Payments = {

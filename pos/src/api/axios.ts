@@ -1,4 +1,5 @@
 import axios from "axios";
+import { selectBusiness } from "../auth/businessSelection";
 import {
   useSessionStore,
   type BusinessMode,
@@ -26,6 +27,9 @@ const api = axios.create({
  * the instance baseURL so non-axios requests work in dev, LAN, and prod.
  */
 export const API_BASE_URL = baseURL;
+// Token-only public surfaces must never initiate a staff refresh or send
+// the currently bound register's headers.
+export const publicApi = axios.create({ baseURL });
 
 /**
  * Session bootstrap (multi-tenancy).
@@ -53,6 +57,19 @@ let sessionUser: SessionUser | null = null;
 let bootstrapPromise: Promise<void> | null = null;
 
 const ACTIVE_LOCATION_KEY = "ezpos-active-location";
+const businessKey = "ezpos-tab-business-";
+function requestedShop(userId?: number) {
+  const ids = new URLSearchParams(window.location.search).getAll("business");
+  if (ids.length) return ids.length === 1 ? ids[0]! : "";
+  if (activeBusinessId !== null) return String(activeBusinessId);
+  try { return sessionStorage.getItem(businessKey + userId); } catch { return null; }
+}
+
+export class SessionPaused extends Error {
+  constructor(public readonly seconds: number) {
+    super("Session temporarily rate limited");
+  }
+}
 const OFFLINE_SESSION_KEY = "ezpos-offline-session";
 const OFFLINE_SESSION_TTL_MS = 7 * 24 * 3600_000; // refresh-token TTL parity
 
@@ -81,6 +98,7 @@ function saveOfflineSessionSnapshot(): void {
         savedAt: new Date().toISOString(),
         user: store.user,
         businessId: store.businessId,
+        businessName: store.businessName,
         businessMode: store.businessMode,
         locations: store.locations,
         activeLocationId: store.activeLocationId,
@@ -103,6 +121,7 @@ function tryRestoreOfflineSession(): boolean {
       savedAt: string;
       user: SessionUser & { id?: number };
       businessId: number | null;
+      businessName?: string | null;
       businessMode?: BusinessMode | null;
       locations: SessionLocation[];
       activeLocationId: number | null;
@@ -117,6 +136,8 @@ function tryRestoreOfflineSession(): boolean {
       return false;
     }
     accessToken = null;
+    const requested = requestedShop(snapshot.user.id);
+    if (requested !== null && requested !== String(snapshot.businessId)) return false;
     activeBusinessId = snapshot.businessId;
     activeLocationId = snapshot.activeLocationId;
     sessionUser = snapshot.user;
@@ -124,6 +145,7 @@ function tryRestoreOfflineSession(): boolean {
     useSessionStore.getState().setSession({
       user: snapshot.user,
       businessId: snapshot.businessId,
+      businessName: snapshot.businessName ?? null,
       businessMode: snapshot.businessMode ?? null,
       roleSlug: snapshot.roleSlug,
       roleName: snapshot.roleName,
@@ -267,9 +289,12 @@ async function loadSession(reconnecting = false): Promise<void> {
       withCredentials: true,
     });
   let res = await attemptRefresh().catch((err) => err.response ?? null);
-  if (!res || res.status !== 200) {
+  if (res?.status === 401) {
     await new Promise((resolve) => setTimeout(resolve, 300));
     res = await attemptRefresh().catch((err) => err.response ?? null);
+  }
+  if (res?.status === 429) {
+    throw new SessionPaused(Number(res.headers?.["retry-after"]) || 60);
   }
   accessToken = res?.data?.accessToken ?? null;
   if (accessToken === null || res?.status !== 200) {
@@ -283,14 +308,13 @@ async function loadSession(reconnecting = false): Promise<void> {
     redirectToSignIn(`refresh_failed_${res?.status ?? "network"}`);
   }
 
-  // 2. Resolve the active business and the signed-in user from the session's
-  //    memberships. The backend picks nothing for us; the POS defaults to the
-  //    first business. (A business switcher is future work.)
+  // 2. Resolve the requested business against server-confirmed memberships.
   try {
     const me = await api.get<{
       user?: { id?: number; fullName?: string; email?: string };
       businesses?: {
         businessId: number;
+        businessName?: string;
         mode?: BusinessMode;
         roleSlug?: string;
         roleName?: string;
@@ -298,7 +322,14 @@ async function loadSession(reconnecting = false): Promise<void> {
         permissions?: string[];
       }[];
     }>("/auth/me");
-    const first = me.data.businesses?.[0];
+    const first = selectBusiness(me.data.businesses ?? [], requestedShop(me.data.user?.id));
+    if (!first || (sessionUser?.id && me.data.user?.id !== sessionUser.id)) {
+      window.location.replace(WEBSITE_URL + "/dashboard");
+      throw new Error("session_redirect: choose_business");
+    }
+    try {
+      sessionStorage.setItem(businessKey + me.data.user?.id, String(first.businessId));
+    } catch { /* Explicit launches work without storage. */ }
     activeBusinessId = first?.businessId ?? null;
     sessionUser = {
       id: me.data.user?.id,
@@ -315,7 +346,8 @@ async function loadSession(reconnecting = false): Promise<void> {
         fullName: me.data.user?.fullName,
         email: me.data.user?.email,
       },
-      businessId: first?.businessId ?? null,
+      businessId: first.businessId,
+      businessName: first.businessName ?? null,
       businessMode: first?.mode ?? null,
       roleSlug: first?.roleSlug ?? null,
       roleName: first?.roleName ?? null,
@@ -348,6 +380,7 @@ async function loadSession(reconnecting = false): Promise<void> {
       .getState()
       .setLocationContext(locations, activeLocationId);
   } catch (err) {
+    if (err instanceof Error && err.message.startsWith("session_redirect:")) throw err;
     const status = axios.isAxiosError(err) ? err.response?.status : "network";
     if (tryRestoreOfflineSession() && activeBusinessId !== null) {
       await initializeOfflinePos(activeBusinessId);
@@ -383,6 +416,8 @@ async function initializeOfflinePos(businessId: number): Promise<void> {
   // Terminal binding (multi-terminal): resolve BEFORE cart restore so the
   // persisted cart scope matches the bound terminal.
   bindTerminalScope(getSessionUser()?.id ?? "anon", businessId);
+  const { bindOutboxScope } = await import("../features/pos/offline/db.js");
+  bindOutboxScope(activeLocationId, currentTerminalId());
   useOfflineStore.getState().startWatchers();
   // Cart recovery (Module 1.5): restore a checkout interrupted by a
   // refresh/crash. After the offline scope is bound, before the first UI.
@@ -500,7 +535,11 @@ api.interceptors.response.use(
       original._retried = true;
       // Deduplicated: this waits on the in-flight bootstrap instead of
       // starting a second refresh rotation with the same cookie.
-      await bootstrapSession().catch(() => undefined);
+      if (accessToken && original.headers?.Authorization === "Bearer " + accessToken) {
+        accessToken = null;
+        bootstrapPromise = null;
+      }
+      await bootstrapSession();
       if (accessToken !== null && activeBusinessId !== null) {
         return api(original);
       }

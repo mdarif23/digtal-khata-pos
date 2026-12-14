@@ -1,0 +1,2724 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "ezPos Storefront API",
+    "version": "2.0.0",
+    "description": "Set the server to your ezPos backend. V1 supports existing clients. V2 supports reviewed checkout in BDT, single-branch and per-shipment online payments, split COD orders and exchange requests. Sandbox keys use sample variant 1 and fictional names only."
+  },
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  },
+  "paths": {
+    "/api/v1/storefront/products": {
+      "get": {
+        "summary": "Browse products",
+        "description": "Requires products:read. Use a scoped publishable or server key.",
+        "x-scope": "products:read",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "search",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "categoryId",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "in": "query",
+            "name": "brandId",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "schema": {
+              "enum": [
+                "newest",
+                "price_asc",
+                "price_desc",
+                "name"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Browse products",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "page": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "pageSize": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "products": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "products"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/storefront/products/{productId}": {
+      "get": {
+        "summary": "Read one product",
+        "description": "Requires products:read. Use a scoped publishable or server key.",
+        "x-scope": "products:read",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "productId",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read one product",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {},
+                      "required": []
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/storefront/categories": {
+      "get": {
+        "summary": "List categories",
+        "description": "Requires products:read. Use a scoped publishable or server key.",
+        "x-scope": "products:read",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "List categories",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/storefront/brands": {
+      "get": {
+        "summary": "List brands",
+        "description": "Requires products:read. Use a scoped publishable or server key.",
+        "x-scope": "products:read",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "List brands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/storefront/inventory": {
+      "get": {
+        "summary": "Check up to 200 variants",
+        "description": "Requires inventory:read. Use a scoped publishable or server key.",
+        "x-scope": "inventory:read",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "variantIds",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "1,2"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Check up to 200 variants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "availability": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "number"
+                          }
+                        },
+                        "truncated": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": []
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/storefront/orders": {
+      "post": {
+        "summary": "Place a pending order",
+        "description": "Requires orders:write. Use a server secret. Authenticate the shopper in your app before accessing an order.",
+        "x-scope": "orders:write",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 120
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Place a pending order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "orderId": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "invoiceNumber": {
+                          "type": "string"
+                        },
+                        "paymentStatus": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "duplicated": {
+                          "type": "boolean"
+                        },
+                        "total": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "currency": {
+                          "type": "string"
+                        },
+                        "reservedUntil": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": []
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "lines": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 200,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "variantId": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "quantity": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 999
+                        }
+                      },
+                      "required": [
+                        "variantId",
+                        "quantity"
+                      ],
+                      "additionalProperties": true
+                    }
+                  },
+                  "customer": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "phone": {
+                        "type": "string",
+                        "maxLength": 20
+                      },
+                      "address": {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "email": {
+                        "type": "string",
+                        "maxLength": 255
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "additionalProperties": true
+                  },
+                  "paymentMethod": {
+                    "type": "string"
+                  },
+                  "locationId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "externalOrderId": {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  "note": {
+                    "type": "string",
+                    "maxLength": 1000
+                  },
+                  "reviewedTotal": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "customer",
+                  "lines"
+                ],
+                "additionalProperties": true,
+                "example": {
+                  "lines": [
+                    {
+                      "variantId": 1,
+                      "quantity": 2
+                    }
+                  ],
+                  "customer": {
+                    "name": "Demo buyer"
+                  },
+                  "paymentMethod": "cod"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/storefront/orders/{orderId}": {
+      "get": {
+        "summary": "Read order status",
+        "description": "Requires orders:read. Use a server secret. Authenticate the shopper in your app before accessing an order.",
+        "x-scope": "orders:read",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderId",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read order status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "fulfillmentStatus": {
+                          "type": "string"
+                        },
+                        "paymentStatus": {
+                          "type": "string"
+                        }
+                      },
+                      "required": []
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/storefront/products": {
+      "get": {
+        "summary": "Browse products",
+        "description": "Requires products:read. Use a scoped publishable or server key.",
+        "x-scope": "products:read",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "search",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "categoryId",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "in": "query",
+            "name": "brandId",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "schema": {
+              "enum": [
+                "newest",
+                "price_asc",
+                "price_desc",
+                "name"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Browse products",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "page": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "pageSize": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "products": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "products"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/storefront/products/{productId}": {
+      "get": {
+        "summary": "Read one product",
+        "description": "Requires products:read. Use a scoped publishable or server key.",
+        "x-scope": "products:read",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "productId",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read one product",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {},
+                      "required": []
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/storefront/categories": {
+      "get": {
+        "summary": "List categories",
+        "description": "Requires products:read. Use a scoped publishable or server key.",
+        "x-scope": "products:read",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "List categories",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/storefront/brands": {
+      "get": {
+        "summary": "List brands",
+        "description": "Requires products:read. Use a scoped publishable or server key.",
+        "x-scope": "products:read",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "List brands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/storefront/inventory": {
+      "get": {
+        "summary": "Check up to 200 variants",
+        "description": "Requires inventory:read. Use a scoped publishable or server key.",
+        "x-scope": "inventory:read",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "variantIds",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "1,2"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Check up to 200 variants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "availability": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "number"
+                          }
+                        },
+                        "truncated": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": []
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/storefront/orders": {
+      "post": {
+        "summary": "Place a pending order",
+        "description": "Requires orders:write. SSLCommerz also requires payments:write, a dedicated website with return origin, buyer phone and email. Use a server secret. Authenticate the shopper in your app before accessing an order.",
+        "x-scope": "orders:write",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 120
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Place a pending order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "orderId": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "payment": {
+                          "type": "object",
+                          "properties": {
+                            "gatewayUrl": {
+                              "type": "string"
+                            },
+                            "amount": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "expiresAt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": []
+                        },
+                        "invoiceNumber": {
+                          "type": "string"
+                        },
+                        "paymentStatus": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "duplicated": {
+                          "type": "boolean"
+                        },
+                        "total": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "currency": {
+                          "type": "string"
+                        },
+                        "reservedUntil": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": []
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "lines": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 200,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "variantId": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "quantity": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 999
+                        }
+                      },
+                      "required": [
+                        "variantId",
+                        "quantity"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "customer": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "phone": {
+                        "type": "string",
+                        "maxLength": 20
+                      },
+                      "address": {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "email": {
+                        "type": "string",
+                        "maxLength": 255
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "paymentMethod": {
+                    "enum": [
+                      "cod",
+                      "sslcommerz"
+                    ]
+                  },
+                  "shippingArea": {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  "couponCode": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z0-9_-]{3,32}$"
+                  },
+                  "locationId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "externalOrderId": {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  "note": {
+                    "type": "string",
+                    "maxLength": 1000
+                  },
+                  "reviewedTotal": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "quoteToken": {
+                    "type": "string",
+                    "description": "Pass the unmodified quoteToken from the matching quote endpoint within ten minutes."
+                  }
+                },
+                "required": [
+                  "customer",
+                  "lines",
+                  "reviewedTotal",
+                  "quoteToken"
+                ],
+                "additionalProperties": false,
+                "example": {
+                  "lines": [
+                    {
+                      "variantId": 1,
+                      "quantity": 2
+                    }
+                  ],
+                  "customer": {
+                    "name": "Demo buyer"
+                  },
+                  "paymentMethod": "cod",
+                  "reviewedTotal": 500,
+                  "quoteToken": "REPLACE_WITH_QUOTE_TOKEN"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/storefront/orders/{orderId}": {
+      "get": {
+        "summary": "Read order status",
+        "description": "Requires orders:read. Use a server secret. Authenticate the shopper in your app before accessing an order.",
+        "x-scope": "orders:read",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderId",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read order status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "fulfillmentStatus": {
+                          "type": "string"
+                        },
+                        "paymentStatus": {
+                          "type": "string"
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "exchanges": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "payment": {
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "refund": {
+                          "type": "object"
+                        }
+                      },
+                      "required": []
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/storefront/quote": {
+      "post": {
+        "summary": "Calculate a total without reserving stock",
+        "description": "Requires orders:write. SSLCommerz also requires payments:write, a dedicated website with return origin, buyer phone and email. Use a server secret. Authenticate the shopper in your app before accessing an order.",
+        "x-scope": "orders:write",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Calculate a total without reserving stock",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "total": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "currency": {
+                          "type": "string"
+                        },
+                        "reserved": {
+                          "const": false
+                        },
+                        "quoteToken": {
+                          "type": "string"
+                        },
+                        "quoteExpiresAt": {
+                          "type": "string"
+                        }
+                      },
+                      "required": []
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "lines": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 200,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "variantId": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "quantity": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 999
+                        }
+                      },
+                      "required": [
+                        "variantId",
+                        "quantity"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "customer": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "phone": {
+                        "type": "string",
+                        "maxLength": 20
+                      },
+                      "address": {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "email": {
+                        "type": "string",
+                        "maxLength": 255
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "paymentMethod": {
+                    "enum": [
+                      "cod",
+                      "sslcommerz"
+                    ]
+                  },
+                  "shippingArea": {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  "couponCode": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z0-9_-]{3,32}$"
+                  },
+                  "locationId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "externalOrderId": {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  "note": {
+                    "type": "string",
+                    "maxLength": 1000
+                  },
+                  "reviewedTotal": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "customer",
+                  "lines"
+                ],
+                "additionalProperties": false,
+                "example": {
+                  "lines": [
+                    {
+                      "variantId": 1,
+                      "quantity": 2
+                    }
+                  ],
+                  "customer": {
+                    "name": "Demo buyer"
+                  },
+                  "paymentMethod": "cod"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/storefront/orders/{orderId}/cancel": {
+      "post": {
+        "summary": "Cancel a pending unpaid order",
+        "description": "Requires orders:manage. Use a server secret. Authenticate the shopper in your app before accessing an order.",
+        "x-scope": "orders:manage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderId",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancel a pending unpaid order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {},
+                      "required": []
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 300
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "example": {
+                  "reason": "Customer request"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/storefront/orders/{orderId}/returns": {
+      "post": {
+        "summary": "Request a return for staff review",
+        "description": "Requires orders:manage. Use a server secret. Authenticate the shopper in your app before accessing an order.",
+        "x-scope": "orders:manage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderId",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Request a return for staff review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {},
+                      "required": []
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 300
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "example": {
+                  "reason": "Customer request"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/storefront/shipping-options": {
+      "get": {
+        "summary": "List website delivery areas, rates, free thresholds and estimated days",
+        "description": "Requires orders:write. SSLCommerz also requires payments:write, a dedicated website with return origin, buyer phone and email. Use a server secret. Authenticate the shopper in your app before accessing an order.",
+        "x-scope": "orders:write",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "List website delivery areas, rates, free thresholds and estimated days",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "currency": {
+                          "type": "string"
+                        },
+                        "zones": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "area": {
+                                "type": "string"
+                              },
+                              "fee": {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              "freeFrom": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "days": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 2147483647
+                              }
+                            },
+                            "required": []
+                          }
+                        },
+                        "standard": {
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": []
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/storefront/split/quote": {
+      "post": {
+        "summary": "Plan COD or prepaid shipments by branch",
+        "description": "Requires orders:write. Dedicated website only. Use a server secret. Authenticate the shopper in your app before accessing an order.",
+        "x-scope": "orders:write",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Plan COD or prepaid shipments by branch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "shipments": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "orderId": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 2147483647
+                              },
+                              "locationId": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 2147483647
+                              },
+                              "status": {
+                                "type": "string"
+                              },
+                              "fulfillmentStatus": {
+                                "type": "string"
+                              },
+                              "paymentStatus": {
+                                "type": "string"
+                              },
+                              "items": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object"
+                                }
+                              },
+                              "total": {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              "deliveryFee": {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              "expiresAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "amountDue": {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              "refundedTotal": {
+                                "type": [
+                                  "string",
+                                  "number"
+                                ]
+                              }
+                            },
+                            "required": []
+                          }
+                        },
+                        "paymentPlan": {
+                          "const": "per_shipment"
+                        },
+                        "total": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "currency": {
+                          "type": "string"
+                        },
+                        "quoteToken": {
+                          "type": "string"
+                        },
+                        "quoteExpiresAt": {
+                          "type": "string"
+                        },
+                        "reserved": {
+                          "const": false
+                        }
+                      },
+                      "required": []
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "lines": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 200,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "variantId": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "quantity": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 999
+                        }
+                      },
+                      "required": [
+                        "variantId",
+                        "quantity"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "customer": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 150
+                      },
+                      "phone": {
+                        "type": "string",
+                        "minLength": 3,
+                        "maxLength": 20
+                      },
+                      "address": {
+                        "type": "string",
+                        "minLength": 3,
+                        "maxLength": 500
+                      },
+                      "email": {
+                        "type": "string",
+                        "maxLength": 255
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "phone",
+                      "address"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "paymentMethod": {
+                    "enum": [
+                      "cod",
+                      "sslcommerz"
+                    ],
+                    "description": "Prepaid shipments require payments:write and a buyer email. Each invoice has its own payment."
+                  },
+                  "shippingArea": {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  "couponCode": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z0-9_-]{3,32}$"
+                  },
+                  "reviewedTotal": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "customer",
+                  "lines",
+                  "paymentMethod"
+                ],
+                "additionalProperties": false,
+                "example": {
+                  "lines": [
+                    {
+                      "variantId": 1,
+                      "quantity": 2
+                    }
+                  ],
+                  "customer": {
+                    "name": "Demo buyer",
+                    "phone": "01700000000",
+                    "address": "Demo road, Dhaka"
+                  },
+                  "paymentMethod": "cod"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/storefront/split/orders": {
+      "post": {
+        "summary": "Reserve all reviewed shipments together or start one shipment payment",
+        "description": "Requires orders:write. Dedicated website only. Use a server secret. Authenticate the shopper in your app before accessing an order.",
+        "x-scope": "orders:write",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 120
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Reserve all reviewed shipments together or start one shipment payment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "checkoutId": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "shipments": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "orderId": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 2147483647
+                              },
+                              "locationId": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 2147483647
+                              },
+                              "status": {
+                                "type": "string"
+                              },
+                              "fulfillmentStatus": {
+                                "type": "string"
+                              },
+                              "paymentStatus": {
+                                "type": "string"
+                              },
+                              "items": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object"
+                                }
+                              },
+                              "total": {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              "deliveryFee": {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              "expiresAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "amountDue": {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              "refundedTotal": {
+                                "type": [
+                                  "string",
+                                  "number"
+                                ]
+                              }
+                            },
+                            "required": []
+                          }
+                        },
+                        "paymentPlan": {
+                          "const": "per_shipment"
+                        },
+                        "payment": {
+                          "type": "object",
+                          "properties": {
+                            "orderId": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 2147483647
+                            },
+                            "gatewayUrl": {
+                              "type": "string"
+                            },
+                            "amount": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "expiresAt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": []
+                        },
+                        "total": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "currency": {
+                          "type": "string"
+                        },
+                        "duplicated": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": []
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "lines": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 200,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "variantId": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "quantity": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 999
+                        }
+                      },
+                      "required": [
+                        "variantId",
+                        "quantity"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "customer": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 150
+                      },
+                      "phone": {
+                        "type": "string",
+                        "minLength": 3,
+                        "maxLength": 20
+                      },
+                      "address": {
+                        "type": "string",
+                        "minLength": 3,
+                        "maxLength": 500
+                      },
+                      "email": {
+                        "type": "string",
+                        "maxLength": 255
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "phone",
+                      "address"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "paymentMethod": {
+                    "enum": [
+                      "cod",
+                      "sslcommerz"
+                    ],
+                    "description": "Prepaid shipments require payments:write and a buyer email. Each invoice has its own payment."
+                  },
+                  "shippingArea": {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  "couponCode": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z0-9_-]{3,32}$"
+                  },
+                  "payShipmentOrderId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Only on replay of the original reservation with the same reference. Choose one unpaid shipment."
+                  },
+                  "reviewedTotal": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "quoteToken": {
+                    "type": "string",
+                    "description": "Pass the unmodified quoteToken from the matching quote endpoint within ten minutes."
+                  }
+                },
+                "required": [
+                  "customer",
+                  "lines",
+                  "paymentMethod",
+                  "reviewedTotal",
+                  "quoteToken"
+                ],
+                "additionalProperties": false,
+                "example": {
+                  "lines": [
+                    {
+                      "variantId": 1,
+                      "quantity": 2
+                    }
+                  ],
+                  "customer": {
+                    "name": "Demo buyer",
+                    "phone": "01700000000",
+                    "address": "Demo road, Dhaka"
+                  },
+                  "paymentMethod": "cod",
+                  "reviewedTotal": 500,
+                  "quoteToken": "REPLACE_WITH_QUOTE_TOKEN"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/storefront/split/orders/{checkoutId}": {
+      "get": {
+        "summary": "Track each shipment by checkout ID",
+        "description": "Requires orders:read. Dedicated website only. Use a server secret. Authenticate the shopper in your app before accessing an order.",
+        "x-scope": "orders:read",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "checkoutId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Track each shipment by checkout ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "checkoutId": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "shipments": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "orderId": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 2147483647
+                              },
+                              "locationId": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 2147483647
+                              },
+                              "status": {
+                                "type": "string"
+                              },
+                              "fulfillmentStatus": {
+                                "type": "string"
+                              },
+                              "paymentStatus": {
+                                "type": "string"
+                              },
+                              "items": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object"
+                                }
+                              },
+                              "total": {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              "deliveryFee": {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              "expiresAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "amountDue": {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              "refundedTotal": {
+                                "type": [
+                                  "string",
+                                  "number"
+                                ]
+                              }
+                            },
+                            "required": []
+                          }
+                        },
+                        "paymentPlan": {
+                          "const": "per_shipment"
+                        },
+                        "payment": {
+                          "type": "object",
+                          "properties": {
+                            "orderId": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 2147483647
+                            },
+                            "gatewayUrl": {
+                              "type": "string"
+                            },
+                            "amount": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "expiresAt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": []
+                        },
+                        "total": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "currency": {
+                          "type": "string"
+                        },
+                        "duplicated": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": []
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/storefront/orders/{orderId}/exchanges": {
+      "post": {
+        "summary": "Request an exchange for staff review",
+        "description": "Requires orders:manage. Dedicated website only. Use a server secret. Authenticate the shopper in your app before accessing an order.",
+        "x-scope": "orders:manage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderId",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 120
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Request an exchange for staff review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "requestId": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "duplicated": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": []
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid input, 401 key, 403 permission, 404 unavailable, 409 conflict, 429 rate limit or 503 paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "object"
+                    }
+                  },
+                  "required": []
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "enum": [
+                      "damaged",
+                      "wrong_item",
+                      "quality_issue",
+                      "customer_request",
+                      "other"
+                    ]
+                  },
+                  "returns": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "saleItemId": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        }
+                      },
+                      "required": [
+                        "saleItemId"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "replacements": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "variantId": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "quantity": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 999
+                        }
+                      },
+                      "required": [
+                        "variantId",
+                        "quantity"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "reason",
+                  "returns",
+                  "replacements"
+                ],
+                "additionalProperties": false,
+                "example": {
+                  "reason": "damaged",
+                  "returns": [
+                    {
+                      "saleItemId": 42
+                    }
+                  ],
+                  "replacements": [
+                    {
+                      "variantId": 8,
+                      "quantity": 1
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

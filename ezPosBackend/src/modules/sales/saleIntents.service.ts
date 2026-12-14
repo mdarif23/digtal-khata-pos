@@ -1,3 +1,4 @@
+import { hasClearPaymentRisk } from "../../services/payments/provider.js";
 import { and, eq, sql } from "drizzle-orm";
 import { releaseEligibleInvoiceCommissionInTx } from "../commission/commission.service.js";
 import { db } from "../../db/schema/index.js";
@@ -420,7 +421,7 @@ export async function verifySalePaymentIntent(
     const bankReference = verification.raw.bank_tran_id;
     if (locked.provider === "sslcommerz" &&
       (verification.raw.tran_id !== locked.idempotencyKey || verification.currency !== "BDT"
-        || verification.amount !== Number(locked.amount) || String(verification.raw.risk_level) !== "0"
+        || verification.amount !== Number(locked.amount) || !hasClearPaymentRisk(verification.raw.risk_level)
         || typeof bankReference !== "string" || bankReference.trim().length < 6 || bankReference.length > 100)) {
       throw new ConflictError("SSLCommerz did not verify the transaction, amount, currency and bank reference for this sale.");
     }

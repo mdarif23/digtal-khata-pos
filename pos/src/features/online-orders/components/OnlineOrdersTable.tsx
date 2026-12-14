@@ -122,6 +122,8 @@ export function OnlineOrdersTable({
                 </TableCell>
                 <TableCell className="text-muted-foreground">
                   {CHANNEL_LABELS[order.channel] ?? order.channel}
+                  {order.channel === "custom_storefront" && (order.originStorefrontId ? " #" + order.originStorefrontId : " · Unattributed")}
+                  {order.codConfirmBy && order.status==="pending" && <span className="block text-xs text-warning">Confirm by {new Date(order.codConfirmBy).toLocaleString()}</span>}
                   {order.pickupExpiresAt && <span className="block text-xs">Store pickup</span>}
                 </TableCell>
                 <TableCell className="text-center tabular-nums text-muted-foreground">

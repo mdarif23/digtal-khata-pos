@@ -73,7 +73,7 @@ function formatDate(value: Date | string) {
 
 /** 300 ms debounce — the search input stays responsive without firing a
  *  request per keystroke. */
-function useDebouncedValue<T>(value: T, delay = 300): T {
+function useDebouncedValue<T>(value: T, delay = 100): T {
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(value), delay);

@@ -274,6 +274,148 @@ describe("commerce core integration", { skip: !runIntegration }, () => {
     assert.equal(sale.rows[0]!.status, "cancelled");
   });
 
+  async function sharedShelf(name: string, quantity: number) {
+    const owner = await createOwnerCtx(baseUrl, name);
+    const businessId = owner.businessId;
+    const variantId = await seedVariant(businessId, quantity, "batch");
+    const {
+      rows: [location],
+    } = await pg!.query("SELECT location_id id FROM inventory_stock WHERE variant_id=$1", [variantId]);
+    const locationId: number = location.id;
+    const siteA = await seedIntegration(businessId, locationId);
+    const siteB = await seedIntegration(businessId, locationId);
+    const { createSale } = await import("../modules/sales/sales.service.js");
+    const pos = () =>
+      createSale(businessId, locationId, owner.userId, {
+        saleDate: new Date(),
+        customerId: null,
+        discount: null,
+        vatPercent: 0,
+        items: [{ variantId, quantity: 1, unitPrice: 100, discount: null }],
+        payments: [{ method: "cash", amount: 100 }],
+      });
+    const buy = (integrationId: number, ref: string, qty = 1, variant = variantId) =>
+      createOnlineOrder({
+        businessId,
+        integrationId,
+        locationId,
+        channel: "custom_storefront",
+        customer: { name: "Sample buyer" },
+        lines: [{ variantId: variant, quantity: qty }],
+        idempotencyKey: ref,
+        paymentMethod: "cod",
+      });
+    return { businessId, variantId, locationId, siteA, siteB, pos, buy };
+  }
+
+  it("preserves a newer site's reservation when staff revisit an expired COD order", async () => {
+    const { businessId, variantId, siteA, siteB, buy } = await sharedShelf("Late COD", 1);
+    const older = await buy(siteA, "older-cod");
+    await pg!.query(
+      "UPDATE inventory_reservations SET expires_at=now()-interval '1 minute' WHERE sale_id=$1",
+      [older.saleId],
+    );
+    await runCommerceSweeps();
+    const newer = await buy(siteB, "newer-cod");
+    await assert.rejects(confirmOnlineOrder(businessId, older.saleId), { code: "ONLINE_STOCK_HELD" });
+    assert.deepEqual(await stockRow(businessId, variantId), { quantity: 1, reserved_quantity: 1 });
+    await confirmOnlineOrder(businessId, newer.saleId);
+    assert.deepEqual(await stockRow(businessId, variantId), { quantity: 0, reserved_quantity: 0 });
+  });
+
+  it("does not treat expired stock as cover for a web hold at the counter", async () => {
+    const { businessId, variantId, locationId, siteA, buy, pos } = await sharedShelf("Expired stock", 1);
+    await pg!.query(
+      "INSERT INTO inventory_batches(business_id,variant_id,location_id,batch_number,purchase_price,quantity_received,quantity_remaining,expiry_date) VALUES($1,$2,$3,'OLD',60,1,1,current_date-2)",
+      [businessId, variantId, locationId],
+    );
+    await pg!.query("UPDATE inventory_stock SET quantity=2 WHERE variant_id=$1", [variantId]);
+    const online = await buy(siteA, "protected-batch");
+    await assert.rejects(pos(), { code: "ONLINE_STOCK_HELD" });
+    await confirmOnlineOrder(businessId, online.saleId);
+    assert.deepEqual(await stockRow(businessId, variantId), { quantity: 1, reserved_quantity: 0 });
+  });
+
+  it("decrements the component shelf and FIFO layers together for online assemblies", async () => {
+    const { businessId, variantId, siteA, buy } = await sharedShelf("Assembled order", 4);
+    const parent = await seedVariant(businessId, 0);
+    const { setBom } = await import("../modules/bom/bom.service.js");
+    await setBom(businessId, parent, { components: [{ componentVariantId: variantId, quantity: 2 }] });
+    const online = await buy(siteA, "assembled-order", 1, parent);
+    await confirmOnlineOrder(businessId, online.saleId);
+    assert.equal((await confirmOnlineOrder(businessId, online.saleId)).duplicated, true);
+    assert.deepEqual(await stockRow(businessId, variantId), { quantity: 2, reserved_quantity: 0 });
+    assert.equal(
+      (
+        await pg!.query("SELECT quantity_remaining FROM inventory_batches WHERE variant_id=$1", [
+          variantId,
+        ])
+      ).rows[0].quantity_remaining,
+      2,
+    );
+    assert.equal((await stockRow(businessId, parent)).quantity, 0);
+  });
+
+  it("rejects a physical shortage before deducting any batch, then confirms after recount", async () => {
+    const { businessId, variantId, siteA, buy } = await sharedShelf("Inventory recount", 2);
+    const invoice = await buy(siteA, "held-units", 2);
+    await pg!.query("UPDATE inventory_stock SET quantity=1 WHERE variant_id=$1", [variantId]);
+    await assert.rejects(confirmOnlineOrder(businessId, invoice.saleId), /insufficient stock/i);
+    assert.equal(
+      (
+        await pg!.query("SELECT quantity_remaining FROM inventory_batches WHERE variant_id=$1", [
+          variantId,
+        ])
+      ).rows[0].quantity_remaining,
+      2,
+    );
+    assert.deepEqual(await stockRow(businessId, variantId), { quantity: 1, reserved_quantity: 2 });
+    await pg!.query("UPDATE inventory_stock SET quantity=2 WHERE variant_id=$1", [variantId]);
+    await confirmOnlineOrder(businessId, invoice.saleId);
+    assert.deepEqual(await stockRow(businessId, variantId), { quantity: 0, reserved_quantity: 0 });
+  });
+
+  it("serializes a physical sale and two websites competing for the last two units", async () => {
+    const { businessId, variantId, siteA, siteB, buy, pos } = await sharedShelf("Shared shelf", 2);
+    const result = await Promise.allSettled([
+      pos(),
+      buy(siteA, "race-website-a"),
+      buy(siteB, "race-website-b"),
+    ]);
+    assert.equal(result.filter((r) => r.status === "fulfilled").length, 2);
+    const loser = result.find((r) => r.status === "rejected");
+    assert.match(loser?.reason?.message ?? "", /online stock|stock is reserved|insufficient stock/i);
+    const row = await stockRow(businessId, variantId);
+    assert.equal(row.quantity, row.reserved_quantity);
+    const pending = await pg!.query("SELECT id FROM sales WHERE business_id=$1 AND status='pending'", [
+      businessId,
+    ]);
+    for (const sale of pending.rows) await confirmOnlineOrder(businessId, sale.id);
+    assert.deepEqual(await stockRow(businessId, variantId), { quantity: 0, reserved_quantity: 0 });
+  });
+
+  it("drains simultaneous counter and two-site checkouts without losing sales", async () => {
+    const passes = process.env.CHANNEL_CONTENTION === "1" ? 10 : 1;
+    for (let pass = 0; pass < passes; pass++) {
+      const { businessId, variantId, siteA, siteB, buy, pos } = await sharedShelf("Counter traffic", 20);
+      const results = await Promise.allSettled(
+        Array.from({ length: 30 }, (_, i) =>
+          i % 3 === 0 ? pos() : buy(i % 3 === 1 ? siteA : siteB, "shared-load-" + i),
+        ),
+      );
+      assert.equal(results.filter((r) => r.status === "fulfilled").length, 20);
+      for (const row of results)
+        if (row.status === "rejected")
+          assert.match(row.reason?.message ?? "", /online stock|stock is reserved|insufficient stock/i);
+      const sales = await pg!.query("SELECT id,status FROM sales WHERE business_id=$1", [businessId]);
+      assert.equal(sales.rowCount, 20);
+      const pending = sales.rows.filter((s) => s.status === "pending");
+      assert.ok(pending.length > 0);
+      await Promise.all(pending.map((s) => confirmOnlineOrder(businessId, s.id)));
+      assert.deepEqual(await stockRow(businessId, variantId), { quantity: 0, reserved_quantity: 0 });
+    }
+  });
+
   it("concurrent online orders cannot oversell the same stock", async () => {
     const owner = await createOwnerCtx(baseUrl, "Commerce Race Co");
     const variantId = await seedVariant(owner.businessId, 5);
@@ -349,6 +491,13 @@ describe("commerce core integration", { skip: !runIntegration }, () => {
       idempotencyKey: `alloc-${Date.now()}-2`,
     });
     assert.equal(order.status, "pending");
+    const available=async(site:number)=>(await import("../modules/commerce/reservations.service.js")).getOnlineAvailability(owner.businessId,location.rows[0].id,site,[variantId]);
+    assert.equal((await available(integrationId)).get(variantId),0);
+    const second=await seedIntegration(owner.businessId,location.rows[0].id);
+    await pg!.query("INSERT INTO channel_policies(integration_id,business_id,location_id,buffer) VALUES ($1,$2,$3,3)",[second,owner.businessId,location.rows[0].id]);
+    assert.equal((await available(second)).get(variantId),5);
+    await pg!.query("UPDATE channel_policies SET product_ids='{}' WHERE integration_id=$1",[second]);
+    assert.equal((await available(second)).get(variantId),0);
   });
 
   it("the sweep expires stale reservations — cancels abandoned prepaid, keeps COD for staff (C3-002)", async () => {

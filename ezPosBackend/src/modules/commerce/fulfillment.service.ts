@@ -1,3 +1,5 @@
+import { sha256OfJson } from "../../utils/canonicalJson.js";
+import { recordDueCollectionInTx } from "../cashRegisters/cashRegisters.service.js";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { salePackages } from "../../db/schema/salePackages.js";
@@ -66,7 +68,7 @@ export async function getEditableSaleInTx(
       finalTotal: sales.finalTotal,
       customerId: sales.customerId,
       locationId: sales.locationId,
-      pickupStorefrontId: sales.pickupStorefrontId,
+      pickupStorefrontId: sales.pickupStorefrontId,originStorefrontId:sales.originStorefrontId,
       shippingName: sales.shippingName,
       shippingPhone: sales.shippingPhone,
       shippingAddress: sales.shippingAddress,
@@ -513,6 +515,7 @@ export async function deliverOrder(
   actorUserId: number | null | undefined,
   options: {
     codCollected?: boolean | undefined;
+    idempotencyKey?: string | undefined;
     codAmount?: number | null | undefined;
     codMethod?: string | undefined;
     codReference?: string | null | undefined;
@@ -523,6 +526,25 @@ export async function deliverOrder(
   await db.transaction(async (tx) => {
     const sale = await getEditableSaleInTx(tx, businessId, orderId);
     const shipmentScope = and(eq(saleShipments.saleId, orderId), eq(saleShipments.businessId, businessId));
+    // The sale lock serializes a retry with the original collection. Check before
+    // advancing fulfillment or calculating the new outstanding balance.
+    const key = options.codCollected && options.idempotencyKey
+      ? "cod:" + orderId + ":" + options.idempotencyKey : null;
+    const requestHash = key ? sha256OfJson({
+      actorUserId: actorUserId ?? null, amount: options.codAmount ?? null,
+      method: options.codMethod ?? "cash", reference: options.codReference ?? null,
+      fee: options.codGatewayFee ?? 0,
+    }) : null;
+    if (key) {
+      const [previous] = await tx.select({ hash: salePayments.requestHash, saleId: salePayments.saleId })
+        .from(salePayments).where(and(eq(salePayments.businessId, businessId), eq(salePayments.idempotencyKey, key)));
+      if (previous) {
+        if (previous.saleId !== orderId || previous.hash !== requestHash) {
+          throw new ConflictError("This collection key was already used with different details.");
+        }
+        return;
+      }
+    }
     const lateCollection = sale.fulfillmentStatus === "delivered" && options.codCollected === true;
     const [shipment] = await tx.select({
       provider: saleShipments.courierProvider, status: saleShipments.status, returnStatus: saleShipments.courierReturnStatus,
@@ -531,7 +553,7 @@ export async function deliverOrder(
       throw new ConflictError("This Steadfast delivery failed. Review the shipment before recording delivery or COD.");
     }
     if (lateCollection) {
-      if (shipment?.provider !== "steadfast") throw new ConflictError("This order is already delivered.");
+      if (shipment?.provider !== "steadfast" && !sale.originStorefrontId) throw new ConflictError("This order is already delivered.");
     } else {
       if (shipment?.provider === "steadfast" && shipment.returnStatus) {
         throw new ConflictError("The parcel is returning. Record its inspection instead of marking it delivered.");
@@ -557,13 +579,17 @@ export async function deliverOrder(
       if (amount <= 0) {
         throw new BadRequestError("Collection amount must be positive.");
       }
-      if (shipment?.provider === "steadfast" && amount > due) {
+      if (amount > due) {
         throw new BadRequestError("Collection amount cannot exceed the outstanding COD balance.");
       }
       const gatewayFee = roundMoney(options.codGatewayFee ?? 0);
       if (gatewayFee < 0) {
         throw new BadRequestError("Gateway fee cannot be negative.");
       }
+      if (sale.originStorefrontId && amount < due && !key) {
+        throw new BadRequestError("A partial storefront COD collection requires an idempotency key.");
+      }
+      const remaining = Math.max(0, roundMoney(due - amount));
       const paymentRows = await tx
         .insert(salePayments)
         .values({
@@ -575,9 +601,16 @@ export async function deliverOrder(
           reference: options.codReference ?? null,
           gatewayFee,
           notes: MANUAL_COD_COLLECTION_NOTE,
+          ...(key && { idempotencyKey: key, requestHash, responseSnapshot: {
+            invoiceNumber: sale.invoiceNumber, outstandingAfter: remaining,
+            paymentStatus: remaining > 0 ? "partial" as const : "paid" as const,
+          } }),
         })
         .returning({ id: salePayments.id });
-      const remaining = Math.max(0, roundMoney(due - amount));
+      if (method === "cash") {
+        await recordDueCollectionInTx(tx, businessId, actorUserId ?? null, sale.locationId, amount,
+          paymentRows[0]!.id, null, orderId);
+      }
       await tx
         .update(sales)
         .set({

@@ -1,3 +1,5 @@
+import {parcelAction,statementReview,serviceHistory} from "./parcelReview.js";
+import {exceptions,handleException,stockByBranch} from "./storefrontOperations.js";
 import express from "express";
 import * as ordersAdminController from "./ordersAdmin.controller.js";
 import { requireAuth } from "../../middleware/auth.js";
@@ -8,7 +10,9 @@ import {
 import { requirePermission } from "../../middleware/permissions.js";
 import { steadfastWebhookRoute } from "./steadfast.service.js";
 
+import {reviewExchanges} from "../storefront/websiteExchanges.js";
 const router = express.Router();
+
 
 // Unified order management — reads stay available in read-only mode;
 // fulfillment and payment actions mutate. Every route is permission-gated
@@ -17,6 +21,12 @@ const read = [requireAuth, requireBusinessAccess()] as const;
 const write = [...read, requireFullAccess] as const;
 const orderId = "/api/businesses/:businessId/orders/:orderId";
 
+router.get(orderId+"/exchanges",...read,requirePermission("orders.view"),requirePermission("sales.return"),reviewExchanges);
+router.post(orderId+"/exchanges/:requestId/decline",...write,requirePermission("orders.view"),requirePermission("sales.return"),reviewExchanges);
+router.get("/api/businesses/:businessId/orders/statement-review",...read,requirePermission("*"),statementReview);
+router.post("/api/businesses/:businessId/orders/statement-review",...write,requirePermission("*"),statementReview);
+router.get(`${orderId}/service-updates`,...read,requirePermission("orders.view"),serviceHistory);
+router.post(`${orderId}/parcel`,...write,requirePermission("orders.view"),requirePermission("orders.manage_shipping"),parcelAction);
 router.get(`${orderId}/fulfillment-location`, ...read, requirePermission("orders.process"), ordersAdminController.getOrderFulfillmentLocations);
 router.patch(`${orderId}/fulfillment-location`, ...write, requirePermission("orders.process"), ordersAdminController.updateOrderFulfillmentLocation);
 
@@ -34,6 +44,9 @@ router.get(
   requirePermission("orders.view"),
   ordersAdminController.getOrders,
 );
+router.get("/api/businesses/:businessId/orders/exceptions",...read,requirePermission("orders.view"),exceptions);
+router.post(`${orderId}/exceptions`,...write,requirePermission("orders.view"),requirePermission("orders.mark_paid"),requirePermission("sales.return"),handleException);
+router.get(`${orderId}/branch-stock`,...read,requirePermission("orders.view"),stockByBranch);
 // Registered BEFORE /orders/:orderId so "summary" is not parsed as an id.
 router.get(
   "/api/businesses/:businessId/orders/summary",

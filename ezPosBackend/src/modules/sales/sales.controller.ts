@@ -1,3 +1,5 @@
+import { historyPage } from "./historyPage.js";
+import { readBulkList } from "../sales/checkoutQueue.js";
 import type { Request, Response } from "express";
 import * as salesService from "./sales.service.js";
 import { getBusinessId } from "../../middleware/business.js";
@@ -37,9 +39,14 @@ export async function getSalesData(req: Request, res: Response) {
     const accessibleLocationIds = callerIsOwner
       ? null
       : await listAccessibleLocationIds(businessId, req.user!.id, false);
-    const salesData = await salesService.getSalesData(businessId, {
-      accessibleLocationIds,
+    const paged = ["page", "pageSize", "search", "refund", "from", "until"].some(key => req.query[key] !== undefined);
+    const parsed = paged ? historyPage.safeParse(req.query) : undefined;
+    if (parsed && !parsed.success) return res.status(400).json({ message: "Invalid sales history filters." });
+    const read = () => salesService.getSalesData(businessId, {
+      accessibleLocationIds, page: parsed?.data,
     });
+    const result = paged ? await read() : await readBulkList(businessId, read);
+    const salesData = paged ? result : result.items;
     // Q1-1: per-line cost is margin data — callers without
     // products.view_cost never receive it (same rule as the catalog).
     res
@@ -253,6 +260,20 @@ export async function getAvailableBatches(req: Request, res: Response) {
     return res.status(200).json({ success: true, data: batches });
   } catch (err: unknown) {
     return sendSafeError(res, err, "Unable to load available batches.");
+  }
+}
+
+export async function getBatchSnapshots(req: Request, res: Response) {
+  const ids: unknown = req.body?.variantIds;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 250 ||
+      ids.some(id => !Number.isSafeInteger(id) || id < 1 || id > 2147483647)) {
+    return res.status(400).json({ message: "Provide 1 to 250 valid variant IDs." });
+  }
+  try {
+    const rows = await salesService.getBatchSnapshots(getBusinessId(req), getLocationId(req), [...new Set(ids)]);
+    return res.json({ data: rows });
+  } catch (error) {
+    return sendSafeError(res, error, "Unable to load batch snapshots.");
   }
 }
 

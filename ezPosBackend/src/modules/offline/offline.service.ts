@@ -88,6 +88,8 @@ export interface AllocationView {
 async function activeAllocations(
   businessId: number,
   terminalId: number,
+  locationId: number,
+  requested?: number[],
 ): Promise<AllocationView[]> {
   // Expire stale rows first so the views never show dead allowances.
   await pool.query(
@@ -113,6 +115,8 @@ async function activeAllocations(
       and(
         eq(offlineAllocations.businessId, businessId),
         eq(offlineAllocations.terminalId, terminalId),
+        eq(offlineAllocations.locationId, locationId),
+        requested ? inArray(offlineAllocations.variantId, requested) : undefined,
         eq(offlineAllocations.status, "active"),
       ),
     );
@@ -120,7 +124,7 @@ async function activeAllocations(
     variantId: row.variantId,
     allocatedQty: row.allocatedQty,
     consumedQty: row.consumedQty,
-    remainingQty: Math.max(0, row.allocatedQty - row.consumedQty),
+    remainingQty: Math.max(0, Math.round((row.allocatedQty - row.consumedQty) * 1000) / 1000),
     policy: row.policy as AllocationView["policy"],
     expiresAt: row.expiresAt.toISOString(),
   }));
@@ -128,11 +132,12 @@ async function activeAllocations(
 
 export async function getOfflineSession(
   businessId: number,
+  locationId: number,
   terminalId: number,
 ) {
   const [policies, allocations] = await Promise.all([
     getPolicies(businessId),
-    activeAllocations(businessId, terminalId),
+    activeAllocations(businessId, terminalId, locationId),
   ]);
   return { policies, allocations, serverTime: new Date().toISOString() };
 }
@@ -148,10 +153,11 @@ export async function grantAllocations(
   locationId: number,
   terminalId: number,
   variantIds: number[],
+  requestedOnly = false,
 ): Promise<AllocationView[]> {
-  if (variantIds.length === 0) return activeAllocations(businessId, terminalId);
+  if (variantIds.length === 0) return activeAllocations(businessId, terminalId, locationId);
   const uniqueIds = [...new Set(variantIds)].filter((id) => Number.isInteger(id) && id > 0);
-  if (uniqueIds.length === 0) return activeAllocations(businessId, terminalId);
+  if (uniqueIds.length === 0) return activeAllocations(businessId, terminalId, locationId);
 
   const policies = await getPolicies(businessId);
   const ttlMs = Math.max(1, policies.offlineAllocationTtlHours) * 3600_000;
@@ -165,13 +171,24 @@ export async function grantAllocations(
     await tx.execute(sql`UPDATE offline_allocations SET status = 'expired', updated_at = now()
       WHERE business_id = ${businessId} AND terminal_id = ${terminalId} AND status = 'active' AND expires_at < now()`);
 
+    // Keep the locked stock lookup separate. A new location with stale
+    // statistics can otherwise rescan its entire stock for every variant.
+    const stock = await tx.select({
+      variantId: inventoryStock.variantId,
+      quantity: inventoryStock.quantity,
+      reservedQuantity: totalReservedStockQuantity,
+    }).from(inventoryStock).where(and(
+      eq(inventoryStock.businessId, businessId),
+      eq(inventoryStock.locationId, locationId),
+      inArray(inventoryStock.variantId, uniqueIds),
+    ));
+    const byVariant = new Map(stock.map(row => [row.variantId, row]));
     const rows = await tx
       .select({
         variantId: productVariants.id,
         trackingType: products.trackingType,
+        soldByWeight: productVariants.soldByWeight,
         policy: products.offlinePolicy,
-        quantity: inventoryStock.quantity,
-        reservedQuantity: totalReservedStockQuantity,
         othersAllowance: sql<number>`COALESCE((
           SELECT SUM(GREATEST(oa.allocated_qty - oa.consumed_qty, 0)) FROM offline_allocations oa
           WHERE oa.business_id = ${businessId}
@@ -183,14 +200,6 @@ export async function grantAllocations(
       })
       .from(productVariants)
       .innerJoin(products, eq(products.id, productVariants.productId))
-      .leftJoin(
-        inventoryStock,
-        and(
-          eq(inventoryStock.variantId, productVariants.id),
-          eq(inventoryStock.businessId, businessId),
-          eq(inventoryStock.locationId, locationId),
-        ),
-      )
       .where(
         and(
           eq(productVariants.businessId, businessId),
@@ -198,29 +207,35 @@ export async function grantAllocations(
         ),
       );
 
+    // Preserve the stock lock and the partial unique constraint. Issue one
+    // statement per page, instead of a round trip per SKU inside the lock.
+    const blocked: number[] = [];
+    const grants = [];
     for (const row of rows) {
-      const eligible = row.trackingType !== "serial" && row.policy !== "blocked";
-      const allowance = eligible
-        ? Math.max(
-            0,
-            Math.floor(Number(row.quantity ?? 0) - Number(row.reservedQuantity ?? 0) - Number(row.othersAllowance ?? 0)),
-          )
-        : 0;
-      if (!eligible && allowance === 0) {
-        // Blocked variants: no active row at all (fresh grant case) — skip
-        // insert; an existing active row (policy changed) is expired below.
-        await tx.execute(sql`UPDATE offline_allocations SET status = 'expired', updated_at = now()
-          WHERE business_id = ${businessId} AND terminal_id = ${terminalId} AND variant_id = ${row.variantId} AND status = 'active'`);
+      if (row.trackingType === "serial" || row.policy === "blocked") {
+        blocked.push(row.variantId);
         continue;
       }
+      const scale = row.soldByWeight ? 1000 : 1;
+      const balance = byVariant.get(row.variantId);
+      const available = Number(balance?.quantity ?? 0) - Number(balance?.reservedQuantity ?? 0) - Number(row.othersAllowance ?? 0);
+      const allowance = Math.max(0, Math.floor(available * scale + 1e-8) / scale);
+      grants.push(sql`(${businessId}, ${locationId}, ${terminalId}, ${row.variantId}, ${allowance}, 'active', ${expiresAt.toISOString()}::timestamptz)`);
+    }
+    if (blocked.length) {
+      await tx.execute(sql`UPDATE offline_allocations SET status = 'expired', updated_at = now()
+        WHERE business_id = ${businessId} AND terminal_id = ${terminalId}
+          AND variant_id = ANY(${sql.param(blocked)}::int[]) AND status = 'active'`);
+    }
+    if (grants.length) {
       await tx.execute(sql`INSERT INTO offline_allocations
-           (business_id, location_id, terminal_id, variant_id, allocated_qty, status, expires_at)
-         VALUES (${businessId}, ${locationId}, ${terminalId}, ${row.variantId}, ${allowance}, 'active', ${expiresAt.toISOString()}::timestamptz)
-         ON CONFLICT (terminal_id, variant_id) WHERE status = 'active'
-         DO UPDATE SET allocated_qty = EXCLUDED.allocated_qty + offline_allocations.consumed_qty,
-                       location_id = EXCLUDED.location_id,
-                       expires_at = EXCLUDED.expires_at,
-                       updated_at = now()`);
+        (business_id, location_id, terminal_id, variant_id, allocated_qty, status, expires_at)
+        VALUES ${sql.join(grants, sql`, `)}
+        ON CONFLICT (terminal_id, variant_id) WHERE status = 'active'
+        DO UPDATE SET allocated_qty = EXCLUDED.allocated_qty + offline_allocations.consumed_qty,
+                      location_id = EXCLUDED.location_id,
+                      expires_at = EXCLUDED.expires_at,
+                      updated_at = now()`);
     }
   });
 
@@ -232,7 +247,7 @@ export async function grantAllocations(
     entityId: terminalId,
     metadata: { variantCount: uniqueIds.length, ttlHours: policies.offlineAllocationTtlHours },
   });
-  return activeAllocations(businessId, terminalId);
+  return activeAllocations(businessId, terminalId, locationId, requestedOnly ? uniqueIds : undefined);
 }
 
 // ---------------------------------------------------------------------------
@@ -540,6 +555,10 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
       { channel: "offline", allowNegativeStock: true, offlineOpId: op.opId },
     );
   } catch (err) {
+    if(err instanceof ConflictError && err.code==="ONLINE_STOCK_HELD"){
+      const conflictId=await createConflict(ctx,op.opId,op.type,"allocation_exceeded",err.message,{salePayload:op.payload,reason:err.code});
+      return {opId:op.opId,status:"failed",conflictId,error:err.message};
+    }
     if (err instanceof ExpiredBatchError) {
       const conflictId = await createConflict(
         ctx,
@@ -564,7 +583,7 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
     .from(syncConflicts)
     .where(and(
       eq(syncConflicts.businessId, ctx.businessId),
-      inArray(syncConflicts.reason, ["delivery_fee_mismatch", "pricing_margin_review"]),
+      inArray(syncConflicts.reason, ["delivery_fee_mismatch", "pricing_margin_review", "allocation_exceeded"]),
       sql`${syncConflicts.payload}->>'saleId' = ${String(result.sale.id)}`,
     ))
     .orderBy(desc(syncConflicts.id))
@@ -627,37 +646,6 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
     }
   }
 
-  // Consume allocations and flag overages (BASE units — see U1 above).
-  for (const item of sale.items) {
-    const line = eligibility.get(item.variantId)!;
-    if (line.policy !== "allocated") continue;
-    const baseQty = await offlineLineBaseQty(ctx, item, eligibility);
-    const updated = await pool.query(
-      `UPDATE offline_allocations
-       SET consumed_qty = consumed_qty + $1, updated_at = now()
-       WHERE terminal_id = $2 AND variant_id = $3 AND status = 'active'
-       RETURNING allocated_qty, consumed_qty`,
-      [baseQty, ctx.terminalId, item.variantId],
-    );
-    const row = updated.rows[0];
-    if (row && Number(row.consumed_qty) > Number(row.allocated_qty)) {
-      const conflictId = await createConflict(
-        ctx,
-        op.opId,
-        op.type,
-        "allocation_exceeded",
-        `Terminal sold ${row.consumed_qty} of variant ${item.variantId} offline against an allowance of ${row.allocated_qty} (base units).`,
-        { variantId: item.variantId, allocated: row.allocated_qty, consumed: row.consumed_qty },
-      );
-      return {
-        opId: op.opId,
-        status: "applied",
-        saleId: result.sale.id,
-        conflictId: reviewConflict?.conflictId ?? conflictId,
-        ...(reviewConflict && { conflictMessage: reviewConflict.conflictMessage }),
-      };
-    }
-  }
   if (reviewConflict || shortfallConflictId !== undefined) {
     return {
       opId: op.opId,

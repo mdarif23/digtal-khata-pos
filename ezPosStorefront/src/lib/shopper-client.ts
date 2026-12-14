@@ -11,6 +11,7 @@ export interface ShopperProfile {
 }
 
 export interface ShopperOrder {
+ id:number;
   invoiceNumber: string;
   status: string;
   paymentStatus: string;

@@ -1,8 +1,10 @@
+import { getTenant } from "@/lib/tenant";
 import { CartView } from "@/components/cart-view";
 
-// Client-rendered per tenant — excluded from prerender.
-export const instant = false;
+// Server-rendered per tenant — excluded from prerender.
+export const dynamic = "force-dynamic";
 
-export default function CartPage() {
-  return <CartView />;
+export default async function CartPage() {
+  const tenant = await getTenant();
+  return tenant ? <CartView storefrontId={tenant.config.storefront.id} /> : null;
 }

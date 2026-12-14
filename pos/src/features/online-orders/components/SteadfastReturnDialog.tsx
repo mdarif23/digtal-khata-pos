@@ -1,3 +1,5 @@
+import { createRequestUuid } from "@/lib/createRequestUuid";
+import {createFullReturnApi} from "@/features/pos/sales.api";
 import { useState } from "react";
 import { isAxiosError } from "axios";
 import { Button } from "@/components/ui/button";
@@ -13,17 +15,17 @@ import { recordSteadfastReturnApi } from "../api/onlineOrders.api";
 import { useOrderMutation } from "../hooks/useOnlineOrders";
 import type { OrderDetail } from "../types/onlineOrders.types";
 
-export function SteadfastReturnDialog({ order, onClose }: { order: OrderDetail; onClose: () => void }) {
-  const [requestKey] = useState(() => crypto.randomUUID());
+export function SteadfastReturnDialog({ order, onClose, hosted=false }: { hosted?:boolean; order: OrderDetail; onClose: () => void }) {
+  const [requestKey] = useState(() => createRequestUuid());
   const [quantities, setQuantities] = useState<Record<number, string>>({});
   const [disposition, setDisposition] = useState<SaleRefundRequest["disposition"]>("inspection");
-  const [refundMethod, setRefundMethod] = useState<NonNullable<SaleRefundRequest["refundMethod"]>>("cash");
+  const [refundMethod, setRefundMethod] = useState<NonNullable<SaleRefundRequest["refundMethod"]>>(hosted && order.gatewayExpiresAt?"original_payment":"cash");
   const [notes, setNotes] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [approvalToken, setApprovalToken] = useState<string | null>(null);
   const [approvalOpen, setApprovalOpen] = useState(false);
   const [refundReviewKey, setRefundReviewKey] = useState<string | null>(null);
-  const mutation = useOrderMutation(recordSteadfastReturnApi);
+  const mutation = useOrderMutation(async (input:Parameters<typeof recordSteadfastReturnApi>[0])=>hosted?(await createFullReturnApi(order.id,{...input.options,idempotencyKey:input.requestKey})).data:recordSteadfastReturnApi(input));
   const returnable = order.items
     .map((item) => ({ ...item, remaining: Number((item.quantity - (item.returnedQuantity ?? 0)).toFixed(3)) }))
     .filter((item) => item.remaining > 0);
@@ -53,7 +55,7 @@ export function SteadfastReturnDialog({ order, onClose }: { order: OrderDetail; 
         result.payoutAmount > 0 && refundMethod === "store_credit" ? `Store credit ${formatCurrency(result.payoutAmount)}.` : "",
       ];
       toast.add({
-        title: result.providerPayout?.paid === false ? "Return recorded. Provider refund needs review." : "Steadfast return recorded",
+        title: result.providerPayout?.paid === false ? "Return recorded. Provider refund needs review." : hosted?"Return recorded":"Steadfast return recorded",
         ...(result.providerPayout?.paid === false ? { type: "error" as const } : {}),
         description: result.providerPayout?.reason ?? details.filter(Boolean).join(" "),
       });
@@ -78,12 +80,20 @@ export function SteadfastReturnDialog({ order, onClose }: { order: OrderDetail; 
       <Dialog open onOpenChange={(open) => { if (!open && !mutation.isPending && !approvalOpen) onClose(); }}>
         <DialogContent className="max-h-[85vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Inspect Steadfast return</DialogTitle>
+            <DialogTitle>{hosted?"Reverse or return items":"Inspect Steadfast return"}</DialogTitle>
             <DialogDescription>
               Enter the quantities you received in base units. The return clears the outstanding balance first.
             </DialogDescription>
           </DialogHeader>
           {(order.dueAmount ?? 0) > 0 && <p className="text-sm text-muted-foreground">Outstanding balance {formatCurrency(order.dueAmount)}</p>}
+          {hosted && Number(order.deliveryFee) > 0 && (
+            <p className="text-sm text-muted-foreground">
+              The order includes {formatCurrency(Number(order.deliveryFee))} for delivery.
+              {" "}{order.refundDeliveryOnFullReturn
+                ? "Delivery is refunded in full when all items are returned. Discounts remain proportional."
+                : "Each refund includes a proportional share of delivery and discounts."}
+            </p>
+          )}
           {returnable.map((item) => (
             <div key={item.id} className="flex items-center justify-between gap-4">
               <Label htmlFor={`return-item-${item.id}`}>{item.variantName || item.productName} ({item.remaining} available)</Label>
@@ -130,7 +140,7 @@ export function SteadfastReturnDialog({ order, onClose }: { order: OrderDetail; 
         </DialogContent>
       </Dialog>
       <ManagerApprovalDialog open={approvalOpen} onOpenChange={setApprovalOpen} opType="sale.refund"
-        opLabel="Record a Steadfast return" entityType="sale" entityId={order.id}
+        opLabel={hosted?"Record order return":"Record a Steadfast return"} entityType="sale" entityId={order.id}
         {...(notes.trim() && { reason: notes.trim() })}
         {...(refundReviewKey && { payload: { refundReviewKey } })}
         onApproved={(token) => { setApprovalToken(token); setApprovalOpen(false); }} />

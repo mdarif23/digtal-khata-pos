@@ -104,6 +104,7 @@ export const purchaseItems = pgTable(
   },
   (table) => [
     index("purchase_items_business_id_idx").on(table.businessId),
+    index("purchase_items_purchase_business_idx").on(table.purchaseId, table.businessId),
     unique("purchase_items_id_business_uq").on(table.id, table.businessId),
     foreignKey({
       columns: [table.purchaseId, table.businessId],

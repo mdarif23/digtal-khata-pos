@@ -21,11 +21,13 @@ vi.mock("./db.js", () => {
   const map = new Map<string, unknown>();
   const log: unknown[] = [];
   return {
+    registerScope: vi.fn(() => "outbox:1:2:l3:t4"),
     requestPersistentStorage: async () => undefined,
     putOutboxEntry: async (entry: { clientSaleId: string }) => {
       map.set(entry.clientSaleId, entry);
     },
     getOutboxEntry: async (id: string) => map.get(id),
+    legacyPendingCount: async () => 0,
     listOutbox: async () => [...map.values()],
     appendSyncLog: async (entry: unknown) => {
       log.push(entry);
@@ -56,6 +58,7 @@ function seedEntry(
   overrides: Partial<OutboxEntry> = {},
 ): OutboxEntry {
   const entry: OutboxEntry = {
+    scope: "outbox:1:2:l3:t4",
     clientSaleId: "offline-entry-1",
     status: "pending",
     payload: bareSalePayload,
@@ -129,7 +132,7 @@ describe("offlineStore.syncNow — sale op contract", () => {
     const entry = seedEntry({ payload: { ...bareSalePayload, delivery } });
     const message = "Offline sale recorded a delivery fee of ৳40.00. The current delivery fee is ৳55.00.";
     postMock.mockResolvedValueOnce({
-      data: { data: { results: [{ status: "applied", conflictId: 9, conflictMessage: message }] } },
+      data: { data: { results: [{ opId: entry.clientSaleId, status: "applied", conflictId: 9, conflictMessage: message }] } },
     });
     expect(await useOfflineStore.getState().syncNow()).toEqual({ synced: 1, failed: 0 });
     expect(postMock.mock.calls[0]![1].ops[0].payload.sale.delivery).toEqual(delivery);
@@ -150,4 +153,35 @@ describe("offlineStore.syncNow — sale op contract", () => {
     expect(synced).toBe(1);
     expect(outboxMap.get(entry.clientSaleId)?.status).toBe("synced");
   });
+});
+
+it("retains a pending sale until its own acknowledgement arrives", async () => {
+  const entry = seedEntry();
+  postMock.mockResolvedValueOnce(appliedResult("another-op"))
+    .mockResolvedValueOnce(appliedResult(entry.clientSaleId));
+  expect((await useOfflineStore.getState().syncNow()).synced).toBe(0);
+  expect(entry.status).toBe("pending");
+  expect((await useOfflineStore.getState().syncNow()).synced).toBe(1);
+  expect(postMock.mock.calls[0]![1]).toEqual(postMock.mock.calls[1]![1]);
+});
+
+it("preserves replay order after an unavailable server", async () => {
+  const first = seedEntry();
+  const next = seedEntry({ clientSaleId: "second" });
+  postMock.mockRejectedValueOnce({ isAxiosError: true, response: { status: 503 } });
+  await useOfflineStore.getState().syncNow();
+  expect([first.status, next.status]).toEqual(["pending", "pending"]);
+  expect(postMock).toHaveBeenCalledTimes(1);
+});
+
+it("stops replay if the register changes during submission", async () => {
+  const entry = seedEntry();
+  seedEntry({ clientSaleId: "second" });
+  postMock.mockImplementationOnce(async () => {
+    vi.mocked(db.registerScope).mockReturnValueOnce("outbox:1:2:l3:t5");
+    return appliedResult(entry.clientSaleId);
+  });
+  await useOfflineStore.getState().syncNow();
+  expect(entry.status).toBe("pending");
+  expect(postMock).toHaveBeenCalledTimes(1);
 });

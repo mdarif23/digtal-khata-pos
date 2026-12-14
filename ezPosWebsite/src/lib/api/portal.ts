@@ -1,12 +1,20 @@
 "use client";
+import {
+  subscriptionPlansArraySchema,
+  type SubscriptionPlan,
+} from "@/lib/validations/subscription-plan";
 
 /**
  * Customer-portal API client: subscription management, billing, account
  * settings, and support tickets. Business-scoped calls carry the verified
- * membership via X-Business-Id; the backend re-checks ownership on every
+ * membership via X-Business-Id; the backend re-checks active membership on every
  * request. Billing endpoints stay reachable in read-only mode by design.
  */
-import { API_BASE, getAccessToken, SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/auth";
+import {
+  API_BASE,
+  getAccessToken,
+  SERVER_UNREACHABLE_MESSAGE,
+} from "@/lib/api/auth";
 
 export interface ApiResult<T> {
   ok: boolean;
@@ -29,15 +37,31 @@ async function request<T>(
   }
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, { ...rest, headers });
+    res = await fetch(`${API_BASE}${path}`, {
+      ...rest,
+      headers,
+      signal: rest.signal ?? AbortSignal.timeout(20000),
+    });
   } catch {
     return { ok: false, status: 0, message: SERVER_UNREACHABLE_MESSAGE };
   }
-  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  const body = (await res.json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
   // Two response shapes exist: `{ success, message?, data }` (most endpoints)
   // and field-style payloads (`{ success, subscription, plan, usage, events }`)
   // or raw arrays (the public plan catalog). Unwrap the former so callers
   // always receive the inner data.
+  if (res.ok && (body?.success === false || (!body && res.status !== 204)))
+    return {
+      ok: false,
+      status: res.status,
+      message:
+        typeof body?.message === "string"
+          ? body.message
+          : "Could not confirm the result. Refresh before trying again.",
+    };
   let data: unknown = body;
   let message: string;
   if (body && typeof body === "object" && "success" in body && "data" in body) {
@@ -53,7 +77,9 @@ async function request<T>(
         ? SERVER_UNREACHABLE_MESSAGE
         : res.ok
           ? "Done."
-          : "Something went wrong. Please try again.";
+          : typeof body?.message === "string"
+            ? body.message
+            : "Something went wrong. Please try again.";
   }
   return {
     ok: res.ok,
@@ -62,9 +88,11 @@ async function request<T>(
     // Never hand an error envelope back as data: gated endpoints (403) omit
     // the data key, so 'data' would otherwise be the whole error object —
     // which crashed .map() calls in the UI.
-    data: (res.ok ? (data ?? undefined) : undefined) as (T & {
-      message?: string;
-    }) | undefined,
+    data: (res.ok ? (data ?? undefined) : undefined) as
+      | (T & {
+          message?: string;
+        })
+      | undefined,
   };
 }
 
@@ -75,7 +103,8 @@ async function request<T>(
 export interface OpenSubscription {
   id: number;
   planId: number;
-  status: "trialing" | "active" | "past_due";
+  status:
+    "trialing" | "active" | "past_due" | "suspended" | "expired" | "canceled";
   currentPeriodStart: string;
   currentPeriodEnd: string;
   cancelAtPeriodEnd: boolean;
@@ -104,12 +133,16 @@ export async function fetchOpenSubscription(
 export async function changePlan(
   businessId: number,
   planId: number,
+  quote?: Pick<PublicPlan, "price" | "currency" | "interval">,
 ): Promise<ApiResult<ChangePlanOutcome>> {
-  return request("/api/businesses/" + businessId + "/subscription/change-plan", {
-    method: "POST",
-    businessId,
-    body: JSON.stringify({ planId }),
-  });
+  return request(
+    "/api/businesses/" + businessId + "/subscription/change-plan",
+    {
+      method: "POST",
+      businessId,
+      body: JSON.stringify({ planId, quote }),
+    },
+  );
 }
 
 export async function cancelSubscription(
@@ -179,13 +212,45 @@ export interface PaymentSummary {
   invoiceNumber: string | null;
 }
 
+// Treat partial history as unavailable. A malformed amount must not render
+// as zero, confirm a payment, or crash either of the billing views.
+function checkedHistory<T extends InvoiceSummary | PaymentSummary>(
+  result: ApiResult<T[]>,
+  amount: (row: T) => number,
+): ApiResult<T[]> {
+  if (!result.ok) return result;
+  if (
+    !Array.isArray(result.data) ||
+    !result.data.every(
+      (row) =>
+        row &&
+        Number.isSafeInteger(row.id) &&
+        row.id > 0 &&
+        typeof row.currency === "string" &&
+        row.currency.length > 0 &&
+        typeof row.status === "string" &&
+        row.status.length > 0 &&
+        Number.isFinite(amount(row)),
+    )
+  )
+    return {
+      ok: false,
+      status: result.status,
+      message: "Billing history is incomplete.",
+    };
+  return result;
+}
+
 export async function fetchInvoices(
   businessId: number,
 ): Promise<ApiResult<InvoiceSummary[]>> {
-  return request("/api/businesses/" + businessId + "/invoices", {
-    method: "GET",
-    businessId,
-  });
+  return checkedHistory(
+    await request<InvoiceSummary[]>(
+      "/api/businesses/" + businessId + "/invoices",
+      { method: "GET", businessId },
+    ),
+    (row) => row.total,
+  );
 }
 
 export async function fetchInvoice(
@@ -201,10 +266,13 @@ export async function fetchInvoice(
 export async function fetchPayments(
   businessId: number,
 ): Promise<ApiResult<PaymentSummary[]>> {
-  return request("/api/businesses/" + businessId + "/payments", {
-    method: "GET",
-    businessId,
-  });
+  return checkedHistory(
+    await request<PaymentSummary[]>(
+      "/api/businesses/" + businessId + "/payments",
+      { method: "GET", businessId },
+    ),
+    (row) => row.amount,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -217,6 +285,36 @@ export interface InitiatedPayment {
   amount: number;
   currency: string;
   gatewayUrl: string;
+}
+
+/** Restrict redirects to the merchant environment shown before checkout. */
+export function checkoutDestination(
+  invoice: Pick<InvoiceSummary, "total" | "currency" | "status">,
+  session: InitiatedPayment,
+  mode: "sandbox" | "live" = "sandbox",
+) {
+  if (
+    invoice.status !== "pending" ||
+    session.amount !== invoice.total ||
+    session.currency !== invoice.currency ||
+    !Number.isSafeInteger(session.paymentId) ||
+    session.paymentId <= 0
+  )
+    return null;
+  try {
+    const url = new URL(session.gatewayUrl);
+    if (
+      url.username ||
+      url.password ||
+      url.protocol !== "https:" ||
+      url.port ||
+      url.hostname !== (mode === "sandbox" ? "sandbox.sslcommerz.com" : "securepay.sslcommerz.com")
+    )
+      return null;
+    return url.href;
+  } catch {
+    return null;
+  }
 }
 
 /** Creates a gateway checkout session for a pending invoice. */
@@ -232,6 +330,7 @@ export async function initiatePayment(
 }
 
 export interface PaymentVerificationOutcome {
+  subscriptionEffect?: "activated" | "renewed" | "unchanged";
   verified: boolean;
   alreadyVerified: boolean;
   paymentId: number;
@@ -251,10 +350,29 @@ export async function verifyPayment(
   paymentId: number,
   valId: string,
 ): Promise<ApiResult<PaymentVerificationOutcome>> {
-  return request(
+  const result = await request<PaymentVerificationOutcome>(
     `/api/businesses/${businessId}/payments/${paymentId}/verify`,
-    { method: "POST", businessId, body: JSON.stringify({ valId }) },
+    {
+      method: "POST",
+      businessId,
+      body: JSON.stringify({ valId }),
+    },
   );
+  const outcome = result.data;
+  if (
+    result.ok &&
+    (!outcome ||
+      outcome.paymentId !== paymentId ||
+      typeof outcome.verified !== "boolean" ||
+      typeof outcome.alreadyVerified !== "boolean")
+  )
+    return {
+      ok: false,
+      status: result.status,
+      message:
+        "Payment details could not be confirmed. Review billing before retrying.",
+    };
+  return result;
 }
 
 export async function reportPaymentOutcome(
@@ -272,32 +390,35 @@ export async function reportPaymentOutcome(
 // Public plan catalog (for the change-plan grid)
 // ---------------------------------------------------------------------------
 
-export interface PublicPlan {
-  id: number;
-  name: string;
-  slug: string;
-  description: string | null;
-  interval: "monthly" | "yearly";
-  price: number;
-  currency: string;
-  limits: Record<string, number> | null;
-  features: Record<string, boolean> | null;
-  isPopular: boolean;
-  supportLevel: string | null;
-}
-
+export type PublicPlan = SubscriptionPlan;
 export async function fetchPublicPlans(): Promise<ApiResult<PublicPlan[]>> {
-  return request("/api/subscription-plans", { method: "GET" });
+  const result = await request<unknown>("/api/subscription-plans", {
+    method: "GET",
+    cache: "no-store",
+    signal: AbortSignal.timeout(10000),
+  });
+  const parsed = subscriptionPlansArraySchema.safeParse(result.data);
+  if (!parsed.success)
+    return {
+      ok: false,
+      status: result.status,
+      message: result.ok ? "Plan catalog unavailable." : result.message,
+    };
+  return { ...result, data: parsed.data };
 }
 
 // ---------------------------------------------------------------------------
 // Account settings
 // ---------------------------------------------------------------------------
 
-export async function updateProfile(
-  input: { fullName?: string; phone?: string },
-): Promise<ApiResult<unknown>> {
-  return request("/api/auth/me", { method: "PATCH", body: JSON.stringify(input) });
+export async function updateProfile(input: {
+  fullName?: string;
+  phone?: string;
+}): Promise<ApiResult<unknown>> {
+  return request("/api/auth/me", {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
 }
 
 export async function changePassword(

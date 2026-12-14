@@ -24,6 +24,7 @@ vi.mock("@/features/pos/offline/db.js", () => ({
   idbGet: vi.fn(),
   idbPut: vi.fn(),
   readCatalog: vi.fn(async () => null),
+  registerScope: vi.fn((prefix: string) => prefix),
   scopeKey: (prefix: string) => prefix,
   STORE_CUSTOMERS: "catalog_customers",
   STORE_PRODUCTS: "catalog_products",
@@ -31,7 +32,7 @@ vi.mock("@/features/pos/offline/db.js", () => ({
 }));
 
 import axios from "@/api/axios.js";
-import { readCatalog } from "@/features/pos/offline/db.js";
+import { cacheCatalog, readCatalog, registerScope } from "@/features/pos/offline/db.js";
 
 const mockedGet = vi.mocked(axios.get);
 const mockedReadCatalog = vi.mocked(readCatalog);
@@ -78,7 +79,50 @@ describe("useProductsQuery (Phase 6 Feature 1 — products catalog domain)", () 
     await waitFor(() =>
       expect(screen.getByText("Product 1|Product 2")).toBeInTheDocument(),
     );
-    expect(mockedGet).toHaveBeenCalledWith("/products");
+    expect(mockedGet).toHaveBeenCalledWith("/products", { params: { pageSize: 500, afterId: 0 } });
+  });
+
+  it("joins cursor pages in order and only caches a complete list", async () => {
+    mockedGet.mockResolvedValueOnce({ data: { items: [product(8, 20, 2)], nextAfterId: 8 } } as never)
+      .mockResolvedValueOnce({ data: { items: [product(12, 24, 3)], nextAfterId: null } } as never);
+    const result = await fetchProductsWithOfflineCache();
+    expect(result.data.map(p => p.id)).toEqual([8, 12]);
+    expect(mockedGet).toHaveBeenLastCalledWith("/products", { params: { pageSize: 500, afterId: 8 } });
+  });
+
+  it("rejects a repeated cursor instead of looping or duplicating stock", async () => {
+    mockedGet.mockResolvedValue({ data: { items: [product(8, 20, 2)], nextAfterId: 8 } } as never);
+    await expect(fetchProductsWithOfflineCache()).rejects.toThrow("Invalid catalog order");
+  });
+
+  it("rejects an in-flight catalog after a register change without overwriting the cache", async () => {
+    vi.mocked(registerScope).mockReturnValueOnce("products:l1:t2").mockReturnValueOnce("products:l1:t2").mockReturnValueOnce("products:l1:t3");
+    mockedGet.mockResolvedValueOnce({ data: [product(1, 11, 1)] } as never);
+    await expect(fetchProductsWithOfflineCache()).rejects.toThrow("Register changed");
+    expect(cacheCatalog).not.toHaveBeenCalled();
+  });
+
+  it("keeps online products usable without advertising a failed disk write", async () => {
+    vi.mocked(cacheCatalog).mockRejectedValueOnce(new Error("quota exceeded"));
+    mockedGet.mockResolvedValueOnce({ data: [product(1, 11, 1)] } as never);
+    const result = await fetchProductsWithOfflineCache();
+    expect(result.data).toHaveLength(1);
+    expect(result.persisted).toBe(false);
+  });
+
+  it("keeps a second register out of the first register's full query cache", () => {
+    queryClient.setQueryData(productKeys.catalog(), { data: [product(1, 11, 1)], persisted: true });
+    vi.mocked(registerScope).mockReturnValueOnce("products:l1:t3");
+    expect(queryClient.getQueryData(productKeys.catalog())).toBeUndefined();
+  });
+
+  it("keeps the prior full cache when a later page loses its connection", async () => {
+    mockedGet.mockResolvedValueOnce({ data: { items: [product(1, 5, 2)], nextAfterId: 1 } } as never)
+      .mockRejectedValueOnce(Object.assign(new Error("Network Error"), { response: undefined }));
+    mockedReadCatalog.mockResolvedValueOnce([product(7, 77, 3)]);
+    const result = await fetchProductsWithOfflineCache();
+    expect(result.fromCache).toBe(true);
+    expect(result.data.map(p => p.id)).toEqual([7]);
   });
 
   it("invalidate-on-signal (stock/product revision) refetches the catalog", async () => {
@@ -115,9 +159,20 @@ describe("useProductsQuery (Phase 6 Feature 1 — products catalog domain)", () 
     await waitFor(() => expect(screen.getByText("error")).toBeInTheDocument());
   });
 
+  it("accepts browser network errors with no response property and rejects HTTP denials and cancellations", async () => {
+    mockedReadCatalog.mockResolvedValue([product(1, 11, 3)]);
+    mockedGet.mockRejectedValueOnce({ isAxiosError: true, code: "ERR_NETWORK" });
+    expect((await fetchProductsWithOfflineCache()).fromCache).toBe(true);
+    for (const error of [{ response: { status: 403 } }, { code: "ERR_CANCELED", response: undefined }]) {
+      mockedGet.mockRejectedValueOnce(error);
+      await expect(fetchProductsWithOfflineCache()).rejects.toBe(error);
+    }
+    expect(mockedReadCatalog).toHaveBeenCalledTimes(1);
+  });
+
   it("keys the catalog by business + location scope", () => {
     expect(productKeys.all).toEqual(["products"]);
-    expect(productKeys.catalog()).toEqual(["products", 1, 2, "catalog"]);
+    expect(productKeys.catalog()).toEqual(["products", 1, 2, "catalog", "products"]);
   });
 
   it("optimistic stock actions patch the catalog cache with the same math", async () => {

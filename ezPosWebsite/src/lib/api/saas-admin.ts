@@ -39,6 +39,10 @@ async function request<T>(
         ? SERVER_UNREACHABLE_MESSAGE
         : ((body.message as string | undefined) ??
           (res.ok ? "Done." : "Something went wrong. Please try again."));
+  } else if (res.status === 409 && body?.success === false &&
+      typeof body.message === "string" && body.message.trim()) {
+    // Safe conflict envelopes omit data. Preserve the gateway decision reason.
+    message = body.message;
   } else {
     message =
       res.status === 0
@@ -109,6 +113,9 @@ export interface AdminSubscription {
 }
 
 export interface AdminPayment {
+  businessId: number;
+  merchantReference: string | null;
+  invoiceStatus: string | null;
   id: number;
   amount: number;
   currency: string;
@@ -254,6 +261,12 @@ export async function fetchAdminPayments(params?: {
 
 export async function fetchAdminInvoices(): Promise<ApiResult<AdminInvoice[]>> {
   return request("/api/saas/invoices", { method: "GET" });
+}
+
+export function reviewPayment(paymentId: number, action: "approve" | "reject" | "recheck") {
+  return request<{status: string}>("/api/saas/payments/" + paymentId + "/review", {
+    method: "POST", body: JSON.stringify({action}),
+  });
 }
 
 export async function fetchAdminTickets(params?: {

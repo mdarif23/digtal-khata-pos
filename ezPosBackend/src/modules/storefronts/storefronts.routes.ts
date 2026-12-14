@@ -1,3 +1,5 @@
+import {manageGrowth} from "./member.js";
+import {catalog as catalogPage,bulkCatalog} from "./merchandising.js";
 import express from "express";
 import * as controller from "./storefront.controller.js";
 import {
@@ -8,7 +10,7 @@ import {
   requireBusinessAccess,
   requireFullAccess,
 } from "../../middleware/business.js";
-import { requirePermission } from "../../middleware/permissions.js";
+import { requireAnyPermission, requirePermission } from "../../middleware/permissions.js";
 
 /**
  * Hosted storefront platform — portal management routes (website platform
@@ -19,6 +21,7 @@ import { requirePermission } from "../../middleware/permissions.js";
  * Public shopper-facing reads go through /api/internal/* (renderer token),
  * NOT through these routes.
  */
+import {trackChannelWrite} from "../../middleware/channelReceipt.js";
 const router = express.Router();
 
 const read = [
@@ -34,6 +37,8 @@ const write = [
   requirePermission("storefront.manage"),
 ] as const;
 
+const design = [...read, requireFullAccess, requireAnyPermission(["storefront.manage","storefront.design"])] as const;
+const catalog = [...read, requireFullAccess, requireAnyPermission(["storefront.manage","products.edit"]),requireAnyPermission(["storefront.manage","products.view"])] as const;
 const sf = "/api/businesses/:businessId/storefronts";
 
 // Theme gallery (authenticated portal users).
@@ -49,8 +54,9 @@ router.post(`${sf}/media/register`, ...write, controller.registerMedia);
 router.delete(`${sf}/media/:mediaId`, ...write, controller.deleteMedia);
 router.get(`${sf}/:storefrontId`, ...read, controller.getStorefront);
 router.patch(`${sf}/:storefrontId`, ...write, controller.updateStorefront);
-router.patch(`${sf}/:storefrontId/draft-config`, ...write, controller.updateDraftConfig);
-router.delete(`${sf}/:storefrontId`, ...write, controller.archiveStorefront);
+router.patch(`${sf}/:storefrontId/draft-config`, ...design, controller.updateDraftConfig);
+router.delete(`${sf}/:storefrontId`, requireAuth, requireBusinessAccess(), requirePermission("storefront.manage"), trackChannelWrite("archiveStorefront"), controller.archiveStorefront);
+router.post(`${sf}/:storefrontId/test-checkout`, ...write, controller.testCheckout);
 router.post(`${sf}/:storefrontId/publish`, ...write, controller.publishStorefront);
 router.post(`${sf}/:storefrontId/unpublish`, ...write, controller.unpublishStorefront);
 router.get(`${sf}/:storefrontId/versions`, ...read, controller.listStorefrontVersions);
@@ -60,7 +66,7 @@ router.post(
   controller.restoreStorefrontVersion,
 );
 router.post(`${sf}/:storefrontId/subdomain`, ...write, controller.changeSubdomain);
-router.post(`${sf}/:storefrontId/preview-token`, ...write, controller.createPreviewToken);
+router.post(`${sf}/:storefrontId/preview-token`, ...design, controller.createPreviewToken);
 
 // Domains
 router.get(`${sf}/:storefrontId/domains`, ...read, controller.listDomains);
@@ -87,16 +93,18 @@ router.post(`${sf}/:storefrontId/pages`, ...write, controller.createPage);
 router.patch(`${sf}/:storefrontId/pages/:pageId`, ...write, controller.updatePage);
 router.delete(`${sf}/:storefrontId/pages/:pageId`, ...write, controller.deletePage);
 
+router.get(`${sf}/:storefrontId/catalog`,...read,requireAnyPermission(["storefront.manage","products.view"]),catalogPage);
+router.post(`${sf}/:storefrontId/catalog`,...catalog,bulkCatalog);
 // Product visibility
 router.get(`${sf}/:storefrontId/products`, ...read, controller.listVisibility);
 router.put(
   `${sf}/:storefrontId/products/:productId`,
-  ...write,
+  ...catalog,
   controller.upsertVisibility,
 );
 router.delete(
   `${sf}/:storefrontId/products/:productId`,
-  ...write,
+  ...catalog,
   controller.deleteVisibility,
 );
 
@@ -118,6 +126,7 @@ router.delete(
 router.get(
   `${sf}/:storefrontId/analytics`,
   ...read,
+  requireAnyPermission(["reports.sales.view","finance.overview.view"]),
   getStorefrontAnalytics,
 );
 
@@ -125,4 +134,8 @@ router.get(
 router.get(`${sf}/:storefrontId/payment-methods`, ...read, controller.getPaymentMethods);
 router.put(`${sf}/:storefrontId/payment-methods`, ...write, controller.updatePaymentMethods);
 
+const growthPath=sf+"/:storefrontId/growth";
+router.get(growthPath,...read,requirePermission("storefront.manage"),manageGrowth);
+router.put(growthPath,...write,manageGrowth);
+router.post(growthPath,...write,manageGrowth);
 export default router;

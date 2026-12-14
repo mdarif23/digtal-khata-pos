@@ -50,6 +50,7 @@ async function request<T>(
   try {
     response = await fetch(`${baseUrl.replace(/\/$/, "")}${path}`, {
       method,
+      redirect: "error",
       headers: {
         "Content-Type": "application/json",
         ...(auth?.terminalId !== undefined && auth?.secret

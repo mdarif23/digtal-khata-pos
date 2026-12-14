@@ -7,6 +7,7 @@ import {
   getProductsApi,
   updateProductApi,
 } from "@/features/products/product.api.js";
+import { registerScope } from "@/features/pos/offline/db.js";
 import { loadProductsWithCache } from "@/features/pos/offline/catalog.js";
 import type {
   ProductType,
@@ -30,6 +31,7 @@ import type { ProductTypeOutput } from "@/features/products/product.schema.js";
 export interface ProductsCache {
   data: ProductType[];
   fromCache: boolean;
+  persisted?: boolean;
 }
 
 export const productKeys = {
@@ -40,6 +42,7 @@ export const productKeys = {
       getActiveBusinessId(),
       getActiveLocationId(),
       "catalog",
+      registerScope("products"),
     ] as const,
   // Aligned with the pre-existing ["product","select-options"] TanStack key
   // (useProductUom / BarcodeGeneratorPage) — one cache for the same payload
@@ -50,11 +53,19 @@ export const productKeys = {
 
 /** Shared queryFn — also used by useInitializeApp's warm-start prefetch. */
 export function fetchProductsWithOfflineCache(): Promise<ProductsCache> {
-  return loadProductsWithCache<ProductType>(getProductsApi);
+  const scope = registerScope("products");
+  return loadProductsWithCache<ProductType>(getProductsApi).then(result => {
+    // The bootstrap may have run before the first catalog was available.
+    if (result.persisted) setTimeout(() => {
+      if (scope === registerScope("products")) window.dispatchEvent(new Event("ezpos:catalog-ready"));
+    }, 0);
+    return result;
+  });
 }
 
-export function useProductsQuery() {
+export function useProductsQuery(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: productKeys.catalog(),
     queryFn: fetchProductsWithOfflineCache,
     select: (result) => result.data,
@@ -66,13 +77,53 @@ export function useProductsQuery() {
  * useProductStore.getState().products reads in non-reactive contexts
  * (barcode scan chains, cart restore, offline allowance prep).
  */
+export const registerKey = () => [...productKeys.catalog(), "register"] as const;
+
+export function useRegisterProducts() {
+  return useQuery<ProductsCache>({
+    queryKey: registerKey(), enabled: false,
+    queryFn: async () => ({ data: [], fromCache: false }),
+  }).data?.data;
+}
+
 export function readProductsCache(): ProductType[] {
+  return queryClient.getQueryData<ProductsCache>(registerKey())?.data ?? readCompleteProductsCache();
+}
+
+export function readPreparedProducts() {
+  const cached = queryClient.getQueryData<ProductsCache>(productKeys.catalog());
+  return cached?.persisted ? cached.data : [];
+}
+
+export function readCompleteProductsCache(): ProductType[] {
   return queryClient.getQueryData<ProductsCache>(productKeys.catalog())?.data ?? [];
 }
 
+// A cart edit touches one variant. Preserve object identity for every
+// other product so the data layer can reuse its existing references.
+function withStock(rows: ProductType[], variantId: number, update: (quantity: number) => number | null) {
+  const index = rows.findIndex(product => product.variants.some(v => v.id === variantId));
+  const product = rows[index];
+  if (!product) return rows;
+  const variants = product.variants.slice();
+  const variantIndex = variants.findIndex(v => v.id === variantId);
+  const variant = variants[variantIndex]!;
+  const quantity = update(variant.quantity);
+  if (quantity === null || quantity === variant.quantity) return rows;
+  variants[variantIndex] = { ...variant, quantity };
+  const next = rows.slice();
+  next[index] = { ...product, variants };
+  return next;
+}
+
 function patchCatalogCache(map: (rows: ProductType[]) => ProductType[]): void {
-  queryClient.setQueryData<ProductsCache>(productKeys.catalog(), (current) =>
-    current ? { ...current, data: map(current.data) } : current,
+  queryClient.setQueriesData<ProductsCache>({ queryKey: productKeys.catalog(),
+    predicate: query => query.queryKey[5] !== "overview",
+  }, (current) => {
+    if (!current || !Array.isArray(current.data)) return current;
+    const data = map(current.data);
+    return data === current.data ? current : { ...current, data };
+  },
   );
 }
 
@@ -84,71 +135,26 @@ function patchCatalogCache(map: (rows: ProductType[]) => ProductType[]): void {
  */
 export const productCatalogActions = {
   returnVariantStock: (variantId: number, quantity: number): void =>
-    patchCatalogCache((rows) =>
-      rows.map((product) => ({
-        ...product,
-        variants: product.variants.map((variant) =>
-          variant.id === variantId
-            ? { ...variant, quantity: variant.quantity + quantity }
-            : variant,
-        ),
-      })),
-    ),
+    patchCatalogCache(rows => withStock(rows, variantId, previous => previous + quantity)),
   takeVariantStock: (variantId: number, quantity: number): void =>
-    patchCatalogCache((rows) =>
-      rows.map((product) => ({
-        ...product,
-        variants: product.variants.map((variant) =>
-          variant.id === variantId
-            ? {
-                ...variant,
-                quantity: Math.max(0, variant.quantity - quantity),
-              }
-            : variant,
-        ),
-      })),
-    ),
+    patchCatalogCache(rows => withStock(rows, variantId, previous => Math.max(0, previous - quantity))),
   tryTakeVariantStock: (variantId: number, quantity: number): boolean => {
     if (!Number.isFinite(quantity) || quantity <= 0) return false;
-
+    // The active register wins over stale pages or a background offline snapshot.
+    const row = readProductsCache().find(product => product.variants.some(v => v.id === variantId));
+    const available = row?.variants.find(v => v.id === variantId)?.quantity;
+    if (available == null || !Number.isFinite(available) || available < quantity) return false;
     let reserved = false;
-    queryClient.setQueryData<ProductsCache>(
-      productKeys.catalog(),
-      (current) => {
-        if (!current) return current;
-        const available = current.data
-          .flatMap((product) => product.variants)
-          .find((variant) => variant.id === variantId)?.quantity;
-        if (available === undefined || available < quantity) return current;
-
-        reserved = true;
-        return {
-          ...current,
-          data: current.data.map((product) => ({
-            ...product,
-            variants: product.variants.map((variant) =>
-              variant.id === variantId
-                ? { ...variant, quantity: variant.quantity - quantity }
-                : variant,
-            ),
-          })),
-        };
-      },
-    );
+    patchCatalogCache(rows => withStock(rows, variantId, available => {
+      if (!Number.isFinite(available) || available < quantity) return null;
+      reserved = true;
+      return available - quantity;
+    }));
     return reserved;
   },
   adjustVariantStock: async (variantId: number, data: StockAdjustmentInput) => {
     const result = await adjustVariantStockApi(variantId, data);
-    patchCatalogCache((rows) =>
-      rows.map((product) => ({
-        ...product,
-        variants: product.variants.map((variant) =>
-          variant.id === variantId
-            ? { ...variant, quantity: result.quantity }
-            : variant,
-        ),
-      })),
-    );
+    patchCatalogCache(rows => withStock(rows, variantId, () => result.quantity));
     return result;
   },
   createProduct: async (data: ProductTypeOutput) => {

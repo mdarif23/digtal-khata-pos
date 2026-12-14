@@ -29,7 +29,7 @@ never duplicates anything, and never resets a subscription or trial.
 2. **Business operational configuration** — what the business activated: `businesses.mode`
    (`commerceEnums.ts`), gated by `requireBusinessMode` / `requireBusinessModePortal` /
    `requireSurfaceModes` middleware.
-3. **User permissions** — what a person may do: 161-key RBAC catalog
+3. **User permissions** — what a person may do: RBAC catalog
    (`rbac/permissions.ts`), `user_roles` union + `user_location_assignments`
    ("what vs where" are separate axes), re-read from the DB on **every** request.
 
@@ -106,8 +106,9 @@ Online orders post to the **same double-entry GL** as POS (Phase 4):
 - **Settings → Business Operations**: POS (`/settings/business-operations`) and website
   (`/account/business-operations`) — mode switcher + per-channel readiness snapshot
   (`GET /api/businesses/:id/operations`). The mode switch is the dedicated
-  `PATCH /api/businesses/:id/mode` route, **deliberately reachable while the subscription is
-  read-only** (E4 — configuration, not data).
+  `PATCH /api/businesses/:id/mode` route. It requires full subscription access and
+  `settings.edit`. The POS and portal send the review revision and, when required, terminal
+  reconciliation confirmation. See [Integrations access and recovery](INTEGRATIONS-PHASE-1.md).
 - **Security fix**: `PUT /api/businesses/:id` now requires `settings.edit` (previously any
   active member could edit the profile and flip the mode).
 - **Mode-aware POS**: the session carries the business mode; navigation and route guards

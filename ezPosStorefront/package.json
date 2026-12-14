@@ -9,6 +9,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource-variable/noto-sans-bengali": "^5.3.1",
     "@fontsource/inter": "^5.2.5",
     "@fontsource/lora": "^5.2.5",
     "@fontsource/playfair-display": "^5.2.5",

@@ -192,6 +192,7 @@ describe("phase 9 security & load", { skip: !runIntegration }, () => {
       `/api/businesses/${ctx.businessId}/storefront/keys`,
       {
         name,
+        acknowledgeLiveData: true,
         scopes: ["products:read", "inventory:read", "orders:read", "orders:write"],
       },
     );

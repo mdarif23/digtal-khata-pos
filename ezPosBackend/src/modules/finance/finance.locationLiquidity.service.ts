@@ -12,17 +12,16 @@ type Movement = { locationId: number | null; category: string; source: string; i
 
 export async function readLocationLiquidity(tx: Tx, businessId: number, position: Position, forecast: CashForecast,
   calendar: Calendar["dated"], from: string, to: string, historicCovered: boolean) {
-  const [{ rows: locations }, { rows: tags }, { rows: movements }] = await Promise.all([
-    tx.execute<{ id: number; name: string; status: string }>(sql`SELECT id,name,status FROM locations WHERE business_id=${businessId} ORDER BY name,id`),
-    tx.execute<CashTag>(sql`
+  const { rows: locations } = await tx.execute<{ id: number; name: string; status: string }>(sql`SELECT id,name,status FROM locations WHERE business_id=${businessId} ORDER BY name,id`);
+  const { rows: tags } = await tx.execute<CashTag>(sql`
       SELECT l.account_id AS "glAccountId", min(l.location_id) AS "locationId", count(DISTINCT l.location_id)::int AS "locationCount",
         bool_or(l.location_id IS NULL) AS untagged
       FROM journal_entries j JOIN journal_entry_lines l ON l.entry_id=j.id AND l.business_id=j.business_id
       JOIN chart_of_accounts a ON a.id=l.account_id AND a.business_id=l.business_id AND a.is_cash
       WHERE j.business_id=${businessId} AND j.status IN ('posted','reversed') AND j.entry_date<=${position.asOf}::date
       GROUP BY l.account_id
-    `),
-    tx.execute<Movement>(sql`
+    `);
+  const { rows: movements } = await tx.execute<Movement>(sql`
       WITH considered AS (
         SELECT j.id,j.source_type, j.cash_flow_category, original.source_type AS original_source,
           bool_and(a.is_cash) AS cash_only, sum(l.debit-l.credit) FILTER (WHERE a.is_cash) AS net_cash
@@ -45,8 +44,7 @@ export async function readLocationLiquidity(tx: Tx, businessId: number, position
       )
       SELECT l.location_id AS "locationId",l.category,l.source,sum(l.debit)::text AS inflow,sum(l.credit)::text AS outflow
       FROM lines l WHERE l.debit<>0 OR l.credit<>0 GROUP BY l.location_id,l.category,l.source
-    `),
-  ]);
+    `);
   const byAccount = new Map(tags.map((row) => [row.glAccountId, row]));
   const allocations = position.accounts.map((row) => {
     const tag = byAccount.get(row.glAccountId);

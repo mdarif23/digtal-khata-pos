@@ -1,3 +1,4 @@
+import { readBulkList } from "../sales/checkoutQueue.js";
 import type { Request, Response } from "express";
 import * as purchasesService from "./purchases.service.js";
 import { getBusinessId } from "../../middleware/business.js";
@@ -69,9 +70,17 @@ export async function createPurchase(req: Request, res: Response) {
     return sendSafeError(res, err, "Unable to create the purchase.");
   }
 }
+function selectedOrder(value: unknown) {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !/^[1-9]\d{0,9}$/.test(value) || Number(value) > 2147483647) return null;
+  return Number(value);
+}
+
 export async function getPurchasesSummary(req: Request, res: Response) {
   try {
-    const result = await purchasesService.getPurchasesSummary(getBusinessId(req));
+    const id = selectedOrder(req.query.purchaseId);
+    if (id === null) return res.status(400).json({ message: "Invalid purchase order." });
+    const result = await purchasesService.getPurchasesSummary(getBusinessId(req), id);
     res.status(200).json(result);
   } catch (err) {
     sendSafeError(res, err, "Unable to load purchases.");
@@ -79,10 +88,11 @@ export async function getPurchasesSummary(req: Request, res: Response) {
 }
 export async function getPurchasesItems(req: Request, res: Response) {
   try {
-    const result = await purchasesService.getPurchasesItems(
-      getBusinessId(req),
-      getLocationId(req),
-    );
+    const id = selectedOrder(req.query.purchaseId);
+    if (id === null) return res.status(400).json({ message: "Invalid purchase order." });
+    const businessId = getBusinessId(req);
+    const read = () => purchasesService.getPurchasesItems(businessId, getLocationId(req), id);
+    const result = id === undefined ? await readBulkList(businessId, read) : await read();
     res.status(200).json(result);
   } catch (err) {
     sendSafeError(res, err, "Unable to load purchase items.");

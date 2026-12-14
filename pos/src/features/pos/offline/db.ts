@@ -47,9 +47,17 @@ export function scopeKey(prefix: string): ScopeKey {
   return `${prefix}:${sessionScope.user}:${sessionScope.business}`;
 }
 
+let register = "";
+export function bindOutboxScope(locationId: number | null, terminalId: number | null) {
+  register = ":l" + (locationId ?? "none") + ":t" + (terminalId ?? "none");
+}
+export function registerScope(prefix: string): string {
+  return scopeKey(prefix) + register;
+}
+
 let dbPromise: Promise<IDBDatabase> | null = null;
 
-function openDb(): Promise<IDBDatabase> {
+export function openDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
@@ -155,6 +163,7 @@ export type OutboxKind =
   | "drawer.close";
 
 export interface OutboxEntry {
+  scope?: string;
   /** Client-generated transaction id — the sale idempotency key / op id. */
   clientSaleId: string;
   status: OutboxStatus;
@@ -184,12 +193,13 @@ export async function putOutboxEntry(entry: OutboxEntry): Promise<void> {
 export async function getOutboxEntry(
   clientSaleId: string,
 ): Promise<OutboxEntry | undefined> {
-  return idbGet<OutboxEntry>(STORE_OUTBOX, clientSaleId);
+  const entry = await idbGet<OutboxEntry>(STORE_OUTBOX, clientSaleId);
+  return entry?.scope === registerScope("outbox") ? entry : undefined;
 }
 
 export async function listOutbox(): Promise<OutboxEntry[]> {
   const all = await idbGetAll<OutboxEntry>(STORE_OUTBOX);
-  return all.sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
+  return all.filter(e => e.scope === registerScope("outbox")).sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
 }
 
 export async function purgeSyncedBefore(iso: string): Promise<void> {
@@ -203,6 +213,7 @@ export async function purgeSyncedBefore(iso: string): Promise<void> {
 // --- sync log (bounded history) ----------------------------------------------
 
 export interface SyncLogEntry {
+  scope?: string;
   at: string;
   kind: "sync_ok" | "sync_failed" | "conflict" | "recorded_offline";
   clientSaleId: string | null;
@@ -210,7 +221,7 @@ export interface SyncLogEntry {
 }
 
 export async function appendSyncLog(entry: SyncLogEntry): Promise<void> {
-  await withStore(STORE_SYNC_LOG, "readwrite", (s) => s.add(entry));
+  await withStore(STORE_SYNC_LOG, "readwrite", (s) => s.add({ ...entry, scope: registerScope("outbox") }));
 }
 
 export async function readSyncLog(limit = 50): Promise<SyncLogEntry[]> {
@@ -218,7 +229,7 @@ export async function readSyncLog(limit = 50): Promise<SyncLogEntry[]> {
   const entries = all.filter(
     (v): v is SyncLogEntry => v !== null && typeof v === "object" && "at" in v,
   );
-  return entries.sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit);
+  return entries.filter(e => e.scope === registerScope("outbox")).sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit);
 }
 
 // --- durability --------------------------------------------------------------
@@ -232,4 +243,45 @@ export async function requestPersistentStorage(): Promise<void> {
   } catch {
     // Not supported — the outbox still works, just with normal eviction.
   }
+}
+
+// Older records did not capture a register identity. Never replay them
+// automatically on a shared browser or reveal their contents in history.
+export async function legacyPendingCount() {
+  const all = await idbGetAll<OutboxEntry>(STORE_OUTBOX);
+  return all.filter(e => !e.scope && e.status !== "synced").length;
+}
+
+export async function recoverLegacySale(reference: string, amount: number): Promise<void> {
+  const scope = registerScope("outbox");
+  const failure = "Could not match an unassigned offline sale. Check the full reference and amount.";
+  if (!/:l[1-9]\d*:t[1-9]\d*$/.test(scope) || !reference || !Number.isFinite(amount) || amount <= 0)
+    throw new Error(failure);
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([STORE_OUTBOX, STORE_SYNC_LOG], "readwrite");
+    const outbox = tx.objectStore(STORE_OUTBOX);
+    const request = outbox.get(reference);
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(new Error(failure));
+    request.onsuccess = () => {
+      const entry: OutboxEntry | undefined = request.result;
+      const payload = entry?.payload as { idempotencyKey?: string; businessId?: number; locationId?: number; terminalId?: number } | undefined;
+      if (!entry || entry.scope || entry.status === "synced" ||
+        (entry.kind && entry.kind !== "sale") || payload?.idempotencyKey !== reference ||
+        (payload.businessId != null && payload.businessId !== Number(sessionScope.business)) ||
+        (payload.locationId != null && !scope.includes(":l" + payload.locationId + ":")) ||
+        (payload.terminalId != null && !scope.endsWith(":t" + payload.terminalId)) ||
+        amount !== entry.summary?.total || scope !== registerScope("outbox")) {
+        tx.abort();
+        return;
+      }
+      // Keep the original key and payload. A separate reviewed retry is
+      // required and the server still enforces all permissions and stock rules.
+      outbox.put({ ...entry, scope, kind: "sale", status: "failed",
+        lastError: entry.lastError ?? "Recovered offline sale. Review the receipt before re-queuing." });
+      tx.objectStore(STORE_SYNC_LOG).add({ scope, at: new Date().toISOString(), kind: "conflict",
+        clientSaleId: reference, detail: "Original receipt matched. Waiting for a reviewed retry." });
+    };
+  });
 }

@@ -1,88 +1,30 @@
-import { eq, inArray, lt, or, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { db } from "../db/schema/index.js";
-import { integrations } from "../db/schema/integrations.js";
-import {
-  processSyncJobs,
-  pushCustomerUpdates,
-  pushStockLevels,
-} from "../modules/integrations/integrations.service.js";
+import { processSyncJobs } from "../modules/integrations/integrations.service.js";
 
-/**
- * Integration sweeps (Phase 9.3): process the sync queue (retries with
- * backoff, dead-lettering) and periodically push current availability to
- * connected WooCommerce stores so online channels reflect ezPos stock.
- */
-export async function runIntegrationSweeps(now: Date = new Date()): Promise<{
-  processedJobs: number;
-  failedJobs: number;
-  stockPushes: number;
-  customerPushes: number;
-}> {
-  const results = {
-    processedJobs: 0,
-    failedJobs: 0,
-    stockPushes: 0,
-    customerPushes: 0,
-  };
+// Advance the store clock and enqueue the work in one transaction. A second
+// worker can claim the next sites without issuing duplicate exports.
+export async function enqueueDueStores(now = new Date()) {
+  return db.execute(sql`WITH due AS (
+    UPDATE integrations SET sync_after=now()+interval '5 minutes'
+    WHERE id IN (SELECT id FROM integrations
+      WHERE status='connected' AND platform='woocommerce' AND sync_after<=${now.toISOString()}
+      AND (cardinality(hook_ids)=0 OR verified_at IS NOT NULL)
+      ORDER BY sync_after,id LIMIT 20 FOR UPDATE SKIP LOCKED)
+    RETURNING *
+  )
+  INSERT INTO integration_sync_jobs (business_id,integration_id,job_type,payload,source_key,policy_version)
+    SELECT d.business_id,d.id,t.kind,'{}'::jsonb,t.kind||':store',coalesce(p.revision,0)
+    FROM due d LEFT JOIN channel_policies p ON p.integration_id=d.id
+    CROSS JOIN (VALUES ('order_reconcile'),('stock_push'),('price_push'),('customer_push')) AS t(kind)
+    WHERE t.kind IN ('order_reconcile','stock_push')
+       OR (t.kind='price_push' AND d.sync_policy->>'mappedPrices'='approved')
+       OR (t.kind='customer_push' AND d.customer_sync_enabled AND d.sync_policy->>'customerProfiles'='approved'
+            AND (d.customer_synced_at IS NULL OR d.customer_synced_at < now()-interval '60 minutes'))
+    ON CONFLICT DO NOTHING RETURNING id`);
+}
 
-  try {
-    const jobs = await processSyncJobs(now);
-    results.processedJobs = jobs.processed;
-    results.failedJobs = jobs.failed;
-  } catch (err) {
-    console.error("Sync job sweep failed:", err);
-  }
-
-  try {
-    // Stock push for connected WooCommerce stores whose last push is older
-    // than 5 minutes (per-interval pacing independent of job retries).
-    const due = await db
-      .select({ id: integrations.id })
-      .from(integrations)
-      .where(
-        sql`(${integrations.lastSyncAt} is null or ${integrations.lastSyncAt} < ${new Date(
-          now.getTime() - 5 * 60_000,
-        ).toISOString()})
-        and ${integrations.status} = 'connected'`,
-      )
-      .limit(20);
-    for (const integration of due) {
-      try {
-        results.stockPushes += await pushStockLevels(integration.id);
-      } catch (err) {
-        console.error(`Stock push failed for integration ${integration.id}:`, err);
-      }
-    }
-  } catch (err) {
-    console.error("Stock push sweep failed:", err);
-  }
-
-  try {
-    // Customer sync (Module 12): push customers created/updated since the
-    // last watermark to connected WooCommerce stores (hourly pacing).
-    const due = await db
-      .select({ id: integrations.id })
-      .from(integrations)
-      .where(
-        sql`${integrations.customerSyncEnabled} and ${integrations.status} = 'connected'
-        and (${integrations.customerSyncedAt} is null or ${integrations.customerSyncedAt} < ${new Date(
-          now.getTime() - 60 * 60_000,
-        ).toISOString()})`,
-      )
-      .limit(20);
-    for (const integration of due) {
-      try {
-        results.customerPushes += await pushCustomerUpdates(integration.id);
-      } catch (err) {
-        console.error(
-          `Customer push failed for integration ${integration.id}:`,
-          err,
-        );
-      }
-    }
-  } catch (err) {
-    console.error("Customer push sweep failed:", err);
-  }
-
-  return results;
+export async function runIntegrationSweeps(now = new Date()) {
+  await enqueueDueStores(now);
+  return processSyncJobs(new Date(), "exports");
 }

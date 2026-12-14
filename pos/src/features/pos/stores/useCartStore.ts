@@ -577,7 +577,7 @@ export async function resumeHeldItems(
     conversionFactor?: number | null;
   }[],
 ): Promise<{ lines: CartType[]; missing: string[] }> {
-  const products = readProductsCache();
+  const products = [...readProductsCache()];
   const lines: CartType[] = [];
   const missing: string[] = [];
 
@@ -591,6 +591,11 @@ export async function resumeHeldItems(
   await Promise.all(
     [...new Set(slimItems.map((item) => item.variantId))].map(
       async (variantId) => {
+        if (!products.some(row => row.variants.some(v => v.id === variantId))) {
+          const { findCatalogVariant } = await import("@/features/products/hooks/useCatalogPage.js");
+          const product = await findCatalogVariant(variantId).catch(() => undefined);
+          if (product) products.push(product);
+        }
         try {
           const data = await fetchSellUnits(variantId, locationId);
           unitsByVariant.set(variantId, data.units);

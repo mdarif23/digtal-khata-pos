@@ -193,7 +193,7 @@ function NotificationBellPanel({ revision }: { revision: number }) {
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-wrap justify-end gap-2">
-            <Button size="sm" variant="outline" render={<Link to={mySteadfastCodRefundQueuePath} />} onClick={() => setOpen(false)}>
+            <Button size="sm" variant="outline" nativeButton={false} render={<Link to={mySteadfastCodRefundQueuePath} />} onClick={() => setOpen(false)}>
               My Follow-ups
             </Button>
             <Button size="sm" variant="outline" onClick={() => void markAll()}>

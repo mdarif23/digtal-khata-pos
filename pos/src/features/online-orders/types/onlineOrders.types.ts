@@ -55,6 +55,8 @@ export const PAYMENT_LABELS: Record<PaymentStatus, string> = {
 export interface OnlineOrderRow {
   id: number;
   invoiceNumber: string;
+  codConfirmBy?:string|null; gatewayExpiresAt?:string|null;
+  originStorefrontId?: number | null;
   channel: SalesChannel;
   status: OrderStatus;
   paymentStatus: PaymentStatus;
@@ -71,7 +73,10 @@ export interface OnlineOrderRow {
   assignedToName: string | null;
 }
 
+export const orderQueues={open:"Open orders",confirmation:"Pending confirmation",dispatch:"To dispatch",pickup:"Store pickup",failed:"Failed payments",returns:"Returns",cod:"Outstanding COD"} as const;
 export interface OnlineOrdersFilters {
+  queue?:keyof typeof orderQueues|undefined;
+  storefrontId?: number | "unattributed" | undefined;
   channel?: FulfillmentChannelFilter | undefined;
   status?: OrderStatus | undefined;
   fulfillmentStatus?: FulfillmentState | undefined;
@@ -123,6 +128,7 @@ export interface OrderDetailItem {
   variantName?: string | undefined;
   quantity: number;
   returnedQuantity?: number;
+  assignedSerials?:string[];
   trackingType?: string | null;
   sellingPrice: number;
   lineTotal: number;
@@ -131,6 +137,8 @@ export interface OrderDetailItem {
 export interface OrderDetail {
   id: number;
   invoiceNumber: string;
+  codConfirmBy?:string|null; gatewayExpiresAt?:string|null;
+  originStorefrontId?: number | null;
   channel: string;
   status: string;
   paymentStatus: string;
@@ -140,6 +148,7 @@ export interface OrderDetail {
   vat: number | null;
   finalTotal: number | null;
   dueAmount: number | null;
+  refundDeliveryOnFullReturn?: boolean;
   deliveryFee: number | null;
   note: string | null;
   externalOrderId: string | null;
@@ -259,13 +268,14 @@ export interface ShipmentInput {
   courierName?: string | undefined;
   courierService?: string | undefined;
   trackingNumber?: string | undefined;
-  expectedDeliveryDate?: string | undefined;
+  expectedDeliveryDate?: string | null | undefined;
   shippingCost?: number | undefined;
   notes?: string | undefined;
   referenceUrl?: string | undefined;
 }
 
 export interface DeliverInput {
+  idempotencyKey?: string;
   codCollected?: boolean | undefined;
   codAmount?: number | undefined;
   codMethod?: "cash" | "bangla_qr" | "card" | "sslcommerz" | undefined;

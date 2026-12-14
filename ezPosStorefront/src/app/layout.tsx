@@ -1,3 +1,5 @@
+import "@fontsource-variable/noto-sans-bengali";
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import "./globals.css";
 import "@fontsource/inter/400.css";
@@ -27,7 +29,7 @@ export default function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body><Suspense fallback={<main aria-busy="true">Loading…</main>}>{children}</Suspense></body>
     </html>
   );
 }

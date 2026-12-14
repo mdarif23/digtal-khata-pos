@@ -133,7 +133,7 @@ export async function seedProduct(
           status: "active",
           imageUrl: null,
           imageFile: null,
-          batchNumber: "",
+          batchNumber: trackingType === "batch" ? "OPEN-" + Date.now() : "",
           purchasePrice: 40,
           quantity,
           expiryDate: null,

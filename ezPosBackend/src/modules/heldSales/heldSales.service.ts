@@ -1,3 +1,4 @@
+import { lockCounterMode } from "../businesses/checkoutAccess.js";
 import { and, asc, eq, isNotNull, lt } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { heldSales } from "../../db/schema/heldSales.js";
@@ -58,6 +59,7 @@ export async function createHeldSale(input: {
   }
   const ttl = ttlMs();
   const created = await db.transaction(async (tx) => {
+    await lockCounterMode(tx,input.businessId);
     const [created] = await tx
       .insert(heldSales)
       .values({

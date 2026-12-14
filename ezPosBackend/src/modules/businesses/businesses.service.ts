@@ -1,3 +1,7 @@
+import { checkModeChange, modeReview, type ReviewInput } from "./channelAccess.js";
+import { assertWithinLocationLimit, getEntitlements } from "../../services/entitlements.js";
+import { storefrontApiKeys } from "../../db/schema/storefrontApiKeys.js";
+import { webhookEndpoints } from "../../db/schema/webhooks.js";
 import { and, count, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { businesses } from "../../db/schema/businesses.js";
@@ -45,6 +49,7 @@ export interface CreatedBusinessResult {
     currentPeriodEnd: Date | null;
   } | null;
   trialSkipped: boolean;
+  trialAlreadyUsed: boolean;
 }
 
 async function generateUniqueSlug(
@@ -277,6 +282,7 @@ export async function createBusinessForUser(
         currentPeriodEnd: trial.currentPeriodEnd,
       },
       trialSkipped: trial.trialSkipped,
+      trialAlreadyUsed: userAlreadyUsedTrial,
     };
   });
 }
@@ -400,20 +406,14 @@ export async function updateBusinessForMembership(
   return getBusinessForMembership(userId, businessId);
 }
 
-/**
- * Operating-model switch through the dedicated PATCH /mode route. Membership
- * is re-verified in-service (the route also enforces settings.edit), and the
- * route deliberately omits requireFullAccess: switching the operating
- * configuration is configuration, not data, so a read-only (expired-trial)
- * tenant may still flip modes even though every other write stays blocked.
- */
 export async function changeBusinessModeForMembership(
   userId: number,
   businessId: number,
   mode: BusinessDetail["mode"],
+  input: ReviewInput = {},
 ): Promise<BusinessDetail> {
   await getBusinessForMembership(userId, businessId);
-  await changeBusinessMode(businessId, mode, userId);
+  await changeBusinessMode(businessId, mode, userId, input);
   return getBusinessForMembership(userId, businessId);
 }
 
@@ -498,7 +498,7 @@ export async function getBusinessOperationsSummary(
       .where(
         and(
           eq(integrations.businessId, businessId),
-          sql`${integrations.status} <> 'disconnected'`,
+          eq(integrations.status, "connected"),
         ),
       ),
     db
@@ -714,22 +714,11 @@ export async function deleteBusinessForMembership(
   });
 }
 
-/**
- * Operating-model change (Phase 9). Rules:
- * - Downgrading to physical_only is blocked while integrations are
- *   connected OR a hosted storefront is live (WB-08 — a silent dark site is
- *   the online-only counterpart of the integration 409).
- * - Moving to online_only/omnichannel without any ACTIVE location
- *   auto-creates a default "Online Store" location — online inventory must
- *   live somewhere (WB-07: an archived-only location is not a stock source).
- * - Serialized: two concurrent switches must not double-provision (WB-06) —
- *   the business row is locked FOR UPDATE inside the transaction and the
- *   location check re-reads under that lock.
- */
 async function changeBusinessMode(
   businessId: number,
   mode: "physical_only" | "online_only" | "omnichannel",
   actorUserId: number | null,
+  input: ReviewInput,
 ): Promise<void> {
   await db.transaction(async (tx) => {
     const [current] = await tx
@@ -737,39 +726,19 @@ async function changeBusinessMode(
       .from(businesses)
       .where(eq(businesses.id, businessId))
       .for("update");
-    if (!current || current.mode === mode) return;
-
+    if (!current) throw new NotFoundError("Business not found.");
+    const review = await modeReview(tx, businessId);
+    checkModeChange(review, mode, input);
+    if (current.mode === mode) return;
+    const access = computeSubscriptionState((await getEntitlements(businessId, tx)).subscription);
+    if (access.accessMode !== "full") throw new ForbiddenError("Renew your subscription before changing business mode.");
     if (mode === "physical_only") {
-      const [connected] = await tx
-        .select({ id: integrations.id })
-        .from(integrations)
-        .where(
-          and(
-            eq(integrations.businessId, businessId),
-            sql`${integrations.status} <> 'disconnected'`,
-          ),
-        )
-        .limit(1);
-      if (connected) {
-        throw new ConflictError(
-          "Disconnect all storefront integrations before switching to physical-only.",
-        );
-      }
-      const [liveStorefront] = await tx
-        .select({ id: storefronts.id })
-        .from(storefronts)
-        .where(
-          and(
-            eq(storefronts.businessId, businessId),
-            isNull(storefronts.archivedAt),
-          ),
-        )
-        .limit(1);
-      if (liveStorefront) {
-        throw new ConflictError(
-          "Archive the hosted storefront before switching to physical-only.",
-        );
-      }
+      await tx.update(storefrontApiKeys).set({ suspendedAt: new Date() })
+        .where(and(eq(storefrontApiKeys.businessId, businessId), isNull(storefrontApiKeys.revokedAt), isNull(storefrontApiKeys.suspendedAt)));
+      await tx.update(webhookEndpoints).set({ status: "paused",revision:sql`revision+1` })
+        .where(and(eq(webhookEndpoints.businessId, businessId), inArray(webhookEndpoints.status, ["active","verifying"])));
+      await tx.execute(sql`UPDATE webhook_deliveries SET status='cancelled',lease_id=NULL,lease_until=NULL
+        WHERE business_id=${businessId} AND status='pending'`);
     }
 
     await tx
@@ -789,6 +758,8 @@ async function changeBusinessMode(
         )
         .limit(1);
       if (!anyLocation) {
+        await assertWithinLocationLimit(businessId, tx);
+        await tx.update(locations).set({isDefault:false}).where(and(eq(locations.businessId,businessId),eq(locations.isDefault,true)));
         await tx.insert(locations).values({
           businessId,
           name: "Online Store",
@@ -799,16 +770,13 @@ async function changeBusinessMode(
       }
     }
 
-    // K3-003: the mode gates every surface in the product (sales,
-    // registers, offline, storefronts) and is deliberately reachable
-    // WITHOUT requireFullAccess — it must leave an audit trail.
     await recordAuditInTx(tx, {
       businessId,
       actorUserId,
       action: "business.mode_changed",
       entityType: "business",
       entityId: businessId,
-      metadata: { from: current.mode, to: mode },
+      metadata: { from: current.mode, to: mode, devicesSynced: input.devicesSynced === true, suspendedKeys:mode==="physical_only"?review.keys:0, pausedEndpoints:mode==="physical_only"?review.hooks:0 },
     });
   });
 }

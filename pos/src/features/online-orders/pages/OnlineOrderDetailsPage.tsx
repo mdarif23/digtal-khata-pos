@@ -1,6 +1,10 @@
+import { createRequestUuid } from "@/lib/createRequestUuid";
+import { ParcelEvidence,ServiceUpdates } from "../components/DispatchDesk";
+import {WebsiteExchanges} from "../components/WebsiteExchanges";
+import {BranchStock} from "../components/StoreOperations";
 import { useState } from "react";
 import { isAxiosError } from "axios";
-import { Link, useParams } from "react-router";
+import { Link,useLocation, useParams } from "react-router";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -80,6 +84,7 @@ const COD_METHODS = ["cash", "bangla_qr", "card", "sslcommerz"] as const;
 /** Order details & fulfillment (module two §5–§7). Payment and fulfillment
  * badges are always independent — shipping never implies payment. */
 export function OnlineOrderDetailsPage() {
+  const previous=useLocation();
   const { orderId: orderIdParam } = useParams();
   const orderId = Number(orderIdParam);
   const { hasPermission } = usePermissions();
@@ -103,14 +108,16 @@ export function OnlineOrderDetailsPage() {
 
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
+  const [collectionKey, setCollectionKey] = useState(() => createRequestUuid());
   const [codOpen, setCodOpen] = useState(false);
   const [codMethod, setCodMethod] = useState<(typeof COD_METHODS)[number]>("cash");
   const [pickedAssignee, setPickedAssignee] = useState<string>("");
+  const [scans,setScans]=useState<Record<number,string>>({});
   const [pickupCode, setPickupCode] = useState("");
   const [returnOpen, setReturnOpen] = useState(false);
 
   const canAssign = hasPermission("orders.assign");
-  const staffQuery = useAssignableStaff(canAssign);
+  const staffQuery = useAssignableStaff(canAssign, orderId);
 
   const order = orderQuery.data;
   const snapshot = fulfillmentQuery.data;
@@ -138,7 +145,7 @@ export function OnlineOrderDetailsPage() {
               : "Order not found."}
           </p>
           <Button
-            render={<Link to="/online-orders" />}
+            render={<Link to={"/online-orders"+previous.search} state={previous.state} />}
             variant="outline"
             size="sm"
             className="mt-3"
@@ -150,6 +157,9 @@ export function OnlineOrderDetailsPage() {
     );
   }
 
+  const tracked=order.items.filter(i=>i.trackingType==="serial");
+  const serials=Object.fromEntries(tracked.map(i=>[String(i.id),(scans[i.id]??"").split(/\r?\n/).map(s=>s.trim()).filter(Boolean)]));
+  const needsScans=tracked.some(i=>serials[String(i.id)]?.length!==i.quantity||!hasPermission("orders.pack"));
   const status = order.status;
   const fulfillment = order.fulfillmentStatus;
   const isPending = status === "pending";
@@ -161,6 +171,7 @@ export function OnlineOrderDetailsPage() {
   const steadfastReturnReceived = snapshot?.shipment?.courierProvider === "steadfast"
     && snapshot.shipment.courierBookingState === "booked"
     && /^(cancelled|partial_delivered)_return_received$/.test(snapshot.shipment.courierReturnStatus ?? "");
+  const hosted=!!order.originStorefrontId;
   const isPickup = Boolean(order.pickupExpiresAt);
   const pickupHoldActive = order.pickupExpiresAt ? new Date(order.pickupExpiresAt).getTime() > Date.now() : false;
 
@@ -185,7 +196,7 @@ export function OnlineOrderDetailsPage() {
   return (
     <PageContainer>
       <Button
-        render={<Link to="/online-orders" />}
+        render={<Link to={"/online-orders"+previous.search} state={previous.state} />}
         variant="ghost"
         size="sm"
         className="w-fit"
@@ -217,16 +228,24 @@ export function OnlineOrderDetailsPage() {
 
       {!counterDelivery && hasPermission("commission.manage") && canAssign && <OrderCommissionAttribution key={orderId} orderId={orderId} />}
       {!counterDelivery && hasPermission("commission.manage") && hasPermission("payroll.approve") && <OrderCommissionCosts key={`costs-${orderId}`} orderId={orderId} />}
+      {!hosted&&order.channel==="custom_storefront"&&hasPermission("sales.return")&&
+        <WebsiteExchanges key={order.id} order={order} refresh={()=>{void orderQuery.refetch();void timelineQuery.refetch();void fulfillmentQuery.refetch()}}/>}
+      {hosted&&<ServiceUpdates key={orderId} id={orderId}/>}
+      {hosted&&!isPickup&&isCompleted&&hasPermission("orders.manage_shipping")&&<ParcelEvidence key={order.id} order={order} failed={snapshot?.shipment?.status==="failed"&&!snapshot.shipment.courierProvider} refresh={()=>{void fulfillmentQuery.refetch();void timelineQuery.refetch()}}/>}
+      {tracked.map(i=><div key={i.id} className="rounded-lg border p-4 text-sm">{i.variantName||i.productName} · {i.quantity} serials
+      {isPending?hasPermission("orders.pack")?<label className="block">Scan at packing or collection, one serial per line<textarea className="mt-1 block rounded border p-2" value={scans[i.id]??""} onChange={e=>setScans({...scans,[i.id]:e.target.value})}/></label>:<p>Requires packing permission</p>:<p>{i.assignedSerials?.join(", ")}</p>}</div>)}
       {/* Workflow actions */}
       {!isCancelled ? (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-4 py-3">
-          {isPending && !isPickup && hasPermission("orders.confirm") ? (
+          {hosted && isCompleted && !steadfastReturnReceived && snapshot?.shipment?.courierProvider!=="steadfast" && fulfillment!=="shipped" && hasPermission("sales.return") &&
+            <Button variant="outline" onClick={()=>setReturnOpen(true)}>Reverse or return items</Button>}
+          {isPending && !isPickup && !order.gatewayExpiresAt && hasPermission("orders.confirm") ? (
             <Button
               type="button"
-              disabled={confirmOrder.isPending}
+              disabled={needsScans||confirmOrder.isPending || (!!order.codConfirmBy && new Date(order.codConfirmBy).getTime()<=Date.now())}
               onClick={() =>
                 void onAction("Order confirmed", () =>
-                  confirmOrder.mutateAsync(orderId),
+                  confirmOrder.mutateAsync({orderId,serials}),
                 )
               }
             >
@@ -244,7 +263,7 @@ export function OnlineOrderDetailsPage() {
               event.preventDefault();
               if (!pickupHoldActive || collectPickup.isPending) return;
               void onAction("Pickup confirmed", async () => {
-                await collectPickup.mutateAsync({ orderId, code: pickupCode.trim() });
+                await collectPickup.mutateAsync({ orderId, serials,code: pickupCode.trim() });
                 setPickupCode("");
               });
             }}>
@@ -253,15 +272,17 @@ export function OnlineOrderDetailsPage() {
                 <Input id="pickup-code" value={pickupCode} onChange={(event) => setPickupCode(event.target.value.toUpperCase())}
                   autoComplete="off" maxLength={12} pattern="[A-Fa-f0-9]{12}" required />
               </div>
-              <Button type="submit" disabled={collectPickup.isPending || !pickupHoldActive || !/^[A-F0-9]{12}$/.test(pickupCode)}>
+              <Button type="submit" disabled={needsScans||collectPickup.isPending || !pickupHoldActive || !/^[A-F0-9]{12}$/.test(pickupCode)}>
                 {Number(order.dueAmount) > 0 ? `Confirm pickup and collect ${formatCurrency(Number(order.dueAmount))} cash` : "Confirm pickup"}
               </Button>
             </form>
           ) : null}
+          {isPending && order.codConfirmBy && hasPermission("orders.cancel") && <Input value={cancelReason} onChange={e=>setCancelReason(e.target.value)} placeholder="Rejection reason" aria-label="Rejection reason"/>}
           {isPending && hasPermission("orders.cancel") ? (
             <Button
               type="button"
               variant="destructive"
+              disabled={!!order.codConfirmBy && !cancelReason.trim()}
               onClick={() => setCancelOpen(true)}
             >
               Cancel order
@@ -320,13 +341,13 @@ export function OnlineOrderDetailsPage() {
               Mark delivered
             </Button>
           ) : null}
-          {unpaid && (!steadfastReturnReceived || isSteadfastDelivery) && hasPermission("orders.mark_paid") && (!counterDelivery || fulfillment === "shipped" || isSteadfastDelivery)
+          {unpaid && (!hosted || (fulfillment==="delivered" && hasPermission("orders.deliver"))) && (!steadfastReturnReceived || isSteadfastDelivery) && hasPermission("orders.mark_paid") && (!counterDelivery || fulfillment === "shipped" || isSteadfastDelivery)
             && (!isSteadfastDelivery || hasPermission("orders.deliver")) ? (
             <Button
               type="button"
               disabled={markPaid.isPending}
               onClick={() => {
-                if (fulfillment === "shipped" || isSteadfastDelivery) {
+                if (fulfillment === "shipped" || isSteadfastDelivery || hosted) {
                   // COD in transit — collect at delivery with method choice.
                   setCodOpen(true);
                   return;
@@ -339,7 +360,7 @@ export function OnlineOrderDetailsPage() {
               {isSteadfastDelivery ? "Record courier COD" : "Record payment collection"}
             </Button>
           ) : null}
-          {isCompleted && fulfillment === "shipped" && unpaid && !steadfastReturnReceived ? (
+          {isCompleted && fulfillment === "shipped" && unpaid && !steadfastReturnReceived && hasPermission("orders.mark_paid") && hasPermission("orders.deliver") ? (
             <Button
               type="button"
               variant="outline"
@@ -372,9 +393,12 @@ export function OnlineOrderDetailsPage() {
         </div>
       )}
 
+      {isPending && order.codConfirmBy && <p role="status">Accept COD by {formatDateTime(order.codConfirmBy)}. Unconfirmed stock will be released.</p>}
+      {isPending && order.gatewayExpiresAt && <p role="status">Waiting for gateway verification until {formatDateTime(order.gatewayExpiresAt)}.</p>}
+      {hosted && <BranchStock orderId={orderId}/>}
       {/* Assignment (Flexible Operating Model Phase 3) — who owns this order's
        * fulfillment. Visible to everyone; controls require orders.assign. */}
-      {isCompleted && !isCancelled && !isPickup ? (
+      {(isCompleted || (isPending && order.codConfirmBy)) && !isCancelled && !isPickup ? (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3">
           <UserRound aria-hidden="true" className="size-4 text-muted-foreground" />
           <div className="min-w-0">
@@ -449,7 +473,7 @@ export function OnlineOrderDetailsPage() {
             <div className="grid grid-cols-1 gap-x-8 px-4 py-3 md:grid-cols-2">
               <DetailRow
                 label="Channel"
-                value={CHANNEL_LABELS[order.channel as SalesChannel] ?? order.channel}
+                value={(CHANNEL_LABELS[order.channel as SalesChannel] ?? order.channel) + (order.channel === "custom_storefront" ? order.originStorefrontId ? " #" + order.originStorefrontId : " · Unattributed" : "")}
               />
               <DetailRow
                 label="External reference"
@@ -631,7 +655,7 @@ export function OnlineOrderDetailsPage() {
       </div>
 
       {/* Cancel dialog */}
-      {returnOpen && <SteadfastReturnDialog order={order} onClose={() => setReturnOpen(false)} />}
+      {returnOpen && <SteadfastReturnDialog hosted={hosted && !steadfastReturnReceived} order={order} onClose={() => setReturnOpen(false)} />}
       <ConfirmDeleteDialog
         open={cancelOpen}
         onOpenChange={setCancelOpen}
@@ -665,6 +689,11 @@ export function OnlineOrderDetailsPage() {
                 : "Choose how the customer paid."}
             </DialogDescription>
           </DialogHeader>
+          {codMethod === "cash" && (
+            <p className="text-sm text-muted-foreground">
+              Record cash only after you receive it. An open drawer at the order branch will include this payment.
+            </p>
+          )}
           <div className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
             Collection method
             <Select
@@ -693,7 +722,7 @@ export function OnlineOrderDetailsPage() {
             >
               Cancel
             </Button>
-            {!isSteadfastDelivery && <Button
+            {!hosted && !isSteadfastDelivery && <Button
               type="button"
               variant="outline"
               disabled={markPaid.isPending || deliverOrder.isPending}
@@ -714,18 +743,20 @@ export function OnlineOrderDetailsPage() {
               disabled={markPaid.isPending || deliverOrder.isPending}
               onClick={async () => {
                 setCodOpen(false);
-                await onAction("COD payment collected", () =>
-                  deliverOrder.mutateAsync({
+                await onAction("COD payment collected", async () => {
+                  await deliverOrder.mutateAsync({
                     orderId,
                     payload: {
                       codCollected: true,
+                      idempotencyKey: collectionKey,
                       codMethod,
                     },
-                  }),
-                );
+                  });
+                  setCollectionKey(createRequestUuid());
+                });
               }}
             >
-              {isSteadfastDelivery ? "Record payment" : "Collect & mark delivered"}
+              {fulfillment==="delivered" ? "Record payment" : "Collect & mark delivered"}
             </Button>
           </DialogFooter>
         </DialogContent>

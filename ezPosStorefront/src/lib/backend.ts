@@ -1,3 +1,4 @@
+import {headers} from "next/headers";
 import "server-only";
 import { serverConfig, requireInternalToken } from "./config";
 
@@ -7,6 +8,7 @@ import { serverConfig, requireInternalToken } from "./config";
  */
 
 export interface TenantConfig {
+ growth?:{alerts:boolean;recovery:boolean;reviews:boolean;coupons:boolean;feed:boolean;support:string;social:boolean;ads:boolean;pixel?:string};
   available: boolean;
   storefront: {
     id: number;
@@ -26,6 +28,7 @@ export interface TenantConfig {
       storePickupEnabled: boolean;
       analyticsEnabled: boolean;
       searchIndexingEnabled: boolean;
+      refundDeliveryOnFullReturn?: boolean;
       shopperAccountsEnabled: boolean;
     };
   };
@@ -47,12 +50,15 @@ export interface TenantConfig {
     estimatedDaysMin: number | null;
     estimatedDaysMax: number | null;
   }>;
+  gatewayUnavailable?: boolean;
   paymentMethods?: Array<{ method: "cod" | "sslcommerz"; label: string | null }>;
-  pickupLocation?: { name: string; address: string | null; city: string | null } | null;
+  pickupBranches?:Array<{id:number;name:string;address:string|null;city:string|null;rule?:{open:string;cutoff:string;capacity:number}}>;
+  pickupLocation?: { name: string; address: string | null; city: string | null; hours?:string;instructions?:string;preparationMinutes?:number;holdHours?:number;readyHours?:number } | null;
 }
 
 export interface GalleryImage {id:string;url:string;thumbnailUrl:string;small:string;large:string;alt:string;caption:string}
 export interface StorefrontProduct {
+  seoTitle?:string|null;seoDescription?:string|null;collection?:string;related?:number[];serial?:boolean;
   gallery?: GalleryImage[];
   id: number;
   name: string;
@@ -74,6 +80,8 @@ export interface StorefrontProduct {
     /** Display label "Football (Small)" from the backend. */
     name?: string;
     availability: number;
+    unavailableReason?: string | null;
+    pickupEligible?: boolean;
   }>;
 }
 
@@ -126,11 +134,13 @@ export async function fetchTenantConfig(
   if (preview) query.set("preview", preview);
   return internalFetch<TenantConfig>(
     `/api/internal/storefront/config?${query.toString()}`,
-    { revalidate: preview ? false : 60 },
+    { revalidate: 0 },
   );
 }
 
 export interface CatalogQuery {
+  feed?:boolean;
+  collection?:string;
   storefrontId: number;
   search?: string;
   categoryId?: number;
@@ -143,13 +153,17 @@ export async function fetchCatalog(
   query: CatalogQuery,
 ): Promise<CatalogResult | null> {
   const params = new URLSearchParams({ storefrontId: String(query.storefrontId) });
+  const preview=(await headers()).get("x-storefront-preview");
+  if(preview)params.set("preview",preview);
+  if(query.feed)params.set("feed","1");
+  if(query.collection)params.set("collection",query.collection);
   if (query.search) params.set("search", query.search);
   if (query.categoryId) params.set("categoryId", String(query.categoryId));
   if (query.brandId) params.set("brandId", String(query.brandId));
   if (query.sort) params.set("sort", query.sort);
   if (query.page) params.set("page", String(query.page));
   return internalFetch<CatalogResult>(`/api/internal/storefront/catalog?${params.toString()}`, {
-    revalidate: 10,
+    revalidate: 0,
   });
 }
 
@@ -157,9 +171,10 @@ export async function fetchProduct(
   storefrontId: number,
   productId: number,
 ): Promise<StorefrontProduct | null> {
+  const preview=(await headers()).get("x-storefront-preview");
   return internalFetch<StorefrontProduct>(
-    `/api/internal/storefront/products/${productId}?storefrontId=${storefrontId}`,
-    { revalidate: 10 },
+    `/api/internal/storefront/products/${productId}?storefrontId=${storefrontId}${preview?"&preview="+encodeURIComponent(preview):""}`,
+    { revalidate: 0 },
   );
 }
 
@@ -174,6 +189,8 @@ export interface CheckoutResponse {
 }
 
 export interface CheckoutQuote {
+  refundDeliveryOnFullReturn?: boolean;
+  couponDiscount?:number;
   subtotal: number;
   deliveryFee: number;
   total: number;
@@ -182,7 +199,7 @@ export interface CheckoutQuote {
 
 export async function submitCheckout(
   payload: Record<string, unknown>,
-): Promise<{ ok: boolean; message: string; data?: CheckoutResponse; quote?: CheckoutQuote }> {
+): Promise<{ ok: boolean; message: string; data?: CheckoutResponse; code?: string; quote?: CheckoutQuote }> {
   let res: Response;
   try {
     res = await fetch(
@@ -201,12 +218,13 @@ export async function submitCheckout(
     return { ok: false, message: "We could not reach the store. Try again." };
   }
   const body = (await res.json().catch(() => null)) as
-    | { success?: boolean; message?: string; data?: CheckoutResponse; quote?: CheckoutQuote }
+    | { success?: boolean; message?: string; data?: CheckoutResponse; code?: string; quote?: CheckoutQuote }
     | null;
   return {
     ok: res.ok && body?.success === true,
     message: body?.message ?? (res.ok ? "Order placed." : "Checkout failed."),
     data: body?.data,
+    code:body?.code,
     quote: res.status === 409 ? body?.quote : undefined,
   };
 }
@@ -370,3 +388,5 @@ export async function shopperMe(
     data: body?.data,
   };
 }
+
+export function sitemapProducts(id:number){return internalFetch<{ids:number[]}>("/api/internal/storefront/catalog?storefrontId="+id+"&sitemap=1",{revalidate:0})}

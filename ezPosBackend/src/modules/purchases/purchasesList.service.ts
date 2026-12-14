@@ -1,3 +1,4 @@
+import { containsText, matchingVariants } from "../products/catalogSearch.js";
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { deriveLandedCostStatus } from "./purchases.service.js";
@@ -117,21 +118,16 @@ export async function listPurchases(
   const tabConditions: SQL[] = [];
 
   if (query.search) {
-    const pattern = `%${query.search}%`;
-    // Search scope (Phase 2 §2.4): PO number, supplier name + phone, notes,
-    // plus product/SKU/barcode via a tenant-scoped set of purchase IDs.
+    const pattern = containsText(query.search);
     conditions.push(sql`(
-      p.purchase_order_number ILIKE ${pattern}
-      OR s.name ILIKE ${pattern}
-      OR s.phone ILIKE ${pattern}
-      OR p.notes ILIKE ${pattern}
+      lower(p.purchase_order_number) LIKE lower(${pattern}) ESCAPE '!'
+      OR s.name ILIKE ${pattern} ESCAPE '!'
+      OR s.phone ILIKE ${pattern} ESCAPE '!'
+      OR p.notes ILIKE ${pattern} ESCAPE '!'
       OR p.id IN (
-        SELECT sx.purchase_id
-        FROM purchase_items sx
-        JOIN product_variants sv ON sv.id = sx.variant_id
-        JOIN products sp ON sp.id = sv.product_id
+        SELECT sx.purchase_id FROM purchase_items sx
         WHERE sx.business_id = ${businessId}
-          AND (sv.sku ILIKE ${pattern} OR sv.barcode ILIKE ${pattern} OR sp.name ILIKE ${pattern})
+          AND sx.variant_id IN (${matchingVariants(businessId, pattern, { barcode: true, option: false })})
       )
     )`);
   }

@@ -6,6 +6,7 @@
  *
  * Plain `npm test` NEVER runs this file.
  */
+import { selectTestBillingPlan } from "./paid-plan-fixture.js";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
@@ -168,7 +169,9 @@ describe("customer portal integration", { skip: !runIntegration }, () => {
   it("cancel → reactivate → renew flow works from the portal", async () => {
     const ctx = await createOwnerCtx("Portal Cycle Co");
 
-    // Renew first so the subscription is a paid one with an invoice.
+    const rejectedTrial = await api(ctx, "POST", `/api/businesses/${ctx.businessId}/subscription/renew`);
+    assert.equal(rejectedTrial.status, 400);
+    await selectTestBillingPlan(pg!, ctx.businessId);
     const renew = await api(ctx, "POST", `/api/businesses/${ctx.businessId}/subscription/renew`);
     assert.equal(renew.status, 200);
 
@@ -196,14 +199,14 @@ describe("customer portal integration", { skip: !runIntegration }, () => {
     assert.equal(detail.status, 200);
     assert.ok(typeof detail.body?.data?.total === "number");
 
-    // Renew again: period extends, another invoice appears.
+    // A pending invoice blocks duplicate renewal requests.
     const invoicesBefore = (invoices.body.data as unknown[]).length;
     const renew2 = await api(ctx, "POST", `/api/businesses/${ctx.businessId}/subscription/renew`);
-    assert.equal(renew2.status, 200);
+    assert.equal(renew2.status, 409);
     const invoicesAfter = await api(ctx, "GET", `/api/businesses/${ctx.businessId}/invoices`);
     assert.equal(
       (invoicesAfter.body.data as unknown[]).length,
-      invoicesBefore + 1,
+      invoicesBefore,
     );
   });
 
@@ -251,7 +254,9 @@ describe("customer portal integration", { skip: !runIntegration }, () => {
   it("billing data is scoped: another member cannot read foreign invoices", async () => {
     const ownerA = await createOwnerCtx("Billing Scope A");
     const ownerB = await createOwnerCtx("Billing Scope B");
-    await api(ownerA, "POST", `/api/businesses/${ownerA.businessId}/subscription/renew`);
+    await selectTestBillingPlan(pg!, ownerA.businessId);
+    const renewal = await api(ownerA, "POST", `/api/businesses/${ownerA.businessId}/subscription/renew`);
+    assert.equal(renewal.status, 200);
 
     const foreign = await fetch(
       `${baseUrl}/api/businesses/${ownerA.businessId}/invoices`,

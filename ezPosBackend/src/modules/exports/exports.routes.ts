@@ -1,3 +1,4 @@
+import { parseStoreFilter } from "../commerce/storefrontScope.js";
 import express from "express";
 import type { Request, Response } from "express";
 import { requireAuth } from "../../middleware/auth.js";
@@ -116,6 +117,7 @@ router.get(
         getBusinessId(req),
         range,
         await resolveOptionalLocationParam(req),
+        parseStoreFilter(req.query.storefrontId),
       );
       sendCsv(res, file);
     } catch (err: unknown) {
@@ -139,6 +141,7 @@ router.get(
         range,
         await resolveOptionalLocationParam(req),
         callerHasPermission(req, "products.view_cost"),
+        parseStoreFilter(req.query.storefrontId),
       );
       sendCsv(res, file);
     } catch (err: unknown) {

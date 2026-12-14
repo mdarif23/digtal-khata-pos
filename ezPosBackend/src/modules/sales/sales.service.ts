@@ -1,3 +1,6 @@
+import { lockCounterMode } from "../businesses/checkoutAccess.js";
+import { containsText, matchingVariants } from "../products/catalogSearch.js";
+import { runCheckout } from "./checkoutQueue.js";
 import type { ReportLocationScope } from "../../utils/reportLocationScope.js";
 import {
   and,
@@ -79,8 +82,9 @@ import { salePaymentIntents } from "../../db/schema/salePaymentIntents.js";
 import { posCardCheckouts, type VerifiedCheckoutMethod } from "../../db/schema/posCardCheckouts.js";
 import { releaseCardStockInTx } from "./posCardStockHolds.js";
 import { receiptShareTokens } from "../../db/schema/receiptShare.js";
-import { resolveIntentProvider } from "../../services/payments/saleProviders.js";
+import { resolveRefundProvider as resolveIntentProvider } from "./refundProvider.js";
 import {
+  buildVariantOptionsLabel,
   foldVariantOptionRows,
   variantNameFromMap,
   variantOptionsFromMap,
@@ -91,7 +95,9 @@ import {
 } from "../../services/storeCredit.js";
 import { customerCredits } from "../../db/schema/customerCredits.js";
 import { promotionUsage } from "../../db/schema/pricing.js";
-import { getCommissionAttributionMode, listEligibleSalespeople, resolveCommissionAttribution } from "../commission/commission.attribution.js";
+import { businesses } from "../../db/schema/businesses.js";
+import { pricingSettings } from "../../db/schema/pricing.js";
+import { listEligibleSalespeople, resolveCommissionAttribution } from "../commission/commission.attribution.js";
 import { getBomsForVariants } from "../bom/bom.service.js";
 import {
   calculateCommissionsForSaleInTx,
@@ -190,7 +196,7 @@ import { pushRefundStatusAfterCommit } from "../../modules/integrations/integrat
 import { inventoryMovements } from "../../db/schema/inventoryMovements.js";
 import type { DbTransaction } from "../purchases/purchase.types.js";
 import { findCounterDeliveryFee, quoteCounterDeliveryFee } from "../commerce/deliveryZones.service.js";
-import { syncConflicts } from "../../db/schema/offline.js";
+import { offlineAllocations, syncConflicts } from "../../db/schema/offline.js";
 import { inventoryBatches } from "../../db/schema/inventoryBatches.js";
 import { serialNumbers } from "../../db/schema/serialNumbers.js";
 import {
@@ -227,7 +233,7 @@ function isDuplicatePaymentReferenceError(error: unknown): boolean {
 
 export async function getSalesData(
   businessId: number,
-  opts: { accessibleLocationIds?: number[] | null } = {},
+  opts: { page?: import("./historyPage.js").HistoryPage | undefined; accessibleLocationIds?: number[] | null } = {},
 ) {
   // L1-2: location-restricted staff must not read sales from locations they
   // are not assigned to — the route checked ACCESS but never applied it to
@@ -242,117 +248,150 @@ export async function getSalesData(
         ? sql`1 = 0`
         : inArray(sales.locationId, opts.accessibleLocationIds);
 
-  const rows = await db
-    .select({
-      saleId: sales.id,
-      invoiceNumber: sales.invoiceNumber,
-      saleTotal: sales.finalTotal,
-      paymentStatus: sales.paymentStatus,
-      saleStatus: sales.status,
-      customerName: customers.name,
-      saleItemsId: saleItems.id,
-      id: products.id,
-      variantId: productVariants.id,
-      productName: products.name,
-      // Returned to the frontend so the partial-return UI can keep serial
-      // lines whole (a partial serial return requires a serial selection).
-      trackingType: products.trackingType,
-      sku: productVariants.sku,
-      barcode: productVariants.barcode,
-      category: categories.name,
-      cost: saleItems.costAtSale,
-      price: productVariants.sellingPrice,
-      soldQuantity: saleItems.quantity,
-      soldPrice: saleItems.sellingPrice,
-      lineTotal: saleItems.lineTotal,
-      // UOM snapshot (migration 0062): sold-products can show "2 Box"
-      // instead of "24 pcs" for packaging-unit lines.
-      enteredQuantity: saleItems.enteredQuantity,
-      enteredUnitPrice: saleItems.enteredUnitPrice,
-      conversionFactor: saleItems.conversionFactor,
-      unitAbbreviation: units.abbreviation,
-      createdAt: sales.createdAt,
-    })
-    .from(saleItems)
-    .innerJoin(sales, eq(saleItems.saleId, sales.id))
-    .innerJoin(productVariants, eq(saleItems.variantId, productVariants.id))
-    .innerJoin(products, eq(productVariants.productId, products.id))
-    .leftJoin(units, eq(products.unitId, units.id))
-    .leftJoin(categories, eq(products.categoryId, categories.id))
-    .leftJoin(customers, eq(sales.customerId, customers.id))
-    .where(
-      and(
-        inArray(sales.status, ["completed", "refunded", "cancelled"]),
+  return db.transaction(async (tx) => {
+    // A newly imported tenant can have thousands of invoices while the
+    // planner still estimates one. Avoid a nested scan of all its lines per
+    // invoice. Qualify invoices by access first and assemble one snapshot.
+    const { page } = opts;
+    const search = page?.search.toLowerCase();
+    const term = search && containsText(search);
+    const matched = term ? sql`${sales.id} IN (
+      SELECT h.id FROM sales h WHERE h.business_id = ${businessId}
+        AND lower(h.invoice_number) LIKE lower(${term}) ESCAPE '!'
+      ${search && /^\d+$/.test(search) ? sql`
+        UNION ALL SELECT h.id FROM sales h WHERE h.business_id = ${businessId}
+          AND strpos(h.id::text, ${search}) > 0
+      ` : sql``}
+      UNION ALL
+      SELECT i.sale_id FROM sale_items i WHERE i.business_id = ${businessId}
+        AND i.variant_id IN (${matchingVariants(businessId, term, { barcode: false, option: true })})
+    )` : undefined;
+    const returned = sql`${sales.id} IN (SELECT sale_id FROM sale_refunds WHERE business_id = ${businessId})`;
+    const refundFilter = page?.refund === "refunded" ? eq(sales.status, "refunded")
+      : page?.refund === "partial" ? sql`${sales.status} <> 'refunded' AND ${returned}`
+      : page?.refund === "completed" ? sql`${sales.status} <> 'refunded' AND NOT (${returned})` : undefined;
+    const invoiceQuery = tx.select({
+        saleId: sales.id,
+        invoiceNumber: sales.invoiceNumber,
+        saleTotal: sales.finalTotal,
+        paymentStatus: sales.paymentStatus,
+        saleStatus: sales.status,
+        customerName: customers.name,
+        createdAt: sales.createdAt,
+      })
+      .from(sales)
+      .leftJoin(customers, eq(sales.customerId, customers.id))
+      .where(and(
         eq(sales.businessId, businessId),
-        // Location scope (L1-2): an empty fragment when unrestricted.
-        locationScope,
-      ),
-    );
+        inArray(sales.status, ["completed", "refunded", "cancelled"]),
+        locationScope, matched, refundFilter,
+        page?.from ? sql`${sales.createdAt} >= ${page.from}::timestamptz` : undefined,
+        page?.until ? sql`${sales.createdAt} < ${page.until}::timestamptz` : undefined,
+      ));
+    const invoices = await (page ? invoiceQuery.orderBy(desc(sales.createdAt), desc(sales.id))
+      .limit(page.pageSize + 1).offset((page.page - 1) * page.pageSize) : invoiceQuery);
+    const hasMore = !!page && invoices.length > page.pageSize;
+    if (hasMore) invoices.pop();
+    if (!invoices.length) return { items: [], hasMore };
+    const byInvoice = new Map(invoices.map(invoice => [invoice.saleId, invoice]));
+    const lines = await tx.select({
+        saleId: saleItems.saleId,
+        saleItemsId: saleItems.id,
+        id: products.id,
+        variantId: productVariants.id,
+        productName: products.name,
+        // Returned to the frontend so the partial-return UI can keep serial
+        // lines whole (a partial serial return requires a serial selection).
+        trackingType: products.trackingType,
+        sku: productVariants.sku,
+        barcode: productVariants.barcode,
+        category: categories.name,
+        cost: saleItems.costAtSale,
+        price: productVariants.sellingPrice,
+        soldQuantity: saleItems.quantity,
+        soldPrice: saleItems.sellingPrice,
+        lineTotal: saleItems.lineTotal,
+        // UOM snapshot (migration 0062): sold-products can show "2 Box"
+        // instead of "24 pcs" for packaging-unit lines.
+        enteredQuantity: saleItems.enteredQuantity,
+        enteredUnitPrice: saleItems.enteredUnitPrice,
+        conversionFactor: saleItems.conversionFactor,
+        unitAbbreviation: units.abbreviation,
+      })
+      .from(saleItems)
+      .innerJoin(productVariants, eq(saleItems.variantId, productVariants.id))
+      .innerJoin(products, eq(productVariants.productId, products.id))
+      .leftJoin(units, eq(products.unitId, units.id))
+      .leftJoin(categories, eq(products.categoryId, categories.id))
+      .where(and(
+        eq(saleItems.businessId, businessId),
+        sql`${saleItems.saleId} = ANY(${sql.param([...byInvoice.keys()])}::int[])`,
+      ));
+    const rows = lines.map(line => ({ ...line, ...byInvoice.get(line.saleId)! }));
 
-  if (rows.length === 0) return [];
+    if (rows.length === 0) return { items: [], hasMore };
 
-  // Variant option labels (one batched query for every variant on the page —
-  // joining variant_values directly would fan the item rows out per option).
-  const variantIds = [...new Set(rows.map((row) => row.variantId))];
-  const optRows = await db
-    .select({
-      variantId: variantValues.variantId,
-      value: variantOptions.value,
-    })
-    .from(variantValues)
-    .innerJoin(variantOptions, eq(variantValues.optionId, variantOptions.id))
-    .where(inArray(variantValues.variantId, variantIds))
-    .orderBy(asc(variantValues.optionId));
-  const optionsByVariant = foldVariantOptionRows(optRows);
+    // Variant option labels (one batched query for every variant on the page —
+    // joining variant_values directly would fan the item rows out per option).
+    const variantIds = [...new Set(rows.map((row) => row.variantId))];
+    const optRows = await tx
+      .select({
+        variantId: variantValues.variantId,
+        value: variantOptions.value,
+      })
+      .from(variantValues)
+      .innerJoin(variantOptions, eq(variantValues.optionId, variantOptions.id))
+      .where(sql`${variantValues.variantId} = ANY(${sql.param(variantIds)}::int[])`)
+      .orderBy(asc(variantValues.optionId));
+    const optionsByVariant = foldVariantOptionRows(optRows);
 
-  const returnedRows = await db
-    .select({
-      saleItemId: saleRefundItems.saleItemId,
-      quantity: saleRefundItems.quantity,
-      reason: saleRefunds.reason,
-      disposition: saleRefunds.status,
-    })
-    .from(saleRefundItems)
-    .innerJoin(saleRefunds, eq(saleRefundItems.refundId, saleRefunds.id))
-    .where(
-      and(
-        eq(saleRefundItems.businessId, businessId),
-        inArray(
-          saleRefundItems.saleItemId,
-          rows.map((row) => row.saleItemsId),
+    const returnedRows = await tx
+      .select({
+        saleItemId: saleRefundItems.saleItemId,
+        quantity: saleRefundItems.quantity,
+        reason: saleRefunds.reason,
+        disposition: saleRefunds.status,
+      })
+      .from(saleRefundItems)
+      .innerJoin(saleRefunds, eq(saleRefundItems.refundId, saleRefunds.id))
+      .where(
+        and(
+          eq(saleRefundItems.businessId, businessId),
+          sql`${saleRefundItems.saleItemId} = ANY(${sql.param(rows.map(row => row.saleItemsId))}::int[])`,
         ),
-      ),
-    );
+      );
 
-  const returnsByItem = new Map<
-    number,
-    { quantity: number; reasons: string[]; dispositions: string[] }
-  >();
-  for (const returned of returnedRows) {
-    if (returned.saleItemId === null) continue;
-    const current = returnsByItem.get(returned.saleItemId) ?? {
-      quantity: 0,
-      reasons: [],
-      dispositions: [],
-    };
-    current.quantity += returned.quantity ?? 0;
-    if (returned.reason) current.reasons.push(returned.reason);
-    if (returned.disposition) current.dispositions.push(returned.disposition);
-    returnsByItem.set(returned.saleItemId, current);
-  }
+    const returnsByItem = new Map<
+      number,
+      { quantity: number; reasons: string[]; dispositions: string[] }
+    >();
+    for (const returned of returnedRows) {
+      if (returned.saleItemId === null) continue;
+      const current = returnsByItem.get(returned.saleItemId) ?? {
+        quantity: 0,
+        reasons: [],
+        dispositions: [],
+      };
+      current.quantity += returned.quantity ?? 0;
+      if (returned.reason) current.reasons.push(returned.reason);
+      if (returned.disposition) current.dispositions.push(returned.disposition);
+      returnsByItem.set(returned.saleItemId, current);
+    }
 
-  return rows.map((row) => {
-    const returned = returnsByItem.get(row.saleItemsId);
-    return {
-      ...row,
-      variantOptions: variantOptionsFromMap(optionsByVariant, row.variantId),
-      variantName: variantNameFromMap(optionsByVariant, row.variantId, row.productName),
-      returnedQuantity: returned?.quantity ?? 0,
-      returnReason: returned?.reasons.join(", ") ?? null,
-      returnDisposition: returned?.dispositions.at(-1) ?? null,
-      trackingType: row.trackingType,
-    };
-  });
+    const items = rows.map((row) => {
+      const returned = returnsByItem.get(row.saleItemsId);
+      return {
+        ...row,
+        variantOptions: variantOptionsFromMap(optionsByVariant, row.variantId),
+        variantName: variantNameFromMap(optionsByVariant, row.variantId, row.productName),
+        returnedQuantity: returned?.quantity ?? 0,
+        returnReason: returned?.reasons.join(", ") ?? null,
+        returnDisposition: returned?.dispositions.at(-1) ?? null,
+        trackingType: row.trackingType,
+      };
+    });
+    return { items, hasMore };
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 export async function calculateSubtotals(
   existingVariants: {
@@ -420,11 +459,17 @@ export async function consumeStockFifo(
     manualBatchId?: number;
     batchScan?: string | undefined;
     preview?: Map<number, number>;
+    /** Only from validateVariants under the product row lock, never from a request. */
+    lockedUntracked?: boolean;
   } = {},
 ) {
   const { manualBatchId } = opts;
   const today = businessExpiryDateSql(businessId);
-  const valid = batchSaleEligible(businessId, variantId, sql`${inventoryBatches.expiryDate}`);
+  // Expiry policy fields always resolve to NULL for non-batch products.
+  // Keep the business-date check even on untracked stock with dated layers.
+  const valid = opts.lockedUntracked
+    ? sql`(${inventoryBatches.expiryDate} IS NULL OR ${inventoryBatches.expiryDate} >= ${today})`
+    : batchSaleEligible(businessId, variantId, sql`${inventoryBatches.expiryDate}`);
   const scope = and(
     eq(inventoryBatches.variantId, variantId),
     eq(inventoryBatches.businessId, businessId),
@@ -436,21 +481,14 @@ export async function consumeStockFifo(
   const query = tx
     .select({
       id: inventoryBatches.id,
-      businessId: inventoryBatches.businessId,
-      variantId: inventoryBatches.variantId,
-      locationId: inventoryBatches.locationId,
-      purchaseItemId: inventoryBatches.purchaseItemId,
       manufacturerLotId: inventoryBatches.manufacturerLotId,
       available: freeQuantity,
-      exactRequired: sql<boolean | null>`${expiryPolicyField(businessId, variantId, "require_exact_batch")}`,
+      exactRequired: opts.lockedUntracked ? sql<boolean | null>`NULL::boolean` : sql<boolean | null>`${expiryPolicyField(businessId, variantId, "require_exact_batch")}`,
       scanCode: inventoryBatches.scanCode,
       batchNumber: inventoryBatches.batchNumber,
       purchasePrice: inventoryBatches.purchasePrice,
       landedCostPerUnit: inventoryBatches.landedCostPerUnit,
-      quantityReceived: inventoryBatches.quantityReceived,
       quantityRemaining: inventoryBatches.quantityRemaining,
-      manufacturedDate: inventoryBatches.manufacturedDate,
-      expiryDate: inventoryBatches.expiryDate,
     })
     .from(inventoryBatches)
     .where(candidateWhere)
@@ -901,6 +939,11 @@ export async function getSaleReceipt(businessId: number, saleId: number, allowed
       customerPhone: customers.phone,
       customerAddress: customers.address,
       cashierName: users.fullName,
+      charges: sql<{ id: number; label: string; amount: number }[]>`COALESCE((
+        SELECT json_agg(json_build_object('id', sc.id, 'label', sc.label, 'amount', sc.amount)
+                        ORDER BY sc.sort_order, sc.id)
+        FROM sale_charges sc WHERE sc.business_id = ${sales.businessId} AND sc.sale_id = ${sales.id}
+      ), '[]'::json)`,
     })
     .from(sales)
     .leftJoin(customers, eq(sales.customerId, customers.id))
@@ -914,86 +957,78 @@ export async function getSaleReceipt(businessId: number, saleId: number, allowed
 
   assertLocationInScope(sale.locationId, allowedLocationIds);
 
-  const items = await db
-    .select({
-      id: saleItems.id,
-      variantId: saleItems.variantId,
-      productName: products.name,
-      sku: productVariants.sku,
-      barcode: productVariants.barcode,
-      quantity: saleItems.quantity,
-      unitPrice: saleItems.sellingPrice,
-      discount: saleItems.discount,
-      lineTotal: saleItems.lineTotal,
-      taxAmount: saleItems.taxAmount,
-      taxDetail: saleItems.taxDetail,
-      // Discount attribution snapshots (Phases 4-6): the receipt/invoice
-      // renders the automatic group + promotion lines and override notes.
-      priceAdjustments: saleItems.priceAdjustments,
-      unitName: units.abbreviation,
-      // UOM snapshot (migration 0062): receipts can show "1 Box" instead of
-      // "12 pcs" when the line was sold in a packaging unit.
-      enteredQuantity: saleItems.enteredQuantity,
-      enteredUnitPrice: saleItems.enteredUnitPrice,
-      conversionFactor: saleItems.conversionFactor,
-      enteredUnitAbbreviation: enteredUnits.abbreviation,
-    })
-    .from(saleItems)
-    .innerJoin(productVariants, eq(saleItems.variantId, productVariants.id))
-    .innerJoin(products, eq(productVariants.productId, products.id))
-    .leftJoin(units, eq(products.unitId, units.id))
-    .leftJoin(
-      productUnitConversions,
-      and(
-        eq(productUnitConversions.id, saleItems.uomConversionId),
-        eq(productUnitConversions.businessId, saleItems.businessId),
-      ),
-    )
-    .leftJoin(
-      enteredUnits,
-      eq(enteredUnits.id, productUnitConversions.unitId),
-    )
-    .where(
-      and(
-        eq(saleItems.saleId, saleId),
-        eq(saleItems.businessId, businessId),
-      ),
-    )
-    .orderBy(asc(saleItems.id));
-
-  const variantIds = items.map((i) => i.variantId);
-  let optionsMap = new Map<number, string[]>();
-
-  if (variantIds.length > 0) {
-    const optRows = await db
+  // Scope checks precede both independent receipt reads. Limit the fan-out to two.
+  const [items, payments] = await Promise.all([
+    db
       .select({
-        variantId: variantValues.variantId,
-        value: variantOptions.value,
+        id: saleItems.id,
+        variantId: saleItems.variantId,
+        productName: products.name,
+        sku: productVariants.sku,
+        optionValues: sql<string[]>`ARRAY(
+          SELECT coalesce(vo.value, '') FROM variant_values vv
+          JOIN variant_options vo ON vo.id = vv.option_id AND vo.business_id = vv.business_id
+          WHERE vv.variant_id = ${saleItems.variantId} AND vv.business_id = ${saleItems.businessId}
+          ORDER BY vv.option_id
+        )`,
+        barcode: productVariants.barcode,
+        quantity: saleItems.quantity,
+        unitPrice: saleItems.sellingPrice,
+        discount: saleItems.discount,
+        lineTotal: saleItems.lineTotal,
+        taxAmount: saleItems.taxAmount,
+        taxDetail: saleItems.taxDetail,
+        // Discount attribution snapshots (Phases 4-6): the receipt/invoice
+        // renders the automatic group + promotion lines and override notes.
+        priceAdjustments: saleItems.priceAdjustments,
+        unitName: units.abbreviation,
+        // UOM snapshot (migration 0062): receipts can show "1 Box" instead of
+        // "12 pcs" when the line was sold in a packaging unit.
+        enteredQuantity: saleItems.enteredQuantity,
+        enteredUnitPrice: saleItems.enteredUnitPrice,
+        conversionFactor: saleItems.conversionFactor,
+        enteredUnitAbbreviation: enteredUnits.abbreviation,
       })
-      .from(variantValues)
-      .innerJoin(variantOptions, eq(variantValues.optionId, variantOptions.id))
-      .where(inArray(variantValues.variantId, variantIds))
-      .orderBy(asc(variantValues.optionId));
-    optionsMap = foldVariantOptionRows(optRows);
-  }
-
-  const payments = await db
-    .select({
-      id: salePayments.id,
-      method: salePayments.paymentMethod,
-      amount: salePayments.amount,
-      tendered: salePayments.tendered,
-      reference: salePayments.reference,
-      paymentDate: salePayments.paymentDate,
-    })
-    .from(salePayments)
-    .where(
-      and(
-        eq(salePayments.saleId, saleId),
-        eq(salePayments.businessId, businessId),
-      ),
-    )
-    .orderBy(asc(salePayments.id));
+      .from(saleItems)
+      .innerJoin(productVariants, eq(saleItems.variantId, productVariants.id))
+      .innerJoin(products, eq(productVariants.productId, products.id))
+      .leftJoin(units, eq(products.unitId, units.id))
+      .leftJoin(
+        productUnitConversions,
+        and(
+          eq(productUnitConversions.id, saleItems.uomConversionId),
+          eq(productUnitConversions.businessId, saleItems.businessId),
+        ),
+      )
+      .leftJoin(
+        enteredUnits,
+        eq(enteredUnits.id, productUnitConversions.unitId),
+      )
+      .where(
+        and(
+          eq(saleItems.saleId, saleId),
+          eq(saleItems.businessId, businessId),
+        ),
+      )
+      .orderBy(asc(saleItems.id)),
+    db
+      .select({
+        id: salePayments.id,
+        method: salePayments.paymentMethod,
+        amount: salePayments.amount,
+        tendered: salePayments.tendered,
+        reference: salePayments.reference,
+        paymentDate: salePayments.paymentDate,
+      })
+      .from(salePayments)
+      .where(
+        and(
+          eq(salePayments.saleId, saleId),
+          eq(salePayments.businessId, businessId),
+        ),
+      )
+      .orderBy(asc(salePayments.id)),
+  ]);
 
   const totalPaid = payments.reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
   const change = payments.reduce((max, p) => {
@@ -1006,20 +1041,7 @@ export async function getSaleReceipt(businessId: number, saleId: number, allowed
 
   // P3 Phase 1 (F1): named sale-level charges ride along for the receipt /
   // invoice renderers and the CFD paid screen.
-  const chargeRows = await db
-    .select({
-      id: saleCharges.id,
-      label: saleCharges.label,
-      amount: saleCharges.amount,
-    })
-    .from(saleCharges)
-    .where(
-      and(
-        eq(saleCharges.saleId, saleId),
-        eq(saleCharges.businessId, businessId),
-      ),
-    )
-    .orderBy(asc(saleCharges.sortOrder), asc(saleCharges.id));
+  const chargeRows = sale.charges;
   const chargesTotal = roundMoney(
     chargeRows.reduce((sum, c) => sum + Number(c.amount), 0),
   );
@@ -1081,7 +1103,7 @@ export async function getSaleReceipt(businessId: number, saleId: number, allowed
     business: branding,
     documentSettings,
     items: items.map((item) => {
-      const optLabel = variantOptionsFromMap(optionsMap, item.variantId);
+      const optLabel = buildVariantOptionsLabel(item.optionValues);
       const variantName = optLabel !== "" ? optLabel : (item.sku || null);
       return {
         id: item.id,
@@ -1480,13 +1502,17 @@ export async function createSale(
   const payloadHash = idempotencyKey ? sha256OfJson(idempotencyPayload) : null;
   const batchShortfalls: { variantId: number; qty: number }[] = [];
 
-  const result = await db.transaction(async (tx) => {
+  const result = await runCheckout(businessId, items.map(item => item.variantId), () => db.transaction(async (tx) => {
     // 0. Idempotent checkout: a retried submission with the same key returns
     // the original sale instead of creating a duplicate. The composite
     // (business_id, idempotency_key) unique constraint backstops the race
     // the pre-check cannot cover — a losing concurrent insert conflicts,
     // and the caller below refetches and replays the winner.
     if (idempotencyKey) {
+      // Serialize the replay lookup across API instances before validating stock.
+      // A retry of the last unit must see the committed receipt, even at zero stock.
+      const lockKey = "sale:" + businessId + ":" + idempotencyKey;
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
       const replay = await findSaleByIdempotencyKey(
         tx,
         businessId,
@@ -1500,6 +1526,7 @@ export async function createSale(
       }
     }
 
+    if (options.channel !== 'offline' && !options.hostedCard) await lockCounterMode(tx,businessId);
     if (options.hostedCard) {
       const [checkout] = await tx.select({
         reference: posCardCheckouts.providerReference,
@@ -1574,9 +1601,13 @@ export async function createSale(
       tx,
     );
 
-    await validateStock(tx, businessId, locationId, variantIds, baseItems, {
+    const stockDemand=baseItems.flatMap(item=>{
+      const parts=bomByVariant.get(item.variantId);
+      return parts?parts.map(part=>({...item,variantId:part.componentVariantId,quantity:roundMoney(item.quantity*part.quantity*(1+part.wastePercent/100))})):[item];
+    });
+    await validateStock(tx, businessId, locationId, [...new Set(stockDemand.map(i=>i.variantId))], stockDemand, {
       ...(options.allowNegativeStock ? { allowNegative: true } : {}),
-      skipVariants: [...bomByVariant.keys()],
+
     });
 
     await applyBatchMarkdowns(tx, businessId, locationId, baseItems, items,
@@ -1773,7 +1804,15 @@ export async function createSale(
     const minimums = new Map(existingVariants.map((variant) => [
       variant.id, variant.minSellingPrice == null ? null : Number(variant.minSellingPrice),
     ]));
-    const { minMarginPercent } = await getPricingSettingsView(businessId, tx);
+    // Read checkout settings in one transaction-local snapshot. Do not cache
+    // permissions or business rules across requests.
+    const [rules] = await tx.select({
+      mode: businesses.commissionAttributionMode,
+      margin: pricingSettings.minMarginPercent,
+    }).from(businesses)
+      .leftJoin(pricingSettings, eq(pricingSettings.businessId, businesses.id))
+      .where(eq(businesses.id, businessId));
+    const minMarginPercent = rules?.margin == null ? null : Number(rules.margin);
     const revenue = lineNetRevenue(trustedItems, totals, couponDiscount);
     const marginScope = { businessId, locationId, customerId, coupon: couponCode, discount, couponDiscount, vat: totals.vat };
     const assess = (costs: (number | null)[]) =>
@@ -1832,18 +1871,8 @@ export async function createSale(
       locationId, actorId: cashierUserId, requestHash: payloadHash ?? sha256OfJson(idempotencyPayload), token: creditApprovalToken,
     });
 
-    // 7. Per-business invoice number from the business's own
-    // document_sequences counter inside this transaction (rollback-safe).
-    // The year in the prefix is the issue year from the document date.
-    const invoiceNumber = formatSaleInvoiceNumber(
-      new Date(saleDate).getFullYear(),
-      await nextDocumentNumber(tx, businessId, "sale_invoice"),
-    );
-
-    // 8. Insert the sale header. onConflictDoNothing covers the case where a
-    // concurrent request with the same idempotency key committed first; the
-    // refetch below then replays that winner.
-    const attributionMode = await getCommissionAttributionMode(tx, businessId);
+    // Resolve commission eligibility before locking the invoice sequence.
+    const attributionMode = rules?.mode ?? "selected_optional";
     const usesSelection = options.replayCommissionAttribution || attributionMode === "selected_optional" || attributionMode === "selected_required";
     const cashier = !usesSelection && attributionMode === "cashier" && cashierUserId !== null
       ? (await listEligibleSalespeople(tx, businessId, locationId, [cashierUserId]))[0] : undefined;
@@ -1863,6 +1892,15 @@ export async function createSale(
     }
     const lineAttribution = new Map(lineMembers.map((member) => [member.userId, member.membershipId]));
     const salespersonUserId = commissionAttribution[0]?.userId ?? lineUserIds[0] ?? null;
+    // 7. Per-business invoice number from the business's own
+    // document_sequences counter inside this transaction (rollback-safe).
+    // The year in the prefix is the issue year from the document date.
+    const invoiceNumber = formatSaleInvoiceNumber(
+      new Date(saleDate).getFullYear(),
+      await nextDocumentNumber(tx, businessId, "sale_invoice"),
+    );
+
+    // 8. The unique constraint still backstops concurrent inserts.
     const [newSale] = await tx
       .insert(sales)
       .values({
@@ -2089,6 +2127,7 @@ export async function createSale(
           item.quantity,
           {
             ...(options.allowNegativeStock ? { allowShortfall: true } : {}),
+            lockedUntracked: variantMap.get(item.variantId)?.trackingType === "none",
             // P3 Phase 2 (F.2): manual batch selection takes precedence over
             // FEFO; validated + policy-gated above. Online partial coverage
             // is rejected (D9); offline shortfall flows to batch_shortfall.
@@ -2305,15 +2344,8 @@ export async function createSale(
       // Phase 4: composite lines alert on the PARENT's stock (unchanged by
       // the sale — components were consumed instead).
       {
-        const [variantInfo] = await tx
-          .select({
-            alertQuantity: productVariants.alertQuantity,
-            productName: products.name,
-          })
-          .from(productVariants)
-          .innerJoin(products, eq(products.id, productVariants.productId))
-          .where(eq(productVariants.id, item.variantId))
-          .limit(1);
+        // Validation already locked these exact tenant variant and product rows.
+        const variantInfo = variantMap.get(item.variantId);
         if (variantInfo) {
           const alertQuantity = bomByVariant.has(item.variantId)
             ? Number(
@@ -2587,6 +2619,35 @@ export async function createSale(
         throw error;
       }
     }
+    // Debit the register's allowance before commit. An idempotent replay
+    // returns above, so a crash cannot lose or repeat an allowance debit.
+    if (options.offlineOpId && terminalId !== null && options.allowNegativeStock) {
+      const quantities = new Map<number, number>();
+      for (const item of baseItems) {
+        if (variantMap.get(item.variantId)?.offlinePolicy !== "allocated") continue;
+        quantities.set(item.variantId, (quantities.get(item.variantId) ?? 0) + item.quantity);
+      }
+      for (const [variantId, quantity] of quantities) {
+        const [grant] = await tx.update(offlineAllocations).set({
+          consumedQty: sql`${offlineAllocations.consumedQty} + ${quantity}`,
+          updatedAt: new Date(),
+        }).where(and(
+          eq(offlineAllocations.businessId, businessId), eq(offlineAllocations.locationId, locationId),
+          eq(offlineAllocations.terminalId, terminalId), eq(offlineAllocations.variantId, variantId),
+          eq(offlineAllocations.status, "active"), sql`${offlineAllocations.expiresAt} > clock_timestamp()`,
+        )).returning({ allocated: offlineAllocations.allocatedQty, consumed: offlineAllocations.consumedQty });
+        if (!grant || grant.consumed > grant.allocated) {
+          await tx.insert(syncConflicts).values({
+            businessId, terminalId, opId: options.offlineOpId, opType: "sale.create",
+            reason: "allocation_exceeded",
+            message: grant
+              ? "Offline sales for variant " + variantId + " exceeded this register's allowance."
+              : "No current allowance for variant " + variantId + " at this register.",
+            payload: { saleId, variantId, quantity, ...grant },
+          });
+        }
+      }
+    }
     // 11. Audit the sale transactionally, then return receipt data.
     await recordAuditInTx(tx, {
       businessId,
@@ -2718,7 +2779,7 @@ export async function createSale(
       dueAmount,
       ...(batchShortfalls.length > 0 ? { batchShortfalls } : {}),
     };
-  }).catch(auditDiscountDenial);
+  })).catch(auditDiscountDenial);
 
   const receipt = await getSaleReceipt(businessId, result.sale.id);
   if ("replayed" in result) return { ...result, receipt };
@@ -2835,10 +2896,9 @@ async function requireRefundCapture(tx: DbTransaction, businessId: number, saleI
   if ("error" in resolved || !resolved.provider.supportsRefund || !resolved.provider.refundPayment) {
     throw new ConflictError("The original provider cannot accept this refund. Choose another refund method.");
   }
-  const [[previous], [legacy]] = await Promise.all([
-    tx.select({ payout: sql<string>`COALESCE(SUM(${saleRefundAllocations.amount}), 0)` }).from(saleRefundAllocations)
-      .where(and(eq(saleRefundAllocations.businessId, businessId), eq(saleRefundAllocations.paymentIntentId, capture.id))),
-    tx.select({
+  const [previous] = await tx.select({ payout: sql<string>`COALESCE(SUM(${saleRefundAllocations.amount}), 0)` }).from(saleRefundAllocations)
+      .where(and(eq(saleRefundAllocations.businessId, businessId), eq(saleRefundAllocations.paymentIntentId, capture.id)));
+  const [legacy] = await tx.select({
       payout: sql<string>`COALESCE(SUM(${saleRefunds.refundTotal} - ${saleRefunds.receivableReduction}), 0)`,
     }).from(saleRefunds).where(and(
     eq(saleRefunds.businessId, businessId), eq(saleRefunds.saleId, saleId),
@@ -2846,8 +2906,7 @@ async function requireRefundCapture(tx: DbTransaction, businessId: number, saleI
     sql`NOT EXISTS (SELECT 1 FROM ${saleRefundAllocations}
       WHERE ${saleRefundAllocations.businessId} = ${businessId}
         AND ${saleRefundAllocations.refundId} = ${saleRefunds.id})`,
-  )),
-  ]);
+  ));
   if (roundMoney(Number(previous?.payout ?? 0) + Number(legacy?.payout ?? 0) + payoutAmount) > Number(capture.amount)) {
     throw new ConflictError("The payout exceeds the remaining verified payment.");
   }
@@ -2906,6 +2965,8 @@ async function applySaleRefund(
   const [sale] = await tx
     .select({
       finalTotal: sales.finalTotal,
+      deliveryFee: sales.deliveryFee,
+      refundDeliveryOnFullReturn: sales.refundDeliveryOnFullReturn,
       dueAmount: sales.dueAmount,
       paymentStatus: sales.paymentStatus,
       locationId: sales.locationId,
@@ -2936,9 +2997,14 @@ async function applySaleRefund(
     0,
   );
   const saleTotal = Number(sale.finalTotal);
+  // Keep shipping out of partial line values when the accepted order
+  // defers it. The last returned unit clears shipping and rounding together.
+  const itemPool = sale.refundDeliveryOnFullReturn
+    ? Math.max(0, roundMoney(saleTotal - Number(sale.deliveryFee ?? 0)))
+    : saleTotal;
   const effectiveByItemId = new Map<number, number>();
   for (const item of allItems) {
-    const value = totalLineBase > 0 ? roundMoney(saleTotal * Number(item.lineTotal) / totalLineBase) : 0;
+    const value = totalLineBase > 0 ? roundMoney(itemPool * Number(item.lineTotal) / totalLineBase) : 0;
     effectiveByItemId.set(item.id, value);
   }
   // F1 fix (Bundle & Combo Phase 5): composite lines consumed their
@@ -3031,7 +3097,8 @@ async function applySaleRefund(
     .where(
       and(eq(saleRefunds.saleId, saleId), eq(saleRefunds.businessId, businessId)),
     );
-  let remainingValue = Math.max(0, roundMoney(saleTotal - Number(priorRefunds?.total ?? 0)));
+  const dueBack = Math.max(0, roundMoney(saleTotal - Number(priorRefunds?.total ?? 0)));
+  let remainingValue = Math.max(0, roundMoney(itemPool - Number(priorRefunds?.total ?? 0)));
   const refundByItem = new Map<number, number>();
   let refundTotal = 0;
   for (const item of items) {
@@ -3046,9 +3113,10 @@ async function applySaleRefund(
   }
   // Preserve established line pricing for partial returns. The final full
   // return clears any invoice rounding remainder on a returned priced line.
+  remainingValue = roundMoney(dueBack - refundTotal);
   if (remainingValue > 0 && allItems.every(({ id, quantity }) =>
     (returnedByItem.get(id) ?? 0) + (requestedByItem.get(id) ?? 0) + 1e-9 >= quantity)) {
-    const pricedLine = items.find(({ id }) => refundByItem.has(id) && (effectiveByItemId.get(id) ?? 0) > 0);
+    const pricedLine = items.find(({ id }) => refundByItem.has(id) && (effectiveByItemId.get(id) ?? 0) > 0) ?? items.find(item => refundByItem.has(item.id));
     if (pricedLine) {
       refundByItem.set(pricedLine.id, roundMoney((refundByItem.get(pricedLine.id) ?? 0) + remainingValue));
       refundTotal = roundMoney(refundTotal + remainingValue);
@@ -4073,10 +4141,18 @@ export async function getAvailableBatches(
     expiryStatus: "valid" | "expiring_soon" | "expired" | "no_expiry";
   }[]
 > {
+  const rows = await getBatchSnapshots(businessId, locationId, [variantId]);
+  return rows.map(({ variantId: _variant, ...row }) => row);
+}
+
+export async function getBatchSnapshots(businessId: number, locationId: number, variantIds: number[]) {
+  // Correlate policies to the outer batch, including when the policy uses its own variant alias.
+  const variantId = sql`inventory_batches.variant_id`;
   const today = businessExpiryDateSql(businessId);
   const freeQuantity = layerAvailability(businessId);
   const rows = await db
     .select({
+      variantId: inventoryBatches.variantId,
       id: inventoryBatches.id,
       batchNumber: inventoryBatches.batchNumber,
       quantityRemaining: freeQuantity,
@@ -4096,7 +4172,7 @@ export async function getAvailableBatches(
     .where(
       and(
         eq(inventoryBatches.businessId, businessId),
-        eq(inventoryBatches.variantId, variantId),
+        inArray(inventoryBatches.variantId, variantIds),
         eq(inventoryBatches.locationId, locationId),
         gt(inventoryBatches.quantityRemaining, 0),
         sql`(${freeQuantity}) > 0`,
@@ -4109,7 +4185,7 @@ export async function getAvailableBatches(
     );
   return rows.map(({ daysRemaining, ...row }) => ({
     ...row,
-    expiryStatus: daysRemaining === null ? "no_expiry" : daysRemaining <= 30 ? "expiring_soon" : "valid",
+    expiryStatus: daysRemaining === null ? "no_expiry" as const : daysRemaining <= 30 ? "expiring_soon" as const : "valid" as const,
   }));
 }
 
@@ -4151,6 +4227,7 @@ export async function updateAvailableSerial(
 // ---------------------------------------------------------------------------
 
 export interface ExchangePayload {
+  websiteExchangeId?:string|undefined;
   /** Full-item returns (the existing refund model is per sale item). */
   returns: { saleItemId: number }[];
   replacements: {
@@ -4262,6 +4339,16 @@ export async function createSaleExchange(
       tx, businessId, saleId, exchangeLocationId, actorUserId, payload.approvalToken, { exchange: exchangePayload },
     );
 
+    if(payload.websiteExchangeId){
+       if(!actorUserId||!idempotencyKey||payload.replacements.some(item=>item.uomConversionId||item.discount))
+         throw new BadRequestError("Use a staff identity, checkout reference and unchanged replacement lines.");
+       const valid=await tx.execute(sql`SELECT 1 FROM channel_exchange_requests
+         WHERE id=${payload.websiteExchangeId} AND business_id=${businessId} AND sale_id=${saleId} AND status='requested'
+           AND reason=${payload.reason} AND items=${JSON.stringify(payload.returns)}::jsonb
+           AND replacements=${JSON.stringify(payload.replacements.map(({variantId,quantity})=>({variantId,quantity})))}::jsonb FOR UPDATE`);
+       if(!valid.rowCount)throw new ConflictError("Exchange request changed, closed or does not match the submitted items.");
+       if(payload.reason==="damaged"&&payload.disposition==="restock")throw new BadRequestError("Send damaged goods to inspection or damaged inventory.");
+    }
     // 2. Returned items must belong to this sale and not be refunded yet.
     const returnIds = payload.returns.map((r) => r.saleItemId);
     const returnable = await tx
@@ -4720,6 +4807,12 @@ export async function createSaleExchange(
       actorUserId,
     });
 
+    if(payload.websiteExchangeId){
+      await tx.execute(sql`UPDATE channel_exchange_requests SET status='exchanged',reviewed_by=${actorUserId},reviewed_at=now(),replacement_sale_id=${exchangeSale.id}
+        WHERE id=${payload.websiteExchangeId} AND business_id=${businessId} AND sale_id=${saleId}`);
+      await recordOrderEventInTx(tx,{businessId,saleId,eventType:"website_exchange_completed",actorType:"user",actorUserId,
+        metadata:{requestId:payload.websiteExchangeId,replacementSaleId:exchangeSale.id,refundId,difference,disposition:payload.disposition}});
+    }
     return {
       replayed: false as const,
       sale: exchangeSale,
@@ -5077,6 +5170,7 @@ export async function cancelSale(
         dueAmount: sales.dueAmount,
         paymentStatus: sales.paymentStatus,
         counterDelivery: sales.counterDelivery,
+        hosted:sales.originStorefrontId,
         // D2-001: landed-cost documents posted after this sale expensed its
         // units' landed share — the void must reverse exactly those.
         createdAt: sales.createdAt,
@@ -5088,6 +5182,7 @@ export async function cancelSale(
     if (sale.locationId !== locationId) {
       throw new ForbiddenError("This sale belongs to another location.");
     }
+    if(sale.hosted) throw new ConflictError("Use the online order return workflow and record a stock disposition.");
     const [priorRefund] = await tx
       .select({ id: saleRefunds.id })
       .from(saleRefunds)

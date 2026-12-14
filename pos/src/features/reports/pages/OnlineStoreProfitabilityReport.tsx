@@ -1,3 +1,4 @@
+import { StorefrontFilter, type StoreSelection } from "@/features/online-orders/components/StorefrontFilter";
 import { useMemo, useState } from "react";
 import {
   BadgePercent,
@@ -61,6 +62,7 @@ export function OnlineStoreProfitabilityReport() {
   const [filters, setFilters] = useState<ReportFilters>({
     period: "this_month",
   });
+  const [storefrontId, setStorefrontId] = useState<StoreSelection>("");
   const [channel, setChannel] = useState<
     "woocommerce" | "custom_storefront" | ""
   >("");
@@ -74,8 +76,9 @@ export function OnlineStoreProfitabilityReport() {
       to,
       ...(filters.locationId ? { locationId: filters.locationId } : {}),
       ...(channel ? { channel } : {}),
+      ...(storefrontId ? { storefrontId } : {}),
     }),
-    [from, to, filters.locationId, channel],
+    [from, to, filters.locationId, channel, storefrontId],
   );
 
   const summary = useReportData(
@@ -111,9 +114,9 @@ export function OnlineStoreProfitabilityReport() {
     s != null ? s.netContributionProfit - operatingExpenses : null;
 
   const onExport = () => {
-    if (!s) return;
+    if (!s || summary.loading || summary.error || expenses.loading || expenses.error) return;
     exportToCsv(
-      `online-profitability-${from ?? "all"}-to-${to ?? "now"}`,
+      `online-profitability-${storefrontId || channel || "all"}-${from ?? "all"}-to-${to ?? "now"}`,
       ["Metric", "Amount (BDT)"],
       [
         ["Gross product sales", s.grossProductSales],
@@ -217,12 +220,13 @@ export function OnlineStoreProfitabilityReport() {
       <ReportDateFilter
         filters={filters}
         onFiltersChange={setFilters}
-        extraFilters={
+        extraFilters={<>
           <label className="flex flex-col gap-1 text-xs font-medium text-slate-500">
             Channel
             <select
               value={channel}
               onChange={(e) => {
+                setStorefrontId("");
                 setChannel(
                   e.target.value as "woocommerce" | "custom_storefront" | "",
                 );
@@ -235,9 +239,11 @@ export function OnlineStoreProfitabilityReport() {
               <option value="custom_storefront">Storefront</option>
             </select>
           </label>
-        }
+          {channel !== "woocommerce" && <StorefrontFilter value={storefrontId} onChange={id => {setStorefrontId(id);setPage(1);}} />}
+          </>}
       />
 
+      {storefrontId && <p className="text-sm">Shared operating expenses are excluded from store-specific results.</p>}
       {summary.entitlementError ? (
         <PlanUpgradeCard gate={summary.entitlementError} />
       ) : null}

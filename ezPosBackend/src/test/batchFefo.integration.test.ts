@@ -18,6 +18,7 @@ import { buildApp } from "../app.js";
 import { computeReorderRows } from "../modules/procurement/reorderPlanning.service.js";
 import { readProjectionInventory } from "../modules/replenishment/replenishment.query.js";
 import { db } from "../db/schema/index.js";
+import { selectTestBillingPlan } from "./paid-plan-fixture.js";
 import { ensureRbacSeed } from "../rbac/seed.js";
 
 const runIntegration =
@@ -197,6 +198,14 @@ describe("batchFefo integration", { skip: !runIntegration }, () => {
     });
     assert.equal(biz.status, 201);
     owner.businessId = biz.body.business.id;
+    // This fixture needs two locations, even when the seeded trial allows only one.
+    await selectTestBillingPlan(pg!, owner.businessId);
+    await pg!.query(
+      `UPDATE subscription_plans p SET features='{"multiLocation":true}'::jsonb,
+        limits='{"maxLocations":2}'::jsonb FROM subscriptions s
+       WHERE s.business_id=$1 AND s.plan_id=p.id AND p.slug LIKE 'test-billing-%'`,
+      [owner.businessId],
+    );
 
     const locRes = await api(owner, "POST", "/api/locations", {
       name: `FEFO Main ${stamp}`,
@@ -343,6 +352,13 @@ describe("batchFefo integration", { skip: !runIntegration }, () => {
     const batches = payload<
       { id: number; batchNumber: string; quantityRemaining: number; expiryStatus: string }[]
     >(res);
+    const bulk = "/api/variants/batch-snapshots";
+    const snapshot = await api(owner, "POST", bulk, { variantIds: [batchVariantId, batchVariantId, 2147483647] });
+    assert.equal(snapshot.status, 200);
+    assert.deepEqual(snapshot.body.data, batches.map(batch => ({ variantId: batchVariantId, ...batch })));
+    for (const variantIds of [[], [0], [1.5], ["1"], Array(251).fill(batchVariantId)]) {
+      assert.equal((await api(owner, "POST", bulk, { variantIds })).status, 400);
+    }
     const numbers = batches.map((b) => b.batchNumber);
     // FEFO: earliest valid expiry first, NULLS LAST (the OPEN- batch sits
     // with B-NULL among the never-expiring rows, id order); expired hidden.

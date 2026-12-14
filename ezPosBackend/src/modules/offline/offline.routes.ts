@@ -70,7 +70,7 @@ router.get("/api/offline/session", ...read, async (req: Request, res: Response) 
         message: "Offline mode requires a bound terminal.",
       });
     }
-    const data = await getOfflineSession(getBusinessId(req), terminalId);
+    const data = await getOfflineSession(getBusinessId(req), getLocationId(req), terminalId);
     return res.status(200).json({ data });
   } catch (err: unknown) {
     return sendSafeError(res, err, "Unable to load the offline session.");
@@ -78,6 +78,7 @@ router.get("/api/offline/session", ...read, async (req: Request, res: Response) 
 });
 
 const allocationsSchema = z.object({
+  requestedOnly: z.boolean().optional(),
   variantIds: z.array(z.number().int().positive()).max(2000),
 });
 
@@ -107,6 +108,7 @@ router.post(
         getLocationId(req),
         terminalId,
         parsed.data.variantIds,
+        parsed.data.requestedOnly,
       );
       return res.status(200).json({ data });
     } catch (err: unknown) {

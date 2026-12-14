@@ -114,14 +114,22 @@ import { sql } from "drizzle-orm";
 export function buildApp() {
   const app = express();
   // middleware
+  // Preflight carries no Bearer key. The actual GET may expose catalog data
+  // only after the publishable key has passed its origin and scope checks.
+  app.options(/^[/]api[/]v[12][/]storefront[/](products([/][0-9]+)?|categories|brands|inventory)[/]?$/,
+    cors({origin:true,methods:["GET"],allowedHeaders:["Authorization","Content-Type"],credentials:false,maxAge:600}));
   // Browser clients (website, POS frontend) are allow-listed via CORS_ORIGINS
   // and may send credentials (the HttpOnly refresh cookie). No wildcard.
   app.use(
     cors({
       origin: env.corsOrigins,
+      exposedHeaders: ["Retry-After"],
       credentials: true,
     }),
   );
+  app.use("/api/integrations/woocommerce/webhook",express.text({type:"application/x-www-form-urlencoded",limit:"2kb",verify(req,_res,buf){
+ (req as Request & {__rawBody?:string}).__rawBody=buf.toString("utf8");
+ }}));
   app.use(
     express.json({
       // WooCommerce webhooks sign the EXACT bytes they send — capture the

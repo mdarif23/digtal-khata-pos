@@ -12,7 +12,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true }, { status: 200 });
   }
   const payload = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!payload) {
+  if (!payload || request.headers.has("x-storefront-preview") ||
+      payload.storefrontId !== Number(request.headers.get("x-storefront-id"))) {
     return NextResponse.json({ ok: true });
   }
   try {

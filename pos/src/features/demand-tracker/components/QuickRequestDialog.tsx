@@ -100,7 +100,7 @@ export function QuickRequestDialog({
     () => suggestionsQuery.data ?? [],
     [suggestionsQuery.data],
   );
-  const products = useProductsQuery().data ?? [];
+  const products = useProductsQuery(open).data ?? [];
   const customers = useCustomersQuery().data ?? [];
 
   // Reset per dialog session so each request starts clean.

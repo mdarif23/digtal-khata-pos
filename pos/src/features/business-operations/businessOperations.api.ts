@@ -3,6 +3,7 @@ import api from "@/api/axios";
 import type { BusinessMode } from "@/auth/sessionStore";
 
 export interface BusinessOperationsSummary {
+  channels: ChannelAccess;
   mode: BusinessMode;
   subscription: {
     status: string;
@@ -45,14 +46,30 @@ export async function fetchBusinessOperations(
   return data.operations;
 }
 
-/**
- * Switches the operating model. Deliberately works even in read-only
- * subscription mode (the backend route omits requireFullAccess) — the mode
- * is configuration, not data.
- */
+export type ModeChange = {mode:BusinessMode;revision:string;devicesSynced:boolean};
 export async function changeBusinessMode(
   businessId: number,
-  mode: BusinessMode,
+  input: ModeChange,
 ): Promise<void> {
-  await api.patch(`/businesses/${businessId}/mode`, { mode });
+  await api.patch(`/businesses/${businessId}/mode`, input);
+}
+
+export type AccessReason = "permission" | "subscription" | "mode" | "plan" | "limit" | "location" | "paused" | null;
+export interface ChannelAccess {
+  businessId:number;
+  verifiedAt:string;
+  plan:string|null;
+  canReview:boolean;
+  manageWoo:boolean;
+  manageKeys:boolean;
+  quotas:Record<"woo"|"hosted"|"webhooks",{used:number;max:number|null}>;
+  blocked:Record<"mode"|"woo"|"keys"|"hosted"|"webhooks"|"sync",AccessReason>;
+  sources:{id:number;name:string;type:string;isDefault:boolean}[];
+  impact:{
+    mode:BusinessMode;name:string;revision:string;lastApiUse:string|null;
+    stores:{id:number;name:string;status:string}[];
+    hosted:{id:number;name:string;status:string}[];
+    keys:number;hooks:number;shifts:number;carts:number;allocations:number;conflicts:number;
+    terminals:number;orders:number;holds:number;unpaid:number;sources:number;registers:number;
+  };
 }

@@ -1,6 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { purchaseReturnApi } from "../purchase.api.js";
-import { usePurchasesStore } from "../usePurchaseStore";
 import { productKeys } from "@/features/products/hooks/useProducts.js";
 import { purchaseDetailKeys } from "./usePurchaseDetail";
 import { landedCostKeys } from "@/features/landed-cost/hooks/useLandedCost";
@@ -42,13 +41,8 @@ export function usePurchaseReturn() {
         queryClient.invalidateQueries({ queryKey: ["due-management"] }),
         queryClient.invalidateQueries({ queryKey: ["purchases", "list"] }),
       ]);
-      // Zustand consumers outside this page (documented dependency).
-      const { getPurchases, getPurchaseItems, getPurchasesReturnItems } =
-        usePurchasesStore.getState();
+      await queryClient.invalidateQueries({ queryKey: ["purchases", "receiving"] });
       await Promise.all([
-        getPurchases(),
-        getPurchaseItems(),
-        getPurchasesReturnItems(),
         queryClient.invalidateQueries({ queryKey: productKeys.catalog() }),
       ]);
     },

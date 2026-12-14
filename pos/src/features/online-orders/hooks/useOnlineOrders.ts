@@ -1,5 +1,5 @@
+import {useSessionStore} from "@/auth/sessionStore";
 import {
-  keepPreviousData,
   useMutation,
   useQuery,
   useQueryClient,
@@ -49,7 +49,7 @@ export const onlineOrderKeys = {
   summary: (
     filters: Pick<
       OnlineOrdersFilters,
-      "channel" | "locationId" | "from" | "to"
+      "channel" | "storefrontId" | "locationId" | "from" | "to"
     >,
   ) => [...onlineOrderKeys.all, "summary", filters] as const,
   detail: (orderId: number) =>
@@ -64,9 +64,8 @@ export const onlineOrderKeys = {
 
 export function useOnlineOrders(filters: OnlineOrdersFilters) {
   return useQuery({
-    queryKey: onlineOrderKeys.list(filters),
+    queryKey: [...onlineOrderKeys.list(filters),useSessionStore(s=>s.businessId)],
     queryFn: () => listOrdersApi(filters),
-    placeholderData: keepPreviousData,
     // New storefront/Woo orders arrive server-side — poll lightly so the
     // list stays fresh without any manual refresh.
     refetchInterval: 30_000,
@@ -74,12 +73,11 @@ export function useOnlineOrders(filters: OnlineOrdersFilters) {
 }
 
 export function useOrdersSummary(
-  filters: Pick<OnlineOrdersFilters, "channel" | "locationId" | "from" | "to">,
+  filters: Pick<OnlineOrdersFilters, "channel" | "storefrontId" | "locationId" | "from" | "to">,
 ) {
   return useQuery({
-    queryKey: onlineOrderKeys.summary(filters),
+    queryKey: [...onlineOrderKeys.summary(filters),useSessionStore(s=>s.businessId)],
     queryFn: () => getOrdersSummaryApi(filters),
-    placeholderData: keepPreviousData,
     refetchInterval: 30_000,
   });
 }
@@ -139,7 +137,7 @@ export function useOrderMutation<TInput, TResult = void>(
 }
 
 export function useConfirmOrder() {
-  return useOrderMutation((orderId: number) => confirmOrderApi(orderId));
+  return useOrderMutation((input:number|{orderId:number;serials:Record<string,string[]>}) => typeof input==="number"?confirmOrderApi(input):confirmOrderApi(input.orderId,input.serials));
 }
 
 export function useStartProcessing() {
@@ -167,7 +165,7 @@ export function useReadyForPickup() {
 }
 
 export function useConfirmPickup() {
-  return useOrderMutation(({ orderId, code }: { orderId: number; code: string }) => confirmPickupApi(orderId, code));
+  return useOrderMutation(({ orderId, code,serials }: { orderId: number; code: string;serials?:Record<string,string[]> }) => confirmPickupApi(orderId, code,serials));
 }
 
 export function useShipOrder() {
@@ -245,10 +243,10 @@ export function useRemovePackage() {
 
 // Assignment (Flexible Operating Model Phase 3, migration 0088)
 
-export function useAssignableStaff(enabled: boolean) {
+export function useAssignableStaff(enabled: boolean, orderId: number) {
   return useQuery({
-    queryKey: [...onlineOrderKeys.all, "assignable-staff"] as const,
-    queryFn: listAssignableStaffApi,
+    queryKey: [...onlineOrderKeys.all, "assignable-staff", useSessionStore(s => s.businessId), orderId] as const,
+    queryFn: () => listAssignableStaffApi(orderId),
     enabled,
     staleTime: 60_000,
   });

@@ -1,3 +1,4 @@
+import { containsText } from "./catalogSearch.js";
 import { quarantinedQuantity } from "../inventory/batchAvailability.js";
 import {
   and,
@@ -471,12 +472,78 @@ export async function adjustVariantStock(
   });
 }
 
-export async function getAllProducts(businessId: number, locationId: number, includeCosts = true) {
+// Same weighted landed cost as getAllProducts. Only stock at the active
+// location contributes to inventory value. Keep variant and product counts distinct.
+export async function getCatalogOverview(businessId: number, locationId: number, includeCosts: boolean) {
+  const result = await db.execute(sql`
+    WITH per_product AS (
+      SELECT p.id, count(v.id) AS variants,
+        count(v.id) FILTER (WHERE coalesce(s.quantity,0)=0) AS empty_variants,
+        count(v.id) FILTER (WHERE s.quantity<>0 AND s.quantity<=coalesce(v.alert_quantity,5)) AS low_variants,
+        bool_or(coalesce(s.quantity,0)>0) AS stocked,
+        bool_or(s.quantity>0 AND s.quantity<=coalesce(v.alert_quantity,5)) AS low,
+        sum(s.quantity*v.selling_price) AS retail,
+        ${includeCosts ? sql`sum(s.quantity*c.cost)` : sql`NULL::numeric`} AS cost
+      FROM products p
+      LEFT JOIN product_variants v ON v.product_id=p.id AND v.business_id=p.business_id
+      LEFT JOIN inventory_stock s ON s.variant_id=v.id AND s.business_id=p.business_id AND s.location_id=${locationId}
+      ${includeCosts ? sql`LEFT JOIN (
+        SELECT variant_id, sum(landed_cost_per_unit*quantity_remaining)/nullif(sum(quantity_remaining),0) AS cost
+        FROM inventory_batches WHERE business_id=${businessId} AND quantity_remaining>0 GROUP BY variant_id
+      ) c ON c.variant_id=v.id` : sql``}
+      WHERE p.business_id=${businessId} GROUP BY p.id
+    )
+    SELECT count(*)::int AS "totalProducts", coalesce(sum(variants),0)::int AS "totalVariants",
+      coalesce(sum(empty_variants),0)::int AS "outOfStockCount", coalesce(sum(low_variants),0)::int AS "lowStockCount",
+      coalesce(sum(retail),0)::float8 AS "retailValue",
+      ${includeCosts ? sql`coalesce(sum(cost),0)::float8 AS "inventoryValue",
+        (coalesce(sum(retail),0)-coalesce(sum(cost),0))::float8 AS "potentialMargin",` : sql``}
+      json_build_object('all',count(*),'in-stock',count(*) FILTER (WHERE stocked AND NOT low),
+        'low-stock',count(*) FILTER (WHERE low),'out-of-stock',count(*) FILTER (WHERE NOT stocked)) AS "stockCounts"
+    FROM per_product
+  `);
+  return result.rows[0];
+}
+
+export async function getAllProducts(businessId: number, locationId: number, includeCosts = true, page?: {
+  afterId: number; limit: number; search?: string | undefined;
+  categoryId?: number | undefined; brandId?: number | undefined; variantId?: number | undefined;
+  stock?: "low-stock" | "in-stock" | "out-of-stock" | undefined;
+  status?: "all" | "active" | "inactive" | "draft" | undefined;
+}) {
   // Keep a consistent snapshot without joining whole-tenant result sets.
   // Independent reads and keyed assembly keep the work proportional to the
   // tenant's rows even when stock statistics lag a bulk catalog change.
   return db.transaction(async (tx) => {
-    const catalog = await tx.select().from(products).where(eq(products.businessId, businessId));
+    const status = page?.status ?? (page?.search ? "active" : "all");
+    // Escape SQL wildcards while preserving literal barcode and SKU searches.
+    const term = page?.search && containsText(page.search);
+    const query = tx.select().from(products).where(and(
+      eq(products.businessId, businessId),
+      page ? gt(products.id, page.afterId) : undefined,
+      status !== "all" ? eq(products.status, status) : undefined,
+      page?.categoryId ? eq(products.categoryId, page.categoryId) : undefined,
+      page?.brandId ? eq(products.brandId, page.brandId) : undefined,
+      page?.variantId ? sql`${products.id} IN (
+        SELECT v.product_id FROM product_variants v WHERE v.business_id=${businessId} AND v.id=${page.variantId}
+      )` : undefined,
+      term ? sql`${products.id} IN (
+        SELECT p.id FROM products p WHERE p.business_id=${businessId}
+          AND lower(p.name) LIKE lower(${term}) ESCAPE '!'
+        UNION ALL
+        SELECT v.product_id FROM product_variants v WHERE v.business_id=${businessId}
+          AND (lower(v.sku) LIKE lower(${term}) ESCAPE '!' OR lower(v.barcode) LIKE lower(${term}) ESCAPE '!')
+      )` : undefined,
+      page?.stock ? sql`${products.id} ${page.stock === "out-of-stock" ? sql`NOT IN` : sql`IN`} (
+        SELECT v.product_id FROM product_variants v
+        JOIN inventory_stock s ON s.variant_id=v.id AND s.business_id=v.business_id
+        WHERE v.business_id=${businessId} AND s.location_id=${locationId} AND s.quantity > 0
+        GROUP BY v.product_id
+        ${page.stock === "out-of-stock" ? sql`` : sql`HAVING bool_or(s.quantity <= coalesce(v.alert_quantity, 5)) = ${page.stock === "low-stock"}`}
+      )` : undefined,
+    )).orderBy(asc(products.id));
+    const catalog = await (page ? query.limit(page.limit) : query);
+    const productIds = page ? catalog.map(row => row.id) : undefined;
     if (catalog.length === 0) return [];
 
     const variants = await tx.select({
@@ -491,7 +558,11 @@ export async function getAllProducts(businessId: number, locationId: number, inc
       alertQuantity: productVariants.alertQuantity,
       isDefault: productVariants.isDefault,
       status: productVariants.status,
-    }).from(productVariants).where(eq(productVariants.businessId, businessId));
+    }).from(productVariants).where(and(
+      eq(productVariants.businessId, businessId),
+      productIds && inArray(productVariants.productId, productIds),
+    )).orderBy(asc(productVariants.id));
+    const idsOnPage = page ? variants.map(row => row.id) : undefined;
 
     const stock = await tx.select({
       variantId: inventoryStock.variantId,
@@ -499,10 +570,11 @@ export async function getAllProducts(businessId: number, locationId: number, inc
     }).from(inventoryStock).where(and(
       eq(inventoryStock.businessId, businessId),
       eq(inventoryStock.locationId, locationId),
+      idsOnPage && inArray(inventoryStock.variantId, idsOnPage),
     ));
     const quantityByVariant = new Map(stock.map(({ variantId, quantity }) => [variantId, quantity]));
 
-    const galleries=await loadGalleries(tx,businessId,undefined,false,true);
+    const galleries=await loadGalleries(tx,businessId,productIds,false,true);
     const options = await tx.select({
       optionId:variantOptions.id,
       variantId: variantValues.variantId,
@@ -511,7 +583,8 @@ export async function getAllProducts(businessId: number, locationId: number, inc
     }).from(variantValues)
       .innerJoin(variantOptions, eq(variantOptions.id, variantValues.optionId))
       .innerJoin(variantTypes, eq(variantTypes.id, variantOptions.variantTypeId))
-      .where(eq(variantValues.businessId, businessId));
+      .where(and(eq(variantValues.businessId, businessId),
+        idsOnPage && inArray(variantValues.variantId, idsOnPage))).orderBy(asc(variantOptions.id));
     const optionsByVariant = new Map<number, { typeName: string; value: string }[]>();
     const ids=new Map<number,number[]>();
     for (const { variantId, optionId,typeName, value } of options) {
@@ -526,6 +599,7 @@ export async function getAllProducts(businessId: number, locationId: number, inc
       price: inventoryBatches.purchasePrice,
     }).from(inventoryBatches).where(and(
       eq(inventoryBatches.businessId, businessId),
+      idsOnPage && inArray(inventoryBatches.variantId, idsOnPage),
       isNotNull(inventoryBatches.purchaseItemId),
       isNull(inventoryBatches.sourceBatchId),
       gt(inventoryBatches.quantityReceived, 0),
@@ -537,6 +611,7 @@ export async function getAllProducts(businessId: number, locationId: number, inc
       cost: sql<number>`SUM(${inventoryBatches.landedCostPerUnit} * ${inventoryBatches.quantityRemaining}) / NULLIF(SUM(${inventoryBatches.quantityRemaining}), 0)`.mapWith(Number),
     }).from(inventoryBatches).where(and(
       eq(inventoryBatches.businessId, businessId),
+      idsOnPage && inArray(inventoryBatches.variantId, idsOnPage),
       gt(inventoryBatches.quantityRemaining, 0),
     )).groupBy(inventoryBatches.variantId) : [];
     const costByVariant = new Map(costs.map(({ variantId, cost }) => [variantId, cost]));

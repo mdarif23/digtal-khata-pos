@@ -40,6 +40,7 @@ export const storefrontProductVisibility = pgTable(
     seoDescription: varchar("seo_description", { length: 300 }),
     /** Storefront-only image URLs (typically CDN keys uploaded via media). */
     websiteImageUrls: text("website_image_urls").array(),
+    merchandising:jsonb().$type<{description?:string|undefined;collection?:string|undefined;related?:number[]|undefined;hideSoldOut?:boolean|undefined;start?:string|null|undefined;end?:string|null|undefined}>().notNull().default({}),
     sortOrder: integer("sort_order").default(0).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
   },

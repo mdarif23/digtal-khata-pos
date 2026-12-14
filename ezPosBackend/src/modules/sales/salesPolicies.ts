@@ -144,15 +144,13 @@ export async function enforceDiscountPolicy(tx: Tx, input: {
     roundMoney(line.discountAmount + line.override + Math.max(0, allocations[i] ?? 0)));
   const discounts = roundMoney(deviations.reduce((sum, value) => sum + value, 0));
   const listed = roundMoney(lines.reduce((sum, line) => sum + line.listed, 0));
-  const [memberships, assignments, productRows] = await Promise.all([
-    input.actorUserId === null || !policy.roles ? [] : tx.select({ roleId: businessMemberships.roleId })
+  const memberships = await (input.actorUserId === null || !policy.roles ? [] : tx.select({ roleId: businessMemberships.roleId })
       .from(businessMemberships).where(and(eq(businessMemberships.businessId, scope.businessId),
-        eq(businessMemberships.userId, input.actorUserId), eq(businessMemberships.status, "active"))),
-    input.actorUserId === null || !policy.roles ? [] : tx.select({ roleId: userRoles.roleId })
-      .from(userRoles).where(and(eq(userRoles.businessId, scope.businessId), eq(userRoles.userId, input.actorUserId))),
-    !policy.categories ? [] : tx.select({ id: products.id, categoryId: products.categoryId }).from(products)
-      .where(and(eq(products.businessId, scope.businessId), inArray(products.id, input.items.map((item) => item.productId)))),
-  ]);
+        eq(businessMemberships.userId, input.actorUserId), eq(businessMemberships.status, "active"))));
+  const assignments = await (input.actorUserId === null || !policy.roles ? [] : tx.select({ roleId: userRoles.roleId })
+      .from(userRoles).where(and(eq(userRoles.businessId, scope.businessId), eq(userRoles.userId, input.actorUserId))));
+  const productRows = await (!policy.categories ? [] : tx.select({ id: products.id, categoryId: products.categoryId }).from(products)
+      .where(and(eq(products.businessId, scope.businessId), inArray(products.id, input.items.map((item) => item.productId)))));
   const roleLimits = [...memberships, ...assignments].flatMap(({ roleId }) => policy.roles?.[roleId] ?? []);
   const entireSaleLimits = roleLimits.length ? roleLimits : [policy.defaultLimit];
   const categories = new Map(productRows.map((row) => [row.id, row.categoryId]));

@@ -119,6 +119,7 @@ describe("online order assignment (Phase 3)", { skip: !runIntegration }, () => {
     ownerToken: string,
     businessId: number,
     roleSlug: string,
+    branchId?: number,
   ): Promise<number> {
     const rolesRes = await fetch(`${baseUrl}/api/roles`, {
       headers: businessHeaders(ownerToken, businessId),
@@ -139,6 +140,9 @@ describe("online order assignment (Phase 3)", { skip: !runIntegration }, () => {
         email,
         password: "strong-password-123",
         roleIds: [role.id],
+        locationIds: [branchId ?? (await pg!.query(
+          "select id from locations where business_id=$1 and is_default", [businessId]
+        )).rows[0].id],
       }),
     });
     assert.equal(res.status, 201);
@@ -306,6 +310,27 @@ describe("online order assignment (Phase 3)", { skip: !runIntegration }, () => {
       },
     );
     assert.equal(allowed.status, 200);
+    const b = owner.businessId;
+    const other = (await pg!.query(
+      "insert into locations (business_id,name,location_type,status) values ($1,'North','store','active') returning id", [b]
+    )).rows[0].id;
+    const outsider = await seedStaff(owner.token,b,"manager",other);
+    const email = (await pg!.query("select email from users where id=$1",[outsider])).rows[0].email;
+    const outsiderToken = await login(email);
+    const base = baseUrl+"/api/businesses/"+b+"/orders";
+    const candidates = await fetch(base+"/assignable-staff?orderId="+order.saleId, {
+      headers: businessHeaders(managerToken,b),
+    });
+    assert.equal(candidates.status,200);
+    const team = (await candidates.json()).data.map((u:{id:number})=>u.id);
+    assert.ok(team.includes(managerId) && team.includes(cashierId) && !team.includes(outsider));
+    for (const [token,userId,status] of [[managerToken,outsider,400],[outsiderToken,managerId,404]] as const) {
+      const result = await fetch(base+"/"+order.saleId+"/assign",{
+        method:"POST",headers:businessHeaders(token,b),body:JSON.stringify({userId})
+      });
+      assert.equal(result.status,status,await result.text());
+    }
+    assert.equal((await pg!.query("select assigned_to_user_id from sales where id=$1",[order.saleId])).rows[0].assigned_to_user_id, managerId);
   });
 
   it("counts unassigned open orders in the summary", async () => {

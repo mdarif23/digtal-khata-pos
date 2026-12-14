@@ -1,7 +1,7 @@
 import { getTenant } from "@/lib/tenant";
 import { PaymentReturn } from "@/components/payment-return";
 
-export const instant = false;
+export const dynamic = "force-dynamic";
 
 /**
  * Gateway return landing. The redirect itself NEVER marks an order paid —

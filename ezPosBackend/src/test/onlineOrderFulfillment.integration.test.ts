@@ -6,6 +6,7 @@
  *
  * Plain `npm test` NEVER runs this file.
  */
+import {catalog as webhookCatalog} from "../modules/webhooks/catalog.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
@@ -224,6 +225,7 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
 
   it("moves complete live reservations atomically before fulfillment", async () => {
     const owner = await createOwnerCtx("Fulfillment location change");
+    await pg!.query("UPDATE subscriptions SET plan_id=(SELECT id FROM subscription_plans WHERE slug='professional-monthly') WHERE business_id=$1",[owner.businessId]);
     const variantId = await seedVariant(owner.businessId, 10);
     const orderId = await createCodOrder(owner, variantId, "reroute");
     const { rows: [source] } = await pg!.query("SELECT location_id FROM sales WHERE id = $1", [orderId]);
@@ -252,6 +254,7 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
 
   it("runs the full COD workflow: create → confirm(unpaid) → process → pack → ready → ship → deliver(collect)", async () => {
     const owner = await createOwnerCtx("Fulfillment Flow Co");
+    await pg!.query(`insert into webhook_endpoints(business_id,url,events,"secretEncrypted") values($1,'http://127.0.0.1:9/test',$2,'{}')`,[owner.businessId,webhookCatalog.map(x=>x[0])]);
     const variantId = await seedVariant(owner.businessId, 10);
 
     // --- create with shipping snapshot + timeline
@@ -377,6 +380,8 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
       await api(owner, "GET", `${ordersPath(owner.businessId)}/${saleId}/timeline`)
     ).body.data as any[];
     const eventTypes = timeline.map((e) => e.eventType);
+    const notices=(await pg!.query("select event from webhook_deliveries where business_id=$1",[owner.businessId])).rows.map(r=>r.event);
+    for(const event of ["order.created","order.confirmed","fulfillment.created","order.shipped","shipment.delivered","payment.succeeded","order.paid"])assert.ok(notices.includes(event),event+" missing from "+notices);
     assert.deepEqual(eventTypes, [
       "created",
       "confirmed",
@@ -696,9 +701,17 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
     const due = await submit({ ...base, delivery, payments: [{ method: "cash", amount: 50 }, { method: "due", amount: 210 }] });
     assert.equal(due.status, 201, JSON.stringify(due.body));
     const dueId = due.body.data.sale.id;
-    const offline = await createSale(owner.businessId, location!.id, owner.userId, {
-      ...base, delivery: { ...delivery, zoneId: undefined }, payments: [{ method: "cash", amount: 50 }, { method: "due", amount: 150 }],
+    const offlineSale = (batchId?: number) => createSale(owner.businessId, location!.id, owner.userId, {
+      ...base, items: base.items.map(item => batchId ? { ...item, batchId } : item),
+      delivery: { ...delivery, zoneId: undefined }, payments: [{ method: "cash", amount: 50 }, { method: "due", amount: 150 }],
     }, null, { channel: "offline" });
+    await assert.rejects(offlineSale(), { code: "OFFLINE_BATCH_REQUIRED" });
+    const batch = await pg!.query(
+      "SELECT id FROM inventory_batches WHERE business_id=$1 AND variant_id=$2 AND location_id=$3 AND quantity_remaining>0",
+      [owner.businessId, variantId, location!.id],
+    );
+    assert.equal(batch.rowCount, 1);
+    const offline = await offlineSale(batch.rows[0].id);
     await pg!.query("UPDATE storefront_delivery_zones SET rate = 75 WHERE id = $1", [zoneId]);
     assert.equal((await submit(paidPayload)).body.data.receipt.deliveryFee, 60);
 

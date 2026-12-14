@@ -32,15 +32,16 @@ const hexColor = z
   .regex(/^#[0-9a-fA-F]{6}$/, "Use a 6-digit hex color like #7c3aed.");
 
 export const storefrontTokensSchema = z.object({
+  logoUrl:urlOrPath.optional(),faviconUrl:urlOrPath.optional(),socialImage:urlOrPath.optional(),
   primaryColor: hexColor.default("#16a34a"),
   secondaryColor: hexColor.default("#0f172a"),
   backgroundColor: hexColor.default("#ffffff"),
   textColor: hexColor.default("#0f172a"),
   fontHeading: z
-    .enum(["system", "inter", "poppins", "roboto", "playfair", "lora"])
+    .enum(["bengali","system", "inter", "poppins", "roboto", "playfair", "lora"])
     .default("inter"),
   fontBody: z
-    .enum(["system", "inter", "poppins", "roboto", "playfair", "lora"])
+    .enum(["bengali","system", "inter", "poppins", "roboto", "playfair", "lora"])
     .default("inter"),
   radius: z.enum(["none", "sm", "md", "lg"]).default("md"),
   containerWidth: z.enum(["narrow", "normal", "wide"]).default("normal"),
@@ -73,6 +74,7 @@ const heroSchema = z.object({
     heading: z.string().trim().min(1).max(120),
     subheading: z.string().trim().max(240).optional(),
     imageUrl: urlOrPath.optional(),
+    imageAlt:z.string().trim().max(180).optional(),cropX:z.number().min(0).max(100).optional(),cropY:z.number().min(0).max(100).optional(),
     ctaLabel: z.string().trim().max(40).optional(),
     ctaHref: urlOrPath.optional(),
     align: z.enum(["left", "center", "right"]).default("left"),

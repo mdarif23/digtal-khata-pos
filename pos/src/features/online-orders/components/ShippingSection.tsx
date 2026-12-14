@@ -19,7 +19,7 @@ const shipSchema = z.object({
     .string()
     .min(1, "Tracking / consignment number is required")
     .max(120),
-  expectedDeliveryDate: z.string().optional(),
+  expectedDeliveryDate: z.string().optional().transform((value) => value || null),
   shippingCost: z.coerce.number().nonnegative("Cost must be ≥ 0").optional(),
   notes: z.string().max(1000).optional(),
   referenceUrl: z.string().max(300).optional(),

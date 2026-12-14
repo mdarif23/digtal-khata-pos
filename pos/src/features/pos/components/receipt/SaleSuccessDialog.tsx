@@ -258,7 +258,7 @@ export function SaleSuccessDialog({
             </div>
 
             {receipt.counterDelivery && hasPermission("orders.view") && (
-              <Button variant="outline" render={<Link to={`/online-orders/${receipt.saleId}`} />} onClick={() => onOpenChange(false)}>
+              <Button variant="outline" nativeButton={false} render={<Link to={`/online-orders/${receipt.saleId}`} />} onClick={() => onOpenChange(false)}>
                 {t("saleSuccess:viewDeliveryOrder")}
               </Button>
             )}

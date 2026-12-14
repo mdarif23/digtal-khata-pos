@@ -9,6 +9,8 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
+    "prebuild": "node scripts/storefront-reference.mjs",
+    "docs:storefront": "node scripts/storefront-reference.mjs --write",
     "start": "node dist/src/server.js",
     "test": "tsx --test --test-force-exit \"src/**/*.test.ts\"",
     "test:coverage": "tsx --test --test-force-exit --experimental-test-coverage \"src/**/*.test.ts\"",

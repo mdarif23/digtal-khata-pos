@@ -1,7 +1,7 @@
+import { orderWindow, storeScope, type StoreFilter } from "../commerce/storefrontScope.js";
 import { and, asc, desc, eq, gte, inArray, lte, sql, type SQL } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { getBusinessTimezone } from "../../services/ledger.js";
-import { businessLocalToUtcWall } from "../../utils/money.js";
 import { customers } from "../../db/schema/customers.js";
 import { suppliers } from "../../db/schema/suppliers.js";
 import { sales } from "../../db/schema/sales.js";
@@ -138,6 +138,7 @@ export async function exportSales(
   businessId: number,
   range: { from: string; to: string },
   locationId: number | undefined,
+  storefrontId?: StoreFilter,
 ): Promise<CsvFile> {
   // I3-1: match the reports exactly — window on created_at (timestamptz)
   // with business-timezone bounds and only completed/refunded sales; the
@@ -147,23 +148,20 @@ export async function exportSales(
   const conditions: SQL[] = [
     eq(sales.businessId, businessId),
     inArray(sales.status, ["completed", "refunded"]),
-    gte(
-      sales.createdAt,
-      sql`${businessLocalToUtcWall(range.from, "00:00:00", tz)}::timestamp`,
-    ),
-    lte(
-      sales.createdAt,
-      sql`${businessLocalToUtcWall(range.to, "23:59:59.999", tz)}::timestamp`,
-    ),
+    orderWindow(sql`${sales.createdAt}`, tz, range.from, range.to)!,
   ];
   if (locationId) {
     conditions.push(eq(sales.locationId, locationId));
   }
+  const scope = storeScope(storefrontId);
+  if (scope) conditions.push(scope);
   const rows = await db
     .select({
       id: sales.id,
       invoiceNumber: sales.invoiceNumber,
       saleDate: sales.saleDate,
+      originStorefrontId: sales.originStorefrontId,
+      channel: sales.channel,
       locationName: locations.name,
       status: sales.status,
       finalTotal: sales.finalTotal,
@@ -181,6 +179,7 @@ export async function exportSales(
       "id",
       "invoice_number",
       "sale_date",
+      "origin_storefront_id",
       "location",
       "status",
       "final_total",
@@ -191,6 +190,7 @@ export async function exportSales(
       r.id,
       r.invoiceNumber,
       r.saleDate?.toISOString() ?? "",
+      r.originStorefrontId ?? (r.channel === "custom_storefront" ? "unattributed" : ""),
       r.locationName,
       r.status,
       r.finalTotal === null ? "" : Number(r.finalTotal),
@@ -205,24 +205,20 @@ export async function exportSalesLines(
   range: { from: string; to: string },
   locationId: number | undefined,
   includeCost: boolean,
+  storefrontId?: StoreFilter,
 ): Promise<CsvFile> {
   // I3-1: same created_at + status conventions as exportSales (see above).
   const tz = await getBusinessTimezone(db, businessId);
   const conditions: SQL[] = [
     eq(saleItems.businessId, businessId),
     inArray(sales.status, ["completed", "refunded"]),
-    gte(
-      sales.createdAt,
-      sql`${businessLocalToUtcWall(range.from, "00:00:00", tz)}::timestamp`,
-    ),
-    lte(
-      sales.createdAt,
-      sql`${businessLocalToUtcWall(range.to, "23:59:59.999", tz)}::timestamp`,
-    ),
+    orderWindow(sql`${sales.createdAt}`, tz, range.from, range.to)!,
   ];
   if (locationId) {
     conditions.push(eq(sales.locationId, locationId));
   }
+  const scope = storeScope(storefrontId);
+  if (scope) conditions.push(scope);
   // L3-001: the cost column only ever leaves the server for callers with
   // products.view_cost — the header is dropped entirely without it so the
   // CSV shape differs rather than shipping a column of blanks.
@@ -231,6 +227,8 @@ export async function exportSalesLines(
       saleId: sales.id,
       invoiceNumber: sales.invoiceNumber,
       saleDate: sales.saleDate,
+      originStorefrontId: sales.originStorefrontId,
+      channel: sales.channel,
       variantId: saleItems.variantId,
       quantity: saleItems.quantity,
       sellingPrice: saleItems.sellingPrice,
@@ -248,6 +246,7 @@ export async function exportSalesLines(
       "sale_id",
       "invoice_number",
       "sale_date",
+      "origin_storefront_id",
       "variant_id",
       "quantity",
       "selling_price",
@@ -258,6 +257,7 @@ export async function exportSalesLines(
       r.saleId,
       r.invoiceNumber,
       r.saleDate?.toISOString() ?? "",
+      r.originStorefrontId ?? (r.channel === "custom_storefront" ? "unattributed" : ""),
       r.variantId,
       r.quantity === null ? "" : Number(r.quantity),
       r.sellingPrice === null ? "" : Number(r.sellingPrice),

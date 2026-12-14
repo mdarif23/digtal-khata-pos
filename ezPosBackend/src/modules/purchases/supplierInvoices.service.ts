@@ -118,12 +118,14 @@ export function listSupplierInvoices(scope: Scope, purchaseId: number) {
     const rows = await tx.select().from(supplierInvoices)
       .where(and(eq(supplierInvoices.businessId, scope.businessId), eq(supplierInvoices.purchaseId, purchaseId)))
       .orderBy(desc(supplierInvoices.id)).limit(50);
-    return Promise.all(rows.map(async (invoice) => {
+    const invoices = [];
+    for (const invoice of rows) {
       const lines = await getLines(tx, scope.businessId, invoice.id);
       const match = invoice.reviewedAt || invoice.voidedAt ? invoice.matchSnapshot :
         await matchInvoice(tx, purchase, { ...invoice, lines }, invoice.id);
-      return { ...invoice, lines, match };
-    }));
+      invoices.push({ ...invoice, lines, match });
+    }
+    return invoices;
   });
 }
 

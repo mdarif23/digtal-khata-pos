@@ -15,6 +15,7 @@ export interface ProfitabilityParams {
   from?: string | undefined;
   to?: string | undefined;
   locationId?: number | undefined;
+  storefrontId?: number | "unattributed";
   channel?: "woocommerce" | "custom_storefront" | undefined;
   courierName?: string | undefined;
   paymentMethod?: string | undefined;
@@ -31,6 +32,7 @@ function toQuery(params: ProfitabilityParams): Record<string, string | number> {
   if (params.from) q.from = params.from;
   if (params.to) q.to = params.to;
   if (params.locationId) q.locationId = params.locationId;
+  if (params.storefrontId) q.storefrontId = params.storefrontId;
   if (params.channel) q.channel = params.channel;
   if (params.courierName) q.courierName = params.courierName;
   if (params.paymentMethod) q.paymentMethod = params.paymentMethod;

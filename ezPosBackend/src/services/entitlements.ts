@@ -1,3 +1,4 @@
+import { publicPlanCondition } from "../modules/subscriptionPlans/subscriptionPlans.service.js";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db/schema/index.js";
 import {
@@ -126,7 +127,8 @@ export async function getEntitlements(
       name: row.planName,
       slug: row.planSlug,
       limits: row.limits ?? null,
-      features: row.features ?? null,
+      features: row.status === "expired" && row.currentPeriodStart.getTime() === row.currentPeriodEnd.getTime()
+        ? null : row.features ?? null,
     },
     subscription: {
       id: row.subscriptionId,
@@ -160,7 +162,7 @@ export async function assertFeature(
   const rows = await db
     .select({ name: subscriptionPlans.name, features: subscriptionPlans.features })
     .from(subscriptionPlans)
-    .where(eq(subscriptionPlans.isActive, true));
+    .where(publicPlanCondition);
   const upgradePlans = rows
     .filter((row) => row.features?.[feature] === true)
     .map((row) => row.name);
@@ -316,7 +318,7 @@ export async function countWebhookEndpoints(
   const [row] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(webhookEndpoints)
-    .where(eq(webhookEndpoints.businessId, businessId));
+    .where(and(eq(webhookEndpoints.businessId, businessId),sql`webhook_endpoints.status <> 'archived'`));
   return row?.count ?? 0;
 }
 

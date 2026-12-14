@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSessionStore, type BusinessMode } from "@/auth/sessionStore";
-import { changeBusinessMode, fetchBusinessOperations } from "../businessOperations.api";
+import { useSessionStore } from "@/auth/sessionStore";
+import { type ModeChange, changeBusinessMode, fetchBusinessOperations } from "../businessOperations.api";
 
 export const businessOperationsKeys = {
   all: ["business-operations"] as const,
@@ -36,17 +36,20 @@ export function useChangeBusinessMode(onDone?: () => void) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (mode: BusinessMode) => {
+    mutationFn: async (input: ModeChange) => {
       if (businessId === null) {
         throw new Error("No active business.");
       }
-      await changeBusinessMode(businessId, mode);
-      return mode;
+      await changeBusinessMode(businessId, input);
+      return input.mode;
     },
-    onSuccess: () => {
+    retry: false,
+    onSettled: () => {
       void queryClient.invalidateQueries({
         queryKey: businessOperationsKeys.all,
       });
+    },
+    onSuccess: () => {
       onDone?.();
     },
   });

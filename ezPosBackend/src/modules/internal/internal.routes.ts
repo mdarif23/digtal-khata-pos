@@ -1,3 +1,4 @@
+import {member} from "../storefronts/member.js";
 import express from "express";
 import { timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
@@ -101,7 +102,7 @@ async function resolveByHost(rawHost: string): Promise<{
       .where(
         and(
           eq(storefrontDomains.storefrontId, row.storefront.id),
-          eq(storefrontDomains.isPrimary, true),
+          eq(storefrontDomains.isPrimary, true),eq(storefrontDomains.status,"verified"),eq(storefrontDomains.sslStatus,"issued"),
         ),
       )
       .limit(1);
@@ -135,7 +136,7 @@ async function resolveByHost(rawHost: string): Promise<{
     .where(
       and(
         eq(storefrontDomains.storefrontId, domainRow.storefrontId),
-        eq(storefrontDomains.isPrimary, true),
+        eq(storefrontDomains.isPrimary, true),eq(storefrontDomains.status,"verified"),eq(storefrontDomains.sslStatus,"issued"),
       ),
     )
     .limit(1);
@@ -155,6 +156,7 @@ async function loadPublishedPayload(
       .where(eq(storefrontPublishVersions.id, storefront.publishedVersionId))
       .limit(1);
     if (version) {
+      storefront={...storefront,themeId:version.themeId,seo:version.seo,contact:version.contact};
       config = version.config;
       publishedVersion = version.versionNumber;
     }
@@ -275,6 +277,7 @@ router.post(
   requireInternalToken,
   sfInternal.verifyOrderPaymentEndpoint,
 );
+router.post("/api/internal/storefront/member",requireInternalToken,member);
 router.post(
   "/api/internal/storefront/shoppers/register",
   requireInternalToken,

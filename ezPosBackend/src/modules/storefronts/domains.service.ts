@@ -209,7 +209,7 @@ export async function makePrimaryDomain(
 ): Promise<void> {
   await requireStorefront(businessId, storefrontId);
   const [row] = await db
-    .select({ id: storefrontDomains.id, status: storefrontDomains.status })
+    .select({ id: storefrontDomains.id, status: storefrontDomains.status,ssl:storefrontDomains.sslStatus })
     .from(storefrontDomains)
     .where(
       and(
@@ -219,6 +219,7 @@ export async function makePrimaryDomain(
     )
     .limit(1);
   if (!row) throw new NotFoundError("Domain not found.");
+  if(row.status==="verified"&&row.ssl!=="issued")throw new ForbiddenError("Open the domain over HTTPS and verify certificate readiness before making it primary.");
   if (row.status !== "verified") {
     throw new ForbiddenError(
       "Only a verified domain can be made the primary domain.",

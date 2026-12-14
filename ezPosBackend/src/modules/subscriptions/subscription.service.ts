@@ -1,4 +1,7 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { validateCustomerPlan } from "./checkout-policy.js";
+import { env } from "../../config/env.js";
+import type { ChangePlanInput } from "./subscriptions.validation.js";
+import { sql, and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { saasInvoices } from "../../db/schema/saasInvoices.js";
 import {
@@ -7,6 +10,7 @@ import {
 } from "../../db/schema/subscriptionPlans.js";
 import { subscriptionEvents } from "../../db/schema/subscriptionEvents.js";
 import { subscriptions } from "../../db/schema/subscriptions.js";
+import { businesses } from "../../db/schema/businesses.js";
 import { subscriptionPayments } from "../../db/schema/subscriptionPayments.js";
 import {
   BadRequestError,
@@ -53,13 +57,14 @@ export interface Actor {
   userId?: number | null;
 }
 
-function addInterval(date: Date, interval: "monthly" | "yearly"): Date {
+export function addInterval(date: Date, interval: "monthly" | "yearly"): Date {
   const next = new Date(date.getTime());
-  if (interval === "monthly") {
-    next.setUTCMonth(next.getUTCMonth() + 1);
-  } else {
-    next.setUTCFullYear(next.getUTCFullYear() + 1);
-  }
+  // Clamp month-end renewals (31 January -> last day of February).
+  next.setUTCDate(1);
+  next.setUTCMonth(next.getUTCMonth() + (interval === "monthly" ? 1 : 12));
+  const end = new Date(next);
+  end.setUTCMonth(end.getUTCMonth() + 1, 0);
+  next.setUTCDate(Math.min(date.getUTCDate(), end.getUTCDate()));
   return next;
 }
 
@@ -124,7 +129,10 @@ export async function getOpenSubscription(
       planLimits: subscriptionPlans.limits,
     })
     .from(subscriptions)
-    .innerJoin(subscriptionPlans, eq(subscriptionPlans.id, subscriptions.planId))
+    .innerJoin(
+      subscriptionPlans,
+      eq(subscriptionPlans.id, subscriptions.planId),
+    )
     .where(
       and(
         eq(subscriptions.businessId, businessId),
@@ -164,17 +172,21 @@ export async function getLatestSubscription(
       planLimits: subscriptionPlans.limits,
     })
     .from(subscriptions)
-    .innerJoin(subscriptionPlans, eq(subscriptionPlans.id, subscriptions.planId))
+    .innerJoin(
+      subscriptionPlans,
+      eq(subscriptionPlans.id, subscriptions.planId),
+    )
     .where(eq(subscriptions.businessId, businessId))
     .orderBy(desc(subscriptions.id))
     .limit(1);
   return (row as OpenSubscription) ?? null;
 }
 
-async function requirePlan(planId: number) {
-  const [plan] = await db
+async function requirePlan(planId: number, source: Tx | Db = db) {
+  const [plan] = await source
     .select({
       id: subscriptionPlans.id,
+      currency: subscriptionPlans.currency,
       name: subscriptionPlans.name,
       slug: subscriptionPlans.slug,
       price: subscriptionPlans.price,
@@ -188,6 +200,15 @@ async function requirePlan(planId: number) {
     throw new NotFoundError("The selected plan does not exist.");
   }
   return plan;
+}
+
+function validateSelection(
+  plan: Awaited<ReturnType<typeof requirePlan>>,
+  actor: Actor,
+  quote?: ChangePlanInput["quote"],
+) {
+  if (actor.type === "customer")
+    validateCustomerPlan(plan, env.trialPlanSlug, quote);
 }
 
 async function issueInvoice(
@@ -248,6 +269,7 @@ async function changeLapsedSubscriptionPlan(
   businessId: number,
   targetPlanId: number,
   actor: Actor,
+  quote?: ChangePlanInput["quote"],
 ): Promise<ChangePlanResult> {
   const [lapsed] = await tx
     .select({
@@ -267,7 +289,10 @@ async function changeLapsedSubscriptionPlan(
       planLimits: subscriptionPlans.limits,
     })
     .from(subscriptions)
-    .innerJoin(subscriptionPlans, eq(subscriptionPlans.id, subscriptions.planId))
+    .innerJoin(
+      subscriptionPlans,
+      eq(subscriptionPlans.id, subscriptions.planId),
+    )
     .where(
       and(
         eq(subscriptions.businessId, businessId),
@@ -278,11 +303,33 @@ async function changeLapsedSubscriptionPlan(
     .limit(1)
     .for("update");
   if (!lapsed) {
-    throw new NotFoundError(
-      "This business has no subscription to change. Start a new subscription instead.",
-    );
+    if (actor.type !== "customer" || await getLatestSubscription(businessId, tx)) {
+      throw new BadRequestError("This subscription requires support before a plan can be selected.");
+    }
+    const plan = await requirePlan(targetPlanId, tx);
+    validateSelection(plan, actor, quote);
+    const start = new Date();
+    // There is no pending enum. The initial term has zero access until
+    // verification installs the dates from the pending invoice.
+    const [created] = await tx.insert(subscriptions).values({
+      businessId, planId: plan.id, status: "expired", startsAt: start,
+      currentPeriodStart: start, currentPeriodEnd: start,
+    }).returning({ id: subscriptions.id });
+    if (!created) throw new ConflictError("Unable to start subscription.");
+    const invoice = await issueInvoice(tx, {
+      businessId, subscriptionId: created.id, total: plan.price, currency: plan.currency,
+      periodStart: start, periodEnd: addInterval(start, plan.interval), dueAt: addDays(start, 7),
+    });
+    await recordEvent(tx, {
+      subscriptionId: created.id, eventType: "renewal_requested", actor,
+      metadata: { invoiceId: invoice.id, planId: plan.id, interval: plan.interval, initial: true },
+    });
+    const subscription = await getLatestSubscription(businessId, tx);
+    if (!subscription) throw new ConflictError("Unable to start subscription.");
+    return { outcome: "upgraded", subscription, invoice };
   }
-  const target = await requirePlan(targetPlanId);
+  const target = await requirePlan(targetPlanId, tx);
+  validateSelection(target, actor, quote);
   if (!target.isActive) {
     throw new BadRequestError("That plan is no longer available.");
   }
@@ -299,6 +346,7 @@ async function changeLapsedSubscriptionPlan(
     .where(
       and(
         eq(saasInvoices.businessId, businessId),
+        eq(saasInvoices.subscriptionId, lapsed.id),
         eq(saasInvoices.status, "pending"),
       ),
     )
@@ -311,6 +359,7 @@ async function changeLapsedSubscriptionPlan(
       .update(saasInvoices)
       .set({
         total: target.price,
+        subtotal: target.price,
         periodStart: now,
         periodEnd,
         dueAt: addDays(now, 7),
@@ -396,8 +445,39 @@ export async function changePlan(
   businessId: number,
   targetPlanId: number,
   actor: Actor,
+  quote?: ChangePlanInput["quote"],
 ): Promise<ChangePlanResult> {
   return db.transaction(async (tx) => {
+    if (actor.type === "customer") {
+      // Serialize first purchases even when no subscription row exists yet.
+      await tx.select({ id: businesses.id }).from(businesses)
+        .where(eq(businesses.id, businessId)).for("update");
+      await tx
+        .select({ id: subscriptions.id })
+        .from(subscriptions)
+        .where(eq(subscriptions.businessId, businessId))
+        .for("update");
+      const [renewal] = await tx
+        .select({ id: saasInvoices.id })
+        .from(saasInvoices)
+        .innerJoin(
+          subscriptionEvents,
+          eq(subscriptionEvents.subscriptionId, saasInvoices.subscriptionId),
+        )
+        .where(
+          and(
+            eq(saasInvoices.businessId, businessId),
+            eq(saasInvoices.status, "pending"),
+            eq(subscriptionEvents.eventType, "renewal_requested"),
+            sql`${subscriptionEvents.metadata}->>'invoiceId' = ${saasInvoices.id}::text`,
+          ),
+        )
+        .limit(1);
+      if (renewal)
+        throw new ConflictError(
+          "Resolve the pending renewal in Billing before changing plans.",
+        );
+    }
     const open = await getOpenSubscription(businessId, tx);
     if (!open) {
       // Lapsed-business recovery (same policy as renewSubscription): the
@@ -406,17 +486,28 @@ export async function changePlan(
       // payment is server-verified (verifyAndActivate flips it active).
       // SUSPENDED subscriptions are excluded — lifting suspension is an
       // admin action.
-      return changeLapsedSubscriptionPlan(tx, businessId, targetPlanId, actor);
+      return changeLapsedSubscriptionPlan(
+        tx,
+        businessId,
+        targetPlanId,
+        actor,
+        quote,
+      );
     }
     const current = open;
     if (targetPlanId === current.planId) {
       throw new BadRequestError("The subscription is already on this plan.");
     }
-    const target = await requirePlan(targetPlanId);
+    const target = await requirePlan(targetPlanId, tx);
+    validateSelection(target, actor, quote);
     if (!target.isActive) {
       throw new BadRequestError("That plan is no longer available.");
     }
 
+    if (actor.type === "customer" && current.status === "past_due")
+      throw new ConflictError(
+        "Resolve the overdue invoice in Billing before changing plans.",
+      );
     // Trials switch plans freely — nothing is being paid yet.
     if (current.status === "trialing") {
       await tx
@@ -725,13 +816,74 @@ export async function renewSubscription(
         .orderBy(desc(subscriptions.id))
         .limit(1);
       if (!lapsed) {
-        throw new NotFoundError(
-          "This business has no subscription to renew.",
-        );
+        throw new NotFoundError("This business has no subscription to renew.");
       }
       current = lapsed as OpenSubscription;
     }
 
+    // Customer checkout only issues an invoice. Keep access unchanged until
+    // verification. Scheduled downgrades stay scheduled until period end.
+    if (actor.type === "customer") {
+      const [locked] = await tx
+        .select()
+        .from(subscriptions)
+        .where(eq(subscriptions.id, current.id))
+        .for("update");
+      if (locked?.cancelAtPeriodEnd)
+        throw new ConflictError("Reactivate before requesting a renewal.");
+      if (
+        !locked ||
+        locked.status !== current.status ||
+        locked.planId !== current.planId ||
+        locked.currentPeriodEnd.getTime() !==
+          current.currentPeriodEnd.getTime() ||
+        locked.pendingPlanId !== current.pendingPlanId
+      )
+        throw new ConflictError("Subscription changed. Refresh and try again.");
+      const [existing] = await tx
+        .select({ id: saasInvoices.id })
+        .from(saasInvoices)
+        .where(
+          and(
+            eq(saasInvoices.businessId, businessId),
+            eq(saasInvoices.status, "pending"),
+          ),
+        )
+        .limit(1);
+      if (existing)
+        throw new ConflictError(
+          "Review your pending invoice in Billing first.",
+        );
+      const now = new Date();
+      if (locked.pendingPlanId && locked.currentPeriodEnd > now)
+        throw new ConflictError(
+          "A plan change is scheduled. Renew at period end.",
+        );
+      const plan = await requirePlan(locked.pendingPlanId ?? locked.planId, tx);
+      validateSelection(plan, actor);
+      const periodStart =
+        locked.currentPeriodEnd > now ? locked.currentPeriodEnd : now;
+      const invoice = await issueInvoice(tx, {
+        businessId,
+        subscriptionId: current.id,
+        total: plan.price,
+        currency: plan.currency,
+        periodStart,
+        periodEnd: addInterval(periodStart, plan.interval),
+        dueAt: addDays(now, 7),
+      });
+      await recordEvent(tx, {
+        subscriptionId: current.id,
+        eventType: "renewal_requested",
+        actor,
+        metadata: {
+          invoiceId: invoice.id,
+          planId: plan.id,
+          interval: plan.interval,
+        },
+      });
+      return current;
+    }
     let planId = current.planId;
     let planInterval = current.planInterval;
     let planPrice = current.planPrice;
@@ -811,7 +963,11 @@ export async function suspendSubscription(
     }
     await tx
       .update(subscriptions)
-      .set({ status: "suspended", suspendedAt: new Date(), updatedAt: new Date() })
+      .set({
+        status: "suspended",
+        suspendedAt: new Date(),
+        updatedAt: new Date(),
+      })
       .where(eq(subscriptions.id, current.id));
     await recordEvent(tx, {
       subscriptionId: current.id,
@@ -962,14 +1118,8 @@ export async function getInvoice(
       subscriptionStatus: subscriptions.status,
     })
     .from(saasInvoices)
-    .leftJoin(
-      subscriptions,
-      eq(subscriptions.id, saasInvoices.subscriptionId),
-    )
-    .leftJoin(
-      subscriptionPlans,
-      eq(subscriptionPlans.id, subscriptions.planId),
-    )
+    .leftJoin(subscriptions, eq(subscriptions.id, saasInvoices.subscriptionId))
+    .leftJoin(subscriptionPlans, eq(subscriptionPlans.id, subscriptions.planId))
     .where(
       and(
         eq(saasInvoices.id, invoiceId),

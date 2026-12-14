@@ -7,7 +7,7 @@ import { ClearCartDialog } from "./ClearCartDialog.js";
 import type { DiscountType } from "../../types/cart.types.js";
 import {
   productCatalogActions,
-  useProductsQuery,
+  useRegisterProducts,
 } from "@/features/products/hooks/useProducts.js";
 import { useCartStore } from "@/features/pos/stores/useCartStore.js";
 import { BundleCompleteButton } from "./BundleCards.js";
@@ -250,7 +250,8 @@ export function useCartTotals(
 function CartCustomerInfo() {
   const { t } = useTranslation();
   const showCustomerInfo = useCustomerStore((state) => state.showCustomerInfo);
-  const [dueByCustomers, setDueByCustomers] = useState<CustomerDue[]>([]);
+  const canReadDues = usePermissions().hasPermission("customers.view_ledger");
+  const [dues, setDues] = useState<{ customer: number; rows: CustomerDue[] } | null>(null);
   const { name, phone, address, id } = showCustomerInfo || {};
 
   const [loyaltyBalance, setLoyaltyBalance] = useState<number | null>(null);
@@ -264,13 +265,13 @@ function CartCustomerInfo() {
   // reload when the customer changes, so the due is never stale
   useEffect(() => {
     let ignore = false;
-    axios
-      .get("due_by_customers")
-      .then((res) => {
-        if (!ignore) setDueByCustomers(res.data);
-      })
-      .catch((err) => console.error("Failed to load customer dues", err));
+    setDues(null);
     if (id != null && id > 0) {
+      if (canReadDues) {
+        axios.get<CustomerDue[]>("due_by_customers").then(res => {
+          if (!ignore && Array.isArray(res.data)) setDues({ customer: id, rows: res.data });
+        }).catch(() => { /* Unknown balance. Never display this as zero. */ });
+      }
       axios
         .get(`/customers/${id}/loyalty`)
         .then((res) => {
@@ -299,11 +300,12 @@ function CartCustomerInfo() {
     return () => {
       ignore = true;
     };
-  }, [id]);
+  }, [id, canReadDues]);
 
   if (!name && !phone) return null;
 
-  const customerDue = dueByCustomers.find((c) => c.customerId === id);
+  const knownDues = canReadDues && dues !== null && dues.customer === id;
+  const customerDue = knownDues && dues.rows.find((c) => c.customerId === id);
 
   return (
     <Card className="my-2">
@@ -328,7 +330,7 @@ function CartCustomerInfo() {
             <p className="truncate">{address}</p>
           </div>
         ) : null}
-        {customerDue ? (
+        {knownDues && (customerDue ? (
           <div className="col-span-2 rounded-md bg-muted/50 px-3 py-2">
             <div className="flex items-center justify-between">
               <span className="text-xs text-muted-foreground">
@@ -359,7 +361,7 @@ function CartCustomerInfo() {
               {t("pos:noDue", { defaultValue: "No due" })}
             </span>
           </div>
-        )}
+        ))}
         {loyaltyBalance !== null && (
           <div className="col-span-2 flex items-center justify-between text-xs text-muted-foreground">
             <span>{t("pos:loyaltyPoints", { defaultValue: "Loyalty points" })}</span>
@@ -641,7 +643,7 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
   const replaceLineUnit = useCartStore((s) => s.replaceLineUnit);
   const addDiscount = useCartStore((s) => s.addDiscount);
   const addSerialItem = useCartStore((s) => s.addSerialItem);
-  const catalogProducts = useProductsQuery().data ?? [];
+  const catalogProducts = useRegisterProducts() ?? [];
 
   const variant = item.variants[0];
   if (!variant || variant.id === undefined) return null;

@@ -1,13 +1,6 @@
 "use client";
 
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { fetchShopperMe, type ShopperMe } from "@/lib/shopper-client";
 
 /**
@@ -20,8 +13,10 @@ interface ShopperContextValue {
   token: string | null;
   profile: ShopperMe | null;
   ready: boolean;
-  signIn: (mode: "login" | "register", payload: Record<string, unknown>) =>
-    Promise<{ ok: boolean; message: string }>;
+  signIn: (
+    mode: "login" | "register",
+    payload: Record<string, unknown>,
+  ) => Promise<{ ok: boolean; message: string }>;
   signOut: () => void;
   refresh: () => Promise<void>;
 }
@@ -34,31 +29,42 @@ function storageKey(storefrontId: number): string {
 
 export function ShopperProvider({
   storefrontId,
-  children,
+  children,active=true,
 }: {
   storefrontId: number;
-  children: React.ReactNode;
+  children: React.ReactNode;active?:boolean;
 }) {
   const [token, setToken] = useState<string | null>(null);
   const [profile, setProfile] = useState<ShopperMe | null>(null);
+  const generation=useRef(0);
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    setToken(window.localStorage.getItem(storageKey(storefrontId)));
+    try {
+      setToken(active?window.localStorage.getItem(storageKey(storefrontId)):null);
+    } catch {
+      /* Storage unavailable in private browsing. */
+    }
     setReady(true);
-  }, [storefrontId]);
+  }, [active,storefrontId]);
 
   const refresh = useCallback(async () => {
     if (!token) {
       setProfile(null);
       return;
     }
+    const current=++generation.current;
     const result = await fetchShopperMe(storefrontId, token);
+    if(current!==generation.current)return;
     if (result.ok && result.data) {
       setProfile(result.data);
     } else {
       // Expired/invalid token: start clean.
-      window.localStorage.removeItem(storageKey(storefrontId));
+      try {
+        window.localStorage.removeItem(storageKey(storefrontId));
+      } catch {
+        /* Storage unavailable in private browsing. */
+      }
       setToken(null);
       setProfile(null);
     }
@@ -76,7 +82,11 @@ export function ShopperProvider({
         ...payload,
       });
       if (result.ok && result.token) {
-        window.localStorage.setItem(storageKey(storefrontId), result.token);
+        try {
+          window.localStorage.setItem(storageKey(storefrontId), result.token);
+        } catch {
+          /* Storage unavailable in private browsing. */
+        }
         setToken(result.token);
         return { ok: true, message: result.message };
       }
@@ -86,7 +96,12 @@ export function ShopperProvider({
   );
 
   const signOut = useCallback(() => {
-    window.localStorage.removeItem(storageKey(storefrontId));
+    generation.current++;
+    try {
+      window.localStorage.removeItem(storageKey(storefrontId));
+    } catch {
+      /* Storage unavailable in private browsing. */
+    }
     setToken(null);
     setProfile(null);
   }, [storefrontId]);

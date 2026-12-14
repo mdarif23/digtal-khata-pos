@@ -36,12 +36,16 @@ export function batchSaleEligible(businessId: number, variantId: number | SQL, e
   END)`;
 }
 
-export function receivingExpiryRequirements(businessId: number, variantId: SQL, requiredByProduct: SQL) {
+export function receivingExpiryRequirements(businessId: number, variantId: SQL, requiredByProduct: SQL, trackingType: SQL) {
   const minimum = expiryPolicyField(businessId, variantId, "min_receive_days");
   const required = expiryPolicyField(businessId, variantId, "require_expiry");
+  // Both callers already join products. Skip three correlated policy lookups per
+  // non-batch line, preserving the product default when the policy doesn't apply.
   return {
-    minReceiveDays: sql<number>`COALESCE(${minimum}, 0)`,
-    batchExpiryDateRequired: sql<boolean>`COALESCE(${required}, ${requiredByProduct}) OR COALESCE(${minimum}, 0) > 0`,
+    minReceiveDays: sql<number>`CASE WHEN ${trackingType} = 'batch' THEN COALESCE(${minimum}, 0) ELSE 0 END`,
+    batchExpiryDateRequired: sql<boolean>`CASE WHEN ${trackingType} = 'batch'
+      THEN COALESCE(${required}, ${requiredByProduct}) OR COALESCE(${minimum}, 0) > 0
+      ELSE COALESCE(${requiredByProduct}, false) END`,
     receiveDay: sql<string>`${businessExpiryDateSql(businessId)}::text`,
   };
 }

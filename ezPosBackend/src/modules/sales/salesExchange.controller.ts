@@ -11,6 +11,7 @@ import { listCounterDeliveryZones } from "../commerce/deliveryZones.service.js";
 import { saleDiscountSchema } from "./schemas/sales.schema.js";
 
 const exchangeSchema = z.object({
+  websiteExchangeId:z.string().uuid().optional(),
   returns: z
     .array(z.object({ saleItemId: z.number().int().positive() }))
     .min(1)

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import axios from "@/api/axios";
+import { publicApi } from "@/api/axios";
 import { Button } from "@/components/ui/button";
 import { renderReceiptHtml } from "@/features/receipt-settings/renderers/receiptHtml";
 import { normalizeReceiptConfig } from "@/features/receipt-settings/schemas/documentSettings.schema";
@@ -23,7 +23,8 @@ export function ReceiptSharePage() {
     let ignore = false;
     (async () => {
       try {
-        const res = await axios.get<{ data: SaleReceiptData }>(
+        if (!/^[0-9a-f]{48}$/.test(token)) throw new Error("Invalid receipt link.");
+        const res = await publicApi.get<{ data: SaleReceiptData }>(
           `/public/receipts/${token}`,
         );
         if (ignore) return;

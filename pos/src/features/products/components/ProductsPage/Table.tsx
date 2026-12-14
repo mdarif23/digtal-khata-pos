@@ -57,7 +57,7 @@ export default function ProductOverview({
   stats,
   onExport,
 }: {
-  stats: ProductStats;
+  stats: ProductStats | undefined;
   onExport: () => void;
 }) {
   return (
@@ -109,7 +109,7 @@ export default function ProductOverview({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
+      {stats && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
         <ProductStat
           label="Products"
           value={stats.totalProducts.toLocaleString()}
@@ -119,7 +119,7 @@ export default function ProductOverview({
         />
         <ProductStat
           label="Inventory cost"
-          value={money0(stats.inventoryValue)}
+          value={stats.inventoryValue == null ? "Restricted" : money0(stats.inventoryValue)}
           detail="Current stock at purchase cost"
           icon={CircleDollarSign}
           tone="bg-info/10 text-info"
@@ -133,7 +133,7 @@ export default function ProductOverview({
         />
         <ProductStat
           label="Potential margin"
-          value={money0(stats.potentialMargin)}
+          value={stats.potentialMargin == null ? "Restricted" : money0(stats.potentialMargin)}
           detail="Retail value less inventory cost"
           icon={CircleDollarSign}
           tone="bg-primary/10 text-primary"
@@ -152,7 +152,7 @@ export default function ProductOverview({
           icon={Boxes}
           tone="bg-destructive/10 text-destructive"
         />
-      </div>
+      </div>}
     </section>
   );
 }

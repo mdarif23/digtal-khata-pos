@@ -1,0 +1,139 @@
+Phase 4 | 13 December 2026 | selected local runner output
+Backend | isolated PostgreSQL, mock provider and console email
+Browser | Chromium on localhost:3001, simulated authenticated API responses
+PASS plan cap and direct queue
+PASS desktop live
+PASS mobile tracking off
+PASS error recovery
+PASS packing view
+PASS checkout simulation progress survives reload and publishing refreshes dashboard
+PASS Bangla mobile workspace
+PASS draft and suspended
+PASS switch business
+=== ezPosWebsite-tests4 ===
+ RUN  v3.2.4 D:/ezPos/digtal-khata-pos/ezPosWebsite
+ ✓ src/lib/catalog.test.ts (8 tests) 195ms
+ ✓ src/components/account/store-readiness.test.tsx (2 tests) 221ms
+ ✓ src/lib/api/customer-journey.test.ts (16 tests) 127ms
+ ✓ src/lib/seo.test.ts (3 tests) 78ms
+ ✓ src/lib/api/online-store.test.ts (7 tests) 48ms
+ ✓ src/lib/online-store-helpers.test.ts (5 tests) 27ms
+ ✓ src/lib/api/integrations.test.ts (3 tests) 48ms
+ ✓ src/components/account/store-actions.test.tsx (3 tests) 70ms
+ Test Files  8 passed (8)
+      Tests  47 passed (47)
+   Duration  17.71s (transform 2.19s, setup 0ms, collect 4.92s, tests 814ms, environment 5ms, prepare 4.46s)
+=== pos-tests4 ===
+ RUN  v3.2.4 D:/ezPos/digtal-khata-pos/pos
+ ✓ src/features/online-orders/components/SteadfastReturnDialog.test.tsx (2 tests) 1839ms
+   ✓ records only the inspected units using the refund workflow and a retry key  1234ms
+   ✓ uses the shared sale reversal endpoint for hosted returns  596ms
+ ✓ src/features/online-orders/components/StoreOperations.test.tsx (2 tests) 996ms
+   ✓ keeps capture resolution hidden without return permission  476ms
+   ✓ requires evidence before recording an external refund  512ms
+ ✓ src/features/online-orders/components/OnlineOrdersTable.test.tsx (6 tests) 540ms
+ ✓ src/features/online-orders/pages/StoreQueue.test.tsx (5 tests) 1023ms
+   ✓ blocks invalid or mismatched handoff business=7&storefrontId=10  311ms
+   ✓ keeps the business, storefront, queue, search and page on return  622ms
+ ✓ src/features/online-orders/components/OrderStatusBadge.test.tsx (4 tests) 113ms
+ ✓ src/features/online-orders/lib/printSteadfastLabel.test.ts (2 tests) 109ms
+ Test Files  6 passed (6)
+      Tests  21 passed (21)
+   Duration  51.27s (transform 990ms, setup 3.34s, collect 31.37s, tests 4.62s, environment 8.34s, prepare 1.12s)
+=== p4reg ===
+  ✔ creates a pending online order with an active reservation (idempotent) (586.3546ms)
+  ✔ links repeat storefront orders to the authenticated shopper's customer (233.7423ms)
+  ✔ confirms an order: FIFO consumption, movement, reservation confirmed (239.4785ms)
+  ✔ cancelling releases the reservation and restores availability (170.0051ms)
+  ✔ concurrent online orders cannot oversell the same stock (250.2236ms)
+  ✔ reserved channel allocation caps online availability (231.4678ms)
+  ✔ the sweep expires stale reservations — cancels abandoned prepaid, keeps COD for staff (C3-002) (326.9193ms)
+  ✔ mode changes: online_only auto-creates a location; downgrade blocked with integrations (293.3649ms)
+✔ commerce core integration (2550.7685ms)
+  ✔ moves complete live reservations atomically before fulfillment (464.8571ms)
+  ✔ runs the full COD workflow: create → confirm(unpaid) → process → pack → ready → ship → deliver(collect) (390.6463ms)
+  ✔ books Steadfast once, tracks delivery and returns through webhooks, and recovers uncertain bookings by invoice (1238.5243ms)
+  ✔ handles counter checkout deliveries through booking, staff confirmation, and verified COD delivery (1485.925ms)
+  ✔ rejects invalid transitions and ready-to-ship without packages (278.0237ms)
+  ✔ mirrors refunds onto the fulfillment workflow (partial + full returns) (357.803ms)
+  ✔ isolates orders, timeline and fulfillment per business (508.9197ms)
+  ✔ mark-paid records a ledger row and confirms an unpaid COD order (251.9484ms)
+✔ online order fulfillment integration (5141.5467ms)
+  ✔ posts a COD confirmation to 1040 receivable with revenue and COGS (171.5859ms)
+  ✔ imports Steadfast Excel and CSV reports and posts matched COD remittances once (5575.0721ms)
+  ✔ refunds unexpected returned COD and restores payable once per reversed refund (9364.9161ms)
+  ✔ settles COD at delivery into cash net of the gateway fee (fee → 5080) (129.0045ms)
+  ✔ posts a prepaid (mark-paid) confirmation net of the gateway fee (87.2461ms)
+✔ online order GL posting (Phase 4) (16136.9475ms)
+  ✔ reproduces the §9 worked example exactly through the real flow (987.6347ms)
+  ✔ deducts refunds, excludes cancelled orders, and scopes expenses (1063.1868ms)
+  ✔ reconciles a VAT-bearing partial restock in a refund-only period across views and scope (808.9823ms)
+  ✔ isolates profitability per business and rejects foreign locations (503.1499ms)
+✔ online profitability integration (3579.8602ms)
+  ✔ staff /auth/me returns the union of role permissions (32.3684ms)
+  ✔ scenario 1+2: cashier cannot reach the purchases API (page or direct call) (57.4875ms)
+  ✔ scenario 3: cashier cannot access profit reports; accountant can (105.4361ms)
+  ✔ scenario 4: manager cannot create an owner account (29.7278ms)
+  ✔ manager cannot create users or view the user list (users.* not in template) (30.48ms)
+  ✔ scenario 5: a user cannot edit a role they hold (self-escalation guard) (216.9987ms)
+  ✔ scenario 6: revoking a permission takes effect immediately (81.7819ms)
+  ✔ scenario 7: multiple roles combine permissions (220.016ms)
+  ✔ scenario 8: deactivating a user kills their access immediately (83.4672ms)
+  ✔ scenario 9: deleting a role that is still assigned is blocked (130.5632ms)
+  ✔ owner role is immutable; default roles cannot be renamed or deleted (71.2844ms)
+  ✔ custom role CRUD works end to end (102.5829ms)
+  ✔ unknown permission keys are rejected (12.9873ms)
+  ✔ cashier cannot reset passwords or edit members; owner can (171.3858ms)
+  ✔ scenario 10: cost fields are stripped for callers without products.view_cost (28.0827ms)
+  ✔ cart discounts require pos.apply_discount (50.3025ms)
+  ✔ users list shows roles and member data for the owner (12.0465ms)
+  ✔ unauthenticated requests get 401, not 403 (5.2463ms)
+✔ rbac integration (2680.0741ms)
+  ✔ creates keys: secret shown once, listing never contains it, revocation is immediate (437.1711ms)
+  ✔ rejects requests without/with-invalid keys and gates by business mode (343.2052ms)
+  ✔ serves the catalog with availability and never leaks cost or supplier data (327.7142ms)
+  ✔ publishable keys cannot submit orders; scopes are enforced (212.8004ms)
+  ✔ submits orders idempotently and isolates cross-tenant reads (447.6101ms)
+  ✔ publishable keys honor domain restrictions (193.8123ms)
+  ✔ rate-limits per key (4976.3009ms)
+  ✔ shares option photos across 12 variants and gates public delivery (758.4227ms)
+  ✔ reserves quota once and preserves files after downgrade (974.835ms)
+✔ storefront api integration (8866.6667ms)
+  ✔ requires authentication and plan feature (580.5101ms)
+  ✔ creates a storefront with theme defaults, auto subdomain and a verified subdomain row (567.1151ms)
+  ✔ rejects reserved/duplicate subdomains and enforces maxStorefronts (417.7687ms)
+  ✔ publishes versioned snapshots, keeps drafts off the live config, restores old versions (738.0701ms)
+  ✔ unpublishes and archives (537.8174ms)
+  ✔ isolates storefronts across businesses (439.2937ms)
+  ✔ custom domains: feature gate, pending + token, verification failure recorded, primary rules, removal (505.869ms)
+  ✔ internal resolve: unknown host unresolved; published host serves snapshot; preview serves draft; token required (563.2024ms)
+  ✔ subdomain change validates and detects conflicts (325.2662ms)
+  ✔ pages: create with structured blocks, duplicate slug conflict, update, delete (334.8183ms)
+  ✔ product visibility: upsert per storefront, cost fields never exposed, cross-business product rejected (622.9695ms)
+  ✔ delivery zones and payment methods CRUD (331.7465ms)
+  ✔ media: presign issues scoped SigV4 URLs, quota enforced, register requires a real upload (495.7744ms)
+  ✔ internal shopper surface: visibility-scoped catalog, COD checkout with server-side delivery fee, stock consumption, tracking (902.9434ms)
+  ✔ holds storefront pickup stock, marks orders ready, and records collection once (1149.1332ms)
+  ✔ edge policy: suspension stops serving, primary-domain redirect info, ssl-reported flips status only for verified domains (351.4113ms)
+  ✔ online payments + shoppers: gateway session, verify-once core, IPN routing, shopper accounts (924.3779ms)
+  ✔ manual COD holds, assigns, reminds, accepts once, rejects, expires and applies thresholds (845.6118ms)
+  ✔ expires abandoned hosted payments and quarantines repeated late captures for finance (558.5458ms)
+  ✔ links hosted capture to original-tender allocation and replays a damaged refund once (534.0114ms)
+  ✔ daily workspace keeps queues, reporting periods, draft changes and delegated access separate (1979.9547ms)
+  ✔ honours pickup deadlines, releases once and records exception decisions (606.0184ms)
+  ✔ serializes connected POS against hosted checkout and rejects offline replay against reserved stock (632.385ms)
+  ✔ gates launch, reconciles 10 minus 4, revalidates live settings and isolates test checkout (1981.7694ms)
+  ✔ requires a compatible branch, product and payment together for pickup-only launch (448.1188ms)
+  ✔ isolates two stores, deduplicates sessions and reconciles actual checkout, refunds and collections (890.0481ms)
+  ✔ uses business midnight for orders and exports and measures conversion per store (537.2832ms)
+  ✔ backfills only consistent same-business evidence and preserves archived history (291.4298ms)
+  ✔ stage 6 hardening: analytics scoping, admin suspend/reactivate with audit, cross-tenant walls (622.3012ms)
+✔ storefront platform integration (29717.7391ms)
+ℹ tests 81
+ℹ suites 7
+ℹ pass 81
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 121251.4651

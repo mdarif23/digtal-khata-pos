@@ -1,4 +1,7 @@
 "use client";
+import { managementText as mt } from "@/lib/management-text";
+import { useBn } from "../locale";
+import { scheduleLoad } from "@/lib/schedule-load";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert } from "@/components/ui/alert";
@@ -24,6 +27,7 @@ export function MediaPicker({
   onPick: (url: string) => void;
   onClose: () => void;
 }) {
+  const bn = useBn();
   const { businessId } = useActiveBusiness();
   const [items, setItems] = useState<MediaItem[] | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -43,7 +47,7 @@ export function MediaPicker({
   }, [businessId]);
 
   useEffect(() => {
-    if (open) void load();
+    if (open) return scheduleLoad(() => load());
   }, [open, load]);
 
   async function handleUpload(file: File) {
@@ -66,17 +70,19 @@ export function MediaPicker({
       className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/40 p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Media library"
+      aria-label={bn ? "মিডিয়া লাইব্রেরি" : "Media library"}
     >
       <div className="max-h-[80vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-5 shadow-xl">
         <div className="flex items-center justify-between">
-          <h2 className="font-semibold text-slate-900">Media library</h2>
+          <h2 className="font-semibold text-slate-900">
+            {bn ? "মিডিয়া লাইব্রেরি" : "Media library"}
+          </h2>
           <button
             type="button"
             className="text-sm text-slate-500 hover:text-slate-900"
             onClick={onClose}
           >
-            Close
+            {bn ? "বন্ধ করুন" : "Close"}
           </button>
         </div>
 
@@ -98,22 +104,23 @@ export function MediaPicker({
               if (file) void handleUpload(file);
             }}
           />
-          <Button
-            onClick={() => fileRef.current?.click()}
-            disabled={uploading}
-          >
-            {uploading ? "Uploading…" : "Upload image"}
+          <Button onClick={() => fileRef.current?.click()} disabled={uploading}>
+            {uploading ? mt(bn, "Uploading…") : mt(bn, "Upload image")}
           </Button>
           <span className="text-xs text-slate-500">
-            JPEG, PNG or WebP
+            {bn ? "JPEG, PNG বা WebP" : "JPEG, PNG or WebP"}
           </span>
         </div>
 
         {items === null ? (
-          <p className="mt-4 text-sm text-slate-500" role="status">Loading…</p>
+          <p className="mt-4 text-sm text-slate-500" role="status">
+            {bn ? "লোড হচ্ছে…" : "Loading…"}
+          </p>
         ) : items.length === 0 ? (
           <p className="mt-4 text-sm text-slate-500">
-            No images yet — upload your logo, banners and product photos.
+            {bn
+              ? "ছবি নেই। লোগো, ব্যানার ও পণ্যের ছবি আপলোড করুন।"
+              : "No images yet — upload your logo, banners and product photos."}
           </p>
         ) : (
           <ul className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -146,13 +153,14 @@ export function MediaPicker({
                   type="button"
                   className="w-full border-t border-slate-100 py-1 text-xs text-red-600 hover:bg-red-50"
                   onClick={() => {
-                    if (businessId) void (async () => {
-                      await deleteMedia(businessId, item.id);
-                      await load();
-                    })();
+                    if (businessId)
+                      void (async () => {
+                        await deleteMedia(businessId, item.id);
+                        await load();
+                      })();
                   }}
                 >
-                  Delete
+                  {bn ? "মুছে ফেলুন" : "Delete"}
                 </button>
               </li>
             ))}

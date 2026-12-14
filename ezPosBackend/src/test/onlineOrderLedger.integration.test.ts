@@ -194,6 +194,8 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
   });
 
   it("imports Steadfast Excel and CSV reports and posts matched COD remittances once", async () => {
+    // The reconciliation check reads advanced profitability reports.
+    await pg!.query("UPDATE subscriptions SET plan_id=(SELECT id FROM subscription_plans WHERE slug='professional-monthly') WHERE business_id=$1",[owner.businessId]);
     const path = "/api/finance/steadfast-payouts";
     const importCsv = (kind: "settlement" | "deposit", csv: string, target = path) =>
       api(owner, "POST", `${target}/imports`, { kind, filename: `${kind}.csv`, csv });

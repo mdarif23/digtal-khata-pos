@@ -1,4 +1,4 @@
-import api from "../../../api/axios.js";
+import api, { publicApi } from "../../../api/axios.js";
 
 export interface CfdDisplayRow {
   id: number;
@@ -66,7 +66,7 @@ export async function claimCfdApi(
   code: string,
   name: string,
 ): Promise<{ displayId: number; token: string; businessId: number }> {
-  const res = await api.post<{
+  const res = await publicApi.post<{
     success: boolean;
     data: { displayId: number; token: string; businessId: number };
   }>("/cfd/claim", { code, name });

@@ -3,6 +3,7 @@ import {
   index,
   check,
   integer,
+  numeric,
   jsonb,
   pgTable,
   serial,
@@ -39,8 +40,8 @@ export const offlineAllocations = pgTable(
     variantId: integer("variant_id")
       .notNull()
       .references(() => productVariants.id, { onDelete: "cascade" }),
-    allocatedQty: integer("allocated_qty").notNull(),
-    consumedQty: integer("consumed_qty").default(0).notNull(),
+    allocatedQty: numeric("allocated_qty", { precision: 18, scale: 3, mode: "number" }).notNull(),
+    consumedQty: numeric("consumed_qty", { precision: 18, scale: 3, mode: "number" }).default(0).notNull(),
     status: varchar("status", { length: 20 }).default("active").notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })

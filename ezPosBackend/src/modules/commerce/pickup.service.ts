@@ -1,3 +1,4 @@
+import { recordDueCollectionInTx } from "../cashRegisters/cashRegisters.service.js";
 import { randomBytes } from "node:crypto";
 import { and, asc, eq, gt, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
@@ -17,7 +18,7 @@ const READY_HOLD_HOURS = 48;
 async function lockPickup(tx: Tx, businessId: number, saleId: number, locationId: number) {
   const [order] = await tx.select({
     status: sales.status, fulfillmentStatus: sales.fulfillmentStatus, pickupExpiresAt: sales.pickupExpiresAt,
-    pickupCode: sales.pickupCode, finalTotal: sales.finalTotal, customerId: sales.customerId,
+    readyHours:sales.pickupReadyHours, pickupCode: sales.pickupCode, finalTotal: sales.finalTotal, customerId: sales.customerId,
   }).from(sales).where(and(eq(sales.id, saleId), eq(sales.businessId, businessId), eq(sales.locationId, locationId),
     isNotNull(sales.pickupStorefrontId))).for("update");
   if (!order) throw new NotFoundError("Pickup order not found at this location.");
@@ -54,7 +55,7 @@ export async function markPickupReady(businessId: number, saleId: number, locati
     if (holds.some((hold) => hold.expiresAt.getTime() <= now || (quantityByStock.get(hold.stockId) ?? 0) < hold.quantity)) {
       throw new ConflictError("Reserved stock is no longer available for this pickup.");
     }
-    const expiresAt = new Date(now + READY_HOLD_HOURS * 60 * 60 * 1000);
+    const expiresAt = new Date(now + (order.readyHours ?? READY_HOLD_HOURS) * 60 * 60 * 1000);
     await tx.update(inventoryReservations).set({ expiresAt }).where(inArray(inventoryReservations.id, holds.map((hold) => hold.id)));
     await tx.update(sales).set({ pickupCode: randomBytes(6).toString("hex").toUpperCase(),
       pickupExpiresAt: expiresAt, fulfillmentStatus: "ready_for_pickup" }).where(eq(sales.id, saleId));
@@ -65,7 +66,7 @@ export async function markPickupReady(businessId: number, saleId: number, locati
   if (changed) publishRealtime(businessId, null, { kind: "order.updated", saleId });
 }
 
-export async function confirmPickup(businessId: number, saleId: number, locationId: number, actorUserId: number, code: string) {
+export async function confirmPickup(businessId: number, saleId: number, locationId: number, actorUserId: number, code: string, serials?:Record<string,string[]>) {
   const changed = await db.transaction(async (tx) => {
     const order = await lockPickup(tx, businessId, saleId, locationId);
     if (order.status === "completed" && order.fulfillmentStatus === "picked_up") return false;
@@ -76,12 +77,13 @@ export async function confirmPickup(businessId: number, saleId: number, location
     await requireActiveHolds(tx, businessId, saleId, locationId, order.pickupExpiresAt);
     const amount = Number(order.finalTotal ?? 0);
     if (amount > 0) {
-      await tx.insert(salePayments).values({ businessId, saleId, customerId: order.customerId, amount,
-        paymentMethod: "cash", notes: "Cash collected at pickup" });
+      const [payment] = await tx.insert(salePayments).values({ businessId, saleId, customerId: order.customerId, amount,
+        paymentMethod: "cash", notes: "Cash collected at pickup" }).returning({ id: salePayments.id });
+      await recordDueCollectionInTx(tx, businessId, actorUserId, locationId, amount, payment!.id, null, saleId);
       await recordOrderEventInTx(tx, { businessId, saleId, eventType: "payment_recorded",
         actorUserId, metadata: { method: "cash", amount, locationId } });
     }
-    await confirmOnlineOrderInTx(tx, businessId, saleId, { paymentMode: "prepaid", pickupActorUserId: actorUserId });
+    await confirmOnlineOrderInTx(tx, businessId, saleId, { paymentMode: "prepaid", pickupActorUserId: actorUserId,serials });
     return true;
   });
   if (changed) publishRealtime(businessId, null, { kind: "order.updated", saleId });

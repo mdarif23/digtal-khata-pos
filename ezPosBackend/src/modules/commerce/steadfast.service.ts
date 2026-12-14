@@ -165,7 +165,7 @@ export async function refreshSteadfastOrder(businessId: number, orderId: number,
     throw new ConflictError("Steadfast has not confirmed this invoice. Check the merchant portal before arranging another shipment.");
   }
   const returnStatus = steadfastReturnStatus(carrierStatus) ?? (claim.shipment.courierConsignmentId && isReturning(carrierStatus)
-    ? await checkSteadfastReturn(claim.credentials, claim.shipment.courierConsignmentId).catch(() => null)
+    ? await checkSteadfastReturn(claim.credentials, claim.shipment.courierConsignmentId, claim.invoice).catch(() => null)
     : null);
   const updated = await db.transaction(async (tx) => {
     const [current] = await lockShipmentForTimeline(tx, businessId, orderId);
@@ -237,7 +237,7 @@ export async function processSteadfastWebhook(businessId: number, authorization:
     && (!match.courierTrackingEventAt || at > match.courierTrackingEventAt)
     && !match.courierReturnStatus?.endsWith("_received")) {
     const credentials = steadfastCredentialsSchema.parse(JSON.parse(decryptSecret(config.encrypted)));
-    incomingReturn = await checkSteadfastReturn(credentials, event.consignment_id);
+    incomingReturn = await checkSteadfastReturn(credentials, event.consignment_id, event.invoice);
   }
 
   const changed = await db.transaction(async (tx) => {

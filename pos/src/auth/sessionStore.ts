@@ -26,6 +26,7 @@ export interface SessionState {
     email?: string | undefined;
   } | null;
   businessId: number | null;
+  businessName?: string | null;
   /** Operating model of the active business; null until /auth/me resolves. */
   businessMode: BusinessMode | null;
   roleSlug: string | null;
@@ -62,6 +63,7 @@ interface SessionStore extends SessionState {
 export const useSessionStore = create<SessionStore>((set) => ({
   user: null,
   businessId: null,
+  businessName: null,
   businessMode: null,
   roleSlug: null,
   roleName: null,
@@ -84,6 +86,7 @@ export const useSessionStore = create<SessionStore>((set) => ({
     set(() => ({
       user: null,
       businessId: null,
+      businessName: null,
       businessMode: null,
       roleSlug: null,
       roleName: null,

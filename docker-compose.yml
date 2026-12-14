@@ -1,5 +1,5 @@
 # ezPos SaaS production stack. Copy .env.production.example to .env first.
-# TLS is terminated by the nginx edge (see nginx/ezpos.conf + certbot).
+# Caddy terminates TLS for the platform and hosted storefronts.
 services:
   postgres:
     image: postgres:16-alpine
@@ -46,14 +46,18 @@ services:
       STOREFRONT_BASE_DOMAIN: ${STOREFRONT_BASE_DOMAIN:-ezpos.store}
       STOREFRONT_RENDERER_TOKEN: ${STOREFRONT_RENDERER_TOKEN:?set STOREFRONT_RENDERER_TOKEN in .env}
       S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      S3_MEDIA_BROWSER_ENDPOINT: ${S3_MEDIA_BROWSER_ENDPOINT:-https://cdn.ezpos.com}
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_BUCKET: ${S3_BUCKET:-ezpos-media}
       S3_BACKUP_BUCKET: ${S3_BACKUP_BUCKET:-ezpos-backups}
       S3_EVIDENCE_BROWSER_ENDPOINT: ${S3_EVIDENCE_BROWSER_ENDPOINT:-}
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
-      S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL:-https://cdn.ezpos.store}
+      S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL:-https://cdn.ezpos.com/${S3_BUCKET:-ezpos-media}}
       MEDIA_MAX_UPLOAD_MB: ${MEDIA_MAX_UPLOAD_MB:-10}
+      MEDIA_ROOT: /home/node/.ezpos/media
+    volumes:
+      - product-media:/home/node/.ezpos/media
     # Migrations run once via: docker compose run --rm backend npm run db:migrate
 
   # S3-compatible object storage for storefront media. Swappable for
@@ -101,7 +105,6 @@ services:
       context: ./ezPosStorefront
       args:
         BACKEND_URL: http://backend:3000
-        STOREFRONT_RENDERER_TOKEN: ${STOREFRONT_RENDERER_TOKEN:?set STOREFRONT_RENDERER_TOKEN in .env}
         NEXT_PUBLIC_STOREFRONT_BASE_DOMAIN: ${STOREFRONT_BASE_DOMAIN:-ezpos.store}
     restart: unless-stopped
     depends_on:
@@ -145,6 +148,7 @@ services:
       args:
         NEXT_PUBLIC_API_BASE_URL: ${API_ORIGIN:-https://api.ezpos.com}
         NEXT_PUBLIC_POS_URL: ${POS_ORIGIN:-https://app.ezpos.com}
+        NEXT_PUBLIC_STOREFRONT_BASE_DOMAIN: ${STOREFRONT_BASE_DOMAIN:-ezpos.store}
         NEXT_PUBLIC_SITE_URL: ${SITE_ORIGIN:-https://ezpos.com}
         API_BASE_URL: http://backend:3000
     restart: unless-stopped
@@ -166,5 +170,6 @@ volumes:
   certbot-webroot:
   certbot-certs:
   minio-data:
+  product-media:
   caddy-data:
   caddy-config:

@@ -1,3 +1,5 @@
+import {ProductActions} from "@/components/experience";
+import {preferredVariant} from "@/lib/purchase-options";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -17,15 +19,16 @@ export async function generateMetadata({
   if (!tenant) return {};
   const product = await fetchProduct(tenant.config.storefront.id, Number(id));
   if (!product) return { title: "Product not found" };
-  const variant = product.variants.find((v) => v.isDefault) ?? product.variants[0];
+  const variant = preferredVariant(product);
   return {
-    title: product.name,
+    alternates:{canonical:tenant.origin+"/products/"+product.id},
+    title: product.seoTitle||product.name,
     description:
-      product.description?.slice(0, 160) ||
+      product.seoDescription||product.description?.slice(0, 160) ||
       `Buy ${product.name} online from ${tenant.config.storefront.name}.`,
     openGraph: {
-      title: product.name,
-      description: product.description?.slice(0, 160) ?? undefined,
+      title: product.seoTitle||product.name,
+      description: product.seoDescription||product.description?.slice(0, 160) || undefined,
       images: product.images[0] ? [product.images[0]] : undefined,
       type: "website",
     },
@@ -35,12 +38,12 @@ export async function generateMetadata({
   };
 }
 
-// Client-rendered per tenant — excluded from prerender.
-export const instant = false;
+// Server-rendered per tenant — excluded from prerender.
+export const dynamic = "force-dynamic";
 
 export default async function ProductPage({
-  params,
-}: {
+  params,searchParams,
+}: {searchParams:Promise<{variant?:string}>;
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
@@ -52,7 +55,7 @@ export default async function ProductPage({
   const product = await fetchProduct(tenant.config.storefront.id, productId);
   if (!product) notFound();
 
-  const defaultVariant = product.variants.find((v) => v.isDefault) ?? product.variants[0];
+  const defaultVariant = preferredVariant(product);
   const indexing = tenant.config.storefront.flags.searchIndexingEnabled;
 
   const jsonLd = {
@@ -86,7 +89,7 @@ export default async function ProductPage({
         type="application/ld+json"
         // Structured data is built entirely from server-validated fields.
         dangerouslySetInnerHTML={{
-          __html: JSON.stringify(indexing ? jsonLd : { ...jsonLd, offers: undefined }),
+          __html: JSON.stringify(indexing ? jsonLd : { ...jsonLd, offers: undefined }).replace(/</g,"\\u003c"),
         }}
       />
       <nav aria-label="Breadcrumb" className="text-xs opacity-60">
@@ -104,7 +107,11 @@ export default async function ProductPage({
       </nav>
 
       <div className="mt-6 grid gap-8 lg:grid-cols-2">
-        <AddToCart product={product} />
+        <AddToCart variant={Number((await searchParams).variant)} product={product} />
+        <ProductActions product={product}/>
+        {product.collection&&<Link className="underline" href={"/products?collection="+encodeURIComponent(product.collection)}>{product.collection} →</Link>}
+        {product.serial&&<p>Pay cash at delivery or pickup · ডেলিভারি বা সংগ্রহের সময় নগদ পরিশোধ করুন</p>}
+        {!!product.related?.length&&<div className="flex flex-wrap gap-4">{(await Promise.all(product.related.filter(n=>n!==product.id).map(n=>fetchProduct(tenant.config.storefront.id,n)))).map(p=>p&&<Link key={p.id} className="underline" href={"/products/"+p.id}>{p.name} →</Link>)}</div>}
       </div>
     </div>
   );

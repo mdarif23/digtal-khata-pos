@@ -25,6 +25,7 @@ import { PAST_DUE_GRACE_DAYS } from "../utils/subscription.js";
 
 export interface SweepResults {
   expiredTrials: number;
+  endedTerms: number;
   trialReminders: number;
   renewalReminders: number;
   graceSuspensions: number;
@@ -32,6 +33,33 @@ export interface SweepResults {
 
 /** Days before period end that reminder emails go out. */
 export const REMINDER_DAYS_BEFORE = 3;
+
+// Invoice-based renewal: only a verified payment can move the paid-through
+// date forward. Finalize scheduled cancellations before the trial sweep.
+async function sweepEndedTerms(now: Date): Promise<number> {
+  const ended = await db.transaction(async tx => {
+    const rows = await tx.select().from(subscriptions).where(and(
+      sql`${subscriptions.currentPeriodEnd} < ${now.toISOString()}`,
+      sql`(${subscriptions.status} = 'active' or
+        (${subscriptions.status} in ('trialing','past_due') and ${subscriptions.cancelAtPeriodEnd}))`,
+    )).for("update", { skipLocked: true });
+    for (const row of rows) {
+      const status = row.cancelAtPeriodEnd ? "canceled" : "expired";
+      await tx.update(subscriptions).set({
+        status, updatedAt: now, cancelAtPeriodEnd: false,
+        ...(row.cancelAtPeriodEnd ? { canceledAt: now, pendingPlanId: null } : {}),
+      }).where(eq(subscriptions.id, row.id));
+      await recordEvent(tx, {
+        subscriptionId: row.id, eventType: status === "canceled" ? "canceled" : "term_expired",
+        fromStatus: row.status, toStatus: status, actor: { type: "system" },
+        metadata: { periodEnd: row.currentPeriodEnd.toISOString() },
+      });
+    }
+    return rows;
+  });
+  for (const row of ended) notifySubscriptionExpired(row.businessId);
+  return ended.length;
+}
 
 /** Expire trials whose period has lapsed. */
 async function sweepExpiredTrials(now: Date): Promise<number> {
@@ -127,6 +155,7 @@ async function sweepRenewalReminders(now: Date): Promise<number> {
       .where(
         and(
           eq(subscriptions.status, "active"),
+          eq(subscriptions.cancelAtPeriodEnd, false),
           sql`${subscriptionPlans.price} > 0`,
           sql`${subscriptions.currentPeriodEnd} >= ${now.toISOString()}`,
           sql`${subscriptions.currentPeriodEnd} <= now() + INTERVAL '${sql.raw(
@@ -136,6 +165,7 @@ async function sweepRenewalReminders(now: Date): Promise<number> {
             SELECT 1 FROM subscription_events e
             WHERE e.subscription_id = ${subscriptions.id}
               AND e.event_type = 'renewal_reminder'
+              AND (e.metadata->>'periodEnd')::timestamptz = date_trunc('milliseconds', ${subscriptions.currentPeriodEnd})
           )`,
         ),
       )
@@ -203,6 +233,7 @@ export async function runSubscriptionSweeps(
 ): Promise<SweepResults> {
   const results: SweepResults = {
     expiredTrials: 0,
+    endedTerms: 0,
     trialReminders: 0,
     renewalReminders: 0,
     graceSuspensions: 0,
@@ -217,6 +248,7 @@ export async function runSubscriptionSweeps(
       console.error(`Sweep ${key} failed:`, err);
     }
   };
+  await safeRun("endedTerms", () => sweepEndedTerms(now));
   await safeRun("expiredTrials", () => sweepExpiredTrials(now));
   await safeRun("trialReminders", () => sweepTrialReminders(now));
   await safeRun("renewalReminders", () => sweepRenewalReminders(now));

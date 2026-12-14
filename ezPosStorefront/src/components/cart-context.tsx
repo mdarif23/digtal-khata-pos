@@ -1,5 +1,7 @@
 "use client";
 
+import { track } from "@/lib/analytics";
+import { AnalyticsContext } from "./analytics-beacon";
 import {
   createContext,
   useCallback,
@@ -16,6 +18,7 @@ import {
  */
 
 export interface CartItem {
+  serial?:boolean;
   variantId: number;
   productId: number;
   name: string;
@@ -84,7 +87,10 @@ export function CartProvider({
     }
   }, [items, ready, storefrontId]);
 
+  const tracking = useContext(AnalyticsContext);
   const addItem = useCallback((item: CartItem) => {
+    if (item.quantity <= 0 || (items.find(i => i.variantId === item.variantId)?.quantity ?? 0) >= 99) return;
+    if (tracking) track(tracking, "add_to_cart", item.productId);
     setItems((current) => {
       const existing = current.find((i) => i.variantId === item.variantId);
       if (existing) {
@@ -96,7 +102,7 @@ export function CartProvider({
       }
       return [...current, item];
     });
-  }, []);
+  }, [tracking, items]);
 
   const setQuantity = useCallback((variantId: number, quantity: number) => {
     setItems((current) =>

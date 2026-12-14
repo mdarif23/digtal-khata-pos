@@ -16,7 +16,6 @@ import {
 } from "@/components/ui/table";
 import { features, type DataTableFeatures } from "./data-table-features";
 import { Fragment, useEffect, useState } from "react";
-import { DataTablePagination } from "./data-table-pagination";
 import { DataTableViewOptions } from "./data-table-view-options";
 import { Check, Download, Pencil, X } from "lucide-react";
 import {
@@ -59,6 +58,7 @@ export function DataTable({
   const [rowSelection, setRowSelection] = useState({});
   const table = useTable({
     features,
+    manualPagination: true,
     data,
     columns,
     getRowCanExpand,
@@ -202,7 +202,6 @@ export function DataTable({
           </TableBody>
         </Table>
       </div>
-      <DataTablePagination table={table} />
     </div>
   );
 }

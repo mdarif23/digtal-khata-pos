@@ -1,3 +1,4 @@
+import type { StoreFilter } from "../commerce/storefrontScope.js";
 import { sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { getBusinessTimezone } from "../../services/ledger.js";
@@ -32,6 +33,7 @@ import { and, desc, eq, gte, inArray, isNull, lte } from "drizzle-orm";
  */
 
 export interface ProfitabilityFilters {
+  storefrontId?: StoreFilter;
   /** ISO dates (YYYY-MM-DD), inclusive, on the sale date. */
   from?: string | undefined;
   to?: string | undefined;
@@ -136,6 +138,10 @@ function scopeConditions(businessId: number, filters: ProfitabilityFilters, onli
   if (filters.accessibleLocationIds) scope.push(filters.accessibleLocationIds.length
     ? sql`s.location_id in (${sql.join(filters.accessibleLocationIds.map((id) => sql`${id}`), sql`, `)})`
     : sql`false`);
+  if (filters.storefrontId !== undefined) {
+    scope.push(sql`s.channel = 'custom_storefront'`, filters.storefrontId === "unattributed"
+      ? sql`s.origin_storefront_id is null` : sql`s.origin_storefront_id = ${filters.storefrontId}`);
+  }
   if (filters.channel) scope.push(sql`s.channel = ${filters.channel}`);
   if (filters.courierName) scope.push(sql`exists (
     select 1 from sale_shipments sh where sh.sale_id = s.id and sh.business_id = s.business_id and sh.courier_name = ${filters.courierName}
@@ -175,23 +181,23 @@ async function getRecordedProfitabilityRows(
         sum(courier) as courier, sum(packaging) as packaging, sum(gateway) as gateway
       from (
         select a.sale_id, sum(a.amount) as charges, 0 as coupons, 0 as cogs, 0 as courier, 0 as packaging, 0 as gateway
-        from sale_charges a where a.business_id = ${businessId} group by a.sale_id
+        from sale_charges a where a.business_id = ${businessId} and a.sale_id in (select id from orders) group by a.sale_id
         union all
         select a.sale_id, 0, sum(a.discount_amount), 0, 0, 0, 0
-        from coupon_redemptions a where a.business_id = ${businessId} group by a.sale_id
+        from coupon_redemptions a where a.business_id = ${businessId} and a.sale_id in (select id from orders) group by a.sale_id
         union all
         select a.sale_id, 0, 0, sum(a.cost_at_sale * a.quantity::numeric), 0, 0, 0
-        from sale_items a where a.business_id = ${businessId} group by a.sale_id
+        from sale_items a where a.business_id = ${businessId} and a.sale_id in (select id from orders) group by a.sale_id
         union all
         select a.sale_id, 0, 0, 0, sum(coalesce(a.shipping_cost, 0) + coalesce(a.return_shipping_cost, 0)), 0, 0
-        from sale_shipments a where a.business_id = ${businessId} group by a.sale_id
+        from sale_shipments a where a.business_id = ${businessId} and a.sale_id in (select id from orders) group by a.sale_id
         union all
         select a.sale_id, 0, 0, 0, 0, sum(a.packing_cost), 0
-        from sale_packages a where a.business_id = ${businessId} group by a.sale_id
+        from sale_packages a where a.business_id = ${businessId} and a.sale_id in (select id from orders) group by a.sale_id
         union all
         select a.sale_id, 0, 0, 0, 0, 0, sum(a.gateway_fee)
         from sale_payments a
-        where a.business_id = ${businessId} and a.steadfast_reconciled_line_id is null group by a.sale_id
+        where a.business_id = ${businessId} and a.sale_id in (select id from orders) and a.steadfast_reconciled_line_id is null group by a.sale_id
       ) a group by a.sale_id
     ), sold as (
       select s.channel, s.day, s.status,
@@ -432,6 +438,8 @@ export async function getProfitabilityExpenses(
     ? inArray(expenses.locationId, filters.accessibleLocationIds) : sql`false`);
   if (filters.from) conditions.push(gte(expenses.expenseDate, filters.from));
   if (filters.to) conditions.push(lte(expenses.expenseDate, filters.to));
+  // Shared expenses have no storefront key. Never allocate them to every store.
+  if (filters.storefrontId !== undefined) conditions.push(sql`false`);
   // Scope: explicit channel, else all (NULL = shared across channels).
   if (filters.channel) {
     conditions.push(

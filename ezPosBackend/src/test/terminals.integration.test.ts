@@ -632,6 +632,34 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
     assert.equal(payload<{ data: { status: string } }>(after).data.status, "failed");
   });
 
+  it("blocks stale execution and sweeps an interrupted execution without reissuing either command", async () => {
+    const { default: pg } = await import("pg");
+    const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await client.connect();
+    try {
+      for (const executing of [false, true]) {
+        const created = await api(owner, "POST", "/api/hardware/commands", {
+          terminalId: bridge.terminalId, type: "drawer_open",
+        });
+        const id = payload<{ data: { id: number } }>(created).data.id;
+        const ack = (status: string) => bridgeCall(bridge, "POST", "/api/bridge/commands/" + id + "/ack", { status });
+        await bridgeCall(bridge, "POST", "/api/bridge/commands/claim");
+        assert.equal((await ack("validated")).status, 200);
+        if (executing) assert.equal((await ack("executing")).status, 200);
+        await client.query("UPDATE hardware_commands SET expires_at = now() - interval '1 second' WHERE id = $1", [id]);
+        if (!executing) assert.equal((await ack("executing")).status, 409);
+        const claimed = await bridgeCall(bridge, "POST", "/api/bridge/commands/claim");
+        assert.ok(!payload<{data: {id: number}[]}>(claimed).data.some(c => c.id === id));
+        const status = await api(owner, "GET", "/api/hardware/commands/" + id);
+        assert.equal(payload<{data: {status: string}}>(status).data.status, "unknown_outcome");
+        assert.equal((await ack("executing")).status, 409);
+        assert.equal((await ack(executing ? "completed" : "failed")).status, 200);
+      }
+    } finally {
+      await client.end();
+    }
+  });
+
   it("secret rotation revokes the old bridge credential immediately", async () => {
     const rotated = await api(owner, "POST", `/api/terminals/${bridge.terminalId}/rotate-secret`);
     assert.equal(rotated.status, 200);

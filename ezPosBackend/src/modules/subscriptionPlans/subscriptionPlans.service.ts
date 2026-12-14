@@ -1,6 +1,11 @@
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, ne } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { subscriptionPlans } from "../../db/schema/subscriptionPlans.js";
+
+export const publicPlanCondition = and(
+  eq(subscriptionPlans.isActive, true),
+  ne(subscriptionPlans.slug, "test-plan"),
+);
 
 /**
  * Public catalog for the marketing website's pricing page.
@@ -24,6 +29,6 @@ export async function getPublicSubscriptionPlans() {
       supportLevel: subscriptionPlans.supportLevel,
     })
     .from(subscriptionPlans)
-    .where(eq(subscriptionPlans.isActive, true))
+    .where(publicPlanCondition)
     .orderBy(asc(subscriptionPlans.sortOrder), asc(subscriptionPlans.price));
 }

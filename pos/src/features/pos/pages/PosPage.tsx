@@ -1,3 +1,4 @@
+import { findCatalogVariant } from "@/features/products/hooks/useCatalogPage.js";
 import { PosCustomerAssistant } from "@/features/customers/intelligence/PosCustomerAssistant";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
@@ -34,7 +35,7 @@ import { buildCfdCartPayload, buildCfdPaidPayload } from "../cfd/cfdPayload";
 import { useCartStore } from "@/features/pos/stores/useCartStore.js";
 import { queryClient } from "@/lib/queryClient.js";
 import { customerKeys } from "@/features/customers/hooks/useCustomers.js";
-import { productCatalogActions, productKeys, useProductsQuery } from "@/features/products/hooks/useProducts.js";
+import { productCatalogActions, productKeys } from "@/features/products/hooks/useProducts.js";
 import {
   Card,
   CardContent,
@@ -118,14 +119,13 @@ function Pos() {
     }).catch(() => undefined);
     return () => { active = false; };
   }, [recoveryScope]);
-  const catalog = useProductsQuery();
   const online = useOfflineStore((s) => s.online);
   const showClearance = !pendingCheckout && clearance && clearance.businessId === sessionBusiness && clearance.locationId === sessionLocation
     && hasPermission("pricing.price_override");
 
-  function addBuyAgain(variantId: number) {
+  async function addBuyAgain(variantId: number) {
     if (pendingCheckout || !online || !navigator.onLine) return;
-    const product = catalog.data?.find((row) => row.variants.some((variant) => variant.id === variantId));
+    const product = await findCatalogVariant(variantId).catch(() => undefined);
     const variant = product?.variants.find((row) => row.id === variantId);
     if (!product || !variant || product.trackingType === "serial" || !productCatalogActions.tryTakeVariantStock(variantId, 1)) {
       toast.add({ type: "error", title: "This product is unavailable for quick add." });
@@ -134,11 +134,12 @@ function Pos() {
     useCartStore.getState().addToCart({ ...product, variants: [variant] }, undefined, 1);
   }
 
-  function addClearance() {
+  async function addClearance() {
     if (!clearance || !showClearance || !navigator.onLine || !online) return;
     const store = useCartStore.getState();
     if (store.cart.length) return;
-    const product = catalog.data?.find((row) => row.variants.some((v) => v.id === clearance.variantId));
+    const product = await findCatalogVariant(clearance.variantId).catch(() => undefined);
+    if (useCartStore.getState().cart.length) return;
     const variant = product?.variants.find((row) => row.id === clearance.variantId);
     if (!product || !variant || product.trackingType === "serial" ||
       !productCatalogActions.tryTakeVariantStock(clearance.variantId, clearance.quantity)) {
@@ -317,6 +318,7 @@ function Pos() {
     if (result.status === "completed" && result.receipt) {
       if (useCartStore.getState().checkoutIdempotencyKey === result.checkoutId) {
         resetCart();
+        void queryClient.invalidateQueries({ queryKey: productKeys.catalog() });
         setShowCustomerInfo(null);
         form.reset();
       }
@@ -564,6 +566,10 @@ function Pos() {
       const clientSaleId = await useOfflineStore
         .getState()
         .recordOfflineSale({
+          demand: cart.map(item => ({
+            variantId: item.variants[0]!.id!,
+            baseQty: item.quantity * (item.conversionFactor ?? 1),
+          })),
           opId: idempotencyKey,
           payload,
           summary: {
@@ -613,7 +619,11 @@ function Pos() {
     };
 
     if (offline && offlineEligible) {
-      await recordOffline();
+      try {
+        await recordOffline();
+      } catch (err) {
+        toast.add({ type: "error", priority: "high", title: err instanceof Error ? err.message : t("pos:checkoutStorageUnavailable") });
+      }
       return;
     }
 
@@ -693,6 +703,9 @@ function Pos() {
     // Clear the persisted cart before removing the pending request so a
     // refresh between writes can still recover the confirmed sale.
     resetCart();
+    // Reconcile after the purchased lines have left the register. A quote or
+    // realtime refresh during submission still deducted those held units.
+    void queryClient.invalidateQueries({ queryKey: productKeys.catalog() });
     const cartCleared = await persistCartNow([], null).then(() => true, () => false);
     if (cartCleared) await forgetOnlineCheckout(scope);
     setIsPaymentDialogOpen(false);
@@ -808,7 +821,7 @@ function Pos() {
               {showClearance && <div role="status" className="fixed bottom-4 left-4 z-40 flex flex-wrap items-center gap-2 rounded-md border bg-background p-3 shadow-md">
         <span className="text-sm">{cart.length ? "Finish or hold the current cart before adding clearance stock."
           : online ? "Add the clearance scenario and review the updated checkout quote." : "Connect to preview clearance checkout."}</span>
-        <Button size="sm" onClick={addClearance} disabled={Boolean(cart.length) || !online || catalog.isPending}>Add clearance stock</Button>
+        <Button size="sm" onClick={addClearance} disabled={Boolean(cart.length) || !online}>Add clearance stock</Button>
         <Button size="sm" variant="ghost" onClick={() => navigate(route.pathname + route.search, { replace: true, state: null })}>Dismiss</Button>
       </div>}
       {!pendingCheckout && <PosHotkeyManager />}
@@ -970,7 +983,20 @@ function Pos() {
   );
 }
 
-export default Pos;
+export default function Counter() {
+  const location = useSessionStore(s => s.activeLocationId);
+  const shop = useSessionStore(s => s.businessName ?? ("#" + s.businessId));
+  if (location !== null) return <Pos />;
+  return (
+    <main className="mx-auto mt-16 max-w-lg space-y-4 rounded-xl border p-8">
+      <p className="font-medium">{shop}</p>
+      <h1 className="text-xl font-semibold">Choose a location before selling</h1>
+      <p>Create your first location or ask the owner for access to a counter.</p>
+      <a className="mr-6 underline" href="/locations">Manage locations</a>
+      <a className="underline" href="/dashboard">Dashboard</a>
+    </main>
+  );
+}
 
 /** Locally-persisted target display for the POS cart push (Phase 3). */
 /** P3 Phase 4 (N1-08): the register may push to SEVERAL authorized displays

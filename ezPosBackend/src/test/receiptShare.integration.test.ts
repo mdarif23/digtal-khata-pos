@@ -198,8 +198,9 @@ describe("receiptShare integration", { skip: !runIntegration }, () => {
     assert.equal(link.status, 201, JSON.stringify(link.body));
     const { token, url, expiresAt } = payload<{ token: string; url: string; expiresAt: string }>(link);
     assert.ok(/^[0-9a-f]{48}$/.test(token), "48-hex plaintext token");
-    assert.ok(url.endsWith(`/receipt/t/${token}`));
-    assert.ok(!url.includes(String(saleId)), "internal sale id never in the URL");
+    // Random hex can contain the same digits as a sale ID by chance.
+    // Require the exact opaque path with no extra ID, query or fragment.
+    assert.equal(url, `/receipt/t/${token}`);
 
     // The DB stores only the SHA-256 hash.
     const rows = await pg!.query(
