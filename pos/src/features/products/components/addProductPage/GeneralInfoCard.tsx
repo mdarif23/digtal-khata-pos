@@ -11,14 +11,14 @@ import { SelectOptions } from "./SelectOptions";
 import { productTypes } from "../../constants/form-status";
 import { UseFormReturn } from "react-hook-form";
 import { ProductTypeInput } from "../../product.schema";
-import { EMPTY_SELECT_OPTIONS, useProductSelectOptionsQuery } from "../../hooks/useProductOptions.js";
+import useProductStore from "../../useProductStore";
 
 export function GeneralInfoCard({
   form,
 }: {
   form: UseFormReturn<ProductTypeInput>;
 }) {
-  const productSelectOptions = useProductSelectOptionsQuery().data ?? EMPTY_SELECT_OPTIONS;
+  const { productSelectOptions } = useProductStore();
   return (
     <Card>
       <CardHeader>

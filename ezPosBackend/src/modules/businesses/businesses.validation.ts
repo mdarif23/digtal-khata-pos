@@ -15,10 +15,6 @@ function optionalTextField(
   }, inner.optional());
 }
 
-const businessModeField = z.enum(["physical_only", "online_only", "omnichannel"], {
-  message: "Invalid business mode.",
-});
-
 export const createBusinessSchema = z.object({
   name: z
     .string()
@@ -32,20 +28,9 @@ export const createBusinessSchema = z.object({
   address: optionalTextField(z.string().max(500, "Address is too long")),
   businessType: optionalTextField(z.string().max(50, "Business type is too long")),
   country: optionalTextField(z.string().max(50, "Country is too long")),
-  // Operating model chosen at signup — never permanent, the owner can
-  // switch it later from Settings → Business Operations.
-  mode: businessModeField.optional(),
 });
 
 export type CreateBusinessInput = z.infer<typeof createBusinessSchema>;
-
-export const changeBusinessModeSchema = z.object({
-  mode: businessModeField,
-  revision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-  devicesSynced: z.boolean().optional(),
-});
-
-export type ChangeBusinessModeInput = z.infer<typeof changeBusinessModeSchema>;
 
 export const updateBusinessSchema = z.object({
   name: z.string().trim().min(2).max(100).optional(),
@@ -71,21 +56,11 @@ export const updateBusinessSchema = z.object({
         "Use an IANA timezone such as Asia/Dhaka",
       ),
   ),
-  website: optionalTextField(
-    z
-      .string()
-      .max(255, "Website is too long")
-      .regex(/^https?:\/\/\S+$/i, "Use a full URL starting with http:// or https://"),
-  ),
-  vatBin: optionalTextField(
-    z.string().max(60, "VAT/BIN number is too long"),
-  ),
-  tagline: optionalTextField(
-    z.string().max(160, "Tagline is too long"),
-  ),
-  // WB-13: the operating model has a dedicated, transactional switch route
-  // (PATCH /mode) — the profile PUT no longer accepts a parallel write path
-  // that bypasses the provisioning guard.
+  mode: z
+    .enum(["physical_only", "online_only", "omnichannel"], {
+      message: "Invalid business mode.",
+    })
+    .optional(),
 });
 
 export type UpdateBusinessInput = z.infer<typeof updateBusinessSchema>;

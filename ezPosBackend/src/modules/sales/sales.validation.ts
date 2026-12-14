@@ -1,5 +1,4 @@
 import { and, eq, inArray, type ExtractTablesWithRelations } from "drizzle-orm";
-import { protectOtherHolds } from "../inventory/stockCommitments.js";
 import { customers } from "../../db/schema/customers.js";
 import {
   BadRequestError,
@@ -13,7 +12,6 @@ import { inventoryStock } from "../../db/schema/inventoryStock.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { roundMoney } from "../../utils/roundMoney.js";
 import { products } from "../../db/schema/products.js";
-import { assertNoDuplicateVariantUnitLines } from "./sales.uom.js";
 
 export async function customerValidation(
   tx: DbTransaction,
@@ -34,14 +32,12 @@ export async function customerValidation(
 }
 export type Items = {
   variantId: number;
-  /** ENTERED quantity — in the selected selling unit (base when no UOM). */
   quantity: number;
   unitPrice: number;
   discount: {
     type: "fixed" | "percentage";
     value: number;
   } | null;
-  uomConversionId?: number | null | undefined;
 };
 export async function validateVariants(
   tx: DbTransaction,
@@ -52,58 +48,31 @@ export async function validateVariants(
     throw new NotFoundError("A sale must contain at least one item.");
   }
   const variantIds = items.map((item) => item.variantId);
-  // UOM-aware duplicate guard: the same variant may appear once per
-  // DISTINCT packaging unit (Box + Piece in one cart is the point); two
-  // lines in the SAME unit remain a client bug.
-  assertNoDuplicateVariantUnitLines(items);
-  // The same variant CAN legitimately repeat across units — query the
-  // distinct set so the existence check stays length-exact.
-  const uniqueVariantIds = [...new Set(variantIds)];
+  if (new Set(variantIds).size !== variantIds.length) {
+    throw new NotFoundError(
+      "Duplicate product variants are not allowed. Combine their quantities first.",
+    );
+  }
   const existingVariants = await tx
     .select({
       id: productVariants.id,
-      productId: productVariants.productId,
       sellingPrice: productVariants.sellingPrice,
-      minSellingPrice: productVariants.minSellingPrice,
-      alertQuantity: productVariants.alertQuantity,
-      productName: products.name,
-      soldByWeight: productVariants.soldByWeight,
       trackingType: products.trackingType,
-      offlinePolicy: products.offlinePolicy,
-      // B3-008: sellability travels with the PRODUCT status.
-      productStatus: products.status,
     })
     .from(productVariants)
     .innerJoin(products, eq(productVariants.productId, products.id))
     .where(
       and(
-        inArray(productVariants.id, uniqueVariantIds),
+        inArray(productVariants.id, variantIds),
         eq(productVariants.businessId, businessId),
       ),
     )
-    .orderBy(productVariants.id)
-    // Protect price, status and tracking while allowing a concurrent online
-    // sale holding the stock row to take the foreign key reference lock.
-    // Neither checkout changes the catalog keys. Stock stays FOR UPDATE.
-    .for("no key update");
-  if (existingVariants.length !== uniqueVariantIds.length) {
+    .for("update");
+  if (existingVariants.length !== variantIds.length) {
     const foundIds = new Set(existingVariants.map((v) => v.id));
-    const missingIds = uniqueVariantIds.filter((id) => !foundIds.has(id));
+    const missingIds = variantIds.filter((id) => !foundIds.has(id));
     throw new NotFoundError(
       `These variants do not exist: ${missingIds.join(", ")}`,
-    );
-  }
-  // B3-008: draft/inactive products must never sell — the catalog used to
-  // list them (the list endpoint serves every status) and nothing here
-  // re-checked. Backend-authoritative, so direct API calls are covered too.
-  const unsellable = existingVariants.filter(
-    (v) => v.productStatus === "draft" || v.productStatus === "inactive",
-  );
-  if (unsellable.length > 0) {
-    throw new BadRequestError(
-      `These products are not sellable in their current state: ${unsellable
-        .map((v) => `variant ${v.id} (${v.productStatus})`)
-        .join(", ")}`,
     );
   }
   return { variantIds, existingVariants };
@@ -114,9 +83,7 @@ export async function validateStock(
   locationId: number,
   variantIds: number[],
   items: Items[],
-  opts: { allowNegative?: boolean; skipVariants?: number[] } = {},
 ) {
-  const skip = new Set(opts.skipVariants ?? []);
   const stockRows = await tx
     .select({
       variantId: inventoryStock.variantId,
@@ -130,52 +97,30 @@ export async function validateStock(
         eq(inventoryStock.locationId, locationId),
       ),
     )
-    .orderBy(inventoryStock.id).for("update");
+    .for("update");
   const stockMap = new Map(
     stockRows.map((row) => [row.variantId, Number(row.quantity)]),
   );
-  // UOM: a variant may span several cart lines (Box + Piece) — validate the
-  // AGGREGATED base quantity per variant against available stock.
-  const demandByVariant = new Map<number, number>();
   for (const item of items) {
-    demandByVariant.set(
-      item.variantId,
-      (demandByVariant.get(item.variantId) ?? 0) + item.quantity,
-    );
-  }
-  for (const [variantId, quantity] of demandByVariant) {
-    if (skip.has(variantId)) continue; // composite parent — components checked separately
-    const available = stockMap.get(variantId);
+    const available = stockMap.get(item.variantId);
     if (available === undefined) {
-      // Offline-originated sales may reference variants never stocked at
-      // this location — the atomic upsert-decrement creates the row.
-      if (opts.allowNegative) continue;
       throw new NotFoundError(
-        `No inventory record exists for variant ${variantId}`,
+        `No inventory record exists for variant ${item.variantId}`,
       );
     }
-    if (!Number.isFinite(quantity) || quantity <= 0) {
-      throw new NotFoundError(`Invalid quantity for variant ${variantId}`);
+    if (!Number.isFinite(item.quantity) || item.quantity <= 0) {
+      throw new NotFoundError(`Invalid quantity for variant ${item.variantId}`);
     }
-    if (quantity > available && !opts.allowNegative) {
+    if (item.quantity > available) {
       throw new NotFoundError(
-        `Insufficient stock for variant ${variantId}. Available: ${available}`,
+        `Insufficient stock for variant ${item.variantId}. Available: ${available}`,
       );
     }
   }
-  for (const id of skip) demandByVariant.delete(id);
-  await protectOtherHolds(tx,businessId,locationId,demandByVariant);
   return stockMap;
 }
 type Payments = {
-  method:
-    | "cash"
-    | "bangla_qr"
-    | "card"
-    | "due"
-    | "store_credit"
-    | "loyalty_points"
-    | "gift_card";
+  method: "cash" | "bangla_qr" | "card" | "due";
   amount?: number | undefined;
   tendered?: number | undefined;
   reference?: string | undefined;
@@ -216,15 +161,6 @@ export function validatePayments(
         "Card and QR payments require a transaction reference of at least 6 characters.",
       );
     }
-
-    if (
-      payment.method === "gift_card" &&
-      (payment.reference ?? "").trim().length < 8
-    ) {
-      throw new BadRequestError(
-        "Gift card payments require the full card code as the reference.",
-      );
-    }
   }
 
   const paidPoisha = payments.reduce(
@@ -240,22 +176,11 @@ export function validatePayments(
   );
 
   if (duePoisha > 0 && customerId === null) {
-    throw new BadRequestError("Due payment requires a customer.");
-  }
-
-  // Store credit and loyalty points are per-customer money — the spend
-  // must land on an account.
-  if (
-    (methods.includes("store_credit") || methods.includes("loyalty_points")) &&
-    customerId === null
-  ) {
-    throw new BadRequestError(
-      "Store credit and loyalty payments require a customer on the sale.",
-    );
+    throw new NotFoundError("Due payment requires a customer.");
   }
 
   if (paidPoisha + duePoisha !== toPoisha(finalTotal)) {
-    throw new BadRequestError(
+    throw new NotFoundError(
       "Received payments plus due must equal the final total.",
     );
   }

@@ -1,34 +1,14 @@
-import {MediaLibrary} from "../MediaLibrary";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router";
+import { useMemo, useState } from "react";
 import { Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { LocationRequiredNotice } from "@/components/common/LocationRequiredNotice";
 import ProductOverview from "../components/ProductsPage/Table.js";
 import { DataTable } from "../components/ProductsPage/Table/data-table.js";
 import { columns } from "../components/ProductsPage/Table/columns.js";
-
-import {
-  readProductsCache,
-  useProductsQuery,
-} from "@/features/products/hooks/useProducts.js";
-import {
-  EMPTY_SELECT_OPTIONS,
-  useProductSelectOptionsQuery,
-} from "@/features/products/hooks/useProductOptions.js";
-import { findCatalogVariant, useCatalogPage } from "@/features/products/hooks/useCatalogPage.js";
+import useProductStore from "../useProductStore.js";
 import type { ProductType } from "../product.schema.js";
-import { useQuery } from "@tanstack/react-query";
-import api from "@/api/axios.js";
-import { productKeys } from "../hooks/useProducts.js";
-import type { ProductStats } from "../utils/calculateProductStats.js";
-import { buildVariantOptionsLabel } from "@/lib/variantDisplay";
-import { toast } from "@/components/ui/toast";
-import type { LookupMatch } from "@/features/barcodes/barcode.api";
-import { useBarcodeScanner } from "@/features/barcodes/scanning/useBarcodeScanner";
-import { BarcodeScanFeedback } from "@/features/barcodes/scanning/BarcodeScanFeedback";
-import { createCatalogLookup } from "@/features/barcodes/scanning/catalogLookup";
+import { calculateProductStats } from "../utils/calculateProductStats.js";
+import { getProductStockState } from "../utils/getProductStockState.js";
 
 type ProductStatusFilter = "all" | "active" | "draft" | "inactive";
 type StockFilter = "all" | "in-stock" | "low-stock" | "out-of-stock";
@@ -43,7 +23,6 @@ function downloadProductsCsv(
   products: ProductType[],
   categories: { value: number; label: string }[],
   brands: { value: number; label: string }[],
-  unitAbbreviationById: Map<number, string>,
 ) {
   const rows: (string | number | null | undefined)[][] = [
     [
@@ -58,8 +37,6 @@ function downloadProductsCsv(
       "Alert quantity",
       "Purchase cost",
       "Selling price",
-      // Stock quantities are base units; the unit label names them when known.
-      "Stock unit",
     ],
   ];
 
@@ -68,10 +45,6 @@ function downloadProductsCsv(
       categories.find((item) => item.value === product.categoryId)?.label ?? "";
     const brand =
       brands.find((item) => item.value === product.brandId)?.label ?? "";
-    const stockUnit =
-      (product.unitId !== null
-        ? unitAbbreviationById.get(product.unitId)
-        : undefined) ?? "";
 
     if (product.variants.length === 0) {
       rows.push([
@@ -86,7 +59,6 @@ function downloadProductsCsv(
         "",
         "",
         "",
-        stockUnit,
       ]);
       continue;
     }
@@ -97,14 +69,13 @@ function downloadProductsCsv(
         product.status,
         category,
         brand,
-        buildVariantOptionsLabel(variant.options),
+        variant.options?.map((option) => option.value).join(" / ") ?? "",
         variant.sku,
         variant.barcode,
         variant.quantity,
         variant.alertQuantity,
         variant.purchaseCost ?? variant.purchasePrice,
         variant.sellingPrice,
-        stockUnit,
       ]);
     }
   }
@@ -128,96 +99,75 @@ const stockFilters: { value: StockFilter; label: string }[] = [
 ];
 
 export function Products() {
-  const [showMedia,setShowMedia]=useState(false);
-  const productSelectOptions =
-    useProductSelectOptionsQuery().data ?? EMPTY_SELECT_OPTIONS;
+  const products = useProductStore((state) => state.products);
+  const loading = useProductStore((state) => state.loading);
+  const error = useProductStore((state) => state.error);
+  const getProducts = useProductStore((state) => state.getProducts);
+  const productSelectOptions = useProductStore(
+    (state) => state.productSelectOptions,
+  );
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<ProductStatusFilter>("all");
   const [stockFilter, setStockFilter] = useState<StockFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [brandFilter, setBrandFilter] = useState("all");
-  const productsQuery = useCatalogPage({ search, status: statusFilter, stock: stockFilter, categoryId: categoryFilter, brandId: brandFilter });
-  const mediaProducts = useProductsQuery(showMedia);
-  const [exporting, setExporting] = useState(false);
-  const products = productsQuery.data ?? [];
-  const loading = productsQuery.isPending;
-  const error = productsQuery.error
-    ? productsQuery.error instanceof Error
-      ? productsQuery.error.message
-      : String(productsQuery.error)
-    : null;
-  const navigate = useNavigate();
 
-  /**
-   * Module scan handler — the scanner service only IDENTIFIES a barcode;
-   * the product-management rule (open the product edit page and highlight
-   * the scanned variant) lives here. Unknown barcodes never create
-   * products. Throwing surfaces the failure as an error scan.
-   */
-  const handleResolved = useCallback(
-    async (match: LookupMatch) => {
-      const findRow = (catalog: ProductType[]) =>
-        catalog
-          .flatMap((product) =>
-            product.variants.map((variant) => ({ product, variant })),
-          )
-          .find(({ variant }) => variant.id === match.variantId);
-
-      const matchProduct = await findCatalogVariant(match.variantId, "all");
-      const row = findRow(matchProduct ? [matchProduct] : []);
-      if (!row) {
-        throw new Error(`${match.productName} is not in the loaded catalog.`);
-      }
-      navigate(`/product/${row.product.id}/edit`, {
-        state: { highlightVariantId: match.variantId },
-      });
-    },
-    [navigate],
+  const stats = useMemo(() => calculateProductStats(products), [products]);
+  const stockCounts = useMemo(
+    () => ({
+      "all": products.length,
+      "in-stock": products.filter(
+        (product) => getProductStockState(product) === "in-stock",
+      ).length,
+      "low-stock": products.filter(
+        (product) => getProductStockState(product) === "low-stock",
+      ).length,
+      "out-of-stock": products.filter(
+        (product) => getProductStockState(product) === "out-of-stock",
+      ).length,
+    }),
+    [products],
   );
 
-  const scanner = useBarcodeScanner({
-    capture: "window",
-    lookup: useCallback(
-      createCatalogLookup(readProductsCache),
-      [],
-    ),
-    onResolve: handleResolved,
-  });
+  const filteredProducts = useMemo(() => {
+    const query = search.trim().toLocaleLowerCase();
+    return products.filter((product) => {
+      const matchesSearch =
+        query.length === 0 ||
+        product.name.toLocaleLowerCase().includes(query) ||
+        product.variants.some((variant) =>
+          [variant.sku, variant.barcode ?? ""]
+            .join(" ")
+            .toLocaleLowerCase()
+            .includes(query),
+        );
+      const matchesStatus =
+        statusFilter === "all" || product.status === statusFilter;
+      const matchesStock =
+        stockFilter === "all" || getProductStockState(product) === stockFilter;
+      const matchesCategory =
+        categoryFilter === "all" ||
+        String(product.categoryId) === categoryFilter;
+      const matchesBrand =
+        brandFilter === "all" || String(product.brandId) === brandFilter;
 
-  // Scan outcome → toast (spec §16: never silently ignore failed scans).
-  const lastHandledEventId = useRef(0);
-  useEffect(() => {
-    const event = scanner.state.last;
-    if (!event || event.id <= lastHandledEventId.current) return;
-    lastHandledEventId.current = event.id;
-    if (event.status === "not_found") {
-      toast.add({
-        type: "error",
-        description: "No product matches that barcode.",
-      });
-    } else if (event.status === "ambiguous") {
-      toast.add({
-        type: "error",
-        description:
-          event.detail ?? "That barcode matches more than one product.",
-        priority: "high",
-      });
-    } else if (event.status === "error") {
-      toast.add({
-        type: "error",
-        description: event.detail ?? "Scan failed.",
-        priority: "high",
-      });
-    }
-  }, [scanner.state.last]);
+      return (
+        matchesSearch &&
+        matchesStatus &&
+        matchesStock &&
+        matchesCategory &&
+        matchesBrand
+      );
+    });
+  }, [
+    brandFilter,
+    categoryFilter,
+    products,
+    search,
+    statusFilter,
+    stockFilter,
+  ]);
 
-  const totals = useQuery({
-    queryKey: [...productKeys.catalog(), "overview"],
-    queryFn: async ({ signal }) => (await api.get<ProductStats & { stockCounts: Record<StockFilter, number> }>(
-      "/products/overview", { signal },
-    )).data,
-  });
-  const filteredProducts = products;
   const hasActiveFilters =
     search !== "" ||
     statusFilter !== "all" ||
@@ -233,42 +183,23 @@ export function Products() {
     setBrandFilter("all");
   };
 
-  const unitAbbreviationById = useMemo(
-    () =>
-      new Map(
-        productSelectOptions.units.map((unit) => [unit.value, unit.abbreviation]),
-      ),
-    [productSelectOptions.units],
-  );
-
   const exportProducts = (rows: ProductType[]) =>
     downloadProductsCsv(
       rows,
       productSelectOptions.categories,
       productSelectOptions.brands,
-      unitAbbreviationById,
     );
 
   return (
     <div className="min-h-screen bg-muted/20 p-4 md:p-8">
       <div className="mx-auto max-w-[1600px] space-y-6">
-        {showMedia&&<MediaLibrary products={mediaProducts.data ?? products} close={()=>setShowMedia(false)} refresh={()=>{}} choose={(mediaIds,id)=>navigate('/product/'+id+'/edit',{state:{mediaIds}})}/>}
-        <p className="text-sm text-muted-foreground" role="status">{exporting ? "Preparing all matching products…" : "Totals cover this location. Sorting applies to this page. Export includes all matching products."}</p>
-        {totals.isError && <button type="button" onClick={() => void totals.refetch()}>Inventory totals unavailable. Retry</button>}
         <ProductOverview
-          stats={totals.data}
-          onExport={async () => {
-            if (exporting) return;
-            setExporting(true);
-            try { exportProducts(await productsQuery.exportAll()); }
-            catch { toast.add({ type: "error", title: "Export interrupted. Check your connection and retry." }); }
-            finally { setExporting(false); }
-          }}
+          stats={stats}
+          onExport={() => exportProducts(filteredProducts)}
         />
 
         <section className="rounded-xl border bg-card p-4 shadow-sm md:p-5">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
-            <Button type="button" variant="outline" onClick={()=>setShowMedia(true)}>Media library</Button>
             <div className="relative min-w-0 flex-1">
               <Search
                 className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
@@ -279,27 +210,7 @@ export function Products() {
                 placeholder="Search by product, SKU, or barcode"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    // Exact codes open the scanned variant; text stays a filter.
-                    const query = search.trim().toLowerCase();
-                    const isExactCode = query
-                      ? products.some((product) =>
-                          product.variants.some(
-                            (variant) =>
-                              variant.barcode?.trim().toLowerCase() ===
-                                query ||
-                              variant.sku.trim().toLowerCase() === query,
-                          ),
-                        )
-                      : false;
-                    if (isExactCode) {
-                      event.preventDefault();
-                      scanner.handleScan(search.trim());
-                    }
-                  }
-                }}
-                className="pl-9 pr-10"
+                className="h-10 pl-9 pr-10"
               />
               {search && (
                 <Button
@@ -314,10 +225,6 @@ export function Products() {
                 </Button>
               )}
             </div>
-            <BarcodeScanFeedback
-              state={scanner.state}
-              className="min-w-0 flex-1"
-            />
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:w-auto">
               <select
                 aria-label="Filter by product status"
@@ -376,7 +283,7 @@ export function Products() {
               >
                 {filter.label}
                 <span className="ml-1 rounded-full bg-background px-1.5 py-0.5 text-xs text-muted-foreground">
-                  {totals.data?.stockCounts[filter.value] ?? "–"}
+                  {stockCounts[filter.value]}
                 </span>
               </Button>
             ))}
@@ -394,8 +301,7 @@ export function Products() {
           </div>
         </section>
 
-        <LocationRequiredNotice error={error ?? ""} />
-        {error && !error?.toLowerCase().includes("no locations") && (
+        {error && (
           <div
             role="alert"
             className="flex flex-col gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm sm:flex-row sm:items-center sm:justify-between"
@@ -407,7 +313,7 @@ export function Products() {
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => void productsQuery.refetch()}
+              onClick={() => void getProducts()}
               disabled={loading}
             >
               Try again
@@ -418,15 +324,14 @@ export function Products() {
         <section className="rounded-xl border bg-card p-3 shadow-sm sm:p-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm text-muted-foreground" aria-live="polite">
-              Page {productsQuery.pageNumber} · {products.length} products
+              Showing{" "}
+              <span className="font-medium text-foreground">
+                {filteredProducts.length.toLocaleString()}
+              </span>{" "}
+              of {products.length.toLocaleString()} products
             </p>
-            <nav aria-label="Catalog pages" className="flex gap-2">
-              <Button size="sm" variant="outline" disabled={productsQuery.pageNumber === 1} onClick={productsQuery.previous}>Previous products</Button>
-              <Button size="sm" variant="outline" disabled={!productsQuery.hasNext} onClick={productsQuery.next}>Next products</Button>
-            </nav>
           </div>
           <DataTable
-            key={JSON.stringify([search, categoryFilter, brandFilter, statusFilter, stockFilter, productsQuery.pageNumber])}
             columns={columns}
             data={filteredProducts}
             loading={loading && products.length === 0}

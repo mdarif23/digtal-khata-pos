@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useFinancialApproval } from "@/features/finance/components/useFinancialApproval";
+import { useEffect, useMemo, useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Controller, useForm } from "react-hook-form";
 import { z } from "zod";
@@ -28,8 +27,7 @@ import {
   useRecordCustomerPayment,
   useRecordSupplierPayment,
 } from "../hooks/useDueManagement";
-import { todayInputValue } from "../lib/format";
-import { formatCurrency } from "@/lib/format";
+import { formatMoney, todayInputValue } from "../lib/format";
 
 export type CustomerPaymentTarget = {
   kind: "customer";
@@ -81,7 +79,6 @@ const supplierPaymentFormSchema = z.object({
   method: z.enum(["cash", "bank_transfer", "cheque", "card", "other"]),
   paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a valid date."),
   notes: z.string().trim().max(500).optional(),
-  externalReference: z.string().trim().max(120).optional(),
 });
 
 type CustomerFormValues = z.infer<typeof customerPaymentFormSchema>;
@@ -106,12 +103,6 @@ const SUPPLIER_METHOD_LABELS: Record<SupplierFormValues["method"], string> = {
 
 type FormFieldError = { message?: string } | undefined;
 
-function newPaymentKey() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
 function OutstandingSummary({
   outstanding,
   amount,
@@ -128,11 +119,11 @@ function OutstandingSummary({
     <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm">
       <div className="flex items-center justify-between">
         <span className="text-muted-foreground">Outstanding</span>
-        <span className="font-semibold tabular-nums">{formatCurrency(outstanding)}</span>
+        <span className="font-semibold">{formatMoney(outstanding)}</span>
       </div>
       <div className="flex items-center justify-between">
         <span className="text-muted-foreground">After this payment</span>
-        <span className="font-semibold tabular-nums">{formatCurrency(remainingAfter)}</span>
+        <span className="font-semibold">{formatMoney(remainingAfter)}</span>
       </div>
     </div>
   );
@@ -148,7 +139,6 @@ function CustomerPaymentForm({
   onCancel: () => void;
 }) {
   const mutation = useRecordCustomerPayment();
-  const paymentKey = useRef<string | null>(null);
   const [serverError, setServerError] = useState("");
 
   const form = useForm<CustomerFormValues>({
@@ -173,7 +163,6 @@ function CustomerPaymentForm({
     setServerError("");
     try {
       await mutation.mutateAsync({
-        idempotencyKey: paymentKey.current ??= newPaymentKey(),
         saleId: target.saleId,
         amount: values.amount,
         paymentMethod: values.paymentMethod,
@@ -183,7 +172,7 @@ function CustomerPaymentForm({
       });
       toast.add({
         type: "success",
-        description: `Payment of ${formatCurrency(values.amount)} recorded for ${target.invoiceNumber}.`,
+        description: `Payment of ${formatMoney(values.amount)} recorded for ${target.invoiceNumber}.`,
       });
       onDone();
     } catch (error) {
@@ -241,11 +230,6 @@ function CustomerPaymentForm({
               onValueChange={(value) =>
                 field.onChange(value as CustomerFormValues["paymentMethod"])
               }
-              items={(
-                Object.keys(CUSTOMER_METHOD_LABELS) as Array<
-                  CustomerFormValues["paymentMethod"]
-                >
-              ).map((key) => ({ value: key, label: CUSTOMER_METHOD_LABELS[key] }))}
             >
               <SelectTrigger id="payment-method" className="w-full">
                 <SelectValue placeholder="Select method" />
@@ -346,8 +330,6 @@ function SupplierPaymentForm({
   onCancel: () => void;
 }) {
   const mutation = useRecordSupplierPayment();
-  const { requestApproval, approvalDialog } = useFinancialApproval();
-  const paymentKey = useRef<string | null>(null);
   const [serverError, setServerError] = useState("");
 
   const form = useForm<SupplierFormValues>({
@@ -364,26 +346,22 @@ function SupplierPaymentForm({
 
   const amount = form.watch("amount");
 
-  async function onSubmit(values: SupplierFormValues, approvalToken?: string) {
+  async function onSubmit(values: SupplierFormValues) {
     setServerError("");
     try {
       await mutation.mutateAsync({
-        idempotencyKey: paymentKey.current ??= newPaymentKey(),
         purchaseId: target.purchaseId,
         amount: values.amount,
         method: values.method,
         notes: values.notes || null,
         paymentDate: values.paymentDate,
-        ...(values.externalReference && { externalReference: values.externalReference }),
-        ...(approvalToken && { approvalToken }),
       });
       toast.add({
         type: "success",
-        description: `Payment of ${formatCurrency(values.amount)} recorded for ${target.purchaseInvoice}.`,
+        description: `Payment of ${formatMoney(values.amount)} recorded for ${target.purchaseInvoice}.`,
       });
       onDone();
     } catch (error) {
-      if (requestApproval(error, "supplier payment", (token) => { void onSubmit(values, token); })) return;
       setServerError(
         (error as { response?: { data?: { message?: string } } })?.response
           ?.data?.message ??
@@ -394,9 +372,8 @@ function SupplierPaymentForm({
     }
   }
 
-  return (<>
-    {approvalDialog}
-    <form className="space-y-4" onSubmit={form.handleSubmit((values) => onSubmit(values))}>
+  return (
+    <form className="space-y-4" onSubmit={form.handleSubmit(onSubmit)}>
       <OutstandingSummary
         outstanding={target.outstandingAmount}
         amount={amount}
@@ -439,11 +416,6 @@ function SupplierPaymentForm({
               onValueChange={(value) =>
                 field.onChange(value as SupplierFormValues["method"])
               }
-              items={(
-                Object.keys(SUPPLIER_METHOD_LABELS) as Array<
-                  SupplierFormValues["method"]
-                >
-              ).map((key) => ({ value: key, label: SUPPLIER_METHOD_LABELS[key] }))}
             >
               <SelectTrigger id="payment-method" className="w-full">
                 <SelectValue placeholder="Select method" />
@@ -494,11 +466,6 @@ function SupplierPaymentForm({
         )}
       />
 
-      <div className="space-y-2">
-        <Label htmlFor="supplier-payment-reference">Payment reference</Label>
-        <Input id="supplier-payment-reference" maxLength={120} {...form.register("externalReference")} />
-      </div>
-
       <ServerErrorText error={serverError} />
 
       <DialogFooter>
@@ -516,7 +483,7 @@ function SupplierPaymentForm({
           label="Record payment"
         />
       </DialogFooter>
-    </form></>
+    </form>
   );
 }
 
@@ -585,7 +552,7 @@ export function RecordPaymentDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>
             Record{" "}

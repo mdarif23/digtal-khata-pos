@@ -1,12 +1,11 @@
 import {
   index,
-  boolean,
   integer,
   jsonb,
   pgTable,
   serial,
   timestamp,
-  unique, uuid, smallint,
+  unique,
   varchar,
 } from "drizzle-orm/pg-core";
 import {
@@ -14,18 +13,7 @@ import {
   integrationStatusEnum,
 } from "./commerceEnums.js";
 import { businesses } from "./businesses.js";
-import { users } from "./users.js";
 import { locations } from "./locations.js";
-
-export const channelOperationReceipts = pgTable("channel_operation_receipts", {
-  operationId:uuid("operation_id").primaryKey(),
-  businessId:integer("business_id").notNull().references(()=>businesses.id,{onDelete:"cascade"}),
-  actorId:integer("actor_id").notNull().references(()=>users.id,{onDelete:"cascade"}),
-  action:varchar("action",{length:48}).notNull(),
-  httpStatus:smallint("http_status"),
-  createdAt:timestamp("created_at",{withTimezone:true}).notNull().defaultNow(),
-  finishedAt:timestamp("finished_at",{withTimezone:true}),
-});
 
 /**
  * A connected external storefront (WooCommerce store, custom website).
@@ -49,22 +37,13 @@ export const integrations = pgTable(
       onDelete: "set null",
     }),
     status: integrationStatusEnum("status").default("connected").notNull(),
-    /** Legacy connections route by secret. New callbacks use a separate opaque token. */
-    webhookToken: varchar("webhook_token", { length: 64 }).unique(),
+    /** Route token embedded in the WooCommerce webhook delivery URL; also
+     * the HMAC secret for signature verification. */
     webhookSecret: varchar("webhook_secret", { length: 64 }).unique(),
     /** Per-field-group sync direction policy (see architecture doc §7). */
     syncPolicy: jsonb("sync_policy")
       .$type<Record<string, string>>(),
     lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
-    /** Outbound customer push (Module 12) — requires explicit approval even for legacy rows. */
-    customerSyncEnabled: boolean("customer_sync_enabled")
-      .notNull()
-      .default(false),
-    customerSyncedAt: timestamp("customer_synced_at", { withTimezone: true }),
-    syncAfter:timestamp("sync_after",{withTimezone:true}).defaultNow().notNull(),
-    orderCursor:timestamp("order_cursor",{withTimezone:true}),
-    verifiedAt:timestamp("verified_at",{withTimezone:true}),
-    hookIds:integer("hook_ids").array().notNull().default([]),
     health: jsonb().$type<Record<string, unknown>>(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),

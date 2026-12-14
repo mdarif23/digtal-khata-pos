@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSessionStore } from "@/auth/sessionStore";
 import { refreshSessionContext, refreshLocationContext } from "@/api/axios";
-
+import { getLocationsApi, type LocationSummary } from "@/features/locations/locations.api";
 import { toast } from "@/components/ui/toast";
 import { createEntityPromiseToast } from "@/lib/toast-utils";
 import { Button } from "@/components/ui/button";
@@ -36,15 +35,13 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { PermissionButton } from "@/components/common/PermissionGuard";
 import {
   createStaffUserApi,
+  getUsersApi,
   resetStaffPasswordApi,
   updateStaffUserApi,
   type Member,
   type MemberRole,
 } from "../users.api";
-import { userKeys, useUsersQuery } from "../hooks/useUsers.js";
-import type { RoleSummary } from "@/features/roles/roles.api";
-import { useRolesListQuery } from "@/features/roles/hooks/useRoles.js";
-import { useLocationsQuery } from "@/features/locations/hooks/useLocations.js";
+import { getRolesApi, type RoleSummary } from "@/features/roles/roles.api";
 
 const STAFF_PASSWORD_MIN = 8;
 
@@ -66,15 +63,10 @@ const EMPTY_FORM: FormState = {
 
 export function UsersPage() {
   const version = useSessionStore((state) => state.version);
-  const queryClient = useQueryClient();
-  const usersQuery = useUsersQuery();
-  const members = usersQuery.data ?? [];
-  const rolesQuery = useRolesListQuery();
-  const roles = rolesQuery.data ?? [];
-  const locationsQuery = useLocationsQuery();
-  const locations = locationsQuery.data ?? [];
-  const loading =
-    usersQuery.isPending || rolesQuery.isPending || locationsQuery.isPending;
+  const [members, setMembers] = useState<Member[]>([]);
+  const [roles, setRoles] = useState<RoleSummary[]>([]);
+  const [locations, setLocations] = useState<LocationSummary[]>([]);
+  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -94,20 +86,30 @@ export function UsersPage() {
     state.permissions.includes("*") || state.permissions.includes("users.edit"),
   );
 
-  // Session-context refreshes (role/permission changes) re-fetch the list,
-  // exactly as the old version-triggered load() did.
-  useEffect(() => {
-    void queryClient.invalidateQueries({ queryKey: userKeys.all });
-  }, [version, queryClient]);
-
-  useEffect(() => {
-    if (usersQuery.error) {
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [memberData, roleData, locationData] = await Promise.all([
+        getUsersApi(),
+        getRolesApi().catch(() => [] as RoleSummary[]),
+        getLocationsApi().catch(() => [] as LocationSummary[]),
+      ]);
+      setMembers(memberData);
+      setRoles(roleData);
+      setLocations(locationData);
+    } catch {
       toast.add({
         title: "Unable to load users",
         type: "error",
       });
+    } finally {
+      setLoading(false);
     }
-  }, [usersQuery.error]);
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load, version]);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -160,9 +162,7 @@ export function UsersPage() {
         entityName: "user",
         displayName: form.fullName,
       });
-      queryClient.setQueryData<Member[]>(userKeys.list(), (prev) =>
-        prev ? [...prev, created] : [created],
-      );
+      setMembers((prev) => [...prev, created]);
       setCreateOpen(false);
       setForm(EMPTY_FORM);
     } catch {
@@ -190,8 +190,8 @@ export function UsersPage() {
         roleIds: editRoleIds,
         locationIds: editLocationIds,
       });
-      queryClient.setQueryData<Member[]>(userKeys.list(), (prev) =>
-        prev?.map((m) => (m.userId === updated.userId ? updated : m)),
+      setMembers((prev) =>
+        prev.map((m) => (m.userId === updated.userId ? updated : m)),
       );
       toast.add({
         title: `${updated.fullName} updated`,
@@ -212,8 +212,8 @@ export function UsersPage() {
       const updated = await updateStaffUserApi(member.userId, {
         isActive: !member.isActive,
       });
-      queryClient.setQueryData<Member[]>(userKeys.list(), (prev) =>
-        prev?.map((m) => (m.userId === updated.userId ? updated : m)),
+      setMembers((prev) =>
+        prev.map((m) => (m.userId === updated.userId ? updated : m)),
       );
       if (member.userId === updated.userId) {
         void refreshSessionContext();
@@ -262,9 +262,9 @@ export function UsersPage() {
 
   return (
     <div className="flex flex-1 flex-col gap-4 p-4 lg:p-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Users</h1>
+          <h1 className="text-xl font-semibold">Users</h1>
           <p className="text-sm text-muted-foreground">
             Manage who can sign in to this business and what they can do.
           </p>
@@ -284,15 +284,6 @@ export function UsersPage() {
         <Select
           value={roleFilter}
           onValueChange={(value) => setRoleFilter(value ?? "all")}
-          // Base UI renders Select.Value as the RAW selected value unless the
-          // root knows the value->label mapping (role id -> role name).
-          items={[
-            { value: "all", label: "All roles" },
-            ...roles.map((role) => ({
-              value: String(role.id),
-              label: role.name,
-            })),
-          ]}
         >
           <SelectTrigger className="w-44">
             <SelectValue placeholder="All roles" />
@@ -309,11 +300,6 @@ export function UsersPage() {
         <Select
           value={statusFilter}
           onValueChange={(value) => setStatusFilter(value ?? "all")}
-          items={[
-            { value: "all", label: "All statuses" },
-            { value: "active", label: "Active" },
-            { value: "inactive", label: "Inactive" },
-          ]}
         >
           <SelectTrigger className="w-36">
             <SelectValue placeholder="All statuses" />

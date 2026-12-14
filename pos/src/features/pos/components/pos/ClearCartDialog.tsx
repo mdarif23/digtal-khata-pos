@@ -16,7 +16,10 @@ export function ClearCartDialog() {
   const resetCart = useCartStore((state) => state.resetCart);
   const cart = useCartStore((state) => state.cart);
   const handleClearCart = () => {
-    resetCart({ restoreStock: true });
+    // cart.map((p) => {
+    //   restoreAllProductQuantityToCart(p.id, p.soldQuantity);
+    // });
+    resetCart();
     setOpen(false);
   };
 

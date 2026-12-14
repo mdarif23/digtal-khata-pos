@@ -2,32 +2,6 @@ import { z } from "zod";
 const serialNumberSchema = z.object({
   serial: z.string().min(1, { message: "Serial number is required" }),
 });
-/**
- * GS1 check-digit validation (P5) — ported 1:1 from
- * ezPosBackend/src/modules/barcodes/barcodes.validation.ts so the frontend
- * rejects an invalid EAN-8/UPC-A/EAN-13 before submission.
- */
-export function gtinCheckDigitIsValid(fullCode: string): boolean {
-  if (!/^\d+$/.test(fullCode) || fullCode.length < 2) return false;
-  const payload = fullCode.slice(0, -1);
-  const supplied = Number(fullCode[fullCode.length - 1]);
-  const expected = gtinCheckDigit(payload);
-  return expected !== null && expected === supplied;
-}
-
-function gtinCheckDigit(payload: string): number | null {
-  // GS1: weights 3,1,3,1… from the RIGHT of the payload.
-  if (!/^\d+$/.test(payload)) return null;
-  let sum = 0;
-  let weight = 3;
-  for (let i = payload.length - 1; i >= 0; i -= 1) {
-    sum += Number(payload[i]) * weight;
-    weight = weight === 3 ? 1 : 3;
-  }
-  const remainder = sum % 10;
-  return remainder === 0 ? 0 : 10 - remainder;
-}
-
 const variantSchema = z.object({
   id: z.number().int().optional(),
   options: z
@@ -45,24 +19,7 @@ const variantSchema = z.object({
     .string()
     .max(100)
     .nullable()
-    .transform((val) => (val?.trim() === "" ? null : val))
-    // P5: ported 1:1 from the backend (addProduct product.schema + barcodes
-    // validation) so a bad GS1 check digit fails in the form instead of at
-    // submit time. GTIN-shaped codes only (8/12/13 digits); free-form
-    // internal codes (CODE128/CODE39) pass untouched. Backend stays
-    // authoritative.
-    .refine(
-      (val) =>
-        val === null ||
-        !/^\d{8}$|^\d{12}$|^\d{13}$/.test(val) ||
-        gtinCheckDigitIsValid(val),
-      {
-        message:
-          "Invalid check digit — this looks like an EAN-8/UPC-A/EAN-13 code but fails GS1 validation. Verify the number or use it as a CODE128/CODE39 code instead.",
-      },
-    ),
-  weight: z.coerce.number().min(0).nullable().optional(),
-  weightUnit: z.enum(["kg", "g", "lb", "oz"]).nullish(),
+    .transform((val) => (val?.trim() === "" ? null : val)),
   sellingPrice: z.coerce.number().min(0),
   alertQuantity: z.coerce.number().min(0),
   isDefault: z.boolean(),
@@ -76,15 +33,6 @@ const variantSchema = z.object({
   serialNumbers: z.array(serialNumberSchema).optional(),
 });
 
-export const gallerySchema=z.object({
- revision:z.number().int().nonnegative(),
- items:z.array(z.object({
- scope:z.string().regex(/^(p|[vo]:[1-9]\d*|n:\d+(,\d+)*)$/),
- id:z.union([z.string().uuid(),z.string().regex(/^legacy-[pv]-\d+$/)]),
- alt:z.string().max(250),caption:z.string().max(500),visible:z.boolean(),primary:z.boolean(),
- preview:z.string().optional()
- })).max(3000)
-})
 export const productSchema = z
   .object({
     name: z.string().min(1, { message: "Product name is required" }).max(100),
@@ -106,24 +54,11 @@ export const productSchema = z
       .refine((val) => val !== null, {
         message: "Tracking type is required. Please select a tracking type",
       }),
-    batchManufactureDateRequired: z.boolean().optional(),
-    batchExpiryDateRequired: z.boolean().optional(),
     supplierId: z.number().int().nullable(),
     status: z.enum(["draft", "active", "inactive"]),
-    mediaPending:z.boolean().optional(),
-    gallery: gallerySchema.optional(),
     imageUrl: z.string().url().nullable(),
     imageFile: z.instanceof(File).nullable(),
     source: z.enum(["purchase", "opening"]),
-    // Shipping & Packaging defaults (online orders) — copied into sale
-    // packages at pack time; editing these never rewrites processed orders.
-    shippingWeightKg: z.coerce.number().min(0).nullable().optional(),
-    shippingLengthCm: z.coerce.number().min(0).nullable().optional(),
-    shippingWidthCm: z.coerce.number().min(0).nullable().optional(),
-    shippingHeightCm: z.coerce.number().min(0).nullable().optional(),
-    packagingInstructions: z.string().max(1000).nullable().optional(),
-    handlingInstructions: z.string().max(1000).nullable().optional(),
-    isFragile: z.boolean().optional(),
     variants: z.array(variantSchema),
   })
   .superRefine((data, ctx) => {
@@ -209,11 +144,6 @@ export const productSchema = z
 export const variantDbSchema = variantSchema.safeExtend({
   id: z.number().optional(),
   purchaseCost: z.number().nullable().optional(),
-  lastPurchasePrice: z.number().nullable().optional(),
-  // Server-side weight-selling flag (Phase 4): the catalog projection
-  // includes it so the POS weight gates (fractional quantity input, scale
-  // scans) activate. Managed by the backend — never edited from the form.
-  soldByWeight: z.boolean().optional(),
 });
 export const productDbSchema = productSchema.safeExtend({
   id: z.number(),

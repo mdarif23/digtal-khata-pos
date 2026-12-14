@@ -4,32 +4,9 @@ import AppRoutes from "./routes/AppRoutes.js";
 import { useInitializeApp } from "./hooks/useInitializeApp.js";
 import { TooltipProvider } from "./components/ui/tooltip.js";
 import { Toaster } from "./components/ui/toast.js";
-import { bootstrapSession, SessionPaused } from "./api/axios.js";
-import { useSessionStore } from "./auth/sessionStore";
-
-const PublicReceipt = React.lazy(() => import("./features/receipt-share/ReceiptSharePage").then(m => ({ default: m.ReceiptSharePage })));
-const CustomerDisplay = React.lazy(() => import("./features/pos/cfd/CfdDisplayPage").then(m => ({ default: m.CfdDisplayPage })));
+import { bootstrapSession } from "./api/axios.js";
 
 function App() {
-  // Public pages have no cashier session. Only mount their dedicated view,
-  // never the authenticated router or its startup queries.
-  const path = window.location.pathname;
-  if (path === "/cfd" || /^\/receipt\/t\/[^/]+$/.test(path)) {
-    return <React.Suspense fallback={<div role="status">Loading…</div>}>
-      {path === "/cfd" ? <CustomerDisplay /> : <PublicReceipt />}
-    </React.Suspense>;
-  }
-  return <StaffApp />;
-}
-
-function StaffApp() {
-  const [pause, setPause] = useState(0);
-  const locationId = useSessionStore(s => s.activeLocationId);
-  useEffect(() => {
-    if (!pause) return;
-    const timer = setTimeout(() => window.location.reload(), pause * 1000);
-    return () => clearTimeout(timer);
-  }, [pause]);
   const [sessionState, setSessionState] = useState<
     "loading" | "ready" | "failed"
   >("loading");
@@ -44,8 +21,7 @@ function StaffApp() {
       .then(() => {
         if (!cancelled) setSessionState("ready");
       })
-      .catch((error) => {
-        if (!cancelled && error instanceof SessionPaused) setPause(error.seconds);
+      .catch(() => {
         if (!cancelled) setSessionState("failed");
       });
     return () => {
@@ -55,7 +31,7 @@ function StaffApp() {
 
   // Startup data fetches wait until the session bootstrap has restored the
   // token and the active business.
-  useInitializeApp(sessionState === "ready" && locationId !== null);
+  useInitializeApp(sessionState === "ready");
 
   if (sessionState !== "ready") {
     return (
@@ -70,7 +46,7 @@ function StaffApp() {
           color: "#64748b",
         }}
       >
-        {pause ? "Session temporarily busy. Retrying automatically in " + pause + " seconds." : sessionState === "loading"
+        {sessionState === "loading"
           ? "Restoring your session…"
           : "Session could not be restored — redirecting to sign-in…"}
       </div>

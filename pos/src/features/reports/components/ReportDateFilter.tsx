@@ -18,7 +18,6 @@ interface ReportDateFilterProps {
   searchPlaceholder?: string;
   showPaymentStatus?: boolean;
   showLocationFilter?: boolean;
-  showPeriodFilter?: boolean;
   extraFilters?: React.ReactNode;
   className?: string;
 }
@@ -30,7 +29,6 @@ export function ReportDateFilter({
   searchPlaceholder = "Search...",
   showPaymentStatus = false,
   showLocationFilter = true,
-  showPeriodFilter = true,
   extraFilters,
   className = "",
 }: ReportDateFilterProps) {
@@ -84,6 +82,9 @@ export function ReportDateFilter({
       page: 1,
       limit: 50,
       search: "",
+      paymentStatus: undefined,
+      categoryId: undefined,
+      brandId: undefined,
     });
     setCustomStart(defaultRange.startDate);
     setCustomEnd(defaultRange.endDate);
@@ -98,7 +99,6 @@ export function ReportDateFilter({
         <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/50 px-2.5 py-1">
           <MapPin className="size-4 text-slate-400" />
           <select
-            aria-label="Location"
             value={filters.locationId ?? "all"}
             onChange={(e) => handleLocationChange(e.target.value)}
             className="h-7 cursor-pointer bg-transparent text-sm font-medium text-slate-700 outline-none"
@@ -113,7 +113,8 @@ export function ReportDateFilter({
         </div>
       ) : null}
 
-      {showPeriodFilter && <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/50 px-2.5 py-1">
+      {/* Period Selection */}
+      <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/50 px-2.5 py-1">
         <Calendar className="size-4 text-slate-400" />
         <select
           value={filters.period}
@@ -126,10 +127,10 @@ export function ReportDateFilter({
             </option>
           ))}
         </select>
-      </div>}
+      </div>
 
       {/* Custom Date Range Inputs */}
-      {showPeriodFilter && filters.period === "custom" && (
+      {filters.period === "custom" && (
         <div className="flex items-center gap-1.5 bg-slate-50/60 p-1 rounded-lg border border-slate-200">
           <input
             type="date"
@@ -158,13 +159,14 @@ export function ReportDateFilter({
       {showPaymentStatus && (
         <select
           value={filters.paymentStatus ?? ""}
-          onChange={(e) => {
-            const next = { ...filters, page: 1 };
-            const value = e.target.value;
-            if (value === "paid" || value === "partial" || value === "unpaid") next.paymentStatus = value;
-            else delete next.paymentStatus;
-            onFiltersChange(next);
-          }}
+          onChange={(e) =>
+            onFiltersChange({
+              ...filters,
+              paymentStatus:
+                (e.target.value as ReportFilters["paymentStatus"]) || undefined,
+              page: 1,
+            })
+          }
           className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700 shadow-2xs outline-none"
         >
           <option value="">All payment statuses</option>

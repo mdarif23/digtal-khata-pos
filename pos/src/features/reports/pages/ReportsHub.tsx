@@ -12,13 +12,10 @@ import {
   FileText,
   GitCompare,
   Landmark,
-  Boxes,
   Layers,
   Package,
-  PackageOpen,
   Receipt,
   RotateCcw,
-  ShieldCheck,
   ShoppingCart,
   TrendingUp,
   Truck,
@@ -31,8 +28,6 @@ import { ProductSalesReport } from "./ProductSalesReport";
 import { CustomerSalesReport } from "./CustomerSalesReport";
 import { PaymentMethodReport } from "./PaymentMethodReport";
 import { SaleRefundsReport } from "./SaleRefundsReport";
-import { SaleRefundItemsReport } from "./SaleRefundItemsReport";
-import { PurchaseItemsReport } from "./PurchaseItemsReport";
 import { HourlySalesReport } from "./HourlySalesReport";
 import { ProfitReport } from "./ProfitReport";
 import { ExpenseReport } from "./ExpenseReport";
@@ -42,25 +37,11 @@ import { RegisterCloseReport } from "./RegisterCloseReport";
 import { StockReport } from "./StockReport";
 import { StockMovementReport } from "./StockMovementReport";
 import { BatchExpiryReport } from "./BatchExpiryReport";
-import {
-  DeadStockReport,
-  InventoryAgingReport,
-} from "./InventoryIntelligenceReports";
-import {
-  ChannelPerformanceReport,
-  CustomerLtvReport,
-  CustomerRetentionReport,
-  SalesForecastReport,
-  StaffPerformanceReport,
-} from "./AnalyticsReports";
 import { InventoryShrinkageReport } from "./InventoryShrinkageReport";
 import { PurchaseSummaryReport } from "./PurchaseSummaryReport";
 import { SupplierPayablesReport } from "./SupplierPayablesReport";
 import { LocationComparisonReport } from "./LocationComparisonReport";
 import { RegisterSessionsReport } from "./RegisterSessionsReport";
-import { OnlineStoreProfitabilityReport } from "./OnlineStoreProfitabilityReport";
-import { WarrantyExpiryReport } from "@/features/warranty/components/reports/WarrantyExpiryReport";
-import { WarrantyClaimsReport } from "@/features/warranty/components/reports/WarrantyClaimsReport";
 
 type ReportTabId =
   // Sales
@@ -71,7 +52,6 @@ type ReportTabId =
   | "sales-customers"
   | "sales-payments"
   | "sales-refunds"
-  | "sales-refund-items"
   // Financial
   | "location-comparison"
   | "register-sessions"
@@ -80,16 +60,6 @@ type ReportTabId =
   | "receivables"
   | "tax"
   | "register-close"
-  // Online (module three)
-  | "online-profitability"
-  // Advanced analytics (sidebar-linked; also cased in the switch)
-  | "analytics-channels"
-  | "analytics-clv"
-  | "analytics-retention"
-  | "analytics-staff"
-  | "analytics-forecast"
-  | "inventory-aging"
-  | "dead-stock"
   // Inventory
   | "stock"
   | "stock-movements"
@@ -97,11 +67,7 @@ type ReportTabId =
   | "shrinkage"
   // Purchases
   | "purchases-summary"
-  | "purchases-items"
-  | "supplier-payables"
-  // Warranty
-  | "warranty-expiry"
-  | "warranty-claims";
+  | "supplier-payables";
 
 interface ReportGroup {
   name: string;
@@ -161,12 +127,6 @@ const REPORT_GROUPS: ReportGroup[] = [
         icon: RotateCcw,
         description: "Customer return records, reasons, and totals",
       },
-      {
-        id: "sales-refund-items",
-        label: "Returned Items",
-        icon: PackageOpen,
-        description: "Variant-level refunded lines with quantities",
-      },
     ],
   },
   {
@@ -218,19 +178,6 @@ const REPORT_GROUPS: ReportGroup[] = [
     ],
   },
   {
-    name: "Online Store",
-    icon: Truck,
-    items: [
-      {
-        id: "online-profitability",
-        label: "Online Store Profitability",
-        icon: Calculator,
-        description:
-          "Product margin, shipping, packaging, gateway fees — net contribution by channel",
-      },
-    ],
-  },
-  {
     name: "Inventory Reports",
     icon: Package,
     items: [
@@ -271,34 +218,10 @@ const REPORT_GROUPS: ReportGroup[] = [
         description: "Orders, supplier disbursements, and receiving status",
       },
       {
-        id: "purchases-items",
-        label: "Purchase Items",
-        icon: Boxes,
-        description: "Variant-level purchase lines with historical costs",
-      },
-      {
         id: "supplier-payables",
         label: "Supplier Payables",
         icon: AlertCircle,
         description: "Outstanding balances owed to suppliers",
-      },
-    ],
-  },
-  {
-    name: "Warranty Reports",
-    icon: ShieldCheck,
-    items: [
-      {
-        id: "warranty-expiry",
-        label: "Warranty Expiry",
-        icon: Calendar,
-        description: "Warranties approaching expiry across the registry",
-      },
-      {
-        id: "warranty-claims",
-        label: "Warranty Claims",
-        icon: AlertOctagon,
-        description: "Claim volume, status, and resolution outcomes",
       },
     ],
   },
@@ -329,8 +252,6 @@ export default function ReportsHub() {
         return <PaymentMethodReport />;
       case "sales-refunds":
         return <SaleRefundsReport />;
-      case "sales-refund-items":
-        return <SaleRefundItemsReport />;
       case "register-close":
         return <RegisterCloseReport />;
       case "register-sessions":
@@ -339,8 +260,6 @@ export default function ReportsHub() {
         return <LocationComparisonReport />;
       case "profit":
         return <ProfitReport />;
-      case "online-profitability":
-        return <OnlineStoreProfitabilityReport />;
       case "expenses":
         return <ExpenseReport />;
       case "receivables":
@@ -355,30 +274,10 @@ export default function ReportsHub() {
         return <InventoryShrinkageReport />;
       case "batch-expiry":
         return <BatchExpiryReport />;
-      case "analytics-channels":
-        return <ChannelPerformanceReport />;
-      case "analytics-clv":
-        return <CustomerLtvReport />;
-      case "analytics-retention":
-        return <CustomerRetentionReport />;
-      case "analytics-staff":
-        return <StaffPerformanceReport />;
-      case "analytics-forecast":
-        return <SalesForecastReport />;
-      case "inventory-aging":
-        return <InventoryAgingReport />;
-      case "dead-stock":
-        return <DeadStockReport />;
       case "purchases-summary":
         return <PurchaseSummaryReport />;
-      case "purchases-items":
-        return <PurchaseItemsReport />;
       case "supplier-payables":
         return <SupplierPayablesReport />;
-      case "warranty-expiry":
-        return <WarrantyExpiryReport />;
-      case "warranty-claims":
-        return <WarrantyClaimsReport />;
       default:
         return <SalesSummaryReport />;
     }
@@ -388,13 +287,7 @@ export default function ReportsHub() {
     <div className="min-h-screen bg-slate-50/70 p-4 sm:p-6 lg:p-8">
       <div className="mx-auto max-w-7xl space-y-6">
         {/* Navigation Selector Bar */}
-        {currentTab === "batch-expiry" && <select className="h-10 w-full rounded-lg border bg-background px-3 text-sm sm:hidden print:hidden"
-          aria-label="Report" value={currentTab} onChange={(event) => setTab(event.target.value as ReportTabId)}>
-          {REPORT_GROUPS.map((group) => <optgroup key={group.name} label={group.name}>
-            {group.items.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-          </optgroup>)}
-        </select>}
-        <div className={`rounded-2xl border border-slate-200/90 bg-white p-3 shadow-xs print:hidden ${currentTab === "batch-expiry" ? "max-sm:hidden" : ""}`}>
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-3 shadow-xs print:hidden">
           <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 pb-3 mb-3">
             {REPORT_GROUPS.map((group) => {
               const isGroupActive = group.items.some(

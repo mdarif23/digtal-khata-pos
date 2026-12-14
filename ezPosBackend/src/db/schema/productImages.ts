@@ -1,6 +1,5 @@
-import { mediaAssets } from "./mediaAssets.js";
 import {
-  uuid, text, foreignKey,
+  foreignKey,
   index,
   boolean,
   integer,
@@ -19,17 +18,11 @@ export const productImages = pgTable(
       .notNull()
       .references(() => businesses.id),
     productId: integer("product_id"),
-    optionId: integer("option_id"),
-    assetId: uuid("asset_id"),
-    alt: text().notNull().default(""),
-    caption: text().notNull().default(""),
-    visible: boolean().notNull().default(true),
     imageUrl: varchar("image_url", { length: 255 }).notNull(),
     is_primary: boolean("is_primary").default(false),
     sortOrder: integer("sort_order").default(0),
   },
   (table) => [
-    foreignKey({columns:[table.assetId,table.businessId],foreignColumns:[mediaAssets.id,mediaAssets.businessId]}),
     index("product_images_business_id_idx").on(table.businessId),
     foreignKey({
       columns: [table.productId, table.businessId],

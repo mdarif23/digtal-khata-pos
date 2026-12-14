@@ -1,9 +1,5 @@
 import { create } from "zustand";
-import {
-  createSupplierApi,
-  getSuppliersApi,
-  updateSupplierApi,
-} from "./contact.api";
+import { createSupplierApi, getSuppliersApi } from "./contact.api";
 import type { ContactStoreType } from "./contact.type";
 
 export const useContactStore = create<ContactStoreType>((set) => ({
@@ -38,25 +34,5 @@ export const useContactStore = create<ContactStoreType>((set) => ({
       error: null,
     }));
     return result;
-  },
-  updateSupplier: async (id, data) => {
-    const { data: { data: updated } } = await updateSupplierApi(id, data);
-    set((state) => ({
-      suppliers: state.suppliers
-        .map((supplier) =>
-          supplier.id === id
-            ? {
-                id,
-                name: updated.name,
-                phone: updated.phone,
-                email: updated.email,
-                address: updated.address,
-                status: updated.status,
-              }
-            : supplier,
-        )
-        .sort((a, b) => a.name.localeCompare(b.name)),
-      error: null,
-    }));
   },
 }));

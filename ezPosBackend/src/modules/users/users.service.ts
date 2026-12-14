@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { businessMemberships } from "../../db/schema/businessMemberships.js";
 import { roles } from "../../db/schema/roles.js";
@@ -6,7 +6,6 @@ import { userRoles } from "../../db/schema/userRoles.js";
 import { userLocationAssignments } from "../../db/schema/userLocationAssignments.js";
 import { locations } from "../../db/schema/locations.js";
 import { users } from "../../db/schema/users.js";
-import { refreshTokens } from "../../db/schema/refreshTokens.js";
 import {
   BadRequestError,
   ConflictError,
@@ -14,7 +13,6 @@ import {
   NotFoundError,
 } from "../../utils/handleError.js";
 import { hashPassword } from "../../utils/password.js";
-import { recordAudit } from "../../services/audit.js";
 import { WILDCARD_PERMISSION } from "../../rbac/permissions.js";
 import { ensureDefaultRoles } from "../roles/roles.service.js";
 import { assertWithinUserLimit } from "../../services/entitlements.js";
@@ -191,7 +189,6 @@ export async function replaceUserLocationAssignments(
 export async function createStaffUser(
   businessId: number,
   input: CreateStaffUserInput,
-  callerId: number | null = null,
 ): Promise<MemberSummary> {
   // Makes Manager/Cashier/Accountant available for businesses created before
   // the RBAC migration; a no-op for businesses that already have them.
@@ -256,17 +253,6 @@ export async function createStaffUser(
     input.locationIds ?? [],
   );
 
-  // Phase 1: administration audit (master prompt F12-A). Best-effort
-  // (non-transactional) — the creation itself is already committed.
-  recordAudit({
-    businessId,
-    actorUserId: callerId,
-    action: "user.created",
-    entityType: "user",
-    entityId: createdUserId,
-    afterState: { fullName: input.fullName },
-  });
-
   const members = await listMembers(businessId);
   const created = members.find((m) => m.email === input.email);
   if (!created) {
@@ -278,20 +264,14 @@ export async function createStaffUser(
 async function getTargetMember(
   businessId: number,
   targetUserId: number,
-): Promise<{
-  membershipId: number;
-  primaryRoleSlug: string;
-  isActive: boolean;
-}> {
+): Promise<{ membershipId: number; primaryRoleSlug: string }> {
   const [membership] = await db
     .select({
       membershipId: businessMemberships.id,
       primaryRoleSlug: roles.slug,
-      isActive: users.isActive,
     })
     .from(businessMemberships)
     .innerJoin(roles, eq(roles.id, businessMemberships.roleId))
-    .innerJoin(users, eq(users.id, businessMemberships.userId))
     .where(
       and(
         eq(businessMemberships.businessId, businessId),
@@ -387,26 +367,6 @@ export async function updateMember(
     );
   }
 
-  // Phase 1: administration audit with before/after (safe fields only).
-  recordAudit({
-    businessId,
-    actorUserId: callerId,
-    action: input.isActive === false ? "user.disabled" : "user.updated",
-    entityType: "user",
-    entityId: targetUserId,
-    beforeState: {
-      isActive: target.isActive,
-      primaryRoleSlug: target.primaryRoleSlug,
-    },
-    afterState: {
-      ...(input.roleIds !== undefined ? { roleIds: input.roleIds } : {}),
-      ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
-      ...(input.locationIds !== undefined
-        ? { locationIds: input.locationIds }
-        : {}),
-    },
-  });
-
   const members = await listMembers(businessId);
   const updated = members.find((m) => m.userId === targetUserId);
   if (!updated) {
@@ -434,21 +394,4 @@ export async function resetMemberPassword(
     .update(users)
     .set({ passwordHash, updatedAt: new Date() })
     .where(eq(users.id, targetUserId));
-  // Killing every live session is the point of an admin reset — otherwise
-  // the old password keeps working until each access token expires. The
-  // self-service change/reset flows already did this; parity here.
-  await db
-    .update(refreshTokens)
-    .set({ revokedAt: new Date() })
-    .where(
-      and(eq(refreshTokens.userId, targetUserId), isNull(refreshTokens.revokedAt)),
-    );
-  // Phase 1: password resets are security events — always audited.
-  recordAudit({
-    businessId,
-    actorUserId: callerId,
-    action: "user.password_reset",
-    entityType: "user",
-    entityId: targetUserId,
-  });
 }

@@ -11,20 +11,11 @@ export const defaultValues: ProductTypeInput = {
   productType: "physical",
   hasVariants: false,
   trackingType: null,
-  batchManufactureDateRequired: false,
-  batchExpiryDateRequired: true,
   status: "active",
   imageUrl: null,
   imageFile: null,
   supplierId: null,
   source: "purchase",
-  shippingWeightKg: null,
-  shippingLengthCm: null,
-  shippingWidthCm: null,
-  shippingHeightCm: null,
-  packagingInstructions: "",
-  handlingInstructions: "",
-  isFragile: false,
   variants: [
     {
       sku: "",
@@ -37,25 +28,12 @@ export const defaultValues: ProductTypeInput = {
       imageFile: null,
       purchasePrice: 0,
       quantity: 0,
-      weight: null,
-      weightUnit: null,
       expiryDate: null,
       batchNumber: "",
       serialNumbers: [],
     },
   ],
 };
-
-/**
- * Edit mode: backend payloads omit optional keys (shipping dims, handling
- * instructions, isFragile). Filling them from `defaultValues` keeps form
- * values deep-equal to defaults so the dirty guard doesn't fire on mount.
- */
-export const withFormDefaults = (values: ProductTypeInput): ProductTypeInput => ({
-  ...defaultValues,
-  ...values,
-});
-
 export const createVariant = (variant: GeneratedVariant): ProductVariantType => ({
   sku: "",
   barcode: "",
@@ -65,8 +43,6 @@ export const createVariant = (variant: GeneratedVariant): ProductVariantType => 
   status: "active",
   imageUrl: null,
   imageFile: null,
-  weight: null,
-  weightUnit: null,
   batchNumber: "",
   purchasePrice: 0,
   quantity: 0,
@@ -83,8 +59,6 @@ export const emptyVariant: ProductVariantType = {
   status: "active",
   imageUrl: null,
   imageFile: null,
-  weight: null,
-  weightUnit: null,
   batchNumber: "",
   purchasePrice: 0,
   quantity: 0,

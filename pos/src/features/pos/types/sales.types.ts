@@ -5,14 +5,6 @@ export interface SalesStoreType {
   saleItemsId: number;
   saleId: number;
   productName: string;
-  /** Variant identity from the API — null-safe for older payloads. */
-  variantId?: number | undefined;
-  sku?: string | null;
-  barcode?: string | null;
-  /** Comma-joined option values, e.g. "Small". */
-  variantOptions?: string | undefined;
-  /** Full display label, e.g. "Football (Small)". */
-  variantName?: string | undefined;
   soldQuantity: number;
   cost: number;
   price: number;
@@ -28,12 +20,8 @@ export interface SalesStoreType {
   returnedQuantity: number;
   returnReason: string | null;
   returnDisposition: "restock" | "inspection" | "damaged" | null;
-  /** Serial-tracked lines cannot be partially returned without selecting
-   *  serials — the return dialog keeps them whole. */
-  trackingType?: "none" | "batch" | "serial" | null;
 }
 export interface SaleRefundRequest {
-  idempotencyKey?: string;
   reason:
     | "customer_request"
     | "wrong_item"
@@ -42,22 +30,6 @@ export interface SaleRefundRequest {
     | "other";
   notes?: string;
   disposition: "restock" | "inspection" | "damaged";
-  /** Per-line partial returns: how many units of each sale item come back.
-   *  Omitted = the full remaining quantity of every listed line (legacy
-   *  whole-sale behavior). Serial-tracked lines can't be partially returned
-   *  without a serial selection, so the UI keeps those lines whole. */
-  quantities?: { saleItemId: number; quantity: number }[];
-  refundMethod?: "cash" | "store_credit" | "original_payment" | "original_tenders";
-  /** E3-009: manager approval token (sale.refund policy) — minted by the
-   *  approval dialog after the first 403, same flow as void. */
-  approvalToken?: string;
-}
-export interface SaleRefundResult {
-  refundId: number;
-  refundTotal: number;
-  receivableReduction: number;
-  payoutAmount: number;
-  providerPayout: { paid: boolean; reason?: string; status: string } | null;
 }
 export type CreateSaleResponse = {
   success: boolean;
@@ -80,12 +52,16 @@ export type CreateSaleResponse = {
   };
 };
 export interface SalesStore {
+  sales: SalesStoreType[];
+  loading: boolean;
+  error: null | string;
+  getSales: () => Promise<void>;
   createSale: (data: CreateSalePayload) => Promise<CreateSaleResponse>;
   returnSingleItems: (
     item: SalesStoreType,
     options: SaleRefundRequest,
-  ) => Promise<SaleRefundResult>;
-  returnProducts: (id: number, options: SaleRefundRequest) => Promise<SaleRefundResult>;
+  ) => Promise<void>;
+  returnProducts: (id: number, options: SaleRefundRequest) => Promise<void>;
 }
 export interface AllSoldProduct {
   id: number;

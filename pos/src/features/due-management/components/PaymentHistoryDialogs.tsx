@@ -18,9 +18,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
-import { EmptyState } from "@/components/common/EmptyState";
-import { History } from "lucide-react";
-import { formatCurrency, formatDate } from "@/lib/format";
+import { formatDate, formatMoney } from "../lib/format";
 
 function HistorySkeleton() {
   return (
@@ -34,11 +32,9 @@ function HistorySkeleton() {
 
 function EmptyHistory() {
   return (
-    <EmptyState
-      icon={History}
-      title="No payments recorded yet."
-      description="Payments recorded against this document will appear here."
-    />
+    <p className="py-6 text-center text-sm text-muted-foreground">
+      No payments recorded yet.
+    </p>
   );
 }
 
@@ -56,7 +52,7 @@ export function SalePaymentHistoryDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>
             Payment history — {historyQuery.data?.invoiceNumber ?? "invoice"}
@@ -94,8 +90,8 @@ export function SalePaymentHistoryDialog({
                     <TableCell className="font-mono text-xs">
                       {payment.reference ?? "—"}
                     </TableCell>
-                    <TableCell className="text-right font-medium tabular-nums">
-                      {formatCurrency(payment.amount)}
+                    <TableCell className="text-right font-medium">
+                      {formatMoney(payment.amount)}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -122,7 +118,7 @@ export function PurchasePaymentHistoryDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>
             Payment history —{" "}
@@ -156,13 +152,13 @@ export function PurchasePaymentHistoryDialog({
                   <TableRow key={payment.id}>
                     <TableCell>{formatDate(payment.paymentDate)}</TableCell>
                     <TableCell className="capitalize">
-                      {payment.isAdvanceAllocation ? (payment.amount < 0 ? "Advance reversed" : "Advance applied") : payment.method.replace("_", " ")}
+                      {payment.method.replace("_", " ")}
                     </TableCell>
                     <TableCell className="max-w-40 truncate text-xs">
-                      {payment.externalReference ?? payment.notes ?? "—"}
+                      {payment.notes ?? "—"}
                     </TableCell>
-                    <TableCell className="text-right font-medium tabular-nums">
-                      {formatCurrency(payment.amount)}
+                    <TableCell className="text-right font-medium">
+                      {formatMoney(payment.amount)}
                     </TableCell>
                   </TableRow>
                 ))}

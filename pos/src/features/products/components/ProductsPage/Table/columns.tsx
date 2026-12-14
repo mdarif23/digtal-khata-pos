@@ -1,11 +1,10 @@
-import {MediaImage} from "@/features/products/MediaImage";
 import { createColumnHelper } from "@tanstack/react-table";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { ChevronRight, Package, Pencil } from "lucide-react";
-import { ProductTaxCell } from "@/features/taxes/components/ProductTaxCell";
+import { Package, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Badge } from "@/components/ui/badge";
 import { DataTableColumnHeader } from "./data-table-column-header";
 import { type DataTableFeatures } from "./data-table-features";
 import { ProductType } from "@/features/products/product.schema";
@@ -13,20 +12,21 @@ import { getProductStockState } from "../../../utils/getProductStockState";
 import axios from "../../../../../api/axios";
 import { ViewSerialsDialog } from "./data-table";
 import { hasPermission } from "@/auth/sessionStore";
-import { readProductSelectOptions } from "@/features/products/hooks/useProductOptions.js";
-
-import { StatusBadge, type StatusTone } from "@/components/common/StatusBadge";
-import { formatCurrency } from "@/lib/format";
 
 const columnHelper = createColumnHelper<DataTableFeatures, ProductType>();
+const currencyFormatter = new Intl.NumberFormat("en-BD", {
+  style: "currency",
+  currency: "BDT",
+  maximumFractionDigits: 0,
+});
 
 function formatPriceRange(prices: number[]) {
   if (prices.length === 0) return "—";
   const minimum = Math.min(...prices);
   const maximum = Math.max(...prices);
   return minimum === maximum
-    ? formatCurrency(minimum)
-    : `${formatCurrency(minimum)} – ${formatCurrency(maximum)}`;
+    ? currencyFormatter.format(minimum)
+    : `${currencyFormatter.format(minimum)} – ${currencyFormatter.format(maximum)}`;
 }
 
 export const columns = columnHelper.columns([
@@ -59,7 +59,7 @@ export const columns = columnHelper.columns([
     cell: ({ row }) => (
       <div className="flex items-center gap-3">
         {row.original.imageUrl ? (
-          <MediaImage
+          <img
             className="size-10 shrink-0 rounded-md border object-cover"
             src={row.original.imageUrl}
             alt=""
@@ -77,21 +77,6 @@ export const columns = columnHelper.columns([
               : (row.original.variants[0]?.sku ?? "—")}
           </div>
         </div>
-        {row.getCanExpand() && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={`Variants for ${row.original.name}`}
-            aria-expanded={row.getIsExpanded()}
-            onClick={(event) => {
-              event.stopPropagation();
-              row.toggleExpanded();
-            }}
-          >
-            <ChevronRight aria-hidden="true" className={row.getIsExpanded() ? "rotate-90" : undefined} />
-          </Button>
-        )}
       </div>
     ),
   }),
@@ -118,12 +103,6 @@ export const columns = columnHelper.columns([
         (total, variant) => total + variant.quantity,
         0,
       );
-      // The raw quantity IS base units. /api/products only carries unitId,
-      // so the abbreviation is resolved from the unit options when available;
-      // otherwise the neutral "base units" label keeps the number honest.
-      const unitAbbreviation = readProductSelectOptions().units.find(
-        (unit) => unit.value === product.unitId,
-      )?.abbreviation;
       const stockState = getProductStockState(product);
       const stockLabel = {
         "in-stock": "In stock",
@@ -131,16 +110,18 @@ export const columns = columnHelper.columns([
         "out-of-stock": "Out of stock",
       }[stockState];
       const stockTone = {
-        "in-stock": "success",
-        "low-stock": "warning",
-        "out-of-stock": "danger",
-      }[stockState] as StatusTone;
+        "in-stock": "border-emerald-200 bg-emerald-50 text-emerald-700",
+        "low-stock": "border-amber-200 bg-amber-50 text-amber-700",
+        "out-of-stock": "border-rose-200 bg-rose-50 text-rose-700",
+      }[stockState];
 
       return (
         <div className="flex flex-col items-start gap-1">
-          <StatusBadge tone={stockTone}>{stockLabel}</StatusBadge>
+          <Badge variant="outline" className={stockTone}>
+            {stockLabel}
+          </Badge>
           <span className="text-xs text-muted-foreground">
-            {totalQuantity.toLocaleString()} {unitAbbreviation ?? "base units"}
+            {totalQuantity.toLocaleString()} units
             {!product.hasVariants &&
             product.trackingType === "serial" &&
             variantId !== undefined ? (
@@ -189,18 +170,6 @@ export const columns = columnHelper.columns([
         {formatPriceRange(
           row.original.variants.map((variant) => variant.sellingPrice),
         )}
-      </div>
-    ),
-  }),
-  columnHelper.display({
-    id: "taxes",
-    header: () => <div className="text-right">Tax</div>,
-    cell: ({ row }) => (
-      <div className="flex justify-end">
-        <ProductTaxCell
-          productId={row.original.id}
-          productName={row.original.name}
-        />
       </div>
     ),
   }),

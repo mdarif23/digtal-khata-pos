@@ -9,11 +9,11 @@ import {
   Legend,
   Pie,
   PieChart,
+  ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
-import { ChartResponsiveContainer } from "@/components/common/ChartResponsiveContainer";
 import { formatCurrency, formatNumber } from "../utils/reportUtils";
 
 const COLORS = [
@@ -37,7 +37,6 @@ interface ReportTrendChartProps {
     isCurrency?: boolean;
   }[];
   height?: number;
-  formatValue?: (value: number) => string;
 }
 
 export function ReportTrendChart({
@@ -45,7 +44,6 @@ export function ReportTrendChart({
   xKey,
   lines,
   height = 320,
-  formatValue,
 }: ReportTrendChartProps) {
   if (!data || data.length === 0) {
     return (
@@ -60,7 +58,7 @@ export function ReportTrendChart({
 
   return (
     <div style={{ height, width: "100%" }}>
-      <ChartResponsiveContainer width="100%" height="100%">
+      <ResponsiveContainer width="100%" height="100%">
         <AreaChart
           data={data}
           margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
@@ -112,7 +110,7 @@ export function ReportTrendChart({
             formatter={(value: any, name: any) => {
               const lineConf = lines.find((l) => l.name === name);
               return [
-                formatValue ? formatValue(value) : lineConf?.isCurrency !== false
+                lineConf?.isCurrency !== false
                   ? formatCurrency(value)
                   : formatNumber(value),
                 name,
@@ -138,7 +136,7 @@ export function ReportTrendChart({
             />
           ))}
         </AreaChart>
-      </ChartResponsiveContainer>
+      </ResponsiveContainer>
     </div>
   );
 }
@@ -176,7 +174,7 @@ export function ReportBarChart({
 
   return (
     <div style={{ height, width: "100%" }}>
-      <ChartResponsiveContainer width="100%" height="100%">
+      <ResponsiveContainer width="100%" height="100%">
         <BarChart
           data={data}
           layout={layout}
@@ -264,7 +262,7 @@ export function ReportBarChart({
             />
           ))}
         </BarChart>
-      </ChartResponsiveContainer>
+      </ResponsiveContainer>
     </div>
   );
 }
@@ -293,7 +291,7 @@ export function ReportPieChart({
 
   return (
     <div style={{ height, width: "100%" }}>
-      <ChartResponsiveContainer width="100%" height="100%">
+      <ResponsiveContainer width="100%" height="100%">
         <PieChart>
           <Pie
             data={data}
@@ -331,7 +329,8 @@ export function ReportPieChart({
             wrapperStyle={{ fontSize: "12px" }}
           />
         </PieChart>
-      </ChartResponsiveContainer>
+      </ResponsiveContainer>
     </div>
   );
 }
+

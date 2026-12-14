@@ -1,15 +1,12 @@
 "use client";
 
 import { Suspense, useEffect, useState } from "react";
-import { useBn } from "../locale";
-import { useAuth } from "../providers/auth-provider";
-import { useRouter, useSearchParams } from "next/navigation";
-import { track } from "@/lib/events";
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { CheckCircle2, Clock, XCircle } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { fetchPayments, verifyPayment } from "@/lib/api/portal";
+import { verifyPayment } from "@/lib/api/portal";
 
 type State =
   | { kind: "working" }
@@ -17,115 +14,48 @@ type State =
   | { kind: "pending"; reason?: string }
   | { kind: "failed"; message: string };
 
-function PaymentSuccessInner({ historyOnly }: { historyOnly: boolean }) {
-  const bn = useBn();
+function PaymentSuccessInner() {
   const searchParams = useSearchParams();
-  const { status, businesses } = useAuth();
-  const router = useRouter();
-  const [outcomeState, setState] = useState<State>({ kind: "working" });
+  const [state, setState] = useState<State>({ kind: "working" });
   const [attempts, setAttempts] = useState(0);
 
   const paymentId = Number(searchParams.get("paymentId"));
   const businessId = Number(searchParams.get("businessId"));
   // The gateway appends its own params (val_id, tran_id, status).
-  const valId = historyOnly ? "" : searchParams.get("val_id") ?? "";
+  const valId = searchParams.get("val_id") ?? "";
 
-  const valid =
-    Number.isSafeInteger(paymentId) &&
-    paymentId > 0 &&
-    Number.isSafeInteger(businessId) &&
-    businessId > 0;
-  const permitted =
-    status === "authenticated" &&
-    businesses.some((b) => b.businessId === businessId);
-  const state: State =
-    status === "loading"
-      ? { kind: "working" }
-      : valid && !permitted
-        ? {
-            kind: "failed",
-            message: bn
-              ? "এই ব্যবসার অনুমোদিত অ্যাকাউন্টে লগইন করে বিল দেখুন।"
-              : "Sign in with an account that has access to this business to review billing.",
-          }
-        : valid
-          ? outcomeState
-          : {
-              kind: "failed",
-              message: bn
-                ? "লিংকে পেমেন্টের তথ্য নেই।"
-                : "This link is missing its payment reference.",
-            };
   useEffect(() => {
-    if (!valid || !permitted) return;
+    if (!Number.isInteger(paymentId) || paymentId <= 0 || !Number.isInteger(businessId)) {
+      setState({ kind: "failed", message: "This link is missing its payment reference." });
+      return;
+    }
     let cancelled = false;
     void (async () => {
-      // An IPN may arrive without a browser validation ID. Read the matching
-      // payment from the authenticated history instead of submitting an empty ID.
-      if (!valId) {
-        const history = await fetchPayments(businessId);
-        if (cancelled) return;
-        if (!history.ok || !Array.isArray(history.data)) {
-          setState({
-            kind: "failed",
-            message: bn
-              ? "পেমেন্টের তথ্য লোড হয়নি। বিল দেখুন।"
-              : "Could not load payment history. Review billing.",
-          });
-          return;
-        }
-        const match = history.data.find((p) => p.id === paymentId);
-        if (!match) {
-          setState({ kind: "failed", message: bn ? "পেমেন্টের তথ্য পাওয়া যায়নি।" : "No matching payment was found. Review billing." });
-        } else if (match.status === "succeeded")
-          setState({ kind: "verified", already: true });
-        else if (
-          match &&
-          ["failed", "canceled", "verification_failed"].includes(match.status)
-        )
-          setState({
-            kind: "failed",
-            message: bn
-              ? "আবার পেমেন্ট করার আগে বিল দেখুন।"
-              : "Review billing before paying again.",
-          });
-        else setState({ kind: "pending" });
-        return;
-      }
       const result = await verifyPayment(businessId, paymentId, valId);
       if (cancelled) return;
-      if (!result.ok) {
+      if (result.status === 0) {
         setState({ kind: "failed", message: result.message });
         return;
       }
       const outcome = result.data;
       if (outcome?.verified) {
-        if (
-          !outcome.alreadyVerified &&
-          outcome.subscriptionStatus === "active"
-        ) {
-          if (outcome.subscriptionEffect === "renewed")
-            track("subscription_renewed");
-          if (outcome.subscriptionEffect === "activated")
-            track("subscription_activated");
-        }
         setState({ kind: "verified", already: outcome.alreadyVerified });
+      } else if (!valId) {
+        // No val_id yet — the gateway IPN may still be in flight.
+        setState({ kind: "pending" });
       } else {
-        if (outcome?.verified === false && outcome.reason) {
-          track("payment_failed");
-          setState({ kind: "failed", message: outcome.reason });
-        } else setState({ kind: "pending", reason: outcome?.reason });
+        setState({ kind: "pending", reason: outcome?.reason });
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [permitted, valid, paymentId, businessId, valId, attempts, bn]);
+  }, [paymentId, businessId, valId, attempts]);
 
   if (state.kind === "working") {
     return (
       <p className="py-4 text-center text-sm text-slate-500" role="status">
-        {bn ? "পেমেন্ট যাচাই হচ্ছে…" : "Checking your payment…"}
+        Checking your payment…
       </p>
     );
   }
@@ -135,19 +65,15 @@ function PaymentSuccessInner({ historyOnly }: { historyOnly: boolean }) {
       <div className="flex flex-col items-center py-4 text-center">
         <CheckCircle2 className="size-10 text-green-600" aria-hidden="true" />
         <h1 className="mt-3 text-lg font-semibold text-slate-900">
-          {bn ? "পেমেন্ট নিশ্চিত হয়েছে" : "Payment confirmed"}
+          Payment confirmed
         </h1>
         <p className="mt-2 text-sm text-slate-600">
           {state.already
-            ? bn
-              ? "এই পেমেন্ট আগেই যাচাই হয়েছে।"
-              : "This payment was already verified."
-            : bn
-              ? "পেমেন্ট যাচাই হয়েছে। বর্তমান সুবিধা জানতে সাবস্ক্রিপশন দেখুন।"
-              : "Payment verified. Check Subscription for your current access."}
+            ? "This payment was already verified."
+            : "Your payment was verified with the gateway and your subscription is active."}
         </p>
-        <Button className="mt-6 w-full" onClick={() => router.push("/account")}>
-          {bn ? "অ্যাকাউন্টে যান" : "Go to your account"}
+        <Button className="mt-6 w-full" onClick={() => window.location.assign("/account")}>
+          Go to your account
         </Button>
       </div>
     );
@@ -158,19 +84,16 @@ function PaymentSuccessInner({ historyOnly }: { historyOnly: boolean }) {
       <div className="flex flex-col items-center py-4 text-center">
         <Clock className="size-10 text-amber-500" aria-hidden="true" />
         <h1 className="mt-3 text-lg font-semibold text-slate-900">
-          {bn ? "পেমেন্ট প্রক্রিয়াধীন" : "Payment processing"}
+          Payment processing
         </h1>
         <p className="mt-2 text-sm text-slate-600">
-          {bn
-            ? "গেটওয়ে এখনও পেমেন্ট নিশ্চিত করেনি। আবার চেষ্টা করার আগে বিলের ইতিহাস দেখুন।"
-            : "The gateway has not confirmed this payment yet. Check your billing history before trying again."}
+          The gateway has not confirmed this payment yet. Confirmation usually
+          arrives within a minute — we will update your billing page as soon
+          as it does.
         </p>
         {state.reason ? (
           <div className="mt-3 w-full text-left">
-            <Alert
-              tone="warning"
-              title={bn ? "পেমেন্ট গেটওয়ের বার্তা" : "Gateway note"}
-            >
+            <Alert tone="warning" title="Gateway note">
               {state.reason}
             </Alert>
           </div>
@@ -183,11 +106,8 @@ function PaymentSuccessInner({ historyOnly }: { historyOnly: boolean }) {
             setAttempts((n) => n + 1);
           }}
         >
-          {bn ? "আবার যাচাই করুন" : "Check again"}
+          Check again
         </Button>
-        <Link className="jump mt-4" href="/account/billing">
-          {bn ? "বিল দেখুন" : "Review billing"}
-        </Link>
       </div>
     );
   }
@@ -196,28 +116,23 @@ function PaymentSuccessInner({ historyOnly }: { historyOnly: boolean }) {
     <div className="flex flex-col items-center py-4 text-center">
       <XCircle className="size-10 text-red-500" aria-hidden="true" />
       <h1 className="mt-3 text-lg font-semibold text-slate-900">
-        {bn ? "পেমেন্ট নিশ্চিত হয়নি" : "Payment not confirmed"}
+        Payment not confirmed
       </h1>
       <p className="mt-2 text-sm text-slate-600">{state.message}</p>
       <Link
         href="/account/billing"
         className="mt-6 w-full rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
       >
-        {bn ? "বিলে ফিরুন" : "Back to billing"}
+        Back to billing
       </Link>
     </div>
   );
 }
 
-export function PaymentSuccessContent({ historyOnly = false }: { historyOnly?: boolean } = {}) {
+export function PaymentSuccessContent() {
   return (
     <Suspense fallback={null}>
-      <PaymentReference historyOnly={historyOnly} />
+      <PaymentSuccessInner />
     </Suspense>
   );
-}
-
-function PaymentReference({ historyOnly }: { historyOnly: boolean }) {
-  const params = useSearchParams();
-  return <PaymentSuccessInner historyOnly={historyOnly} key={params.toString()} />;
 }

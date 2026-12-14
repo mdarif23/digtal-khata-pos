@@ -1,17 +1,15 @@
 import {
   Table,
   TableBody,
+  TableCaption,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { EmptyState } from "@/components/common/EmptyState";
-import { StatusBadge } from "@/components/common/StatusBadge";
-import { Mail, MapPin, Phone, Truck } from "lucide-react";
-import { useNavigate } from "react-router";
+import { Badge } from "@/components/ui/badge";
+import { Mail, MapPin, Phone } from "lucide-react";
 import type { Supplier } from "../../contact.type";
-import { SupplierDialog } from "./SuppliersDialog";
 
 interface SuppliersTableProps {
   suppliers: Supplier[];
@@ -19,7 +17,6 @@ interface SuppliersTableProps {
 }
 
 export function SuppliersTable({ suppliers, loading }: SuppliersTableProps) {
-  const navigate = useNavigate();
   return (
     <div className="overflow-hidden rounded-lg border">
       <Table>
@@ -43,11 +40,7 @@ export function SuppliersTable({ suppliers, loading }: SuppliersTableProps) {
             </TableRow>
           ) : suppliers.length ? (
             suppliers.map((supplier) => (
-              <TableRow
-                key={supplier.id}
-                className="cursor-pointer"
-                onClick={() => navigate(`/procurement/suppliers/${supplier.id}`)}
-              >
+              <TableRow key={supplier.id}>
                 <TableCell>
                   <div className="flex items-center gap-3">
                     <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10 font-semibold text-primary">
@@ -94,33 +87,29 @@ export function SuppliersTable({ suppliers, loading }: SuppliersTableProps) {
                   )}
                 </TableCell>
                 <TableCell>
-                  <div
-                    className="flex items-center gap-2"
-                    // The row navigates to the supplier detail page — clicks
-                    // on the Edit control belong to the dialog.
-                    onClick={(event) => event.stopPropagation()}
+                  <Badge
+                    variant={supplier.status === "active" ? "secondary" : "outline"}
+                    className={
+                      supplier.status === "active"
+                        ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                        : ""
+                    }
                   >
-                    <StatusBadge
-                      tone={supplier.status === "active" ? "success" : "neutral"}
-                    >
-                      {supplier.status
-                        ? supplier.status.charAt(0).toUpperCase() +
-                          supplier.status.slice(1)
-                        : "Unknown"}
-                    </StatusBadge>
-                    <SupplierDialog editSupplier={supplier} />
-                  </div>
+                    {supplier.status
+                      ? supplier.status.charAt(0).toUpperCase() +
+                        supplier.status.slice(1)
+                      : "Unknown"}
+                  </Badge>
                 </TableCell>
               </TableRow>
             ))
           ) : (
             <TableRow>
-              <TableCell colSpan={4} className="p-0">
-                <EmptyState
-                  icon={Truck}
-                  title="No suppliers found"
-                  description="No suppliers match this search."
-                />
+              <TableCell
+                colSpan={4}
+                className="h-28 text-center text-muted-foreground"
+              >
+                No suppliers match this search.
               </TableCell>
             </TableRow>
           )}

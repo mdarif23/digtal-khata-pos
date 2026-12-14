@@ -5,7 +5,6 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -24,7 +23,12 @@ import {
   type MessageContext,
   type MessageTemplateKey,
 } from "../lib/messages";
-import { normalizeBangladeshPhone, whatsappLink } from "../lib/format";
+import {
+  formatDate,
+  formatMoney,
+  normalizeBangladeshPhone,
+  whatsappLink,
+} from "../lib/format";
 
 /**
  * In-session throttle for reminder templates. Reminders are manual sends
@@ -119,11 +123,11 @@ export function MessageDialog({
       document.execCommand("copy");
     }
     setCopied(true);
-    toast.add({ type: "success", title: "Message copied. Paste it into SMS, Messenger, or WhatsApp." });
+    toast.success("Message copied. Paste it into SMS, Messenger, or WhatsApp.");
   }
 
   function handleWhatsApp() {
-    if (!phone || !target) return;
+    if (!phone) return;
     if (template) {
       const key = `${audience}-${target.invoiceNumber}-${template.key}`;
       reminderLog.set(key, Date.now());
@@ -133,7 +137,7 @@ export function MessageDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>
             Message {target.isCustomer ? "customer" : "supplier"} — {target.name}
@@ -152,10 +156,6 @@ export function MessageDialog({
               onValueChange={(value) =>
                 setTemplateKey(value as MessageTemplateKey)
               }
-              items={templates.map((template) => ({
-                value: template.key,
-                label: template.label,
-              }))}
             >
               <SelectTrigger id="message-template" className="w-full">
                 <SelectValue placeholder="Choose a template" />
@@ -200,14 +200,14 @@ export function MessageDialog({
           </div>
 
           {reminderThrottled ? (
-            <p className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning">
+            <p className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
               <Timer className="mt-0.5 h-4 w-4 shrink-0" />
               You already used this reminder for this invoice in the last 30
               minutes. Consider a different template or wait before repeating it.
             </p>
           ) : null}
 
-          <DialogFooter>
+          <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
             <Button type="button" variant="outline" onClick={handleCopy}>
               {copied ? <Check /> : <Copy />}
               {copied ? "Copied" : "Copy message"}
@@ -221,7 +221,7 @@ export function MessageDialog({
               <ExternalLink />
               Open WhatsApp
             </Button>
-          </DialogFooter>
+          </div>
         </div>
       </DialogContent>
     </Dialog>

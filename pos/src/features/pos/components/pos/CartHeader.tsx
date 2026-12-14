@@ -6,18 +6,10 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { CustomerDialog } from "@/features/Contacts/components/customers/CustomerDialog";
+import { AddCustomer } from "@/features/Contacts/pages/Customer";
 import { useCustomerStore } from "@/store/useCustomerStore";
-import { useCustomersQuery } from "@/features/customers/hooks/useCustomers.js";
-import type { InputValue } from "@/types/customers.types.js";
 import { useState } from "react";
 import { Controller, type UseFormReturn } from "react-hook-form";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import { Kbd } from "@/components/common/Kbd";
 
 import {
   Combobox,
@@ -29,9 +21,6 @@ import {
 } from "@/components/ui/combobox";
 import { UserPlus } from "lucide-react";
 import type { CartSchemaType } from "../../schemas/cart.schema";
-
-const EMPTY_CUSTOMER_LIST: InputValue[] = [];
-
 export function CartHeader({
   form,
   cartItemCount,
@@ -39,58 +28,57 @@ export function CartHeader({
   form: UseFormReturn<CartSchemaType>;
   cartItemCount: number;
 }) {
+  const {
+    customerInfo,
+    handleOnchange,
+    resetCustomerInfo,
+    handleAddCustomer,
+  } = useCustomerStore();
+  const [isOpenCustomerModal, setIsOpenCustomerModal] = useState(false);
   return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-            Current sale
-          </p>
-          <h2 className="truncate text-sm font-semibold tracking-tight">
-            Order details{" "}
-            <span className="font-normal text-muted-foreground">
-              · {cartItemCount}{" "}
-              {cartItemCount === 1 ? "line item" : "line items"}
-            </span>
-          </h2>
+    <>
+      <div className="space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+              Current sale
+            </p>
+            <h2 className="mt-1 text-lg font-semibold tracking-tight">
+              Order details
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              {cartItemCount} {cartItemCount === 1 ? "line item" : "line items"}
+            </p>
+          </div>
+          <div className="w-28 shrink-0 sm:w-40">
+            <SaleDatePicker form={form} />
+          </div>
         </div>
-        <div className="w-28 shrink-0">
-          <SaleDatePicker form={form} />
+        <div className="flex gap-2">
+          <div className="min-w-0 flex-1">
+            <CustomerInputAndSearch form={form} />
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            aria-label="Add a new customer"
+            onClick={() => setIsOpenCustomerModal(true)}
+          >
+            <UserPlus />
+          </Button>
         </div>
       </div>
-      <div className="flex gap-2">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <div
-                className="min-w-0 flex-1"
-                data-hotkey-target="customer-search"
-                tabIndex={-1}
-              >
-                <CustomerInputAndSearch form={form} />
-              </div>
-            }
-          />
-          <TooltipContent>
-            Select a customer{" "}
-            <Kbd keys={["F5"]} className="ml-1" />
-          </TooltipContent>
-        </Tooltip>
-        {/* Same dialog the /customer page uses — one form, one validation. */}
-        <CustomerDialog
-          trigger={
-            <Button
-              type="button"
-              variant="outline"
-              size="icon"
-              aria-label="Add a new customer"
-            >
-              <UserPlus />
-            </Button>
-          }
+      {isOpenCustomerModal && (
+        <AddCustomer
+          handleOnchange={handleOnchange}
+          customerInfo={customerInfo}
+          handleAddCustomer={handleAddCustomer}
+          setIsOpenCustomerModal={setIsOpenCustomerModal}
+          resetCustomerInfo={resetCustomerInfo}
         />
-      </div>
-    </div>
+      )}
+    </>
   );
 }
 export function CustomerInputAndSearch({
@@ -98,10 +86,7 @@ export function CustomerInputAndSearch({
 }: {
   form: UseFormReturn<CartSchemaType>;
 }) {
-  const customers = useCustomersQuery().data ?? EMPTY_CUSTOMER_LIST;
-  const setShowCustomerInfo = useCustomerStore(
-    (state) => state.setShowCustomerInfo,
-  );
+  const { customers, setShowCustomerInfo } = useCustomerStore();
 
   const customersValue = customers.map((customer) => ({
     label: customer.name,

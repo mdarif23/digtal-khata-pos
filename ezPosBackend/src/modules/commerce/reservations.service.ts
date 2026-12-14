@@ -1,22 +1,28 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { channelInventoryAllocations } from "../../db/schema/channelInventoryAllocations.js";
 import { integrations } from "../../db/schema/integrations.js";
 import { inventoryReservations } from "../../db/schema/inventoryReservations.js";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
-import { ConflictError } from "../../utils/handleError.js";
-import { totalReservedStockQuantity } from "../sales/posCardStockHolds.js";
-import { readPolicy } from "../integrations/channelPolicy.js";
-import { createHash } from "node:crypto";
-import { readEligibleStock } from "../inventory/batchAvailability.js";
 
 /**
  * Stock reservation engine (Phase 9.1).
  *
- * Active reservations contribute to inventory_stock.reserved_quantity.
- * Checkout locks stock rows in ID order before reading batch eligibility,
- * channel limits and competing order, card and transfer holds. Confirmation
- * and physical sales validate demand again under the same stock locks.
+ * ezPos is the single inventory source of truth. An active reservation
+ * reduces the stock storefronts may sell; `inventory_stock.reserved_quantity`
+ * is maintained as the per-row sum of active reservations. Physical POS
+ * sales keep deducting `quantity` directly — locking the same stock rows is
+ * what prevents cross-channel overselling at the database level.
+ *
+ * Availability (computed inside the locking transaction):
+ *   available = stock.quantity - stock.reserved_quantity
+ *   onlineAvailable = allocation 'reserved' ? min(allocatedQty, available)
+ *                     : available
+ *
+ * The documented edge case: physical POS can oversell reserved stock (the
+ * counter is master of its own shelf). A reservation whose confirmation then
+ * finds insufficient batches fails loudly and the order stays pending for
+ * manual resolution — surfaced by the integrations dashboard (Phase 9.3).
  */
 
 export interface ReservationLineInput {
@@ -66,10 +72,29 @@ export async function createReservationsInTx(
         inArray(inventoryStock.variantId, variantIds),
       ),
     )
-    .orderBy(asc(inventoryStock.id))
     .for("update");
   const stockByVariant = new Map(stockRows.map((row) => [row.variantId, row]));
-  const remaining=await getOnlineAvailability(input.businessId,input.locationId,input.integrationId??null,variantIds,tx);
+
+  const allocations = await tx
+    .select({
+      variantId: channelInventoryAllocations.variantId,
+      mode: channelInventoryAllocations.mode,
+      allocatedQty: channelInventoryAllocations.allocatedQty,
+    })
+    .from(channelInventoryAllocations)
+    .where(
+      and(
+        eq(channelInventoryAllocations.businessId, input.businessId),
+        input.integrationId
+          ? eq(channelInventoryAllocations.integrationId, input.integrationId)
+          : sql`false`,
+        inArray(channelInventoryAllocations.variantId, variantIds),
+      ),
+    );
+  const allocationByVariant = new Map(
+    allocations.map((row) => [row.variantId, row]),
+  );
+
   const created: CreatedReservation[] = [];
   for (const line of input.lines) {
     if (!Number.isInteger(line.quantity) || line.quantity <= 0) {
@@ -77,14 +102,19 @@ export async function createReservationsInTx(
     }
     const stock = stockByVariant.get(line.variantId);
     if (!stock) {
-      throw new ConflictError(
+      throw new Error(
         `No stock record for variant ${line.variantId} at this location.`,
       );
     }
-    const onlineAvailable=remaining.get(line.variantId)??0;
-    remaining.set(line.variantId,onlineAvailable-line.quantity);
+    const available =
+      (stock.quantity ?? 0) - (stock.reservedQuantity ?? 0);
+    const allocation = allocationByVariant.get(line.variantId);
+    const onlineAvailable =
+      allocation && allocation.mode === "reserved"
+        ? Math.min(allocation.allocatedQty, available)
+        : available;
     if (onlineAvailable < line.quantity) {
-      throw new ConflictError(
+      throw new Error(
         `Insufficient online stock for variant ${line.variantId}: requested ${line.quantity}, available ${onlineAvailable}.`,
       );
     }
@@ -101,7 +131,7 @@ export async function createReservationsInTx(
         quantity: line.quantity,
         status: "active",
         idempotencyKey: input.idempotencyKey
-          ? createHash("sha256").update(JSON.stringify([input.businessId,input.integrationId??null,input.idempotencyKey,line.variantId])).digest("hex")
+          ? `${input.idempotencyKey}:${line.variantId}`
           : null,
         expiresAt: input.expiresAt,
       })
@@ -215,29 +245,12 @@ export async function getOnlineAvailability(
   locationId: number,
   integrationId: number | null,
   variantIds: number[],
-  reader?: Pick<typeof db,"select"|"execute">,
-  options: { websiteOnly?: boolean } = {},
 ): Promise<Map<number, number>> {
-  if(!variantIds.length)return new Map<number,number>();
-  const source=reader??db;
-  const policy=await readPolicy(source,businessId,integrationId);
-  if(policy&&policy.location_id!==locationId&&!policy.checkout?.branches.includes(locationId))throw new ConflictError("The channel stock source changed.");
-  const eligible = await readEligibleStock(reader ?? db, businessId, locationId, variantIds, false);
-  const stockRows = await (reader ?? db)
+  const stockRows = await db
     .select({
       variantId: inventoryStock.variantId,
       quantity: inventoryStock.quantity,
-      reservedQuantity: totalReservedStockQuantity,
-      held:integrationId?sql<number>`COALESCE((SELECT SUM(r.quantity) FROM inventory_reservations r
-        WHERE r.integration_id=${integrationId} AND r.stock_id=inventory_stock.id AND r.status='active'),0)::int`:sql<number>`0`,
-      visible:sql<boolean>`EXISTS (SELECT 1 FROM product_variants v JOIN products p ON p.id=v.product_id
-        JOIN locations l ON l.id=${locationId} AND l.business_id=p.business_id AND l.status='active'
-        WHERE v.id=inventory_stock.variant_id AND p.status='active' AND v.status='active'
-        AND v.business_id=${businessId} AND p.business_id=v.business_id
-        ${options.websiteOnly ? sql`AND p.product_type='physical' AND p.tracking_type IS DISTINCT FROM 'serial'
-          AND NOT EXISTS (SELECT 1 FROM bom_components bc WHERE bc.business_id=v.business_id
-            AND bc.parent_variant_id=v.id)` : sql``}
-        AND (${policy?.product_ids==null} OR p.id IN (SELECT jsonb_array_elements_text(${JSON.stringify(policy?.product_ids??[])}::jsonb)::int)))`,
+      reservedQuantity: inventoryStock.reservedQuantity,
     })
     .from(inventoryStock)
     .where(
@@ -248,7 +261,7 @@ export async function getOnlineAvailability(
       ),
     );
   const allocations = integrationId
-    ? await source
+    ? await db
         .select({
           variantId: channelInventoryAllocations.variantId,
           mode: channelInventoryAllocations.mode,
@@ -259,7 +272,6 @@ export async function getOnlineAvailability(
           and(
             eq(channelInventoryAllocations.businessId, businessId),
             eq(channelInventoryAllocations.integrationId, integrationId),
-            eq(channelInventoryAllocations.locationId,locationId),
             inArray(channelInventoryAllocations.variantId, variantIds),
           ),
         )
@@ -270,12 +282,12 @@ export async function getOnlineAvailability(
 
   const result = new Map<number, number>();
   for (const row of stockRows) {
-    const available = row.visible?Math.floor(Math.min(row.quantity??0,eligible.get(row.variantId)??Infinity)-(row.reservedQuantity??0)-(policy?.buffer??0)):0;
+    const available = (row.quantity ?? 0) - (row.reservedQuantity ?? 0);
     const allocation = allocationByVariant.get(row.variantId);
     result.set(
       row.variantId,
       allocation && allocation.mode === "reserved"
-        ? Math.max(0, Math.min(allocation.allocatedQty-row.held, available))
+        ? Math.max(0, Math.min(allocation.allocatedQty, available))
         : Math.max(0, available),
     );
   }

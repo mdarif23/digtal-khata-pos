@@ -1,15 +1,11 @@
 "use client";
-import { VerificationNotice } from "@/components/forms/verification-notice";
-import { useBn } from "../locale";
-import { accountText as tr } from "@/lib/account-text";
 
 import { useEffect, useState } from "react";
-
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/forms/text-field";
-import { useActiveBusiness } from "@/hooks/useActiveBusiness";
 import { useAuth } from "@/components/providers/auth-provider";
-import { fetchBusiness, updateBusiness } from "@/lib/api/account";
+import { updateBusiness } from "@/lib/api/account";
 import { changePassword, updateProfile } from "@/lib/api/portal";
 
 const BUSINESS_TYPES = [
@@ -20,9 +16,9 @@ const BUSINESS_TYPES = [
   "Cosmetics & personal care",
   "Hardware & building materials",
   "Other",
-];
+] as const;
 
-const CURRENCIES = ["BDT", "USD", "EUR", "GBP", "INR"];
+const CURRENCIES = ["BDT", "USD", "EUR", "GBP", "INR"] as const;
 
 function Card({
   title,
@@ -43,9 +39,8 @@ function Card({
 }
 
 export function AccountSettings() {
-  const bn = useBn();
-  const { user, refresh, onSignedOut } = useAuth();
-  const { business: membership } = useActiveBusiness();
+  const { businesses, user, refresh, onSignedOut } = useAuth();
+  const membership = businesses[0];
   const businessId = membership?.businessId ?? null;
 
   // Business settings
@@ -55,8 +50,6 @@ export function AccountSettings() {
   const [bizType, setBizType] = useState<string>(BUSINESS_TYPES[0]);
   const [bizCurrency, setBizCurrency] = useState<string>("BDT");
   const [bizLoaded, setBizLoaded] = useState(false);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [attempt, retry] = useState(0);
   const [bizMessage, setBizMessage] = useState<string | null>(null);
   const [bizOk, setBizOk] = useState(false);
 
@@ -73,42 +66,50 @@ export function AccountSettings() {
   const [passwordOk, setPasswordOk] = useState(false);
   const [passwordBusy, setPasswordBusy] = useState(false);
 
+  useEffect(() => {
+    if (user && fullName === "" && user.fullName) setFullName(user.fullName);
+  }, [user, fullName]);
+
   // Load the business profile for fields not exposed on the membership.
   useEffect(() => {
-    if (!businessId) return;
-    let cancelled = false;
-    void fetchBusiness(businessId).then((result) => {
-      if (cancelled) return;
-      const business = result.data?.business;
-      if (
-        !result.ok ||
-        business?.id !== businessId ||
-        !business.name ||
-        !business.currency
-      ) {
-        setLoadFailed(true);
-        return;
+    if (!businessId || bizLoaded) return;
+    void (async () => {
+      const { getAccessToken } = await import("@/lib/api/auth");
+      const API_BASE =
+        process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:3000";
+      const res = await fetch(`${API_BASE}/api/businesses/${businessId}`, {
+        headers: {
+          Authorization: `Bearer ${getAccessToken() ?? ""}`,
+          "X-Business-Id": String(businessId),
+        },
+      });
+      if (res.ok) {
+        const body = (await res.json()) as {
+          business: {
+            name: string;
+            phone: string | null;
+            address: string | null;
+            businessType: string | null;
+            currency: string;
+          };
+        };
+        setBizName(body.business.name);
+        setBizPhone(body.business.phone ?? "");
+        setBizAddress(body.business.address ?? "");
+        if (body.business.businessType) setBizType(body.business.businessType);
+        setBizCurrency(body.business.currency);
       }
-      setBizName(business.name);
-      setBizPhone(business.phone ?? "");
-      setBizAddress(business.address ?? "");
-      setBizType(business.businessType ?? "");
-      setBizCurrency(business.currency);
       setBizLoaded(true);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [businessId, attempt]);
+    })();
+  }, [businessId, bizLoaded]);
 
   async function saveBusiness() {
-    if (!businessId || !bizLoaded) return;
     setBizMessage(null);
-    const result = await updateBusiness(businessId, {
+    const result = await updateBusiness(businessId!, {
       name: bizName.trim(),
       phone: bizPhone.trim() || undefined,
       address: bizAddress.trim() || undefined,
-      businessType: bizType || undefined,
+      businessType: bizType,
       currency: bizCurrency,
     });
     setBizOk(result.ok);
@@ -143,131 +144,101 @@ export function AccountSettings() {
     <div className="space-y-8">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-          {bn ? "সেটিংস" : tr(bn, "Settings")}
+          Settings
         </h1>
         <p className="mt-1 text-sm text-slate-500">
-          {bn
-            ? "ব্যবসার তথ্য, প্রোফাইল ও অ্যাকাউন্টের নিরাপত্তা।"
-            : "Business details, your profile, and account security."}
+          Business details, your profile, and account security.
         </p>
       </div>
 
-      {user && !user.emailVerified ? <VerificationNotice /> : null}
+      {user && !user.emailVerified ? (
+        <Alert tone="warning" title="Email not verified">
+          Check your inbox for the verification link, or resend it below.
+        </Alert>
+      ) : null}
 
       <Card
-        title={tr(bn, "Business settings")}
-        description={tr(bn, "Shown on invoices and used for currency display.")}
+        title="Business settings"
+        description="Shown on invoices and used for currency display."
       >
-        {!businessId ? (
-          <p>{bn ? "আগে ব্যবসা যোগ করুন।" : "Create a business first."}</p>
-        ) : loadFailed ? (
-          <p role="alert">
-            {bn ? "ব্যবসার তথ্য লোড হয়নি।" : "Business settings unavailable."}{" "}
-            <button
-              className="underline min-h-9"
-              onClick={() => {
-                setLoadFailed(false);
-                retry((n) => n + 1);
-              }}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <TextField
+            id="settings-biz-name"
+            label="Business name"
+            value={bizName}
+            onChange={(event) => setBizName(event.target.value)}
+          />
+          <TextField
+            id="settings-biz-phone"
+            label="Phone"
+            value={bizPhone}
+            onChange={(event) => setBizPhone(event.target.value)}
+          />
+          <TextField
+            id="settings-biz-address"
+            label="Address"
+            value={bizAddress}
+            onChange={(event) => setBizAddress(event.target.value)}
+          />
+          <div>
+            <label
+              htmlFor="settings-biz-type"
+              className="block text-sm font-medium text-slate-700"
             >
-              {bn ? "আবার চেষ্টা করুন" : "Retry"}
-            </button>
-          </p>
-        ) : !bizLoaded ? (
-          <p role="status">{bn ? "লোড হচ্ছে…" : "Loading…"}</p>
-        ) : (
-          <>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <TextField
-                id="settings-biz-name"
-                label="Business name"
-                value={bizName}
-                onChange={(event) => setBizName(event.target.value)}
-              />
-              <TextField
-                id="settings-biz-phone"
-                label="Phone"
-                value={bizPhone}
-                onChange={(event) => setBizPhone(event.target.value)}
-              />
-              <TextField
-                id="settings-biz-address"
-                label="Address"
-                value={bizAddress}
-                onChange={(event) => setBizAddress(event.target.value)}
-              />
-              <div>
-                <label
-                  htmlFor="settings-biz-type"
-                  className="block text-sm font-medium text-slate-700"
-                >
-                  {bn ? "ব্যবসার ধরন" : "Business type"}
-                </label>
-                <select
-                  id="settings-biz-type"
-                  value={bizType}
-                  onChange={(event) => setBizType(event.target.value)}
-                  className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm focus:outline-2 focus:outline-indigo-600"
-                >
-                  {!BUSINESS_TYPES.includes(bizType) && (
-                    <option value={bizType}>
-                      {bizType || (bn ? "বেছে নিন" : "Select a type")}
-                    </option>
-                  )}
-                  {BUSINESS_TYPES.map((type) => (
-                    <option key={tr(bn, type)} value={tr(bn, type)}>
-                      {tr(bn, type)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label
-                  htmlFor="settings-biz-currency"
-                  className="block text-sm font-medium text-slate-700"
-                >
-                  {bn ? "মুদ্রা" : "Currency"}
-                </label>
-                <select
-                  id="settings-biz-currency"
-                  value={bizCurrency}
-                  onChange={(event) => setBizCurrency(event.target.value)}
-                  className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm focus:outline-2 focus:outline-indigo-600"
-                >
-                  {!CURRENCIES.includes(bizCurrency) && (
-                    <option value={bizCurrency}>{bizCurrency}</option>
-                  )}
-                  {CURRENCIES.map((code) => (
-                    <option key={code} value={code}>
-                      {code}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            <div className="mt-4 flex items-center gap-3">
-              <Button onClick={saveBusiness} disabled={!businessId}>
-                {bn ? "ব্যবসার সেটিংস সংরক্ষণ করুন" : "Save business settings"}
-              </Button>
-              {bizMessage ? (
-                <p
-                  className={
-                    bizOk ? "text-sm text-green-700" : "text-sm text-red-600"
-                  }
-                  role="status"
-                >
-                  {bizMessage}
-                </p>
-              ) : null}
-            </div>
-          </>
-        )}
+              Business type
+            </label>
+            <select
+              id="settings-biz-type"
+              value={bizType}
+              onChange={(event) => setBizType(event.target.value)}
+              className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm focus:outline-2 focus:outline-indigo-600"
+            >
+              {BUSINESS_TYPES.map((type) => (
+                <option key={type} value={type}>
+                  {type}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label
+              htmlFor="settings-biz-currency"
+              className="block text-sm font-medium text-slate-700"
+            >
+              Currency
+            </label>
+            <select
+              id="settings-biz-currency"
+              value={bizCurrency}
+              onChange={(event) => setBizCurrency(event.target.value)}
+              className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm focus:outline-2 focus:outline-indigo-600"
+            >
+              {CURRENCIES.map((code) => (
+                <option key={code} value={code}>
+                  {code}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="mt-4 flex items-center gap-3">
+          <Button onClick={saveBusiness} disabled={!businessId}>
+            Save business settings
+          </Button>
+          {bizMessage ? (
+            <p
+              className={
+                bizOk ? "text-sm text-green-700" : "text-sm text-red-600"
+              }
+              role="status"
+            >
+              {bizMessage}
+            </p>
+          ) : null}
+        </div>
       </Card>
 
-      <Card
-        title={tr(bn, "Your profile")}
-        description={tr(bn, "How your name appears in ezPos.")}
-      >
+      <Card title="Your profile" description="How your name appears in ezPos.">
         <div className="grid gap-4 sm:grid-cols-2">
           <TextField
             id="settings-full-name"
@@ -283,14 +254,10 @@ export function AccountSettings() {
           />
         </div>
         <div className="mt-4 flex items-center gap-3">
-          <Button onClick={saveProfile}>
-            {bn ? "প্রোফাইল সংরক্ষণ করুন" : "Save profile"}
-          </Button>
+          <Button onClick={saveProfile}>Save profile</Button>
           {profileMessage ? (
             <p
-              className={
-                profileOk ? "text-sm text-green-700" : "text-sm text-red-600"
-              }
+              className={profileOk ? "text-sm text-green-700" : "text-sm text-red-600"}
               role="status"
             >
               {profileMessage}
@@ -300,11 +267,8 @@ export function AccountSettings() {
       </Card>
 
       <Card
-        title={tr(bn, "Password")}
-        description={tr(
-          bn,
-          "Changing your password signs you out everywhere for security.",
-        )}
+        title="Password"
+        description="Changing your password signs you out everywhere for security."
       >
         <div className="grid gap-4 sm:grid-cols-2">
           <TextField
@@ -330,7 +294,7 @@ export function AccountSettings() {
             onClick={savePassword}
             disabled={passwordBusy || newPassword.length < 8}
           >
-            {passwordBusy ? tr(bn, "Updating…") : tr(bn, "Change password")}
+            {passwordBusy ? "Updating…" : "Change password"}
           </Button>
           {passwordMessage ? (
             <p

@@ -18,7 +18,6 @@ export async function submitContactMessage(input: {
   try {
     res = await fetch(`${API_BASE}/api/support/contact`, {
       method: "POST",
-      signal: AbortSignal.timeout(12000),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
     });

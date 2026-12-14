@@ -36,7 +36,6 @@ export class WoocommerceClient {
   constructor(
     private readonly credentials: WoocommerceCredentials,
     private readonly fetchFn: FetchFn = fetch,
-    private readonly beforeRequest?: () => Promise<void>,
   ) {}
 
   private endpoint(path: string): string {
@@ -49,7 +48,6 @@ export class WoocommerceClient {
     path: string,
     body?: unknown,
   ): Promise<T> {
-    await this.beforeRequest?.();
     const auth = Buffer.from(
       `${this.credentials.consumerKey}:${this.credentials.consumerSecret}`,
     ).toString("base64");
@@ -58,7 +56,6 @@ export class WoocommerceClient {
     try {
       const response = await this.fetchFn(this.endpoint(path), {
         method,
-        redirect: "error",
         headers: {
           Authorization: `Basic ${auth}`,
           "Content-Type": "application/json",
@@ -98,87 +95,16 @@ export class WoocommerceClient {
   /** Lightweight authenticated read used by the connect flow. */
   async validateConnection(): Promise<void> {
     await this.request<unknown>("GET", "/data");
-    for(const resource of ["orders","products"]){
-      if(!Array.isArray(await this.request("GET","/"+resource+"?per_page=1&_fields=id")))throw new Error("Missing read permission");
-    }
   }
 
-  /**
-   * Upserts a customer by email (Module 12 customer sync): looks the
-   * customer up by email, updates the Woo record when found, creates one
-   * otherwise. Returns the Woo customer id.
-   */
-  async upsertCustomerByEmail(customer: {
-    email: string;
-    firstName: string;
-    lastName: string;
-    phone?: string | null;
-  }): Promise<{ id: number; created: boolean }> {
-    const email = customer.email.trim().toLowerCase();
-    const existing = await this.request<
-      { id: number }[]
-    >("GET", `/customers?email=${encodeURIComponent(email)}&per_page=1`);
-    const match = Array.isArray(existing) ? existing[0] : undefined;
-    const body = {
-      email,
-      first_name: customer.firstName.slice(0, 100),
-      last_name: customer.lastName.slice(0, 100),
-      ...(customer.phone ? { billing: { phone: customer.phone } } : {}),
-    };
-    if (match?.id) {
-      await this.request<{ id: number }>(
-        "PUT",
-        `/customers/${match.id}`,
-        body,
-      );
-      return { id: match.id, created: false };
-    }
-    const created = await this.request<{ id: number }>(
-      "POST",
-      "/customers",
-      body,
-    );
-    return { id: created.id, created: true };
-  }
-
-  async createWebhook(secret: string, deliveryUrl: string, topic: 'order.created'|'order.updated'): Promise<{ id: number; active: boolean }> {
-    const webhook = await this.request<{ id: number; status?: unknown; topic?: unknown; delivery_url?: unknown }>("POST", "/webhooks", {
+  async createWebhook(secret: string, deliveryUrl: string): Promise<{ id: number }> {
+    const webhook = await this.request<{ id: number }>("POST", "/webhooks", {
       name: "ezPos order sync",
-      topic,
-      status: 'active',
+      topic: "order.updated",
       secret,
       delivery_url: deliveryUrl,
     });
-    return {
-      id: webhook.id,
-      active: (webhook.status === undefined || webhook.status === "active") &&
-        (webhook.topic === undefined || webhook.topic === topic) &&
-        (webhook.delivery_url === undefined || webhook.delivery_url === deliveryUrl),
-    };
-  }
-
-  // IDs may have been reused after a shop restore. Never delete another
-  // integration's subscription on the strength of the old ID alone.
-  async removeOwnedHook(id: number, topic: string, deliveryUrl: string) {
-    const path = "/webhooks/" + id;
-    const current = await this.request<{id: number; topic: string; delivery_url: string}>("GET", path);
-    if (current.id !== id || current.topic !== topic || current.delivery_url !== deliveryUrl) return false;
-    await this.request("DELETE", path + "?force=true");
-    return true;
-  }
-
-  /** Re-fetches an order — used by the order_webhook_retry job so a missed
-   * webhook is recovered from the store itself, never silently lost. */
-  async getOrder(orderId: number | string): Promise<unknown> {
-    return this.request<unknown>("GET", `/orders/${orderId}`);
-  }
-
-  /** Order status push-back (fulfillment sync): ezPos → Woo. */
-  async updateOrderStatus(
-    orderId: number | string,
-    status: string,
-  ): Promise<void> {
-    await this.request("PUT", `/orders/${orderId}`, { status });
+    return { id: webhook.id };
   }
 
   async updateProductStock(

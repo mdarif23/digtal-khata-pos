@@ -3,7 +3,6 @@ import {
   cancelSubscription,
   changePlan,
   getInvoice,
-  getLatestSubscription,
   getOpenSubscription,
   listInvoices,
   listPayments,
@@ -42,13 +41,12 @@ export async function changeSubscriptionPlan(req: Request, res: Response) {
       getBusinessId(req),
       parsed.data.planId,
       actor(req),
-      parsed.data.quote,
     );
     res.status(200).json({
       success: true,
       message:
         result.outcome === "upgraded"
-          ? "Review your plan invoice in Billing."
+          ? "Plan upgraded. A prorated invoice was issued."
           : result.outcome === "scheduled"
             ? "Downgrade scheduled — it takes effect at the end of the current period."
             : "Plan changed.",
@@ -95,7 +93,7 @@ export async function reactivateMySubscription(req: Request, res: Response) {
     await reactivateSubscription(getBusinessId(req), actor(req));
     res.status(200).json({
       success: true,
-      message: "Cancellation removed. Renew by paying your next invoice.",
+      message: "Subscription reactivated — it will renew as usual.",
     });
   } catch (err) {
     sendSafeError(res, err, "Unable to reactivate the subscription right now.");
@@ -110,7 +108,7 @@ export async function renewMySubscription(req: Request, res: Response) {
     );
     res.status(200).json({
       success: true,
-      message: "Renewal invoice ready. Complete payment in Billing to confirm renewal.",
+      message: "Subscription renewed. An invoice was issued for the new period.",
       data: subscription,
     });
   } catch (err) {
@@ -120,9 +118,7 @@ export async function renewMySubscription(req: Request, res: Response) {
 
 export async function getCurrentSubscription(req: Request, res: Response) {
   try {
-    const subscription =
-      (await getOpenSubscription(getBusinessId(req))) ??
-      (await getLatestSubscription(getBusinessId(req)));
+    const subscription = await getOpenSubscription(getBusinessId(req));
     res.status(200).json({ success: true, data: subscription });
   } catch (err) {
     sendSafeError(res, err, "Unable to load the subscription right now.");

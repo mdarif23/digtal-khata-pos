@@ -18,7 +18,7 @@ export class BadRequestError extends Error {
 export class ForbiddenError extends Error {
   /** Optional machine-readable code (e.g. PLAN_LIMIT_REACHED) for clients. */
   code: string | undefined;
-  constructor(message: string, code?: string, readonly details?: Record<string, unknown>) {
+  constructor(message: string, code?: string) {
     super(message);
     this.name = "ForbiddenError";
     this.code = code;
@@ -26,23 +26,9 @@ export class ForbiddenError extends Error {
 }
 //4. for database conflicts, like duplicate emails or barcode (HTTP 409)
 export class ConflictError extends Error {
-  /** Optional machine-readable code (e.g. DUPLICATE_SEND) for clients. */
-  code: string | undefined;
-  constructor(message: string, code?: string) {
-    super(message);
-    this.name = "ConflictsError";
-    this.code = code;
-  }
-}
-
-/**
- * An expired manual batch selection. Offline sync uses the distinct
- * error class to record the `expired_batch_selected` conflict reason.
- */
-export class ExpiredBatchError extends ConflictError {
   constructor(message: string) {
     super(message);
-    this.name = "ExpiredBatchError";
+    this.name = "ConflictsError";
   }
 }
 //5. for missing or invalid authentication (HTTP 401)

@@ -26,7 +26,6 @@ router.get(
   requirePermission("products.view"),
   productsController.getProducts,
 );
-router.get("/api/products/overview", ...read, requirePermission("products.view"), productsController.getCatalogOverview);
 router.post(
   "/api/products",
   ...write,

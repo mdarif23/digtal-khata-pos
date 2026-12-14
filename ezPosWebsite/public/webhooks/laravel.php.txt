@@ -1,9 +1,0 @@
-<?php
-// routes/api.php, with receiver.php in the same folder.
-use Illuminate\Support\Facades\Route;
-use Illuminate\Http\Request;
-require_once __DIR__.'/receiver.php';
-Route::post('/ezpos',function(Request $request){
- [$status,$headers]=receiveEzpos($request->getContent(),fn($k)=>$request->header($k));
- return response('', $status, $headers);
-});

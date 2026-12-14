@@ -44,7 +44,6 @@ export type CustomerDueRow = {
   totalAmount: number;
   paidAmount: number;
   refundAmount: number;
-  writeOffAmount?: number;
   outstandingAmount: number;
   status: DuePaymentStatus;
   isOverdue: boolean;
@@ -76,7 +75,6 @@ export type CustomerDueBalance = {
 };
 
 export type RecordCustomerPaymentInput = {
-  idempotencyKey: string;
   saleId: number;
   amount: number;
   paymentMethod: "cash" | "bangla_qr" | "card";
@@ -87,13 +85,10 @@ export type RecordCustomerPaymentInput = {
 };
 
 export type RecordSupplierPaymentInput = {
-  idempotencyKey: string;
   purchaseId: number;
   amount: number;
   method: "cash" | "bank_transfer" | "cheque" | "card" | "other";
   notes?: string | null;
-  externalReference?: string;
-  approvalToken?: string;
   paymentDate?: string | null;
 };
 
@@ -123,8 +118,6 @@ export type PurchasePayment = {
   amount: number;
   method: string;
   notes: string | null;
-  externalReference?: string | null;
-  isAdvanceAllocation?: boolean;
   paymentDate: string;
 };
 
@@ -137,7 +130,7 @@ export type LedgerParty = {
 };
 
 export type LedgerTransaction = {
-  type: "invoice" | "payment" | "refund" | "purchase" | "return" | "cancellation" | "write_off" | "write_off_reversal";
+  type: "invoice" | "payment" | "refund" | "purchase" | "return";
   transactionDate: string | null;
   reference: string;
   description: string | null;

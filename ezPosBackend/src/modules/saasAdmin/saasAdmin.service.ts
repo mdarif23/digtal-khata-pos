@@ -57,33 +57,11 @@ export async function audit(
   });
 }
 
-/** Latest admin-panel actions for the Audit logs page (newest first). */
-export async function getAuditLogs(limit = 100) {
-  const capped = Math.min(Math.max(limit, 1), 500);
-  return db
-    .select({
-      id: saasAdminAudit.id,
-      action: saasAdminAudit.action,
-      entityType: saasAdminAudit.entityType,
-      entityId: saasAdminAudit.entityId,
-      metadata: saasAdminAudit.metadata,
-      createdAt: saasAdminAudit.createdAt,
-      adminUserId: saasAdminAudit.adminUserId,
-      adminEmail: users.email,
-      adminName: users.fullName,
-    })
-    .from(saasAdminAudit)
-    .innerJoin(users, eq(users.id, saasAdminAudit.adminUserId))
-    .orderBy(desc(saasAdminAudit.id))
-    .limit(capped);
-}
-
 // ---------------------------------------------------------------------------
 // Overview metrics
 // ---------------------------------------------------------------------------
 
 export interface SaasOverview {
-  media: {businessId:number;name:string;bytes:number;assets:number;processing:number;unused:number;failed:number;recent:number;quota:number|null}[];
   businesses: number;
   customers: number;
   subscriptions: {
@@ -244,16 +222,6 @@ export async function getOverview(): Promise<SaasOverview> {
     .orderBy(sql`sum(${saasInvoices.total}) DESC`);
 
   return {
-    media:(await db.execute<SaasOverview["media"][number]>(sql`
-      select b.id as "businessId",b.name,
-      (coalesce(sum(a.bytes) filter(where a.state in ('processing','ready')),0)+coalesce((select sum(bytes) from storefront_media sm where sm.business_id=b.id),0))::float as bytes,
-      count(*) filter(where a.state='ready')::int assets,
-      count(*) filter(where a.state='processing')::int processing,
-      count(*) filter(where a.state='failed')::int failed,
-      count(*) filter(where a.state='ready' and not exists(select 1 from media_links l where l.asset_id=a.id))::int unused,
-      coalesce(sum(a.bytes) filter(where a.state='ready' and a.created_at>now()-interval '30 days'),0)::float recent,
-      (select (sp.limits->>'maxMediaStorageMb')::float*1048576 from subscriptions s join subscription_plans sp on sp.id=s.plan_id where s.business_id=b.id order by s.id desc limit 1) quota
-      from businesses b left join media_assets a on a.business_id=b.id group by b.id order by bytes desc`)).rows,
     businesses: businessCount,
     customers: customerCount,
     subscriptions: {
@@ -288,10 +256,6 @@ export interface AdminBusinessSummary {
   name: string;
   slug: string;
   status: string;
-  /** Operating model (physical_only | online_only | omnichannel). */
-  mode: string;
-  /** Free-form trade label (Retail shop, …) set during onboarding. */
-  businessType: string | null;
   ownerName: string | null;
   ownerEmail: string | null;
   createdAt: Date | null;
@@ -311,8 +275,6 @@ export async function listBusinesses(
       name: businesses.name,
       slug: businesses.slug,
       status: businesses.status,
-      mode: businesses.mode,
-      businessType: businesses.businessType,
       createdAt: businesses.createdAt,
       ownerName: users.fullName,
       ownerEmail: users.email,
@@ -589,9 +551,6 @@ export async function listAllPayments(
       status: subscriptionPayments.status,
       provider: subscriptionPayments.provider,
       providerReference: subscriptionPayments.providerReference,
-      merchantReference: subscriptionPayments.idempotencyKey,
-      invoiceStatus: saasInvoices.status,
-      businessId: subscriptions.businessId,
       failureReason: subscriptionPayments.failureReason,
       paidAt: subscriptionPayments.paidAt,
       createdAt: subscriptionPayments.createdAt,

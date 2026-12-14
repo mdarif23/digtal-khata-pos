@@ -11,7 +11,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Pencil, Plus, Save } from "lucide-react";
+import { Plus, Save } from "lucide-react";
 import {
   Field,
   FieldError,
@@ -23,6 +23,7 @@ import { Spinner } from "@/components/ui/spinner";
 
 import { createEntityPromiseToast } from "@/lib/toast-utils";
 import { InputField } from "@/components/common/InputField";
+import useProductStore from "@/features/products/useProductStore";
 import { SelectOptions } from "@/components/common/SelectOptions";
 import { entityStatus } from "@/constants/entity-status";
 import {
@@ -31,16 +32,8 @@ import {
   SupplierSchemaTypeOutput,
 } from "../../schemas/supplier.schema";
 import { useContactStore } from "../../useContactStore";
-import type { Supplier } from "../../contact.type";
 
-/**
- * Create + edit supplier contact dialog (D1-05: supplier details were
- * permanently uncorrectable). Without `editSupplier` it renders the page
- * header's "Add Supplier" trigger; with one it renders a per-row Edit
- * trigger that prefills and PUTs the changes.
- */
-export function SupplierDialog({ editSupplier }: { editSupplier?: Supplier }) {
-  const isEdit = editSupplier !== undefined;
+export function SupplierDialog() {
   const [open, setOpen] = useState(false);
   const form = useForm<
     SupplierSchemaTypeInput,
@@ -49,40 +42,26 @@ export function SupplierDialog({ editSupplier }: { editSupplier?: Supplier }) {
   >({
     resolver: zodResolver(supplierSchema),
     defaultValues: {
-      supplierName: editSupplier?.name ?? "",
-      phone: editSupplier?.phone ?? "",
-      email: editSupplier?.email ?? "",
-      address: editSupplier?.address ?? "",
-      status: (editSupplier?.status as "active" | "inactive") ?? "active",
+      supplierName: "",
+      phone: "",
+      email: "",
+      address: "",
+      status: "active",
     },
   });
-  const { createSupplier, updateSupplier, getSuppliers } = useContactStore();
+  const { createSupplier } = useContactStore();
   function handleOpenChange(nextOpen: boolean) {
     setOpen(nextOpen);
     if (!nextOpen) {
       form.reset();
-    } else if (isEdit) {
-      form.reset({
-        supplierName: editSupplier.name,
-        phone: editSupplier.phone ?? "",
-        email: editSupplier.email ?? "",
-        address: editSupplier.address ?? "",
-        status: (editSupplier.status as "active" | "inactive") ?? "active",
-      });
     }
   }
   async function onSubmit(data: SupplierSchemaTypeOutput) {
     try {
       await createEntityPromiseToast({
         data,
-        apiCall: isEdit
-          ? async (payload: SupplierSchemaTypeOutput) => {
-              await updateSupplier(editSupplier.id, payload);
-              await getSuppliers();
-              return { data: { supplierId: editSupplier.id } };
-            }
-          : createSupplier,
-        entityName: isEdit ? "Supplier updated" : "Supplier",
+        apiCall: createSupplier,
+        entityName: "Supplier",
         displayName: data.supplierName,
       });
       form.reset();
@@ -94,27 +73,18 @@ export function SupplierDialog({ editSupplier }: { editSupplier?: Supplier }) {
   const isSubmitting = form.formState.isSubmitting;
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogTrigger
-        render={
-          isEdit ? (
-            <Button variant="ghost" size="sm" className="h-8 px-2 text-xs">
-              <Pencil />
-              Edit
-            </Button>
-          ) : (
+      <form id="supplier-form" onSubmit={form.handleSubmit(onSubmit)}>
+        <DialogTrigger
+          render={
             <Button variant="outline">
               <Plus />
               Add Supplier
             </Button>
-          )
-        }
-      />
-      <DialogContent className="sm:max-w-lg">
-        <form id="supplier-form" onSubmit={form.handleSubmit(onSubmit)}>
+          }
+        />
+        <DialogContent className="sm:max-w-sm">
           <DialogHeader>
-            <DialogTitle>
-              {isEdit ? "Edit Supplier" : "Add Supplier"}
-            </DialogTitle>
+            <DialogTitle>Add Supplier</DialogTitle>
           </DialogHeader>
           <FieldGroup>
             <InputField
@@ -154,18 +124,18 @@ export function SupplierDialog({ editSupplier }: { editSupplier?: Supplier }) {
             <Button disabled={isSubmitting} form="supplier-form" type="submit">
               {isSubmitting ? (
                 <>
-                  <Spinner /> {isEdit ? "Saving" : "Creating"}
+                  <Spinner /> Creating
                 </>
               ) : (
                 <>
                   <Save />
-                  {isEdit ? "Save changes" : "Create Supplier"}
+                  Create Supplier
                 </>
               )}
             </Button>
           </DialogFooter>
-        </form>
-      </DialogContent>
+        </DialogContent>
+      </form>
     </Dialog>
   );
 }

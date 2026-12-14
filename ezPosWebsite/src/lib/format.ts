@@ -11,6 +11,6 @@ export function describeLimit(
   value: number | undefined,
   label: string,
 ): string {
-  if (value === undefined) return `${label} limit unspecified`;
+  if (value === undefined) return `Unlimited ${label}`;
   return `${value.toLocaleString("en-US")} ${label}`;
 }

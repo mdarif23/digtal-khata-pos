@@ -1,10 +1,8 @@
 "use client";
 
-import {
-  API_BASE,
-  getAccessToken,
-  SERVER_UNREACHABLE_MESSAGE,
-} from "@/lib/api/auth";
+import { useCallback, useEffect, useState } from "react";
+import { useAuth } from "@/components/providers/auth-provider";
+import { API_BASE, getAccessToken, SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/auth";
 
 export interface ApiResult<T> {
   ok: boolean;
@@ -31,10 +29,7 @@ async function request<T>(
   } catch {
     return { ok: false, status: 0, message: SERVER_UNREACHABLE_MESSAGE };
   }
-  const body = (await res.json().catch(() => null)) as Record<
-    string,
-    unknown
-  > | null;
+  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   let data: unknown = body;
   let message: string;
   if (body && typeof body === "object" && "success" in body && "data" in body) {
@@ -63,8 +58,7 @@ async function request<T>(
 export interface UnifiedOrder {
   id: number;
   invoiceNumber: string;
-  counterDelivery: boolean;
-  channel: "pos" | "offline" | "woocommerce" | "custom_storefront";
+  channel: "pos" | "woocommerce" | "custom_storefront";
   status: string;
   paymentStatus: string;
   fulfillmentStatus: string;
@@ -78,7 +72,6 @@ export interface UnifiedOrder {
 export interface OrderDetail {
   id: number;
   invoiceNumber: string;
-  counterDelivery: boolean;
   channel: string;
   status: string;
   paymentStatus: string;
@@ -109,7 +102,7 @@ export async function fetchOrders(
   businessId: number,
   filters: { channel?: string; status?: string },
 ): Promise<ApiResult<{ orders: UnifiedOrder[]; total: number }>> {
-  const params = new URLSearchParams({scope: "all-sales"});
+  const params = new URLSearchParams();
   if (filters.channel) params.set("channel", filters.channel);
   if (filters.status) params.set("status", filters.status);
   return request(`/api/businesses/${businessId}/orders?${params}`, {
@@ -122,7 +115,7 @@ export async function fetchOrderDetail(
   businessId: number,
   orderId: number,
 ): Promise<ApiResult<OrderDetail>> {
-  return request(`/api/businesses/${businessId}/orders/${orderId}?scope=all-sales`, {
+  return request(`/api/businesses/${businessId}/orders/${orderId}`, {
     method: "GET",
     businessId,
   });

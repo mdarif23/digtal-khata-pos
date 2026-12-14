@@ -1,5 +1,3 @@
-import { language } from "@/lib/language";
-import { Intent } from "@/components/pricing/intent";
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -13,20 +11,16 @@ export const metadata: Metadata = {
   robots: { index: false },
 };
 
-export default async function SignInPage() {
-  const bn = await language();
+export default function SignInPage() {
   return (
-    <section className="mist py-10 sm:py-16">
+    <section className="py-16 sm:py-24">
       <Container className="max-w-md">
-        <Intent />
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-8 shadow-sm">
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-            {bn ? "আবার স্বাগতম" : "Welcome back"}
+            Welcome back
           </h1>
           <p className="mt-2 text-sm text-slate-600">
-            {bn
-              ? "ব্যবসার হিসাব দেখতে লগইন করুন।"
-              : "Sign in to open your ezPos workspace."}
+            Sign in to open your ezPos workspace.
           </p>
 
           <Suspense fallback={null}>
@@ -39,20 +33,20 @@ export default async function SignInPage() {
         </div>
 
         <p className="mt-6 text-center text-sm text-slate-600">
-          {bn ? "নতুন ব্যবহারকারী?" : "New to ezPos?"}{" "}
+          New to ezPos?{" "}
           <Link
             href="/sign-up"
             className="font-medium text-indigo-700 hover:underline"
           >
-            {bn ? "অ্যাকাউন্ট খুলুন" : "Create an account"}
+            Create an account
           </Link>
         </p>
         <p className="mt-2 text-center text-sm">
           <Link
             href="/forgot-password"
-            className="font-medium text-slate-700 hover:text-indigo-700 hover:underline"
+            className="font-medium text-slate-500 hover:text-indigo-700 hover:underline"
           >
-            {bn ? "পাসওয়ার্ড ভুলেছেন?" : "Forgot your password?"}
+            Forgot your password?
           </Link>
         </p>
       </Container>

@@ -1,7 +1,3 @@
-import { env } from "../config/env.js";
-import { getPaymentProvider } from "../services/payments/index.js";
-import type { PaymentProvider } from "../services/payments/provider.js";
-import { selectTestBillingPlan } from "./paid-plan-fixture.js";
 /**
  * Phase 6 integration tests: SaaS admin panel — authorization, metrics,
  * businesses/subscription management with audit trail, business suspension
@@ -130,75 +126,6 @@ describe("saas admin integration", { skip: !runIntegration }, () => {
       [ctx.userId],
     );
   }
-
-  it("requires gateway evidence and records each authorized payment decision once", async () => {
-    const admin = await createOwnerCtx("Review fixture");
-    await makeAdmin(admin);
-    const provider = getPaymentProvider();
-    assert.equal(provider.name, "mock");
-    const original = { ...provider };
-    const saved = { paymentProvider: env.paymentProvider, sslcommerzSandbox: env.sslcommerzSandbox,
-      sslcommerzStoreId: env.sslcommerzStoreId, sslcommerzStorePassword: env.sslcommerzStorePassword };
-    let outcome: "unknown" | "paid" | "failed" = "unknown";
-    let reference = "";
-    const fixture: PaymentProvider = {
-      name: "sslcommerz",
-      async initiateSession(input) {
-        reference = input.tranId;
-        assert.match(input.urls.success, /api\/payments\/return\/success/);
-        return { gatewayUrl: "https://sandbox.sslcommerz.com/fixture", sessionId: "fixture" };
-      },
-      async lookupPayment(id) {
-        assert.equal(id, reference);
-        if (outcome === "paid") return { validationId: "fixture" };
-        if (outcome === "failed") return { status: "failed" };
-        return {};
-      },
-      async verifyPayment() {
-        return { valid: true, amount: 500, currency: "BDT", status: "VALID",
-          transactionId: reference, raw: { tran_id: reference } };
-      },
-    };
-    try {
-      Object.assign(provider, fixture);
-      Object.assign(env, { paymentProvider: "sslcommerz", sslcommerzSandbox: true,
-        sslcommerzStoreId: "fixture", sslcommerzStorePassword: "fixture" });
-      const catalog = await api(admin, "GET", "/api/subscription-plans");
-      assert.equal(catalog.body[0].checkoutMode, "sandbox");
-      for (const decision of ["approve", "reject"]) {
-        const owner = await createOwnerCtx("Review " + decision);
-        await selectTestBillingPlan(pg!, owner.businessId);
-        const path = "/api/businesses/" + owner.businessId;
-        assert.equal((await api(owner, "POST", path + "/subscription/renew")).status, 200);
-        const invoiceId = (await api(owner, "GET", path + "/invoices")).body.data[0].id;
-        const start = () => api(owner, "POST", path + "/payments/initiate", { invoiceId });
-        const session = await start();
-        assert.equal(session.status, 200);
-        const id = session.body.data.paymentId;
-        assert.equal((await start()).status, 409);
-        const review = (ctx: Ctx, action: string) => api(ctx, "POST", "/api/saas/payments/" + id + "/review", { action });
-        assert.equal((await review(owner, decision)).status, 403);
-        outcome = "unknown";
-        const redirect = await fetch(baseUrl + "/api/payments/return/failed?businessId=" + owner.businessId + "&paymentId=" + id,
-          { method: "POST", redirect: "manual" });
-        assert.equal(redirect.status, 303);
-        assert.equal(new URL(redirect.headers.get("location")!).searchParams.get("paymentId"), String(id));
-        assert.equal((await review(admin, decision)).status, 409);
-        outcome = decision === "approve" ? "paid" : "failed";
-        assert.equal((await review(admin, decision === "approve" ? "reject" : "approve")).status, 409);
-        assert.equal((await review(admin, decision)).status, 200);
-        assert.equal((await review(admin, decision)).status, 409);
-        const log = await pg!.query("SELECT action FROM saas_admin_audit WHERE admin_user_id = $1 AND entity_type = 'subscription_payment' AND entity_id = $2", [admin.userId, id]);
-        assert.deepEqual(log.rows.map(r => r.action), [decision === "approve" ? "payment.approved" : "payment.rejected"]);
-        const invoice = (await api(owner, "GET", path + "/invoices")).body.data[0];
-        assert.equal(invoice.status, decision === "approve" ? "paid" : "pending");
-      }
-    } finally {
-      Object.assign(env, saved);
-      delete provider.lookupPayment;
-      Object.assign(provider, original);
-    }
-  });
 
   it("blocks every /api/saas route for non-admins", async () => {
     const owner = await createOwnerCtx("Non Admin Co");

@@ -20,7 +20,7 @@ import { MultipleVariantSelector } from "./MultipleVariantSelector";
 import { VariantsTable } from "./VariantsTable";
 import { ProductInfoInput } from "./ProductInfoInput";
 import { AccordionCardProps } from "../../product.types";
-import { useProductVariantOptionsQuery } from "../../hooks/useProductOptions.js";
+import useProductStore from "../../useProductStore";
 
 function getVariantKey(options: ProductTypeInput["variants"][number]["options"]) {
   return (options ?? [])
@@ -36,7 +36,6 @@ export function VariantsInfoCard({
   remove,
   fields,
   isEditing = false,
-  inventorySummary,
 }: AccordionCardProps) {
   const [selectedVariantTypeNames, setSelectedVariantTypeNames] = useState<
     string[]
@@ -47,7 +46,9 @@ export function VariantsInfoCard({
   const variantDrafts = useRef(
     new Map<string, ProductTypeInput["variants"][number]>(),
   );
-  const productVariantOptions = useProductVariantOptionsQuery().data ?? [];
+  const productVariantOptions = useProductStore(
+    (state) => state.productVariantOptions,
+  );
   const hasVariants = form.watch("hasVariants");
   const variants = form.watch("variants") || [];
   const existingTypeNames = Array.from(
@@ -237,7 +238,6 @@ export function VariantsInfoCard({
               allVariants={allVariants}
               onForgetVariant={forgetVariantDraft}
               isEditing={isEditing}
-                inventorySummary={inventorySummary}
             />
           </>
         ) : (

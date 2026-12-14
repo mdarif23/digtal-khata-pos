@@ -1,5 +1,3 @@
-import { language } from "@/lib/language";
-import { Intent } from "@/components/pricing/intent";
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -12,13 +10,11 @@ export const metadata: Metadata = {
   robots: { index: false },
 };
 
-export default async function VerifyEmailPage() {
-  const bn = await language();
+export default function VerifyEmailPage() {
   return (
-    <section className="mist py-10 sm:py-16">
+    <section className="py-16 sm:py-24">
       <Container className="max-w-md">
-        <Intent />
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-8 shadow-sm">
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
           <Suspense
             fallback={
               <p className="text-sm text-slate-500" role="status">
@@ -34,7 +30,7 @@ export default async function VerifyEmailPage() {
             href="/sign-in"
             className="font-medium text-indigo-700 hover:underline"
           >
-            {bn ? "লগইনে ফিরুন" : "Back to sign in"}
+            Back to sign in
           </Link>
         </p>
       </Container>

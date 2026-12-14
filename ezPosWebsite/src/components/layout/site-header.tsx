@@ -1,193 +1,200 @@
 "use client";
-import { track } from "@/lib/events";
+
+import { useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useState, useRef, useEffect } from "react";
-import { ScanBarcode, Menu, X, ChevronDown } from "lucide-react";
-import { Language, useBn } from "../locale";
-import { useAuth, useSignedIn } from "../providers/auth-provider";
-import { posUrl } from "@/lib/pos-url";
-import { links } from "@/lib/directory";
+import { usePathname, useRouter } from "next/navigation";
+import { Menu, Store, X } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { buttonClasses } from "@/components/ui/button";
+import { useAuth } from "@/components/providers/auth-provider";
 
-export function Brand() {
-  return (
-    <Link prefetch={false} href="/" className="brand">
-      <ScanBarcode size={36} aria-hidden />
-      ezPos
-    </Link>
-  );
-}
-export function Actions() {
-  const bn = useBn();
-  const signed = useSignedIn();
-  if (signed) return <SignedInActions />;
-  return (
-    <>
-      <Link prefetch={false} href="/sign-in">
-        {bn ? "লগইন" : "Sign in"}
-      </Link>
-      <Link prefetch={false} href="/sign-up" className="action">
-        {bn ? "শুরু করুন" : "Get started"}
-      </Link>
-    </>
-  );
-}
-
-function SignedInActions() {
-  const bn = useBn();
-  const { onSignedOut, businesses } = useAuth();
-  return (
-    <>
-      <Link prefetch={false} href="/account">
-        {bn ? "অ্যাকাউন্ট" : "Account"}
-      </Link>
-      <Link prefetch={false} href="/dashboard">
-        {bn ? "ড্যাশবোর্ড" : "Dashboard"}
-      </Link>
-      {businesses.length === 1 && (
-        <a
-          className="action"
-          href={posUrl(businesses[0].businessId)}
-          onClick={() => track("pos_opened")}
-        >
-          {bn ? "POS খুলুন" : "Open POS"}
-        </a>
-      )}
-      <button onClick={onSignedOut}>{bn ? "লগআউট" : "Sign out"}</button>
-    </>
-  );
-}
+const NAV_LINKS = [
+  { href: "/features", label: "Features" },
+  { href: "/pricing", label: "Pricing" },
+  { href: "/industries", label: "Industries" },
+  { href: "/faq", label: "FAQ" },
+  { href: "/contact", label: "Contact" },
+] as const;
 
 export function SiteHeader() {
-  const bn = useBn(),
-    path = usePathname(),
-    [mobile, setMobile] = useState(false),
-    [active, setActive] = useState(-1),
-    bar = useRef<HTMLElement>(null),
-    toggle = useRef<HTMLButtonElement>(null);
-  function close() {
-    setMobile(false);
-    setActive(-1);
-  }
-  useEffect(() => {
-    function outside(e: Event) {
-      if (!bar.current?.contains(e.target as Node)) close();
-    }
-    document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
-  }, []);
+  const pathname = usePathname();
+  const router = useRouter();
+  const { status, onSignedOut } = useAuth();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const authenticated = status === "authenticated";
+
   return (
-    <header
-      ref={bar}
-      className="sticky top-0 z-40 bg-white border-b border-slate-200"
-      onBlur={(e) => {
-        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget))
-          close();
-      }}
-      onClick={(e) => {
-        if ((e.target as Element).closest("a")) close();
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          if (active !== -1) {
-            bar.current
-              ?.querySelector<HTMLButtonElement>("#group" + active)
-              ?.focus();
-            setActive(-1);
-          } else if (mobile) {
-            close();
-            toggle.current?.focus();
-          }
-        }
-      }}
-    >
-      <div className="bar wrap">
-        <Brand />
-        <button
-          ref={toggle}
-          className="toggle order-last"
-          aria-label={bn ? "মেনু" : "Menu"}
-          aria-controls="main-nav"
-          aria-expanded={mobile}
-          onClick={() => {
-            setActive(-1);
-            toggle.current?.focus();
-            setMobile(!mobile);
-          }}
+    <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/90 backdrop-blur">
+      <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between px-4 sm:px-6 lg:px-8">
+        <Link
+          href="/"
+          className="flex items-center gap-2 rounded-lg py-1 text-lg font-semibold tracking-tight"
+          aria-label="ezPos home"
         >
-          {mobile ? <X /> : <Menu />}
-        </button>
-        <nav
-          id="main-nav"
-          aria-label={bn ? "প্রধান" : "Main"}
-          className={mobile ? "open" : ""}
-        >
-          {links(bn).map(({ label, items }, i) =>
-            items.length === 1 ? (
+          <span className="flex size-8 items-center justify-center rounded-lg bg-indigo-600 text-white">
+            <Store className="size-4.5" aria-hidden="true" />
+          </span>
+          ezPos
+        </Link>
+
+        <nav aria-label="Main navigation" className="hidden md:block">
+          <ul className="flex items-center gap-1">
+            {NAV_LINKS.map((link) => {
+              const active = pathname.startsWith(link.href);
+              return (
+                <li key={link.href}>
+                  <Link
+                    href={link.href}
+                    aria-current={active ? "page" : undefined}
+                    className={cn(
+                      "rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+                      active
+                        ? "text-indigo-700"
+                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
+                    )}
+                  >
+                    {link.label}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+
+        <div className="hidden items-center gap-2 md:flex">
+          {status === "loading" ? null : authenticated ? (
+            <>
               <Link
-                prefetch={false}
-                key={label}
-                aria-current={path === items[0].href ? "page" : undefined}
-                href={items[0].href}
+                href="/dashboard"
+                className={cn(
+                  buttonClasses({ variant: "ghost" }),
+                  pathname.startsWith("/dashboard") && "text-indigo-700",
+                )}
               >
-                {label}
+                Dashboard
               </Link>
-            ) : (
-              <div
-                key={label}
-                onBlur={(e) => {
-                  if (
-                    e.relatedTarget &&
-                    !e.currentTarget.contains(e.relatedTarget)
-                  )
-                    setActive(-1);
+              <Link
+                href="/account"
+                className={cn(
+                  buttonClasses({ variant: "ghost" }),
+                  pathname.startsWith("/account") && "text-indigo-700",
+                )}
+              >
+                Account
+              </Link>
+              <Link
+                href="/"
+                className={buttonClasses({ variant: "outline" })}
+                onClick={() => {
+                  onSignedOut();
+                  router.refresh();
                 }}
               >
-                <button
-                  id={"group" + i}
-                  aria-expanded={active === i}
-                  className={
-                    items.some((a) => a.href === path) ? "text-indigo-700" : ""
-                  }
-                  onClick={(e) => {
-                    e.currentTarget.focus();
-                    setActive(active === i ? -1 : i);
-                  }}
-                >
-                  {label}
-                  <ChevronDown size={15} />
-                </button>
-                {active === i && (
-                  <div
-                    className="pop"
-                    style={i > 2 ? { right: 0, left: "auto" } : {}}
-                  >
-                    {items.map((a) => (
-                      <Link
-                        prefetch={false}
-                        aria-current={a.href === path ? "page" : undefined}
-                        key={a.href}
-                        href={a.href}
-                      >
-                        {a.name}
-                      </Link>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ),
+                Sign out
+              </Link>
+            </>
+          ) : (
+            <>
+              <Link
+                href="/sign-in"
+                className={buttonClasses({ variant: "ghost" })}
+              >
+                Sign in
+              </Link>
+              <Link href="/sign-up" className={buttonClasses()}>
+                Get started
+              </Link>
+            </>
           )}
-          <span className="flex flex-wrap gap-4 items-center mt-4 min-[601px]:hidden">
-            <Actions />
-          </span>
-        </nav>
-        <div className="row">
-          <Language />
-          <span className="hidden min-[601px]:flex items-center gap-4">
-            <Actions />
-          </span>
         </div>
+
+        <button
+          type="button"
+          className="inline-flex size-10 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 md:hidden"
+          aria-expanded={menuOpen}
+          aria-controls="mobile-menu"
+          aria-label={menuOpen ? "Close menu" : "Open menu"}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          {menuOpen ? (
+            <X className="size-5" aria-hidden="true" />
+          ) : (
+            <Menu className="size-5" aria-hidden="true" />
+          )}
+        </button>
       </div>
+
+      {menuOpen ? (
+        <nav
+          id="mobile-menu"
+          aria-label="Mobile navigation"
+          className="border-t border-slate-200 bg-white px-4 pb-4 pt-2 md:hidden"
+        >
+          <ul className="flex flex-col gap-1">
+            {NAV_LINKS.map((link) => {
+              const active = pathname.startsWith(link.href);
+              return (
+                <li key={link.href}>
+                  <Link
+                    href={link.href}
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => setMenuOpen(false)}
+                    className={cn(
+                      "block rounded-lg px-3 py-2.5 text-sm font-medium",
+                      active
+                        ? "bg-indigo-50 text-indigo-700"
+                        : "text-slate-700 hover:bg-slate-100",
+                    )}
+                  >
+                    {link.label}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="mt-3 flex flex-col gap-2 border-t border-slate-200 pt-3">
+            {status === "loading" ? null : authenticated ? (
+              <>
+                <Link
+                  href="/dashboard"
+                  onClick={() => setMenuOpen(false)}
+                  className={buttonClasses({ variant: "outline" })}
+                >
+                  Dashboard
+                </Link>
+                <Link
+                  href="/"
+                  onClick={() => {
+                    onSignedOut();
+                    setMenuOpen(false);
+                    router.refresh();
+                  }}
+                  className={buttonClasses()}
+                >
+                  Sign out
+                </Link>
+              </>
+            ) : (
+              <>
+                <Link
+                  href="/sign-in"
+                  onClick={() => setMenuOpen(false)}
+                  className={buttonClasses({ variant: "outline" })}
+                >
+                  Sign in
+                </Link>
+                <Link
+                  href="/sign-up"
+                  onClick={() => setMenuOpen(false)}
+                  className={buttonClasses()}
+                >
+                  Get started
+                </Link>
+              </>
+            )}
+          </div>
+        </nav>
+      ) : null}
     </header>
   );
 }

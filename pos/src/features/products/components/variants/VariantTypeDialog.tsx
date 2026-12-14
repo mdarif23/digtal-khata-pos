@@ -1,7 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
-import { productOptionActions } from "../../hooks/useProductOptions.js";
+import useProductStore from "../../useProductStore";
 import {
   Dialog,
   DialogClose,
@@ -31,7 +31,7 @@ export function VariantTypeDialog({ variant }: { variant?: VariantOptionGroup })
       variantTypeName: variant?.typeName ?? "",
     },
   });
-  const { createVariantType, updateVariantType } = productOptionActions;
+  const { createVariantType, updateVariantType } = useProductStore();
 
   useEffect(() => {
     form.reset({

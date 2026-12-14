@@ -8,10 +8,10 @@ interface ReportMetricCardProps {
   isCurrency?: boolean;
   isCount?: boolean;
   isPercentage?: boolean;
-  subtitle?: string | undefined;
+  subtitle?: string;
   icon?: LucideIcon;
   accent?: string;
-  valueClassName?: string | undefined;
+  valueClassName?: string;
 }
 
 export function ReportMetricCard({

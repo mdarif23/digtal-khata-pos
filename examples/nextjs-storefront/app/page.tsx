@@ -1,46 +1,47 @@
-import Cart from "./cart";
-import { sandbox } from "./sandbox";
+import { NextRequest } from "next/server";
 
-export const dynamic = "force-dynamic";
+interface Variant {
+  id: number;
+  price: number;
+  availability: number;
+}
+interface Product {
+  id: number;
+  name: string;
+  description: string | null;
+  variants: Variant[];
+}
 
-export default async function Shop() {
-  const catalog = await sandbox("products").catch(() => null);
-  const product = catalog?.products?.[0];
-  const item = product?.variants?.[0];
+export default async function StorefrontPage() {
+  const res = await fetch(
+    `${process.env.EZPOS_API_URL}/api/v1/storefront/products`,
+    {
+      headers: {
+        Authorization: `Bearer ${process.env.NEXT_PUBLIC_EZPOS_PUBLISHABLE_KEY}`,
+      },
+      next: { revalidate: 60 }, // availability is re-checked at checkout
+    },
+  );
+  const { products } = (await res.json()) as { products: Product[] };
+
   return (
     <main>
-      <header>
-        <strong>Paper shop</strong>
-        <span>ezPos sandbox</span>
-      </header>
-      {item?.id === 1 ? (
-        <>
-          <div className="art" aria-hidden="true">
-            <div>
-              NOTES
-              <br />
-              01
-            </div>
-          </div>
-          <h1>{product.name}</h1>
-          <p>
-            BDT {item.price} each · {item.available} left in this sandbox
-          </p>
-          <Cart available={item.available} />
-        </>
-      ) : (
-        <>
-          <h1>Connect your sample shop</h1>
-          <p>
-            Check the API address and sandbox key in .env.local, then restart
-            the shop. Enable product read and order read and write access.
-          </p>
-          <a href="/">Try again</a>
-        </>
-      )}
-      <footer>
-        Fictional orders only. No money is collected and nothing ships.
-      </footer>
+      <h1>Our shop</h1>
+      <ul>
+        {products.map((product) => (
+          <li key={product.id}>
+            <h2>{product.name}</h2>
+            {product.variants.map((variant) => (
+              <p key={variant.id}>
+                {variant.sku} — {variant.price} BDT —{" "}
+                {variant.availability > 0
+                  ? `${variant.availability} in stock`
+                  : "out of stock"}
+              </p>
+            ))}
+          </li>
+        ))}
+      </ul>
     </main>
   );
 }

@@ -1,4 +1,4 @@
-import type { ProductsTypes } from "@/features/products/products.types";
+import { ProductsTypes } from "./products.types";
 
 export interface Resizing {
   columnKey: string;

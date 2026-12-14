@@ -4,20 +4,6 @@ import { runSubscriptionSweeps } from "../../jobs/subscriptionJobs.js";
 import { runCommerceSweeps } from "../../jobs/commerceJobs.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { z } from "zod";
-import { reconcilePayment } from "../payments/payments.service.js";
-
-export async function reviewPayment(req: Request, res: Response) {
-  const id = Number(req.params.paymentId);
-  const action = z.enum(["approve", "reject", "recheck"]).safeParse(req.body?.action);
-  if (!Number.isSafeInteger(id) || id < 1 || !action.success)
-    return res.status(400).json({ success: false, message: "Invalid payment review." });
-  try {
-    const status = await reconcilePayment(id, action.data, { adminUserId: req.user!.id });
-    return res.json({ success: true, message: "Gateway confirmed " + status + ".", data: { status } });
-  } catch (err) {
-    sendSafeError(res, err, "Unable to verify this payment. Try again later.");
-  }
-}
 
 const changePlanSchema = z.object({ planId: z.number().int().positive() });
 const extendSchema = z.object({ days: z.number().int().min(1).max(365) });
@@ -35,18 +21,6 @@ export async function getOverview(_req: Request, res: Response) {
       .json({ success: true, data: await saasAdminService.getOverview() });
   } catch (err) {
     sendSafeError(res, err, "Unable to load SaaS metrics right now.");
-  }
-}
-
-export async function getAuditLogs(req: Request, res: Response) {
-  try {
-    const parsed = Number.parseInt(String(req.query.limit ?? ""), 10);
-    const limit = Number.isInteger(parsed) && parsed > 0 ? parsed : 100;
-    res
-      .status(200)
-      .json({ success: true, data: await saasAdminService.getAuditLogs(limit) });
-  } catch (err) {
-    sendSafeError(res, err, "Unable to load audit logs right now.");
   }
 }
 

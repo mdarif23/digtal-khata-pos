@@ -9,7 +9,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Layers3, ListChecks, Trash2 } from "lucide-react";
-import { productOptionActions, useProductVariantOptionsQuery } from "../hooks/useProductOptions.js";
+import useProductStore from "../useProductStore";
 import { useEffect, useState } from "react";
 import { VariantTypeDialog } from "../components/variants/VariantTypeDialog";
 import { VariantOptionDialog } from "../components/variants/VariantOptionDialog";
@@ -25,8 +25,11 @@ type DeleteTarget =
     };
 
 export function VariantManager() {
-  const { deleteVariantType, deleteVariantOption } = productOptionActions;
-  const productVariantOptions = useProductVariantOptionsQuery().data ?? [];
+  const {
+    productVariantOptions,
+    deleteVariantType,
+    deleteVariantOption,
+  } = useProductStore();
   const [activeId, setActiveId] = useState<number | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
 
@@ -39,7 +42,7 @@ export function VariantManager() {
       activeId === null ||
       !productVariantOptions.some((variant) => variant.typeId === activeId)
     ) {
-      setActiveId(productVariantOptions[0]?.typeId ?? null);
+      setActiveId(productVariantOptions[0].typeId);
     }
   }, [activeId, productVariantOptions]);
 

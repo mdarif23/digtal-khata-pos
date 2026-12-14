@@ -39,10 +39,6 @@ async function request<T>(
         ? SERVER_UNREACHABLE_MESSAGE
         : ((body.message as string | undefined) ??
           (res.ok ? "Done." : "Something went wrong. Please try again."));
-  } else if (res.status === 409 && body?.success === false &&
-      typeof body.message === "string" && body.message.trim()) {
-    // Safe conflict envelopes omit data. Preserve the gateway decision reason.
-    message = body.message;
   } else {
     message =
       res.status === 0
@@ -60,7 +56,6 @@ async function request<T>(
 }
 
 export interface SaasOverview {
-  media: {businessId:number;name:string;bytes:number;assets:number;processing:number;unused:number;failed:number;recent:number;quota:number|null}[];
   businesses: number;
   customers: number;
   subscriptions: {
@@ -86,10 +81,6 @@ export interface AdminBusiness {
   name: string;
   slug: string;
   status: string;
-  /** Operating model (physical_only | online_only | omnichannel). */
-  mode: string;
-  /** Free-form trade label set during onboarding. */
-  businessType: string | null;
   ownerName: string | null;
   ownerEmail: string | null;
   createdAt: string | null;
@@ -113,9 +104,6 @@ export interface AdminSubscription {
 }
 
 export interface AdminPayment {
-  businessId: number;
-  merchantReference: string | null;
-  invoiceStatus: string | null;
   id: number;
   amount: number;
   currency: string;
@@ -165,25 +153,6 @@ export interface AdminTicketDetail {
 
 export async function fetchOverview(): Promise<ApiResult<SaasOverview>> {
   return request("/api/saas/overview", { method: "GET" });
-}
-
-export interface AdminAuditLog {
-  id: number;
-  action: string;
-  entityType: string;
-  entityId: number | null;
-  metadata: Record<string, unknown> | null;
-  createdAt: string;
-  adminUserId: number;
-  adminEmail: string;
-  adminName: string | null;
-}
-
-export async function fetchAuditLogs(params?: {
-  limit?: number;
-}): Promise<ApiResult<AdminAuditLog[]>> {
-  const qs = params?.limit ? `?limit=${params.limit}` : "";
-  return request(`/api/saas/audit-logs${qs}`, { method: "GET" });
 }
 
 export async function fetchBusinesses(params?: {
@@ -263,12 +232,6 @@ export async function fetchAdminInvoices(): Promise<ApiResult<AdminInvoice[]>> {
   return request("/api/saas/invoices", { method: "GET" });
 }
 
-export function reviewPayment(paymentId: number, action: "approve" | "reject" | "recheck") {
-  return request<{status: string}>("/api/saas/payments/" + paymentId + "/review", {
-    method: "POST", body: JSON.stringify({action}),
-  });
-}
-
 export async function fetchAdminTickets(params?: {
   status?: string;
 }): Promise<ApiResult<AdminTicket[]>> {
@@ -333,122 +296,10 @@ export async function createPlan(input: {
 
 export async function updatePlan(
   planId: number,
-  input: {
-    price?: number;
-    isActive?: boolean;
-    isPopular?: boolean;
-    description?: string;
-    limits?: Record<string, number>;
-    features?: Record<string, boolean>;
-  },
+  input: { price?: number; isActive?: boolean; isPopular?: boolean; description?: string },
 ): Promise<ApiResult<AdminPlan>> {
   return request(`/api/saas/plans/${planId}`, {
     method: "PATCH",
     body: JSON.stringify(input),
-  });
-}
-
-/**
- * Feature flags and usage limits a plan can carry, in display order. The
- * backend enforces every flag/limit server-side; this metadata drives the
- * Plans-page editor.
- */
-export const PLAN_FEATURE_FLAGS: { key: string; label: string }[] = [
-  { key: "mediaLibrary", label: "Browse product media library" },
-  { key: "mediaEditing", label: "Edit product photos" },
-  { key: "multiLocation", label: "Multi-location stock & transfers" },
-  { key: "advancedReports", label: "Advanced reports (profit, tax)" },
-  { key: "exports", label: "Data exports" },
-  { key: "purchaseManagement", label: "Purchase management" },
-  { key: "storefrontApi", label: "Storefront API keys" },
-  { key: "woocommerceIntegration", label: "WooCommerce integration" },
-  { key: "customStorefront", label: "Custom storefront" },
-  { key: "advancedWebhooks", label: "Advanced webhooks" },
-  { key: "hostedStorefront", label: "Hosted storefront" },
-  { key: "storefrontCustomDomains", label: "Storefront custom domains" },
-  { key: "premiumThemes", label: "Premium themes" },
-  { key: "storefrontAnalytics", label: "Storefront analytics" },
-];
-
-export const PLAN_LIMIT_FIELDS: { key: string; label: string }[] = [
-  { key: "maxUsers", label: "Max users" },
-  { key: "maxLocations", label: "Max locations" },
-  { key: "maxProducts", label: "Max products" },
-  { key: "maxConnectedStores", label: "Max connected stores" },
-  { key: "maxWebhookEndpoints", label: "Max webhook endpoints" },
-  { key: "maxStorefronts", label: "Max storefronts" },
-  { key: "maxCustomDomains", label: "Max custom domains" },
-  { key: "maxProductImages", label: "Images per product" },
-  { key: "maxVariantImages", label: "Images per variant" },
-  { key: "maxMediaFileMb", label: "Image size (MB)" },
-  { key: "maxMediaBatch", label: "Files per selection" },
-  { key: "maxMediaStorageMb", label: "Media storage (MB)" },
-];
-
-// ---------------------------------------------------------------------------
-// Hosted storefronts (stage 6) — audited admin mutations live backend-side
-// ---------------------------------------------------------------------------
-
-export interface AdminStorefront {
-  id: number;
-  name: string;
-  subdomain: string;
-  status: string;
-  themeId: string;
-  businessId: number;
-  businessName: string;
-  businessStatus: string;
-  publishedAt: string | null;
-  createdAt: string;
-  domainCount: number;
-}
-
-export interface AdminStorefrontDetail extends AdminStorefront {
-  analyticsEnabled: boolean;
-  shopperAccountsEnabled: boolean;
-  suspendedAt: string | null;
-  domains: Array<{
-    id: number;
-    kind: string;
-    domain: string;
-    status: string;
-    sslStatus: string;
-    isPrimary: boolean;
-    lastError: string | null;
-    createdAt: string;
-  }>;
-  media: { files: number; bytes: number };
-  shoppers: number;
-}
-
-export async function fetchAdminStorefronts(
-  search?: string,
-): Promise<ApiResult<AdminStorefront[]>> {
-  const query = search ? `?search=${encodeURIComponent(search)}` : "";
-  return request(`/api/saas/storefronts${query}`, { method: "GET" });
-}
-
-export async function fetchAdminStorefront(
-  storefrontId: number,
-): Promise<ApiResult<AdminStorefrontDetail>> {
-  return request(`/api/saas/storefronts/${storefrontId}`, { method: "GET" });
-}
-
-export async function suspendAdminStorefront(
-  storefrontId: number,
-  reason?: string,
-): Promise<ApiResult<unknown>> {
-  return request(`/api/saas/storefronts/${storefrontId}/suspend`, {
-    method: "POST",
-    body: JSON.stringify({ reason }),
-  });
-}
-
-export async function reactivateAdminStorefront(
-  storefrontId: number,
-): Promise<ApiResult<unknown>> {
-  return request(`/api/saas/storefronts/${storefrontId}/reactivate`, {
-    method: "POST",
-    body: JSON.stringify({}),
   });
 }

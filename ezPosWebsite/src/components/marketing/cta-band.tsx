@@ -3,7 +3,7 @@ import { Container } from "@/components/ui/container";
 
 export function CtaBand({
   title = "Get your shop on ezPos",
-  description = "Explore checkout and inventory for your shop.",
+  description = "Explore what ezPos can do for your counter — accounts and billing open soon.",
 }: {
   title?: string;
   description?: string;

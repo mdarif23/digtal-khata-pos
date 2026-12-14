@@ -1,8 +1,5 @@
 "use client";
-import { track } from "@/lib/events";
 
-import { useBn } from "../locale";
-import { label as t } from "@/lib/labels";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -14,8 +11,7 @@ import { TextareaField } from "@/components/forms/textarea-field";
 import { contactSchema, type ContactValues } from "@/lib/validations/contact";
 import { submitContactMessage } from "@/lib/api/support";
 
-export function ContactForm({ sales = false }: { sales?: boolean }) {
-  const bn = useBn();
+export function ContactForm() {
   const [serverError, setServerError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const {
@@ -25,27 +21,19 @@ export function ContactForm({ sales = false }: { sales?: boolean }) {
     formState: { errors, isSubmitting },
   } = useForm<ContactValues>({
     resolver: zodResolver(contactSchema),
-    defaultValues: {
-      name: "",
-      email: "",
-      phone: "",
-      subject: sales ? (bn ? "বিক্রয় সংক্রান্ত প্রশ্ন" : "Sales inquiry") : "",
-      message: "",
-    },
+    defaultValues: { name: "", email: "", phone: "", subject: "", message: "" },
   });
 
   if (submitted) {
     return (
-      <div
-        role="status"
-        className="flex flex-col items-center py-8 text-center"
-      >
+      <div className="flex flex-col items-center py-8 text-center">
         <CheckCircle2 className="size-10 text-green-600" aria-hidden="true" />
         <h2 className="mt-3 text-lg font-semibold text-slate-900">
-          {t(bn, "Message received")}
+          Message received
         </h2>
         <p className="mt-2 max-w-sm text-sm text-slate-600">
-          {bn ? "আপনার বার্তাটি জমা হয়েছে।" : "Your inquiry has been submitted."}
+          Thank you for reaching out. We have your message and will reply by
+          email as soon as we can.
         </p>
         <Button
           variant="outline"
@@ -55,7 +43,7 @@ export function ContactForm({ sales = false }: { sales?: boolean }) {
             setSubmitted(false);
           }}
         >
-          {t(bn, "Send another message")}
+          Send another message
         </Button>
       </div>
     );
@@ -77,14 +65,12 @@ export function ContactForm({ sales = false }: { sales?: boolean }) {
           setServerError(result.message);
           return;
         }
-        if (sales) track("contact_sales_submitted");
         setSubmitted(true);
       })}
       className="space-y-5"
-      aria-busy={isSubmitting}
     >
       {serverError ? (
-        <Alert tone="warning" title={t(bn, "Message not sent")} role="alert">
+        <Alert tone="warning" title="Message not sent" role="alert">
           {serverError}
         </Alert>
       ) : null}
@@ -122,7 +108,7 @@ export function ContactForm({ sales = false }: { sales?: boolean }) {
       <TextField
         id="contact-subject"
         label="Subject"
-        placeholder={t(bn, "What is this about?")}
+        placeholder="What is this about?"
         error={errors.subject?.message}
         {...register("subject")}
       />
@@ -130,18 +116,13 @@ export function ContactForm({ sales = false }: { sales?: boolean }) {
       <TextareaField
         id="contact-message"
         label="Message"
-        placeholder={t(bn, "Tell us about your shop and what you need.")}
+        placeholder="Tell us about your shop and what you need."
         error={errors.message?.message}
         {...register("message")}
       />
 
-      <Button
-        type="submit"
-        size="lg"
-        className="w-full"
-        disabled={isSubmitting}
-      >
-        {isSubmitting ? t(bn, "Sending…") : t(bn, "Send message")}
+      <Button type="submit" size="lg" className="w-full" disabled={isSubmitting}>
+        {isSubmitting ? "Sending…" : "Send message"}
       </Button>
     </form>
   );

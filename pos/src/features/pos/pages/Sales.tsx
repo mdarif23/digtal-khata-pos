@@ -1,5 +1,4 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
-import { isAxiosError } from "axios";
+import { useMemo, useState, type ReactNode } from "react";
 import {
   CalendarDays,
   Package,
@@ -23,11 +22,9 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { ManagerApprovalDialog } from "@/features/cashRegisters/components/ManagerApprovalDialog";
 import {
   Select,
   SelectContent,
@@ -44,62 +41,145 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { getErrorMessage } from "@/utils/getErrorMessage";
-import { toast } from "@/components/ui/toast";
-import { usePermissions } from "@/hooks/usePermissions";
 import { useSalesStore } from "../stores/useSalesStore.js";
-import { saleKeys, useInvoicePage } from "../hooks/useSales.js";
-import { queryClient } from "@/lib/queryClient.js";
 import type {
   AllSoldProduct,
   SaleRefundRequest,
   SalesStoreType,
 } from "../types/sales.types.js";
 import { SalesDataTable } from "../components/sales/SalesDataTable.js";
-import { getSaleReceiptApi, voidSaleApi } from "../sales.api.js";
+import { getSaleReceiptApi } from "../sales.api.js";
 import type { SaleReceiptData } from "../types/receipt.types.js";
 import { ReceiptPrintDialog } from "../components/receipt/ReceiptPrintDialog.js";
-import { ExchangeDialog } from "../components/pos/ExchangeDialog.js";
-import { PaymentIntentDialog } from "../components/pos/PaymentIntentDialog.js";
-import { LocationRequiredNotice } from "@/components/common/LocationRequiredNotice.js";
-import { SummaryCard } from "@/components/common/SummaryCard";
 
-import { formatCurrency } from "@/lib/format";
-import { createRequestUuid } from "@/lib/createRequestUuid";
-import {
-  DATE_RANGES,
-  formatDate,
-  isDateRange,
-  isRefundDisposition,
-  isRefundFilter,
-  isRefundReason,
-  REFUND_DISPOSITIONS,
-  REFUND_DISPOSITION_LABELS,
-  REFUND_FILTERS,
-  REFUND_REASONS,
-  REFUND_REASON_LABELS,
-  remainingOf,
-  summarizeSales,
-  type DateRange,
-  type RefundFilter,
-} from "./salesListUtils.js";
+const DATE_RANGES = ["all", "today", "7-days", "30-days"] as const;
+type DateRange = (typeof DATE_RANGES)[number];
+const REFUND_REASONS = [
+  "customer_request",
+  "wrong_item",
+  "damaged",
+  "quality_issue",
+  "other",
+] as const satisfies readonly SaleRefundRequest["reason"][];
+const REFUND_DISPOSITIONS = [
+  "restock",
+  "inspection",
+  "damaged",
+] as const satisfies readonly SaleRefundRequest["disposition"][];
 
+function isDateRange(value: string | null): value is DateRange {
+  return DATE_RANGES.some((range) => range === value);
+}
+
+function isRefundReason(
+  value: string | null,
+): value is SaleRefundRequest["reason"] {
+  return REFUND_REASONS.some((reason) => reason === value);
+}
+
+function isRefundDisposition(
+  value: string | null,
+): value is SaleRefundRequest["disposition"] {
+  return REFUND_DISPOSITIONS.some(
+    (disposition) => disposition === value,
+  );
+}
+
+const REFUND_REASON_LABELS: Record<SaleRefundRequest["reason"], string> = {
+  customer_request: "Customer changed their mind",
+  wrong_item: "Wrong item",
+  damaged: "Damaged item",
+  quality_issue: "Quality issue",
+  other: "Other",
+};
+
+const REFUND_DISPOSITION_LABELS: Record<
+  SaleRefundRequest["disposition"],
+  string
+> = {
+  restock: "Restock — return to available stock",
+  inspection: "Needs inspection — keep out of available stock",
+  damaged: "Damaged — do not restock",
+};
+
+const currencyFormatter = new Intl.NumberFormat("en-BD", {
+  style: "currency",
+  currency: "BDT",
+  maximumFractionDigits: 2,
+});
+
+function formatCurrency(value: number) {
+  return currencyFormatter.format(value);
+}
+
+function formatDate(
+  value: string | null,
+  options: Intl.DateTimeFormatOptions,
+) {
+  if (!value) return "Date unavailable";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? "Invalid date"
+    : date.toLocaleString(undefined, options);
+}
+
+function summarizeSales(items: SalesStoreType[]): AllSoldProduct[] {
+  const grouped = new Map<number, SalesStoreType[]>();
+  for (const item of items) {
+    const saleItems = grouped.get(item.saleId) ?? [];
+    saleItems.push(item);
+    grouped.set(item.saleId, saleItems);
+  }
+
+  return Array.from(grouped, ([id, saleItems]) => ({
+    id,
+    invoiceNumber: saleItems[0]?.invoiceNumber ?? `#${id}`,
+    items: saleItems,
+    createdAt: saleItems[0]?.createdAt ?? null,
+    totalQuantity: saleItems.reduce(
+      (total, item) => total + Number(item.soldQuantity),
+      0,
+    ),
+    totalAmount:
+      saleItems[0]?.saleTotal == null
+        ? saleItems.reduce((total, item) => total + Number(item.lineTotal), 0)
+        : Number(saleItems[0].saleTotal),
+    paymentStatus: saleItems[0]?.paymentStatus ?? "unpaid",
+    saleStatus: saleItems[0]?.saleStatus ?? "completed",
+    customerName: saleItems[0]?.customerName ?? null,
+  })).sort(
+    (first, second) =>
+      new Date(second.createdAt ?? 0).getTime() -
+      new Date(first.createdAt ?? 0).getTime(),
+  );
+}
+
+function isInDateRange(sale: AllSoldProduct, range: DateRange) {
+  if (range === "all") return true;
+  if (!sale.createdAt) return false;
+  const date = new Date(sale.createdAt);
+  if (Number.isNaN(date.getTime())) return false;
+
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const end = new Date(start);
+  end.setDate(end.getDate() + 1);
+  if (range === "today") return date >= start && date < end;
+
+  const days = range === "7-days" ? 7 : 30;
+  start.setDate(start.getDate() - (days - 1));
+  return date >= start && date <= now;
+}
 
 export function Sales() {
-  const { hasPermission } = usePermissions();
-  const [query, setQuery] = useState("");
-  const [dateRange, setDateRange] = useState<DateRange>("all");
-  const [refundFilter, setRefundFilter] = useState<RefundFilter>("all");
-  const [page, setPage] = useState(1);
-  const salesQuery = useInvoicePage(page, query, dateRange, refundFilter);
-  const sales = salesQuery.data?.items ?? [];
-  const loading = salesQuery.isPending;
-  const error = salesQuery.error
-    ? salesQuery.error instanceof Error
-      ? salesQuery.error.message
-      : String(salesQuery.error)
-    : null;
+  const sales = useSalesStore((state) => state.sales);
+  const loading = useSalesStore((state) => state.loading);
+  const error = useSalesStore((state) => state.error);
+  const getSales = useSalesStore((state) => state.getSales);
   const returnProducts = useSalesStore((state) => state.returnProducts);
   const returnSingleItems = useSalesStore((state) => state.returnSingleItems);
+  const [query, setQuery] = useState("");
+  const [dateRange, setDateRange] = useState<DateRange>("all");
   const [selectedSaleId, setSelectedSaleId] = useState<number | null>(null);
   const [busySaleId, setBusySaleId] = useState<number | null>(null);
   const [refundTarget, setRefundTarget] = useState<
@@ -107,7 +187,6 @@ export function Sales() {
     | { type: "item"; item: SalesStoreType }
     | null
   >(null);
-  const refundTrigger = useRef<HTMLButtonElement | null>(null);
   const [refundReason, setRefundReason] = useState<
     SaleRefundRequest["reason"] | null
   >(null);
@@ -115,51 +194,10 @@ export function Sales() {
     SaleRefundRequest["disposition"] | null
   >(null);
   const [refundNotes, setRefundNotes] = useState("");
-  const refundRequestKey = useRef<string | null>(null);
-  const [refundMethod, setRefundMethod] = useState<
-    NonNullable<SaleRefundRequest["refundMethod"]>
-  >("original_tenders");
-  // Per-line return quantities (saleItemId → units coming back). Prefilled
-  // with each line's full remaining quantity; the cashier lowers a value to
-  // return only part of a line ("customer bought 3, returns 1").
-  const [refundQuantities, setRefundQuantities] = useState<
-    Record<number, number>
-  >({});
   const [actionError, setActionError] = useState<string | null>(null);
   const [activeReceipt, setActiveReceipt] = useState<SaleReceiptData | null>(null);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [isFetchingReceipt, setIsFetchingReceipt] = useState(false);
-  const [exchangeTarget, setExchangeTarget] = useState<AllSoldProduct | null>(null);
-  const [paymentTarget, setPaymentTarget] = useState<{ id: number; invoiceNumber: string; dueAmount: number } | null>(null);
-  const [loadingPaymentTarget, setLoadingPaymentTarget] = useState(false);
-  // P3 Phase 3 (E1-003): void flow — reason mandatory; approval_required
-  // .sale_cancel surfaces a one-time manager PIN dialog and retries.
-  const [voidTarget, setVoidTarget] = useState<AllSoldProduct | null>(null);
-  const [voidReason, setVoidReason] = useState("");
-  const [voidError, setVoidError] = useState<string | null>(null);
-  const [approvalToken, setApprovalToken] = useState<string | null>(null);
-  const [isApprovalOpen, setIsApprovalOpen] = useState(false);
-  // E3-009: refund approvals mint a sale.refund token (the void dialog
-  // mints sale.cancel — separate op types, separate dialog instance).
-  const [isRefundApprovalOpen, setIsRefundApprovalOpen] = useState(false);
-  const [refundReviewKey, setRefundReviewKey] = useState<string | null>(null);
-
-  async function openDuePayment(sale: AllSoldProduct) {
-    setLoadingPaymentTarget(true);
-    try {
-      const { dueAmount } = await getSaleReceiptApi(sale.id);
-      if (!(dueAmount > 0)) {
-        toast.add({ type: "info", description: "This sale has no outstanding balance." });
-        return;
-      }
-      setPaymentTarget({ id: sale.id, invoiceNumber: sale.invoiceNumber, dueAmount });
-      setSelectedSaleId(null);
-    } catch (error) {
-      toast.add({ type: "error", description: getErrorMessage(error) });
-    } finally {
-      setLoadingPaymentTarget(false);
-    }
-  }
 
   const handlePrintReceipt = async (saleId: number) => {
     try {
@@ -176,7 +214,20 @@ export function Sales() {
   };
 
   const allSales = useMemo(() => summarizeSales(sales), [sales]);
-  const visibleSales = allSales;
+  const visibleSales = useMemo(() => {
+    const normalizedQuery = query.trim().toLocaleLowerCase();
+    return allSales.filter((sale) => {
+      if (!isInDateRange(sale, dateRange)) return false;
+      if (!normalizedQuery) return true;
+      return (
+        String(sale.id).includes(normalizedQuery) ||
+        sale.invoiceNumber.toLocaleLowerCase().includes(normalizedQuery) ||
+        sale.items.some((item) =>
+          item.productName.toLocaleLowerCase().includes(normalizedQuery),
+        )
+      );
+    });
+  }, [allSales, dateRange, query]);
   const selectedSale =
     allSales.find((sale) => sale.id === selectedSaleId) ?? null;
 
@@ -190,71 +241,18 @@ export function Sales() {
   );
 
   const openSaleRefund = (sale: AllSoldProduct) => {
-    refundRequestKey.current = null;
-    setApprovalToken(null);
     setActionError(null);
     setRefundReason(null);
     setRefundDisposition(null);
-    setRefundMethod("original_tenders");
     setRefundNotes("");
-    setRefundQuantities(
-      Object.fromEntries(
-        sale.items
-          .filter((item) => remainingOf(item) > 0)
-          .map((item) => [item.saleItemsId, remainingOf(item)]),
-      ),
-    );
     setRefundTarget({ type: "sale", sale });
   };
 
-  /** P3 Phase 3 (E1-003): void the sale — 403 with approval_required
-   * .sale_cancel opens the manager PIN dialog; the minted token retries. */
-  const submitVoid = async () => {
-    if (!voidTarget) return;
-    if (voidReason.trim().length < 3) {
-      setVoidError("Give a reason of at least 3 characters.");
-      return;
-    }
-    setBusySaleId(voidTarget.id);
-    setVoidError(null);
-    try {
-      await voidSaleApi(voidTarget.id, voidReason.trim(), approvalToken ?? undefined);
-      toast.add({
-        title: "Sale voided",
-        description: `${voidTarget.invoiceNumber} reversed — stock, drawer, loyalty and ledger updated.`,
-        type: "success",
-      });
-      setVoidTarget(null);
-      setVoidReason("");
-      setApprovalToken(null);
-      setSelectedSaleId(null);
-      await queryClient
-        .invalidateQueries({ queryKey: saleKeys.list() })
-        .catch(() => undefined);
-    } catch (err: unknown) {
-      const message = getErrorMessage(err);
-      if (/manager approval is required/i.test(message)) {
-        setIsApprovalOpen(true);
-        setVoidError(null);
-      } else {
-        setVoidError(message);
-      }
-    } finally {
-      setBusySaleId(null);
-    }
-  };
-
   const openItemRefund = (item: SalesStoreType) => {
-    refundRequestKey.current = null;
-    setApprovalToken(null);
     setActionError(null);
     setRefundReason(null);
     setRefundDisposition(null);
-    setRefundMethod("original_tenders");
     setRefundNotes("");
-    if (remainingOf(item) > 0) {
-      setRefundQuantities({ [item.saleItemsId]: remainingOf(item) });
-    }
     setRefundTarget({ type: "item", item });
   };
 
@@ -266,117 +264,31 @@ export function Sales() {
       refundTarget.type === "sale"
         ? refundTarget.sale.id
         : refundTarget.item.saleId;
-    // Lines the cashier actually wants back, with their quantities.
-    const targetLines =
-      refundTarget.type === "sale"
-        ? refundTarget.sale.items.filter((item) => remainingOf(item) > 0)
-        : [refundTarget.item];
-    const chosen = targetLines
-      .map((item) => ({
-        item,
-        quantity: refundQuantities[item.saleItemsId] ?? remainingOf(item),
-      }))
-      .filter((entry) => entry.quantity > 0);
-    if (chosen.length === 0) {
-      setActionError("Set a return quantity on at least one line.");
-      return;
-    }
-    const isWholeSaleReturn =
-      chosen.length === targetLines.length &&
-      chosen.every((entry) => entry.quantity === remainingOf(entry.item));
     setActionError(null);
     setBusySaleId(saleId);
     try {
       const options: SaleRefundRequest = {
-        idempotencyKey: refundRequestKey.current ??= createRequestUuid(),
         reason,
         disposition,
         ...(refundNotes.trim() ? { notes: refundNotes.trim() } : {}),
-        refundMethod,
-        // E3-009: consumed by the sale.refund approval policy on retry.
-        ...(approvalToken ? { approvalToken } : {}),
       };
-      let result;
-      if (isWholeSaleReturn) {
-        // Nothing customized — one legacy whole-line request (the backend
-        // defaults absent quantities to each line's full remaining).
-        if (refundTarget.type === "sale") {
-          result = await returnProducts(refundTarget.sale.id, options);
-          setSelectedSaleId((current) =>
-            current === refundTarget.sale.id ? null : current,
-          );
-        } else {
-          result = await returnSingleItems(refundTarget.item, options);
-          const remainingItems = selectedSale?.items.filter(
-            (item) => item.saleItemsId !== refundTarget.item.saleItemsId,
-          );
-          if (selectedSale?.id === refundTarget.item.saleId && remainingItems?.length === 0) {
-            setSelectedSaleId(null);
-          }
-        }
-      } else if (refundTarget.type === "sale") {
-        // E3-010: ONE atomic request — refunds_all accepts a quantity for
-        // every refundable line (0 = leave the line). The old loop fired
-        // one request per line: a failure mid-way left lines 1..k-1
-        // refunded with no rollback and a half-restocked sale.
-        result = await returnProducts(refundTarget.sale.id, {
-          ...options,
-          quantities: targetLines.map((item) => {
-            const picked = chosen.find(
-              (c) => c.item.saleItemsId === item.saleItemsId,
-            );
-            if (!picked || picked.quantity <= 0) {
-              return { saleItemId: item.saleItemsId, quantity: 0 };
-            }
-            // Serial lines are effectively whole — partial serial returns
-            // need a serial selection the sales list doesn't provide.
-            return {
-              saleItemId: item.saleItemsId,
-              quantity:
-                item.trackingType === "serial"
-                  ? remainingOf(item)
-                  : picked.quantity,
-            };
-          }),
-        });
+      if (refundTarget.type === "sale") {
+        await returnProducts(refundTarget.sale.id, options);
         setSelectedSaleId((current) =>
           current === refundTarget.sale.id ? null : current,
         );
       } else {
-        // Single-line partial — one request is already atomic.
-        result = await returnSingleItems(refundTarget.item, {
-          ...options,
-          quantities: [
-            { saleItemId: refundTarget.item.saleItemsId, quantity: chosen[0]!.quantity },
-          ],
-        });
-      }
-      if (result.providerPayout?.paid === false) {
-        toast.add({
-          title: "Return recorded. Provider refund needs review.",
-          description: result.providerPayout.reason ?? "Check the provider's records before sending another payout.",
-          type: "error",
-        });
-      } else if (result.receivableReduction > 0) {
-        toast.add({ title: "Return recorded", description: `Outstanding balance reduced by ${formatCurrency(result.receivableReduction)}.`, type: "success" });
+        await returnSingleItems(refundTarget.item, options);
+        const remainingItems = selectedSale?.items.filter(
+          (item) => item.saleItemsId !== refundTarget.item.saleItemsId,
+        );
+        if (selectedSale?.id === refundTarget.item.saleId && remainingItems?.length === 0) {
+          setSelectedSaleId(null);
+        }
       }
       setRefundTarget(null);
-      setApprovalToken(null);
     } catch (refundError) {
-      const message = getErrorMessage(refundError);
-      // E3-009: mirror the void flow — a manager-approval 403 opens the
-      // approval dialog instead of dying as a toast; resubmission carries
-      // the token inside `options`.
-      if (/manager approval is required/i.test(message)) {
-        const response = isAxiosError<{ details?: { refundReviewKey?: string } }>(refundError)
-          ? refundError.response?.data : undefined;
-        setRefundReviewKey(response?.details?.refundReviewKey ?? null);
-        setApprovalToken(null);
-        setIsRefundApprovalOpen(true);
-        setActionError(null);
-      } else {
-        setActionError(message);
-      }
+      setActionError(getErrorMessage(refundError));
     } finally {
       setBusySaleId(null);
     }
@@ -393,7 +305,7 @@ export function Sales() {
         </div>
         <Button
           variant="outline"
-          onClick={() => void salesQuery.refetch()}
+          onClick={() => void getSales()}
           disabled={loading}
         >
           <RefreshCw className={loading ? "animate-spin" : ""} />
@@ -401,8 +313,7 @@ export function Sales() {
         </Button>
       </header>
 
-      <LocationRequiredNotice error={error} />
-      {error && !error.toLowerCase().includes("no locations") && (
+      {error && (
         <div
           role="alert"
           className="flex flex-col gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-4 text-sm sm:flex-row sm:items-center sm:justify-between"
@@ -411,7 +322,7 @@ export function Sales() {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => void salesQuery.refetch()}
+            onClick={() => void getSales()}
             disabled={loading}
           >
             Try again
@@ -431,25 +342,25 @@ export function Sales() {
         <SummaryCard
           title="Sales value"
           value={formatCurrency(totalAmount)}
-          description="Invoice totals on this page"
+          description="Completed sales in this view"
           icon={<TrendingUp className="size-4 text-muted-foreground" />}
         />
         <SummaryCard
           title="Transactions"
           value={visibleSales.length.toLocaleString()}
-          description="Receipts on this page"
+          description="Completed sale receipts"
           icon={<ReceiptText className="size-4 text-muted-foreground" />}
         />
         <SummaryCard
           title="Units sold"
           value={totalUnits.toLocaleString()}
-          description="Units on this page"
+          description="Total quantity across transactions"
           icon={<Package className="size-4 text-muted-foreground" />}
         />
       </section>
 
       <Card>
-        <CardHeader className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <CardTitle>Sales history</CardTitle>
             <CardDescription>
@@ -464,15 +375,14 @@ export function Sales() {
                 aria-label="Search sales"
                 placeholder="Search receipt or product..."
                 value={query}
-                maxLength={180}
-                onChange={(event) => { setQuery(event.target.value); setPage(1); }}
+                onChange={(event) => setQuery(event.target.value)}
                 className="pl-9 sm:w-64"
               />
             </div>
             <Select
               value={dateRange}
               onValueChange={(value) => {
-                if (isDateRange(value)) { setDateRange(value); setPage(1); }
+                if (isDateRange(value)) setDateRange(value);
               }}
             >
               <SelectTrigger
@@ -489,33 +399,9 @@ export function Sales() {
                 <SelectItem value="30-days">Last 30 days</SelectItem>
               </SelectContent>
             </Select>
-            <Select
-              value={refundFilter}
-              onValueChange={(value) => {
-                if (isRefundFilter(value)) { setRefundFilter(value); setPage(1); }
-              }}
-            >
-              <SelectTrigger
-                aria-label="Filter sales by refund status"
-                className="sm:w-44"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All sales</SelectItem>
-                <SelectItem value="completed">No returns</SelectItem>
-                <SelectItem value="partial">Partially refunded</SelectItem>
-                <SelectItem value="refunded">Fully refunded</SelectItem>
-              </SelectContent>
-            </Select>
           </div>
         </CardHeader>
         <CardContent>
-          <nav aria-label="Sales history" className="mb-3 flex flex-wrap items-center justify-end gap-3 text-sm">
-            <span aria-live="polite">Page {page} · Sort and totals apply to this page</span>
-            <Button variant="outline" disabled={loading || page === 1} onClick={() => setPage(page - 1)}>Previous</Button>
-            <Button variant="outline" disabled={loading || !salesQuery.data?.hasMore} onClick={() => setPage(page + 1)}>Next</Button>
-          </nav>
           <SalesDataTable
             data={visibleSales}
             loading={loading}
@@ -566,14 +452,7 @@ export function Sales() {
                     {selectedSale.items.map((item) => (
                       <TableRow key={item.saleItemsId}>
                         <TableCell>
-                          <div className="font-medium">
-                            {item.variantName || item.productName}
-                          </div>
-                          {item.variantOptions && item.variantName ? (
-                            <div className="text-xs text-muted-foreground">
-                              {item.productName} · {item.variantOptions}
-                            </div>
-                          ) : null}
+                          <div className="font-medium">{item.productName}</div>
                           <div className="text-xs text-muted-foreground">
                             {item.category || "Uncategorized"}
                           </div>
@@ -607,12 +486,7 @@ export function Sales() {
                               item.returnedQuantity >= item.soldQuantity ||
                               busySaleId !== null
                             }
-                            onClick={(event) => {
-                              if (hasPermission("sales.return")) {
-                                refundTrigger.current = event.currentTarget;
-                                openItemRefund(item);
-                              }
-                            }}
+                            onClick={() => openItemRefund(item)}
                           >
                             <RotateCcw />
                             {item.returnedQuantity >= item.soldQuantity
@@ -638,7 +512,7 @@ export function Sales() {
                   </TableBody>
                 </Table>
               </div>
-              <div className="flex flex-wrap justify-between items-center gap-2">
+              <div className="flex justify-between items-center gap-2">
                 <Button
                   type="button"
                   variant="outline"
@@ -648,247 +522,44 @@ export function Sales() {
                   <Printer className="size-4" />
                   {isFetchingReceipt ? "Loading..." : "Print Receipt"}
                 </Button>
-                <div className="flex gap-2">
-                  {selectedSale.paymentStatus !== "paid" && (
-                    <Button
-                      variant="outline"
-                      disabled={busySaleId !== null || loadingPaymentTarget}
-                      onClick={() => void openDuePayment(selectedSale)}
-                    >
-                      {loadingPaymentTarget ? "Loading balance…" : "Collect due via QR / Card"}
-                    </Button>
-                  )}
-                  <Button
-                    variant="outline"
-                    disabled={
-                      busySaleId !== null ||
-                      selectedSale.paymentStatus !== "paid" ||
-                      selectedSale.items.every((item) => item.returnedQuantity > 0)
-                    }
-                    title={selectedSale.paymentStatus !== "paid" ? "Settle the outstanding balance before exchanging items." : undefined}
-                    onClick={() => {
-                      setExchangeTarget(selectedSale);
-                      setSelectedSaleId(null);
-                    }}
-                  >
-                    Exchange items
-                  </Button>
-                </div>
                 <Button
-                  variant="warning"
+                  variant="destructive"
                   disabled={
                     busySaleId !== null ||
                     selectedSale.items.every(
                       (item) => item.returnedQuantity >= item.soldQuantity,
                     )
                   }
-                  onClick={(event) => {
-                    if (hasPermission("sales.return")) {
-                      refundTrigger.current = event.currentTarget;
-                      openSaleRefund(selectedSale);
-                    }
-                  }}
+                  onClick={() => openSaleRefund(selectedSale)}
                 >
                   <RotateCcw />
                   Refund entire sale
                 </Button>
-                {hasPermission("sales.void") &&
-                  selectedSale.saleStatus === "completed" && (
-                    <Button
-                      variant="destructive"
-                      disabled={busySaleId !== null}
-                      onClick={() => {
-                        setVoidTarget(selectedSale);
-                        setVoidReason("");
-                        setVoidError(null);
-                        setApprovalToken(null);
-                      }}
-                    >
-                      Void sale
-                    </Button>
-                  )}
               </div>
             </>
           )}
         </DialogContent>
       </Dialog>
-      {/* P3 Phase 3: void reason dialog */}
-      <Dialog
-        open={voidTarget !== null}
-        onOpenChange={(open) => {
-          if (!open && busySaleId === null) {
-            setVoidTarget(null);
-            setVoidError(null);
-          }
-        }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Void sale</DialogTitle>
-            <DialogDescription>
-              {voidTarget?.invoiceNumber} — every reversal happens atomically:
-              stock, original batches, serials, drawer cash, loyalty, coupon
-              usage and the finance ledger. The invoice number is never
-              reused. This cannot be undone.
-            </DialogDescription>
-          </DialogHeader>
-          <label className="block text-sm">
-            <span className="mb-1 block font-medium">Reason (required)</span>
-            <Input
-              value={voidReason}
-              maxLength={500}
-              placeholder="Why is this sale being voided?"
-              onChange={(e) => setVoidReason(e.target.value)}
-            />
-          </label>
-          {voidError && (
-            <p className="text-sm text-destructive">{voidError}</p>
-          )}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busySaleId !== null}
-              onClick={() => setVoidTarget(null)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={busySaleId !== null || voidReason.trim().length < 3}
-              onClick={() => void submitVoid()}
-            >
-              {busySaleId !== null ? "Voiding…" : "Void sale"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      <ManagerApprovalDialog
-        open={isApprovalOpen}
-        onOpenChange={setIsApprovalOpen}
-        opType="sale.cancel"
-        opLabel="Void a sale"
-        entityType="sale"
-        {...(voidTarget && { entityId: voidTarget.id })}
-        reason={voidReason}
-        onApproved={(token) => {
-          setApprovalToken(token);
-          setIsApprovalOpen(false);
-        }}
-      />
-      {/* E3-009: refunds are approval-gated too — without this the 403
-          surfaced as an unactionable toast and the manager could never
-          authorize the return. */}
-      <ManagerApprovalDialog
-        open={isRefundApprovalOpen}
-        onOpenChange={setIsRefundApprovalOpen}
-        opType="sale.refund"
-        opLabel="Refund a sale"
-        entityType="sale"
-        {...(refundTarget && {
-          entityId: refundTarget.type === "sale" ? refundTarget.sale.id : refundTarget.item.saleId,
-        })}
-        {...(refundReason ? { reason: refundReason } : {})}
-        {...(refundReviewKey && { payload: { refundReviewKey } })}
-        onApproved={(token) => {
-          setApprovalToken(token);
-          setIsRefundApprovalOpen(false);
-        }}
-      />
       <Dialog
         open={refundTarget !== null}
         onOpenChange={(open) => {
           if (!open && busySaleId === null) setRefundTarget(null);
         }}
       >
-        <DialogContent finalFocus={refundTrigger}>
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>
               {refundTarget?.type === "sale"
-                ? "Return items from sale"
+                ? "Return entire sale"
                 : "Return sale item"}
             </DialogTitle>
             <DialogDescription>
-              Set how many units of each line come back, then choose a reason
-              and stock disposition. Serial-tracked lines are returned whole.
+              Choose a reason and stock disposition. The return is recorded
+              against the sale and the inventory database.
             </DialogDescription>
           </DialogHeader>
           {refundTarget && (
             <div className="space-y-4">
-              {(() => {
-                const lines =
-                  refundTarget.type === "sale"
-                    ? refundTarget.sale.items.filter(
-                        (item) => remainingOf(item) > 0,
-                      )
-                    : [refundTarget.item];
-                return (
-                  <div className="overflow-hidden rounded-md border">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Item</TableHead>
-                          <TableHead className="text-right">Sold</TableHead>
-                          <TableHead className="text-right">
-                            Return qty
-                          </TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {lines.map((item) => {
-                          const remaining = remainingOf(item);
-                          const isSerial = item.trackingType === "serial";
-                          const value =
-                            refundQuantities[item.saleItemsId] ?? remaining;
-                          return (
-                            <TableRow key={item.saleItemsId}>
-                              <TableCell>
-                                <div className="font-medium">
-                                  {item.variantName || item.productName}
-                                </div>
-                                {isSerial && (
-                                  <div className="text-xs text-muted-foreground">
-                                    Serial-tracked — returned whole
-                                  </div>
-                                )}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                {remaining}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                <Input
-                                  aria-label={`Return quantity for ${item.variantName || item.productName}`}
-                                  type="number"
-                                  min={0}
-                                  max={remaining}
-                                  step={1}
-                                  disabled={isSerial}
-                                  value={value}
-                                  onChange={(event) => {
-                                    const parsed = Math.floor(
-                                      Number(event.target.value),
-                                    );
-                                    if (!Number.isFinite(parsed)) return;
-                                    setRefundQuantities((current) => ({
-                                      ...current,
-                                      [item.saleItemsId]: Math.min(
-                                        Math.max(parsed, 0),
-                                        remaining,
-                                      ),
-                                    }));
-                                  }}
-                                  className="ml-auto h-8 w-20 text-right"
-                                />
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
-                  </div>
-                );
-              })()}
               <div className="space-y-2">
                 <label className="text-sm font-medium" htmlFor="return-reason">
                   Return reason
@@ -939,40 +610,6 @@ export function Sales() {
                 </Select>
               </div>
               <div className="space-y-2">
-                <label className="text-sm font-medium" htmlFor="refund-method">
-                  Refund method
-                </label>
-                <Select
-                  value={refundMethod}
-                  onValueChange={(value) => {
-                    if (
-                      value === "cash" ||
-                      value === "store_credit" ||
-                      value === "original_payment" ||
-                      value === "original_tenders"
-                    ) {
-                      setRefundMethod(value);
-                    }
-                  }}
-                >
-                  <SelectTrigger id="refund-method" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="original_tenders">
-                      Original tenders (including split payments)
-                    </SelectItem>
-                    <SelectItem value="cash">Cash (counter payout)</SelectItem>
-                    <SelectItem value="store_credit">
-                      Store credit (customer account)
-                    </SelectItem>
-                    <SelectItem value="original_payment">
-                      Original payment (provider refund)
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-2">
                 <label className="text-sm font-medium" htmlFor="return-notes">
                   Notes (optional)
                 </label>
@@ -993,7 +630,7 @@ export function Sales() {
                   Cancel
                 </Button>
                 <Button
-                  variant="warning"
+                  variant="destructive"
                   disabled={
                     !refundReason ||
                     !refundDisposition ||
@@ -1009,24 +646,6 @@ export function Sales() {
           )}
         </DialogContent>
       </Dialog>
-      {exchangeTarget !== null && (
-        <ExchangeDialog
-          sale={exchangeTarget}
-          open={exchangeTarget !== null}
-          onOpenChange={(open) => {
-            if (!open) setExchangeTarget(null);
-          }}
-        />
-      )}
-      {paymentTarget !== null && (
-        <PaymentIntentDialog
-          sale={paymentTarget}
-          open={paymentTarget !== null}
-          onOpenChange={(open) => {
-            if (!open) setPaymentTarget(null);
-          }}
-        />
-      )}
       <ReceiptPrintDialog
         receipt={activeReceipt}
         open={isReceiptModalOpen}
@@ -1036,4 +655,29 @@ export function Sales() {
   );
 }
 
-
+function SummaryCard({
+  title,
+  value,
+  description,
+  icon,
+}: {
+  title: string;
+  value: string;
+  description: string;
+  icon: ReactNode;
+}) {
+  return (
+    <Card>
+      <CardHeader className="flex-row items-start justify-between space-y-0 pb-2">
+        <div>
+          <CardDescription>{title}</CardDescription>
+          <CardTitle className="mt-1 text-2xl">{value}</CardTitle>
+        </div>
+        {icon}
+      </CardHeader>
+      <CardContent>
+        <p className="text-xs text-muted-foreground">{description}</p>
+      </CardContent>
+    </Card>
+  );
+}

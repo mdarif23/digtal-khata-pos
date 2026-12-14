@@ -13,6 +13,7 @@ import {
   Search,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,20 +29,19 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { EmptyState } from "@/components/common/EmptyState";
-import { StatusBadge } from "@/components/common/StatusBadge";
 import { DataTablePagination } from "@/features/products/components/ProductsPage/Table/data-table-pagination.js";
 import { DataTableColumnHeader } from "@/features/products/components/ProductsPage/Table/data-table-column-header.js";
 import {
   features,
   type DataTableFeatures,
 } from "@/features/products/components/ProductsPage/Table/data-table-features.js";
-import { formatCurrency, formatDate } from "@/lib/format";
 import type { CustomerDueRow } from "../api/dueManagement.api";
-import { statusLabel, statusTone } from "../lib/format";
-
-/** Money columns render right-aligned with aligned digits. */
-const MONEY_COLUMNS = new Set(["totalAmount", "paidAmount", "outstandingAmount"]);
+import {
+  formatDate,
+  formatMoney,
+  statusBadgeVariant,
+  statusLabel,
+} from "../lib/format";
 
 export type CustomerRowActions = {
   onRecordPayment: (row: CustomerDueRow) => void;
@@ -49,7 +49,6 @@ export type CustomerRowActions = {
   onOpenLedger: (row: CustomerDueRow) => void;
   onMessage: (row: CustomerDueRow) => void;
   onViewSale: (row: CustomerDueRow) => void;
-  onWriteOff?: (row: CustomerDueRow) => void;
 };
 
 function createColumns(
@@ -90,9 +89,12 @@ function createColumns(
         <div>
           <p>{formatDate(row.original.invoiceDate)}</p>
           {row.original.isOverdue ? (
-            <StatusBadge tone="danger" className="mt-1">
+            <Badge
+              variant="outline"
+              className="border-red-200 bg-red-50 text-red-700"
+            >
               Overdue
-            </StatusBadge>
+            </Badge>
           ) : null}
         </div>
       ),
@@ -103,7 +105,7 @@ function createColumns(
         <DataTableColumnHeader column={column} title="Invoice total" />
       ),
       cell: ({ row }) => (
-        <span className="tabular-nums">{formatCurrency(row.original.totalAmount)}</span>
+        <span className="tabular-nums">{formatMoney(row.original.totalAmount)}</span>
       ),
     },
     {
@@ -112,8 +114,8 @@ function createColumns(
         <DataTableColumnHeader column={column} title="Paid" />
       ),
       cell: ({ row }) => (
-        <span className="tabular-nums text-success">
-          {formatCurrency(row.original.paidAmount)}
+        <span className="tabular-nums text-emerald-700">
+          {formatMoney(row.original.paidAmount)}
         </span>
       ),
     },
@@ -124,7 +126,7 @@ function createColumns(
       ),
       cell: ({ row }) => (
         <span className="font-semibold tabular-nums">
-          {formatCurrency(row.original.outstandingAmount)}
+          {formatMoney(row.original.outstandingAmount)}
         </span>
       ),
     },
@@ -134,14 +136,9 @@ function createColumns(
         <DataTableColumnHeader column={column} title="Status" />
       ),
       cell: ({ row }) => (
-        <div>
-          <StatusBadge tone={statusTone(row.original.status)}>
-            {row.original.status === "paid" && (row.original.writeOffAmount ?? 0) > 0 ? "Settled with write-off" : statusLabel(row.original.status)}
-          </StatusBadge>
-          {(row.original.writeOffAmount ?? 0) > 0 && <p className="text-xs text-muted-foreground">
-            Written off {formatCurrency(row.original.writeOffAmount ?? 0)}
-          </p>}
-        </div>
+        <Badge variant={statusBadgeVariant(row.original.status)}>
+          {statusLabel(row.original.status)}
+        </Badge>
       ),
     },
     {
@@ -184,10 +181,6 @@ function RowActions({
             <History />
             Payment history
           </DropdownMenuItem>
-          {actions.onWriteOff && row.customerId !== null && <DropdownMenuItem onClick={() => actions.onWriteOff?.(row)}>
-            <BookOpen />
-            Receivable write-offs
-          </DropdownMenuItem>}
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={() => actions.onOpenLedger(row)} disabled={row.customerId === null}>
             <BookOpen />
@@ -286,15 +279,7 @@ export function CustomerDuesTable({
               table.getRowModel().rows.map((row) => (
                 <TableRow key={row.id}>
                   {row.getVisibleCells().map((cell) => (
-                    <TableCell
-                      key={cell.id}
-                      className={
-                        cell.column.id === "actions" ||
-                        MONEY_COLUMNS.has(cell.column.id)
-                          ? "text-right"
-                          : undefined
-                      }
-                    >
+                    <TableCell key={cell.id} className={cell.column.id === "actions" ? "text-right" : undefined}>
                       <table.FlexRender cell={cell} />
                     </TableCell>
                   ))}
@@ -302,12 +287,11 @@ export function CustomerDuesTable({
               ))
             ) : (
               <TableRow>
-                <TableCell colSpan={columns.length} className="p-0">
-                  <EmptyState
-                    icon={Receipt}
-                    title="No invoices match these filters."
-                    description="Try clearing a filter or widening the date range."
-                  />
+                <TableCell
+                  colSpan={columns.length}
+                  className="h-32 text-center text-muted-foreground"
+                >
+                  No invoices match these filters. 🎉
                 </TableCell>
               </TableRow>
             )}

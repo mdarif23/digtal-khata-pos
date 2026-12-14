@@ -1,9 +1,24 @@
-import type { StatusTone } from "@/components/common/StatusBadge";
+const currencyFormatter = new Intl.NumberFormat("en-BD", {
+  style: "currency",
+  currency: "BDT",
+  maximumFractionDigits: 2,
+});
 
-/**
- * Business + messaging helpers for due management. Display formatting
- * (money, dates) lives in the canonical `@/lib/format` module.
- */
+export function formatMoney(value: number | null | undefined): string {
+  return currencyFormatter.format(Number(value ?? 0));
+}
+
+export function formatDate(value: string | null | undefined): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? "—"
+    : date.toLocaleDateString(undefined, {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+      });
+}
 
 export function todayInputValue(): string {
   const now = new Date();
@@ -13,16 +28,18 @@ export function todayInputValue(): string {
 
 export type PaymentStatusValue = "unpaid" | "partial" | "paid" | "credit";
 
-export function statusTone(status: PaymentStatusValue): StatusTone {
+export function statusBadgeVariant(
+  status: PaymentStatusValue,
+): "default" | "secondary" | "destructive" | "outline" {
   switch (status) {
     case "paid":
-      return "success";
+      return "default";
     case "partial":
-      return "warning";
+      return "secondary";
     case "credit":
-      return "primary";
+      return "outline";
     default:
-      return "danger";
+      return "destructive";
   }
 }
 

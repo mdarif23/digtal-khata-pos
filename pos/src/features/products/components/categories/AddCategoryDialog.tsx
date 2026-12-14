@@ -31,7 +31,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { productOptionActions, EMPTY_SELECT_OPTIONS, useProductSelectOptionsQuery } from "../../hooks/useProductOptions.js";
+import useProductStore from "../../useProductStore";
 import { Spinner } from "@/components/ui/spinner";
 import { useEffect, useState } from "react";
 import { addCategoryStatus } from "../../constants/status";
@@ -47,7 +47,7 @@ type CategoryDraft = {
 
 type AddCategoryDialogProps = {
   existingCategory?: CategoryDraft;
-  trigger?: React.ReactElement;
+  trigger?: React.ReactNode;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 };
@@ -70,8 +70,7 @@ export function AddCategoryDialog({
       status: existingCategory?.status ?? "active",
     },
   });
-  const { createCategory, updateCategory } = productOptionActions;
-  const productSelectOptions = useProductSelectOptionsQuery().data ?? EMPTY_SELECT_OPTIONS;
+  const { productSelectOptions, createCategory, updateCategory } = useProductStore();
 
   useEffect(() => {
     form.reset({

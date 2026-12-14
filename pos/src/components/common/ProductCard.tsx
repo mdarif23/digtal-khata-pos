@@ -1,6 +1,5 @@
-import {MediaImage} from "@/features/products/MediaImage";
 import { useState } from "react";
-import { Plus } from "lucide-react";
+import { ImageOff, Package, Plus } from "lucide-react";
 import { AspectRatio } from "@/components/ui/aspect-ratio";
 import { Card } from "@/components/ui/card";
 import { SerialPickerDialog } from "@/features/pos/components/pos/SerialPickerDialog";
@@ -10,22 +9,22 @@ import {
   ProductVariantType,
 } from "@/features/products/product.schema";
 import { toast } from "../ui/toast";
-import { useProductSelectOptionsQuery } from "@/features/products/hooks/useProductOptions.js";
+import useProductStore from "@/features/products/useProductStore";
 import { getVariantPurchaseCost } from "@/features/products/utils/getVariantPurchaseCost";
 
 export interface ProductCardProps {
   product: ProductType;
-  handleAdd: ProductAddHandler;
+  handleAdd: (product: ProductType) => void;
   defaultVariant: ProductVariantType;
   type: "purchase" | "sale";
   onSerialClick?: (prod: ProductType) => void;
 }
 
-import { formatCurrency as currency } from "@/lib/format";
-
-export type ProductAddHandler = (
-  product: ProductType,
-) => void | boolean | Promise<void | boolean>;
+const currency = new Intl.NumberFormat("en-BD", {
+  style: "currency",
+  currency: "BDT",
+  maximumFractionDigits: 2,
+});
 
 export function ProductImage({
   src,
@@ -36,7 +35,32 @@ export function ProductImage({
   alt: string;
   className?: string;
 }) {
-  return <MediaImage src={src} alt={alt} className={`h-full w-full object-contain ${className??""}`}/>;
+  const [hasError, setHasError] = useState(false);
+
+  if (!src || hasError) {
+    return (
+      <div
+        className={`flex h-full w-full items-center justify-center bg-muted/50 text-muted-foreground ${className ?? ""}`}
+        aria-label={`${alt} image unavailable`}
+      >
+        {hasError ? (
+          <ImageOff className="size-8" aria-hidden="true" />
+        ) : (
+          <Package className="size-10" aria-hidden="true" />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <img
+      className={`h-full w-full object-contain ${className ?? ""}`}
+      src={src}
+      alt={alt}
+      loading="lazy"
+      onError={() => setHasError(true)}
+    />
+  );
 }
 
 export function ProductCard({
@@ -46,7 +70,9 @@ export function ProductCard({
   type,
   onSerialClick,
 }: ProductCardProps) {
-  const categories = useProductSelectOptionsQuery().data?.categories ?? [];
+  const categories = useProductStore(
+    (state) => state.productSelectOptions.categories,
+  );
   const [serialDialogOpen, setSerialDialogOpen] = useState(false);
   const cartSerials = useCartStore(
     (state) =>
@@ -79,8 +105,8 @@ export function ProductCard({
   const maxPrice = prices.length ? Math.max(...prices) : 0;
   const priceLabel =
     prices.length > 1 && minPrice !== maxPrice
-      ? `${currency(minPrice)} – ${currency(maxPrice)}`
-      : currency(
+      ? `${currency.format(minPrice)} – ${currency.format(maxPrice)}`
+      : currency.format(
           isSale
             ? defaultVariant.sellingPrice
             : getVariantPurchaseCost(defaultVariant),
@@ -88,7 +114,7 @@ export function ProductCard({
   const isSerial = isSale && product.trackingType === "serial";
   const canInteract = !product.hasVariants && !isUnavailable;
 
-  const handleActivate = async () => {
+  const handleActivate = () => {
     if (!canInteract) return;
     if (isSerial) {
       if (onSerialClick) {
@@ -99,8 +125,8 @@ export function ProductCard({
       return;
     }
 
-    const added = await handleAdd({ ...product, variants: [defaultVariant] });
-    if (isSale && added !== false) {
+    handleAdd({ ...product, variants: [defaultVariant] });
+    if (isSale) {
       toast.add({ description: `${product.name} added to cart.` });
     }
   };
@@ -127,7 +153,7 @@ export function ProductCard({
         <div className="relative overflow-hidden rounded-lg bg-muted/30">
           <AspectRatio ratio={1}>
             <ProductImage
-              src={defaultVariant.imageUrl??product.imageUrl}
+              src={product.imageUrl}
               alt={product.name}
               className="transition-transform duration-300 group-hover:scale-105"
             />
@@ -183,16 +209,8 @@ export function ProductCard({
           variantId={defaultVariant.id}
           selected={cartSerials ?? []}
           onConfirm={(serials) => {
-            if (!addSerialItem(product, defaultVariant.id, serials)) {
-              toast.add({
-                type: "error",
-                description: "Not enough stock available for this product.",
-                priority: "high",
-              });
-              return false;
-            }
+            addSerialItem(product, defaultVariant.id, serials);
             toast.add({ description: `${product.name} added to cart.` });
-            return true;
           }}
         />
       )}

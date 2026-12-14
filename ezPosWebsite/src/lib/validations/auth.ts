@@ -1,6 +1,9 @@
 import { z } from "zod";
 
-// Client-side validation mirrors registration and sign-in.
+/**
+ * Preview schemas for the sign-in and sign-up forms.
+ * These power client-side validation only — no authentication exists yet.
+ */
 
 export const signInSchema = z.object({
   email: z

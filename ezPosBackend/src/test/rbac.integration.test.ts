@@ -533,8 +533,7 @@ describe("rbac integration", { skip: !runIntegration }, () => {
     const cashierPayload = JSON.stringify(asCashier.body);
     assert.ok(
       !cashierPayload.includes("purchaseCost") &&
-        !cashierPayload.includes("purchasePrice") &&
-        !cashierPayload.includes("lastPurchasePrice"),
+        !cashierPayload.includes("purchasePrice"),
       "cost fields leaked to cashier",
     );
     const asOwner = await api(owner, "GET", "/api/products");

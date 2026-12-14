@@ -36,7 +36,7 @@ export function DataTablePagination<TData extends RowData>({
           {table.getFilteredRowModel().rows.length} row(s) selected.
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:space-x-6 lg:space-x-8">
+      <div className="flex items-center space-x-6 lg:space-x-8">
         <div className="flex items-center space-x-2">
           <p className="text-sm font-medium">Rows per page</p>
           <Select
@@ -45,7 +45,7 @@ export function DataTablePagination<TData extends RowData>({
               table.setPageSize(Number(value));
             }}
           >
-            <SelectTrigger className="h-8 w-[70px]" aria-label="Rows per page">
+            <SelectTrigger className="h-8 w-[70px]">
               <SelectValue placeholder={table.state.pagination.pageSize} />
             </SelectTrigger>
             <SelectContent side="top">

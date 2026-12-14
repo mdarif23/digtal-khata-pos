@@ -3,10 +3,6 @@ import { z } from "zod";
 export const LOCATION_TYPES = [
   "store",
   "warehouse",
-  "central_warehouse",
-  "regional_warehouse",
-  "fulfillment_center",
-  "temporary_storage",
   "outlet",
   "head_office",
 ] as const;

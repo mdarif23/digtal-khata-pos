@@ -16,41 +16,25 @@ import { billingIntervalEnum } from "./saasEnums.js";
  * and src/services/entitlements.ts — never by hiding frontend buttons alone.
  */
 export interface PlanFeatures {
-  mediaLibrary?: boolean | undefined;
-  mediaEditing?: boolean | undefined;
-  /** Explicit opt-in for assistant requests. No seeded plan grants it. */
-  aiAssistant?: boolean | undefined;
   /** Inter-location stock transfers and more than one location. */
   multiLocation?: boolean | undefined;
   /** Profit, tax reconciliation, and location-comparison reports. */
   advancedReports?: boolean | undefined;
-  /** Data export endpoints (enforced on the exports router — Flexible
-   *  Operating Model E6; every seeded plan carries it). */
+  /** Data export endpoints (reserved; no gate wired yet). */
   exports?: boolean | undefined;
-  /** Purchase management module (reserved; no gate wired yet — needs a
-   *  product decision on which purchase capabilities it should gate). */
+  /** Purchase management module (reserved; no gate wired yet). */
   purchaseManagement?: boolean | undefined;
   /** Storefront API keys for custom websites (Phase 9.2). */
   storefrontApi?: boolean | undefined;
   /** WooCommerce store connections (Phase 9.3). */
   woocommerceIntegration?: boolean | undefined;
+  /** More than one connected store of any platform. */
+  multipleOnlineStores?: boolean | undefined;
   /** Outbound webhook endpoints (Phase 9.4). */
   advancedWebhooks?: boolean | undefined;
-  /** Hosted storefront builder sites (website platform stage 1). */
-  hostedStorefront?: boolean | undefined;
-  /** Connecting custom domains to hosted storefronts. */
-  storefrontCustomDomains?: boolean | undefined;
-  /** Premium (non-core) storefront templates. */
-  premiumThemes?: boolean | undefined;
-  /** Storefront analytics dashboard. */
-  storefrontAnalytics?: boolean | undefined;
 }
 
 export interface PlanLimits {
-  maxProductImages?: number | undefined;
-  maxVariantImages?: number | undefined;
-  maxMediaFileMb?: number | undefined;
-  maxMediaBatch?: number | undefined;
   maxUsers?: number | undefined;
   maxLocations?: number | undefined;
   maxProducts?: number | undefined;
@@ -58,12 +42,6 @@ export interface PlanLimits {
   maxConnectedStores?: number | undefined;
   /** Registered outbound webhook endpoints. */
   maxWebhookEndpoints?: number | undefined;
-  /** Hosted storefronts the business may create. */
-  maxStorefronts?: number | undefined;
-  /** Custom domains across the business's storefronts. */
-  maxCustomDomains?: number | undefined;
-  /** Object-storage quota for storefront media, in megabytes. */
-  maxMediaStorageMb?: number | undefined;
 }
 
 export const subscriptionPlans = pgTable("subscription_plans", {

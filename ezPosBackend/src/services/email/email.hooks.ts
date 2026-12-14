@@ -50,7 +50,7 @@ export function notifySubscriptionActivated(
         `Subscription-activated email failed for ${target.email}: ${delivery.error}`,
       );
     }
-  })().catch(() => console.error("Unable to prepare subscription email."));
+  })();
 }
 
 export function notifySubscriptionRenewed(
@@ -72,7 +72,7 @@ export function notifySubscriptionRenewed(
         `Subscription-renewed email failed for ${target.email}: ${delivery.error}`,
       );
     }
-  })().catch(() => console.error("Unable to prepare subscription email."));
+  })();
 }
 
 export function notifySubscriptionCanceled(
@@ -92,7 +92,7 @@ export function notifySubscriptionCanceled(
         `Subscription-canceled email failed for ${target.email}: ${delivery.error}`,
       );
     }
-  })().catch(() => console.error("Unable to prepare subscription email."));
+  })();
 }
 
 export function notifyPaymentSucceeded(
@@ -114,7 +114,7 @@ export function notifyPaymentSucceeded(
         `Payment-succeeded email failed for ${target.email}: ${delivery.error}`,
       );
     }
-  })().catch(() => console.error("Unable to prepare subscription email."));
+  })();
 }
 
 export function notifyTrialEnding(
@@ -131,7 +131,7 @@ export function notifyTrialEnding(
         `Trial-ending email failed for ${target.email}: ${delivery.error}`,
       );
     }
-  })().catch(() => console.error("Unable to prepare subscription email."));
+  })();
 }
 
 export function notifyRenewalReminder(
@@ -153,7 +153,7 @@ export function notifyRenewalReminder(
         `Renewal-reminder email failed for ${target.email}: ${delivery.error}`,
       );
     }
-  })().catch(() => console.error("Unable to prepare subscription email."));
+  })();
 }
 
 export function notifySubscriptionExpired(
@@ -169,5 +169,5 @@ export function notifySubscriptionExpired(
         `Subscription-expired email failed for ${target.email}: ${delivery.error}`,
       );
     }
-  })().catch(() => console.error("Unable to prepare subscription email."));
+  })();
 }

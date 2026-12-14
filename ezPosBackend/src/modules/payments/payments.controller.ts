@@ -2,32 +2,10 @@ import type { Request, Response } from "express";
 import {
   initiatePayment,
   markPaymentAbandoned,
-  reconcilePayment,
   verifyAndActivate,
 } from "./payments.service.js";
 import { getBusinessId } from "../../middleware/business.js";
 import { sendSafeError } from "../../utils/safeError.js";
-import { env } from "../../config/env.js";
-
-// Form POSTs from the gateway land here, never at a GET-only Next page.
-// The website reads the scoped ledger after the redirect, without val_id in its URL.
-export async function gatewayReturn(req: Request, res: Response) {
-  const businessId = Number(req.query.businessId);
-  const paymentId = Number(req.query.paymentId);
-  if (!Number.isSafeInteger(paymentId) || paymentId < 1 ||
-      !Number.isSafeInteger(businessId) || businessId < 1 ||
-      env.paymentProvider !== "sslcommerz") return res.sendStatus(400);
-  try {
-    if (req.params.outcome === "success" && typeof req.body?.val_id === "string") {
-      await verifyAndActivate(req.body.val_id, { businessId, paymentId });
-    } else {
-      await reconcilePayment(paymentId, "recheck", { businessId });
-    }
-  } catch {
-    // A delayed IPN may still settle this payment. Keep it unresolved.
-  }
-  return res.redirect(303, env.appUrl + "/payment/success?businessId=" + businessId + "&paymentId=" + paymentId);
-}
 
 export async function startPayment(req: Request, res: Response) {
   const invoiceId = Number(req.body?.invoiceId);
@@ -106,9 +84,7 @@ export async function reportPaymentOutcome(req: Request, res: Response) {
     });
   }
   try {
-    if (env.paymentProvider === "sslcommerz") {
-      await reconcilePayment(paymentId, "recheck", { businessId: getBusinessId(req) });
-    } else await markPaymentAbandoned(getBusinessId(req), paymentId, outcome);
+    await markPaymentAbandoned(getBusinessId(req), paymentId, outcome);
     res.status(200).json({ success: true });
   } catch (err) {
     sendSafeError(res, err, "Unable to record the payment outcome.");
@@ -136,19 +112,6 @@ export async function paymentIpn(req: Request, res: Response) {
     if (["FAILED", "CANCELLED"].includes(status.toUpperCase())) {
       // Negative IPNs never activate anything; payment stays retryable.
       return res.status(200).json({ success: true, message: "Recorded." });
-    }
-    // Order payments (storefront checkout, stage 5) share the IPN endpoint —
-    // routed by tran_id prefix, verified through the same server-side core.
-    if (tranId.startsWith("ord-")) {
-      const { handleOrderPaymentIpn } = await import(
-        "../commerce/orderPayments.service.js"
-      );
-      const orderOutcome = await handleOrderPaymentIpn({ tranId, valId });
-      return res.status(200).json({
-        success: true,
-        verified: orderOutcome.paid,
-        handled: orderOutcome.handled,
-      });
     }
     const outcome = await verifyAndActivate(valId, { tranId });
     res.status(200).json({

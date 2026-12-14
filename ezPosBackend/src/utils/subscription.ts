@@ -113,7 +113,7 @@ export function computeSubscriptionState(
   }
 
   return {
-    status: subscription.status === "active" ? "expired" : subscription.status,
+    status: subscription.status,
     accessMode: "read_only",
     trial: false,
     currentPeriodEnd: subscription.currentPeriodEnd,
