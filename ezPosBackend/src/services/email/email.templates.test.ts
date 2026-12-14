@@ -58,3 +58,16 @@ describe("email templates", () => {
     }
   });
 });
+
+it("keeps store names and plan labels as text in transactional emails", () => {
+  const message = renderSubscriptionActivated('A & B <shop>', 'Retail <Plus>');
+  assert.ok(message.html.includes('A &amp; B &lt;shop&gt;'));
+  assert.ok(!message.html.includes('<Plus>'));
+  assert.ok(message.text.includes('Retail <Plus>'));
+});
+it("preserves complete links in plain text and escapes HTML attributes", () => {
+  const url="https://example.invalid/reset?token=sample&lang=bn";
+  const result=renderPasswordReset(url);
+  assert.ok(result.text.includes(url));
+  assert.ok(result.html.includes("sample&amp;lang=bn"));
+});

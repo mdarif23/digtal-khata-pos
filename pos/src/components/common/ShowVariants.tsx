@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
+import { buildVariantName } from "@/lib/variantDisplay";
 import {
   Check,
   PackageCheck,
+  Barcode,
   ScanBarcode,
   ShoppingBag,
 } from "lucide-react";
@@ -17,7 +19,11 @@ import { Card } from "@/components/ui/card";
 import { AspectRatio } from "@/components/ui/aspect-ratio";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Button } from "@/components/ui/button";
-import { ProductCard, ProductImage } from "./ProductCard";
+import {
+  ProductCard,
+  ProductImage,
+  type ProductAddHandler,
+} from "./ProductCard";
 import {
   ProductType,
   ProductVariantType,
@@ -33,15 +39,11 @@ type VariantOptionGroup = {
 };
 
 const EMPTY_SERIALS: string[] = [];
-const currency = new Intl.NumberFormat("en-BD", {
-  style: "currency",
-  currency: "BDT",
-  maximumFractionDigits: 2,
-});
+import { formatCurrency as currency } from "@/lib/format";
 
 export interface ShowVariantsProps {
   product: ProductType;
-  handleAdd: (product: ProductType) => void;
+  handleAdd: ProductAddHandler;
   defaultVariant: ProductVariantType;
   type: "purchase" | "sale";
 }
@@ -132,7 +134,7 @@ export function ShowVariants({
   };
 
   const variantName = selectedVariant
-    ? `${product.name} (${selectedVariant.options?.map((option) => option.value).join(", ")})`
+    ? buildVariantName(product.name, selectedVariant.options)
     : product.name;
   const variantPrice = selectedVariant
     ? isSale
@@ -143,7 +145,7 @@ export function ShowVariants({
     selectedVariant !== undefined &&
     (!isSale || selectedVariant.quantity > 0);
 
-  const handleAddVariant = () => {
+  const handleAddVariant = async () => {
     if (!selectedVariant || !canSelectVariant) return;
 
     const { variants: _variants, ...productDetails } = product;
@@ -158,7 +160,8 @@ export function ShowVariants({
       return;
     }
 
-    handleAdd(selectedProduct);
+    const added = await handleAdd(selectedProduct);
+    if (added === false) return;
     if (isSale) {
       toast.add({ description: `${variantName} added to cart.` });
     }
@@ -197,7 +200,7 @@ export function ShowVariants({
               <div className="overflow-hidden rounded-xl border bg-muted/20 p-2">
                 <AspectRatio ratio={4 / 3}>
                   <ProductImage
-                    src={product.imageUrl}
+                    src={selectedVariant?.imageUrl??product.imageUrl}
                     alt={product.name}
                     className="rounded-lg"
                   />
@@ -221,7 +224,7 @@ export function ShowVariants({
                   <span className="font-semibold">
                     {variantPrice === null
                       ? "Select options"
-                      : currency.format(variantPrice)}
+                      : currency(variantPrice)}
                   </span>
                 </div>
                 {selectedVariant && (
@@ -240,6 +243,14 @@ export function ShowVariants({
                         {isSale ? "available" : "in stock"}
                       </span>
                     </div>
+                    {selectedVariant.barcode && (
+                      <div className="flex items-center gap-2">
+                        <Barcode className="size-4 text-muted-foreground" />
+                        <span className="font-mono text-sm">
+                          {selectedVariant.barcode}
+                        </span>
+                      </div>
+                    )}
                     {selectedVariant.sku && (
                       <div className="mt-2 flex items-center justify-between gap-3 text-sm">
                         <span className="flex items-center gap-1.5 text-muted-foreground">
@@ -372,13 +383,23 @@ export function ShowVariants({
           selected={cartSerials}
           onConfirm={(serials) => {
             if (!selectedVariant) return;
-            addSerialItem(
-              { ...product, name: variantName, variants: [selectedVariant] },
-              selectedVariant.id,
-              serials,
-            );
+            if (
+              !addSerialItem(
+                { ...product, name: variantName, variants: [selectedVariant] },
+                selectedVariant.id,
+                serials,
+              )
+            ) {
+              toast.add({
+                type: "error",
+                description: "Not enough stock available for this product.",
+                priority: "high",
+              });
+              return false;
+            }
             toast.add({ description: `${variantName} added to cart.` });
             setDialogOpen(false);
+            return true;
           }}
         />
       )}

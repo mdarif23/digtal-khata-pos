@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,15 +25,19 @@ import {
 import {
   createRoleApi,
   deleteRoleApi,
-  getPermissionCatalogApi,
-  getRoleUsersApi,
-  getRolesApi,
   updateRoleApi,
   type PermissionCatalogEntry,
   type RoleSummary,
 } from "../roles.api";
-import { PERMISSION_CATALOG, PERMISSIONS_BY_MODULE } from "@/lib/rbac";
+import {
+  usePermissionCatalogQuery,
+  useRolesListQuery,
+  useRoleUsersQuery,
+  roleKeys,
+} from "../hooks/useRoles.js";
+import { PERMISSION_CATALOG } from "@/lib/rbac";
 import { refreshSessionContext } from "@/api/axios";
+import { useQueryClient } from "@tanstack/react-query";
 
 const MODULE_LABELS: Record<string, string> = {
   dashboard: "Dashboard",
@@ -72,42 +76,36 @@ const EMPTY_FORM: RoleFormState = {
 };
 
 export function RolesPage() {
-  const [roles, setRoles] = useState<RoleSummary[]>([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
+  // Hard-fail contract (the old load() toasted): a roles outage must be
+  // visible on THIS page, unlike the Users page's soft-fail.
+  const rolesQuery = useRolesListQuery({ softFail: false });
+  const roles = rolesQuery.data ?? [];
+  const loading = rolesQuery.isPending;
+  const catalogQuery = usePermissionCatalogQuery();
+  const catalog = catalogQuery.data ?? null;
+  const catalogError = catalogQuery.isError;
   const [form, setForm] = useState<RoleFormState | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<RoleSummary | null>(null);
   const [usersTarget, setUsersTarget] = useState<RoleSummary | null>(null);
-  const [usersLoading, setUsersLoading] = useState(false);
-  const [roleUsers, setRoleUsers] = useState<
-    { userId: number; fullName: string; email: string; isActive: boolean }[]
-  >([]);
+  const roleUsersQuery = useRoleUsersQuery(usersTarget?.id ?? null);
+  const usersLoading = roleUsersQuery.isPending;
+  const roleUsers = roleUsersQuery.data ?? [];
   const [confirmingSave, setConfirmingSave] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await getRolesApi();
-      setRoles(data);
-    } catch {
+  useEffect(() => {
+    if (rolesQuery.error) {
       toast.add({ title: "Unable to load roles", type: "error" });
-    } finally {
-      setLoading(false);
     }
-  }, []);
+  }, [rolesQuery.error]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  // Prefer server grouping when available; fall back to the client catalog.
-  const [catalog, setCatalog] = useState<PermissionCatalogEntry[] | null>(null);
-  useEffect(() => {
-    getPermissionCatalogApi()
-      .then(setCatalog)
-      .catch(() => setCatalog(null));
-  }, []);
+    if (roleUsersQuery.error) {
+      toast.add({ title: "Unable to load the role's users.", type: "error" });
+    }
+  }, [roleUsersQuery.error]);
 
   const grouped = useMemo(() => {
     const source: { module: string; entries: PermissionCatalogEntry[] }[] = [];
@@ -118,10 +116,6 @@ export function RolesPage() {
         (byModule.get(mod) ?? byModule.set(mod, []).get(mod)!).push(entry);
       }
       for (const [mod, entries] of byModule) {
-        source.push({ module: mod, entries });
-      }
-    } else {
-      for (const [mod, entries] of Object.entries(PERMISSIONS_BY_MODULE)) {
         source.push({ module: mod, entries });
       }
     }
@@ -163,9 +157,12 @@ export function RolesPage() {
   function setModule(moduleKey: string, selected: boolean) {
     setForm((prev) => {
       if (!prev) return prev;
-      const moduleKeys = (PERMISSIONS_BY_MODULE[moduleKey] ?? []).map(
-        (entry) => entry.key,
-      );
+      // Keys come from the SERVER catalog grouping — a client mirror that
+      // lags the backend would select-all only a subset of the module.
+      const moduleKeys =
+        grouped
+          .find((group) => group.module === moduleKey)
+          ?.entries.map((entry) => entry.key) ?? [];
       const next = selected
         ? [...new Set([...prev.selectedKeys, ...moduleKeys])]
         : prev.selectedKeys.filter((key) => !moduleKeys.includes(key));
@@ -177,6 +174,12 @@ export function RolesPage() {
     if (!form) return;
     if (form.name.trim() === "") {
       setFormError("Role name is required.");
+      return;
+    }
+    if (catalogError && !catalog) {
+      setFormError(
+        "The permission catalog is unavailable — editing is disabled until it loads.",
+      );
       return;
     }
     if (removedKeys.length > 0) {
@@ -196,15 +199,17 @@ export function RolesPage() {
           name: form.name.trim(),
           permissionKeys: form.selectedKeys,
         });
-        setRoles((prev) => [...prev, created]);
+        queryClient.setQueryData<RoleSummary[]>(roleKeys.list(), (prev) =>
+          prev ? [...prev, created] : [created],
+        );
         toast.add({ title: `Role "${created.name}" created`, type: "success" });
       } else {
         const updated = await updateRoleApi(form.id, {
           ...(form.isSystem ? {} : { name: form.name.trim() }),
           permissionKeys: form.selectedKeys,
         });
-        setRoles((prev) =>
-          prev.map((role) => (role.id === updated.id ? updated : role)),
+        queryClient.setQueryData<RoleSummary[]>(roleKeys.list(), (prev) =>
+          prev?.map((role) => (role.id === updated.id ? updated : role)),
         );
         toast.add({ title: `Role "${updated.name}" updated`, type: "success" });
       }
@@ -233,7 +238,9 @@ export function RolesPage() {
     if (!deleteTarget) return;
     try {
       await deleteRoleApi(deleteTarget.id);
-      setRoles((prev) => prev.filter((role) => role.id !== deleteTarget.id));
+      queryClient.setQueryData<RoleSummary[]>(roleKeys.list(), (prev) =>
+        prev?.filter((role) => role.id !== deleteTarget.id),
+      );
       toast.add({ title: `Role "${deleteTarget.name}" deleted`, type: "success" });
       setDeleteTarget(null);
     } catch (error) {
@@ -251,25 +258,17 @@ export function RolesPage() {
     }
   }
 
-  async function openUsers(role: RoleSummary) {
+  function openUsers(role: RoleSummary) {
+    // The useRoleUsersQuery fetches on enable (dialog open); errors surface
+    // via the error-effect above, matching the old toast.
     setUsersTarget(role);
-    setUsersLoading(true);
-    setRoleUsers([]);
-    try {
-      const data = await getRoleUsersApi(role.id);
-      setRoleUsers(data);
-    } catch {
-      toast.add({ title: "Unable to load the role's users.", type: "error" });
-    } finally {
-      setUsersLoading(false);
-    }
   }
 
   return (
     <div className="flex flex-1 flex-col gap-4 p-4 lg:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Roles &amp; Permissions</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Roles &amp; Permissions</h1>
           <p className="text-sm text-muted-foreground">
             Roles group permissions. A user's effective access is the union of
             all their roles.
@@ -373,8 +372,15 @@ export function RolesPage() {
                 />
               </div>
 
-              <div className="grid gap-3">
-                {grouped.map(({ module: moduleKey, entries }) => {
+              {catalogError && !catalog ? (
+                <div className="rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
+                  Could not load the permission catalog — the matrix below
+                  would be incomplete and a save could strip permissions.
+                  Close this dialog and retry once the server responds.
+                </div>
+              ) : (
+                <div className="grid gap-3">
+                  {grouped.map(({ module: moduleKey, entries }) => {
                   const selectedCount = entries.filter((entry) =>
                     form.selectedKeys.includes(entry.key),
                   ).length;
@@ -434,7 +440,8 @@ export function RolesPage() {
                     </div>
                   );
                 })}
-              </div>
+                </div>
+              )}
 
               <p className="text-sm text-muted-foreground">
                 {form.selectedKeys.length} permission

@@ -43,6 +43,10 @@ const LOCATION_TYPES = [
   { value: "warehouse", label: "Warehouse" },
   { value: "outlet", label: "Outlet" },
   { value: "head_office", label: "Head Office" },
+  { value: "central_warehouse", label: "Central warehouse" },
+  { value: "regional_warehouse", label: "Regional warehouse" },
+  { value: "fulfillment_center", label: "Fulfillment center" },
+  { value: "temporary_storage", label: "Temporary storage" },
 ];
 
 interface LocationForm {
@@ -259,9 +263,9 @@ export function LocationsPage() {
 
   return (
     <div className="flex flex-1 flex-col gap-4 p-4 lg:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl font-semibold">Locations</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Locations</h1>
           <p className="text-sm text-muted-foreground">
             Stores, warehouses and outlets. One product catalog, independent
             stock per location.
@@ -370,6 +374,10 @@ export function LocationsPage() {
                       locationType: value ?? "store",
                     }))
                   }
+                  items={LOCATION_TYPES.map((option) => ({
+                    value: String(option.value),
+                    label: option.label,
+                  }))}
                 >
                   <SelectTrigger id="loc-type" className="w-full">
                     <SelectValue />
@@ -432,6 +440,10 @@ export function LocationsPage() {
                       locationType: value ?? "store",
                     }))
                   }
+                  items={LOCATION_TYPES.map((option) => ({
+                    value: String(option.value),
+                    label: option.label,
+                  }))}
                 >
                   <SelectTrigger id="edit-loc-type" className="w-full">
                     <SelectValue />

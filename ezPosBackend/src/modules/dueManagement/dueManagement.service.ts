@@ -1,8 +1,12 @@
+import { recordCollectionCommissionInTx, releaseEligibleInvoiceCommissionInTx } from "../commission/commission.service.js";
 import { and, desc, eq, gte, ilike, inArray, lte, ne, or, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
+import { readSupplierLedgerEvents } from "./supplierLedgerFacts.js";
 import { customers } from "../../db/schema/customers.js";
 import { purchaseItems } from "../../db/schema/purchaseItems.js";
 import { purchasePayments } from "../../db/schema/purchasePayments.js";
+import { receivableWriteOffs } from "../../db/schema/financialLoss.js";
+import { journalEntries } from "../../db/schema/journalEntries.js";
 import { purchaseReturns } from "../../db/schema/purchaseReturns.js";
 import { purchases } from "../../db/schema/purchases.js";
 import { salePayments } from "../../db/schema/salePayments.js";
@@ -15,11 +19,23 @@ import {
   NotFoundError,
 } from "../../utils/handleError.js";
 import { roundMoney } from "../../utils/roundMoney.js";
+import { assertLocationInScope } from "../../middleware/location.js";
+import { recordAuditInTx, type Tx } from "../../services/audit.js";
+import { sha256OfJson } from "../../utils/canonicalJson.js";
+import { recordDueCollectionInTx, recordPurchasePaymentCashOutInTx } from "../cashRegisters/cashRegisters.service.js";
+import { postDueCollectionLedgerEntry } from "../sales/sales.ledger.js";
+import { postPurchasePaymentLedgerEntry } from "../purchases/purchases.ledger.js";
+import { assertNewSupplierReference, assertReviewedInvoiceCoverage, financialLossPolicy, requireFinancialApproval } from "../finance/financialLossPolicy.js";
+import { activeWriteOffTotalSql, getActiveWriteOffTotal } from "../finance/receivableWriteOffs.service.js";
 import {
-  calculatePayments,
   calculatePaymentStatus,
-  getAllPurchaseItems,
-} from "../purchases/receive/receive.service.js";
+  calculatePayments,
+} from "../purchases/receive/receive.calculations.js";
+import { getPurchaseReceivedAmountInTx } from "../purchases/receive/receive.service.js";
+import {
+  getPurchaseCancelledValueInTx,
+  getPurchaseReturnedValueInTx,
+} from "../purchases/outstandingResolution.service.js";
 import type {
   CustomerPaymentInput,
   DueRowQuery,
@@ -89,7 +105,8 @@ export async function getDueManagementSummary(
             ROUND(
               COALESCE(s.final_total, 0)
               - COALESCE((SELECT SUM(sp.amount) FROM sale_payments sp WHERE sp.sale_id = s.id), 0)
-              - COALESCE((SELECT SUM(sr.refund_total) FROM sale_refunds sr WHERE sr.sale_id = s.id), 0),
+              - COALESCE((SELECT SUM(sr.refund_total) FROM sale_refunds sr WHERE sr.sale_id = s.id), 0)
+              - ${activeWriteOffTotalSql(sql`s.id`, sql`s.business_id`)},
               2
             )::float8 AS outstanding
           FROM sales s
@@ -108,7 +125,10 @@ export async function getDueManagementSummary(
         SELECT
           COALESCE(SUM(GREATEST(balance, 0)), 0)::float8 AS total_outstanding,
           COALESCE(SUM(GREATEST(overdue, 0)), 0)::float8 AS total_overdue,
-          COUNT(*) FILTER (WHERE balance > 0)::int AS parties_with_due
+          -- D3-005: walk-in sales (customer_id NULL) are not "a party with
+          -- due" — the NULL group inflated the count. (Totals keep walk-in
+          -- outstanding: the money is real, the "party" label is not.)
+          COUNT(*) FILTER (WHERE balance > 0 AND customer_id IS NOT NULL)::int AS parties_with_due
         FROM customer_balance
       `),
       db.execute(sql`
@@ -120,7 +140,10 @@ export async function getDueManagementSummary(
             ROUND(
               COALESCE(p.total_amount, 0)
               - COALESCE((SELECT SUM(pp.amount) FROM purchase_payments pp WHERE pp.purchase_id = p.id), 0)
-              - COALESCE((SELECT SUM(pr.total_amount) FROM purchase_returns pr WHERE pr.purchase_id = p.id), 0),
+              - COALESCE((SELECT SUM(pr.total_amount) FROM purchase_returns pr WHERE pr.purchase_id = p.id), 0)
+              - COALESCE((SELECT SUM(
+                  (pi.quantity * pi.unit_cost - pi.discount + pi.tax) * pi.cancelled_quantity / NULLIF(pi.quantity, 0)
+                ) FROM purchase_items pi WHERE pi.purchase_id = p.id), 0),
               2
             )::float8 AS outstanding
           FROM purchases p
@@ -138,7 +161,8 @@ export async function getDueManagementSummary(
         SELECT
           COALESCE(SUM(GREATEST(balance, 0)), 0)::float8 AS total_outstanding,
           COALESCE(SUM(GREATEST(overdue, 0)), 0)::float8 AS total_overdue,
-          COUNT(*) FILTER (WHERE balance > 0)::int AS parties_with_due
+          -- D3-005: walk-in purchases (supplier_id NULL) are not a supplier.
+          COUNT(*) FILTER (WHERE balance > 0 AND supplier_id IS NOT NULL)::int AS parties_with_due
         FROM supplier_balance
       `),
       db.execute(sql`
@@ -204,7 +228,8 @@ export async function getCustomerDueBalances(businessId: number) {
         ROUND(
           COALESCE(s.final_total, 0)
           - COALESCE((SELECT SUM(sp.amount) FROM sale_payments sp WHERE sp.sale_id = s.id), 0)
-          - COALESCE((SELECT SUM(sr.refund_total) FROM sale_refunds sr WHERE sr.sale_id = s.id), 0),
+          - COALESCE((SELECT SUM(sr.refund_total) FROM sale_refunds sr WHERE sr.sale_id = s.id), 0)
+          - ${activeWriteOffTotalSql(sql`s.id`, sql`s.business_id`)},
           2
         )::float8 AS outstanding
       FROM sales s
@@ -261,7 +286,9 @@ export async function getCustomerDueRows(
   // Operands must stay numeric: ROUND(x, 2) does not exist for float8.
   const paidAmountSql = sql<number>`COALESCE((SELECT SUM(${salePayments.amount}) FROM ${salePayments} WHERE ${salePayments.saleId} = ${sales.id}), 0)::numeric`;
   const refundAmountSql = sql<number>`COALESCE((SELECT SUM(${saleRefunds.refundTotal}) FROM ${saleRefunds} WHERE ${saleRefunds.saleId} = ${sales.id}), 0)::numeric`;
-  const outstandingSql = sql<number>`ROUND(COALESCE(${sales.finalTotal}, 0) - ${paidAmountSql} - ${refundAmountSql}, 2)::float8`;
+  const writeOffAmountSql = activeWriteOffTotalSql(sql`sales.id`, sql`sales.business_id`);
+  const outstandingSql = sql<number>`ROUND(COALESCE(${sales.finalTotal}, 0) - ${paidAmountSql} - ${refundAmountSql}
+    - ${writeOffAmountSql}, 2)::float8`;
 
   const conditions = [
     eq(sales.businessId, businessId),
@@ -305,6 +332,7 @@ export async function getCustomerDueRows(
       totalAmount: sales.finalTotal,
       paidAmount: paidAmountSql,
       refundAmount: refundAmountSql,
+      writeOffAmount: writeOffAmountSql,
       outstandingAmount: outstandingSql,
     })
     .from(sales)
@@ -337,6 +365,7 @@ export async function getCustomerDueRows(
         totalAmount,
         paidAmount,
         refundAmount,
+        writeOffAmount: roundMoney(toNumber(row.writeOffAmount)),
         outstandingAmount,
         status: computedStatus(outstandingAmount, paidAmount),
         isOverdue:
@@ -372,7 +401,12 @@ export async function getSupplierDueRows(
   // Operands must stay numeric: ROUND(x, 2) does not exist for float8.
   const paidAmountSql = sql<number>`COALESCE((SELECT SUM(${purchasePayments.amount}) FROM ${purchasePayments} WHERE ${purchasePayments.purchaseId} = ${purchases.id}), 0)::numeric`;
   const returnAmountSql = sql<number>`COALESCE((SELECT SUM(${purchaseReturns.totalAmount}) FROM ${purchaseReturns} WHERE ${purchaseReturns.purchaseId} = ${purchases.id}), 0)::numeric`;
-  const outstandingSql = sql<number>`ROUND(COALESCE(${purchases.totalAmount}, 0) - ${paidAmountSql} - ${returnAmountSql}, 2)::float8`;
+  // Cancelled (written-off) outstanding quantity reduces the invoice value
+  // by the line's per-unit order price (Phase 3).
+  const cancelledAmountSql = sql<number>`COALESCE((SELECT SUM(
+      (pi.quantity * pi.unit_cost - pi.discount + pi.tax) * pi.cancelled_quantity / NULLIF(pi.quantity, 0)
+    ) FROM purchase_items pi WHERE pi.purchase_id = ${purchases.id}), 0)::numeric`;
+  const outstandingSql = sql<number>`ROUND(COALESCE(${purchases.totalAmount}, 0) - ${paidAmountSql} - ${returnAmountSql} - ${cancelledAmountSql}, 2)::float8`;
 
   const conditions = [
     eq(purchases.businessId, businessId),
@@ -413,6 +447,7 @@ export async function getSupplierDueRows(
       totalAmount: purchases.totalAmount,
       paidAmount: paidAmountSql,
       returnAmount: returnAmountSql,
+      cancelledAmount: cancelledAmountSql,
       outstandingAmount: outstandingSql,
     })
     .from(purchases)
@@ -473,17 +508,31 @@ export async function getSupplierDueRows(
 /* Recording payments                                                  */
 /* ------------------------------------------------------------------ */
 
+async function lockPaymentRequest(tx: Tx, businessId: number, kind: "customer" | "supplier", key: string) {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`due-payment:${kind}`}), hashtext(${`${businessId}:${key}`}))`);
+}
+
 export async function recordCustomerPayment(
   businessId: number,
   payload: CustomerPaymentInput,
+  actorUserId: number | null = null,
+  allowedLocationIds?: number[] | null,
 ) {
-  const { saleId, amount, paymentMethod } = payload;
+  const { saleId, paymentMethod, idempotencyKey } = payload;
+  const amount = roundMoney(payload.amount);
 
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new BadRequestError("Payment amount must be greater than zero.");
   }
+  const reference = paymentMethod === "cash" ? null : (payload.reference?.trim() || null);
+  const tendered = paymentMethod === "cash" && payload.tendered != null ? roundMoney(payload.tendered) : null;
+  const notes = payload.notes?.trim() || null;
+  const requestHash = idempotencyKey
+    ? sha256OfJson({ saleId, amount, paymentMethod, reference, tendered, notes, paymentDate: payload.paymentDate ?? null })
+    : null;
 
   return db.transaction(async (tx) => {
+    if (idempotencyKey) await lockPaymentRequest(tx, businessId, "customer", idempotencyKey);
     // Lock the invoice row so two concurrent payments on the same
     // invoice are serialized and can never over-collect. Scoping by
     // businessId here is also the ownership check: another business's
@@ -495,6 +544,7 @@ export async function recordCustomerPayment(
         finalTotal: sales.finalTotal,
         invoiceNumber: sales.invoiceNumber,
         status: sales.status,
+        locationId: sales.locationId,
       })
       .from(sales)
       .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)))
@@ -503,14 +553,28 @@ export async function recordCustomerPayment(
     if (!sale) {
       throw new NotFoundError("Sale not found.");
     }
+    assertLocationInScope(sale.locationId, allowedLocationIds);
+    if (idempotencyKey) {
+      const [prior] = await tx.select({
+        id: salePayments.id, saleId: salePayments.saleId, amount: salePayments.amount,
+        requestHash: salePayments.requestHash, snapshot: salePayments.responseSnapshot,
+      }).from(salePayments).where(and(
+        eq(salePayments.businessId, businessId), eq(salePayments.idempotencyKey, idempotencyKey),
+      ));
+      if (prior) {
+        if (prior.saleId !== saleId || prior.requestHash !== requestHash || !prior.snapshot) {
+          throw new ConflictError("This payment key was already used with different details.");
+        }
+        return { saleId, paymentId: prior.id, amount: prior.amount, ...prior.snapshot };
+      }
+    }
     if (sale.status === "held" || sale.status === "cancelled") {
       throw new BadRequestError(
         "Payments cannot be recorded against a held or cancelled sale.",
       );
     }
 
-    const [paidRows, refundRows] = await Promise.all([
-      tx
+    const paidRows = await tx
         .select({
           paidTotal: sql<number>`COALESCE(SUM(${salePayments.amount}), 0)::float8`,
         })
@@ -520,8 +584,8 @@ export async function recordCustomerPayment(
             eq(salePayments.saleId, saleId),
             eq(salePayments.businessId, businessId),
           ),
-        ),
-      tx
+        );
+    const refundRows = await tx
         .select({
           refundTotal: sql<number>`COALESCE(SUM(${saleRefunds.refundTotal}), 0)::float8`,
         })
@@ -531,27 +595,24 @@ export async function recordCustomerPayment(
             eq(saleRefunds.saleId, saleId),
             eq(saleRefunds.businessId, businessId),
           ),
-        ),
-    ]);
+        );
 
     const finalTotal = roundMoney(toNumber(sale.finalTotal));
     const paid = roundMoney(toNumber(paidRows[0]?.paidTotal));
     const refunded = roundMoney(toNumber(refundRows[0]?.refundTotal));
-    const outstanding = roundMoney(finalTotal - paid - refunded);
+    const outstanding = roundMoney(finalTotal - paid - refunded - await getActiveWriteOffTotal(tx, businessId, saleId));
 
     if (outstanding <= EPSILON) {
       throw new BadRequestError(
         `Invoice ${sale.invoiceNumber} is already settled. No further payments can be recorded.`,
       );
     }
-    if (roundMoney(amount) > outstanding) {
+    if (amount > outstanding) {
       throw new BadRequestError(
         `Payment of ${roundMoney(amount).toFixed(2)} exceeds the outstanding balance of ${outstanding.toFixed(2)} on invoice ${sale.invoiceNumber}.`,
       );
     }
 
-    const reference =
-      paymentMethod === "cash" ? null : (payload.reference?.trim() || null);
     if (
       (paymentMethod === "card" || paymentMethod === "bangla_qr") &&
       (reference ?? "").length < 6
@@ -561,36 +622,23 @@ export async function recordCustomerPayment(
       );
     }
 
-    let inserted: { id: number } | undefined;
-    try {
-      [inserted] = await tx
-        .insert(salePayments)
-        .values({
-          businessId,
-          saleId,
-          customerId: sale.customerId,
-          amount: roundMoney(amount),
-          paymentMethod,
-          reference,
-          tendered:
-            paymentMethod === "cash" ? (payload.tendered ?? null) : null,
-          paymentDate: payload.paymentDate
-            ? `${payload.paymentDate}T${new Date().toTimeString().slice(0, 8)}`
-            : new Date().toISOString(),
-          notes: payload.notes?.trim() || null,
-        })
-        .returning({ id: salePayments.id });
-    } catch (err) {
-      if ((err as { code?: string }).code === "23505") {
-        throw new ConflictError(
-          "A payment with this transaction reference already exists.",
-        );
-      }
-      throw err;
-    }
-
-    const nextOutstanding = roundMoney(outstanding - roundMoney(amount));
+    const nextOutstanding = roundMoney(outstanding - amount);
     const nextStatus = paymentStatusFromRemaining(nextOutstanding, finalTotal);
+    const snapshot = {
+      invoiceNumber: sale.invoiceNumber,
+      outstandingAfter: nextOutstanding,
+      paymentStatus: nextStatus,
+    };
+    const [inserted] = await tx.insert(salePayments).values({
+      businessId, saleId, customerId: sale.customerId, amount, paymentMethod, reference, tendered, notes,
+      paymentDate: payload.paymentDate
+        ? `${payload.paymentDate}T${new Date().toTimeString().slice(0, 8)}`
+        : new Date().toISOString(),
+      ...(idempotencyKey && { idempotencyKey, requestHash, responseSnapshot: snapshot }),
+    }).onConflictDoNothing({
+      target: [salePayments.businessId, salePayments.paymentMethod, salePayments.reference],
+    }).returning({ id: salePayments.id });
+    if (!inserted) throw new ConflictError("A payment with this transaction reference already exists.");
 
     await tx
       .update(sales)
@@ -600,28 +648,62 @@ export async function recordCustomerPayment(
       })
       .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)));
 
-    return {
-      saleId,
-      invoiceNumber: sale.invoiceNumber,
-      paymentId: inserted?.id ?? 0,
-      amount: roundMoney(amount),
-      outstandingAfter: nextOutstanding,
-      paymentStatus: nextStatus,
-    };
+    // Cash collected at the counter enters the collector's open drawer
+    // transactionally (same source record — idempotent via the movement
+    // reference unique). Non-cash methods never touch drawer cash.
+    if (paymentMethod === "cash") {
+      await recordDueCollectionInTx(
+        tx,
+        businessId,
+        actorUserId,
+        sale.locationId,
+        amount,
+        inserted.id,
+      );
+    }
+
+    // Finance & Growth: post the collection to the double-entry ledger
+    // (DR cash/bank/instrument, CR receivable; no-op before activation).
+    await postDueCollectionLedgerEntry(tx, {
+      businessId, paymentId: inserted.id, amount, method: paymentMethod, locationId: sale.locationId, actorUserId,
+    });
+    await recordCollectionCommissionInTx(tx, {
+      businessId, saleId, paymentId: inserted.id, collectorId: actorUserId, amount, locationId: sale.locationId,
+    });
+    if (sale.status === "completed") {
+      await releaseEligibleInvoiceCommissionInTx(tx, businessId, saleId);
+    }
+    await recordAuditInTx(tx, {
+      businessId, actorUserId, locationId: sale.locationId,
+      action: "sale.due_payment_recorded", entityType: "sale_payment", entityId: inserted.id,
+      metadata: { saleId, amount, method: paymentMethod, outstandingAfter: nextOutstanding },
+    });
+
+    return { saleId, paymentId: inserted.id, amount, ...snapshot };
   });
 }
 
 export async function recordSupplierPayment(
   businessId: number,
   payload: SupplierPaymentInput,
+  actorUserId: number | null = null,
+  allowedLocationIds?: number[] | null,
 ) {
-  const { purchaseId, amount, method } = payload;
+  const { purchaseId, method, idempotencyKey } = payload;
+  const amount = roundMoney(payload.amount);
 
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new BadRequestError("Payment amount must be greater than zero.");
   }
+  const notes = payload.notes?.trim() || null;
+  const externalReference = payload.externalReference ?? null;
+  const requestHash = idempotencyKey
+    ? sha256OfJson({ purchaseId, amount, method, notes, paymentDate: payload.paymentDate ?? null,
+        ...(externalReference && { externalReference }) })
+    : null;
 
   return db.transaction(async (tx) => {
+    if (idempotencyKey) await lockPaymentRequest(tx, businessId, "supplier", idempotencyKey);
     // Lock the purchase row to serialize concurrent supplier payments.
     // Scoped by businessId — the ownership check.
     const [purchase] = await tx
@@ -630,6 +712,8 @@ export async function recordSupplierPayment(
         supplierId: purchases.supplierId,
         totalAmount: purchases.totalAmount,
         paidAmount: purchases.paidAmount,
+        // D3-003: the payment's drawer-attribution target.
+        locationId: purchases.locationId,
         purchaseOrderNumber: purchases.purchaseOrderNumber,
       })
       .from(purchases)
@@ -642,59 +726,89 @@ export async function recordSupplierPayment(
       throw new NotFoundError("Purchase not found.");
     }
 
-    const allPurchaseItems = await getAllPurchaseItems(
+    // An unassigned purchase follows the same access policy as receiving.
+    if (purchase.locationId !== null) assertLocationInScope(purchase.locationId, allowedLocationIds);
+    if (idempotencyKey) {
+      const [prior] = await tx.select({
+        id: purchasePayments.id, purchaseId: purchasePayments.purchaseId, amount: purchasePayments.amount,
+        requestHash: purchasePayments.requestHash, snapshot: purchasePayments.responseSnapshot,
+      }).from(purchasePayments).where(and(
+        eq(purchasePayments.businessId, businessId), eq(purchasePayments.idempotencyKey, idempotencyKey),
+      ));
+      if (prior) {
+        if (prior.purchaseId !== purchaseId || prior.requestHash !== requestHash || !prior.snapshot) {
+          throw new ConflictError("This payment key was already used with different details.");
+        }
+        return { purchaseId, paymentId: prior.id, amount: prior.amount, ...prior.snapshot };
+      }
+    }
+
+    const [supplier] = purchase.supplierId === null ? [] : await tx.select({ id: suppliers.id }).from(suppliers)
+      .where(and(eq(suppliers.id, purchase.supplierId), eq(suppliers.businessId, businessId)));
+    if (!supplier) throw new ConflictError("Assign a supplier from this business before recording a supplier payment.");
+    const policy = await financialLossPolicy(businessId, tx);
+    if (policy?.requireSupplierReference && method !== "cash" && !externalReference) throw new BadRequestError("Enter the supplier payment reference.");
+    await assertNewSupplierReference(tx, businessId, method, externalReference);
+
+    // Reuse the receive-flow rules: you can only pay for goods that have
+    // actually been received (batch-authoritative, D1), never beyond the
+    // invoice total net of cancelled quantities (Phase 3).
+    // calculatePayments throws BadRequestError directly.
+    const receivedAmount = await getPurchaseReceivedAmountInTx(
       tx,
       businessId,
       purchaseId,
     );
+    const cancelledAmount = await getPurchaseCancelledValueInTx(
+      tx,
+      businessId,
+      purchaseId,
+    );
+    const returnedAmount = await getPurchaseReturnedValueInTx(
+      tx,
+      businessId,
+      purchaseId,
+    );
+    const paymentMath = calculatePayments({
+      paidAmount: purchase.paidAmount,
+      paymentAmount: amount,
+      totalAmount: purchase.totalAmount,
+      receivedAmount,
+      cancelledAmount,
+      returnedAmount,
+    });
 
-    // Reuse the receive-flow rules: you can only pay for goods that have
-    // actually been received, never beyond the invoice total.
-    let paymentMath: ReturnType<typeof calculatePayments>;
-    try {
-      paymentMath = calculatePayments(
-        allPurchaseItems,
-        purchase.paidAmount,
-        roundMoney(amount),
-        purchase.totalAmount,
-      );
-    } catch (err) {
-      if (err instanceof NotFoundError) {
-        throw new BadRequestError(err.message);
-      }
-      throw err;
-    }
-
-    let inserted: { id: number } | undefined;
-    try {
-      [inserted] = await tx
-        .insert(purchasePayments)
-        .values({
-          businessId,
-          purchaseId,
-          amount: roundMoney(amount),
-          method,
-          notes: payload.notes?.trim() || null,
-          paymentDate: payload.paymentDate
-            ? new Date(`${payload.paymentDate}T00:00:00`)
-            : new Date(),
-        })
-        .returning({ id: purchasePayments.id });
-    } catch (err) {
-      if ((err as { code?: string }).code === "23505") {
-        throw new ConflictError(
-          "A payment with these details already exists.",
-        );
-      }
-      throw err;
-    }
-
-    const receivedAmount = roundMoney(toNumber(paymentMath.receivedAmount));
     const nextStatus = calculatePaymentStatus(
       paymentMath.updatedPaidAmount,
-      purchase.totalAmount,
-      receivedAmount,
+      paymentMath.updatedDueAmount,
     );
+    if (policy?.requireReviewedInvoice) await assertReviewedInvoiceCoverage(tx, businessId, purchaseId, paymentMath.updatedPaidAmount);
+    const approval = amount >= (policy?.supplierPaymentApprovalAmount ?? Infinity) ? await requireFinancialApproval(tx,
+      { businessId, actorId: actorUserId, locationId: purchase.locationId }, "purchase.disbursement",
+      { purchaseId, amount, method, externalReference, requestHash, notes, paymentDate: payload.paymentDate ?? null,
+        paidBefore: purchase.paidAmount }, payload.approvalToken) : null;
+    const snapshot = {
+      purchaseOrderNumber: purchase.purchaseOrderNumber,
+      outstandingAfter: roundMoney(paymentMath.updatedDueAmount),
+      paymentStatus: nextStatus,
+    };
+    const [inserted] = await tx
+      .insert(purchasePayments)
+      .values({
+        businessId,
+        purchaseId,
+        amount,
+        method,
+        notes,
+        externalReference,
+        paymentDate: payload.paymentDate
+          ? new Date(`${payload.paymentDate}T00:00:00`)
+          : new Date(),
+        ...(idempotencyKey && { idempotencyKey, requestHash, responseSnapshot: snapshot }),
+      })
+      .returning({ id: purchasePayments.id });
+
+    if (!inserted) throw new Error("Supplier payment insert returned no row.");
 
     await tx
       .update(purchases)
@@ -708,14 +822,24 @@ export async function recordSupplierPayment(
         and(eq(purchases.id, purchaseId), eq(purchases.businessId, businessId)),
       );
 
-    return {
-      purchaseId,
-      purchaseOrderNumber: purchase.purchaseOrderNumber,
-      paymentId: inserted?.id ?? 0,
-      amount: roundMoney(amount),
-      outstandingAfter: roundMoney(paymentMath.updatedDueAmount),
-      paymentStatus: nextStatus,
-    };
+    // Finance & Growth: post the supplier payment to the ledger (DR
+    // payable / CR cash-bank; no-op before activation; idempotent).
+    await postPurchasePaymentLedgerEntry(tx, {
+      businessId, paymentId: inserted.id, purchaseId, amount, method, locationId: null, actorUserId,
+    });
+    if (actorUserId != null) {
+      await recordPurchasePaymentCashOutInTx(tx, {
+        businessId, userId: actorUserId, amount, paymentId: inserted.id, purchaseId, locationId: purchase.locationId, method,
+      });
+    }
+    await recordAuditInTx(tx, {
+      businessId, actorUserId, locationId: purchase.locationId,
+      action: "purchase.payment_recorded", entityType: "purchase_payment", entityId: inserted.id,
+      approvalId: approval?.id ?? null,
+      metadata: { purchaseId, supplierId: supplier.id, amount, method, outstandingAfter: snapshot.outstandingAfter },
+    });
+
+    return { purchaseId, paymentId: inserted.id, amount, ...snapshot };
   });
 }
 
@@ -737,12 +861,20 @@ export async function getDueManagementTrend(businessId: number, days: number) {
       GROUP BY 1
     `),
     db.execute(sql`
-      SELECT
-        to_char(payment_date::date, 'YYYY-MM-DD') AS day,
-        COALESCE(SUM(amount), 0)::float8 AS total
-      FROM purchase_payments
-      WHERE payment_date >= CURRENT_DATE - (${safeDays - 1} * INTERVAL '1 day')
-        AND business_id = ${businessId}
+      SELECT to_char(posted_on, 'YYYY-MM-DD') AS day, coalesce(sum(amount), 0)::float8 AS total
+      FROM (
+        SELECT payment_date::date AS posted_on, amount FROM purchase_payments
+        WHERE business_id = ${businessId} AND NOT is_advance_allocation
+          AND payment_date >= CURRENT_DATE - (${safeDays - 1} * INTERVAL '1 day')
+        UNION ALL
+        SELECT j.entry_date, a.amount FROM supplier_advances a
+          JOIN journal_entries j ON j.id = a.journal_id AND j.business_id = a.business_id
+        WHERE a.business_id = ${businessId} AND j.entry_date >= CURRENT_DATE - (${safeDays - 1})::integer
+        UNION ALL
+        SELECT j.entry_date, -a.amount FROM supplier_advances a
+          JOIN journal_entries j ON j.id = a.reversal_journal_id AND j.business_id = a.business_id
+        WHERE a.business_id = ${businessId} AND j.entry_date >= CURRENT_DATE - (${safeDays - 1})::integer
+      ) outflows
       GROUP BY 1
     `),
   ]);
@@ -776,15 +908,16 @@ export async function getDueManagementTrend(businessId: number, days: number) {
 /* Payment history                                                     */
 /* ------------------------------------------------------------------ */
 
-export async function getSalePayments(businessId: number, saleId: number) {
+export async function getSalePayments(businessId: number, saleId: number, allowedLocationIds?: number[] | null) {
   const [sale] = await db
-    .select({ id: sales.id, invoiceNumber: sales.invoiceNumber })
+    .select({ id: sales.id, invoiceNumber: sales.invoiceNumber, locationId: sales.locationId })
     .from(sales)
     .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)))
     .limit(1);
   if (!sale) {
     throw new NotFoundError("Sale not found.");
   }
+  assertLocationInScope(sale.locationId, allowedLocationIds);
 
   const payments = await db
     .select({
@@ -820,11 +953,13 @@ export async function getSalePayments(businessId: number, saleId: number) {
 export async function getPurchasePayments(
   businessId: number,
   purchaseId: number,
+  allowedLocationIds?: number[] | null,
 ) {
   const [purchase] = await db
     .select({
       id: purchases.id,
       purchaseOrderNumber: purchases.purchaseOrderNumber,
+      locationId: purchases.locationId,
     })
     .from(purchases)
     .where(and(eq(purchases.id, purchaseId), eq(purchases.businessId, businessId)))
@@ -832,6 +967,7 @@ export async function getPurchasePayments(
   if (!purchase) {
     throw new NotFoundError("Purchase not found.");
   }
+  if (purchase.locationId !== null) assertLocationInScope(purchase.locationId, allowedLocationIds);
 
   const payments = await db
     .select({
@@ -839,6 +975,8 @@ export async function getPurchasePayments(
       amount: purchasePayments.amount,
       method: purchasePayments.method,
       notes: purchasePayments.notes,
+      externalReference: purchasePayments.externalReference,
+      isAdvanceAllocation: purchasePayments.isAdvanceAllocation,
       paymentDate: purchasePayments.paymentDate,
     })
     .from(purchasePayments)
@@ -864,7 +1002,7 @@ export async function getPurchasePayments(
 /* ------------------------------------------------------------------ */
 
 type LedgerTransactionRow = {
-  type: "invoice" | "payment" | "refund" | "purchase" | "return";
+  type: "invoice" | "payment" | "refund" | "purchase" | "return" | "cancellation" | "write_off" | "write_off_reversal";
   transactionDate: Date | string | null;
   reference: string;
   description: string | null;
@@ -999,10 +1137,22 @@ export async function getCustomerLedger(
       ),
     );
 
+  const writeOffRows = await db.select({ id: receivableWriteOffs.id, amount: receivableWriteOffs.amount,
+    createdAt: receivableWriteOffs.createdAt, reversedAt: journalEntries.createdAt }).from(receivableWriteOffs)
+    .innerJoin(sales, and(eq(sales.id, receivableWriteOffs.saleId), eq(sales.businessId, receivableWriteOffs.businessId)))
+    .leftJoin(journalEntries, and(eq(journalEntries.id, receivableWriteOffs.reversalJournalId), eq(journalEntries.businessId, receivableWriteOffs.businessId)))
+    .where(and(eq(sales.businessId, businessId), eq(sales.customerId, customerId)));
+  const writeOffEntries: LedgerTransactionRow[] = writeOffRows.flatMap((row) => {
+    const entry: LedgerTransactionRow = { type: "write_off", transactionDate: row.createdAt,
+      reference: `WO-${row.id}`, description: "Receivable written off", debit: 0, credit: row.amount, relatedId: row.id };
+    return row.reversedAt ? [entry, { ...entry, type: "write_off_reversal", transactionDate: row.reversedAt,
+      reference: `WOR-${row.id}`, description: "Receivable write-off reversed", debit: row.amount, credit: 0 }] : [entry];
+  });
   const allRows: LedgerTransactionRow[] = [
     ...saleRows,
     ...paymentRows,
     ...refundRows,
+    ...writeOffEntries,
   ];
 
   // Opening balance = net movement strictly before the start date, so no
@@ -1064,70 +1214,7 @@ export async function getSupplierLedger(
     throw new NotFoundError("Supplier not found.");
   }
 
-  // Supplier ledger direction: purchases increase what the shop owes
-  // (debit); payments made and purchase returns reduce it (credit).
-  // Built from the source tables — the supplier_ledger table only holds
-  // purchase-return rows today, so reading it here would double count.
-  const purchaseRows = await db
-    .select({
-      type: sql<"purchase">`'purchase'`,
-      transactionDate: purchases.purchaseDate,
-      reference: purchases.purchaseOrderNumber,
-      description: sql<string>`'Purchase invoice'`,
-      debit: purchases.totalAmount,
-      credit: sql<number>`0`,
-      relatedId: purchases.id,
-    })
-    .from(purchases)
-    .where(
-      and(
-        eq(purchases.supplierId, supplierId),
-        eq(purchases.businessId, businessId),
-      ),
-    );
-
-  const paymentRows = await db
-    .select({
-      type: sql<"payment">`'payment'`,
-      transactionDate: purchasePayments.paymentDate,
-      reference: sql<string>`'PAY-' || ${purchasePayments.id}`,
-      description: sql<string>`'Payment made (' || ${purchasePayments.method} || ')'`,
-      debit: sql<number>`0`,
-      credit: purchasePayments.amount,
-      relatedId: purchasePayments.id,
-    })
-    .from(purchasePayments)
-    .innerJoin(purchases, eq(purchasePayments.purchaseId, purchases.id))
-    .where(
-      and(
-        eq(purchases.supplierId, supplierId),
-        eq(purchases.businessId, businessId),
-      ),
-    );
-
-  const returnRows = await db
-    .select({
-      type: sql<"return">`'return'`,
-      transactionDate: purchaseReturns.returnDate,
-      reference: sql<string>`'RET-' || ${purchaseReturns.id}`,
-      description: sql<string>`'Purchase return'`,
-      debit: sql<number>`0`,
-      credit: purchaseReturns.totalAmount,
-      relatedId: purchaseReturns.id,
-    })
-    .from(purchaseReturns)
-    .where(
-      and(
-        eq(purchaseReturns.supplierId, supplierId),
-        eq(purchaseReturns.businessId, businessId),
-      ),
-    );
-
-  const allRows: LedgerTransactionRow[] = [
-    ...purchaseRows,
-    ...paymentRows,
-    ...returnRows,
-  ];
+  const allRows = await readSupplierLedgerEvents(db, businessId, supplierId);
 
   const hasFrom = query.from !== undefined;
   const fromDate = hasFrom ? startOfDay(query.from!).getTime() : 0;

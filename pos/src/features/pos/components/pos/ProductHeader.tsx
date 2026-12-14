@@ -1,8 +1,10 @@
 import { useEffect, useRef } from "react";
+import { useHotkeyAction } from "../../hotkeys/hotkeyBus";
 import { Link } from "react-router";
 import { ArrowUpRight, Barcode, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Kbd } from "@/components/common/Kbd";
 
 export function ProductHeader({
   searchProducts,
@@ -14,6 +16,10 @@ export function ProductHeader({
   onScan: (code: string) => void;
 }) {
   const searchRef = useRef<HTMLInputElement>(null);
+
+  // Phase 3 hotkeys: F1 (product search) and F8 (barcode focus) land here.
+  useHotkeyAction("product-search", () => searchRef.current?.focus());
+  useHotkeyAction("barcode-focus", () => searchRef.current?.focus());
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -39,7 +45,7 @@ export function ProductHeader({
     <header className="shrink-0 space-y-4 border-b px-4 py-4 sm:px-5">
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
-          <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-lg font-bold text-white shadow-sm">
+          <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-emerald-700 text-lg font-bold text-white shadow-sm">
             P
           </div>
           <div className="min-w-0">
@@ -85,7 +91,9 @@ export function ProductHeader({
         />
         <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center gap-1.5 text-xs text-muted-foreground">
           <Barcode className="size-4" />
-          <kbd className="rounded border bg-muted px-1.5 py-0.5 font-sans">/</kbd>
+          <Kbd keys={["F1"]} />
+          <span className="hidden sm:inline">or</span>
+          <Kbd keys={["/"]} />
           <span className="hidden sm:inline">to search</span>
         </div>
       </div>

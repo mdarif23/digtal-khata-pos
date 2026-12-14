@@ -1,5 +1,7 @@
 "use client";
 
+import { useBn } from "../locale";
+import { label as t } from "@/lib/labels";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
@@ -12,6 +14,7 @@ import { signIn } from "@/lib/api/auth";
 import { useAuth } from "@/components/providers/auth-provider";
 
 export function SignInForm() {
+  const bn = useBn();
   const router = useRouter();
   const { onSignedIn } = useAuth();
   const [serverError, setServerError] = useState<string | null>(null);
@@ -40,7 +43,7 @@ export function SignInForm() {
       className="space-y-5"
     >
       {serverError ? (
-        <Alert tone="warning" title="Sign-in failed" role="alert">
+        <Alert tone="warning" title={t(bn, "Sign-in failed")} role="alert">
           {serverError}
         </Alert>
       ) : null}
@@ -71,7 +74,7 @@ export function SignInForm() {
         className="w-full"
         disabled={isSubmitting}
       >
-        {isSubmitting ? "Signing in…" : "Sign in to ezPos"}
+        {isSubmitting ? t(bn, "Signing in…") : t(bn, "Sign in to ezPos")}
       </Button>
       {isSubmitSuccessful && !serverError ? (
         <p role="status" className="text-sm text-slate-500">

@@ -29,3 +29,13 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Bridge distribution zips (build artifacts served by the backend)
+ezPosBackend/public/downloads/*.zip
+
+# Local QA reports, screenshots and regression evidence
+/EZPOS_END_TO_END_QA_REPORT.md
+/EZPOS_IMPLEMENTATION_AND_REGRESSION.md
+/EZPOS_PHASES_09_14/
+/EZPOS_QA_EVIDENCE/
+/EZPOS_REGRESSION/

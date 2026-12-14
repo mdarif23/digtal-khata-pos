@@ -1,4 +1,4 @@
-import { Badge } from "@/components/ui/badge";
+import { Link } from "react-router";
 import {
   Table,
   TableBody,
@@ -7,24 +7,24 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { MapPin, Phone } from "lucide-react";
+import { EmptyState } from "@/components/common/EmptyState";
+import { StatusBadge } from "@/components/common/StatusBadge";
+import { CustomerDialog } from "@/features/Contacts/components/customers/CustomerDialog";
+import { MapPin, Phone, Users } from "lucide-react";
+import { formatCurrency } from "@/lib/format";
 import type { InputValue } from "@/types/customers.types";
 
 interface CustomersTableProps {
+  canViewIntelligence?: boolean;
   customers: InputValue[];
   dueByCustomer: Map<number, number>;
   loading: boolean;
   dueStatus: "loading" | "error" | "loaded";
 }
 
-const money = new Intl.NumberFormat("en-BD", {
-  style: "currency",
-  currency: "BDT",
-  maximumFractionDigits: 2,
-});
-
 export function CustomersTable({
   customers,
+  canViewIntelligence,
   dueByCustomer,
   loading,
   dueStatus,
@@ -60,7 +60,9 @@ export function CustomersTable({
                       <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10 font-semibold text-primary">
                         {customer.name.slice(0, 1).toUpperCase()}
                       </div>
-                      <span className="font-medium">{customer.name}</span>
+                      {canViewIntelligence ? (
+                        <Link className="font-medium hover:underline" to={"/customers/" + customer.id}>{customer.name}</Link>
+                      ) : <span className="font-medium">{customer.name}</span>}
                     </div>
                   </TableCell>
                   <TableCell>
@@ -87,35 +89,52 @@ export function CustomersTable({
                     )}
                   </TableCell>
                   <TableCell className="text-right">
-                    {dueStatus === "loading" ? (
-                      <span className="text-sm text-muted-foreground">
-                        Loading…
-                      </span>
-                    ) : dueStatus === "error" ? (
-                      <span className="text-sm text-muted-foreground">
-                        Unavailable
-                      </span>
-                    ) : due > 0 ? (
-                      <Badge
-                        variant="secondary"
-                        className="bg-amber-500/10 text-amber-700 dark:text-amber-400"
-                      >
-                        {money.format(due)}
-                      </Badge>
-                    ) : (
-                      <span className="text-sm text-muted-foreground">No due</span>
-                    )}
+                    <div className="flex items-center justify-end gap-2">
+                      {dueStatus === "loading" ? (
+                        <span className="text-sm text-muted-foreground">
+                          Loading…
+                        </span>
+                      ) : dueStatus === "error" ? (
+                        <span className="text-sm text-muted-foreground">
+                          Unavailable
+                        </span>
+                      ) : due > 0 ? (
+                        <StatusBadge tone="warning" className="tabular-nums">
+                          {formatCurrency(due)}
+                        </StatusBadge>
+                      ) : (
+                        <span className="text-sm text-muted-foreground">No due</span>
+                      )}
+                      {/* E1-004: correct the customer's contact details.
+                          E3-001: seed the ACTUAL credit limit — the dialog
+                          submits the field verbatim, so omitting it used to
+                          wipe every limit to unlimited on save. */}
+                      <CustomerDialog
+                        editCustomer={{
+                          id: customer.id,
+                          name: customer.name,
+                          phone: customer.phone ?? "",
+                          address: customer.address ?? "",
+                          creditLimit: customer.creditLimit ?? null,
+                          // E1-012: seed the consent toggles.
+                          marketingOptIn: customer.marketingOptIn ?? false,
+                          transactionalOptOut:
+                            customer.transactionalOptOut ?? false,
+                        }}
+                      />
+                    </div>
                   </TableCell>
                 </TableRow>
               );
             })
           ) : (
             <TableRow>
-              <TableCell
-                colSpan={4}
-                className="h-28 text-center text-muted-foreground"
-              >
-                No customers match this search.
+              <TableCell colSpan={4} className="p-0">
+                <EmptyState
+                  icon={Users}
+                  title="No customers found"
+                  description="No customers match this search."
+                />
               </TableCell>
             </TableRow>
           )}

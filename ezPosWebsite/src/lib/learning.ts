@@ -1,0 +1,173 @@
+type Lesson = [string, string, string, string, string];
+export const learning: Record<string, Lesson[]> = {
+  about: [
+    [
+      "Retail in Bangladesh",
+      "বাংলাদেশের খুচরা ব্যবসা",
+      "A busy shop should be able to check a balance while the customer is still at the counter. ezPos brings sales, stock and credit records into one browser workspace for independent shops and growing teams.",
+      "ক্রেতা কাউন্টারে থাকতেই যেন বাকি মেলানো যায়। ছোট দোকান ও বড় হতে থাকা দলের বিক্রয়, স্টক ও বাকি এক জায়গায় রাখে ezPos।",
+      "/demo",
+    ],
+    [
+      "How we approach the product",
+      "পণ্য তৈরির লক্ষ্য",
+      "We start with daily routines. A purchase should explain a change on the shelf, and a collection should explain a change in the ledger. Use the tour to check those routines against your shop.",
+      "দৈনন্দিন কাজই আমাদের ভিত্তি। ক্রয় থেকে স্টকের পরিবর্তন আর আদায় থেকে বাকির পরিবর্তন বোঝা দরকার। ডেমোতে নিজের কাজ মিলিয়ে দেখুন।",
+      "/features",
+    ],
+    [
+      "Setup and feedback",
+      "সহায়তা ও মতামত",
+      "Tell us where a workflow breaks down, which device you use and what you expected. Keep screenshots free of customer information.",
+      "কোন যন্ত্রে কী সমস্যা হচ্ছে জানান। স্ক্রিনশটে ক্রেতার তথ্য রাখবেন না।",
+      "/contact",
+    ],
+  ],
+  security: [
+    [
+      "Account access",
+      "অ্যাকাউন্টে প্রবেশ",
+      "Sign in with your own account. Session renewal uses an HttpOnly cookie. Sign out on shared computers and use password recovery if you lose access.",
+      "নিজের অ্যাকাউন্ট ব্যবহার করুন। সেশন নবায়নে HttpOnly কুকি ব্যবহৃত হয়। অন্যের কম্পিউটারে কাজ শেষে লগআউট করুন।",
+      "/forgot-password",
+    ],
+    [
+      "Business permissions",
+      "ব্যবসার অনুমতি",
+      "Business-scoped requests check active membership on the server. Assign roles for each job and review access when someone leaves. Check the selected business before changing billing.",
+      "সার্ভার ব্যবসার সদস্যপদ যাচাই করে। কাজ অনুযায়ী অনুমতি দিন। কর্মী চলে গেলে অনুমতি পর্যালোচনা করুন। বিল দেওয়ার আগে ব্যবসা মিলিয়ে নিন।",
+      "/features/staff",
+    ],
+    [
+      "Your records",
+      "আপনার তথ্য",
+      "Review the privacy policy and terms for data rights. Ask support about export, backup coverage and recovery options before relying on a restore. Report suspicious activity through Contact without sending credentials.",
+      "তথ্যের অধিকার জানতে গোপনীয়তা নীতি দেখুন। ব্যাকআপ ও তথ্য ফেরানোর ব্যবস্থা জানতে সহায়তা নিন। সন্দেহজনক কিছু দেখলে পাসওয়ার্ড না দিয়ে জানান।",
+      "/privacy",
+    ],
+  ],
+  hardware: [
+    [
+      "Browser setup",
+      "ব্রাউজার প্রস্তুতি",
+      "Use a desktop or laptop with a current browser and reliable internet. Test sign-in and a receipt preview on each terminal. Specific OS versions, phones and tablet combinations are unverified.",
+      "হালনাগাদ ব্রাউজার ও নির্ভরযোগ্য ইন্টারনেটসহ কম্পিউটার ব্যবহার করুন। প্রতিটি কাউন্টারে লগইন ও রসিদ পরীক্ষা করুন। নির্দিষ্ট অপারেটিং সিস্টেম বা ফোন যাচাই করা হয়নি।",
+      "/getting-started",
+    ],
+    [
+      "Receipts and drawers",
+      "রসিদ ও ক্যাশ ড্রয়ার",
+      "Browser printing uses the system print dialog. For direct thermal printing, a compatible ESC/POS printer, WebUSB browser support and device permission are required. A wired cash drawer needs a compatible printer port. Test paper width and drawer operation first.",
+      "ব্রাউজার থেকে সিস্টেমের প্রিন্ট অপশন ব্যবহার করুন। সরাসরি প্রিন্টে উপযুক্ত ESC/POS প্রিন্টার, WebUSB ও অনুমতি লাগে। ক্যাশ ড্রয়ারকে উপযুক্ত প্রিন্টার পোর্টে লাগিয়ে পরীক্ষা করুন।",
+      "/features/receipts",
+    ],
+    [
+      "Scanners and other devices",
+      "স্ক্যানার ও অন্যান্য যন্ত্র",
+      "Test a keyboard-style USB scanner in the product search field. Verify the exact code appears once. Check label size and driver settings separately. Confirm network printers and any required local bridge before purchase. Customer displays and scales are unverified.",
+      "পণ্য খোঁজার ঘরে USB কিবোর্ড স্ক্যানার দিয়ে কোডটি একবার আসে কি না দেখুন। লেবেলের মাপ, ড্রাইভার, নেটওয়ার্ক প্রিন্টার ও স্থানীয় সফটওয়্যার যাচাই করুন। ডিসপ্লে ও ওজন মেশিন নিশ্চিত নয়।",
+      "/contact",
+    ],
+  ],
+  "getting-started": [
+    [
+      "Choose a workspace",
+      "ব্যবসা বাছুন",
+      "Create an account, then confirm the business name on the dashboard. Choose counter, online or both. Open an existing membership instead of creating the same shop twice.",
+      "অ্যাকাউন্ট খুলে ড্যাশবোর্ডে নাম নিশ্চিত করুন। দোকান, অনলাইন বা উভয় বাছুন। একই দোকান দুবার খুলবেন না।",
+      "/dashboard",
+    ],
+    [
+      "Count opening stock",
+      "শুরুর স্টক গুনুন",
+      "Confirm the stock location, currency and time zone. Add one product, its unit and opening quantity. Check that the shelf count agrees before entering the rest.",
+      "শাখা, মুদ্রা ও সময় অঞ্চল নিশ্চিত করুন। একটি পণ্যের একক ও শুরুর পরিমাণ দিয়ে তাকের সঙ্গে মিলিয়ে নিন।",
+      "/migration",
+    ],
+    [
+      "Record a sale",
+      "বিক্রয় লিখুন",
+      "Check receipt settings and preview the print layout. At your first real sale choose the variant and quantity, record the payment and compare the remaining stock with the shelf.",
+      "রসিদের সেটিং দেখুন। প্রথম বিক্রয়ে ভ্যারিয়েন্ট ও পরিমাণ বেছে টাকা লিখুন। বাকি পণ্য তাকের সঙ্গে মিলান।",
+      "/features/point-of-sale",
+    ],
+  ],
+  migration: [
+    [
+      "Pick a cutover date",
+      "তারিখ ঠিক করুন",
+      "Keep a dated copy of your paper khata, Excel workbook or old POS export. Pause entries during the count. Separate products, customers and suppliers. Keep codes as text to preserve leading zeros.",
+      "খাতা, এক্সেল বা পুরোনো সফটওয়্যারের কপি রাখুন। গণনার সময় এন্ট্রি বন্ধ রাখুন। পণ্য, ক্রেতা ও সরবরাহকারী আলাদা করুন। কোডের শুরুর শূন্য রাখুন।",
+      "/features/products",
+    ],
+    [
+      "Import a small sample",
+      "কিছু তথ্য দিয়ে পরীক্ষা",
+      "Use the product import wizard's XLSX template. Map CSV or XLSX columns to the current template and review errors before confirming. Use separate contact templates for customers and suppliers. Compare the sample with the source before importing the rest.",
+      "পণ্য আমদানির XLSX নমুনা নিন। CSV বা XLSX কলাম মিলিয়ে ভুল ঠিক করুন। ক্রেতা ও সরবরাহকারীর জন্য আলাদা নমুনা নিন। কিছু তথ্য যাচাই করে বাকিটা আনুন।",
+      "/tutorials",
+    ],
+    [
+      "Reconcile opening balances",
+      "প্রারম্ভিক হিসাব মিলান",
+      "Count opening units by location and variant. Check imported stock before adding quantities again. Match outstanding customer and supplier totals separately. Ask support how to enter opening balances before posting them. Avoid duplicating historical sales.",
+      "শাখা ও ভ্যারিয়েন্ট ধরে স্টক গুনুন। একই স্টক দুবার দেবেন না। ক্রেতার বাকি ও সরবরাহকারীর দেনা আলাদা মেলান। প্রারম্ভিক জের লেখার আগে সহায়তা নিন।",
+      "/contact",
+    ],
+  ],
+  help: [
+    [
+      "Can't sign in?",
+      "লগইন হচ্ছে না?",
+      "Use your registered email to request a reset. If you belong to several shops, check the business selector after signing in.",
+      "নিবন্ধিত ইমেইল দিয়ে পাসওয়ার্ড বদলান। লগইনের পর সঠিক ব্যবসা বাছুন।",
+      "/forgot-password",
+    ],
+    [
+      "Unable to record a sale?",
+      "বিক্রয় লেখা যাচ্ছে না?",
+      "Check the selected business, subscription status and staff permissions. Read-only accounts can review billing. Check payment history before retrying a charge.",
+      "ব্যবসা, সাবস্ক্রিপশন ও কর্মীর অনুমতি দেখুন। আবার টাকা দেওয়ার আগে বিলিং দেখুন।",
+      "/account/subscription",
+    ],
+    [
+      "Need technical help?",
+      "কারিগরি সহায়তা",
+      "Include the page, device and approximate time of the issue. Remove customer data from any example.",
+      "সময়, পাতা ও যন্ত্রের নাম দিন। ক্রেতার তথ্য বাদ দিন।",
+      "/contact",
+    ],
+  ],
+  tutorials: [
+    [
+      "Collect a due",
+      "বাকি আদায়",
+      "For a ৳900 credit sale, find the same customer when they pay ৳600. Record a collection and verify that the outstanding balance falls by ৳600. A new sale would count the revenue twice.",
+      "৯০০ টাকা বাকির মধ্যে ৬০০ পেলে একই ক্রেতার খাতায় আদায় লিখুন। বাকি ৬০০ কমেছে কি না দেখুন। নতুন বিক্রয় লিখলে আয় দুবার গণনা হবে।",
+      "/features/due-management",
+    ],
+    [
+      "Receive a short delivery",
+      "কম পণ্য এলে",
+      "If 32 of 40 packs arrive, receive 32 against the purchase order. Check that eight remain open. Match your payment against the supplier account.",
+      "৪০টির মধ্যে ৩২টি এলে ৩২টি গ্রহণ করুন। ৮টি বাকি দেখুন। সরবরাহকারীর খাতায় টাকা মিলান।",
+      "/features/purchases",
+    ],
+  ],
+  blog: [
+    [
+      "A closing routine for a grocery counter",
+      "মুদি দোকানের দিন শেষের হিসাব",
+      "Start with the sales report for today. Separate cash receipts from credit sales, then account for collections against older dues. A busy day can show high sales and little cash when customers buy on credit.",
+      "আজকের রিপোর্টে নগদ ও বাকি আলাদা করুন। পুরোনো বাকি আদায় আলাদা ধরুন। বাকিতে বিক্রি বেশি হলে ভালো বিক্রয়েও নগদ কম হতে পারে।",
+      "/features/reports",
+    ],
+    [
+      "Before an Eid clothing restock",
+      "ঈদের আগে পোশাক কেনা",
+      "Ten shirts left can mean ten small sizes and no medium. Count each colour and size separately before ordering. Keep returned pieces apart until you know which can go back on display.",
+      "দশটি জামা থাকলেও সব ছোট মাপের হতে পারে। কেনার আগে রং ও মাপ ধরে গুনুন। ফেরত পণ্য যাচাইয়ের আগে আলাদা রাখুন।",
+      "/industries/clothing",
+    ],
+  ],
+};

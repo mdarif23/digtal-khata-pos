@@ -6,6 +6,7 @@
  *
  * Plain `npm test` NEVER runs this file.
  */
+import {catalog as webhookCatalog} from "../modules/webhooks/catalog.js";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createHmac } from "node:crypto";
@@ -52,7 +53,7 @@ describe("unified orders integration", { skip: !runIntegration }, () => {
       const url = req.url ?? "";
       let raw = "";
       req.on("data", (chunk) => (raw += chunk));
-      req.on("end", () => {
+      req.on("end", async () => {
         let body: any = null;
         try {
           body = raw ? JSON.parse(raw) : null;
@@ -70,6 +71,14 @@ describe("unified orders integration", { skip: !runIntegration }, () => {
           return;
         }
         res.writeHead(200, { "Content-Type": "application/json" });
+        if(req.method==="GET"){res.end("[]");return;}
+        if(url.endsWith("/webhooks")){
+          const id=body.topic==="order.created"?1:2;
+          const ping="webhook_id="+id;
+          const verified=await fetch(baseUrl+new URL(body.delivery_url).pathname,{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded","x-wc-webhook-signature":createHmac("sha256",body.secret).update(ping).digest("base64")},body:ping});
+          assert.equal(verified.status,200);
+          res.end(JSON.stringify({id}));return;
+        }
         res.end(JSON.stringify({ id: 1, ...body }));
       });
     });
@@ -201,7 +210,7 @@ describe("unified orders integration", { skip: !runIntegration }, () => {
   }
 
   async function connectWc(ctx: Ctx): Promise<number> {
-    await api(ctx, "PUT", `/api/businesses/${ctx.businessId}`, {
+    await api(ctx, "PATCH", `/api/businesses/${ctx.businessId}/mode`, {
       mode: "omnichannel",
     });
     const connect = await api(
@@ -231,10 +240,8 @@ describe("unified orders integration", { skip: !runIntegration }, () => {
     wcOrderId: number,
     status: string,
   ): Promise<void> {
-    const secret = (
-      (await pg!.query("SELECT webhook_secret FROM integrations WHERE id = $1", [integrationId]))
-        .rows[0] as { webhook_secret: string }
-    ).webhook_secret;
+    const { webhook_secret: secret, webhook_token: token } = (await pg!.query(
+      "SELECT webhook_secret, webhook_token FROM integrations WHERE id=$1", [integrationId])).rows[0];
     const mapping = (
       await pg!.query(
         "SELECT external_product_id FROM integration_product_mappings WHERE integration_id = $1",
@@ -252,7 +259,7 @@ describe("unified orders integration", { skip: !runIntegration }, () => {
       .update(JSON.stringify(payload))
       .digest("base64");
     const res = await fetch(
-      `${baseUrl}/api/integrations/woocommerce/webhook/${secret}`,
+      `${baseUrl}/api/integrations/woocommerce/webhook/${token}`,
       {
         method: "POST",
         headers: {
@@ -263,6 +270,15 @@ describe("unified orders integration", { skip: !runIntegration }, () => {
       },
     );
     assert.equal(res.status, 200);
+    if (status === "processing") {
+      const { id, payment_status } = (await pg!.query(
+        "SELECT id, payment_status FROM sales WHERE business_id=$1 AND external_order_id=$2",
+        [ctx.businessId, String(wcOrderId)])).rows[0];
+      assert.equal(payment_status, "unpaid");
+      // These fixtures exercise fulfillment after actual collection.
+      const collection = await api(ctx, "POST", "/api/businesses/" + ctx.businessId + "/orders/" + id + "/mark-paid");
+      assert.equal(collection.status, 200);
+    }
   }
 
   it("lists orders across channels with filters", async () => {
@@ -270,10 +286,11 @@ describe("unified orders integration", { skip: !runIntegration }, () => {
     const variantId = await seedVariant(owner.businessId, 20);
 
     // A POS sale (created directly via SQL for isolation simplicity) and an
-    // online order via the WooCommerce webhook.
+    // online order via the WooCommerce webhook. POS sales never appear in
+    // the online orders list — the module is online-channels only.
     const wcPosSale = await pg!.query(
-      `INSERT INTO sales (business_id, status, channel, subtotal, discount, vat, final_total, payment_status, due_amount)
-       VALUES ($1, 'completed', 'pos', 500, 0, 0, 500, 'paid', 0) RETURNING id`,
+      `INSERT INTO sales (business_id, invoice_number, status, channel, subtotal, discount, vat, final_total, payment_status, due_amount)
+       VALUES ($1, 'POS-FIXTURE-1', 'completed', 'pos', 500, 0, 0, 500, 'paid', 0) RETURNING id`,
       [owner.businessId],
     );
     await pg!.query(
@@ -286,15 +303,20 @@ describe("unified orders integration", { skip: !runIntegration }, () => {
 
     const all = await api(owner, "GET", `/api/businesses/${owner.businessId}/orders`);
     assert.equal(all.status, 200);
-    assert.equal(all.body.total, 2);
+    assert.equal(all.body.total, 1);
+    assert.equal(all.body.orders[0].channel, "woocommerce");
 
     const posOnly = await api(
       owner,
       "GET",
       `/api/businesses/${owner.businessId}/orders?channel=pos`,
     );
-    assert.equal(posOnly.body.total, 1);
-    assert.equal(posOnly.body.orders[0].channel, "pos");
+    // Counter sales require explicit all-sales scope, even for the owner.
+    assert.equal(posOnly.status, 403);
+    assert.match(posOnly.body.message, /owner access/i);
+    const scoped = await api(owner, "GET", "/api/businesses/" + owner.businessId + "/orders?channel=pos&scope=all-sales");
+    assert.equal(scoped.status, 200);
+    assert.equal(scoped.body.total, 1);
 
     const wcOnly = await api(
       owner,
@@ -328,7 +350,7 @@ describe("unified orders integration", { skip: !runIntegration }, () => {
       `/api/businesses/${owner.businessId}/orders?channel=woocommerce`,
     );
     const order = list.body.orders[0];
-    assert.equal(order.fulfillmentStatus, "processing");
+    assert.equal(order.fulfillmentStatus, "confirmed");
 
     // Invalid jump: unfulfilled → delivered is allowed by design, but the
     // transition map rejects nothing here — assert the valid path works.
@@ -359,8 +381,8 @@ describe("unified orders integration", { skip: !runIntegration }, () => {
 
     // POS orders reject fulfillment tracking.
     const posSale = await pg!.query(
-      `INSERT INTO sales (business_id, status, channel, subtotal, discount, vat, final_total, payment_status, due_amount)
-       VALUES ($1, 'completed', 'pos', 200, 0, 0, 200, 'paid', 0) RETURNING id`,
+      `INSERT INTO sales (business_id, invoice_number, status, channel, subtotal, discount, vat, final_total, payment_status, due_amount)
+       VALUES ($1, 'POS-FIXTURE-2', 'completed', 'pos', 200, 0, 0, 200, 'paid', 0) RETURNING id`,
       [owner.businessId],
     );
     const posFulfill = await api(
@@ -377,6 +399,7 @@ describe("unified orders integration", { skip: !runIntegration }, () => {
     const variantId = await seedVariant(owner.businessId, 5);
     void variantId;
     const integrationId = await connectWc(owner);
+    await pg!.query(`insert into webhook_endpoints(business_id,url,events,"secretEncrypted") values($1,'http://127.0.0.1:9/test',$2,'{}')`,[owner.businessId,webhookCatalog.map(x=>x[0])]);
     await wcOrderWebhook(owner, integrationId, 7003, "pending");
 
     const list = await api(
@@ -401,6 +424,12 @@ describe("unified orders integration", { skip: !runIntegration }, () => {
     assert.equal(sale.status, "completed");
     assert.equal(sale.payment_status, "paid");
 
+    const events=(await pg!.query("select event,payload from webhook_deliveries where business_id=$1",[owner.businessId])).rows;
+    const created=events.filter(x=>x.event==="order.created");
+    assert.equal(created.length,1);
+    assert.equal(created[0].payload.__event.site,integrationId);
+    assert.equal(created[0].payload.channel,"woocommerce");
+    assert.ok(events.some(x=>x.event==="payment.succeeded"));
     // Marking a completed order paid again → 409.
     const again = await api(
       owner,
@@ -415,6 +444,7 @@ describe("unified orders integration", { skip: !runIntegration }, () => {
     const variantId = await seedVariant(owner.businessId, 5);
     void variantId;
     const integrationId = await connectWc(owner);
+    await pg!.query(`insert into webhook_endpoints(business_id,url,events,"secretEncrypted") values($1,'http://127.0.0.1:9/test',$2,'{}')`,[owner.businessId,webhookCatalog.map(x=>x[0])]);
     await wcOrderWebhook(owner, integrationId, 7004, "processing");
 
     const list = await api(
@@ -454,6 +484,7 @@ describe("unified orders integration", { skip: !runIntegration }, () => {
     }
     assert.ok(pushed, "refunded status was not pushed to WooCommerce");
 
+    assert.equal((await pg!.query("select id from webhook_deliveries where business_id=$1 and event='refund.created'",[owner.businessId])).rowCount,1);
     // Sync log recorded it.
     const logs = await pg!.query(
       "SELECT message FROM integration_sync_logs WHERE job_type = 'refund_sync' AND status = 'success' ORDER BY id DESC LIMIT 1",

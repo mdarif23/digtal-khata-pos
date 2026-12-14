@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   foreignKey,
   index,
@@ -16,13 +17,16 @@ import { saleItems } from "./saleItems.js";
 import { businesses } from "./businesses.js";
 import { locations } from "./locations.js";
 export const serialStatusEnum = pgEnum("serial_status", [
+  "quarantined",
+  "disposed",
   "in_stock", // 1. Sitting on the shelf, available to be sold.
   "reserved", // 2. Held for a specific customer order or quote (not available for normal sale).
   "sold", // 3. Sold to a customer and left the store.
   "returned", // 4. Customer brought it back (needs inspection before it can be 'in_stock' again).
   "in_repair", // 5. Sent to the manufacturer or IT department for fixing.
-  "damaged", // 6. Broken, cannot be sold, waiting to be written off.
-  "lost", // 7. Missing during stocktake (inventory shrinkage).
+  "in_transit", // 6. On a stock transfer between locations (migration 0079).
+  "damaged", // 7. Broken, cannot be sold, waiting to be written off.
+  "lost", // 8. Missing during stocktake (inventory shrinkage).
 ]);
 export const serialNumbers = pgTable(
   "serial_numbers",
@@ -49,6 +53,8 @@ export const serialNumbers = pgTable(
       foreignColumns: [locations.id, locations.businessId],
       name: "serial_numbers_location_business_fkey",
     }),
+    index("serial_numbers_health_in_stock_batch_idx").on(table.businessId, table.batchId, table.id)
+      .where(sql`${table.status} = 'in_stock'`),
     index("serial_numbers_business_location_idx").on(table.businessId, table.locationId),
     index("serial_numbers_business_id_idx").on(table.businessId),
     // Per-business uniqueness — the same physical serial may legitimately

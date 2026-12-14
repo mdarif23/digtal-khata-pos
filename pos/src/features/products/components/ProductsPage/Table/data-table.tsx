@@ -16,7 +16,6 @@ import {
 } from "@/components/ui/table";
 import { features, type DataTableFeatures } from "./data-table-features";
 import { Fragment, useEffect, useState } from "react";
-import { DataTablePagination } from "./data-table-pagination";
 import { DataTableViewOptions } from "./data-table-view-options";
 import { Check, Download, Pencil, X } from "lucide-react";
 import {
@@ -35,6 +34,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { isAxiosError } from "axios";
+import { buildVariantOptionsLabel } from "@/lib/variantDisplay";
 
 interface DataTableProps {
   columns: ColumnDef<DataTableFeatures, ProductType>[];
@@ -58,6 +58,7 @@ export function DataTable({
   const [rowSelection, setRowSelection] = useState({});
   const table = useTable({
     features,
+    manualPagination: true,
     data,
     columns,
     getRowCanExpand,
@@ -159,6 +160,7 @@ export function DataTable({
                               <TableRow>
                                 <TableHead>Variant</TableHead>
                                 <TableHead>SKU</TableHead>
+                                <TableHead>Barcode</TableHead>
                                 <TableHead className="text-center">
                                   Cost
                                 </TableHead>
@@ -200,7 +202,6 @@ export function DataTable({
           </TableBody>
         </Table>
       </div>
-      <DataTablePagination table={table} />
     </div>
   );
 }
@@ -224,9 +225,16 @@ export function ProductVariantRow({
   return (
     <TableRow key={variant.id}>
       <TableCell>
-        {variant.options?.map((option) => option.value).join("-")}
+        {buildVariantOptionsLabel(variant.options) || "Default variant"}
       </TableCell>
       <TableCell>{variant.sku}</TableCell>
+      <TableCell>
+        {variant.barcode ? (
+          <span className="font-mono text-xs">{variant.barcode}</span>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        )}
+      </TableCell>
       <TableCell className="text-center">{variant.purchaseCost ?? 0}</TableCell>
       <TableCell className="text-center">৳{variant.sellingPrice}</TableCell>
       <TableCell className="text-center">{variant.quantity}</TableCell>

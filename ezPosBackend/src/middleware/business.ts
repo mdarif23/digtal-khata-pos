@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "../db/schema/index.js";
 import { businessMemberships } from "../db/schema/businessMemberships.js";
 import { businesses } from "../db/schema/businesses.js";
@@ -46,6 +46,22 @@ async function resolveBusinessContext(
   businessId: number,
   requiredRoleSlug: string | null,
 ): Promise<boolean> {
+  const access = await readBusinessActor(businessId, req.user!.id, requiredRoleSlug);
+  if (access?.status === "active") {
+    req.membership = access.membership;
+    req.subscriptionAccess = access.subscriptionAccess;
+    return true;
+  }
+  if (access?.status === "suspended") {
+    res.status(403).json({ success: false, code: "BUSINESS_SUSPENDED",
+      message: "This business account is suspended. Contact ezPos support to restore access." });
+  } else {
+    res.status(403).json({ success: false, message: "You do not have access to this business." });
+  }
+  return false;
+}
+
+export async function readBusinessActor(businessId: number, userId: number, requiredRoleSlug: string | null = null) {
   const [membership] = await db
     .select({
       membershipId: businessMemberships.id,
@@ -59,32 +75,18 @@ async function resolveBusinessContext(
     .innerJoin(businesses, eq(businesses.id, businessMemberships.businessId))
     .where(
       and(
-        eq(businessMemberships.userId, req.user!.id),
+        eq(businessMemberships.userId, userId),
         eq(businessMemberships.businessId, businessId),
         eq(businessMemberships.status, "active"),
         ...(requiredRoleSlug ? [eq(roles.slug, requiredRoleSlug)] : []),
       ),
     );
 
-  if (!membership) {
-    res.status(403).json({
-      success: false,
-      message: "You do not have access to this business.",
-    });
-    return false;
-  }
+  if (!membership) return null;
 
   // Platform-level suspension blocks ALL access to the business —
   // stricter than subscription expiry (which keeps read-only + billing).
-  if (membership.businessStatus === "suspended") {
-    res.status(403).json({
-      success: false,
-      code: "BUSINESS_SUSPENDED",
-      message:
-        "This business account is suspended. Contact ezPos support to restore access.",
-    });
-    return false;
-  }
+  if (membership.businessStatus === "suspended") return { status: "suspended" as const };
 
   let effectivePermissions: string[];
   if (membership.roleSlug === "owner") {
@@ -95,7 +97,7 @@ async function resolveBusinessContext(
       .from(userRoles)
       .where(
         and(
-          eq(userRoles.userId, req.user!.id),
+          eq(userRoles.userId, userId),
           eq(userRoles.businessId, businessId),
         ),
       );
@@ -117,28 +119,26 @@ async function resolveBusinessContext(
           ).map((row) => row.key);
   }
 
+  // The LATEST subscription in any status — computeSubscriptionState maps
+  // non-open statuses (expired/canceled) to read-only, so the portal and POS
+  // see the TRUE state instead of a phantom "no subscription".
   const [subscription] = await db
     .select({
       status: subscriptions.status,
       currentPeriodEnd: subscriptions.currentPeriodEnd,
     })
     .from(subscriptions)
-    .where(
-      and(
-        eq(subscriptions.businessId, businessId),
-        inArray(subscriptions.status, [...OPEN_SUBSCRIPTION_STATUSES]),
-      ),
-    );
+    .where(eq(subscriptions.businessId, businessId))
+    .orderBy(desc(subscriptions.id))
+    .limit(1);
 
-  req.membership = {
+  return { status: "active" as const, subscriptionAccess: computeSubscriptionState(subscription ?? null), membership: {
     membershipId: membership.membershipId,
     businessId,
     roleSlug: membership.roleSlug,
     roleName: membership.roleName,
     permissions: effectivePermissions,
-  };
-  req.subscriptionAccess = computeSubscriptionState(subscription ?? null);
-  return true;
+  } };
 }
 
 function parseBusinessId(raw: string): number | null {

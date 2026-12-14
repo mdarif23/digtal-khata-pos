@@ -1,9 +1,10 @@
 "use client";
+import { channelRequest } from "./channel-request";
 
 /**
  * Customer-portal client for outbound webhook management (Phase 9.4).
  */
-import { API_BASE, getAccessToken, SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/auth";
+import { API_BASE, sendPortalRequest, getAccessToken, SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/auth";
 
 export interface ApiResult<T> {
   ok: boolean;
@@ -26,11 +27,26 @@ async function request<T>(
   }
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, { ...rest, headers });
+    res =
+      businessId && rest.method !== "GET"
+        ? await channelRequest(path, businessId, rest, headers, token)
+        : await sendPortalRequest(
+            () =>
+              fetch(API_BASE + path, {
+                ...rest,
+                headers,
+                signal: rest.signal ?? AbortSignal.timeout(20000),
+              }),
+            rest.method,
+            headers,
+            token,
+          );
   } catch {
     return { ok: false, status: 0, message: SERVER_UNREACHABLE_MESSAGE };
   }
   const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (res.ok && (body?.success !== true || (rest.method === "GET" && !Array.isArray(body.data))))
+    return { ok: false, status: res.status, message: "Unable to verify webhook data." };
   let data: unknown = body;
   let message: string;
   if (body && typeof body === "object" && "success" in body && "data" in body) {
@@ -38,25 +54,39 @@ async function request<T>(
     message =
       res.status === 0
         ? SERVER_UNREACHABLE_MESSAGE
-        : ((body.message as string | undefined) ??
-          (res.ok ? "Done." : "Something went wrong."));
+        : ((body.message as string | undefined) ?? (res.ok ? "Done." : "Something went wrong."));
   } else {
     message =
       res.status === 0
         ? SERVER_UNREACHABLE_MESSAGE
-        : res.ok
-          ? "Done."
-          : "Something went wrong.";
+        : ((body?.message as string | undefined) ?? (res.ok ? "Done." : "Something went wrong."));
   }
   return {
     ok: res.ok,
     status: res.status,
     message,
-    data: (data ?? undefined) as (T & { message?: string }) | undefined,
+    // Never hand an error envelope back as data: gated endpoints (403) and
+    // other failures omit the data key, so 'data' would otherwise be the
+    // whole { success, message } object — which crashed .map() calls in the
+    // UI. Failures carry NO data; the message above explains why.
+    data: (res.ok ? (data ?? undefined) : undefined) as (T & { message?: string }) | undefined,
   };
 }
 
 export interface WebhookEndpoint {
+  incident: string | null;
+  staged: boolean;
+  ready: boolean;
+  retireAt: string | null;
+  name?: string;
+  description?: string;
+  revision: number;
+  locationId?: number | null;
+  environment: string;
+  keyVersion: number;
+  verifiedAt?: string | null;
+  counts: { delivered: number; pending: number; failed: number; last: string | null };
+  integrationId?: number | null;
   id: number;
   url: string;
   events: string[];
@@ -65,6 +95,15 @@ export interface WebhookEndpoint {
 }
 
 export interface WebhookDelivery {
+  eventId: string;
+  test: boolean;
+  sending: boolean;
+  redacted: boolean;
+  duration: number | null;
+  orderId: string | null;
+  replayCount: number;
+  nextAttemptAt: string;
+  deliveredAt: string | null;
   id: number;
   event: string;
   status: string;
@@ -76,16 +115,27 @@ export interface WebhookDelivery {
 
 export async function fetchWebhookEndpoints(
   businessId: number,
+  archived = false,
 ): Promise<ApiResult<WebhookEndpoint[]>> {
-  return request(`/api/businesses/${businessId}/webhooks`, {
+  return request(`/api/businesses/${businessId}/webhooks` + (archived ? "?archived=1" : ""), {
     method: "GET",
     businessId,
   });
 }
 
+export function hookGet<T>(businessId: number, path: string) {
+  return request<T>("/api/businesses/" + businessId + "/webhooks" + path, { method: "GET", businessId });
+}
+export function hookPost<T = unknown>(businessId: number, path: string, body: unknown = {}) {
+  return request<T>("/api/businesses/" + businessId + "/webhooks" + path, {
+    method: "POST",
+    businessId,
+    body: JSON.stringify(body),
+  });
+}
 export async function createWebhookEndpoint(
   businessId: number,
-  input: { url: string; events: string[] },
+  input: { url: string; events: string[]; integrationId?: number },
 ): Promise<ApiResult<{ id: number; secret: string }>> {
   return request(`/api/businesses/${businessId}/webhooks`, {
     method: "POST",
@@ -107,11 +157,26 @@ export async function deleteWebhookEndpoint(
 export async function fetchWebhookDeliveries(
   businessId: number,
   endpointId: number,
+  before?: number,
 ): Promise<ApiResult<WebhookDelivery[]>> {
   return request(
-    `/api/businesses/${businessId}/webhooks/${endpointId}/deliveries`,
+    `/api/businesses/${businessId}/webhooks/${endpointId}/deliveries` +
+      (before ? "?before=" + before : ""),
     { method: "GET", businessId },
   );
+}
+
+export function replayDelivery(businessId: number, endpointId: number, id: number) {
+  return request(
+    "/api/businesses/" + businessId + "/webhooks/" + endpointId + "/deliveries/" + id + "/replay",
+    { method: "POST", businessId },
+  );
+}
+export async function resumeWebhookEndpoint(businessId: number, id: number) {
+  return request("/api/businesses/" + businessId + "/webhooks/" + id + "/resume", {
+    method: "POST",
+    businessId,
+  });
 }
 
 export async function testWebhookEndpoint(

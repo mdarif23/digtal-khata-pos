@@ -1,3 +1,4 @@
+import {uuid} from "drizzle-orm/pg-core";
 import {
   index,
   integer,
@@ -145,6 +146,10 @@ export const integrationSyncJobs = pgTable(
     status: varchar({ length: 12 }).default("queued").notNull(),
     attempts: integer("attempts").default(0).notNull(),
     maxAttempts: integer("max_attempts").default(5).notNull(),
+    leaseId: uuid("lease_id"),
+    leaseUntil: timestamp("lease_until",{withTimezone:true}),
+    policyVersion:integer("policy_version"),
+    sourceKey:text("source_key"),
     nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true })
       .defaultNow()
       .notNull(),

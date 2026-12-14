@@ -1,0 +1,9 @@
+// app/ezpos/route.js on a persistent Node host. Put node.mjs next to it.
+import {receive} from "./node.mjs";
+export const runtime="nodejs";
+export async function POST(request){
+ try{
+ const [status,headers]=receive(Buffer.from(await request.arrayBuffer()),k=>request.headers.get(k));
+ return new Response(null,{status,headers});
+ }catch{return new Response(null,{status:503})}
+}

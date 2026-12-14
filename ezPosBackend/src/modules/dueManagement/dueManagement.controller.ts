@@ -4,6 +4,7 @@ import { z } from "zod";
 import * as dueManagementService from "./dueManagement.service.js";
 import { BadRequestError } from "../../utils/handleError.js";
 import { getBusinessId } from "../../middleware/business.js";
+import { getAssignedLocationScope } from "../../middleware/location.js";
 import {
   customerPaymentSchema,
   dueRowQuerySchema,
@@ -121,6 +122,8 @@ export async function recordCustomerPayment(
     const result = await dueManagementService.recordCustomerPayment(
       getBusinessId(req),
       payload,
+      req.user?.id ?? null,
+      await getAssignedLocationScope(req),
     );
     res.status(201).json({ success: true, data: result });
   } catch (err) {
@@ -138,6 +141,8 @@ export async function recordSupplierPayment(
     const result = await dueManagementService.recordSupplierPayment(
       getBusinessId(req),
       payload,
+      req.user?.id ?? null,
+      await getAssignedLocationScope(req),
     );
     res.status(201).json({ success: true, data: result });
   } catch (err) {
@@ -155,6 +160,7 @@ export async function getSalePaymentHistory(
     const result = await dueManagementService.getSalePayments(
       getBusinessId(req),
       saleId,
+      await getAssignedLocationScope(req),
     );
     res.status(200).json(result);
   } catch (err) {
@@ -172,6 +178,7 @@ export async function getPurchasePaymentHistory(
     const result = await dueManagementService.getPurchasePayments(
       getBusinessId(req),
       purchaseId,
+      await getAssignedLocationScope(req),
     );
     res.status(200).json(result);
   } catch (err) {

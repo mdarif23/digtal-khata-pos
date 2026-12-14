@@ -1,18 +1,32 @@
-import { and, eq, inArray , sql } from "drizzle-orm";
+import { checkModeChange, modeReview, type ReviewInput } from "./channelAccess.js";
+import { assertWithinLocationLimit, getEntitlements } from "../../services/entitlements.js";
+import { storefrontApiKeys } from "../../db/schema/storefrontApiKeys.js";
+import { webhookEndpoints } from "../../db/schema/webhooks.js";
+import { and, count, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { businesses } from "../../db/schema/businesses.js";
 import { integrations } from "../../db/schema/integrations.js";
 import { locations } from "../../db/schema/locations.js";
+import { products } from "../../db/schema/products.js";
+import { registers } from "../../db/schema/registers.js";
+import { storefronts } from "../../db/schema/storefronts.js";
 import { businessMemberships } from "../../db/schema/businessMemberships.js";
 import { roles } from "../../db/schema/roles.js";
+import { units } from "../../db/schema/units.js";
 import { userRoles } from "../../db/schema/userRoles.js";
 import { subscriptionPlans } from "../../db/schema/subscriptionPlans.js";
 import { subscriptions } from "../../db/schema/subscriptions.js";
 import { users } from "../../db/schema/users.js";
 import { env } from "../../config/env.js";
 import { addDays, slugifyBusinessName } from "../../utils/subscription.js";
-import { BadRequestError, ConflictError, NotFoundError } from "../../utils/handleError.js";
+import {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+} from "../../utils/handleError.js";
 import { computeSubscriptionState, type SubscriptionState } from "../../utils/subscription.js";
+import { recordAuditInTx } from "../../services/audit.js";
 import { createRoleWithPermissionsInTx, ensureDefaultRolesInTx } from "../roles/roles.service.js";
 import { recordEvent } from "../subscriptions/subscription.service.js";
 import { DEFAULT_ROLE_PERMISSIONS } from "../../rbac/permissions.js";
@@ -35,6 +49,7 @@ export interface CreatedBusinessResult {
     currentPeriodEnd: Date | null;
   } | null;
   trialSkipped: boolean;
+  trialAlreadyUsed: boolean;
 }
 
 async function generateUniqueSlug(
@@ -188,6 +203,9 @@ export async function createBusinessForUser(
         phone: input.phone ?? null,
         email: input.email ?? null,
         address: input.address ?? null,
+        // Operating model from signup (optional; DB default is physical_only).
+        // Configuration, not a permanent classification — switchable later.
+        ...(input.mode !== undefined ? { mode: input.mode } : {}),
         // Server-derived: the creator, not any client-supplied user ID.
         createdByUserId: userId,
       })
@@ -212,6 +230,27 @@ export async function createBusinessForUser(
       DEFAULT_ROLE_PERMISSIONS.owner,
     );
     await ensureDefaultRolesInTx(tx, business.id);
+
+    // Seed a default measurement unit so Add Product works immediately —
+    // a fresh business otherwise dead-ends on the required unit dropdown.
+    await tx
+      .insert(units)
+      .values({ businessId: business.id, name: "Piece", abbreviation: "pc" });
+
+    // Online-capable signup: provision the single stock source immediately,
+    // so inventory, purchases and online orders work with NO physical store.
+    // The location is a fulfillment source (a warehouse for online-only
+    // businesses), not a retail storefront. Idempotent by construction — the
+    // same guarantee is applied by changeBusinessMode when the mode flips
+    // later, and never duplicates when locations already exist.
+    if (input.mode === "online_only" || input.mode === "omnichannel") {
+      await tx.insert(locations).values({
+        businessId: business.id,
+        name: "Online Store",
+        isDefault: true,
+        locationType: input.mode === "online_only" ? "warehouse" : "store",
+      });
+    }
 
     await tx.insert(businessMemberships).values({
       userId,
@@ -243,6 +282,7 @@ export async function createBusinessForUser(
         currentPeriodEnd: trial.currentPeriodEnd,
       },
       trialSkipped: trial.trialSkipped,
+      trialAlreadyUsed: userAlreadyUsedTrial,
     };
   });
 }
@@ -260,6 +300,11 @@ export interface BusinessDetail {
   currency: string;
   timezone: string;
   mode: "physical_only" | "online_only" | "omnichannel";
+  /** Document branding (receipt customization). */
+  logoUrl: string | null;
+  website: string | null;
+  vatBin: string | null;
+  tagline: string | null;
   createdAt: Date | null;
   subscription: SubscriptionState;
   roleSlug: string;
@@ -283,6 +328,10 @@ export async function getBusinessForMembership(
       currency: businesses.currency,
       timezone: businesses.timezone,
       mode: businesses.mode,
+      logoUrl: businesses.logoUrl,
+      website: businesses.website,
+      vatBin: businesses.vatBin,
+      tagline: businesses.tagline,
       createdAt: businesses.createdAt,
       roleSlug: roles.slug,
     })
@@ -343,69 +392,391 @@ export async function updateBusinessForMembership(
       ...(input.country !== undefined ? { country: input.country } : {}),
       ...(input.currency !== undefined ? { currency: input.currency } : {}),
       ...(input.timezone !== undefined ? { timezone: input.timezone } : {}),
+      ...(input.website !== undefined ? { website: input.website } : {}),
+      ...(input.vatBin !== undefined ? { vatBin: input.vatBin } : {}),
+      ...(input.tagline !== undefined ? { tagline: input.tagline } : {}),
       updatedAt: new Date(),
     })
     .where(eq(businesses.id, businessId));
 
-  if (input.mode !== undefined) {
-    await changeBusinessMode(businessId, input.mode);
+  // WB-13: the operating model is only switchable through the dedicated,
+  // transactional PATCH /mode route — the profile PUT no longer carries a
+  // parallel write path.
+
+  return getBusinessForMembership(userId, businessId);
+}
+
+export async function changeBusinessModeForMembership(
+  userId: number,
+  businessId: number,
+  mode: BusinessDetail["mode"],
+  input: ReviewInput = {},
+): Promise<BusinessDetail> {
+  await getBusinessForMembership(userId, businessId);
+  await changeBusinessMode(businessId, mode, userId, input);
+  return getBusinessForMembership(userId, businessId);
+}
+
+export interface BusinessOperationsSummary {
+  mode: BusinessDetail["mode"];
+  subscription: {
+    status: string;
+    accessMode: string;
+    trial: boolean;
+  };
+  counts: {
+    activeLocations: number;
+    activeRegisters: number;
+    connectedChannels: number;
+    hostedStorefronts: number;
+    activeStaff: number;
+    products: number;
+  };
+  readiness: {
+    /** An active location exists — the stock source for every channel. */
+    stockSourceReady: boolean;
+    /** A register exists for counter sales (physical modes). */
+    registerReady: boolean;
+    /** A WooCommerce/custom-storefront integration is connected. */
+    onlineChannelConnected: boolean;
+    /** A hosted storefront has been created. */
+    hostedStorefrontCreated: boolean;
+    /** At least one product exists in the catalog. */
+    catalogReady: boolean;
+  };
+}
+
+/**
+ * Configuration snapshot for Settings → Business Operations: the current
+ * operating model plus what is actually set up, so the UI can guide the
+ * owner through activating a channel (e.g. "enable physical operations")
+ * without creating duplicate anything. Read-only — no side effects.
+ */
+export async function getBusinessOperationsSummary(
+  businessId: number,
+): Promise<BusinessOperationsSummary> {
+  const [business] = await db
+    .select({ mode: businesses.mode })
+    .from(businesses)
+    .where(eq(businesses.id, businessId));
+  if (!business) {
+    throw new NotFoundError("Business not found.");
   }
+
+  const [
+    subscriptionRow,
+    locationCount,
+    registerCount,
+    integrationCount,
+    storefrontCount,
+    staffCount,
+    productCount,
+  ] = await Promise.all([
+    db
+      .select({
+        status: subscriptions.status,
+        currentPeriodEnd: subscriptions.currentPeriodEnd,
+      })
+      .from(subscriptions)
+      .where(
+        and(
+          eq(subscriptions.businessId, businessId),
+          inArray(subscriptions.status, [...OPEN_SUBSCRIPTION_STATUSES]),
+        ),
+      ),
+    db
+      .select({ value: count() })
+      .from(locations)
+      .where(and(eq(locations.businessId, businessId), eq(locations.status, "active"))),
+    db
+      .select({ value: count() })
+      .from(registers)
+      .where(and(eq(registers.businessId, businessId), eq(registers.status, "active"))),
+    db
+      .select({ value: count() })
+      .from(integrations)
+      .where(
+        and(
+          eq(integrations.businessId, businessId),
+          eq(integrations.status, "connected"),
+        ),
+      ),
+    db
+      .select({ value: count() })
+      .from(storefronts)
+      .where(
+        and(eq(storefronts.businessId, businessId), isNull(storefronts.archivedAt)),
+      ),
+    db
+      .select({ value: count() })
+      .from(businessMemberships)
+      .where(
+        and(
+          eq(businessMemberships.businessId, businessId),
+          eq(businessMemberships.status, "active"),
+        ),
+      ),
+    db
+      .select({ value: count() })
+      .from(products)
+      .where(eq(products.businessId, businessId)),
+  ]);
+
+  const subscription = computeSubscriptionState(subscriptionRow[0] ?? null);
+  const counts = {
+    activeLocations: Number(locationCount[0]?.value ?? 0),
+    activeRegisters: Number(registerCount[0]?.value ?? 0),
+    connectedChannels: Number(integrationCount[0]?.value ?? 0),
+    hostedStorefronts: Number(storefrontCount[0]?.value ?? 0),
+    activeStaff: Number(staffCount[0]?.value ?? 0),
+    products: Number(productCount[0]?.value ?? 0),
+  };
+
+  return {
+    mode: business.mode,
+    subscription: {
+      status: subscription.status,
+      accessMode: subscription.accessMode,
+      trial: subscription.trial,
+    },
+    counts,
+    readiness: {
+      stockSourceReady: counts.activeLocations > 0,
+      registerReady: counts.activeRegisters > 0,
+      onlineChannelConnected: counts.connectedChannels > 0,
+      hostedStorefrontCreated: counts.hostedStorefronts > 0,
+      catalogReady: counts.products > 0,
+    },
+  };
+}
+
+const LOGO_MAX_BYTES = 300 * 1024; // 300 KB decoded — plenty for a receipt logo.
+
+/** magic-byte signatures for the allowed logo image formats. */
+const LOGO_SIGNATURES: Record<string, { bytes: number[]; webp?: boolean }> = {
+  "image/png": { bytes: [0x89, 0x50, 0x4e, 0x47] },
+  "image/jpeg": { bytes: [0xff, 0xd8, 0xff] },
+  "image/webp": { bytes: [0x52, 0x49, 0x46, 0x46], webp: true }, // RIFF....WEBP
+};
+
+/**
+ * Validates a `data:image/...;base64,...` logo data URL: declared type
+ * allow-list, real magic bytes (never trust the declared MIME alone), and a
+ * decoded size cap so the businesses row cannot balloon.
+ */
+export function validateLogoDataUrl(dataUrl: string): string {
+  const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/.exec(
+    dataUrl,
+  );
+  if (!match) {
+    throw new BadRequestError(
+      "Logo must be a base64 data URL for a PNG, JPEG or WebP image.",
+    );
+  }
+  const mime = match[1] ?? "";
+  const base64 = (match[2] ?? "").replace(/\s/g, "");
+  if (!mime || !base64) {
+    throw new BadRequestError(
+      "Logo must be a base64 data URL for a PNG, JPEG or WebP image.",
+    );
+  }
+  const buffer = Buffer.from(base64, "base64");
+  if (buffer.length === 0) {
+    throw new BadRequestError("Logo image is empty.");
+  }
+  if (buffer.length > LOGO_MAX_BYTES) {
+    throw new BadRequestError(
+      `Logo is too large — keep it under ${Math.round(LOGO_MAX_BYTES / 1024)} KB.`,
+    );
+  }
+  const signature = LOGO_SIGNATURES[mime];
+  if (!signature) {
+    throw new BadRequestError(
+      "Logo must be a PNG, JPEG or WebP image.",
+    );
+  }
+  const headerMatches =
+    signature.bytes.every((byte, i) => buffer[i] === byte) &&
+    (!signature.webp ||
+      buffer.subarray(8, 12).toString("ascii") === "WEBP");
+  if (!headerMatches) {
+    throw new BadRequestError(
+      "Logo file content does not match its declared image type.",
+    );
+  }
+  return `data:${mime};base64,${base64}`;
+}
+
+/**
+ * Store or replace the business logo (receipt customization branding).
+ * Membership is re-verified in-service the same way profile updates are.
+ */
+export async function setBusinessLogoForMembership(
+  userId: number,
+  businessId: number,
+  dataUrl: string,
+): Promise<BusinessDetail> {
+  const logoUrl = validateLogoDataUrl(dataUrl);
+  // Defense-in-depth: verify the membership before mutating.
+  await getBusinessForMembership(userId, businessId);
+
+  await db
+    .update(businesses)
+    .set({ logoUrl, updatedAt: new Date() })
+    .where(eq(businesses.id, businessId));
+
+  return getBusinessForMembership(userId, businessId);
+}
+
+export async function removeBusinessLogoForMembership(
+  userId: number,
+  businessId: number,
+): Promise<BusinessDetail> {
+  // Defense-in-depth: verify the membership before mutating.
+  await getBusinessForMembership(userId, businessId);
+
+  await db
+    .update(businesses)
+    .set({ logoUrl: null, updatedAt: new Date() })
+    .where(eq(businesses.id, businessId));
 
   return getBusinessForMembership(userId, businessId);
 }
 
 /**
- * Operating-model change (Phase 9). Rules:
- * - Downgrading to physical_only is blocked while integrations are
- *   connected (they must be disconnected first).
- * - Moving to online_only/omnichannel without any location auto-creates a
- *   default "Online Store" location — online inventory must live somewhere.
+ * Owner-initiated business deletion. Soft-delete by design: sales history
+ * cannot be cascade-deleted safely, so the business row and its data are
+ * kept — but access is fully revoked in one transaction:
+ * - business status -> "inactive" (hidden from any status-aware listing),
+ * - the open subscription is canceled (with a subscription event),
+ * - every membership is suspended, so the business disappears from the
+ *   dashboard's membership-driven list and requireBusinessAccess rejects
+ *   all further API access.
  */
+export async function deleteBusinessForMembership(
+  userId: number,
+  businessId: number,
+): Promise<void> {
+  const [row] = await db
+    .select({ roleSlug: roles.slug })
+    .from(businessMemberships)
+    .innerJoin(roles, eq(roles.id, businessMemberships.roleId))
+    .where(
+      and(
+        eq(businessMemberships.businessId, businessId),
+        eq(businessMemberships.userId, userId),
+        eq(businessMemberships.status, "active"),
+      ),
+    );
+  if (!row) {
+    throw new NotFoundError("Business not found.");
+  }
+  if (row.roleSlug !== "owner") {
+    throw new ForbiddenError(
+      "Only the business owner can delete a business.",
+    );
+  }
+
+  await db.transaction(async (tx) => {
+    const now = new Date();
+    await tx
+      .update(businesses)
+      .set({ status: "inactive", updatedAt: now })
+      .where(eq(businesses.id, businessId));
+
+    const open = await tx
+      .select({ id: subscriptions.id, status: subscriptions.status })
+      .from(subscriptions)
+      .where(
+        and(
+          eq(subscriptions.businessId, businessId),
+          inArray(subscriptions.status, [...OPEN_SUBSCRIPTION_STATUSES]),
+        ),
+      );
+    for (const subscription of open) {
+      await tx
+        .update(subscriptions)
+        .set({ status: "canceled", canceledAt: now })
+        .where(eq(subscriptions.id, subscription.id));
+      await recordEvent(tx, {
+        subscriptionId: subscription.id,
+        eventType: "business_deleted",
+        fromStatus: subscription.status,
+        toStatus: "canceled",
+        actor: { type: "customer", userId },
+      });
+    }
+
+    await tx
+      .update(businessMemberships)
+      .set({ status: "suspended" })
+      .where(eq(businessMemberships.businessId, businessId));
+  });
+}
+
 async function changeBusinessMode(
   businessId: number,
   mode: "physical_only" | "online_only" | "omnichannel",
+  actorUserId: number | null,
+  input: ReviewInput,
 ): Promise<void> {
-  const [current] = await db
-    .select({ mode: businesses.mode })
-    .from(businesses)
-    .where(eq(businesses.id, businessId));
-  if (!current || current.mode === mode) return;
-
-  if (mode === "physical_only") {
-    const [connected] = await db
-      .select({ id: integrations.id })
-      .from(integrations)
-      .where(
-        and(
-          eq(integrations.businessId, businessId),
-          sql`${integrations.status} <> 'disconnected'`,
-        ),
-      )
-      .limit(1);
-    if (connected) {
-      throw new ConflictError(
-        "Disconnect all storefront integrations before switching to physical-only.",
-      );
+  await db.transaction(async (tx) => {
+    const [current] = await tx
+      .select({ mode: businesses.mode })
+      .from(businesses)
+      .where(eq(businesses.id, businessId))
+      .for("update");
+    if (!current) throw new NotFoundError("Business not found.");
+    const review = await modeReview(tx, businessId);
+    checkModeChange(review, mode, input);
+    if (current.mode === mode) return;
+    const access = computeSubscriptionState((await getEntitlements(businessId, tx)).subscription);
+    if (access.accessMode !== "full") throw new ForbiddenError("Renew your subscription before changing business mode.");
+    if (mode === "physical_only") {
+      await tx.update(storefrontApiKeys).set({ suspendedAt: new Date() })
+        .where(and(eq(storefrontApiKeys.businessId, businessId), isNull(storefrontApiKeys.revokedAt), isNull(storefrontApiKeys.suspendedAt)));
+      await tx.update(webhookEndpoints).set({ status: "paused",revision:sql`revision+1` })
+        .where(and(eq(webhookEndpoints.businessId, businessId), inArray(webhookEndpoints.status, ["active","verifying"])));
+      await tx.execute(sql`UPDATE webhook_deliveries SET status='cancelled',lease_id=NULL,lease_until=NULL
+        WHERE business_id=${businessId} AND status='pending'`);
     }
-  }
 
-  await db
-    .update(businesses)
-    .set({ mode, updatedAt: new Date() })
-    .where(eq(businesses.id, businessId));
+    await tx
+      .update(businesses)
+      .set({ mode, updatedAt: new Date() })
+      .where(eq(businesses.id, businessId));
 
-  if (mode !== "physical_only") {
-    const [anyLocation] = await db
-      .select({ id: locations.id })
-      .from(locations)
-      .where(eq(locations.businessId, businessId))
-      .limit(1);
-    if (!anyLocation) {
-      await db.insert(locations).values({
-        businessId,
-        name: "Online Store",
-        isDefault: true,
-      });
+    if (mode !== "physical_only") {
+      const [anyLocation] = await tx
+        .select({ id: locations.id })
+        .from(locations)
+        .where(
+          and(
+            eq(locations.businessId, businessId),
+            eq(locations.status, "active"),
+          ),
+        )
+        .limit(1);
+      if (!anyLocation) {
+        await assertWithinLocationLimit(businessId, tx);
+        await tx.update(locations).set({isDefault:false}).where(and(eq(locations.businessId,businessId),eq(locations.isDefault,true)));
+        await tx.insert(locations).values({
+          businessId,
+          name: "Online Store",
+          isDefault: true,
+          // Online-only: a fulfillment source, not a retail storefront.
+          locationType: mode === "online_only" ? "warehouse" : "store",
+        });
+      }
     }
-  }
+
+    await recordAuditInTx(tx, {
+      businessId,
+      actorUserId,
+      action: "business.mode_changed",
+      entityType: "business",
+      entityId: businessId,
+      metadata: { from: current.mode, to: mode, devicesSynced: input.devicesSynced === true, suspendedKeys:mode==="physical_only"?review.keys:0, pausedEndpoints:mode==="physical_only"?review.hooks:0 },
+    });
+  });
 }

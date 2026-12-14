@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { RefreshCcw, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { PageContainer } from "@/components/common/PageContainer";
+import { PageHeader } from "@/components/common/PageHeader";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -21,6 +23,9 @@ import {
   type SupplierRowActions,
 } from "./components/SupplierPayablesTable";
 import { DueSummaryCards } from "./components/DueSummaryCards";
+import { SupplierAdvancesPanel } from "./components/SupplierAdvancesPanel";
+import { ReceivableWriteOffDialog } from "./components/ReceivableWriteOffDialog";
+import { usePermissions } from "@/hooks/usePermissions";
 import {
   RecordPaymentDialog,
   type PaymentTarget,
@@ -51,11 +56,14 @@ type DueTab = "customers" | "suppliers";
 
 export function DueManagementPage() {
   const navigate = useNavigate();
+  const { hasPermission } = usePermissions();
+  const [writeOffInvoice, setWriteOffInvoice] = useState<CustomerDueRow | null>(null);
 
   const [activeTab, setActiveTab] = useState<DueTab>("customers");
-  const [searchInput, setSearchInput] = useState("");
-  const [search, setSearch] = useState("");
-  const [status, setStatus] = useState<DueRowFilter["status"]>("all");
+  const [deepLink] = useState(() => new URLSearchParams(window.location.search));
+  const [searchInput, setSearchInput] = useState(deepLink.get("q") ?? "");
+  const [search, setSearch] = useState(deepLink.get("q") ?? "");
+  const [status, setStatus] = useState<DueRowFilter["status"]>(deepLink.get("status") === "paid" ? "paid" : "all");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
 
@@ -136,6 +144,7 @@ export function DueManagementPage() {
       setMessageOpen(true);
     },
     onViewSale: () => navigate("/sales"),
+    ...(hasPermission("customers.view_ledger") && { onWriteOff: setWriteOffInvoice }),
   };
 
   const supplierActions: SupplierRowActions = {
@@ -191,6 +200,10 @@ export function DueManagementPage() {
           onValueChange={(value) =>
             setStatus(value as DueRowFilter["status"])
           }
+          items={statusOptions.map((option) => ({
+            value: String(option.value),
+            label: option.label,
+          }))}
         >
           <SelectTrigger id="due-status" className="lg:w-40">
             <SelectValue />
@@ -239,37 +252,37 @@ export function DueManagementPage() {
   );
 
   return (
-    <div className="space-y-6 p-4 sm:p-6">
-      <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
-            Due Management
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Track receivables and payables side by side — and settle them.
-          </p>
-        </div>
-        <div className="flex items-center gap-2" role="tablist" aria-label="Due view">
-          <Button
-            role="tab"
-            aria-selected={activeTab === "customers"}
-            variant={activeTab === "customers" ? "default" : "outline"}
-            onClick={() => setActiveTab("customers")}
-          >
-            Customer dues
-          </Button>
-          <Button
-            role="tab"
-            aria-selected={activeTab === "suppliers"}
-            variant={activeTab === "suppliers" ? "default" : "outline"}
-            onClick={() => setActiveTab("suppliers")}
-          >
-            Supplier payables
-          </Button>
-        </div>
-      </div>
+    <PageContainer>
+      <PageHeader
+        title="Due Management"
+        description="Track receivables and payables side by side — and settle them."
+        actions={
+          <div className="flex items-center gap-2" role="tablist" aria-label="Due view">
+            <Button
+              role="tab"
+              aria-selected={activeTab === "customers"}
+              variant={activeTab === "customers" ? "default" : "outline"}
+              onClick={() => setActiveTab("customers")}
+            >
+              Customer dues
+            </Button>
+            <Button
+              role="tab"
+              aria-selected={activeTab === "suppliers"}
+              variant={activeTab === "suppliers" ? "default" : "outline"}
+              onClick={() => setActiveTab("suppliers")}
+            >
+              Supplier payables
+            </Button>
+          </div>
+        }
+      />
 
       <DueSummaryCards />
+      {activeTab === "suppliers" && <SupplierAdvancesPanel payables={supplierQuery.data ?? []} />}
+      {writeOffInvoice && <ReceivableWriteOffDialog
+        invoice={customerQuery.data?.find((row) => row.saleId === writeOffInvoice.saleId) ?? writeOffInvoice}
+        close={() => setWriteOffInvoice(null)} />}
 
       <Card>
         <CardHeader>
@@ -361,6 +374,6 @@ export function DueManagementPage() {
         open={messageOpen}
         onOpenChange={setMessageOpen}
       />
-    </div>
+    </PageContainer>
   );
 }

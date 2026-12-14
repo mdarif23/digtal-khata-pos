@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useFieldArray, useForm } from "react-hook-form";
 import { ArrowLeft, PackagePlus } from "lucide-react";
-import { Link, useBlocker, useNavigate, useParams } from "react-router";
+import { Link, useBlocker, useLocation, useNavigate, useParams } from "react-router";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Button } from "@/components/ui/button.js";
 import {
@@ -25,36 +25,96 @@ import {
   ProductTypeOutput,
   productSchema,
 } from "@/features/products/product.schema.js";
-import { defaultValues } from "../constants/form-defaults.js";
+import { defaultValues, withFormDefaults } from "../constants/form-defaults.js";
 import { VariantsInfoCard } from "../components/addProductPage/VariantsInfoCard.js";
 import { GeneralInfoCard } from "../components/addProductPage/GeneralInfoCard.js";
+import { ShippingInfoCard } from "../components/addProductPage/ShippingInfoCard.js";
+import { UnitsPackagingCard } from "../components/addProductPage/UnitsPackagingCard.js";
+import { WarrantyConfigCard } from "../components/addProductPage/WarrantyConfigCard.js";
 import { RightColumnInfoCard } from "../components/addProductPage/RightColumnInfoCard.js";
 import { SaveAndUpdateActionsCard } from "../components/addProductPage/SaveAndUpdateActionsCard.js";
-import useProductStore from "@/features/products/useProductStore.js";
+import { productCatalogActions } from "@/features/products/hooks/useProducts.js";
 import {
   createProductPromiseToast,
   updateProductPromiseToast,
 } from "../utils/productPromiseToast.js";
-import { getProductForEditApi } from "../product.api.js";
+import { getProductForEditApi,
+
+} from "../product.api.js";
 import { getErrorMessage } from "@/utils/getErrorMessage.js";
+import { toast } from "@/components/ui/toast.js";
+import { linkDemandProductApi } from "@/features/demand-tracker/api/demand.api.js";
 
 const ProductStockForm = () => {
   const { id: productId } = useParams();
   const isEditing = productId !== undefined;
   const navigate = useNavigate();
+  const location = useLocation();
+  // Demand Tracker (Phase 3): "Add to catalog" from a demand lands here
+  // with the requested product's known fields prefilled. Applied as the
+  // form's INITIAL defaults so the dirty guard treats it as pristine, and
+  // the created product is linked back to the demand after success.
+  const demandPrefill = (
+    location.state as {
+      demandPrefill?: {
+        demandId: number;
+        name?: string;
+        categoryId?: number | null;
+        brandId?: number | null;
+        modelSpec?: string | null;
+      };
+    } | null
+  )?.demandPrefill ?? null;
+  const pendingMedia = useRef((location.state as {mediaIds?:string[]}|null)?.mediaIds);
+  const initialDefaults = demandPrefill
+    ? {
+        ...defaultValues,
+        name: demandPrefill.name?.slice(0, 100) ?? "",
+        categoryId: demandPrefill.categoryId ?? null,
+        brandId: demandPrefill.brandId ?? null,
+        description: demandPrefill.modelSpec?.slice(0, 120) ?? "",
+      }
+    : defaultValues;
   const form = useForm<ProductTypeInput, unknown, ProductTypeOutput>({
-    defaultValues,
+    defaultValues: initialDefaults,
     resolver: zodResolver(productSchema),
     mode: "onBlur",
   });
-  const createProduct = useProductStore((state) => state.createProduct);
-  const updateProduct = useProductStore((state) => state.updateProduct);
+  const { createProduct, updateProduct } = productCatalogActions;
   const [isLoadingProduct, setIsLoadingProduct] = useState(isEditing);
+  const [editInventory, setEditInventory] = useState<Record<number, { totalStock: number; batches: { batchNumber: string; expiryDate: string | null; quantityRemaining: number }[]; serialCount: number }>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const isDirty = form.formState.isDirty;
   const isSubmitting = form.formState.isSubmitting;
   const skipNextNavigationBlock = useRef(false);
+  const saveInFlight = useRef(false);
+
+  // Barcode scan-through (Products page scan → open edit): scroll to and
+  // flash the scanned variant row when navigation carried one.
+  useEffect(() => {
+    const highlightVariantId = (
+      location.state as { highlightVariantId?: number } | null
+    )?.highlightVariantId;
+    if (highlightVariantId === undefined) return;
+    window.history.replaceState({}, "");
+    const timer = window.setTimeout(() => {
+      const row = document.querySelector(
+        `[data-variant-id="${highlightVariantId}"]`,
+      );
+      if (!row) return;
+      row.scrollIntoView({ behavior: "smooth", block: "center" });
+      row.classList.add("ring-2", "ring-primary", "ring-offset-2");
+      window.setTimeout(
+        () =>
+          row.classList.remove("ring-2", "ring-primary", "ring-offset-2"),
+        2500,
+      );
+    }, 400);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) => {
       if (skipNextNavigationBlock.current) {
@@ -87,7 +147,32 @@ const ProductStockForm = () => {
     try {
       const product = await getProductForEditApi(id);
       if (isCancelled()) return;
-      form.reset(product);
+      form.reset(withFormDefaults(product));
+      if(pendingMedia.current && product.gallery){
+        const items=product.gallery.items;
+        const additions=pendingMedia.current.filter(id=>!items.some(i=>i.scope==='p'&&i.id===id)).map((id,n)=>({id,scope:'p',alt:'',caption:'',visible:true,primary:n===0&&!items.some(i=>i.scope==='p'),preview:'/media/file/'+id+'/medium'}))
+        form.setValue('gallery',{...product.gallery,items:[...items,...additions]},{shouldDirty:true})
+        pendingMedia.current=undefined;
+        window.history.replaceState({...window.history.state,usr:null},'')
+      }
+      // Phase 7: read-only inventory summary for the edit view (batches,
+      // expiry, serial counts — never editable from the form).
+      const inventory = Object.fromEntries(
+        product.variants.map((variant) => [
+          variant.id,
+          (variant as { inventory?: unknown }).inventory ?? {
+            totalStock: 0,
+            batches: [],
+            serialCount: 0,
+          },
+        ]),
+      );
+      setEditInventory(
+        inventory as Record<
+          number,
+          { totalStock: number; batches: { batchNumber: string; expiryDate: string | null; quantityRemaining: number }[]; serialCount: number }
+        >,
+      );
     } catch (error: unknown) {
       if (!isCancelled()) setLoadError(getErrorMessage(error));
     } finally {
@@ -117,6 +202,9 @@ const ProductStockForm = () => {
   }, [isDirty, isSubmitting]);
 
   async function onSubmit(data: ProductTypeOutput) {
+    if (form.getValues("mediaPending")) {setSubmitError("Finish or cancel image uploads before saving.");return;}
+    if (saveInFlight.current) return;
+    saveInFlight.current = true;
     setSubmitError(null);
     try {
       if (productId) {
@@ -128,10 +216,31 @@ const ProductStockForm = () => {
         return;
       }
 
-      await createProductPromiseToast(data, createProduct);
+      const created = await createProductPromiseToast(data, createProduct);
+      // POST /api/product body shape: { data: { productId } }
+      const newProductId = created.data.productId;
+      // Demand Tracker bridge: link the fresh product back to the demand
+      // that asked for it. Non-fatal — the drawer's Link dialog can always
+      // link manually.
+      if (demandPrefill) {
+        try {
+          await linkDemandProductApi(demandPrefill.demandId, newProductId);
+          toast.add({
+            type: "success",
+            title: "Linked to demand",
+            description:
+              "This product is now linked to the customer demand that requested it.",
+          });
+        } catch {
+          // Keep the product-creation success intact if the link fails.
+        }
+      }
       form.reset(defaultValues);
+
     } catch (error: unknown) {
       setSubmitError(getErrorMessage(error));
+    } finally {
+      saveInFlight.current = false;
     }
   }
 
@@ -155,7 +264,7 @@ const ProductStockForm = () => {
 
   if (isEditing && (isLoadingProduct || loadError)) {
     return (
-      <div className="min-h-screen bg-muted/20 p-4 md:p-8">
+      <div className="bg-muted/20 p-4 md:p-8">
         <Card className="mx-auto max-w-3xl">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -202,7 +311,7 @@ const ProductStockForm = () => {
   }
 
   return (
-    <div className="min-h-screen bg-muted/20 p-4 md:p-8">
+    <div className="bg-muted/20 p-4 md:p-8">
       <div className="mx-auto max-w-7xl space-y-6">
         <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
@@ -244,6 +353,7 @@ const ProductStockForm = () => {
           <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-3">
             <div className="space-y-6 lg:col-span-2">
               <GeneralInfoCard form={form} />
+              <ShippingInfoCard form={form} />
               <VariantsInfoCard
                 fields={fields}
                 form={form}
@@ -251,6 +361,25 @@ const ProductStockForm = () => {
                 replace={replace}
                 remove={remove}
                 isEditing={isEditing}
+                inventorySummary={
+                  isEditing && productId !== undefined
+                    ? editInventory[Number(productId)]
+                    : undefined
+                }
+              />
+              {/* Units & Packaging is a post-create step: the backend needs a
+                  productId, so create mode shows an informational empty state. */}
+              <UnitsPackagingCard
+                productId={
+                  isEditing && productId !== undefined ? Number(productId) : null
+                }
+              />
+              {/* Warranty config lives on its own endpoints (not the product
+                  save payload) — same post-create condition as above. */}
+              <WarrantyConfigCard
+                productId={
+                  isEditing && productId !== undefined ? Number(productId) : null
+                }
               />
             </div>
             <aside className="space-y-6 lg:sticky lg:top-6">

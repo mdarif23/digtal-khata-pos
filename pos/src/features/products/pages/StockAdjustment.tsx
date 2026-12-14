@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -16,7 +16,21 @@ import { toast } from "@/components/ui/toast";
 import { ProductType } from "@/features/products/product.schema";
 import { ProductVariantType } from "@/features/products/product.schema";
 import { StockAdjustmentInput } from "@/features/products/product.types";
-import useProductStore from "@/features/products/useProductStore";
+import {
+  productCatalogActions,
+  productKeys,
+  readProductsCache,
+  useProductsQuery,
+} from "@/features/products/hooks/useProducts.js";
+import { queryClient } from "@/lib/queryClient.js";
+import { buildVariantOptionsLabel } from "@/lib/variantDisplay";
+import type { LookupMatch } from "@/features/barcodes/barcode.api";
+import { useBarcodeScanner } from "@/features/barcodes/scanning/useBarcodeScanner";
+import { BarcodeScanFeedback } from "@/features/barcodes/scanning/BarcodeScanFeedback";
+import { createCatalogLookup } from "@/features/barcodes/scanning/catalogLookup";
+import { ManagerApprovalDialog } from "@/features/cashRegisters/components/ManagerApprovalDialog";
+import { InventoryAdjustmentApprovalSettings } from "../components/InventoryAdjustmentApprovalSettings";
+import { usePermissions } from "@/hooks/usePermissions";
 
 const reasons: { value: StockAdjustmentInput["reason"]; label: string }[] = [
   { value: "count_correction", label: "Stock count correction" },
@@ -27,7 +41,7 @@ const reasons: { value: StockAdjustmentInput["reason"]; label: string }[] = [
 ];
 
 function getVariantLabel(variant: ProductVariantType) {
-  const options = variant.options?.map((option) => option.value).join(" / ");
+  const options = buildVariantOptionsLabel(variant.options);
   return [options, variant.sku].filter(Boolean).join(" · ") || "Default variant";
 }
 
@@ -47,13 +61,16 @@ function getRequestErrorMessage(error: unknown) {
 }
 
 export function StockAdjustment() {
-  const products = useProductStore((state) => state.products);
-  const loading = useProductStore((state) => state.loading);
-  const loadError = useProductStore((state) => state.error);
-  const getProducts = useProductStore((state) => state.getProducts);
-  const adjustVariantStock = useProductStore(
-    (state) => state.adjustVariantStock,
-  );
+  const { hasPermission } = usePermissions();
+  const productsQuery = useProductsQuery();
+  const products = productsQuery.data ?? [];
+  const loading = productsQuery.isPending;
+  const loadError = productsQuery.error
+    ? productsQuery.error instanceof Error
+      ? productsQuery.error.message
+      : String(productsQuery.error)
+    : null;
+  const { adjustVariantStock } = productCatalogActions;
   const [search, setSearch] = useState("");
   const [showProductResults, setShowProductResults] = useState(false);
   const [productId, setProductId] = useState("");
@@ -64,17 +81,14 @@ export function StockAdjustment() {
   const [batchNumber, setBatchNumber] = useState("");
   const [unitCost, setUnitCost] = useState("");
   const [serialEntry, setSerialEntry] = useState("");
+  const [notes, setNotes] = useState("");
+  const [approvalReview, setApprovalReview] = useState<{ variantId: number; data: StockAdjustmentInput; reviewKey: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (products.length === 0 && !loading && !loadError) {
-      getProducts();
-    }
-  }, [getProducts, loadError, loading, products.length]);
+  const newQuantityRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     function handleOutsidePointerDown(event: PointerEvent) {
@@ -202,6 +216,70 @@ export function StockAdjustment() {
     searchInputRef.current?.focus();
   }
 
+  /**
+   * Module scan handler — the scanner service only IDENTIFIES a barcode;
+   * the adjustment rule (select the exact product+variant into the form)
+   * lives here. Throwing surfaces the failure as an error scan.
+   */
+  async function handleResolved(match: LookupMatch) {
+    const findRow = (catalog: ProductType[]) =>
+      catalog
+        .flatMap((product) =>
+          product.variants.map((variant) => ({ product, variant })),
+        )
+        .find(({ variant }) => variant.id === match.variantId);
+
+    let row = findRow(readProductsCache());
+    if (!row) {
+      // Scanned variant newer than the loaded catalog — refresh once.
+      await queryClient.invalidateQueries({ queryKey: productKeys.catalog() });
+      row = findRow(readProductsCache());
+    }
+    if (!row) {
+      throw new Error(`${match.productName} is not in the loaded catalog.`);
+    }
+
+    chooseProduct(String(row.product.id));
+    setVariantId(String(row.variant.id));
+    newQuantityRef.current?.focus();
+  }
+
+  const scanner = useBarcodeScanner({
+    capture: "window",
+    lookup: useCallback(
+      createCatalogLookup(readProductsCache),
+      [],
+    ),
+    onResolve: handleResolved,
+  });
+
+  // Scan outcome → toast (spec §16: never silently ignore failed scans).
+  const lastHandledEventId = useRef(0);
+  useEffect(() => {
+    const event = scanner.state.last;
+    if (!event || event.id <= lastHandledEventId.current) return;
+    lastHandledEventId.current = event.id;
+    if (event.status === "not_found") {
+      toast.add({
+        type: "error",
+        description: "No product matches that barcode.",
+      });
+    } else if (event.status === "ambiguous") {
+      toast.add({
+        type: "error",
+        description:
+          event.detail ?? "That barcode matches more than one product.",
+        priority: "high",
+      });
+    } else if (event.status === "error") {
+      toast.add({
+        type: "error",
+        description: event.detail ?? "Scan failed.",
+        priority: "high",
+      });
+    }
+  }, [scanner.state.last]);
+
   async function submitAdjustment(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (
@@ -242,20 +320,25 @@ export function StockAdjustment() {
       newQuantity: targetQuantity,
       reason: selectedReason,
     };
-    if (batchIsRequired) data.batchNumber = batchNumber.trim();
+    if (notes.trim()) data.notes = notes.trim();
+    if (isBatchTracked && batchNumber.trim()) data.batchNumber = batchNumber.trim();
     if (unitCost !== "") data.unitCost = Number(unitCost);
     if (isSerialTracked && serialNumbers.length > 0) {
       data.serialNumbers = serialNumbers;
     }
+    await applyAdjustment(selectedVariant.id, data);
+  }
 
+  async function applyAdjustment(variantIdToAdjust: number, data: StockAdjustmentInput) {
     setSubmitting(true);
     setSubmitError(null);
     setSuccessMessage(null);
     try {
-      const result = await adjustVariantStock(selectedVariant.id, data);
+      const result = await adjustVariantStock(variantIdToAdjust, data);
       setNewQuantity(String(result.quantity));
       setSerialEntry("");
       setBatchNumber("");
+      setNotes("");
       setSuccessMessage(
         `Stock updated: ${result.previousQuantity} to ${result.quantity} units (${result.change > 0 ? "+" : ""}${result.change}).`,
       );
@@ -265,6 +348,13 @@ export function StockAdjustment() {
         priority: "high",
       });
     } catch (error) {
+      if (axios.isAxiosError<{ code?: string; details?: { reviewKey?: string } }>(error)) {
+        const response = error.response?.data;
+        if (response?.code === "STOCK_ADJUSTMENT_APPROVAL_REQUIRED" && response.details?.reviewKey) {
+          setApprovalReview({ variantId: variantIdToAdjust, data, reviewKey: response.details.reviewKey });
+          return;
+        }
+      }
       const message = getRequestErrorMessage(error);
       setSubmitError(message);
       toast.add({ type: "error", description: message, priority: "high" });
@@ -307,7 +397,7 @@ export function StockAdjustment() {
         <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-6">
           <h1 className="text-xl font-semibold">Could not load products</h1>
           <p className="mt-2 text-sm text-muted-foreground">{loadError}</p>
-          <Button className="mt-4" onClick={getProducts}>
+          <Button className="mt-4" onClick={() => void productsQuery.refetch()}>
             Try again
           </Button>
         </div>
@@ -320,7 +410,7 @@ export function StockAdjustment() {
       <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
         <div>
           <p className="text-sm font-medium text-primary">Inventory</p>
-          <h1 className="mt-1 text-3xl font-semibold tracking-tight">
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight">
             Stock adjustment
           </h1>
           <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
@@ -346,7 +436,7 @@ export function StockAdjustment() {
             <p className="text-xs text-muted-foreground">At/below alert</p>
             <p className="mt-1 flex items-center gap-1 text-xl font-semibold">
               {lowStockCount > 0 && (
-                <AlertTriangle className="size-4 text-amber-500" />
+                <AlertTriangle className="size-4 text-warning" />
               )}
               {lowStockCount}
             </p>
@@ -367,7 +457,19 @@ export function StockAdjustment() {
             </p>
           </div>
 
+          {hasPermission("settings.edit") && <InventoryAdjustmentApprovalSettings />}
+          {approvalReview && <ManagerApprovalDialog
+            open onOpenChange={(open) => { if (!open) setApprovalReview(null); }}
+            opType="inventory.adjustment" opLabel="Approve this stock adjustment"
+            payload={{ reviewKey: approvalReview.reviewKey }}
+            onApproved={(approvalToken) => {
+              void applyAdjustment(approvalReview.variantId, { ...approvalReview.data, approvalToken });
+            }} />}
           <form className="space-y-5" onSubmit={submitAdjustment}>
+            <div className="space-y-1">
+              <label htmlFor="adjustment-notes" className="text-sm font-medium">Adjustment notes</label>
+              <Input id="adjustment-notes" value={notes} maxLength={500} onChange={(event) => setNotes(event.target.value)} />
+            </div>
             <div className="space-y-2">
               <label className="text-sm font-medium" htmlFor="product-search">
                 Find product
@@ -386,6 +488,25 @@ export function StockAdjustment() {
                   }}
                   onKeyDown={(event) => {
                     if (event.key === "Escape") setShowProductResults(false);
+                    if (event.key === "Enter") {
+                      // Exact codes scan directly; anything else keeps the
+                      // as-you-type result list.
+                      const query = search.trim().toLowerCase();
+                      const isExactCode = query
+                        ? products.some((product) =>
+                            product.variants.some(
+                              (variant) =>
+                                variant.barcode?.trim().toLowerCase() ===
+                                  query ||
+                                variant.sku.trim().toLowerCase() === query,
+                            ),
+                          )
+                        : false;
+                      if (isExactCode) {
+                        event.preventDefault();
+                        scanner.handleScan(search.trim());
+                      }
+                    }
                   }}
                   autoComplete="off"
                   aria-expanded={showProductResults}
@@ -449,6 +570,7 @@ export function StockAdjustment() {
                   </div>
                 )}
               </div>
+              <BarcodeScanFeedback state={scanner.state} className="pt-1" />
             </div>
 
             <div className="grid gap-4">
@@ -507,6 +629,7 @@ export function StockAdjustment() {
                 </label>
                 <Input
                   id="new-quantity"
+                  ref={newQuantityRef}
                   type="number"
                   min="0"
                   step="1"
@@ -579,6 +702,12 @@ export function StockAdjustment() {
               </div>
             )}
 
+            {isBatchTracked && change < 0 && <div className="space-y-2">
+              <label className="text-sm font-medium" htmlFor="removal-batch">Batch to remove from (optional)</label>
+              <Input id="removal-batch" value={batchNumber} maxLength={100}
+                onChange={(event) => setBatchNumber(event.target.value)} />
+            </div>}
+
             {change > 0 && !batchIsRequired && (
               <div className="space-y-2">
                 <label className="text-sm font-medium" htmlFor="unit-cost">
@@ -633,8 +762,8 @@ export function StockAdjustment() {
                   change === 0
                     ? "bg-muted/40"
                     : change > 0
-                      ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300"
-                      : "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300"
+                      ? "border-success/30 bg-success/10 text-success"
+                      : "border-warning/30 bg-warning/10 text-warning"
                 }`}
               >
                 <span className="text-sm font-medium">Stock change</span>
@@ -656,7 +785,7 @@ export function StockAdjustment() {
               </p>
             )}
             {successMessage && (
-              <p role="status" className="text-sm text-emerald-700">
+              <p role="status" className="text-sm text-success">
                 {successMessage}
               </p>
             )}
@@ -711,9 +840,9 @@ export function StockAdjustment() {
             </ol>
           </div>
 
-          <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-5 dark:border-amber-900 dark:bg-amber-950/20">
+          <div className="rounded-xl border border-warning/40 bg-warning/10 p-5">
             <div className="flex gap-3">
-              <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-600" />
+              <AlertTriangle className="mt-0.5 size-5 shrink-0 text-warning" />
               <div>
                 <h2 className="text-sm font-semibold">Stock control</h2>
                 <p className="mt-1 text-sm text-muted-foreground">

@@ -6,6 +6,7 @@ import { locations } from "../../db/schema/locations.js";
 import { sales } from "../../db/schema/sales.js";
 import { purchases } from "../../db/schema/purchases.js";
 import { expenses } from "../../db/schema/expenses.js";
+import { lossPreventionAlerts, lossPreventionRules } from "../../db/schema/lossPreventionAlerts.js";
 import { userLocationAssignments } from "../../db/schema/userLocationAssignments.js";
 import {
   BadRequestError,
@@ -84,19 +85,19 @@ export async function createLocation(
     }
   }
 
-  const [existingCount] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(locations)
-    .where(eq(locations.businessId, businessId));
-  const isFirstLocation = Number(existingCount?.count ?? 0) === 0;
-
-  // The first location of a business automatically becomes the default;
-  // thereafter the default only moves through an explicit isDefault flag.
-  const makeDefault = isFirstLocation || input.isDefault === true;
-
   return db.transaction(async (tx) => {
-    // Plan limit: location count vs the subscription plan's maxLocations,
-    // checked inside the insert transaction (advisory-locked).
+    // Serialize quota and default selection with mode auto-provisioning.
+    await tx.execute(sql`SELECT id FROM businesses WHERE id=${businessId} FOR UPDATE`);
+    const [existingCount] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(locations)
+      .where(eq(locations.businessId, businessId));
+    const isFirstLocation = Number(existingCount?.count ?? 0) === 0;
+
+    // The first location of a business automatically becomes the default;
+    // thereafter the default only moves through an explicit isDefault flag.
+    const makeDefault = isFirstLocation || input.isDefault === true;
+
     await assertWithinLocationLimit(businessId, tx);
     if (makeDefault && !isFirstLocation) {
       await tx
@@ -283,6 +284,16 @@ export async function deleteLocation(
     throw new ConflictError(
       "This location has historical transactions or stock and cannot be deleted. Deactivate it instead.",
     );
+  }
+
+  const [configured, detected] = await Promise.all([
+    db.select({ id: lossPreventionRules.id }).from(lossPreventionRules)
+      .where(and(eq(lossPreventionRules.businessId, businessId), eq(lossPreventionRules.locationId, locationId))).limit(1),
+    db.select({ id: lossPreventionAlerts.id }).from(lossPreventionAlerts)
+      .where(and(eq(lossPreventionAlerts.businessId, businessId), eq(lossPreventionAlerts.locationId, locationId))).limit(1),
+  ]);
+  if (configured.length || detected.length) {
+    throw new ConflictError("This location has a loss prevention rule or alert history. Deactivate it to preserve that history.");
   }
 
   await db.transaction(async (tx) => {

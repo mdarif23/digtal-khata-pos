@@ -1,9 +1,20 @@
 import { z } from "zod";
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const paymentRequestKey = z.string().trim().min(8).max(120).optional();
 const dateString = z
   .string()
-  .regex(DATE_PATTERN, "Expected date format YYYY-MM-DD.");
+  .regex(DATE_PATTERN, "Expected date format YYYY-MM-DD.")
+  // D3-004: the regex admits impossible calendar dates ("2026-02-30"),
+  // which then blew up as a 500 at the Postgres insert. Validate against
+  // the real calendar.
+  .refine((value) => {
+    const parsed = new Date(`${value}T00:00:00Z`);
+    return (
+      !Number.isNaN(parsed.getTime()) &&
+      parsed.toISOString().slice(0, 10) === value
+    );
+  }, "That date does not exist on the calendar.");
 
 export const dueSummaryQuerySchema = z.object({
   overdueDays: z.coerce.number().int().min(1).max(365).default(30),
@@ -40,6 +51,7 @@ export const customerPaymentSchema = z
     tendered: z.coerce.number().min(0).optional().nullable(),
     notes: z.string().trim().max(500).optional().nullable(),
     paymentDate: dateString.optional().nullable(),
+    idempotencyKey: paymentRequestKey,
   })
   .superRefine((payload, ctx) => {
     if (
@@ -75,8 +87,11 @@ export const supplierPaymentSchema = z.object({
     .positive("Payment amount must be greater than zero.")
     .max(10_000_000, "Payment amount is unreasonably large."),
   method: z.enum(["cash", "bank_transfer", "cheque", "card", "other"]),
+  externalReference: z.string().trim().min(1).max(120).optional(),
+  approvalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
   notes: z.string().trim().max(500).optional().nullable(),
   paymentDate: dateString.optional().nullable(),
+  idempotencyKey: paymentRequestKey,
 });
 
 export type DueSummaryQuery = z.infer<typeof dueSummaryQuerySchema>;

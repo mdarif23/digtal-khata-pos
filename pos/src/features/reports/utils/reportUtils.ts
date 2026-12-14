@@ -11,27 +11,14 @@ export const shortNumber = new Intl.NumberFormat("en-BD", {
   maximumFractionDigits: 0,
 });
 
-export function formatCurrency(value: number | string | null | undefined): string {
-  const num = Number(value);
-  return Number.isFinite(num) ? currency.format(num) : "৳ 0.00";
-}
-
-export function formatNumber(value: number | string | null | undefined): string {
-  const num = Number(value);
-  return Number.isFinite(num) ? shortNumber.format(num) : "0";
-}
-
-export function formatDate(value: string | null | undefined): string {
-  if (!value) return "—";
-  const d = new Date(value);
-  return isNaN(d.getTime()) ? "—" : format(d, "dd MMM yyyy");
-}
-
-export function formatDateTime(value: string | null | undefined): string {
-  if (!value) return "—";
-  const d = new Date(value);
-  return isNaN(d.getTime()) ? "—" : format(d, "dd MMM yyyy, hh:mm a");
-}
+// Display formatting is canonical app-wide (৳ + grouped decimals, "14 Nov 2026").
+import {
+  formatCurrency,
+  formatNumber,
+  formatDate,
+  formatDateTime,
+} from "@/lib/format";
+export { formatCurrency, formatNumber, formatDate, formatDateTime };
 
 export function getPeriodDateRange(period: ReportPeriod): DateRange {
   const today = new Date();
@@ -83,15 +70,17 @@ export function getPeriodDateRange(period: ReportPeriod): DateRange {
   }
 }
 
+export function csvCell(value: string | number | null | undefined): string {
+  // eslint-disable-next-line no-control-regex -- Spreadsheet importers can ignore leading control characters.
+  const cell = typeof value === "string" ? value.replace(/^[\s\u0000-\u001f]*[=+\-@＝＋－＠]/u, "'$&") : String(value ?? "");
+  return `"${cell.replace(/"/g, '""')}"`;
+}
+
 export function exportToCsv(
   filename: string,
   headers: string[],
   rows: (string | number | null | undefined)[][]
 ) {
-  function csvCell(value: string | number | null | undefined): string {
-    const s = String(value ?? "").replace(/^[=+\-@]/, "'$&");
-    return `"${s.replace(/"/g, '""')}"`;
-  }
   const lines = [headers, ...rows]
     .map((row) => row.map(csvCell).join(","))
     .join("\r\n");
