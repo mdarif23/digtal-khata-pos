@@ -30,6 +30,12 @@ describe("config + credentials store", () => {
     fs.rmSync(sandbox, { recursive: true, force: true });
   });
 
+  it("refuses insecure or credential-bearing backend origins", () => {
+    for (const backendUrl of ["http://shop.example", "https://user@shop.example", "https://shop.example/api?token=bad"]) {
+      assert.throws(() => saveConfig({ backendUrl, pollIntervalMs: 2000, printers: [] }));
+    }
+  });
+
   it("saves and loads a valid config round-trip", () => {
     saveConfig({
       backendUrl: "https://api.example.com",

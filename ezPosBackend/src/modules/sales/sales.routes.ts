@@ -1,4 +1,8 @@
+import {storeTeam} from "../../sync/team.js";
+import {workAction,workList} from "../../sync/work.js";
+import {authorizeCash,cashStatus,cashAction,retryCash} from "../../sync/cash.js";
 import express from "express";
+import { dailyReceipts,receiptLookup,linkCorrection } from "./receiptReconciliation.js";
 import * as salesController from "./sales.controller.js";
 import * as salesExchangeController from "./salesExchange.controller.js";
 import * as posCardCheckout from "./posCardCheckout.controller.js";
@@ -53,6 +57,18 @@ const read = [
 // Writes additionally resolve the optional X-Terminal-Id header (terminal
 // attribution + revocation enforcement; strict mode via pos_settings).
 const write = [...read, requireTerminalContext(), requireFullAccess] as const;
+const manager=[requirePermission("sales.view"),requirePermission("pos_terminal.manage")] as const;
+router.get("/api/sales/store-team",...read,storeTeam);
+router.post("/api/sales/store-team",...write,storeTeam);
+router.get("/api/sales/store-work",...read,workList);
+router.post("/api/sales/store-work",...write,workAction);
+router.get("/api/sales/cash-authority",...read,...manager,cashStatus);
+router.post("/api/sales/cash-authority",...read,...manager,requirePermission("sales.return"),requireFullAccess,authorizeCash);
+router.post(["/api/sales/cash-return","/api/sales/cash-void","/api/sales/cash-release"],...write,...manager,cashAction);
+router.post("/api/sales/cash-retry",...write,...manager,retryCash);
+router.get("/api/sales/receipts/lookup",...read,requirePermission("sales.view"),receiptLookup);
+router.get("/api/sales/receipts/daily",...read,requirePermission("reports.sales.view"),dailyReceipts);
+router.post("/api/sales/receipts/reviews",...write,requirePermission("sales.void"),linkCorrection);
 const cardCheckoutPermission = requirePermission("pos.create_sale");
 router.post(cardCallbackPath, ipnRateLimit, posCardCheckout.callback);
 router.get("/api/sales/card-checkout", ...read, cardCheckoutPermission, posCardCheckout.availability);

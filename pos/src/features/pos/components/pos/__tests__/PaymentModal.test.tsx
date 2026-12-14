@@ -46,6 +46,7 @@ function mockBalances({
   creditAvailable?: number | null;
 } = {}) {
   mockedGet.mockImplementation(async (url: string) => {
+    if (url === "/pos-settings") return { data: { data: { creditSalesPaused: false } } };
     if (url.includes("/store-credit"))
       return { data: { data: { balance: storeCredit } } };
     if (url.includes("/loyalty/config"))
@@ -113,9 +114,9 @@ describe("PaymentModal", () => {
   it("validates delivery details before verified checkout and clears them when delivery is turned off", async () => {
     const user = userEvent.setup();
     const start = vi.fn();
-    mockedGet.mockResolvedValueOnce({ data: { data: [
+    mockedGet.mockImplementation(async (url: string) => ({ data: { data: url === "/sales/delivery-zones" ? [
       { id: 12, name: "Dhaka", areas: ["Banani"], storefrontName: "Main Store" },
-    ] } });
+    ] : { balance: 0 } } }));
     const { rerender } = render(<Harness onVerifiedCard={start} />);
     const toggle = screen.getByRole("checkbox", { name: "Deliver this sale" });
     await user.click(toggle);
@@ -255,6 +256,32 @@ describe("PaymentModal", () => {
     const rowSelect = screen.getByLabelText("Tender method 2");
     const dueOption = within(rowSelect).getByRole("option", { name: "Due" });
     expect(dueOption).toBeDisabled();
+  });
+
+  it("disables direct and split due payments on a LAN register with a customer", async () => {
+    const user = userEvent.setup();
+    mockedGet.mockImplementation(async (url: string) => ({
+      data: { data: url === "/pos-settings" ? { creditSalesPaused: true } : { balance: 0 } },
+    }));
+    render(<Harness finalTotal={100} customerId={5} />);
+    await screen.findByText(/Credit sales are paused/);
+    expect(screen.getByRole("button", { name: "Due" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Split" }));
+    const methods = screen.getByLabelText("Tender method 2");
+    expect(within(methods).getByRole("option", { name: "Due" })).toBeDisabled();
+    expect(within(methods).getByRole("option", { name: "Card" })).toBeEnabled();
+    mockBalances();
+  });
+
+  it("limits a managed store to cash before payment",async()=>{
+    mockedGet.mockImplementation(async (url:string)=>({data:{data:url==="/pos-settings"
+      ? {creditSalesPaused:true,storeMode:true} : {balance:0}}}));
+    render(<Harness finalTotal={100} customerId={5}/>);
+    await screen.findByText(/Use cash here/);
+    for(const name of ["Split","Card","Bangla QR","Due","Gift card"])
+      expect(screen.getByRole("button",{name})).toBeDisabled();
+    expect(screen.getByRole("button",{name:"Cash"})).toBeEnabled();
+    mockBalances();
   });
 
   it("blocks due and store-credit methods without a customer", async () => {

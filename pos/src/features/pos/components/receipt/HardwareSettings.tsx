@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge.js";
 import { toast } from "@/components/ui/toast.js";
 import { useHardwareStore } from "@/hardware/deviceManager.js";
 import {
-  listPairedTerminals,
+  openDrawerViaTerminal,type DrawerOpenOutcome,
   getPreferredTerminalId,
   requestDrawerOpen,
   setPreferredTerminalId,
@@ -15,10 +15,31 @@ import { useTerminals } from "@/features/hardware/hooks/useTerminals.js";
 /**
  * Hardware settings (Module 9): connection mode, USB printer connection
  * status, automatic drawer kick after cash sales, and a manual kick.
- * Drawer opens prefer the location's paired hardware-bridge terminal
- * (backend-relayed, audited); the WebUSB printer path is the fallback.
+ * Automatic requests use a managed terminal. Unpaired USB is manual only.
  */
+import api from "@/api/axios";
+import {useTranslation} from "react-i18next";
+
 export function HardwareSettings() {
+  const bn=useTranslation().i18n.language?.startsWith("bn");
+  const [waiting,setWaiting]=useState<DrawerOpenOutcome["waiting"]>();
+  const [observe,setObserve]=useState<number>();
+  const [time,clock]=useState(Date.now());
+  useEffect(()=>{
+    if(!waiting)return;
+    const timer=setInterval(()=>clock(Date.now()),1000);
+    return ()=>clearInterval(timer);
+  },[waiting]);
+  const expired=!!waiting && Date.parse(waiting.expiresAt)<=time;
+  async function record(opened:boolean){
+    setBusy(true);
+    try{
+      await api.post("/hardware/commands/observe",{commandId:observe,opened});
+      setObserve(undefined);
+      toast.add({type:"info",description:bn?"পর্যবেক্ষণ সংরক্ষিত":"Observation recorded."});
+    }catch{toast.add({type:"error",description:bn?"কমান্ড ইতিহাস দেখুন":"Check command history."});}
+    finally{setBusy(false);}
+  }
   const mode = useHardwareStore((s) => s.mode);
   const connected = useHardwareStore((s) => s.connected);
   const usbSupported = useHardwareStore((s) => s.usbSupported);
@@ -65,15 +86,18 @@ export function HardwareSettings() {
     try {
       // Manual kick without a sale: the backend enforces
       // cash_drawer.open_without_sale on the command path.
-      const result = await requestDrawerOpen({ reason: "manual" });
-      if (result.opened) {
-        toast.add({
-          type: "success",
-          description:
-            result.via === "terminal"
-              ? "Drawer opened via the paired terminal."
-              : "Drawer kicked.",
-        });
+      const reason=waiting?.reason??window.prompt(bn?"ড্রয়ার কেন খুলবেন?":"Why do you need to open the drawer?")?.trim();
+      if(!reason || reason.length<4){
+        if(reason) toast.add({type:"error",description:"Enter at least four characters."});
+        return;
+      }
+      const result=waiting?await openDrawerViaTerminal(waiting.terminalId,undefined,reason,waiting.requestId)
+        :await requestDrawerOpen({reason});
+      setWaiting(result.waiting);
+      if(result.waiting)return;
+      if(result.commandId && ["completed","unknown_outcome"].includes(result.commandStatus??""))setObserve(result.commandId);
+      if (result.commandStatus==="completed") {
+        toast.add({type:"info",description:bn?"সংকেত পাঠানো হয়েছে। ড্রয়ার দেখুন।":"Signal sent. Check the drawer in person."});
       } else {
         toast.add({
           type: "error",
@@ -130,19 +154,32 @@ export function HardwareSettings() {
       {lastError && <div className="text-[11px] text-destructive">{lastError}</div>}
       <div className="flex items-center gap-2">
         <Switch
-          checked={autoDrawerKick}
+          disabled={!paired.length}
+          checked={paired.length > 0 && autoDrawerKick}
           onCheckedChange={setAutoDrawerKick}
         />
-        <span>Auto-open drawer on cash sales</span>
+        <span>Auto-open paired drawer on cash sales</span>
         <Button
           size="sm"
           variant="outline"
           className="ml-auto"
-          disabled={busy}
+          disabled={busy||expired||observe!==undefined}
           onClick={() => void onKick()}
         >
-          Kick drawer
+          {waiting?(bn?"অনুমোদন যাচাই করে পাঠান":"Check approval and send"):(bn?"ড্রয়ার খুলুন":"Open drawer")}
         </Button>
+      </div>
+      <div className="flex flex-wrap gap-2 text-sm" role="status">
+        {waiting&&<>
+          <p>{expired?(bn?"মেয়াদ শেষ":"Expired"):(bn?"অন্য ম্যানেজারকে হার্ডওয়্যার সেটিংসে অনুমোদন দিতে বলুন":"Ask another manager to approve in Hardware settings")} · #{waiting.terminalId} · {new Date(waiting.expiresAt).toLocaleTimeString()}</p>
+          <Button type="button" disabled={busy} variant="outline" onClick={()=>setWaiting(undefined)}>{bn?"বন্ধ করুন":"Dismiss"}</Button>
+        </>}
+        {observe&&<>
+          <p>#{observe} · {bn?"ড্রয়ার খুলেছে কি?":"Did you see the drawer open?"}</p>
+          <Button type="button" disabled={busy} onClick={()=>void record(true)}>{bn?"হ্যাঁ":"Yes"}</Button>
+          <Button type="button" disabled={busy} onClick={()=>void record(false)}>{bn?"না":"No"}</Button>
+          <Button type="button" disabled={busy} variant="outline" onClick={()=>setObserve(undefined)}>{bn?"দেখিনি":"Did not observe"}</Button>
+        </>}
       </div>
       <div className="flex items-center gap-2 text-xs">
         <span className="text-muted-foreground">Drawer terminal</span>

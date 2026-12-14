@@ -4,14 +4,17 @@ import {
   hardwareCommands,
   posTerminals,
 } from "../../db/schema/posTerminals.js";
+import { env } from "../../config/env.js";
+import { salePayments } from "../../db/schema/salePayments.js";
 import { sales } from "../../db/schema/sales.js";
-import { recordAudit, recordAuditInTx } from "../../services/audit.js";
+import { recordAuditInTx } from "../../services/audit.js";
 import {
   BadRequestError,
   ConflictError,
   NotFoundError,
 } from "../../utils/handleError.js";
 import {
+  getTerminal,
   toCommandView,
   type HardwareCommandView,
 } from "./terminals.service.js";
@@ -30,8 +33,8 @@ const COMMAND_TTL_MAX_MS = 60_000;
  * kick — a new kick is a new explicit command.
  */
 const ACK_TRANSITIONS: Record<string, string[]> = {
-  received: ["validated", "executing", "completed", "failed", "unknown_outcome"],
-  validated: ["executing", "completed", "failed", "unknown_outcome"],
+  received: ["validated", "failed", "unknown_outcome"],
+  validated: ["executing", "failed", "unknown_outcome"],
   executing: ["completed", "failed", "unknown_outcome"],
   unknown_outcome: ["completed", "failed"],
 };
@@ -58,6 +61,9 @@ async function assertExecutableTerminal(
   if (!terminal) {
     throw new NotFoundError("Terminal not found.");
   }
+  if (terminal.isSyncAgent || (terminal.credentialExpiresAt && terminal.credentialExpiresAt.getTime() <= Date.now())) {
+    throw new BadRequestError("An active hardware bridge is required.");
+  }
   if (terminal.status !== "active") {
     throw new BadRequestError("This terminal is deactivated.");
   }
@@ -78,12 +84,15 @@ export interface CreateCommandInput {
   saleId?: number | null;
   reason?: string | null;
   ttlMs?: number;
+  requestId?: string;
+  counterId?:number|null;
 }
 
 /** Authors a targeted hardware command. */
 export async function createCommand(
   input: CreateCommandInput,
 ): Promise<HardwareCommandView> {
+  if (env.drawerPaused) throw new ConflictError("Drawer commands are paused. Contact your manager.");
   const ttl = Math.min(
     Math.max(input.ttlMs ?? COMMAND_TTL_MS, COMMAND_TTL_MIN_MS),
     COMMAND_TTL_MAX_MS,
@@ -100,14 +109,41 @@ export async function createCommand(
       throw new NotFoundError("Terminal not found.");
     }
 
+    const requestId=input.requestId ?? crypto.randomUUID();
+    if(!input.requesterId || (input.counterId!=null && input.counterId!==terminal.id))
+      throw new BadRequestError("Choose the drawer assigned to this counter.");
+    if(input.saleId==null && (!input.reason?.trim() || input.reason.trim().length<4 || input.reason.trim()==="manual"))
+      throw new BadRequestError("Provide the reason for opening the drawer.");
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${requestId},0))`);
+    const prior=await tx.execute(sql`SELECT * FROM drawer_requests WHERE business_id=${input.businessId} AND request_id=${requestId}`);
+    const previous=prior.rows[0];
+    if(previous){
+      if(previous.requester_id!==input.requesterId || previous.terminal_id!==input.terminalId ||
+          previous.location_id!==input.locationId || previous.sale_id!==(input.saleId??null) ||
+          previous.reason!==(input.reason?.trim()??null)) throw new ConflictError("Drawer request already used.");
+      const [saved]=await tx.select().from(hardwareCommands).where(eq(hardwareCommands.id,Number(previous.command_id)));
+      if(!saved) throw new ConflictError("Verify drawer history.");
+      return saved;
+    }
+    let approver:number|null=null;
+    if(input.saleId==null && process.env.EZPOS_DRAWER_SECOND_APPROVER==="true"){
+      const approval=await tx.execute(sql`UPDATE drawer_approvals SET consumed_at=clock_timestamp()
+        WHERE request_id=${requestId} AND business_id=${input.businessId} AND location_id=${input.locationId}
+        AND requester_id=${input.requesterId} AND terminal_id=${terminal.id} AND reason=${input.reason?.trim()}
+        AND expires_at>clock_timestamp() AND consumed_at IS NULL AND approver_id IS NOT NULL RETURNING approver_id`);
+      if(!approval.rowCount)throw new ConflictError("A different manager must approve this drawer request.");
+      approver=Number(approval.rows[0]!.approver_id);
+    }
+    let shift:number|null=null;
+    let register:number|null=null;
     let saleId: number | null = null;
     if (input.saleId !== undefined && input.saleId !== null) {
       const [sale] = await tx
-        .select({ id: sales.id, locationId: sales.locationId })
+        .select({ id: sales.id, locationId: sales.locationId, status: sales.status, terminalId: sales.terminalId })
         .from(sales)
         .where(
           and(eq(sales.id, input.saleId), eq(sales.businessId, input.businessId)),
-        );
+        ).for("update");
       if (!sale) {
         throw new NotFoundError("Sale not found.");
       }
@@ -116,6 +152,34 @@ export async function createCommand(
           "The drawer command must target the sale's own location terminal.",
         );
       }
+      if (sale.status !== "completed" || (sale.terminalId !== null && sale.terminalId !== input.terminalId)) {
+        throw new BadRequestError("Use a completed cash sale from this counter.");
+      }
+      const eligibility=await tx.execute(sql`SELECT a.shift_id,a.register_id FROM accepted_receipts a
+        JOIN register_sessions rs ON rs.business_id=a.business_id AND rs.id=a.shift_id AND rs.register_id=a.register_id
+        JOIN sales s ON s.business_id=a.business_id AND s.id=a.sale_id
+        WHERE a.business_id=${input.businessId} AND a.location_id=${input.locationId} AND a.sale_id=${sale.id}
+          AND a.cashier_id=${input.requesterId} AND a.counter_id=${terminal.id} AND s.channel='pos'
+          AND rs.status='open' AND rs.user_id=a.cashier_id AND rs.terminal_id=a.counter_id
+          AND a.created_at>=clock_timestamp()-interval '90 seconds'
+          AND EXISTS(SELECT FROM jsonb_array_elements(a.facts->'payments') p
+            WHERE p->>'method'='cash' AND (p->>'amount')::numeric>0) FOR SHARE OF rs`);
+      const session=eligibility.rows[0];
+      if(!session || input.counterId!==terminal.id)
+        throw new BadRequestError("Use a recent cash sale from your active register shift on this counter.");
+      shift=Number(session.shift_id);
+      register=Number(session.register_id);
+      const [cash] = await tx.select({ id: salePayments.id }).from(salePayments).where(and(
+        eq(salePayments.businessId, input.businessId), eq(salePayments.saleId, sale.id),
+        eq(salePayments.paymentMethod, "cash"), sql`${salePayments.amount} > 0`,
+      )).limit(1);
+      if (!cash) throw new BadRequestError("This sale has no cash payment.");
+      // Locking the sale above serializes simultaneous requests across terminals.
+      const [existing] = await tx.select({ id: hardwareCommands.id }).from(hardwareCommands).where(and(
+        eq(hardwareCommands.businessId, input.businessId), eq(hardwareCommands.saleId, sale.id),
+        eq(hardwareCommands.type, input.type),
+      )).limit(1);
+      if (existing) throw new ConflictError("Drawer already requested for this sale. Check command history.");
       saleId = sale.id;
     }
 
@@ -134,6 +198,8 @@ export async function createCommand(
     if (!row) {
       throw new Error("Hardware command insert returned no row.");
     }
+    await tx.execute(sql`INSERT INTO drawer_requests(business_id,request_id,requester_id,location_id,terminal_id,command_id,shift_id,register_id,sale_id,reason,approver_id)
+      VALUES(${input.businessId},${requestId},${input.requesterId},${input.locationId},${terminal.id},${row.id},${shift},${register},${saleId},${input.reason?.trim()??null},${approver})`);
     await recordAuditInTx(tx, {
       businessId: input.businessId,
       actorUserId: input.requesterId,
@@ -141,7 +207,7 @@ export async function createCommand(
       action: "hardware.command_created",
       entityType: "hardware_command",
       entityId: row.id,
-      metadata: { terminalId: input.terminalId, type: input.type, saleId, noSale: saleId === null },
+      metadata: { requestId, approver, shift, register, reason:input.reason, terminalId: input.terminalId, type: input.type, saleId, noSale: saleId === null },
     });
     return row;
   });
@@ -186,6 +252,7 @@ export async function claimPendingCommands(
   limit = 10,
 ): Promise<HardwareCommandView[]> {
   await expireStaleCommands(terminalId);
+  if (env.drawerPaused) return [];
   const claimed = await db.transaction(async (tx) => {
     const pending = await tx
       .select({ id: hardwareCommands.id })
@@ -194,6 +261,7 @@ export async function claimPendingCommands(
         and(
           eq(hardwareCommands.terminalId, terminalId),
           eq(hardwareCommands.status, "pending"),
+          sql`${hardwareCommands.expiresAt}>clock_timestamp()`,
         ),
       )
       .orderBy(hardwareCommands.id)
@@ -242,6 +310,19 @@ export async function ackCommand(input: AckInput): Promise<HardwareCommandView> 
     if ((input.status === "validated" || input.status === "executing") && command.expiresAt.getTime() <= Date.now()) {
       throw new ConflictError("The drawer command has expired.");
     }
+    if(input.status==="executing"){
+      if(env.drawerPaused) throw new ConflictError("Drawer commands are paused.");
+      if(command.saleId!=null){
+        const current=await tx.execute(sql`SELECT 1 FROM drawer_requests d
+          JOIN sales s ON s.business_id=d.business_id AND s.id=d.sale_id
+          JOIN register_sessions r ON r.business_id=d.business_id AND r.id=d.shift_id
+          WHERE d.command_id=${command.id} AND s.status='completed' AND r.status='open'
+            AND r.terminal_id=d.terminal_id AND r.user_id=d.requester_id FOR SHARE OF r,s`);
+        if(!current.rowCount) throw new ConflictError("The sale or cashier shift changed.");
+      }
+    }
+    // A lost final response can be retried without reauthorizing execution.
+    if(command.status===input.status && ["completed","failed","unknown_outcome"].includes(input.status)) return command;
     if (!canAck(command.status, input.status)) {
       throw new ConflictError(
         `A ${command.status} command cannot transition to ${input.status}.`,
@@ -261,21 +342,15 @@ export async function ackCommand(input: AckInput): Promise<HardwareCommandView> 
     if (!updated) {
       throw new Error("Hardware command ack returned no row.");
     }
+    if(settled.includes(input.status as (typeof settled)[number])){
+      await recordAuditInTx(tx,{
+        businessId:input.businessId, actorUserId:null,entityType:"hardware_command",entityId:updated.id,
+        action:input.status==="completed"?"hardware.command_completed":"hardware.command_failed",
+        metadata:{terminalId:input.terminalId,detail:input.detail??null}
+      });
+    }
     return updated;
   });
-  if (settled.includes(input.status as (typeof settled)[number])) {
-    recordAudit({
-      businessId: input.businessId,
-      actorUserId: null,
-      action:
-        input.status === "completed"
-          ? "hardware.command_completed"
-          : "hardware.command_failed",
-      entityType: "hardware_command",
-      entityId: row.id,
-      metadata: { terminalId: input.terminalId, detail: input.detail ?? null },
-    });
-  }
   return toCommandView(row);
 }
 
@@ -283,6 +358,7 @@ export async function ackCommand(input: AckInput): Promise<HardwareCommandView> 
 export async function getCommandStatus(
   businessId: number,
   commandId: number,
+  scope: readonly number[] | null,
 ): Promise<HardwareCommandView> {
   const [terminalRow] = await db
     .select({ terminalId: hardwareCommands.terminalId })
@@ -296,6 +372,7 @@ export async function getCommandStatus(
   if (!terminalRow) {
     throw new NotFoundError("Command not found.");
   }
+  await getTerminal(businessId, terminalRow.terminalId, scope);
   await expireStaleCommands(terminalRow.terminalId);
   const [row] = await db
     .select()

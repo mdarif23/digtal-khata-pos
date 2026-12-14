@@ -111,6 +111,9 @@ import { sql } from "drizzle-orm";
  * Builds the fully-wired Express app (routes + error handling) without
  * binding a port, so integration tests can run it on an ephemeral port.
  */
+import { storeBoundary, storeIdentity, storeReady } from "./store/runtime.js";
+import deviceRouter from "./store/devices.routes.js";
+
 export function buildApp() {
   const app = express();
   // middleware
@@ -123,7 +126,7 @@ export function buildApp() {
   app.use(
     cors({
       origin: env.corsOrigins,
-      exposedHeaders: ["Retry-After"],
+      exposedHeaders: ["Retry-After", "X-Ezpos-Runtime"],
       credentials: true,
     }),
   );
@@ -153,6 +156,11 @@ export function buildApp() {
   );
   // Gateway IPNs (SSLCommerz) post form-urlencoded payloads.
   app.use(express.urlencoded({ extended: false }));
+  app.get("/api/store/profile", (_req, res) => {
+    res.set("Cache-Control", "no-store").json({ profile: env.runtime,
+      ...(env.syncEnabled && { ready: storeReady(), businessId: storeIdentity()?.businessId, locationId: storeIdentity()?.locationId }) });
+  });
+  app.use(storeBoundary);
 
   app.use((req, _res, next) => runAuditRequest(
     () => req.membership && req.user
@@ -198,6 +206,13 @@ export function buildApp() {
     ),
   );
 
+  app.use("/", deviceRouter);
+  if (env.syncEnabled) {
+    app.use("/", authRouter, locationsRouter, productRouter, uomRouter, salesRouter,
+      heldSalesRouter, realtimeRouter, hardwareRouter, terminalsRouter, bridgeRouter,
+      customersRouter, cashRegistersRouter, posSettingsRouter, syncStatusRouter, offlineRouter,
+      taxRatesRouter, documentSettingsRouter, speedKeysRouter, barcodesRouter);
+  } else {
   app.use("/", productRouter);
   app.use("/", uomRouter);
   app.use("/", salesRouter);
@@ -291,6 +306,7 @@ export function buildApp() {
   app.use("/", customerGroupsRouter);
   app.use("/", promotionsApiRouter);
   app.use("/", campaignsRouter);
+  }
 
   // error handling
   app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {

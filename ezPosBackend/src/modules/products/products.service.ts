@@ -17,7 +17,7 @@ import { env } from "../../config/env.js";
 import { canonicalJsonStringify } from "../../utils/canonicalJson.js";
 import { consumeApprovalInTx, isApprovalRequired } from "../../services/managerApproval.js";
 import { roundMoney } from "../../utils/roundMoney.js";
-import { getBusinessTimezone } from "../../services/ledger.js";
+import { getBusinessTimezone,isLedgerActivatedInTx,postJournalEntry } from "../../services/ledger.js";
 import { businessLocalDate } from "../../utils/money.js";
 import { inventoryLossThreshold, readInventoryLossPolicy } from "../inventory/inventoryLossPolicy.js";
 import { recordAuditInTx } from "../../services/audit.js";
@@ -62,8 +62,10 @@ export async function adjustVariantStock(
   variantId: number,
   adjustment: StockAdjustment,
   actorUserId: number | null = null,
+  storeTx?:import("../../services/audit.js").Tx,
+  storeDay?:string,
 ) {
-  return db.transaction(async (tx) => {
+  return (storeTx??db).transaction(async (tx) => {
     const [variant] = await tx
       .select({
         id: productVariants.id,
@@ -444,6 +446,28 @@ export async function adjustVariantStock(
       referenceType: `stock_adjustment:${adjustment.reason}`,
     }).returning({ id: inventoryMovements.id });
     if (!movement) throw new Error("Stock adjustment movement insert returned no row.");
+    // The cloud records the loss using the actual landed cost consumed by
+    // this movement, never an amount provided by the store operator.
+    const loss=roundMoney(removedCost);
+    if(storeTx && storeDay && adjustment.reason==="damaged" && change<0 && loss>0 &&
+        await isLedgerActivatedInTx(tx,businessId)){
+      await postJournalEntry(tx,{businessId,actorUserId,entryDate:storeDay,
+        sourceType:"store_damage",sourceId:movement.id,cashFlowCategory:"operating",
+        memo:"Store damage, variant "+variantId,lines:[
+          {accountCode:"5070",locationId,debit:loss,description:"Store inventory shrinkage"},
+          {accountCode:"1050",locationId,credit:loss,description:"Damaged units removed"},
+        ]});
+    }
+    if(storeTx && storeDay && adjustment.reason==="found" && change>0 && roundMoney(increaseCost)>0 &&
+      await isLedgerActivatedInTx(tx,businessId)){
+      const gain=roundMoney(increaseCost);
+      await postJournalEntry(tx,{businessId,actorUserId,entryDate:storeDay,
+        sourceType:"store_found",sourceId:movement.id,cashFlowCategory:"operating",
+        memo:"Store count gain, variant "+variantId,lines:[
+          {accountCode:"1050",locationId,debit:gain,description:"Counted inventory restored"},
+          {accountCode:"5070",locationId,credit:gain,description:"Store shrinkage recovery"},
+        ]});
+    }
     await recordAuditInTx(tx, {
       businessId,
       actorUserId,
@@ -466,6 +490,7 @@ export async function adjustVariantStock(
       variantId,
       productName: buildVariantNameFromLabel(variant.productName, variant.variantOptions),
       previousQuantity,
+      ...(storeTx && {movementId:movement.id}),
       quantity: updatedStock.quantity,
       change,
     };

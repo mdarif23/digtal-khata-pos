@@ -11,6 +11,7 @@ import {
   timestamp,
   unique,
   varchar,
+  uuid,
 } from "drizzle-orm/pg-core";
 import { businesses } from "./businesses.js";
 import { locations } from "./locations.js";
@@ -66,7 +67,14 @@ export const posTerminals = pgTable(
      * enforces at most one agent per shop location — two accidentally
      * started servers can never both become inventory authorities.
      */
+    eventProtocol: boolean("event_protocol").default(false).notNull(),
     isSyncAgent: boolean("is_sync_agent").default(false).notNull(),
+    serverGeneration: integer("server_generation"),
+    machineId: uuid("machine_id"),
+    credentialExpiresAt: timestamp("credential_expires_at", { withTimezone: true }),
+    bridgeId: uuid("bridge_id"),
+    stationHash: text("station_hash"),
+    stationExpiresAt: timestamp("station_expires_at", { withTimezone: true }),
     secretHash: varchar("secret_hash", { length: 64 }),
     pairedAt: timestamp("paired_at", { withTimezone: true }),
     createdBy: integer("created_by")

@@ -63,6 +63,8 @@ export const sales = pgTable(
     externalCustomerId: varchar("external_customer_id", { length: 32 }),
     externalOrderId: varchar("external_order_id", { length: 100 }),
     externalOrderNumber: varchar("external_order_number", { length: 100 }),
+    /** Durable entity identity independent of invoice and checkout retry keys. */
+    syncUuid: uuid("sync_uuid").defaultRandom().notNull(),
     /**
      * Duplicate-submission protection (offline replays included). Unique per
      * BUSINESS — see sales_idempotency_key_business_unique below; the old

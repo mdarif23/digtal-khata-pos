@@ -23,7 +23,7 @@ export class RawTcpAdapter implements DrawerAdapter {
     this.ioTimeoutMs = timeouts?.ioMs ?? 4_000;
   }
 
-  async kick(): Promise<DrawerKickResult> {
+  async kick(deadline=Infinity): Promise<DrawerKickResult> {
     const bytes = buildDrawerKick({
       pin: this.printer.pin ?? 2,
       onMs: this.printer.onMs,
@@ -32,7 +32,7 @@ export class RawTcpAdapter implements DrawerAdapter {
     const host = this.printer.host!;
     const port = this.printer.port ?? 9100;
 
-    const sent = await this.writeBytes(host, port, bytes);
+    const sent = await this.writeBytes(host, port, bytes,deadline);
     return {
       sent,
       detail: {
@@ -50,7 +50,7 @@ export class RawTcpAdapter implements DrawerAdapter {
     };
   }
 
-  private writeBytes(host: string, port: number, bytes: Uint8Array): Promise<boolean> {
+  private writeBytes(host: string, port: number, bytes: Uint8Array,deadline:number): Promise<boolean> {
     return new Promise<boolean>((resolve, reject) => {
       let settled = false;
       let wrote = false;
@@ -76,6 +76,8 @@ export class RawTcpAdapter implements DrawerAdapter {
       );
       socket.connect(port, host, () => {
         socket.setTimeout(this.ioTimeoutMs);
+        if(settled || Date.now()>=deadline) return finish(new Error("Expired before network write"));
+        wrote=true; // after submission even an error can be ambiguous
         socket.write(bytes, (writeError) => {
           if (writeError) {
             finish(writeError);

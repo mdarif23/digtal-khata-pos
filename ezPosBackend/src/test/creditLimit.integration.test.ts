@@ -353,6 +353,49 @@ describe("creditLimit integration", { skip: !runIntegration }, () => {
     assert.equal(data.available, 100);
   });
 
+  it("retains the original cash, change and due through an idempotent collection and linked review",async()=>{
+    const customerId=await createCustomer("Receipt history "+stamp,200);
+    const input=dueSalePayload(customerId,100,40);
+    input.payments[0]!.tendered=50;
+    const sale=await api(owner,"POST","/api/sales",{...input,idempotencyKey:"p5-receipt-"+stamp});
+    assert.equal(sale.status,201,JSON.stringify(sale.body));
+    const {id,invoiceNumber}=sale.body.data.sale;
+    const lookup=async(reference:string)=>await api(owner,"GET","/api/sales/receipts/lookup?reference="+encodeURIComponent(reference));
+    const response=await lookup(invoiceNumber);
+    assert.equal(response.status,200,JSON.stringify(response.body));
+    const first=response.body.data[0];
+    assert.equal(first.delivery_state,"confirmed");
+    assert.equal(Number(first.original_due),60);
+    assert.equal(Number(first.change),10);
+    assert.equal((await lookup(first.origin_uuid)).body.data[0].sale_id,id);
+    const pay={saleId:id,paymentMethod:"cash",amount:60,tendered:60,idempotencyKey:crypto.randomUUID()};
+    for(let n=0;n<2;n++) {
+      const p=await api(owner,"POST","/api/due-management/customer-payment",pay);
+      assert.ok([200,201].includes(p.status),JSON.stringify(p.body));
+    }
+    const payments=await dbQuery("SELECT id FROM sale_payments WHERE sale_id=$1 ORDER BY id",[id]);
+    assert.equal(payments.length,2);
+    const second=(await lookup(invoiceNumber)).body.data[0];
+    assert.equal(second.digest,first.digest);
+    assert.equal(Number(second.current_due),0);
+    const link={origin:first.origin_uuid,requestId:crypto.randomUUID(),reason:"Verified collection at closing",type:"collection",id:payments[1].id};
+    const post=(body:unknown)=>api(owner,"POST","/api/sales/receipts/reviews",body);
+    assert.equal((await post({...link,reason:" "})).status,400);
+    assert.equal((await post({...link,id:payments[0].id})).status,409);
+    const reviewed=await post(link);
+    assert.equal(reviewed.status,201,JSON.stringify(reviewed.body));
+    assert.equal((await post(link)).status,200);
+    assert.equal((await post({...link,reason:"A different explanation"})).status,409);
+    assert.equal((await lookup(invoiceNumber)).body.data[0].reviews,1);
+    await assert.rejects(dbQuery("UPDATE accepted_receipts SET digest='rewritten' WHERE sale_id=$1",[id]),/append-only/);
+    await assert.rejects(dbQuery("DELETE FROM receipt_reviews WHERE origin_uuid=$1",[first.origin_uuid]),/append-only/);
+    const daily=await api(owner,"GET","/api/sales/receipts/daily");
+    assert.equal(daily.status,200,JSON.stringify(daily.body));
+    assert.ok(daily.body.data.groups.some((g:any)=>g.delivery_state==="confirmed" && g.tenders.cash>=40 &&
+      g.cash_received>=50 && g.change>=10 && g.due>=60 && g.difference===0 && g.stock[variantId]<=-10));
+    assert.equal((await api(owner,"GET","/api/sales/receipts/daily?day=2026-02-31")).status,400);
+  });
+
   it("the limit is editable and the guard follows the new value", async () => {
     const customerId = await createCustomer(`Edit ${stamp}`, 10);
     const blocked = await api(

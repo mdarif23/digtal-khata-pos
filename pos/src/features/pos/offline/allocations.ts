@@ -1,4 +1,4 @@
-import axios, { getBoundTerminalId, getActiveLocationId } from "../../../api/axios.js";
+import axios, { onStoreServer, getBoundTerminalId, getActiveLocationId } from "../../../api/axios.js";
 import {
   idbGet,
   registerScope,
@@ -20,6 +20,7 @@ import {
 
 export interface GrantAllocation {
   variantId: number;
+  storeHeld?: boolean;
   allocatedQty: number;
   consumedQty: number;
   remainingQty: number;
@@ -165,7 +166,7 @@ export async function clearGrants(): Promise<void> {
 
 export type OfflineDemand = { variantId: number; baseQty: number };
 
-export function debitGrants(grants: GrantAllocation[], items: OfflineDemand[], now = Date.now()) {
+export function debitGrants(grants: GrantAllocation[], items: OfflineDemand[], now = Date.now(), store = false) {
   if (!items.length) throw new Error("An offline sale requires a cart.");
   const needed = new Map<number, number>();
   for (const { variantId, baseQty } of items) {
@@ -175,6 +176,7 @@ export function debitGrants(grants: GrantAllocation[], items: OfflineDemand[], n
   const byId = new Map(grants.map(grant => [grant.variantId, grant]));
   for (const [id, quantity] of needed) {
     const grant = byId.get(id);
+    if (store && grant?.storeHeld !== true) throw new Error("Reconnect to the store server to reserve this item for offline checkout.");
     if (!grant || !(Date.parse(grant.expiresAt) > now) || !["open", "allocated"].includes(grant.policy)) {
       throw new Error("Reconnect to check offline availability for variant " + id + ".");
     }
@@ -216,7 +218,7 @@ export async function reserveOfflineSale(entry: OutboxEntry, demand: OfflineDema
         const rows = blob?.sharded
           ? groups.flatMap(group => (group.result as Bucket | undefined)?.allocations ?? [])
           : blob?.allocations ?? [];
-        const allocations = debitGrants(rows, demand);
+        const allocations = debitGrants(rows, demand, Date.now(), onStoreServer());
         if (blob?.sharded) writeBuckets(grants, scope, allocations);
         grants.put({ ...blob, scope, allocations: blob?.sharded ? [] : allocations, revision: crypto.randomUUID() });
         outbox.add(entry);

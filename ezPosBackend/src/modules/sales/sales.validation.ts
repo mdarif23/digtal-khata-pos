@@ -72,6 +72,7 @@ export async function validateVariants(
       offlinePolicy: products.offlinePolicy,
       // B3-008: sellability travels with the PRODUCT status.
       productStatus: products.status,
+      variantStatus: productVariants.status,
     })
     .from(productVariants)
     .innerJoin(products, eq(productVariants.productId, products.id))
@@ -97,7 +98,7 @@ export async function validateVariants(
   // list them (the list endpoint serves every status) and nothing here
   // re-checked. Backend-authoritative, so direct API calls are covered too.
   const unsellable = existingVariants.filter(
-    (v) => v.productStatus === "draft" || v.productStatus === "inactive",
+    (v) => v.variantStatus === "inactive" || v.variantStatus === "draft" || v.productStatus === "draft" || v.productStatus === "inactive",
   );
   if (unsellable.length > 0) {
     throw new BadRequestError(
@@ -114,7 +115,7 @@ export async function validateStock(
   locationId: number,
   variantIds: number[],
   items: Items[],
-  opts: { allowNegative?: boolean; skipVariants?: number[] } = {},
+  opts: { allowNegative?: boolean; skipVariants?: number[]; components?: ReadonlyMap<number,string> } = {},
 ) {
   const skip = new Set(opts.skipVariants ?? []);
   const stockRows = await tx
@@ -146,6 +147,10 @@ export async function validateStock(
   for (const [variantId, quantity] of demandByVariant) {
     if (skip.has(variantId)) continue; // composite parent — components checked separately
     const available = stockMap.get(variantId);
+    const component = opts.components?.get(variantId);
+    if (component && !opts.allowNegative && quantity > (available ?? 0) + 1e-8) {
+      throw new BadRequestError(`Insufficient stock for component ${component}: need ${quantity}, have ${available ?? 0}.`);
+    }
     if (available === undefined) {
       // Offline-originated sales may reference variants never stocked at
       // this location — the atomic upsert-decrement creates the row.
@@ -157,7 +162,7 @@ export async function validateStock(
     if (!Number.isFinite(quantity) || quantity <= 0) {
       throw new NotFoundError(`Invalid quantity for variant ${variantId}`);
     }
-    if (quantity > available && !opts.allowNegative) {
+    if (quantity > available + 1e-8 && !opts.allowNegative) {
       throw new NotFoundError(
         `Insufficient stock for variant ${variantId}. Available: ${available}`,
       );

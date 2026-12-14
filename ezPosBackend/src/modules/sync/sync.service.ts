@@ -1,5 +1,6 @@
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
-import { db } from "../../db/schema/index.js";
+import { checkWriter } from "../../store/fence.js";
+import { db, pool } from "../../db/schema/index.js";
 import { businesses } from "../../db/schema/businesses.js";
 import { locations } from "../../db/schema/locations.js";
 import { registers } from "../../db/schema/registers.js";
@@ -42,8 +43,7 @@ import {
  *  - pulls a full identity snapshot (business, locations, users+roles+
  *    memberships, plans+subscription) — small tables, refreshed whole;
  *  - pulls catalog deltas by updated_at watermark;
- *  - pulls a full stock snapshot for ITS location (push-then-pull ordering
- *    makes the overwrite safe — see the agent);
+ *  - seeds stock once on an empty local database;
  *  - pushes ops (customer.create, sale.create) whose payload-level
  *    idempotency (client_uuid / sale idempotency key) makes replays safe.
  *
@@ -72,30 +72,55 @@ export interface SyncOpResult {
 // GET /api/sync/bootstrap — full identity snapshot (small tables)
 // ---------------------------------------------------------------------------
 
-export async function getBootstrap(agent: SyncAgentContext) {
+export async function getBootstrap(agent: SyncAgentContext, supportsWork=false,supportsAllowances=false,supportsTeam=false) {
   const businessId = agent.businessId;
+  // Advertise support only for the current assignment. Older enrolled
+  // agents require the original strict grant shape during rolling upgrades.
+  if(agent.generation) await pool.query(`UPDATE pos_terminals SET device_info=CASE WHEN $5::boolean
+    THEN coalesce(device_info,'{}'::jsonb)||jsonb_build_object('workGeneration',$4::int,'allowanceGeneration',CASE WHEN $6::boolean THEN $4::int END,'teamGeneration',CASE WHEN $7::boolean THEN $4::int END)
+    ELSE device_info-'workGeneration'-'allowanceGeneration'-'teamGeneration' END
+    WHERE business_id=$1 AND location_id=$2 AND id=$3 AND server_generation=$4 AND is_sync_agent
+    AND (device_info->>'workGeneration' IS DISTINCT FROM CASE WHEN $5 THEN ($4::int)::text END
+      OR device_info->>'allowanceGeneration' IS DISTINCT FROM CASE WHEN $6 THEN ($4::int)::text END
+      OR device_info->>'teamGeneration' IS DISTINCT FROM CASE WHEN $7 THEN ($4::int)::text END)`,
+    [businessId,agent.locationId,agent.terminalId,agent.generation,supportsWork,supportsAllowances&&supportsWork,supportsTeam&&supportsAllowances&&supportsWork]);
+  if(agent.generation&&supportsTeam&&supportsAllowances&&supportsWork){
+    const {refreshRules}=await import("../../sync/work.js");
+    await refreshRules(businessId,agent.locationId,agent.generation);
+  }
   const [business] = await db
     .select()
     .from(businesses)
     .where(eq(businesses.id, businessId));
   if (!business) throw new NotFoundError("Business not found.");
 
-  const [locations_, users_, roles_, memberships, assignments, userRoles_, registers_] =
-    await Promise.all([
-      db.select().from(locations).where(eq(locations.businessId, businessId)),
-      db.select().from(users), // all users — any cashier may sign in locally
-      db.select().from(roles).where(eq(roles.businessId, businessId)),
-      db
-        .select()
-        .from(businessMemberships)
-        .where(eq(businessMemberships.businessId, businessId)),
-      db
-        .select()
-        .from(userLocationAssignments)
-        .where(eq(userLocationAssignments.businessId, businessId)),
-      db.select().from(userRoles).where(eq(userRoles.businessId, businessId)),
-      db.select().from(registers).where(eq(registers.businessId, businessId)),
-    ]);
+  const [locations_, roles_, active, assignments, registers_] = await Promise.all([
+    db.select().from(locations).where(and(eq(locations.businessId, businessId), eq(locations.id, agent.locationId))),
+    db.select().from(roles).where(eq(roles.businessId, businessId)),
+    db.select().from(businessMemberships).where(and(
+      eq(businessMemberships.businessId, businessId), eq(businessMemberships.status, "active"),
+    )),
+    db.select().from(userLocationAssignments).where(and(
+      eq(userLocationAssignments.businessId, businessId), eq(userLocationAssignments.locationId, agent.locationId),
+    )),
+    db.select().from(registers).where(and(eq(registers.businessId, businessId), eq(registers.locationId, agent.locationId))),
+  ]);
+  if (!locations_.length) throw new NotFoundError("Agent location unavailable.");
+  const owners = new Set(roles_.filter(r => r.slug === "owner").map(r => r.id));
+  const assigned = new Set(assignments.map(a => a.userId));
+  const eligible = active.filter(m => owners.has(m.roleId) || assigned.has(m.userId));
+  const users_ = await db.select({
+    id: users.id, fullName: users.fullName, email: users.email, isActive: users.isActive,
+  }).from(users).where(and(eq(users.isActive, true), inArray(users.id, eligible.map(m => m.userId))));
+  const ids = users_.map(u => u.id);
+  if (!ids.includes(business.createdByUserId)) {
+    throw new BadRequestError("Store identity requires administrator review before LAN sync.");
+  }
+  const memberships = eligible.filter(m => ids.includes(m.userId));
+  const userRoles_ = await db.select().from(userRoles).where(and(
+    eq(userRoles.businessId, businessId), inArray(userRoles.userId, ids),
+    inArray(userRoles.roleId, roles_.map(r => r.id)),
+  ));
   const roleIds = roles_.map((r) => r.id);
   const rolePerms = roleIds.length
     ? await db.select().from(rolePermissions).where(inArray(rolePermissions.roleId, roleIds))
@@ -110,7 +135,7 @@ export async function getBootstrap(agent: SyncAgentContext) {
   ]);
 
   return {
-    terminal: { id: agent.terminalId, name: agent.name, locationId: agent.locationId },
+    terminal: { id: agent.terminalId, name: agent.name, locationId: agent.locationId, generation: agent.generation },
     business,
     locations: locations_,
     registers: registers_,
@@ -120,10 +145,19 @@ export async function getBootstrap(agent: SyncAgentContext) {
     rolePermissions: rolePerms,
     userRoles: userRoles_,
     memberships,
-    locationAssignments: assignments,
+    locationAssignments: assignments.filter(a => ids.includes(a.userId)),
     plans,
     subscription: subscription[0] ?? null,
     posSettings: settings[0] ?? null,
+    stops:supportsTeam&&agent.generation?(await pool.query(`SELECT id,disabled_at FROM store_rules WHERE business_id=$1
+      AND location_id=$2 AND generation=$3 AND disabled_at IS NOT NULL`,[businessId,agent.locationId,agent.generation])).rows:[],
+    work:supportsWork && agent.generation ? (await pool.query(`SELECT w.* FROM store_work w LEFT JOIN store_decisions d USING(id)
+      WHERE w.business_id=$1 AND w.location_id=$2 AND w.generation=$3 AND d.id IS NULL AND ($4 OR NOT (w.terms ? 'allowance')) AND ($5 OR NOT (w.terms ?| array['team','manifest']))`,
+      [businessId,agent.locationId,agent.generation,supportsAllowances,supportsTeam])).rows : [],
+    cashAuthority: agent.generation ? (await pool.query(`SELECT * FROM cash_authority
+      WHERE business_id=$1 AND location_id=$2 AND generation=$3 AND valid_until>now() AND ($4 OR NOT corrections)`,
+      [businessId,agent.locationId,agent.generation,supportsWork])).rows.map(({corrections,...grant})=>
+        supportsWork?{...grant,corrections}:grant) : [],
   };
 }
 
@@ -158,47 +192,43 @@ export async function getCatalogDelta(businessId: number, since: string | null) 
     );
   const variantChangedProductIds = [...new Set(variantRows.map((v) => v.productId))];
 
-  const aliasRows = watermark
-    ? await db
-        .select({ productId: variantBarcodeAliases.variantId, aliasUpdatedAt: variantBarcodeAliases.updatedAt })
-        .from(variantBarcodeAliases)
-        .innerJoin(productVariants, eq(productVariants.id, variantBarcodeAliases.variantId))
-        .where(
-          and(
-            eq(variantBarcodeAliases.businessId, businessId),
-            sql`${variantBarcodeAliases.updatedAt} > ${watermark}::timestamptz`,
-          ),
-        )
-    : await db
-        .select({ productId: variantBarcodeAliases.variantId, aliasUpdatedAt: variantBarcodeAliases.updatedAt })
-        .from(variantBarcodeAliases)
-        .innerJoin(productVariants, eq(productVariants.id, variantBarcodeAliases.variantId))
-        .where(eq(variantBarcodeAliases.businessId, businessId));
+  const aliasRows = await db.select({ productId: productVariants.productId })
+    .from(variantBarcodeAliases)
+    .innerJoin(productVariants, eq(productVariants.id, variantBarcodeAliases.variantId))
+    .where(and(
+      eq(variantBarcodeAliases.businessId, businessId),
+      eq(productVariants.businessId, businessId),
+      watermark ? sql`${variantBarcodeAliases.updatedAt} > ${watermark}::timestamptz` : undefined,
+    ));
 
   for (const pid of variantChangedProductIds) changedProductIds.add(pid);
   for (const row of aliasRows) changedProductIds.add(row.productId);
 
-  const ids = [...changedProductIds];
+  const candidates = [...changedProductIds];
   const productsOut =
-    ids.length === 0
+    candidates.length === 0
       ? []
-      : await db.select().from(products).where(inArray(products.id, ids));
+      : await db.select().from(products).where(and(eq(products.businessId, businessId), inArray(products.id, candidates)));
+  const ids = productsOut.map(p => p.id);
   const variantsOut =
     ids.length === 0
       ? []
       : await db
           .select()
           .from(productVariants)
-          .where(inArray(productVariants.productId, ids));
+          .where(and(eq(productVariants.businessId, businessId), inArray(productVariants.productId, ids)));
   const variantIds = variantsOut.map((v) => v.id);
   const aliasesOut = variantIds.length
     ? await db
         .select()
         .from(variantBarcodeAliases)
-        .where(inArray(variantBarcodeAliases.variantId, variantIds))
+        .where(and(eq(variantBarcodeAliases.businessId, businessId), inArray(variantBarcodeAliases.variantId, variantIds)))
     : [];
   const taxesOut = ids.length
-    ? await db.select().from(productTaxes).where(inArray(productTaxes.productId, ids))
+    ? await db.select({
+        productId: productTaxes.productId, taxRateId: productTaxes.taxRateId, assignedAt: productTaxes.assignedAt,
+      }).from(productTaxes).innerJoin(taxRates, eq(taxRates.id, productTaxes.taxRateId))
+        .where(and(eq(taxRates.businessId, businessId), inArray(productTaxes.productId, ids)))
     : [];
 
   // Small reference tables ride along in full on every pull.
@@ -277,6 +307,13 @@ export async function getStockSnapshot(agent: SyncAgentContext) {
         ),
       ),
   ]);
+  if (agent.generation) {
+    const grants = await pool.query(`SELECT variant_id,remaining FROM store_budget
+      WHERE business_id=$1 AND location_id=$2 AND generation=$3`, [businessId, locationId, agent.generation]);
+    const remaining = new Map<number, number>(grants.rows.map(g => [g.variant_id, Number(g.remaining)]));
+    return { locationId, stock: stock.map(row => ({ ...row, quantity: remaining.get(row.variantId) ?? 0, reservedQuantity: 0 })),
+      batches: batches.filter(b => b.variantId !== null && remaining.has(b.variantId)).map(({ scanCode: _code, ...row }) => row), serials: [] };
+  }
   return { locationId, stock, batches: batches.map(({ scanCode: _code, ...row }) => row), serials };
 }
 
@@ -378,8 +415,9 @@ async function applyCustomerOp(
   if (existing) {
     return { opId: op.opId, status: "duplicate", customerId: existing.id };
   }
-  const [created] = await db
-    .insert(customers)
+  const [created] = await db.transaction(async tx => {
+    await checkWriter(tx, agent.businessId, agent.locationId, agent);
+    return tx.insert(customers)
     .values({
       businessId: agent.businessId,
       name: payload.name,
@@ -389,6 +427,7 @@ async function applyCustomerOp(
       clientUuid: payload.clientUuid,
     })
     .returning({ id: customers.id });
+  });
   if (!created) throw new Error("Customer op insert returned no row.");
   recordAudit({
     businessId: agent.businessId,
@@ -431,7 +470,7 @@ async function applySaleOp(
     payload.cashierUserId, // user ids match across servers (identity sync)
     payload.sale,
     null, // cloud replica: terminal identity lives in the audit trail below
-    { channel: "offline", replayCommissionAttribution: payload.commissionAttributionRecorded === true || payload.sale.commissionSplit !== undefined
+    { channel: "offline", writer: agent, replayCommissionAttribution: payload.commissionAttributionRecorded === true || payload.sale.commissionSplit !== undefined
       || payload.sale.items.some((item) => item.salespersonUserId !== undefined) },
   );
   recordAudit({

@@ -14,8 +14,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { HardwareSettings } from "@/features/pos/components/receipt/HardwareSettings";
+import { DeviceEnrollment } from "../components/DeviceEnrollment";
+import { onStoreServer } from "@/api/axios";
 import { TerminalCard } from "../components/TerminalCard";
 import { TerminalPairDialog } from "../components/TerminalPairDialog";
+import {StoreOperations} from "../components/StoreOperations";
+import { ReceiptReview } from "../components/ReceiptReview";
 import { LocalSyncStatus } from "../components/LocalSyncStatus";
 import { createTerminalApi } from "../terminals.api";
 import { useTerminals } from "../hooks/useTerminals";
@@ -27,7 +31,7 @@ import api, {
 } from "../../../api/axios.js";
 
 /** The bridge appends /api/... itself — setup commands need the bare origin. */
-const backendOrigin = API_BASE_URL.replace(/\/api\/?$/, "");
+const backendOrigin = new URL(API_BASE_URL,window.location.origin).origin;
 
 /** The zip built by the bridge's `npm run dist:zip`, served by the backend. */
 const bridgeZipUrl = `${backendOrigin}/downloads/ezpos-bridge-win64.zip`;
@@ -59,7 +63,9 @@ export function HardwareSettingsPage() {
       ? (terminals.data ?? []).find((t) => t.id === boundId)
       : undefined;
   let thisPcLine: string;
-  if (boundId === null) {
+  if (boundId === null && onStoreServer()) {
+    thisPcLine = "Register this browser using a manager’s PC code above.";
+  } else if (boundId === null) {
     thisPcLine =
       "Not bound to a terminal. After a terminal is paired below, click “Bind this computer” on it so offline sales can sync from this PC.";
   } else if (terminals.isLoading) {
@@ -197,6 +203,9 @@ export function HardwareSettingsPage() {
         </div>
       </div>
 
+      <StoreOperations key={"setup-"+activeLocationName+"-"+boundId} location={activeLocationName} terminal={boundTerminal}/>
+      <DeviceEnrollment key={activeLocationName} terminals={terminals.data ?? []} branch={activeLocationName ?? "Active location"} />
+      {!onStoreServer() && <>
       <div className="flex items-center justify-between gap-4 rounded-xl border border-border p-4">
         <div className="space-y-1">
           <Label htmlFor="require-terminal">Require a registered terminal for checkout</Label>
@@ -322,7 +331,9 @@ export function HardwareSettingsPage() {
         </Button>
       </div>
 
+      </>}
       <LocalSyncStatus />
+      <ReceiptReview />
 
       <HardwareSettings />
 

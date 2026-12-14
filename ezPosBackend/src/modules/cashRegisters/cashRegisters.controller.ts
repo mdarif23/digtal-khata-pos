@@ -65,6 +65,7 @@ const openSchema = z.object({
 });
 
 const movementSchema = z.object({
+  operationId:z.uuid().optional(),
   type: z.enum([
     "cash_in",
     "cash_out",
@@ -278,6 +279,7 @@ export async function postCashMovement(req: Request, res: Response) {
       parsed.data.amount,
       parsed.data.note,
       {
+        ...(parsed.data.operationId && {operationId:parsed.data.operationId}),
         recipientUserId: parsed.data.recipientUserId ?? null,
         referenceNo: parsed.data.referenceNo ?? null,
         approvalToken: parsed.data.approvalToken ?? null,

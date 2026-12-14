@@ -22,12 +22,32 @@ let current: { user: number | string; business: number | string; terminalId: num
   terminalId: null,
 };
 
+// Enrolled stations are branch-specific. Only this public ID is persisted.
+// The independent HttpOnly cookie proves enrollment to the backend.
+let stationKey: string | null = null;
+
+export function rememberStation(id: number | null) {
+  if (!stationKey) throw new Error("Select a branch before registering this PC.");
+  if (id === null) localStorage.removeItem(stationKey);
+  else localStorage.setItem(stationKey, String(id));
+  current.terminalId = id;
+}
+
 /** Call once per session bootstrap (before cart restore). */
 export function bindTerminalScope(
   user: number | string,
   business: number | string,
+  locationId?: number | null,
+  api = "",
+  store = false,
 ): void {
-  current = { user, business, terminalId: readPersistedTerminalId(user, business) };
+  stationKey = locationId ? `ezpos.station.${api}.${business}.${locationId}` : null;
+  let registered: number | null = null;
+  try {
+    const id = stationKey && Number(localStorage.getItem(stationKey));
+    if (id && Number.isSafeInteger(id) && id > 0) registered = id;
+  } catch { /* keep existing cloud attribution */ }
+  current = { user, business, terminalId: registered ?? (store ? null : readPersistedTerminalId(user, business)) };
 }
 
 /** The terminal bound to THIS session, if any — sent as X-Terminal-Id. */
@@ -63,6 +83,7 @@ export function persistTerminalBinding(
   try {
     if (terminalId === null) {
       localStorage.removeItem(TERMINAL_KEY);
+      if (stationKey) localStorage.removeItem(stationKey);
     } else {
       localStorage.setItem(TERMINAL_KEY, `u${user}b${business}t${terminalId}`);
     }

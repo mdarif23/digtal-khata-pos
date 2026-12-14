@@ -1,10 +1,14 @@
+import { browserQuoteSchema } from "../../sync/acceptedSale.js";
+import { env } from "../../config/env.js";
+import { captureCustomer } from "../../sync/capture.js";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
-import { db, pool } from "../../db/schema/index.js";
+import { db } from "../../db/schema/index.js";
 import { posSettings } from "../../db/schema/posSettings.js";
 import { offlineAllocations, syncConflicts } from "../../db/schema/offline.js";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
-import { totalReservedStockQuantity } from "../sales/posCardStockHolds.js";
+import { readEligibleStock } from "../inventory/batchAvailability.js";
+import { nonBrowserReservations } from "../sales/posCardStockHolds.js";
 import { products } from "../../db/schema/products.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { customers } from "../../db/schema/customers.js";
@@ -78,6 +82,7 @@ export async function getPolicies(businessId: number): Promise<OfflinePolicies> 
 
 export interface AllocationView {
   variantId: number;
+  storeHeld?: boolean;
   allocatedQty: number;
   consumedQty: number;
   remainingQty: number;
@@ -91,12 +96,7 @@ async function activeAllocations(
   locationId: number,
   requested?: number[],
 ): Promise<AllocationView[]> {
-  // Expire stale rows first so the views never show dead allowances.
-  await pool.query(
-    `UPDATE offline_allocations SET status = 'expired', updated_at = now()
-     WHERE business_id = $1 AND terminal_id = $2 AND status = 'active' AND expires_at < now()`,
-    [businessId, terminalId],
-  );
+  // Timers expire permission to sell, never the hold on outstanding units.
   const rows = await db
     .select({
       variantId: offlineAllocations.variantId,
@@ -118,10 +118,12 @@ async function activeAllocations(
         eq(offlineAllocations.locationId, locationId),
         requested ? inArray(offlineAllocations.variantId, requested) : undefined,
         eq(offlineAllocations.status, "active"),
+        sql`${offlineAllocations.expiresAt} > clock_timestamp()`,
       ),
     );
   return rows.map((row) => ({
     variantId: row.variantId,
+    ...(env.syncEnabled ? {storeHeld:true} : {}),
     allocatedQty: row.allocatedQty,
     consumedQty: row.consumedQty,
     remainingQty: Math.max(0, Math.round((row.allocatedQty - row.consumedQty) * 1000) / 1000),
@@ -164,24 +166,31 @@ export async function grantAllocations(
   const expiresAt = new Date(Date.now() + ttlMs);
 
   await db.transaction(async (tx) => {
+    if (env.syncEnabled) await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(244,1)`);
     await tx.select({ id: inventoryStock.id }).from(inventoryStock).where(and(
       eq(inventoryStock.businessId, businessId), eq(inventoryStock.locationId, locationId),
       inArray(inventoryStock.variantId, uniqueIds),
     )).orderBy(asc(inventoryStock.id)).for("update");
-    await tx.execute(sql`UPDATE offline_allocations SET status = 'expired', updated_at = now()
-      WHERE business_id = ${businessId} AND terminal_id = ${terminalId} AND status = 'active' AND expires_at < now()`);
+    if (env.syncEnabled) {
+      const result = await tx.execute(sql`SELECT least(valid_until,verified_at+interval '24 hours') AS until_at
+        FROM store_runtime WHERE singleton AND NOT recovery AND business_id=${businessId} AND location_id=${locationId}
+        AND verified_at>clock_timestamp()-interval '24 hours' AND valid_until>clock_timestamp() FOR SHARE`);
+      if (!result.rowCount) throw new ConflictError("Reconnect the store before preparing offline stock.");
+      expiresAt.setTime(Math.min(expiresAt.getTime(), new Date(String(result.rows[0]!.until_at)).getTime()));
+    }
 
     // Keep the locked stock lookup separate. A new location with stale
     // statistics can otherwise rescan its entire stock for every variant.
     const stock = await tx.select({
       variantId: inventoryStock.variantId,
       quantity: inventoryStock.quantity,
-      reservedQuantity: totalReservedStockQuantity,
+      reservedQuantity: nonBrowserReservations,
     }).from(inventoryStock).where(and(
       eq(inventoryStock.businessId, businessId),
       eq(inventoryStock.locationId, locationId),
       inArray(inventoryStock.variantId, uniqueIds),
     ));
+    const eligible = await readEligibleStock(tx,businessId,locationId,uniqueIds,false);
     const byVariant = new Map(stock.map(row => [row.variantId, row]));
     const rows = await tx
       .select({
@@ -194,7 +203,7 @@ export async function grantAllocations(
           WHERE oa.business_id = ${businessId}
             AND oa.location_id = ${locationId}
             AND oa.variant_id = ${productVariants.id}
-            AND oa.status = 'active' AND oa.expires_at > clock_timestamp()
+            AND oa.status = 'active'
             AND oa.terminal_id <> ${terminalId}
         ), 0)`,
       })
@@ -209,33 +218,29 @@ export async function grantAllocations(
 
     // Preserve the stock lock and the partial unique constraint. Issue one
     // statement per page, instead of a round trip per SKU inside the lock.
-    const blocked: number[] = [];
+
     const grants = [];
     for (const row of rows) {
-      if (row.trackingType === "serial" || row.policy === "blocked") {
-        blocked.push(row.variantId);
-        continue;
-      }
+      if (row.trackingType === "serial" || row.policy === "blocked" ||
+          ((env.syncEnabled || requestedOnly) && row.trackingType==="batch")) continue;
       const scale = row.soldByWeight ? 1000 : 1;
       const balance = byVariant.get(row.variantId);
-      const available = Number(balance?.quantity ?? 0) - Number(balance?.reservedQuantity ?? 0) - Number(row.othersAllowance ?? 0);
-      const allowance = Math.max(0, Math.floor(available * scale + 1e-8) / scale);
+      const available = Math.min(Number(balance?.quantity ?? 0),eligible.get(row.variantId) ?? Infinity)
+        - Number(balance?.reservedQuantity ?? 0) - Number(row.othersAllowance ?? 0);
+      // Background browser preparation must leave units for connected tills.
+      const share = requestedOnly ? 0.25 : 1;
+      const allowance = Math.max(0, Math.floor(available * scale * share + 1e-8) / scale);
       grants.push(sql`(${businessId}, ${locationId}, ${terminalId}, ${row.variantId}, ${allowance}, 'active', ${expiresAt.toISOString()}::timestamptz)`);
-    }
-    if (blocked.length) {
-      await tx.execute(sql`UPDATE offline_allocations SET status = 'expired', updated_at = now()
-        WHERE business_id = ${businessId} AND terminal_id = ${terminalId}
-          AND variant_id = ANY(${sql.param(blocked)}::int[]) AND status = 'active'`);
     }
     if (grants.length) {
       await tx.execute(sql`INSERT INTO offline_allocations
         (business_id, location_id, terminal_id, variant_id, allocated_qty, status, expires_at)
         VALUES ${sql.join(grants, sql`, `)}
         ON CONFLICT (terminal_id, variant_id) WHERE status = 'active'
-        DO UPDATE SET allocated_qty = EXCLUDED.allocated_qty + offline_allocations.consumed_qty,
+        DO UPDATE SET allocated_qty = greatest(offline_allocations.allocated_qty, EXCLUDED.allocated_qty + offline_allocations.consumed_qty),
                       location_id = EXCLUDED.location_id,
                       expires_at = EXCLUDED.expires_at,
-                      updated_at = now()`);
+                      updated_at = now() WHERE offline_allocations.location_id=EXCLUDED.location_id`);
     }
   });
 
@@ -264,6 +269,7 @@ export interface OfflineOp {
 export interface OfflineOpResult {
   opId: string;
   status: "applied" | "duplicate" | "failed";
+  invoiceNumber?:string;
   saleId?: number;
   customerId?: number;
   sessionId?: number;
@@ -477,11 +483,18 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
   // wrapped contract hold the bare CreateSalePayload — accept both shapes.
   const salePayload = payload?.sale ?? payload;
   if (!salePayload) throw new BadRequestError("sale.create requires a sale payload.");
+  const quote=browserQuoteSchema.optional().safeParse((salePayload as {browserQuote?:unknown}).browserQuote);
+  if (!quote.success) throw new BadRequestError("Check the original browser receipt details.");
   const parsed = createSalePayloadSchema.safeParse(salePayload);
   if (!parsed.success) {
     throw new BadRequestError(`Invalid sale payload: ${JSON.stringify(parsed.error.flatten())}`);
   }
   const sale = parsed.data;
+  // Previous browser versions can still drain their original credit operations.
+  // New cash receipts always carry the amount shown before disconnection.
+  if (quote.data && sale.payments.some(payment=>payment.method!=="cash")) {
+    throw new ConflictError("Reconnect to cloud checkout for credit or electronic payments.");
+  }
   if (sale.delivery?.quotedFee !== undefined) {
     if (sale.delivery.zoneId === undefined) {
       throw new BadRequestError("A quoted delivery fee requires a delivery zone.");
@@ -552,10 +565,10 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
       ctx.userId,
       sale,
       ctx.terminalId,
-      { channel: "offline", allowNegativeStock: true, offlineOpId: op.opId },
+      { channel: "offline", allowNegativeStock: true, offlineOpId: op.opId, ...(quote.data && {browserQuote:quote.data}) },
     );
   } catch (err) {
-    if(err instanceof ConflictError && err.code==="ONLINE_STOCK_HELD"){
+    if(err instanceof ConflictError && (err.code==="ONLINE_STOCK_HELD" || err.code==="OFFLINE_STOCK_HELD")){
       const conflictId=await createConflict(ctx,op.opId,op.type,"allocation_exceeded",err.message,{salePayload:op.payload,reason:err.code});
       return {opId:op.opId,status:"failed",conflictId,error:err.message};
     }
@@ -589,7 +602,7 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
     .orderBy(desc(syncConflicts.id))
     .limit(1);
   if ("replayed" in result) {
-    return { ...reviewConflict, opId: op.opId, status: "applied", saleId: result.sale.id };
+    return { ...reviewConflict, opId: op.opId, status: "applied", invoiceNumber:result.sale.invoiceNumber,saleId: result.sale.id };
   }
 
   // Batch ledger gaps (batches could not cover the sale) — the sale stands,
@@ -650,11 +663,11 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
     return {
       opId: op.opId,
       status: "applied",
-      saleId: result.sale.id,
+      invoiceNumber:result.sale.invoiceNumber,saleId: result.sale.id,
       ...(reviewConflict ?? { conflictId: shortfallConflictId! }),
     };
   }
-  return { opId: op.opId, status: "applied", saleId: result.sale.id };
+  return { opId: op.opId, status: "applied", invoiceNumber:result.sale.invoiceNumber,saleId: result.sale.id };
 }
 
 async function applyCustomerOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineOpResult> {
@@ -684,19 +697,16 @@ async function applyCustomerOp(ctx: OfflineContext, op: OfflineOp): Promise<Offl
   if (existing) {
     return { opId: op.opId, status: "duplicate", customerId: existing.id };
   }
-  const [created] = await db
-    .insert(customers)
-    .values({
-      businessId: ctx.businessId,
-      name: payload.name,
-      phone: payload.phone ?? null,
-      email: payload.email ?? null,
-      address: payload.address ?? null,
-      clientUuid: payload.clientUuid,
-    })
-    .returning({ id: customers.id });
-  if (!created) throw new Error("Customer op insert returned no row.");
-  return { opId: op.opId, status: "applied", customerId: created.id };
+  const { name, clientUuid } = payload;
+  return db.transaction(async tx => {
+    const [created] = await tx.insert(customers).values({
+      businessId: ctx.businessId, name, clientUuid,
+      phone: payload.phone ?? null, email: payload.email ?? null, address: payload.address ?? null,
+    }).returning({ id: customers.id });
+    if (!created) throw new Error("Customer op insert returned no row.");
+    if (env.syncEnabled) await captureCustomer(tx, created.id, ctx.userId, ctx.terminalId);
+    return { opId: op.opId, status: "applied" as const, customerId: created.id };
+  });
 }
 
 async function applyDrawerOpenOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineOpResult> {

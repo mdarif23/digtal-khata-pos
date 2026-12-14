@@ -11,6 +11,10 @@ import {
   claimCommands,
   AuthError,
 } from "./bridgeClient.js";
+import {printerStates} from "../diagnostics/printerHealth.js";
+import {listSpoolerPrinters} from "../adapters/spoolerAdapter.js";
+import {executionLog} from "./execution.js";
+import {drawerPrinter} from "../config/config.js";
 import { createDrawerAdapter } from "../adapters/index.js";
 
 /**
@@ -39,13 +43,40 @@ export interface LoopHooks {
  * configured-printer factory, automated tests inject scripted mock
  * adapters (master prompt §17: hardware tests run on mock adapters).
  */
+let lastQueueCheck:{name:string;at:number;queue:string}|undefined;
+export function routeHealth(config:BridgeConfig,enumerate=listSpoolerPrinters){
+  const output=drawerPrinter(config);
+  const version="0.1.0";
+  if(!output)return {version,route:"unassigned",queue:"unknown"};
+  if(output.kind==="rawTcp")return {version,route:"rawTcp",queue:"unknown"};
+  const name=output.printerName??"";
+  if(!lastQueueCheck||lastQueueCheck.name!==name||Date.now()<lastQueueCheck.at||Date.now()-lastQueueCheck.at>=30000){
+    let queue="unavailable";
+    try{queue=enumerate().filter(n=>n===name).length===1?"listed":"missing";}catch{/* No probe transmission. */}
+    const sample={name,at:Date.now(),queue};
+    lastQueueCheck=sample;
+    if(enumerate===listSpoolerPrinters && queue==="listed"){
+      // Poll asynchronously so an unresponsive driver cannot delay command acknowledgement.
+      void printerStates().then(states=>{sample.queue=states.get(name)??"listed";}).catch(()=>{});
+    }
+  }
+  return {version,route:"spooler",queue:lastQueueCheck.queue};
+}
+
 export async function runOnce(
   config: BridgeConfig,
   credentials: TerminalCredentials,
   hooks: LoopHooks = {},
   adapterFactory: (printer: BridgeConfig["printers"][number]) => DrawerAdapter = createDrawerAdapter,
 ): Promise<number> {
-  const commands = await claimCommands(config.backendUrl, credentials);
+  const journal=executionLog(config,credentials);
+  for(const result of journal.pending()){
+    try{
+      const ack=await ackCommand(config.backendUrl,credentials,result.id,result.status,{recovered:true});
+      if(ack.id===result.id && ack.status===result.status && ack.terminalId===credentials.terminalId) journal.confirmed(result.id);
+    }catch(error){ if(error instanceof AuthError) throw error; }
+  }
+  const commands = await claimCommands(config.backendUrl, credentials,routeHealth(config));
   for (const command of commands) {
     await executeCommand(config, credentials, command, hooks, adapterFactory);
   }
@@ -93,47 +124,74 @@ export async function executeCommand(
     await ack("failed", { reason: `unsupported command type ${command.type}` });
     return;
   }
+  const deadline=Date.parse(command.expiresAt);
+  if(!Number.isFinite(deadline) || deadline<=Date.now()){
+    await ack("failed",{reason:"Missing or expired dispatch deadline."});
+    return;
+  }
   if (!await ack("validated")) return;
 
   const adapter: DrawerAdapter | null = pickAdapter(config, adapterFactory);
   if (adapter === null) {
-    await ack("failed", { reason: "no printer configured on this bridge" });
+    await ack("failed", { reason: "Select one drawer printer on this bridge" });
     return;
   }
 
+  const journal=executionLog(config,credentials);
+  const settle=async(status:"completed"|"unknown_outcome"|"failed",detail:Record<string,unknown>)=>{
+    journal.record(command.id,status);
+    const confirmed=await ack(status,detail);
+    if(confirmed){
+      try{journal.confirmed(command.id);}
+      catch{onError("Saved receipt cleanup failed. Keep the execution log and verify disk access.");}
+    }
+    return confirmed;
+  };
+  let dispatchStarted=false;
+  let outcomeRecorded=false;
   try {
     if (!await ack("executing")) return;
-    const result = await adapter.kick();
+    if(!journal.begin(command.id)) return;
+    if(deadline<=Date.now()){
+      await settle("failed",{reason:"Expired before dispatch"});
+      return;
+    }
+    dispatchStarted=true;
+    const result = await adapter.kick(deadline);
+    outcomeRecorded=true;
     if (!result.sent) {
-      await ack("unknown_outcome", result.detail);
+      await settle("unknown_outcome", result.detail);
       return;
     }
     // Bytes were handed to the printer/spooler — report completed with the
     // honest caveat that no drawer-open sensor confirms the physics.
-    if (!await ack("completed", result.detail)) return;
+    if (!await settle("completed", result.detail)) return;
     log(`Command #${command.id}: drawer kick delivered via ${String(result.detail.adapter)}.`);
   } catch (error) {
     if (error instanceof AuthError) throw error;
+    // A storage or reporting failure cannot change the physical outcome.
+    // Leave the marker in place and let the server expire an uncertain action.
+    if(outcomeRecorded||!dispatchStarted)throw error;
     if (error instanceof DrawerKickError && !error.bytesSent) {
       // Nothing left this machine — a plain, retryable failure.
-      await ack("failed", { adapter: adapter.printer.kind, error: error.message });
+      await settle("failed", { adapter: adapter.printer.kind, error: error.message });
       onError(`Command #${command.id}: ${error.message}`);
       return;
     }
     const message = error instanceof Error ? error.message : String(error);
-    await ack("unknown_outcome", { adapter: adapter.printer.kind, error: message });
+    await settle("unknown_outcome", { adapter: adapter.printer.kind, error: message });
     onError(`Command #${command.id}: ${message} — outcome reported as unknown.`);
   } finally {
     adapter.dispose();
   }
 }
 
-/** First configured printer wins (a drawer is one physical device). */
+/** A stale or ambiguous assignment must never fall back to another queue. */
 function pickAdapter(
   config: BridgeConfig,
   factory: (printer: BridgeConfig["printers"][number]) => DrawerAdapter,
 ): DrawerAdapter | null {
-  const printer = config.printers[0];
+  const printer = drawerPrinter(config);
   if (!printer) return null;
   try {
     return factory(printer);

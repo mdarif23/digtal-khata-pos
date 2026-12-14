@@ -26,7 +26,17 @@ function optionalInt(name: string, fallback: number): number {
  * Server-side policy and configuration. Validated at startup so the server
  * fails fast with a clear message instead of misbehaving later.
  */
+const runtime = process.env.EZPOS_RUNTIME?.trim() ||
+  (process.env.EZPOS_SYNC_ENABLED?.trim() === "true" ? "store" : "cloud");
+if (runtime !== "cloud" && runtime !== "store") throw new Error("EZPOS_RUNTIME must be cloud or store.");
+if (runtime === "cloud" && process.env.EZPOS_SYNC_ENABLED?.trim() === "true") {
+  throw new Error("Cloud runtime cannot start a store sync worker.");
+}
+
 export const env = {
+  runtime,
+  enrollmentEnabled: process.env.EZPOS_ENROLLMENT_ENABLED === "true",
+  databaseFingerprint: process.env.EZPOS_DATABASE_FINGERPRINT?.trim() ?? "",
   /** HS256 signing secret for access tokens. */
   jwtSecret: (() => {
     const secret = required("AUTH_JWT_SECRET");
@@ -113,13 +123,21 @@ export const env = {
   jobsIntervalMinutes: optionalInt("JOBS_INTERVAL_MINUTES", 60),
   lossPreventionIntervalSeconds: optionalInt("LOSS_PREVENTION_INTERVAL_SECONDS", 60),
   /**
-   * LAN sync agent (Phase 2) — disabled on the cloud by default. When
-   * EZPOS_SYNC_ENABLED=true the process ALSO runs the sync agent, pulling
-   * identity/catalog/stock from the cloud and pushing local sales up. The
-   * credential is the shop's sync-agent terminal (ezpos_tb_ secret).
+   * The store worker reads its sealed machine identity from store_runtime.
+   * Existing installations keep the old profile selector for migration.
    */
-  syncEnabled: process.env.EZPOS_SYNC_ENABLED?.trim() === "true",
+  // Existing stores need an explicit cutover after reconciliation.
+  eventSender: (() => {
+    const value = process.env.EZPOS_EVENT_SENDER?.trim() || "auto";
+    if (!["auto", "shadow", "events"].includes(value)) throw new Error("Unknown EZPOS_EVENT_SENDER.");
+    return value;
+  })(),
+  syncPaused: process.env.EZPOS_SYNC_PAUSED?.trim() === "true",
+  drawerPaused: process.env.EZPOS_DRAWER_PAUSED?.trim() === "true",
+  syncEnabled: runtime === "store",
   syncCloudUrl: process.env.EZPOS_SYNC_CLOUD_URL?.trim() || "",
+  syncBusinessId: optionalInt("EZPOS_SYNC_BUSINESS_ID", 0),
+  syncLocationId: optionalInt("EZPOS_SYNC_LOCATION_ID", 0),
   syncTerminalId: optionalInt("EZPOS_SYNC_TERMINAL_ID", 0),
   syncTerminalSecret: process.env.EZPOS_SYNC_TERMINAL_SECRET?.trim() || "",
   syncIntervalSeconds: optionalInt("EZPOS_SYNC_INTERVAL_SECONDS", 60),

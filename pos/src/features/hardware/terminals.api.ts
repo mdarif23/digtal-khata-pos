@@ -13,6 +13,9 @@ export interface TerminalSummary {
   /** The location (counter) this terminal is registered at. */
   locationId: number;
   paired: boolean;
+  stationEnrolled?: boolean;
+  stationRequired?: boolean;
+  bridgeId?: string | null;
   deviceInfo: Record<string, unknown> | null;
   lastSeenAt: string | null;
   pairedAt: string | null;
@@ -118,19 +121,27 @@ export async function getTerminalCommandsApi(
   return res.data.data;
 }
 
+export type WaitingApproval={approvalRequired:true;requestId:string;expiresAt:string};
 export async function createDrawerCommandApi(
   terminalId: number,
   saleId?: number,
-): Promise<HardwareCommand> {
-  const res = await api.post<{ success: boolean; data: HardwareCommand }>(
+  reason?: string,
+  requestId:string=crypto.randomUUID(),
+): Promise<HardwareCommand|WaitingApproval> {
+  const res = await api.post<{ success?: boolean; data: HardwareCommand|WaitingApproval }>(
     "/hardware/commands",
     {
       terminalId,
-      type: "drawer_open",
+      type: "drawer_open",requestId,
       ...(saleId !== undefined ? { saleId } : {}),
+      ...(reason ? { reason } : {}),
     },
   );
   return res.data.data;
+}
+
+export async function findDrawerRequest(requestId:string){
+  return (await api.get<{data:HardwareCommand}>("/hardware/commands/request/"+requestId)).data.data;
 }
 
 export async function getCommandStatusApi(

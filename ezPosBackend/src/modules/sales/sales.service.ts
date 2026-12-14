@@ -66,7 +66,11 @@ import {
 } from "./dashboardMatrix.service.js";
 import type { CancelSaleRequest, CreateSalePayload } from "./schemas/sales.schema.js";
 import { createHmac } from "node:crypto";
+import { captureSale } from "../../sync/capture.js";
+import { checkWriter, useBudget, type Writer } from "../../store/fence.js";
 import { env } from "../../config/env.js";
+import { recordAcceptedSale,replayPolicy,type Replay,type BrowserQuote } from "../../sync/acceptedSale.js";
+const stockUnits = (n:number) => Math.round(n*1000)/1000;
 import { applySalePriceLists, normalizeSaleItemsToBase, type BaseSaleItem } from "./sales.uom.js";
 import type { SaleRefundRequest } from "./schemas/sales.schema.js";
 import { customers } from "../../db/schema/customers.js";
@@ -196,7 +200,7 @@ import { pushRefundStatusAfterCommit } from "../../modules/integrations/integrat
 import { inventoryMovements } from "../../db/schema/inventoryMovements.js";
 import type { DbTransaction } from "../purchases/purchase.types.js";
 import { findCounterDeliveryFee, quoteCounterDeliveryFee } from "../commerce/deliveryZones.service.js";
-import { offlineAllocations, syncConflicts } from "../../db/schema/offline.js";
+import { syncConflicts } from "../../db/schema/offline.js";
 import { inventoryBatches } from "../../db/schema/inventoryBatches.js";
 import { serialNumbers } from "../../db/schema/serialNumbers.js";
 import {
@@ -1333,7 +1337,7 @@ export async function previewAllocatedCosts(
     const demand = components
       ? components.map((component) => ({
           variantId: component.componentVariantId,
-          quantity: roundMoney(item.quantity * component.quantity * (1 + component.wastePercent / 100)),
+          quantity: stockUnits(item.quantity * component.quantity * (1 + component.wastePercent / 100)),
           batchId: null,
         }))
       : [item];
@@ -1441,6 +1445,11 @@ export interface CreateSaleOptions {
   channel?: "pos" | "offline";
   /** A paired LAN terminal sends the attribution already selected at its checkout. */
   replayCommissionAttribution?: boolean;
+  writer?: Writer;
+  event?: {
+    lock(tx: DbTransaction): Promise<void>;
+    commit(tx: DbTransaction, sale: {id:number; invoiceNumber:string; finalTotal:unknown}): Promise<void>;
+  };
   /**
    * Offline-originated sales (Phase 3) may exceed stock: the sale PHYSICALLY
    * happened, so it must never be dropped at sync time — inventory is
@@ -1450,6 +1459,9 @@ export interface CreateSaleOptions {
    */
   allowNegativeStock?: boolean;
   offlineOpId?: string;
+  sourceSaleUuid?: string;
+  acceptedReplay?: Replay;
+  browserQuote?: BrowserQuote;
   /**
    * Authority to record a reasoned exception directly when the business
    * does not require a one-time PIN approval.
@@ -1503,6 +1515,9 @@ export async function createSale(
   const batchShortfalls: { variantId: number; qty: number }[] = [];
 
   const result = await runCheckout(businessId, items.map(item => item.variantId), () => db.transaction(async (tx) => {
+    if (env.syncEnabled) await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(244,1)`);
+    if (options.writer) await checkWriter(tx, businessId, locationId, options.writer);
+    await options.event?.lock(tx);
     // 0. Idempotent checkout: a retried submission with the same key returns
     // the original sale instead of creating a duplicate. The composite
     // (business_id, idempotency_key) unique constraint backstops the race
@@ -1521,11 +1536,23 @@ export async function createSale(
         locationId,
       );
       if (replay) {
-        if (options.checkCardTotal) throw new ConflictError("This checkout already produced a sale.");
+        if (options.checkCardTotal || options.event) throw new ConflictError("This checkout already produced a sale.");
         return { ...replay, replayed: true as const };
       }
     }
 
+    const replay=options.acceptedReplay;
+    if(env.syncEnabled && couponCode) throw new ConflictError("Verify this coupon on connected cloud checkout first.");
+    if (env.syncEnabled && payments.some(p=>p.method!=="cash" && p.method!=="due"))
+      throw new ConflictError("Use cash at the store or verify the payment on cloud checkout.", "STORE_TENDER");
+    if (options.writer && payments.some(p=>p.method!=="cash"))
+      throw new ConflictError("This tender requires connected checkout. Preserve the original payment.", "STORE_TENDER");
+    if (!options.hostedCard && !options.checkCardTotal && payments.some(p=>p.method==="card" || p.method==="bangla_qr")) {
+      const managed=await tx.execute(sql`SELECT 1 FROM pos_terminals WHERE business_id=${businessId} AND location_id=${locationId}
+        AND is_sync_agent AND server_generation IS NOT NULL LIMIT 1`);
+      if (managed.rowCount) throw new ConflictError("Use verified card or QR checkout at this branch.", "PROVIDER_CONFIRMATION_REQUIRED");
+    }
+    const policy=replay ? await replayPolicy(tx,businessId,locationId,cashierUserId,data,replay) : null;
     if (options.channel !== 'offline' && !options.hostedCard) await lockCounterMode(tx,businessId);
     if (options.hostedCard) {
       const [checkout] = await tx.select({
@@ -1584,10 +1611,12 @@ export async function createSale(
     const normalizedItems = await normalizeSaleItemsToBase(
       tx,
       businessId,
-      existingVariants,
+      policy ? existingVariants.map(v=>({...v,sellingPrice:policy.prices.get(v.id)!})) : existingVariants,
       items,
     );
-    const baseItems = options.channel === "offline" ? normalizedItems : await applySalePriceLists(
+    const listed=replay?.accepted.facts.lines.some(l=>Array.isArray(l.price_adjustments) &&
+      l.price_adjustments.some(a=>a.kind==="price_list"));
+    const baseItems = options.channel === "offline" && !listed ? normalizedItems : await applySalePriceLists(
       tx, { businessId, customerId, locationId }, normalizedItems,
     );
 
@@ -1601,13 +1630,34 @@ export async function createSale(
       tx,
     );
 
+    if ((env.syncEnabled || options.writer?.generation) && existingVariants.some(v=>v.trackingType==="serial"))
+      throw new ConflictError("Reconnect to cloud checkout to verify this serial number.");
     const stockDemand=baseItems.flatMap(item=>{
       const parts=bomByVariant.get(item.variantId);
-      return parts?parts.map(part=>({...item,variantId:part.componentVariantId,quantity:roundMoney(item.quantity*part.quantity*(1+part.wastePercent/100))})):[item];
+      return parts?parts.map(part=>({...item,variantId:part.componentVariantId,quantity:stockUnits(item.quantity*part.quantity*(1+part.wastePercent/100))})):[item];
     });
+    if (!options.checkCardTotal) await useBudget(tx, businessId, locationId, options.writer, stockDemand);
+    // Release only the replaying browser's units, under the same ordered
+    // stock locks used to issue grants. A failed sale rolls this back too.
+    const allowanceIssues: {variantId:number; quantity:number}[] = [];
+    if (options.offlineOpId && terminalId !== null && options.allowNegativeStock) {
+      const demand = new Map<number,number>();
+      for (const line of stockDemand) demand.set(line.variantId,(demand.get(line.variantId) ?? 0)+line.quantity);
+      await tx.execute(sql`SELECT id FROM inventory_stock WHERE business_id=${businessId} AND location_id=${locationId}
+        AND variant_id=ANY(${sql.param([...demand.keys()])}::int[]) ORDER BY id FOR UPDATE`);
+      for (const [variantId,quantity] of demand) {
+        const result = await tx.execute(sql`UPDATE offline_allocations SET consumed_qty=consumed_qty+${quantity},updated_at=now()
+          WHERE business_id=${businessId} AND location_id=${locationId} AND terminal_id=${terminalId}
+            AND variant_id=${variantId} AND status='active'
+          RETURNING expires_at>clock_timestamp() AND consumed_qty<=allocated_qty+1e-8 AS covered`);
+        if (!result.rows[0]?.covered && existingVariants.some(v=>v.id===variantId && v.offlinePolicy==="allocated"))
+          allowanceIssues.push({variantId,quantity});
+      }
+    }
     await validateStock(tx, businessId, locationId, [...new Set(stockDemand.map(i=>i.variantId))], stockDemand, {
       ...(options.allowNegativeStock ? { allowNegative: true } : {}),
-
+      components: new Map([...bomByVariant.values()].flatMap(parts =>
+        parts.map(part=>[part.componentVariantId,part.componentName] as const))),
     });
 
     await applyBatchMarkdowns(tx, businessId, locationId, baseItems, items,
@@ -1651,6 +1701,9 @@ export async function createSale(
       }
     }
 
+    if (env.syncEnabled && trustedItems.some(item=>variantMap.get(item.variantId)?.trackingType==="batch" && item.batchId==null)) {
+      throw new ConflictError("Select a batch before completing this store sale.", "OFFLINE_BATCH_REQUIRED");
+    }
     if (options.channel === "offline") {
       const [requiresOnline] = await tx.select({ id: productVariants.id })
         .from(productVariants)
@@ -1674,13 +1727,14 @@ export async function createSale(
     // product carries tax rules, VAT comes from those rules (server-side,
     // snapshotted per line) and the legacy cart-wide vatPercent is not
     // applied at all — mixing the two semantics would double-tax.
-    const taxRulesByVariant = await resolveTaxRulesForSale(
+    const taxRulesByVariant = policy?.taxes ?? await resolveTaxRulesForSale(
       tx,
       businessId,
       locationId,
       new Date(saleDate),
       trustedItems.map((i) => i.variantId),
     );
+    for (const rates of taxRulesByVariant.values()) rates.sort((a,b)=>a.taxRateId-b.taxRateId);
     const usesTaxRules = [...taxRulesByVariant.values()].some(
       (rules) => rules.length > 0,
     );
@@ -1714,11 +1768,11 @@ export async function createSale(
     if (delivery && !delivery.zoneId && options.channel !== "offline" && !options.hostedCard) {
       throw new BadRequestError("Choose an active delivery zone.");
     }
-    const offlineQuotedFee = options.offlineOpId && delivery?.zoneId !== undefined
+    const offlineQuotedFee = replay ? replay.accepted.facts.deliveryFee : options.offlineOpId && delivery?.zoneId !== undefined
       ? delivery.quotedFee
       : undefined;
     let currentDeliveryFee: number | null = options.hostedCard?.deliveryFee ?? 0;
-    if (delivery?.zoneId !== undefined && options.hostedCard?.deliveryFee === undefined) {
+    if (!replay && delivery?.zoneId !== undefined && options.hostedCard?.deliveryFee === undefined) {
       currentDeliveryFee = offlineQuotedFee === undefined
         ? await quoteCounterDeliveryFee(tx, businessId, delivery.zoneId, totals.itemsBase)
         : await findCounterDeliveryFee(tx, businessId, delivery.zoneId, totals.itemsBase);
@@ -1835,7 +1889,7 @@ export async function createSale(
           continue;
         }
         for (const component of components) {
-          addDemand(component.componentVariantId, roundMoney(item.quantity * component.quantity * (1 + component.wastePercent / 100)));
+          addDemand(component.componentVariantId, stockUnits(item.quantity * component.quantity * (1 + component.wastePercent / 100)));
         }
       }
       options.checkCardTotal(finalTotalWithCoupon, demand, deliveryFee);
@@ -1861,6 +1915,9 @@ export async function createSale(
       customerId,
     );
 
+    if (env.syncEnabled && dueAmount > 0) {
+      throw new ConflictError("Credit sales are paused on the LAN server. Collect full payment.");
+    }
     const paymentStatus = getPaymentStatus(paidAmount, dueAmount);
 
     // P3 Phase 1 (F2): credit-limit gate on the due this sale would create.
@@ -1943,6 +2000,7 @@ export async function createSale(
       })
       .returning({
         id: sales.id,
+        syncUuid: sales.syncUuid,
         invoiceNumber: sales.invoiceNumber,
         subtotal: sales.subtotal,
         discount: sales.discount,
@@ -1953,7 +2011,7 @@ export async function createSale(
       });
 
     if (!newSale) {
-      if (!idempotencyKey) {
+      if (!idempotencyKey || options.event) {
         throw new ConflictError("Sale insert returned no row.");
       }
       const replay = await findSaleByIdempotencyKey(
@@ -1970,6 +2028,7 @@ export async function createSale(
     }
 
     const saleId = newSale.id;
+    await tx.execute(sql`SELECT set_config('ezpos.sale_uuid',${options.sourceSaleUuid ?? newSale.syncUuid},true)`);
     if (creditApproval) await recordAuditInTx(tx, { businessId, actorUserId: cashierUserId, locationId,
       action: "sale.credit_exception_approved", entityType: "sale", entityId: saleId,
       approvalId: creditApproval.id, metadata: { customerId, dueAmount } });
@@ -2054,7 +2113,7 @@ export async function createSale(
         let componentTotalCost = 0;
         let unroundedComponentCost = 0;
         for (const component of components) {
-          const required = roundMoney(
+          const required = stockUnits(
             item.quantity * component.quantity * (1 + component.wastePercent / 100),
           );
           if (!options.allowNegativeStock) {
@@ -2069,7 +2128,7 @@ export async function createSale(
                 ),
               )
               .for("update");
-            if (Number(stock?.quantity ?? 0) < required) {
+            if (Number(stock?.quantity ?? 0) + 1e-8 < required) {
               throw new BadRequestError(
                 `Insufficient stock for component ${component.componentName}: need ${required}, have ${Number(stock?.quantity ?? 0)}.`,
               );
@@ -2272,7 +2331,7 @@ export async function createSale(
       if (bomByVariant.has(item.variantId)) {
         const components = bomByVariant.get(item.variantId)!;
         for (const component of components) {
-          const required = roundMoney(
+          const required = stockUnits(
             item.quantity * component.quantity * (1 + component.wastePercent / 100),
           );
           await tx
@@ -2418,6 +2477,7 @@ export async function createSale(
         kind: "manual", refId: null,
         name: approved ? "Below-minimum approval" : "Offline pricing review",
         amount: 0, reason: approved?.reason ?? violation.message,
+        ...(approved ? { approvedBy:approved.userId } : {}),
       };
       const saleItemId = warrantyItems[violation.index]!.saleItemId;
       await tx.update(saleItems)
@@ -2585,7 +2645,7 @@ export async function createSale(
           .reduce((sum, payment) => sum + (payment.amount ?? 0), 0);
         // A sale without a cashier (LAN replicas of legacy rows) records no
         // drawer movement — register_transactions.userId is NOT NULL.
-        if (cashierUserId !== null) {
+        if (cashierUserId !== null && !replay) {
           // Phase 1 gate: when require_open_drawer is on, cash cannot change
           // hands without a drawer to land in (offline replays included).
           if (
@@ -2619,34 +2679,13 @@ export async function createSale(
         throw error;
       }
     }
-    // Debit the register's allowance before commit. An idempotent replay
-    // returns above, so a crash cannot lose or repeat an allowance debit.
-    if (options.offlineOpId && terminalId !== null && options.allowNegativeStock) {
-      const quantities = new Map<number, number>();
-      for (const item of baseItems) {
-        if (variantMap.get(item.variantId)?.offlinePolicy !== "allocated") continue;
-        quantities.set(item.variantId, (quantities.get(item.variantId) ?? 0) + item.quantity);
-      }
-      for (const [variantId, quantity] of quantities) {
-        const [grant] = await tx.update(offlineAllocations).set({
-          consumedQty: sql`${offlineAllocations.consumedQty} + ${quantity}`,
-          updatedAt: new Date(),
-        }).where(and(
-          eq(offlineAllocations.businessId, businessId), eq(offlineAllocations.locationId, locationId),
-          eq(offlineAllocations.terminalId, terminalId), eq(offlineAllocations.variantId, variantId),
-          eq(offlineAllocations.status, "active"), sql`${offlineAllocations.expiresAt} > clock_timestamp()`,
-        )).returning({ allocated: offlineAllocations.allocatedQty, consumed: offlineAllocations.consumedQty });
-        if (!grant || grant.consumed > grant.allocated) {
-          await tx.insert(syncConflicts).values({
-            businessId, terminalId, opId: options.offlineOpId, opType: "sale.create",
-            reason: "allocation_exceeded",
-            message: grant
-              ? "Offline sales for variant " + variantId + " exceeded this register's allowance."
-              : "No current allowance for variant " + variantId + " at this register.",
-            payload: { saleId, variantId, quantity, ...grant },
-          });
-        }
-      }
+    if (options.offlineOpId && terminalId !== null) {
+      for (const issue of allowanceIssues) await tx.insert(syncConflicts).values({
+        businessId, terminalId, opId: options.offlineOpId, opType: "sale.create",
+        reason: "allocation_exceeded",
+        message: "Offline allowance missing, expired or exceeded for variant " + issue.variantId + ".",
+        payload: { saleId, ...issue },
+      });
     }
     // 11. Audit the sale transactionally, then return receipt data.
     await recordAuditInTx(tx, {
@@ -2772,6 +2811,9 @@ export async function createSale(
       actorUserId: cashierUserId,
     });
 
+    const accepted=await recordAcceptedSale(tx,businessId,locationId,saleId,change,options.offlineOpId ?? null,replay,options.browserQuote);
+    if (env.syncEnabled) await captureSale(tx, saleId, data,false,accepted);
+    await options.event?.commit(tx,newSale);
     return {
       sale: newSale,
       change,
@@ -2797,7 +2839,7 @@ export async function createSale(
   // completed sale. The idempotent replay short-circuits INSIDE the
   // transaction above, so this fires exactly once per sale; the comms
   // service additionally dedupes on (sale, receipt) and enforces consent.
-  void sendSaleReceiptAfterSale(businessId, result.sale.id).catch(
+  if (!env.syncEnabled && !options.writer) void sendSaleReceiptAfterSale(businessId, result.sale.id).catch(
     () => undefined,
   );
   return {
@@ -2942,14 +2984,22 @@ async function assertCashTenderAvailable(tx: DbTransaction, businessId: number, 
   }
 }
 
+async function checkCashReservation(tx:DbTransaction,businessId:number,saleId:number) {
+  const held=await tx.execute(sql`SELECT 1 FROM cash_holds h LEFT JOIN cash_outcomes o USING(origin)
+    WHERE h.business_id=${businessId} AND h.sale_id=${saleId} AND o.origin IS NULL
+    AND h.origin::text IS DISTINCT FROM current_setting('ezpos.cash_origin',true)`);
+  if(held.rowCount) throw new ConflictError("The store controls this receipt. Release it there and sync before making a correction.");
+}
+
 async function applySaleRefund(
   tx: DbTransaction,
   businessId: number,
   saleId: number,
   items: (typeof saleItems.$inferSelect)[],
   options: SaleRefundRequest,
-  context: { actorUserId?: number | null; steadfast?: ReceivedSteadfastReturn; request?: RefundRequestIdentity; exchange?: boolean } = {},
+  context: { actorUserId?: number | null; steadfast?: ReceivedSteadfastReturn; request?: RefundRequestIdentity; exchange?: boolean; storePaidAt?: Date } = {},
 ) {
+  await checkCashReservation(tx,businessId,saleId);
   const { steadfast, request, exchange } = context;
   const reason = options.notes
     ? `${options.reason}: ${options.notes}`
@@ -3164,6 +3214,7 @@ async function applySaleRefund(
       saleId,
       reason,
       status: options.disposition,
+      ...(context.storePaidAt && {createdAt:context.storePaidAt}),
       refundTotal,
       refundMethod: method,
       receivableReduction,
@@ -3774,6 +3825,92 @@ async function applySaleRefund(
   };
 }
 
+// The checkout was a debit under its sale UUID. A void is a separate
+// credit under its event UUID, including when both reach one stock revision.
+export async function voidHeldCashInTx(tx:DbTransaction,business:number,location:number,generation:number,
+  sale:number,actor:number,origin:string,event:string,amount:number,shift:number,terminal:number|null,
+  at:string,reason:string){
+  const cloud=terminal===null;
+  const ok=await tx.execute(sql`SELECT to_char(${at}::timestamptz AT TIME ZONE b.timezone,'YYYY-MM-DD') AS day
+    FROM sales s JOIN businesses b ON b.id=s.business_id
+    WHERE s.id=${sale} AND s.business_id=${business} AND s.location_id=${location}
+      AND s.channel=${cloud?"offline":"pos"} AND s.customer_id IS NULL AND s.due_amount=0 AND s.final_total=${amount}
+      AND (SELECT sum(amount) FROM sale_payments WHERE business_id=s.business_id AND sale_id=s.id
+        AND payment_method='cash')=s.final_total FOR UPDATE OF s`);
+  if(!ok.rowCount) throw new ConflictError("Check the cash receipt before voiding.");
+  await tx.execute(sql`SELECT set_config('ezpos.cash_origin',${origin},true),set_config('ezpos.sale_uuid',${event},true)`);
+  await cancelInTx(tx,business,sale,location,actor,{reason},terminal,{cloud,origin,event,at,day:String(ok.rows[0]!.day)});
+  if(!cloud){
+    const result=await tx.execute(sql`SELECT FROM register_transactions WHERE business_id=${business}
+      AND session_id=${shift} AND user_id=${actor} AND reference_type='sale_cancel'
+      AND reference_id=${sale} AND type='cash_out' AND amount=${amount}`);
+    if(result.rowCount!==1) throw new ConflictError("Check the original drawer before voiding.");
+  }
+  const effects=await tx.execute(sql`WITH expected AS (
+      SELECT (i->>'variant')::int variant,-sum((i->>'delta')::numeric) qty
+      FROM accepted_receipts r CROSS JOIN LATERAL jsonb_array_elements(r.facts->'inventory') i
+      WHERE r.business_id=${business} AND r.origin_uuid=${origin} GROUP BY 1),
+    restored AS (SELECT variant_id variant,sum(delta) actual FROM stock_effects
+      WHERE business_id=${business} AND location_id=${location} AND sale_uuid=${event} GROUP BY 1)
+    SELECT variant,qty,actual FROM expected FULL JOIN restored USING(variant) ORDER BY variant`);
+  for(const row of effects.rows){
+    if(!(Number(row.qty)>0) || Number(row.qty)!==Number(row.actual))
+      throw new ConflictError("The void does not match the original stock movements.");
+    const budget=await tx.execute(sql`UPDATE store_budget SET remaining=remaining+${row.qty}::numeric
+      WHERE business_id=${business} AND location_id=${location} AND generation=${generation} AND variant_id=${row.variant}`);
+    if(budget.rowCount!==1) throw new ConflictError("Store stock authority changed.");
+    if(cloud){
+      const reserved=await tx.execute(sql`UPDATE inventory_stock SET reserved_quantity=coalesce(reserved_quantity,0)+${row.qty}::numeric
+        WHERE business_id=${business} AND location_id=${location} AND variant_id=${row.variant}`);
+      if(reserved.rowCount!==1) throw new ConflictError("Check the restored stock reservation.");
+    }
+  }
+}
+
+// Both receipts use the normal return engine. Only the store can debit
+// a drawer. The cloud records the financial effect of that same payout.
+export async function postHeldCashInTx(tx:DbTransaction,businessId:number,locationId:number,
+  saleId:number,actorUserId:number,origin:string,eventId:string,reason:"damaged"|"wrong_item"|"customer_request",
+  amount:number,shift:number,terminal:number|null,paidAt:string,original=amount,
+  detail?:{line:number;quantity:number}) {
+  const ok=await tx.execute(sql`SELECT 1 FROM sales s WHERE s.business_id=${businessId} AND s.id=${saleId}
+    AND s.location_id=${locationId} AND s.status='completed' AND s.customer_id IS NULL
+    AND s.final_total=${original} AND s.due_amount=0 AND s.channel=${terminal===null ? "offline" : "pos"}
+    AND NOT EXISTS(SELECT FROM sale_refunds WHERE business_id=s.business_id AND sale_id=s.id) FOR UPDATE`);
+  if(!ok.rowCount) throw new ConflictError("Only an unchanged paid cash receipt can be returned here.");
+  const items=await tx.select().from(saleItems).where(and(eq(saleItems.businessId,businessId),
+    eq(saleItems.saleId,saleId))).orderBy(saleItems.id).for("update");
+  const options:SaleRefundRequest={reason,disposition:"inspection",refundMethod:"cash",idempotencyKey:eventId};
+  if(detail){
+    const item=items[detail.line-1];
+    if(!item || detail.quantity>item.quantity || amount>=original)
+      throw new ConflictError("Check the line, quantity and partial amount.");
+    options.quantities=items.map(i=>({saleItemId:i.id,quantity:i.id===item.id ? detail.quantity : 0}));
+  }
+  await tx.execute(sql`SELECT set_config('ezpos.cash_origin',${origin},true)`);
+  const result=await applySaleRefund(tx,businessId,saleId,items,options,
+    {actorUserId,request:refundRequestIdentity(options)!,storePaidAt:new Date(paidAt)});
+  const {refundId,refundTotal,payoutAmount,receivableReduction,method,payoutLegs,restockedCost}=result;
+  if(refundTotal!==amount || payoutAmount!==amount || receivableReduction!==0 || method!=="cash" ||
+      payoutLegs.length!==1 || payoutLegs[0]?.kind!=="cash" || payoutLegs[0].amount!==amount || restockedCost!==0)
+    throw new ConflictError("Cash return does not balance. Check the receipt.");
+  if(terminal!==null) {
+    await recordCashRefundInTx(tx,businessId,actorUserId,locationId,amount,refundId,terminal);
+    const drawer=await tx.execute(sql`SELECT 1 FROM register_transactions WHERE business_id=${businessId}
+      AND session_id=${shift} AND user_id=${actorUserId} AND type='cash_refund' AND reference_type='sale_refund'
+      AND reference_id=${refundId} AND amount=${amount}`);
+    if(drawer.rowCount!==1) throw new ConflictError("Check the original drawer and open shift.");
+  }
+  const postedDay=await tx.execute(sql`SELECT to_char(${paidAt}::timestamptz AT TIME ZONE timezone,'YYYY-MM-DD') AS day
+    FROM businesses WHERE id=${businessId}`);
+  await postRefundLedgerEntry(tx,{businessId,saleId,refundId,refundTotal,cashOut:amount,receivableReduction,
+    entryDate:String(postedDay.rows[0]!.day),
+    nonCashMethod:method,payoutLegs,restockedCost,locationId,actorUserId});
+  await recordAuditInTx(tx,{businessId,locationId,actorUserId,action:"sale.store_cash_return",
+    entityType:"sale",entityId:saleId,metadata:{origin,eventId,shift,terminal,refundId,amount,reason,disposition:"inspection"}});
+  return refundId;
+}
+
 export async function createSingleRefund(
   businessId: number,
   id: number,
@@ -4155,6 +4292,7 @@ export async function getBatchSnapshots(businessId: number, locationId: number, 
       variantId: inventoryBatches.variantId,
       id: inventoryBatches.id,
       batchNumber: inventoryBatches.batchNumber,
+      scanCode: inventoryBatches.scanCode,
       quantityRemaining: freeQuantity,
       markdown: sql<{ id: number; price: number } | null>`(SELECT jsonb_build_object('id',m.id,'price',m.offer_price)
         FROM inventory_batch_markdowns m JOIN product_variants v ON v.business_id=m.business_id AND v.id=${variantId}
@@ -5155,8 +5293,13 @@ export async function cancelSale(
   request: CancelSaleRequest,
   terminalId: number | null = null,
 ): Promise<{ saleId: number; invoiceNumber: string; status: string }> {
-  const reason = request.reason.trim();
-  return db.transaction(async (tx) => {
+  return db.transaction(tx=>cancelInTx(tx,businessId,saleId,locationId,actorUserId,request,terminalId));
+}
+
+async function cancelInTx(tx:DbTransaction,businessId:number,saleId:number,locationId:number,
+  actorUserId:number|null,request:CancelSaleRequest,terminalId:number|null,
+  storeVoid?:{cloud:boolean;at:string;origin:string;event:string;day:string}) {
+    const reason=request.reason.trim();
     // 1. Lock the sale row — simultaneous duplicate voids serialize here and
     //    the status check makes the loser a conflict, never a double void.
     const [sale] = await tx
@@ -5182,6 +5325,7 @@ export async function cancelSale(
     if (sale.locationId !== locationId) {
       throw new ForbiddenError("This sale belongs to another location.");
     }
+    await checkCashReservation(tx,businessId,saleId);
     if(sale.hosted) throw new ConflictError("Use the online order return workflow and record a stock disposition.");
     const [priorRefund] = await tx
       .select({ id: saleRefunds.id })
@@ -5524,7 +5668,7 @@ export async function cancelSale(
     const cashTotal = roundMoney(
       cashPayments.reduce((sum, p) => sum + Number(p.amount ?? 0), 0),
     );
-    if (cashTotal > 0 && actorUserId !== null) {
+    if (cashTotal > 0 && actorUserId !== null && !storeVoid?.cloud) {
       await recordSaleVoidCashOutInTx(
         tx,
         businessId,
@@ -5551,7 +5695,7 @@ export async function cancelSale(
         status: "cancelled",
         cancelReason: reason,
         cancelledByUserId: actorUserId,
-        cancelledAt: new Date(),
+        cancelledAt: storeVoid ? new Date(storeVoid.at) : new Date(),
       })
       .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)));
     await releaseEligibleInvoiceCommissionInTx(tx, businessId, saleId);
@@ -5594,6 +5738,7 @@ export async function cancelSale(
         businessId,
         entryId: saleEntry.id,
         reason: `Sale ${sale.invoiceNumber} voided: ${reason}`,
+        ...(storeVoid && {entryDate:storeVoid.day}),
         actorUserId,
       });
     }
@@ -5760,6 +5905,7 @@ export async function cancelSale(
       metadata: {
         invoiceNumber: sale.invoiceNumber,
         reason,
+        ...(storeVoid && {origin:storeVoid.origin,event:storeVoid.event,recordedAt:storeVoid.at}),
         finalTotal: Number(sale.finalTotal),
         itemCount: items.length,
       },
@@ -5771,5 +5917,4 @@ export async function cancelSale(
       invoiceNumber: sale.invoiceNumber,
       status: "cancelled",
     };
-  });
 }

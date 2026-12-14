@@ -26,6 +26,21 @@ const conflicts = [
 
 afterEach(() => useSessionStore.getState().clearSession());
 
+it("keeps incomplete historical receipts visible without treating an unknown amount as zero", async () => {
+  useSessionStore.setState({permissions:[]});
+  useOfflineStore.setState({history:[{
+    clientSaleId:"older-entry",status:"failed",payload:{},recordedAt:new Date().toISOString(),
+    syncedAt:null,invoiceNumber:null,attempts:1,lastError:"Needs review",
+  } as unknown as import("../../../offline/db").OutboxEntry],log:[]});
+  const user=userEvent.setup();
+  render(<SyncStatusIndicator/>);
+  await user.click(screen.getByRole("button",{name:"Synchronization status"}));
+  const dialog=within(await screen.findByRole("dialog"));
+  expect(dialog.getByText("Check original receipt · amount unavailable")).toBeInTheDocument();
+  expect(dialog.getByText("older-entry")).toBeInTheDocument();
+  useOfflineStore.setState({history:[]});
+});
+
 it("lets managers approve an amount or keep the original fee in sync review", async () => {
   useSessionStore.setState({ permissions: ["pos_terminal.manage"] });
   useOfflineStore.setState({ history: [], log: [] });

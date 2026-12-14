@@ -65,10 +65,10 @@ test("commission evidence, isolation, disputes, refund adjustments and concurren
     VALUES ($1,$2,$3,$4,$5,10000,$6) RETURNING id
   `, [owner.businessId, location.id, owner.userId, owner.userId, JSON.stringify(cashierAttribution), `FIXTURE-${randomUUID()}`]);
   const { rows: [product] } = await client.query<{ id: number }>(`
-    INSERT INTO products (business_id, name) VALUES ($1,'Test commission product') RETURNING id
+    INSERT INTO products (business_id, name, status, product_type) VALUES ($1,'Test commission product','active','physical') RETURNING id
   `, [owner.businessId]);
   const { rows: [variant] } = await client.query<{ id: number }>(`
-    INSERT INTO product_variants (business_id, product_id, sku, selling_price) VALUES ($1,$2,$3,5000) RETURNING id
+    INSERT INTO product_variants (business_id, product_id, sku, selling_price, status) VALUES ($1,$2,$3,5000,'active') RETURNING id
   `, [owner.businessId, product!.id, randomUUID()]);
   const { rows: [line] } = await client.query<{ id: number }>(`
     INSERT INTO sale_items (business_id, sale_id, variant_id, quantity, selling_price, cost_at_sale, line_total,

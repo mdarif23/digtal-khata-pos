@@ -1,5 +1,7 @@
-import { randomBytes } from "node:crypto";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { env } from "../../config/env.js";
+import { assertLocationInScope } from "../../middleware/location.js";
+import { randomBytes, randomUUID } from "node:crypto";
+import { and, desc, eq, isNull, gt } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import {
   hardwareCommands,
@@ -10,6 +12,7 @@ import { recordAudit } from "../../services/audit.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
 import { locations } from "../../db/schema/locations.js";
 import { sales } from "../../db/schema/sales.js";
+import { offlineAllocations } from "../../db/schema/offline.js";
 import { registerSessions } from "../../db/schema/registers.js";
 import {
   BadRequestError,
@@ -42,6 +45,9 @@ export interface TerminalView {
   status: string;
   locationId: number;
   paired: boolean;
+  bridgeId: string | null;
+  stationEnrolled: boolean;
+  stationRequired: boolean;
   deviceInfo: unknown;
   lastSeenAt: Date | null;
   pairedAt: Date | null;
@@ -54,7 +60,11 @@ function toView(row: typeof posTerminals.$inferSelect): TerminalView {
     name: row.name,
     status: row.status,
     locationId: row.locationId,
-    paired: row.secretHash !== null,
+    paired: !row.isSyncAgent && row.secretHash !== null &&
+      (!row.credentialExpiresAt || row.credentialExpiresAt.getTime() > Date.now()),
+    bridgeId: row.bridgeId,
+    stationEnrolled: row.stationHash !== null,
+    stationRequired: env.syncEnabled || row.stationExpiresAt !== null,
     deviceInfo: row.deviceInfo,
     lastSeenAt: row.lastSeenAt,
     pairedAt: row.pairedAt,
@@ -73,6 +83,7 @@ export async function listTerminals(
     .where(
       and(
         eq(posTerminals.businessId, businessId),
+        eq(posTerminals.isSyncAgent, false),
         eq(posTerminals.locationId, locationId),
       ),
     )
@@ -83,6 +94,7 @@ export async function listTerminals(
 export async function getTerminal(
   businessId: number,
   terminalId: number,
+  scope: readonly number[] | null,
 ): Promise<TerminalView> {
   const [row] = await db
     .select()
@@ -91,18 +103,21 @@ export async function getTerminal(
       and(
         eq(posTerminals.id, terminalId),
         eq(posTerminals.businessId, businessId),
+        eq(posTerminals.isSyncAgent, false),
       ),
     );
   if (!row) {
     // Foreign terminal vs missing one are indistinguishable on purpose.
     throw new NotFoundError("Terminal not found.");
   }
+  assertLocationInScope(row.locationId, scope);
   return toView(row);
 }
 
 export async function updateTerminal(
   businessId: number,
   terminalId: number,
+  scope: readonly number[] | null,
   input: {
     name?: string;
     status?: "active" | "inactive";
@@ -117,13 +132,19 @@ export async function updateTerminal(
       and(
         eq(posTerminals.id, terminalId),
         eq(posTerminals.businessId, businessId),
+        eq(posTerminals.isSyncAgent, false),
       ),
     );
   if (!existing) {
     throw new NotFoundError("Terminal not found.");
   }
+  assertLocationInScope(existing.locationId, scope);
+  if (input.locationId !== undefined) assertLocationInScope(input.locationId, scope);
   let targetLocationId = existing.locationId;
   if (input.locationId !== undefined && input.locationId !== existing.locationId) {
+    if (existing.stationHash || existing.bridgeId) {
+      throw new ConflictError("Unlink the enrolled station and bridge before moving this terminal.");
+    }
     // The terminal moves to another counter of the same business. Sales and
     // sessions already written keep their original attribution — history
     // records where things happened, not where the PC is now.
@@ -165,7 +186,8 @@ export async function updateTerminal(
       ...(input.locationId !== undefined ? { locationId: input.locationId } : {}),
       updatedAt: new Date(),
     })
-    .where(eq(posTerminals.id, terminalId))
+    .where(and(eq(posTerminals.id, terminalId), eq(posTerminals.businessId, businessId),
+      eq(posTerminals.locationId, existing.locationId)))
     .returning();
   if (!updated) {
     throw new Error("Terminal update returned no row.");
@@ -197,6 +219,7 @@ export async function updateTerminal(
 export async function deleteTerminal(
   businessId: number,
   terminalId: number,
+  scope: readonly number[] | null,
   actorUserId: number | null,
 ): Promise<{ id: number }> {
   const [existing] = await db
@@ -210,11 +233,13 @@ export async function deleteTerminal(
       and(
         eq(posTerminals.id, terminalId),
         eq(posTerminals.businessId, businessId),
+        eq(posTerminals.isSyncAgent, false),
       ),
     );
   if (!existing) {
     throw new NotFoundError("Terminal not found.");
   }
+  assertLocationInScope(existing.locationId, scope);
   const [command] = await db
     .select({ id: hardwareCommands.id })
     .from(hardwareCommands)
@@ -247,9 +272,14 @@ export async function deleteTerminal(
       "This terminal has register session history. Deactivate it instead of deleting.",
     );
   }
+  const [outstanding] = await db.select({id:offlineAllocations.id}).from(offlineAllocations)
+    .where(and(eq(offlineAllocations.businessId,businessId),eq(offlineAllocations.terminalId,terminalId),
+      eq(offlineAllocations.status,"active"),gt(offlineAllocations.allocatedQty,offlineAllocations.consumedQty))).limit(1);
+  if (outstanding) throw new ConflictError("This terminal holds offline stock. Sync it and reconcile its balance before deletion.");
   const [deleted] = await db
     .delete(posTerminals)
-    .where(eq(posTerminals.id, terminalId))
+    .where(and(eq(posTerminals.id, terminalId), eq(posTerminals.businessId, businessId),
+      eq(posTerminals.locationId, existing.locationId)))
     .returning({ id: posTerminals.id });
   if (!deleted) {
     throw new Error("Terminal delete returned no row.");
@@ -351,6 +381,7 @@ export async function mintPairingCode(
         and(
           eq(posTerminals.id, terminalId),
           eq(posTerminals.businessId, businessId),
+        eq(posTerminals.isSyncAgent, false),
           eq(posTerminals.locationId, locationId),
         ),
       );
@@ -445,6 +476,8 @@ export async function pairTerminal(
       const [attached] = await tx
         .update(posTerminals)
         .set({
+          bridgeId: randomUUID(),
+          credentialExpiresAt: new Date(Date.now() + 90 * 86400000),
           secretHash: hashTerminalSecret(secret),
           pairedAt: new Date(),
           deviceInfo: deviceInfo ?? null,
@@ -454,6 +487,8 @@ export async function pairTerminal(
           and(
             eq(posTerminals.id, codeRow.terminalId),
             eq(posTerminals.businessId, codeRow.businessId),
+            eq(posTerminals.isSyncAgent, false),
+            eq(posTerminals.status, "active"),
             eq(posTerminals.locationId, codeRow.locationId),
           ),
         )
@@ -499,6 +534,8 @@ export async function pairTerminal(
         businessId,
         locationId: codeRow.locationId,
         name,
+        bridgeId: randomUUID(),
+        credentialExpiresAt: new Date(Date.now() + 90 * 86400000),
         secretHash: hashTerminalSecret(secret),
         pairedAt: new Date(),
         createdBy: codeRow.createdBy,
@@ -549,28 +586,37 @@ export async function pairTerminal(
 export async function rotateTerminalSecret(
   businessId: number,
   terminalId: number,
+  scope: readonly number[] | null,
   actorUserId: number | null,
 ): Promise<{ terminalId: number; secret: string }> {
   const [existing] = await db
-    .select({ id: posTerminals.id, secretHash: posTerminals.secretHash })
+    .select({ id: posTerminals.id, locationId: posTerminals.locationId, secretHash: posTerminals.secretHash })
     .from(posTerminals)
     .where(
       and(
         eq(posTerminals.id, terminalId),
         eq(posTerminals.businessId, businessId),
+        eq(posTerminals.isSyncAgent, false),
       ),
     );
   if (!existing) {
     throw new NotFoundError("Terminal not found.");
   }
+  assertLocationInScope(existing.locationId, scope);
+  if (env.syncEnabled || env.enrollmentEnabled) {
+    throw new ConflictError("Rotate this bridge using a new pairing code at this terminal.");
+  }
   if (existing.secretHash === null) {
     throw new BadRequestError("Pair the terminal before rotating its secret.");
   }
   const secret = generateTerminalSecret();
-  await db
+  const [rotated] = await db
     .update(posTerminals)
-    .set({ secretHash: hashTerminalSecret(secret), updatedAt: new Date() })
-    .where(eq(posTerminals.id, terminalId));
+    .set({ secretHash: hashTerminalSecret(secret), credentialExpiresAt: new Date(Date.now() + 90 * 86400000), updatedAt: new Date() })
+    .where(and(eq(posTerminals.id, terminalId), eq(posTerminals.businessId, businessId),
+      eq(posTerminals.locationId, existing.locationId)))
+    .returning({ id: posTerminals.id });
+  if (!rotated) throw new ConflictError("Terminal changed. Refresh and try again.");
   recordAudit({
     businessId,
     actorUserId,
@@ -601,9 +647,10 @@ export interface HardwareCommandView {
 export async function listTerminalCommands(
   businessId: number,
   terminalId: number,
+  scope: readonly number[] | null,
   limit = 50,
 ): Promise<HardwareCommandView[]> {
-  await getTerminal(businessId, terminalId); // 404-mask foreign terminals
+  await getTerminal(businessId, terminalId, scope); // 404-mask foreign terminals
   const rows = await db
     .select()
     .from(hardwareCommands)

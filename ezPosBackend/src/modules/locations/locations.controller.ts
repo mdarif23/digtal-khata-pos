@@ -89,7 +89,7 @@ export async function getAccessibleLocations(req: Request, res: Response) {
         .status(401)
         .json({ success: false, message: "Authentication required." });
     }
-    const callerIsOwner = req.membership.permissions.includes("*");
+    const callerIsOwner = req.membership.roleSlug === "owner" || req.membership.permissions.includes("*");
     const accessibleIds = new Set(
       await listAccessibleLocationIds(
         getBusinessId(req),

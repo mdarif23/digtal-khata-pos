@@ -47,6 +47,7 @@ export async function postPurchaseReceiveLedgerEntry(
     businessId: number;
     purchaseId: number;
     /** First receiving-record id of this submission — the idempotency key. */
+    entryDate?:string;
     receiveEventId: number | null;
     lines: ReceiveLineValue[];
     locationId: number | null;
@@ -90,6 +91,7 @@ export async function postPurchaseReceiveLedgerEntry(
     businessId,
     memo: `Goods received on purchase ${params.purchaseId}`,
     sourceType: "purchase_receive",
+    ...(params.entryDate && {entryDate:params.entryDate}),
     sourceId: params.receiveEventId,
     cashFlowCategory: "operating",
     lines,
@@ -102,6 +104,7 @@ export async function postPurchasePaymentLedgerEntry(
   tx: Tx,
   params: {
     businessId: number;
+    entryDate?:string;
     paymentId: number;
     purchaseId: number;
     amount: number;
@@ -131,6 +134,7 @@ export async function postPurchasePaymentLedgerEntry(
     businessId,
     memo: `Supplier payment on purchase ${params.purchaseId}`,
     sourceType: "purchase_payment",
+    ...(params.entryDate && {entryDate:params.entryDate}),
     sourceId: params.paymentId,
     cashFlowCategory: "operating",
     lines: [

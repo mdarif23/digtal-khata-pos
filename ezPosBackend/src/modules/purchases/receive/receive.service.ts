@@ -363,6 +363,7 @@ export async function insertPurchasePayments(
   newPaymentAmount: number,
   paymentNotes: string | undefined,
   externalReference?: string,
+  storePaymentTime?:Date,
 ): Promise<number | null> {
   const [payment] = await tx
     .insert(purchasePayments)
@@ -373,7 +374,7 @@ export async function insertPurchasePayments(
       amount: newPaymentAmount,
       notes: paymentNotes,
       externalReference: externalReference ?? null,
-      paymentDate: new Date(),
+      paymentDate: storePaymentTime??new Date(),
     })
     .returning({ id: purchasePayments.id });
   return payment?.id ?? null;

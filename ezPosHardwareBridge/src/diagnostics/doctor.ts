@@ -1,6 +1,7 @@
-import { loadConfig, loadCredentials, dataDir, redactSecret } from "../config/config.js";
+import { drawerPrinter, loadConfig, loadCredentials, dataDir, redactSecret } from "../config/config.js";
 import { terminalSelf } from "../services/bridgeClient.js";
 import { createDrawerAdapter, RawTcpAdapter, SpoolerAdapter } from "../adapters/index.js";
+import { printerStates,printerAdvice } from "./printerHealth.js";
 import { listSpoolerPrinters } from "../adapters/spoolerAdapter.js";
 import { buildDrawerKick } from "../protocols/escpos/commands.js";
 import type { BridgeConfig, TerminalCredentials } from "../types.js";
@@ -27,12 +28,14 @@ async function collect(
   let adapterMessage = "";
 
   if (config) {
+    const states=config.printers.some(p=>p.kind==="spooler")?await printerStates():new Map<string,"listed">();
     for (const printer of config.printers) {
+      const state=states.get(printer.printerName??"");
       printers.push(
-        `${printer.name} (${printer.kind}${printer.kind === "rawTcp" ? ` ${printer.host}:${printer.port ?? 9100}` : ` → ${printer.printerName ?? "?"}`})`,
+        `${printer.name} (${printer.kind}${printer.kind === "rawTcp" ? ` ${printer.host}:${printer.port ?? 9100}` : ` → ${printer.printerName ?? "?"}`})`+(state?" "+state+" · "+printerAdvice(state):""),
       );
     }
-    const first = config.printers[0];
+    const first = drawerPrinter(config);
     if (!first) {
       adapterMessage = "No printer configured — drawer commands will be refused.";
     } else {
@@ -41,18 +44,21 @@ async function collect(
         if (adapter instanceof RawTcpAdapter) {
           adapterMessage =
             `raw TCP adapter ready for ${first.host}:${first.port ?? 9100} ` +
-            "(connectivity is proven by a real kick or `doctor --test-tcp`).";
+            "(configured only, connectivity and drawer status unknown).";
           adapterOk = true;
         } else if (adapter instanceof SpoolerAdapter) {
           let spooler = "";
           try {
             const names = listSpoolerPrinters();
+            adapterOk=names.includes(first.printerName!);
             spooler = names.length > 0 ? `spooler lists ${names.length} printer(s)` : "spooler lists no printers";
           } catch (error) {
             spooler = `spooler enumeration failed: ${error instanceof Error ? error.message : String(error)}`;
           }
-          adapterMessage = `spooler adapter for "${first.printerName}" — ${spooler}. UNVERIFIED binding: run a test kick on the target machine.`;
-          adapterOk = process.platform === "win32";
+          const state=states.get(first.printerName!);
+          if(state&&state!=="listed")adapterOk=false;
+          adapterMessage = `spooler adapter for "${first.printerName}" — ${spooler}. ${state??(adapterOk?"listed":"missing")}. ${printerAdvice(state??(adapterOk?"listed":"missing"))}`;
+
         }
         adapter.dispose();
       } catch (error) {
@@ -97,7 +103,7 @@ export async function runDoctor(): Promise<DoctorReport> {
     configError = error instanceof Error ? error.message : String(error);
   }
   const credentials = loadCredentials();
-  return collect(config, credentials);
+  return {...await collect(config, credentials),...(configError?{configError}:{})};
 }
 
 export function formatReport(report: DoctorReport): string {
@@ -122,18 +128,8 @@ export function formatReport(report: DoctorReport): string {
   return lines.join("\n");
 }
 
-/** One deliberate test kick through the first configured printer. */
+/** Maintenance utilities cannot bypass the authorized POS request. */
 export async function testKick(): Promise<string> {
-  const config = loadConfig();
-  const printer = config.printers[0];
-  if (!printer) {
-    return "No printer configured — nothing to test.";
-  }
-  const adapter = createDrawerAdapter(printer);
-  try {
-    const result = await adapter.kick();
-    return `Kick delivered via ${String(result.detail.adapter)} — ${JSON.stringify(result.detail)}`;
-  } finally {
-    adapter.dispose();
-  }
+  throw new Error("Use a supervised manual request in the POS with a reason.");
+
 }

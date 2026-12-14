@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "../db/schema/index.js";
 import { posTerminals } from "../db/schema/posTerminals.js";
 import { sendSafeError } from "../utils/safeError.js";
@@ -19,7 +19,7 @@ import {
  * immediately; the partial unique index (one agent per business+location)
  * means a second local server for the same shop can never authenticate.
  */
-export interface SyncAgentContext extends TerminalContext {}
+export interface SyncAgentContext extends TerminalContext { generation?: number }
 
 declare module "express-serve-static-core" {
   interface Request {
@@ -54,6 +54,8 @@ export function requireSyncAgentAuth() {
           name: posTerminals.name,
           status: posTerminals.status,
           isSyncAgent: posTerminals.isSyncAgent,
+          generation: posTerminals.serverGeneration,
+          expiresAt: posTerminals.credentialExpiresAt,
           secretHash: posTerminals.secretHash,
         })
         .from(posTerminals)
@@ -67,6 +69,10 @@ export function requireSyncAgentAuth() {
         // Not-found vs bad secret are indistinguishable on purpose.
         throw new UnauthorizedError("Sync agent credentials are required.");
       }
+      if ((terminal.generation !== null && Number(req.get("X-Store-Generation")) !== terminal.generation) ||
+          (terminal.expiresAt && terminal.expiresAt.getTime() <= Date.now())) {
+        throw new ForbiddenError("Store assignment expired or superseded.", "STORE_FENCED");
+      }
       if (terminal.status !== "active") {
         throw new ForbiddenError("This terminal is deactivated.");
       }
@@ -76,13 +82,15 @@ export function requireSyncAgentAuth() {
           "SYNC_AGENT_REQUIRED",
         );
       }
-      await db
-        .update(posTerminals)
-        .set({ lastSeenAt: new Date() })
-        .where(and(eq(posTerminals.id, terminal.id)));
+      // Keep liveness independent of browser traffic and coalesce frequently polled writes.
+      await db.update(posTerminals).set({lastSeenAt:new Date(),
+        deviceInfo:sql`coalesce(${posTerminals.deviceInfo},'{}'::jsonb) || jsonb_build_object('storeContact',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))`
+      }).where(and(eq(posTerminals.id,terminal.id),
+        sql`coalesce(${posTerminals.deviceInfo}->>'storeContact','') < to_char((clock_timestamp()-interval '20 seconds') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`));
 
       req.syncAgent = {
         terminalId: terminal.id,
+        ...(terminal.generation !== null ? { generation: terminal.generation } : {}),
         businessId: terminal.businessId,
         locationId: terminal.locationId,
         name: terminal.name,

@@ -63,6 +63,21 @@ jobs:
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=critical
 
+  local-server-guards:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: ezPosBackend
+      - name: Store recovery, deployment and Windows service previews
+        shell: pwsh
+        run: |
+          $tests = Get-ChildItem ezPosLocalServer -Filter '*.test.mjs' | Select-Object -ExpandProperty FullName
+          node --test @tests
+
   bridge:
     runs-on: ubuntu-latest
     defaults:

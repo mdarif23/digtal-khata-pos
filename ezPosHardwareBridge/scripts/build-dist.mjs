@@ -83,25 +83,21 @@ the machine: node.exe is included.
      from the pairing dialog into a terminal opened in this folder.
    - When it succeeds, the terminal shows as "Paired" in ezPos.
 
-2) Run
+2) Choose the drawer printer
+   - Stop the bridge. Run printer.cmd and select the exact Windows queue
+     or enter the address of your network printer. Check the destination
+     before confirming. Run doctor.cmd to check the saved selection.
+   - Selection and diagnostics never send a drawer pulse. A printer that
+     appears in the list still needs an attended test in POS.
+
+3) Run
    - Double-click run.cmd and LEAVE THE WINDOW OPEN: the bridge polls the
      backend for authorized drawer commands every 2 seconds.
    - For always-on operation, create a Task Scheduler task that starts
      run.cmd at logon (Task Scheduler -> Create Task -> Action: Start a
      program -> run.cmd), or register it as a service with NSSM.
    - doctor.cmd checks config, credentials and backend reachability;
-     "doctor.cmd --test-tcp" fires one deliberate test drawer kick.
-
-3) Connect the printer / drawer
-   - Edit %USERPROFILE%\\.ezpos-bridge\\config.json and list your printer(s)
-     under "printers". The FIRST printer in the list is treated as the
-     cash drawer. Examples:
-       {"kind": "rawTcp",  "name": "Counter thermal", "host": "192.168.1.50", "port": 9100, "pin": 2, "onMs": 50, "offMs": 500}
-       {"kind": "spooler", "name": "USB thermal",     "printerName": "POS-80",           "pin": 2, "onMs": 50, "offMs": 500}
-     rawTcp  = network printers (ESC/POS drawer kick to TCP 9100)
-     spooler = USB printers via the Windows print spooler (printerName is
-     exactly what Windows shows; doctor.cmd lists them)
-     pin 2 = drawer 1, pin 5 = drawer 2 (clones are sometimes wired to 5).
+     Use an authorized manual request in POS for an attended drawer test.
 
 Notes
 - The bridge only makes OUTBOUND connections to your ezPos backend - it
@@ -170,7 +166,7 @@ async function main() {
     }
 
     // 4. Launchers + docs.
-    for (const command of ["pair", "run", "doctor", "unpair"]) {
+    for (const command of ["pair", "run", "printer", "doctor", "unpair"]) {
       await writeFile(
         path.join(stage, `${command}.cmd`),
         launcher(command),

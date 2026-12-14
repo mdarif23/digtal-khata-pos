@@ -13,6 +13,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog.js";
+import {CounterRecovery} from "@/features/hardware/components/CounterRecovery";
+import {destination} from "../../offline/continuity";
+import {CounterHealth} from "@/features/hardware/components/StoreOperations";
 import { useOfflineStore } from "../../offline/offlineStore.js";
 import { recoverLegacySale } from "../../offline/db.js";
 import api, { bindThisTerminal, getBoundTerminalId } from "../../../../api/axios.js";
@@ -44,6 +47,7 @@ export function SyncStatusIndicator() {
         aria-label="Synchronization status"
         title="Synchronization status"
       >
+        <CounterHealth compact/>
         {!isOffline && !syncing && pendingCount === 0 && failedCount === 0 && (
           <Cloud aria-hidden="true" className="size-4 text-muted-foreground" />
         )}
@@ -85,7 +89,7 @@ function OlderSales({ count, refresh }: { count: number; refresh: () => Promise<
       <Label>Full offline reference<Input value={reference} onChange={e => { setReference(e.target.value); setVerified(false); }} /></Label>
       <Label>Receipt total (৳)<Input type="number" min="0.01" step="0.01" value={amount} onChange={e => { setAmount(e.target.value); setVerified(false); }} /></Label>
       <label className="my-2 flex items-start gap-2"><input type="checkbox" checked={verified} onChange={e => setVerified(e.target.checked)} />
-        I verified the business, branch, operator and register and checked for an existing payment.
+        I verified the original destination {destination()}, business, branch, operator and register and checked for an existing payment.
       </label>
       <Button type="button" disabled={!verified || !reference.trim() || !(Number(amount) > 0)} onClick={async () => {
         try {
@@ -172,6 +176,8 @@ function SyncHistoryDialog({
               : ""}
           </DialogDescription>
         </DialogHeader>
+        <CounterHealth/>
+        <CounterRecovery/>
         <OlderSales count={legacyCount} refresh={refresh} />
         <div className="flex flex-wrap gap-2">
           <Button
@@ -251,11 +257,10 @@ function SyncHistoryDialog({
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium">
-                  ৳{entry.summary.total.toFixed(2)} · {entry.summary.itemCount}{" "}
-                  item(s)
-                  {entry.summary.customerName
-                    ? ` · ${entry.summary.customerName}`
-                    : ""}
+                  {Number.isFinite(entry.summary?.total) ?
+                    <>৳{entry.summary.total.toFixed(2)} · {entry.summary.itemCount ?? "—"} item(s)
+                      {entry.summary.customerName ? " · "+entry.summary.customerName : ""}</>
+                    : "Check original receipt · amount unavailable"}
                 </span>
                 {entry.status === "pending" && (
                   <Badge variant="outline" className="border-blue-500 text-blue-600">
@@ -264,7 +269,7 @@ function SyncHistoryDialog({
                 )}
                 {entry.status === "synced" && (
                   <Badge variant="outline" className="border-emerald-600 text-emerald-700">
-                    Synced {entry.invoiceNumber ?? ""}
+                    Accepted by server {entry.invoiceNumber ?? ""}
                   </Badge>
                 )}
                 {entry.status === "failed" && (
@@ -272,7 +277,7 @@ function SyncHistoryDialog({
                 )}
               </div>
               <div className="mt-0.5 text-xs text-muted-foreground">
-                Recorded {new Date(entry.recordedAt).toLocaleString()} ·{" "}
+                <span className="break-all">{entry.clientSaleId}</span> · Recorded {new Date(entry.recordedAt).toLocaleString()} ·{" "}
                 {entry.attempts} attempt(s)
                 {entry.lastError ? ` · ${entry.lastError}` : ""}
               </div>

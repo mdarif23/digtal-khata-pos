@@ -18,7 +18,6 @@ import { ConfirmDeleteDialog } from "@/components/common/ConfirmDeleteDialog";
 import { PermissionButton } from "@/components/common/PermissionGuard";
 import {
   useDeleteTerminal,
-  useRotateSecret,
   useTerminalCommands,
   useUpdateTerminal,
 } from "../hooks/useTerminals";
@@ -56,7 +55,7 @@ export function TerminalCard(props: {
   const terminal = props.terminal;
   const update = useUpdateTerminal();
   const remove = useDeleteTerminal();
-  const rotate = useRotateSecret();
+
   const [historyOpen, setHistoryOpen] = useState(false);
   const commands = useTerminalCommands(terminal.id, historyOpen);
   const [renameOpen, setRenameOpen] = useState(false);
@@ -64,7 +63,7 @@ export function TerminalCard(props: {
   const [moveOpen, setMoveOpen] = useState(false);
   const [locations, setLocations] = useState<{ id: number; name: string }[]>([]);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
+
 
   const isPreferred = getPreferredTerminalId() === terminal.id;
   // Terminal binding ("this PC IS terminal X") — distinct from the drawer
@@ -87,19 +86,6 @@ export function TerminalCard(props: {
     } catch (error) {
       toast.add({
         title: extractError(error, "Unable to update the terminal."),
-        type: "error",
-        priority: "high",
-      });
-    }
-  }
-
-  async function onRotate() {
-    try {
-      const data = await rotate.mutateAsync(terminal.id);
-      setRevealedSecret(data.secret);
-    } catch (error) {
-      toast.add({
-        title: extractError(error, "Unable to rotate the secret."),
         type: "error",
         priority: "high",
       });
@@ -188,15 +174,10 @@ export function TerminalCard(props: {
         >
           {terminal.status === "active" ? "Deactivate" : "Activate"}
         </PermissionButton>
-        {terminal.paired ? (
-          <PermissionButton
-            permission="pos_terminal.manage"
-            size="sm"
-            variant="outline"
-            disabled={rotate.isPending}
-            onClick={() => void onRotate()}
-          >
-            Rotate secret
+        {terminal.paired && props.onConnectDrawer ? (
+          <PermissionButton permission="pos_terminal.manage" size="sm" variant="outline"
+            disabled={terminal.status !== "active"} onClick={() => props.onConnectDrawer?.(terminal)}>
+            Replace or renew bridge
           </PermissionButton>
         ) : null}
         <Button
@@ -221,7 +202,7 @@ export function TerminalCard(props: {
             Use this drawer here
           </Button>
         ) : null}
-        {terminal.status === "active" && !isThisPc ? (
+        {terminal.status === "active" && !isThisPc && !terminal.stationRequired ? (
           <Button
             size="sm"
             variant="outline"
@@ -260,15 +241,6 @@ export function TerminalCard(props: {
         </PermissionButton>
       </div>
 
-      {revealedSecret !== null ? (
-        <div className="mt-3 rounded-md border border-amber-300 bg-amber-50 p-3">
-          <div className="text-xs font-medium text-amber-800">
-            New bridge secret — shown once, paste it into the bridge now:
-          </div>
-          <div className="mt-1 break-all font-mono text-sm">{revealedSecret}</div>
-        </div>
-      ) : null}
-
       {historyOpen ? (
         <div className="mt-3 overflow-x-auto rounded-lg border border-slate-200">
           {commands.isLoading ? (
@@ -296,7 +268,7 @@ export function TerminalCard(props: {
                         COMMAND_STATUS_STYLES[command.status] ?? ""
                       }`}
                     >
-                      {command.status}
+                      {command.status==="completed"?"Signal sent · opening unverified":command.status}
                     </td>
                     <td className="px-3 py-2 text-right">
                       {command.saleId ?? "—"}

@@ -10,6 +10,7 @@ type RequestScope = {
   locationId: number | null;
   actorUserId: number | null;
   operation: typeof purchaseWriteRequests.$inferInsert.operation;
+  storeTx?:DbTransaction;
 };
 
 export function runPurchaseWrite<T extends object>(
@@ -26,7 +27,7 @@ export function runPurchaseWrite<T extends object>(
     payload,
   }))) : null;
 
-  return db.transaction(async (tx) => {
+  return (scope.storeTx??db).transaction(async (tx) => {
     const { businessId, operation } = scope;
     if (!requestKey || !requestHash) {
       return { value: (await write(tx)).value, replayed: false };

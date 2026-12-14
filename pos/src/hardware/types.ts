@@ -25,6 +25,7 @@ export type DeviceMode = "browser" | "usb";
 export type DeviceStatus = "unavailable" | "ready" | "connected" | "error";
 
 export interface DeviceResult {
+  uncertain?: boolean;
   ok: boolean;
   mode: DeviceMode;
   error?: string;

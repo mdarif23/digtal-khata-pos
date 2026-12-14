@@ -4,8 +4,9 @@
  *   the current app; the cached shell is only the offline fallback.
  * - hashed build assets (/assets/*, content-hashed filenames): cache-first —
  *   immutable, new name on every build, safe to cache forever.
- * - everything else (dev modules under /src/, config.js, API calls,
+ * - everything else (dev modules under /src/, API calls,
  *   cross-origin): network only, never cached.
+ * - same-origin config.js uses the last successful response during outages.
  * Transactions live in IndexedDB (the offline engine), NOT here.
  *
  * v2: v1 cached ANY .js/.css cache-first (including dev modules under /src/)
@@ -13,11 +14,11 @@
  * stylesheet — token/redesign changes never reached browsers until the cache
  * was manually cleared.
  */
-const CACHE = "ezpos-shell-v3";
+const CACHE = "ezpos-shell-v5";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll(["/", "/index.html"]).catch(() => undefined)),
+    caches.open(CACHE).then((cache) => cache.addAll(["/", "/index.html", "/config.js"]).catch(() => undefined)),
   );
   self.skipWaiting();
 });
@@ -38,6 +39,18 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api")) return;
 
+  // Preserve the last same-origin destination during an outage. Never
+  // substitute a config from another host or cache API responses.
+  if(url.pathname==="/config.js" && !url.search){
+    event.respondWith(caches.open(CACHE).then(async cache=>{
+      try{
+        const response=await fetch(request,{cache:"no-store"});
+        if(response.ok&&!response.redirected)await cache.put(request,response.clone());
+        return response;
+      }catch{return (await cache.match(request))??Response.error();}
+    }));
+    return;
+  }
   // Navigations always revalidate; the cache only saves us when offline.
   if (request.mode === "navigate") {
     event.respondWith(
@@ -47,7 +60,7 @@ self.addEventListener("fetch", (event) => {
           if (response.ok && !response.redirected && !url.search && ["/", "/index.html"].includes(url.pathname)) {
             const copy = response.clone();
             caches.open(CACHE)
-              .then((cache) => cache.put(request, copy))
+              .then((cache) => cache.put("/index.html", copy))
               .catch(() => undefined);
           }
           return response;

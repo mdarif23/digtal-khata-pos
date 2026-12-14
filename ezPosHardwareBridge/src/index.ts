@@ -1,5 +1,9 @@
 #!/usr/bin/env node
 import * as readline from "node:readline/promises";
+import {listSpoolerPrinters} from "./adapters/spoolerAdapter.js";
+import {createHash} from "node:crypto";
+import {isIPv4} from "node:net";
+import { existsSync } from "node:fs";
 import * as os from "node:os";
 import {
   clearCredentials,
@@ -7,12 +11,13 @@ import {
   defaultDeviceName,
   loadConfig,
   loadCredentials,
-  redactSecret,
+  configPath,
+  isBackendOrigin,
   saveConfig,
   saveCredentials,
   validatePairingCode,
 } from "./config/config.js";
-import { pairTerminal } from "./services/bridgeClient.js";
+import { pairTerminal, previewPairing, terminalSelf } from "./services/bridgeClient.js";
 import { runLoop } from "./services/commandLoop.js";
 import { formatReport, runDoctor, testKick } from "./diagnostics/doctor.js";
 import type { BridgeConfig } from "./types.js";
@@ -23,7 +28,7 @@ import type { BridgeConfig } from "./types.js";
  *   pair     — exchange a one-time pairing code for a terminal secret
  *   run      — claim and execute drawer commands until stopped
  *   doctor   — diagnostics (config, credentials, backend, adapters)
- *   test-kick— one deliberate drawer kick (hardware must be attached)
+ *   test-kick— disabled, use a supervised POS request (hardware must be attached)
  *
  * The bridge is outbound-only: it talks to the ezPos backend and never
  * listens on a port. All state lives in the data dir (see config.ts).
@@ -37,7 +42,8 @@ function usage(): string {
     "  pair [code] [--backend <url>] [--name <name>]",
     "  run [--config <path>]           claim + execute drawer commands",
     "  doctor                          diagnostics report",
-    "  test-kick                       one deliberate drawer kick",
+    "  printer                         choose an exact Windows or network queue",
+    "  test-kick                       disabled, use a supervised POS request",
     "",
     `Data dir: ${dataDir()} (override with EZPOS_BRIDGE_DATA_DIR)`,
   ].join("\n");
@@ -66,7 +72,7 @@ async function commandPair(args: string[]): Promise<void> {
     argValue(args, "--backend") ??
     (await prompt("Backend URL (e.g. http://localhost:3000): "));
   let backendUrl = rawUrl.trim();
-  if (!/^https?:\/\//i.test(backendUrl)) backendUrl = `http://${backendUrl}`;
+  if (!/^https?:\/\//i.test(backendUrl)) backendUrl = `https://${backendUrl}`;
   backendUrl = backendUrl
     .replace(/\/api\/?$/i, "")
     .replace(/\/$/, "");
@@ -90,30 +96,37 @@ async function commandPair(args: string[]): Promise<void> {
     hostname: os.hostname(),
   };
 
-  const result = await pairTerminal(backendUrl.replace(/\/$/, ""), code, deviceName, deviceInfo);
-  saveCredentials({
-    terminalId: result.terminalId,
-    secret: result.secret,
-    terminalName: result.terminalName,
-    locationId: result.locationId,
-    pairedAt: new Date().toISOString(),
-  });
-  // Persist the backend URL alongside the credentials unless the operator
-  // is re-pointing an existing config.
-  let config: BridgeConfig;
-  try {
-    config = loadConfig();
-    config.backendUrl = backendUrl.replace(/\/$/, "");
-    saveConfig(config);
-  } catch {
-    config = { backendUrl: backendUrl.replace(/\/$/, ""), pollIntervalMs: 2000, printers: [] };
-    saveConfig(config);
+  if (!isBackendOrigin(backendUrl)) throw new Error("Use an HTTPS backend origin.");
+  const config: BridgeConfig = existsSync(configPath()) ? loadConfig() :
+    { backendUrl, pollIntervalMs: 2000, printers: [] };
+  if (loadCredentials() && new URL(config.backendUrl).origin !== new URL(backendUrl).origin) {
+    throw new Error("Unpair this bridge before changing its backend.");
   }
+  const target = await previewPairing(backendUrl, code);
+  if (!Number.isSafeInteger(target.businessId) || !Number.isSafeInteger(target.locationId)) {
+    throw new Error("Invalid pairing destination.");
+  }
+  const branch = target.businessId + "/" + target.locationId;
+  console.log("Destination", backendUrl, target.business, target.location, "Branch", branch,
+    target.terminalId ? "Terminal #" + target.terminalId : "New terminal");
+  const confirm = process.env.EZPOS_CONFIRM_BRANCH ?? await prompt("Type the business/branch IDs shown above to confirm: ");
+  if (confirm !== branch) throw new Error("Branch confirmation cancelled.");
+  const result = await pairTerminal(backendUrl, code, deviceName, deviceInfo);
+  const credentials = { ...result, pairedAt: new Date().toISOString() };
+  const self = await terminalSelf(backendUrl, credentials);
+  if (!result.secret || !Number.isSafeInteger(result.terminalId) || !Number.isSafeInteger(result.locationId) ||
+      result.locationId !== target.locationId || (target.terminalId !== null && result.terminalId !== target.terminalId) ||
+      self.terminalId !== result.terminalId || self.locationId !== result.locationId || self.name !== result.terminalName) {
+    throw new Error("Pairing verification failed. Check the terminal and location.");
+  }
+  config.backendUrl = backendUrl;
+  saveConfig(config);
+  saveCredentials(credentials);
 
   console.log(`Paired as terminal #${result.terminalId} "${result.terminalName}".`);
-  console.log(`Secret stored: ${redactSecret(result.secret)} (never shown again).`);
+  console.log("Verified credentials saved.");
   console.log(`Backend URL saved: ${config.backendUrl}`);
-  console.log("Next: configure a printer in config.json, verify with `doctor`, then `run`.");
+  console.log("Next: choose an output with printer.cmd, verify with doctor.cmd, then use run.cmd.");
 }
 
 function commandRun(): void {
@@ -152,6 +165,11 @@ function commandRun(): void {
       new Promise((resolve) => setTimeout(resolve, 5_000)),
     ]).then(() => process.exit(process.exitCode ?? 0));
   };
+  if(process.env.EZPOS_SERVICE_HOST==="1"){
+    const stop=()=>{process.stdin.pause();shutdown();};
+    process.stdin.once("end",stop);
+    process.stdin.once("data",stop);
+  }
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 }
@@ -170,6 +188,34 @@ async function commandDoctor(args: string[]): Promise<void> {
   }
 }
 
+async function selectPrinter(){
+  const config=loadConfig();
+  const mode=await prompt("Drawer printer connection · 1 Windows queue / 2 network printer: ");
+  let choice:BridgeConfig["printers"][number];
+  if(mode==="1"){
+    const names=listSpoolerPrinters();
+    if(!names.length)throw Error("No queues visible to this Windows account.");
+    names.forEach((name,i)=>console.log(i+1,name));
+    const printerName=names[Number(await prompt("Queue number: "))-1];
+    if(!printerName || names.filter(n=>n===printerName).length!==1)throw Error("Select a unique queue.");
+    choice={kind:"spooler",name:"",printerName};
+  }else if(mode==="2"){
+    const host=await prompt("Printer IPv4 address: ");
+    const port=Number(await prompt("Printer port (default 9100): ")||9100);
+    if(!isIPv4(host)||!Number.isInteger(port)||port<1||port>65535)throw Error("Check host and port.");
+    choice={kind:"rawTcp",name:"",host,port};
+  }else throw Error("No changes made.");
+  const route=choice.printerName??(choice.host+":"+choice.port);
+  const previous=config.printers.find(p=>p.kind===choice.kind && (p.printerName??(p.host+":"+(p.port??9100)))===route);
+  choice.name=previous?.name??("drawer-"+createHash("sha256").update(choice.kind+":"+route).digest("hex").slice(0,20));
+  console.log("Drawer output:",route,"·",choice.name);
+  if(await prompt("Type SELECT to save this output without operating it: ")!=="SELECT")return;
+  if(!previous)config.printers.push(choice);
+  if(config.printers.length>10||config.printers.filter(p=>p.name===choice.name).length!==1)throw Error("Ambiguous or full device list.");
+  config.drawerPrinter=choice.name;
+  saveConfig(config);
+  console.log("Saved. Restart the bridge and verify the destination with your manager.");
+}
 async function main(): Promise<void> {
   const [command = "", ...args] = process.argv.slice(2);
   if (args.includes("--help") || command === "help") {
@@ -183,6 +229,7 @@ async function main(): Promise<void> {
     case "run":
       commandRun();
       return;
+    case "printer": await selectPrinter(); return;
     case "doctor":
       await commandDoctor(args);
       return;

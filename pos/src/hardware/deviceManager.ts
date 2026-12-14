@@ -72,11 +72,12 @@ export const useHardwareStore = create<HardwareState>()(
         if (get().mode === "usb") {
           const result = await printReceiptUsb(payload);
           if (result.ok) return { ok: true, mode: "usb" };
-          // Hardware failed — degrade to the browser fallback automatically.
+          // Fall back only if no USB transfer could have reached the printer.
           set({
             lastError: result.error ?? "USB printing failed.",
             connected: usbPrinterConnected(),
           });
+          if(result.uncertain)return {...result, mode:"usb"};
           const ok = await browserFallback();
           return {
             ok,

@@ -1,22 +1,19 @@
 import {
-  createDrawerCommandApi,
+  createDrawerCommandApi,findDrawerRequest,
   getCommandStatusApi,
   getTerminalsApi,
   type HardwareCommand,
   type TerminalSummary,
 } from "./terminals.api";
+import { onStoreServer } from "../../api/axios";
+import { currentTerminalId } from "../../auth/terminalBinding";
 import { useHardwareStore } from "../../hardware/deviceManager";
 
 /**
  * Drawer-open orchestration for the web POS.
  *
- * Priority order:
- * 1. A paired hardware-bridge terminal — the backend authors an audited
- *    command; the Windows bridge executes it physically. The sale is long
- *    committed before any of this runs; hardware failures never roll back.
- * 2. The WebUSB printer path (existing behavior) — Chrome-only, needs a
- *    user gesture per session.
- * 3. Nothing — the caller decides (toasts inform the cashier).
+ * Managed commands never fall back to another device. Only an explicit
+ * manual request with a successful empty pairing lookup may use WebUSB.
  *
  * The chosen terminal is remembered per browser ("this counter's drawer").
  * When the location has exactly one paired terminal it is used without
@@ -51,18 +48,16 @@ export interface DrawerOpenOutcome {
   opened: boolean;
   via: "terminal" | "usb" | "none";
   /** Status of the terminal command when one was authored. */
+  commandId?:number;
+  waiting?:{requestId:string;expiresAt:string;terminalId:number;reason:string};
   commandStatus?: HardwareCommand["status"] | undefined;
   error?: string | undefined;
 }
 
 /** Fetches the location's paired, active terminals. */
 export async function listPairedTerminals(): Promise<TerminalSummary[]> {
-  try {
-    const terminals = await getTerminalsApi();
-    return terminals.filter((t) => t.paired && t.status === "active");
-  } catch {
-    return [];
-  }
+  const terminals = await getTerminalsApi();
+  return terminals.filter(t => t.paired && t.status === "active");
 }
 
 /**
@@ -70,22 +65,22 @@ export async function listPairedTerminals(): Promise<TerminalSummary[]> {
  * single paired terminal at this location, else none (ambiguous).
  */
 export async function resolveDrawerTerminal(): Promise<TerminalSummary | null> {
-  const terminals = await listPairedTerminals();
-  if (terminals.length === 0) return null;
-  const preferredId = getPreferredTerminalId();
-  const preferred =
-    preferredId !== null
-      ? terminals.find((t) => t.id === preferredId)
-      : undefined;
-  if (preferred) return preferred;
+  const paired = (await getTerminalsApi()).filter(t => t.paired);
+  const terminals = paired.filter(t => t.status === "active");
+  const preferredId = currentTerminalId() ?? getPreferredTerminalId();
+  if (preferredId !== null) {
+    const preferred = terminals.find(t => t.id === preferredId);
+    if (!preferred) throw new Error("Selected drawer unavailable. Check Hardware settings.");
+    return preferred;
+  }
+  if (paired.length === 0) return null;
   if (terminals.length === 1) return terminals[0]!;
-  // Multiple terminals and no preference — do not guess which drawer.
-  return null;
+  throw new Error("Select an active drawer in Hardware settings.");
 }
 
 async function pollCommand(
   commandId: number,
-  timeoutMs = 8_000,
+  timeoutMs = 16_000,
 ): Promise<HardwareCommand> {
   const deadline = Date.now() + timeoutMs;
   let last: HardwareCommand | null = null;
@@ -110,17 +105,33 @@ async function pollCommand(
 export async function openDrawerViaTerminal(
   terminalId: number,
   saleId?: number,
+  reason?: string,
+  requestId:string=crypto.randomUUID(),
 ): Promise<DrawerOpenOutcome> {
   try {
-    const command = await createDrawerCommandApi(terminalId, saleId);
-    const settled = await pollCommand(command.id);
+    let command:HardwareCommand;
+    try {
+      const result=await createDrawerCommandApi(terminalId,saleId,reason,requestId);
+      if("approvalRequired" in result){
+        if(result.requestId!==requestId || !reason || saleId!=null)throw Error("Unexpected approval.");
+        return {via:"terminal",opened:false,waiting:{terminalId,reason,requestId,expiresAt:result.expiresAt}};
+      }
+      command=result;
+    }
+    catch {
+      try {command=await findDrawerRequest(requestId);}
+      catch {throw new Error("No confirmation. Check drawer history before taking any further action.");}
+    }
+    const remaining=Date.parse(command.expiresAt)-Date.now();
+    const settled = SETTLED.has(command.status) ? command : await pollCommand(command.id,
+      Number.isFinite(remaining)?Math.min(61000,Math.max(700,remaining+900)):16000);
     return {
-      opened: settled.status === "completed",
+      opened: false,
       via: "terminal",
-      commandStatus: settled.status,
+      commandId:command.id,commandStatus: settled.status,
       error:
         settled.status === "completed"
-          ? undefined
+          ? "Signal sent. Check the drawer in person."
           : settled.status === "failed"
             ? "The bridge could not open the drawer."
             : settled.status === "expired"
@@ -141,9 +152,9 @@ async function openDrawerViaUsb(): Promise<DrawerOpenOutcome> {
   const hardware = useHardwareStore.getState();
   const result = await hardware.kickDrawer();
   return {
-    opened: result.ok,
+    opened: false, commandStatus:result.ok?"completed":"unknown_outcome",
     via: "usb",
-    error: result.ok ? undefined : result.error,
+    error: result.ok ? "Signal sent. Check the drawer in person." : result.error,
   };
 }
 
@@ -156,23 +167,18 @@ export async function requestDrawerOpen(options: {
   /** Manual kicks without a sale need the without-sale permission server-side. */
   reason?: string;
 } = {}): Promise<DrawerOpenOutcome> {
-  const terminal = await resolveDrawerTerminal();
-  if (terminal) {
-    const outcome = await openDrawerViaTerminal(terminal.id, options.saleId);
-    if (outcome.opened || outcome.commandStatus !== undefined) {
-      return outcome;
+  try {
+    const terminal = await resolveDrawerTerminal();
+    if (terminal) return await openDrawerViaTerminal(terminal.id, options.saleId, options.reason);
+    if (options.saleId === undefined && options.reason?.trim() && !onStoreServer() && !currentTerminalId()) {
+      const hardware = useHardwareStore.getState();
+      if (hardware.mode === "usb" && hardware.connected) return await openDrawerViaUsb();
     }
-    // Command authoring itself failed — fall through to USB if configured.
+    return { opened: false, via: "none", error: "Automatic opening requires a paired drawer. Check Hardware settings." };
+  } catch (error) {
+    return {
+      opened: false, via: "none",
+      error: error instanceof Error ? error.message : "Could not verify the drawer. Check Hardware settings.",
+    };
   }
-  const hardware = useHardwareStore.getState();
-  if (hardware.mode === "usb" && hardware.connected) {
-    return openDrawerViaUsb();
-  }
-  return {
-    opened: false,
-    via: "none",
-    error: terminal
-      ? undefined
-      : "No paired terminal at this location — pair one in Hardware settings.",
-  };
 }

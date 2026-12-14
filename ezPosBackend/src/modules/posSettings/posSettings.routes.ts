@@ -1,3 +1,4 @@
+import { env } from "../../config/env.js";
 import express from "express";
 import { z } from "zod";
 import { financialLossPolicySchema } from "../../db/schema/financialLossPolicy.js";
@@ -7,7 +8,8 @@ import {
   requireBusinessContext,
   requireFullAccess,
 } from "../../middleware/business.js";
-import { requireLocationAccess } from "../../middleware/location.js";
+import { pool } from "../../db/schema/index.js";
+import { getLocationId,requireLocationAccess } from "../../middleware/location.js";
 import { requirePermission } from "../../middleware/permissions.js";
 import { getBusinessId } from "../../middleware/business.js";
 import { sendSafeError } from "../../utils/safeError.js";
@@ -110,7 +112,16 @@ const patchSchema = z
 router.get("/api/pos-settings", ...read, async (req: Request, res: Response) => {
   try {
     const settings = await getPosSettings(getBusinessId(req));
-    res.status(200).json({ data: settings });
+    const managed=!env.syncEnabled && !!(await pool.query(`SELECT 1 FROM pos_terminals
+      WHERE business_id=$1 AND location_id=$2 AND is_sync_agent AND server_generation IS NOT NULL LIMIT 1`,
+      [getBusinessId(req),getLocationId(req)])).rowCount;
+    res.status(200).json({ data: { ...settings, capabilities:{
+      cash:true, cashMovements:true, offlineTenders:["cash"],credit:!env.syncEnabled,
+      returns:!env.syncEnabled, receiving:!env.syncEnabled, collections:!env.syncEnabled,
+      transfers:!env.syncEnabled,expenses:!env.syncEnabled,limitedCoupons:!env.syncEnabled,
+      electronic:env.syncEnabled?"unavailable":managed?"verified":"standard",
+      automaticDrawer:!env.drawerPaused, drawerRequiresShift:true,
+    }, verifiedElectronicOnly:managed, requireTerminal: env.syncEnabled || settings.requireTerminal, storeMode: env.syncEnabled, creditSalesPaused: env.syncEnabled } });
   } catch (err: unknown) {
     return sendSafeError(res, err, "Unable to load POS settings.");
   }

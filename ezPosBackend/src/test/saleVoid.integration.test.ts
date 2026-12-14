@@ -314,10 +314,20 @@ describe("saleVoid integration", { skip: !runIntegration }, () => {
       reason: "cashier attempt",
     });
     assert.equal(res.status, 403, JSON.stringify(res.body));
+    const denied=await api(cashier,"POST","/api/sales/receipts/reviews",{});
+    assert.equal(denied.status,403);
     // Owner CAN void it.
     const ok = await voidSale(saleId);
     assert.equal(ok.status, 200, JSON.stringify(ok.body));
     assert.equal(ok.body.data.status, "cancelled");
+    const lookup=await api(owner,"GET","/api/sales/receipts/lookup?reference="+saleId);
+    assert.equal(lookup.status,200);
+    const original=lookup.body.data.find((r:any)=>r.sale_id===saleId);
+    assert.equal(original.status,"cancelled");
+    assert.ok(Number(original.total)>0);
+    const link=await api(owner,"POST","/api/sales/receipts/reviews",{origin:original.origin_uuid,requestId:crypto.randomUUID(),
+      reason:"Confirmed sale reversal",type:"void",id:saleId});
+    assert.equal(link.status,201,JSON.stringify(link.body));
   });
 
   it("voids a cash sale atomically: stock, batches, drawer, journal, audit", async () => {

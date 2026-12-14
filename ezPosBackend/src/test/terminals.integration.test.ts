@@ -261,12 +261,19 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
     // The code from setup is used: pairing again with the same code fails.
     const codeRes = await api(owner, "POST", "/api/terminals/pairing-code");
     const code = payload<{ data: { code: string } }>(codeRes).data.code;
+    const preview = () => fetch(`${baseUrl}/api/bridge/preview`, {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({code}),
+    });
+    const destination = await preview();
+    assert.equal(destination.status,200);
+    assert.equal((await destination.json() as {data:{businessId:number}}).data.businessId,owner.businessId);
     const first = await fetch(`${baseUrl}/api/bridge/pair`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code, deviceName: "Ghost" }),
     });
     assert.equal(first.status, 201);
+    assert.equal((await preview()).status,409);
     const replay = await fetch(`${baseUrl}/api/bridge/pair`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -439,6 +446,38 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
     assert.equal(history.status, 403);
   });
 
+  it("a restricted manager cannot operate a terminal in another branch", async () => {
+    const manager = (await api(owner, "GET", "/api/roles")).body.data.find((r: any) => r.slug === "manager");
+    const home = (await api(owner, "GET", "/api/locations")).body.data.find((l: any) => l.isDefault).id;
+    const branch = (await api(owner, "POST", "/api/locations", { name: "Restricted branch" })).body.data.id;
+    const headers = { "X-Location-Id": String(branch) };
+    const target = await pairBridge(owner, "Restricted counter", headers);
+    const command = await api(owner, "POST", "/api/hardware/commands", {
+      terminalId: target.terminalId, type: "drawer_open",reason:"Branch test",
+    }, headers);
+    assert.equal(command.status, 201);
+    const credentials = { email: `restricted-${stamp}@example.test`, password: "strong-password-123" };
+    const created = await api(owner, "POST", "/api/users", {
+      fullName: "Restricted Manager", ...credentials, roleIds: [manager.id], locationIds: [home],
+    });
+    assert.equal(created.status, 201);
+    const login = await api(owner, "POST", "/api/auth/login", credentials);
+    const staff = { token: login.body.accessToken, businessId: owner.businessId, userId: created.body.data.userId };
+    const path = "/api/terminals/" + target.terminalId;
+    const own = "/api/terminals/" + bridge.terminalId;
+    assert.equal((await api(staff, "GET", own)).status, 200);
+    for (const [method, url, body] of [
+      ["GET", path], ["GET", path + "/commands"], ["GET", "/api/hardware/commands/" + command.body.data.id],
+      ["POST", path + "/rotate-secret"], ["PATCH", path, { locationId: home }],
+      ["PATCH", own, { locationId: branch }], ["DELETE", path],
+    ] as const) {
+      const response = await api(staff, method, url, body);
+      assert.equal(response.status, 403, method + " " + url);
+    }
+    assert.equal((await api(owner, "GET", path)).status, 200);
+    assert.equal((await bridgeCall(target, "GET", "/api/bridge/terminal")).status, 200);
+  });
+
   it("businesses cannot see or target each other's terminals", async () => {
     const foreign = await api(other, "GET", `/api/terminals/${bridge.terminalId}`);
     assert.equal(foreign.status, 404);
@@ -487,6 +526,9 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
     });
     assert.equal(pendingAck.status, 400);
 
+    const advance=(status:string)=>bridgeCall(bridge,"POST","/api/bridge/commands/"+commandId+"/ack",{status});
+    assert.equal((await advance("executing")).status,409);
+    assert.equal((await advance("validated")).status,200);
     const exec = await bridgeCall(bridge, "POST", `/api/bridge/commands/${commandId}/ack`, {
       status: "executing",
     });
@@ -503,6 +545,11 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
     const statusBody = payload<{ data: { status: string; result: unknown } }>(status).data;
     assert.equal(statusBody.status, "completed");
     assert.deepEqual(statusBody.result, { via: "ESC/POS pin 2", printer: "TM-T20III" });
+
+    const observed={commandId,opened:false};
+    assert.equal((await api(other,"POST","/api/hardware/commands/observe",observed)).status,409);
+    assert.equal((await api(owner,"POST","/api/hardware/commands/observe",observed)).status,200);
+    assert.equal((await api(owner,"POST","/api/hardware/commands/observe",{commandId,opened:true})).status,409);
 
     // Terminal states are immutable — no re-execution of a settled command.
     const replay = await bridgeCall(bridge, "POST", `/api/bridge/commands/${commandId}/ack`, {
@@ -526,7 +573,11 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
     });
     assert.equal(denied.status, 403);
 
-    // Sale-linked kick: the cashier holds cash_drawer.open.
+    const headers={"X-Terminal-Id":String(bridge.terminalId)};
+    const register=await api(owner,"POST","/api/registers",{name:"Drawer test register"});
+    assert.equal(register.status,201,JSON.stringify(register.body));
+    const shift=await api(cashier,"POST","/api/registers/"+register.body.data.id+"/open",{openingCash:20},headers);
+    assert.equal(shift.status,201,JSON.stringify(shift.body));
     const sale = await api(cashier, "POST", "/api/sales", {
       saleDate: new Date().toISOString(),
       customerId: null,
@@ -534,15 +585,38 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
       discount: null,
       vatPercent: 0,
       items: [{ variantId, quantity: 1, unitPrice: 100, discount: null }],
-    });
+    },headers);
     assert.equal(sale.status, 201, JSON.stringify(sale.body));
     const saleId = (sale.body as { data: { sale: { id: number } } }).data.sale.id;
-    const allowed = await api(cashier, "POST", "/api/hardware/commands", {
-      terminalId: bridge.terminalId,
-      type: "drawer_open",
-      saleId,
-    });
-    assert.equal(allowed.status, 201, JSON.stringify(allowed.body));
+    const noncash = await api(cashier,"POST","/api/sales",{
+      saleDate:new Date().toISOString(),customerId:null,discount:null,vatPercent:0,
+      payments:[{method:"card",amount:100,reference:"test-counter-slip"}],
+      items:[{variantId,quantity:1,unitPrice:100,discount:null}],
+    },headers);
+    assert.equal(noncash.status,201,JSON.stringify(noncash.body));
+    const rejected=await api(cashier,"POST","/api/hardware/commands",{
+      terminalId:bridge.terminalId,type:"drawer_open",saleId:noncash.body.data.sale.id,requestId:crypto.randomUUID(),
+    },headers);
+    assert.equal(rejected.status,400);
+    const input={terminalId:bridge.terminalId,type:"drawer_open",saleId,requestId:crypto.randomUUID()};
+    const missing=await api(cashier,"POST","/api/hardware/commands",input);
+    assert.equal(missing.status,400);
+    const tabs=[input,{...input,requestId:crypto.randomUUID()}];
+    const results=await Promise.all(tabs.map(tab=>api(cashier,"POST","/api/hardware/commands",tab,headers)));
+    assert.deepEqual(results.map(r=>r.status).sort(),[201,409]);
+    const winner=results.findIndex(r=>r.status===201);
+    const allowed=results[winner]!;
+    input.requestId=tabs[winner]!.requestId;
+    const requestId=input.requestId;
+    assert.equal(allowed.status,201,JSON.stringify(allowed.body));
+    const repeat=await api(cashier,"POST","/api/hardware/commands",input,headers);
+    assert.equal(repeat.body.data.id,allowed.body.data.id);
+    const found=await api(cashier,"GET","/api/hardware/commands/request/"+requestId,undefined,headers);
+    assert.equal(found.body.data.id,allowed.body.data.id);
+    const duplicate = await api(cashier, "POST", "/api/hardware/commands", {
+      terminalId: bridge.terminalId, type: "drawer_open", saleId,
+    },headers);
+    assert.equal(duplicate.status, 409);
 
     // The terminal must sit at the sale's own location — a foreign-location
     // terminal is unreachable (404-masked, same as a missing terminal).
@@ -575,7 +649,7 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
   it("expired commands never reach the bridge and cannot be settled", async () => {
     const created = await api(owner, "POST", "/api/hardware/commands", {
       terminalId: bridge.terminalId,
-      type: "drawer_open",
+      type: "drawer_open",reason:"Manager expiry check",
     });
     assert.equal(created.status, 201);
     const commandId = payload<{ data: { id: number } }>(created).data.id;
@@ -601,7 +675,7 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
   it("a swept limbo command can still receive its true late outcome", async () => {
     const created = await api(owner, "POST", "/api/hardware/commands", {
       terminalId: bridge.terminalId,
-      type: "drawer_open",
+      type: "drawer_open",reason:"Manager expiry check",
     });
     const commandId = payload<{ data: { id: number } }>(created).data.id;
 
@@ -639,7 +713,7 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
     try {
       for (const executing of [false, true]) {
         const created = await api(owner, "POST", "/api/hardware/commands", {
-          terminalId: bridge.terminalId, type: "drawer_open",
+          terminalId: bridge.terminalId, type: "drawer_open", reason:"Timeout test",
         });
         const id = payload<{ data: { id: number } }>(created).data.id;
         const ack = (status: string) => bridgeCall(bridge, "POST", "/api/bridge/commands/" + id + "/ack", { status });
@@ -657,6 +731,36 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
       }
     } finally {
       await client.end();
+    }
+  });
+
+  it("requires a separate manager and explicit release under dual control",async()=>{
+    const {pool}=await import("../db/schema/index.js");
+    await pool.query(`INSERT INTO role_permissions(role_id,permission_id)
+      SELECT r.id,p.id FROM roles r CROSS JOIN permissions p WHERE r.business_id=$1 AND r.slug='cashier'
+        AND p.key='cash_drawer.open_without_sale' ON CONFLICT DO NOTHING`,[owner.businessId]);
+    const prior=process.env.EZPOS_DRAWER_SECOND_APPROVER;
+    process.env.EZPOS_DRAWER_SECOND_APPROVER="true";
+    try{
+      const requestId=crypto.randomUUID(),url="/api/hardware/commands";
+      const input={requestId,terminalId:bridge.terminalId,type:"drawer_open",reason:"Opening float check"};
+      const post=()=>api(cashier,"POST",url,input);
+      const pending=await post();
+      assert.equal(pending.status,202,JSON.stringify(pending.body));
+      assert.equal(pending.body.data.approvalRequired,true);
+      assert.equal((await api(cashier,"POST",url+"/approve",{requestId})).status,403);
+      assert.equal((await api(other,"POST",url+"/approve",{requestId})).status,409);
+      assert.ok((await api(owner,"GET",url+"/approvals")).body.data.some((r:any)=>r.request_id===requestId));
+      assert.equal((await api(owner,"POST",url+"/approve",{requestId})).status,200);
+      assert.equal((await pool.query("SELECT FROM drawer_requests WHERE request_id=$1",[requestId])).rowCount,0);
+      assert.equal((await api(cashier,"POST",url,{...input,reason:"Different request"})).status,409);
+      const issued=await post();
+      assert.equal(issued.status,201);
+      assert.equal((await post()).body.data.id,issued.body.data.id);
+      assert.equal((await pool.query("SELECT approver_id FROM drawer_requests WHERE request_id=$1",[requestId])).rows[0].approver_id,owner.userId);
+    }finally{
+      if(prior===undefined)delete process.env.EZPOS_DRAWER_SECOND_APPROVER;
+      else process.env.EZPOS_DRAWER_SECOND_APPROVER=prior;
     }
   });
 

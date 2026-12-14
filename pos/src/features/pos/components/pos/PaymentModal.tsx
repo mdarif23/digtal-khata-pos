@@ -36,6 +36,8 @@ import {
   Wallet,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useOfflineStore } from "../../offline/offlineStore.js";
+import { creditPausedAtRegister, rememberCreditPolicy } from "../../offline/creditPolicy.js";
 import axios from "../../../../api/axios.js";
 
 import type { PaymentMode } from "./paymentHelpers.js";
@@ -96,7 +98,30 @@ export function PaymentModal({
   const tender = useTenderBalances(customerId, isPaymentDialogOpen);
 
   const mode = getMode(payments);
-  const valid = isPaymentValid(payments ?? [], finalTotal, customerId, tender);
+  const online = useOfflineStore(state=>state.online);
+  const disconnected = !online || cachedDeliveryFee===true;
+  const [storeMode,setStoreMode]=useState(false);
+  const cashOnly=storeMode || disconnected;
+  const [verifiedOnly,setVerifiedOnly]=useState(false);
+  const [creditPaused, setCreditPaused] = useState(() => creditPausedAtRegister() === true);
+  useEffect(() => {
+    const controller = new AbortController();
+    void axios.get<{ data: { creditSalesPaused?: boolean; storeMode?:boolean; verifiedElectronicOnly?:boolean } }>("/pos-settings", { signal: controller.signal })
+      .then(({ data }) => {
+        if (controller.signal.aborted) return;
+        const paused = data.data.creditSalesPaused === true;
+        setStoreMode(data.data.storeMode===true);
+        setVerifiedOnly(data.data.verifiedElectronicOnly===true);
+        rememberCreditPolicy(paused);
+        setCreditPaused(paused);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+  const valid = !(cashOnly && payments?.some(p=>p.method!=="cash")) &&
+    !(verifiedOnly && payments?.some(p=>p.method==="card" || p.method==="bangla_qr")) &&
+    !(creditPaused && payments?.some(p => p.method === "due")) &&
+    isPaymentValid(payments ?? [], finalTotal, customerId, tender);
   const unsupportedOfflineTender = cachedDeliveryFee
     && payments?.some(({ method }) => method !== "cash" && method !== "due");
   const isSubmitting = form.formState.isSubmitting;
@@ -157,8 +182,12 @@ export function PaymentModal({
           )}
         </DialogHeader>
 
+        {disconnected && <p role="status" className="text-sm">Offline sales require cash. Reconnect for credit or electronic payments.</p>}
+        {!disconnected && creditPaused && <p role="status" className="text-sm">Credit sales are paused on this LAN server. {cashOnly ? "Use cash here. Card and QR require verified cloud checkout." : "Collect full payment."}</p>}
         <div className="flex flex-col gap-5 sm:flex-row sm:justify-between">
           <PaymentMethod
+            cashOnly={cashOnly}
+            creditPaused={creditPaused}
             form={form}
             finalTotal={finalTotal}
             mode={mode}
@@ -214,6 +243,7 @@ export function PaymentModal({
             )}
             {mode === "split" && (
               <SplitPayment
+                creditPaused={creditPaused}
                 finalTotal={finalTotal}
                 form={form}
                 customerId={customerId}
@@ -239,6 +269,8 @@ export function PaymentModal({
             </button>
           ) : <p role="status" className="text-sm text-muted-foreground">{t("payment:delivery.quoting")}</p>
         )}
+        {verifiedOnly && payments?.some(p=>p.method==="card" || p.method==="bangla_qr") &&
+          <p role="status">Use verified checkout for card or QR. Manual references and split electronic payments are unavailable here.</p>}
         <DialogFooter>
           <DialogClose
             render={
@@ -247,12 +279,12 @@ export function PaymentModal({
               </Button>
             }
           />
-          {mode === "card" && onVerifiedCard && (
+          {!cashOnly && mode === "card" && onVerifiedCard && (
             <Button type="button" disabled={isSubmitting || waitingForDeliveryFee || cachedDeliveryFee || finalTotal <= 0} onClick={() => void verifyPayment(onVerifiedCard)}>
               {t("payment:verifiedCard", { defaultValue: "Pay with SSLCommerz" })}
             </Button>
           )}
-          {mode === "bangla_qr" && onVerifiedBanglaQr && (
+          {!cashOnly && mode === "bangla_qr" && onVerifiedBanglaQr && (
             <Button type="button" disabled={isSubmitting || waitingForDeliveryFee || cachedDeliveryFee || finalTotal < 10 || finalTotal > 500_000} onClick={() => void verifyPayment(onVerifiedBanglaQr)}>
               {t("payment:verifiedBanglaQr", { defaultValue: "Generate verified Bangla QR" })}
             </Button>
@@ -272,6 +304,8 @@ export function PaymentModal({
 
 // ---------- method selector ----------
 function PaymentMethod({
+  cashOnly,
+  creditPaused,
   form,
   finalTotal,
   mode,
@@ -280,6 +314,8 @@ function PaymentMethod({
   form: UseFormReturn<CartSchemaType>;
   finalTotal: number;
   mode: string | undefined;
+  cashOnly:boolean;
+  creditPaused: boolean;
   customerId: number | null;
 }) {
   const { t } = useTranslation();
@@ -316,6 +352,8 @@ function PaymentMethod({
             key={m.value}
             value={m.value}
             disabled={
+              (cashOnly && m.value!=="cash") ||
+              (creditPaused && m.value === "due") ||
               customerId == null &&
               (m.value === "due" ||
                 m.value === "store_credit" ||
@@ -624,6 +662,7 @@ const SPLIT_METHODS: {
 ];
 
 function SplitPayment({
+  creditPaused,
   form,
   finalTotal,
   customerId,
@@ -633,6 +672,7 @@ function SplitPayment({
   finalTotal: number;
   customerId: number | null;
   tender: TenderBalances;
+  creditPaused: boolean;
 }) {
   const { t } = useTranslation();
   // Localized method label — falls back to the raw enum (same as the old
@@ -660,7 +700,7 @@ function SplitPayment({
     const next =
       SPLIT_METHODS.find(
         (m) =>
-          !used.has(m.value) &&
+          (!creditPaused || m.value !== "due") && !used.has(m.value) &&
           (customerId != null || (m.value !== "due" && m.value !== "store_credit" && m.value !== "loyalty_points")),
       )?.value ?? "cash";
     form.setValue("payments", [
@@ -770,6 +810,7 @@ function SplitPayment({
                     key={m.value}
                     value={m.value}
                     disabled={
+                      (creditPaused && m.value === "due") ||
                       // distinct methods (backend constraint) + customer-gated tenders
                       (m.value !== payment.method &&
                         payments.some((p) => p.method === m.value)) ||

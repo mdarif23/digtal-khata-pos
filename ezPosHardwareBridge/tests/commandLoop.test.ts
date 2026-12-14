@@ -1,9 +1,14 @@
+import {executionLog} from "../src/services/execution.js";
+import {mkdtempSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+process.env.EZPOS_BRIDGE_DATA_DIR=mkdtempSync(join(tmpdir(),"bridge-tests-"));
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
 import * as http from "node:http";
 import * as net from "node:net";
-import { executeCommand, runOnce, runLoop } from "../src/services/commandLoop.js";
+import { executeCommand, runOnce, runLoop, routeHealth } from "../src/services/commandLoop.js";
 import { AuthError } from "../src/services/bridgeClient.js";
 import { RawTcpAdapter } from "../src/adapters/rawTcpAdapter.js";
 import type {
@@ -54,7 +59,7 @@ function startMockBackend(): Promise<{ url: string; state: MockState; close: () 
             success: true,
             data: delivered.map((command) => ({
               ...command,
-              status: "received",
+              status: "received",expiresAt:new Date(Date.now()+15000).toISOString(),
               terminalId: 1,
               saleId: null,
               reason: null,
@@ -175,6 +180,33 @@ describe("command loop", () => {
     assert.deepEqual(acksFor(id), ["validated", "executing", "unknown_outcome"]);
   });
 
+  it("keeps a pre-crash execution marker and never dispatches its duplicate",async()=>{
+    const id=issueCommand();
+    const first=executionLog(config(),credentials);
+    assert.equal(first.begin(id),true);
+    let kicks=0;
+    await runOnce(config(),credentials,{},makeAdapter(async()=>{kicks++;return {sent:true,detail:{}};}));
+    assert.equal(kicks,0);
+    assert.equal(executionLog(config(),credentials).begin(id),false);
+    assert.ok(!acksFor(id).includes("completed"));
+  });
+
+  it("unacknowledged commands cannot starve later receipts and never kick twice",async()=>{
+    const identity={...credentials,pairedAt:"2026-11-01T00:00:00.000Z"};
+    const journal=executionLog(config(),identity);
+    for(let id=901;id<=912;id++){
+      assert.ok(journal.begin(id));
+      journal.record(id,"completed");
+    }
+    assert.equal(journal.pending().length,10);
+    assert.deepEqual(journal.pending().slice(0,2).map(r=>r.id),[911,912]);
+    let kicks=0;
+    for(let i=0;i<2;i++)await runOnce(config(),identity,{},makeAdapter(async()=>{kicks++;return {sent:true,detail:{}};}));
+    assert.equal(kicks,0);
+    assert.equal(journal.pending().length,0);
+    assert.equal(journal.begin(912),false);
+  });
+
   it("acks failed for unsupported command types without executing", async () => {
     const commandId = issueCommand("time_travel");
     await runOnce(config(), credentials, {}, makeAdapter(async () => {
@@ -241,12 +273,34 @@ describe("command loop", () => {
     assert.ok(cycles >= 1);
   });
 
+  it("reports queue visibility without sending a signal or a printer name",()=>{
+    const probe=(name:string)=>routeHealth({...config(),printers:[{name:"primary",kind:"spooler",printerName:name}]},()=>["দোকান"]);
+    assert.deepEqual(probe("দোকান"),{route:"spooler",version:"0.1.0",queue:"listed"});
+    assert.equal(probe("renamed").queue,"missing");
+    assert.equal(routeHealth({...config(),printers:[]}).route,"unassigned");
+    assert.equal(routeHealth(config()).queue,"unknown");
+  });
+
+  it("sends exactly once per ID in 100 duplicate deliveries and refuses stale or ambiguous routes",async()=>{
+    let writes=0;
+    const adapter=makeAdapter(async()=>{ writes++;return {sent:true,detail:{}}; });
+    const valid={terminalId:1,type:"drawer_open",status:"received",saleId:null,reason:null,expiresAt:new Date(Date.now()+60000).toISOString()};
+    for(let i=0;i<100;i++){
+      const request={...valid,id:1000+i};
+      await executeCommand(config(),credentials,request,{},adapter);
+      await executeCommand(config(),credentials,request,{},adapter);
+    }
+    await executeCommand(config(),credentials,{...valid,id:1300,expiresAt:new Date(0).toISOString()},{},adapter);
+    await executeCommand({...config(),printers:[...config().printers,...config().printers]},credentials,{...valid,id:1301},{},adapter);
+    assert.equal(writes,100);
+  });
+
   it("executeCommand surfaces the honest no-open-sensor caveat in the detail", async () => {
     const commandId = issueCommand();
     await executeCommand(
       config(),
       credentials,
-      { id: commandId, terminalId: 1, type: "drawer_open", status: "received", saleId: null, reason: null },
+      { id: commandId, terminalId: 1, type: "drawer_open", status: "received", expiresAt:new Date(Date.now()+15000).toISOString(), saleId: null, reason: null },
       {},
       makeAdapter(async () => ({
         sent: true,

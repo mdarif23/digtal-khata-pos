@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import { getBusinessId } from "../../middleware/business.js";
-import { getLocationId } from "../../middleware/location.js";
+import { getAssignedLocationScope, getLocationId } from "../../middleware/location.js";
 import { callerHasPermission } from "../../middleware/permissions.js";
 import { sendSafeError } from "../../utils/safeError.js";
 import { BadRequestError } from "../../utils/handleError.js";
@@ -14,6 +14,9 @@ import {
   rotateTerminalSecret,
   updateTerminal,
 } from "./terminals.service.js";
+import { getTerminalId } from "../../middleware/terminalContext.js";
+import {pool as drawerPool} from "../../db/schema/index.js";
+import {z as drawerSchema} from "zod";
 import { createCommand, getCommandStatus } from "./commands.service.js";
 
 function terminalIdParam(req: Request): number {
@@ -43,7 +46,7 @@ export async function getTerminals(req: Request, res: Response) {
 
 export async function getTerminalDetail(req: Request, res: Response) {
   try {
-    const data = await getTerminal(getBusinessId(req), terminalIdParam(req));
+    const data = await getTerminal(getBusinessId(req), terminalIdParam(req), await getAssignedLocationScope(req));
     return res.status(200).json({ success: true, data });
   } catch (err: unknown) {
     return sendSafeError(res, err, "Unable to load the terminal.");
@@ -76,6 +79,7 @@ export async function patchTerminal(req: Request, res: Response) {
     const data = await updateTerminal(
       getBusinessId(req),
       terminalIdParam(req),
+      await getAssignedLocationScope(req),
       input,
       req.user?.id ?? null,
     );
@@ -90,6 +94,7 @@ export async function deleteTerminalHandler(req: Request, res: Response) {
     const data = await deleteTerminal(
       getBusinessId(req),
       terminalIdParam(req),
+      await getAssignedLocationScope(req),
       req.user?.id ?? null,
     );
     return res.status(200).json({ success: true, data });
@@ -155,6 +160,7 @@ export async function postRotateSecret(req: Request, res: Response) {
     const data = await rotateTerminalSecret(
       getBusinessId(req),
       terminalIdParam(req),
+      await getAssignedLocationScope(req),
       req.user?.id ?? null,
     );
     return res.status(200).json({ success: true, data });
@@ -168,6 +174,7 @@ export async function getTerminalCommands(req: Request, res: Response) {
     const data = await listTerminalCommands(
       getBusinessId(req),
       terminalIdParam(req),
+      await getAssignedLocationScope(req),
     );
     return res.status(200).json({ success: true, data });
   } catch (err: unknown) {
@@ -208,7 +215,24 @@ export async function postHardwareCommand(req: Request, res: Response) {
     }
     const reason =
       typeof req.body?.reason === "string" ? req.body.reason : null;
+    const requestId=drawerSchema.uuid().optional().parse(req.body.requestId);
+    if(reason && reason.length>200) throw new BadRequestError("Use a shorter reason.");
+    if(saleId===null && process.env.EZPOS_DRAWER_SECOND_APPROVER==="true"){
+      const text=reason?.trim();
+      if(!requestId || !text || text.length<4 || text==="manual" || (getTerminalId(req) && getTerminalId(req)!==terminalId))
+        return res.status(400).json({message:"Check the request ID, reason and assigned drawer."});
+      const args=[requestId,getBusinessId(req),getLocationId(req),terminalId,req.user!.id,text];
+      await drawerPool.query(`INSERT INTO drawer_approvals(request_id,business_id,location_id,terminal_id,requester_id,reason)
+        SELECT $1,$2,$3,$4,$5,$6 FROM pos_terminals WHERE business_id=$2 AND location_id=$3 AND id=$4
+        AND status='active' AND NOT is_sync_agent AND secret_hash IS NOT NULL ON CONFLICT DO NOTHING`,args);
+      const {rows:[pending]}=await drawerPool.query(`SELECT approver_id,expires_at FROM drawer_approvals
+        WHERE request_id=$1 AND business_id=$2 AND location_id=$3 AND terminal_id=$4 AND requester_id=$5 AND reason=$6
+        AND (expires_at>now() OR consumed_at IS NOT NULL)`,args);
+      if(!pending)return res.status(409).json({message:"Check the original request or expiry."});
+      if(!pending.approver_id)return res.status(202).json({data:{approvalRequired:true,requestId,expiresAt:pending.expires_at}});
+    }
     const data = await createCommand({
+      ...(requestId && {requestId}),counterId:getTerminalId(req),
       businessId: getBusinessId(req),
       requesterId: req.user?.id ?? null,
       terminalId,
@@ -223,12 +247,62 @@ export async function postHardwareCommand(req: Request, res: Response) {
   }
 }
 
+export async function pendingApprovals(req:Request,res:Response){
+  try{
+    const {rows}=await drawerPool.query(`SELECT a.request_id,a.terminal_id,a.reason,a.expires_at,a.requester_id,t.name
+      FROM drawer_approvals a JOIN pos_terminals t ON a.terminal_id=t.id AND a.location_id=t.location_id
+      AND a.business_id=t.business_id WHERE a.business_id=$1 AND a.location_id=$2 AND a.requester_id<>$3
+      AND a.expires_at>now() AND a.approver_id IS NULL AND t.status='active' ORDER BY a.expires_at LIMIT 30`,
+      [getBusinessId(req),getLocationId(req),req.user!.id]);
+    return res.set("Cache-Control","no-store").json({data:rows});
+  }catch(error){return sendSafeError(res,error,"Unavailable approval history.");}
+}
+
+export async function approveDrawer(req:Request,res:Response){
+  try{
+    const key=drawerSchema.uuid().safeParse(req.body?.requestId);
+    if(!key.success || !callerHasPermission(req,"pos_terminal.manage") || process.env.EZPOS_DRAWER_SECOND_APPROVER!=="true")
+      return res.status(403).json({message:"Manager approval unavailable."});
+    const updated=await drawerPool.query(`UPDATE drawer_approvals SET approver_id=$1,approved_at=clock_timestamp()
+      WHERE requester_id<>$1 AND business_id=$2 AND location_id=$3 AND request_id=$4 AND approver_id IS NULL
+      AND consumed_at IS NULL AND expires_at>clock_timestamp()`,[req.user!.id,getBusinessId(req),getLocationId(req),key.data]);
+    if(!updated.rowCount)return res.status(409).json({message:"Check requester, destination and expiry."});
+    return res.json({data:{approved:true}});
+  }catch(error){return sendSafeError(res,error,"Could not approve drawer.");}
+}
+
+export async function observeDrawer(req:Request,res:Response){
+  try{
+    const input=drawerSchema.strictObject({commandId:drawerSchema.number().int().positive(),opened:drawerSchema.boolean()}).safeParse(req.body);
+    if(!input.success)return res.status(400).json({message:"Check the observed result."});
+    const result=await drawerPool.query(`INSERT INTO drawer_observations(command_id,observer_id,opened)
+      SELECT h.id,$1,$2 FROM hardware_commands h JOIN drawer_requests r ON h.id=r.command_id
+      WHERE h.business_id=$3 AND r.business_id=$3 AND r.location_id=$4 AND h.id=$5 AND r.requester_id=$1
+      AND h.status IN ('completed','unknown_outcome') AND h.created_at>now()-interval '2 minutes'
+      ON CONFLICT DO NOTHING`,[req.user!.id,input.data.opened,getBusinessId(req),getLocationId(req),input.data.commandId]);
+    if(!result.rowCount)return res.status(409).json({message:"Check command and observation history."});
+    return res.json({data:{recorded:true}});
+  }catch(error){return sendSafeError(res,error,"Observation could not be recorded.");}
+}
+
 /** POS-side polling: what happened to the drawer command? */
+export async function findHardwareRequest(req:Request,res:Response){
+  try{
+    const key=drawerSchema.uuid().safeParse(req.params.requestId);
+    if(!key.success) return res.status(400).json({message:"Invalid request ID."});
+    const {rows:[saved]}=await drawerPool.query(`SELECT command_id FROM drawer_requests WHERE business_id=$1
+      AND location_id=$2 AND requester_id=$3 AND request_id=$4`,[getBusinessId(req),getLocationId(req),req.user!.id,key.data]);
+    if(!saved) return res.status(404).json({message:"No matching drawer request."});
+    return res.set("Cache-Control","no-store").json({data:await getCommandStatus(getBusinessId(req),saved.command_id,await getAssignedLocationScope(req))});
+  }catch(error){return sendSafeError(res,error,"Unable to look up drawer request.");}
+}
+
 export async function getHardwareCommandStatus(req: Request, res: Response) {
   try {
     const data = await getCommandStatus(
       getBusinessId(req),
       commandIdParam(req),
+      await getAssignedLocationScope(req),
     );
     return res.status(200).json({ success: true, data });
   } catch (err: unknown) {

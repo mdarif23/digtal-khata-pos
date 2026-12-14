@@ -26,7 +26,8 @@ interface KoffiLibrary {
   out(value: unknown): unknown;
   pointer(value: unknown): unknown;
   alloc(type: unknown, size: number): Buffer;
-  address(buffer: Buffer): number;
+  address(buffer: Buffer): bigint;
+  sizeof(type:unknown):number;
   decode(buffer: Buffer, offset: number | null, type: unknown, length?: number): unknown;
 }
 
@@ -36,7 +37,8 @@ interface KoffiLike {
   out(value: unknown): unknown;
   pointer(value: unknown): unknown;
   alloc(type: string | unknown, size: number): Buffer;
-  address(buffer: Buffer): number;
+  address(buffer: Buffer): bigint;
+  sizeof(type:unknown):number;
   decode(buffer: Buffer, offset: number | null, type: unknown, length?: number): unknown;
 }
 
@@ -64,19 +66,20 @@ export class SpoolerAdapter implements DrawerAdapter {
     this.printer = printer;
   }
 
-  async kick(): Promise<DrawerKickResult> {
+  async kick(deadline=Infinity): Promise<DrawerKickResult> {
     const bytes = buildDrawerKick({
       pin: this.printer.pin ?? 2,
       onMs: this.printer.onMs,
       offMs: this.printer.offMs,
     });
     const printerName = this.printer.printerName!;
+    if(!listSpoolerPrinters().includes(printerName)) throw new DrawerKickError("Assigned printer unavailable",false);
     const jobName = `ezPos drawer kick (${new Date().toISOString()})`;
 
     const winspool = loadWinspool();
     const handle = winspool.openPrinter(printerName);
     try {
-      const accepted = winspool.writeRawJob(handle, jobName, bytes);
+      const accepted = winspool.writeRawJob(handle, jobName, bytes,deadline);
       return {
         sent: accepted,
         detail: {
@@ -102,7 +105,7 @@ export class SpoolerAdapter implements DrawerAdapter {
 interface WinspoolLike {
   openPrinter(name: string): number;
   closePrinter(handle: number): void;
-  writeRawJob(handle: number, jobName: string, bytes: Uint8Array): boolean;
+  writeRawJob(handle: number, jobName: string, bytes: Uint8Array,deadline:number): boolean;
 }
 
 let cached: WinspoolLike | null = null;
@@ -147,7 +150,7 @@ function loadWinspool(): WinspoolLike {
     closePrinter(handle: number): void {
       ClosePrinter(handle);
     },
-    writeRawJob(handle: number, jobName: string, bytes: Uint8Array): boolean {
+    writeRawJob(handle: number, jobName: string, bytes: Uint8Array,deadline:number): boolean {
       const doc = { pDocName: jobName, pOutputFile: null, pDatatype: "RAW" };
       const jobId = StartDocPrinterW(handle, 1, doc);
       if (!jobId) {
@@ -159,6 +162,10 @@ function loadWinspool(): WinspoolLike {
       }
       const buffer = Buffer.from(bytes);
       const writtenOut: unknown[] = [0];
+      if(Date.now()>=deadline){
+        EndDocPrinter(handle);
+        throw new DrawerKickError("Expired before printer write",false);
+      }
       const written = WritePrinter(handle, buffer, buffer.length, writtenOut);
       const ended = EndDocPrinter(handle);
       if (!written || writtenOut[0] !== buffer.length || !ended) {
@@ -177,9 +184,10 @@ function loadWinspool(): WinspoolLike {
 /**
  * Lists printers visible to the Windows spooler (diagnostics).
  * PRINTER_INFO_4W = { LPCWSTR pPrinterName; LPCWSTR pServerName; DWORD Attributes }
- * — 12 bytes per entry on x64; the names live in the same buffer and the
+ * The stride comes from the native ABI. The names live in the same buffer and the
  * struct holds absolute pointers, so names are decoded via koffi.address().
  */
+let printerStruct:unknown;
 export function listSpoolerPrinters(): string[] {
   const koffi = loadKoffi();
   const lib = koffi.load("winspool.drv");
@@ -196,8 +204,8 @@ export function listSpoolerPrinters(): string[] {
       koffi.out(koffi.pointer("long")),
     ],
   );
-  const PRINTER_INFO_4W = koffi.struct("ezpos_PRINTER_INFO_4W", {
-    pPrinterName: "uint16 *",
+  const PRINTER_INFO_4W = printerStruct ??= koffi.struct("ezpos_PRINTER_INFO_4W", {
+    pPrinterName: "str16",
     pServerName: "uint16 *",
     Attributes: "long",
   });
@@ -207,26 +215,19 @@ export function listSpoolerPrinters(): string[] {
   const count: unknown[] = [0];
   EnumPrintersW(6, null, 4, null, 0, needed, count);
   const size = Math.max(Number(needed[0]), 1);
-  const buffer = koffi.alloc("uint8", size);
+  const buffer = Buffer.alloc(size);
   const ok = EnumPrintersW(6, null, 4, buffer, size, needed, count);
   if (!ok) {
     throw new Error("EnumPrintersW failed.");
   }
   const total = Number(count[0]);
-  const bufferAddress = koffi.address(buffer);
-  const names: string[] = [];
-  for (let i = 0; i < total; i += 1) {
-    const entry = koffi.decode(buffer, i * 12, PRINTER_INFO_4W) as {
-      pPrinterName: number;
-    };
-    const nameOffset = entry.pPrinterName - bufferAddress;
-    let name = "";
-    for (let cursor = nameOffset; cursor + 1 < buffer.length; cursor += 2) {
-      const code = buffer[cursor]! | (buffer[cursor + 1]! << 8);
-      if (code === 0) break;
-      name += String.fromCharCode(code);
-    }
-    if (name !== "") names.push(name);
+  const stride=koffi.sizeof(PRINTER_INFO_4W);
+  if(!Number.isSafeInteger(total)||total<0||total*stride>size) throw new Error("Invalid Windows queue count");
+  const names:string[]=[];
+  for(let i=0;i<total;i++){
+    const {pPrinterName}=koffi.decode(buffer,i*stride,PRINTER_INFO_4W) as {pPrinterName:string|null};
+    if(!pPrinterName) throw new Error("Missing Windows queue name at "+i);
+    names.push(pPrinterName);
   }
   return names;
 }

@@ -18,8 +18,8 @@ import {
  *
  * sync_id_map: local→cloud id resolution for records whose keys differ
  * between servers (customers created on the LAN, adopted by the cloud via
- * client_uuid). Sales never need mapping — the agent rewrites the payload
- * customer id before pushing.
+ * client_uuid). Acknowledged sales map their local IDs to cloud IDs too.
+ * The sync_outbox receipt also retains the provisional and cloud invoices.
  */
 export const syncState = pgTable("sync_state", {
   stream: varchar("stream", { length: 50 }).primaryKey(),

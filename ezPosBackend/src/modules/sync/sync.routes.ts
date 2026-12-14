@@ -1,3 +1,9 @@
+import {receiveWork,workReceipts} from "../../sync/work.js";
+import {receiveCash} from "../../sync/cash.js";
+import {receiveReviews} from "../../sync/cases.js";
+import {ingest,workday} from "../../sync/operations.js";
+import {publishPage,requestSchema} from "../../sync/stockFeed.js";
+import {activateEvents,lookupReceipt,receiveEvent} from "../../sync/inbox.js";
 import express from "express";
 import { z } from "zod";
 import type { Request, Response } from "express";
@@ -22,10 +28,36 @@ const router = express.Router();
 
 const syncAgent = [bridgePollRateLimit, requireSyncAgentAuth()] as const;
 
-router.get("/api/sync/bootstrap", ...syncAgent, async (req: Request, res: Response) => {
+router.get(["/api/sync/bootstrap", "/api/sync/stock"], ...syncAgent, (_req, res) => {
+  res.status(426).json({ message: "Upgrade the LAN server. Preserve pending receipts and contact support." });
+});
+
+router.post("/api/sync/store-work",...syncAgent,receiveWork);
+router.post("/api/sync/store-work/receipts",...syncAgent,workReceipts);
+router.post("/api/sync/cash-outcome",...syncAgent,receiveCash);
+router.post("/api/sync/case-batch",...syncAgent,receiveReviews);
+router.post("/api/sync/workday",...syncAgent,async(req,res)=>{
+  const parsed=workday.safeParse(req.body);
+  if(!parsed.success) return res.status(400).json({message:"Check shift records."});
+  try {return res.json(await ingest(getSyncAgent(req),parsed.data));}
+  catch(error){return sendSafeError(res,error,"Check the store shift and its receipts.");}
+});
+
+router.post("/api/sync/revisions", ...syncAgent, async (req,res) => {
+  const request = requestSchema.safeParse(req.body);
+  const agent=getSyncAgent(req);
+  if (!request.success || !agent.generation) return res.status(400).json({message:"Check store revision and generation."});
   try {
-    const data = await getBootstrap(getSyncAgent(req));
-    res.status(200).json({ data });
+    res.set("Cache-Control","no-store").json({data:await publishPage(agent,request.data)});
+  } catch (error) {
+    return sendSafeError(res,error,"Unable to prepare the store inventory revision.");
+  }
+});
+
+router.get("/api/sync/bootstrap/v2", ...syncAgent, async (req: Request, res: Response) => {
+  try {
+    const data = await getBootstrap(getSyncAgent(req),req.get("X-Store-Work")==="251",req.get("X-Store-Allowances")==="252",req.get("X-Store-Team")==="253");
+    res.set("Cache-Control","no-store").status(200).json({ data: {...data, cloudTime:Date.now()} });
   } catch (err: unknown) {
     return sendSafeError(res, err, "Unable to build the sync bootstrap.");
   }
@@ -47,7 +79,7 @@ router.get(
   },
 );
 
-router.get("/api/sync/stock", ...syncAgent, async (req: Request, res: Response) => {
+router.get("/api/sync/stock/initial", ...syncAgent, async (req: Request, res: Response) => {
   try {
     const data = await getStockSnapshot(getSyncAgent(req));
     res.status(200).json({ data });
@@ -71,6 +103,23 @@ router.get(
     }
   },
 );
+
+router.post("/api/sync/events/activate", ...syncAgent, async (req,res) => {
+  const active = await activateEvents(getSyncAgent(req));
+  res.status(active ? 200 : 409).json({ data:{active,version:1} });
+});
+router.get("/api/sync/events/:eventId", ...syncAgent, async (req,res) => {
+  const id = z.string().uuid().safeParse(req.params.eventId);
+  if (!id.success) return res.status(400).json({message:"Check the event UUID."});
+  res.set("Cache-Control","no-store").json({data:await lookupReceipt(getSyncAgent(req),id.data)});
+});
+router.post("/api/sync/events", ...syncAgent, async (req,res) => {
+  const batch = z.strictObject({events:z.array(z.unknown()).min(1).max(100)}).safeParse(req.body);
+  if (!batch.success) return res.status(400).json({message:"Send 1–100 versioned events."});
+  const results = [];
+  for (const event of batch.data.events) results.push(await receiveEvent(getSyncAgent(req),event));
+  return res.json({data:{results}});
+});
 
 const opsSchema = z.object({
   ops: z
