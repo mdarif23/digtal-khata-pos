@@ -1,4 +1,5 @@
 "use client";
+import { PdfLink } from "../document-link";
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
   Activity,
@@ -202,6 +203,7 @@ function Dashboard({ id }: { id: number }) {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <PdfLink slug="webhooks" label="Webhooks PDF" className={action} />
           <a className={action} href="/developers/webhooks">
             <BookOpen size={16} />
             {t("Developer guide", "ডেভেলপার গাইড")}

@@ -1,0 +1,595 @@
+{
+  "version": "1.0.0",
+  "date": "2026-12-15",
+  "language": "en",
+  "source": "6a11e340459215663aa7f077071b7b8dbff1e4e4510df674a68bb483224c323b",
+  "api": "2.0.0",
+  "events": 47,
+  "operations": 22,
+  "changes": [
+    "First English edition with the v2 checkout flow, v1 compatibility, signed events and WooCommerce workflows."
+  ],
+  "guides": [
+    {
+      "slug": "complete-guide",
+      "title": "Complete developer guide",
+      "description": "From your first sandbox order to a live store, with the full API and event reference.",
+      "pages": 91,
+      "bytes": 549663,
+      "sha256": "c6287c61b13a7abd82b50c9726d2ad3b3758192e209a7964e7ea0a64dcfce7de",
+      "file": "ezpos-complete-guide.pdf"
+    },
+    {
+      "slug": "quick-start",
+      "title": "Merchant quick start",
+      "description": "Choose a business mode, share the right access and check a sample sale.",
+      "pages": 8,
+      "bytes": 127517,
+      "sha256": "c6990d569e80750f595e6c333f8921ebb33fde8334187ed94db94604a57d68a9",
+      "file": "ezpos-quick-start.pdf"
+    },
+    {
+      "slug": "api-reference",
+      "title": "Storefront API reference",
+      "description": "Build a checkout, look up fields and troubleshoot orders.",
+      "pages": 37,
+      "bytes": 203573,
+      "sha256": "42d28129f955b8452d9a189967b95f9743de9b08e2eebea1a064c2438653ea15",
+      "file": "ezpos-api-reference.pdf"
+    },
+    {
+      "slug": "webhooks",
+      "title": "Webhooks",
+      "description": "Confirm delivery, process events once and recover missed updates.",
+      "pages": 36,
+      "bytes": 195427,
+      "sha256": "df6e90fec908af4966583eae8fd6fe866f6332f0eb9a50fbf467c59d98e73dac",
+      "file": "ezpos-webhooks.pdf"
+    },
+    {
+      "slug": "woocommerce",
+      "title": "WooCommerce",
+      "description": "Connect a store, match SKUs and reconcile orders and stock.",
+      "pages": 9,
+      "bytes": 130003,
+      "sha256": "80688ef845cedafc33090c2b5489a6458571ae472d7468d920036f451ba31cb5",
+      "file": "ezpos-woocommerce.pdf"
+    },
+    {
+      "slug": "launch-checklist",
+      "title": "Launch checklist",
+      "description": "Review the switch to live payments, ownership and recovery.",
+      "pages": 8,
+      "bytes": 77010,
+      "sha256": "8dd2d26441dda27320b6157ebb6fd7550228b1b775f13c21e5ba9eb315dc0894",
+      "file": "ezpos-launch-checklist.pdf"
+    }
+  ],
+  "index": [
+    {
+      "title": "Choose a connection",
+      "page": 6,
+      "terms": "WooCommerce API business website online inventory",
+      "group": "quick-start"
+    },
+    {
+      "title": "Choose a business mode",
+      "page": 7,
+      "terms": "",
+      "group": "quick-start"
+    },
+    {
+      "title": "Create a sandbox key",
+      "page": 8,
+      "terms": "API keys sandbox setup",
+      "group": "quick-start"
+    },
+    {
+      "title": "Give your developer a brief",
+      "page": 9,
+      "terms": "",
+      "group": "quick-start"
+    },
+    {
+      "title": "Check your first order",
+      "page": 10,
+      "terms": "postman test BDT notebook",
+      "group": "quick-start"
+    },
+    {
+      "title": "Read the daily checks",
+      "page": 11,
+      "terms": "reconciliation refund sync troubleshooting",
+      "group": "quick-start"
+    },
+    {
+      "title": "Connect your server",
+      "page": 12,
+      "terms": "authentication bearer headers v1 v2 secret",
+      "group": "api-reference"
+    },
+    {
+      "title": "Choose permissions",
+      "page": 13,
+      "terms": "403 inventory:read permissions scopes payment",
+      "group": "api-reference"
+    },
+    {
+      "title": "Run a sandbox checkout",
+      "page": 14,
+      "terms": "sample javascript node postman",
+      "group": "api-reference"
+    },
+    {
+      "title": "Add a website route",
+      "page": 15,
+      "terms": "Next.js Laravel PHP",
+      "group": "api-reference"
+    },
+    {
+      "title": "Read availability in PHP",
+      "page": 16,
+      "terms": "PHP inventory variants stock buffer",
+      "group": "api-reference"
+    },
+    {
+      "title": "Build the checkout body",
+      "page": 17,
+      "terms": "lines quantity shippingArea couponCode quoteToken reviewedTotal",
+      "group": "api-reference"
+    },
+    {
+      "title": "Take payment with SSLCommerz",
+      "page": 18,
+      "terms": "SSLCommerz callback payment.succeeded gatewayUrl pending",
+      "group": "api-reference"
+    },
+    {
+      "title": "Ship from several branches",
+      "page": 19,
+      "terms": "split checkout payShipmentOrderId branch delivery shipping",
+      "group": "api-reference"
+    },
+    {
+      "title": "After delivery",
+      "page": 20,
+      "terms": "refund exchange order status returns tracking",
+      "group": "api-reference"
+    },
+    {
+      "title": "Handle errors and retries",
+      "page": 21,
+      "terms": "400 401 403 404 409 429 503 errors idempotency",
+      "group": "api-reference"
+    },
+    {
+      "title": "Read the response fields",
+      "page": 22,
+      "terms": "response fields paymentStatus quoteExpiresAt availability",
+      "group": "api-reference"
+    },
+    {
+      "title": "Interpret order status",
+      "page": 23,
+      "terms": "tracking paymentStatus fulfillmentStatus exchange refund orderId",
+      "group": "api-reference"
+    },
+    {
+      "title": "v2 / Browse the catalog",
+      "page": 24,
+      "terms": "GET /api/v2/storefront/products products:read",
+      "group": "api-reference"
+    },
+    {
+      "title": "v2 / Read product details",
+      "page": 25,
+      "terms": "GET /api/v2/storefront/products/{productId} products:read",
+      "group": "api-reference"
+    },
+    {
+      "title": "v2 / List categories",
+      "page": 26,
+      "terms": "GET /api/v2/storefront/categories products:read",
+      "group": "api-reference"
+    },
+    {
+      "title": "v2 / List brands",
+      "page": 27,
+      "terms": "GET /api/v2/storefront/brands products:read",
+      "group": "api-reference"
+    },
+    {
+      "title": "v2 / Read sellable inventory",
+      "page": 28,
+      "terms": "GET /api/v2/storefront/inventory inventory:read",
+      "group": "api-reference"
+    },
+    {
+      "title": "v2 / Submit an order",
+      "page": 29,
+      "terms": "POST /api/v2/storefront/orders orders:write",
+      "group": "api-reference"
+    },
+    {
+      "title": "v2 / Check an order",
+      "page": 30,
+      "terms": "GET /api/v2/storefront/orders/{orderId} orders:read",
+      "group": "api-reference"
+    },
+    {
+      "title": "v2 / Review a cart",
+      "page": 31,
+      "terms": "POST /api/v2/storefront/quote orders:write",
+      "group": "api-reference"
+    },
+    {
+      "title": "v2 / Cancel a pending order",
+      "page": 32,
+      "terms": "POST /api/v2/storefront/orders/{orderId}/cancel orders:manage",
+      "group": "api-reference"
+    },
+    {
+      "title": "v2 / Request a return",
+      "page": 33,
+      "terms": "POST /api/v2/storefront/orders/{orderId}/returns orders:manage",
+      "group": "api-reference"
+    },
+    {
+      "title": "v2 / Read delivery options",
+      "page": 34,
+      "terms": "GET /api/v2/storefront/shipping-options orders:write",
+      "group": "api-reference"
+    },
+    {
+      "title": "v2 / Plan split delivery",
+      "page": 35,
+      "terms": "POST /api/v2/storefront/split/quote orders:write",
+      "group": "api-reference"
+    },
+    {
+      "title": "v2 / Reserve split shipments",
+      "page": 36,
+      "terms": "POST /api/v2/storefront/split/orders orders:write",
+      "group": "api-reference"
+    },
+    {
+      "title": "v2 / Read split order status",
+      "page": 37,
+      "terms": "GET /api/v2/storefront/split/orders/{checkoutId} orders:read",
+      "group": "api-reference"
+    },
+    {
+      "title": "v2 / Request an exchange",
+      "page": 38,
+      "terms": "POST /api/v2/storefront/orders/{orderId}/exchanges orders:manage",
+      "group": "api-reference"
+    },
+    {
+      "title": "v1 / Browse the catalog",
+      "page": 39,
+      "terms": "GET /api/v1/storefront/products products:read",
+      "group": "api-reference"
+    },
+    {
+      "title": "v1 / Read product details",
+      "page": 40,
+      "terms": "GET /api/v1/storefront/products/{productId} products:read",
+      "group": "api-reference"
+    },
+    {
+      "title": "v1 / List categories",
+      "page": 41,
+      "terms": "GET /api/v1/storefront/categories products:read",
+      "group": "api-reference"
+    },
+    {
+      "title": "v1 / List brands",
+      "page": 42,
+      "terms": "GET /api/v1/storefront/brands products:read",
+      "group": "api-reference"
+    },
+    {
+      "title": "v1 / Read sellable inventory",
+      "page": 43,
+      "terms": "GET /api/v1/storefront/inventory inventory:read",
+      "group": "api-reference"
+    },
+    {
+      "title": "v1 / Submit an order",
+      "page": 44,
+      "terms": "POST /api/v1/storefront/orders orders:write",
+      "group": "api-reference"
+    },
+    {
+      "title": "v1 / Check an order",
+      "page": 45,
+      "terms": "GET /api/v1/storefront/orders/{orderId} orders:read",
+      "group": "api-reference"
+    },
+    {
+      "title": "Set up a receiver",
+      "page": 46,
+      "terms": "setup test activation",
+      "group": "webhooks"
+    },
+    {
+      "title": "Verify and confirm delivery",
+      "page": 47,
+      "terms": "signature rotation HMAC 401 confirmation",
+      "group": "webhooks"
+    },
+    {
+      "title": "Read an event",
+      "page": 48,
+      "terms": "payload schema envelope resourceVersion",
+      "group": "webhooks"
+    },
+    {
+      "title": "Process once and recover",
+      "page": 49,
+      "terms": "retry 503 429 replay failed deduplicate",
+      "group": "webhooks"
+    },
+    {
+      "title": "Diagnose a delivery",
+      "page": 50,
+      "terms": "403 404 429 500 archived pending errors",
+      "group": "webhooks"
+    },
+    {
+      "title": "Download receiver examples",
+      "page": 51,
+      "terms": "",
+      "group": "webhooks"
+    },
+    {
+      "title": "Order events / 01",
+      "page": 52,
+      "terms": "order.created order.paid New order Order paid",
+      "group": "webhooks"
+    },
+    {
+      "title": "Order events / 02",
+      "page": 53,
+      "terms": "order.cancelled order.shipped Order cancelled Order dispatched",
+      "group": "webhooks"
+    },
+    {
+      "title": "Order events / 03",
+      "page": 54,
+      "terms": "order.delivered order.confirmed Order delivered Order confirmed",
+      "group": "webhooks"
+    },
+    {
+      "title": "Order events / 04",
+      "page": 55,
+      "terms": "order.updated order.completed Fulfillment status changed Sale completed",
+      "group": "webhooks"
+    },
+    {
+      "title": "Order events / 05",
+      "page": 56,
+      "terms": "order.partially_delivered Partial delivery",
+      "group": "webhooks"
+    },
+    {
+      "title": "Product events / 01",
+      "page": 57,
+      "terms": "product.media.updated product.created Product images changed New product",
+      "group": "webhooks"
+    },
+    {
+      "title": "Product events / 02",
+      "page": 58,
+      "terms": "product.updated product.archived Product details changed Product deactivated",
+      "group": "webhooks"
+    },
+    {
+      "title": "Product events / 03",
+      "page": 59,
+      "terms": "product.price.updated product.variant.updated Base price changed Variant changed",
+      "group": "webhooks"
+    },
+    {
+      "title": "Inventory events / 01",
+      "page": 60,
+      "terms": "inventory.updated inventory.low Sellable stock changed Stock fell to alert level",
+      "group": "webhooks"
+    },
+    {
+      "title": "Inventory events / 02",
+      "page": 61,
+      "terms": "inventory.out_of_stock inventory.restocked Stock depleted Stock available again",
+      "group": "webhooks"
+    },
+    {
+      "title": "Inventory events / 03",
+      "page": 62,
+      "terms": "inventory.reserved inventory.released Stock reserved Hold released",
+      "group": "webhooks"
+    },
+    {
+      "title": "Inventory events / 04",
+      "page": 63,
+      "terms": "inventory.transferred Transfer received",
+      "group": "webhooks"
+    },
+    {
+      "title": "Payment events / 01",
+      "page": 64,
+      "terms": "payment.initiated payment.succeeded Payment session created Payment posted",
+      "group": "webhooks"
+    },
+    {
+      "title": "Payment events / 02",
+      "page": 65,
+      "terms": "payment.review_required payment.refunded Capture needs review Electronic refund confirmed",
+      "group": "webhooks"
+    },
+    {
+      "title": "Refund events / 01",
+      "page": 66,
+      "terms": "refund.created refund.completed Refund recorded Electronic payouts completed",
+      "group": "webhooks"
+    },
+    {
+      "title": "Refund events / 02",
+      "page": 67,
+      "terms": "refund.review_required Payout needs review",
+      "group": "webhooks"
+    },
+    {
+      "title": "Return events / 01",
+      "page": 68,
+      "terms": "return.requested Return requested",
+      "group": "webhooks"
+    },
+    {
+      "title": "Exchange events / 01",
+      "page": 69,
+      "terms": "exchange.requested exchange.completed Exchange requested Exchange completed",
+      "group": "webhooks"
+    },
+    {
+      "title": "Exchange events / 02",
+      "page": 70,
+      "terms": "exchange.rejected Exchange declined",
+      "group": "webhooks"
+    },
+    {
+      "title": "Fulfillment events / 01",
+      "page": 71,
+      "terms": "fulfillment.created fulfillment.updated Package added Package changed",
+      "group": "webhooks"
+    },
+    {
+      "title": "Fulfillment events / 02",
+      "page": 72,
+      "terms": "fulfillment.cancelled Package removed",
+      "group": "webhooks"
+    },
+    {
+      "title": "Shipment events / 01",
+      "page": 73,
+      "terms": "shipment.created shipment.dispatched Shipment created Shipment dispatched",
+      "group": "webhooks"
+    },
+    {
+      "title": "Shipment events / 02",
+      "page": 74,
+      "terms": "shipment.delivered shipment.failed Shipment delivered Delivery failed",
+      "group": "webhooks"
+    },
+    {
+      "title": "Shipment events / 03",
+      "page": 75,
+      "terms": "shipment.returned Shipment returned",
+      "group": "webhooks"
+    },
+    {
+      "title": "Customer events / 01",
+      "page": 76,
+      "terms": "customer.created customer.updated Customer registered Customer profile changed",
+      "group": "webhooks"
+    },
+    {
+      "title": "Integration events / 01",
+      "page": 77,
+      "terms": "integration.connected integration.disconnected Store connected Store disconnected",
+      "group": "webhooks"
+    },
+    {
+      "title": "Integration events / 02",
+      "page": 78,
+      "terms": "integration.sync_failed integration.sync_recovered Store sync exhausted retries Store sync recovered",
+      "group": "webhooks"
+    },
+    {
+      "title": "Prepare the shop",
+      "page": 79,
+      "terms": "WordPress REST API keys prerequisites",
+      "group": "woocommerce"
+    },
+    {
+      "title": "Connect WooCommerce",
+      "page": 80,
+      "terms": "connect WooCommerce location consumer key consumer secret",
+      "group": "woocommerce"
+    },
+    {
+      "title": "Decide which system updates what",
+      "page": 81,
+      "terms": "sync direction customers images prices WooCommerce",
+      "group": "woocommerce"
+    },
+    {
+      "title": "Match products and variations",
+      "page": 82,
+      "terms": "SKU variation sync products mapping",
+      "group": "woocommerce"
+    },
+    {
+      "title": "Test a WooCommerce order",
+      "page": 83,
+      "terms": "import cancel refund order webhook",
+      "group": "woocommerce"
+    },
+    {
+      "title": "Investigate a mismatch",
+      "page": 84,
+      "terms": "failed sync troubleshooting reconciliation nightly review",
+      "group": "woocommerce"
+    },
+    {
+      "title": "Disconnect or replace a key",
+      "page": 85,
+      "terms": "disconnect reconnect restore rotation",
+      "group": "woocommerce"
+    },
+    {
+      "title": "Agree who can launch",
+      "page": 86,
+      "terms": "",
+      "group": "launch-checklist"
+    },
+    {
+      "title": "Check catalog and checkout",
+      "page": 87,
+      "terms": "",
+      "group": "launch-checklist"
+    },
+    {
+      "title": "Check payments and returns",
+      "page": 88,
+      "terms": "",
+      "group": "launch-checklist"
+    },
+    {
+      "title": "Check notifications and recovery",
+      "page": 89,
+      "terms": "",
+      "group": "launch-checklist"
+    },
+    {
+      "title": "Open checkout carefully",
+      "page": 90,
+      "terms": "",
+      "group": "launch-checklist"
+    },
+    {
+      "title": "Record the launch outcome",
+      "page": 91,
+      "terms": "",
+      "group": "launch-checklist"
+    }
+  ],
+  "history": [
+    {
+      "version": "1.0.0",
+      "date": "2026-12-15",
+      "changes": [
+        "First English edition with the v2 checkout flow, v1 compatibility, signed events and WooCommerce workflows."
+      ]
+    }
+  ]
+}

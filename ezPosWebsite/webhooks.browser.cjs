@@ -120,6 +120,7 @@ window.redraw();
     });
     await click("Retry");
     await has("Connect your first website");
+    assert(await page.$('a[download="ezpos-webhooks.pdf"]'));
     await fits();
     await audit(page, "Empty");
     await click("Add endpoint");

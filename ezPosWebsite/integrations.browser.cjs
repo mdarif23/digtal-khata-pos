@@ -89,7 +89,7 @@ window.redraw();
     const fs = require("fs");
     const tw = require("tailwindcss");
     const css = fs.readFileSync(require.resolve("tailwindcss/index.css"), "utf8");
-    const src = ["integrations-center", "mode-review", "sync-monitor", "setup-guide", "store-operations", "sync-history", "nightly-review"]
+    const src = ["integrations-center", "mode-review", "sync-monitor", "setup-guide", "store-operations", "sync-history", "nightly-review", "guide-help", "../document-link"]
       .map((x) => fs.readFileSync("src/components/account/" + x + ".tsx", "utf8"))
       .join(" ");
     const compiler = await tw.compile(css);
@@ -131,6 +131,28 @@ window.redraw();
     });
     await click("Retry");
     await has("Connect WooCommerce");
+    for(const slug of ["quick-start","complete-guide","woocommerce"])
+      assert(await page.$('a[download="ezpos-'+slug+'.pdf"]'));
+    assert.equal(await page.$$eval('a[href*="pdf#page="]',links=>links.length),5);
+    // Documentation captures always run with intercepted requests and fictional inputs.
+    if (process.env.EZPOS_GUIDE_IMAGES === "1") {
+      const folder = "../docs/developer/images/";
+      fs.mkdirSync(folder, {recursive:true});
+      await page.setViewport({width:840,height:1250,deviceScaleFactor:1.5});
+      const capture = async (id, name) => {
+        const field = await page.waitForSelector(id);
+        const form = await field.evaluateHandle(el => el.closest("form"));
+        await form.screenshot({path:folder+name+".png"});
+      };
+      await click("Connect WooCommerce");
+      await capture("#wc-secret","woocommerce");
+      await click("Cancel");
+      await press("I have a developer");
+      await page.waitForSelector('a[download="ezpos-api-reference.pdf"]');
+      await click("Create sandbox key");
+      await capture("#api-key-name","sandbox");
+      return;
+    }
     await page.setViewport({width:360,height:780});
     await press("Guided setup");
     await has("Setup checklist");
@@ -225,6 +247,7 @@ window.redraw();
     });
     await page.waitForSelector("#wc-secret",{hidden:true});
     await press("I have a developer");
+    await page.waitForSelector('a[download="ezpos-api-reference.pdf"]');
     await has("Create API key · Live");
     async function issue() {
       await page.waitForFunction(() =>

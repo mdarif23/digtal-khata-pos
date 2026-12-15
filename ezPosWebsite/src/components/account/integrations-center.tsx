@@ -1,5 +1,7 @@
 "use client";
 import Link from "next/link";
+import { PdfLink, CopyGuide } from "../document-link";
+import { GuideHelp } from "./guide-help";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Store, ShoppingBag, Code2, RefreshCw, ArrowRight, ShieldCheck } from "lucide-react";
 import { useActiveBusiness } from "@/hooks/useActiveBusiness";
@@ -406,6 +408,19 @@ function BusinessIntegrations({ id }: { id: number }) {
           </p>
         )}
       </header>
+      <details lang="en" className="rounded-xl border border-indigo-100 bg-indigo-50/50 px-4 py-3">
+        <summary className="cursor-pointer font-semibold text-indigo-950">Developer resources · English PDFs</summary>
+        <p className="mt-3">Share a public guide with your developer. Keep account details and API keys private.</p>
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+          <PdfLink slug="complete-guide" label="Full guide" className={link+" inline-flex min-h-10 items-center gap-1"} />
+          <PdfLink slug="quick-start" label="Merchant quick start" className={link+" inline-flex min-h-10 items-center gap-1"} />
+          <CopyGuide className={link+" inline-flex min-h-10 items-center gap-1"} />
+          <a href="/developers#library" className={link}>All downloads</a>
+        </div>
+        <div className="flex flex-wrap gap-x-4">
+          <GuideHelp topic="mode"/><GuideHelp topic="branch"/><GuideHelp topic="payment"/>
+        </div>
+      </details>
       <SetupGuide
         access={access}
         stores={stores}
@@ -537,6 +552,10 @@ function BusinessIntegrations({ id }: { id: number }) {
             <h2 id="stores" className={title}>
               {t("Connected stores", "যুক্ত স্টোর")}
             </h2>
+            <div lang="en" className="flex flex-wrap items-center gap-x-4">
+              <PdfLink slug="woocommerce" label="WooCommerce setup PDF" className={link+" inline-flex min-h-10 items-center gap-1"} />
+              <GuideHelp topic="sync" /><GuideHelp topic="nightly" />
+            </div>
             {issue(blocked.woo)}
             {access.manageWoo &&
               (!stores ? (
@@ -898,6 +917,10 @@ function BusinessIntegrations({ id }: { id: number }) {
                 "পরীক্ষার জন্য স্যান্ডবক্স কী ও নমুনা স্টক দিয়ে শুরু করুন। লাইভ কী আসল অর্ডার করতে পারে। পুরোনো কী বাতিলের আগে নতুনটি যাচাই করুন।",
               )}
             </p>
+            <div lang="en" className="flex flex-wrap items-center gap-x-4">
+              <PdfLink slug="api-reference" label="API reference PDF" className={link+" inline-flex min-h-10 items-center gap-1"} />
+              <GuideHelp topic="keys" />
+            </div>
             {issue(blocked.keys)}
             {secret && (
               <div role="status" className="space-y-3 bg-amber-50 rounded-xl p-4 text-amber-950">

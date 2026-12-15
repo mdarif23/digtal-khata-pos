@@ -1,3 +1,4 @@
+import { Library } from "./library";
 import { ApiExplorer } from "./api-explorer";
 import { StorefrontPlayground } from "./storefront-playground";
 import type { Metadata } from "next";
@@ -28,16 +29,22 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 export default function DevelopersPage() {
   return (
-    <section lang="en" className="py-16 sm:py-24">
-      <Container className="max-w-3xl">
+    <section lang="en" className="py-10 sm:py-14">
+      <Container className="max-w-4xl">
         <p className="text-sm font-semibold uppercase tracking-wide text-indigo-600">Developers</p>
-        <h1 className="mt-2 text-3xl font-semibold tracking-tight text-slate-900">Storefront API</h1>
+        <h1 className="mt-2 text-3xl font-semibold tracking-tight text-slate-900">Developer documentation</h1>
         <p className="mt-4 text-base leading-7 text-slate-600">
           Build a custom storefront on top of ezPos. The API exposes your product catalog and
           online-available stock, and accepts orders that flow through the same inventory, refund, and
           accounting rules as your physical counter — ezPos is always the source of truth.
         </p>
 
+        <nav aria-label="On this page" className="mt-5 flex flex-wrap gap-x-5 gap-y-3 text-sm font-semibold text-indigo-800">
+          <a href="#library">PDF library</a><a href="#explorer">API explorer</a>
+          <a href="#online-guide">Online guide</a><a href="/developers/webhooks">Webhooks</a>
+        </nav>
+        <Library />
+        <h2 id="online-guide" className="mt-12 scroll-mt-24 text-2xl font-semibold">Storefront API</h2>
         <ApiExplorer />
         <StorefrontPlayground />
         <Section title="Run a sample store">
