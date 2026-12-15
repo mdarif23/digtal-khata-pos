@@ -103,7 +103,7 @@ export function ReceiptPrintDialog({
     if (mode === "invoice") {
       void printInvoice(receipt);
     } else {
-      void printReceipt(receipt, { paperWidth: mode });
+      void printReceipt(receipt, { paperWidth: mode,reprint:true });
     }
   };
 

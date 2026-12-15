@@ -19,9 +19,9 @@ import * as path from "node:path";
 import { createRequire } from "node:module";
 import assert from "node:assert/strict";
 
-const BACKEND_ROOT = new URL("../../ezPosBackend/", import.meta.url).pathname;
+const BACKEND_ROOT = new URL("../../ezPosBackend/", import.meta.url);
 // `pg` belongs to the backend package — resolve it from there.
-const backendRequire = createRequire(`${BACKEND_ROOT}package.json`);
+const backendRequire = createRequire(new URL("package.json", BACKEND_ROOT));
 
 // Isolate bridge state so the developer's real pairing is untouched.
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "ezpos-e2e-"));
@@ -33,7 +33,7 @@ process.env.AUTH_JWT_SECRET ??= "e2e-only-secret-not-used-in-production-01234567
 
 const { buildApp } = await import(`${BACKEND_ROOT}src/app.js`);
 const { ensureRbacSeed } = await import(`${BACKEND_ROOT}src/rbac/seed.js`);
-const { pairTerminal } = await import("../src/services/bridgeClient.js");
+const { pairTerminal, previewPairing } = await import("../src/services/bridgeClient.js");
 const { saveConfig, saveCredentials, loadConfig } = await import("../src/config/config.js");
 const { runOnce } = await import("../src/services/commandLoop.js");
 
@@ -124,6 +124,8 @@ try {
   const code = (codeRes.body as { data: { code: string } }).data.code;
   step("backend: pairing code minted", codeRes.status === 201 && /^[A-Z2-9]{8}$/.test(code));
 
+  const destination = await previewPairing(baseUrl, code);
+  step("bridge: verified business and branch before exchange", destination.businessId === businessId && destination.locationId === locationId);
   const pair = await pairTerminal(baseUrl, code, `E2E Terminal ${stamp}`, {
     os: "linux (e2e)",
     node: process.version,

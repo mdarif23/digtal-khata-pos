@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -37,9 +38,22 @@ const printerSchema = z
     { message: 'spooler printers require a Windows "printerName".' },
   );
 
+export function isBackendOrigin(input: string): boolean {
+  try {
+    const url = new URL(input);
+    const dev = process.env.NODE_ENV !== "production" && url.protocol === "http:" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    return (url.protocol === "https:" || dev) && !url.username && !url.password &&
+      url.pathname === "/" && !url.search && !url.hash;
+  } catch {
+    return false;
+  }
+}
+
 const configSchema = z.object({
-  backendUrl: z.string().url().max(300),
+  backendUrl: z.string().url().max(300).refine(isBackendOrigin, "Use an HTTPS backend origin."),
   pollIntervalMs: z.number().int().min(500).max(60_000).default(2_000),
+  drawerPrinter:z.string().trim().min(1).optional(),
   printers: z.array(printerSchema).max(10).default([]),
 });
 
@@ -56,6 +70,11 @@ export function configPath(): string {
 
 export function credentialsPath(): string {
   return path.join(dataDir(), "credentials.json");
+}
+
+export function drawerPrinter(config:BridgeConfig){
+  const candidates=config.drawerPrinter ? config.printers.filter(p=>p.name===config.drawerPrinter) : config.printers;
+  return candidates.length===1 ? candidates[0] : undefined;
 }
 
 export function parseConfig(raw: unknown): BridgeConfig {
@@ -98,11 +117,28 @@ export function saveConfig(config: BridgeConfig): void {
   });
 }
 
+// The bridge runs as the Windows identity that paired it. Keep the key
+// out of command arguments and environment variables.
+function protectCredentials(value: string, open: boolean) {
+  const script = `$ErrorActionPreference='Stop'
+    Add-Type -AssemblyName System.Security
+    $bytes=[Convert]::FromBase64String([Console]::In.ReadToEnd())
+    $result=[Security.Cryptography.ProtectedData]::${open ? "Unprotect" : "Protect"}($bytes,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    [Console]::Write([Convert]::ToBase64String($result))`;
+  const result = spawnSync("powershell.exe", ["-NonInteractive","-NoProfile","-Command",script], {
+    windowsHide:true, timeout:15000, encoding:"utf8", input:open ? value : Buffer.from(value).toString("base64"),
+  });
+  if (result.status !== 0 || !result.stdout) throw new Error("Check the Windows account used for pairing.");
+  return open ? Buffer.from(result.stdout, "base64").toString() : result.stdout;
+}
+
 export function loadCredentials(): TerminalCredentials | null {
   const file = credentialsPath();
   if (!fs.existsSync(file)) return null;
   try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as {
+    const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+    const raw = (typeof stored?.protected === "string" ?
+      JSON.parse(protectCredentials(stored.protected, true)) : stored) as {
       terminalId?: number;
       secret?: string;
       terminalName?: string;
@@ -131,10 +167,15 @@ export function loadCredentials(): TerminalCredentials | null {
 
 export function saveCredentials(credentials: TerminalCredentials): void {
   ensureDataDir();
-  fs.writeFileSync(credentialsPath(), `${JSON.stringify(credentials, null, 2)}\n`, {
-    encoding: "utf8",
-    mode: 0o600,
-  });
+  const temp = path.join(dataDir(), "credentials-" + randomId() + ".tmp");
+  try {
+    const record = process.platform === "win32" ?
+      { protected: protectCredentials(JSON.stringify(credentials), false) } : credentials;
+    fs.writeFileSync(temp, JSON.stringify(record, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    fs.renameSync(temp, credentialsPath());
+  } finally {
+    if (fs.existsSync(temp)) fs.unlinkSync(temp);
+  }
 }
 
 export function clearCredentials(): void {

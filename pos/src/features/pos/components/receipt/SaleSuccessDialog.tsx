@@ -53,10 +53,10 @@ export function SaleSuccessDialog({
   useEffect(() => {
     if (open && receipt && autoPrintOnSale) {
       if (autoPrintedRef.current !== receipt.saleId) {
-        autoPrintedRef.current = receipt.saleId;
         // Schedule print after dialog mounts
         const timer = setTimeout(() => {
-          printReceipt(receipt, { isAutoPrint: true });
+          autoPrintedRef.current = receipt.saleId;
+          void printReceipt(receipt, { isAutoPrint: true });
         }, 300);
         return () => clearTimeout(timer);
       }

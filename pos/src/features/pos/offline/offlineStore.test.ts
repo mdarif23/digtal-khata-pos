@@ -21,6 +21,10 @@ vi.mock("./db.js", () => {
   const map = new Map<string, unknown>();
   const log: unknown[] = [];
   return {
+    STORE_CART: "cart",
+    STORE_PRODUCTS: "products",
+    idbGet: vi.fn(),
+    idbPut: vi.fn(),
     registerScope: vi.fn(() => "outbox:1:2:l3:t4"),
     requestPersistentStorage: async () => undefined,
     putOutboxEntry: async (entry: { clientSaleId: string }) => {
@@ -41,6 +45,7 @@ vi.mock("../stores/useSalesStore.js", () => ({
   refreshStockAfterTransaction: vi.fn(async () => undefined),
 }));
 
+import {checkOfflineReady,destination} from "./continuity";
 import { useOfflineStore } from "./offlineStore.js";
 import * as db from "./db.js";
 import type { OutboxEntry } from "./db.js";
@@ -58,7 +63,7 @@ function seedEntry(
   overrides: Partial<OutboxEntry> = {},
 ): OutboxEntry {
   const entry: OutboxEntry = {
-    scope: "outbox:1:2:l3:t4",
+    scope: "outbox:1:2:l3:t4",destination:destination(),
     clientSaleId: "offline-entry-1",
     status: "pending",
     payload: bareSalePayload,
@@ -87,7 +92,38 @@ beforeEach(() => {
   postMock.mockReset();
 });
 
+describe("offline checkout readiness",()=>{
+  const ready=()=>({business:2,location:3,user:1,checkedScope:"outbox:1:2:l3:t4",
+    checkedDestination:destination(),store:true,ready:true,sweep:null,bridge:null,
+    expires:new Date(Date.now()+60_000).toISOString(),pending:0,disputed:0,shiftError:false});
+  it("refuses expired access, a changed cashier, counter or server",async()=>{
+    for(const change of [{expires:null},{user:2},{checkedScope:"outbox:1:2:l3:t5"},{checkedDestination:"https://other.example"}]){
+      await expect(checkOfflineReady({...ready(),...change})).rejects.toThrow(/Reconnect/);
+    }
+  });
+  it("requires a fresh catalog and a successful write and read",async()=>{
+    const catalog={cachedAt:new Date().toISOString(),destination:destination()};
+    vi.mocked(db.idbGet).mockResolvedValueOnce({...catalog,cachedAt:"2000-01-01"});
+    await expect(checkOfflineReady(ready())).rejects.toThrow(/catalog/);
+    vi.mocked(db.idbGet).mockResolvedValueOnce(catalog).mockResolvedValueOnce(undefined);
+    await expect(checkOfflineReady(ready())).rejects.toThrow(/storage/);
+    vi.mocked(db.idbGet).mockResolvedValueOnce(catalog).mockImplementationOnce(async()=>vi.mocked(db.idbPut).mock.calls.at(-1)?.[1]);
+    await expect(checkOfflineReady(ready())).resolves.toBeUndefined();
+  });
+  it("blocks low disk space before recording a sale",async()=>{
+    vi.stubGlobal("navigator",{storage:{estimate:async()=>({quota:10,usage:10})}});
+    try{await expect(checkOfflineReady(ready())).rejects.toThrow(/low/);}
+    finally{vi.unstubAllGlobals();}
+  });
+});
+
 describe("offlineStore.syncNow — sale op contract", () => {
+  it("holds a sale when the configured destination changed",async()=>{
+    const entry=seedEntry({destination:"https://previous.example.test/api"});
+    await useOfflineStore.getState().syncNow();
+    expect(postMock).not.toHaveBeenCalled();
+    expect(outboxMap.get(entry.clientSaleId)?.errorCode).toBe("CHECK_DESTINATION");
+  });
   it("wraps the stored bare sale payload as { sale } when replaying", async () => {
     const entry = seedEntry();
     postMock.mockResolvedValueOnce(appliedResult(entry.clientSaleId));

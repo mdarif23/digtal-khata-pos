@@ -9,6 +9,7 @@ import { userRoles } from "../db/schema/userRoles.js";
 import { rolePermissions } from "../db/schema/rolePermissions.js";
 import { permissions } from "../db/schema/permissions.js";
 import { computeSubscriptionState } from "../utils/subscription.js";
+import { scopedPermissions } from "../store/access.js";
 import { WILDCARD_PERMISSION } from "../rbac/permissions.js";
 
 const OPEN_SUBSCRIPTION_STATUSES = ["trialing", "active", "past_due"] as const;
@@ -137,7 +138,7 @@ export async function readBusinessActor(businessId: number, userId: number, requ
     businessId,
     roleSlug: membership.roleSlug,
     roleName: membership.roleName,
-    permissions: effectivePermissions,
+    permissions: scopedPermissions(effectivePermissions),
   } };
 }
 

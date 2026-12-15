@@ -1,11 +1,12 @@
 import type { NextFunction, Request, Response } from "express";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "../db/schema/index.js";
 import { posTerminals } from "../db/schema/posTerminals.js";
 import { posSettings } from "../db/schema/posSettings.js";
 import { getBusinessId } from "./business.js";
 import { getLocationId } from "./location.js";
-import { TERMINAL_ID_HEADER, type TerminalContext } from "./terminalAuth.js";
+import { env } from "../config/env.js";
+import { hashTerminalSecret, TERMINAL_ID_HEADER, type TerminalContext } from "./terminalAuth.js";
 import { BadRequestError, ForbiddenError } from "../utils/handleError.js";
 
 /**
@@ -43,7 +44,7 @@ export function requireTerminalContext() {
           .from(posSettings)
           .where(eq(posSettings.businessId, businessId))
           .limit(1);
-        if (settings?.requireTerminal) {
+        if (env.syncEnabled || settings?.requireTerminal) {
           throw new ForbiddenError(
             "This business requires sales from a registered terminal. Bind this computer to a terminal in Settings → Hardware.",
             "TERMINAL_REQUIRED",
@@ -64,6 +65,9 @@ export function requireTerminalContext() {
           locationId: posTerminals.locationId,
           name: posTerminals.name,
           status: posTerminals.status,
+          isAgent: posTerminals.isSyncAgent,
+          stationHash: posTerminals.stationHash,
+          stationExpires: posTerminals.stationExpiresAt,
         })
         .from(posTerminals)
         .where(
@@ -74,7 +78,12 @@ export function requireTerminalContext() {
           ),
         )
         .limit(1);
-      if (!terminal || terminal.status !== "active") {
+      const key = "ezpos_station_" + terminalId + "=";
+      const cookie = req.headers.cookie?.split(";").map(s => s.trim()).find(s => s.startsWith(key))?.slice(key.length);
+      if (!terminal || terminal.isAgent || terminal.status !== "active" ||
+          ((env.syncEnabled || terminal.stationHash || terminal.stationExpires) &&
+            (!cookie || terminal.stationHash !== hashTerminalSecret(cookie) ||
+             !terminal.stationExpires || terminal.stationExpires.getTime() <= Date.now()))) {
         throw new ForbiddenError(
           "This terminal is revoked or not authorized for this location. Ask a manager to check Settings → Hardware.",
           "TERMINAL_REVOKED",
@@ -82,10 +91,11 @@ export function requireTerminalContext() {
       }
 
       // Heartbeat — same convention as requireTerminalAuth for the bridge.
-      await db
-        .update(posTerminals)
-        .set({ lastSeenAt: new Date() })
-        .where(eq(posTerminals.id, terminal.id));
+      // Keep liveness independent of browser traffic and coalesce frequently polled writes.
+      await db.update(posTerminals).set({lastSeenAt:new Date(),
+        deviceInfo:sql`coalesce(${posTerminals.deviceInfo},'{}'::jsonb) || jsonb_build_object('pcContact',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))`
+      }).where(and(eq(posTerminals.id,terminal.id),
+        sql`coalesce(${posTerminals.deviceInfo}->>'pcContact','') < to_char((clock_timestamp()-interval '20 seconds') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`));
 
       req.terminal = {
         terminalId: terminal.id,

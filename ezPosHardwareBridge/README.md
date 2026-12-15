@@ -45,19 +45,29 @@ npm run pair -- --backend https://api.your-ezpos.com --name "Front Counter"
 # paste the 8-character code when prompted
 ```
 
+Use an HTTPS origin for the backend. Loopback HTTP is available for local development outside production.
+Run pairing as the Windows account that will run the service. Confirm the business,
+branch and terminal shown before exchange. Type the displayed business/branch IDs.
+The bridge verifies the returned terminal name, ID and location before saving.
+Changing the backend of an already paired bridge requires explicit unpairing.
+Keep the previous credentials protected until the new pairing is confirmed.
+
 The bridge receives its secret **directly from the backend** — it is stored
 hashed server-side and is never displayed again in ezPos. Local state lives
 in `%USERPROFILE%\.ezpos-bridge\` (override with `EZPOS_BRIDGE_DATA_DIR`):
-`credentials.json` (0600) and `config.json`.
+`credentials.json` and `config.json`. On Windows, new credentials use current-user DPAPI. Existing plaintext records stay readable until re-pairing. Use **Replace or renew bridge** before the 90-day expiry.
 
 ## Configure a printer
 
-Edit `~\.ezpos-bridge\config.json`:
+Stop the bridge and run `printer.cmd` in the unpacked Windows bundle. Select the exact queue or network destination and type SELECT after checking it. Run `doctor.cmd` under the account that will run the bridge. Restart the bridge after changing a destination.
+
+Advanced configuration in `~\.ezpos-bridge\config.json`:
 
 ```json
 {
   "backendUrl": "https://api.your-ezpos.com",
   "pollIntervalMs": 2000,
+  "drawerPrinter": "Counter thermal",
   "printers": [
     { "kind": "rawTcp",  "name": "Counter thermal", "host": "192.168.1.50", "port": 9100, "pin": 2, "onMs": 50, "offMs": 500 },
     { "kind": "spooler", "name": "USB thermal",     "printerName": "POS-80",         "pin": 2, "onMs": 50, "offMs": 500 }
@@ -73,14 +83,13 @@ Edit `~\.ezpos-bridge\config.json`:
   clones wire the solenoid to pin 5 — try the other pin if nothing happens.
 - `onMs`/`offMs` — pulse times, clamped to 2–510 ms on the wire (2 ms units).
 
-The **first** printer in the list is the drawer (a drawer is one device).
+The selected name must identify one configured output. A single output still works without a saved selection. Ambiguous or missing selections block dispatch.
 
 ## Run
 
 ```powershell
 npm run doctor          # config, credentials, backend auth, adapters
 npm start               # claim + execute loop (Ctrl+C to stop)
-npm run doctor -- --test-tcp   # one deliberate kick through the printer
 ```
 
 ### Run as a Windows service
@@ -100,9 +109,7 @@ The bridge is a plain long-running console process. Either:
    `cash_drawer.open` / `cash_drawer.open_without_sale`, terminal in the
    caller's location, sale in the terminal's location), stores a command
    with a short TTL (15 s), and returns its id.
-2. This bridge claims pending commands (a command is delivered exactly
-   once), acks `validated` → `executing`, fires the kick, and acks
-   `completed` / `failed` / `unknown_outcome`.
+2. The bridge claims an authorized command and acknowledges validation and execution. It persists a local execution marker before dispatch. On restart it can report a saved result. Never clear execution markers while investigating missing outcomes.
 3. The POS polls the command status and shows the cashier the result.
 
 **Outcome honesty** (no drawer sensor is assumed — most drawers have none):
@@ -118,26 +125,14 @@ The bridge is a plain long-running console process. Either:
 is never repeated by the bridge; a new kick is a new, explicit,
 user-visible command.
 
-## Hardware compatibility (expected — verify on your device)
+## Hardware qualification
 
-| Printer family | Connection | Drawer kick | Status sensing |
-|---|---|---|---|
-| Epson TM-T88/TM-T20/TM-M30 | USB / Ethernet | ✅ reference implementation | ✅ if drawer has monitor switch (pin 3) |
-| Star TSP100 / SP700 (ESC/POS mode) | USB / Ethernet | ✅ | partial |
-| Xprinter XP-N/58/80 series | USB / Ethernet | ✅ (verify pin 2 vs 5) | usually |
-| Rongta RP326/332/336 | USB / Ethernet | ✅ | usually |
-| Gprinter / Zjiang clones | USB (BT unsupported) | ✅ mostly (test both pins) | unreliable |
-| Native-serial drawers (APG) | COM | not implemented yet | — |
-
-This matrix is compiled from vendor command documentation, not from physical
-testing — **run `doctor --test-tcp` on your actual device before go-live**.
-Bluetooth printers are deliberately unsupported (unreliable on Windows).
+All printer models and sensors remain unverified. Capture model, firmware, Windows build, service identity, driver, media width, languages and results. Test at least 100 attended or instrumented operations per route, including network loss, queued jobs, power loss, paper-out and restart. Stop on unexpected activity. The bridge never infers an open drawer from successful transmission.
 
 ## Security model
 
 - **Outbound-only client** — no local HTTP listener, no local API to attack.
-- Terminal secret: 48 hex chars from the backend, stored locally in a 0600
-  file, hashed (SHA-256) server-side, rotated from ezPos, revoked
+- Terminal secrets are hashed on the server and protected on Windows. Rotate by pairing again. Access is revoked
   immediately on terminal deactivation/deletion (per-request re-read).
 - Commands: authorized server-side per request; the bridge executes only
   what the backend delivers, only through fixed, validated ESC/POS builders
@@ -148,7 +143,7 @@ Bluetooth printers are deliberately unsupported (unreliable on Windows).
 
 ```bash
 npm run typecheck
-npm test            # 21 tests: ESC/POS bytes, config store, command loop
+npm test            # ESC/POS bytes, config store, command loop
 ```
 
 Hardware-dependent tests run against **mock adapters**; the loop tests use a
@@ -160,7 +155,7 @@ physical Windows hardware — verify with `doctor` before relying on it.
 Physical verification checklist (document for your deployment):
 
 1. `doctor` shows backend OK and the configured printer.
-2. `doctor --test-tcp` opens the drawer.
+2. An authorized no-sale command in POS with a recorded reason operates the assigned drawer under supervision.
 3. A cash sale in ezPos opens the drawer automatically (terminal chosen in
    Hardware settings).
 4. Deactivating the terminal in ezPos locks the bridge out within one poll.

@@ -1,3 +1,6 @@
+import { env } from "../../config/env.js";
+import { requireTerminalContext } from "../../middleware/terminalContext.js";
+import { onlineManager } from "../../store/access.js";
 import express from "express";
 import * as terminalsController from "./terminals.controller.js";
 import { requireAuth } from "../../middleware/auth.js";
@@ -32,6 +35,7 @@ const manage = [
   ...locationRead,
   requireFullAccess,
   requirePermission("pos_terminal.manage"),
+  onlineManager,
 ] as const;
 // Drawer operators (cash_drawer.open) may list terminals so the POS can
 // target the right drawer; registry detail and command history stay
@@ -100,8 +104,15 @@ router.post(
   drawerCommandRateLimit,
   ...locationRead,
   requireFullAccess,
+  requireTerminalContext(),
+  (req, res, next) => req.body?.saleId == null ? onlineManager(req, res, next) : next(),
   terminalsController.postHardwareCommand,
 );
+const manual=[...locationRead,requireFullAccess,requirePermission("cash_drawer.open_without_sale"),onlineManager] as const;
+router.get("/api/hardware/commands/approvals",...manual,terminalsController.pendingApprovals);
+router.post("/api/hardware/commands/approve",drawerCommandRateLimit,...manual,terminalsController.approveDrawer);
+router.post("/api/hardware/commands/observe",drawerCommandRateLimit,...manual,terminalsController.observeDrawer);
+router.get("/api/hardware/commands/request/:requestId",...commandRead,terminalsController.findHardwareRequest);
 router.get(
   "/api/hardware/commands/:commandId",
   ...commandRead,

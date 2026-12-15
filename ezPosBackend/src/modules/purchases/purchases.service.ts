@@ -215,11 +215,21 @@ export async function createPurchaseInTx(
     // 4. Per-business PO number. The number comes from the business's own
     // document_sequences counter inside this transaction (rollback-safe);
     // the year in the prefix is the document's issue year.
-    const number = await nextDocumentNumber(tx, businessId, "purchase_order");
-    const purchaseOrderNumber = formatPurchaseOrderNumber(
-      new Date(purchaseDate).getFullYear(),
-      number,
-    );
+    let number = await nextDocumentNumber(tx, businessId, "purchase_order");
+    const year = new Date(purchaseDate).getFullYear();
+    // Legacy inserts may have used the global purchase_order_seq default.
+    // nextDocumentNumber already holds this tenant's sequence row lock.
+    // Repair a collision atomically without renumbering an existing order.
+    const candidate = formatPurchaseOrderNumber(year, number);
+    const repaired = await tx.execute(sql`
+      UPDATE document_sequences SET next_value=(
+        SELECT max(split_part(purchase_order_number,'-',3)::bigint)+2 FROM purchases
+        WHERE business_id=${businessId} AND purchase_order_number ~ ${"^PO-"+year+"-[0-9]{6,10}$"})
+      WHERE business_id=${businessId} AND sequence_key='purchase_order'
+        AND EXISTS(SELECT FROM purchases WHERE business_id=${businessId} AND purchase_order_number=${candidate})
+      RETURNING next_value-1 AS number`);
+    if(repaired.rows[0])number = Number(repaired.rows[0].number);
+    const purchaseOrderNumber = formatPurchaseOrderNumber(year, number);
 
     // 5. Create Purchase
     const [newPurchase] = await tx
@@ -740,6 +750,9 @@ export async function createReceivePurchase(
   data: ReceiveItemsFormValues,
   actorUserId?: number,
   canOverReceive = false,
+  storeTx?:import("../../services/audit.js").Tx,
+  storeDay?:string,
+  storePaymentTime?:Date,
 ) {
   const { purchaseId, items, paymentAmount, paymentMethod, paymentNotes, externalReference } =
     data;
@@ -754,7 +767,7 @@ export async function createReceivePurchase(
   };
 
   const { value } = await runPurchaseWrite({
-    businessId, locationId, actorUserId: actorUserId ?? null, operation: "receive",
+    businessId, locationId, actorUserId: actorUserId ?? null, operation: "receive", ...(storeTx && {storeTx}),
   }, idempotencyKey, payload, async (tx) => {
     const itemIds = basicRequestValidation(items);
     const purchase = await purchaseValidation(tx, businessId, purchaseId);
@@ -1168,6 +1181,7 @@ export async function createReceivePurchase(
         newPaymentAmount,
         paymentNotes,
         externalReference,
+        storePaymentTime,
       );
     }
 
@@ -1188,6 +1202,7 @@ export async function createReceivePurchase(
       };
     });
     await postPurchaseReceiveLedgerEntry(tx, {
+      ...(storeTx && storeDay && {entryDate:storeDay}),
       businessId,
       purchaseId,
       receiveEventId:
@@ -1200,6 +1215,7 @@ export async function createReceivePurchase(
     });
     if (purchasePaymentId != null) {
       await postPurchasePaymentLedgerEntry(tx, {
+        ...(storeTx && storeDay && {entryDate:storeDay}),
         businessId,
         paymentId: purchasePaymentId,
         purchaseId,

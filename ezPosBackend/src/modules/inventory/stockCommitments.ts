@@ -2,7 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
 import type { Tx } from "../../services/audit.js";
 import { ConflictError } from "../../utils/handleError.js";
-import { cardHeldStockQuantity } from "../sales/posCardStockHolds.js";
+import { browserHeldStockQuantity, cardHeldStockQuantity } from "../sales/posCardStockHolds.js";
 import { readEligibleStock } from "./batchAvailability.js";
 import { stockTolerance, transferHeldStockQuantity } from "./stockAvailability.js";
 
@@ -28,6 +28,7 @@ export async function protectOtherHolds(
       variantId: inventoryStock.variantId,
       quantity: inventoryStock.quantity,
       online: sql<number>`greatest(0,coalesce(${inventoryStock.reservedQuantity},0)-${own})`,
+      browser: browserHeldStockQuantity,
       card: cardHeldStockQuantity,
       transfer: transferHeldStockQuantity,
     })
@@ -39,7 +40,7 @@ export async function protectOtherHolds(
         inArray(inventoryStock.variantId, [...demand.keys()]),
       ),
     );
-  const committed = rows.filter((r) => r.online > 0 || r.card > 0 || r.transfer > 0);
+  const committed = rows.filter((r) => r.browser > 0 || r.online > 0 || r.card > 0 || r.transfer > 0);
   if (!committed.length) return;
   const eligible = await readEligibleStock(
     tx,
@@ -50,8 +51,10 @@ export async function protectOtherHolds(
   );
   for (const row of committed) {
     const sellable = Math.min(Number(row.quantity ?? 0), eligible.get(row.variantId) ?? Infinity);
-    const free = sellable - Number(row.online) - Number(row.card) - Number(row.transfer);
+    const free = sellable - Number(row.online) - Number(row.card) - Number(row.transfer) - Number(row.browser);
     if (demand.get(row.variantId)! <= free + stockTolerance) continue;
+    if (row.browser > 0)
+      throw new ConflictError("Stock is reserved for offline checkout. Sync the holding register first.", "OFFLINE_STOCK_HELD");
     if (row.online > 0)
       throw new ConflictError(
         "Stock is reserved for another online order. Check available units before retrying.",

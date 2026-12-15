@@ -8,7 +8,9 @@ import { transferHeldStockQuantity } from "../inventory/stockAvailability.js";
 import { readEligibleStock } from "../inventory/batchAvailability.js";
 
 export const cardHeldStockQuantity = sql<number>`pos_card_held_quantity(${inventoryStock.id})`;
-export const totalReservedStockQuantity = sql<number>`coalesce(${inventoryStock.reservedQuantity}, 0) + ${cardHeldStockQuantity} + ${transferHeldStockQuantity}`;
+export const browserHeldStockQuantity = sql<number>`browser_held_quantity(${inventoryStock.id})`;
+export const nonBrowserReservations = sql<number>`coalesce(${inventoryStock.reservedQuantity}, 0) + ${cardHeldStockQuantity} + ${transferHeldStockQuantity}`;
+export const totalReservedStockQuantity = sql<number>`(${nonBrowserReservations} + ${browserHeldStockQuantity})`;
 
 export async function reserveCardStockInTx(
   tx: Tx,
@@ -35,7 +37,7 @@ export async function reserveCardStockInTx(
 
   // Read holds after locking stock. A concurrent checkout may have committed
   // a hold while this transaction was waiting for the stock row.
-  const held = await tx.select({ id: inventoryStock.id, quantity: sql<number>`${cardHeldStockQuantity} + ${transferHeldStockQuantity}` })
+  const held = await tx.select({ id: inventoryStock.id, quantity: sql<number>`${cardHeldStockQuantity} + ${transferHeldStockQuantity} + ${browserHeldStockQuantity}` })
     .from(inventoryStock).where(inArray(inventoryStock.id, stock.map((row) => row.id)));
   const heldByStock = new Map(held.map((row) => [row.id, row.quantity]));
   const byVariant = new Map(stock.map((row) => [row.variantId, row]));

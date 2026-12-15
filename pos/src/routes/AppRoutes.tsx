@@ -44,6 +44,7 @@ const VariantManager = lazy(() =>
 const StockAdjustment = lazy(() =>
   import("@/features/products/pages/StockAdjustment").then((m2) => ({ default: m2.StockAdjustment })),
 );
+import {StoreWorkflow} from "@/features/hardware/components/StoreWorkflow";
 const DueManagementPage = lazy(() => import("@/features/due-management/DueManagementPage").then(m => ({ default: m.DueManagementPage })));
 const ReportsHub = lazy(() => import("@/features/reports/pages/ReportsHub"));
 const AssistantPage = lazy(() => import("@/features/ai-assistant/AssistantPage"));
@@ -333,7 +334,7 @@ const routes = [
           <RequirePermission
             anyPermission={["customers.view_ledger", "suppliers.view_ledger"]}
           >
-            <DueManagementPage />
+            <StoreWorkflow area="dues"><DueManagementPage /></StoreWorkflow>
           </RequirePermission>
         ),
       },
@@ -397,7 +398,7 @@ const routes = [
         path: "/product/stock-adjustment",
         element: (
           <RequirePermission permission="inventory.adjust">
-            <StockAdjustment />
+            <StoreWorkflow area="inventory"><StockAdjustment /></StoreWorkflow>
           </RequirePermission>
         ),
       },
@@ -437,7 +438,7 @@ const routes = [
         path: "/suppliers",
         element: (
           <RequirePermission permission="suppliers.view">
-            <Suppliers />
+            <StoreWorkflow area="bills"><Suppliers /></StoreWorkflow>
           </RequirePermission>
         ),
       },
@@ -481,7 +482,7 @@ const routes = [
         path: "/expense",
         element: (
           <RequirePermission permission="expenses.view">
-            <Expense />
+            <StoreWorkflow area="expenses"><Expense /></StoreWorkflow>
           </RequirePermission>
         ),
       },
@@ -661,7 +662,7 @@ const routes = [
         path: "/purchases",
         element: (
           <RequirePermission permission="purchases.create">
-            <PurchasesOrder />
+            <StoreWorkflow area="purchasing"><PurchasesOrder /></StoreWorkflow>
           </RequirePermission>
         ),
       },
@@ -669,7 +670,7 @@ const routes = [
         path: "/purchases-list",
         element: (
           <RequirePermission permission="purchases.view">
-            <PurchasesList />
+            <StoreWorkflow area="purchasing"><PurchasesList /></StoreWorkflow>
           </RequirePermission>
         ),
       },
@@ -677,7 +678,7 @@ const routes = [
         path: "/customer",
         element: (
           <RequirePermission permission="customers.view">
-            <CustomersPage />
+            <StoreWorkflow area="customers"><CustomersPage /></StoreWorkflow>
           </RequirePermission>
         ),
       },
@@ -741,7 +742,7 @@ const routes = [
         path: "/transfers",
         element: (
           <RequirePermission permission="inventory.transfer">
-            <StockTransfersPage />
+            <StoreWorkflow area="transfers"><StockTransfersPage /></StoreWorkflow>
           </RequirePermission>
         ),
       },
@@ -939,7 +940,7 @@ const routes = [
         path: "/stock-counts",
         element: (
           <RequirePermission permission="inventory.adjust">
-            <StockCountPage />
+            <StoreWorkflow area="inventory"><StockCountPage /></StoreWorkflow>
           </RequirePermission>
         ),
       },
@@ -1068,7 +1069,7 @@ const routes = [
         element: (
           <RequirePermission permission="cash_register.view">
             <RequireMode modes={[...PHYSICAL_MODES]}>
-              <RegisterPage />
+              <StoreWorkflow area="register"><RegisterPage /></StoreWorkflow>
             </RequireMode>
           </RequirePermission>
         ),

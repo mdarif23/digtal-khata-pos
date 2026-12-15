@@ -4,6 +4,7 @@ import type { CachedBatch } from "./catalog.js";
 // Publish only when every request has completed for the same register.
 // Empty lists clear previously available batches after a sell-out.
 export async function fetchBatchSnapshots(ids: number[], sameRegister: () => boolean) {
+  const seen = new Set<number>();
   const variants = [...new Set(ids)];
   const grouped = new Map(variants.map(id => [id, [] as CachedBatch[]]));
   for (let i = 0; i < variants.length; i += 250) {
@@ -16,6 +17,8 @@ export async function fetchBatchSnapshots(ids: number[], sameRegister: () => boo
     const requested = new Set(variantIds);
     for (const { variantId, ...batch } of data.data) {
       if (!requested.has(variantId)) throw new Error("Unexpected batch variant.");
+      if (!Number.isSafeInteger(batch.id) || batch.id<=0 || seen.has(batch.id)) throw new Error("Invalid or duplicate batch identity.");
+      seen.add(batch.id);
       grouped.get(variantId)!.push(batch);
     }
   }

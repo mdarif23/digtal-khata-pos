@@ -305,6 +305,10 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
       [businessId, terminalA, variant],
     );
     assert.equal(Number(row.rows[0].consumed_qty), 2);
+    const other=await api("POST","/api/offline/allocations",{variantIds:[variant]}, {"X-Terminal-Id":String(terminalB)});
+    assert.equal(other.json.data.find((g:any)=>g.variantId===variant).remainingQty,0);
+    await assert.rejects(dbClient.query("UPDATE inventory_stock SET reserved_quantity=1 WHERE variant_id=$1 AND business_id=$2",
+      [variant,businessId]),/assigned to another register/);
     const late = key + "-late";
     const retry = { opId: late, type: "sale.create", payload: saleOpPayload(late, variant, 1) };
     const applied = (await syncOps(terminalA, [retry])).results[0];
@@ -319,6 +323,57 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
     const stock = await dbClient.query("SELECT quantity FROM inventory_stock WHERE business_id=$1 AND variant_id=$2",
       [businessId, variant]);
     assert.equal(Number(stock.rows[0].quantity), 3);
+  });
+
+  it("races the web reservation engine against a disconnected register for one unit",async()=>{
+    const { db }=await import("../db/schema/index.js");
+    const {createReservationsInTx,getOnlineAvailability}=await import("../modules/commerce/reservations.service.js");
+    const variant=await createProduct("Last unit online",60,1,"none");
+    const [web,register]=await Promise.all([
+      db.transaction(tx=>createReservationsInTx(tx,{businessId,locationId:mainLocationId,
+        lines:[{variantId:variant,quantity:1}],expiresAt:new Date(Date.now()+600000)}))
+        .then(()=>1,error=>{assert.match(error.message,/Insufficient online stock/);return 0;}),
+      api("POST","/api/offline/allocations",{variantIds:[variant]},{"X-Terminal-Id":String(terminalA)}),
+    ]);
+    assert.equal(register.status,200);
+    assert.equal(web+register.json.data.find((g:any)=>g.variantId===variant).remainingQty,1);
+    assert.equal((await getOnlineAvailability(businessId,mainLocationId,null,[variant])).get(variant),0);
+  });
+
+  it("leaves connected stock while two browsers prepare in parallel",async()=>{
+    const variant=await createProduct("Offline bounded",60,8,"none");
+    const grants=await Promise.all([terminalA,terminalB].map(id=>api("POST","/api/offline/allocations",
+      {variantIds:[variant],requestedOnly:true},{"X-Terminal-Id":String(id)})));
+    assert.deepEqual(grants.map(g=>g.json.data[0].remainingQty).sort(),[1,2]);
+    const {rows}=await dbClient.query("SELECT quantity-browser_held_quantity(id) available FROM inventory_stock WHERE variant_id=$1",[variant]);
+    assert.equal(Number(rows[0].available),5);
+  });
+
+  it("holds new browser credit and electronic tenders for connected checkout",async()=>{
+    for(const method of ["due","card","bangla_qr"]){
+      const key="connected-"+method+"-"+Date.now();
+      const payload=saleOpPayload(key,allocatedVariantId,1,{
+        payments:[{method,amount:60}],browserQuote:{subtotal:60,total:60,vat:0,
+          lines:[{variantId:allocatedVariantId,quantity:1,unitPrice:60}]},
+      });
+      const result=(await syncOps(terminalA,[{opId:key,type:"sale.create",payload}])).results[0];
+      assert.equal(result.status,"failed");
+      assert.match(result.error,/Reconnect to cloud checkout/);
+      assert.equal((await dbClient.query("SELECT id FROM sales WHERE business_id=$1 AND idempotency_key=$2",[businessId,key])).rowCount,0);
+    }
+  });
+
+  it("keeps a provisional receipt unposted when the browser totals disagree",async()=>{
+    const variant=await createProduct("Receipt disagreement",60,5,"none");
+    const key="mismatch-"+Date.now();
+    const payload=saleOpPayload(key,variant,1);
+    const op={opId:key,type:"sale.create",payload:{sale:{...payload.sale,browserQuote:{
+      subtotal:60,total:60,vat:1,lines:[{variantId:variant,quantity:1,unitPrice:60}],
+    }}}};
+    const result=(await syncOps(terminalA,[op])).results[0];
+    assert.equal(result.status,"failed");
+    assert.equal((await dbClient.query("SELECT 1 FROM sales WHERE business_id=$1 AND idempotency_key=$2",[businessId,key])).rowCount,0);
+    assert.equal((await dbClient.query("SELECT quantity FROM inventory_stock WHERE variant_id=$1",[variant])).rows[0].quantity,5);
   });
 
   it("keeps three-decimal weight through grant, sync, retry and refresh", async () => {

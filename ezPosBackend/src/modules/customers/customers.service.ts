@@ -1,3 +1,5 @@
+import { env } from "../../config/env.js";
+import { captureCustomer } from "../../sync/capture.js";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { customers } from "../../db/schema/customers.js";
 import { db } from "../../db/schema/index.js";
@@ -31,10 +33,12 @@ export async function createCustomer(
   email: string | null = null,
   creditLimit: number | null = null,
   actorUserId: number | null = null,
+  terminalId: number | null = null,
 ) {
   return db.transaction(async (tx) => {
     const [customer] = await tx.insert(customers).values({ businessId, name, phone, address, email, creditLimit }).returning();
     if (!customer) throw new Error("Customer insert returned no row.");
+    if (env.syncEnabled) await captureCustomer(tx,customer.id,actorUserId,terminalId);
     if (creditLimit !== null) await recordAuditInTx(tx, {
       businessId, actorUserId, action: "customer.credit_limit_set", entityType: "customer", entityId: customer.id,
       metadata: { creditLimit },

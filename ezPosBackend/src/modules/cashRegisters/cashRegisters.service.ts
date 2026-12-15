@@ -151,7 +151,7 @@ function shiftStart(session: { reopenedAt: Date | null; openedAt: Date | null })
 }
 
 /** Expected cash = opening + sales + cash in + safe withdrawals + adjustments in − cash out − cash refunds − safe deposits − adjustments out. */
-async function computeExpectedCash(
+export async function computeExpectedCash(
   tx: Tx,
   sessionId: number,
   openingCash: number,
@@ -595,6 +595,7 @@ export async function addCashMovement(
   amount: number,
   note?: string,
   opts: {
+    operationId?: string;
     recipientUserId?: number | null;
     referenceNo?: string | null;
     approvalToken?: string | null;
@@ -614,6 +615,11 @@ export async function addCashMovement(
     const session = await lockRegisterSession(tx, businessId, sessionId, opts.allowedLocationIds);
     assertSessionMayBeOperated(session, callerUserId, callerIsOwner);
 
+    if(opts.operationId){
+      const prior=await tx.execute(sql`SELECT id FROM register_transactions WHERE business_id=${businessId}
+        AND client_op_id=${opts.operationId}`);
+      if(prior.rowCount) throw new ConflictError("Movement already recorded. Check the shift history.");
+    }
     // G1-01: manager approval when the business requires it for cash
     // movements — the policy used to be a silent no-op (a token was
     // consumed IF one was sent, but the policy was never consulted, so any
@@ -646,6 +652,7 @@ export async function addCashMovement(
       type,
       amount: roundMoney(amount),
       referenceType: "manual",
+      clientOpId:opts.operationId ?? null,
       note: note ?? null,
       ...(type === "safe_deposit" && opts.recipientUserId != null
         ? { recipientUserId: opts.recipientUserId }

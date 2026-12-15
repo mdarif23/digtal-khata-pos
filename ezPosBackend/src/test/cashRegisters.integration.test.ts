@@ -329,6 +329,13 @@ describe("cash registers integration", { skip: !runIntegration }, () => {
     const session = payload<{ data: { expectedCash: number } }>(current).data;
     // 5500 + 300 cash sale = 5800
     assert.equal(session.expectedCash, 5800);
+    const invoice=payload<{data:{sale:{invoiceNumber:string}}}>(sale).data.sale.invoiceNumber;
+    const lookup=await api(owner,"GET","/api/sales/receipts/lookup?reference="+encodeURIComponent(invoice));
+    assert.equal(lookup.status,200,JSON.stringify(lookup.body));
+    const receipt=payload<{data:{register_id:number;shift_id:number;cashier_id:number}[]}>(lookup).data[0]!;
+    assert.equal(receipt.register_id,registerA);
+    assert.equal(receipt.shift_id,payload<{data:{id:number}}>(current).data.id);
+    assert.equal(receipt.cashier_id,cashier.userId);
 
     // The other business user has no session — GET current returns null.
     const ownerCurrent = await api(owner, "GET", "/api/sessions/current");

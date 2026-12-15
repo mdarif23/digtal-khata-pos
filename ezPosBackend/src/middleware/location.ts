@@ -13,7 +13,7 @@ const LOCATION_HEADER = "x-location-id";
 /** A business-wide scope for owners, otherwise the caller's location assignments. */
 export async function getAssignedLocationScope(req: Request): Promise<number[] | null> {
   if (!req.membership || !req.user) throw new ForbiddenError("Business membership required.");
-  if (req.membership.permissions.includes(WILDCARD_PERMISSION)) return null;
+  if (req.membership.roleSlug === "owner" || req.membership.permissions.includes(WILDCARD_PERMISSION)) return null;
   return listAccessibleLocationIds(req.membership.businessId, req.user.id, false);
 }
 
@@ -55,7 +55,7 @@ export async function resolveRequestLocation(
     );
   }
   const businessId = membership.businessId;
-  const callerIsOwner = membership.permissions.includes(WILDCARD_PERMISSION);
+  const callerIsOwner = membership.roleSlug === "owner" || membership.permissions.includes(WILDCARD_PERMISSION);
 
   const rawHeader = req.headers[LOCATION_HEADER];
   const raw = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
@@ -198,7 +198,7 @@ export async function resolveOptionalRequestLocation(
     );
   }
   const businessId = membership.businessId;
-  const callerIsOwner = membership.permissions.includes(WILDCARD_PERMISSION);
+  const callerIsOwner = membership.roleSlug === "owner" || membership.permissions.includes(WILDCARD_PERMISSION);
 
   const rawHeader = req.headers[LOCATION_HEADER];
   const raw = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
@@ -360,7 +360,7 @@ export async function resolveOptionalLocationParam(
   if (!membership || !req.user) {
     throw new BadRequestError("Authentication required.");
   }
-  const callerIsOwner = membership.permissions.includes(WILDCARD_PERMISSION);
+  const callerIsOwner = membership.roleSlug === "owner" || membership.permissions.includes(WILDCARD_PERMISSION);
   const accessible = await listAccessibleLocationIds(
     membership.businessId,
     req.user.id,

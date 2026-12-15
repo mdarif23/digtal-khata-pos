@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { jwtVerify } from "jose";
 import { db } from "../db/schema/index.js";
 import { users } from "../db/schema/users.js";
+import { localAccess } from "../store/access.js";
 import { env } from "../config/env.js";
 
 const jwtSecret = new TextEncoder().encode(env.jwtSecret);
@@ -64,6 +65,10 @@ export async function requireAuth(
       return res.status(401).json(AUTH_INVALID);
     }
 
+    if (env.syncEnabled) {
+      const access = await localAccess(userId);
+      if (!access || access.version !== payload.storeVersion) return res.status(401).json(AUTH_INVALID);
+    }
     req.user = {
       id: user.id,
       email: user.email,

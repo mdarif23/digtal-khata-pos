@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   bindTerminalScope,
   currentTerminalId,
+  rememberStation,
   persistTerminalBinding,
   readPersistedTerminalId,
 } from "./terminalBinding.js";
@@ -9,6 +10,21 @@ import {
 describe("terminalBinding (multi-terminal Phase 1)", () => {
   beforeEach(() => {
     localStorage.clear();
+  });
+
+  it("keeps the verified station across shift changes within one backend and branch", () => {
+    bindTerminalScope(1, 10, 3, "/api", true);
+    rememberStation(77);
+    bindTerminalScope(2, 10, 3, "/api", true);
+    expect(currentTerminalId()).toBe(77);
+    for (const [business, location, api] of [[11, 3, "/api"], [10, 4, "/api"], [10, 3, "/other"]] as const) {
+      bindTerminalScope(2, business, location, api, true);
+      expect(currentTerminalId()).toBeNull();
+    }
+    bindTerminalScope(1, 10, 3, "/api", true);
+    persistTerminalBinding(1, 10, null);
+    bindTerminalScope(2, 10, 3, "/api", true);
+    expect(currentTerminalId()).toBeNull();
   });
 
   it("starts unbound", () => {

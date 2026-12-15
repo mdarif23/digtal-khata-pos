@@ -117,7 +117,8 @@ export function buildOfflineReceipt(input: {
     finalTotal,
     dueAmount: due,
     paidAmount: paid,
-    change: 0,
+    change: money(payments.reduce((sum,payment)=>sum+(payment.method==="cash"
+      ? Math.max(0,(payment.tendered ?? payment.amount)-payment.amount) : 0),0)),
     paymentStatus: due === 0 ? "paid" : paid > 0 ? "partial" : "unpaid",
     note: "Offline sale — invoice number assigned on sync",
     payments,

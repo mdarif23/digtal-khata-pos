@@ -1,3 +1,4 @@
+import { isBackendOrigin } from "../config/config.js";
 import type { BridgeCommand, TerminalCredentials } from "../types.js";
 import type { AckStatus } from "../types.js";
 
@@ -46,6 +47,7 @@ async function request<T>(
   auth: { terminalId?: number; secret?: string } | null,
   body?: unknown,
 ): Promise<T> {
+  if (!isBackendOrigin(baseUrl)) throw new NetworkError("Use an HTTPS backend origin.");
   let response: Response;
   try {
     response = await fetch(`${baseUrl.replace(/\/$/, "")}${path}`, {
@@ -95,6 +97,11 @@ async function request<T>(
   return payload.data as T;
 }
 
+export async function previewPairing(baseUrl: string, code: string) {
+  return request<{ business: string; businessId: number; location: string; locationId: number; terminalId: number | null }>(
+    baseUrl, "POST", "/api/bridge/preview", null, {code});
+}
+
 export async function pairTerminal(
   baseUrl: string,
   code: string,
@@ -123,12 +130,13 @@ export async function terminalSelf(
 export async function claimCommands(
   baseUrl: string,
   credentials: TerminalCredentials,
+  health?: {version:string;route:string;queue:string},
 ): Promise<BridgeCommand[]> {
   return request<BridgeCommand[]>(
     baseUrl,
     "POST",
     "/api/bridge/commands/claim",
-    { terminalId: credentials.terminalId, secret: credentials.secret },
+    { terminalId: credentials.terminalId, secret: credentials.secret },health?{health}:undefined,
   );
 }
 

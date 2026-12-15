@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "../db/schema/index.js";
 import { posTerminals } from "../db/schema/posTerminals.js";
 import { sendSafeError } from "../utils/safeError.js";
@@ -75,6 +75,8 @@ export function requireTerminalAuth() {
           locationId: posTerminals.locationId,
           name: posTerminals.name,
           status: posTerminals.status,
+          isSyncAgent: posTerminals.isSyncAgent,
+          expiresAt: posTerminals.credentialExpiresAt,
           secretHash: posTerminals.secretHash,
         })
         .from(posTerminals)
@@ -87,14 +89,23 @@ export function requireTerminalAuth() {
         // Not-found vs bad secret are indistinguishable on purpose.
         throw new UnauthorizedError("Terminal credentials are required.");
       }
+      if (terminal.isSyncAgent || (terminal.expiresAt && terminal.expiresAt.getTime() <= Date.now())) {
+        throw new ForbiddenError("This credential cannot operate a bridge.");
+      }
       if (terminal.status !== "active") {
         throw new ForbiddenError("This terminal is deactivated.");
       }
       // Heartbeat: the terminal is demonstrably alive and talking to us.
-      await db
-        .update(posTerminals)
-        .set({ lastSeenAt: new Date() })
-        .where(eq(posTerminals.id, terminal.id));
+      // Keep liveness independent of browser traffic and coalesce frequently polled writes.
+      const health=req.path.endsWith("/claim")?req.body?.health:null;
+      const details=health && typeof health.version==="string" && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(health.version)
+        && ["spooler","rawTcp","unassigned"].includes(health.route)
+        && ["listed","missing","unknown","unavailable","offline","paper_out","jammed","attention"].includes(health.queue)
+        ? {bridgeVersion:health.version,route:health.route,queue:health.queue} : {};
+      await db.update(posTerminals).set({lastSeenAt:new Date(),
+        deviceInfo:sql`coalesce(${posTerminals.deviceInfo},'{}'::jsonb) || ${JSON.stringify(details)}::jsonb || jsonb_build_object('bridgeContact',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))`
+      }).where(and(eq(posTerminals.id,terminal.id),
+        sql`coalesce(${posTerminals.deviceInfo}->>'bridgeContact','') < to_char((clock_timestamp()-interval '20 seconds') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`));
 
       req.terminal = {
         terminalId: terminal.id,

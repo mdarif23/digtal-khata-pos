@@ -63,6 +63,7 @@ export async function postExpenseLedgerEntry(
   params: {
     businessId: number;
     expense: ExpenseLedgerInput;
+    entryDate?:string;
     // F2-001: paymentId/amount only apply on CREATION (the operational
     // row gets the resolved payment account stamped). The edit repost
     // passes just { method, registerSessionId } from the ORIGINAL initial
@@ -132,6 +133,7 @@ export async function postExpenseLedgerEntry(
 
   await postJournalEntry(tx, {
     businessId,
+    ...(params.entryDate && {entryDate:params.entryDate}),
     memo: `Expense: ${expense.title}`,
     sourceType: "expense",
     sourceId: expense.id,
@@ -145,6 +147,7 @@ export async function postExpenseLedgerEntry(
 export async function postExpensePaymentLedgerEntry(
   tx: Tx,
   params: {
+    entryDate?:string;
     businessId: number;
     paymentId: number;
     amount: number;
@@ -175,6 +178,7 @@ export async function postExpensePaymentLedgerEntry(
     businessId,
     memo: `Expense settlement ${params.paymentId}`,
     sourceType: "expense_payment",
+    ...(params.entryDate && {entryDate:params.entryDate}),
     sourceId: params.paymentId,
     cashFlowCategory: "operating",
     lines: [

@@ -30,6 +30,11 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
         `SAFETY ABORT: connected to "${db.rows[0]?.db}" — integration tests may only run against ezpos_test.`,
       );
     }
+    // This fixture creates two locations and transfers stock. Set its feature
+    // explicitly so success doesn't depend on another test seeding the plan.
+    await client.query(`INSERT INTO subscription_plans (name,slug,interval,price,currency,is_active,features)
+      VALUES ('Free trial','free-trial','monthly',0,'BDT',true,'{"multiLocation":true}')
+      ON CONFLICT (slug) DO UPDATE SET features=coalesce(subscription_plans.features,'{}'::jsonb)||EXCLUDED.features`);
     await client.end();
     await ensureRbacSeed();
     const app = buildApp();

@@ -118,12 +118,12 @@ Refinements locked in during implementation (all covered by integration tests):
   sale can never be lost, and retries are idempotent via the existing
   business-scoped idempotency key (plus `lan-<saleId>` fallback for legacy
   keyless rows).
-- **Identity = full snapshot every sweep** (business, locations, users
-  *with password hashes* so cashiers can log in offline, roles,
-  memberships, plans + subscription, POS settings). Catalog/customers =
-  microsecond-precision watermark deltas (`updated_at` now trigger-maintained
-  on products, variants, aliases, customers); **stock = full per-location
-  snapshot**, applied only after a successful push (push-before-pull gate).
+- **LAN safety patch (00–01)** uses `/api/sync/bootstrap/v2`. The cloud
+  returns active owners and assigned staff for a single location. Credentials
+  remain local. Legacy bootstrap and stock endpoints return 426.
+  Catalog and customer deltas wait for a fresh, empty receipt backlog.
+  Only an unused store can seed stock, under a transaction lock. Live
+  quantities stay local. Read [deployment restrictions](../../ezPosLocalServer/DEPLOYMENT.md).
 - **Customer id mapping**: locally-created customers upload first with a
   `client_uuid`; the cloud adopts them and the agent rewrites dependent
   sale payloads to the cloud id on the next sweep (one-sweep latency).

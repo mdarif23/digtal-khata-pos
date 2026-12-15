@@ -46,6 +46,7 @@ export async function createCustomer(req: Request, res: Response) {
         : null,
       req.body?.creditLimit == null ? null : creditParsed.data,
       req.user?.id ?? null,
+      req.terminal?.terminalId ?? null,
     );
     publishRealtime(getBusinessId(req), null, {
       kind: "customer.changed",

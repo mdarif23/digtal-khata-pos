@@ -1,6 +1,7 @@
+import {checkOfflineReady,destination,sameCounter,type Connection} from "./continuity.js";
 import { create } from "zustand";
 import { isAxiosError } from "axios";
-import axios, { bootstrapSession, getBoundTerminalId } from "../../../api/axios.js";
+import axios, { bootstrapSession, getBoundTerminalId, isOfflineFallbackActive, onStoreServer, publicApi } from "../../../api/axios.js";
 import { refreshStockAfterTransaction } from "../stores/useSalesStore.js";
 import {
   appendSyncLog,
@@ -49,6 +50,9 @@ export interface OfflineOpInput {
 }
 
 interface OfflineState {
+  connection:Connection|null;
+  checkedAt:number|null;
+  checkingFailed:boolean;
   online: boolean;
   /** True while the device has never reached the backend (catalog fallback active). */
   offlineMode: boolean;
@@ -81,6 +85,7 @@ function currentBackoff(): number {
 
 export const useOfflineStore = create<OfflineState>()((set, get) => ({
   online: navigator.onLine,
+  connection:null,checkedAt:null,checkingFailed:false,
   offlineMode: false,
   pendingCount: 0,
   failedCount: 0,
@@ -115,10 +120,16 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
   },
 
   recordOfflineOp: async (input) => {
+    const originalScope=registerScope("outbox");
+    const originalDestination=destination();
+    if(input.kind==="sale"){
+      await checkOfflineReady(get().connection);
+    }
     await requestPersistentStorage();
+    if(originalScope!==registerScope("outbox") || originalDestination!==destination()) throw new Error("Recheck the active counter.");
     const clientSaleId = input.opId ?? crypto.randomUUID();
     const entry: OutboxEntry = {
-      scope: registerScope("outbox"),
+      scope: originalScope,destination:originalDestination,
       clientSaleId,
       status: "pending",
       kind: input.kind,
@@ -167,7 +178,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
   },
 
   syncNow: async () => {
-    if (get().syncing || !navigator.onLine) return { synced: 0, failed: 0 };
+    if (get().syncing || !get().online) return { synced: 0, failed: 0 };
     set({ syncing: true });
     let synced = 0;
     let failed = 0;
@@ -183,6 +194,14 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
       // stock consumption on the server must match the register's history.
       for (const entry of entries) {
         if (scope !== registerScope("outbox") || entry.scope !== scope) break;
+        if(entry.destination!==destination()){
+          entry.status="failed";
+          entry.lastError="Verify the original destination before retrying. The sale has been preserved.";
+          entry.errorCode="CHECK_DESTINATION";
+          await putOutboxEntry(entry);
+          failed++;
+          continue;
+        }
         try {
           let invoiceNumber: string | null = null;
           let conflictId: number | undefined;
@@ -198,6 +217,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
                   opId: string;
                   status: string;
                   saleId?: number;
+                  invoiceNumber?:string;
                   conflictId?: number;
                   conflictMessage?: string;
                   error?: string;
@@ -236,7 +256,8 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
             }
             conflictId = result.conflictId;
             conflictMessage = result.conflictMessage;
-            void invoiceNumber;
+            invoiceNumber=result.invoiceNumber??null;
+            if(result.saleId) entry.serverSaleId=result.saleId;
           } else {
             const res = await axios.post<{
               data: { sale: { invoiceNumber: string } };
@@ -339,7 +360,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
     const entries = (await listOutbox()).filter(
       (e) =>
         e.status === "failed" &&
-        e.errorCode !== "SURFACE_NOT_ACTIVE" &&
+        e.errorCode !== "SURFACE_NOT_ACTIVE" && e.destination===destination() &&
         !e.lastError?.includes("not active for the current operating model"),
     );
     for (const entry of entries) {
@@ -426,24 +447,59 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
         }
       }
     };
-    window.addEventListener("online", () => {
-      set({ online: true });
-      // Restart the single retry loop even when the first sync fails.
-      if (backoffTimer !== null) clearTimeout(backoffTimer);
-      backoffMs = 5_000;
-      backoffTimer = setTimeout(tick, backoffMs);
-      void get().syncNow().then(() => refreshGrants());
-    });
-    window.addEventListener("offline", () => set({ online: false, offlineMode: true }));
+    let failures=0,successes=0,probing=false;
+    const probe=async()=>{
+      if(probing)return;
+      probing=true;
+      const scope=registerScope("outbox");
+      const target=destination();
+      const previous=get().connection;
+      if(previous && (scope!==previous.checkedScope || target!==previous.checkedDestination)){
+        failures=successes=0;
+        set({connection:null,checkedAt:null,checkingFailed:true});
+      }
+      try{
+        if(onStoreServer()&&isOfflineFallbackActive()){
+          await publicApi.get("/store/profile",{timeout:3500});
+          // Explicit sign in before replaying any locally saved operations.
+          set({connection:null,checkingFailed:true,online:false,offlineMode:true});
+          window.location.replace("/?store-login");
+          return;
+        }
+        await bootstrapSession();
+        const {data:{data}}=await axios.get<{data:Connection}>("/sync/operations",{timeout:3500});
+        if(registerScope("outbox")!==scope || target!==destination())return;
+        if(!data?.ready || !sameCounter(data,scope)){
+          successes=0;
+          set({connection:null,checkingFailed:true,online:false,offlineMode:true});
+          return;
+        }
+        failures=0;
+        successes++;
+        const recovered=get().online || successes>=2;
+        set({connection:{...data,checkedScope:scope,checkedDestination:target},checkedAt:Date.now(),checkingFailed:false,online:recovered,offlineMode:!recovered});
+        if(recovered && successes===2) void get().syncNow().then(()=>refreshGrants());
+      }catch(error){
+        successes=0;
+        if(scope!==registerScope("outbox")) return;
+        const refused=isAxiosError(error) && !!error.response;
+        if(refused || ++failures>=2) set({checkingFailed:true,online:false,offlineMode:true,...(refused?{connection:null}:{})});
+        else set({checkingFailed:true});
+      }finally{probing=false;}
+    };
+    window.addEventListener("online",()=>void probe());
+    window.addEventListener("offline",()=>void probe());
+    window.setInterval(()=>void probe(),15000);
+    void probe();
     window.addEventListener("ezpos:catalog-ready", () => {
       if (get().online) void refreshGrants(false);
     });
     if (get().online) void refreshGrants();
     const tick = () => {
-      if (navigator.onLine && get().pendingCount > 0 && !get().syncing) {
+      if (get().online && get().pendingCount > 0 && !get().syncing) {
         void get().syncNow().then(() => refreshGrants());
       }
-      if (navigator.onLine) {
+      if (get().online) {
         if (!get().pendingCount && Date.now() >= renewAt) void refreshGrants(false);
         backoffTimer = setTimeout(tick, currentBackoff());
       } else {

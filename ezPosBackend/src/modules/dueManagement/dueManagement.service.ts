@@ -517,6 +517,7 @@ export async function recordCustomerPayment(
   payload: CustomerPaymentInput,
   actorUserId: number | null = null,
   allowedLocationIds?: number[] | null,
+  storeTx?:import("../../services/audit.js").Tx,
 ) {
   const { saleId, paymentMethod, idempotencyKey } = payload;
   const amount = roundMoney(payload.amount);
@@ -531,7 +532,7 @@ export async function recordCustomerPayment(
     ? sha256OfJson({ saleId, amount, paymentMethod, reference, tendered, notes, paymentDate: payload.paymentDate ?? null })
     : null;
 
-  return db.transaction(async (tx) => {
+  return (storeTx??db).transaction(async (tx) => {
     if (idempotencyKey) await lockPaymentRequest(tx, businessId, "customer", idempotencyKey);
     // Lock the invoice row so two concurrent payments on the same
     // invoice are serialized and can never over-collect. Scoping by
@@ -651,7 +652,7 @@ export async function recordCustomerPayment(
     // Cash collected at the counter enters the collector's open drawer
     // transactionally (same source record — idempotent via the movement
     // reference unique). Non-cash methods never touch drawer cash.
-    if (paymentMethod === "cash") {
+    if (!storeTx && paymentMethod === "cash") {
       await recordDueCollectionInTx(
         tx,
         businessId,
@@ -665,6 +666,7 @@ export async function recordCustomerPayment(
     // Finance & Growth: post the collection to the double-entry ledger
     // (DR cash/bank/instrument, CR receivable; no-op before activation).
     await postDueCollectionLedgerEntry(tx, {
+      ...(storeTx && payload.paymentDate && {entryDate:payload.paymentDate}),
       businessId, paymentId: inserted.id, amount, method: paymentMethod, locationId: sale.locationId, actorUserId,
     });
     await recordCollectionCommissionInTx(tx, {
@@ -688,6 +690,7 @@ export async function recordSupplierPayment(
   payload: SupplierPaymentInput,
   actorUserId: number | null = null,
   allowedLocationIds?: number[] | null,
+  storeTx?:import("../../services/audit.js").Tx,
 ) {
   const { purchaseId, method, idempotencyKey } = payload;
   const amount = roundMoney(payload.amount);
@@ -702,7 +705,7 @@ export async function recordSupplierPayment(
         ...(externalReference && { externalReference }) })
     : null;
 
-  return db.transaction(async (tx) => {
+  return (storeTx??db).transaction(async (tx) => {
     if (idempotencyKey) await lockPaymentRequest(tx, businessId, "supplier", idempotencyKey);
     // Lock the purchase row to serialize concurrent supplier payments.
     // Scoped by businessId — the ownership check.
@@ -825,9 +828,10 @@ export async function recordSupplierPayment(
     // Finance & Growth: post the supplier payment to the ledger (DR
     // payable / CR cash-bank; no-op before activation; idempotent).
     await postPurchasePaymentLedgerEntry(tx, {
-      businessId, paymentId: inserted.id, purchaseId, amount, method, locationId: null, actorUserId,
+      businessId, paymentId: inserted.id, purchaseId, amount, method, locationId: storeTx?purchase.locationId:null, actorUserId,
+      ...(storeTx && payload.paymentDate && {entryDate:payload.paymentDate}),
     });
-    if (actorUserId != null) {
+    if (!storeTx && actorUserId != null) {
       await recordPurchasePaymentCashOutInTx(tx, {
         businessId, userId: actorUserId, amount, paymentId: inserted.id, purchaseId, locationId: purchase.locationId, method,
       });

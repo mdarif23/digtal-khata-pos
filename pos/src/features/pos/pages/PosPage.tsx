@@ -62,8 +62,8 @@ import { useHardwareStore } from "@/hardware/deviceManager.js";
 import { requestDrawerOpen } from "@/features/hardware/drawerCommands";
 import { useOfflineStore } from "@/features/pos/offline/offlineStore.js";
 import { useRealtimeStore } from "@/features/pos/offline/realtime.js";
-import axios from "../../../api/axios.js";
 import { TerminalBindingDialog } from "@/features/pos/components/pos/TerminalBindingDialog.js";
+import { onStoreServer } from "../../../api/axios.js";
 import { buildOfflineReceipt } from "../offlineReceipt.js";
 import { clearOnlineCheckout, loadOnlineCheckout, onlineCheckoutScope, persistCartNow, saveOnlineCheckout } from "../offline/cartPersistence.js";
 import { Button } from "@/components/ui/button.js";
@@ -245,7 +245,7 @@ function Pos() {
     // F7 reprints the last receipt — online (server receipt) or the last
     // offline slip while its dialog is around.
     const receipt = lastReceipt ?? lastOfflineReceipt;
-    if (receipt) void printReceipt(receipt);
+    if (receipt) void printReceipt(receipt,{reprint:true});
   });
 
   // ---- Customer-facing display push (Phase 3) ----------------------------
@@ -377,7 +377,12 @@ function Pos() {
     if (checkoutInFlight.current) return;
     checkoutInFlight.current = true;
     try {
-      const saved = await loadOnlineCheckout(recoveryScope).catch(() => null);
+      let saved;
+      try{saved=await loadOnlineCheckout(recoveryScope);}
+      catch{
+        toast.add({type:"error",title:"Verify local storage and the original checkout destination before collecting payment."});
+        return;
+      }
       if (saved) {
         setSavedCheckout({ scope: recoveryScope, payload: saved });
         setIsPaymentDialogOpen(false);
@@ -397,7 +402,15 @@ function Pos() {
     creditApprovalToken?: string,
   ) {
     if (cardCheckoutId || cardInProgress || new URLSearchParams(window.location.search).has("cardCheckout")) return;
-    const offline = !navigator.onLine || !useOfflineStore.getState().online || totals.cachedDeliveryFee;
+    const offline = !useOfflineStore.getState().online || totals.cachedDeliveryFee;
+    if(onStoreServer() && data.couponCode){
+      toast.add({type:"error",title:"Use cloud checkout to redeem coupons."});
+      return;
+    }
+    if (onStoreServer() && data.payments.some(p=>p.method!=="cash")) {
+      toast.add({type:"error",title:"Use cash on this store server. Reconnect to cloud checkout for other tenders.",priority:"high"});
+      return;
+    }
     const batchOffer = useCartStore.getState().cart.some((item) => item.markdownId);
     if ((offline || verifiedCheckout) && useCartStore.getState().cart.some(item => item.batchScan)) {
       toast.add({ type: "error", title: "Scanned batches require live direct checkout." });
@@ -411,9 +424,11 @@ function Pos() {
       toast.add({ type: "error", title: "Clearance pricing requires online checkout." });
       return;
     }
-    const offlineEligible = !batchOffer && data.payments.every(
-      (payment) => payment.method === "cash" || payment.method === "due",
-    );
+    const offlineEligible = !batchOffer && data.payments.every(payment => payment.method === "cash");
+    if (offline && (!offlineEligible || verifiedCheckout)) {
+      toast.add({type:"error",title:"Offline sales require cash. Reconnect for credit or electronic payments.",priority:"high"});
+      return;
+    }
     if (!offline && totals.quoteCurrent === false) {
       totals.retryQuote?.();
       toast.add({ type: "error", title: t("pos:reviewUpdatedQuote", { defaultValue: "Wait for the updated cart total, then review it before taking payment." }) });
@@ -438,10 +453,6 @@ function Pos() {
     if (data.delivery) {
       if (totals.deliveryFee === undefined) {
         toast.add({ type: "error", title: t("payment:delivery.feeRequired") });
-        return;
-      }
-      if (offline && (verifiedCheckout || !offlineEligible)) {
-        toast.add({ type: "error", title: t("payment:delivery.offlineTenders") });
         return;
       }
     }
@@ -551,7 +562,7 @@ function Pos() {
       }
       return;
     }
-    // Offline sales (Module 10): cash and due sales can be recorded without
+    // Offline sales (Module 10): cash sales can be recorded without
     // connectivity — the payload (with its claimed idempotency key) goes to
     // the durable outbox and replays safely when the connection returns.
     const recordOffline = async () => {
@@ -571,7 +582,11 @@ function Pos() {
             baseQty: item.quantity * (item.conversionFactor ?? 1),
           })),
           opId: idempotencyKey,
-          payload,
+          payload:{...payload,browserQuote:{
+            total:totals.finalTotal,vat:totals.vat,subtotal:totals.itemsBase,
+            lines:cart.map(item=>({variantId:item.variants[0]!.id!,quantity:item.quantity,
+              unitPrice:item.unitPrice ?? Number(item.variants[0]?.sellingPrice ?? 0)})),
+          }},
           summary: {
             total,
             itemCount: payload.items.length,
@@ -579,7 +594,7 @@ function Pos() {
           },
         });
       // Same confirmation UX as the online receipt dialog — honest about
-      // the offline state (no invoice number yet, cash/due only). The
+      // the offline state (no invoice number yet, cash only). The
       // printable slip is built from the SAME local totals the cashier
       // confirmed (the server quote is unavailable offline).
       const paid = payload.payments
@@ -649,17 +664,8 @@ function Pos() {
         return;
       }
 
-      // A live connection with a missing response calls for an exact online
-      // retry. If the register actually went offline, keep its cash/due path.
-      if (!navigator.onLine && status === undefined && offlineEligible && !totals.prices?.some((price) => price.source)) {
-        try {
-          await recordOffline();
-          await forgetOnlineCheckout(recoveryScope);
-          return;
-        } catch {
-          // Keep the original request when the offline outbox is unavailable.
-        }
-      }
+      // A lost response may already have committed. Keep the original online
+      // request and key, even if the browser has since lost connectivity.
       setSavedCheckout({ scope: recoveryScope, payload });
       setIsPaymentDialogOpen(false);
     }
@@ -671,7 +677,7 @@ function Pos() {
   }
 
   async function retryOnlineCheckout() {
-    if (!pendingCheckout || checkoutInFlight.current || !navigator.onLine) return;
+    if (!pendingCheckout || checkoutInFlight.current || !online) return;
     checkoutInFlight.current = true;
     setRetryingCheckout(true);
     try {
@@ -714,27 +720,17 @@ function Pos() {
 
     // Auto-open the drawer after cash sales (Module 9): fire-and-forget —
     // a drawer/printer problem never touches the completed sale. The
-    // backend authors an audited command for the paired terminal; the
-    // WebUSB printer path is the fallback.
+    // backend limits automatic requests to one per completed cash sale.
     if (
       !recovery && payload.payments.some((payment) => payment.method === "cash")
     ) {
       const hardware = useHardwareStore.getState();
-      if (hardware.autoDrawerKick) {
+      if (hardware.autoDrawerKick && response?.data?.sale?.id) {
         void requestDrawerOpen({ saleId: response?.data?.sale?.id }).then(
           (result) => {
-            if (result.via === "usb" && result.opened) {
-              void axios
-                .post("/hardware/drawer-kick", {
-                  saleInvoice: response?.data?.sale?.invoiceNumber ?? null,
-                })
-                .catch(() => undefined);
-            }
             if (!result.opened && result.error) {
               toast.add({
-                title: t("pos:drawerDidNotOpen", {
-                  defaultValue: "Drawer did not open",
-                }),
+                title: "Check the cash drawer",
                 description: result.error,
                 type: "info",
               });

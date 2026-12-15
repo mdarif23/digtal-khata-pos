@@ -53,6 +53,22 @@ describe("TerminalBindingDialog — one-click self setup", () => {
     }) as unknown as typeof axios.get);
   });
 
+  it("shows the destination before enrolling a managed PC and never uses legacy binding", async () => {
+    loginAs(["pos_terminal.manage"]);
+    mockedGet.mockResolvedValueOnce(emptyTerminalsResponse())
+      .mockResolvedValueOnce({data:{data:{storeMode:true, requireTerminal:true}}});
+    mockedPost.mockResolvedValueOnce({data:{data:{kind:"station",business:"Test",location:"Main",targetId:4}}});
+    const user = userEvent.setup();
+    render(<TerminalBindingDialog />);
+    const input = await screen.findByPlaceholderText(/20-character/);
+    await user.type(input,"ABCDEF0123456789ABCD");
+    await user.click(screen.getByRole("button",{name:"Check destination"}));
+    expect(await screen.findByText(/Test · Main · Terminal #4/)).toBeInTheDocument();
+    expect(mockedPost).toHaveBeenCalledTimes(1);
+    expect(mockedBind).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Set up this PC as/)).toBeNull();
+  });
+
   it("offers one-click setup for a manager when no terminals exist", async () => {
     loginAs(["pos_terminal.manage"]);
     mockedPost.mockResolvedValueOnce({

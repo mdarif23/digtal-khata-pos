@@ -57,6 +57,9 @@ import type {
 import { SalesDataTable } from "../components/sales/SalesDataTable.js";
 import { getSaleReceiptApi, voidSaleApi } from "../sales.api.js";
 import type { SaleReceiptData } from "../types/receipt.types.js";
+import { CashReturns } from "@/features/hardware/components/CashReturns";
+import { getBoundTerminalId, onStoreServer } from "@/api/axios";
+import { ReceiptReview } from "@/features/hardware/components/ReceiptReview";
 import { ReceiptPrintDialog } from "../components/receipt/ReceiptPrintDialog.js";
 import { ExchangeDialog } from "../components/pos/ExchangeDialog.js";
 import { PaymentIntentDialog } from "../components/pos/PaymentIntentDialog.js";
@@ -448,6 +451,12 @@ export function Sales() {
         />
       </section>
 
+      {hasPermission("pos_terminal.manage") && hasPermission("sales.view") && onStoreServer() &&
+        <CashReturns store terminal={getBoundTerminalId() ?? undefined} />}
+      <details className="space-y-3">
+        <summary className="cursor-pointer text-sm font-medium">Find an original receipt or check daily totals</summary>
+        <ReceiptReview />
+      </details>
       <Card>
         <CardHeader className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div>

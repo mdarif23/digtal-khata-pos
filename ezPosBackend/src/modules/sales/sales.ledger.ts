@@ -295,6 +295,7 @@ export async function postSaleLedgerEntry(
 }
 
 export interface RefundLedgerParams {
+  entryDate?:string;
   businessId: number;
   saleId: number;
   refundId: number;
@@ -462,6 +463,7 @@ export async function postRefundLedgerEntry(
     businessId: params.businessId,
     memo: `Refund of sale ${params.saleId}`,
     sourceType: "sale_refund",
+    ...(params.entryDate && {entryDate:params.entryDate}),
     sourceId: params.refundId,
     cashFlowCategory: "operating",
     lines,
@@ -479,6 +481,7 @@ export async function postRefundLedgerEntry(
 export async function postDueCollectionLedgerEntry(
   tx: Tx,
   params: {
+    entryDate?:string;
     businessId: number;
     paymentId: number;
     amount: number;
@@ -559,6 +562,7 @@ export async function postDueCollectionLedgerEntry(
     businessId: params.businessId,
     memo: `Due collection on sale payment ${params.paymentId}`,
     sourceType: "sale_due_collection",
+    ...(params.entryDate && {entryDate:params.entryDate}),
     sourceId: params.paymentId,
     cashFlowCategory: "operating",
     lines,

@@ -1,3 +1,5 @@
+import { env } from "../../config/env.js";
+import { requireTerminalContext } from "../../middleware/terminalContext.js";
 import express from "express";
 import * as customersController from "./customers.controller.js";
 import { requireAuth } from "../../middleware/auth.js";
@@ -28,6 +30,7 @@ router.post(
   "/api/customers",
   ...write,
   requirePermission("customers.create"),
+  ...(env.syncEnabled ? [requireTerminalContext()] : []),
   customersController.createCustomer,
 );
 // E1-004: correct a customer's contact details (customers.edit; audited).

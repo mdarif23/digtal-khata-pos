@@ -67,6 +67,7 @@ describe("buildOfflineReceipt", () => {
     expect(receipt.discount).toBe(100);
     expect(receipt.finalTotal).toBe(900);
     expect(receipt.paidAmount).toBe(900);
+    expect(receipt.change).toBe(100);
     expect(receipt.dueAmount).toBe(0);
     expect(receipt.paymentStatus).toBe("paid");
     expect(receipt.items).toHaveLength(1);

@@ -36,7 +36,7 @@ function usb(): UsbLike | null {
 }
 
 export function isUsbSupported(): boolean {
-  return usb() !== undefined;
+  return usb() !== null;
 }
 
 let device: UsbDeviceLike | null = null;
@@ -100,12 +100,15 @@ async function transfer(data: Uint8Array): Promise<void> {
   if (!device || endpointNumber === null) {
     throw new Error("No USB printer connected.");
   }
-  await device.transferOut(endpointNumber, Uint8Array.from(data));
+  const response = await device.transferOut(endpointNumber, Uint8Array.from(data)) as {status?:string;bytesWritten?:number}|undefined;
+  if((response?.status && response.status!=="ok") ||
+    (response?.bytesWritten!==undefined && response.bytesWritten!==data.byteLength))
+    throw new Error("The USB printer did not confirm a complete transfer.");
 }
 
 export async function printReceiptUsb(
   payload: ReceiptPrintPayload,
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; uncertain?: boolean }> {
   if (!usbPrinterConnected()) {
     return { ok: false, error: "No USB printer connected." };
   }
@@ -115,7 +118,7 @@ export async function printReceiptUsb(
   } catch (err) {
     disconnectUsbPrinter();
     return {
-      ok: false,
+      ok: false, uncertain: true,
       error:
         err instanceof Error ? err.message : "USB printing failed — printer disconnected.",
     };

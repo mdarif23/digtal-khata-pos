@@ -695,8 +695,9 @@ describe("pos price override + minimum floors integration", { skip: !runIntegrat
     const headers = { "X-Location-Id": String(outlet) };
     const db = pgClient!;
     const [sale] = (await db.query(
-      `INSERT INTO sales (business_id, location_id, status, channel, subtotal, discount, vat, final_total, delivery_fee)
-       VALUES ($1, $2, 'completed', 'pos', 210, 20, 18, 205, 5) RETURNING id`,
+      // Raw fixture inserts bypass checkout's per-business invoice sequence.
+      `INSERT INTO sales (business_id, location_id, status, channel, subtotal, discount, vat, final_total, delivery_fee, invoice_number)
+       VALUES ($1, $2, 'completed', 'pos', 210, 20, 18, 205, 5, 'TEST-PROFIT-' || $2::integer) RETURNING id`,
       [businessId, outlet],
     )).rows;
     const [line] = (await db.query(

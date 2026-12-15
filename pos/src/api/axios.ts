@@ -1,4 +1,5 @@
 import axios from "axios";
+import {forgetResume,readResume} from "../features/pos/offline/resume.js";
 import { selectBusiness } from "../auth/businessSelection";
 import {
   useSessionStore,
@@ -17,6 +18,10 @@ const runtimeApiUrl =
   typeof window !== "undefined" &&
   (window as { ezposConfig?: { apiUrl?: string } }).ezposConfig?.apiUrl;
 const baseURL = runtimeApiUrl || import.meta.env.VITE_API_URL || "http://localhost:3000/api";
+let storeRuntime = typeof window !== "undefined" &&
+  (window as { ezposConfig?: { storeMode?: boolean } }).ezposConfig?.storeMode === true;
+export function onStoreServer() { return storeRuntime; }
+
 const api = axios.create({
   baseURL,
 });
@@ -84,6 +89,7 @@ const OFFLINE_SESSION_TTL_MS = 7 * 24 * 3600_000; // refresh-token TTL parity
  */
 let offlineFallbackActive = false;
 class OfflineReconnectError extends Error {}
+class StoreNetworkRedirect extends Error {}
 
 export function isOfflineFallbackActive(): boolean {
   return offlineFallbackActive;
@@ -113,6 +119,7 @@ function saveOfflineSessionSnapshot(): void {
 }
 
 function tryRestoreOfflineSession(): boolean {
+  if (storeRuntime) return false;
   if (navigator.onLine) return false;
   try {
     const raw = localStorage.getItem(OFFLINE_SESSION_KEY);
@@ -228,6 +235,11 @@ export function bindThisTerminal(terminalId: number | null): void {
 }
 
 export function clearSession(): void {
+  forgetResume();
+  resetMemory();
+}
+function resetMemory(){
+  resumeUntil=0;
   accessToken = null;
   activeBusinessId = null;
   activeLocationId = null;
@@ -260,7 +272,8 @@ export async function logout(): Promise<void> {
     // Best-effort: the cookie will expire on its own if the call fails.
   }
   clearSession();
-  window.location.href = `${WEBSITE_URL}/sign-in`;
+  try { localStorage.removeItem(OFFLINE_SESSION_KEY); } catch { /* local storage unavailable */ }
+  window.location.href = storeRuntime ? "/?store-login" : `${WEBSITE_URL}/sign-in`;
 }
 
 function redirectToSignIn(reason?: string): never {
@@ -270,10 +283,43 @@ function redirectToSignIn(reason?: string): never {
     throw new Error("offline_fallback_active");
   }
   const query = reason ? `?pos_error=${encodeURIComponent(reason)}` : "";
-  window.location.href = `${WEBSITE_URL}/sign-in${query}`;
+  window.location.href = storeRuntime ? "/?store-login" : `${WEBSITE_URL}/sign-in${query}`;
   // Reject instead of resolving: the app must not mount without a session
   // (it would fire every store call unauthenticated and re-trigger redirects).
+  if(storeRuntime&&reason==="refresh_failed_network")throw new StoreNetworkRedirect("session_redirect: refresh_failed_network");
   throw new Error(`session_redirect: ${reason ?? "unknown"}`);
+}
+
+let resumeUntil=0;
+export async function resumePreparedCounter(passphrase:string){
+  if(!storeRuntime || accessToken)throw Error("Check store mode.");
+  const data=await readResume(passphrase);
+  const c=data.connection;
+  // Only transport loss permits a prepared session. An HTTP denial or
+  // recovery response is authoritative even if the browser reports offline.
+  const result=await publicApi.get("/store/profile",{timeout:3500}).catch(error=>{
+    if(!axios.isAxiosError(error)||error.response||error.code==="ERR_CANCELED")throw Error("Reconnect.");
+    return null;
+  });
+  if(result)throw Error("Use connected sign-in.");
+  bindTerminalScope(c.user,c.business,c.location,baseURL,true);
+  if(currentTerminalId()!==data.station)throw Error("This counter changed.");
+  const db=await import("../features/pos/offline/db.js");
+  db.bindSessionScope(c.user,c.business);
+  db.bindOutboxScope(c.location,data.station);
+  await (await import("../features/pos/offline/continuity.js")).checkOfflineReady(c);
+  offlineFallbackActive=true;
+  resumeUntil=data.end;
+  sessionUser={id:c.user,fullName:data.name};
+  activeBusinessId=c.business;activeLocationId=c.location;
+  useSessionStore.getState().setSession({user:sessionUser,businessId:c.business,businessMode:data.businessMode,
+    roles:[],roleName:"Offline cashier",roleSlug:"cashier",
+    permissions:data.permissions.filter(p=>["pos.view","pos.create_sale","products.view","inventory.view","taxes.view","customers.view","receipt_settings.view"].includes(p))});
+  useSessionStore.getState().setLocationContext([data.branch],c.location);
+  const {useOfflineStore}=await import("../features/pos/offline/offlineStore.js");
+  useOfflineStore.setState({connection:{...c,expires:new Date(data.end).toISOString()},online:false,offlineMode:true,
+    checkingFailed:true,checkedAt:null});
+  await initializeOfflinePos(c.business);
 }
 
 async function loadSession(reconnecting = false): Promise<void> {
@@ -286,16 +332,21 @@ async function loadSession(reconnecting = false): Promise<void> {
   //    new cookie is already in the jar) — retry once before giving up.
   const attemptRefresh = () =>
     api.post<{ accessToken?: string }>("/auth/refresh", null, {
-      withCredentials: true,
+      withCredentials: true,timeout:6000,
     });
   let res = await attemptRefresh().catch((err) => err.response ?? null);
   if (res?.status === 401) {
     await new Promise((resolve) => setTimeout(resolve, 300));
     res = await attemptRefresh().catch((err) => err.response ?? null);
   }
+  if(res?.status===401||res?.status===403){
+    forgetResume();
+    try{localStorage.removeItem(OFFLINE_SESSION_KEY);}catch{/* no cache */}
+  }
   if (res?.status === 429) {
     throw new SessionPaused(Number(res.headers?.["retry-after"]) || 60);
   }
+  if (res?.headers?.["x-ezpos-runtime"] === "store") storeRuntime = true;
   accessToken = res?.data?.accessToken ?? null;
   if (accessToken === null || res?.status !== 200) {
     if (tryRestoreOfflineSession() && activeBusinessId !== null) {
@@ -392,8 +443,17 @@ async function loadSession(reconnecting = false): Promise<void> {
     redirectToSignIn(`me_failed_${status}`);
   }
 
+  if(storeRuntime){
+    resumeUntil=0;
+    try{
+    const old=localStorage.getItem("ezpos.prepared.identity");
+    const next=[baseURL,sessionUser?.id,activeBusinessId,activeLocationId].join("/");
+    if(old!==next)forgetResume();
+    localStorage.setItem("ezpos.prepared.identity",next);
+    }catch{forgetResume();}
+  }
   // Snapshot for the offline fallback (Phase 3) — after everything resolved.
-  saveOfflineSessionSnapshot();
+  if (!storeRuntime) saveOfflineSessionSnapshot();
 
   // 4. Signed in but no business yet — the website dashboard is where
   //    businesses are created.
@@ -415,7 +475,7 @@ async function initializeOfflinePos(businessId: number): Promise<void> {
   bindOfflineSession(getSessionUser()?.id ?? "anon", businessId);
   // Terminal binding (multi-terminal): resolve BEFORE cart restore so the
   // persisted cart scope matches the bound terminal.
-  bindTerminalScope(getSessionUser()?.id ?? "anon", businessId);
+  bindTerminalScope(getSessionUser()?.id ?? "anon", businessId, activeLocationId, baseURL, storeRuntime);
   const { bindOutboxScope } = await import("../features/pos/offline/db.js");
   bindOutboxScope(activeLocationId, currentTerminalId());
   useOfflineStore.getState().startWatchers();
@@ -477,6 +537,10 @@ export async function refreshLocationContext(): Promise<void> {
  * a completed bootstrap short-circuits.
  */
 export function bootstrapSession(): Promise<void> {
+  if(offlineFallbackActive&&storeRuntime&&resumeUntil){
+    if(Date.now()>=resumeUntil){clearSession();redirectToSignIn("expired");}
+    return Promise.resolve();
+  }
   const reconnecting = offlineFallbackActive && navigator.onLine;
   if (offlineFallbackActive) {
     if (!navigator.onLine) return bootstrapPromise ?? Promise.resolve();
@@ -490,6 +554,9 @@ export function bootstrapSession(): Promise<void> {
         accessToken = null;
         offlineFallbackActive = true;
         bootstrapPromise = null;
+      } else if(err instanceof StoreNetworkRedirect){
+        // An unreachable store must not erase the prepared operator on reload.
+        resetMemory();
       } else {
         clearSession();
       }
@@ -500,6 +567,11 @@ export function bootstrapSession(): Promise<void> {
 }
 
 api.interceptors.request.use((config) => {
+  if(storeRuntime&&offlineFallbackActive){
+    if(Date.now()>=resumeUntil){clearSession();redirectToSignIn("expired");}
+    // Never replay a cached identity into an unrelated server session.
+    throw new axios.AxiosError("Offline counter","ERR_NETWORK",config);
+  }
   if (accessToken) {
     config.headers.Authorization = `Bearer ${accessToken}`;
   }
@@ -515,6 +587,7 @@ api.interceptors.request.use((config) => {
   const terminalId = currentTerminalId();
   if (terminalId !== null) {
     config.headers["X-Terminal-Id"] = String(terminalId);
+    config.withCredentials = true;
   }
   return config;
 });

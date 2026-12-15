@@ -33,6 +33,7 @@ export interface BridgeConfig {
   backendUrl: string;
   pollIntervalMs: number;
   printers: PrinterConfig[];
+  drawerPrinter?:string|undefined;
 }
 
 export interface TerminalCredentials {
@@ -49,6 +50,7 @@ export interface BridgeCommand {
   terminalId: number;
   type: string;
   status: string;
+  expiresAt:string;
   saleId: number | null;
   reason: string | null;
 }
@@ -77,7 +79,7 @@ export class DrawerKickError extends Error {
 export interface DrawerAdapter {
   readonly printer: PrinterConfig;
   /** Sends the drawer-open pulse. Resolves; never leaves pending timers. */
-  kick(): Promise<DrawerKickResult>;
+  kick(deadline?:number): Promise<DrawerKickResult>;
   dispose(): void;
 }
 

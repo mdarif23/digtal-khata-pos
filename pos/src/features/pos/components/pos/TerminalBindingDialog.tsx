@@ -16,7 +16,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog.js";
 
+import { StationClaim } from "@/features/hardware/components/DeviceEnrollment";
+
 interface TerminalOption {
+  stationRequired?: boolean;
   id: number;
   name: string;
   status: string;
@@ -41,6 +44,7 @@ interface TerminalOption {
 export function TerminalBindingDialog() {
   const { hasPermission } = usePermissions();
   const activeLocationName = useSessionStore((s) => s.activeLocationName);
+  const [store, setStore] = useState(false);
   const [open, setOpen] = useState(false);
   const [required, setRequired] = useState(false);
   const [terminals, setTerminals] = useState<TerminalOption[] | null>(null);
@@ -53,16 +57,22 @@ export function TerminalBindingDialog() {
     void (async () => {
       try {
         const [terminalRes, settingsRes] = await Promise.all([
-          axios.get<{ success: boolean; data: TerminalOption[] }>("/terminals"),
+          axios.get<{ success: boolean; data: TerminalOption[] }>("/terminals").catch(() => null),
           axios
-            .get<{ data: { requireTerminal?: boolean } }>("/pos-settings")
+            .get<{ data: { requireTerminal?: boolean; storeMode?: boolean } }>("/pos-settings")
             .catch(() => null),
         ]);
         if (cancelled) return;
+        if (settingsRes?.data?.data?.storeMode) { setStore(true); return; }
+        if (!terminalRes) return;
         const requireTerminal = settingsRes?.data?.data?.requireTerminal === true;
         const active = (terminalRes.data.data ?? []).filter(
-          (terminal) => terminal.status === "active",
+          (terminal) => terminal.status === "active" && !terminal.stationRequired,
         );
+        if (active.length === 0 && terminalRes.data.data.some(t => t.stationRequired && t.status === "active")) {
+          setStore(true);
+          return;
+        }
         if (active.length === 0) {
           if (hasPermission("pos_terminal.manage")) {
             // One-PC shop, nothing registered yet — offer the one-click
@@ -101,6 +111,17 @@ export function TerminalBindingDialog() {
       });
     }
   }
+
+  if (store) return <Dialog open>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>Register this PC at {activeLocationName}</DialogTitle>
+        <DialogDescription>Ask a manager for a PC code from Hardware settings.</DialogDescription>
+      </DialogHeader>
+      <StationClaim />
+      {hasPermission("pos_terminal.manage") && <a href="/settings/hardware" className="underline">Manage terminals</a>}
+    </DialogContent>
+  </Dialog>;
 
   if (terminals === null && !offerSetup) return null;
 

@@ -428,6 +428,12 @@ export async function createExpense(
   callerIsOwner: boolean,
   data: ExpenseWriteInput,
 ) {
+  const created = await db.transaction(tx=>createExpenseInTx(tx,businessId,locationId,recordedBy,callerIsOwner,data));
+  return loadDetail(businessId, created);
+}
+
+export async function createExpenseInTx(tx:Tx,businessId:number,locationId:number,
+  recordedBy:number,callerIsOwner:boolean,data:ExpenseWriteInput,storeDay?:string){
   await assertAttribution(businessId, data);
   if (data.record_as === "unpaid" && data.initial_payment) {
     throw new BadRequestError(
@@ -458,7 +464,7 @@ export async function createExpense(
     );
   }
 
-  const created = await db.transaction(async (tx) => {
+  {
     const { approvalToken, ...identity } = data;
     const control = await verifyExpensePolicy(tx, { businessId, actorId: recordedBy, locationId },
       { amount: data.amount, categoryId: data.category_id }, { type: "create", data: identity }, approvalToken,
@@ -528,6 +534,7 @@ export async function createExpense(
     // Finance & Growth: post the expense to the ledger (no-op before
     // activation; idempotent per expense; atomic with the expense).
     await postExpenseLedgerEntry(tx, {
+      ...(storeDay && {entryDate:storeDay}),
       businessId,
       expense: {
         id: expense.id,
@@ -564,8 +571,7 @@ export async function createExpense(
       },
     });
     return expense;
-  });
-  return loadDetail(businessId, created);
+  }
 }
 
 export async function updateExpense(
@@ -840,13 +846,14 @@ export async function recordExpensePayment(
   callerIsOwner: boolean,
   data: ExpensePaymentCreateInput,
   locationIds: number[] | null = null,
+  storeTx?:import("../../services/audit.js").Tx,
 ) {
   if (data.register_session_id && data.payment_method !== "Cash") {
     throw new BadRequestError(
       "Only cash payments can be tied to a register session.",
     );
   }
-  return db.transaction(async (tx) => {
+  return (storeTx??db).transaction(async (tx) => {
     const [expense] = await tx
       .select({
         id: expenses.id,
@@ -963,6 +970,7 @@ export async function recordExpensePayment(
     // Finance & Growth: post the settlement to the ledger (DR payable /
     // CR cash; no-op before activation; idempotent per payment).
     await postExpensePaymentLedgerEntry(tx, {
+      ...(storeTx && data.payment_date && {entryDate:data.payment_date}),
       businessId,
       paymentId: payment.id,
       amount: Number(data.amount),

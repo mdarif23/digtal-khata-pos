@@ -35,9 +35,9 @@ export const customers = pgTable(
     /**
      * Stable cross-server identity (Phase 2): the LAN server generates it;
      * the cloud adopts the same UUID so offline-created customers map to
-     * exactly one cloud row. NULL for cloud-native customers.
+     * exactly one cloud row. Generated at creation for cloud-native customers too.
      */
-    clientUuid: uuid("client_uuid"),
+    clientUuid: uuid("client_uuid").defaultRandom().notNull(),
     /**
      * P3 Phase 1 (F2, migration 0081): maximum outstanding receivable this
      * customer may carry. NULL = unlimited (every pre-existing customer —

@@ -19,8 +19,7 @@ import {
   type ReceiptConfig,
 } from "@/features/receipt-settings/schemas/documentSettings.schema.js";
 
-// Global set across mounts to prevent duplicate automatic prints for the same sale
-const printedSaleIds = new Set<string | number>();
+import {queueReceipt} from "@/hardware/receiptQueue";
 
 const FALLBACK_BRANDING: DocumentBranding = {
   name: "ezPos Store",
@@ -140,6 +139,7 @@ export interface PrintReceiptOptions {
   branding?: DocumentBranding;
   copies?: number;
   isAutoPrint?: boolean;
+  reprint?: boolean;
 }
 
 export function usePrintReceipt() {
@@ -160,17 +160,9 @@ export function usePrintReceipt() {
         return false;
       }
 
-      // Guard: If auto-print, ensure it only triggers once per sale
-      if (options?.isAutoPrint) {
-        if (printedSaleIds.has(receipt.saleId)) {
-          return false;
-        }
-        printedSaleIds.add(receipt.saleId);
-      }
-
-      if (isPrintingRef.current) {
-        return false;
-      }
+      if (options?.reprint) receipt={...receipt,invoiceNumber:"COPY "+receipt.invoiceNumber};
+      const dispatch=async()=>{
+      if (isPrintingRef.current && !options?.isAutoPrint) return false;
       isPrintingRef.current = true;
 
       try {
@@ -195,9 +187,8 @@ export function usePrintReceipt() {
         }
 
         // Hardware path (Module 9): a connected USB thermal printer prints
-        // directly — no browser dialog. ANY failure falls through to the
-        // browser-print pipeline below, so a device problem can never lose
-        // or corrupt a receipt. ESC/POS carries a subset of the document.
+        // directly. A missing device can use the browser. An uncertain
+        // transfer needs physical verification before a manual copy.
         const hardware = useHardwareStore.getState();
         if (hardware.mode === "usb") {
           const payload = toPrintPayload(
@@ -229,6 +220,10 @@ export function usePrintReceipt() {
               payload,
               async () => false, // no-op: the browser fallback is below
             );
+            if (result.uncertain) {
+              toast.add({title:"Verify the printer before making a copy",description:"The USB transfer was interrupted. Check the last receipt.",type:"warning"});
+              return false;
+            }
             if (result.ok && result.mode === "usb") {
               return true;
             }
@@ -245,11 +240,16 @@ export function usePrintReceipt() {
         printHtmlInIframe(html);
         return true;
       } finally {
-        // Release the lock once the print dialog has been invoked.
-        setTimeout(() => {
-          isPrintingRef.current = false;
-        }, 400);
+        await new Promise(resolve=>setTimeout(resolve,400));
+        isPrintingRef.current=false;
       }
+      };
+      if(!options?.isAutoPrint)return dispatch();
+      const key=JSON.stringify([receipt.saleId,receipt.invoiceNumber,receipt.createdAt??receipt.saleDate]);
+      return queueReceipt(key,dispatch).catch(()=>{
+        toast.add({title:"Check the last receipt before making a copy",type:"warning"});
+        return false;
+      });
     },
     [settings],
   );

@@ -93,6 +93,7 @@ export async function loadCustomersWithCache<T>(
 // ---------------------------------------------------------------------------
 
 export interface CachedBatch {
+  scanCode?: string;
   id: number;
   batchNumber: string;
   quantityRemaining: number;

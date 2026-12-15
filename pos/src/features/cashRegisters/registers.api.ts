@@ -157,11 +157,12 @@ export async function addCashMovementApi(
   type: ManualMovementType,
   amount: number,
   note?: string,
-  opts?: { referenceNo?: string; approvalToken?: string },
+  opts?: { referenceNo?: string; approvalToken?: string;operationId?:string },
 ): Promise<RegisterSession> {
   const res = await api.post<{ success: boolean; data: RegisterSession }>(
     `/sessions/${sessionId}/cash-movement`,
     {
+      operationId:opts?.operationId??crypto.randomUUID(),
       type,
       amount,
       ...(note ? { note } : {}),

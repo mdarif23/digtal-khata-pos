@@ -1,8 +1,10 @@
 // Imported for its startup-validation side effects: fails fast with a clear
 // message when required configuration (e.g. AUTH_JWT_SECRET) is missing.
 import "./config/env.js";
+import { env } from "./config/env.js";
+import { startRuntime, stopRuntime } from "./store/runtime.js";
 import { buildApp } from "./app.js";
-import { pool } from "./config/db.js";
+import { pool } from "./db/schema/index.js";
 import { ensureRbacSeed } from "./rbac/seed.js";
 import { startScheduler, stopScheduler } from "./jobs/scheduler.js";
 import { bootstrapPlatformAdmin } from "./services/platformAdminBootstrap.js";
@@ -12,7 +14,14 @@ import {
   stopSyncAgent,
 } from "./sync/sync.agent.js";
 
+try {
+  await startRuntime();
+} catch {
+  if (!env.syncEnabled) throw new Error("Database profile or schema mismatch. Check migrations and runtime configuration.");
+  console.error("Store identity unavailable. Recovery mode preserves existing receipts.");
+}
 const app = buildApp();
+if (!env.syncEnabled) {
 
 // Seeds the permission catalog (idempotent) so role creation can reference
 // permission rows at any time. Failures are logged; the server still starts.
@@ -28,10 +37,10 @@ bootstrapPlatformAdmin().catch((err) => {
 
 // Subscription lifecycle sweeps (trial expiry, reminders, grace suspension)
 // on a fixed interval — disabled with JOBS_ENABLED=false.
-startScheduler();
+  startScheduler();
+}
 
-// LAN sync agent (Phase 2): only runs when EZPOS_SYNC_ENABLED=true with a
-// cloud URL + sync-agent terminal credential configured (never on cloud).
+// Only a verified store profile with a sealed assignment starts the worker.
 if (isSyncEnabled()) {
   console.log("LAN sync agent enabled — syncing with the cloud backend.");
   startSyncAgent();
@@ -50,9 +59,11 @@ if (Number.isInteger(TRUST_PROXY) && TRUST_PROXY > 0) {
   app.set("trust proxy", TRUST_PROXY);
 }
 
-const server = app.listen(PORT, () =>
-  console.log(`server is running on PORT ${PORT}`),
-);
+import {storeEndpoint} from "./store/endpoint.js";
+const localOrigin=env.syncEnabled ? process.env.EZPOS_STORE_ORIGIN : undefined;
+const server = localOrigin
+  ? storeEndpoint(app,localOrigin).listen(Number(new URL(localOrigin).port || 443),"0.0.0.0")
+  : app.listen(PORT, () => console.log(`server is running on PORT ${PORT}`));
 
 // Graceful shutdown: stop accepting connections, let in-flight requests (and
 // their database transactions) finish, then close the connection pool.
@@ -62,6 +73,7 @@ async function shutdown(signal: string) {
   stopSyncAgent();
   server.close(async () => {
     try {
+      await stopRuntime();
       await pool.end();
       process.exit(0);
     } catch (err) {
@@ -78,3 +90,14 @@ async function shutdown(signal: string) {
 
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 process.on("SIGINT", () => void shutdown("SIGINT"));
+if(process.env.EZPOS_SERVICE_HOST==="1"){
+  let stopping=false;
+  const stop=()=>{
+    if(stopping)return;
+    stopping=true;
+    process.stdin.pause();
+    void shutdown("service");
+  };
+  process.stdin.once("end",stop);
+  process.stdin.once("data",stop);
+}

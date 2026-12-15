@@ -1,3 +1,4 @@
+import { env } from "../../config/env.js";
 import express from "express";
 import { z } from "zod";
 import type { Request, Response } from "express";
@@ -123,6 +124,13 @@ router.post(
   "/api/offline/sync",
   bridgePollRateLimit,
   ...write,
+  (req, res, next) => {
+    if (env.syncEnabled && Array.isArray(req.body?.ops) && req.body.ops.some((op: { type: string }) =>
+      !req.membership?.permissions.includes(op.type === "sale.create" ? "pos.create_sale" : "customers.create"))) {
+      return res.status(403).json({ message: "You no longer have access to this operation. Preserve the queue." });
+    }
+    next();
+  },
   async (req: Request, res: Response) => {
     try {
       const parsed = syncSchema.safeParse(req.body);

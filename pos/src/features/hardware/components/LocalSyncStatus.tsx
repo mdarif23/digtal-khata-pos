@@ -3,8 +3,10 @@ import api from "../../../api/axios.js";
 import { formatDateTime } from "@/features/reports/utils/reportUtils";
 
 interface SyncStatusData {
+  lanMode?: boolean;
   agentEnabled: boolean;
   pendingCount: number;
+  delivery?: { mode:string; reason:string|null; outstanding:number; review:number; waiting:number; retryAt:string|null };
   streams: {
     stream: string;
     cursor: string | null;
@@ -23,6 +25,7 @@ interface SyncStatusData {
  */
 export function LocalSyncStatus() {
   const [status, setStatus] = useState<SyncStatusData | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
   const [gone, setGone] = useState(false);
 
   useEffect(() => {
@@ -31,15 +34,17 @@ export function LocalSyncStatus() {
       try {
         const res = await api.get<{ data: SyncStatusData }>("/sync/status");
         if (!cancelled) {
+          setUnavailable(false);
           const data = res.data.data;
-          if (!data.agentEnabled && (data.streams?.length ?? 0) === 0) {
+          if (!data.lanMode && !data.agentEnabled && (data.streams?.length ?? 0) === 0) {
             setGone(true); // cloud deployment — nothing to show
           } else {
+            setGone(false);
             setStatus(data);
           }
         }
       } catch {
-        if (!cancelled) setGone(true); // endpoint unavailable — hide quietly
+        if (!cancelled) setUnavailable(true);
       }
     };
     void load();
@@ -50,7 +55,11 @@ export function LocalSyncStatus() {
     };
   }, []);
 
-  if (gone || !status) return null;
+  if (gone) return null;
+  if (unavailable) return <p role="status">Sync status unavailable. Keep pending receipts and check the connection.</p>;
+  if (!status) return null;
+  const healthy = (!status.delivery || (status.delivery.mode === "events" && !status.delivery.review)) && status.agentEnabled && status.streams.some(s => s.lastPushAt) &&
+    !status.streams.some(s => s.lastError);
 
   return (
     <div className="space-y-2 rounded-xl border border-slate-200 p-4">
@@ -58,22 +67,27 @@ export function LocalSyncStatus() {
         <div>
           <h3 className="font-semibold">Local server sync</h3>
           <p className="text-sm text-slate-500">
-            This machine is the shop's LAN server. It pushes sales to the
-            cloud and pulls identity, catalog and stock.
+            Cash sales use assigned stock. Credit requires cloud checkout. Keep pending receipts.
+            {!healthy && " Sync needs attention. Check the connection or contact support."}
           </p>
         </div>
         <span
           className={`rounded-full px-3 py-1 text-xs font-medium ${
-            status.pendingCount === 0
+            healthy && status.pendingCount === 0
               ? "bg-emerald-50 text-emerald-700"
               : "bg-amber-50 text-amber-700"
           }`}
         >
-          {status.pendingCount === 0
-            ? "All sales synced"
+          {healthy && status.pendingCount === 0
+            ? "No pending sales"
             : `Pending: ${status.pendingCount}`}
         </span>
       </div>
+      {status.delivery && <div className="space-y-1 text-sm" role="status">
+        <p>{status.delivery.outstanding} uploads outstanding · {status.delivery.waiting} waiting for customers · {status.delivery.review} need review</p>
+        {status.delivery.mode !== "events" && <p>{status.delivery.reason || "Uploads are on hold. Keep this server and its records intact."}</p>}
+        {status.delivery.retryAt && Date.parse(status.delivery.retryAt)>Date.now() && <p>Retry after {formatDateTime(status.delivery.retryAt)}</p>}
+      </div>}
       <table className="w-full text-sm">
         <thead className="text-left text-xs uppercase tracking-wide text-slate-400">
           <tr>

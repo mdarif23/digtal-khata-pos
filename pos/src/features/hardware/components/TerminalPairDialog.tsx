@@ -16,7 +16,7 @@ import { API_BASE_URL } from "../../../api/axios.js";
 import { useMintPairingCode } from "../hooks/useTerminals";
 
 /** The bridge appends /api/... itself — the command needs the bare origin. */
-const backendOrigin = API_BASE_URL.replace(/\/api\/?$/, "");
+const backendOrigin = new URL(API_BASE_URL,window.location.origin).origin;
 
 /**
  * Pairing dialog: mints a one-time code the user types into the Windows
@@ -110,7 +110,7 @@ export function TerminalPairDialog(props: {
             below) and enter this code when it asks. The bridge receives its
             secret directly — it is never shown here.
             {attachMode
-              ? ` The code attaches the bridge to the existing terminal “${props.terminal!.name}”.`
+              ? ` Verify the business and branch IDs on the bridge before confirming. Pairing disconnects the previous bridge on “${props.terminal!.name}”.`
               : ""}
           </DialogDescription>
         </DialogHeader>

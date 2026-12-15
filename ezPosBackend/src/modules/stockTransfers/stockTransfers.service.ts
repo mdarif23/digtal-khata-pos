@@ -181,6 +181,7 @@ export async function createTransfer(
   input: CreateTransferInput,
   reversalOfTransferId: number | null = null,
   automationLaneId: number | null = null,
+  storeTx?:import("../../services/audit.js").Tx,
 ): Promise<TransferDetail> {
   if (input.fromLocationId === input.toLocationId) {
     throw new BadRequestError(
@@ -194,7 +195,7 @@ export async function createTransfer(
 
   const variantIds = [...new Set(input.items.map((item) => item.variantId))];
 
-  return db.transaction(async (tx) => {
+  return (storeTx??db).transaction(async (tx) => {
     const { requestId, ...intent } = input;
     const requestHash = requestId ? sha256OfJson(reversalOfTransferId ? { ...intent, reversalOfTransferId } : intent) : null;
     if (requestId) {
@@ -673,8 +674,9 @@ export async function shipTransfer(
   callerIsOwner: boolean,
   transferId: number,
   input: ShipTransferInput,
+  storeTx?:import("../../services/audit.js").Tx,
 ): Promise<TransferDetail> {
-  return db.transaction(async (tx) => {
+  return (storeTx??db).transaction(async (tx) => {
     const [transfer] = await tx
       .select()
       .from(stockTransfers)
@@ -813,7 +815,7 @@ async function readTransferableStock(
       + pos_card_held_quantity(${stock.id}) + stock_transfer_held_quantity(${stock.id})
       + COALESCE((SELECT SUM(GREATEST(allocated_qty - consumed_qty, 0)) FROM offline_allocations
           WHERE business_id = ${businessId} AND location_id = ${locationId} AND variant_id = ${variantId}
-          AND status = 'active' AND expires_at > clock_timestamp()), 0))::float8 AS quantity
+          AND status = 'active'), 0))::float8 AS quantity
   `) : null;
   const otherHolds = Math.max(0, (held?.rows[0]?.quantity ?? 0) - reservationCredit);
   const available = Math.max(0, Number(stock?.quantity ?? 0) - otherHolds);
@@ -935,8 +937,9 @@ export async function receiveTransfer(
   callerIsOwner: boolean,
   transferId: number,
   input: ReceiveTransferInput,
+  storeTx?:import("../../services/audit.js").Tx,
 ): Promise<TransferDetail> {
-  return db.transaction(async (tx) => {
+  return (storeTx??db).transaction(async (tx) => {
     const [transfer] = await tx
       .select()
       .from(stockTransfers)

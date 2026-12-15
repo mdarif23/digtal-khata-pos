@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/select";
 import { PermissionButton } from "@/components/common/PermissionGuard";
 import { formatCurrency, formatDateTime } from "@/features/reports/utils/reportUtils";
+import {onStoreServer} from "@/api/axios";
 import { useOfflineStore } from "@/features/pos/offline/offlineStore.js";
 import { RegisterCountHistory } from "./components/RegisterCountHistory";
 import { ClosedRegisterReviews } from "./components/ClosedRegisterReviews";
@@ -153,7 +154,8 @@ export function RegisterPage() {
 
   const openMutation = useMutation({
     mutationFn: async (input: { registerId: number; openingCash: number }) => {
-      if (!navigator.onLine) {
+      if(onStoreServer()&&!useOfflineStore.getState().online) throw new Error("Reconnect to the store server for shift operations.");
+      if (!onStoreServer() && !navigator.onLine) {
         await queueOfflineOp(
           "drawer.open",
           { registerId: input.registerId, openingCash: input.openingCash },
@@ -175,6 +177,7 @@ export function RegisterPage() {
       }),
   });
 
+  const movementRetry=useRef<{content:string;key:string}|null>(null);
   const movementMutation = useMutation({
     mutationFn: async (input: {
       sessionId: number;
@@ -182,7 +185,8 @@ export function RegisterPage() {
       amount: number;
       note?: string;
     }) => {
-      if (!navigator.onLine) {
+      if(onStoreServer()&&!useOfflineStore.getState().online) throw new Error("Reconnect to the store server for shift operations.");
+      if (!onStoreServer() && !navigator.onLine) {
         await queueOfflineOp(
           "drawer.movement",
           {
@@ -195,10 +199,13 @@ export function RegisterPage() {
         );
         return null;
       }
-      return addCashMovementApi(input.sessionId, input.type, input.amount, input.note);
+      const content=JSON.stringify(input);
+      if(movementRetry.current?.content!==content) movementRetry.current={content,key:crypto.randomUUID()};
+      return addCashMovementApi(input.sessionId,input.type,input.amount,input.note,{operationId:movementRetry.current.key});
     },
     onSuccess: (data) => {
       if (data === null) return; // queued offline
+      movementRetry.current=null;
       setMovementAmount("");
       setMovementNote("");
       invalidate();
@@ -213,7 +220,8 @@ export function RegisterPage() {
 
   const closeMutation = useMutation({
     mutationFn: async (input: { sessionId: number; countedCash: number }) => {
-      if (!navigator.onLine) {
+      if(onStoreServer()&&!useOfflineStore.getState().online) throw new Error("Reconnect to the store server for shift operations.");
+      if (!onStoreServer() && !navigator.onLine) {
         await queueOfflineOp(
           "drawer.close",
           { countedCash: input.countedCash },

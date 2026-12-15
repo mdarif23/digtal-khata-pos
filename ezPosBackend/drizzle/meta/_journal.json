@@ -1519,6 +1519,19 @@
     {"idx":238,"version":"7","when":1797120028000,"tag":"0238_webhook_rotation","breakpoints":true},
     {"idx":239,"version":"7","when":1797120029000,"tag":"0239_webhook_retention","breakpoints":true},
     {"idx":240,"version":"7","when":1797120030000,"tag":"0240_webhook_health","breakpoints":true},
-    {"idx":241,"version":"7","when":1797120031000,"tag":"0241_webhook_stock_scope","breakpoints":true}
+    {"idx":241,"version":"7","when":1797120031000,"tag":"0241_webhook_stock_scope","breakpoints":true},
+    {"idx":242,"version":"7","when":1797120032000,"tag":"0242_store_identity","breakpoints":true},
+    {"idx":243,"version":"7","when":1797120033000,"tag":"0243_recoverable_events","breakpoints":true},
+    {"idx":244,"version":"7","when":1797120034000,"tag":"0244_stock_revisions","breakpoints":true},
+    {"idx":245,"version":"7","when":1797120035000,"tag":"0245_accepted_receipts","breakpoints":true},
+    {"idx":246,"version":"7","when":1797120036000,"tag":"0246_store_operations","breakpoints":true},
+    {"idx":247,"version":"7","when":1797120037000,"tag":"0247_branch_activity","breakpoints":true},
+    {"idx":248,"version":"7","when":1797120038000,"tag":"0248_workday_review","breakpoints":true},
+    {"idx":249,"version":"7","when":1797120039000,"tag":"0249_cash_authority","breakpoints":true},
+    {"idx":250,"version":"7","when":1797120040000,"tag":"0250_store_corrections","breakpoints":true},
+    {"idx":251,"version":"7","when":1797120041000,"tag":"0251_store_work","breakpoints":true},
+    {"idx":252,"version":"7","when":1797120042000,"tag":"0252_store_allowances","breakpoints":true},
+    {"idx":253,"version":"7","when":1797120043000,"tag":"0253_store_team","breakpoints":true},
+    {"idx":254,"version":"7","when":1797120044000,"tag":"0254_store_count_scope","breakpoints":true}
   ]
 }

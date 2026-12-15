@@ -33,17 +33,19 @@ function cartScope(): string {
   return `${scopeKey("cart")}:t${terminalId ?? "none"}`;
 }
 
+import {destination} from "./continuity.js";
 export function onlineCheckoutScope(locationId: number | null): string {
   return `${cartScope()}:checkout:${locationId ?? "default"}`;
 }
 
 export function saveOnlineCheckout(scope: string, payload: CreateSalePayload): Promise<void> {
   // Keep this separate from the debounced cart so edits cannot overwrite a sent request.
-  return idbPut(STORE_CART, { scope, payload });
+  return idbPut(STORE_CART, { scope, payload, destination:destination() });
 }
 
 export async function loadOnlineCheckout(scope: string): Promise<CreateSalePayload | null> {
-  const entry = await idbGet<{ payload: CreateSalePayload }>(STORE_CART, scope);
+  const entry = await idbGet<{ payload: CreateSalePayload;destination?:string }>(STORE_CART, scope);
+  if(entry && entry.destination!==destination()) throw new Error("An earlier checkout needs verification on its original server.");
   return entry?.payload ?? null;
 }
 

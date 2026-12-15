@@ -29,11 +29,15 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
   let server: import("node:http").Server | undefined;
   let baseUrl = "";
   let dbClient: import("pg").Client;
+  const streams=["agent","identity","catalog","customers","stock","push","sweep"];
+  const savedPrefix="fixture-"+process.pid+"-";
+  let isolated=false;
 
   // --- scripted cloud -----------------------------------------------------
   let mockCloud: Server | undefined;
   let mockCloudUrl = "";
   const cloudCalls: { method: string; url: string }[] = [];
+  let dropNext = false;
   let opsHandler: (body: any) => { results: PushOpResult[] } = () => ({
     results: [],
   });
@@ -48,6 +52,11 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
     if ((await dbClient.query("SELECT current_database() AS db")).rows[0]?.db !== "ezpos_test") {
       throw new Error("SAFETY ABORT: integration tests may only run against ezpos_test.");
     }
+    // Each invocation creates a different synthetic business. Keep the previous
+    // test cursors out of its way, then restore them even on assertion failure.
+    await dbClient.query("SELECT pg_advisory_lock(242, 10)");
+    await dbClient.query("UPDATE sync_state SET stream=$1||stream WHERE stream=ANY($2::text[])",[savedPrefix,streams]);
+    isolated=true;
     await dbClient.query(
       `INSERT INTO subscription_plans (name, slug, interval, price, currency, is_active)
        VALUES ('Free trial', 'free-trial', 'monthly', 0, 'BDT', true)
@@ -86,7 +95,13 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
           } catch {
             body = { ops: [] };
           }
-          respond({ data: opsHandler(body) });
+          const data = opsHandler(body);
+          if (dropNext) {
+            dropNext = false;
+            res.destroy();
+            return;
+          }
+          respond({ data });
         });
       } else {
         respond({ message: "not found" }, 404);
@@ -99,7 +114,15 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
   after(async () => {
     server?.close();
     mockCloud?.close();
-    await dbClient?.end();
+    try {
+      if(isolated){
+        await dbClient.query("BEGIN");
+        await dbClient.query("DELETE FROM sync_state WHERE stream=ANY($1::text[])",[streams]);
+        await dbClient.query("UPDATE sync_state SET stream=substring(stream FROM $1::int) WHERE stream=ANY($2::text[])",
+          [savedPrefix.length+1,streams.map(stream=>savedPrefix+stream)]);
+        await dbClient.query("COMMIT");
+      }
+    }finally{await dbClient?.end();}
   });
 
   const uniqueEmail = () =>
@@ -184,7 +207,7 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
       terminal: { id: 1, name: "LAN Server", locationId: mainLocationId },
       business: { id: businessId, name: "Agent Biz", slug: `agent-biz-${Date.now()}`, createdByUserId: ownerUserId },
       locations: [{ id: mainLocationId, businessId, name: "Main Store", isDefault: true }],
-      users: [{ id: ownerUserId, fullName: "Agent Owner", email: uniqueEmail(), passwordHash: "x", platformRole: "none", isActive: true }],
+      users: [{ id: ownerUserId, fullName: "Agent Owner", email: uniqueEmail(), isActive: true }],
       roles: [],
       permissions: [],
       rolePermissions: [],
@@ -284,7 +307,8 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
     });
 
     // Sweep 1: bootstrap+push — the customer op goes out, the sale waits.
-    await runSweep(client);
+    const deferred = await pushOnce(client, { businessId, locationId: mainLocationId, name: "LAN Server" });
+    assert.equal(deferred.pending, 1);
     assert.ok(customerOpSeen, "customer.create pushed first");
     assert.equal(saleOpSeenInFirstPush, false, "sale deferred until the customer is mapped");
     assert.equal((await dbClient.query(`SELECT synced_at FROM sales WHERE id = $1`, [saleId])).rows[0].synced_at, null);
@@ -312,6 +336,74 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
     assert.equal(mapping.rows[0].remote_id, 987654);
   });
 
+  it("rejects old identity fields and branch changes before writing", async () => {
+    const current = bootstrapPayload!;
+    try {
+      bootstrapPayload = { ...current, users: [{ ...current.users[0], passwordHash: "blocked" }] };
+      await assert.rejects(runSweep(client), /identity format/);
+      bootstrapPayload = { ...current, terminal: { ...current.terminal, locationId: mainLocationId + 1 } };
+      await assert.rejects(runSweep(client), /location changed/);
+      assert.throws(() => new SyncCloudClient("http://shop.example", 1, "test"), /HTTPS/);
+    } finally {
+      bootstrapPayload = current;
+    }
+  });
+
+  it("preserves exhausted and wrong-branch receipts without sending either", async () => {
+    const id = await ringSale("blocked-" + Date.now(), false);
+    const agent = { businessId, locationId: mainLocationId, name: "LAN Server" };
+    cloudCalls.length = 0;
+    assert.equal((await pushOnce(client, { ...agent, locationId: mainLocationId + 1 })).pending, 1);
+    await dbClient.query("UPDATE sales SET sync_attempts=1000 WHERE id=$1", [id]);
+    assert.equal((await pushOnce(client, agent)).pending, 1);
+    await runSweep(client);
+    assert.ok(!cloudCalls.some(c => /ops|stock|catalog/.test(c.url)));
+    await dbClient.query("UPDATE sales SET sync_attempts=0 WHERE id=$1", [id]);
+    assert.equal((await pushOnce(client, agent)).pending, 0);
+  });
+
+  it("retains an unconfirmed due receipt and retries the same valid payload", async () => {
+    const { createSalePayloadSchema } = await import("../modules/sales/schemas/sales.schema.js");
+    const key = "agent-due-" + Date.now();
+    const id = await ringSale(key, true);
+    await dbClient.query("UPDATE sales SET due_amount=50 WHERE id=$1", [id]);
+    await dbClient.query("UPDATE sale_payments SET amount=50 WHERE sale_id=$1", [id]);
+    const agent = { businessId, locationId: mainLocationId, name: "LAN Server" };
+    const attempts: any[] = [];
+    opsHandler = body => {
+      attempts.push(body.ops[0]);
+      return { results: attempts.length === 2 ? [] : [{ opId: key, status: "applied", saleId: 900 }] };
+    };
+    dropNext = true;
+    const first = await pushOnce(client, agent);
+    assert.equal(first.ok, false);
+    assert.equal(first.pending, 1);
+    assert.equal((await pushOnce(client, agent)).pending, 1, "empty response is not success");
+    assert.equal((await pushOnce(client, agent)).pending, 0);
+    assert.equal(attempts[0].opId, key);
+    assert.equal(attempts[2].opId, key);
+    assert.deepEqual(attempts[0].payload, attempts[1].payload);
+    assert.deepEqual(attempts[0].payload.sale.payments.at(-1), { method: "due", amount: 50 });
+    assert.ok(createSalePayloadSchema.safeParse(attempts[0].payload.sale).success);
+  });
+
+  it("recounts the 201st sale after a full upload page", async () => {
+    await dbClient.query(`WITH inserted AS (
+      INSERT INTO sales(business_id, location_id, cashier_user_id, idempotency_key, invoice_number)
+      SELECT $1, $2, $3, 'queue-page-' || i, 'PAGE-' || i FROM generate_series(1,201) i RETURNING id
+    ), lines AS (
+      INSERT INTO sale_items(business_id,sale_id,variant_id,quantity,selling_price,cost_at_sale,line_total)
+      SELECT $1,id,$4,1,50,10,50 FROM inserted
+    ) INSERT INTO sale_payments(business_id,sale_id,payment_method,amount)
+      SELECT $1,id,'cash',50 FROM inserted`, [businessId, mainLocationId, ownerUserId, variantId]);
+    opsHandler = body => ({ results: body.ops.map((op: any) => ({ opId: op.opId, status: "applied", saleId: 999 })) });
+    const agent = { businessId, locationId: mainLocationId, name: "LAN Server" };
+    const first = await pushOnce(client, agent);
+    assert.equal(first.pending, 1);
+    assert.equal(first.pushed, 200);
+    assert.equal((await pushOnce(client, agent)).pending, 0);
+  });
+
   it("a failed op dead-letters (attempts++) and hard-gates the pull", async () => {
     const saleId = await ringSale(`agent-fail-${Date.now()}`, false);
     cloudCalls.length = 0;
@@ -336,7 +428,7 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
     );
   });
 
-  it("runSweep pulls identity, catalog, stock and customers, recording cursors", async () => {
+  it("runSweep refreshes identity and catalog but freezes active store stock", async () => {
     // The dead-lettered sale from the previous test still pends; a
     // succeeding push unblocks the pull gate for everything.
     opsHandler = (body) => ({
@@ -363,8 +455,8 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
       business: { id: businessId, name: "Agent Biz (cloud-updated)", slug: `agent-biz-${Date.now()}`, createdByUserId: ownerUserId },
       locations: [{ id: mainLocationId, businessId, name: "Main Store", isDefault: true }],
       users: [
-        { id: ownerUserId, fullName: "Agent Owner", email: uniqueEmail(), passwordHash: "x", platformRole: "none", isActive: true },
-        { id: cloudUserId, fullName: "Cloud Cashier", email: `cloud-cashier-${Date.now()}@example.test`, passwordHash: "x", platformRole: "none", isActive: true },
+        { id: ownerUserId, fullName: "Agent Owner", email: uniqueEmail(), isActive: true },
+        { id: cloudUserId, fullName: "Cloud Cashier", email: `cloud-cashier-${Date.now()}@example.test`, isActive: true },
       ],
       roles: [],
       permissions: [],
@@ -411,7 +503,7 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
     assert.deepEqual(syncedSubscription, { plan_id: localTrial.id, pending_plan_id: localTrial.id });
 
     assert.ok(cloudCalls.some((c) => c.url.startsWith("/api/sync/catalog")));
-    assert.ok(cloudCalls.some((c) => c.url.startsWith("/api/sync/stock")));
+    assert.ok(!cloudCalls.some((c) => c.url.startsWith("/api/sync/stock")));
 
     const cloudUser = await dbClient.query(`SELECT full_name FROM users WHERE id = $1`, [cloudUserId]);
     assert.equal(cloudUser.rows[0].full_name, "Cloud Cashier");
@@ -421,7 +513,7 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
       `SELECT quantity FROM inventory_stock WHERE variant_id = $1 AND business_id = $2`,
       [cloudVariantId, businessId],
     );
-    assert.equal(Number(stock.rows[0].quantity), 12);
+    assert.equal(stock.rows.length, 0, "no new balance inserted in an active store");
     const catalogCursor = await dbClient.query(`SELECT cursor FROM sync_state WHERE stream = 'catalog'`);
     assert.equal(catalogCursor.rows[0].cursor, "2026-11-06T00:00:00.000Z");
   });
