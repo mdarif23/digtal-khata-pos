@@ -1,4 +1,6 @@
 import {
+  doublePrecision,
+  numeric,
   foreignKey,
   index,
   pgTable,
@@ -44,7 +46,8 @@ export const inventoryMovements = pgTable(
     movementType: movementTypeEnum("movement_type").notNull(),
 
     // Can be positive (in) or negative (out)
-    quantity: integer("quantity").notNull(),
+    /** Phase 4: float8 — weight movements are fractional. */
+    quantity: doublePrecision("quantity").notNull(),
 
     // Polymorphic Reference (Links to Purchase, Sale, or Adjustment)
     // e.g., referenceType = "purchase", referenceId = 15
@@ -57,6 +60,8 @@ export const inventoryMovements = pgTable(
   },
   (table) => [
     index("inventory_movements_business_id_idx").on(table.businessId),
+    // Stock-arrival trails read movements by variant (phase 6, migration 0100).
+    index("inventory_movements_business_variant_idx").on(table.businessId, table.variantId),
     foreignKey({
       columns: [table.variantId, table.businessId],
       foreignColumns: [productVariants.id, productVariants.businessId],

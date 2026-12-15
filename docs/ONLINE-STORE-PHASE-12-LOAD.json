@@ -1,0 +1,262 @@
+{
+  "pagination": {
+    "count": 21,
+    "medianMs": 49,
+    "p95Ms": 61,
+    "maxMs": 63,
+    "responseBytes": 478381,
+    "nonSuccesses": 0,
+    "elapsedMs": 1094,
+    "requestsPerSecond": 19.2,
+    "firstMs": 63,
+    "totalBytes": 9567419,
+    "original": {
+      "ms": 333.03429999999935,
+      "bytes": 9566770,
+      "status": 200
+    }
+  },
+  "allocations": [
+    {
+      "ms": 380.3839000000007,
+      "bytes": 264010,
+      "status": 200
+    },
+    {
+      "ms": 30.89979999999923,
+      "bytes": 142,
+      "status": 200
+    }
+  ],
+  "productCount": 10000,
+  "variants": 12500,
+  "saleCount": 6000,
+  "saleLines": 18000,
+  "purchaseCount": 2000,
+  "purchaseLines": 12000,
+  "checkoutRoundsMs": [
+    [
+      347,
+      500,
+      802,
+      882,
+      946,
+      1019,
+      1112,
+      1179
+    ],
+    [
+      1155,
+      1011,
+      741,
+      705,
+      677,
+      647,
+      585,
+      842
+    ],
+    [
+      531,
+      568,
+      573,
+      569,
+      567,
+      572,
+      575,
+      308
+    ],
+    [
+      482,
+      465,
+      463,
+      469,
+      471,
+      466,
+      475,
+      512
+    ],
+    [
+      573,
+      573,
+      579,
+      578,
+      579,
+      583,
+      634,
+      771
+    ],
+    [
+      545,
+      567,
+      560,
+      561,
+      563,
+      560,
+      514,
+      477
+    ],
+    [
+      480,
+      474,
+      490,
+      485,
+      483,
+      479,
+      479,
+      361
+    ],
+    [
+      595,
+      571,
+      561,
+      565,
+      566,
+      565,
+      544,
+      810
+    ],
+    [
+      570,
+      595,
+      589,
+      585,
+      584,
+      591,
+      605,
+      463
+    ],
+    [
+      478,
+      476,
+      479,
+      481,
+      481,
+      475,
+      478,
+      347
+    ]
+  ],
+  "cashierCount": 8,
+  "salesPerCashier": 10,
+  "largeOrderLines": 80,
+  "mixedElapsedMs": 8270,
+  "workloads": {
+    "warm_catalog": {
+      "count": 12,
+      "medianMs": 272,
+      "p95Ms": 329,
+      "maxMs": 329,
+      "responseBytes": 9566770,
+      "nonSuccesses": 0,
+      "elapsedMs": 3442,
+      "requestsPerSecond": 3.5
+    },
+    "warm_salesHistory": {
+      "count": 12,
+      "medianMs": 340,
+      "p95Ms": 396,
+      "maxMs": 396,
+      "responseBytes": 11120680,
+      "nonSuccesses": 0,
+      "elapsedMs": 4141,
+      "requestsPerSecond": 2.9
+    },
+    "warm_purchaseList": {
+      "count": 12,
+      "medianMs": 39,
+      "p95Ms": 51,
+      "maxMs": 51,
+      "responseBytes": 34731,
+      "nonSuccesses": 0,
+      "elapsedMs": 492,
+      "requestsPerSecond": 24.4
+    },
+    "warm_receivingItems": {
+      "count": 12,
+      "medianMs": 248,
+      "p95Ms": 390,
+      "maxMs": 390,
+      "responseBytes": 8076001,
+      "nonSuccesses": 0,
+      "elapsedMs": 3200,
+      "requestsPerSecond": 3.7
+    },
+    "mixed_checkout": {
+      "count": 80,
+      "medianMs": 565,
+      "p95Ms": 1011,
+      "maxMs": 1179,
+      "responseBytes": 2898,
+      "nonSuccesses": 0,
+      "elapsedMs": 8270,
+      "requestsPerSecond": 9.7
+    },
+    "mixed_catalog": {
+      "count": 6,
+      "medianMs": 1348,
+      "p95Ms": 2013,
+      "maxMs": 2013,
+      "responseBytes": 9566770,
+      "nonSuccesses": 0,
+      "elapsedMs": 8270,
+      "requestsPerSecond": 0.7
+    },
+    "mixed_salesHistory": {
+      "count": 6,
+      "medianMs": 1486,
+      "p95Ms": 1643,
+      "maxMs": 1643,
+      "responseBytes": 11170200,
+      "nonSuccesses": 0,
+      "elapsedMs": 8270,
+      "requestsPerSecond": 0.7
+    },
+    "mixed_purchaseList": {
+      "count": 6,
+      "medianMs": 104,
+      "p95Ms": 372,
+      "maxMs": 372,
+      "responseBytes": 34731,
+      "nonSuccesses": 0,
+      "elapsedMs": 8270,
+      "requestsPerSecond": 0.7
+    },
+    "mixed_receivingItems": {
+      "count": 6,
+      "medianMs": 1131,
+      "p95Ms": 1713,
+      "maxMs": 1713,
+      "responseBytes": 8076001,
+      "nonSuccesses": 0,
+      "elapsedMs": 8270,
+      "requestsPerSecond": 0.7
+    },
+    "large_purchase": {
+      "count": 5,
+      "medianMs": 29,
+      "p95Ms": 49,
+      "maxMs": 49,
+      "responseBytes": 116,
+      "nonSuccesses": 0,
+      "elapsedMs": 1521,
+      "requestsPerSecond": 3.3
+    },
+    "large_receive": {
+      "count": 5,
+      "medianMs": 254,
+      "p95Ms": 283,
+      "maxMs": 283,
+      "responseBytes": 239,
+      "nonSuccesses": 0,
+      "elapsedMs": 1521,
+      "requestsPerSecond": 3.3
+    }
+  },
+  "browser": {
+    "checkoutSearchMs": 1021,
+    "checkoutAddToCartMs": 158,
+    "catalogSearchMs": 1663,
+    "salesHistorySearchMs": 941,
+    "purchaseListSearchMs": 558
+  }
+}

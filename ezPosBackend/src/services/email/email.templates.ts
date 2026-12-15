@@ -13,13 +13,24 @@ interface RenderedEmail {
   text: string;
 }
 
+function escapeHtml(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
+
+function asPlainText(html: string): string {
+  return html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
+    .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"')
+    .replaceAll("&#39;", "'").replaceAll("&amp;", "&");
+}
+
 function layout(title: string, bodyHtml: string): { html: string; text: string } {
   const html = `<!doctype html>
 <html><body style="margin:0;padding:0;background:#f8fafc;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
   <div style="max-width:560px;margin:0 auto;padding:32px 24px;">
     <p style="margin:0 0 24px;font-size:18px;font-weight:700;color:#4f46e5;">ezPos</p>
     <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:28px;">
-      <h1 style="margin:0 0 16px;font-size:20px;line-height:1.3;">${title}</h1>
+      <h1 style="margin:0 0 16px;font-size:20px;line-height:1.3;">${escapeHtml(title)}</h1>
       ${bodyHtml}
     </div>
     <p style="margin:20px 0 0;font-size:12px;color:#64748b;">
@@ -27,18 +38,18 @@ function layout(title: string, bodyHtml: string): { html: string; text: string }
     </p>
   </div>
 </body></html>`;
-  return { html, text: `${title}\n\n${bodyHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()}` };
+  return { html, text: `${title}\n\n${asPlainText(bodyHtml)}` };
 }
 
 function button(url: string, label: string): string {
   return `<p style="margin:24px 0 8px;">
-    <a href="${url}" style="display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;padding:10px 18px;border-radius:8px;">${label}</a>
+    <a href="${escapeHtml(url)}" style="display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;padding:10px 18px;border-radius:8px;">${escapeHtml(label)}</a>
   </p>
-  <p style="margin:8px 0 0;font-size:12px;color:#64748b;word-break:break-all;">Or paste this link into your browser: ${url}</p>`;
+  <p style="margin:8px 0 0;font-size:12px;color:#64748b;word-break:break-all;">Or paste this link into your browser: ${escapeHtml(url)}</p>`;
 }
 
 function p(text: string): string {
-  return `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#334155;">${text}</p>`;
+  return `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#334155;">${escapeHtml(text)}</p>`;
 }
 
 function render(
@@ -84,7 +95,7 @@ export function renderTrialStarted(
   return render(
     "Your free trial has started",
     `Welcome to ezPos, ${businessName}!`,
-    `${p(`Your ${trialDays}-day free trial is active until ${periodEnd.toDateString()}. Every core feature is unlocked — billing, inventory, purchasing, and reports.`)}${p("Need a hand getting started? Reply to this email or use the contact page — a real person reads every message.")}`,
+    `${p(`Your ${trialDays}-day free trial is active until ${periodEnd.toDateString()}. Check your account for the features and limits included in your trial.`)}${p("For help getting started, use the contact page.")}`,
   );
 }
 
@@ -106,8 +117,8 @@ export function renderRenewalReminder(
 ): RenderedEmail {
   return render(
     "Upcoming renewal",
-    `${businessName}: your ${planName} plan renews soon`,
-    `${p(`Your ${planName} subscription renews on ${periodEnd.toDateString()}. The invoice will be issued automatically — no action is needed unless your payment details changed.`)}${button(`${env.appUrl}/account/billing`, "Review billing")}${p("If your payment fails, your account stays fully available during a short grace period while we retry.")}`,
+    `${businessName}: your ${planName} plan ends soon`,
+    `${p(`Your ${planName} subscription ends on ${periodEnd.toLocaleDateString("en-GB", {timeZone: "Asia/Dhaka"})}. Request a renewal invoice and pay it to keep full access. No automatic charge will be made.`)}${button(`${env.appUrl}/account/subscription`, "Review subscription")}`,
   );
 }
 
@@ -175,7 +186,7 @@ export function renderPaymentFailed(
   return render(
     "Payment failed",
     `${businessName}: payment of ${amountLabel} failed`,
-    `${p(`The payment of ${amountLabel} for invoice ${invoiceNumber} did not go through. Your account stays fully available during the grace period — retry from your billing page to avoid interruption.`)}`,
+    `${p(`The payment of ${amountLabel} for invoice ${invoiceNumber} did not go through. Review your billing history and subscription access before retrying.`)}`,
   );
 }
 
@@ -199,7 +210,7 @@ export function renderSupportTicketReceived(
   return render(
     "We received your message",
     `Thanks for reaching out, ${submitterName}`,
-    `${p(`We have your message about "${subject}" and will reply by email as soon as we can — usually within two business days.`)}`,
+    `${p(`We have your message about "${subject}" and will reply by email.`)}`,
   );
 }
 

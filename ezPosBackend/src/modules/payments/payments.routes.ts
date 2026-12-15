@@ -2,6 +2,7 @@ import express from "express";
 import * as paymentsController from "./payments.controller.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { requireBusinessAccess } from "../../middleware/business.js";
+import { ipnRateLimit } from "../../middleware/rateLimit.js";
 
 const router = express.Router();
 
@@ -33,6 +34,7 @@ router.post(
 
 // Gateway IPN (server-to-server, unauthenticated by design — every payload
 // is verified with the gateway's validator before anything activates).
-router.post("/api/payments/ipn", paymentsController.paymentIpn);
+router.post("/api/payments/ipn", ipnRateLimit, paymentsController.paymentIpn);
+router.post("/api/payments/return/:outcome", ipnRateLimit, paymentsController.gatewayReturn);
 
 export default router;

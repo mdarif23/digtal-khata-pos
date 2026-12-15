@@ -1,0 +1,1236 @@
+{
+  "environment": "Synthetic Express and PostgreSQL on loopback. Serial request groups with concurrent clients. Fixture setup excluded. No gateway or WooCommerce traffic from the measured clients.",
+  "rounds": 30,
+  "clients": 24,
+  "requests": 15600,
+  "activeMs": 139509,
+  "accepted": 2400,
+  "stockConflicts": 600,
+  "successfulRetries": 2400,
+  "duplicateSales": 0,
+  "p95RangeMs": {
+    "reads": [
+      191,
+      602
+    ],
+    "quote": [
+      135,
+      329
+    ],
+    "checkout": [
+      475,
+      916
+    ],
+    "replay": [
+      105,
+      291
+    ]
+  },
+  "processRssMiB": {
+    "first": 446,
+    "last": 687,
+    "maximum": 753
+  },
+  "results": [
+    {
+      "round": 1,
+      "rssMiB": 446,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 5970,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 236,
+          "p95": 602,
+          "p99": 677,
+          "rps": 82.9
+        },
+        "quote": {
+          "count": 100,
+          "p50": 145,
+          "p95": 230,
+          "p99": 265,
+          "rps": 148.5
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 427,
+          "p95": 816,
+          "p99": 837,
+          "rps": 48.9
+        },
+        "replay": {
+          "count": 80,
+          "p50": 105,
+          "p95": 121,
+          "p99": 125,
+          "rps": 224.3
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 2,
+      "rssMiB": 454,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 5296,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 188,
+          "p95": 306,
+          "p99": 362,
+          "rps": 121
+        },
+        "quote": {
+          "count": 100,
+          "p50": 230,
+          "p95": 329,
+          "p99": 388,
+          "rps": 97.9
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 385,
+          "p95": 605,
+          "p99": 626,
+          "rps": 51.1
+        },
+        "replay": {
+          "count": 80,
+          "p50": 101,
+          "p95": 112,
+          "p99": 121,
+          "rps": 238.2
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 3,
+      "rssMiB": 471,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4742,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 188,
+          "p95": 348,
+          "p99": 379,
+          "rps": 118.4
+        },
+        "quote": {
+          "count": 100,
+          "p50": 155,
+          "p95": 228,
+          "p99": 235,
+          "rps": 142.6
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 345,
+          "p95": 577,
+          "p99": 599,
+          "rps": 59.5
+        },
+        "replay": {
+          "count": 80,
+          "p50": 97,
+          "p95": 116,
+          "p99": 122,
+          "rps": 239.6
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 4,
+      "rssMiB": 572,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4229,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 148,
+          "p95": 201,
+          "p99": 206,
+          "rps": 148.9
+        },
+        "quote": {
+          "count": 100,
+          "p50": 123,
+          "p95": 138,
+          "p99": 158,
+          "rps": 194.5
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 388,
+          "p95": 615,
+          "p99": 650,
+          "rps": 56.7
+        },
+        "replay": {
+          "count": 80,
+          "p50": 100,
+          "p95": 119,
+          "p99": 134,
+          "rps": 236.2
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 5,
+      "rssMiB": 658,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4035,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 141,
+          "p95": 193,
+          "p99": 201,
+          "rps": 153.2
+        },
+        "quote": {
+          "count": 100,
+          "p50": 124,
+          "p95": 146,
+          "p99": 152,
+          "rps": 191.3
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 359,
+          "p95": 475,
+          "p99": 585,
+          "rps": 61.4
+        },
+        "replay": {
+          "count": 80,
+          "p50": 95,
+          "p95": 113,
+          "p99": 119,
+          "rps": 252.1
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 6,
+      "rssMiB": 748,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4052,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 149,
+          "p95": 204,
+          "p99": 209,
+          "rps": 147.8
+        },
+        "quote": {
+          "count": 100,
+          "p50": 120,
+          "p95": 138,
+          "p99": 152,
+          "rps": 199.3
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 318,
+          "p95": 537,
+          "p99": 562,
+          "rps": 63.2
+        },
+        "replay": {
+          "count": 80,
+          "p50": 100,
+          "p95": 121,
+          "p99": 125,
+          "rps": 231.8
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 7,
+      "rssMiB": 572,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 5495,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 149,
+          "p95": 199,
+          "p99": 208,
+          "rps": 150.4
+        },
+        "quote": {
+          "count": 100,
+          "p50": 148,
+          "p95": 284,
+          "p99": 294,
+          "rps": 128.1
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 551,
+          "p95": 916,
+          "p99": 996,
+          "rps": 37.4
+        },
+        "replay": {
+          "count": 80,
+          "p50": 133,
+          "p95": 166,
+          "p99": 171,
+          "rps": 179.6
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 8,
+      "rssMiB": 585,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 6120,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 206,
+          "p95": 277,
+          "p99": 285,
+          "rps": 114
+        },
+        "quote": {
+          "count": 100,
+          "p50": 163,
+          "p95": 190,
+          "p99": 197,
+          "rps": 147.7
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 648,
+          "p95": 856,
+          "p99": 918,
+          "rps": 35.1
+        },
+        "replay": {
+          "count": 80,
+          "p50": 155,
+          "p95": 206,
+          "p99": 222,
+          "rps": 163.1
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 9,
+      "rssMiB": 606,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4242,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 172,
+          "p95": 219,
+          "p99": 255,
+          "rps": 144
+        },
+        "quote": {
+          "count": 100,
+          "p50": 120,
+          "p95": 135,
+          "p99": 141,
+          "rps": 197.7
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 315,
+          "p95": 515,
+          "p99": 522,
+          "rps": 64.6
+        },
+        "replay": {
+          "count": 80,
+          "p50": 135,
+          "p95": 201,
+          "p99": 211,
+          "rps": 153.8
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 10,
+      "rssMiB": 689,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 5540,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 254,
+          "p95": 378,
+          "p99": 415,
+          "rps": 92.9
+        },
+        "quote": {
+          "count": 100,
+          "p50": 162,
+          "p95": 227,
+          "p99": 231,
+          "rps": 141.1
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 392,
+          "p95": 661,
+          "p99": 686,
+          "rps": 52
+        },
+        "replay": {
+          "count": 80,
+          "p50": 99,
+          "p95": 114,
+          "p99": 116,
+          "rps": 246.8
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 11,
+      "rssMiB": 691,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4168,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 152,
+          "p95": 207,
+          "p99": 214,
+          "rps": 149.8
+        },
+        "quote": {
+          "count": 100,
+          "p50": 126,
+          "p95": 143,
+          "p99": 161,
+          "rps": 186.7
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 358,
+          "p95": 601,
+          "p99": 622,
+          "rps": 58.1
+        },
+        "replay": {
+          "count": 80,
+          "p50": 90,
+          "p95": 109,
+          "p99": 110,
+          "rps": 258.8
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 12,
+      "rssMiB": 706,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4551,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 202,
+          "p95": 334,
+          "p99": 362,
+          "rps": 110.1
+        },
+        "quote": {
+          "count": 100,
+          "p50": 119,
+          "p95": 138,
+          "p99": 144,
+          "rps": 200.1
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 318,
+          "p95": 549,
+          "p99": 561,
+          "rps": 64
+        },
+        "replay": {
+          "count": 80,
+          "p50": 91,
+          "p95": 109,
+          "p99": 116,
+          "rps": 259.4
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 13,
+      "rssMiB": 735,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4502,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 191,
+          "p95": 335,
+          "p99": 364,
+          "rps": 116.7
+        },
+        "quote": {
+          "count": 100,
+          "p50": 123,
+          "p95": 138,
+          "p99": 155,
+          "rps": 196.8
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 332,
+          "p95": 535,
+          "p99": 543,
+          "rps": 61.3
+        },
+        "replay": {
+          "count": 80,
+          "p50": 90,
+          "p95": 109,
+          "p99": 115,
+          "rps": 260.7
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 14,
+      "rssMiB": 661,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4642,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 173,
+          "p95": 307,
+          "p99": 348,
+          "rps": 132.8
+        },
+        "quote": {
+          "count": 100,
+          "p50": 197,
+          "p95": 232,
+          "p99": 260,
+          "rps": 117.3
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 353,
+          "p95": 617,
+          "p99": 635,
+          "rps": 61.2
+        },
+        "replay": {
+          "count": 80,
+          "p50": 106,
+          "p95": 118,
+          "p99": 122,
+          "rps": 230.7
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 15,
+      "rssMiB": 712,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4661,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 185,
+          "p95": 340,
+          "p99": 375,
+          "rps": 121.9
+        },
+        "quote": {
+          "count": 100,
+          "p50": 187,
+          "p95": 216,
+          "p99": 262,
+          "rps": 135.9
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 343,
+          "p95": 575,
+          "p99": 583,
+          "rps": 61.1
+        },
+        "replay": {
+          "count": 80,
+          "p50": 98,
+          "p95": 107,
+          "p99": 111,
+          "rps": 251.7
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 16,
+      "rssMiB": 693,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4241,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 141,
+          "p95": 192,
+          "p99": 198,
+          "rps": 153
+        },
+        "quote": {
+          "count": 100,
+          "p50": 125,
+          "p95": 145,
+          "p99": 152,
+          "rps": 185.1
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 370,
+          "p95": 601,
+          "p99": 629,
+          "rps": 58.4
+        },
+        "replay": {
+          "count": 80,
+          "p50": 115,
+          "p95": 184,
+          "p99": 188,
+          "rps": 190
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 17,
+      "rssMiB": 644,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4282,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 166,
+          "p95": 304,
+          "p99": 353,
+          "rps": 132.1
+        },
+        "quote": {
+          "count": 100,
+          "p50": 127,
+          "p95": 163,
+          "p99": 186,
+          "rps": 180.9
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 329,
+          "p95": 555,
+          "p99": 578,
+          "rps": 62.1
+        },
+        "replay": {
+          "count": 80,
+          "p50": 89,
+          "p95": 105,
+          "p99": 110,
+          "rps": 264.4
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 18,
+      "rssMiB": 672,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 5891,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 191,
+          "p95": 343,
+          "p99": 375,
+          "rps": 111.1
+        },
+        "quote": {
+          "count": 100,
+          "p50": 161,
+          "p95": 193,
+          "p99": 199,
+          "rps": 148.2
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 531,
+          "p95": 751,
+          "p99": 771,
+          "rps": 40.1
+        },
+        "replay": {
+          "count": 80,
+          "p50": 139,
+          "p95": 291,
+          "p99": 308,
+          "rps": 142.8
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 19,
+      "rssMiB": 682,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4461,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 161,
+          "p95": 217,
+          "p99": 224,
+          "rps": 144.1
+        },
+        "quote": {
+          "count": 100,
+          "p50": 162,
+          "p95": 180,
+          "p99": 185,
+          "rps": 155
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 388,
+          "p95": 611,
+          "p99": 649,
+          "rps": 55.1
+        },
+        "replay": {
+          "count": 80,
+          "p50": 99,
+          "p95": 120,
+          "p99": 121,
+          "rps": 237.5
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 20,
+      "rssMiB": 753,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4475,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 145,
+          "p95": 198,
+          "p99": 203,
+          "rps": 150.8
+        },
+        "quote": {
+          "count": 100,
+          "p50": 122,
+          "p95": 161,
+          "p99": 162,
+          "rps": 178.4
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 408,
+          "p95": 853,
+          "p99": 899,
+          "rps": 49.9
+        },
+        "replay": {
+          "count": 80,
+          "p50": 91,
+          "p95": 109,
+          "p99": 115,
+          "rps": 250.1
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 21,
+      "rssMiB": 619,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 5028,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 161,
+          "p95": 244,
+          "p99": 287,
+          "rps": 145.8
+        },
+        "quote": {
+          "count": 100,
+          "p50": 122,
+          "p95": 144,
+          "p99": 155,
+          "rps": 195
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 490,
+          "p95": 778,
+          "p99": 802,
+          "rps": 42.8
+        },
+        "replay": {
+          "count": 80,
+          "p50": 153,
+          "p95": 211,
+          "p99": 231,
+          "rps": 150.6
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 22,
+      "rssMiB": 649,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4503,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 192,
+          "p95": 256,
+          "p99": 277,
+          "rps": 119.7
+        },
+        "quote": {
+          "count": 100,
+          "p50": 140,
+          "p95": 159,
+          "p99": 181,
+          "rps": 168.7
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 338,
+          "p95": 563,
+          "p99": 569,
+          "rps": 63
+        },
+        "replay": {
+          "count": 80,
+          "p50": 96,
+          "p95": 111,
+          "p99": 116,
+          "rps": 253
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 23,
+      "rssMiB": 669,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4131,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 173,
+          "p95": 216,
+          "p99": 264,
+          "rps": 138
+        },
+        "quote": {
+          "count": 100,
+          "p50": 117,
+          "p95": 137,
+          "p99": 152,
+          "rps": 201.9
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 318,
+          "p95": 521,
+          "p99": 541,
+          "rps": 63.9
+        },
+        "replay": {
+          "count": 80,
+          "p50": 99,
+          "p95": 116,
+          "p99": 119,
+          "rps": 241.6
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 24,
+      "rssMiB": 689,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4566,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 156,
+          "p95": 192,
+          "p99": 219,
+          "rps": 147.3
+        },
+        "quote": {
+          "count": 100,
+          "p50": 201,
+          "p95": 313,
+          "p99": 354,
+          "rps": 104.8
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 367,
+          "p95": 612,
+          "p99": 622,
+          "rps": 60.1
+        },
+        "replay": {
+          "count": 80,
+          "p50": 90,
+          "p95": 107,
+          "p99": 112,
+          "rps": 252
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 25,
+      "rssMiB": 686,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4304,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 163,
+          "p95": 281,
+          "p99": 349,
+          "rps": 138.5
+        },
+        "quote": {
+          "count": 100,
+          "p50": 122,
+          "p95": 139,
+          "p99": 152,
+          "rps": 195.8
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 336,
+          "p95": 539,
+          "p99": 550,
+          "rps": 57.8
+        },
+        "replay": {
+          "count": 80,
+          "p50": 98,
+          "p95": 112,
+          "p99": 116,
+          "rps": 241.7
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 26,
+      "rssMiB": 702,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4113,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 144,
+          "p95": 191,
+          "p99": 200,
+          "rps": 153.4
+        },
+        "quote": {
+          "count": 100,
+          "p50": 134,
+          "p95": 198,
+          "p99": 230,
+          "rps": 166.6
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 327,
+          "p95": 518,
+          "p99": 566,
+          "rps": 61.6
+        },
+        "replay": {
+          "count": 80,
+          "p50": 95,
+          "p95": 111,
+          "p99": 121,
+          "rps": 245.8
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 27,
+      "rssMiB": 652,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4276,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 149,
+          "p95": 202,
+          "p99": 208,
+          "rps": 150.5
+        },
+        "quote": {
+          "count": 100,
+          "p50": 125,
+          "p95": 146,
+          "p99": 164,
+          "rps": 191.1
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 350,
+          "p95": 538,
+          "p99": 559,
+          "rps": 57.4
+        },
+        "replay": {
+          "count": 80,
+          "p50": 126,
+          "p95": 150,
+          "p99": 160,
+          "rps": 192.2
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 28,
+      "rssMiB": 680,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4543,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 171,
+          "p95": 253,
+          "p99": 279,
+          "rps": 136.4
+        },
+        "quote": {
+          "count": 100,
+          "p50": 126,
+          "p95": 144,
+          "p99": 161,
+          "rps": 190.4
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 381,
+          "p95": 713,
+          "p99": 777,
+          "rps": 52.2
+        },
+        "replay": {
+          "count": 80,
+          "p50": 104,
+          "p95": 123,
+          "p99": 127,
+          "rps": 233.2
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 29,
+      "rssMiB": 709,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4219,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 149,
+          "p95": 203,
+          "p99": 208,
+          "rps": 145.8
+        },
+        "quote": {
+          "count": 100,
+          "p50": 125,
+          "p95": 142,
+          "p99": 157,
+          "rps": 189.8
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 352,
+          "p95": 533,
+          "p99": 561,
+          "rps": 58.5
+        },
+        "replay": {
+          "count": 80,
+          "p50": 102,
+          "p95": 115,
+          "p99": 116,
+          "rps": 237.1
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    },
+    {
+      "round": 30,
+      "rssMiB": 687,
+      "parallelism": 24,
+      "requests": 520,
+      "elapsedMs": 4231,
+      "timings": {
+        "reads": {
+          "count": 240,
+          "p50": 151,
+          "p95": 202,
+          "p99": 213,
+          "rps": 145.4
+        },
+        "quote": {
+          "count": 100,
+          "p50": 123,
+          "p95": 141,
+          "p99": 148,
+          "rps": 186.1
+        },
+        "checkout": {
+          "count": 100,
+          "p50": 375,
+          "p95": 600,
+          "p99": 635,
+          "rps": 57.9
+        },
+        "replay": {
+          "count": 80,
+          "p50": 92,
+          "p95": 109,
+          "p99": 114,
+          "rps": 252.9
+        }
+      },
+      "accepted": 80,
+      "expectedStockConflicts": 20,
+      "duplicateSales": 0
+    }
+  ]
+}

@@ -1,0 +1,192 @@
+import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
+import { pool } from "../db/schema/index.js";
+import { transaction } from "../store/enrollment.js";
+import { sha256OfJson } from "../utils/canonicalJson.js";
+import { catalog,keys,stream,type Row,type Scope,type Page,type Manifest,type Table,type Change,type PageRequest } from "./stockFeed.js";
+
+type Write = (table:string,columns:string[],rows:Row[],c:PoolClient)=>Promise<number>;
+type Customers = (c:PoolClient,business:number,rows:Row[])=>Promise<void>;
+const localState = `SELECT coalesce(max(seq),0)::text AS seq,
+  (SELECT count(*)::int FROM store_delivery d JOIN store_work w USING(id) WHERE d.confirmed_at IS NULL AND w.kind IN ('damage','count')) +
+  (SELECT count(*)::int FROM cash_delivery d JOIN cash_outcomes o USING(origin) WHERE d.confirmed_at IS NULL AND o.void_sale IS NOT NULL) +
+  count(*) FILTER(WHERE state<>'acknowledged')::int + (SELECT count(*)::int FROM sales
+    WHERE business_id=$1 AND location_id=$2 AND channel IN ('pos','offline') AND status='completed'
+      AND synced_at IS NULL) AS pending FROM sync_outbox WHERE business_id=$1 AND location_id=$2`;
+const tables=Object.keys(catalog) as Table[];
+const scopeWhere="business_id=$1 AND location_id=$2 AND generation=$3 AND stream=$4";
+
+export function verifyPage(scope:Scope,request:PageRequest,page:Page,expected?:Manifest) {
+  const m=page.manifest;
+  if (m.businessId!==scope.businessId || m.locationId!==scope.locationId || m.generation!==scope.generation ||
+      m.stream!==stream || m.requestId!==request.requestId || m.cursor!==request.cursor || m.repair!==request.repair ||
+      !Number.isSafeInteger(m.revision) || m.revision<=m.cursor || !Number.isSafeInteger(m.count) || m.count<0 ||
+      !Array.isArray(m.hashes) || !Array.isArray(page.contents) || m.hashes[request.page]!==sha256OfJson(page.contents) ||
+      (expected && sha256OfJson(expected)!==sha256OfJson(m))) throw new Error("Stock page verification failed.");
+  for (const {table,row} of page.contents) {
+    if ((table!=="effects" && !tables.includes(table)) ||
+        (table!=="product_taxes" && row.business_id!==scope.businessId) ||
+        (row.location_id!=null && row.location_id!==scope.locationId) ||
+        ((table==="effects" || catalog[table]==="local") && row.location_id!==scope.locationId))
+      throw new Error("Invalid stock assignment.");
+  }
+}
+
+async function removeRow(c:PoolClient,table:Table,row:Row) {
+  const columns=keys(table);
+  const condition=columns.map((k,i)=>k+"=$"+(i+1)).join(" AND ");
+  const values=columns.map(k=>row[k]);
+  // Keep historical references. Removed variants cannot be checked out.
+  if (table==="customers") return;
+  if (table==="balances") {
+    if (Number(row.assigned)>0) throw new Error("Reconcile removed stock first.");
+    await c.query("DELETE FROM stock_baseline WHERE "+condition,values);
+    return;
+  }
+  const command=table==="products" || table==="product_variants" ? "UPDATE "+table+" SET status='inactive'"
+    : table==="inventory_batches" ? "UPDATE inventory_batches SET quantity_remaining=0"
+    : "DELETE FROM "+table;
+  await c.query(command+" WHERE "+condition,values);
+}
+
+async function reconcile(c:PoolClient,m:Manifest,changes:Change[]) {
+  const pair=[m.businessId,m.locationId];
+  const effects=changes.filter(x=>x.table==="effects").map(x=>x.row);
+  await c.query(`INSERT INTO confirmed_effects
+    SELECT source_id,business_id,location_id,variant_id,sale_uuid,delta,$2
+    FROM jsonb_populate_recordset(NULL::confirmed_effects,$1) ON CONFLICT(source_id) DO NOTHING`,
+    [JSON.stringify(effects),m.revision]);
+  // Never mark a local debit as included just because the sale was uploaded.
+  // The cloud must report the same net base-unit change per item and sale UUID.
+  const mismatch=await c.query(`SELECT 1 FROM stock_effects e WHERE revision IS NULL AND business_id=$1 AND location_id=$2
+    GROUP BY sale_uuid,variant_id HAVING sale_uuid IS NULL OR abs(sum(delta)-coalesce((
+      SELECT sum(x.delta) FROM confirmed_effects x WHERE x.sale_uuid=e.sale_uuid AND x.variant_id=e.variant_id
+      AND x.business_id=$1 AND x.location_id=$2),0))>1e-8 LIMIT 1`,pair);
+  if (mismatch.rowCount) throw new Error("Pending stock effect differs from the cloud receipt.");
+  await c.query("UPDATE stock_effects SET revision=$3 WHERE revision IS NULL AND business_id=$1 AND location_id=$2",[...pair,m.revision]);
+  const balances=changes.filter(x=>x.table==="balances" && !x.remove).map(x=>x.row);
+  const args=[JSON.stringify(balances),m.generation];
+  const incoming="SELECT * FROM jsonb_populate_recordset(NULL::stock_baseline,$1)";
+  if (m.cursor && !m.repair) {
+    const gap=await c.query(`WITH next AS (${incoming}), movements AS (
+        SELECT variant_id,sum(delta) delta FROM confirmed_effects WHERE revision=$2 GROUP BY variant_id)
+      SELECT 1 FROM next n LEFT JOIN stock_baseline b USING(business_id,location_id,variant_id)
+        LEFT JOIN movements e ON e.variant_id=n.variant_id
+      WHERE abs(n.physical-coalesce(b.physical,0)-coalesce(e.delta,0))>1e-8 LIMIT 1`,[args[0],m.revision]);
+    if (gap.rowCount) throw new Error("Check the missing inventory movement.");
+  }
+  await c.query(`INSERT INTO stock_baseline ${incoming}
+    ON CONFLICT(business_id,location_id,variant_id) DO UPDATE SET physical=excluded.physical,assigned=excluded.assigned`,[args[0]]);
+  await c.query(`INSERT INTO store_budget(business_id,location_id,variant_id,generation,remaining)
+    SELECT business_id,location_id,variant_id,$2,assigned FROM (${incoming}) n
+    ON CONFLICT(business_id,location_id,variant_id) DO ${m.repair?"UPDATE SET remaining=excluded.remaining,generation=excluded.generation":"NOTHING"}`,args);
+  await c.query(`INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity,reserved_quantity)
+    SELECT business_id,location_id,variant_id,assigned,0 FROM (${incoming}) n
+    ON CONFLICT(business_id,variant_id,location_id) DO ${m.repair?"UPDATE SET quantity=excluded.quantity":"NOTHING"}`,[args[0]]);
+  const drift=await c.query(`SELECT 1 FROM store_budget g LEFT JOIN store_stock_position p USING(business_id,location_id,variant_id)
+    LEFT JOIN inventory_stock s USING(business_id,location_id,variant_id)
+    WHERE g.business_id=$1 AND g.location_id=$2 AND (g.generation<>$3 OR
+      (p.assigned IS NULL AND g.remaining<>0) OR g.remaining<>p.assigned OR
+      abs(g.remaining-p.available_before_holds)>1e-8 OR abs(g.remaining-coalesce(s.quantity,0))>1e-8) LIMIT 1`,
+    [...pair,m.generation]);
+  if (drift.rowCount) throw new Error("Store balance mismatch. Review stock before selling.");
+}
+
+async function apply(c:PoolClient,m:Manifest,changes:Change[],write:Write,customers:Customers) {
+  await c.query("SET LOCAL ezpos.applying_stock='on'");
+  for (const table of [...tables].reverse()) {
+    for (const change of changes) if (change.remove && change.table===table) await removeRow(c,table,change.row);
+  }
+  for (const table of tables) {
+    const rows=changes.filter(x=>x.table===table && !x.remove).map(x=>x.row);
+    if (!rows.length || table==="balances") continue;
+    if (table==="customers") {
+      await customers(c,m.businessId,rows.map(row=>({...row,businessId:row.business_id,clientUuid:row.client_uuid})));
+      continue;
+    }
+    if (table==="price_list_assignments") {
+      for (const row of rows) if (row.customer_id!=null) {
+        const id=await c.query("SELECT local_id FROM sync_id_map WHERE business_id=$1 AND kind='customer' AND remote_id=$2",
+          [m.businessId,row.customer_id]);
+        if (!id.rowCount) throw new Error("Unresolved price list customer.");
+        row.customer_id=id.rows[0].local_id;
+      }
+    }
+    if (table==="inventory_batches" && !m.repair) {
+      // A normal pull may restrict a cost layer but never replenish a sold one.
+      const existing=await c.query("SELECT id,quantity_remaining FROM inventory_batches WHERE id=ANY($1::int[])",[rows.map(r=>r.id)]);
+      const byId=new Map(existing.rows.map(x=>[x.id,x.quantity_remaining]));
+      for (const row of rows) if (byId.has(row.id)) row.quantity_remaining=Math.min(Number(row.quantity_remaining),byId.get(row.id));
+    }
+    await write(table,keys(table),rows,c);
+  }
+  await c.query(`UPDATE serial_numbers SET status='quarantined' WHERE business_id=$1 AND location_id=$2 AND status='in_stock'`,
+    [m.businessId,m.locationId]);
+  await reconcile(c,m,changes);
+}
+
+export async function pullRevision(scope:Scope,fetchPage:(request:PageRequest)=>Promise<Page>,write:Write,customers:Customers) {
+  const args=[scope.businessId,scope.locationId,scope.generation,stream];
+  const pair=args.slice(0,2);
+  const start=await transaction(async c=>{
+    await c.query("SELECT pg_advisory_xact_lock(244,1)");
+    const {rows:[state]}=await c.query(localState,pair);
+    if (state.pending) return;
+    await c.query("INSERT INTO store_revision(business_id,location_id,generation,stream) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",args);
+    const {rows:[cursor]}=await c.query("SELECT * FROM store_revision WHERE "+scopeWhere,args);
+    let {rows:[stage]}=await c.query("SELECT * FROM stock_stage WHERE "+scopeWhere,args);
+    if (!stage || state.seq!==stage.local_seq || (stage.manifest && stage.manifest.repair!==cursor.repair)) {
+      await c.query("DELETE FROM stock_stage WHERE business_id=$1 AND location_id=$2",pair);
+      await c.query("DELETE FROM stock_pages WHERE business_id=$1 AND location_id=$2",pair);
+      const {rows}=await c.query("INSERT INTO stock_stage VALUES($1,$2,$3,$4,$5,$6,NULL) RETURNING *",[...args,randomUUID(),state.seq]);
+      stage=rows[0];
+    }
+    const count=await c.query("SELECT count(*)::int n FROM stock_pages WHERE business_id=$1 AND location_id=$2",pair);
+    return {stage,request:{cursor:Number(cursor.revision),repair:cursor.repair as boolean,
+      page:count.rows[0].n as number,requestId:stage.request_id as string}};
+  });
+  if (!start) return false;
+  const {stage,request}=start;
+  let manifest:Manifest|undefined=stage.manifest;
+  while (!manifest || request.page<manifest.hashes.length) {
+    const page=await fetchPage(request);
+    verifyPage(scope,request,page,manifest);
+    manifest=page.manifest;
+    await transaction(async c=>{
+      const ok=await c.query("UPDATE stock_stage SET manifest=$2 WHERE request_id=$1",[request.requestId,page.manifest]);
+      if (!ok.rowCount) throw new Error("Store revision changed during download.");
+      await c.query("INSERT INTO stock_pages VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+        [...pair,page.manifest.revision,request.page,JSON.stringify(page.contents)]);
+    });
+    request.page++;
+  }
+  const m=manifest;
+  const pages=await pool.query("SELECT page,contents FROM stock_pages WHERE business_id=$1 AND location_id=$2 AND revision=$3 ORDER BY page",[...pair,m.revision]);
+  const changes:Change[]=[];
+  for (const [i,page] of pages.rows.entries()) {
+    verifyPage(scope,{...request,page:i},{manifest:m,contents:page.contents});
+    changes.push(...page.contents);
+  }
+  if (pages.rowCount!==m.hashes.length || changes.length!==m.count) throw new Error("Incomplete stock revision.");
+  return transaction(async c=>{
+    await c.query("SELECT pg_advisory_xact_lock(244,1)");
+    const {rows:[state]}=await c.query(localState,pair);
+    const current=await c.query("SELECT 1 FROM store_revision WHERE "+scopeWhere+" AND revision=$5 AND repair=$6 FOR UPDATE",
+      [...args,m.cursor,m.repair]);
+    const active=await c.query("SELECT 1 FROM stock_stage WHERE request_id=$1 FOR UPDATE",[request.requestId]);
+    if (!current.rowCount || !active.rowCount || state.pending || state.seq!==stage.local_seq) return false;
+    const runtime=await c.query("SELECT business_id,location_id,generation FROM store_runtime WHERE singleton AND profile='store' FOR SHARE");
+    if (runtime.rowCount && (runtime.rows[0].business_id!==m.businessId || runtime.rows[0].location_id!==m.locationId ||
+        runtime.rows[0].generation!==m.generation)) throw new Error("Store assignment changed during download.");
+    if (m.repair && (await c.query(`SELECT 1 FROM offline_allocations WHERE business_id=$1 AND location_id=$2
+      AND status='active' AND allocated_qty>consumed_qty LIMIT 1`,pair)).rowCount)
+      throw new Error("Reconcile browser allowances before repair.");
+    await apply(c,m,changes,write,customers);
+    await c.query("UPDATE store_revision SET revision=$5,repair=false WHERE "+scopeWhere,[...args,m.revision]);
+    await c.query("DELETE FROM stock_stage WHERE request_id=$1",[request.requestId]);
+    await c.query("DELETE FROM stock_pages WHERE business_id=$1 AND location_id=$2",pair);
+    await c.query(`INSERT INTO sync_state(stream,last_pull_at) VALUES ('stock',now()),('catalog',now()),('customers',now())
+      ON CONFLICT(stream) DO UPDATE SET last_pull_at=now(),last_error=NULL`);
+    return true;
+  });
+}

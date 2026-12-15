@@ -5,11 +5,13 @@
  *
  * Plain `npm test` NEVER runs this file.
  */
+import { selectTestBillingPlan } from "./paid-plan-fixture.js";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
 import { buildApp } from "../app.js";
 import { ensureRbacSeed } from "../rbac/seed.js";
+import { renewSubscription } from "../modules/subscriptions/subscription.service.js";
 import { runSubscriptionSweeps } from "../jobs/subscriptionJobs.js";
 
 const runIntegration =
@@ -131,6 +133,25 @@ describe("background jobs integration", { skip: !runIntegration }, () => {
     );
   }
 
+  it("ends paid terms once and respects cancellation at the period boundary", async () => {
+    for (const cancel of [false, true]) {
+      const owner = await createOwnerCtx("Paid end test");
+      const end = new Date();
+      await pg!.query("UPDATE subscriptions SET status = 'active', cancel_at_period_end = $1, current_period_end = $3 WHERE business_id = $2", [cancel, owner.businessId, end]);
+      // The final millisecond is inclusive. Never race the database clock.
+      await runSubscriptionSweeps(end);
+      const before = await pg!.query("SELECT status FROM subscriptions WHERE business_id = $1", [owner.businessId]);
+      assert.equal(before.rows[0].status, "active");
+      const afterEnd = new Date(end.getTime() + 1);
+      const result = await runSubscriptionSweeps(afterEnd);
+      assert.ok(result.endedTerms >= 1);
+      assert.equal((await runSubscriptionSweeps(afterEnd)).endedTerms, 0);
+      const rows = await pg!.query("SELECT status, cancel_at_period_end FROM subscriptions WHERE business_id = $1", [owner.businessId]);
+      assert.equal(rows.rows[0].status, cancel ? "canceled" : "expired");
+      assert.equal(rows.rows[0].cancel_at_period_end, false);
+    }
+  });
+
   it("expires lapsed trials with an audit event", async () => {
     const owner = await createOwnerCtx("Expiry Sweep Co");
     await pg!.query(
@@ -211,8 +232,7 @@ describe("background jobs integration", { skip: !runIntegration }, () => {
       "UPDATE subscriptions SET plan_id = $1 WHERE business_id = $2",
       [plan.rows[0]!.id, owner.businessId],
     );
-    const renew = await api(owner, "POST", `/api/businesses/${owner.businessId}/subscription/renew`);
-    assert.equal(renew.status, 200);
+    await renewSubscription(owner.businessId, { type: "system" });
     await pg!.query(
       `UPDATE subscriptions SET current_period_end = now() + interval '2 days'
        WHERE business_id = $1 AND status = 'active'`,
@@ -256,9 +276,9 @@ describe("background jobs integration", { skip: !runIntegration }, () => {
 
   it("a suspended customer who pays becomes active again", async () => {
     const owner = await createOwnerCtx("Pay After Suspend Co");
-    // Paid state with a pending invoice, then suspended (grace lapse).
-    const renew = await api(owner, "POST", `/api/businesses/${owner.businessId}/subscription/renew`);
-    assert.equal(renew.status, 200);
+    // Exercise the existing system invoice path for grace-period recovery.
+    await selectTestBillingPlan(pg!, owner.businessId);
+    await renewSubscription(owner.businessId, { type: "system" });
     await pg!.query(
       `UPDATE subscriptions SET status = 'suspended', current_period_end = now() - interval '30 days'
        WHERE business_id = $1`,

@@ -7,19 +7,20 @@ import {
   Package,
   Plus,
   TrendingUp,
+  Upload,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { productExportApi } from "../../import/import.api";
 import {
   Card,
   CardContent,
 } from "@/components/ui/card";
 import type { ProductStats } from "../../utils/calculateProductStats";
 
-const currencyFormatter = new Intl.NumberFormat("en-BD", {
-  style: "currency",
-  currency: "BDT",
-  maximumFractionDigits: 0,
-});
+import { formatCurrency } from "@/lib/format";
+
+// Whole-taka presentation for large aggregate values.
+const money0 = (value: number) => formatCurrency(value).replace(/\.00$/, "");
 
 function ProductStat({
   label,
@@ -56,7 +57,7 @@ export default function ProductOverview({
   stats,
   onExport,
 }: {
-  stats: ProductStats;
+  stats: ProductStats | undefined;
   onExport: () => void;
 }) {
   return (
@@ -73,6 +74,23 @@ export default function ProductOverview({
             <Download aria-hidden="true" />
             Export CSV
           </Button>
+          <Button
+            variant="outline"
+            nativeButton={false}
+            render={
+              <a href="/product/import" />
+            }
+          >
+            <Upload aria-hidden="true" />
+            Import
+          </Button>
+          <a
+            className="inline-flex h-9 items-center justify-center gap-2 whitespace-nowrap rounded-md border border-input bg-background px-4 py-2 text-sm font-medium shadow-sm hover:bg-accent"
+            href={productExportApi.url("xlsx", {})}
+          >
+            <Download aria-hidden="true" />
+            Export XLSX
+          </a>
           <Button
             nativeButton={false}
             variant="outline"
@@ -91,7 +109,7 @@ export default function ProductOverview({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
+      {stats && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
         <ProductStat
           label="Products"
           value={stats.totalProducts.toLocaleString()}
@@ -101,40 +119,40 @@ export default function ProductOverview({
         />
         <ProductStat
           label="Inventory cost"
-          value={currencyFormatter.format(stats.inventoryValue)}
+          value={stats.inventoryValue == null ? "Restricted" : money0(stats.inventoryValue)}
           detail="Current stock at purchase cost"
           icon={CircleDollarSign}
-          tone="bg-blue-500/10 text-blue-600"
+          tone="bg-info/10 text-info"
         />
         <ProductStat
           label="Retail value"
-          value={currencyFormatter.format(stats.retailValue)}
+          value={money0(stats.retailValue)}
           detail="Potential sales value"
           icon={TrendingUp}
-          tone="bg-emerald-500/10 text-emerald-600"
+          tone="bg-success/10 text-success"
         />
         <ProductStat
           label="Potential margin"
-          value={currencyFormatter.format(stats.potentialMargin)}
+          value={stats.potentialMargin == null ? "Restricted" : money0(stats.potentialMargin)}
           detail="Retail value less inventory cost"
           icon={CircleDollarSign}
-          tone="bg-violet-500/10 text-violet-600"
+          tone="bg-primary/10 text-primary"
         />
         <ProductStat
           label="Low-stock variants"
           value={stats.lowStockCount.toLocaleString()}
           detail="At or below alert quantity"
           icon={AlertTriangle}
-          tone="bg-amber-500/10 text-amber-600"
+          tone="bg-warning/10 text-warning"
         />
         <ProductStat
           label="Out-of-stock variants"
           value={stats.outOfStockCount.toLocaleString()}
           detail="Inventory needs replenishing"
           icon={Boxes}
-          tone="bg-rose-500/10 text-rose-600"
+          tone="bg-destructive/10 text-destructive"
         />
-      </div>
+      </div>}
     </section>
   );
 }

@@ -15,6 +15,7 @@ export interface GatewaySessionInput {
   urls: { success: string; fail: string; cancel: string };
   /** Server-to-server callback (IPN) the gateway posts payment results to. */
   ipnUrl: string;
+  cardOnly?: boolean;
 }
 
 export interface GatewaySession {
@@ -22,6 +23,11 @@ export interface GatewaySession {
   gatewayUrl: string;
   /** Provider session reference, stored for reconciliation. */
   sessionId: string;
+}
+
+export interface BanglaQrSession {
+  invoiceId: string;
+  qrPayload: string;
 }
 
 export interface VerificationInput {
@@ -42,6 +48,33 @@ export interface VerificationResult {
 
 export interface PaymentProvider {
   readonly name: string;
+  /** Whether the provider can push money back to the original instrument. */
+  readonly supportsRefund?: boolean;
   initiateSession(input: GatewaySessionInput): Promise<GatewaySession>;
+  initiateBanglaQr?(input: GatewaySessionInput): Promise<BanglaQrSession>;
   verifyPayment(input: VerificationInput): Promise<VerificationResult>;
+  lookupPayment?(tranId: string): Promise<{ validationId?: string; status?: "failed" | "cancelled" }>;
+  lookupBanglaQr?(invoiceId: string, tranId: string): Promise<{ validationId?: string; status?: "failed" }>;
+  /**
+   * Refunds to the original payment instrument. Only called when
+   * supportsRefund is true; `transactionId` is the provider transaction id
+   * recorded at capture time. Providers WITHOUT this capability leave
+   * refunds to manual/external settlement — never fake it.
+   */
+  refundPayment?(input: {
+    transactionId: string;
+    amount: number;
+    reason?: string;
+  }): Promise<{
+    accepted: boolean;
+    refundId: string | null;
+    status: string;
+    raw: Record<string, unknown>;
+  }>;
+}
+
+// The gateway may send zero as JSON number or string. Do not coerce arrays
+// or other malformed values into a successful risk decision.
+export function hasClearPaymentRisk(value: unknown): boolean {
+  return value === 0 || value === "0";
 }

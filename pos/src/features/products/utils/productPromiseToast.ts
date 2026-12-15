@@ -6,13 +6,7 @@ export async function createProductPromiseToast(
   data: ProductTypeOutput,
   createProduct: (data: ProductTypeOutput) => Promise<CreateProductResponse>,
 ) {
-  const sleep = (ms: number) =>
-    new Promise((resolve) => setTimeout(resolve, ms));
-  const myPromise = async () => {
-    // await sleep(1000);
-    await createProduct(data);
-  };
-  return await toast.promise(myPromise(), {
+  return toast.promise(createProduct(data), {
     loading: "Creating product…",
     success: () => `${data.name} created successfully!`,
     error: (error) => error?.response?.data?.message ?? "Could not create product",

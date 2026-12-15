@@ -1,0 +1,528 @@
+Phase 8 | 13 December 2026 | Selected runner output
+Local qualification on Windows. Isolated PostgreSQL for integration tests.
+Browser and provider data are synthetic. Only the pass summaries, not raw request or provider bodies, are included.
+The 39 hosted cases in p8jobs rerun p8final. Count only the separate scheduler case as additional.
+p8media repeats four of those cases after the upload fix.
+Earlier p8reg 207/208. A 400-only stock rejection assertion was corrected to require a 400 or 409 stock-specific rejection.
+
+=== p8final ===
+  ✔ F1: voiding a composite sale restores component stock, never the parent (460.635ms)
+  ✔ F1: partial refund of a composite sale restores component stock proportionally (424.5842ms)
+  ✔ Scenario 1: school package — special price, per-component stock, profit (325.1298ms)
+  ✔ Scenario 2: buy 10 get 1 free — boundary, sale, inventory, accounting (221.467ms)
+  ✔ Scenario 3: campaign window — before, during, after (193.485ms)
+  ✔ Scenario 4: combo partial return — refund, inventory, accounting reversal (240.2069ms)
+  ✔ Scenario 5: overlapping promotions stack deterministically, never negative (81.0883ms)
+  ✔ Concurrency: two bundle checkouts on exactly-emptied stock — one wins (153.1548ms)
+✔ bundle E2E scenarios + hardening (phase 5) (3332.2656ms)
+  ✔ creates a pending online order with an active reservation (idempotent) (782.5065ms)
+  ✔ links repeat storefront orders to the authenticated shopper's customer (550.7711ms)
+  ✔ confirms an order: FIFO consumption, movement, reservation confirmed (520.0408ms)
+  ✔ cancelling releases the reservation and restores availability (463.4096ms)
+  ✔ concurrent online orders cannot oversell the same stock (580.7654ms)
+  ✔ reserved channel allocation caps online availability (466.9843ms)
+  ✔ the sweep expires stale reservations — cancels abandoned prepaid, keeps COD for staff (C3-002) (559.812ms)
+  ✔ mode changes: online_only auto-creates a location; downgrade blocked with integrations (507.7757ms)
+✔ commerce core integration (4730.7285ms)
+  ✔ performs an even exchange: returned item restocks, replacement sells, values net to zero (665.5554ms)
+  ✔ exchanges up: additional payment exactly covers the difference (465.2167ms)
+  ✔ rejects an up-exchange whose additional payment does not match the difference (302.2795ms)
+  ✔ exchanges down: surplus refund via cash is recorded (415.922ms)
+  ✔ refunds to the original instrument via a captured mock intent (261.5156ms)
+  ✔ never refunds more than the sale value (ceiling + double-refund guard) (316.0819ms)
+  ✔ allocates a mixed refund to the original cash and verified QR payments once (371.4863ms)
+  ✔ binds a discount approval to the server-priced sale and its reason (273.0377ms)
+  ✔ reports similar payment references separately from verified capture mismatches (218.1713ms)
+  ✔ checks the return window and approval threshold against the stored sale (402.0107ms)
+  ✔ an already-refunded item cannot be exchanged (186.6946ms)
+  ✔ serializes concurrent exchange retries and rejects reusing the key for another sale (787.2123ms)
+  ✔ requires the configured refund approval to match the exact exchange (434.4077ms)
+✔ exchanges and refund methods integration (5879.7463ms)
+  ✔ rejects posting before activation and reports status (93.7972ms)
+  ✔ reconciles financing schedules and counts a future booked repayment once (1577.8496ms)
+  ✔ derives scoped capital, location liquidity, and mature forecast errors from recorded evidence (1161.9559ms)
+  ✔ uses cash timing, open orders and inventory evidence for read-only financial planning (1630.9264ms)
+  ✔ compares live and saved scenarios without changing financial records (856.1045ms)
+  ✔ assesses available cash risk, saves owner policies, and delivers cooldown-aware in-app alerts (1064.4836ms)
+  ✔ forecasts ledger and calendar movements, preserves snapshots, and compares only completed dates (888.7365ms)
+  ✔ isolates payment accounts, records opening evidence, maps receipts and reconciles idempotent transfers (673.3189ms)
+  ✔ separates posted cash from clearing and checks coverage and access (426.9569ms)
+  ✔ activates: seeds CoA + payment accounts and posts a balanced opening entry (81.6074ms)
+  ✔ enforces balanced entries and rejects ambiguous lines (41.9494ms)
+  ✔ posts a manual entry and reflects it in balances (26.5325ms)
+  ✔ is idempotent per source event (service level) (11.3283ms)
+  ✔ reverses a posted entry once and cancels its balances (42.0096ms)
+  ✔ keeps drafts out of balances until posted and supports delete (102.4829ms)
+  ✔ blocks posting into closed periods and allows it after reopening (61.3219ms)
+  ✔ enforces permissions: cashier blind, accountant cannot reverse or manage periods (28.4904ms)
+  ✔ isolates tenants on every finance endpoint (23.9527ms)
+✔ finance ledger foundation integration (10584.8713ms)
+  ✔ builds the financial overview from the ledger with documented metrics (93.8303ms)
+  ✔ builds the direct-method cash flow that reconciles with cash balances (28.0878ms)
+  ✔ compares periods with the zero-denominator policy (85.3473ms)
+  ✔ accepts custom ranges and rejects invalid input (46.2055ms)
+  ✔ enforces permissions: accountant can read, cashier cannot (99.8749ms)
+  ✔ keeps assets = liabilities + equity after every scenario (13.2124ms)
+✔ finance overview integration (1967.4494ms)
+  ✔ builds the P&L statement with every documented line (100.2078ms)
+  ✔ reports owner investments and withdrawals with totals (43.4723ms)
+  ✔ rolls retained earnings forward (92.0606ms)
+  ✔ reports payroll and salary outstanding (51.0367ms)
+  ✔ reports loan outstanding and budget variance (41.9738ms)
+  ✔ reports balanced transactions and supports CSV export (66.6163ms)
+  ✔ reconciles the GL against the operational ledgers (32.8364ms)
+  ✔ exposes the audit trail that was write-only until Stage 8 (34.7946ms)
+  ✔ enforces permissions: accountant reads, cashier is blind (52.8408ms)
+✔ finance reports integration (2830.9169ms)
+  ✔ a sale crossing the alert level generates a low-stock notification (296.2476ms)
+  ✔ the same alert does not repeat on the same day (deduplicated) (174.3105ms)
+  ✔ hitting zero generates a critical out-of-stock notification (148.0498ms)
+  ✔ read state is per user: unread count, mark read, mark all (125.472ms)
+  ✔ muted kinds are filtered for this user only (43.31ms)
+✔ notifications integration (1700.437ms)
+  ✔ sets up the register fixture (726.0761ms)
+  ✔ replaying the same offline payload any number of times yields exactly one sale (626.4174ms)
+  ✔ a stock conflict on replay marks the transaction for review, not a duplicate (101.3218ms)
+✔ offline sale replay (sync safety) (1719.2321ms)
+  ✔ requires a bound terminal for offline access (20.7558ms)
+  ✔ grants disjoint allowances to two offline terminals (53.356ms)
+  ✔ blocks serial-tracked products from offline sale (hard rule) (13.4729ms)
+  ✔ applies an offline sale, consumes the allocation, flags overages (249.7542ms)
+  ✔ accepts a bare sale payload (pre-contract outbox back-compat) (87.0071ms)
+  ✔ reviews offline fee mismatches once and posts approved adjustments (2093.7203ms)
+  ✔ open mode: selling beyond stock applies with negative stock + conflict (80.6101ms)
+  ✔ offline sale replays are idempotent (74.3323ms)
+  ✔ offline customer.create adopts the client UUID idempotently (16.5501ms)
+  ✔ offline drawer: open, movement, close — all replay-safe (54.1396ms)
+  ✔ offline drawer.open adopts an online-open session instead of failing forever (20.0669ms)
+  ✔ conflict review: manager lists and resolves (12.1478ms)
+✔ offline terminals (Phase 3) (3555.8806ms)
+  ✔ moves complete live reservations atomically before fulfillment (490.3739ms)
+  ✔ runs the full COD workflow: create → confirm(unpaid) → process → pack → ready → ship → deliver(collect) (352.8146ms)
+  ✔ books Steadfast once, tracks delivery and returns through webhooks, and recovers uncertain bookings by invoice (1345.2946ms)
+  ✔ handles counter checkout deliveries through booking, staff confirmation, and verified COD delivery (1343.1532ms)
+  ✔ rejects invalid transitions and ready-to-ship without packages (263.6359ms)
+  ✔ mirrors refunds onto the fulfillment workflow (partial + full returns) (277.9877ms)
+  ✔ isolates orders, timeline and fulfillment per business (283.4858ms)
+  ✔ mark-paid records a ledger row and confirms an unpaid COD order (182.7331ms)
+✔ online order fulfillment integration (4660.3316ms)
+  ✔ posts a COD confirmation to 1040 receivable with revenue and COGS (280.743ms)
+  ✔ imports Steadfast Excel and CSV reports and posts matched COD remittances once (4863.6207ms)
+  ✔ refunds unexpected returned COD and restores payable once per reversed refund (13865.0675ms)
+  ✔ settles COD at delivery into cash net of the gateway fee (fee → 5080) (283.1141ms)
+  ✔ posts a prepaid (mark-paid) confirmation net of the gateway fee (219.3509ms)
+✔ online order GL posting (Phase 4) (20907.6988ms)
+  ✔ stores provider configs encrypted and returns masked previews only (130.0052ms)
+  ✔ sends through the console provider and logs the message (64.8547ms)
+  ✔ enforces consent: transactional opt-out and marketing opt-in (130.4276ms)
+  ✔ renders templates with placeholders (216.1145ms)
+  ✔ verifies webhook HMAC signatures and applies status idempotently (234.1569ms)
+  ✔ due reminder sweep sends once per customer per day and respects opt-out (319.8243ms)
+  ✔ auto-sends the sale receipt when enabled — once, consent-aware, off by default (529.2228ms)
+✔ phase2 comms (2488.5066ms)
+  ✔ GET settings returns defaults when no row exists (47.0459ms)
+  ✔ PUT settings persists markup defaults and rejects invalid cross-fields (107.3406ms)
+  ✔ previews markup 30% from the settings default with the weighted-avg cost (109.0382ms)
+  ✔ separation invariant: previews never change the selling price (53.1766ms)
+  ✔ previews profitability using fractional quantities from multiple landed-cost batches (112.1523ms)
+  ✔ previews a request override (margin 20% → 50/0.8 = 62.50) and fixed price (56.0518ms)
+  ✔ applies the configured rounding exactly once at the final stage (95.2344ms)
+  ✔ flags minimum-price and margin-floor violations without fabricating cost (102.6977ms)
+  ✔ reports explicit cost_unavailable instead of pricing from zero (13.9329ms)
+  ✔ strips cost fields for pricing.view callers without products.view_cost (156.4072ms)
+  ✔ verifies the new-business role presets carry pricing keys (5.9562ms)
+  ✔ enforces tenant isolation — another business cannot preview foreign variants (161.4138ms)
+✔ pricing integration (1754.829ms)
+  ✔ creates, lists, updates and deletes promotions (162.4938ms)
+  ✔ rejects invalid promotion shapes (percentage cap, multi-scope, date order) (41.846ms)
+  ✔ manages group eligibility (replace semantics) (99.3548ms)
+  ✔ applies a whole-cart promotion to walk-ins (132.7433ms)
+  ✔ stacks a promotion with the group discount when BOTH sides consent (123.1954ms)
+  ✔ skips the promotion when the promotion refuses the group layer (134.1773ms)
+  ✔ skips the promotion when the applied group-pricing row refuses promotions (142.1138ms)
+  ✔ scopes promotions to category lines and computes them on post-group bases (83.9814ms)
+  ✔ enforces minOrderValue on the post-group total, minQuantity and the date window (221.3533ms)
+  ✔ caps the promotion at maxDiscountAmount (whole-cart and scoped aggregate) (100.2712ms)
+  ✔ group-restricted promotions exclude walk-ins and non-members (118.9541ms)
+  ✔ coupon interplay: non-stacking promotions skip when a coupon is present (86.5815ms)
+  ✔ createSale stamps promotion snapshots in application order and leaves prices untouched (157.2825ms)
+  ✔ previews stacked quantity discounts and a free reward using every component cost (148.6701ms)
+  ✔ keeps promotions isolated per tenant (158.2279ms)
+  ✔ enforces permissions on promotion management (118.5841ms)
+✔ pricing promotions integration (2833.0788ms)
+  ✔ creates a global rule; a second active global rule conflicts (409) (52.8696ms)
+  ✔ validates rule shapes: margin 100, fixed+percentage, multi-scope → 400 (23.2278ms)
+  ✔ category rule beats the global rule; settings is the last fallback (280.466ms)
+  ✔ nearest category ancestor wins over a farther ancestor (103.3898ms)
+  ✔ re-activating a rule that collides with another active rule → 409 (33.6756ms)
+  ✔ applies the resolved rule price to the selling price with history + audit (120.5897ms)
+  ✔ blocks materialization below the minimum floor and leaves the price untouched (59.3177ms)
+  ✔ materialization without priced cost → explicit conflict, never zero (13.9193ms)
+  ✔ materializes a fixed rule without needing any cost (44.8766ms)
+  ✔ produces no duplicate history on an unchanged re-apply (per-variant filter + pagination) (22.1867ms)
+  ✔ enforces permissions: pricing.view can read, only pricing.manage/pricing.product.manage can write (170.1043ms)
+  ✔ keeps tenants isolated: business B sees no rules and cannot read foreign pricing (145.9903ms)
+✔ pricing rules integration (1864.2659ms)
+  ✔ staff /auth/me returns the union of role permissions (20.1087ms)
+  ✔ scenario 1+2: cashier cannot reach the purchases API (page or direct call) (25.8739ms)
+  ✔ scenario 3: cashier cannot access profit reports; accountant can (65.811ms)
+  ✔ scenario 4: manager cannot create an owner account (33.6668ms)
+  ✔ manager cannot create users or view the user list (users.* not in template) (31.5624ms)
+  ✔ scenario 5: a user cannot edit a role they hold (self-escalation guard) (111.4717ms)
+  ✔ scenario 6: revoking a permission takes effect immediately (47.8444ms)
+  ✔ scenario 7: multiple roles combine permissions (120.0447ms)
+  ✔ scenario 8: deactivating a user kills their access immediately (45.0113ms)
+  ✔ scenario 9: deleting a role that is still assigned is blocked (69.8747ms)
+  ✔ owner role is immutable; default roles cannot be renamed or deleted (39.8515ms)
+  ✔ custom role CRUD works end to end (43.6166ms)
+  ✔ unknown permission keys are rejected (5.9597ms)
+  ✔ cashier cannot reset passwords or edit members; owner can (78.4544ms)
+  ✔ scenario 10: cost fields are stripped for callers without products.view_cost (15.9626ms)
+  ✔ cart discounts require pos.apply_discount (28.7411ms)
+  ✔ users list shows roles and member data for the owner (6.5324ms)
+  ✔ unauthenticated requests get 401, not 403 (3.1041ms)
+✔ rbac integration (1527.5227ms)
+  ✔ creates keys: secret shown once, listing never contains it, revocation is immediate (626.282ms)
+  ✔ rejects requests without/with-invalid keys and gates by business mode (429.541ms)
+  ✔ serves the catalog with availability and never leaks cost or supplier data (561.6689ms)
+  ✔ publishable keys cannot submit orders; scopes are enforced (513.9807ms)
+  ✔ submits orders idempotently and isolates cross-tenant reads (979.9692ms)
+  ✔ publishable keys honor domain restrictions (443.3378ms)
+  ✔ rate-limits per key (5261.7292ms)
+  ✔ shares option photos across 12 variants and gates public delivery (1017.737ms)
+  ✔ reserves quota once and preserves files after downgrade (1450.1716ms)
+✔ storefront api integration (11593.7858ms)
+  ✔ requires authentication and plan feature (373.6904ms)
+  ✔ creates a storefront with theme defaults, auto subdomain and a verified subdomain row (349.2432ms)
+  ✔ rejects reserved/duplicate subdomains and enforces maxStorefronts (249.1224ms)
+  ✔ publishes versioned snapshots, keeps drafts off the live config, restores old versions (464.164ms)
+  ✔ unpublishes and archives (510.8292ms)
+  ✔ isolates storefronts across businesses (358.4424ms)
+  ✔ custom domains: feature gate, pending + token, verification failure recorded, primary rules, removal (273.782ms)
+  ✔ internal resolve: unknown host unresolved; published host serves snapshot; preview serves draft; token required (262.8909ms)
+  ✔ subdomain change validates and detects conflicts (149.2479ms)
+  ✔ pages: create with structured blocks, duplicate slug conflict, update, delete (170.3294ms)
+  ✔ product visibility: upsert per storefront, cost fields never exposed, cross-business product rejected (349.0468ms)
+  ✔ delivery zones and payment methods CRUD (247.0287ms)
+  ✔ media: presign issues scoped SigV4 URLs, quota enforced, register requires a real upload (323.2033ms)
+  ✔ internal shopper surface: visibility-scoped catalog, COD checkout with server-side delivery fee, stock consumption, tracking (404.1728ms)
+  ✔ holds storefront pickup stock, marks orders ready, and records collection once (820.5831ms)
+  ✔ edge policy: suspension stops serving, primary-domain redirect info, ssl-reported flips status only for verified domains (315.757ms)
+  ✔ online payments + shoppers: gateway session, verify-once core, IPN routing, shopper accounts (878.8708ms)
+  ✔ manual COD holds, assigns, reminds, accepts once, rejects, expires and applies thresholds (728.3743ms)
+  ✔ expires abandoned hosted payments and quarantines repeated late captures for finance (446.5001ms)
+  ✔ links hosted capture to original-tender allocation and replays a damaged refund once (427.7668ms)
+QUALIFY checkout concurrency=16 p50_ms=758 p95_ms=931 accepted=9
+QUALIFY catalog concurrency=8 samples=40 p50_ms=143 p95_ms=168
+  ✔ phase eight reconciles concurrent sales, retries, counters and owner-only operational alerts (2168.9013ms)
+  ✔ phase seven allocates coupons through finance, partial returns, cancellation and campaign limits (974.2257ms)
+  ✔ phase seven isolates shoppers, moderates feedback and suppresses recovery after purchase or opt-out (1232.3015ms)
+  ✔ phase six normalizes BD addresses, prioritizes remote areas, scopes branches and serializes pickup capacity (786.9569ms)
+  ✔ phase six queues localized service notices once across pickup, verification and cancellation (745.3968ms)
+  ✔ phase six traces manual delivery, repeated events, statement replay, inspection and refund (1205.2943ms)
+  ✔ phase five respects scheduled and sold-out visibility, collections, SEO and checkout (1233.9833ms)
+  ✔ phase five serial COD and pickup require actual units and link warranties and returns (711.1524ms)
+  ✔ phase five saves one editor, protects unpublished pages and restores a snapshot without reverting inventory (442.5176ms)
+  ✔ phase five traverses 20000 products and retries only a failed row (32981.1005ms)
+  ✔ daily workspace keeps queues, reporting periods, draft changes and delegated access separate (4458.8906ms)
+  ✔ honours pickup deadlines, releases once and records exception decisions (1503.6459ms)
+  ✔ serializes connected POS against hosted checkout and rejects offline replay against reserved stock (1297.2396ms)
+  ✔ gates launch, reconciles 10 minus 4, revalidates live settings and isolates test checkout (4312.2175ms)
+  ✔ requires a compatible branch, product and payment together for pickup-only launch (1252.1325ms)
+  ✔ isolates two stores, deduplicates sessions and reconciles actual checkout, refunds and collections (3204.662ms)
+  ✔ uses business midnight for orders and exports and measures conversion per store (1561.1433ms)
+  ✔ backfills only consistent same-business evidence and preserves archived history (686.1081ms)
+  ✔ stage 6 hardening: analytics scoping, admin suspend/reactivate with audit, cross-tenant walls (1450.2205ms)
+✔ storefront platform integration (77610.908ms)
+ℹ tests 208
+ℹ suites 18
+ℹ pass 208
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 320665.599
+=== p8more ===
+  ✔ the batch picker lists batches FEFO with expiry status, hiding expired under 'block' (109.4348ms)
+  ✔ reports scope-wide counts and preserves partial quantities on every page (527.9168ms)
+  ✔ applies the sale policy to the picker and authoritative checkout (542.8624ms)
+  ✔ FEFO consumption takes the earliest valid expiry first and never expired stock (443.7658ms)
+  ✔ manual batch selection takes precedence and consumes only that batch (362.6211ms)
+  ✔ a manual selection short by more units is REJECTED, never FEFO-topped-up (D9) (422.4582ms)
+  ✔ an expired batch cannot be sold under the default 'block' policy (170.645ms)
+  ✔ blocks expired manual selections even with a legacy manager approval (984.765ms)
+  ✔ a partial return restores the ORIGINAL batches (provenance), RETURN- only as fallback (508.3852ms)
+  ✔ concurrent manual-batch sales cannot oversell the selected batch (454.9756ms)
+  ✔ offline sync flags an expired selection as an expired_batch_selected conflict and applies nothing (255.4042ms)
+  ✔ non-batch products keep single-batch consumption unchanged (279.6982ms)
+  ✔ stock transfers consume FEFO at the source and never ship expired stock (503.8301ms)
+  ✔ uses the business day when the UTC and business dates disagree (256.0117ms)
+  ✔ keeps quarantined stock physical and disposes an approved case at carrying cost exactly once (1218.0757ms)
+  ✔ blocks a recalled lot across locations and revalidates an authorized transfer (3251.3679ms)
+  ✔ requires a batch selection when exact checkout is enabled (834.9975ms)
+  ✔ requires live approval and exact allocation for a non-stacking batch price (1755.8758ms)
+  ✔ ties quarantine and irreversible disposal to one in-stock serial (334.882ms)
+  ✔ closes recall follow-up only after the exposed invoice is resolved (708.6262ms)
+  ✔ serializes twelve competing live checkouts against six scanned units (2837.2024ms)
+✔ batchFefo integration (19469.5118ms)
+  ✔ creates a 10% coupon with a minimum and cap; the quote previews the exact discount (457.1806ms)
+  ✔ applies the coupon at sale time and records the redemption (774.3953ms)
+  ✔ enforces the per-customer limit and blocks reuse (477.0478ms)
+  ✔ enforces the usage limit and the validity window (1480.6222ms)
+  ✔ enforces the order minimum and rejects unknown codes (252.0572ms)
+  ✔ rejects combining a coupon with a cart discount (v1 stacking rule) (140.3481ms)
+  ✔ inactive coupons are rejected at creation time of the sale (195.7492ms)
+✔ coupons integration (6452.8976ms)
+  ✔ serves import templates for customers and suppliers (157.3137ms)
+  ✔ validates rows on upload: missing name column, bad emails, in-file duplicates (111.4139ms)
+  ✔ executes a valid import in the background and upserts by phone (529.2969ms)
+  ✔ is idempotent on resume: re-executing a completed session creates no duplicates (6698.8294ms)
+  ✔ guards and permission-gates the CSV exports (176.2112ms)
+  ✔ audits contact import lifecycle (120.5268ms)
+✔ phase1 data import/export (8846.9061ms)
+  ✔ reproduces the §9 worked example exactly through the real flow (1293.7173ms)
+  ✔ deducts refunds, excludes cancelled orders, and scopes expenses (1002.1557ms)
+  ✔ reconciles a VAT-bearing partial restock in a refund-only period across views and scope (742.9982ms)
+  ✔ isolates profitability per business and rejects foreign locations (482.6041ms)
+✔ online profitability integration (3716.4677ms)
+  ✔ bulk previews and applies with per-row blocked reasons (87.8174ms)
+  ✔ generates proposals across rule scopes and approves them into price writes (159.4342ms)
+  ✔ stales pending proposals when the recommendation moves (185.1383ms)
+  ✔ auto-update: gated by settings, protects fixed prices, respects floors (213.4383ms)
+  ✔ enforces permissions on bulk and proposals (182.5318ms)
+  ✔ keeps bulk and proposals tenant-isolated (193.403ms)
+  ✔ confirms exactly the previewed price changes and records approved changes and restorations (367.4339ms)
+  ✔ scopes location-tagged history and restoration to assigned locations (263.1465ms)
+  ✔ approves schedules separately, rejects overlaps, and runs once without overriding a later price (327.0809ms)
+  ✔ applies scoped prices only in their sales window and reports missed or cancelled schedules (573.0954ms)
+  ✔ restores a temporary catalog schedule through a new price history entry (220.4724ms)
+  ✔ previews target margins on the configured price grid and blocks below-cost adjustments (47.4988ms)
+✔ pricing apply (bulk/proposals/auto-update) integration (4224.1167ms)
+  ✔ creates groups with unique names and a single default (81.3521ms)
+  ✔ assigns and removes members; rejects foreign or missing customers (39.6216ms)
+  ✔ creates group pricing rows with strict validation (57.6773ms)
+  ✔ quotes the group layer: whole-cart + scoped discounts stack, walk-ins get none (128.8716ms)
+  ✔ stacks the manual cart discount AFTER the group layer (43.5779ms)
+  ✔ a coupon stacks with the group discount but still excludes the manual cart discount (98.3777ms)
+  ✔ reduces the VAT base: group discount applies before tax (legacy vatPercent path) (35.1609ms)
+  ✔ gates by minimum purchase and active dates (105.5319ms)
+  ✔ deactivating the group removes the discount everywhere (69.6011ms)
+  ✔ createSale stamps the group snapshot: header group, per-line adjustments, totals (388.4141ms)
+  ✔ keeps tenants isolated (219.0626ms)
+  ✔ enforces permissions on group management (151.9068ms)
+✔ customer group pricing integration (2461.8093ms)
+  ✔ quotes an override and warns when the line lands below its minimum (79.6351ms)
+  ✔ routes a below-cost clearance through manager approval even for a privileged cashier (406.2979ms)
+  ✔ blocks overrides without pricing.price_override and permits with it (83.0398ms)
+  ✔ blocks a sale below the minimum floor without the override permission (211.6181ms)
+  ✔ enforces the business-wide margin floor and accepts genuinely zero-cost stock (240.6935ms)
+  ✔ renders the attribution breakdown on the receipt (81.8706ms)
+  ✔ protects the selected landed-cost lot after a coupon and inclusive VAT, with one-time approval (486.9538ms)
+  ✔ resolves assigned lists, prices mixed units by their combined quantity, and snapshots the winning rule (556.755ms)
+  ✔ blocks cross-tenant assignments and restricts management to pricing managers (147.1756ms)
+  ✔ reports net merchandise and sold cost after restocked returns for the selected location (213.2146ms)
+  ✔ alerts on actual supplier receipt costs and recommends a reviewable replacement price (273.0921ms)
+✔ pos price override + minimum floors integration (3841.7788ms)
+  ✔ aggregates group profitability from the snapshots (22.1776ms)
+  ✔ keeps group attribution on the snapshot after membership changes (32.9571ms)
+  ✔ aggregates promotion performance and survives promotion deletion (48.4288ms)
+  ✔ keeps the pre-existing profit report on sale snapshots (regression) (26.6709ms)
+✔ pricing reports integration (1213.7399ms)
+  ✔ enforces the plan's maxUsers limit on staff creation (513.1663ms)
+  ✔ enforces the plan's maxLocations limit (179.0939ms)
+  ✔ enforces the plan's maxProducts limit (216.7013ms)
+  ✔ gates advanced reports behind the advancedReports feature (266.1002ms)
+  ✔ gates stock transfers behind the multiLocation feature (161.1306ms)
+  ✔ upgrades an active subscription immediately with a prorated invoice (191.9699ms)
+  ✔ switches the plan immediately (no charge) while trialing (175.3448ms)
+  ✔ schedules a downgrade for period end and applies it at renewal (172.9596ms)
+  ✔ keeps access on scheduled cancellation and blocks writes after immediate cancel (185.7577ms)
+  ✔ returns plan entitlements, usage, and events on the subscription endpoint (200.5001ms)
+  ✔ restricts plan CRUD to platform admins (209.5499ms)
+  ✔ archives a referenced plan instead of deleting it (170.2213ms)
+✔ subscription core integration (2795.5364ms)
+ℹ tests 89
+ℹ suites 9
+ℹ pass 89
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 193805.7867
+=== p8jobs ===
+  ✔ requires authentication and plan feature (612.5554ms)
+  ✔ creates a storefront with theme defaults, auto subdomain and a verified subdomain row (476.4999ms)
+  ✔ rejects reserved/duplicate subdomains and enforces maxStorefronts (353.947ms)
+  ✔ publishes versioned snapshots, keeps drafts off the live config, restores old versions (710.6693ms)
+  ✔ unpublishes and archives (664.6275ms)
+  ✔ isolates storefronts across businesses (633.8721ms)
+  ✔ custom domains: feature gate, pending + token, verification failure recorded, primary rules, removal (580.6785ms)
+  ✔ internal resolve: unknown host unresolved; published host serves snapshot; preview serves draft; token required (497.709ms)
+  ✔ subdomain change validates and detects conflicts (336.9001ms)
+  ✔ pages: create with structured blocks, duplicate slug conflict, update, delete (393.4359ms)
+  ✔ product visibility: upsert per storefront, cost fields never exposed, cross-business product rejected (606.9998ms)
+  ✔ delivery zones and payment methods CRUD (349.4358ms)
+  ✔ media: presign issues scoped SigV4 URLs, quota enforced, register requires a real upload (431.4627ms)
+  ✔ internal shopper surface: visibility-scoped catalog, COD checkout with server-side delivery fee, stock consumption, tracking (690.2223ms)
+  ✔ holds storefront pickup stock, marks orders ready, and records collection once (1365.1577ms)
+  ✔ edge policy: suspension stops serving, primary-domain redirect info, ssl-reported flips status only for verified domains (425.8745ms)
+  ✔ online payments + shoppers: gateway session, verify-once core, IPN routing, shopper accounts (2230.2999ms)
+  ✔ manual COD holds, assigns, reminds, accepts once, rejects, expires and applies thresholds (1590.9169ms)
+  ✔ expires abandoned hosted payments and quarantines repeated late captures for finance (993.2777ms)
+  ✔ links hosted capture to original-tender allocation and replays a damaged refund once (817.1681ms)
+QUALIFY checkout concurrency=16 p50_ms=1772 p95_ms=2270 accepted=9
+QUALIFY catalog concurrency=8 samples=40 p50_ms=182 p95_ms=238
+  ✔ phase eight reconciles concurrent sales, retries, counters and owner-only operational alerts (4611.1209ms)
+  ✔ phase seven allocates coupons through finance, partial returns, cancellation and campaign limits (1448.3499ms)
+  ✔ phase seven isolates shoppers, moderates feedback and suppresses recovery after purchase or opt-out (1921.1139ms)
+  ✔ phase six normalizes BD addresses, prioritizes remote areas, scopes branches and serializes pickup capacity (1279.5839ms)
+  ✔ phase six queues localized service notices once across pickup, verification and cancellation (870.8997ms)
+  ✔ phase six traces manual delivery, repeated events, statement replay, inspection and refund (846.1155ms)
+  ✔ phase five respects scheduled and sold-out visibility, collections, SEO and checkout (940.5167ms)
+  ✔ phase five serial COD and pickup require actual units and link warranties and returns (991.2868ms)
+  ✔ phase five saves one editor, protects unpublished pages and restores a snapshot without reverting inventory (795.8855ms)
+  ✔ phase five traverses 20000 products and retries only a failed row (22181.6089ms)
+  ✔ daily workspace keeps queues, reporting periods, draft changes and delegated access separate (2514.5963ms)
+  ✔ honours pickup deadlines, releases once and records exception decisions (750.4855ms)
+  ✔ serializes connected POS against hosted checkout and rejects offline replay against reserved stock (733.786ms)
+  ✔ gates launch, reconciles 10 minus 4, revalidates live settings and isolates test checkout (2470.9444ms)
+  ✔ requires a compatible branch, product and payment together for pickup-only launch (608.2953ms)
+  ✔ isolates two stores, deduplicates sessions and reconciles actual checkout, refunds and collections (1212.8131ms)
+  ✔ uses business midnight for orders and exports and measures conversion per store (891.8084ms)
+  ✔ backfills only consistent same-business evidence and preserves archived history (428.6047ms)
+  ✔ stage 6 hardening: analytics scoping, admin suspend/reactivate with audit, cross-tenant walls (900.284ms)
+✔ storefront platform integration (72480.751ms)
+✔ keeps slow providers independent, blocks overlap, and resumes after rejection (2.6762ms)
+ℹ tests 40
+ℹ suites 1
+ℹ pass 40
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 73758.5508
+=== p8media ===
+  ✔ custom domains: feature gate, pending + token, verification failure recorded, primary rules, removal (882.7114ms)
+  ✔ media: presign issues scoped SigV4 URLs, quota enforced, register requires a real upload (694.1745ms)
+  ✔ manual COD holds, assigns, reminds, accepts once, rejects, expires and applies thresholds (1466.2437ms)
+QUALIFY checkout concurrency=16 p50_ms=1481 p95_ms=1753 accepted=9
+QUALIFY catalog concurrency=8 samples=40 p50_ms=228 p95_ms=266
+  ✔ phase eight reconciles concurrent sales, retries, counters and owner-only operational alerts (4038.1621ms)
+✔ storefront platform integration (18603.7681ms)
+ℹ tests 4
+ℹ suites 1
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 19429.0592
+=== ezPosWebsite-unit8 ===
+ ✓ src/lib/api/customer-journey.test.ts (16 tests) 79ms
+ ✓ src/components/account/store-readiness.test.tsx (2 tests) 87ms
+ ✓ src/lib/catalog.test.ts (8 tests) 102ms
+ ✓ src/components/account/store-actions.test.tsx (3 tests) 25ms
+ ✓ src/lib/api/online-store.test.ts (7 tests) 31ms
+ ✓ src/lib/seo.test.ts (3 tests) 34ms
+ ✓ src/lib/api/integrations.test.ts (3 tests) 22ms
+ ✓ src/lib/online-store-helpers.test.ts (5 tests) 16ms
+ Test Files  8 passed (8)
+      Tests  47 passed (47)
+   Duration  8.39s (transform 824ms, setup 0ms, collect 2.17s, tests 396ms, environment 6ms, prepare 2.13s)
+=== ezPosStorefront-unit8 ===
+ Test Files  7 passed (7)
+      Tests  19 passed (19)
+   Duration  5.90s (import 60%, transform 17%, tests 14%, worker 8%)
+=== pos-unit8 ===
+ ✓ src/features/online-orders/pages/StoreQueue.test.tsx (5 tests) 1023ms
+   ✓ blocks invalid or mismatched handoff business=7&storefrontId=10  334ms
+   ✓ keeps the business, storefront, queue, search and page on return  624ms
+ ✓ src/features/online-orders/components/DispatchDesk.test.tsx (2 tests) 1167ms
+   ✓ retries only failed bookings, excluding already shipped orders  773ms
+   ✓ filters evidence independently from matched totals  384ms
+ ✓ src/features/online-orders/components/SteadfastReturnDialog.test.tsx (2 tests) 2559ms
+   ✓ records only the inspected units using the refund workflow and a retry key  1944ms
+   ✓ uses the shared sale reversal endpoint for hosted returns  596ms
+ ✓ src/features/online-orders/components/OnlineOrdersTable.test.tsx (6 tests) 902ms
+   ✓ OnlineOrdersTable > shows an error state with a working retry  510ms
+ ✓ src/features/online-orders/components/StoreOperations.test.tsx (2 tests) 1351ms
+   ✓ keeps capture resolution hidden without return permission  712ms
+   ✓ requires evidence before recording an external refund  617ms
+ ✓ src/features/online-orders/components/OrderStatusBadge.test.tsx (4 tests) 244ms
+ ✓ src/features/online-orders/lib/printSteadfastLabel.test.ts (2 tests) 181ms
+ Test Files  7 passed (7)
+      Tests  23 passed (23)
+   Duration  93.17s (transform 2.09s, setup 7.86s, collect 53.15s, tests 7.43s, environment 17.98s, prepare 2.66s)
+=== pos-offline8 ===
+ ✓ src/features/pos/components/receipt/__tests__/OfflineSaleRecordedDialog.test.tsx (4 tests) 1421ms
+   ✓ OfflineSaleRecordedDialog > shows the confirmation with the local reference, total and paid  644ms
+   ✓ OfflineSaleRecordedDialog > offers Print and Preview only when a local receipt exists  387ms
+ ✓ src/api/axios.offline.test.ts (1 test) 261ms
+ ✓ src/features/pos/offline/deliveryZones.test.tsx (2 tests) 249ms
+ ✓ src/features/pos/offlineReceipt.test.ts (2 tests) 50ms
+ ✓ src/features/pos/offline/offlineStore.test.ts (4 tests) 48ms
+ Test Files  5 passed (5)
+      Tests  13 passed (13)
+   Duration  52.03s (transform 2.93s, setup 4.90s, collect 26.80s, tests 2.03s, environment 12.75s, prepare 1.74s)
+=== workspace-final8 ===
+PASS plan cap and direct queue
+PASS entitled merchant creates second store
+PASS owner alerts and same-business store switching
+PASS desktop live
+PASS mobile tracking off
+PASS error recovery
+PASS packing view
+PASS pause existing store
+PASS checkout simulation progress survives reload and publishing refreshes dashboard
+PASS Bangla mobile workspace
+PASS draft and suspended
+PASS switch business
+=== editor-final8 ===
+PASS select all, review and retry only failed IDs
+PASS reorder, autosave, undo and redo
+PASS preview sizing
+PASS stale save blocked with recovery
+PASS branch policy, service channels and routing controls
+PASS restore a design version and refresh history
+PASS save online offers, preview test measurement and moderate a review
+=== shop8 ===
+✓ Running next.config.ts took 99ms
+PASS mobile English, Bangla and named collection navigation
+PASS product sitemap
+PASS published feed XML escaping, pricing and availability
+PASS preview isolation, no indexing, analytics, payment verification or orders
+PASS return to published content
+QUALIFY production fixture / n=20 p50_ms=23 p95_ms=31
+QUALIFY production fixture /products n=20 p50_ms=25 p95_ms=44
+QUALIFY production fixture /checkout n=20 p50_ms=28 p95_ms=35
+PASS mobile checkout routing, pickup switch and free-threshold surcharge
+PASS 320px reflow, 200% CSS zoom and checkout button contrast 6.37
+PASS Bangla mobile checkout, delayed quote, back navigation, keyboard, confirmation, social source and disabled analytics
+PASS cancelled payment cart restoration and verified success UI
+PASS response loss and reload reuse one checkout key
+=== rehearse8 ===
+QUALIFY pre-release through 0214 { sales: '1', gross: '123.45', products: '1', stores: '1' }
+PASS upgrade through 0221, migration replay, totals and unknown attribution
+PASS restored original journal and totals to separate database in ms 11713
+PASS upgrade through 0221, migration replay, totals and unknown attribution
+QUALIFY rehearsal_ms=30422
+=== ezPosWebsite-build8 ===
+✓ Running next.config.ts took 2.5s
+  ✓ inlineCss
+✓ Compiled successfully in 14.5s
+  Finished TypeScript in 24.6s ...
+✓ Generating static pages using 7 workers (66/66) in 3.9s
+=== ezPosStorefront-build8 ===
+✓ Running next.config.ts took 72ms
+✓ Compiled successfully in 1100ms
+  Finished TypeScript in 10.3s ...
+✓ Generating static pages using 7 workers (12/12) in 424ms
+=== pos-build8 ===
+✓ 5400 modules transformed.
+✓ built in 1m 31s
+=== Local completion checks | condensed observations ===
+Backend noEmit and emitted tsc builds exited 0. The isolated output contained src/server.js.
+POS tsconfig.app.json --noEmit exited 0. Git diff --check exited 0.
+Local database preflight returned exit 2 as expected. Journal 222/222, pending 0, changed since 0215 0, hosting plans 1, candidate businesses 0, stores 0.
+Local 0221 migration preserved recorded table counts and sales total. Scratch databases removed. Test cluster stopped.
+The production Compose file parsed as YAML. Docker was unavailable for runtime verification.

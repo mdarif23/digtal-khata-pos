@@ -1,9 +1,14 @@
+import {saveGallery,editGallery} from "../productImages/gallery.js";
+import { publishRealtime } from "../realtime/realtime.service.js";
+import { assertUnitNotUsedByConversions } from "../uom/uom.admin.service.js";
 import {
   and,
   eq,
   inArray,
   sql,
   type ExtractTablesWithRelations,
+  gt,
+  asc,
 } from "drizzle-orm";
 import { brands } from "../../db/schema/brands.js";
 import { categories } from "../../db/schema/categories.js";
@@ -22,11 +27,17 @@ import { products } from "../../db/schema/products.js";
 import { productVariants } from "../../db/schema/productVariants.js";
 import { variantValues } from "../../db/schema/variantValues.js";
 import { serialNumbers } from "../../db/schema/serialNumbers.js";
+import { inventoryMovements } from "../../db/schema/inventoryMovements.js";
 import { inventoryBatches } from "../../db/schema/inventoryBatches.js";
 import type { PgTransaction } from "drizzle-orm/pg-core";
 import type { NodePgQueryResultHKT } from "drizzle-orm/node-postgres";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
 import { assertWithinProductLimit } from "../../services/entitlements.js";
+import { recordAuditInTx } from "../../services/audit.js";
+import { materializePrice } from "../pricing/pricing.history.js";
+import { resolveVariantCost } from "../pricing/pricing.costProvider.js";
+import { roundMoney } from "../../utils/roundMoney.js";
+import { detectBarcodeFormat } from "../barcodes/barcodes.validation.js";
 import type { AddCategorySchemaType } from "./schemas/category.schema.js";
 import type { BrandSchemaType } from "./schemas/brand.schema.js";
 import type { UnitSchemaType } from "./schemas/unit.schema.js";
@@ -317,7 +328,18 @@ async function insertProduct(tx: Tx, businessId: number, data: ProductType) {
       productType: data.productType,
       hasVariants: data.hasVariants,
       trackingType: data.trackingType,
+      batchManufactureDateRequired: data.batchManufactureDateRequired,
+      batchExpiryDateRequired: data.batchExpiryDateRequired,
       status: data.status,
+      // Shipping & packaging defaults (copied into sale packages at pack
+      // time — editing these never rewrites processed orders).
+      shippingWeightKg: data.shippingWeightKg ?? null,
+      shippingLengthCm: data.shippingLengthCm ?? null,
+      shippingWidthCm: data.shippingWidthCm ?? null,
+      shippingHeightCm: data.shippingHeightCm ?? null,
+      packagingInstructions: data.packagingInstructions ?? null,
+      handlingInstructions: data.handlingInstructions ?? null,
+      isFragile: data.isFragile ?? false,
     })
     .returning({ id: products.id });
   if (!productResult) {
@@ -332,21 +354,44 @@ async function insertVariant(
   variant: VariantType,
   sku: string,
 ) {
+  const barcode = variant.barcode?.trim() || null;
   const [variantResult] = await tx
     .insert(productVariants)
     .values({
       businessId,
       productId,
       sku,
-      barcode: variant.barcode,
+      barcode,
+      // Symbology recorded for label printing / validation (0044); NULL for
+      // legacy free-form codes the detector cannot classify.
+      barcodeFormat: barcode ? detectBarcodeFormat(barcode) : null,
       sellingPrice: variant.sellingPrice,
+      // Phase 4 (Feature 10): weight-selling flag (schema passthrough).
+      soldByWeight: (variant as { soldByWeight?: boolean }).soldByWeight ?? false,
       alertQuantity: variant.alertQuantity,
       isDefault: variant.isDefault,
       status: variant.status,
+      weight: variant.weight ?? null,
+      weightUnit: variant.weightUnit ?? null,
     })
     .returning({ id: productVariants.id });
   if (!variantResult) {
     throw new NotFoundError("variant could not be created");
+  }
+  if (barcode) {
+    await recordAuditInTx(tx, {
+      businessId,
+      actorUserId: null,
+      action: "barcode.assigned",
+      entityType: "variant",
+      entityId: variantResult.id,
+      metadata: {
+        barcode,
+        format: detectBarcodeFormat(barcode),
+        target: "primary",
+        via: "product_create",
+      },
+    });
   }
   return variantResult;
 }
@@ -384,7 +429,13 @@ async function insertBatch(
       variantId,
       locationId,
       purchaseItemId: null,
-      batchNumber: variant.batchNumber ?? null,
+      // Non-batch opening rows still need a valuation batch (B1-07): fall
+      // back to the same AUTO- convention the import path uses instead of
+      // the form's empty string.
+      batchNumber:
+        variant.batchNumber && variant.batchNumber.trim() !== ""
+          ? variant.batchNumber
+          : `AUTO-${variantId}-${Date.now()}`,
       purchasePrice: variant.purchasePrice,
       quantityReceived: variant.quantity,
       quantityRemaining: variant.quantity,
@@ -431,7 +482,7 @@ async function insertInventoryStock(
     quantity,
   });
 }
-async function generateSku(tx: Tx, businessId: number) {
+export async function generateSku(tx: Tx, businessId: number) {
   // Per-business SKU counter (document_sequences) replaces the global
   // product_sku_seq sequence. Rollback-safe: shares the caller's transaction.
   const number = await nextDocumentNumber(tx, businessId, "product_sku");
@@ -445,11 +496,32 @@ export async function createProduct(
   try {
     // Propagate the transaction result so the API response can carry the new
     // product's id (the controller exposes it as data.productId).
-    return await db.transaction(async (tx) => {
-      // Plan limit: active products vs the subscription plan's maxProducts,
-      // checked inside the insert transaction (advisory-locked).
-      await assertWithinProductLimit(businessId, tx);
-      await validateProductReferences(tx, businessId, data);
+    return await db.transaction(async (tx) =>
+      createProductInTx(tx, businessId, locationId, data),
+    );
+  } catch (err) {
+    console.error(err);
+    throw mapVariantUniqueViolation(err);
+  }
+}
+
+/**
+ * Transaction-scoped core of createProduct — same logic, callable from
+ * another module's transaction (demand tracker: the quick product creation
+ * and its demand link land together). The HTTP wrapper above keeps the
+ * PG-23505 → 409 mapping; transaction-scoped callers map their own.
+ */
+export async function createProductInTx(
+  tx: Tx,
+  businessId: number,
+  locationId: number,
+  data: ProductType,
+) {
+  {
+    // Plan limit: active products vs the subscription plan's maxProducts,
+    // checked inside the insert transaction (advisory-locked).
+    await assertWithinProductLimit(businessId, tx);
+    await validateProductReferences(tx, businessId, data);
 
       validateProductRules(data);
 
@@ -493,14 +565,44 @@ export async function createProduct(
               batch.id,
             );
           }
+          // C1-01: opening stock MUST leave an inventory_movements row — it
+          // is the audit trail the Stock Movement report reads; without it
+          // the initial quantities are unexplainable in reconciliation.
+          if (Number(variant.quantity) > 0) {
+            await tx.insert(inventoryMovements).values({
+              businessId,
+              variantId: createdVariant.id,
+              locationId,
+              movementType: "adjustment",
+              quantity: Number(variant.quantity),
+              referenceType: "product_opening",
+              referenceId: product.id,
+            });
+          }
         }
       }
+      await saveGallery(tx,businessId,product.id,data.gallery);
       return { productId: product.id };
-    });
-  } catch (err) {
-    console.error(err);
-    throw err;
   }
+}
+
+/** PG 23505 on the per-business SKU/barcode indexes → a human 409. */
+export function mapVariantUniqueViolation(err: unknown): unknown {
+  const code = (err as { code?: string }).code;
+  const constraint = (err as { constraint?: string }).constraint ?? "";
+  if (code === "23505") {
+    if (constraint.includes("barcode")) {
+      return new ConflictError(
+        "This barcode is already used by another product in your business.",
+      );
+    }
+    if (constraint.includes("sku")) {
+      return new ConflictError(
+        "This SKU is already used by another product in your business.",
+      );
+    }
+  }
+  return err;
 }
 export async function getProductForEdit(businessId: number, id: number) {
   const [product] = await db
@@ -520,6 +622,8 @@ export async function getProductForEdit(businessId: number, id: number) {
       alertQuantity: productVariants.alertQuantity,
       isDefault: productVariants.isDefault,
       status: productVariants.status,
+      weight: productVariants.weight,
+      weightUnit: productVariants.weightUnit,
     })
     .from(productVariants)
     .where(
@@ -565,6 +669,68 @@ export async function getProductForEdit(businessId: number, id: number) {
     optionsByVariant.set(option.variantId, options);
   }
 
+  // Phase 7 (edit UX): read-only inventory summary — batches/expiry/serials
+  // are immutable from the form but must at least be VISIBLE. Stock itself
+  // stays out of the form (stock adjustment / counts own it).
+  const inventoryByVariant = new Map<
+    number,
+    {
+      totalStock: number;
+      batches: { batchNumber: string; expiryDate: string | null; quantityRemaining: number }[];
+      serialCount: number;
+    }
+  >();
+  if (variants.length > 0) {
+    const variantIds = variants.map((variant) => variant.id);
+    const [batchRows, serialRows] = await Promise.all([
+      db
+        .select({
+          variantId: inventoryBatches.variantId,
+          batchNumber: inventoryBatches.batchNumber,
+          expiryDate: inventoryBatches.expiryDate,
+          quantityRemaining: inventoryBatches.quantityRemaining,
+        })
+        .from(inventoryBatches)
+        .where(
+          and(
+            eq(inventoryBatches.businessId, businessId),
+            inArray(inventoryBatches.variantId, variantIds),
+            gt(inventoryBatches.quantityRemaining, 0),
+          ),
+        )
+        .orderBy(asc(inventoryBatches.id)),
+      db
+        .select({
+          variantId: serialNumbers.variantId,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(serialNumbers)
+        .where(
+          and(
+            eq(serialNumbers.businessId, businessId),
+            eq(serialNumbers.status, "in_stock"),
+            inArray(serialNumbers.variantId, variantIds),
+          ),
+        )
+        .groupBy(serialNumbers.variantId),
+    ]);
+    const serialCountByVariant = new Map(
+      serialRows.map((row) => [row.variantId, Number(row.count)]),
+    );
+    for (const variant of variants) {
+      const batches = batchRows.filter((row) => row.variantId === variant.id);
+      inventoryByVariant.set(variant.id, {
+        totalStock: batches.reduce((sum, b) => sum + Number(b.quantityRemaining), 0),
+        batches: batches.map((b) => ({
+          batchNumber: b.batchNumber,
+          expiryDate: b.expiryDate ? b.expiryDate.toISOString().slice(0, 10) : null,
+          quantityRemaining: Number(b.quantityRemaining),
+        })),
+        serialCount: serialCountByVariant.get(variant.id) ?? 0,
+      });
+    }
+  }
+
   return {
     name: product.name,
     categoryId: product.categoryId,
@@ -574,8 +740,11 @@ export async function getProductForEdit(businessId: number, id: number) {
     productType: product.productType ?? "physical",
     hasVariants: product.hasVariants ?? false,
     trackingType: product.trackingType ?? "none",
+    batchManufactureDateRequired: product.batchManufactureDateRequired,
+    batchExpiryDateRequired: product.batchExpiryDateRequired,
     supplierId: null,
     status: product.status ?? "active",
+    gallery: await editGallery(businessId,id,product.mediaRevision),
     imageUrl: null,
     imageFile: null,
     source: "purchase",
@@ -590,6 +759,8 @@ export async function getProductForEdit(businessId: number, id: number) {
         }),
       ),
       barcode: variant.barcode ?? "",
+      weight: variant.weight === null || variant.weight === undefined ? null : Number(variant.weight),
+      weightUnit: variant.weightUnit ?? null,
       alertQuantity: variant.alertQuantity ?? 0,
       status: variant.status ?? "active",
       imageUrl: null,
@@ -599,6 +770,11 @@ export async function getProductForEdit(businessId: number, id: number) {
       quantity: 0,
       expiryDate: null,
       serialNumbers: [],
+      inventory: inventoryByVariant.get(variant.id) ?? {
+        totalStock: 0,
+        batches: [],
+        serialCount: 0,
+      },
     })),
   };
 }
@@ -607,6 +783,7 @@ export async function updateProduct(
   locationId: number,
   id: number,
   data: ProductType,
+  actorUserId: number | null = null,
 ) {
   return db.transaction(async (tx) => {
     const [existingProduct] = await tx
@@ -622,14 +799,19 @@ export async function updateProduct(
     await validateVariantRulesAndRef(tx, businessId, data);
 
     const existingVariants = await tx
-      .select({ id: productVariants.id })
+      .select({
+        id: productVariants.id,
+        barcode: productVariants.barcode,
+        barcodeFormat: productVariants.barcodeFormat,
+        sellingPrice: productVariants.sellingPrice,
+      })
       .from(productVariants)
       .where(
         and(
           eq(productVariants.productId, id),
           eq(productVariants.businessId, businessId),
         ),
-      );
+      ).orderBy(asc(productVariants.id)).for("update");
     const existingVariantIds = new Set(
       existingVariants.map((variant) => variant.id),
     );
@@ -734,7 +916,16 @@ export async function updateProduct(
         productType: data.productType,
         hasVariants: data.hasVariants,
         trackingType: data.trackingType,
+        batchManufactureDateRequired: data.batchManufactureDateRequired,
+        batchExpiryDateRequired: data.batchExpiryDateRequired,
         status: data.status,
+        shippingWeightKg: data.shippingWeightKg ?? null,
+        shippingLengthCm: data.shippingLengthCm ?? null,
+        shippingWidthCm: data.shippingWidthCm ?? null,
+        shippingHeightCm: data.shippingHeightCm ?? null,
+        packagingInstructions: data.packagingInstructions ?? null,
+        handlingInstructions: data.handlingInstructions ?? null,
+        isFragile: data.isFragile ?? false,
       })
       .where(and(eq(products.id, id), eq(products.businessId, businessId)));
 
@@ -756,15 +947,27 @@ export async function updateProduct(
         continue;
       }
 
+      const nextBarcode = variant.barcode?.trim() || null;
+      const previous = existingVariants.find((row) => row.id === variantId);
+      const newPrice = roundMoney(variant.sellingPrice);
       await tx
         .update(productVariants)
         .set({
           sku: variant.sku.trim() || (await generateSku(tx, businessId)),
-          barcode: variant.barcode?.trim() || null,
-          sellingPrice: variant.sellingPrice,
+          barcode: nextBarcode,
+          barcodeFormat: nextBarcode ? detectBarcodeFormat(nextBarcode) : null,
+          sellingPrice: newPrice,
           alertQuantity: variant.alertQuantity,
           isDefault: variant.isDefault,
           status: variant.status,
+          // Explicit update semantics (Phase 4): an omitted weight must NOT
+          // erase the stored value — only a provided value updates it.
+          ...(variant.weight !== undefined
+            ? { weight: variant.weight }
+            : {}),
+          ...(variant.weightUnit !== undefined
+            ? { weightUnit: variant.weightUnit }
+            : {}),
         })
         .where(
           and(
@@ -773,6 +976,36 @@ export async function updateProduct(
             eq(productVariants.businessId, businessId),
           ),
         );
+      if (previous && previous.sellingPrice !== newPrice) {
+        const landedCost = await resolveVariantCost(tx, businessId, variantId, null);
+        await materializePrice(tx, {
+          businessId, actorUserId, locationId, variantId, oldPrice: previous.sellingPrice, newPrice,
+          cost: landedCost.status === "available" ? landedCost.cost : null, ruleId: null,
+          source: "manual", writeCatalog: false, auditAction: "pricing.price.manual",
+        });
+      }
+      // Barcode history: the old code is archived before it disappears —
+      // the master prompt requires traceable barcode changes.
+      if (
+        previous &&
+        (previous.barcode ?? null) !== nextBarcode &&
+        (previous.barcode !== null || nextBarcode !== null)
+      ) {
+        await recordAuditInTx(tx, {
+          businessId,
+          actorUserId: null,
+          action: nextBarcode === null ? "barcode.removed" : "barcode.changed",
+          entityType: "variant",
+          entityId: variantId,
+          metadata: {
+            oldBarcode: previous.barcode,
+            oldFormat: previous.barcodeFormat,
+            newBarcode: nextBarcode,
+            newFormat: nextBarcode ? detectBarcodeFormat(nextBarcode) : null,
+            via: "product_edit",
+          },
+        });
+      }
 
       await tx
         .delete(variantValues)
@@ -793,7 +1026,10 @@ export async function updateProduct(
       }
     }
 
+    await saveGallery(tx,businessId,id,data.gallery);
     return { productId: id, addedVariants };
+  }).catch((err: unknown) => {
+    throw mapVariantUniqueViolation(err);
   });
 }
 export async function createCategory(
@@ -1064,6 +1300,9 @@ export async function deleteUnit(businessId: number, id: number) {
   if (product) {
     throw new ConflictError("Move or update products using this unit first");
   }
+  // UOM (migration 0061): a unit cannot be deleted while any packaging
+  // configuration still references it.
+  await assertUnitNotUsedByConversions(businessId, id);
   const [unit] = await db
     .delete(units)
     .where(and(eq(units.id, id), eq(units.businessId, businessId)))

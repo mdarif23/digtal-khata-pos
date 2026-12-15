@@ -1,3 +1,5 @@
+import { env } from "../../config/env.js";
+import { requireTerminalContext } from "../../middleware/terminalContext.js";
 import express from "express";
 import * as customersController from "./customers.controller.js";
 import { requireAuth } from "../../middleware/auth.js";
@@ -28,7 +30,36 @@ router.post(
   "/api/customers",
   ...write,
   requirePermission("customers.create"),
+  ...(env.syncEnabled ? [requireTerminalContext()] : []),
   customersController.createCustomer,
+);
+// E1-004: correct a customer's contact details (customers.edit; audited).
+router.patch(
+  "/api/customers/:id",
+  ...write,
+  requirePermission("customers.edit"),
+  customersController.updateCustomer,
+);
+// Phase 2C: communication consent toggles (scoped; customers.edit).
+router.patch(
+  "/api/customers/:id/consent",
+  ...write,
+  requirePermission("customers.edit"),
+  customersController.patchCustomerConsent,
+);
+// Store credit balance for the checkout's store_credit payment method.
+router.get(
+  "/api/customers/:id/store-credit",
+  ...read,
+  requirePermission("customers.view"),
+  customersController.getStoreCredit,
+);
+// P3 Phase 1 (F2): credit limit / outstanding / available summary.
+router.get(
+  "/api/customers/:id/credit-summary",
+  ...read,
+  requirePermission("customers.view"),
+  customersController.getCreditSummary,
 );
 router.get(
   "/api/due_by_customers",

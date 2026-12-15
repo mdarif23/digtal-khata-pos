@@ -1,4 +1,5 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { publicPlanCondition } from "../modules/subscriptionPlans/subscriptionPlans.service.js";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db/schema/index.js";
 import {
   subscriptionPlans,
@@ -11,6 +12,9 @@ import { locations } from "../db/schema/locations.js";
 import { products } from "../db/schema/products.js";
 import { integrations } from "../db/schema/integrations.js";
 import { webhookEndpoints } from "../db/schema/webhooks.js";
+import { storefronts } from "../db/schema/storefronts.js";
+import { storefrontDomains } from "../db/schema/storefrontDomains.js";
+import { storefrontMedia } from "../db/schema/storefrontMedia.js";
 import { ForbiddenError } from "../utils/handleError.js";
 
 /**
@@ -56,7 +60,12 @@ export async function getEntitlements(
   businessId: number,
   tx: typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0] = db,
 ): Promise<Entitlements> {
-  const [row] = await tx
+  // Resolve the OPEN subscription; when none exists (expired trial, canceled
+  // plan), fall back to the LATEST subscription in any status so the portal
+  // reports the true state ("Ended — read-only") instead of pretending the
+  // business has no plan at all. computeSubscriptionState maps non-open
+  // statuses to read-only, so this grants nothing extra.
+  const [open] = await tx
     .select({
       subscriptionId: subscriptions.id,
       status: subscriptions.status,
@@ -82,6 +91,32 @@ export async function getEntitlements(
     )
     .limit(1);
 
+  const row =
+    open ??
+    (
+      await tx
+        .select({
+          subscriptionId: subscriptions.id,
+          status: subscriptions.status,
+          currentPeriodStart: subscriptions.currentPeriodStart,
+          currentPeriodEnd: subscriptions.currentPeriodEnd,
+          cancelAtPeriodEnd: subscriptions.cancelAtPeriodEnd,
+          planId: subscriptionPlans.id,
+          planName: subscriptionPlans.name,
+          planSlug: subscriptionPlans.slug,
+          limits: subscriptionPlans.limits,
+          features: subscriptionPlans.features,
+        })
+        .from(subscriptions)
+        .innerJoin(
+          subscriptionPlans,
+          eq(subscriptionPlans.id, subscriptions.planId),
+        )
+        .where(eq(subscriptions.businessId, businessId))
+        .orderBy(desc(subscriptions.id))
+        .limit(1)
+    )[0];
+
   if (!row) {
     return { plan: null, subscription: null };
   }
@@ -92,7 +127,8 @@ export async function getEntitlements(
       name: row.planName,
       slug: row.planSlug,
       limits: row.limits ?? null,
-      features: row.features ?? null,
+      features: row.status === "expired" && row.currentPeriodStart.getTime() === row.currentPeriodEnd.getTime()
+        ? null : row.features ?? null,
     },
     subscription: {
       id: row.subscriptionId,
@@ -115,18 +151,27 @@ export function planHasFeature(
 /**
  * Throws FEATURE_NOT_IN_PLAN when the business's plan does not include the
  * capability. Route-level equivalent: requireFeature() in
- * middleware/entitlements.ts.
+ * middleware/entitlements.ts. WP-012: names the plans that DO include the
+ * feature so the FE can show an upgrade path, matching requireFeature().
  */
-export function assertFeature(
+export async function assertFeature(
   entitlements: Entitlements,
   feature: PlanFeatureKey,
-): void {
-  if (!planHasFeature(entitlements, feature)) {
-    throw new ForbiddenError(
-      "This feature is not part of your current plan. Upgrade to unlock it.",
-      "FEATURE_NOT_IN_PLAN",
-    );
-  }
+): Promise<void> {
+  if (planHasFeature(entitlements, feature)) return;
+  const rows = await db
+    .select({ name: subscriptionPlans.name, features: subscriptionPlans.features })
+    .from(subscriptionPlans)
+    .where(publicPlanCondition);
+  const upgradePlans = rows
+    .filter((row) => row.features?.[feature] === true)
+    .map((row) => row.name);
+  const suffix =
+    upgradePlans.length > 0 ? ` Available on: ${upgradePlans.join(", ")}.` : "";
+  throw new ForbiddenError(
+    `This feature is not part of your current plan. Upgrade to unlock it.${suffix}`,
+    "FEATURE_NOT_IN_PLAN",
+  );
 }
 
 function assertWithinLimit(
@@ -273,7 +318,7 @@ export async function countWebhookEndpoints(
   const [row] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(webhookEndpoints)
-    .where(eq(webhookEndpoints.businessId, businessId));
+    .where(and(eq(webhookEndpoints.businessId, businessId),sql`webhook_endpoints.status <> 'archived'`));
   return row?.count ?? 0;
 }
 
@@ -300,6 +345,93 @@ export function assertWithinWebhookLimit(
   if (currentCount >= limit) {
     throw new ForbiddenError(
       `Your plan allows up to ${limit} webhook endpoint${limit === 1 ? "" : "s"}. Upgrade your plan to add more.`,
+      "PLAN_LIMIT_REACHED",
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Hosted storefront platform (website platform stage 1)
+// ---------------------------------------------------------------------------
+
+/** Active (non-archived) hosted storefronts. */
+export async function countStorefronts(businessId: number): Promise<number> {
+  const [row] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(storefronts)
+    .where(
+      and(
+        eq(storefronts.businessId, businessId),
+        sql`${storefronts.status} <> 'archived'`,
+      ),
+    );
+  return row?.count ?? 0;
+}
+
+export async function countCustomDomains(
+  businessId: number,
+): Promise<number> {
+  const [row] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(storefrontDomains)
+    .innerJoin(storefronts, eq(storefronts.id, storefrontDomains.storefrontId))
+    .where(
+      and(
+        eq(storefronts.businessId, businessId),
+        eq(storefrontDomains.kind, "custom"),
+        sql`${storefrontDomains.status} <> 'removed'`,
+      ),
+    );
+  return row?.count ?? 0;
+}
+
+/** Total bytes of object storage used by the business's storefront media. */
+export async function getMediaStorageBytes(businessId:number, tx:Parameters<typeof getEntitlements>[1]=db): Promise<number> {
+ const row=await tx.execute(sql`select coalesce((select sum(bytes) from storefront_media where business_id=${businessId}),0)+coalesce((select sum(bytes) from media_assets where business_id=${businessId} and state in ('ready','processing')),0) as total`)
+ return Number(row.rows[0]?.total??0);
+}
+
+export function assertWithinStorefrontLimit(
+  entitlements: Entitlements,
+  currentCount: number,
+): void {
+  const limit = entitlements.plan?.limits?.maxStorefronts;
+  if (limit === undefined || limit === null) return;
+  if (currentCount >= limit) {
+    throw new ForbiddenError(
+      `Your plan allows up to ${limit} online store${limit === 1 ? "" : "s"}. Upgrade your plan to create more.`,
+      "PLAN_LIMIT_REACHED",
+    );
+  }
+}
+
+export function assertWithinCustomDomainLimit(
+  entitlements: Entitlements,
+  currentCount: number,
+): void {
+  const limit = entitlements.plan?.limits?.maxCustomDomains;
+  if (limit === undefined || limit === null) return;
+  if (currentCount >= limit) {
+    throw new ForbiddenError(
+      `Your plan allows up to ${limit} custom domain${limit === 1 ? "" : "s"}. Upgrade your plan to connect more.`,
+      "PLAN_LIMIT_REACHED",
+    );
+  }
+}
+
+const BYTES_PER_MB = 1024 * 1024;
+
+/** Throws when registering `incomingBytes` would exceed the storage quota. */
+export function assertWithinMediaQuota(
+  entitlements: Entitlements,
+  currentBytes: number,
+  incomingBytes: number,
+): void {
+  const limitMb = entitlements.plan?.limits?.maxMediaStorageMb;
+  if (limitMb === undefined || limitMb === null) return;
+  if (currentBytes + incomingBytes > limitMb * BYTES_PER_MB) {
+    throw new ForbiddenError(
+      `Your plan includes ${limitMb} MB of image storage. Remove unused images or upgrade your plan.`,
       "PLAN_LIMIT_REACHED",
     );
   }

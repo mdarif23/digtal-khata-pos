@@ -1,0 +1,21 @@
+{
+  "version": "1.0.0",
+  "date": "2026-12-15",
+  "language": "en",
+  "origin": "https://ezpos.com",
+  "changes": ["First English edition with the v2 checkout flow, v1 compatibility, signed events and WooCommerce workflows."],
+  "reviewed": {
+    "orders": "e4247f7c5fd977b4fa59113f49c9d802e4580b012c3145b02d58acb55494321d",
+    "sync": "2841fd6746667d1f33668359e0649589eaa1fcf779a1544ed7037e68d66a176a",
+    "access": "7b20d0ff8fdf8780507a0dd29cebbbb157331a24458ea9186c2fcb156ad385d4",
+    "notifications": "e78f9b459f45c80fb83c04e859fdb51588724c4625ef8e66e4ea1db5f24420fd"
+  },
+  "guides": {
+    "complete-guide": ["Complete developer guide", "From your first sandbox order to a live store, with the full API and event reference."],
+    "quick-start": ["Merchant quick start", "Choose a business mode, share the right access and check a sample sale."],
+    "api-reference": ["Storefront API reference", "Build a checkout, look up fields and troubleshoot orders."],
+    "webhooks": ["Webhooks", "Confirm delivery, process events once and recover missed updates."],
+    "woocommerce": ["WooCommerce", "Connect a store, match SKUs and reconcile orders and stock."],
+    "launch-checklist": ["Launch checklist", "Review the switch to live payments, ownership and recovery."]
+  }
+}

@@ -9,8 +9,9 @@ import { WILDCARD_PERMISSION } from "../../rbac/permissions.js";
 import { refreshTokens } from "../../db/schema/refreshTokens.js";
 import { emailVerificationTokens } from "../../db/schema/emailVerificationTokens.js";
 import { passwordResetTokens } from "../../db/schema/passwordResetTokens.js";
+import { localAccess, scopedPermissions } from "../../store/access.js";
 import { env } from "../../config/env.js";
-import { sendEmail } from "../../services/email/email.service.js";
+import { sendEmail, verificationDelivery } from "../../services/email/email.service.js";
 import { renderVerifyEmail, renderPasswordReset } from "../../services/email/email.templates.js";
 import { generateOpaqueToken, hashToken } from "../../utils/tokens.js";
 import { hashPassword, verifyPassword } from "../../utils/password.js";
@@ -76,8 +77,8 @@ export interface SessionTokens {
   refreshTokenExpiresAt: Date;
 }
 
-async function issueAccessToken(userId: number): Promise<string> {
-  return new SignJWT({ typ: "access" })
+async function issueAccessToken(userId: number, storeVersion?: string): Promise<string> {
+  return new SignJWT({ typ: "access", ...(storeVersion ? { storeVersion } : {}) })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(String(userId))
     .setIssuedAt()
@@ -87,6 +88,7 @@ async function issueAccessToken(userId: number): Promise<string> {
 
 async function issueRefreshToken(
   userId: number,
+  storeVersion: string | undefined,
   meta: { ip?: string | undefined; userAgent?: string | undefined },
 ): Promise<{ refreshToken: string; expiresAt: Date }> {
   const refreshToken = generateOpaqueToken();
@@ -94,6 +96,7 @@ async function issueRefreshToken(
   await db.insert(refreshTokens).values({
     userId,
     tokenHash: hashToken(refreshToken),
+    storeVersion: storeVersion ?? null,
     expiresAt,
     // Columns are varchar(45)/varchar(255) — truncate defensively.
     ipAddress: meta.ip?.slice(0, 45),
@@ -115,6 +118,8 @@ export interface BusinessContextSummary {
   businessId: number;
   businessName: string;
   businessSlug: string;
+  /** Operating model (physical_only | online_only | omnichannel). */
+  mode: "physical_only" | "online_only" | "omnichannel";
   roleSlug: string;
   roleName: string;
   /** All roles the user holds in this business. */
@@ -214,7 +219,7 @@ export async function registerUser(input: RegisterInput): Promise<SafeUser> {
  */
 export async function resendVerificationEmail(
   userId: number,
-): Promise<{ throttled: boolean }> {
+): Promise<{ throttled: true } | { throttled: false; delivery: ReturnType<typeof verificationDelivery> | "verified" }> {
   const [user] = await db
     .select({
       id: users.id,
@@ -227,7 +232,7 @@ export async function resendVerificationEmail(
     throw new UnauthorizedError("Your session is invalid or has expired.");
   }
   if (user.emailVerifiedAt !== null) {
-    return { throttled: false }; // already verified — nothing to do
+    return { throttled: false, delivery: "verified" }; // already verified — nothing to do
   }
 
   const lastIssued = await latestVerificationTokenIssuedAt(userId);
@@ -256,7 +261,7 @@ export async function resendVerificationEmail(
       `Verification email delivery failed for ${user.email}: ${delivery.error}`,
     );
   }
-  return { throttled: false };
+  return { throttled: false, delivery: verificationDelivery(delivery) };
 }
 
 /**
@@ -370,11 +375,12 @@ export async function loginUser(
     .from(users)
     .where(eq(users.email, input.email));
 
+  const access = user ? await localAccess(user.id) : null;
   const passwordOk = await verifyPassword(
-    user?.passwordHash ?? DUMMY_PASSWORD_HASH,
+    (env.syncEnabled ? access?.password_hash : user?.passwordHash) ?? DUMMY_PASSWORD_HASH,
     input.password,
   );
-  if (!user || !user.isActive || !passwordOk) {
+  if (!user || !user.isActive || !passwordOk || (env.syncEnabled && !access)) {
     throw INVALID_CREDENTIALS;
   }
 
@@ -383,8 +389,8 @@ export async function loginUser(
     .set({ lastLoginAt: new Date() })
     .where(eq(users.id, user.id));
 
-  const accessToken = await issueAccessToken(user.id);
-  const refresh = await issueRefreshToken(user.id, meta);
+  const accessToken = await issueAccessToken(user.id, access?.version);
+  const refresh = await issueRefreshToken(user.id, access?.version, meta);
 
   return {
     user: toSafeUser(user),
@@ -440,6 +446,7 @@ export async function rotateRefreshToken(
     .select({
       id: refreshTokens.id,
       userId: refreshTokens.userId,
+      storeVersion: refreshTokens.storeVersion,
       expiresAt: refreshTokens.expiresAt,
       revokedAt: refreshTokens.revokedAt,
     })
@@ -481,6 +488,10 @@ export async function rotateRefreshToken(
     throw new UnauthorizedError("Your session is invalid or has expired.");
   }
 
+  const access = await localAccess(user.id);
+  if (env.syncEnabled && (!access || access.version !== stored.storeVersion)) {
+    throw new UnauthorizedError("Your store access changed or expired. Sign in again.");
+  }
   // Atomic claim: exactly one concurrent rotation wins. A loser observes
   // zero updated rows and falls into the (grace) reuse path.
   const claimed = await db
@@ -494,8 +505,8 @@ export async function rotateRefreshToken(
     throw new UnauthorizedError("Your session is invalid or has expired.");
   }
 
-  const accessToken = await issueAccessToken(user.id);
-  const refresh = await issueRefreshToken(user.id, meta);
+  const accessToken = await issueAccessToken(user.id, access?.version);
+  const refresh = await issueRefreshToken(user.id, access?.version, meta);
 
   return {
     user: toSafeUser(user),
@@ -541,6 +552,7 @@ export async function getCurrentUserContext(
       businessId: businesses.id,
       businessName: businesses.name,
       businessSlug: businesses.slug,
+      mode: businesses.mode,
       roleId: businessMemberships.roleId,
       roleSlug: roles.slug,
       roleName: roles.name,
@@ -689,7 +701,11 @@ export async function getCurrentUserContext(
       return {
         ...membershipFields,
         roles: rolesByBusiness.get(membership.businessId) ?? [],
-        permissions: permissionsList,
+        permissions: [...new Set([...scopedPermissions(permissionsList),
+          // Allow navigation to the assigned-work screens. API guards still
+          // use scopedPermissions and validate each store decision separately.
+          ...(env.syncEnabled?["customers.view_ledger","suppliers.view_ledger","suppliers.view","inventory.adjust",
+            "inventory.transfer","purchases.create"].filter(p=>permissionsList.includes("*")||permissionsList.includes(p)):[])])],
         subscription: computeSubscriptionState(sub ?? null),
       };
     }),

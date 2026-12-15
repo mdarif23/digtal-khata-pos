@@ -9,29 +9,50 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
-    "start": "node dist/server.js",
-    "test": "tsx --test \"src/**/*.test.ts\"",
+    "prebuild": "node scripts/storefront-reference.mjs",
+    "docs:storefront": "node scripts/storefront-reference.mjs --write",
+    "start": "node dist/src/server.js",
+    "test": "tsx --test --test-force-exit \"src/**/*.test.ts\"",
+    "test:coverage": "tsx --test --test-force-exit --experimental-test-coverage \"src/**/*.test.ts\"",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate",
+    "db:migrate": "node scripts/migrate.mjs",
     "db:push": "drizzle-kit push",
-    "db:studio": "drizzle-kit studio"
+    "db:seed": "tsx scripts/seed-plans.ts",
+    "db:studio": "drizzle-kit studio",
+    "admin:promote": "tsx scripts/promote-admin.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/s3-request-presigner": "^3.1189.0",
     "@node-rs/argon2": "^2.2.2",
     "cors": "^2.8.6",
+    "dotenv": "^17.4.2",
     "drizzle-orm": "^0.45.2",
+    "exceljs-community": "5.3.0",
     "express": "^5.2.1",
     "express-rate-limit": "^8.7.2",
+    "ipaddr.js": "^2.5.0",
     "jose": "^6.2.14",
+    "jszip": "^3.10.1",
     "pg": "^8.22.0",
+    "puppeteer": "^25.19.0",
+    "sharp": "^0.35.6",
+    "tar-stream": "^3.2.2",
     "zod": "^4.6.7"
+  },
+  "overrides": {
+    "exceljs-community": {
+      "readdir-glob": {
+        "minimatch": "11.0.12"
+      }
+    }
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/node": "^26.1.0",
     "@types/pg": "^8.20.0",
-    "dotenv": "^17.4.2",
+    "@types/tar-stream": "^3.1.5",
     "drizzle-kit": "^0.31.10",
     "tsx": "^4.23.0",
     "typescript": "^6.0.3"

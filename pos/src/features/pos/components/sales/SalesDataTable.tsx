@@ -17,7 +17,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { DataTablePagination } from "@/features/products/components/ProductsPage/Table/data-table-pagination.js";
 import { DataTableViewOptions } from "@/features/products/components/ProductsPage/Table/data-table-view-options.js";
 import {
   features,
@@ -26,11 +25,7 @@ import {
 import { DataTableColumnHeader } from "@/features/products/components/ProductsPage/Table/data-table-column-header.js";
 import type { AllSoldProduct } from "../../types/sales.types.js";
 
-const currencyFormatter = new Intl.NumberFormat("en-BD", {
-  style: "currency",
-  currency: "BDT",
-  maximumFractionDigits: 2,
-});
+import { formatCurrency as currencyFormatter } from "@/lib/format";
 
 function createColumns(
   onViewSale: (id: number) => void,
@@ -82,7 +77,7 @@ function createColumns(
       ),
       cell: ({ row }) => (
         <span className="font-medium">
-          {currencyFormatter.format(row.original.totalAmount)}
+          {currencyFormatter(row.original.totalAmount)}
         </span>
       ),
     },
@@ -111,6 +106,15 @@ function createColumns(
         const someReturned = row.original.items.some(
           (item) => item.returnedQuantity > 0,
         );
+        // P3 Phase 3: voided sales show their own badge (row history stays
+        // visible in the list; metrics queries already exclude 'cancelled').
+        if (row.original.saleStatus === "cancelled") {
+          return (
+            <Badge variant="destructive">
+              Voided
+            </Badge>
+          );
+        }
         const status = allReturned
           ? "Refunded"
           : someReturned
@@ -149,7 +153,7 @@ function createColumns(
             Details
           </Button>
           <Button
-            variant="destructive"
+            variant="warning"
             size="sm"
             disabled={
               busySaleId !== null ||
@@ -195,6 +199,7 @@ export function SalesDataTable({
   );
   const table = useTable({
     features,
+    manualPagination: true,
     data,
     columns,
     onSortingChange: setSorting,
@@ -214,7 +219,7 @@ export function SalesDataTable({
       <div className="flex justify-end">
         <DataTableViewOptions table={table} />
       </div>
-      <div className="overflow-hidden rounded-md border">
+      <div className="overflow-x-auto rounded-md border">
         <Table>
           <TableHeader>
             {table.getHeaderGroups().map((headerGroup) => (
@@ -263,7 +268,6 @@ export function SalesDataTable({
           </TableBody>
         </Table>
       </div>
-      <DataTablePagination table={table} showSelectedRowCount={false} />
     </div>
   );
 }

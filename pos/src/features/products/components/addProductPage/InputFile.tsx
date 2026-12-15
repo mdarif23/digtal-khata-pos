@@ -38,16 +38,16 @@ export function InputFile({ urlName, fileName, form, label }: InputFileProps) {
   return (
     <Field>
       <div className="flex items-center justify-between">
-        <FieldLabel>{label}</FieldLabel>
+        <FieldLabel htmlFor={addUrl ? urlName : fileName}>{label}</FieldLabel>
 
         <div className="flex items-center space-x-2">
           <Switch
-            id="add-image-url"
+            id={`${fileName}-add-url`}
             checked={addUrl}
             onCheckedChange={handleOnCheckedChange}
           />
 
-          <Label htmlFor="add-image-url" className="cursor-pointer">
+          <Label htmlFor={`${fileName}-add-url`} className="cursor-pointer">
             Add URL
           </Label>
         </div>

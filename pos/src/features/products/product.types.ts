@@ -73,6 +73,8 @@ export type StockAdjustmentInput = {
   batchNumber?: string;
   unitCost?: number;
   serialNumbers?: string[];
+  notes?: string;
+  approvalToken?: string;
 };
 export type StockAdjustmentResult = {
   variantId: number;
@@ -80,65 +82,16 @@ export type StockAdjustmentResult = {
   quantity: number;
   change: number;
 };
-export interface ProductStoreType {
-  products: ProductType[];
-  productSelectOptions: {
-    brands: BrandOption[];
-    units: UnitOption[];
-    categories: CategoryOption[];
-    suppliers: {
-      value: number;
-      label: string;
-    }[];
-  };
-  productVariantOptions: VariantOptionGroup[];
-  loading: boolean;
-  error: string | null;
-  getProducts: () => void;
-  adjustVariantStock: (
-    variantId: number,
-    data: StockAdjustmentInput,
-  ) => Promise<StockAdjustmentResult>;
-  getProductSelectOptions: () => void;
-  getProductVariantOptions: () => void;
-  createProduct: (data: ProductTypeOutput) => Promise<CreateProductResponse>;
-  updateProduct: (id: number, data: ProductTypeOutput) => Promise<void>;
-  createCategory: (
-    data: AddCategorySchemaType,
-  ) => Promise<CreateEntityResponse>;
-  updateCategory: (
-    id: number,
-    data: AddCategorySchemaType,
-  ) => Promise<CreateEntityResponse>;
-  deleteCategory: (id: number) => Promise<void>;
-  createBrand: (data: BrandSchemaType) => Promise<CreateEntityResponse>;
-  updateBrand: (
-    id: number,
-    data: BrandSchemaType,
-  ) => Promise<CreateEntityResponse>;
-  deleteBrand: (id: number) => Promise<void>;
-  createUnit: (data: UnitSchemaType) => Promise<CreateEntityResponse>;
-  updateUnit: (
-    id: number,
-    data: UnitSchemaType,
-  ) => Promise<CreateEntityResponse>;
-  deleteUnit: (id: number) => Promise<void>;
-  createVariantType: (
-    data: VariantTypeSchemaType,
-  ) => Promise<ApiResponse<VariantTypeData>>;
-  updateVariantType: (
-    id: number,
-    data: VariantTypeSchemaType,
-  ) => Promise<ApiResponse<VariantTypeData>>;
-  deleteVariantType: (id: number) => Promise<void>;
-  createVariantOption: (
-    data: VariantOptionSchemaType,
-  ) => Promise<ApiResponse<VariantOptionData>>;
-  updateVariantOption: (
-    id: number,
-    value: string,
-  ) => Promise<ApiResponse<VariantOptionData>>;
-  deleteVariantOption: (id: number) => Promise<void>;
+export type { ProductType };
+
+export interface ProductSelectOptions {
+  brands: BrandOption[];
+  units: UnitOption[];
+  categories: CategoryOption[];
+  suppliers: {
+    value: number;
+    label: string;
+  }[];
 }
 export interface SelectOptionsProps {
   options: {
@@ -174,6 +127,11 @@ export interface ProductInfoInputProps {
   canRemoveVariant?: boolean;
   canEditImages?: boolean;
   canEditStock?: boolean;
+  inventorySummary?: {
+    totalStock: number;
+    batches: { batchNumber: string; expiryDate: string | null; quantityRemaining: number }[];
+    serialCount: number;
+  } | null;
 }
 export interface AccordionCardProps {
   form: UseFormReturn<ProductTypeInput>;
@@ -182,6 +140,7 @@ export interface AccordionCardProps {
   remove: UseFieldArrayRemove;
   fields: FieldArrayWithId<ProductTypeInput, "variants">[];
   isEditing?: boolean;
+  inventorySummary?: ProductInfoInputProps["inventorySummary"];
 }
 export interface VariantRowProps {
   form: UseFormReturn<ProductTypeInput>;
@@ -191,6 +150,7 @@ export interface VariantRowProps {
   allVariants: GeneratedVariant[];
   onForgetVariant: (variant: ProductTypeInput["variants"][number]) => void;
   isEditing?: boolean;
+  inventorySummary?: ProductInfoInputProps["inventorySummary"];
 }
 export interface InputFileProps {
   urlName: FieldPath<ProductTypeInput>;
@@ -235,4 +195,5 @@ export type VariantTableRowProps = {
   onAddVariant: (variant: GeneratedVariant) => void;
   onRemoveVariant: (variantIndex: number) => void;
   isEditing?: boolean;
+  inventorySummary?: ProductInfoInputProps["inventorySummary"];
 };

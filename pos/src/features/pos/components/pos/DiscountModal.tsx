@@ -12,6 +12,8 @@ import {
 import { Field, FieldDescription, FieldGroup } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Kbd } from "@/components/common/Kbd";
+import { formatCurrency } from "@/lib/format";
 import { useEffect, useState } from "react";
 import { useWatch, type UseFormReturn } from "react-hook-form";
 import type { CartSchemaType } from "../../schemas/cart.schema";
@@ -39,10 +41,17 @@ export function calcDiscountAmount(
 export function DiscountModal({
   subTotal,
   form,
+  /** Phase 3 hotkey: increment to open (F4); the trigger button still works. */
+  openSignal = 0,
 }: {
   subTotal: number;
   form: UseFormReturn<CartSchemaType>;
+  openSignal?: number;
 }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (openSignal > 0) setOpen(true);
+  }, [openSignal]);
   const discount = useWatch({ control: form.control, name: "discount" });
   const vatPercent =
     useWatch({ control: form.control, name: "vatPercent" }) ?? 0;
@@ -103,11 +112,16 @@ export function DiscountModal({
     }
   }, [cartLength, form]);
   return (
-    <Dialog>
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger
         render={
-          <Button type="button" className="w-full">
+          <Button
+            type="button"
+            className="w-full justify-between"
+            onClick={() => setOpen(true)}
+          >
             Discount
+            <Kbd keys={["F4"]} className="opacity-70" />
           </Button>
         }
       />
@@ -115,8 +129,8 @@ export function DiscountModal({
         <DialogHeader>
           <DialogTitle>Discounts & VAT</DialogTitle>
           <DialogDescription>
-            Subtotal: ৳{subTotal.toFixed(2)} · Current total: ৳
-            {currentTotal.toFixed(2)}
+            Subtotal: {formatCurrency(subTotal)} · Current total:{" "}
+            {formatCurrency(currentTotal)}
           </DialogDescription>
         </DialogHeader>
 
@@ -162,7 +176,7 @@ export function DiscountModal({
             </div>
             <FieldDescription>
               {discount?.type === "percentage"
-                ? `Applied: ${discount.value}% off (৳${discountAmount.toFixed(2)})`
+                ? `Applied: ${discount.value}% off (${formatCurrency(discountAmount)})`
                 : "No percentage discount"}
             </FieldDescription>
           </Field>
@@ -200,7 +214,7 @@ export function DiscountModal({
             </div>
             <FieldDescription>
               {discount?.type === "fixed"
-                ? `Applied: ৳${discountAmount.toFixed(2)} flat off`
+                ? `Applied: ${formatCurrency(discountAmount)} flat off`
                 : "No flat discount"}
             </FieldDescription>
           </Field>
@@ -243,7 +257,7 @@ export function DiscountModal({
             </div>
             <FieldDescription>
               {vatPercent > 0
-                ? `VAT: ${vatPercent}% (৳${vatAmount.toFixed(2)})`
+                ? `VAT: ${vatPercent}% (${formatCurrency(vatAmount)})`
                 : "No VAT"}
             </FieldDescription>
           </Field>

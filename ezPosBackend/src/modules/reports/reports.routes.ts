@@ -1,5 +1,6 @@
 import express from "express";
 import * as reportsController from "./reports.controller.js";
+import * as profitabilityController from "./onlineProfitability.controller.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { requireBusinessContext } from "../../middleware/business.js";
 import { requirePermission } from "../../middleware/permissions.js";
@@ -63,6 +64,12 @@ router.get(
   requirePermission("reports.sales.view"),
   reportsController.getSaleRefunds,
 );
+router.get(
+  "/api/reports/sales/refund-items",
+  ...read,
+  requirePermission("reports.sales.view"),
+  reportsController.getSaleRefundItems,
+);
 
 // Financial Reports
 router.get(
@@ -113,6 +120,49 @@ router.get(
   requirePermission("reports.inventory.view"),
   reportsController.getBatchExpiry,
 );
+// Advanced analytics (Module 15)
+router.get(
+  "/api/reports/analytics/channels",
+  ...read,
+  requirePermission("reports.financial.view"),
+  reportsController.getChannelPerformance,
+);
+router.get(
+  "/api/reports/analytics/clv",
+  ...read,
+  requirePermission("reports.financial.view"),
+  reportsController.getCustomerLifetimeValue,
+);
+router.get(
+  "/api/reports/analytics/retention",
+  ...read,
+  requirePermission("reports.financial.view"),
+  reportsController.getCustomerRetention,
+);
+router.get(
+  "/api/reports/analytics/staff",
+  ...read,
+  requirePermission("reports.financial.view"),
+  reportsController.getStaffPerformance,
+);
+router.get(
+  "/api/reports/analytics/forecast",
+  ...read,
+  requirePermission("reports.financial.view"),
+  reportsController.getSalesForecast,
+);
+router.get(
+  "/api/reports/inventory/aging",
+  ...read,
+  requirePermission("reports.inventory.view"),
+  reportsController.getInventoryAging,
+);
+router.get(
+  "/api/reports/inventory/dead-stock",
+  ...read,
+  requirePermission("reports.inventory.view"),
+  reportsController.getDeadStock,
+);
 router.get(
   "/api/reports/inventory/shrinkage",
   ...read,
@@ -135,10 +185,73 @@ router.get(
   reportsController.getPurchaseSummary,
 );
 router.get(
+  "/api/reports/purchases/items",
+  ...read,
+  requirePermission("reports.purchase.view"),
+  reportsController.getPurchaseItems,
+);
+router.get(
   "/api/reports/purchases/payables",
   ...read,
   requirePermission("reports.purchase.view"),
   reportsController.getSupplierPayables,
 );
 
+// Online Store Profitability (module three) — costs and channel economics
+// are sensitive: dedicated permission + advancedReports entitlement.
+const profitability = [
+  ...read,
+  requirePermission("reports.online_profitability.view"),
+  requireFeature("advancedReports"),
+] as const;
+
+router.get(
+  "/api/reports/online-profitability/summary",
+  ...profitability,
+  profitabilityController.getOnlineProfitabilitySummary,
+);
+router.get(
+  "/api/reports/online-profitability/trends",
+  ...profitability,
+  profitabilityController.getOnlineProfitabilityTrends,
+);
+router.get(
+  "/api/reports/online-profitability/products",
+  ...profitability,
+  profitabilityController.getOnlineProfitabilityProducts,
+);
+router.get(
+  "/api/reports/online-profitability/channels",
+  ...profitability,
+  profitabilityController.getOnlineProfitabilityChannels,
+);
+router.get(
+  "/api/reports/online-profitability/expenses",
+  ...profitability,
+  profitabilityController.getOnlineProfitabilityExpenses,
+);
+
 export default router;
+
+// Pricing attribution reports (Phase 7). Group profitability is profit data
+// → the advanced financial chain; promotion performance exposes discount
+// totals → promotions.view behind the same entitlement.
+router.get(
+  "/api/reports/pricing/group-profitability",
+  ...advanced,
+  reportsController.getGroupProfitability,
+);
+router.get(
+  "/api/reports/pricing/promotion-performance",
+  ...read,
+  requirePermission("promotions.view"),
+  requireFeature("advancedReports"),
+  reportsController.getPromotionPerformance,
+);
+router.get(
+  "/api/reports/pricing/campaign-performance",
+  ...read,
+  requirePermission("promotions.view"),
+  requireFeature("advancedReports"),
+  reportsController.getCampaignPerformance,
+);

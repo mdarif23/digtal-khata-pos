@@ -1,0 +1,218 @@
+Phase 10 · Selected local runner output · 13 December 2026
+PostgreSQL 18.6, Chromium, local builds, synthetic merchants
+
+Original failures reproduced in test data
+  AssertionError [ERR_ASSERTION]: COD without a required drawer
+  200 !== 409
+    TimeoutError: apiRequestContext.fetch: Timeout 12000ms exceeded.
+      - → GET http://localhost:3000/api/purchases/items
+
+Receiving query plans on the same 12,000 lines
+planBefore
+Hash Left Join  (cost=1610.93..1359043.24 rows=12000 width=236) (actual time=29.811..165.023 rows=12000.00 loops=1)
+  Hash Cond: (product_variants.id = inventory_stock.variant_id)
+  Buffers: shared hit=144725
+Planning Time: 21.168 ms
+Execution Time: 167.545 ms
+planAfter
+Hash Left Join  (cost=1610.93..1359103.24 rows=12000 width=236) (actual time=18.495..42.931 rows=12000.00 loops=1)
+  Hash Cond: (product_variants.id = inventory_stock.variant_id)
+  Buffers: shared hit=725
+Planning Time: 16.150 ms
+Execution Time: 44.756 ms
+
+Backend · final
+  ✔ a cash sale lands in the seller's open drawer automatically (154.277ms)
+✔ cash registers integration (1479.5925ms)
+  ✔ moves complete live reservations atomically before fulfillment (537.2781ms)
+  ✔ mirrors refunds onto the fulfillment workflow (partial + full returns) (309.1722ms)
+  ✔ isolates orders, timeline and fulfillment per business (339.4603ms)
+✔ online order fulfillment integration (5767.381ms)
+✔ online order GL posting (Phase 4) (13242.846ms)
+  ✔ enforces orders.assign — managers may assign, cashiers may not (690.9407ms)
+✔ online order assignment (Phase 3) (3344.2099ms)
+  ✔ subdomain change validates and detects conflicts (234.8768ms)
+  ✔ pages: create with structured blocks, duplicate slug conflict, update, delete (285.3185ms)
+PHASE10 drawer opening=500 cashCOD=150 cardCOD=50 pickup=100 refund=100 closing=650 variance=0
+  ✔ phase ten reconciles drawer cash on failed delivery, split COD, pickup and refund retries (1392.847ms)
+PHASE10 last unit POS=201 hosted=409 sold=1 otherBranch=4
+  ✔ phase ten competes for the last unit across POS and hosted checkout without using another branch (589.7067ms)
+PHASE10 held=1 POS conflict=409 cancellation and retry sold=1 payments=1
+  ✔ phase ten blocks queued POS sales on a hosted hold and reconciles one replay after cancellation (458.6582ms)
+  ✔ links hosted capture to original-tender allocation and replays a damaged refund once (757.4686ms)
+QUALIFY checkout concurrency=16 p50_ms=1089 p95_ms=1362 accepted=9
+QUALIFY catalog concurrency=8 samples=40 p50_ms=152 p95_ms=195
+  ✔ phase eight reconciles concurrent sales, retries, counters and owner-only operational alerts (3216.2062ms)
+  ✔ phase six traces manual delivery, repeated events, statement replay, inspection and refund (1264.2458ms)
+  ✔ daily workspace keeps queues, reporting periods, draft changes and delegated access separate (2451.2743ms)
+  ✔ serializes connected POS against hosted checkout and rejects offline replay against reserved stock (503.7573ms)
+  ✔ gates launch, reconciles 10 minus 4, revalidates live settings and isolates test checkout (3296.2128ms)
+  ✔ isolates two stores, deduplicates sessions and reconciles actual checkout, refunds and collections (1622.6829ms)
+✔ storefront platform integration (71567.9004ms)
+ℹ tests 69
+ℹ suites 5
+ℹ pass 69
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 128791.9723
+
+Backend · suite2
+  ✔ a counter cash refund posts a cash_refund movement to the refunding drawer (368.3055ms)
+  ✔ returns only selected lines, reduces dues first, and replays one payout (334.9842ms)
+  ✔ store_credit refunds never touch drawer cash (184.0508ms)
+  ✔ exchanges: collected cash difference enters the drawer, cash surplus leaves it (365.4555ms)
+  ✔ cash due collections enter the collector's drawer; card collections do not (257.0256ms)
+✔ cash management integration (2625.2422ms)
+  ✔ concurrent online orders cannot oversell the same stock (207.7273ms)
+✔ commerce core integration (2210.1275ms)
+  ✔ performs an even exchange: returned item restocks, replacement sells, values net to zero (761.9139ms)
+  ✔ exchanges up: additional payment exactly covers the difference (254.0857ms)
+  ✔ rejects an up-exchange whose additional payment does not match the difference (128.3126ms)
+  ✔ exchanges down: surplus refund via cash is recorded (201.1001ms)
+  ✔ an already-refunded item cannot be exchanged (125.3114ms)
+  ✔ serializes concurrent exchange retries and rejects reusing the key for another sale (452.808ms)
+  ✔ requires the configured refund approval to match the exact exchange (305.6274ms)
+✔ exchanges and refund methods integration (4447.1605ms)
+  ✔ reconciles financing schedules and counts a future booked repayment once (763.5973ms)
+  ✔ isolates payment accounts, records opening evidence, maps receipts and reconciles idempotent transfers (391.6955ms)
+  ✔ separates posted cash from clearing and checks coverage and access (266.9334ms)
+✔ finance ledger foundation integration (5337.0959ms)
+  ✔ builds the direct-method cash flow that reconciles with cash balances (18.2491ms)
+✔ finance overview integration (1579.8692ms)
+  ✔ reconciles the GL against the operational ledgers (16.7601ms)
+✔ finance reports integration (1442.4755ms)
+  ✔ staff without an assignment cannot access any location (273.446ms)
+  ✔ location assignment with a foreign location id is rejected (106.4061ms)
+✔ locations integration (1372.3044ms)
+  ✔ replaying the same offline payload any number of times yields exactly one sale (285.0792ms)
+  ✔ a stock conflict on replay marks the transaction for review, not a duplicate (68.2011ms)
+✔ offline sale replay (sync safety) (1071.109ms)
+  ✔ applies an offline sale, consumes the allocation, flags overages (205.5874ms)
+  ✔ open mode: selling beyond stock applies with negative stock + conflict (67.8245ms)
+  ✔ offline sale replays are idempotent (96.4428ms)
+  ✔ offline drawer: open, movement, close — all replay-safe (58.1208ms)
+  ✔ offline drawer.open adopts an online-open session instead of failing forever (21.7947ms)
+  ✔ conflict review: manager lists and resolves (12.5857ms)
+✔ offline terminals (Phase 3) (3231.5444ms)
+  ✔ reconciles a VAT-bearing partial restock in a refund-only period across views and scope (462.4695ms)
+✔ online profitability integration (1947.3592ms)
+✔ rbac integration (2315.0491ms)
+  ✔ requires both route assignments for configuration and the receiving assignment for receipt (477.4173ms)
+✔ stock transfers integration (5240.166ms)
+✔ storefront api integration (11753.1288ms)
+✔ keeps slow providers independent, blocks overlap, and resumes after rejection (1.852ms)
+ℹ tests 137
+ℹ suites 13
+ℹ pass 137
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 123285.4417
+
+Backend · purchases
+  ✔ concurrent manual-batch sales cannot oversell the selected batch (181.6679ms)
+  ✔ offline sync flags an expired selection as an expired_batch_selected conflict and applies nothing (94.361ms)
+✔ batchFefo integration (7543.3868ms)
+  ✔ commits one purchase for concurrent create retries and binds the key to the order details (686.7932ms)
+  ✔ replays a partial receipt once with its payment, rolls back failed attempts, and preserves the response after completion (665.4612ms)
+  ✔ reconciles the 100-unit retail order through partial receipts, sale and refund (916.3056ms)
+  ✔ allocates shipping and reconciles landed cost, gross profit and inventory valuation (532.4627ms)
+  ✔ serializes concurrent receives of the same purchase (row locks) (309.9796ms)
+  ✔ never oversells-or-overreturns: concurrent sale and return conserve stock (523.5891ms)
+✔ purchase lifecycle integration (5623.6848ms)
+✔ purchase list aggregation integration (7066.85ms)
+✔ purchase receive integration (10323.9741ms)
+ℹ tests 73
+ℹ suites 4
+ℹ pass 73
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 73468.9511
+
+Playwright · guest
+409 /api/checkout
+PHASE10 lost response after a committed checkout. Retrying through the storefront.
+Placed and replayed once 6231 INV-2026-000001
+404 /api/track
+Tracking keyboard, Bangla status, 320px layout and cleared result passed
+PHASE10 POS return, payment replay and close {"member":false,"countedCash":500,"difference":0,"stock":10,"refunded":240}
+Reconciled sale, refunds and delivered session
+  ok 1 e2e\hosted-merchant.qualification.ts:25:1 › merchant publishes, guest orders and staff reconcile a COD sale (24.5s)
+  1 passed (36.1s)
+
+Playwright · member
+409 /api/checkout
+Placed and replayed once 229 INV-2026-000001
+404 /api/track
+Tracking keyboard, Bangla status, 320px layout and cleared result passed
+Merchant approved, refunded and closed the request. Shopper saw closure.
+PHASE10 POS return, payment replay and close {"member":true,"countedCash":620,"difference":0,"stock":9,"refunded":120}
+Reconciled sale, refunds and delivered session
+  ok 1 e2e\hosted-merchant.qualification.ts:25:1 › merchant publishes, member orders and staff reconcile a COD sale (23.9s)
+  1 passed (46.1s)
+
+Playwright · pressure
+  ok 1 e2e\core-pos-concurrency.spec.ts:5:1 › two browser cashiers cannot sell and charge for the same last unit (3.5s)
+  ok 2 e2e\core-pos-load.spec.ts:249:1 › measures large catalogs, histories and orders alongside eight cashiers (39.4s)
+  2 passed (52.9s)
+
+Playwright · soak
+  ok 1 e2e\core-pos-load.spec.ts:91:1 › sustains mixed core POS traffic (5.2m)
+  1 passed (5.5m)
+
+PostgreSQL cross-check · final member and guest orders
+local_sale|local_store|member|status|fulfillment_status|final_total|due_amount|payments|paid|refunds|refunded|final_stock|shift|opening_cash|expected_cash|counted_cash|difference|movements
+229|55|t|completed|partially_returned|240.00|0.00|1|240.00|1|120|9|closed|500.00|620.00|620.00|0.00|cash_in/sale_payment/240.00, cash_refund/sale_refund/120.00
+6231|56|f|refunded|returned|240.00|0.00|1|240.00|2|240|10|closed|500.00|500.00|500.00|0.00|cash_in/sale_payment/240.00, cash_refund/sale_refund/120.00, cash_refund/sale_refund/120.00
+(2 rows)
+
+HTTP 409 on first submit is the required coupon review. HTTP 404 is the wrong phone lookup.
+
+Shopper smoke · simulated provider and network cases
+PASS mobile English, Bangla and named collection navigation
+PASS product sitemap
+PASS published feed XML escaping, pricing and availability
+PASS preview isolation, no indexing, analytics, payment verification or orders
+PASS return to published content
+QUALIFY production fixture / n=20 p50_ms=39 p95_ms=52
+QUALIFY production fixture /products n=20 p50_ms=41 p95_ms=57
+QUALIFY production fixture /checkout n=20 p50_ms=30 p95_ms=51
+PASS mobile checkout routing, pickup switch and free-threshold surcharge
+PASS 320px reflow, 200% CSS zoom and checkout button contrast 6.37
+PASS Bangla mobile checkout, delayed quote, back navigation, keyboard, confirmation, social source and disabled analytics
+PASS cancelled payment cart restoration and verified success UI
+PASS response loss and reload reuse one checkout key
+
+Vitest · pos-unit
+ Test Files  16 passed (16)
+      Tests  69 passed (69)
+   Duration  60.44s (transform 2.60s, setup 8.58s, collect 67.63s, tests 11.17s, environment 22.58s, prepare 3.37s)
+
+Vitest · ezPosStorefront-unit
+ Test Files  7 passed (7)
+      Tests  19 passed (19)
+   Duration  1.63s (import 60%, transform 15%, tests 15%, worker 10%)
+
+Vitest · ezPosWebsite-unit
+ Test Files  8 passed (8)
+      Tests  47 passed (47)
+   Duration  5.22s (transform 1.27s, setup 0ms, collect 2.85s, tests 425ms, environment 4ms, prepare 2.34s)
+
+Builds and type checks
+ezPosStorefront-build
+✓ Compiled successfully in 1715ms
+  Finished TypeScript in 5.1s ...
+ezPosWebsite-build
+✓ Compiled successfully in 4.2s
+  Finished TypeScript in 7.3s ...
+posbuild
+node_modules/.cache/merchant-pos/assets/index-BtRhUogw.js                              2,309.88 kB │ gzip: 687.56 kB
+✓ built in 34.50s
+Backend TypeScript --noEmit with 6144 MiB heap limit · exit 0
+POS app and merchant scenario TypeScript --noEmit · exit 0
+Git diff --check · exit 0

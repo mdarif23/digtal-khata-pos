@@ -1,6 +1,11 @@
 import { z } from "zod";
 
 export const changePlanSchema = z.object({
+  quote: z.object({
+    interval: z.enum(["monthly", "yearly"]),
+    currency: z.string().length(3),
+    price: z.number().nonnegative(),
+  }).optional(),
   planId: z
     .number()
     .int("A valid plan is required")

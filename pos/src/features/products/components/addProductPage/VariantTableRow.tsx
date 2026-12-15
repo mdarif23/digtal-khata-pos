@@ -17,6 +17,7 @@ export function VariantTableRow({
   onAddVariant,
   onRemoveVariant,
   isEditing = false,
+  inventorySummary,
 }: VariantTableRowProps) {
   const variants = form.watch("variants") || [];
   const variantIndex = variants.findIndex((item) =>
@@ -36,7 +37,7 @@ export function VariantTableRow({
 
   return (
     <Fragment>
-      <TableRow>
+      <TableRow data-variant-id={added ? variants[variantIndex]?.id : undefined}>
         <TableCell>
           <div className="flex items-center gap-3">
             {added && (
@@ -136,6 +137,7 @@ export function VariantTableRow({
               canRemoveVariant={false}
               canEditImages={!isEditing}
               canEditStock={!isEditing}
+              {...(inventorySummary !== undefined && { inventorySummary })}
             />
           </TableCell>
         </TableRow>
