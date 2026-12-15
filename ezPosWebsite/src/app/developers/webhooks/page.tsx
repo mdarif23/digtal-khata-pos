@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { PdfLink } from "@/components/document-link";
 import { Explorer } from "./explorer";
 export const metadata = { title: "Webhook developer guide · ezPos" };
 export default function Guide() {
@@ -28,6 +29,7 @@ export default function Guide() {
         Use the Storefront API to request data or place an order. Webhooks tell your server what changed.
         The WooCommerce connector handles its own imports and exports.
       </p>
+      <PdfLink slug="webhooks" label="Download webhooks PDF" className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-indigo-700 px-4 text-sm font-semibold text-white hover:bg-indigo-800" />
       <nav className="flex flex-wrap gap-4 text-indigo-700 underline">
         {["signatures", "testing", "events", "examples", "retries", "troubleshooting"].map((k) => (
           <a className="capitalize" href={"#" + k} key={k}>

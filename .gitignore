@@ -7,6 +7,11 @@ node_modules/
 !.env.example
 !.env.production.example
 
+# Generated PDF previews and local print proofs
+/output/pdf/
+/tmp/pdfs/
+/docs/developer/__pycache__/
+
 # Build output
 dist/
 build/
