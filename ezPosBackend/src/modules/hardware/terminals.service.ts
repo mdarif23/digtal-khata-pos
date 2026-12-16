@@ -1,7 +1,8 @@
+import { assertWithinTerminalLimit } from "../../services/entitlements.js";
 import { env } from "../../config/env.js";
 import { assertLocationInScope } from "../../middleware/location.js";
 import { randomBytes, randomUUID } from "node:crypto";
-import { and, desc, eq, isNull, gt } from "drizzle-orm";
+import { and, desc, eq, isNull, gt, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import {
   hardwareCommands,
@@ -12,7 +13,7 @@ import { recordAudit } from "../../services/audit.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
 import { locations } from "../../db/schema/locations.js";
 import { sales } from "../../db/schema/sales.js";
-import { offlineAllocations } from "../../db/schema/offline.js";
+import { offlineAllocations, syncConflicts } from "../../db/schema/offline.js";
 import { registerSessions } from "../../db/schema/registers.js";
 import {
   BadRequestError,
@@ -125,73 +126,97 @@ export async function updateTerminal(
   },
   actorUserId: number | null,
 ): Promise<TerminalView> {
-  const [existing] = await db
-    .select()
-    .from(posTerminals)
-    .where(
-      and(
-        eq(posTerminals.id, terminalId),
-        eq(posTerminals.businessId, businessId),
-        eq(posTerminals.isSyncAgent, false),
-      ),
-    );
-  if (!existing) {
-    throw new NotFoundError("Terminal not found.");
-  }
-  assertLocationInScope(existing.locationId, scope);
-  if (input.locationId !== undefined) assertLocationInScope(input.locationId, scope);
-  let targetLocationId = existing.locationId;
-  if (input.locationId !== undefined && input.locationId !== existing.locationId) {
-    if (existing.stationHash || existing.bridgeId) {
-      throw new ConflictError("Unlink the enrolled station and bridge before moving this terminal.");
-    }
-    // The terminal moves to another counter of the same business. Sales and
-    // sessions already written keep their original attribution — history
-    // records where things happened, not where the PC is now.
-    const [location] = await db
-      .select({ id: locations.id })
-      .from(locations)
+  const updated = await db.transaction(async tx => {
+    const [existing] = await tx
+      .select()
+      .from(posTerminals)
       .where(
-        and(eq(locations.id, input.locationId), eq(locations.businessId, businessId)),
+        and(
+          eq(posTerminals.id, terminalId),
+          eq(posTerminals.businessId, businessId),
+          eq(posTerminals.isSyncAgent, false),
+        ),
+      ).for("update");
+    if (!existing) {
+      throw new NotFoundError("Terminal not found.");
+    }
+    assertLocationInScope(existing.locationId, scope);
+    if (input.locationId !== undefined) assertLocationInScope(input.locationId, scope);
+    if (existing.status !== "active" && input.status === "active") {
+      await assertWithinTerminalLimit(businessId, tx);
+    }
+    let targetLocationId = existing.locationId;
+    if (input.locationId !== undefined && input.locationId !== existing.locationId) {
+      if (existing.stationHash || existing.bridgeId) {
+        throw new ConflictError("Unlink the enrolled station and bridge before moving this terminal.");
+      }
+      const [open] = await tx.select({ id: registerSessions.id }).from(registerSessions)
+        .where(and(eq(registerSessions.terminalId, terminalId), eq(registerSessions.status, "open"))).limit(1);
+      const [grant] = await tx.select({ id: offlineAllocations.id }).from(offlineAllocations)
+        .where(and(eq(offlineAllocations.terminalId, terminalId), eq(offlineAllocations.status, "active"),
+          gt(offlineAllocations.allocatedQty, offlineAllocations.consumedQty))).limit(1);
+      const [review] = await tx.select({ id: syncConflicts.id }).from(syncConflicts)
+        .where(and(eq(syncConflicts.terminalId, terminalId),
+          inArray(syncConflicts.status, ["open", "awaiting_fee_settlement"]))).limit(1);
+      if (open || grant || review) throw new ConflictError("Close the register and reconcile offline stock and conflicts before moving this terminal.");
+      // The terminal moves to another counter of the same business. Sales and
+      // sessions already written keep their original attribution — history
+      // records where things happened, not where the PC is now.
+      const [location] = await tx
+        .select({ id: locations.id })
+        .from(locations)
+        .where(
+          and(eq(locations.id, input.locationId), eq(locations.businessId, businessId)),
+        )
+        .limit(1);
+      if (!location) {
+        throw new NotFoundError("Location not found.");
+      }
+      targetLocationId = input.locationId;
+    }
+    const targetName = input.name ?? existing.name;
+    // (location_id, name) is unique among terminals — keep the friendly 409
+    // the DB constraint would otherwise turn into a 500.
+    const [clash] = await tx
+      .select({ id: posTerminals.id })
+      .from(posTerminals)
+      .where(
+        and(
+          eq(posTerminals.locationId, targetLocationId),
+          eq(posTerminals.name, targetName),
+        ),
       )
       .limit(1);
-    if (!location) {
-      throw new NotFoundError("Location not found.");
+    if (clash && clash.id !== terminalId) {
+      throw new ConflictError(
+        "Another terminal at that location already uses this name.",
+      );
     }
-    targetLocationId = input.locationId;
-  }
-  const targetName = input.name ?? existing.name;
-  // (location_id, name) is unique among terminals — keep the friendly 409
-  // the DB constraint would otherwise turn into a 500.
-  const [clash] = await db
-    .select({ id: posTerminals.id })
-    .from(posTerminals)
-    .where(
-      and(
-        eq(posTerminals.locationId, targetLocationId),
-        eq(posTerminals.name, targetName),
-      ),
-    )
-    .limit(1);
-  if (clash && clash.id !== terminalId) {
-    throw new ConflictError(
-      "Another terminal at that location already uses this name.",
-    );
-  }
-  const [updated] = await db
-    .update(posTerminals)
-    .set({
-      ...(input.name !== undefined ? { name: input.name } : {}),
-      ...(input.status !== undefined ? { status: input.status } : {}),
-      ...(input.locationId !== undefined ? { locationId: input.locationId } : {}),
-      updatedAt: new Date(),
-    })
-    .where(and(eq(posTerminals.id, terminalId), eq(posTerminals.businessId, businessId),
-      eq(posTerminals.locationId, existing.locationId)))
-    .returning();
-  if (!updated) {
-    throw new Error("Terminal update returned no row.");
-  }
+    if (input.status === "inactive" || targetLocationId !== existing.locationId) {
+      // An unused code must not start working again after a move or reactivation.
+      await tx.execute(sql`UPDATE store_tickets SET used_at=now() WHERE kind='station'
+        AND business_id=${businessId} AND target_id=${terminalId} AND used_at IS NULL`);
+      await tx.update(terminalPairingCodes).set({usedAt:new Date()})
+        .where(and(eq(terminalPairingCodes.terminalId,terminalId),isNull(terminalPairingCodes.usedAt)));
+    }
+    const [updated] = await tx
+      .update(posTerminals)
+      .set({
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.status !== undefined ? { status: input.status } : {}),
+        ...(input.locationId !== undefined ? { locationId: input.locationId } : {}),
+        ...(input.status === "inactive" && existing.stationHash
+          ? { stationHash: null, stationExpiresAt: new Date() } : {}),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(posTerminals.id, terminalId), eq(posTerminals.businessId, businessId),
+        eq(posTerminals.locationId, existing.locationId)))
+      .returning();
+    if (!updated) {
+      throw new Error("Terminal update returned no row.");
+    }
+    return updated;
+  });
   recordAudit({
     businessId,
     actorUserId,
@@ -325,27 +350,31 @@ export async function createTerminal(
   }
   // Location-scoped name uniqueness: suffix until free (same convention as
   // the pairing-created terminal).
-  let name = baseName;
-  for (let attempt = 1; attempt <= 20; attempt += 1) {
-    const [clash] = await db
-      .select({ id: posTerminals.id })
-      .from(posTerminals)
-      .where(
-        and(eq(posTerminals.locationId, locationId), eq(posTerminals.name, name)),
-      );
-    if (!clash) break;
-    name = `${baseName} (${attempt + 1})`.slice(0, 100);
-  }
-  const [row] = await db
-    .insert(posTerminals)
-    .values({
-      businessId,
-      locationId,
-      name,
-      createdBy: userId,
-      // secretHash/pairedAt stay null — unpaired until a bridge attaches.
-    })
-    .returning();
+  const row = await db.transaction(async tx => {
+    await assertWithinTerminalLimit(businessId, tx);
+    let name = baseName;
+    for (let attempt = 1; attempt <= 20; attempt += 1) {
+      const [clash] = await tx
+        .select({ id: posTerminals.id })
+        .from(posTerminals)
+        .where(
+          and(eq(posTerminals.locationId, locationId), eq(posTerminals.name, name)),
+        );
+      if (!clash) break;
+      name = `${baseName} (${attempt + 1})`.slice(0, 100);
+    }
+    const [row] = await tx
+      .insert(posTerminals)
+      .values({
+        businessId,
+        locationId,
+        name,
+        createdBy: userId,
+        // secretHash/pairedAt stay null — unpaired until a bridge attaches.
+      })
+      .returning();
+    return row;
+  });
   if (!row) {
     throw new Error("Terminal insert returned no row.");
   }
@@ -355,7 +384,7 @@ export async function createTerminal(
     action: "pos_terminal.created",
     entityType: "pos_terminal",
     entityId: row.id,
-    metadata: { name, via: "direct_create", hardwareless: true },
+    metadata: { name: row.name, via: "direct_create", hardwareless: true },
   });
   publishRealtime(businessId, locationId, {
     kind: "terminal.changed",
@@ -508,6 +537,7 @@ export async function pairTerminal(
     }
 
     const businessId = codeRow.businessId;
+    await assertWithinTerminalLimit(businessId, tx);
     const baseName =
       typeof deviceName === "string" && deviceName.trim() !== ""
         ? deviceName.trim().slice(0, 100)

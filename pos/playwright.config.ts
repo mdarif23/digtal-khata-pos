@@ -27,7 +27,7 @@ for (const origin of [apiOrigin, websiteOrigin, posOrigin]) {
  * the SPA keeps its access token in memory only.
  *
  * Set E2E_POS_ONLY=1 for suites that need just POS and its backend.
- * Set E2E_API_BUILT=1 after building the backend to run it without a file watcher.
+ * Set E2E_API_BUILT=1 after building the backend to test the compiled server.
  * Set E2E_POS_BUILT=1 to build and serve the POS with the test API origin.
  * Existing servers are never reused. Set the three E2E origin variables to
  * use isolated ports if a development server is already running.
@@ -66,7 +66,9 @@ export default defineConfig({
       timeout: 180_000,
     },
     {
-      command: process.env.E2E_API_BUILT === "1" ? "npm run start" : "npm run dev",
+      // The tsx watcher can stall the Windows test server on the first PDF
+      // request. Playwright manages the server lifecycle for each run.
+      command: process.env.E2E_API_BUILT === "1" ? "npm run start" : "node --import tsx src/server.ts",
       url: `${apiOrigin}/healthz`,
       cwd: "../ezPosBackend",
       env: {

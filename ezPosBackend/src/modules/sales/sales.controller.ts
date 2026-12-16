@@ -104,13 +104,22 @@ export async function createSale(req: Request, res: Response) {
         message: "You do not have permission to override prices.",
       });
     }
-    const sale = await salesService.createSale(
+    if (req.desktop && (!payload.idempotencyKey || payload.payments.length !== 1 ||
+        payload.payments[0]?.method !== "cash" || hasOverride || hasDiscount || payload.delivery ||
+        payload.items.some(i => !Number.isSafeInteger(i.quantity)))) {
+      return res.status(400).json({message:"The Windows pilot supports whole-unit cash sales only."});
+    }
+    const sale = payload.idempotencyKey?.startsWith("counter-v1-")
+      ? await (await import("../auth/counter.js")).pay(req,payload)
+      : await salesService.createSale(
       getBusinessId(req),
       getLocationId(req),
       req.user!.id,
       payload,
       getTerminalId(req),
       {
+        ...(req.desktop ? {desktopShift: Number(req.get("X-Register-Session-Id")),
+          windowsTracking: ["inventory.view","products.view","cash_register.view","pos.view"].every(p=>callerHasPermission(req,p))} : {}),
         // Direct exceptions need this permission. A separately minted
         // manager approval is validated and consumed by the sale service.
         allowBelowMinimum: callerHasPermission(req, "pricing.below_minimum_override"),

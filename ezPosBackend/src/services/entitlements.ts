@@ -9,6 +9,7 @@ import {
 import { subscriptions } from "../db/schema/subscriptions.js";
 import { businessMemberships } from "../db/schema/businessMemberships.js";
 import { locations } from "../db/schema/locations.js";
+import { posTerminals } from "../db/schema/posTerminals.js";
 import { products } from "../db/schema/products.js";
 import { integrations } from "../db/schema/integrations.js";
 import { webhookEndpoints } from "../db/schema/webhooks.js";
@@ -216,6 +217,19 @@ export async function assertWithinUserLimit(
     )[0]?.count ?? 0,
     "team members",
   );
+}
+
+export async function assertWithinTerminalLimit(
+  businessId: number,
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+): Promise<void> {
+  await lockBusinessForLimitCheck(businessId, tx);
+  const limit = (await getEntitlements(businessId, tx)).plan?.limits?.maxTerminals;
+  if (limit == null) return;
+  const [row] = await tx.select({ count: sql<number>`count(*)::int` }).from(posTerminals)
+    .where(and(eq(posTerminals.businessId, businessId), eq(posTerminals.status, "active"),
+      eq(posTerminals.isSyncAgent, false)));
+  assertWithinLimit(limit, row?.count ?? 0, "active POS terminals");
 }
 
 export async function assertWithinLocationLimit(

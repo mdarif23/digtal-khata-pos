@@ -1,3 +1,4 @@
+import type { SaleResponseV1 } from "@ezpos/contracts";
 import type { SaleReceiptData } from "./receipt.types.js";
 import type { CreateSalePayload } from "../schemas/cart.schema.js";
 export interface SalesStoreType {
@@ -59,25 +60,8 @@ export interface SaleRefundResult {
   payoutAmount: number;
   providerPayout: { paid: boolean; reason?: string; status: string } | null;
 }
-export type CreateSaleResponse = {
-  success: boolean;
-  message: string;
-  data: {
-    sale: {
-      id: number;
-      invoiceNumber: string;
-      subtotal: number | null;
-      discount: number | null;
-      vat: number | null;
-      finalTotal: number | null;
-      dueAmount: number | null;
-      paymentStatus: "paid" | "partial" | "unpaid";
-    };
-    change: number;
-    paidAmount: number;
-    dueAmount: number;
-    receipt?: SaleReceiptData;
-  };
+export type CreateSaleResponse = SaleResponseV1 & {
+  data: { receipt?: SaleReceiptData };
 };
 export interface SalesStore {
   createSale: (data: CreateSalePayload) => Promise<CreateSaleResponse>;

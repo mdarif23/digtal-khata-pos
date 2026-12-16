@@ -36,8 +36,18 @@ await copyFile(host,join(counter,"ezpos-service.exe"));
 await copyFile(process.execPath,join(server,"node.exe"));
 await copyFile(process.execPath,join(counter,"node.exe"));
 await copy(bridge,join(counter,"bridge"));
-for(const part of ["package.json","package-lock.json","node_modules","drizzle","scripts/migrate.mjs"])
+for(const part of ["package.json","node_modules","drizzle","scripts/migrate.mjs"])
   await copy(join(backend,part),join(app,part));
+// The installed store has no workspace parent. Materialize the shared runtime
+// without traversing npm's workspace junctions or shipping development tools.
+const root=resolve(backend,"..");
+await copy(join(root,"package-lock.json"),join(app,"package-lock.json"));
+await copy(join(root,"node_modules","zod"),join(app,"node_modules","zod"));
+for(const part of ["package.json","dist"])
+  await copy(join(root,"packages","contracts",part),join(app,"node_modules","@ezpos","contracts",part),
+    path=>!/[.](?:d[.]ts|tsbuildinfo|map)$/.test(path));
+execFileSync(process.execPath,["--input-type=module","-e","import { saleInputV1 } from '@ezpos/contracts'; import 'pg'"],
+  {cwd:app,windowsHide:true});
 await copy(join(backend,"dist","src"),join(app,"dist","src"),path=>
   !["test","tests","__tests__"].includes(basename(path)) && !/\.(test|spec)\.js$|\.map$|\.d\.ts$/i.test(path));
 await copy(pos,join(server,"pos","dist"));

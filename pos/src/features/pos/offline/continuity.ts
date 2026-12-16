@@ -1,6 +1,8 @@
 import {idbGet,idbPut,registerScope,STORE_CART,STORE_PRODUCTS} from "./db.js";
 
 export type Connection={
+  stockDeferred?:boolean; pendingSales?:number;
+  canSell?:boolean;verifiedAt?:number;receivedAt?:number;accessUntil?:string|null;stationExpires?:string|null;
   checkedScope?:string;checkedDestination?:string;
   queue?:string|null;store:boolean;ready:boolean;sweep:string|null;expires:string|null;bridge:string|null;
   pending:number;disputed:number;shiftError:boolean;business:number;user:number;location:number;
@@ -17,12 +19,22 @@ export function fresh(value:string|null,limit:number,now=Date.now()){
 export function sameCounter(c:Connection,scope:string){
   return scope.startsWith("outbox:"+c.user+":"+c.business+":l"+c.location+":t");
 }
+// Use elapsed time since the server check as well as the local clock. A slow
+// workstation clock must never extend a plan or station past its deadline.
+export function hasCashAccess(c:Connection,now=Date.now()){
+  const received=c.receivedAt??NaN;
+  const verified=c.verifiedAt??NaN;
+  const deadline=Math.min(Date.parse(c.accessUntil??""),c.stationExpires==null?Infinity:Date.parse(c.stationExpires),
+    c.store?Date.parse(c.expires??""):Infinity);
+  return c.canSell===true && Number.isFinite(verified) && now>=received &&
+    Math.max(now,verified+(now-received))<deadline;
+}
 export async function checkOfflineReady(connection:Connection|null){
   const now=Date.now();
   const scope=registerScope("outbox");
   if(!connection?.ready || connection.checkedScope!==scope || connection.checkedDestination!==destination() ||
     !sameCounter(connection,scope) || !/:t[1-9]\d*$/.test(scope) ||
-    (connection.store && !(Date.parse(connection.expires??"")>now)))
+    !hasCashAccess(connection,now))
     throw new Error("Reconnect and verify this cashier and counter before accepting cash.");
   const storage=await navigator.storage?.estimate?.();
   if(storage?.quota!=null && storage.usage!=null && storage.quota-storage.usage<2*1024*1024)

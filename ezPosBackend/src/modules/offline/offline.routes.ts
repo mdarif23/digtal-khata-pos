@@ -49,6 +49,7 @@ const write = [...read, requireFullAccess] as const;
 const manage = [...read, requirePermission("pos_terminal.manage")] as const;
 
 const offlineOpSchema = z.object({
+  version: z.literal(1).optional(),
   opId: z.string().trim().min(8).max(120),
   type: z.enum([
     "sale.create",

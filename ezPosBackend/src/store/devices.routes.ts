@@ -11,7 +11,7 @@ import { generateTerminalSecret, hashTerminalSecret } from "../middleware/termin
 import { hashPassword } from "../utils/password.js";
 import { ForbiddenError, ConflictError } from "../utils/handleError.js";
 import { sendSafeError } from "../utils/safeError.js";
-import { activeServer, activateServer, checkTarget, eligible, event, issue, ticket, transaction } from "./enrollment.js";
+import { activateStation, activeServer, activateServer, checkTarget, eligible, event, issue, ticket, transaction } from "./enrollment.js";
 import { digestGrants, onlineManager } from "./access.js";
 import { contactCloud, storeIdentity } from "./runtime.js";
 
@@ -83,21 +83,8 @@ router.post("/api/devices/station", authRateLimit, requireAuth, requireBusinessC
   handle(async (req, res) => {
     const selected = target.extend({ terminalId: id }).parse(req.body);
     const credential = generateTerminalSecret();
-    const data = await transaction(async c => {
-      const t = await ticket(c, selected.code, true);
-      checkTarget(t, selected);
-      checkTarget(t, scope(req));
-      if (t.kind !== "station" || t.targetId !== selected.terminalId || t.generation !== (storeIdentity()?.generation ?? 0)) {
-        throw new ForbiddenError("Wrong station assignment.");
-      }
-      const { rows: [station] } = await c.query(`UPDATE pos_terminals SET station_hash=$1,
-        station_expires_at=now()+interval '90 days' WHERE id=$2 AND business_id=$3 AND location_id=$4
-        AND status='active' AND NOT is_sync_agent RETURNING id,name,station_expires_at`,
-        [hashTerminalSecret(credential), t.targetId, t.businessId, t.locationId]);
-      if (!station) throw new ConflictError("This terminal has changed.");
-      await event(c, t, t.issuedBy, "activate.station", t.targetId, t.generation);
-      return { terminalId: station.id, name: station.name, expiresAt: station.station_expires_at };
-    });
+    checkTarget(scope(req), selected);
+    const data = await transaction(c => activateStation(c, selected, hashTerminalSecret(credential)));
     res.cookie("ezpos_station_" + data.terminalId, credential, { httpOnly: true, secure: env.isProduction,
       sameSite: "strict", path: "/api", expires: data.expiresAt });
     return data;

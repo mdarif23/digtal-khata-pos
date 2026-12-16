@@ -1,5 +1,5 @@
 import {idbGet,idbPut,registerScope,STORE_CART} from "./db.js";
-import {checkOfflineReady,destination,fresh,type Connection} from "./continuity.js";
+import {checkOfflineReady,hasCashAccess,destination,fresh,type Connection} from "./continuity.js";
 import {protect,unlock} from "./protection.js";
 import type {SessionState} from "../../../auth/sessionStore.js";
 
@@ -62,7 +62,7 @@ export async function readResume(passphrase:string){
   const data=await unlock(saved.bytes,passphrase,"resume") as Resume;
   const c=data.connection;
   if(!data.id||localStorage.getItem(marker)!==data.id||!fresh(data.created,8*3600000)||!(data.end>Date.now())||
-    !c.store||!(Date.parse(c.expires??"")>Date.now())||c.location!==data.branch.id||destination()!==c.checkedDestination||
+    !c.store||!hasCashAccess(c)||c.location!==data.branch.id||destination()!==c.checkedDestination||
     c.checkedScope!=="outbox:"+c.user+":"+c.business+":l"+c.location+":t"+data.station)
     throw Error("Check this counter and expiry.");
   return data;

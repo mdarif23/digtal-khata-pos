@@ -1,0 +1,102 @@
+{
+  "scope": "Phase 13.2 isolated lab",
+  "date": "2026-12-16",
+  "productionRollout": "held",
+  "physicalTests": "deferred",
+  "files": {
+    "internal132windows.log": {
+      "sha256": "8fe5738d6273b5e4dbb5e86ab387ae704f56e889c264b447437702fc4a12717d",
+      "summary": "11 passed",
+      "events": [
+        {
+          "event": "PILOT_CLOSE",
+          "step": "rollback",
+          "closes": 1,
+          "cash": 100,
+          "remaining": 9,
+          "pending": 0
+        },
+        {
+          "event": "PILOT_CLOSE",
+          "step": "upgrade",
+          "closes": 2,
+          "cash": 200,
+          "remaining": 8,
+          "pending": 0
+        },
+        {
+          "event": "PILOT_CLOSE",
+          "step": "restored",
+          "closes": 3,
+          "cash": 300,
+          "remaining": 7,
+          "pending": 0
+        },
+        {
+          "event": "WINDOWS_UPGRADE",
+          "previous": "4f350dc0e2a72abd311d941149c5f1990e3c9933664765d18d385724c3f299d4",
+          "candidate": "d8518356cf50dbc9d2ae2b80c69d7bd2f8d03b722669d7f0a86f04bbb93d2377",
+          "fresh": true,
+          "versions": [
+            "0.9.0",
+            "0.9.1-alpha.1"
+          ],
+          "journal": 1,
+          "closes": 3
+        }
+      ]
+    },
+    "lan132b.log": {
+      "sha256": "93ea5853d86d236d3eb3cd8cf8d3755cd56b1abc70fdf47c9742d652fb60059e",
+      "summary": "4 passed",
+      "events": [
+        {
+          "event": "LAN_PILOT",
+          "counters": 2,
+          "closes": 2,
+          "cash": 200,
+          "queuedDuringOutage": 2,
+          "pending": 0,
+          "remaining": 11
+        }
+      ]
+    },
+    "mixed132c.log": {
+      "sha256": "98ac0bbc5c1828772422e9777df0be1a71053e791d94f1aca4e8923d9c6b02b1",
+      "summary": "2 passed",
+      "events": [
+        {
+          "event": "PHONE_PILOT",
+          "uploads": 2,
+          "invoices": 1,
+          "cash": 100,
+          "pending": 0,
+          "remaining": 2
+        },
+        {
+          "event": "MIXED_PILOT",
+          "orders": 2,
+          "codDue": 100,
+          "released": 1,
+          "blocked": 1,
+          "paidSales": 2,
+          "cash": 200,
+          "remaining": 0,
+          "foreignReceipt": 404
+        }
+      ]
+    },
+    "regs132.log": {
+      "sha256": "61337f5fc58fce7a3f9ed127568f57f38cb1fb04748eea4a12ec7cf94f2a4819",
+      "summary": "62 passed"
+    },
+    "web132off.log": {
+      "sha256": "8512f4db436216f6840e049e69563364045e15d08fe622397f7abe68f581cde9",
+      "summary": "10 passed"
+    },
+    "web132units.log": {
+      "sha256": "935c7cf8c4d76248973bbf832a9aa1a97baea0a9619cfb7c73aeb7e9217e1594",
+      "summary": "672 passed"
+    }
+  }
+}

@@ -21,12 +21,13 @@ and attached bridge each have separate credentials. Existing LAN credentials req
 
 ## Data flows
 
+See the [checkout sync assessment](../docs/multi-terminal/checkout-sync-assessment.md) and [ownership decisions](../docs/multi-terminal/checkout-ownership.md) before rollout. To hold stock replacement while preserving uploads, set `EZPOS_STOCK_REFRESH_PAUSED=true` and restart. The combined revision also holds catalog and customer downloads. Keep the full recovery switch for uncertain store ownership or unsafe local balances.
+
 | Direction | What | How |
 |---|---|---|
 | Pull (every sweep) | one location, active assigned users and owners, roles, plans and settings | v2 bootstrap, no cloud password hashes or platform roles |
-| Pull (delta) | catalog: products+variants+barcode aliases+taxes (+ categories/brands/units full) | `updated_at` watermark (trigger-maintained), `GET /api/sync/catalog?since=` |
-| Seed once | assigned whole units of untracked variants | only an empty store without sales or an earlier seed |
-| Pull (delta) | customers | `updated_at` watermark |
+| Managed pull | catalog, customers, assigned stock and movement evidence | Stage and verify pages from `POST /api/sync/revisions`. Recheck branch backlog and revision under write locks before applying. |
+| Legacy compatibility only | catalog and customer deltas plus initial stock | Seed stock once on an empty database. Never use this path as a fallback after managed delivery fails. |
 | Push | locally created customers, including those with no sale | A stable UUID identifies the same customer even when the local and cloud numeric IDs differ. |
 | Push | POS and browser-replayed store sales | The local transaction writes a versioned event. The sender waits for the customer receipt when needed. The cloud records an acknowledgement in the same transaction as its business change. |
 

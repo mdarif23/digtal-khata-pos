@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
+import {deliveryFailure} from "../sync/deliveryPolicy.js";
 import { batches, MAX_BYTES, MAX_COUNT, retryAfter, retryDelay } from "../sync/outbox.js";
 import { matches, signEvent, validateEvent } from "../sync/protocol.js";
 
@@ -45,6 +46,14 @@ test("honors Retry-After seconds, dates and a minimum bounded jitter interval",(
   assert.equal(retryAfter("invalid"),0);
   assert.ok(retryDelay(2,60_000)>=60_000);
   assert.ok(retryDelay(50)<=600_000);
+});
+
+test("cash and store work pause on credentials, respect throttle and keep ambiguous outcomes pending",()=>{
+  assert.throws(()=>deliveryFailure(Object.assign(new Error("expired"),{status:403}),1),/expired/);
+  assert.equal(deliveryFailure({status:429,retryMs:120000},1).delay,120000);
+  assert.equal(deliveryFailure({status:422},0).review,true);
+  assert.equal(deliveryFailure(new Error("lost reply"),100).review,false);
+  assert.equal(deliveryFailure({status:503},100).review,false);
 });
 
 test("rejects unsupported sale fields including approvals and nested unknown keys",()=>{

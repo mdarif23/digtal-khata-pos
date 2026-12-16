@@ -1,0 +1,165 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { trades } from "../src/platform/trade.ts";
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), "wave-b-")),
+    path = join(dir, "register.db");
+  let db = new DatabaseSync(path);
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const sqlite = {
+    execSync: (q) => db.exec(q),
+    runSync: (q, ...args) => db.prepare(q).run(...args),
+    getAllSync: (q, ...args) => db.prepare(q).all(...args),
+  };
+  return {
+    client: (transport, scope = "A") =>
+      trades(
+        sqlite,
+        scope,
+        randomUUID,
+        transport,
+        (e) => e.message === "rejected",
+        () => false,
+      ),
+    restart() {
+      db.close();
+      db = new DatabaseSync(path);
+    },
+    lock() {
+      db.exec("PRAGMA query_only=ON");
+    },
+  };
+}
+const base = {
+  action: "card",
+  shiftId: 5,
+  customerId: 7007,
+  items: [{ variantId: 1, quantity: 1, uomConversionId: null }],
+  cash: 20,
+  total: 100,
+};
+test("only provider confirmation releases a split after a restart", async (t) => {
+  const f = fixture(t);
+  let key;
+  const client = f.client(async (cmd) => {
+    key = cmd.key;
+    return {
+      action: "card",
+      key,
+      shiftId: 5,
+      total: 100,
+      cash: 20,
+      providerAmount: 80,
+      status: "pending",
+      transactionId: "provider",
+      code: "private-link",
+    };
+  });
+  const reply = await client.write(base);
+  assert.equal(reply.status, "pending");
+  assert.doesNotMatch(
+    JSON.stringify(client.read()),
+    /private-link|7007|variantId/,
+  );
+  f.restart();
+  const other = f.client(() => assert.fail(), "other");
+  assert.deepEqual(other.read(), {});
+  const again = f.client(async (cmd) => {
+    assert.deepEqual(cmd, { action: "recover", key });
+    return { ...reply, status: "completed", invoice: "INV-1", saleId: 22 };
+  });
+  await assert.rejects(again.write(base));
+  assert.equal((await again.recover()).invoice, "INV-1");
+  assert.equal(again.read().pending, undefined);
+  assert.equal(again.read().last.code, undefined);
+});
+test("a wrong reference, incorrect split or unverified amount cannot clear the pending key", async (t) => {
+  const f = fixture(t);
+  let sent;
+  const c = f.client(async (cmd) => {
+    sent = cmd;
+    throw Error("lost");
+  });
+  await assert.rejects(c.write(base));
+  for (const wrong of [
+    { key: randomUUID() },
+    { providerAmount: 100 },
+    { cash: 30 },
+    { shiftId: 6 },
+    { status: "accepted" },
+  ]) {
+    const again = f.client(async () => ({
+      ...sent,
+      transactionId: "verified",
+      invoice: "S-1",
+      status: "completed",
+      providerAmount: 80,
+      saleId: 1,
+      ...wrong,
+    }));
+    await assert.rejects(again.recover());
+    assert.ok(again.read().pending);
+  }
+});
+test("only the original provider refund is checked and PIN and reason stay out of storage", async (t) => {
+  const f = fixture(t);
+  const cmd = {
+    action: "return",
+    pin: "481290",
+    reason: "secret note",
+    saleId: 4,
+    invoice: "B-1",
+    saleItemId: 9,
+    shiftId: 3,
+    quantity: 1,
+  };
+  const first = f.client(async () => {
+    throw Error("lost");
+  });
+  await assert.rejects(first.write(cmd));
+  assert.doesNotMatch(JSON.stringify(first.read()), /481290|secret note/);
+  f.restart();
+  let status = "review";
+  const next = f.client(async ({ key, action }) => {
+    assert.equal(action, "recover");
+    return {
+      key,
+      action: "return",
+      shiftId: 3,
+      saleId: 4,
+      invoice: "B-1",
+      refundId: 12,
+      status,
+      refundTotal: 50,
+      electronic: 30,
+      cashOut: 10,
+      receivableReduction: 10,
+    };
+  });
+  await next.recover();
+  assert.ok(next.read().pending);
+  status = "completed";
+  await next.recover();
+  assert.equal(next.read().last.refundId, 12);
+});
+test("read-only storage prevents sending, rejected request allows correction", async (t) => {
+  const f = fixture(t);
+  let calls = 0;
+  const client = f.client(() => {
+    calls++;
+    throw Error("rejected");
+  });
+  await assert.rejects(client.write(base));
+  assert.deepEqual(client.read(), {});
+  f.lock();
+  await assert.rejects(client.write(base));
+  assert.equal(calls, 1);
+});

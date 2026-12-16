@@ -1,0 +1,171 @@
+import {app,BrowserWindow,dialog,ipcMain,Menu,protocol,screen,session,type MenuItemConstructorOptions} from "electron";
+import {existsSync,readFileSync,writeFileSync} from "node:fs";
+import {extname,join,resolve,sep} from "node:path";
+import {z} from "zod";
+import {Journal} from "./journal";
+import {Register} from "./register";
+import {paper,printReceipt,showPaper} from "./paper";
+
+const setup="ezpos://setup/",pos="ezpos://register/";
+let win:BrowserWindow, display:BrowserWindow|undefined, register:Register, db:Journal;
+let landing=process.argv.includes("ezpos-pilot://shift")? "register":"";
+protocol.registerSchemesAsPrivileged([{scheme:"ezpos",privileges:{standard:true,secure:true,supportFetchAPI:true,corsEnabled:true}}]);
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on("second-instance",(_,argv)=>{
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
+    if (!register.locked && !db.pending(register.scope)) {
+      if (argv.includes("ezpos-pilot://shift")) void win.loadURL(pos+"register");
+      if (argv.includes("ezpos-pilot://checkout")) void win.loadURL(pos);
+    }
+  });
+  app.whenReady().then(start).catch(()=>{
+    dialog.showErrorBox("ezPos recovery","Cannot open the protected register. Keep the existing profile and contact support. No database was reset.");
+    app.quit();
+  });
+}
+app.on("window-all-closed",()=>app.quit());
+app.on("will-quit",()=>db?.close());
+
+const types:Record<string,string>={".html":"text/html",".js":"text/javascript",".css":"text/css",".svg":"image/svg+xml",
+  ".png":"image/png",".woff2":"font/woff2",".webmanifest":"application/manifest+json",".json":"application/json"};
+function asset(url:URL) {
+  if (!["register","setup"].includes(url.host)) return new Response(null,{status:404});
+  const root=join(__dirname,url.host==="setup"?"shell":"ui");
+  const name=url.pathname==="/"||!extname(url.pathname)?"index.html":url.pathname.slice(1);
+  const target=resolve(root,name);
+  const mime=types[extname(target)];
+  if (!mime || !target.startsWith(root+sep) || !existsSync(target)) return new Response(null,{status:404});
+  return new Response(new Uint8Array(readFileSync(target)),{headers:{"Content-Type":mime+"; charset=utf-8",
+    "Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+    "X-Content-Type-Options":"nosniff"}});
+}
+function trusted(event:Electron.IpcMainInvokeEvent | Electron.IpcMainEvent,origin:string) {
+  return event.sender===win.webContents && event.senderFrame===win.webContents.mainFrame &&
+    event.senderFrame.url.startsWith(origin);
+}
+function handle(name:string,origin:string,run:(...args:any[])=>unknown) {
+  ipcMain.handle(name, async(e,...args)=>{
+    if (!trusted(e,origin)) throw Error("Untrusted frame.");
+    try {return await run(...args);}
+    catch {throw Error("Check the register, permissions and connection. Keep pending receipts.");}
+  });
+}
+function inform(message:string) {void dialog.showMessageBox(win,{type:"warning",message});}
+async function lock() {
+  await register.lock();
+  display?.destroy();
+  menus();
+  await win.loadURL(setup);
+}
+async function print(id:number,copy:boolean) {
+  const r=db.saved(register.scope,z.number().int().positive().parse(id));
+  const {width,printer}=register.info();
+  await printReceipt(paper(r,width,z.boolean().parse(copy)),width,printer);
+}
+function menus() {
+  const items:MenuItemConstructorOptions[]=[];
+  if (!register.locked) {
+    items.push({label:"Checkout",accelerator:"Ctrl+1",click:()=>void win.loadURL(pos)},
+      {label:"Cash register",accelerator:"Ctrl+2",click:()=>void win.loadURL(pos+"register")},
+      {label:"Customer receipt display",click:()=>{
+        const other=screen.getAllDisplays().find(d=>d.id!==screen.getDisplayMatching(win.getBounds()).id);
+        if (!other) return inform("Connect a second display first.");
+        if (display) return display.focus();
+        display=new BrowserWindow({...other.bounds,fullscreen:true,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
+        display.removeMenu();
+        display.on("closed",()=>{display=undefined;});
+        void display.loadURL("data:text/html,<h1 style='text-align:center'>ezPos</h1>");
+      }},
+      {label:"Reprint a saved receipt",submenu:db.latest(register.scope).map(row=>({
+        label:String(db.saved(register.scope,Number(row.sale)).invoiceNumber).replaceAll("&","&&"),
+        click:()=>void print(Number(row.sale),true).catch(()=>inform("Check printer and paper. The sale is saved."))}))},
+      {label:"Sign out",click:()=>void lock().catch(()=>inform("Wait for checkout to finish."))});
+  }
+  items.push({label:"Export support summary",click:()=>void support()},{role:"quit"});
+  Menu.setApplicationMenu(Menu.buildFromTemplate([{label:"Register",submenu:items},{role:"editMenu"},{role:"windowMenu"}]));
+}
+async function support() {
+  const choice=await dialog.showSaveDialog(win,{defaultPath:"ezpos-support.json",filters:[{name:"JSON",extensions:["json"]}]});
+  if (!choice.canceled && choice.filePath) writeFileSync(choice.filePath,JSON.stringify({
+    version:app.getVersion(),os:process.platform,architecture:process.arch,storage:"SQLite",...db.summary(),
+    screens:screen.getAllDisplays().length, printerConfigured:!!register.info().printer},null,2));
+}
+async function start() {
+  const folder=app.getPath("userData");
+  db=Journal.openProfile(folder);
+  register=new Register(folder,db);
+  session.defaultSession.setPermissionRequestHandler((_wc,_permission,done)=>done(false));
+  session.defaultSession.setPermissionCheckHandler(()=>false);
+  session.defaultSession.on("will-download",event=>event.preventDefault());
+  protocol.handle("ezpos",async req=>{
+    try {
+      const url=new URL(req.url);
+      if (url.host==="register" && url.pathname.startsWith("/api/")) {
+        const res=await register.api(req,url);
+        if (url.pathname==="/api/sales" && res.status===201) {
+          menus();
+          if (display) {
+            const last=db.latest(register.scope)[0];
+            if (last) void showPaper(display,paper(db.saved(register.scope,Number(last.sale)),80,false,true)).catch(()=>{});
+          }
+        }
+        return res;
+      }
+      return asset(url);
+    } catch { return Response.json({message:"Reconnect to the original register. Check the original receipt before retrying."},{status:503}); }
+  });
+  win=new BrowserWindow({width:1380,height:900,minWidth:980,minHeight:680,backgroundColor:"#f6f8f7",
+    webPreferences:{preload:join(__dirname,"preload.cjs"),sandbox:true,contextIsolation:true,nodeIntegration:false,
+      webSecurity:true,devTools:!app.isPackaged,partition:""}});
+  win.webContents.setWindowOpenHandler(()=>({action:"deny"}));
+  win.webContents.on("will-navigate",(event,url)=>{
+    if (!url.startsWith(pos) || register.locked) event.preventDefault();
+  });
+  win.on("closed",()=>display?.destroy());
+  ipcMain.on("tracking",e=>{e.returnValue=trusted(e,pos)&&register.tracking;});
+  ipcMain.on("customerLookup",e=>{e.returnValue=trusted(e,pos)&&register.customerLookup;});
+  ipcMain.on("baskets",e=>{e.returnValue=trusted(e,pos)&&register.baskets;});
+  ipcMain.on("officeTools",e=>{e.returnValue=trusted(e,pos)&&register.officeTools;});
+  ipcMain.on("stockTools",e=>{e.returnValue=trusted(e,pos)&&register.stockTools;});
+  ipcMain.on("tradeTools",e=>{e.returnValue=trusted(e,pos)&&register.tradeTools;});
+  ipcMain.on("cashTools",e=>{e.returnValue=trusted(e,pos)&&register.cashTools;});
+  ipcMain.on("counter",e=>{e.returnValue=trusted(e,pos)?register.counter??null:null;});
+  ipcMain.on("terminal",e=>{e.returnValue=trusted(e,pos)?register.terminal:null;});
+  handle("info",setup,async()=>{
+    if (!await register.ready) throw Error("Check protected storage.");
+    return {...register.info(),version:app.getVersion(),
+      printers:(await win.webContents.getPrintersAsync().catch(()=>[])).map(p=>p.name)};
+  });
+  handle("support",setup,support);
+  handle("printer",setup,async(name,width)=>{
+    if (!(await win.webContents.getPrintersAsync()).some(p=>p.name===name)) throw Error("Unknown printer.");
+    await register.setPrinter(name,z.union([z.literal(58),z.literal(80)]).parse(width));
+  });
+  const enter=async(raw?:unknown)=>{
+    await register.unlock(raw);
+    menus();
+    const page=db.pending(register.scope)?"":landing;
+    landing="";
+    await win.loadURL(pos+page);
+  };
+  handle("login",setup,enter);
+  handle("resume",setup,()=>enter());
+  handle("lock",pos,lock);
+  handle("draft",pos,()=>db.read(register.scope,"cart"));
+  handle("saveCart",pos,(cart,key)=>{
+    if (!db.pending(register.scope)&&!register.tradePending) db.cache(register.scope,"cart",{
+      cart:z.array(z.unknown()).max(1000).parse(cart), checkoutIdempotencyKey:z.string().max(128).nullable().parse(key)});
+  });
+  handle("pending",pos,()=>db.pending(register.scope));
+  handle("freeze",pos,(order,cart)=>register.freeze(order,z.array(z.unknown()).max(1000).parse(cart)));
+  handle("finish",pos,(id,applied)=>{
+    // Only a validated server response can change the operation state.
+    db.verifyFinish(register.scope,z.string().min(8).max(128).parse(id),z.boolean().parse(applied));
+  });
+  handle("print",pos,print);
+  menus();
+  await win.loadURL(setup);
+}

@@ -48,7 +48,10 @@ export function scopeKey(prefix: string): ScopeKey {
 }
 
 let register = "";
+let location: number | null = null;
+export const registerLocation = () => location;
 export function bindOutboxScope(locationId: number | null, terminalId: number | null) {
+  location = locationId;
   register = ":l" + (locationId ?? "none") + ":t" + (terminalId ?? "none");
 }
 export function registerScope(prefix: string): string {
@@ -58,6 +61,7 @@ export function registerScope(prefix: string): string {
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 export function openDb(): Promise<IDBDatabase> {
+  if (globalThis.window?.ezposDesktop) return Promise.reject(new Error("Browser storage is not available on this register."));
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
@@ -166,6 +170,7 @@ export type OutboxKind =
   | "drawer.close";
 
 export interface OutboxEntry {
+  version?: number;
   destination?:string;
   serverSaleId?:number;
   scope?: string;
@@ -192,7 +197,28 @@ export interface OutboxEntry {
 }
 
 export async function putOutboxEntry(entry: OutboxEntry): Promise<void> {
-  await idbPut(STORE_OUTBOX, entry);
+  const scope = registerScope("outbox");
+  const changed = new Error("The saved payment belongs to a different register.");
+  if (entry.scope !== scope) throw changed;
+  const db = await openDb();
+  // The key is shared across sessions and tabs. A scoped read alone cannot
+  // distinguish a missing key from a payment owned by another register.
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_OUTBOX, "readwrite");
+    const store = tx.objectStore(STORE_OUTBOX);
+    const current = store.get(entry.clientSaleId);
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? changed);
+    current.onsuccess = () => {
+      const saved: OutboxEntry | undefined = current.result;
+      if (scope !== registerScope("outbox") || entry.scope !== scope ||
+          (saved && (saved.scope !== scope || saved.destination !== entry.destination))) {
+        tx.abort();
+        return;
+      }
+      store.put(entry);
+    };
+  });
 }
 
 export async function getOutboxEntry(
@@ -218,6 +244,7 @@ export async function purgeSyncedBefore(iso: string): Promise<void> {
 // --- sync log (bounded history) ----------------------------------------------
 
 export interface SyncLogEntry {
+  destination?: string;
   scope?: string;
   at: string;
   kind: "sync_ok" | "sync_failed" | "conflict" | "recorded_offline";
@@ -226,7 +253,7 @@ export interface SyncLogEntry {
 }
 
 export async function appendSyncLog(entry: SyncLogEntry): Promise<void> {
-  await withStore(STORE_SYNC_LOG, "readwrite", (s) => s.add({ ...entry, scope: registerScope("outbox") }));
+  await withStore(STORE_SYNC_LOG, "readwrite", (s) => s.add({ ...entry, scope: entry.scope ?? registerScope("outbox") }));
 }
 
 export async function readSyncLog(limit = 50): Promise<SyncLogEntry[]> {
@@ -274,7 +301,7 @@ export async function recoverLegacySale(reference: string, amount: number): Prom
     request.onsuccess = () => {
       const entry: OutboxEntry | undefined = request.result;
       const payload = entry?.payload as { idempotencyKey?: string; businessId?: number; locationId?: number; terminalId?: number } | undefined;
-      if (!entry || (entry.scope&&entry.scope!==scope) || entry.destination || destination()!==target || entry.status === "synced" ||
+      if (!entry || entry.version !== undefined || (entry.scope&&entry.scope!==scope) || entry.destination || destination()!==target || entry.status === "synced" ||
         (entry.kind && entry.kind !== "sale") || payload?.idempotencyKey !== reference ||
         (payload.businessId != null && payload.businessId !== Number(sessionScope.business)) ||
         (payload.locationId != null && !scope.includes(":l" + payload.locationId + ":")) ||
@@ -285,7 +312,7 @@ export async function recoverLegacySale(reference: string, amount: number): Prom
       }
       // Keep the original key and payload. A separate reviewed retry is
       // required and the server still enforces all permissions and stock rules.
-      outbox.put({ ...entry, scope,destination:target, kind: "sale", status: "failed",
+      outbox.put({ ...entry, version: 1, scope,destination:target, kind: "sale", status: "failed",
         lastError: entry.lastError ?? "Recovered offline sale. Review the receipt before re-queuing." });
       tx.objectStore(STORE_SYNC_LOG).add({ scope, at: new Date().toISOString(), kind: "conflict",
         clientSaleId: reference, detail: "Original receipt matched. Waiting for a reviewed retry." });

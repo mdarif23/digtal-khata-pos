@@ -34,8 +34,9 @@ export async function createCustomer(
   creditLimit: number | null = null,
   actorUserId: number | null = null,
   terminalId: number | null = null,
+  parent?: DbTransaction,
 ) {
-  return db.transaction(async (tx) => {
+  return (parent ?? db).transaction(async (tx) => {
     const [customer] = await tx.insert(customers).values({ businessId, name, phone, address, email, creditLimit }).returning();
     if (!customer) throw new Error("Customer insert returned no row.");
     if (env.syncEnabled) await captureCustomer(tx,customer.id,actorUserId,terminalId);

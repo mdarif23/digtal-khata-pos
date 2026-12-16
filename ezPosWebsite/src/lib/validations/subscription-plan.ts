@@ -15,6 +15,7 @@ const planLimitsSchema = z.object({
   maxWebhookEndpoints: z.number().int().nonnegative().optional(),
   maxUsers: z.number().int().positive().optional(),
   maxLocations: z.number().int().positive().optional(),
+  maxTerminals: z.number().int().positive().optional(),
   maxProductImages: z.number().int().positive().max(1000000).optional(),
   maxVariantImages: z.number().int().positive().max(1000000).optional(),
   maxMediaFileMb: z.number().int().positive().max(1000000).optional(),

@@ -11,6 +11,8 @@
  * Requires: ezpos_test database reachable (DATABASE_URL), Node 22.
  * Run from ezPosHardwareBridge/:  npm run e2e
  */
+import {spawn} from "node:child_process";
+import {randomUUID} from "node:crypto";
 import * as http from "node:http";
 import * as net from "node:net";
 import * as fs from "node:fs";
@@ -19,6 +21,13 @@ import * as path from "node:path";
 import { createRequire } from "node:module";
 import assert from "node:assert/strict";
 
+const recovery = process.env.EZPOS_BRIDGE_RECOVERY_DRILL === "1";
+if (recovery) {
+  const database = new URL(process.env.DATABASE_URL!);
+  assert.equal(process.env.INTEGRATION_TESTS, "1");
+  assert.equal(database.hostname, "127.0.0.1");
+  assert.equal(database.pathname, "/ezpos_test");
+}
 const BACKEND_ROOT = new URL("../../ezPosBackend/", import.meta.url);
 // `pg` belongs to the backend package — resolve it from there.
 const backendRequire = createRequire(new URL("package.json", BACKEND_ROOT));
@@ -53,7 +62,10 @@ const printerPort = (printer.address() as { port: number }).port;
 // --- real backend ---
 await ensureRbacSeed();
 const app = buildApp();
-const server = app.listen(0);
+const server = app.listen(0, "127.0.0.1");
+await new Promise<void>((resolve, reject) =>
+  server.once("error", reject).once("listening", resolve),
+);
 const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 
 const json = async (res: Response) => {
@@ -194,11 +206,111 @@ try {
   await audit.end();
   step(
     "audit: command created + settled",
-    actions.rows.map((r) => r.action).join(",").includes("hardware.command_created") &&
-      actions.rows.map((r) => r.action).join(",").includes("hardware.command_completed"),
-    actions.rows.map((r) => r.action).join(", "),
+    actions.rows.map((r:{action:string}) => r.action).join(",").includes("hardware.command_created") &&
+      actions.rows.map((r:{action:string}) => r.action).join(",").includes("hardware.command_completed"),
+    actions.rows.map((r:{action:string}) => r.action).join(", "),
   );
-  step("audit: terminal paired", terminalAudit.rows.some((r) => r.action === "pos_terminal.paired"));
+  step("audit: terminal paired", terminalAudit.rows.some((r:{action:string}) => r.action === "pos_terminal.paired"));
+
+  if (recovery) {
+    const cycle = async (mode: string, id: number, exit = 0) =>
+      new Promise<void>((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [
+            "--import",
+            "tsx",
+            "scripts/recovery-worker.mts",
+            baseUrl,
+            String(printerPort),
+            mode,
+            String(id),
+          ],
+          {
+            windowsHide: true,
+            stdio: ["ignore", "ignore", "inherit"],
+            timeout: 15000,
+          },
+        );
+        child.once("error", reject);
+        child.once("close", (code) =>
+          code === exit ? resolve() : reject(Error("Bridge worker " + mode + " exited " + code)),
+        );
+      });
+    const recheck: Array<() => Promise<void>> = [];
+    for (const mode of ["before", "after", "interrupted", "refused", "reconnected"]) {
+      if (mode === "reconnected") {
+        const prior = printerSockets;
+        await new Promise<void>((resolve, reject) => {
+          printer.once("error", reject);
+          printer.listen(printerPort, "127.0.0.1", () => {
+            printer.removeListener("error", reject);
+            resolve();
+          });
+        });
+        // Reconnecting a printer cannot authorize another drawer action.
+        for (const check of recheck) await check();
+        assert.equal(printerSockets, prior);
+      }
+      const input = {
+        terminalId: pair.terminalId,
+        type: "drawer_open",
+        reason: "recovery " + mode,
+        requestId: randomUUID(),
+      };
+      const request = async () => {
+        const result = await req("POST", "/api/hardware/commands", A, input);
+        assert.ok([200, 201].includes(result.status), "Command HTTP " + result.status);
+        return (result.body as { data: { id: number } }).data.id;
+      };
+      const id = await request();
+      const state = async () =>
+        ((await req("GET", "/api/hardware/commands/" + id, A)).body as { data: { status: string } })
+          .data.status;
+      const prior = printerSockets;
+      if (mode === "refused") {
+        await new Promise<void>((resolve) => printer.close(() => resolve()));
+        await cycle(mode, id);
+        assert.equal(await state(), "failed");
+      } else if (mode === "reconnected") {
+        await cycle(mode, id);
+        assert.equal(await state(), "completed");
+        for (const check of recheck) await check();
+      } else if (mode === "interrupted") {
+        await cycle(mode, id, 73);
+        assert.equal(await state(), "executing");
+        // Wait out the real command TTL. A fresh bridge must leave it for human review.
+        const command = await req("GET", "/api/hardware/commands/" + id, A);
+        const expires = Date.parse((command.body as { data: { expiresAt: string } }).data.expiresAt);
+        const wait = expires - Date.now() + 250;
+        assert.ok(Number.isFinite(wait) && wait < 61000);
+        await new Promise((resolve) => setTimeout(resolve, Math.max(0, wait)));
+        await cycle("uncertain", id);
+        assert.equal(await state(), "unknown_outcome");
+      } else {
+        await cycle(mode, id, mode === "before" ? 71 : 72);
+        assert.equal(await state(), mode === "before" ? "executing" : "completed");
+        await cycle("recover", id);
+        assert.equal(await state(), "completed");
+      }
+      if (mode === "refused" || mode === "interrupted") {
+        const expectedStatus = mode === "refused" ? "failed" : "unknown_outcome";
+        recheck.push(async () => {
+          assert.equal(await request(), id);
+          await cycle("idle", id);
+          assert.equal(await state(), expectedStatus);
+        });
+      }
+      assert.equal(await request(), id);
+      await cycle("idle", id);
+      assert.equal(printerSockets, prior + (mode === "refused" ? 0 : 1));
+      assert.deepEqual(
+        Buffer.concat(receivedChunks),
+        Buffer.concat(Array(printerSockets).fill(expected)),
+      );
+      step("bridge recovery " + mode + ": original command retained and no repeat dispatch", true);
+    }
+  }
 
   // 8. Terminal secret auth: wrong secret rejected.
   const bad = await fetch(`${baseUrl}/api/bridge/terminal`, {
@@ -209,7 +321,7 @@ try {
   });
   step("security: forged bridge secret rejected", bad.status === 401);
 } finally {
-  printer.close();
+  if (printer.listening) printer.close();
   server.close();
   fs.rmSync(sandbox, { recursive: true, force: true });
 }

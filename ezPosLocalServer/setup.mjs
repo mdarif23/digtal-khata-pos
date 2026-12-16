@@ -116,10 +116,11 @@ function install() {
   delete child.EZPOS_LOCAL_DATABASE_URL;
   delete child.EZPOS_PAIR_SECRET;
   step = "installing backend dependencies";
-  const npm = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
-  if(!packaged) {
-  if (process.platform === "win32") run(process.execPath, [npm, "ci", "--include=dev"], child);
-  else run("npm", ["ci", "--include=dev"], child);
+  if (!packaged) {
+    const npm = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+    const args = ["--prefix", path.dirname(backendDir), "ci", "--include=dev"];
+    if (process.platform === "win32") run(process.execPath, [npm, ...args], child);
+    else run("npm", args, child);
   }
   step = "applying journaled migrations";
   run(process.execPath, ["scripts/migrate.mjs"], { ...child, DATABASE_URL: url.href });
@@ -127,7 +128,7 @@ function install() {
   if (!/^[0-9a-f-]{36}$/.test(fingerprint)) throw new Error("Store profile not initialized.");
   writeFileSync(envPath, "EZPOS_DATABASE_FINGERPRINT=" + fingerprint + "\n", { flag: "a", mode: 0o600 });
   step = "building the backend";
-  if(!packaged) run(process.execPath, ["--max-old-space-size=5120", "node_modules/typescript/bin/tsc"], child);
+  if(!packaged) run(process.execPath, ["--max-old-space-size=5120", "../node_modules/typescript/bin/tsc"], child);
   console.log("Setup complete. Sync remains paused. Protect .env and review DEPLOYMENT.md before starting.");
   if (option("--service") === "nssm") console.log("NSSM application arguments should point to dist/src/server.js in ezPosBackend.");
   if (option("--service") === "task") console.log("Use Task Scheduler with the ezPosBackend working directory and npm start.");

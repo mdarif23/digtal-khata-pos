@@ -14,7 +14,9 @@ import { buildApp } from "../app.js";
 import { hashTerminalSecret } from "../middleware/terminalAuth.js";
 
 import { signEvent, validateEvent, type StoreEvent } from "../sync/protocol.js";
+import type {Page,PageRequest} from "../sync/stockFeed.js";
 import { claimPage, deliver, settle } from "../sync/outbox.js";
+import { sendCashOutcomes } from "../sync/cash.js";
 
 const runIntegration =
   process.env.INTEGRATION_TESTS === "1" && Boolean(process.env.DATABASE_URL);
@@ -95,13 +97,13 @@ describe("LAN sync cloud API (Phase 2)", { skip: !runIntegration }, () => {
     path: string,
     body?: unknown,
     headers: Record<string, string> = agentHeaders(),
-  ): Promise<{ status: number; json: any }> {
+  ): Promise<{ status: number; json: any; retryAfter:string|null }> {
     const res = await fetch(`${baseUrl}${path}`, {
       method,
       headers,
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
-    return { status: res.status, json: await res.json().catch(() => null) };
+    return { status: res.status, json: await res.json().catch(() => null),retryAfter:res.headers.get("Retry-After") };
   }
 
   before(async () => {
@@ -495,13 +497,115 @@ describe("LAN sync cloud API (Phase 2)", { skip: !runIntegration }, () => {
     assert.deepEqual(rows.rows,[{id:receipt.saleId}]);
   });
 
-  it("replays 1,000 customer events through the HTTP receiver with loss, duplicates, reordering and expired leases", async () => {
+  it("resumes the same cut after a lost page, then publishes concurrent edits and deletions",async()=>{
+    const headers={...agentHeaders(),"X-Store-Generation":"7","X-Store-Serial-States":"1"};
+    const fetchPage=async (body:PageRequest):Promise<Page>=>{
+      const response=await syncApi("POST","/api/sync/revisions",body,headers);
+      assert.equal(response.status,200);
+      return response.json.data;
+    };
+    await dbClient.query("INSERT INTO brands(business_id,name) SELECT $1,'cut-'||i FROM generate_series(1,205)i",[businessId]);
+    const ids=(await dbClient.query(`INSERT INTO products(business_id,name,status)
+      VALUES($1,'before cut','active'),($1,'remove me','active') RETURNING id`,[businessId])).rows;
+    const request={page:0,requestId:randomUUID(),cursor:0,repair:false};
+    const first=await fetchPage(request);
+    assert.ok(first.manifest.hashes.length>=2);
+    await dbClient.query("UPDATE products SET name='after cut' WHERE id=$1",[ids[0].id]);
+    await dbClient.query("DELETE FROM products WHERE id=$1",[ids[1].id]);
+    const lost=await fetchPage({...request,page:1});
+    const resumed=await fetchPage({...request,page:1});
+    assert.deepEqual(resumed,lost);
+    assert.deepEqual(resumed.manifest,first.manifest);
+    const initial=[...first.contents,...resumed.contents];
+    for(let page=2;page<first.manifest.hashes.length;page++) initial.push(...(await fetchPage({...request,page})).contents);
+    assert.equal(initial.length,first.manifest.count);
+    assert.ok(initial.some(x=>x.table==="products" && x.row.id===ids[0].id && x.row.name==="before cut"));
+    const next=await fetchPage({...request,requestId:randomUUID(),cursor:first.manifest.revision});
+    assert.ok(next.contents.some(x=>x.table==="products" && x.row.id===ids[0].id && x.row.name==="after cut"));
+    assert.ok(next.contents.some(x=>x.table==="products" && x.row.id===ids[1].id && x.remove));
+    const final=await fetchPage({...request,requestId:randomUUID(),cursor:next.manifest.revision});
+    assert.ok(!final.contents.some(x=>x.table==="products" && x.row.id===ids[1].id));
+    assert.equal((await syncApi("POST","/api/sync/revisions",{...request,page:1},headers)).status,409);
+  });
+
+  it("atomically releases only matching holds and replays a lost batch reply", async () => {
+    const headers = {...agentHeaders(),"X-Store-Generation":"7"};
+    await dbClient.query("UPDATE pos_terminals SET server_generation=7,credential_expires_at=now()+interval '1 day' WHERE id=$1",[agentTerminalId]);
+    assert.equal((await syncApi("POST","/api/sync/events/activate",{},headers)).status,200);
+    const grant = randomUUID();
+    await dbClient.query(`INSERT INTO cash_authority(id,business_id,location_id,generation,actor,currency,ceiling,valid_from,valid_until)
+      VALUES($1,$2,$3,7,1,'BDT',100,now(),now()+interval '1 hour')`,[grant,businessId,mainLocationId]);
+    const batch = [1,2].map(n=>({
+      origin:randomUUID(),event:randomUUID(),reason:"released",amount:10,actor:1,grant,shift:1,counter:1,
+      digest:String(n).repeat(64),at:new Date().toISOString(),
+    }));
+    for(const [i,item] of batch.entries()){
+      await dbClient.query(`WITH receipt AS (
+        INSERT INTO accepted_receipts(business_id,location_id,sale_id,origin_uuid,business_day,currency,facts,digest,initial_payment_ids,cloud_invoice)
+        VALUES($1,$2,$3,$4,current_date,'BDT','{}',$5,'{}',$7) RETURNING *)
+        INSERT INTO cash_holds(business_id,location_id,sale_id,origin,grant_id,actor,amount,digest,shift_id,counter_id)
+        SELECT business_id,location_id,sale_id,origin_uuid,$6,1,10,digest,1,1 FROM receipt`,
+        [businessId,mainLocationId,900000+i,item.origin,item.digest,grant,"fixture-"+item.origin]);
+    }
+    const send = (releases:unknown[])=>syncApi("POST","/api/sync/cash-releases",{releases},headers);
+    const saved = async ()=>(await dbClient.query(
+      "SELECT * FROM cash_outcomes WHERE origin=ANY($1::uuid[])",[batch.map(r=>r.origin)])).rows;
+    assert.equal((await send([batch[0],batch[0]])).status,400);
+    assert.equal((await send([{...batch[0],reason:"wrong_item"}])).status,400);
+    assert.equal((await send(Array.from({length:21},()=>({...batch[0],origin:randomUUID(),event:randomUUID()})))).status,400);
+    assert.equal((await send([batch[0],{...batch[1],digest:"f".repeat(64)}])).status,409);
+    assert.equal((await saved()).length,0);
+    assert.equal((await send(batch)).status,200);
+    const replay = await send([...batch].reverse());
+    assert.equal(replay.status,200);
+    assert.deepEqual(replay.json.results.map((r:{event:string})=>r.event).sort(),batch.map(r=>r.event).sort());
+    assert.ok(replay.json.results.every((r:{replay:boolean})=>r.replay));
+    assert.equal((await send([{...batch[0],event:randomUUID()}])).status,409);
+    const outcomes = await saved();
+    assert.equal(outcomes.length,2);
+    assert.ok(outcomes.every(r=>r.payout===null && r.refund_id===null && r.void_sale===null));
+
+    // Seed the sender's delivery ledger for these two confirmed receipts.
+    // Simulate a truncated response after the cloud committed both releases.
+    const ids = batch.map(r=>r.origin);
+    await dbClient.query("INSERT INTO cash_delivery(origin) SELECT unnest($1::uuid[])",[ids]);
+    const scope = {businessId,locationId:mainLocationId,generation:7};
+    const statuses = async () => (await dbClient.query(
+      "SELECT confirmed_at IS NOT NULL AS done,attempts,needs_review FROM cash_delivery WHERE origin=ANY($1::uuid[])",
+      [ids],
+    )).rows;
+    let singleCalls = 0;
+    const single = async () => { singleCalls++; };
+    await sendCashOutcomes(scope,single,async body=>{
+      const reply = await send(body.releases);
+      return {results:reply.json.results.slice(0,1)};
+    });
+    assert.deepEqual(await statuses(),Array(2).fill({done:false,attempts:1,needs_review:false}));
+    await dbClient.query("UPDATE cash_delivery SET next_attempt=now() WHERE origin=ANY($1::uuid[])",[ids]);
+    await sendCashOutcomes(scope,single,async body=>(await send(body.releases)).json);
+    assert.deepEqual(await statuses(),Array(2).fill({done:true,attempts:1,needs_review:false}));
+    assert.equal(singleCalls,0);
+    assert.equal((await saved()).length,2);
+  });
+
+  const drill = process.env.EZPOS_QUEUE_DRILL;
+  const size = Number(drill ?? 1000);
+  it(`replays ${size} customer events through HTTP with loss, duplicates, reordering and expired leases`, async () => {
+    assert.ok([201,1000,10000,30000].includes(size));
+    const endurance = size === 30000;
     const agent = { businessId,locationId:mainLocationId,terminalId:agentTerminalId,generation:7 };
     const headers = {...agentHeaders(),"X-Store-Generation":"7"};
     await dbClient.query("UPDATE pos_terminals SET server_generation=7,credential_expires_at=now()+interval '1 day' WHERE id=$1",[agentTerminalId]);
     const activate = async () => (await syncApi("POST","/api/sync/events/activate",{},headers)).json;
     const transport = {activate,async send(events:StoreEvent[]) {
-      const result=await syncApi("POST","/api/sync/events",{events},headers);
+      let result=await syncApi("POST","/api/sync/events",{events},headers);
+      if(drill && result.status===429){
+        const wait=Number(result.retryAfter)||60;
+        assert.ok(wait>0&&wait<=120);
+        console.log("QUEUE_THROTTLE_SECONDS",wait);
+        await new Promise(resolve=>setTimeout(resolve,(1+wait)*1000));
+        result=await syncApi("POST","/api/sync/events",{events},headers);
+      }
       assert.equal(result.status,200);
       return result.json as {data:{results:unknown[]}};
     }};
@@ -509,8 +613,8 @@ describe("LAN sync cloud API (Phase 2)", { skip: !runIntegration }, () => {
     const old = await syncApi("POST","/api/sync/ops",{ops:[{opId:"retired-transport",type:"customer.create",
       payload:{clientUuid:randomUUID(),name:"Must not be created"}}]},headers);
     assert.equal(old.json.data.results[0].status,"failed");
-    const sequences=(await dbClient.query("SELECT nextval('sync_event_sequence')::int AS n FROM generate_series(1,1000)")).rows;
-    const invitations = Array.from({length:1000},(_,i)=>{
+    const sequences=(await dbClient.query("SELECT nextval('sync_event_sequence')::int AS n FROM generate_series(1,$1::int)",[size])).rows;
+    const invitations = Array.from({length:size},(_,i)=>{
       const uuid=randomUUID();
       return validateEvent(signEvent({version:1,eventId:randomUUID(),entityId:uuid,reference:uuid,
         kind:"customer",intent:"create",dependencies:[],businessId,locationId:mainLocationId,
@@ -518,6 +622,17 @@ describe("LAN sync cloud API (Phase 2)", { skip: !runIntegration }, () => {
         businessDate:"2026-12-14",recordedAt:"2026-12-14T01:00:00.000Z",sequence:sequences[i]!.n,
         payload:{name:"Delivery proof "+i,phone:null,email:null,address:null}}));
     });
+    let checkoutVariant=0;
+    if(drill){
+      const {rows:[v]}=await dbClient.query(`WITH p AS (INSERT INTO products(business_id,name,status,tracking_type)
+        VALUES($1,'Queue drill','active','none') RETURNING id)
+        INSERT INTO product_variants(business_id,product_id,sku,status,selling_price)
+        SELECT $1,p.id,'drill-'||p.id,'active',90 FROM p RETURNING id`,[businessId]);
+      checkoutVariant=v.id;
+      await dbClient.query("INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity) VALUES($1,$2,$3,150)",[businessId,mainLocationId,v.id]);
+      await dbClient.query(`INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining)
+       VALUES($1,$2,$3,'DRILL',20,150,150)`,[businessId,mainLocationId,v.id]);
+    }
     const idList=invitations.map(e=>e.eventId);
     const previous=(await dbClient.query("SELECT mode FROM sync_delivery")).rows[0].mode;
     await dbClient.query("UPDATE sync_delivery SET mode='events'");
@@ -526,9 +641,33 @@ describe("LAN sync cloud API (Phase 2)", { skip: !runIntegration }, () => {
         SELECT (v->>'eventId')::uuid,$1,$2,7,'customer',1000000+(v->>'sequence')::int,
         (v->>'entityId')::uuid,(v->>'sequence')::int,v FROM jsonb_array_elements($3::jsonb) v`,
         [businessId,mainLocationId,JSON.stringify(invitations)]);
+      const bytes=drill?Number((await dbClient.query("SELECT sum(pg_column_size(o)) AS n FROM sync_outbox o WHERE business_id=$1 AND event_id=ANY($2::uuid[])",[businessId,idList])).rows[0].n):0;
+      const started=performance.now();
       const first = await claimPage(agent);
       assert.equal(first.length,100);
+      const samples:number[]=[];
+      let draining=true;
+      const ring=async(count:number)=>{
+        for(let i=0;drill&&draining&&i<count;i++){
+          const at=performance.now();
+          const sale=await api("POST","/api/sales",{
+            idempotencyKey:randomUUID(),saleDate:new Date().toISOString(),customerId:null,
+            payments:[{method:"cash",amount:90,tendered:90}],discount:null,vatPercent:0,
+            items:[{variantId:checkoutVariant,quantity:1,unitPrice:90,discount:null}]
+          },{"X-Location-Id":String(mainLocationId)});
+          assert.equal(sale.status,201,JSON.stringify(sale.json));
+          samples.push(performance.now()-at);
+        }
+      };
+      const checkouts: Promise<void>[] = [];
+      const startCheckouts = (count:number) => {
+        const batch = ring(count);
+        void batch.catch(()=>{}); // Await after draining, including early checkout errors.
+        checkouts.push(batch);
+      };
+      startCheckouts(endurance ? 34 : 100);
       const original=(await transport.send(first.map(c=>c.event))).data.results;
+      const interrupted=performance.now();
       // Simulate process loss after the cloud COMMIT, before any local acknowledgement.
       await dbClient.query("UPDATE sync_outbox SET lease_until=now()-interval '1 minute' WHERE business_id=$1 AND state='sending'",[businessId]);
       const reclaimed = await claimPage(agent);
@@ -536,22 +675,67 @@ describe("LAN sync cloud API (Phase 2)", { skip: !runIntegration }, () => {
       assert.equal(await settle(first,original),0,"a stale lease cannot mark a later claim complete");
       const retry=(await transport.send(reclaimed.map(c=>c.event))).data.results;
       assert.deepEqual(retry,original);
+      const replayMs=Math.round(performance.now()-interrupted);
       // One missing reply, one duplicate, one corrupted digest, 97 complete replies in reverse order.
       const partial=[...retry.slice(1),retry[1]];
       partial[1]={...(partial[1] as object),digest:"f".repeat(64)};
       assert.equal(await settle(reclaimed,partial.reverse()),97);
       await dbClient.query("UPDATE sync_outbox SET next_attempt=now() WHERE business_id=$1 AND state='pending'",[businessId]);
+      let lookups=0;
+      const lookup=async (id:string)=>{
+        lookups++;
+        const response=await syncApi("GET","/api/sync/events/"+id,undefined,headers);
+        return response.json;
+      };
       let split=false;
-      for(let i=0;i<11;i++){
+      const interruptions = [replayMs];
+      for(let i=0;i<Math.ceil(size/100)+2;i++){
         const page=await claimPage(agent);
         if(!page.length) break;
-        assert.equal(await deliver({activate,async send(events) {
+        // Lose two more committed replies deep in the same backlog. The
+        // replacement sender must recover exactly this page, in order.
+        if(endurance && (i===99 || i===199)){
+          startCheckouts(33);
+          const ids = page.map(c=>c.event.eventId);
+          const committed = (await transport.send(page.map(c=>c.event))).data.results;
+          const lostAt = performance.now();
+          const expired = await dbClient.query(
+            "UPDATE sync_outbox SET lease_until=now()-interval '1 minute' WHERE business_id=$1 AND state='sending' AND event_id=ANY($2::uuid[])",
+            [businessId,ids],
+          );
+          assert.equal(expired.rowCount,100);
+          const replacement = await claimPage(agent);
+          assert.deepEqual(replacement.map(c=>c.event.eventId),ids);
+          assert.equal(await settle(page,committed),0);
+          const replay = (await transport.send(replacement.map(c=>c.event))).data.results;
+          assert.deepEqual(replay,committed);
+          assert.equal(await settle(replacement,replay),replacement.length);
+          interruptions.push(Math.round(performance.now()-lostAt));
+          continue;
+        }
+        assert.equal(await deliver({activate,lookup,async send(events) {
+          assert.ok(events.every(e=>!first.some(c=>c.event.eventId===e.eventId)));
           if(!split && events.length>1){split=true;throw {status:413};}
           return transport.send(events);
         }},page),page.length);
       }
       assert.ok(split);
-      for(let offset=0;offset<1000;offset+=100) {
+      assert.equal(lookups,3);
+      draining=false;
+      const drainMs=Math.round(performance.now()-started);
+      await Promise.all(checkouts);
+      if(endurance){
+        assert.equal(interruptions.length,3);
+        assert.equal(samples.length,100);
+      }
+      if(drill){
+        const {rows:[v]}=await dbClient.query("SELECT quantity FROM inventory_stock WHERE business_id=$1 AND variant_id=$2 AND location_id=$3",[businessId,checkoutVariant,mainLocationId]);
+        assert.equal(Number(v.quantity),150-samples.length);
+        samples.sort((a,b)=>a-b);
+        console.log("QUEUE_DRILL",JSON.stringify({size,bytes,drainMs,replayMs,interruptions,checkouts:samples.length,
+          p95Ms:Math.round(samples[Math.ceil(samples.length*.95)-1]!),maxRssKiB:process.resourceUsage().maxRSS}));
+      }
+      for(let offset=0;offset<size;offset+=100) {
         const events=invitations.slice(offset,offset+100).reverse();
         const replay=await transport.send(events);
         const stored=(await dbClient.query("SELECT receipt FROM sync_outbox WHERE event_id=ANY($1::uuid[]) ORDER BY seq DESC",[events.map(e=>e.eventId)])).rows;
@@ -562,7 +746,7 @@ describe("LAN sync cloud API (Phase 2)", { skip: !runIntegration }, () => {
         JOIN customers c ON c.business_id=i.business_id AND c.client_uuid=i.entity_id
         JOIN sync_id_map m ON m.business_id=i.business_id AND m.kind='customer' AND m.local_id=o.local_id AND m.remote_id=c.id
         WHERE o.event_id=ANY($1::uuid[]) AND o.state='acknowledged'`,[idList]);
-      assert.deepEqual(proof.rows[0],{n:1000,customers:1000});
+      assert.deepEqual(proof.rows[0],{n:size,customers:size});
       const receipt=await syncApi("GET","/api/sync/events/"+first[0]!.event.eventId,undefined,headers);
       assert.deepEqual(receipt.json.data,original[0]);
       const {digest:_,...body}=invitations[0]!;
@@ -582,11 +766,22 @@ describe("LAN sync cloud API (Phase 2)", { skip: !runIntegration }, () => {
         FROM sync_outbox WHERE event_id=ANY($1::uuid[]) ORDER BY seq`,[idList.slice(0,2)])).rows;
       assert.equal(states[0].state,"needs_review");
       assert.deepEqual(states[1],{state:"pending",delayed:true});
+      await dbClient.query("UPDATE sync_delivery SET retry_at=NULL");
+      await dbClient.query("UPDATE sync_outbox SET attempts=100,next_attempt=now() WHERE event_id=$1",[idList[1]]);
+      const lost={activate,async send(){throw new Error("disconnected");}};
+      assert.equal(await deliver(lost,await claimPage(agent)),0);
+      assert.equal((await dbClient.query("SELECT state FROM sync_outbox WHERE event_id=$1",[idList[1]])).rows[0].state,"pending");
+      await dbClient.query("UPDATE sync_outbox SET next_attempt=now() WHERE event_id=$1",[idList[1]]);
+      await assert.rejects(deliver({...lost,async lookup(){throw Object.assign(new Error("expired"),{status:401});}},
+        await claimPage(agent)),/expired/);
+      assert.equal((await dbClient.query("SELECT mode FROM sync_delivery")).rows[0].mode,"paused");
+      assert.deepEqual(await claimPage(agent),[]);
+      await dbClient.query("UPDATE sync_delivery SET mode='events',reason=NULL");
       // Simulate approved manual review of the two transport failures.
       await dbClient.query("UPDATE sync_delivery SET retry_at=NULL");
       await dbClient.query("UPDATE sync_outbox SET state='pending',next_attempt=now() WHERE event_id=ANY($1::uuid[])",[idList.slice(0,2)]);
-      assert.equal(await deliver(transport,await claimPage(agent)),2);
-      assert.equal((await dbClient.query("SELECT count(*)::int AS n FROM sync_outbox WHERE event_id=ANY($1::uuid[]) AND state='acknowledged'",[idList])).rows[0].n,1000);
+      assert.equal(await deliver({...lost,lookup},await claimPage(agent)),2);
+      assert.equal((await dbClient.query("SELECT count(*)::int AS n FROM sync_outbox WHERE event_id=ANY($1::uuid[]) AND state='acknowledged'",[idList])).rows[0].n,size);
     } finally {
       await dbClient.query("UPDATE sync_delivery SET mode=$1,retry_at=NULL",[previous]);
     }

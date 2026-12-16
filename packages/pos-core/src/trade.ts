@@ -1,0 +1,277 @@
+export type TradeLine = {
+  variantId: number;
+  quantity: number;
+  uomConversionId: number | null;
+};
+export type Tender = "due" | "card" | "bangla_qr";
+export type Reversal = "return" | "exchange" | "void";
+export type TradeRights = Record<Tender | Reversal | "split", boolean>;
+export type Original = {
+  saleId: number;
+  invoice: string;
+  total: number;
+  due: number;
+  cashOnly: boolean;
+  lines: {
+    saleItemId: number;
+    name: string;
+    sku: string | null;
+    quantity: number;
+    remaining: number;
+  }[];
+};
+export type TradeWrite = { shiftId: number } & (
+  | {
+      action: Tender;
+      total: number;
+      cash: number;
+      items: TradeLine[];
+      customerId: number | null;
+    }
+  | ({ saleId: number; invoice: string; pin: string; reason: string } & (
+      | { action: "return"; saleItemId: number; quantity: number }
+      | {
+          action: "exchange";
+          saleItemId: number;
+          replacements: TradeLine[];
+          difference: number;
+        }
+      | { action: "void" }
+    ))
+);
+export type TradeReceipt = {
+  key: string;
+  action: Tender | Reversal | "cancelled";
+  shiftId: number | null;
+  status:
+    | "pending"
+    | "review"
+    | "completed"
+    | "cancelled"
+    | "failed"
+    | "refunded";
+  saleId?: number;
+  invoice?: string;
+  total?: number;
+  cash?: number;
+  due?: number;
+  transactionId?: string;
+  code?: string | null;
+  providerAmount?: number;
+  refundId?: number;
+  refundTotal?: number;
+  cashOut?: number;
+  electronic?: number;
+  receivableReduction?: number;
+  replacementId?: number;
+  replacement?: string;
+  difference?: number;
+};
+export type TradeHistory = {
+  pending?: {
+    key: string;
+    action: TradeWrite["action"];
+    shiftId: number;
+    total?: number;
+    cash?: number;
+    saleId?: number;
+    invoice?: string;
+    difference?: number;
+  };
+  last?: TradeReceipt;
+};
+export const usedBasket = (r: TradeReceipt) =>
+  r.status === "completed" &&
+  ["due", "card", "bangla_qr", "exchange"].includes(r.action);
+const cents = (v: number) => Math.round(v * 100);
+const money = (v: unknown): v is number =>
+  typeof v === "number" &&
+  Number.isFinite(v) &&
+  v >= 0 &&
+  v <= 99999999.99 &&
+  Math.abs(v * 100 - cents(v)) < 0.00001;
+const id = (n: unknown): n is number =>
+  typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+const invalid = () => Error("Check the original transaction on this register.");
+// A pending key survives reloads. Never store a PIN, customer, reason or gateway link.
+export function tradeJournal(
+  read: () => TradeHistory,
+  save: (s: TradeHistory) => void,
+) {
+  const clear = () => {
+    if (read().pending) throw invalid();
+  };
+  function start(cmd: TradeWrite & { key: string }) {
+    clear();
+    const { key, action, shiftId } = cmd;
+    if (!key || !id(shiftId)) throw invalid();
+    const pending: NonNullable<TradeHistory["pending"]> = {
+      key,
+      action,
+      shiftId,
+    };
+    if ("items" in cmd) {
+      if (
+        !money(cmd.cash) ||
+        !money(cmd.total) ||
+        cmd.cash >= cmd.total ||
+        !cmd.items.length ||
+        (action === "due" && !id(cmd.customerId))
+      )
+        throw invalid();
+      pending.cash = cmd.cash;
+      pending.total = cmd.total;
+    } else {
+      if (
+        !id(cmd.saleId) ||
+        !cmd.invoice ||
+        !/^\d{4,8}$/.test(cmd.pin) ||
+        cmd.reason.trim().length < 3
+      )
+        throw invalid();
+      pending.saleId = cmd.saleId;
+      pending.invoice = cmd.invoice;
+      if (cmd.action === "exchange") pending.difference = cmd.difference;
+    }
+    save({ ...read(), pending });
+  }
+  function resolve(r: TradeReceipt, recovery: boolean) {
+    const p = read().pending;
+    if (!p || !r || p.key !== r.key) throw invalid();
+    if (r.action === "cancelled") {
+      if (!recovery || r.shiftId !== null || r.status !== "cancelled")
+        throw invalid();
+    } else {
+      if (
+        p.action !== r.action ||
+        p.shiftId !== r.shiftId ||
+        p.total !== r.total ||
+        p.cash !== r.cash
+      )
+        throw invalid();
+      if (p.saleId && (r.saleId !== p.saleId || r.invoice !== p.invoice))
+        throw invalid();
+      if (r.action === "card" || r.action === "bangla_qr") {
+        if (
+          !r.transactionId ||
+          !money(r.providerAmount) ||
+          cents(r.providerAmount) !== cents(p.total!) - cents(p.cash!)
+        )
+          throw invalid();
+        if (r.status === "pending" || r.status === "review") return;
+        if (
+          !["completed", "failed", "cancelled", "refunded"].includes(r.status)
+        )
+          throw invalid();
+      } else if (
+        r.action === "return" &&
+        r.status === "review" &&
+        id(r.refundId) &&
+        r.electronic
+      )
+        return;
+      else if (r.status !== "completed") throw invalid();
+      if (r.status === "completed" && (!id(r.saleId) || !r.invoice))
+        throw invalid();
+      if (
+        r.action === "due" &&
+        (!money(r.due) || cents(r.due) !== cents(p.total!) - cents(p.cash!))
+      )
+        throw invalid();
+      if (
+        r.action === "return" &&
+        (!id(r.refundId) ||
+          !money(r.refundTotal) ||
+          !money(r.cashOut) ||
+          !money(r.receivableReduction) ||
+          !money(r.electronic) ||
+          cents(r.refundTotal) !==
+            cents(r.cashOut) +
+              cents(r.receivableReduction) +
+              cents(r.electronic))
+      )
+        throw invalid();
+      if (
+        r.action === "exchange" &&
+        (!id(r.refundId) ||
+          !id(r.replacementId) ||
+          !r.replacement ||
+          p.difference !== r.difference)
+      )
+        throw invalid();
+      if (r.action === "void" && !money(r.cashOut)) throw invalid();
+    }
+    const { code: _code, ...last } = r;
+    save({ last });
+  }
+  function reject(key: string) {
+    const { pending, last } = read();
+    if (pending?.key !== key) throw invalid();
+    save(last ? { last } : {});
+  }
+  return { read, start, resolve, reject, clear };
+}
+export type TradeForm = {
+  action: TradeWrite["action"];
+  amount: string;
+  quantity: string;
+  reason: string;
+  pin: string;
+  line: number;
+};
+export const blankTrade: TradeForm = {
+  action: "due",
+  amount: "",
+  quantity: "1",
+  reason: "",
+  pin: "",
+  line: 0,
+};
+export type Basket = {
+  items: TradeLine[];
+  customerId: number | null;
+  total: number;
+  shiftId: number;
+};
+export function tradeCommand(
+  f: TradeForm,
+  basket: Basket,
+  original?: Original,
+): TradeWrite {
+  const { action, pin, reason, line } = f;
+  const { shiftId, items } = basket;
+  if (!/^-?\d+(\.\d{1,2})?$/.test(f.amount || "0"))
+    throw Error("Check the amount.");
+  const value = Number(f.amount || 0);
+  if (action === "due" || action === "card" || action === "bangla_qr") {
+    if (!money(value) || value >= basket.total || !items.length)
+      throw Error("Check the cash portion and total.");
+    if (action === "due" && !basket.customerId)
+      throw Error("Choose a customer before selling on credit.");
+    return { ...basket, action, cash: value };
+  }
+  if (!original || !/^\d{4,8}$/.test(pin) || reason.trim().length < 3)
+    throw Error("Enter the manager PIN and a reason.");
+  const { saleId, invoice } = original;
+  const base = { saleId, invoice, shiftId, pin, reason };
+  if (action === "void") return { ...base, action };
+  const item = original.lines.find((i) => i.saleItemId === line);
+  if (!item || item.remaining <= 0) throw Error("Select a returnable item.");
+  if (action === "exchange") {
+    if (!items.length || item.quantity !== item.remaining)
+      throw Error(
+        "Select the entire original line and add replacements to the basket.",
+      );
+    return {
+      ...base,
+      action,
+      saleItemId: line,
+      replacements: items,
+      difference: value,
+    };
+  }
+  const quantity = Number(f.quantity);
+  if (!id(quantity) || quantity > item.remaining)
+    throw Error("Check the return quantity.");
+  return { ...base, action, saleItemId: line, quantity };
+}

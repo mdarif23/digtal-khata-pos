@@ -17,6 +17,10 @@ vi.mock("../../../api/axios.js", () => ({
   bootstrapSession: async () => undefined,
 }));
 
+vi.mock("./sender.js", () => ({
+  withSender: (_scope: string, send: (owns: () => Promise<boolean>) => Promise<unknown>) => send(async () => true),
+}));
+
 vi.mock("./db.js", () => {
   const map = new Map<string, unknown>();
   const log: unknown[] = [];
@@ -94,10 +98,12 @@ beforeEach(() => {
 
 describe("offline checkout readiness",()=>{
   const ready=()=>({business:2,location:3,user:1,checkedScope:"outbox:1:2:l3:t4",
+    verifiedAt:Date.now(),receivedAt:Date.now(),canSell:true,accessUntil:new Date(Date.now()+60_000).toISOString(),
     checkedDestination:destination(),store:true,ready:true,sweep:null,bridge:null,
     expires:new Date(Date.now()+60_000).toISOString(),pending:0,disputed:0,shiftError:false});
   it("refuses expired access, a changed cashier, counter or server",async()=>{
-    for(const change of [{expires:null},{user:2},{checkedScope:"outbox:1:2:l3:t5"},{checkedDestination:"https://other.example"}]){
+    for(const change of [{canSell:false},{accessUntil:null},{receivedAt:Date.now()+120000},
+      {verifiedAt:Date.now()+120000},{stationExpires:new Date(0).toISOString()},{expires:null},{user:2},{checkedScope:"outbox:1:2:l3:t5"},{checkedDestination:"https://other.example"}]){
       await expect(checkOfflineReady({...ready(),...change})).rejects.toThrow(/Reconnect/);
     }
   });
@@ -141,6 +147,17 @@ describe("offlineStore.syncNow — sale op contract", () => {
       payload: { sale: bareSalePayload },
     });
     expect(outboxMap.get(entry.clientSaleId)?.status).toBe("synced");
+  });
+
+  it("keeps the original receipt and key for review after access is revoked", async () => {
+    const entry = seedEntry();
+    postMock.mockRejectedValueOnce({isAxiosError:true,response:{status:403,
+      data:{code:"TERMINAL_REVOKED",message:"Verify this counter."}}});
+    await useOfflineStore.getState().syncNow();
+    expect(outboxMap.get(entry.clientSaleId)).toMatchObject({
+      status:"failed",errorCode:"TERMINAL_REVOKED",payload:bareSalePayload,summary:{total:90},
+    });
+    expect(postMock).toHaveBeenCalledTimes(1);
   });
 
   it("marks the entry failed when the backend rejects the op", async () => {
@@ -220,4 +237,23 @@ it("stops replay if the register changes during submission", async () => {
   await useOfflineStore.getState().syncNow();
   expect(entry.status).toBe("pending");
   expect(postMock).toHaveBeenCalledTimes(1);
+});
+
+it("waits for invoice evidence before closing a versioned cash sale", async () => {
+  const entry = seedEntry({ version: 1 });
+  postMock.mockResolvedValueOnce(appliedResult(entry.clientSaleId))
+    .mockResolvedValueOnce({data: {data: {results: [{opId: entry.clientSaleId, status: "duplicate",
+      saleId: 4210, invoiceNumber: "INV-4210", conflictId: 7}]}}});
+  expect((await useOfflineStore.getState().syncNow()).synced).toBe(0);
+  expect(entry.status).toBe("pending");
+  expect((await useOfflineStore.getState().syncNow()).synced).toBe(1);
+  expect(entry).toMatchObject({status: "synced", invoiceNumber: "INV-4210", conflictId: 7});
+});
+
+it("does not reinterpret a newer queue or send a later operation out of order", async () => {
+  const next = seedEntry({ version: 2 });
+  seedEntry({ clientSaleId: "later", version: 1 });
+  await useOfflineStore.getState().syncNow();
+  expect(postMock).not.toHaveBeenCalled();
+  expect(next).toMatchObject({version: 2, status: "pending", attempts: 0});
 });

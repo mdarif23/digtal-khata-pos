@@ -37,15 +37,19 @@ export const workday=z.strictObject({generation:positive,cursor:position.optiona
 type Workday=z.infer<typeof workday>;
 
 export async function snapshot(business:number,location:number,generation:number) {
-  const {rows:[row]}=await pool.query(`SELECT count(*)::int+(SELECT count(*)::int FROM store_delivery WHERE confirmed_at IS NULL)+
+  const {rows:[row]}=await pool.query(`SELECT count(*)::int+(SELECT count(*)::int FROM store_delivery d JOIN store_work w USING(id) WHERE w.business_id=$1 AND w.location_id=$2 AND d.confirmed_at IS NULL)+
       (SELECT count(*)::int FROM cash_delivery d JOIN cash_holds h USING(origin)
         WHERE h.business_id=$1 AND h.location_id=$2 AND d.confirmed_at IS NULL) AS pending,
-    count(*) FILTER(WHERE o.state='needs_review')::int+(SELECT count(*)::int FROM store_delivery WHERE needs_review AND confirmed_at IS NULL)+
+    count(*) FILTER(WHERE o.state='needs_review')::int+(SELECT count(*)::int FROM store_delivery d JOIN store_work w USING(id) WHERE w.business_id=$1 AND w.location_id=$2 AND d.needs_review AND d.confirmed_at IS NULL)+
       (SELECT count(*)::int FROM cash_delivery d JOIN cash_holds h USING(origin)
         WHERE h.business_id=$1 AND h.location_id=$2 AND d.needs_review AND d.confirmed_at IS NULL) AS disputed,
     coalesce(sum((o.document->'payload'->>'total')::numeric),0)::text AS value,
     (SELECT updated_at FROM sync_state WHERE stream='backup_verified') AS "backupVerified",
-    min((o.document->>'recordedAt')::timestamptz) AS oldest,
+    least(min((o.document->>'recordedAt')::timestamptz),
+      (SELECT min(s.recorded_at) FROM store_delivery d JOIN store_work w USING(id) JOIN store_decisions s USING(id)
+       WHERE w.business_id=$1 AND w.location_id=$2 AND d.confirmed_at IS NULL),
+      (SELECT min(c.recorded_at) FROM cash_delivery d JOIN cash_holds h USING(origin) JOIN cash_outcomes c USING(origin)
+       WHERE h.business_id=$1 AND h.location_id=$2 AND d.confirmed_at IS NULL)) AS oldest,
     (SELECT last_push_at FROM sync_state WHERE stream='push' AND last_error IS NULL) AS push,
     (SELECT last_pull_at FROM sync_state WHERE stream='stock' AND last_error IS NULL) AS pull,
     (SELECT count(*)::int FROM shift_history h LEFT JOIN shift_delivery d USING(event_id)

@@ -1,3 +1,4 @@
+import { WindowsStockPicker } from "./WindowsStockPicker";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,7 +14,14 @@ import {
 import { Input } from "@/components/ui/input";
 import axios from "../../../../api/axios.js";
 
-export function SerialPickerDialog({
+export function SerialPickerDialog(props:Parameters<typeof WebSerialPickerDialog>[0]){
+  if(!window.ezposDesktop) return <WebSerialPickerDialog {...props}/>;
+  return props.serialDialogOpen ? <WindowsStockPicker key={props.variantId}
+    kind="serial" variantId={props.variantId} selected={props.selected}
+    apply={props.onConfirm} close={()=>props.setSerialDialogOpen(false)}/> : null;
+}
+
+function WebSerialPickerDialog({
   variantId,
   selected,
   onConfirm,

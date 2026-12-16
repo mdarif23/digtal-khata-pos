@@ -181,3 +181,14 @@
     @apply font-sans;
   }
 }
+
+/* Keep the charge button clickable while a register notification is visible. */
+body:has([data-pos-register]) [data-slot="toast-viewport"] {
+  bottom: 8rem;
+}
+
+@media (min-width: 64rem) {
+  body:has([data-pos-register]) [data-slot="toast-viewport"] {
+    inset: auto auto 1rem 1rem;
+  }
+}

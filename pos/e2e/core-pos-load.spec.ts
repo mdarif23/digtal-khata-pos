@@ -270,6 +270,22 @@ test("measures large catalogs, histories and orders alongside concurrent cashier
   const location = business.locationId;
   expect(location).toBeTruthy();
   seedHistory(business.businessId, location!, sellingProduct.variantId);
+  const scans =
+    process.env.E2E_SCANNER_DRILL === "1"
+      ? Array.from({ length: 20 }, (_, i) => ({
+          code: "91" + business.businessId + "0" + (100 + i),
+          name: "Load catalog item " + (productCount - 1 - 400 * i),
+        }))
+      : [];
+  if (scans.length) {
+    expect(Number.isSafeInteger(business.businessId)).toBe(true);
+    runE2ESql(`DO $$ BEGIN
+        IF current_database()<>'ezpos_test' THEN RAISE EXCEPTION 'Only isolated test data permitted'; END IF;
+        UPDATE product_variants v SET barcode=t.code FROM products p,
+          (VALUES ${scans.map((s) => "('" + s.code + "','" + s.name + "')").join(",")}) AS t(code,name)
+        WHERE p.id=v.product_id AND p.name=t.name AND p.business_id=${business.businessId} AND v.business_id=p.business_id;
+      END $$;`);
+  }
   const headers = { ...authHeaders(business), "X-Location-Id": String(location) };
   const timed = responseTimer(request);
 
@@ -502,6 +518,62 @@ test("measures large catalogs, histories and orders alongside concurrent cashier
     const remaining = initialStock - cashierCount * salesPerCashier - 1;
     await expect(checkout.getByRole("button", { name: new RegExp("Cashier load item.*" + remaining + " in stock") })).toBeVisible();
     await expect(checkout.getByRole("button", {name: /charge customer/i})).toBeEnabled();
+    if (scans.length) {
+      // Send real browser key events with focus outside the search field.
+      // Use distinct off-page items so a cached visible tile cannot satisfy the check.
+      const wedge = async (code: string) => {
+        await checkout.evaluate(() => {
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        });
+        await checkout.keyboard.type(code, { delay: 3 });
+        await checkout.keyboard.press("Enter");
+      };
+      const itemCount = checkout.getByRole("button", { name: "Remove item", exact: true });
+      await expect(itemCount).toHaveCount(1);
+      const first = scans[0]!;
+      await checkout.route(
+        "**/api/barcodes/lookup/" + first.code,
+        (route) => route.abort("connectionreset"),
+        { times: 1 },
+      );
+      const lost = checkout.waitForEvent("requestfailed", {
+        predicate: (r) => r.url().endsWith("/barcodes/lookup/" + first.code),
+        timeout: 6000,
+      });
+      await wedge(first.code);
+      await lost;
+      await expect(checkout.getByText(first.name, { exact: true })).toHaveCount(0);
+      await expect(itemCount).toHaveCount(1);
+      await delay(600);
+      const times: number[] = [];
+      for (const [index, item] of scans.entries()) {
+        const began = performance.now();
+        await wedge(item.code);
+        await expect(checkout.locator("#cart-form").getByText(item.name, { exact: true })).toBeVisible({
+          timeout: 5000,
+        });
+        times.push(performance.now() - began);
+        await expect(itemCount).toHaveCount(index + 2);
+      }
+      const scansDuringPayment = checkout.getByRole("dialog", { name: "Payment" });
+      await checkout.getByRole("button", { name: /charge customer/i }).click();
+      await expect(scansDuringPayment).toBeVisible();
+      await wedge(first.code);
+      await checkout.keyboard.press("Escape");
+      await expect(scansDuringPayment).not.toBeVisible();
+      await expect(itemCount).toHaveCount(scans.length + 1);
+      await expect(checkout.getByText("Qty: " + (scans.length + 1), { exact: true })).toBeVisible();
+      times.sort((a, b) => a - b);
+      browser.scanP95Ms = Math.ceil(times[Math.ceil(times.length * 0.95) - 1]!);
+      console.log(
+        "SCANNER_DRILL",
+        JSON.stringify({
+          scans: times.length,
+          p95Ms: browser.scanP95Ms,
+          maxMs: Math.ceil(times.at(-1)!),
+        }),
+      );
+    }
   } finally {
     await cashierContext.close();
   }
@@ -613,22 +685,101 @@ test("a bound register records cash offline and replays once after a tab closes"
     const allocated = await db.query("select count(*)::int as n from offline_allocations where business_id=$1 and terminal_id=$2 and status='active'", [b, terminal]);
     expect(allocated.rows[0].n).toBe(expected);
     console.log("Bound register download", JSON.stringify({ firstMs, readyMs, pages, grants, expected }));
-    await context.setOffline(true);
+    // Ten physical units give this register a two-unit allowance. A cart
+    // built online must be rechecked if the network drops before payment.
     await item.click();
-    await page.getByRole("button", { name: /charge customer/i }).click();
+    const more = page.getByRole("button", { name: "Increase quantity" });
+    await more.click();
+    await more.click();
+    await context.setOffline(true);
+    const charge = page.getByRole("button", { name: /charge customer/i });
+    await charge.click();
+    await expect(page.getByText(/Offline allowance exceeded/).first()).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Payment" })).toHaveCount(0);
+    const less = page.getByRole("button", { name: "Decrease quantity" });
+    await less.click();
+    await less.click();
+    await charge.click();
     await page.getByRole("spinbutton", { name: "Cash Receive" }).fill("100");
-    await page.getByRole("button", { name: "Confirm Payment" }).click();
+    const confirm = page.getByRole("button", { name: "Confirm Payment" });
+    // Abort after each staged write. Neither a partial allowance debit nor
+    // a queued sale may survive. A retry must still be able to spend one.
+    for (const point of ["bucket", "header", "outbox", "draft"] as const) {
+      await page.evaluate(step => {
+        const proto = IDBObjectStore.prototype;
+        const put = proto.put;
+        const add = proto.add;
+        function interrupt(store: IDBObjectStore, value: unknown) {
+          if (!store.transaction.objectStoreNames.contains("offline_grants") ||
+              !store.transaction.objectStoreNames.contains("active_cart")) return;
+          const scope = (value as { scope?: string }).scope ?? "";
+          const current = store.name === "outbox" ? "outbox" : store.name === "active_cart"
+            ? "draft" : scope.includes("/v/") ? "bucket" : "header";
+          if (step !== current) return;
+          proto.put = put;
+          proto.add = add;
+          throw new Error("Test interruption " + step);
+        }
+        proto.put = function(value, key?) {
+          const req = key === undefined ? put.call(this, value) : put.call(this, value, key);
+          interrupt(this, value);
+          return req;
+        };
+        proto.add = function(value, key?) {
+          const req = key === undefined ? add.call(this, value) : add.call(this, value, key);
+          interrupt(this, value);
+          return req;
+        };
+      }, point);
+      await confirm.click();
+      await expect(page.getByText("Test interruption " + point).first()).toBeVisible();
+      await expect(page.getByText(/Sale Recorded Offline/i)).toHaveCount(0);
+    }
+    await confirm.click();
     await expect(page.getByText(/Sale Recorded Offline/i).first()).toBeVisible();
     await page.close();
     const reopened = await context.newPage();
+    let sends = 0;
+    const release = Promise.withResolvers<void>();
+    const startedSync = Promise.withResolvers<void>();
+    await context.route("**/api/offline/sync", async route => {
+      if (route.request().method() === "POST") {
+        sends++;
+        startedSync.resolve();
+        await release.promise;
+      }
+      await route.continue();
+    });
     const synced = reopened.waitForResponse(r => r.url().endsWith("/api/offline/sync") && r.request().method() === "POST", { timeout: 45000 });
     await context.setOffline(false);
     await reopened.goto("/");
+    await startedSync.promise;
+    const competing = await context.newPage();
+    try {
+      await competing.goto("/");
+      await expect(competing.getByRole("heading", { name: label, exact: true }).first()).toBeVisible();
+      await competing.getByRole("button", { name: "Synchronization status" }).click();
+      const now = competing.getByRole("button", { name: "Sync now" });
+      await now.click();
+      await expect(now).toBeEnabled();
+      expect(sends).toBe(1);
+    } finally {
+      release.resolve();
+      await competing.close();
+    }
     const result = await synced;
     expect(result.ok()).toBeTruthy();
-    expect((await result.json()).data.results[0].saleId).toBeGreaterThan(0);
+    const confirmed = (await result.json()).data.results[0];
+    expect(confirmed.saleId).toBeGreaterThan(0);
+    expect(confirmed.invoiceNumber).toBeTruthy();
+    await reopened.getByRole("button", { name: "Synchronization status" }).click();
+    await expect(reopened.getByText("Accepted by server " + confirmed.invoiceNumber, { exact: true })).toBeVisible();
     await reopened.reload();
     await expect(reopened.getByRole("heading", { name: label, exact: true }).first()).toBeVisible();
+    await expect(reopened.getByRole("button", { name: /charge customer/i })).toBeDisabled();
+    await reopened.getByRole("button", { name: "Synchronization status" }).click();
+    await expect(reopened.getByText("Accepted by server " + confirmed.invoiceNumber, { exact: true })).toBeVisible();
+    expect(sends).toBe(1);
     const totals = await db.query(`select
       (select count(*)::int from sales where business_id=$1 and terminal_id=$2) sales,
       (select sum(amount)::int from sale_payments where business_id=$1) cash,

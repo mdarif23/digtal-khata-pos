@@ -340,6 +340,52 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
     assert.equal((await getOnlineAvailability(businessId,mainLocationId,null,[variant])).get(variant),0);
   });
 
+  it("serializes two connected counters, storefront and offline grant for the last base unit",async()=>{
+    const {db}=await import("../db/schema/index.js");
+    const {createReservationsInTx}=await import("../modules/commerce/reservations.service.js");
+    for(let i=0;i<3;i++){
+      const variant=await createProduct("Final claim "+i,60,1,"none");
+      const counter=(id:number)=>api("POST","/api/sales",saleOpPayload("race-"+variant+"-"+id,variant,1).sale,
+        {"X-Terminal-Id":String(id)});
+      const web=()=>db.transaction(tx=>createReservationsInTx(tx,{businessId,locationId:mainLocationId,
+        lines:[{variantId:variant,quantity:1}],expiresAt:new Date(Date.now()+600000)}))
+        .then(()=>1,error=>{assert.match(error.message,/Insufficient online stock/);return 0;});
+      const [a,b,online,grant]=await Promise.all([counter(terminalA),counter(terminalB),web(),
+        api("POST","/api/offline/allocations",{variantIds:[variant]},{"X-Terminal-Id":String(terminalA)})]);
+      for(const response of [a,b]) assert.ok([201,400,409].includes(response.status),JSON.stringify(response.json));
+      assert.equal(grant.status,200);
+      const offline=grant.json.data.find((g:any)=>g.variantId===variant).remainingQty;
+      const sold=[a,b].filter(x=>x.status===201).length;
+      assert.equal(sold+online+offline,1);
+      const {rows:[stock]}=await dbClient.query(`SELECT quantity,reserved_quantity,browser_held_quantity(id) AS held
+        FROM inventory_stock WHERE business_id=$1 AND location_id=$2 AND variant_id=$3`,[businessId,mainLocationId,variant]);
+      assert.deepEqual(stock,{quantity:1-sold,reserved_quantity:online,held:offline});
+    }
+  });
+
+  it("holds expired units for reconciliation and accepts only the original pre-expiry receipt",async()=>{
+    const variant=await createProduct("Strict last unit",60,1,"none");
+    const grant=(id:number)=>api("POST","/api/offline/allocations",{variantIds:[variant]},{"X-Terminal-Id":String(id)});
+    assert.equal((await grant(terminalA)).json.data.find((g:any)=>g.variantId===variant).remainingQty,1);
+    const sale=(key:string,date:string)=>({opId:key,type:"sale.create",payload:saleOpPayload(key,variant,1,{
+      saleDate:date,browserQuote:{total:60,subtotal:60,vat:0,lines:[{variantId:variant,quantity:1,unitPrice:60}]},
+    })});
+    const original=sale("on-time-"+variant,new Date().toISOString());
+    await dbClient.query("UPDATE offline_allocations SET expires_at=clock_timestamp() WHERE variant_id=$1",[variant]);
+    assert.equal((await grant(terminalA)).json.data.some((g:any)=>g.variantId===variant),false);
+    assert.equal((await grant(terminalB)).json.data.find((g:any)=>g.variantId===variant).remainingQty,0);
+    for(const terminal of [terminalA,terminalB]){
+      const denied=(await syncOps(terminal,[sale("expired-"+variant+"-"+terminal,new Date().toISOString())])).results[0];
+      assert.equal(denied.status,"failed",JSON.stringify(denied));
+      assert.ok(denied.conflictId);
+    }
+    const accepted=(await syncOps(terminalA,[original])).results[0];
+    assert.equal(accepted.status,"applied",JSON.stringify(accepted));
+    assert.equal((await syncOps(terminalA,[original])).results[0].saleId,accepted.saleId);
+    const {rows}=await dbClient.query("SELECT quantity,browser_held_quantity(id) held FROM inventory_stock WHERE variant_id=$1",[variant]);
+    assert.deepEqual(rows,[{quantity:0,held:0}]);
+  });
+
   it("leaves connected stock while two browsers prepare in parallel",async()=>{
     const variant=await createProduct("Offline bounded",60,8,"none");
     const grants=await Promise.all([terminalA,terminalB].map(id=>api("POST","/api/offline/allocations",
@@ -714,6 +760,109 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
     );
   });
 
+  it("recovers a lost reply for a keyless legacy sale and rejects changed operation content", async () => {
+    const variant = await createProduct("Lost receipt", 60, 10, "none");
+    const opId = "lost-reply-" + Date.now();
+    const { idempotencyKey: _, ...sale } = saleOpPayload(opId, variant, 1).sale;
+    const op = { opId, type: "sale.create", payload: sale };
+    const send = async (payload: unknown, terminal = terminalA) =>
+      (await syncOps(terminal, [{ ...op, payload }])).results[0];
+    // Discard a committed response, then retry concurrently through both legacy shapes.
+    await send(sale);
+    const [first, retry] = await Promise.all([send({ sale }), send(sale)]);
+    assert.equal(first.status, "applied", JSON.stringify(first));
+    assert.ok(first.invoiceNumber);
+    assert.equal(first.saleId, retry.saleId);
+    assert.equal(first.invoiceNumber, retry.invoiceNumber);
+    for (const change of [
+      { payments: [{ method: "cash", amount: 10 }] },
+      { saleDate: new Date(Date.parse(sale.saleDate) + 60000).toISOString() },
+      { idempotencyKey: opId + "-replaced" },
+    ]) {
+      const conflict = await send({ ...sale, ...change });
+      assert.equal(conflict.status, "failed", JSON.stringify(conflict));
+      assert.match(conflict.error, /different|review/i);
+    }
+    assert.equal((await send(sale, terminalB)).status, "failed");
+    const state = (await dbClient.query(`SELECT s.id,s.invoice_number,
+        (SELECT sum(amount) FROM sale_payments WHERE sale_id=s.id) AS paid,
+        (SELECT quantity FROM inventory_stock WHERE variant_id=$3 AND location_id=$4) AS remaining
+      FROM sales s JOIN accepted_receipts a ON a.business_id=s.business_id AND a.sale_id=s.id
+      WHERE a.business_id=$1 AND a.browser_key=$2`, [businessId, opId, variant, mainLocationId])).rows;
+    assert.equal(state.length, 1);
+    assert.equal(state[0].id, first.saleId);
+    assert.equal(state[0].invoice_number, first.invoiceNumber);
+    assert.equal(Number(state[0].paid), 60);
+    assert.equal(Number(state[0].remaining), 9);
+    const renamed = await syncOps(terminalA, [{...op, opId: opId + "-other", payload: {...sale, idempotencyKey: opId}}]);
+    assert.equal(renamed.results[0].status, "failed");
+  });
+
+  it("retries a cash refund only with its original content and returns one payout reference", async () => {
+    const variant = await createProduct("Refund retry", 60, 5, "none");
+    const key = "refund-sale-" + Date.now();
+    const posted = await syncOps(terminalA, [{opId: key, type: "sale.create", payload: saleOpPayload(key, variant, 1)}]);
+    const originalSaleId = posted.results[0].saleId;
+    assert.ok(originalSaleId);
+    await dbClient.query(`INSERT INTO pos_settings(business_id,offline_refund_cap) VALUES($1,100)
+      ON CONFLICT(business_id) DO UPDATE SET offline_refund_cap=100`, [businessId]);
+    const op = { opId: "refund-" + Date.now(), type: "return.create", payload: {originalSaleId, reason: "other"} };
+    const first = (await syncOps(terminalA, [op])).results[0];
+    assert.equal(first.status, "applied", JSON.stringify(first));
+    assert.ok(first.refundId);
+    const replay = (await syncOps(terminalA, [op])).results[0];
+    assert.equal(replay.status, "duplicate", JSON.stringify(replay));
+    assert.equal(replay.refundId, first.refundId);
+    const changed = { ...op, payload: {...op.payload, notes: "different reason"} };
+    assert.equal((await syncOps(terminalA, [changed])).results[0].status, "failed");
+    assert.equal((await dbClient.query("SELECT id FROM sale_refunds WHERE business_id=$1 AND sale_id=$2",
+      [businessId, originalSaleId])).rowCount, 1);
+  });
+
+  if (process.env.EZPOS_OPERATION_RECEIPTS === "write") {
+    it("rolls back when the operation receipt cannot commit, then tolerates concurrent retries and reader rollback", async () => {
+      const variant = await createProduct("Receipt rollback", 60, 5, "none");
+      const opId = "rollback-" + Date.now();
+      const op = { version: 1, opId, type: "sale.create", payload: saleOpPayload(opId, variant, 1) };
+      const send = async () => (await syncOps(terminalA, [op])).results[0];
+      const constraint = "test_receipt_failure_" + businessId;
+      await dbClient.query(`ALTER TABLE offline_operation_receipts ADD CONSTRAINT ${constraint}
+        CHECK (business_id <> ${businessId}) NOT VALID`);
+      try {
+        assert.equal((await send()).status, "failed");
+        assert.equal((await dbClient.query("SELECT id FROM sales WHERE business_id=$1 AND idempotency_key=$2",
+          [businessId,opId])).rowCount, 0);
+        assert.equal((await dbClient.query("SELECT quantity FROM inventory_stock WHERE variant_id=$1",[variant])).rows[0].quantity,5);
+      } finally {
+        await dbClient.query(`ALTER TABLE offline_operation_receipts DROP CONSTRAINT ${constraint}`);
+      }
+      const [one,two] = await Promise.all([send(),send()]);
+      assert.equal(one.status, "applied", JSON.stringify(one));
+      assert.deepEqual(one,two);
+      const { rows } = await dbClient.query(`SELECT * FROM offline_operation_receipts
+        WHERE business_id=$1 AND operation_id=$2`,[businessId,opId]);
+      assert.equal(rows.length,1);
+      assert.equal(rows[0].terminal_id,terminalA);
+      assert.equal(rows[0].destination,"cloud");
+      assert.equal(rows[0].result.invoiceNumber,one.invoiceNumber);
+      assert.equal(Number(rows[0].sequence)>0,true);
+      assert.match(rows[0].fingerprint,/^[a-f0-9]{64}$/);
+      await assert.rejects(dbClient.query("UPDATE offline_operation_receipts SET version=1 WHERE business_id=$1 AND operation_id=$2",
+        [businessId,opId]), /immutable/);
+      const {env} = await import("../config/env.js");
+      const previous = env.operationReceipts;
+      try {
+        Object.assign(env, {operationReceipts: "read"});
+        assert.deepEqual(await send(),one);
+        const paused = await syncOps(terminalA,[{...op,opId:opId+"-new"}]);
+        assert.match(paused.results[0].error,/paused/);
+      } finally {
+        Object.assign(env, {operationReceipts: previous});
+      }
+      assert.equal((await syncOps(terminalA,[{...op,version:2}])).status,400);
+    });
+  }
+
   it("offline customer.create adopts the client UUID idempotently", async () => {
     const clientUuid = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
     const op = {
@@ -726,6 +875,8 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
     const replay = await syncOps(terminalA, [op]);
     assert.equal(replay.results[0].status, "duplicate");
     assert.equal(replay.results[0].customerId, first.results[0].customerId);
+    const altered = {...op, payload:{...op.payload, name:"Replaced customer"}};
+    assert.equal((await syncOps(terminalA,[altered])).results[0].status,"failed");
   });
 
   it("offline drawer: open, movement, close — all replay-safe", async () => {
@@ -764,20 +915,29 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
       },
     ]);
     assert.equal(moveReplay.results[0].status, "duplicate");
+    const alteredMove = { opId: moveOpId, type: "drawer.movement",
+      payload: { clientSessionId: sessionId, clientOpId: moveOpId, type: "cash_in", amount: 300 } };
+    assert.equal((await syncOps(terminalA,[alteredMove])).results[0].status,"failed");
+    assert.equal((await syncOps(terminalA,[{...alteredMove, opId:moveOpId+"-alias"}])).results[0].status,"failed");
     const movements = await dbClient.query(
       `SELECT count(*)::int AS n FROM register_transactions WHERE client_op_id = $1`,
       [moveOpId],
     );
     assert.equal(movements.rows[0].n, 1);
 
+    const closeId = `off-dclose-${Date.now()}`;
     const close = await syncOps(terminalA, [
       {
-        opId: `off-dclose-${Date.now()}`,
+        opId: closeId,
         type: "drawer.close",
         payload: { clientSessionId: sessionId, countedCash: 700 },
       },
     ]);
     assert.equal(close.results[0].status, "applied", JSON.stringify(close.results));
+    const closeAgain = (countedCash: number) => syncOps(terminalA, [{ opId: closeId, type: "drawer.close",
+      payload: {clientSessionId: sessionId, countedCash} }]);
+    assert.equal((await closeAgain(700)).results[0].status, "duplicate");
+    assert.equal((await closeAgain(705)).results[0].status, "failed");
     const closed = await dbClient.query(
       `SELECT status, difference FROM register_sessions WHERE client_session_id = $1`,
       [sessionId],

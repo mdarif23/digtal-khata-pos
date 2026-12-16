@@ -4,7 +4,7 @@ import type { Tx } from "../../services/audit.js";
 import { ConflictError } from "../../utils/handleError.js";
 import { browserHeldStockQuantity, cardHeldStockQuantity } from "../sales/posCardStockHolds.js";
 import { readEligibleStock } from "./batchAvailability.js";
-import { stockTolerance, transferHeldStockQuantity } from "./stockAvailability.js";
+import { freeStock, stockTolerance, transferHeldStockQuantity } from "./stockAvailability.js";
 
 // Call after locking stock in ascending ID order. This second read must see
 // reservations committed by a competing checkout while we waited for a lock.
@@ -50,8 +50,8 @@ export async function protectOtherHolds(
     true,
   );
   for (const row of committed) {
-    const sellable = Math.min(Number(row.quantity ?? 0), eligible.get(row.variantId) ?? Infinity);
-    const free = sellable - Number(row.online) - Number(row.card) - Number(row.transfer) - Number(row.browser);
+    const free = freeStock(row.quantity,eligible.get(row.variantId),
+      Number(row.online)+Number(row.card)+Number(row.transfer)+Number(row.browser));
     if (demand.get(row.variantId)! <= free + stockTolerance) continue;
     if (row.browser > 0)
       throw new ConflictError("Stock is reserved for offline checkout. Sync the holding register first.", "OFFLINE_STOCK_HELD");

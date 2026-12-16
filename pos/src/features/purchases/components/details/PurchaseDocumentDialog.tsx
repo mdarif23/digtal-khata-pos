@@ -62,7 +62,7 @@ export function PurchaseDocumentDialog({
       toast.add({
         type: "error",
         title: "Download failed",
-        description: "Could not generate the PDF. Please try again.",
+        description: "Could not download the PDF. Choose Print, then Save as PDF in your browser.",
       });
     } finally {
       setDownloading(false);

@@ -1,0 +1,10 @@
+import { open, grant, receipt } from "./allowance-fixture.mjs";
+const [, , file, stage] = process.argv;
+const l = open(file, stage).ledger();
+grant(l);
+if (stage === "before") process.exit(42);
+l.sell("slot", 6000, () => 1100);
+if (stage === "pending") process.exit(42);
+l.posted(receipt);
+if (stage === "ack") process.exit(42);
+process.exit(1);

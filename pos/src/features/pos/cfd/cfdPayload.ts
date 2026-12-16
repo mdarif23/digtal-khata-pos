@@ -1,5 +1,5 @@
 import type { CfdPushPayload } from "./cfd.api.js";
-import type { CartTotalsView } from "../components/pos/CartItems.js";
+import type { CartTotalsView } from "../hooks/useCartTotals.js";
 
 /**
  * Customer-facing display payload composition (P0 fix #4). The display must

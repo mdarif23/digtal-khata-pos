@@ -2,9 +2,29 @@
   "name": "digital-khata-pos",
   "private": true,
   "scripts": {
-    "dev": "concurrently -n BACKEND,FRONTEND,WEBSITE,STOREFRONT -c blue,green,magenta,yellow \"npm run dev --prefix ezPosBackend\" \"npm run dev --prefix pos\" \"npm run dev --prefix ezPosWebsite\" \"npm run dev --prefix ezPosStorefront\""
+    "dev": "concurrently -n BACKEND,FRONTEND,WEBSITE,STOREFRONT -c blue,green,magenta,yellow \"npm run dev -w ezPosBackend\" \"npm run dev -w pos\" \"npm run dev --prefix ezPosWebsite\" \"npm run dev --prefix ezPosStorefront\"",
+    "build:shared": "tsc -b packages/contracts packages/pos-core",
+    "prepare": "node scripts/prepare-workspaces.mjs",
+    "build": "npm run build:shared && npm run build -w ezPosBackend && npm run build -w pos",
+    "check:boundaries": "node scripts/check-boundaries.mjs",
+    "test:shared": "npm run build:shared && npm run check:boundaries && tsc --ignoreConfig --noEmit --module NodeNext --target ES2022 packages/contracts/dist/index.d.ts packages/pos-core/dist/index.d.ts && node --test scripts/boundaries.test.mjs packages/contracts/test/*.test.mjs packages/pos-core/test/*.test.mjs"
   },
   "devDependencies": {
-    "concurrently": "^10.0.7"
+    "concurrently": "^10.0.7",
+    "typescript": "^6.0.3"
+  },
+  "workspaces": [
+    "packages/contracts",
+    "packages/pos-core",
+    "ezPosBackend",
+    "pos"
+  ],
+  "overrides": {
+    "exceljs-community": {
+      "readdir-glob": {
+        "minimatch": "11.0.12"
+      }
+    },
+    "esbuild@~0.18.20": "0.28.2"
   }
 }

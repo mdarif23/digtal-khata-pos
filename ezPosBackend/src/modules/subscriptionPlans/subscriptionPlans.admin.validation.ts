@@ -4,6 +4,7 @@ const planLimitsSchema = z
   .object({
     maxUsers: z.number().int().min(1).max(100000).optional(),
     maxLocations: z.number().int().min(1).max(10000).optional(),
+    maxTerminals: z.number().int().min(1).max(10000).optional(),
     maxProductImages: z.number().int().positive().max(1000000).optional(),
   maxVariantImages: z.number().int().positive().max(1000000).optional(),
   maxMediaFileMb: z.number().int().positive().max(1000000).optional(),

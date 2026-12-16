@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, expect, it } from "vitest";
@@ -24,9 +24,16 @@ const conflicts = [
   },
 ];
 
-afterEach(() => useSessionStore.getState().clearSession());
+afterEach(() => {
+  cleanup();
+  useOfflineStore.setState({ history: [], log: [] });
+  useSessionStore.getState().clearSession();
+});
 
 it("keeps incomplete historical receipts visible without treating an unknown amount as zero", async () => {
+  // Opening history also fetches conflicts. An unhandled request can reach
+  // a running dev API and expire the next test's manager session.
+  server.use(http.get("*/api/offline/conflicts", () => HttpResponse.json({ data: [] })));
   useSessionStore.setState({permissions:[]});
   useOfflineStore.setState({history:[{
     clientSaleId:"older-entry",status:"failed",payload:{},recordedAt:new Date().toISOString(),
@@ -38,7 +45,6 @@ it("keeps incomplete historical receipts visible without treating an unknown amo
   const dialog=within(await screen.findByRole("dialog"));
   expect(dialog.getByText("Check original receipt · amount unavailable")).toBeInTheDocument();
   expect(dialog.getByText("older-entry")).toBeInTheDocument();
-  useOfflineStore.setState({history:[]});
 });
 
 it("lets managers approve an amount or keep the original fee in sync review", async () => {

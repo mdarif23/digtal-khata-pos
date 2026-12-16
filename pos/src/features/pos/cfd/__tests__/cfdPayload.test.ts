@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildCfdCartPayload, buildCfdPaidPayload } from "../cfdPayload.js";
-import type { CartTotalsView } from "../../components/pos/CartItems.js";
+import type { CartTotalsView } from "../../hooks/useCartTotals.js";
 
 // P0 fix #4: the customer-facing display used to hardcode discountTotal: 0
 // and vatTotal: 0 and compute the grand total before cart discounts and VAT.

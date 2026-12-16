@@ -1,3 +1,4 @@
+import { wholePackages } from "@ezpos/pos-core";
 import axios from "../../../api/axios.js";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
@@ -239,12 +240,8 @@ export const useCartStore = create<CartStore>((set, get) => ({
     }
     const source = state.cart[sourceIndex];
     if (!source) return { ok: false, reason: "line-not-found" } as const;
-    const baseQuantity = Number(source.quantity) * (source.conversionFactor ?? 1);
-    const factor = unit.conversionFactor > 0 ? unit.conversionFactor : 1;
-    // Keep the BASE amount constant where whole packages allow; the floor
-    // remainder (e.g. the odd piece) is returned to stock by the caller.
-    const convertedQuantity = Math.floor(baseQuantity / factor);
-    if (!Number.isFinite(convertedQuantity) || convertedQuantity < 1) {
+    const convertedQuantity = wholePackages(source.quantity, source.conversionFactor ?? 1, unit.conversionFactor);
+    if (convertedQuantity === null) {
       return { ok: false, reason: "below-one-package" } as const;
     }
 
@@ -335,6 +332,8 @@ export const useCartStore = create<CartStore>((set, get) => ({
     set(() => {
       return {
         cart: holdItems,
+        checkoutIdempotencyKey: null,
+        belowMinimumReason: "",
       };
     });
   },
@@ -436,7 +435,7 @@ interface HoldCartStore {
   holdCartItems: HoldCartItems[];
   /** Server-backed: any authorized register at this location can retrieve. */
   holdCart: (items: CartType[]) => Promise<boolean>;
-  removeHoldCart: (id: number) => Promise<void>;
+  removeHoldCart: (id: number) => Promise<boolean>;
   clearHoldCarts: () => Promise<void>;
   refreshHolds: () => Promise<void>;
 }
@@ -535,12 +534,14 @@ export const useHoldCartStore = create<HoldCartStore>()((set, get) => ({
 
   removeHoldCart: async (id) => {
     try {
-      await axios.delete(`/held-sales/${id}`);
+      const { data } = await axios.delete<{ data: { deleted: boolean } }>(`/held-sales/${id}`);
       set((state) => ({
         holdCartItems: state.holdCartItems.filter((c) => c.id !== id),
       }));
+      return data?.data?.deleted === true;
     } catch {
-      // Refresh will reconcile on next open.
+      await get().refreshHolds();
+      return false;
     }
   },
 
@@ -596,6 +597,7 @@ export async function resumeHeldItems(
           const product = await findCatalogVariant(variantId).catch(() => undefined);
           if (product) products.push(product);
         }
+        if (!slimItems.some(i => i.variantId === variantId && i.uomConversionId != null)) return;
         try {
           const data = await fetchSellUnits(variantId, locationId);
           unitsByVariant.set(variantId, data.units);
@@ -705,7 +707,7 @@ export async function restorePersistedCart(): Promise<void> {
   const current = useCartStore.getState();
   if (current.cart.length > 0) return;
   const persisted = await loadPersistedCart();
-  if (!persisted || persisted.cart.length === 0) return;
+  if (!persisted || persisted.cart.length === 0 || useCartStore.getState().cart.length > 0) return;
   useCartStore.setState({
     cart: persisted.cart,
     checkoutIdempotencyKey: persisted.checkoutIdempotencyKey,

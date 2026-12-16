@@ -8,6 +8,19 @@ import { env } from "../config/env.js";
 
 const jwtSecret = new TextEncoder().encode(env.jwtSecret);
 
+// Explicit register surface. No generic desktop access to account, admin,
+// offline replay, payments, arbitrary hardware actions or other branches.
+function registerRoute(req: Request) {
+  const path = req.originalUrl.split("?")[0] ?? "";
+  if (req.method === "GET") return /^\/api\/(auth\/device\/register|products|product\/(select-options|variant-options)|variants|categories|brands|units|tax-rates|customers|pos-settings|receipt-settings|document-settings|speed-keys|registers(\/denominations)?|sessions\/current|sales\/delivery-zones|sync\/operations|hardware\/commands\/(\d+|request\/[\da-f-]+))$/.test(path);
+  if (req.method !== "POST") return false;
+  if (path === "/api/auth/device/register/lookup" || path === "/api/auth/device/register/assist") return true;
+  if (path === "/api/hardware/commands") return req.body?.type === "drawer_open" &&
+    Number.isSafeInteger(req.body.saleId) && req.body.saleId > 0 &&
+    req.body.terminalId === Number(req.get("X-Terminal-Id"));
+  return /^\/api\/(sales(\/quote)?|variants\/batch-snapshots|registers\/\d+\/open|sessions\/\d+\/close)$/.test(path);
+}
+
 const AUTH_REQUIRED = {
   success: false,
   message: "Authentication required.",
@@ -41,10 +54,25 @@ export async function requireAuth(
     const { payload } = await jwtVerify(token, jwtSecret, {
       algorithms: ["HS256"],
     });
-    if (payload.typ !== "access" || typeof payload.sub !== "string") {
-      return res.status(401).json(AUTH_INVALID);
+    let userId: number;
+    let storeVersion = payload.storeVersion;
+    if (env.windowsPilot && payload.typ === "installed-access" && registerRoute(req)) {
+      const { verifyDevice } = await import("../modules/auth/deviceSessions.js");
+      const snapshot = await verifyDevice(header);
+      const scope = payload.scope as { station: string; storeVersion: string | null };
+      if (snapshot.platform !== "windows" || !snapshot.terminalId || !scope.station ||
+          snapshot.businessId !== Number(req.get("X-Business-Id")) ||
+          snapshot.locationId !== Number(req.get("X-Location-Id")) ||
+          snapshot.terminalId !== Number(req.get("X-Terminal-Id"))) {
+        return res.status(403).json(AUTH_INVALID);
+      }
+      req.desktop = { terminalId: snapshot.terminalId, station: scope.station };
+      userId = snapshot.userId;
+      storeVersion = scope.storeVersion;
+    } else {
+      if (payload.typ !== "access" || typeof payload.sub !== "string") return res.status(401).json(AUTH_INVALID);
+      userId = Number(payload.sub);
     }
-    const userId = Number(payload.sub);
     if (!Number.isInteger(userId) || userId <= 0) {
       return res.status(401).json(AUTH_INVALID);
     }
@@ -67,7 +95,7 @@ export async function requireAuth(
 
     if (env.syncEnabled) {
       const access = await localAccess(userId);
-      if (!access || access.version !== payload.storeVersion) return res.status(401).json(AUTH_INVALID);
+      if (!access || access.version !== storeVersion) return res.status(401).json(AUTH_INVALID);
     }
     req.user = {
       id: user.id,

@@ -4,7 +4,7 @@ import { type PropsWithChildren } from "react";
 import { useForm } from "react-hook-form";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useSessionStore } from "../../../auth/sessionStore.js";
-import { useCartTotals } from "../components/pos/CartItems.js";
+import { useCartTotals } from "../hooks/useCartTotals.js";
 import type { CartSchemaType } from "../schemas/cart.schema.js";
 import { useCartStore } from "../stores/useCartStore.js";
 import type { CartType } from "../types/cart.types.js";

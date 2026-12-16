@@ -2,7 +2,7 @@ import { lockCounterMode } from "../businesses/checkoutAccess.js";
 import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { publishRealtime } from "../realtime/realtime.service.js";
 import { notifyRegisterDiscrepancy } from "../../services/notifications.js";
-import { recordAuditInTx, recordAudit } from "../../services/audit.js";
+import { recordAuditInTx, recordAudit, type Tx as Transaction } from "../../services/audit.js";
 import {
   consumeApprovalInTx,
   isApprovalRequired,
@@ -116,7 +116,7 @@ export function validateDenominationSheet(
   return sheet;
 }
 
-interface SessionSummary {
+export interface SessionSummary {
   id: number;
   registerId: number;
   registerName: string;
@@ -403,6 +403,7 @@ export async function openSession(
   terminalId: number | null = null,
   allowMultipleSessions = false,
   opts: {
+    parent?: Transaction;
     openingDenominations?: DenominationCount[] | null;
     actorRole?: string | null;
     requestId?: string | null;
@@ -415,7 +416,7 @@ export async function openSession(
     opts.openingDenominations,
     openingCash,
   );
-  const summary = await db.transaction(async (tx) => {
+  const summary = await (opts.parent ?? db).transaction(async (tx) => {
     await lockCounterMode(tx,businessId);
     const [register] = await tx
       .select()
@@ -538,10 +539,12 @@ export async function openSession(
     }
     return formatOpenSession(toSummary(row, Number(session.openingCash)), await getRegisterReconciliationPolicy(businessId, tx));
   });
-  publishRealtime(businessId, locationId, {
-    kind: "register.changed",
-    locationId,
-  });
+  if (!opts.parent) {
+    publishRealtime(businessId, locationId, {
+      kind: "register.changed",
+      locationId,
+    });
+  }
   return summary;
 }
 
@@ -595,6 +598,7 @@ export async function addCashMovement(
   amount: number,
   note?: string,
   opts: {
+    parent?: Transaction;
     operationId?: string;
     recipientUserId?: number | null;
     referenceNo?: string | null;
@@ -611,7 +615,7 @@ export async function addCashMovement(
       "Recipient and reference number only apply to cash drops (safe deposit).",
     );
   }
-  return db.transaction(async (tx) => {
+  return (opts.parent ?? db).transaction(async (tx) => {
     const session = await lockRegisterSession(tx, businessId, sessionId, opts.allowedLocationIds);
     assertSessionMayBeOperated(session, callerUserId, callerIsOwner);
 
@@ -885,7 +889,9 @@ export async function closeSession(
   notes?: string,
   opts: {
     countedDenominations?: DenominationCount[] | null;
+    parent?: Transaction;
     countRequestId?: string | undefined;
+    offline?: { lock(tx: Transaction): Promise<void>; commit(tx: Transaction): Promise<void> };
   } & SessionAuditContext = {},
 ): Promise<SessionSummary> {
   if (countedCash < 0) {
@@ -895,7 +901,8 @@ export async function closeSession(
     opts.countedDenominations,
     countedCash,
   );
-  return db.transaction(async (tx) => {
+  return (opts.parent ?? db).transaction(async (tx) => {
+    await opts.offline?.lock(tx);
     const session = await lockRegisterSession(tx, businessId, sessionId, opts.allowedLocationIds);
     if (opts.countRequestId) {
       const [prior] = await tx.select().from(registerReconciliations).where(and(
@@ -914,6 +921,12 @@ export async function closeSession(
       }
     }
     assertSessionMayBeOperated(session, callerUserId, callerIsOwner);
+    // A provider callback may still need to post the split's cash leg.
+    // Native checkout starts hold this same shift lock during reservation.
+    const outstanding = await tx.execute(sql`SELECT 1 FROM pos_card_checkouts
+      WHERE business_id=${businessId} AND status IN ('pending','review')
+        AND payload->>'nativeShift'=${String(sessionId)} LIMIT 1`);
+    if (outstanding.rowCount) throw new ConflictError("Check the pending verified payment before closing this shift.");
     const policy = await getRegisterReconciliationPolicy(businessId, tx);
 
     const expected = await computeExpectedCash(
@@ -1000,10 +1013,13 @@ export async function closeSession(
         countKey: `close:${closingCount.id}`,
       });
     }
-    publishRealtime(businessId, closed.locationId, {
-      kind: "register.changed",
-      locationId: closed.locationId,
-    });
+    await opts.offline?.commit(tx);
+    if (!opts.parent) {
+      publishRealtime(businessId, closed.locationId, {
+        kind: "register.changed",
+        locationId: closed.locationId,
+      });
+    }
     return closed;
   });
 }

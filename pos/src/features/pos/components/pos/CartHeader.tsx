@@ -77,7 +77,7 @@ export function CartHeader({
           </TooltipContent>
         </Tooltip>
         {/* Same dialog the /customer page uses — one form, one validation. */}
-        <CustomerDialog
+        {!window.ezposDesktop && <CustomerDialog
           trigger={
             <Button
               type="button"
@@ -88,7 +88,7 @@ export function CartHeader({
               <UserPlus />
             </Button>
           }
-        />
+        />}
       </div>
     </div>
   );

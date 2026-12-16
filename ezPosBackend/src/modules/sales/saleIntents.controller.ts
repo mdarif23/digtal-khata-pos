@@ -51,6 +51,17 @@ export async function createIntent(req: Request, res: Response) {
   }
 }
 
+export async function recoverIntent(req:Request,res:Response) {
+  try {
+    const saleId=Number(req.params.saleId);
+    if(!Number.isSafeInteger(saleId)||saleId<=0) return res.status(400).json({message:"Invalid sale ID."});
+    const data=await saleIntentsService.recoverDuePayment(getBusinessId(req),saleId,await getAssignedLocationScope(req));
+    return res.set("Cache-Control","no-store").json({success:true,data});
+  } catch(error) {
+    return sendSafeError(res,error,"Check the original payment before trying again.");
+  }
+}
+
 export async function verifyIntent(req: Request, res: Response) {
   try {
     const intentId = Number(req.params.id);

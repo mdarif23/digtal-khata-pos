@@ -52,18 +52,16 @@ export function useBarcodeScanner(
 
   const capture = options.capture ?? "input";
   const enabled = options.enabled ?? true;
-  const wedgeOptions: WedgeDetectorOptions = {
-    ...(options.wedge?.minBarcodeLength !== undefined
-      ? { minBarcodeLength: options.wedge.minBarcodeLength }
-      : {}),
-    ...(options.wedge?.maxCharDelayMs !== undefined
-      ? { maxCharDelayMs: options.wedge.maxCharDelayMs }
-      : {}),
-  };
-
+  // Recreating the detector mid-burst can turn a full barcode into a
+  // different product's suffix when the cart or price quote refreshes.
+  const minBarcodeLength = options.wedge?.minBarcodeLength;
+  const maxCharDelayMs = options.wedge?.maxCharDelayMs;
   useEffect(() => {
     if (capture !== "window" || !enabled) return;
-    const wedge = createWedgeDetector(wedgeOptions);
+    const wedge = createWedgeDetector({
+      ...(minBarcodeLength !== undefined ? { minBarcodeLength } : {}),
+      ...(maxCharDelayMs !== undefined ? { maxCharDelayMs } : {}),
+    });
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey) {
         wedge.reset();
@@ -86,7 +84,7 @@ export function useBarcodeScanner(
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [capture, enabled, scanner, wedgeOptions]);
+  }, [capture, enabled, scanner, minBarcodeLength, maxCharDelayMs]);
 
   const state = useStore(scanner);
 

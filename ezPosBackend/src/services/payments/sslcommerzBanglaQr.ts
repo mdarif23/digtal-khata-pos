@@ -46,6 +46,8 @@ async function postInvoice(config: InvoiceConfig, path: string, fields: Record<s
   return body as Record<string, unknown>;
 }
 
+export class InvalidInvoiceCode extends Error {}
+
 export async function createSslcommerzBanglaQr(config: InvoiceConfig, input: GatewaySessionInput): Promise<BanglaQrSession> {
   if (input.currency !== "BDT" || input.amount < 10 || input.amount > 500_000) {
     throw new Error("The Bangla QR invoice amount is outside the allowed BDT range.");
@@ -78,7 +80,7 @@ export async function createSslcommerzBanglaQr(config: InvoiceConfig, input: Gat
   if (body.status !== "success" || body.invoice_refer !== config.refer
     || typeof body.invoice_id !== "string" || !/^[A-Za-z0-9_-]{1,50}$/.test(body.invoice_id)
     || typeof body.bangla_qr_code !== "string" || !matchesAmount(body.bangla_qr_code, input.amount)) {
-    throw new Error("SSLCommerz did not return a valid dynamic Bangla QR for this invoice.");
+    throw new InvalidInvoiceCode("SSLCommerz did not return a valid dynamic Bangla QR for this invoice.");
   }
   return { invoiceId: body.invoice_id, qrPayload: body.bangla_qr_code };
 }

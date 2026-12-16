@@ -357,10 +357,7 @@ const INVALID_CREDENTIALS = new UnauthorizedError(
   "Invalid email or password.",
 );
 
-export async function loginUser(
-  input: LoginInput,
-  meta: { ip?: string | undefined; userAgent?: string | undefined },
-): Promise<{ user: SafeUser; tokens: SessionTokens }> {
+export async function authenticateUser(input: LoginInput) {
   const [user] = await db
     .select({
       id: users.id,
@@ -389,11 +386,18 @@ export async function loginUser(
     .set({ lastLoginAt: new Date() })
     .where(eq(users.id, user.id));
 
-  const accessToken = await issueAccessToken(user.id, access?.version);
-  const refresh = await issueRefreshToken(user.id, access?.version, meta);
+  return { user: toSafeUser(user), storeVersion: access?.version };
+}
 
+export async function loginUser(
+  input: LoginInput,
+  meta: { ip?: string | undefined; userAgent?: string | undefined },
+): Promise<{ user: SafeUser; tokens: SessionTokens }> {
+  const { user, storeVersion } = await authenticateUser(input);
+  const accessToken = await issueAccessToken(user.id, storeVersion);
+  const refresh = await issueRefreshToken(user.id, storeVersion, meta);
   return {
-    user: toSafeUser(user),
+    user,
     tokens: {
       accessToken,
       refreshToken: refresh.refreshToken,

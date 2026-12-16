@@ -128,6 +128,11 @@ export async function createPaymentIntentApi(
   return res.data.data;
 }
 
+export async function recoverPaymentIntentApi(saleId:number):Promise<PaymentIntentResponse|null> {
+  const res=await axios.post<{data:PaymentIntentResponse|null}>(`/sales/${saleId}/payment-intents/recover`,{});
+  return res.data.data;
+}
+
 export async function verifyPaymentIntentApi(
   intentId: number,
   valId: string,

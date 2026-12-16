@@ -42,6 +42,13 @@ router.post(
   saleIntentsController.createIntent,
 );
 
+router.post(
+  "/api/sales/:saleId/payment-intents/recover",
+  ...write,
+  requirePermission("pos.create_sale"),
+  saleIntentsController.recoverIntent,
+);
+
 // Verify by gateway tran_id — the provider redirect carries val_id +
 // tran_id but not our intent id (used by the POS return-handler page).
 router.post(

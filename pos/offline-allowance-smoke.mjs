@@ -10,6 +10,7 @@ const bundle = await build({
     resolveDir: process.cwd(),
   },
   bundle: true, format: "iife", globalName: "offline", write: false,
+  define: { "import.meta.env.VITE_API_URL": JSON.stringify("/api") },
   plugins: [{
     name: "fixture",
     setup(b) {
@@ -17,6 +18,7 @@ const bundle = await build({
       b.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ contents: `
         export function getBoundTerminalId() { return 4; }
         export function getActiveLocationId() { return 2; }
+        export function onStoreServer() { return false; }
         export default { post: async (_, body) => {
           (window.calls ??= []).push(body.variantIds.length);
           if (window.fail && body.variantIds.includes(2001)) throw new Error("interrupted");
@@ -44,6 +46,7 @@ try {
       window.grants = [{ variantId: 12, policy: "allocated", allocatedQty: 3, consumedQty: 0, remainingQty: 3,
         expiresAt: new Date(Date.now() + 60000).toISOString() }];
       window.sell = id => offline.reserveOfflineSale({
+        destination: location.origin + "/api",
         scope: offline.registerScope("outbox"), clientSaleId: id, kind: "sale", status: "pending", recordedAt: new Date().toISOString(),
       }, [{ variantId: 12, baseQty: 1 }, { variantId: 12, baseQty: 2 }]);
     });
@@ -124,6 +127,7 @@ try {
     window.badResponse = null;
     const sale = performance.now();
     await offline.reserveOfflineSale({
+      destination: location.origin + "/api",
       scope: offline.registerScope("outbox"), clientSaleId: "large", kind: "sale", status: "pending", recordedAt: new Date().toISOString(),
     }, [12, 268, 187501].map(variantId => ({ variantId, baseQty: 2 })));
     const committed = performance.now();
@@ -153,7 +157,8 @@ try {
   await context.setOffline(false);
   const recovered = await restored.evaluate(async () => {
     const key = crypto.randomUUID();
-    await offline.putOutboxEntry({ clientSaleId: key, status: "pending", recordedAt: new Date().toISOString(),
+    // Seed the historical unscoped format directly. Current writes require a register.
+    await offline.idbPut(offline.STORE_OUTBOX, { clientSaleId: key, status: "pending", recordedAt: new Date().toISOString(),
       payload: { idempotencyKey: key, businessId: 7, terminalId: 8, locationId: 3 }, summary: { total: 120 } });
     const attempt = amount => offline.recoverLegacySale(key, amount).then(() => true, () => false);
     const hidden = [(await offline.listOutbox()).length, !!await offline.getOutboxEntry(key), await offline.legacyPendingCount()];

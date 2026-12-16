@@ -332,6 +332,90 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     assert.equal(second.replayed, true);
   });
 
+  it("keeps a callback that arrives before session initiation returns and starts only once",async t=>{
+    const {mockProvider}=await import("../services/payments/mockProvider.js");
+    const saleId=await createDueSale(token,businessId,"Early callback",77);
+    const key=uniqueKey("early");
+    let calls=0;
+    let entered!:()=>void,finish!:()=>void;
+    const started=new Promise<void>(resolve=>{entered=resolve;});
+    const resume=new Promise<void>(resolve=>{finish=resolve;});
+    t.mock.method(mockProvider,"initiateSession",async()=>{
+      calls++;
+      entered();
+      await resume;
+      return {sessionId:"early",gatewayUrl:"https://example.test/payment"};
+    });
+    const first=createIntent(token,businessId,saleId,77,key);
+    await started;
+    try {
+      const replay=await createIntent(token,businessId,saleId,77,key);
+      assert.equal(replay.replayed,true);
+      assert.equal(replay.gatewayUrl,null);
+      const [a,b]=await Promise.all([1,2].map(()=>verifyIntent(token,businessId,replay.intentId,"MOCK-VALID-77")));
+      assert.deepEqual([a!.alreadyCaptured,b!.alreadyCaptured].sort(),[false,true]);
+    } finally {finish();}
+    const result=await first;
+    assert.equal(calls,1);
+    assert.equal(result.gatewayUrl,null);
+    assert.equal((await intentRow(result.intentId)).status,"captured");
+    assert.equal(Number((await saleRow(saleId)).due_amount),0);
+  });
+
+  it("keeps an unknown provider result pending and detects a changed invoice balance",async t=>{
+    const {mockProvider}=await import("../services/payments/mockProvider.js");
+    const {pool}=await import("../db/schema/index.js");
+    const saleId=await createDueSale(token,businessId,"Unknown session",78);
+    const key=uniqueKey("lost");
+    const hook=t.mock.method(mockProvider,"initiateSession",async()=>{throw new Error("connection lost");});
+    const intent=await createIntent(token,businessId,saleId,78,key);
+    assert.equal((await intentRow(intent.intentId)).status,"pending");
+    assert.equal((await createIntent(token,businessId,saleId,78,key)).intentId,intent.intentId);
+    assert.equal(hook.mock.callCount(),1);
+    const path="/api/sales/"+saleId+"/payment-intents";
+    assert.equal((await api(token,businessId,"POST",path,intentBody(78,uniqueKey("new")))).status,409);
+    const recover=async()=> (await (await api(token,businessId,"POST",path+"/recover")).json()).data;
+    assert.equal((await recover()).intentId,intent.intentId);
+    await pool.query("UPDATE sales SET due_amount=20 WHERE business_id=$1 AND id=$2",[businessId,saleId]);
+    assert.equal((await verifyIntent(token,businessId,intent.intentId,"MOCK-VALID-78")).verified,false);
+    assert.equal((await recover()).status,"review");
+    assert.equal((await intentRow(intent.intentId)).captured_sale_payment_id,null);
+    assert.equal(Number((await saleRow(saleId)).due_amount),20);
+    const {listPaymentDiscrepancies}=await import("../modules/finance/paymentDiscrepancies.service.js");
+    const review=await listPaymentDiscrepancies(businessId,null,{kind:"capture_mismatch",days:1,page:1});
+    assert.ok(review.rows.some(r=>"intentId" in r && r.intentId===intent.intentId));
+  });
+
+  it("keeps the last poisha due and sends a confirmed but unpostable collection to review", async () => {
+    const { pool } = await import("../db/schema/index.js");
+    const saleId = await createDueSale(token, businessId, "Last poisha", 45);
+    const path = "/api/sales/" + saleId + "/payment-intents";
+    const excess = await api(token, businessId, "POST", path, intentBody(45.01, uniqueKey("excess")));
+    assert.equal(excess.status, 400);
+    const first = await createIntent(token, businessId, saleId, 44.99, uniqueKey("partial"));
+    assert.ok((await verifyIntent(token, businessId, first.intentId, "MOCK-VALID-44.99")).verified);
+    const partial = await saleRow(saleId);
+    assert.equal(Number(partial.due_amount), 0.01);
+    assert.equal(partial.payment_status, "partial");
+
+    const last = await createIntent(token, businessId, saleId, 0.01, uniqueKey("last"));
+    const constraint = "test_block_capture_" + last.intentId;
+    await pool.query(`ALTER TABLE sale_payment_intents ADD CONSTRAINT ${constraint}
+      CHECK (id <> ${last.intentId} OR status <> 'captured') NOT VALID`);
+    try {
+      const failed = await verifyIntent(token, businessId, last.intentId, "MOCK-VALID-0.01");
+      assert.match(failed.reason ?? "", /settlement review/i);
+    } finally {
+      await pool.query("ALTER TABLE sale_payment_intents DROP CONSTRAINT " + constraint);
+    }
+    assert.deepEqual(await saleRow(saleId), partial);
+    const row = await intentRow(last.intentId);
+    assert.equal(row.provider_txn_id, "MOCK-VALID-0.01");
+    assert.equal(row.captured_sale_payment_id, null);
+    assert.equal((await verifyIntent(token, businessId, last.intentId, "MOCK-VALID-0.01")).verified, false);
+    assert.equal((await pool.query("SELECT id FROM sale_payments WHERE sale_id=$1 AND amount=0.01", [saleId])).rowCount, 0);
+  });
+
   it("double verification captures exactly once", async () => {
     const saleId = await createDueSale(token, businessId, "Intent Product C", 60);
     const created = await createIntent(token, businessId, saleId, 60, uniqueKey("dup"));
@@ -434,25 +518,37 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     assert.equal(cancelCaptured.status, 409);
   });
 
-  it("IPN (unauthenticated) captures by tran_id lookup without a user session", async () => {
+  it("S06 repeated IPNs and a late invalid callback leave one confirmed payment", async () => {
     const saleId = await createDueSale(token, businessId, "Intent Product H", 25);
     const key = uniqueKey("ipn");
     const created = await createIntent(token, businessId, saleId, 25, key);
     assert.equal(created.status, 201);
 
     // Gateways POST form-urlencoded; no Authorization header at all.
-    const ipnRes = await fetch(`${baseUrl}/api/sales/payment-intents/ipn`, {
+    const callback = (validation: string) => fetch(`${baseUrl}/api/sales/payment-intents/ipn`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ tran_id: key, val_id: "MOCK-VALID-25" }).toString(),
+      body: new URLSearchParams({ tran_id: key, val_id: validation }).toString(),
     });
-    assert.equal(ipnRes.status, 200);
+    const pair = await Promise.all([callback("MOCK-VALID-25"), callback("MOCK-VALID-25")]);
+    assert.deepEqual(pair.map(r => r.status), [200, 200]);
+    const accepted = await intentRow(created.intentId);
+    assert.ok(accepted.captured_sale_payment_id);
+    assert.equal((await callback("MOCK-INVALID")).status, 200);
+    assert.equal((await callback("MOCK-VALID-25")).status, 200);
 
     const sale = await saleRow(saleId);
     assert.equal(Number(sale.due_amount), 0);
     assert.equal(sale.payment_status, "paid");
     const intent = await intentRow(created.intentId);
     assert.equal(intent.status, "captured");
+    assert.deepEqual(intent, accepted);
+    const { pool } = await import("../db/schema/index.js");
+    const payments = await pool.query(
+      "SELECT id,amount::float8 paid FROM sale_payments WHERE business_id=$1 AND sale_id=$2",
+      [businessId, saleId],
+    );
+    assert.deepEqual(payments.rows, [{ id: accepted.captured_sale_payment_id, paid: 25 }]);
   });
 
   it("verifies by tran_id (the provider redirect path used by the POS return page)", async () => {
@@ -532,6 +628,8 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     );
 
     const realFetch = globalThis.fetch;
+    let loseResponse = false;
+    let recoveringDue = false;
     let gatewayStarts = 0;
     let transactionId = "";
     let gatewayAmount = "100.00";
@@ -543,11 +641,19 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
         const form = new URLSearchParams(String(init?.body));
         gatewayAmount = gatewayStarts === 1 ? "130.00" : "100.00";
         assert.equal(form.get("total_amount"), gatewayAmount);
-        assert.equal(form.get("multi_card_name"), "mastercard,visacard,amexcard");
+        if (!recoveringDue) assert.equal(form.get("multi_card_name"), "mastercard,visacard,amexcard");
         transactionId = form.get("tran_id")!;
+        if(loseResponse) throw new Error("Gateway accepted but the response was lost");
         return Response.json({ status: "SUCCESS", GatewayPageURL: "https://sandbox.sslcommerz.com/checkout" });
       }
       if (url.pathname === "/validator/api/merchantTransIDvalidationAPI.php") {
+        if (recoveringDue) {
+          assert.equal(url.searchParams.get("tran_id"), transactionId);
+          return Response.json({ APIConnect: "DONE", element: [
+            { tran_id: transactionId, status: "VALID", val_id: "verified-due" },
+          ] });
+        }
+        if (loseResponse) return Response.json({ APIConnect: "DONE", element: [] });
         return Response.json({ APIConnect: "DONE", element: [{ tran_id: transactionId, status: "CANCEL" }] });
       }
       assert.equal(url.pathname, "/validator/api/validationserverAPI.php");
@@ -694,6 +800,39 @@ describe("sale payment intents integration", { skip: !runIntegration }, () => {
     assert.equal((await findSales(refundKey)).rows.length, 0);
     const history = await api(merchant.token, merchant.businessId, "GET", `${reviewPath}?view=resolved`);
     const historyRows = (await history.json()).rows;
+    loseResponse=true;
+    const lostKey=randomUUID();
+    assert.equal((await (await start(100,lostKey)).json()).status,"pending");
+    const starts=gatewayStarts;
+    await pool.query("UPDATE pos_card_checkouts SET created_at=now()-interval '2 minutes' WHERE checkout_id=$1",[lostKey]);
+    assert.equal((await (await start(100,lostKey)).json()).status,"pending");
+    assert.equal(gatewayStarts,starts);
+    const unknown=await api(merchant.token,merchant.businessId,"POST","/api/sales/card-checkout/"+lostKey+"/status");
+    assert.equal((await unknown.json()).status,"pending");
+    assert.equal(await holdCount(lostKey),1);
+    await Promise.all([callback("confirmed-late"),callback("confirmed-late")]);
+    assert.equal((await findSales(lostKey)).rowCount,1);
+    assert.equal(await holdCount(lostKey), 0);
+
+    // No redirect or IPN arrives. Recover the invoice by the persisted
+    // merchant reference and race two status checks against one another.
+    recoveringDue = true;
+    const duePath = "/api/sales/" + sourceSale + "/payment-intents";
+    const post = (url: string, body?: object) => api(merchant.token, merchant.businessId, "POST", url, body);
+    const dueKey = uniqueKey("recover");
+    const pending = await post(duePath, { ...intentBody(100, dueKey), provider: "sslcommerz", method: "card" });
+    const dueIntent = (await pending.json()).data;
+    assert.equal(dueIntent.status, "pending");
+    assert.equal(transactionId, dueKey);
+    const checks = await Promise.all([post(duePath + "/recover"), post(duePath + "/recover")]);
+    for (const check of checks) assert.equal(check.status, 200);
+    const captured = await intentRow(dueIntent.intentId);
+    assert.equal(captured.status, "captured");
+    assert.equal(captured.provider_txn_id, "BANK" + dueKey);
+    assert.equal(Number((await saleRow(sourceSale)).due_amount), 0);
+    assert.equal((await pool.query("SELECT id FROM sale_payments WHERE sale_id=$1 AND reference=$2",
+      [sourceSale, captured.provider_txn_id])).rowCount, 1);
+    assert.equal(gatewayStarts, starts + 1);
     assert.equal(historyRows.find((row: { checkoutId: string }) => row.checkoutId === refundKey)?.status, "refunded");
     assert.equal(historyRows.find((row: { checkoutId: string }) => row.checkoutId === expiredKey)?.status, "completed");
   });

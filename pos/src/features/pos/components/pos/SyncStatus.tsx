@@ -16,6 +16,7 @@ import {
 import {CounterRecovery} from "@/features/hardware/components/CounterRecovery";
 import {destination} from "../../offline/continuity";
 import {CounterHealth} from "@/features/hardware/components/StoreOperations";
+import { confirmationState } from "@ezpos/pos-core";
 import { useOfflineStore } from "../../offline/offlineStore.js";
 import { recoverLegacySale } from "../../offline/db.js";
 import api, { bindThisTerminal, getBoundTerminalId } from "../../../../api/axios.js";
@@ -264,16 +265,16 @@ function SyncHistoryDialog({
                 </span>
                 {entry.status === "pending" && (
                   <Badge variant="outline" className="border-blue-500 text-blue-600">
-                    Pending
+                    {entry.version !== undefined && entry.version !== 1 ? "Update required" : confirmationState(entry) === "unknown" ? "Awaiting confirmation" : "Pending"}
                   </Badge>
                 )}
                 {entry.status === "synced" && (
                   <Badge variant="outline" className="border-emerald-600 text-emerald-700">
-                    Accepted by server {entry.invoiceNumber ?? ""}
+                    {entry.conflictId != null ? "Applied with review" : "Accepted by server"} {entry.invoiceNumber ?? ""}
                   </Badge>
                 )}
                 {entry.status === "failed" && (
-                  <Badge variant="destructive">Review required</Badge>
+                  <Badge variant="destructive">Rejected · Review required</Badge>
                 )}
               </div>
               <div className="mt-0.5 text-xs text-muted-foreground">

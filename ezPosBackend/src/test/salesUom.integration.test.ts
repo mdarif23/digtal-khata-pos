@@ -12,6 +12,7 @@
  * Double-guarded: INTEGRATION_TESTS=1 AND DATABASE_URL at ezpos_test.
  */
 import assert from "node:assert/strict";
+import { saleRequestV1, saleResponseV1, saleErrorV1 } from "@ezpos/contracts";
 import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
 import { buildApp } from "../app.js";
@@ -362,5 +363,127 @@ describe("uom sales integration", { skip: !runIntegration }, () => {
     const commission = earnings.body.data.rows.find((row: { saleId: number }) => row.saleId === res.body.data.sale.id);
     assert.equal(commission.amount, 120);
     await api(ownerToken, "DELETE", `/api/held-sales/${holdId}`);
+  });
+
+  it("returns the v1 validation error for a malformed sale", async () => {
+    const result = await api(ownerToken, "POST", "/api/sales", { items: [] });
+    assert.equal(result.status, 400);
+    assert.ok(saleErrorV1.parse(result.body).errors?.fieldErrors.items?.length);
+  });
+
+  it("uses Dhaka midnight for sale tax, receipt and journal even on later replay",async()=>{
+    const {pool}=await import("../db/schema/index.js");
+    const activation=await api(ownerToken,"POST","/api/finance/activation",{
+      accounts:[{name:"Checkout cash",type:"cash",openingBalance:100}],entryDate:"2026-01-01",
+    });
+    assert.equal(activation.status,201,JSON.stringify(activation.body));
+    await pool.query("UPDATE businesses SET timezone='Asia/Dhaka' WHERE id=$1",[businessId]);
+    await pool.query(`WITH rate AS (INSERT INTO tax_rates(business_id,name,rate,is_inclusive,is_active,valid_from,valid_to)
+      VALUES($1,'Dhaka midnight',10,false,true,'2026-02-02','2026-02-02') RETURNING id)
+      INSERT INTO product_taxes(product_id,tax_rate_id) SELECT v.product_id,r.id FROM product_variants v CROSS JOIN rate r
+        WHERE v.id=$2`,[businessId,variantId]);
+    for(const [saleDate,day,total] of [
+      ["2026-02-01T17:59:59.999Z","2026-02-01",130],
+      ["2026-02-01T18:00:00.000Z","2026-02-02",143],
+      ["2026-02-02T18:00:00.000Z","2026-02-03",130],
+    ] as const) {
+      const key=stamp+"-midnight-"+day;
+      const payload=salePayload([{variantId,quantity:1,unitPrice:130,discount:null}],total,{saleDate,idempotencyKey:key});
+      const sale=await api(ownerToken,"POST","/api/sales",payload);
+      assert.equal(sale.status,201,JSON.stringify(sale.body));
+      const retry=await api(ownerToken,"POST","/api/sales",payload);
+      assert.equal(retry.body.data.sale.id,sale.body.data.sale.id);
+      const {rows}=await pool.query(`SELECT s.final_total::float8 total,s.vat::float8 vat,
+        r.business_day::text receipt,j.entry_date::text journal,s.purchase_date AT TIME ZONE 'UTC' AS instant
+        FROM sales s JOIN accepted_receipts r ON r.sale_id=s.id JOIN journal_entries j
+          ON j.business_id=s.business_id AND j.source_type='sale' AND j.source_id=s.id
+        WHERE s.business_id=$1 AND s.idempotency_key=$2`,[businessId,key]);
+      assert.deepEqual(rows,[{total,vat:total-130,receipt:day,journal:day,instant:new Date(saleDate)}]);
+    }
+  });
+
+  it("reconciles the 30-pen control receipt, drawer and stock after replay", async () => {
+    const { pool } = await import("../db/schema/index.js");
+    const post = async (path: string, body: unknown) => {
+      const r = await api(ownerToken, "POST", path, body);
+      assert.equal(r.status, 201, JSON.stringify(r.body));
+      return r.body;
+    };
+    const register = await post("/api/registers", { name: "Pen counter" });
+    const session = await post(`/api/registers/${register.data.id}/open`, { openingCash: 0 });
+    const customer = await post("/api/customers", { name: "Pen buyer", phone: "1744000044" });
+    for (const cash of [144, 100]) {
+      const product = await post("/api/product", {
+        name: `Pens ${cash}`, unitId: pcUnitId, categoryId: null, brandId: null, description: "",
+        productType: "physical", hasVariants: false, trackingType: "none", supplierId: null,
+        status: "active", imageUrl: null, imageFile: null, source: "opening",
+        variants: [{ sku: `PEN-${cash}`, barcode: null, sellingPrice: 12, purchasePrice: 5,
+          quantity: 30, alertQuantity: 0, isDefault: true, status: "active", batchNumber: "",
+          expiryDate: null, imageUrl: null, imageFile: null }],
+      });
+      const path = `/api/product/${product.data.productId}`;
+      const pen = (await api(ownerToken, "GET", path)).body.variants[0].id;
+      const box = await post(path + "/uom", {
+        unitId: boxUnitId, conversionFactor: 12, isPurchaseEnabled: true, isSaleEnabled: true,
+        purchasePrice: 60, salePrice: 120,
+      });
+      const key = `${stamp}-pens-${cash}`;
+      const payload = salePayload([
+        { variantId: pen, quantity: 1, unitPrice: 120, uomConversionId: box.data.id, discount: null },
+        { variantId: pen, quantity: 2, unitPrice: 12, discount: null },
+      ], cash, {
+        idempotencyKey: key,
+        ...(cash === 100 ? { customerId: customer.id, payments: [
+          { method: "cash", amount: 100 }, { method: "due", amount: 44 },
+        ] } : {}),
+      });
+      assert.deepEqual(saleRequestV1.parse(payload), payload);
+      if(cash===100) {
+        // Scope failure injection to this synthetic business. NOT VALID avoids
+        // scanning other test data and still checks all new writes.
+        const tables=["sales","sale_items","sale_item_batch_consumptions","inventory_batches","inventory_stock",
+          "inventory_movements","sale_payments","register_transactions","journal_entries","accepted_receipts"];
+        const snapshot=async()=> (await pool.query(`SELECT
+          ${tables.map(table=>"(SELECT count(*) FROM "+table+" WHERE business_id=$1) AS "+table).join(",")},
+          (SELECT sum(due_amount) FROM sales WHERE business_id=$1 AND customer_id=$2) due,
+          (SELECT sum(quantity) FROM inventory_stock WHERE business_id=$1 AND variant_id=$3) stock,
+          (SELECT sum(quantity_remaining) FROM inventory_batches WHERE business_id=$1 AND variant_id=$3) batches,
+          (SELECT sum(amount) FROM register_transactions WHERE business_id=$1 AND session_id=$4) drawer`,
+          [businessId,customer.id,pen,session.data.id])).rows;
+        const before=await snapshot();
+        for(const table of tables){
+          const name="fail_checkout_"+businessId;
+          await pool.query("ALTER TABLE "+table+" ADD CONSTRAINT "+name+" CHECK (business_id<>"+businessId+") NOT VALID");
+          try {
+            const failed=await api(ownerToken,"POST","/api/sales",payload);
+            assert.ok(failed.status>=400,table+" did not interrupt checkout");
+            assert.deepEqual(await snapshot(),before,table+" left partial postings");
+          } finally {
+            await pool.query("ALTER TABLE "+table+" DROP CONSTRAINT "+name);
+          }
+        }
+      }
+      const reply = await post("/api/sales", payload);
+      assert.equal(saleErrorV1.safeParse(reply).success, false);
+      const sale = saleResponseV1.parse(reply).data.sale;
+      const retry = await api(ownerToken, "POST", "/api/sales", payload);
+      assert.equal(saleResponseV1.parse(retry.body).data.sale.id, sale.id);
+      assert.ok(sale.invoiceNumber);
+      assert.equal(Number(sale.finalTotal), 144);
+      const receipt = await api(ownerToken, "GET", `/api/sales/${sale.id}/receipt`);
+      assert.equal(receipt.status, 200);
+      assert.deepEqual(receipt.body.items.map((i: { lineTotal: number }) => Number(i.lineTotal)).sort((a:number,b:number)=>a-b), [24,120]);
+      const { rows } = await pool.query(`SELECT s.due_amount::int AS due,
+        (SELECT sum(quantity*cost_at_sale) FROM sale_items WHERE sale_id=s.id) AS cost,
+        (SELECT sum(line_total-quantity*cost_at_sale) FROM sale_items WHERE sale_id=s.id) AS margin,
+        (SELECT quantity FROM inventory_stock WHERE business_id=s.business_id AND variant_id=$3 AND location_id=s.location_id) AS stock,
+        (SELECT sum(quantity) FROM inventory_movements WHERE business_id=s.business_id AND variant_id=$3
+          AND reference_type='sale' AND reference_id=s.id) AS moved,
+        (SELECT sum(amount)::int FROM sale_payments WHERE sale_id=s.id AND payment_method='cash') AS paid,
+        (SELECT amount::int FROM register_transactions WHERE session_id=$4 AND reference_type='sale' AND reference_id=s.id) AS drawer
+        FROM sales s WHERE s.business_id=$1 AND s.idempotency_key=$2`,
+        [businessId, key, pen, session.data.id]);
+      assert.deepEqual(rows, [{ due: 144-cash, stock: 16, moved: 14, paid: cash, drawer: cash, cost:70, margin:74 }]);
+    }
   });
 });

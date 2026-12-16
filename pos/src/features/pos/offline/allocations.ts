@@ -1,8 +1,11 @@
+import { destination } from "./continuity.js";
+import { cancelDraftSave } from "./cartPersistence.js";
 import axios, { onStoreServer, getBoundTerminalId, getActiveLocationId } from "../../../api/axios.js";
 import {
   idbGet,
   registerScope,
   STORE_GRANTS,
+  STORE_CART,
   STORE_OUTBOX,
   openDb,
   type OutboxEntry,
@@ -29,6 +32,7 @@ export interface GrantAllocation {
 }
 
 interface GrantsBlob {
+  destination?: string;
   scope: string;
   allocations: GrantAllocation[];
   savedAt: string;
@@ -65,6 +69,7 @@ export async function prepareOffline(variantIds: number[]): Promise<GrantAllocat
   const unique = [...new Set(variantIds)].filter((id) => Number.isInteger(id) && id > 0);
   const scope = registerScope("grants");
   if (getBoundTerminalId() === null || getActiveLocationId() === null) return [];
+  const target = destination();
   const before = await idbGet<GrantsBlob>(STORE_GRANTS, scope);
   // Build a replacement in memory. Interrupted refreshes never overwrite
   // a usable cache with just the first page or replenish a pending sale.
@@ -99,11 +104,11 @@ export async function prepareOffline(variantIds: number[]): Promise<GrantAllocat
     const pending = status.getAll("pending");
     pending.onsuccess = () => {
       // A late response must never replenish units spent since the request.
-      if (scope !== registerScope("grants") || current.result?.revision !== before?.revision ||
+      if (target !== destination() || scope !== registerScope("grants") || current.result?.revision !== before?.revision ||
           [...failed.result, ...pending.result].some((e: OutboxEntry) => (!e.kind || e.kind === "sale") && (!e.scope || e.scope === registerScope("outbox")))) return;
       grants.delete(bucketRange(scope));
       writeBuckets(grants, scope, allocations);
-      grants.put({ scope, sharded: true, allocations: [], savedAt: new Date().toISOString(), revision: crypto.randomUUID() } satisfies GrantsBlob);
+      grants.put({ scope, destination: target, sharded: true, allocations: [], savedAt: new Date().toISOString(), revision: crypto.randomUUID() } satisfies GrantsBlob);
     };
   });
   return scope === registerScope("grants") ? getGrants() : [];
@@ -118,7 +123,7 @@ export async function getGrants(variantId?: number): Promise<GrantAllocation[]> 
     const header = store.get(scope);
     const groups = store.getAll(variantId === undefined ? bucketRange(scope) : bucket(scope, variantId));
     tx.onabort = () => reject(tx.error ?? new Error("Could not read offline allowances."));
-    tx.oncomplete = () => resolve(header.result?.sharded
+    tx.oncomplete = () => resolve(header.result?.destination !== destination() ? [] : header.result?.sharded
       ? (groups.result as Bucket[]).flatMap(g => g.allocations)
       : header.result?.allocations ?? []);
   });
@@ -198,9 +203,11 @@ export async function reserveOfflineSale(entry: OutboxEntry, demand: OfflineDema
     throw new Error("Bind this terminal and connect to refresh stock before selling offline.");
   }
   const scope = registerScope("grants");
+  const draftScope = registerScope("cart");
+  cancelDraftSave();
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_GRANTS, STORE_OUTBOX], "readwrite");
+    const tx = db.transaction([STORE_GRANTS, STORE_OUTBOX, STORE_CART], "readwrite");
     const grants = tx.objectStore(STORE_GRANTS);
     const outbox = tx.objectStore(STORE_OUTBOX);
     const existing = outbox.get(entry.clientSaleId);
@@ -212,9 +219,12 @@ export async function reserveOfflineSale(entry: OutboxEntry, demand: OfflineDema
     tx.onabort = () => reject(reason ?? tx.error ?? new Error("Could not save offline sale."));
     request.onsuccess = () => {
       try {
-        if (scope !== registerScope("grants") || entry.scope !== registerScope("outbox")) throw new Error("Register changed. Reopen checkout.");
+        if (scope !== registerScope("grants") || entry.scope !== registerScope("outbox") || draftScope !== registerScope("cart")) throw new Error("Register changed. Reopen checkout.");
         if (existing.result) throw new Error("This sale is already recorded. Check sync history.");
         const blob: GrantsBlob | undefined = request.result;
+        if (entry.destination !== destination() || entry.destination !== blob?.destination) {
+          throw new Error("Reconnect to refresh this server's stock allowance.");
+        }
         const rows = blob?.sharded
           ? groups.flatMap(group => (group.result as Bucket | undefined)?.allocations ?? [])
           : blob?.allocations ?? [];
@@ -222,6 +232,9 @@ export async function reserveOfflineSale(entry: OutboxEntry, demand: OfflineDema
         if (blob?.sharded) writeBuckets(grants, scope, allocations);
         grants.put({ ...blob, scope, allocations: blob?.sharded ? [] : allocations, revision: crypto.randomUUID() });
         outbox.add(entry);
+        // The cart and key must not reappear after a crash following the debit.
+        tx.objectStore(STORE_CART).put({ scope: draftScope, cart: [], checkoutIdempotencyKey: null,
+          destination: entry.destination, savedAt: entry.recordedAt });
       } catch (err) {
         reason = err;
         tx.abort();

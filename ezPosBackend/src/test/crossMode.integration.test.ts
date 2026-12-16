@@ -16,12 +16,15 @@
  * Verifies the Stage-5 invariant: no transaction is silently lost,
  * duplicated, or incorrectly attributed.
  *
- * Guards: INTEGRATION_TESTS=1 AND DATABASE_URL at ezpos_test (the two
- * topology DBs are created/migrated from scratch and dropped at the end).
+ * Guards: INTEGRATION_TESTS=1 and a dedicated loopback ezpos_test cluster.
+ * The three stage databases are recreated at startup and retained for review.
  */
 import assert from "node:assert/strict";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, openSync } from "node:fs";
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { promisify } from "node:util";
+import { shopLink } from "./shopLink.js";
+import { requireFreePort, topologyUrl } from "./topologyGuard.js";
+import { appendFileSync, openSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -30,45 +33,55 @@ import { after, before, describe, it } from "node:test";
 
 const stage5: { lan?: any; lanToken?: string } = {};
 
-/** npx→node is a process GROUP (detached spawn on POSIX) — kill the whole
- * tree so the real server never outlives its handle (orphan servers
- * poisoned several runs before this). Windows has no process-group signal:
- * taskkill /T walks the tree instead. */
-function killTree(proc: ChildProcess | null): void {
-  if (!proc || proc.pid === undefined) return;
-  if (process.platform === "win32") {
-    try {
-      execFileSync("taskkill", ["/PID", String(proc.pid), "/T", "/F"], {
-        stdio: "ignore",
-      });
-      return;
-    } catch {
-      // fall through to the direct kill
-    }
-  }
-  try {
-    process.kill(-proc.pid, "SIGKILL");
-  } catch {
-    try {
-      proc.kill("SIGKILL");
-    } catch {
-      // already gone
-    }
+// Signal only the child we started. Numeric PIDs may already have been reused.
+function stopServer(proc: ChildProcess | null): void {
+  if (proc && !proc.killed && proc.exitCode === null && proc.signalCode === null) {
+    proc.kill("SIGKILL");
   }
 }
+
 const runIntegration =
   process.env.INTEGRATION_TESTS === "1" && Boolean(process.env.DATABASE_URL);
 
-const BASE_DB = process.env.DATABASE_URL!;
+const standbyRequested =
+  process.env.EZPOS_TEST_STANDBY_ROOT || process.env.EZPOS_TEST_STANDBY_PORT;
+if (standbyRequested && (!runIntegration || !process.env.EZPOS_PITR_TEST_PORT)) {
+  throw new Error("Standby validation requires the isolated integration and PITR test setup");
+}
+const linkRequested = process.env.EZPOS_LINK_DRILL === "1";
+const crashMode = process.env.EZPOS_TEST_CHECKOUT_CRASH;
+if (crashMode && !["0", "1", "missing", "salvage"].includes(crashMode)) {
+  throw new Error("EZPOS_TEST_CHECKOUT_CRASH must be 0, 1, missing or salvage");
+}
+const salvage = crashMode === "salvage";
+const missingCommit = crashMode === "missing" || salvage;
+const interruptCheckout = crashMode === "1" || missingCommit;
+if (interruptCheckout && (!process.env.EZPOS_TEST_STANDBY_ROOT || !process.env.EZPOS_TEST_STANDBY_PORT ||
+    linkRequested || process.env.EZPOS_TEST_ARCHIVE_ROOT || process.env.EZPOS_DESKTOP_LAN_TEST === "1")) {
+  throw new Error("In-flight checkout recovery requires the dedicated standby drill alone");
+}
+if (process.env.EZPOS_TEST_ARCHIVE_ROOT &&
+    (!runIntegration || !process.env.EZPOS_PITR_TEST_PORT || standbyRequested || linkRequested)) {
+  throw new Error("Run continuous archive recovery alone with the disposable test cluster");
+}
+if (linkRequested && (!runIntegration || !process.env.EZPOS_PITR_TEST_PORT || standbyRequested)) {
+  throw new Error("Run the network exercise alone with the disposable test cluster");
+}
+const cluster = runIntegration && process.env.EZPOS_PITR_TEST_PORT
+  ? (await import(new URL("../../../ezPosLocalServer/pilot-pitr.mjs",import.meta.url).href)).createPilotCluster()
+  : undefined;
+const pitr = linkRequested ? undefined : cluster;
+const BASE_DB:string = cluster?.url ?? process.env.DATABASE_URL!;
+let cloudInterrupted=0,shopInterrupted=0;
 const CLOUD_DB = "ezpos_stage_cloud";
 const LAN_DB = "ezpos_stage_lan";
+const SECOND_DB = "ezpos_stage_lan_b";
 function urlFor(db: string): string {
-  return BASE_DB.replace(/\/[^/?]+(\?|$)/, `/${db}$1`);
+  return runIntegration ? topologyUrl(BASE_DB, db) : "";
 }
 const CLOUD_URL = urlFor(CLOUD_DB);
 const LAN_URL = urlFor(LAN_DB);
 const BACKEND_DIR = fileURLToPath(new URL("../..", import.meta.url));
-const TSX_CLI = join(BACKEND_DIR, "node_modules", "tsx", "dist", "cli.mjs");
 const JWT = "0123456789abcdef0123456789abcdef0123456789abcdef";
 const CLOUD_PORT = 3100;
 const RUN_STAMP = String(process.ppid);
@@ -76,18 +89,16 @@ const CLOUD_LOG = join(tmpdir(), `ezpos-stage5-cloud-${RUN_STAMP}.log`);
 const LAN_LOG = join(tmpdir(), `ezpos-stage5-lan-${RUN_STAMP}.log`);
 const LAN_PORT = 3200;
 
-/** Cross-platform server spawn: direct node + tsx CLI (spawning `npx` is a
- * .cmd shim on Windows and fails without a shell). */
+// Load tsx in the server itself so there is no launcher process to outlive.
 function spawnServer(
   env: Record<string, string>,
   logFd: number,
   detached = false,
 ): ChildProcess {
-  return spawn(process.execPath, [TSX_CLI, "src/server.ts"], {
+  return spawn(process.execPath, ["--import", "tsx", "src/server.ts"], {
     cwd: BACKEND_DIR,
     env,
-    // Windows teardown walks child processes by PID. LAN tests can stay attached
-    // so the spawned server does not require a separate Windows console.
+    windowsHide: true,
     detached: detached && process.platform !== "win32",
     stdio: ["ignore", logFd, logFd],
   });
@@ -95,7 +106,7 @@ function spawnServer(
 
 async function adminClient() {
   const { Client } = await import("pg");
-  return new Client({ connectionString: BASE_DB.replace(/\/[^/?]+(\?|$)/, "/postgres$1") });
+  return new Client({ connectionString: urlFor("postgres") });
 }
 
 async function waitFor(
@@ -146,10 +157,12 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
   let lanTerminalId = 0;
   let stationCookie = "";
   let ownerRefresh = "";
-  function enroll(code: string) {
-    execFileSync(process.execPath, ["--import","tsx","src/store/enroll.ts"], {
+  let link: Awaited<ReturnType<typeof shopLink>> | undefined;
+  // Let the event loop relay enrollment to the cloud during the network drill.
+  async function enroll(code: string) {
+    await promisify(execFile)(process.execPath, ["--import","tsx","src/store/enroll.ts"], {
       cwd: BACKEND_DIR, env: { ...lanEnv, EZPOS_ENROLL_CODE: code, EZPOS_CONFIRM_BRANCH: businessId + "/" + locationId },
-      stdio: "pipe", timeout: 60000,
+      windowsHide: true, timeout: 60000,
     });
   }
   async function ready() {
@@ -161,36 +174,29 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
 
   before(async () => {
     console.log("[stage5] before: starting");
-    // Orphaned servers from a previously killed run hold our ports — the
-    // fresh spawns would silently fail to bind and traffic would hit dead
-    // credentials. Reclaim the ports first.
-    try {
-      execFileSync("fuser", ["-k", `${CLOUD_PORT}/tcp`, `${LAN_PORT}/tcp`], { stdio: "ignore" });
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    } catch {
-      // ports were free
-    }
+    // Never kill an unrelated listener or send it test credentials.
+    for (const port of [CLOUD_PORT, LAN_PORT, 3201]) await requireFreePort(port);
+    if (linkRequested) link = await shopLink(CLOUD_PORT);
     admin = await adminClient();
     await admin.connect();
     console.log("[stage5] before: admin connected");
     // Fresh topology DBs — drop leftovers, recreate EMPTY (no template: the
     // shared ezpos_test always has concurrent connections in parallel runs).
-    for (const db of [CLOUD_DB, LAN_DB]) {
-      await admin.query(
-        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-         WHERE datname = $1 AND pid <> pg_backend_pid()`,
-        [db],
-      );
+    for (const db of [CLOUD_DB, LAN_DB, SECOND_DB]) {
+      // PostgreSQL must refuse the drop if another run still uses this stage.
       await admin.query(`DROP DATABASE IF EXISTS ${db}`);
       await admin.query(`CREATE DATABASE ${db}`);
     }
     console.log("[stage5] before: DBs created, migrating...");
-    for (const db of [CLOUD_DB, LAN_DB]) {
+    for (const db of [CLOUD_DB, LAN_DB, SECOND_DB]) {
       execFileSync(process.execPath, ["scripts/migrate.mjs"], {
         cwd: BACKEND_DIR,
         env: { ...process.env, DATABASE_URL: urlFor(db) },
         stdio: "pipe",
       });
+      if (process.env.EZPOS_OPERATION_RECEIPTS === "write") {
+        await dbQuery(db, readFileSync(join(BACKEND_DIR, "drafts", "offline-operation-receipts.sql"), "utf8"));
+      }
     }
     console.log("[stage5] before: migrations done");
     // Plans must exist before any business can be created.
@@ -199,7 +205,7 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
       ON CONFLICT (slug) DO UPDATE SET is_active = true,features=excluded.features`;
     await admin.query(planSql).catch(async () => {
       const { Client } = await import("pg");
-      for (const db of [CLOUD_DB, LAN_DB]) {
+      for (const db of [CLOUD_DB, LAN_DB, SECOND_DB]) {
         const c = new Client({ connectionString: urlFor(db) });
         await c.connect();
         await c.query(planSql);
@@ -209,15 +215,16 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
   });
 
   after(async () => {
-    killTree(cloudProc);
-    killTree(lanProc);
+    stopServer(cloudProc);
+    stopServer(lanProc);
+    link?.close();
     await new Promise((resolve) => setTimeout(resolve, 500));
     // Stage DBs are KEPT after the run for post-mortem inspection — the
     // before() hook drops any leftovers at the start of the next run.
     try {
       void admin;
     } finally {
-      await admin?.end();
+      try{await admin?.end();}finally{cluster?.stop();}
     }
   });
 
@@ -366,9 +373,9 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     lanEnv = { ...process.env, PORT: String(LAN_PORT), DATABASE_URL: LAN_URL,
       AUTH_JWT_SECRET: JWT, JOBS_ENABLED: "false", AUTH_RATE_LIMIT_MAX: "10000",
       EZPOS_RUNTIME: "store", EZPOS_DATABASE_FINGERPRINT: fingerprint, EZPOS_SYNC_ENABLED: "true",
-      EZPOS_SYNC_CLOUD_URL: `http://127.0.0.1:${CLOUD_PORT}`, EZPOS_SYNC_INTERVAL_SECONDS: "1" };
-    enroll(grant.json.data.code);
-    assert.throws(() => enroll(grant.json.data.code));
+      EZPOS_SYNC_CLOUD_URL: link?.origin ?? `http://127.0.0.1:${CLOUD_PORT}`, EZPOS_SYNC_INTERVAL_SECONDS: "1" };
+    await enroll(grant.json.data.code);
+    await assert.rejects(enroll(grant.json.data.code));
     const manager = await cloudApi("GET", "/api/devices");
     agentTerminalId = manager.json.data.server.id;
     assert.equal(manager.json.data.server.generation, 1);
@@ -379,7 +386,7 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
   it("rotates the stopped server on the same machine without granting stock twice", async () => {
     const rotation = await cloudApi("POST", "/api/devices/issue", {kind:"rotate",confirmed:true});
     assert.equal(rotation.status,200);
-    enroll(rotation.json.data.code);
+    await enroll(rotation.json.data.code);
     assert.equal((await cloudApi("GET", "/api/devices")).json.data.server.generation, 2);
     const row = (await dbQuery(CLOUD_DB,"SELECT reserved_quantity FROM inventory_stock WHERE variant_id=$1",[variantId])).rows[0];
     assert.equal(Number(row.reserved_quantity),10);
@@ -498,6 +505,376 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     stage5.lanToken = lanToken;
   });
 
+  // Opt-in standalone run after the three bootstrap tests. Uses separate
+  // packaged app profiles and the same disposable cloud and LAN databases.
+  if (process.env.EZPOS_DESKTOP_LAN_TEST === "1")
+    it("Windows tills retain receipts through both outages", async () => {
+      const { lan, lanToken } = stage5;
+      const { createRequire } = await import("node:module");
+      const { mkdtempSync } = await import("node:fs");
+      const { _electron } = createRequire(join(BACKEND_DIR, "../pos/package.json"))("playwright");
+      const executablePath = process.env.EZPOS_PILOT_EXE;
+      assert.ok(executablePath);
+      const email = async (id: number) =>
+        (await dbQuery(CLOUD_DB, "SELECT email FROM users WHERE id=$1", [id])).rows[0].email;
+      const staff = await email(salesUserId),
+        owner = await email(ownerUserId);
+      const ticket = await cloudApi("POST", "/api/devices/issue", { kind: "staff", email: staff });
+      const password = "cashier-local-test-password";
+      assert.equal(
+        (await lan("POST", "/api/devices/staff", { email: staff, password, code: ticket.json.data.code }))
+          .status,
+        200,
+      );
+      const other = await cloudApi("POST", "/api/registers", { name: "Windows B" });
+      assert.equal(other.status, 201);
+      const drawers = [registerId, other.json.data.id];
+      await waitFor(
+        "second drawer",
+        async () => !!(await dbQuery(LAN_DB, "SELECT FROM registers WHERE id=$1", [drawers[1]])).rowCount,
+      );
+      const apps: any[] = [],
+        pages: any[] = [];
+      const counters: number[] = [];
+      const origin = "http://127.0.0.1:" + LAN_PORT;
+      try {
+        for (const [i, user] of [owner, staff].entries()) {
+          const terminal = await lan("POST", "/api/terminals", { name: "Windows " + i }, lanToken);
+          assert.equal(terminal.status, 201);
+          const terminalId = terminal.json.data.id;
+          counters.push(terminalId);
+          const invitation = await lan(
+            "POST",
+            "/api/devices/issue",
+            { kind: "station", terminalId },
+            lanToken,
+          );
+          assert.equal(invitation.status, 200);
+          const dir = mkdtempSync(join(tmpdir(), "ezpos-lan-"));
+          const app: any = await _electron.launch({
+            executablePath,
+            args: ["--user-data-dir=" + dir],
+            timeout: 20000,
+          });
+          apps.push(app);
+          const page: any = await app.firstWindow();
+          pages.push(page);
+          await page.getByText(/Local storage ready/).waitFor({ timeout: 25000 });
+          for (const [key, value] of Object.entries({
+            origin,
+            businessId,
+            locationId,
+            terminalId,
+            code: invitation.json.data.code,
+            email: user,
+            password: i ? password : "store-only-test-password",
+          }))
+            await page.locator('input[name="' + key + '"]').fill(String(value));
+          await page.locator('input[type="checkbox"]').check();
+          await page.locator('button[type="submit"]').click();
+          await page.getByText("Stage10 Checkouts", { exact: true }).first().waitFor({ timeout: 15000 });
+        }
+        const run = process.env.EZPOS_RECONCILIATION_RUN;
+        const history: { shift_id: number; origin_uuid: string; idempotency_key: string }[] = [];
+        if (run) assert.equal(volume, 12, "Reconciliation uses the default 13 opening units");
+        for (let close = 1; close <= (run ? 3 : 1); close++) {
+          for (const [i, page] of pages.entries()) {
+            if (close > 1) {
+              await page.reload();
+              await page.getByText("Stage10 Checkouts", { exact: true }).first().waitFor({ timeout: 15000 });
+            }
+            const opened: number = await page.evaluate(
+              async (drawer: number) =>
+                (
+                  await fetch("/api/registers/" + drawer + "/open", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ openingCash: 0 }),
+                  })
+                ).status,
+              drawers[i],
+            );
+            assert.equal(opened, 201);
+          }
+          stopServer(cloudProc);
+          cloudProc = null;
+          await waitFor("WAN unavailable", async () => !(await serverUp(CLOUD_PORT)), 15000);
+          const disrupted = performance.now();
+          const keys: string[] = await Promise.all(
+            pages.map(async (page) => {
+              await page.getByText("Stage10 Checkouts", { exact: true }).first().click();
+              await page.getByRole("button", { name: /charge customer/i }).click({ timeout: 8000 });
+              await page.getByRole("spinbutton", { name: "Cash Receive" }).fill("120", { timeout: 8000 });
+              const reply = page.waitForResponse((r: any) => r.url().endsWith("/api/sales"), {
+                timeout: 12000,
+              });
+              await page.getByRole("button", { name: "Confirm Payment" }).click();
+              const res = await reply;
+              assert.equal(res.status(), 201);
+              return res.request().postDataJSON().idempotencyKey;
+            }),
+          );
+          assert.equal(new Set(keys).size, 2);
+          const rows = async (db: string, filter = keys) =>
+            (
+              await dbQuery(
+                db,
+                `SELECT r.origin_uuid,r.digest,r.shift_id,r.counter_id,
+                s.cashier_user_id,s.idempotency_key,s.final_total::float8 AS total,s.due_amount::float8 AS due,
+                p.amount::float8 AS paid,p.payment_method
+                FROM accepted_receipts r
+                JOIN sales s ON r.sale_id=s.id AND s.business_id=r.business_id
+                JOIN sale_payments p ON p.sale_id=s.id AND p.business_id=s.business_id
+                WHERE s.idempotency_key=ANY($1::text[]) ORDER BY array_position($1::text[],s.idempotency_key)`,
+                [filter],
+              )
+            ).rows;
+          const receipts = await rows(LAN_DB);
+          assert.equal(receipts.length, 2);
+          assert.deepEqual(
+            receipts.map((r) => r.idempotency_key),
+            keys,
+          );
+          assert.deepEqual(
+            receipts.map((r) => Number(r.counter_id)),
+            counters,
+          );
+          assert.deepEqual(
+            receipts.map((r) => r.cashier_user_id),
+            [ownerUserId, salesUserId],
+          );
+          assert.equal(new Set(receipts.map((r) => r.shift_id)).size, 2);
+          assert.ok(
+            receipts.every(
+              (r) => r.paid === 100 && r.total === 100 && r.due === 0 && r.payment_method === "cash",
+            ),
+          );
+          const deliveries = async () =>
+            (
+              await dbQuery(
+                LAN_DB,
+                `SELECT s.synced_at IS NOT NULL AS synced,
+                o.state='acknowledged' AS settled FROM sales s JOIN sync_outbox o
+                ON o.kind='sale' AND o.local_id=s.id WHERE s.idempotency_key=ANY($1::text[])`,
+                [keys],
+              )
+            ).rows;
+          assert.deepEqual(await deliveries(), Array(2).fill({ synced: false, settled: false }));
+          assert.equal((await rows(CLOUD_DB)).length, 0);
+          stopServer(lanProc);
+          lanProc = null;
+          await waitFor("shop unavailable", async () => !(await serverUp(LAN_PORT)), 15000);
+          for (const page of pages) {
+            assert.equal(await page.evaluate(async () => (await fetch("/api/products")).status), 503);
+            assert.equal(await page.evaluate(() => (window as any).ezposDesktop.pending()), null);
+          }
+          cloudProc = spawnServer(
+            {
+              ...process.env,
+              PORT: String(CLOUD_PORT),
+              DATABASE_URL: CLOUD_URL,
+              AUTH_JWT_SECRET: JWT,
+              JOBS_ENABLED: "false",
+              EZPOS_SYNC_ENABLED: "false",
+              EZPOS_ENROLLMENT_ENABLED: "true",
+            },
+            openSync(CLOUD_LOG, "a"),
+          );
+          await waitFor("cloud restored", () => serverUp(CLOUD_PORT), 60000);
+          lanProc = spawnServer(lanEnv, openSync(LAN_LOG, "a"), true);
+          await ready();
+          await waitFor("confirmed cloud receipts", async () => (await rows(CLOUD_DB)).length === 2, 60000);
+          assert.deepEqual(await rows(CLOUD_DB), receipts);
+          await waitFor(
+            "both LAN acknowledgements",
+            async () => (await deliveries()).filter((r) => r.synced && r.settled).length === 2,
+          );
+          const recoveryMs = Math.ceil(performance.now() - disrupted);
+          for (const [i, page] of pages.entries()) {
+            assert.equal(await page.evaluate(async () => (await fetch("/api/products")).status), 200);
+            const closed = await page.evaluate(async () => {
+              const current = (await (await fetch("/api/sessions/current")).json()).data;
+              const response = await fetch("/api/sessions/" + current.id + "/close", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ countedCash: 100 }),
+              });
+              return { id: current.id, status: response.status };
+            });
+            assert.equal(closed.id, receipts[i].shift_id);
+            assert.equal(closed.status, 200);
+          }
+          history.push(...receipts);
+          const shifts = history.map((r) => r.shift_id);
+          const count = close * 2;
+          assert.equal(new Set(shifts).size, count);
+          assert.equal(new Set(history.map((r) => r.origin_uuid)).size, count);
+          const evidence = async (db: string) =>
+            (
+              await dbQuery(
+                db,
+                `SELECT event_id,session_id,evidence
+                FROM shift_history WHERE session_id=ANY($1::int[]) AND evidence->>'status'='closed'
+                ORDER BY session_id`,
+                [shifts],
+              )
+            ).rows;
+          const closes = await evidence(LAN_DB);
+          assert.equal(closes.length, count);
+          const balanced = await dbQuery(
+            LAN_DB,
+            `SELECT id FROM register_sessions
+                WHERE business_id=$1 AND id=ANY($2::int[]) AND terminal_id=ANY($3::int[])
+                AND status='closed' AND opening_cash=0 AND counted_cash=100 AND expected_cash=100 AND difference=0`,
+            [businessId, shifts, counters],
+          );
+          assert.equal(balanced.rowCount, count);
+          if (run) {
+            const transactions = await dbQuery(
+              LAN_DB,
+              `SELECT t.session_id, t.amount::float8 cash,
+                  s.idempotency_key FROM register_transactions t
+                  LEFT JOIN sales s ON s.business_id=t.business_id AND t.reference_id=s.id
+                  WHERE t.business_id=$1 AND t.type IN ('sale','cash_refund')
+                  ORDER BY t.session_id`,
+              [businessId],
+            );
+            assert.deepEqual(
+              transactions.rows,
+              history
+                .map((r) => ({
+                  session_id: r.shift_id,
+                  cash: 100,
+                  idempotency_key: r.idempotency_key,
+                }))
+                .sort((a, b) => a.session_id - b.session_id),
+            );
+          }
+          assert.deepEqual(new Set(closes.map((row) => row.session_id)), new Set(shifts));
+          assert.ok(
+            closes.every((row) => row.evidence.difference != null && Number(row.evidence.difference) === 0),
+          );
+          await waitFor("replicated closes", async () => (await evidence(CLOUD_DB)).length === count, 60000);
+          assert.deepEqual(await evidence(CLOUD_DB), closes);
+          await waitFor(
+            "counter shift acknowledgements",
+            async () =>
+              (
+                await dbQuery(
+                  LAN_DB,
+                  `
+                SELECT 1 FROM shift_history h LEFT JOIN shift_delivery d USING(event_id)
+                WHERE h.session_id=ANY($1::int[]) AND d.event_id IS NULL`,
+                  [shifts],
+                )
+              ).rowCount === 0,
+            60000,
+          );
+          for (const db of [LAN_DB, CLOUD_DB]) {
+            assert.deepEqual(
+              await rows(
+                db,
+                history.map((r) => r.idempotency_key),
+              ),
+              history,
+            );
+            if (run) {
+              const ledger = await dbQuery(
+                db,
+                `SELECT count(*)::int sales, count(distinct invoice_number)::int invoices,
+                    sum(final_total)::float8 gross,sum(due_amount)::float8 due,
+                    (SELECT count(*)::int FROM sale_payments WHERE business_id=$1) payments,
+                    (SELECT count(*)::int FROM sale_refunds WHERE business_id=$1) refunds,
+                    (SELECT count(*)::int FROM inventory_reservations WHERE business_id=$1) reservations,
+                    (SELECT count(*)::int FROM inventory_movements WHERE business_id=$1 AND movement_type='sale') movements,
+                    (SELECT count(distinct reference_id)::int FROM inventory_movements WHERE business_id=$1 AND variant_id=$2 AND movement_type='sale' AND quantity=1) sold,
+                    (SELECT count(*)::int FROM inventory_movements WHERE business_id=$1 AND movement_type='return') returns
+                    FROM sales WHERE business_id=$1`,
+                [businessId, loadVariant],
+              );
+              assert.deepEqual(ledger.rows, [
+                {
+                  sales: count,
+                  invoices: count,
+                  gross: 100 * count,
+                  due: 0,
+                  payments: count,
+                  refunds: 0,
+                  reservations: 0,
+                  movements: count,
+                  sold: count,
+                  returns: 0,
+                },
+              ]);
+            }
+            // Cloud holds the shop's remaining budget against double sale.
+            // Only the LAN copy can spend these units. Neither has an online order.
+            const stock = await dbQuery(
+              db,
+              `SELECT s.quantity::float8 units,s.reserved_quantity::float8 reserved,b.remaining::float8 assigned
+                FROM inventory_stock s JOIN store_budget b USING(business_id,location_id,variant_id)
+                WHERE s.business_id=$1 AND s.variant_id=$2`,
+              [businessId, loadVariant],
+            );
+            const units = volume + 1 - count;
+            assert.deepEqual(stock.rows, [{ units, reserved: db === CLOUD_DB ? units : 0, assigned: units }]);
+          }
+          assert.deepEqual(await deliveries(), Array(2).fill({ synced: true, settled: true }));
+          if (run) {
+            await waitFor(
+              "empty shop queue",
+              async () =>
+                (
+                  await dbQuery(
+                    LAN_DB,
+                    "SELECT 1 FROM sync_outbox WHERE state IS DISTINCT FROM 'acknowledged'",
+                  )
+                ).rowCount === 0,
+              30000,
+            );
+            console.log(
+              "RECONCILED_CLOSE",
+              JSON.stringify({
+                run,
+                group: "lan",
+                close,
+                drawers: count,
+                sales: count,
+                gross: 100 * count,
+                paid: 100 * count,
+                refunds: 0,
+                cash: 100 * count,
+                due: 0,
+                confirmed: 0,
+                released: 0,
+                reserved: 0,
+                shopBudget: volume + 1 - count,
+                sold: count,
+                returned: 0,
+                stock: volume + 1 - count,
+                pending: 0,
+                oldestMs: null,
+                recoveryMs,
+              }),
+            );
+          } else
+            console.log(
+              "LAN_PILOT",
+              JSON.stringify({
+                counters: 2,
+                closes: 2,
+                cash: 200,
+                queuedDuringOutage: 2,
+                pending: 0,
+                remaining: volume + 1 - count,
+              }),
+            );
+        }
+      } finally {
+        await Promise.allSettled(apps.map((app) => app.close()));
+      }
+    });
+
   it("preserves purchased batch identity without replicating purchase parents",async()=>{
     const read=(db:string)=>dbQuery(db,"SELECT id,scan_code,purchase_item_id FROM inventory_batches WHERE variant_id=$1",[variantId]);
     const local=(await read(LAN_DB)).rows[0], cloud=(await read(CLOUD_DB)).rows[0];
@@ -523,6 +900,7 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
 
   it("LAN→cloud: a LAN sale syncs once, attributed and stock-consistent", async () => {
     const { lan, lanToken } = stage5;
+    await pitr?.base();
     const key = `stage5-sale-${Date.now()}`;
     const sale = await lan("POST", "/api/sales", {
       saleDate: new Date().toISOString(),
@@ -643,19 +1021,492 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     assert.equal((await post("/api/expenses",{})).status,404);
   });
 
+  if (interruptCheckout) {
+    it(
+      salvage
+        ? "in-flight checkout: recover the missing commit from the fenced primary's surviving log"
+        : missingCommit
+          ? "in-flight checkout: missing commit prevents reopening after primary loss"
+          : "in-flight checkout: two retries after primary loss recover a single original cash receipt",
+      async () => {
+        assert.ok(pitr?.streaming);
+        const { lan, lanToken } = stage5;
+        const post = (body: unknown) => lan("POST", "/api/sales", body, lanToken);
+        const basket = () => ({
+          saleDate: new Date().toISOString(),
+          customerId: null,
+          discount: null,
+          vatPercent: 0,
+          payments: [{ method: "cash", amount: 100, tendered: 100 }],
+          idempotencyKey: crypto.randomUUID(),
+          items: [{ variantId, quantity: 1, unitPrice: 100, discount: null }],
+        });
+        const first = basket(),
+          uncertain = basket(),
+          fresh = basket();
+        const keys = [first.idempotencyKey, uncertain.idempotencyKey, fresh.idempotencyKey];
+        const stock = async (db: string) =>
+          Number(
+            (
+              await dbQuery(
+                db,
+                "SELECT quantity FROM inventory_stock WHERE business_id=$1 AND variant_id=$2",
+                [businessId, variantId],
+              )
+            ).rows[0].quantity,
+          );
+        const initial = await stock(CLOUD_DB);
+        assert.equal(await stock(LAN_DB), initial);
+        cloudInterrupted = performance.now();
+        stopServer(cloudProc);
+        cloudProc = null;
+        await waitFor("cloud interrupted", async () => !(await serverUp(CLOUD_PORT)), 15000);
+        assert.equal((await post(first)).status, 201);
+        const prior = (
+          await dbQuery(LAN_DB, "SELECT sync_uuid,invoice_number FROM sales WHERE idempotency_key=$1", [
+            keys[0],
+          ])
+        ).rows[0];
+        assert.ok(prior?.sync_uuid && prior.invoice_number);
+        await admin.end();
+        const result = await pitr.crashDuringSale(
+          uncertain.idempotencyKey,
+          () => post(uncertain),
+          async () => {
+            stopServer(lanProc);
+            lanProc = null;
+            await waitFor(
+              "both checkout processes stopped",
+              async () => !(await serverUp(LAN_PORT)) && !(await serverUp(CLOUD_PORT)),
+            );
+          },
+          missingCommit ? prior : undefined,
+          salvage,
+        );
+        if (missingCommit && !salvage) {
+          assert.equal(result.blocked, true);
+          assert.equal(await serverUp(LAN_PORT), false);
+          assert.equal(await serverUp(CLOUD_PORT), false);
+          return;
+        }
+        const { start, receipt } = result;
+        admin = await adminClient();
+        await admin.connect();
+        assert.deepEqual(
+          (
+            await dbQuery(LAN_DB, "SELECT sync_uuid,invoice_number FROM sales WHERE idempotency_key=$1", [
+              keys[0],
+            ])
+          ).rows,
+          [prior],
+        );
+        assert.equal(await stock(LAN_DB), initial - 2);
+        lanProc = spawnServer(lanEnv, openSync(LAN_LOG, "a"), true);
+        await ready();
+        const retries = await Promise.all([post(uncertain), post(uncertain)]);
+        for (const retry of retries) {
+          assert.equal(retry.status, 201, JSON.stringify(retry.json?.message));
+          assert.equal(retry.json.data.sale.id, receipt.id);
+          assert.equal(retry.json.data.sale.invoiceNumber, receipt.invoice_number);
+          assert.equal(retry.json.data.paidAmount, 100);
+        }
+        const changed = await post({
+          ...uncertain,
+          payments: [{ method: "cash", amount: 200, tendered: 200 }],
+          items: [{ variantId, quantity: 2, unitPrice: 100, discount: null }],
+        });
+        assert.equal(changed.status, 409, "A different basket cannot reuse the interrupted operation key");
+        assert.equal(await stock(LAN_DB), initial - 2);
+        const saved = (
+          await dbQuery(
+            LAN_DB,
+            `SELECT s.id,s.invoice_number,s.sync_uuid,o.event_id,r.digest,
+              p.amount::float8 AS paid,i.quantity::float8 AS units FROM sales s
+              JOIN sync_outbox o ON o.kind='sale' AND o.local_id=s.id JOIN accepted_receipts r ON r.sale_id=s.id
+              JOIN sale_payments p ON p.sale_id=s.id JOIN sale_items i ON i.sale_id=s.id
+              WHERE s.idempotency_key=$1 AND s.synced_at IS NULL`,
+            [keys[1]],
+          )
+        ).rows;
+        assert.deepEqual(saved, [receipt]);
+        cloudProc = spawnServer(
+          {
+            ...process.env,
+            PORT: String(CLOUD_PORT),
+            DATABASE_URL: CLOUD_URL,
+            AUTH_JWT_SECRET: JWT,
+            JOBS_ENABLED: "false",
+            AUTH_RATE_LIMIT_MAX: "10000",
+            EZPOS_SYNC_ENABLED: "false",
+            EZPOS_ENROLLMENT_ENABLED: "true",
+          },
+          openSync(CLOUD_LOG, "a"),
+        );
+        await waitFor("cloud reopened", () => serverUp(CLOUD_PORT), 60000);
+        const settled = async (n: number) =>
+          (
+            await dbQuery(
+              LAN_DB,
+              `SELECT FROM sales s JOIN sync_outbox o ON o.kind='sale' AND o.local_id=s.id
+              WHERE s.idempotency_key=ANY($1) AND s.synced_at IS NOT NULL AND o.state='acknowledged'`,
+              [keys],
+            )
+          ).rowCount === n;
+        await waitFor("both recovered sales confirmed", () => settled(2));
+        assert.equal((await post(fresh)).status, 201);
+        await waitFor("new checkout acknowledged", () => settled(3));
+        const now = performance.now();
+        const ledger = async (db: string) =>
+          (
+            await dbQuery(
+              db,
+              `SELECT s.idempotency_key AS key,r.digest,r.origin_uuid,r.store_invoice,
+              p.payment_method,p.amount::float8 AS paid,i.quantity::float8 AS units FROM sales s
+              JOIN accepted_receipts r ON r.sale_id=s.id JOIN sale_payments p ON p.sale_id=s.id
+              JOIN sale_items i ON i.sale_id=s.id WHERE s.idempotency_key=ANY($1) ORDER BY s.idempotency_key`,
+              [keys],
+            )
+          ).rows;
+        const local = await ledger(LAN_DB);
+        assert.deepEqual(
+          local.map((r) => r.key),
+          [...keys].sort(),
+        );
+        assert.ok(local.every((r) => r.payment_method === "cash" && r.paid === 100 && r.units === 1));
+        assert.deepEqual(await ledger(CLOUD_DB), local);
+        assert.equal(
+          (
+            await dbQuery(
+              CLOUD_DB,
+              "SELECT FROM sync_inbox WHERE event_id=$1 AND entity_id=$2 AND kind='sale'",
+              [receipt.event_id, receipt.sync_uuid],
+            )
+          ).rowCount,
+          1,
+        );
+        for (const db of [CLOUD_DB, LAN_DB]) assert.equal(await stock(db), initial - 3);
+        const shopMs = Math.ceil(now - start),
+          cloudMs = Math.ceil(now - cloudInterrupted);
+        console.log(
+          "CHECKOUT_REOPEN",
+          JSON.stringify({ shopMs, cloudMs, retries: retries.length, confirmed: local.length, units: 3 }),
+        );
+        assert.ok(shopMs <= 30 * 60000 && cloudMs <= 60 * 60000);
+      },
+    );
+    return;
+  }
+
+  if (linkRequested) {
+    if (process.env.EZPOS_CATALOG_DRILL === "1")
+      it("S12 resumes a partial catalog while a serial is sold and a product changes", async () => {
+        assert.ok(link);
+        const relay = link;
+        const code = "S12-ONE";
+        const created = await cloudApi("POST", "/api/product", {
+          name: "S12 original",
+          categoryId: null,
+          brandId: null,
+          unitId,
+          description: "",
+          productType: "physical",
+          hasVariants: false,
+          trackingType: "serial",
+          supplierId: null,
+          status: "active",
+          imageUrl: null,
+          imageFile: null,
+          source: "opening",
+          variants: [
+            {
+              sku: "",
+              barcode: null,
+              sellingPrice: 100,
+              alertQuantity: 0,
+              isDefault: true,
+              status: "active",
+              imageUrl: null,
+              imageFile: null,
+              batchNumber: "",
+              purchasePrice: 40,
+              // Leave a second unit available so the resale check reaches
+              // serial validation instead of failing on aggregate stock.
+              quantity: 2,
+              serialNumbers: [{ serial: code }, { serial: "S12-OTHER" }],
+              expiryDate: null,
+            },
+          ],
+        });
+        assert.equal(created.status, 201, JSON.stringify(created.json));
+        const product = created.json.data.productId;
+        const variant = (
+          await dbQuery(CLOUD_DB, "SELECT id FROM product_variants WHERE business_id=$1 AND product_id=$2", [
+            businessId,
+            product,
+          ])
+        ).rows[0].id;
+        await waitFor(
+          "initial product",
+          async () => !!(await dbQuery(LAN_DB, "SELECT FROM product_variants WHERE id=$1", [variant])).rowCount,
+        );
+        // Simulate an older installation retaining a restricted serial. Only
+        // the cloud may sell it. A catalog pull must never grant it locally.
+        await dbQuery(
+          LAN_DB,
+          `INSERT INTO serial_numbers(business_id,location_id,variant_id,serial_number,status)
+                  VALUES($1,$2,$3,$4,'quarantined')`,
+          [businessId, locationId, variant, code],
+        );
+        const snapshot = async () =>
+          (
+            await dbQuery(
+              LAN_DB,
+              `SELECT p.name, s.status,
+                  (SELECT count(*)::int FROM variant_barcode_aliases WHERE variant_id=$1) aliases
+                  FROM serial_numbers s JOIN product_variants v ON v.id=s.variant_id
+                  JOIN products p ON p.id=v.product_id WHERE s.variant_id=$1 AND s.serial_number=$2`,
+              [variant, code],
+            )
+          ).rows;
+        relay.interruptSecondPage();
+        await dbQuery(
+          CLOUD_DB,
+          `INSERT INTO variant_barcode_aliases(business_id,variant_id,barcode)
+                  SELECT $1,$2,'S12-'||n FROM generate_series(1,205)n`,
+          [businessId, variant],
+        );
+        await waitFor("second catalog page withheld", async () => relay.interrupted(), 30000);
+        const before = relay.pageRequests();
+        assert.equal(before.at(-1), 1);
+        const stage = await dbQuery(
+          LAN_DB,
+          `SELECT p.page, p.revision>r.revision AS ahead
+                  FROM stock_pages p JOIN store_revision r USING(business_id,location_id)
+                  WHERE p.business_id=$1 AND p.location_id=$2`,
+          [businessId, locationId],
+        );
+        assert.deepEqual(stage.rows, [{ page: 0, ahead: true }]);
+        assert.deepEqual(await snapshot(), [{ name: "S12 original", status: "quarantined", aliases: 0 }]);
+        await dbQuery(CLOUD_DB, "UPDATE products SET name='S12 revised' WHERE id=$1", [product]);
+        await dbQuery(
+          CLOUD_DB,
+          "DELETE FROM variant_barcode_aliases WHERE variant_id=$1 AND barcode='S12-205'",
+          [variant],
+        );
+        const sale = {
+          saleDate: new Date().toISOString(),
+          customerId: null,
+          discount: null,
+          vatPercent: 0,
+          idempotencyKey: crypto.randomUUID(),
+          payments: [{ method: "cash", amount: 100, tendered: 100 }],
+          items: [{ variantId: variant, quantity: 1, unitPrice: 100, discount: null, serialNumbers: [code] }],
+        };
+        const paid = await cloudApi("POST", "/api/sales", sale);
+        assert.equal(paid.status, 201, JSON.stringify(paid.json));
+        stopServer(lanProc);
+        lanProc = null;
+        await waitFor("interrupted catalog worker stopped", async () => !(await serverUp(LAN_PORT)), 15000);
+        relay.reconnect();
+        lanProc = spawnServer(lanEnv, openSync(LAN_LOG, "a"), true);
+        await ready();
+        await waitFor(
+          "serial sale and late edit",
+          async () => {
+            const [row] = await snapshot();
+            return row?.status === "sold" && row.name === "S12 revised" && row.aliases === 204;
+          },
+          45000,
+        );
+        assert.equal(relay.pageRequests()[before.length], 1, "restart must request the missing page");
+        const duplicate = await cloudApi("POST", "/api/sales", {
+          ...sale,
+          idempotencyKey: crypto.randomUUID(),
+        });
+        assert.equal(duplicate.status, 409, "Serial resale: " + duplicate.json?.message);
+        assert.match(duplicate.json.message, /serial.*not available/i);
+        const ledger = await dbQuery(
+          CLOUD_DB,
+          `SELECT n.status, i.quantity::float8 units, p.amount::float8 paid,
+                  s.quantity::float8 remaining FROM serial_numbers n JOIN sale_items i ON i.id=n.sale_item_id
+                  JOIN sale_payments p ON p.sale_id=i.sale_id JOIN inventory_stock s
+                    ON s.variant_id=n.variant_id AND s.location_id=n.location_id AND s.business_id=n.business_id
+                  WHERE n.variant_id=$1 AND n.serial_number=$2`,
+          [variant, code],
+        );
+        assert.deepEqual(ledger.rows, [{ status: "sold", units: 1, paid: 100, remaining: 1 }]);
+        const available = await dbQuery(CLOUD_DB,
+          "SELECT serial_number FROM serial_numbers WHERE variant_id=$1 AND status='in_stock'", [variant]);
+        assert.deepEqual(available.rows, [{ serial_number: "S12-OTHER" }]);
+        console.log("CATALOG_RESTART", JSON.stringify({ resumedPage: 1, aliases: 204, sold: 1, remaining: 1 }));
+      });
+
+    it("network partition: an unacknowledged sale survives worker loss and reconnects once", async () => {
+      assert.ok(link);
+      const relay = link;
+      const { lan, lanToken } = stage5;
+      const keys = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+      const sell = async (index: number) => {
+        const result = await lan(
+          "POST",
+          "/api/sales",
+          {
+            saleDate: new Date().toISOString(),
+            customerId: null,
+            discount: null,
+            vatPercent: 0,
+            payments: [{ method: "cash", amount: 100, tendered: 100 }],
+            idempotencyKey: keys[index],
+            items: [{ variantId, quantity: 1, unitPrice: 100, discount: null }],
+          },
+          lanToken,
+        );
+        assert.equal(result.status, 201, JSON.stringify(result.json?.message));
+      };
+      const local = async () =>
+        (
+          await dbQuery(
+            LAN_DB,
+            `SELECT s.idempotency_key AS key,
+          s.synced_at IS NOT NULL AS synced, o.event_id, o.state, o.receipt, o.lease_until
+          FROM sales s JOIN sync_outbox o ON o.local_id=s.id AND o.kind='sale'
+          WHERE s.idempotency_key=ANY($1) ORDER BY s.id`,
+            [keys],
+          )
+        ).rows;
+      const remote = async () =>
+        (
+          await dbQuery(
+            CLOUD_DB,
+            `SELECT s.idempotency_key AS key,
+          i.event_id,i.receipt,i.applied_at FROM sales s JOIN sync_inbox i
+          ON i.kind='sale' AND i.business_id=s.business_id AND (i.receipt->>'remoteId')::int=s.id
+          WHERE s.idempotency_key=ANY($1) ORDER BY s.idempotency_key`,
+            [keys],
+          )
+        ).rows;
+      const quantity = async (db: string) =>
+        Number(
+          (
+            await dbQuery(
+              db,
+              "SELECT quantity FROM inventory_stock WHERE business_id=$1 AND variant_id=$2",
+              [businessId, variantId],
+            )
+          ).rows[0].quantity,
+        );
+      const stock = await quantity(CLOUD_DB);
+      assert.equal(await quantity(LAN_DB), stock);
+      relay.arm();
+      await sell(0);
+      await waitFor("cloud committed but shop has no reply", async () => relay.heldAt() > 0, 15000, 50);
+      const original = await remote();
+      const inflight = await local();
+      assert.equal(original.length, 1);
+      assert.equal(original[0].key, keys[0]);
+      assert.equal(inflight[0].event_id, original[0].event_id);
+      assert.equal(inflight[0].state, "sending");
+      assert.equal(inflight[0].synced, false);
+      assert.equal(inflight[0].receipt, null);
+      assert.ok(inflight[0].lease_until.getTime() > Date.now());
+      const down = performance.now();
+      stopServer(lanProc);
+      lanProc = null;
+      await waitFor("shop offline", async () => !(await serverUp(LAN_PORT)), 15000);
+      assert.ok(await serverUp(CLOUD_PORT));
+      lanProc = spawnServer(lanEnv, openSync(LAN_LOG, "a"), true);
+      await ready();
+      await waitFor("shop attempting sync on the broken link", async () => relay.blocked() > 0, 15000);
+      await sell(1);
+      const reopened = performance.now();
+      const pending = await local();
+      assert.deepEqual(
+        pending.map((s) => s.key),
+        keys.slice(0, 2),
+      );
+      assert.ok(pending.every((s) => !s.synced && !s.receipt));
+      assert.equal(pending[0].event_id, original[0].event_id);
+      assert.deepEqual(await remote(), original);
+      assert.equal(await quantity(LAN_DB), stock - 2);
+      assert.equal(await quantity(CLOUD_DB), stock - 1);
+      console.log(
+        "LINK_PENDING",
+        JSON.stringify({
+          pending: pending.length,
+          cloud: original.length,
+          blocked: relay.blocked(),
+          shopMs: Math.ceil(reopened - down),
+        }),
+      );
+
+      // Let the production clock expire the old lease. Never rewrite queue timestamps.
+      const connected = performance.now();
+      relay.throttleOnce();
+      relay.reconnect();
+      const delivered = async (n: number) => {
+        const rows = await local();
+        return rows.length === n && rows.every((r) => r.synced && r.state === "acknowledged");
+      };
+      await waitFor("shop backlog and lost reply reconciled", () => delivered(2), 210000);
+      const drained = performance.now();
+      const retry = relay.retryWindow();
+      assert.ok(retry.waitedMs >= retry.requiredMs, "The terminal retried before Retry-After");
+      console.log("LINK_THROTTLE", JSON.stringify(retry));
+      await sell(2);
+      await waitFor("fresh checkout after network recovery", () => delivered(3));
+      const finished = performance.now();
+      const receipts = await remote();
+      assert.equal(receipts.length, 3);
+      assert.deepEqual(
+        receipts.find((r) => r.key === keys[0]),
+        original[0],
+      );
+      for (const row of await local()) {
+        const cloud = receipts.find((r) => r.key === row.key);
+        assert.equal(row.event_id, cloud.event_id);
+        assert.deepEqual(row.receipt, cloud.receipt);
+      }
+      const ledger = async (db: string) =>
+        (
+          await dbQuery(
+            db,
+            `SELECT s.idempotency_key AS key,
+          r.origin_uuid,r.digest, p.payment_method,p.amount::int AS paid, i.quantity::int AS units
+          FROM sales s JOIN accepted_receipts r ON r.sale_id=s.id
+          JOIN sale_payments p ON p.sale_id=s.id JOIN sale_items i ON i.sale_id=s.id
+          WHERE s.idempotency_key=ANY($1) ORDER BY s.idempotency_key`,
+            [keys],
+          )
+        ).rows;
+      const proof = await ledger(LAN_DB);
+      assert.deepEqual(
+        proof.map((r) => r.key),
+        [...keys].sort(),
+      );
+      assert.ok(proof.every((r) => r.payment_method === "cash" && r.paid === 100 && r.units === 1));
+      assert.deepEqual(await ledger(CLOUD_DB), proof);
+      for (const db of [LAN_DB, CLOUD_DB]) assert.equal(await quantity(db), stock - 3);
+      console.log(
+        "LINK_RECOVERED",
+        JSON.stringify({
+          drainMs: Math.ceil(drained - connected),
+          totalMs: Math.ceil(finished - relay.heldAt()),
+          confirmed: proof.length,
+          pending: 0,
+          units: 3,
+        }),
+      );
+      assert.ok(finished - down <= 30 * 60000);
+    });
+    // This fixture spends its own stock and replaces the remaining topology scenarios.
+    return;
+  }
+
   it("internet recovery: a burst of LAN sales made while the cloud is down all arrive, once each", async () => {
     const { lan, lanToken } = stage5;
-    // "Internet down": stop the cloud backend. killTree handles the
-    // process group; fuser is the belt-and-braces port hammer (a lingering
-    // listener would fake an up cloud).
-    killTree(cloudProc);
+    if(pitr)cloudInterrupted=performance.now();
+    stopServer(cloudProc);
     cloudProc = null;
-    await new Promise((resolve) => setTimeout(resolve, 800));
-    try {
-      execFileSync("fuser", ["-k", `${CLOUD_PORT}/tcp`], { stdio: "ignore" });
-    } catch {
-      // nothing listening
-    }
     await waitFor("cloud port actually down", async () => {
       try {
         await fetch(`http://127.0.0.1:${CLOUD_PORT}/api/auth/me`);
@@ -666,6 +1517,8 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     }, 15_000);
 
     assert.equal((await lan("POST", "/api/terminals", { name: "Offline admin" }, lanToken)).status, 403);
+    // Reserve an overlapping local number, well above the imported customer IDs.
+    await dbQuery(LAN_DB,"SELECT setval(pg_get_serial_sequence('customers','id'),49999,true)");
     const buyer=await lan("POST","/api/customers",{name:"Offline buyer",phone:"1722012347"},lanToken);
     assert.equal(buyer.status,201);
     // Both databases independently allocate the next serial while disconnected.
@@ -697,7 +1550,22 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
       WHERE o.kind='sale' AND s.idempotency_key=$1`,[keys[0]])).rows[0];
     assert.equal(blocked.state,"waiting");
     assert.ok(blocked.dependency);
+    await dbQuery(LAN_DB,"UPDATE sync_outbox SET next_attempt=now()+interval '1 hour' WHERE event_id=$1",[blocked.dependency]);
+    const status=async()=> (await lan("GET","/api/sync/status",undefined,lanToken)).json.data;
+    const beforePush=(await status()).streams.find((s:{stream:string})=>s.stream==="push").lastPushAt;
 
+    if(pitr){
+      shopInterrupted=performance.now();
+      stopServer(lanProc);
+      lanProc=null;
+      await waitFor("both original applications stopped",async()=>!await serverUp(LAN_PORT)&&!await serverUp(CLOUD_PORT));
+      await admin.end();
+      await pitr.restore();
+      admin=await adminClient();
+      await admin.connect();
+      lanProc=spawnServer(lanEnv,openSync(LAN_LOG,"a"),true);
+      await ready();
+    }
     // Change both price and applicable tax before the upload can reach cloud.
     await dbQuery(CLOUD_DB,`WITH v AS (UPDATE product_variants SET selling_price=125 WHERE id=$1 RETURNING product_id),
       t AS (INSERT INTO tax_rates(business_id,name,rate,is_inclusive,is_active) VALUES($2,'After checkout',10,false,true) RETURNING id)
@@ -721,6 +1589,15 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     assert.equal(pending.reduce((n:number,g:any)=>n+g.receipts,0),2);
     assert.equal(pending.reduce((n:number,g:any)=>n+g.total,0),300);
     assert.equal(pending.reduce((n:number,g:any)=>n+g.change,0),200);
+    await waitFor("unrelated sale confirmed while customer waits",async()=>!!(await dbQuery(LAN_DB,
+      "SELECT FROM sales WHERE idempotency_key=$1 AND synced_at IS NOT NULL",[keys[1]])).rowCount);
+    assert.equal((await dbQuery(CLOUD_DB,"SELECT FROM sales WHERE idempotency_key=$1",[keys[0]])).rowCount,0);
+    const queued=await status();
+    assert.equal(queued.delivery.waiting,1);
+    assert.equal(queued.delivery.customers,1);
+    assert.ok(queued.delivery.oldestAgeSeconds>=0 && queued.delivery.queueReason);
+    assert.equal(queued.streams.find((s:{stream:string})=>s.stream==="push").lastPushAt,beforePush);
+    await dbQuery(LAN_DB,"UPDATE sync_outbox SET next_attempt=now() WHERE event_id=$1",[blocked.dependency]);
     await waitFor("both burst sales replicated", async () => {
       const { rows } = await dbQuery(CLOUD_DB, 
         `SELECT count(*)::int AS n FROM sales WHERE business_id = $1 AND idempotency_key = ANY($2) AND channel = 'offline'`,
@@ -761,6 +1638,13 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
 
   it("local server failure: committed sales survive a LAN restart and still sync", async () => {
     const { lan, lanToken } = stage5;
+    // A second real runtime cannot acquire the worker slot on the same database.
+    execFileSync(process.execPath,["--import","tsx","--input-type=module","-e",`
+      import {startRuntime} from "./src/store/runtime.ts";
+      import assert from "node:assert/strict";
+      await assert.rejects(startRuntime(), /already has a running store server/);
+      process.exit(0);
+    `],{cwd:BACKEND_DIR,env:lanEnv,stdio:"pipe",timeout:30000});
     const key = `stage5-restart-${Date.now()}`;
     const sale = await lan("POST", "/api/sales", {
       saleDate: new Date().toISOString(),
@@ -773,8 +1657,18 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     }, lanToken);
     assert.equal(sale.status, 201);
 
+    if(pitr){
+      await waitFor("fresh post-recovery sale confirmed",async()=>
+        (await dbQuery(CLOUD_DB,"SELECT FROM sales WHERE idempotency_key=$1",[key])).rowCount===1 &&
+        (await dbQuery(LAN_DB,"SELECT FROM sales WHERE idempotency_key=$1 AND synced_at IS NOT NULL",[key])).rowCount===1);
+      const now=performance.now();
+      const shopMs=Math.ceil(now-shopInterrupted),cloudMs=Math.ceil(now-cloudInterrupted);
+      console.log(pitr.streaming?"STANDBY_REOPEN":"PITR_REOPEN",JSON.stringify({shopMs,cloudMs}));
+      assert.ok(shopMs<=30*60000 && cloudMs<=60*60000);
+      return;
+    }
     // Kill the LAN server BEFORE its agent can push this sale.
-    killTree(lanProc);
+    stopServer(lanProc);
     lanProc = null;
     await new Promise((resolve) => setTimeout(resolve, 800));
 
@@ -797,14 +1691,14 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     await waitFor("outstanding receipts reconciled", async () => !(await dbQuery(LAN_DB,
       "SELECT id FROM sales WHERE synced_at IS NULL AND status='completed'", [])).rows.length);
     assert.equal((await cloudApi("POST", "/api/devices/issue", { kind: "replace", confirmed: true })).status, 409);
-    killTree(lanProc);
+    stopServer(lanProc);
     lanProc = null;
     await new Promise(resolve => setTimeout(resolve, 1000));
     const revoked = await cloudApi("POST", "/api/devices/revoke", { kind: "server", terminalId: agentTerminalId });
     assert.equal(revoked.status, 200, JSON.stringify(revoked.json));
     const replacement = await cloudApi("POST", "/api/devices/issue", { kind: "replace", confirmed: true });
     assert.equal(replacement.status, 200, JSON.stringify(replacement.json));
-    enroll(replacement.json.data.code);
+    await enroll(replacement.json.data.code);
     assert.equal((await cloudApi("GET", "/api/devices")).json.data.server.generation, 3);
     const lanLog3 = openSync(LAN_LOG, "a");
     lanProc = spawnServer(lanEnv, lanLog3, true);
@@ -866,6 +1760,16 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     assert.equal(sync.status, 200);
     assert.equal(sync.json.data.results[0].status, "applied", JSON.stringify(sync.json));
 
+    // Simulate a lost reply by sending the unchanged operation again.
+    const resend = async (body: unknown) => (await lan("POST", "/api/offline/sync", {ops:[body]},
+      {Authorization:`Bearer ${lanToken}`, "X-Terminal-Id":String(lanTerminalId)})).json.data.results[0];
+    const replay = await resend(op);
+    assert.equal(replay.saleId, sync.json.data.results[0].saleId);
+    assert.equal(replay.invoiceNumber, sync.json.data.results[0].invoiceNumber);
+    const changed = structuredClone(op);
+    changed.payload.sale.payments[0]!.amount = 10;
+    assert.equal((await resend(changed)).status, "failed");
+
     // The LAN sale (channel offline) reaches the CLOUD through the agent.
     await waitFor("offline-op sale reaches cloud", async () => {
       const { rows } = await dbQuery(CLOUD_DB, 
@@ -881,6 +1785,26 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     // 10 − 3 (LAN sale) − 2 (burst) − 1 (restart) − 1 (replacement)
     //     − 2 (offline op) = 1 — every unit deducted exactly once.
     assert.equal(Number(stock.rows[0].quantity), 1, "cloud stock fully consistent across all modes");
+    const receipt = async (database: string) => {
+      const rows = (await dbQuery(database, `SELECT a.origin_uuid, a.digest, a.store_invoice,
+        a.cloud_invoice, s.id, (SELECT count(*)::int FROM sale_payments WHERE sale_id=s.id) AS payments,
+        (SELECT sum(amount)::int FROM sale_payments WHERE sale_id=s.id) AS paid
+        FROM accepted_receipts a JOIN sales s ON s.id=a.sale_id AND s.business_id=a.business_id
+        WHERE a.business_id=$1 AND a.browser_key=$2 AND s.idempotency_key=$2`, [businessId,key])).rows;
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].paid, 200);
+      assert.equal(rows[0].payments, 1);
+      return rows[0];
+    };
+    const shop = await receipt(LAN_DB);
+    const cloud = await receipt(CLOUD_DB);
+    assert.equal(shop.origin_uuid, cloud.origin_uuid);
+    assert.equal(shop.digest, cloud.digest);
+    assert.equal(cloud.store_invoice, replay.invoiceNumber);
+    assert.ok(cloud.cloud_invoice);
+    await waitFor("same operation mapped to the cloud sale", async () => (await dbQuery(LAN_DB,
+      "SELECT 1 FROM sync_id_map WHERE business_id=$1 AND kind='sale' AND local_id=$2 AND remote_id=$3",
+      [businessId,shop.id,cloud.id])).rows.length === 1);
   });
 
   it("links the provisional reference, original UUID and both invoices without opening a drawer",async()=>{
@@ -892,6 +1816,13 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     const reference=(await dbQuery(LAN_DB,"SELECT confirmed_invoice FROM receipt_status WHERE origin_uuid=$1",[row.origin_uuid])).rows[0].confirmed_invoice;
     const drawerCount=async()=>Number((await dbQuery(LAN_DB,"SELECT count(*) AS n FROM hardware_commands")).rows[0].n);
     const before=await drawerCount();
+    const inspect={reference:row.provisional,request:crypto.randomUUID(),decision:"inspect"};
+    for(const result of [await lan("POST","/api/sync/recovery",inspect,lanToken),await cloudApi("POST","/api/sync/recovery",inspect)]){
+      assert.equal(result.status,200,JSON.stringify(result.json));
+      assert.equal(result.json.data.invoice,reference);
+      assert.equal(result.json.data.delivery,"confirmed");
+      assert.ok(!("facts" in result.json.data));
+    }
     for(const key of [row.provisional,row.browser_key,row.origin_uuid,row.store_invoice,reference]){
       const path="/api/sales/receipts/lookup?reference="+encodeURIComponent(key);
       for(const response of [await lan("GET",path,undefined,lanToken),await cloudApi("GET",path)]){
@@ -1008,11 +1939,16 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
   it("applies cloud quantity effects once without increasing the offline grant",async()=>{
     await dbQuery(LAN_DB,`INSERT INTO serial_numbers(business_id,location_id,variant_id,serial_number,status)
       VALUES ($1,$2,$3,'p4-stale','in_stock'),($1,$2,$3,'p4-sold','sold')`,[businessId,locationId,variantId]);
+    await dbQuery(LAN_DB,`INSERT INTO serial_numbers(business_id,location_id,variant_id,serial_number,status)
+      VALUES ($1,$2,$3,'phase5-cloud-sold','in_stock')`,[businessId,locationId,variantId]);
+    await dbQuery(CLOUD_DB,`INSERT INTO serial_numbers(business_id,location_id,variant_id,serial_number,status)
+      VALUES ($1,$2,$3,'phase5-cloud-sold','sold')`,[businessId,locationId,variantId]);
     await dbQuery(CLOUD_DB,"UPDATE inventory_stock SET quantity=quantity+2.125 WHERE variant_id=$1",[variantId]);
     await dbQuery(CLOUD_DB,"UPDATE inventory_stock SET quantity=quantity-0.125 WHERE variant_id=$1",[variantId]);
     await waitFor("confirmed inventory",async()=>!!(await dbQuery(LAN_DB,`SELECT 1 FROM store_stock_position
       WHERE variant_id=$1 AND physical=3 AND assigned=1 AND pending=0 AND available_before_holds=1`,[variantId])).rows.length);
     assert.deepEqual((await dbQuery(LAN_DB,"SELECT status FROM serial_numbers WHERE serial_number LIKE 'p4-%' ORDER BY serial_number")).rows.map(r=>r.status),["sold","quarantined"]);
+    assert.equal((await dbQuery(LAN_DB,"SELECT status FROM serial_numbers WHERE serial_number='phase5-cloud-sold'")).rows[0].status,"sold");
     const effects=await dbQuery(LAN_DB,"SELECT sum(delta) AS n,count(*)::int AS effects FROM confirmed_effects WHERE variant_id=$1",[variantId]);
     assert.equal(Number(effects.rows[0].n),3);
     assert.equal(effects.rows[0].effects,(await dbQuery(CLOUD_DB,"SELECT count(*)::int AS n FROM stock_effects WHERE variant_id=$1",[variantId])).rows[0].n);
@@ -1024,6 +1960,13 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     const {rows:[event]}=await dbQuery(LAN_DB,`UPDATE sync_outbox SET state='needs_review',receipt=NULL
       WHERE event_id=(SELECT event_id FROM sync_outbox WHERE kind='sale' AND generation=3 AND state='acknowledged'
         ORDER BY seq LIMIT 1) RETURNING event_id,entity_id`,[]);
+    const health=await lan("GET","/api/sync/recovery",undefined,lanToken);
+    assert.equal(health.status,200,JSON.stringify(health.json));
+    assert.ok(health.json.data.pending>=1 && health.json.data.failures>=1);
+    const check=await lan("POST","/api/sync/recovery",{reference:event.event_id,request:crypto.randomUUID(),decision:"inspect"},lanToken);
+    assert.equal(check.status,200,JSON.stringify(check.json));
+    assert.equal(check.json.data.state,"applied_review");
+    assert.equal(check.json.data.verifiable,false);
     const action=async(input:object)=>lan("POST","/api/sync/review",input,lanToken);
     const escalate={event:event.event_id,request:crypto.randomUUID(),action:"escalate"};
     assert.equal((await action(escalate)).status,200);
@@ -1136,7 +2079,7 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     const item=(await dbQuery(CLOUD_DB,"SELECT i.id FROM cash_holds h JOIN sale_items i ON i.sale_id=h.sale_id WHERE origin=$1",[origin])).rows[0];
     const normal=()=>cloudApi("POST","/api/sold_products/refund/"+item.id,{reason:"damaged",disposition:"restock"});
     assert.equal((await normal()).status,409);
-    killTree(cloudProc);
+    stopServer(cloudProc);
     cloudProc=null;
     await waitFor("cloud offline for payout",async()=>!await serverUp(CLOUD_PORT),15000);
     const body={origin,event:crypto.randomUUID(),amount:137.5,confirm:true,reason:"damaged"};
@@ -1299,7 +2242,7 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     assert.equal(list.status,200);
     const opened=await lan("POST","/api/registers/"+registerId+"/open",{openingCash:100},lanToken);
     assert.equal(opened.status,201,JSON.stringify(opened.json));
-    killTree(cloudProc);cloudProc=null;
+    stopServer(cloudProc);cloudProc=null;
     try{
       await waitFor("cloud offline for store work",async()=>!await serverUp(CLOUD_PORT),15000);
       for(const row of list.json.data.rows){
@@ -1391,7 +2334,7 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
       {variant:serial,quantity:2,received:2,cost:40,tracking:"serial",serials:["QA-091","QA-092"]}];
     const inputs:Record<string,object>={collection:{amount:12.25},supplier:{amount:9},spend:{amount:11,title:"Taxi",payee:"Driver",photo},
       order:{amount:15,lines},count:{expected:1,observed:0,reason:"waste"},dispatch:{quantity:1,variant:overrideVariantId}};
-    killTree(cloudProc);cloudProc=null;
+    stopServer(cloudProc);cloudProc=null;
     try{
       await waitFor("cloud offline for variable amounts",async()=>!await serverUp(CLOUD_PORT),15000);
       const catalog=await lan("GET",path+"?options=catalog&q=QA-",undefined,lanToken);
@@ -1515,7 +2458,7 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     assert.equal(rows.length,3);
     const opened=await lan("POST","/api/registers/"+registerId+"/open",{openingCash:20},staffToken);
     assert.equal(opened.status,201,JSON.stringify(opened.json));
-    killTree(cloudProc);cloudProc=null;
+    stopServer(cloudProc);cloudProc=null;
     try{
       await waitFor("offline staff",async()=>!await serverUp(CLOUD_PORT),15000);
       const request=(row:any,amount:number)=>({id:row.id,event:crypto.randomUUID(),digest:row.digest,action:"completed",
@@ -1541,7 +2484,7 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
       const otherCounter=await lan("POST",path,input,{...counterB,Authorization:"Bearer "+staffToken});
       assert.equal(otherCounter.status,409,"approval requires the original open drawer and counter");
       // Force process termination after approval, before any cash movement.
-      killTree(lanProc);lanProc=null;
+      stopServer(lanProc);lanProc=null;
       await waitFor("LAN stopped after approval",async()=>!await serverUp(LAN_PORT),15000);
       assert.equal((await dbQuery(LAN_DB,"SELECT FROM register_transactions WHERE client_op_id=$1",[input.event])).rowCount,0);
       lanProc=spawnServer(lanEnv,openSync(LAN_LOG,"a"),true);
@@ -1702,7 +2645,7 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
        WHERE s.idempotency_key LIKE 'step10-%' ORDER BY s.idempotency_key`)).rows;
     const remaining=async(db:string)=>Number((await dbQuery(db,"SELECT remaining FROM store_budget WHERE variant_id=$1",[loadVariant])).rows[0]?.remaining);
     assert.equal(await remaining(LAN_DB),volume+1);
-    killTree(cloudProc);cloudProc=null;
+    stopServer(cloudProc);cloudProc=null;
     try{
       await waitFor("checkouts isolated",async()=>!await serverUp(CLOUD_PORT),15000);
       const start=performance.now();
@@ -1738,7 +2681,7 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
         assert.equal((await dbQuery(LAN_DB,"SELECT FROM register_sessions WHERE id=$1 AND counted_cash=expected_cash AND counted_cash=$2",
           [session,balances[i]])).rowCount,1);
       }
-      killTree(lanProc);lanProc=null;
+      stopServer(lanProc);lanProc=null;
       await waitFor("stopped LAN",async()=>!await serverUp(LAN_PORT),15000);
       // Age the store verification in the disposable DB without changing the system clock.
       await dbQuery(LAN_DB,"UPDATE store_runtime SET verified_at=now()-interval '25 hours' WHERE singleton");
@@ -1759,8 +2702,29 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     await ready();
     console.log("[step10] backlog confirmed in ms",Math.ceil(performance.now()-draining));
     assert.deepEqual(await receipts(CLOUD_DB),await receipts(LAN_DB));
-    await waitFor("all return holds settled",async()=>(await dbQuery(LAN_DB,
-      "SELECT FROM cash_holds h LEFT JOIN cash_delivery d USING(origin) WHERE d.confirmed_at IS NULL")).rowCount===0,180000);
+    // Cash outcomes use one request per hold and share a 240/minute terminal
+    // quota with the other streams. Allow for a partially spent first window,
+    // but fail a stalled queue even when the overall volume budget is large.
+    const remainingHolds = async () => (await dbQuery(LAN_DB,
+      "SELECT count(*)::int AS n FROM cash_holds h LEFT JOIN cash_delivery d USING(origin) WHERE d.confirmed_at IS NULL",
+    )).rows[0].n as number;
+    const startedHolds = performance.now();
+    const initialHolds = await remainingHolds();
+    const budgetMs = Math.max(180_000, (1 + Math.ceil(initialHolds / 200)) * 60_000);
+    let lowest = initialHolds;
+    let lastProgress = startedHolds;
+    await waitFor("all return holds settled", async () => {
+      const pending = await remainingHolds();
+      if (pending < lowest) {
+        lowest = pending;
+        lastProgress = performance.now();
+      }
+      assert.ok(performance.now() - lastProgress < 120_000, `Cash delivery stalled with ${pending} holds`);
+      return pending === 0;
+    }, budgetMs);
+    console.log("[step10] cash holds settled", JSON.stringify({
+      initialHolds, elapsedMs: Math.ceil(performance.now() - startedHolds), budgetMs,
+    }));
     await waitFor("all shift records confirmed",async()=>(await dbQuery(LAN_DB,
       "SELECT FROM shift_history h LEFT JOIN shift_delivery d USING(event_id) WHERE d.event_id IS NULL")).rowCount===0,120000);
     const report=await lan("GET","/api/sync/review",undefined,lanToken);
@@ -1782,7 +2746,7 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     const check = () => lan("GET","/api/auth/me",undefined,login.json.accessToken);
     assert.equal((await check()).status,200);
     const link = "FROM role_permissions WHERE role_id IN (SELECT id FROM roles WHERE business_id=$1 AND slug='cashier') AND permission_id IN (SELECT id FROM permissions WHERE key='pos.view')";
-    killTree(cloudProc);cloudProc=null;
+    stopServer(cloudProc);cloudProc=null;
     try{
       await waitFor("disconnected during role change",async()=>!await serverUp(CLOUD_PORT),15000);
       assert.ok((await dbQuery(CLOUD_DB,"DELETE "+link+" RETURNING role_id",[businessId])).rows.length);
@@ -1817,5 +2781,142 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
     await dbQuery(LAN_DB,"UPDATE sales SET synced_at=NULL WHERE id=(SELECT max(id) FROM sales)",[]);
     assert.equal((await lan("POST","/api/sales",{},lanToken)).status,503);
     assert.ok((await dbQuery(LAN_DB,"SELECT id FROM sales WHERE synced_at IS NULL",[])).rows.length);
+    await waitFor("paused credentials",async()=>!!(await dbQuery(LAN_DB,"SELECT FROM sync_delivery WHERE mode='paused'")).rowCount);
+  });
+
+  it("two shop databases reuse a customer number and retain distinct cloud and shop receipts",async()=>{
+    const first=(await dbQuery(LAN_DB,`SELECT c.id,c.client_uuid,s.sync_uuid,s.invoice_number FROM customers c
+      JOIN sales s ON s.customer_id=c.id WHERE c.name='Offline buyer'`)).rows[0];
+    assert.equal(first.id,50000);
+    const branch=(await dbQuery(CLOUD_DB,"INSERT INTO locations(business_id,name) VALUES($1,'Phase 5 second shop') RETURNING id",[businessId])).rows[0].id;
+    const headers={"X-Location-Id":String(branch)};
+    await dbQuery(CLOUD_DB,`INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity,reserved_quantity)
+      VALUES($1,$2,$3,5,0)`,[businessId,branch,loadVariant]);
+    await dbQuery(CLOUD_DB,`INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,
+      purchase_price,quantity_received,quantity_remaining)
+      VALUES($1,$2,$3,'second-shop-opening',40,5,5)`,[businessId,branch,loadVariant]);
+    const seed=async (name:string,weight:boolean)=>{
+      const {rows:[p]}=await dbQuery(CLOUD_DB,`INSERT INTO products(business_id,name,status,unit_id,tracking_type,product_type)
+        VALUES($1,$2,'active',$3,'none','physical') RETURNING id`,[businessId,name,unitId]);
+      const {rows:[v]}=await dbQuery(CLOUD_DB,`INSERT INTO product_variants(business_id,product_id,sku,selling_price,status,sold_by_weight)
+        VALUES($1,$2,$3,100,'active',$4) RETURNING id`,[businessId,p.id,name,weight]);
+      await dbQuery(CLOUD_DB,`INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity,reserved_quantity)
+        VALUES($1,$2,$3,60,0)`,[businessId,branch,v.id]);
+      await dbQuery(CLOUD_DB,`INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,
+        purchase_price,quantity_received,quantity_remaining) VALUES($1,$2,$3,$4,40,60,60)`,[businessId,branch,v.id,name]);
+      return v.id as number;
+    };
+    const pieces=await seed("P06-PIECES",false);
+    const weight=await seed("P06-WEIGHT",true);
+    const box=(await dbQuery(CLOUD_DB,`WITH u AS (INSERT INTO units(business_id,name,abbreviation)
+      VALUES($1,'Phase 6 box','bx6') RETURNING id)
+      INSERT INTO product_unit_conversions(business_id,product_id,variant_id,unit_id,conversion_factor,sale_price)
+      SELECT $1,v.product_id,v.id,u.id,12,1200 FROM product_variants v CROSS JOIN u WHERE v.id=$2 RETURNING id`,
+      [businessId,pieces])).rows[0].id;
+    const invite=await cloudApi("POST","/api/devices/issue",{kind:"server",budgetPercent:50},headers);
+    assert.equal(invite.status,200,JSON.stringify(invite.json));
+    // Simulate a second machine only in the isolated fixture. The cloud still
+    // verifies the one-time code and issues its own independent credential.
+    const assignment=await cloudApi("POST","/api/devices/server",{kind:"server",businessId,locationId:branch,
+      code:invite.json.data.code,machineId:crypto.randomUUID()},headers);
+    assert.equal(assignment.status,200);
+    const fingerprint=(await dbQuery(SECOND_DB,"SELECT fingerprint FROM store_runtime")).rows[0].fingerprint;
+    const origin=lanEnv.EZPOS_SYNC_CLOUD_URL;
+    const id={...assignment.json.data,origin,fingerprint};
+    const secondEnv={...lanEnv,PORT:"3201",DATABASE_URL:urlFor(SECOND_DB),EZPOS_DATABASE_FINGERPRINT:fingerprint};
+    const sealed=execFileSync(process.execPath,["--import","tsx","--input-type=module","-e",`
+      import {seal} from "./src/store/machine.ts";
+      import {readFileSync} from "node:fs";
+      process.stdout.write(seal(JSON.parse(readFileSync(0,"utf8"))));
+    `],{cwd:BACKEND_DIR,env:secondEnv,input:JSON.stringify(id),encoding:"utf8",timeout:30000});
+    await dbQuery(SECOND_DB,`UPDATE store_runtime SET profile='store',business_id=$1,location_id=$2,agent_id=$3,
+      origin=$4,generation=$5,machine_id=$6,credential=$7,valid_until=$8,recovery=true WHERE singleton`,
+      [businessId,branch,id.terminalId,origin,id.generation,id.machineId,sealed,id.expiresAt]);
+    const host="http://127.0.0.1:3201";
+    assert.equal(await serverUp(3201),false);
+    const second=spawnServer(secondEnv,openSync(LAN_LOG+".second","w"),true);
+    try {
+      await waitFor("verified second shop",async()=>fetch(host+"/healthz").then(res=>res.ok,()=>false));
+      const session:Record<string,string>={"Content-Type":"application/json",...headers,"X-Business-Id":String(businessId)};
+      const post=async (path:string,body:unknown)=>{
+        const response=await fetch(host+"/api/"+path,{method:"POST",headers:session,body:JSON.stringify(body)});
+        const json=await response.json() as any;
+        assert.ok(response.ok,path+" "+response.status+" "+(json.message??""));
+        const cookie=response.headers.get("set-cookie")?.split(";")[0];
+        if(cookie && path==="devices/station") session.Cookie=cookie;
+        return json;
+      };
+      const email=(await cloudApi("GET","/api/auth/me")).json.user.email;
+      const staff=await cloudApi("POST","/api/devices/issue",{kind:"staff",email},headers);
+      assert.equal(staff.status,200,JSON.stringify(staff.json));
+      const login={email,password:"second-store-only-password"};
+      await post("devices/staff",{...login,code:staff.json.data.code});
+      session.Authorization="Bearer "+(await post("auth/login",login)).accessToken;
+      const terminalId=(await post("terminals",{name:"Shop B"})).data.id;
+      const code=(await post("devices/issue",{kind:"station",terminalId})).data.code;
+      await post("devices/station",{terminalId,code,businessId,locationId:branch});
+      session["X-Terminal-Id"]=String(terminalId);
+      await dbQuery(SECOND_DB,"SELECT setval(pg_get_serial_sequence('customers','id'),$1,true)",[first.id-1]);
+      const buyer=await post("customers",{name:"Second shop buyer",phone:"1722012399"});
+      assert.equal(buyer.id,first.id);
+      assert.notEqual(buyer.clientUuid,first.client_uuid);
+      const key=crypto.randomUUID();
+      await post("sales",{saleDate:new Date().toISOString(),customerId:buyer.id,discount:null,vatPercent:0,
+        payments:[{method:"cash",amount:100,tendered:100}],idempotencyKey:key,
+        items:[{variantId:loadVariant,quantity:1,unitPrice:100,discount:null}]});
+      await waitFor("second customer and sale acknowledged",async()=>!!(await dbQuery(SECOND_DB,
+        "SELECT FROM sales WHERE idempotency_key=$1 AND synced_at IS NOT NULL",[key])).rowCount);
+      const local=(await dbQuery(SECOND_DB,"SELECT sync_uuid,invoice_number FROM sales WHERE idempotency_key=$1",[key])).rows[0];
+      for(const [shop,record,uuid] of [[locationId,first,first.client_uuid],[branch,local,buyer.clientUuid]] as const) {
+        const cloud=await dbQuery(CLOUD_DB,`SELECT c.client_uuid,s.location_id,r.store_invoice,
+            s.invoice_number,i.receipt FROM sync_inbox i JOIN sales s ON s.id=(i.receipt->>'remoteId')::int
+            JOIN customers c ON c.id=s.customer_id JOIN accepted_receipts r ON r.sale_id=s.id
+            WHERE i.kind='sale' AND i.entity_id=$1 AND r.origin_uuid=$1`,[record.sync_uuid]);
+        assert.equal(cloud.rowCount,1);
+        const row=cloud.rows[0];
+        assert.equal(row.location_id,shop);
+        assert.equal(row.client_uuid,uuid);
+        assert.equal(row.store_invoice,record.invoice_number);
+        assert.equal(row.receipt.reference,record.invoice_number);
+        assert.equal(row.receipt.invoiceNumber,row.invoice_number);
+      }
+      // Reconcile the same base units and cost on both ledgers. Only the
+      // connected cloud has authority to accept the mixed cash/due basket.
+      const basket={saleDate:new Date().toISOString(),customerId:buyer.id,discount:null,vatPercent:0,
+        idempotencyKey:crypto.randomUUID(),payments:[{method:"cash",amount:1512.5,tendered:1512.5}],
+        items:[{variantId:pieces,quantity:1,unitPrice:1200,uomConversionId:box,discount:null},
+          {variantId:pieces,quantity:2,unitPrice:100,discount:null},
+          {variantId:weight,quantity:1.125,unitPrice:100,discount:null}]};
+      await post("sales",basket);
+      await waitFor("box and weighted checkout replicated",async()=>!!(await dbQuery(SECOND_DB,
+        "SELECT FROM sales WHERE idempotency_key=$1 AND synced_at IS NOT NULL",[basket.idempotencyKey])).rowCount);
+      const totals=async(database:string,key:string)=>(await dbQuery(database,`SELECT
+        s.final_total::float8 revenue,s.due_amount::float8 due,
+        (SELECT sum(amount)::float8 FROM sale_payments WHERE sale_id=s.id AND payment_method='cash') cash,
+        sum(i.cost_at_sale*i.quantity)::float8 AS cost,(s.final_total-sum(i.cost_at_sale*i.quantity))::float8 AS margin,
+        sum(i.quantity) FILTER(WHERE i.variant_id=$2) AS pieces,sum(i.quantity) FILTER(WHERE i.variant_id=$3) AS weight
+        FROM sales s JOIN sale_items i ON i.sale_id=s.id WHERE s.idempotency_key=$1 GROUP BY s.id`,
+        [key,pieces,weight])).rows;
+      const expected={revenue:1512.5,due:0,cash:1512.5,cost:605,margin:907.5,pieces:14,weight:1.125};
+      const balances=async(db:string)=>(await dbQuery(db,`SELECT s.quantity,b.remaining::float8 AS budget
+        FROM inventory_stock s JOIN store_budget b USING(business_id,location_id,variant_id)
+        WHERE s.location_id=$1 AND s.variant_id IN ($2,$3) ORDER BY s.variant_id`,[branch,pieces,weight])).rows;
+      for(const db of [SECOND_DB,CLOUD_DB]){
+        assert.deepEqual(await totals(db,basket.idempotencyKey),[expected]);
+        const start=db===SECOND_DB ? 30 : 60;
+        assert.deepEqual(await balances(db),[{quantity:start-14,budget:16},{quantity:start-1.125,budget:28.875}]);
+      }
+      const mixed={...basket,idempotencyKey:crypto.randomUUID(),
+        payments:[{method:"cash",amount:1000},{method:"due",amount:512.5}]};
+      const denied=await fetch(host+"/api/sales",{method:"POST",headers:session,body:JSON.stringify(mixed)});
+      assert.equal(denied.status,409,await denied.text());
+      const customer=(await dbQuery(CLOUD_DB,"SELECT id FROM customers WHERE client_uuid=$1",[buyer.clientUuid])).rows[0].id;
+      const connected=await cloudApi("POST","/api/sales",{...mixed,customerId:customer},headers);
+      assert.equal(connected.status,201,JSON.stringify(connected.json));
+      assert.deepEqual(await totals(CLOUD_DB,mixed.idempotencyKey),[{...expected,due:512.5,cash:1000}]);
+      assert.deepEqual(await totals(SECOND_DB,mixed.idempotencyKey),[]);
+      assert.deepEqual(await balances(CLOUD_DB),[{quantity:32,budget:16},{quantity:57.75,budget:28.875}]);
+      assert.deepEqual(await balances(SECOND_DB),[{quantity:16,budget:16},{quantity:28.875,budget:28.875}]);
+    } finally {stopServer(second);}
   });
 });

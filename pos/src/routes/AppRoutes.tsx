@@ -1,6 +1,6 @@
 import { lazy, Suspense } from "react";
 import { createBrowserRouter, RouterProvider } from "react-router";
-const Pos = lazy(() => import("../features/pos/pages/PosPage"));
+import { checkoutRoute, paymentReturnRoute } from "@/features/pos";
 const CustomerIntelligencePage = lazy(() => import("@/features/customers/intelligence/CustomerIntelligencePage").then((m) => ({ default: m.CustomerIntelligencePage })));
 const CustomerProfilePage = lazy(() => import("@/features/customers/intelligence/CustomerProfilePage").then((m) => ({ default: m.CustomerProfilePage })));
 const CustomersPage = lazy(() =>
@@ -72,7 +72,6 @@ const StockTransfersPage = lazy(() =>
 const RolesPage = lazy(() =>
   import("@/features/roles/pages/RolesPage").then((m2) => ({ default: m2.RolesPage })),
 );
-const PaymentIntentReturn = lazy(() => import("@/features/pos/pages/PaymentIntentReturn").then(m => ({ default: m.PaymentIntentReturn })));
 const TaxRatesPage = lazy(() =>
   import("@/features/taxes/pages/TaxRatesPage").then((m2) => ({ default: m2.TaxRatesPage })),
 );
@@ -297,12 +296,7 @@ const PHYSICAL_MODES = ["physical_only", "omnichannel"] as const;
 // whose errorElement catches navigation errors and component crashes
 // (P1-1: a render error used to unmount the whole tree, POS included).
 const routes = [
-  {
-    // Gateway return handler — the provider redirects here with val_id +
-    // tran_id; verification happens server-side before anything is recorded.
-    path: "/payment/return",
-    element: <PaymentIntentReturn />,
-  },
+  paymentReturnRoute,
   {
     // Customer-facing display (Phase 3): READ-ONLY second screen with its
     // own pairing/token auth — deliberately OUTSIDE the authed layout.
@@ -315,16 +309,7 @@ const routes = [
     path: "/receipt/t/:token",
     element: <ReceiptSharePage />,
   },
-  {
-    path: "/",
-    element: (
-      <RequirePermission permission="pos.view">
-        <RequireMode modes={[...PHYSICAL_MODES]}>
-          <Pos />
-        </RequireMode>
-      </RequirePermission>
-    ),
-  },
+  checkoutRoute,
   {
     element: <AppLayout />,
     children: [

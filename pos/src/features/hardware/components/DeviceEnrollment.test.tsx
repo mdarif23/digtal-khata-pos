@@ -54,3 +54,18 @@ it("requires isolation confirmation before requesting a replacement and hides a 
   await user.click(screen.getByRole("button",{name:"Hide code"}));
   expect(screen.queryByText("ABCD1234ABCD1234ABCD")).toBeNull();
 });
+
+it("reviews and revokes one installed session without signing out the browser", async () => {
+  const user = userEvent.setup();
+  vi.mocked(api.get).mockResolvedValueOnce({data:{data:{profile:"cloud"}}})
+    .mockResolvedValueOnce({data:{data:[{id:8,device:"ezPos windows",created_at:"2026-01-02T03:04:05Z"}]}})
+    .mockResolvedValueOnce({data:{data:[]}});
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  try {
+    render(<DeviceEnrollment terminals={[]} branch="Main"/>);
+    await user.click(screen.getByRole("button",{name:"Review my installed apps"}));
+    await user.click(await screen.findByRole("button",{name:"Sign out session #8"}));
+    expect(await screen.findByText("No active installed sessions.")).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledExactlyOnceWith("/auth/device/revoke",{sessionId:8});
+  } finally { confirm.mockRestore(); }
+});

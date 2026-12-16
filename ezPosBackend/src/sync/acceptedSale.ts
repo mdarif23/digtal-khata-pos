@@ -67,7 +67,7 @@ export async function replayPolicy(tx:Tx,business:number,location:number,user:nu
   const rules=record.rules as Policy;
   const prices=new Map<number,number>();
   const taxes=new Map<number,TaxRuleSnapshot[]>();
-  const date=data.saleDate.toISOString().slice(0,10);
+  const date=replay.businessDay;
   for (const item of data.items) {
     const variant=rules["product_variants/"+item.variantId];
     requireAgreement(variant && Number.isFinite(Number(variant.selling_price)));
@@ -88,6 +88,27 @@ export async function replayPolicy(tx:Tx,business:number,location:number,user:nu
 
 export function provisional(key:string|null) {
   return key ? "OFF-"+key.replaceAll("-","").slice(0,8).toUpperCase() : null;
+}
+
+// The legacy sale hash serialized Dates as {}. Keep those hashes readable,
+// but check the original timestamp and authenticated counter separately.
+export async function guardOfflineSale(tx: Tx, business: number, location: number,
+  user: number | null, terminal: number | null, opId: string, sale: CreateSalePayload,
+  replica = false) {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"offline:"+business+":"+opId},0))`);
+  const prior = await tx.execute(sql`SELECT a.sale_id, s.idempotency_key,
+      s.idempotency_payload_hash, a.location_id, a.counter_id, a.cashier_id,
+      s.purchase_date = (${sale.saleDate.toISOString()}::timestamptz AT TIME ZONE 'UTC') AS same_date
+    FROM accepted_receipts a JOIN sales s ON s.business_id=a.business_id AND s.id=a.sale_id
+    WHERE a.business_id=${business} AND a.browser_key=${opId} LIMIT 2`);
+  if (prior.rows.length === 0) return;
+  const row = prior.rows[0]!;
+  if (replica || prior.rows.length !== 1 || row.location_id !== location || row.counter_id !== terminal ||
+      row.cashier_id !== user || !row.same_date || !row.idempotency_payload_hash ||
+      row.idempotency_key !== sale.idempotencyKey) {
+    throw new ConflictError("Different or ambiguous offline receipt. Review the original operation before retrying.");
+  }
+  return Number(row.sale_id);
 }
 
 // Read the actual writes inside checkout, including the allocated batches and

@@ -1,5 +1,6 @@
 import {StoreHealth,printerWarning,type Health} from "./StoreHealth";
 import {StoreWork} from "./StoreWork";
+import {ManagerRecovery} from "./ManagerRecovery";
 import {CashReturns} from "./CashReturns";
 import {CaseReview,Signoff,type ReviewCase,type Close} from "./WorkdayReview";
 import {useEffect,useState} from "react";
@@ -29,6 +30,7 @@ export function CounterHealth({compact=false}:{compact?:boolean}){
   const attention=c?.shiftError||c?.disputed||failedCount||printerWarning(queue,!!bn);
   const message=warning?(bn?"সংযোগ যাচাই করুন":"Check connection")
     :attention?(bn?"পর্যালোচনা করুন":"Review required")
+    :c.stockDeferred?(bn?"স্টক আপডেট স্থগিত":"Stock refresh on hold")
     :stale?(bn?"দোকান সচল · ক্লাউড যাচাই করুন":"Store online · check cloud")
     :c.pending?(bn?"ক্লাউডে বাকি ":"Awaiting cloud ")+c.pending
     :c.store?(bn?"দোকান সচল":"Store online"):(bn?"ক্লাউড সচল":"Cloud online");
@@ -37,6 +39,7 @@ export function CounterHealth({compact=false}:{compact?:boolean}){
     <strong>{message}</strong>
     <p>{pc} · {unsent} {bn?"পাঠানো বাকি":"unsent"} · {failedCount} {bn?"ত্রুটি":"failed"}</p>
     <p>{c?.store?store:cloud} · {checked?new Date(checked).toLocaleString():unknown}</p>
+    {c?.store && c.pendingSales != null && <p>{bn?"অপেক্ষমাণ বিক্রয়":"Pending sales"} {c.pendingSales}</p>}
     {c?.store && <p>{cloud} · {c.sweep?new Date(c.sweep).toLocaleString():unknown} · {c.pending} {bn?"বাকি":"pending"} · {c.disputed} {bn?"বিতর্কিত":"disputed"}</p>}
     <p>{bn?"ব্রিজ":"Bridge"} · {c?.bridge?new Date(c.bridge).toLocaleString():unknown} · {bn?"প্রিন্টার":"Printer"} · {printer} · {bn?"সেন্সর":"Sensor"} · {unknown}</p>
     {c?.expires && <p>{bn?"স্থানীয় অনুমতির মেয়াদ":"Local access expires"} · {new Date(c.expires).toLocaleString()}</p>}
@@ -60,7 +63,7 @@ type Review={health?:Health;activity:{event_id:string;kind:string;ref:number;ori
 type Fleet={location:number;generation:number;contact:string|null;state:string;
   summary:null|{build?:string|null;certificateExpires?:string|null;backupVerified?:string|null;freeMiB:number|null;pending:number;value:string;oldest:string|null;disputed:number;shifts:number;push:string|null;pull:string|null;
   counters:{version?:string|null;route?:string|null;queue?:string|null;id:number;paired:boolean;bridge:string|null;browser:string|null}[]}};
-export function StoreOperations({location,terminal}:{location:string|null;terminal:TerminalSummary|undefined}){
+export function StoreOperations({location,locationId,terminal}:{location:string|null;locationId?:number|null;terminal:TerminalSummary|undefined}){
   const bn=useTranslation().i18n.language?.startsWith("bn");
   const {hasPermission,roleSlug}=usePermissions();
   const reports=hasPermission("reports.sales.view");
@@ -126,10 +129,11 @@ export function StoreOperations({location,terminal}:{location:string|null;termin
   }
   return <section className="space-y-3 rounded-xl border p-4 text-sm">
     {store&&reports&&<StoreHealth info={review?.health} connection={connection??null} bn={!!bn}
-      stale={failed||!checkedAt||Date.now()-checkedAt>45000||String(connection?.location)!==location}/>}
+      stale={failed||!checkedAt||Date.now()-checkedAt>45000||connection?.location!==locationId}/>}
     {(store||roleSlug==="owner")&&<StoreWork store={store} key={"work-"+location+"-"+store}/>}
     {hasPermission("pos_terminal.manage")&&hasPermission("sales.view")&&(store||hasPermission("sales.return"))&&
       <CashReturns key={String(location)+"-"+terminal?.id+"-"+store} store={store} terminal={terminal?.id}/>}
+    {manager&&hasPermission("sales.view")&&locationId!=null&&<ManagerRecovery key={locationId+"-"+terminal?.id+"-"+store} location={String(locationId)} terminal={terminal?.id} bn={!!bn}/>}
     <h3 className="font-semibold">{bn?"কাউন্টার প্রস্তুতি":"Open this counter"}</h3>
     <ol className="list-decimal space-y-2 pl-5">
       <li>{store?(bn?"দোকান সার্ভার":"Store server"):(bn?"ক্লাউড":"Cloud")} · {location??"—"}</li>

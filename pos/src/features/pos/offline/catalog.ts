@@ -45,6 +45,7 @@ function isNetworkError(err: unknown): boolean {
 export async function loadProductsWithCache<T>(
   fetcher: () => Promise<T[]>,
 ): Promise<{ data: T[]; fromCache: boolean; persisted?: boolean }> {
+  if (window.ezposDesktop) return { data:await fetcher(),fromCache:false };
   const scope = registerScope("products");
   try {
     const data = await fetcher();
@@ -70,6 +71,7 @@ export async function loadProductsWithCache<T>(
 export async function loadCustomersWithCache<T>(
   fetcher: () => Promise<T[]>,
 ): Promise<{ data: T[]; fromCache: boolean }> {
+  if (window.ezposDesktop) return { data:await fetcher(),fromCache:false };
   const scope = registerScope("customers");
   try {
     const data = await fetcher();

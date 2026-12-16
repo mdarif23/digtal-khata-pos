@@ -53,6 +53,7 @@ export interface PlanLimits {
   maxMediaBatch?: number | undefined;
   maxUsers?: number | undefined;
   maxLocations?: number | undefined;
+  maxTerminals?: number | undefined;
   maxProducts?: number | undefined;
   /** Connected storefront integrations (all platforms). */
   maxConnectedStores?: number | undefined;

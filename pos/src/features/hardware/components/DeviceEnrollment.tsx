@@ -49,6 +49,42 @@ export function StationClaim() {
   </div>;
 }
 
+type InstalledSession = { id: number; device: string; created_at: string; last_used_at: string | null };
+
+function MyInstalledSessions() {
+  const [sessions, setSessions] = useState<InstalledSession[]>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function review(session?: InstalledSession) {
+    if (session && !window.confirm("Sign out " + session.device + "? Pending receipts stay on the device.")) return;
+    setBusy(true);
+    setError("");
+    try {
+      if (session) await api.post("/auth/device/revoke", { sessionId: session.id });
+      const result = await api.get<{ data: InstalledSession[] }>("/auth/device/sessions");
+      setSessions(result.data.data);
+    } catch {
+      setError("Could not verify device access. Reconnect and check the list again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="space-y-2">
+    <Button type="button" variant="outline" disabled={busy} onClick={() => void review()}>
+      Review my installed apps
+    </Button>
+    {sessions && <p>These sessions belong to your account on this server. A disconnected device loses access when it reconnects or its offline permission expires.</p>}
+    {sessions?.length === 0 && <p>No active installed sessions.</p>}
+    {sessions?.map(session => <div className="flex flex-wrap items-center gap-2" key={session.id}>
+      <span className="break-all">{session.device} · Last refresh or sign-in {new Date(session.last_used_at ?? session.created_at).toLocaleString()}</span>
+      <Button type="button" disabled={busy} variant="outline" onClick={() => void review(session)}>
+        Sign out session #{session.id}
+      </Button>
+    </div>)}
+    {error && <p role="alert" className="text-destructive">{error}</p>}
+  </div>;
+}
+
 export function DeviceEnrollment({ terminals, branch }: { terminals: TerminalSummary[]; branch: string }) {
   const [details, setDetails] = useState<Details>();
   const [code, setCode] = useState<Invitation>();
@@ -74,8 +110,8 @@ export function DeviceEnrollment({ terminals, branch }: { terminals: TerminalSum
   async function act(kind: string, revoke = false) {
     const target = kind === "server" ? server?.id : terminalId;
     if (revoke && !window.confirm("Revoke " + kind + " #" + target + " at " + branch + "? Access will be blocked on the next verification.")) return;
-    if (!revoke && kind === "station" && pc?.stationEnrolled &&
-      !window.confirm("Registering a replacement PC will disconnect the current browser. Continue?")) return;
+    if (!revoke && kind === "station" &&
+      !window.confirm("Before assigning this counter, check the old device for unsent receipts. Replacing it disconnects the previous device. Have you reviewed any pending work?")) return;
     setCode(undefined);
     setError("");
     setBusy(true);
@@ -90,8 +126,10 @@ export function DeviceEnrollment({ terminals, branch }: { terminals: TerminalSum
         setCode(result.data.data);
         confirm(false);
       }
-    } catch {
-      setError("Unable to confirm this assignment. Verify the branch, staff eligibility and device status, then refresh and retry.");
+    } catch (error) {
+      const response = (error as { response?: { status?: number; data?: { message?: string } } }).response;
+      setError(response?.status === 409 && response.data?.message ? response.data.message :
+        "Unable to confirm this assignment. Verify the branch, staff eligibility and device status, then refresh and retry.");
     } finally { setBusy(false); }
   }
 
@@ -106,6 +144,7 @@ export function DeviceEnrollment({ terminals, branch }: { terminals: TerminalSum
       <li>Check the destination before registering. Pair the drawer separately, print a sample and verify the opening count.</li>
     </ol>}
     <StationClaim/>
+    <MyInstalledSessions/>
     {details && <fieldset disabled={busy} className="space-y-4">
       <div className="flex flex-wrap items-center gap-2 border-t pt-4">
         <select className="rounded-md border bg-background p-2" aria-label="Registered terminal" value={terminalId}

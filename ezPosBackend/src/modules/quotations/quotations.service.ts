@@ -48,12 +48,13 @@ export interface QuotationInput {
 async function assertVariantsInBusiness(
   businessId: number,
   items: QuotationItemInput[],
+  connection: Tx | typeof db = db,
 ): Promise<Map<number, { name: string }>> {
   const ids = [...new Set(items.map((i) => i.variantId))];
   if (ids.length === 0) {
     throw new BadRequestError("A quotation needs at least one line.");
   }
-  const rows = await db
+  const rows = await connection
     .select({
       id: productVariants.id,
       productId: productVariants.productId,
@@ -112,6 +113,7 @@ export async function createQuotation(
   locationId: number,
   userId: number,
   input: QuotationInput,
+  transaction?: Tx,
 ): Promise<{ id: number; quoteNumber: string }> {
   if (input.items.length === 0) {
     throw new BadRequestError("A quotation needs at least one line.");
@@ -119,10 +121,10 @@ export async function createQuotation(
   if (input.vatPercent < 0 || input.vatPercent > 100) {
     throw new BadRequestError("VAT percent must be between 0 and 100.");
   }
-  const variantNames = await assertVariantsInBusiness(businessId, input.items);
+  const variantNames = await assertVariantsInBusiness(businessId, input.items, transaction);
   let customerName = input.customerNameSnapshot;
   if (input.customerId !== null) {
-    const [customer] = await db
+    const [customer] = await (transaction ?? db)
       .select({ name: customers.name })
       .from(customers)
       .where(
@@ -139,7 +141,7 @@ export async function createQuotation(
   }
   const totals = computeTotals(input.items, input.vatPercent);
 
-  return db.transaction(async (tx) => {
+  const save = async (tx: Tx) => {
     const seq = await nextDocumentNumber(tx, businessId, "quotation");
     const quoteNumber = `QT-${new Date().getFullYear()}-${String(seq).padStart(6, "0")}`;
     const [quotation] = await tx
@@ -186,7 +188,8 @@ export async function createQuotation(
       metadata: { quoteNumber, grandTotal: totals.grandTotal, itemCount: input.items.length },
     });
     return quotation;
-  });
+  };
+  return transaction ? save(transaction) : db.transaction(save);
 }
 
 export async function updateQuotationDraft(
@@ -268,12 +271,13 @@ export async function transitionQuotation(
   userId: number,
   quotationId: number,
   to: QuotationTransition,
+  transaction?: Tx,
 ): Promise<{ id: number; status: QuotationStatus }> {
   const rule = TRANSITIONS[to];
   if (!rule) {
     throw new BadRequestError("Invalid status transition.");
   }
-  const [row] = await db.transaction(async (tx) => {
+  const change = async (tx: Tx) => {
     const [existing] = await tx
       .select({ id: quotations.id, status: quotations.status })
       .from(quotations)
@@ -302,7 +306,8 @@ export async function transitionQuotation(
       afterState: { status: to },
     });
     return [updated];
-  });
+  };
+  const [row] = transaction ? await change(transaction) : await db.transaction(change);
   if (!row) throw new Error("Quotation transition returned no row.");
   return row;
 }

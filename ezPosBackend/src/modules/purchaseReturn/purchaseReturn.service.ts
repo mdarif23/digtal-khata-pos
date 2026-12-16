@@ -60,10 +60,11 @@ export async function createPurchaseReturn(
   }: CreatePurchaseReturnInput,
   actorUserId?: number,
   checkedLocation?: number | null,
+  parent?: import("../../services/audit.js").Tx,
 ) {
   const purchaseItemIds = validateReturnRequest(changedItems);
 
-  return db.transaction(async (tx) => {
+  return (parent ?? db).transaction(async (tx) => {
     const [purchase] = await tx
       .select({
         id: purchases.id,

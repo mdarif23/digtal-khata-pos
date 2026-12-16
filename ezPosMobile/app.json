@@ -1,0 +1,23 @@
+{
+  "expo": {
+    "name": "ezPos Mobile",
+    "slug": "ezpos-mobile",
+    "version": "0.10.0",
+    "userInterfaceStyle": "light",
+    "platforms": ["android"],
+    "android": {
+      "package": "com.ezpos.mobile.pilot",
+      "allowBackup": false,
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ]
+    },
+    "plugins": [
+      "expo-secure-store", "expo-sqlite",
+      ["expo-camera", {"recordAudioAndroid":false}]
+    ]
+  }
+}

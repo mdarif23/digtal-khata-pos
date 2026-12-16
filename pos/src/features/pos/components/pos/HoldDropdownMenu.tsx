@@ -32,12 +32,15 @@ export function HoldDropdownMenu() {
   }, []);
 
   // Phase 3 hotkeys: F2 hold (same guard as the menu item), F3 retrieve.
-  useHotkeyAction("hold-sale", () => {
-    if (cart.length === 0) return;
+  const saving = React.useRef(false);
+  function park() {
+    if (!cart.length || saving.current) return;
+    saving.current = true;
     void holdCart(cart).then((held) => {
-      if (held) resetCart();
-    });
-  });
+      if (held && useCartStore.getState().cart === cart) resetCart({restoreStock:true});
+    }).finally(() => { saving.current = false; });
+  }
+  useHotkeyAction("hold-sale", park);
   useHotkeyAction("retrieve-held", () => setOpen(true));
 
   return (
@@ -68,11 +71,7 @@ export function HoldDropdownMenu() {
             onClick={() => {
               // Server-backed holds (Module 1): only clear the register
               // once the hold is safely stored — the cart is never lost.
-              void holdCart(cart).then((held) => {
-                if (held) {
-                  resetCart();
-                }
-              });
+              park();
             }}
           >
             Hold

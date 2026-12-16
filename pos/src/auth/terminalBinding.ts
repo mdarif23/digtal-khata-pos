@@ -52,7 +52,7 @@ export function bindTerminalScope(
 
 /** The terminal bound to THIS session, if any — sent as X-Terminal-Id. */
 export function currentTerminalId(): number | null {
-  return current.terminalId;
+  return globalThis.window?.ezposDesktop?.terminalId ?? current.terminalId;
 }
 
 export function readPersistedTerminalId(

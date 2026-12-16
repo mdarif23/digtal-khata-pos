@@ -61,9 +61,13 @@ if (Number.isInteger(TRUST_PROXY) && TRUST_PROXY > 0) {
 
 import {storeEndpoint} from "./store/endpoint.js";
 const localOrigin=env.syncEnabled ? process.env.EZPOS_STORE_ORIGIN : undefined;
+// Paired drills stop and restart synthetic HTTP servers. Keep their test
+// accounts and mock payments off the LAN, including during restart.
+const testHost = process.env.INTEGRATION_TESTS === "1" ? "127.0.0.1" : undefined;
 const server = localOrigin
   ? storeEndpoint(app,localOrigin).listen(Number(new URL(localOrigin).port || 443),"0.0.0.0")
-  : app.listen(PORT, () => console.log(`server is running on PORT ${PORT}`));
+  : app.listen({ port: PORT, ...(testHost && { host: testHost }) },
+      () => console.log(`server is running on PORT ${PORT}`));
 
 // Graceful shutdown: stop accepting connections, let in-flight requests (and
 // their database transactions) finish, then close the connection pool.

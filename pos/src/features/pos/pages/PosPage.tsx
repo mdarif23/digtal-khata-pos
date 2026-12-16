@@ -1,3 +1,4 @@
+import { WindowsCustomer } from "../components/pos/WindowsCustomer";
 import { findCatalogVariant } from "@/features/products/hooks/useCatalogPage.js";
 import { PosCustomerAssistant } from "@/features/customers/intelligence/PosCustomerAssistant";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -13,8 +14,8 @@ import { SpeedKeyGrid } from "@/features/pos/speedKeys/SpeedKeyGrid";
 import { CartHeader } from "@/features/pos/components/pos/CartHeader.js";
 import CartItems, {
   CartCalculation,
-  useCartTotals,
 } from "@/features/pos/components/pos/CartItems.js";
+import { useCartTotals } from "../hooks/useCartTotals.js";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import {
@@ -43,7 +44,16 @@ import {
 } from "@/components/ui/card.js";
 import { toast } from "@/components/ui/toast.js";
 import { useSalesStore } from "../stores/useSalesStore.js";
-import { createEntityPromiseToast } from "@/lib/toast-utils.js";
+import { checkoutDecision, offlineDemand, rejectedCheckout, type CheckoutStatus } from "@ezpos/pos-core";
+import { checkoutMode, webCheckout } from "../checkout/prepare.js";
+import { OfficeDialog } from "../components/pos/OfficeDialog.js";
+import { StockDialog } from "../components/pos/StockDialog.js";
+import { TradeDialog } from "../components/pos/TradeDialog.js";
+import { RegisterActions } from "../components/pos/RegisterActions.js";
+import { BasketDialog } from "../components/pos/BasketDialog.js";
+import { CounterBaskets } from "../components/pos/CounterBaskets.js";
+import { browserCheckout, preflightOffline, session } from "../checkout/browser.js";
+import { withSender } from "../offline/sender.js";
 import { useCustomerStore } from "@/store/useCustomerStore.js";
 import type { SaleReceiptData } from "../types/receipt.types.js";
 import { SaleSuccessDialog } from "../components/receipt/SaleSuccessDialog.js";
@@ -63,15 +73,16 @@ import { requestDrawerOpen } from "@/features/hardware/drawerCommands";
 import { useOfflineStore } from "@/features/pos/offline/offlineStore.js";
 import { useRealtimeStore } from "@/features/pos/offline/realtime.js";
 import { TerminalBindingDialog } from "@/features/pos/components/pos/TerminalBindingDialog.js";
-import { onStoreServer } from "../../../api/axios.js";
+import api, { onStoreServer } from "../../../api/axios.js";
 import { buildOfflineReceipt } from "../offlineReceipt.js";
-import { clearOnlineCheckout, loadOnlineCheckout, onlineCheckoutScope, persistCartNow, saveOnlineCheckout } from "../offline/cartPersistence.js";
+import { loadOnlineCheckout, onlineCheckoutScope, writeCheckout, type SavedCheckout } from "../offline/cartPersistence.js";
 import { Button } from "@/components/ui/button.js";
 import { isAxiosError } from "axios";
 import {
   getCardCheckoutAvailability, refreshCardCheckout, startCardCheckout, type CardCheckout,
 } from "../cardCheckout.api.js";
 import { BanglaQrPaymentCode } from "../components/pos/BanglaQrPaymentCode.js";
+import { buildPayments } from "../components/pos/paymentHelpers.js";
 
 type ClearanceHandoff = { businessId: number; locationId: number; variantId: number; quantity: number; unitPrice: number };
 
@@ -94,7 +105,6 @@ function Pos() {
     pricingApprovalToken: string | undefined;
   } | null>(null);
   const [params, setParams] = useSearchParams();
-  const cardCheckoutId = params.get("cardCheckout");
   const [verifiedMethods, setVerifiedMethods] = useState({ enabled: false, banglaQr: false });
   const [cardCheckout, setCardCheckout] = useState<CardCheckout | null>(null);
   const [cardError, setCardError] = useState("");
@@ -109,14 +119,22 @@ function Pos() {
   const sessionBusiness = useSessionStore((s) => s.businessId);
   const sessionLocation = useSessionStore((s) => s.activeLocationId);
   const recoveryScope = onlineCheckoutScope(sessionLocation);
-  const [savedCheckout, setSavedCheckout] = useState<{ scope: string; payload: CreateSalePayload } | null>(null);
+  const [savedCheckout, setSavedCheckout] = useState<SavedCheckout | null>(null);
+  const [checkoutStatus, setCheckoutStatus] = useState<CheckoutStatus | null>(null);
+  const [storageBlocked, setStorageBlocked] = useState(false);
   const [retryingCheckout, setRetryingCheckout] = useState(false);
-  const pendingCheckout = savedCheckout?.scope === recoveryScope ? savedCheckout.payload : null;
+  const saved = savedCheckout?.scope === recoveryScope ? savedCheckout : null;
+  const pendingCheckout = saved?.kind === "sale" ? saved : null;
+  const cardCheckoutId = saved?.kind === "card" ? saved.payload.idempotencyKey : params.get("cardCheckout");
   useEffect(() => {
     let active = true;
-    void loadOnlineCheckout(recoveryScope).then((payload) => {
-      if (active && payload) setSavedCheckout({ scope: recoveryScope, payload });
-    }).catch(() => undefined);
+    void loadOnlineCheckout(recoveryScope).then(record => {
+      if (active) {
+        setSavedCheckout(record);
+        setStorageBlocked(false);
+        if (record) setCheckoutStatus("unknown");
+      }
+    }).catch(() => { if (active) setStorageBlocked(true); });
     return () => { active = false; };
   }, [recoveryScope]);
   const online = useOfflineStore((s) => s.online);
@@ -156,6 +174,24 @@ function Pos() {
   const createSale = useSalesStore((s) => s.createSale);
   const [lastReceipt, setLastReceipt] = useState<SaleReceiptData | null>(null);
   const [isSuccessDialogOpen, setIsSuccessDialogOpen] = useState(false);
+  const [refreshingStock, setRefreshingStock] = useState(false);
+  async function refreshDesktopStock() {
+    setRefreshingStock(true);
+    try {
+      const key = productKeys.catalog();
+      await queryClient.invalidateQueries({ queryKey: key }, { throwOnError: true });
+      const pages = queryClient.getQueriesData<{ fromCache: boolean }>({
+        queryKey: [...key, "page", true], type: "active",
+      });
+      if (!pages.length || pages.some(([, data]) => data?.fromCache !== false))
+        throw Error("No live stock");
+      toast.add({ type: "success", title: "Stock refreshed" });
+    } catch {
+      toast.add({ type: "warning", title: "Stock may be out of date. Reconnect and refresh." });
+    } finally {
+      setRefreshingStock(false);
+    }
+  }
   // Offline twin of the success dialog: the cashier gets the same
   // sale-is-done confirmation for outbox-recorded sales.
   const [lastOfflineRecord, setLastOfflineRecord] =
@@ -176,6 +212,7 @@ function Pos() {
   const productRevision = useRealtimeStore((s) => s.productRevision);
   const customerRevision = useRealtimeStore((s) => s.customerRevision);
   useEffect(() => {
+    if (window.ezposDesktop) return;
     useRealtimeStore.getState().start();
     return () => useRealtimeStore.getState().stop();
   }, []);
@@ -203,7 +240,7 @@ function Pos() {
   const [primaryShare, setPrimaryShare] = useState("50");
   const [itemSalespeople, setItemSalespeople] = useState<Record<string, number | null>>({});
   const attributionMode = useCommissionAttributionMode().data;
-  const useSelectedAttribution = attributionMode !== "cashier" && attributionMode !== "disabled";
+  const useSelectedAttribution = !window.ezposDesktop && attributionMode !== "cashier" && attributionMode !== "disabled";
   useEffect(() => {
     setSalespersonUserId(null);
     setSecondarySalespersonId(null);
@@ -232,9 +269,6 @@ function Pos() {
 
   // Phase 3 hotkeys: F6 payment, F7 reprint last receipt, F5 customer
   // search focus. The manager component renders the ? cheatsheet.
-  useHotkeyAction("payment", () => {
-    if (!pendingCheckout) setIsPaymentDialogOpen(true);
-  });
   useHotkeyAction("customer", () => {
     document
       .querySelector<HTMLElement>('[data-hotkey-target="customer-search"]')
@@ -256,6 +290,30 @@ function Pos() {
   const cartValue = useCartStore((state) => state.cart);
   const cfdDisplayIds = useCfdDisplayIds();
   const totals = useCartTotals(form);
+  async function togglePayment(next: React.SetStateAction<boolean>) {
+    const open = typeof next === "function" ? next(isPaymentDialogOpen) : next;
+    if (!open) return setIsPaymentDialogOpen(false);
+    if (storageBlocked || cardCheckoutId || pendingCheckout || checkoutInFlight.current) return;
+    if (window.ezposDesktop) {
+      try {
+        const {data:{data:shift}} = await api.get<{data:{status:string;terminalId:number|null}|null}>("/sessions/current",{timeout:5000});
+        if (shift?.status !== "open" || shift.terminalId !== window.ezposDesktop.terminalId) throw Error();
+      } catch {
+        toast.add({type:"warning",title:"Reconnect and open your shift on this counter before taking cash."});
+        return;
+      }
+    }
+    if (useOfflineStore.getState().online && !totals.cachedDeliveryFee) return setIsPaymentDialogOpen(true);
+    void preflightOffline(cart).then(() => {
+      if (session().scope === recoveryScope && cart === useCartStore.getState().cart) setIsPaymentDialogOpen(true);
+    }).catch(error => toast.add({ type: "error", title: error instanceof Error ? error.message : t("pos:checkoutStorageUnavailable") }));
+  }
+  useHotkeyAction("payment", () => {
+    if (pendingCheckout || isPaymentDialogOpen || cart.length === 0) return;
+    // F6 opens the controlled dialog directly, bypassing DialogTrigger.
+    form.setValue("payments", buildPayments("cash", totals.finalTotal));
+    togglePayment(true);
+  });
   const cartKey = JSON.stringify(
     cartValue.map((item) => ({
       name: item.name,
@@ -312,6 +370,15 @@ function Pos() {
     setCardError("");
   }, [setParams]);
 
+  const settleCard = useCallback(async (result: CardCheckout) => {
+    const original = await loadOnlineCheckout(recoveryScope);
+    if (original?.kind !== "card" || original.payload.idempotencyKey !== result.checkoutId) return;
+    if (result.status === "completed" && result.receipt || ["failed", "cancelled", "refunded"].includes(result.status)) {
+      await writeCheckout(original, result.status === "completed" ? "applied" : "rejected");
+      setSavedCheckout(null);
+    }
+  }, [recoveryScope]);
+
   const showCardResult = useCallback((result: CardCheckout) => {
     setCardError("");
     setCardCheckout(result);
@@ -331,23 +398,35 @@ function Pos() {
   const checkCardPayment = useCallback(async (id: string, resume = false) => {
     setCardInProgress(true);
     try {
-      const result = await refreshCardCheckout(id);
+      let result: CardCheckout;
+      try {
+        result = await refreshCardCheckout(id);
+      } catch (error) {
+        if (!isAxiosError(error) || error.response?.status !== 404) throw error;
+        const original = await loadOnlineCheckout(recoveryScope);
+        if (original?.kind !== "card" || original.payload.idempotencyKey !== id) {
+          clearCardCheckout();
+          return;
+        }
+        // The browser may have closed after saving but before starting.
+        // Only an explicit user action can restart the same checkout.
+        if (!resume || session().scope !== recoveryScope) throw error;
+        result = await startCardCheckout(original.payload);
+      }
+      if (result.checkoutId !== id || session().scope !== recoveryScope) return;
+      await settleCard(result);
       showCardResult(result);
       if (resume && result.status === "pending" && result.gatewayUrl) {
         window.location.assign(result.gatewayUrl);
       }
-    } catch (error) {
-      if (isAxiosError(error) && error.response?.status === 404) {
-        clearCardCheckout();
-      } else {
-        setCardError(t("payment:cardStatusUnavailable", {
-          defaultValue: "The payment status is unavailable. Check again before charging the customer.",
-        }));
-      }
+    } catch {
+      setCardError(t("payment:cardStatusUnavailable", {
+        defaultValue: "The payment status is unavailable. Check again before charging the customer.",
+      }));
     } finally {
       setCardInProgress(false);
     }
-  }, [clearCardCheckout, showCardResult, t]);
+  }, [clearCardCheckout, showCardResult, settleCard, recoveryScope, t]);
 
   useEffect(() => {
     if (cardCheckoutId) void checkCardPayment(cardCheckoutId);
@@ -374,21 +453,23 @@ function Pos() {
   async function onSubmit(
     ...args: Parameters<typeof submitCheckout>
   ) {
-    if (checkoutInFlight.current) return;
+    if (checkoutInFlight.current || storageBlocked) return;
     checkoutInFlight.current = true;
     try {
-      let saved;
-      try{saved=await loadOnlineCheckout(recoveryScope);}
-      catch{
-        toast.add({type:"error",title:"Verify local storage and the original checkout destination before collecting payment."});
-        return;
-      }
-      if (saved) {
-        setSavedCheckout({ scope: recoveryScope, payload: saved });
-        setIsPaymentDialogOpen(false);
-        return;
-      }
-      await submitCheckout(...args);
+      const started = await withSender(recoveryScope, async () => {
+        const pending = await loadOnlineCheckout(recoveryScope);
+        if (session().scope !== recoveryScope || cart !== useCartStore.getState().cart) return false;
+        if (pending) {
+          setSavedCheckout(pending);
+          setIsPaymentDialogOpen(false);
+          return true;
+        }
+        await submitCheckout(...args);
+        return true;
+      });
+      if (started === undefined) toast.add({ type: "error", title: "Another tab is checking this register." });
+    } catch {
+      toast.add({ type: "error", title: t("pos:checkoutStorageUnavailable") });
     } finally {
       checkoutInFlight.current = false;
     }
@@ -402,100 +483,50 @@ function Pos() {
     creditApprovalToken?: string,
   ) {
     if (cardCheckoutId || cardInProgress || new URLSearchParams(window.location.search).has("cardCheckout")) return;
-    const offline = !useOfflineStore.getState().online || totals.cachedDeliveryFee;
-    if(onStoreServer() && data.couponCode){
-      toast.add({type:"error",title:"Use cloud checkout to redeem coupons."});
+    if(window.ezposDesktop && cart.some(i=>(i.trackingType==="batch" || i.trackingType==="serial") &&
+      (!window.ezposDesktop?.tracking || i.uomConversionId || (i.trackingType==="batch"?!i.batchId:i.serialNumbers?.length!==i.quantity)))){
+      toast.add({type:"error", title:"Select available batches and serials in base units before payment."});
       return;
     }
-    if (onStoreServer() && data.payments.some(p=>p.method!=="cash")) {
-      toast.add({type:"error",title:"Use cash on this store server. Reconnect to cloud checkout for other tenders.",priority:"high"});
-      return;
-    }
-    const batchOffer = useCartStore.getState().cart.some((item) => item.markdownId);
-    if ((offline || verifiedCheckout) && useCartStore.getState().cart.some(item => item.batchScan)) {
-      toast.add({ type: "error", title: "Scanned batches require live direct checkout." });
-      return;
-    }
-    if (batchOffer && verifiedCheckout) {
-      toast.add({ type: "error", title: "Use a direct payment for a batch offer or select the regular price." });
-      return;
-    }
-    if (offline && (batchOffer || useCartStore.getState().cart.some((item) => item.priceOverride?.clearance))) {
-      toast.add({ type: "error", title: "Clearance pricing requires online checkout." });
-      return;
-    }
-    const offlineEligible = !batchOffer && data.payments.every(payment => payment.method === "cash");
-    if (offline && (!offlineEligible || verifiedCheckout)) {
-      toast.add({type:"error",title:"Offline sales require cash. Reconnect for credit or electronic payments.",priority:"high"});
-      return;
-    }
-    if (!offline && totals.quoteCurrent === false) {
-      totals.retryQuote?.();
-      toast.add({ type: "error", title: t("pos:reviewUpdatedQuote", { defaultValue: "Wait for the updated cart total, then review it before taking payment." }) });
-      return;
-    }
+    const offline = !useOfflineStore.getState().online || !!totals.cachedDeliveryFee;
     const reason = useCartStore.getState().belowMinimumReason.trim();
     const protection = totals.marginProtection;
-    if (!offline && protection?.reviewKey && !pricingApprovalToken) {
-      if (!hasPermission("pricing.below_minimum_override")) {
-        toast.add({ type: "error", title: t("pos:managerApprovalRequired", { defaultValue: "A manager must approve this below-minimum sale." }) });
-        return;
-      }
-      if (!reason) {
-        toast.add({ type: "error", title: t("pos:belowMinimumReasonPlaceholder", { defaultValue: "Enter a reason for selling below the minimum." }) });
-        return;
-      }
-      if (protection.approvalRequired) {
-        setMarginApproval({ reviewKey: protection.reviewKey, reason, data, verifiedCheckout, discountApproval });
-        return;
-      }
+    const decision = checkoutDecision({
+      data, cart, offline, reason, pricingApprovalToken, quote: totals, verified: verifiedCheckout,
+      store: onStoreServer(), canOverride: hasPermission("pricing.below_minimum_override"),
+    });
+    if (decision === "approval" && protection?.reviewKey) {
+      setMarginApproval({ reviewKey: protection.reviewKey, reason, data, verifiedCheckout, discountApproval });
+      return;
     }
-    if (data.delivery) {
-      if (totals.deliveryFee === undefined) {
-        toast.add({ type: "error", title: t("payment:delivery.feeRequired") });
-        return;
-      }
+    if (decision !== "ready") {
+      if (decision === "stale") totals.retryQuote?.();
+      const title = {
+        storeCoupon: "Use cloud checkout to redeem coupons.",
+        storeCash: "Use cash on this store server. Reconnect to cloud checkout for other tenders.",
+        batchScan: "Scanned batches require live direct checkout.",
+        batchOffer: "Use a direct payment for a batch offer or select the regular price.",
+        clearance: "Clearance pricing requires online checkout.",
+        tracked: "Reconnect to verify holds and recalls before selling tracked stock.",
+        offlineCash: "Offline sales require cash. Reconnect for credit or electronic payments.",
+        stale: t("pos:reviewUpdatedQuote", { defaultValue: "Wait for the updated cart total, then review it before taking payment." }),
+        permission: t("pos:managerApprovalRequired", { defaultValue: "A manager must approve this below-minimum sale." }),
+        approval: t("pos:managerApprovalRequired", { defaultValue: "A manager must approve this below-minimum sale." }),
+        reason: t("pos:belowMinimumReasonPlaceholder", { defaultValue: "Enter a reason for selling below the minimum." }),
+        delivery: t("payment:delivery.feeRequired"),
+      }[decision];
+      toast.add({ type: "error", title, priority: "high" });
+      return;
     }
     // Claim the checkout key before anything else: every retry of THIS
     // checkout (double-click, network failure, resubmit) reuses it, so the
     // backend replays the original sale instead of creating a duplicate.
     const idempotencyKey = useCartStore.getState().beginCheckout();
-    const rawPayload = {
-      ...data,
-      ...(data.delivery && { delivery: { ...data.delivery, quotedFee: totals.deliveryFee } }),
-      idempotencyKey,
-      // Phase 6: mandatory approval reason when a line lands below its floor.
-      belowMinimumReason: reason || undefined,
-      pricingApprovalToken,
-      discountApprovalToken: discountApproval?.token,
-      creditApprovalToken,
-      discountApprovalReason: discountApproval?.reason,
-      reviewedTotal: !offline && totals.quoteCurrent ? totals.finalTotal : undefined,
-      items: cart.map((item) => ({
-        variantId: item.variants[0]?.id ?? 0,
-        salespersonUserId: useSelectedAttribution
-          ? itemSalespeople[(item.variants[0]?.id ?? 0) + ":" + (item.uomConversionId ?? 0)] ?? undefined : undefined,
-        // Quantity is in the SELECTED unit (2 = two boxes); unitPrice is per
-        // selected unit — both advisory, the server re-resolves them.
-        quantity: item.quantity,
-        unitPrice: item.unitPrice ?? item.variants[0]?.sellingPrice ?? 0,
-        discount: item.discount ?? null,
-        serialNumbers:
-          item.trackingType === "serial" ? item.serialNumbers : undefined,
-        // P3 Phase 2 (F.2): manual batch selection (null = FEFO default) —
-        // the server re-validates ownership, availability and expiry policy.
-        batchId: item.trackingType === "batch" ? item.batchId : undefined,
-        ...(item.batchScan ? { batchScan: item.batchScan } : {}),
-        ...(item.markdownId ? { markdownId: item.markdownId } : {}),
-        uomConversionId: item.uomConversionId ?? null,
-        priceOverride: item.priceOverride ?? null,
-      })),
-      salespersonUserId: useSelectedAttribution ? salespersonUserId : null,
-      commissionSplit: useSelectedAttribution && splitEnabled && salespersonUserId != null && secondarySalespersonId != null
-        ? [{ userId: salespersonUserId, shareBps: Math.round(Number(primaryShare) * 100) },
-          { userId: secondarySalespersonId, shareBps: 10_000 - Math.round(Number(primaryShare) * 100) }]
-        : undefined,
-    };
+    const rawPayload = webCheckout({
+      data, totals, cart, idempotencyKey, reason, pricingApprovalToken, discountApproval,
+      creditApprovalToken, offline, useSelectedAttribution, itemSalespeople, salespersonUserId,
+      splitEnabled, secondarySalespersonId, primaryShare,
+    }, checkoutMode());
 
     if (useSelectedAttribution && splitEnabled && (!rawPayload.commissionSplit || salespersonUserId === secondarySalespersonId
       || !(Number(primaryShare) >= 0.01 && Number(primaryShare) <= 99.99))) {
@@ -522,6 +553,8 @@ function Pos() {
     }
 
     const payload: CreateSalePayload = result.data;
+    if (session().scope !== recoveryScope) return;
+    const record: SavedCheckout = { ...session(), payload, kind: verifiedCheckout ? "card" : "sale", version: 1 };
     const requestDiscountApproval = (error: unknown) => {
       if (!isAxiosError<{ code?: string; details?: { reviewKey?: string } }>(error)) return false;
       const response = error.response?.data;
@@ -531,6 +564,8 @@ function Pos() {
       return true;
     };
     if (verifiedCheckout) {
+      await writeCheckout(record, "save", cart);
+      if (session().scope !== recoveryScope) return;
       setCardInProgress(true);
       setIsPaymentDialogOpen(false);
       // Persist recovery in the address bar before the network request.
@@ -539,8 +574,9 @@ function Pos() {
       location.searchParams.set("cardCheckout", idempotencyKey);
       window.history.replaceState(window.history.state, "", location);
       try {
-        await persistCartNow(cart, idempotencyKey).catch(() => undefined);
         const checkout = await startCardCheckout(payload);
+        if (session().scope !== recoveryScope || checkout.checkoutId !== idempotencyKey) return;
+        await settleCard(checkout);
         if (checkout.gatewayUrl && checkout.status === "pending") {
           window.location.assign(checkout.gatewayUrl);
           return;
@@ -548,10 +584,10 @@ function Pos() {
         showCardResult(checkout);
         if (checkout.status !== "completed") setParams(location.searchParams, { replace: true });
       } catch (error) {
-        if (requestDiscountApproval(error)) {
+        if (isAxiosError(error) && [400, 403, 409, 422].includes(error.response?.status ?? 0)) {
+          await writeCheckout(record, "rejected");
           clearCardCheckout();
-        } else if (isAxiosError<{ message?: string }>(error) && [400, 403, 409].includes(error.response?.status ?? 0)) {
-          clearCardCheckout();
+          if (requestDiscountApproval(error)) return;
           totals.retryQuote?.();
           toast.add({ type: "error", title: error.response?.data.message ?? "Unable to start verified checkout." });
         } else {
@@ -574,13 +610,8 @@ function Pos() {
         (sum, payment) => sum + Number(payment.amount ?? 0),
         0,
       );
-      const clientSaleId = await useOfflineStore
-        .getState()
-        .recordOfflineSale({
-          demand: cart.map(item => ({
-            variantId: item.variants[0]!.id!,
-            baseQty: item.quantity * (item.conversionFactor ?? 1),
-          })),
+      const clientSaleId = await workflow.offline({
+          demand: offlineDemand(cart),
           opId: idempotencyKey,
           payload:{...payload,browserQuote:{
             total:totals.finalTotal,vat:totals.vat,subtotal:totals.itemsBase,
@@ -593,6 +624,8 @@ function Pos() {
             customerName: null,
           },
         });
+      if (!clientSaleId) return;
+      setCheckoutStatus(null);
       // Same confirmation UX as the online receipt dialog — honest about
       // the offline state (no invoice number yet, cash only). The
       // printable slip is built from the SAME local totals the cashier
@@ -633,7 +666,7 @@ function Pos() {
       form.reset();
     };
 
-    if (offline && offlineEligible) {
+    if (offline) {
       try {
         await recordOffline();
       } catch (err) {
@@ -643,19 +676,13 @@ function Pos() {
     }
 
     try {
-      await persistCartNow(cart, idempotencyKey);
-      await saveOnlineCheckout(recoveryScope, payload);
-    } catch {
-      toast.add({ type: "error", title: t("pos:checkoutStorageUnavailable") });
-      return;
-    }
-
-    try {
-      await completeOnlineCheckout(payload, recoveryScope);
+      if (checkoutMode() === "shared") await workflow.submit(record);
+      else await workflow.legacy(record);
     } catch (error) {
       const status = isAxiosError(error) ? error.response?.status : undefined;
-      if (status !== undefined && status >= 400 && status < 500 && ![401, 408, 425, 429].includes(status)) {
-        await forgetOnlineCheckout(recoveryScope);
+      if (rejectedCheckout(status, false)) {
+        if (checkoutMode() !== "shared") await writeCheckout(record, "rejected");
+        setCheckoutStatus("rejected");
         if (requestDiscountApproval(error)) return;
         if (creditApproval.requestApproval(error, "customer credit exception", (token) => {
           void onSubmit(data, false, pricingApprovalToken, discountApproval, token);
@@ -666,14 +693,16 @@ function Pos() {
 
       // A lost response may already have committed. Keep the original online
       // request and key, even if the browser has since lost connectivity.
-      setSavedCheckout({ scope: recoveryScope, payload });
+      const original = await loadOnlineCheckout(recoveryScope);
+      if (!original) {
+        setCheckoutStatus(null);
+        toast.add({ type: "error", title: t("pos:checkoutStorageUnavailable") });
+        return;
+      }
+      setCheckoutStatus("unknown");
+      setSavedCheckout(original);
       setIsPaymentDialogOpen(false);
     }
-  }
-
-  async function forgetOnlineCheckout(scope: string) {
-    await clearOnlineCheckout(scope).catch(() => undefined);
-    setSavedCheckout((saved) => saved?.scope === scope ? null : saved);
   }
 
   async function retryOnlineCheckout() {
@@ -681,86 +710,69 @@ function Pos() {
     checkoutInFlight.current = true;
     setRetryingCheckout(true);
     try {
-      await completeOnlineCheckout(pendingCheckout, recoveryScope, true);
-    } catch (error) {
-      const status = isAxiosError(error) ? error.response?.status : undefined;
-      if (status === 400 || status === 422) await forgetOnlineCheckout(recoveryScope);
+      const resumed = await withSender(recoveryScope, async () => {
+        await workflow.submit(pendingCheckout, true);
+        return true;
+      });
+      if (!resumed) toast.add({ type: "info", title: "Another tab is checking this register." });
+    } catch {
+      setSavedCheckout(await loadOnlineCheckout(recoveryScope).catch(() => pendingCheckout));
     } finally {
       setRetryingCheckout(false);
       checkoutInFlight.current = false;
     }
   }
 
-  async function completeOnlineCheckout(payload: CreateSalePayload, scope: string, recovery = false) {
-    if (scope !== onlineCheckoutScope(useSessionStore.getState().activeLocationId)) return;
-    const response = await createEntityPromiseToast({
-      data: payload,
-      apiCall: createSale,
-      entityName: "Create Sale",
-      getSuccessMessage: (res) =>
-        `${res.data.sale.invoiceNumber} ${res.message}`,
-    });
-
-    if (scope !== onlineCheckoutScope(useSessionStore.getState().activeLocationId)) {
-      await forgetOnlineCheckout(scope);
-      return;
-    }
-
-    // Clear the persisted cart before removing the pending request so a
-    // refresh between writes can still recover the confirmed sale.
-    resetCart();
-    // Reconcile after the purchased lines have left the register. A quote or
-    // realtime refresh during submission still deducted those held units.
-    void queryClient.invalidateQueries({ queryKey: productKeys.catalog() });
-    const cartCleared = await persistCartNow([], null).then(() => true, () => false);
-    if (cartCleared) await forgetOnlineCheckout(scope);
-    setIsPaymentDialogOpen(false);
-    setShowCustomerInfo(null);
-    form.reset();
-
-    // Auto-open the drawer after cash sales (Module 9): fire-and-forget —
-    // a drawer/printer problem never touches the completed sale. The
-    // backend limits automatic requests to one per completed cash sale.
-    if (
-      !recovery && payload.payments.some((payment) => payment.method === "cash")
-    ) {
-      const hardware = useHardwareStore.getState();
-      if (hardware.autoDrawerKick && response?.data?.sale?.id) {
-        void requestDrawerOpen({ saleId: response?.data?.sale?.id }).then(
-          (result) => {
-            if (!result.opened && result.error) {
-              toast.add({
-                title: "Check the cash drawer",
-                description: result.error,
-                type: "info",
-              });
-            }
-          },
-        );
-      }
-    }
-
-    // Open professional receipt confirmation dialog if receipt exists
-    if (response?.data?.receipt) {
-      setLastReceipt(response.data.receipt);
+  const [counterOpen,setCounterOpen]=useState(false);
+  const getWorkflow = (counter=false)=>browserCheckout({
+    cart, createSale,
+    current: () => (counter?cart.length===0:totals.quoteCurrent !== false) && cart === useCartStore.getState().cart,
+    status(state) {
+      setCheckoutStatus(state);
+      if (state !== "applied") return;
+      setSavedCheckout(null);
+      resetCart();
+      void queryClient.invalidateQueries({ queryKey: productKeys.catalog() });
+      setIsPaymentDialogOpen(false);
+      setShowCustomerInfo(null);
+      form.reset();
+    },
+    drawer(saleId) {
+      if (!useHardwareStore.getState().autoDrawerKick) return;
+      void requestDrawerOpen({ saleId }).then(result => {
+        if (!result.opened && result.error) {
+          toast.add({ title: "Check the cash drawer", description: result.error, type: "info" });
+        }
+      }).catch(() => undefined);
+    },
+    present(receipt) {
+      setLastReceipt(receipt);
       setIsSuccessDialogOpen(true);
-    }
+      if (cfdDisplayIds.length > 0) {
+        void pushCfdPayloadApi(buildCfdPaidPayload(receipt.items, receipt), cfdDisplayIds).catch(() => undefined);
+      }
+    },
+  });
 
-    // Customer display: the authoritative post-payment screen (receipt
-    // numbers, not the cart's running estimate). Fire-and-forget — a
-    // display problem never touches the completed sale.
-    if (cfdDisplayIds.length > 0 && response?.data?.receipt) {
-      void pushCfdPayloadApi(
-        buildCfdPaidPayload(response.data.receipt.items, response.data.receipt),
-        cfdDisplayIds,
-      ).catch(() => undefined);
-    }
+  const workflow=getWorkflow();
+  async function payCounter(payload:CreateSalePayload){
+    if(!window.ezposDesktop||checkoutInFlight.current||pendingCheckout||!online||session().scope!==recoveryScope||cart.length)
+      throw Error("Check this counter.");
+    checkoutInFlight.current=true;
+    try{
+      await getWorkflow(true).submit({...session(),version:1,kind:"sale",payload});
+    }catch(e){
+      const pending=await loadOnlineCheckout(recoveryScope);
+      if(pending){setSavedCheckout(pending);setCounterOpen(false)}
+      throw e;
+    }finally{checkoutInFlight.current=false}
   }
-
   return (
-    <main className="min-h-dvh bg-muted/40 p-3 sm:p-4 lg:h-dvh lg:min-h-0 lg:overflow-hidden">
+    <main data-pos-register="" className="min-h-dvh bg-muted/40 p-3 sm:p-4 lg:h-dvh lg:min-h-0 lg:overflow-hidden">
       <div className="mx-auto flex min-h-[calc(100dvh-1.5rem)] max-w-[1800px] flex-col gap-3 sm:min-h-[calc(100dvh-2rem)] lg:grid lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1.55fr)_minmax(380px,0.9fr)] lg:gap-4">
         <div className="col-span-full flex flex-wrap items-center justify-between gap-2">
+          {storageBlocked && <p role="alert">Verify local storage and the original checkout destination before collecting payment.</p>}
+          {checkoutStatus === "pending" && !pendingCheckout && <p role="status">Awaiting sale confirmation…</p>}
           {pendingCheckout && (
             <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border bg-background p-3">
               <p role="status" className="text-sm">{t("pos:checkoutAwaitingConfirmation")}</p>
@@ -770,19 +782,45 @@ function Pos() {
             </div>
           )}
           <LocationBadge />
+          {(window.ezposDesktop?.counter?.handoff||window.ezposDesktop?.counter?.scanner)&&
+            <Button size="sm" variant="outline" disabled={!!cart.length||!!saved||!online||storageBlocked||!!cardCheckoutId||isPaymentDialogOpen}
+              onClick={()=>setCounterOpen(true)}>Phone baskets</Button>}
+          {counterOpen&&<CounterBaskets close={()=>setCounterOpen(false)} pay={payCounter}/>}
           {/* Commercial toolbar pattern: same controls, grouped into scannable
               clusters (status · work · preferences) with hairline dividers. */}
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:justify-end">
             <div className="flex items-center gap-2">
-              <NotificationBell revision={notificationRevision} />
-              <SyncStatusIndicator />
+              {window.ezposDesktop ? <span role="status" className="text-sm font-medium">
+                Windows pilot · Counter {window.ezposDesktop.terminalId} · {!online ? "Offline" : window.ezposDesktop.tradeTools?"Connected":"Connected cash only"}
+              </span> : <><NotificationBell revision={notificationRevision} /><SyncStatusIndicator /></>}
             </div>
             <div className="hidden h-5 w-px bg-border sm:block" />
             <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
               {/* Demand Tracker Phase 1: record what customers ask for when
                   the shop doesn't have it — F9, never blocks checkout. */}
-              <QuickRequestToolbarButton />
-              <RegisterDialog />
+              {!window.ezposDesktop && <QuickRequestToolbarButton />}
+              {window.ezposDesktop && <Button type="button" size="sm" variant="outline"
+                disabled={refreshingStock || !!cart.length || !!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || isSuccessDialogOpen}
+                onClick={() => void refreshDesktopStock()}>
+                {refreshingStock ? "Refreshing…" : "Refresh stock"}
+              </Button>}
+              {window.ezposDesktop?.baskets && <BasketDialog
+                blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || isSuccessDialogOpen || counterOpen}
+                customerId={form.watch("customerId") || null}
+                adjusted={!!(form.watch("discount")?.value || form.watch("couponCode") || form.watch("charges")?.length || form.watch("vatPercent"))}
+                reset={()=>{ resetCart({restoreStock:true});form.reset();setShowCustomerInfo(null);void queryClient.invalidateQueries({queryKey:productKeys.catalog()}); }}
+              />}
+              {window.ezposDesktop?.officeTools && <OfficeDialog blocked={!!cart.length || !!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen}/>}
+              {window.ezposDesktop?.stockTools && <StockDialog blocked={!!cart.length || !!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen}/>}
+              {window.ezposDesktop?.tradeTools && <TradeDialog blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || (!!cart.length && totals.quoteCurrent===false)} basket={()=>{
+                const values=form.getValues();
+                if(values.discount?.value||values.couponCode||values.charges?.length||values.vatPercent||cart.some(i=>i.discount?.value||i.batchId||i.markdownId||i.priceOverride||i.serialNumbers?.length))
+                  throw Error("Use a standard basket without manual adjustments.");
+                return {items:cart.map(i=>({variantId:i.variants[0]!.id!,quantity:i.quantity,uomConversionId:i.uomConversionId??null})),
+                    customerId:values.customerId||null,total:totals.finalTotal};
+              }} finish={()=>{resetCart();form.reset();setShowCustomerInfo(null);void queryClient.invalidateQueries();}}/>}
+              {window.ezposDesktop?.cashTools ? <RegisterActions blocked={!!cart.length || !!saved || !!cardCheckoutId || storageBlocked}
+                onCustomerSaved={()=>void queryClient.invalidateQueries({queryKey:customerKeys.all})}/> : <RegisterDialog />}
               {useSelectedAttribution && <SalespersonSelect value={salespersonUserId} onChange={setSalespersonUserId} />}
               {useSelectedAttribution && salespersonUserId != null && !splitEnabled && <Button size="sm" variant="outline"
                 onClick={() => setSplitEnabled(true)}>Split</Button>}
@@ -810,7 +848,7 @@ function Pos() {
                   })}
                 </div>
               </details>}
-              <CfdManageDialog />
+              {!window.ezposDesktop && <CfdManageDialog />}
             </div>
             <div className="hidden h-5 w-px bg-border sm:block" />
             <div className="flex items-center gap-2">
@@ -829,26 +867,28 @@ function Pos() {
         {/* Bundle & Combo Phase 2: live fixed bundles with one-tap add.
             Self-hiding — absent offline, while loading, or with no live
             bundles — so scanning and the grid keep their rhythm. */}
-        {!pendingCheckout && <BundleCards />}
-        <section inert={Boolean(pendingCheckout)} className="flex h-[60dvh] min-h-[420px] shrink-0 flex-col overflow-hidden rounded-xl border bg-background shadow-sm lg:h-full lg:min-h-0 lg:shrink">
+        {!window.ezposDesktop && !pendingCheckout && <BundleCards />}
+        <section inert={Boolean(pendingCheckout || storageBlocked)} className="flex h-[60dvh] min-h-[420px] shrink-0 flex-col overflow-hidden rounded-xl border bg-background shadow-sm lg:h-full lg:min-h-0 lg:shrink">
           {/* Page-scoped wedge capture pauses while checkout/receipt dialogs
               are up — scans must never edit the cart mid-payment. */}
           <SpeedKeyGrid />
           <ProductList
-            scannerEnabled={!pendingCheckout && !isPaymentDialogOpen && !isSuccessDialogOpen}
+            scannerEnabled={!counterOpen && !pendingCheckout && !isPaymentDialogOpen && !isSuccessDialogOpen}
           />
         </section>
 
         <form
           id="cart-form"
-          inert={Boolean(pendingCheckout)}
+          inert={Boolean(pendingCheckout || storageBlocked)}
           onSubmit={form.handleSubmit((data) => onSubmit(data))}
           className="flex min-h-[620px] flex-col lg:min-h-0"
         >
           <Card className="flex min-h-0 flex-1 flex-col overflow-hidden shadow-sm">
             <CardHeader className="shrink-0 border-b bg-muted/20 p-3">
               <CartHeader form={form} cartItemCount={cart.length} />
-              <PosCustomerAssistant online={online && !cardCheckoutId && !isPaymentDialogOpen} add={addBuyAgain} />
+              {window.ezposDesktop?.customerLookup && online && !cardCheckoutId && !isPaymentDialogOpen && !pendingCheckout &&
+                <WindowsCustomer add={addBuyAgain}/>}
+              {!window.ezposDesktop && <PosCustomerAssistant online={online && !cardCheckoutId && !isPaymentDialogOpen} add={addBuyAgain} />}
               {cardCheckoutId && (
                 <div role="status" className="space-y-2 rounded-md border bg-background p-3 text-sm">
                   <p>
@@ -871,7 +911,7 @@ function Pos() {
                       onClick={() => void checkCardPayment(cardCheckoutId)}>
                       {t("payment:checkCardStatus", { defaultValue: "Check payment status" })}
                     </Button>
-                    {cardCheckout?.status === "pending" && cardCheckout.gatewayUrl && (
+                    {((cardCheckout?.status === "pending" && cardCheckout.gatewayUrl) || (cardError && saved?.kind === "card")) && (
                       <Button type="button" size="sm" disabled={cardInProgress}
                         onClick={() => void checkCardPayment(cardCheckoutId, true)}>
                         {t("payment:resumeCard", { defaultValue: "Resume card payment" })}
@@ -896,7 +936,7 @@ function Pos() {
               <div className="shrink-0 border-t bg-background p-3 sm:p-4">
                 <CartCalculation
                   isPaymentDialogOpen={isPaymentDialogOpen}
-                  setIsPaymentDialogOpen={setIsPaymentDialogOpen}
+                  setIsPaymentDialogOpen={togglePayment}
                   form={form}
                   totals={totals}
                   onVerifiedCard={verifiedMethods.enabled && !cardCheckoutId && !cardInProgress

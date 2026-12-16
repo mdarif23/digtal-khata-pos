@@ -6,6 +6,7 @@
   "checkoutStorageUnavailable": "The register could not save this checkout for recovery. Check browser storage and try again.",
   "checkoutAwaitingConfirmation": "The previous checkout is awaiting confirmation. Retry it to recover the original result.",
   "checkingCheckout": "Checking checkout…",
+  "reviewUpdatedQuote": "Wait for the updated cart total, then review it before taking payment.",
   "retryCheckout": "Retry checkout",
   "totalDue": "Total due",
   "billed": "Billed {{amount}}",

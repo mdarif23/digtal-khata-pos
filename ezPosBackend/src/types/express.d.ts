@@ -1,6 +1,7 @@
 declare global {
   namespace Express {
     interface Request {
+      desktop?: { terminalId: number; station: string };
       /** Set by requireAuth for authenticated requests. */
       user?: {
         id: number;
@@ -30,6 +31,7 @@ declare global {
         status: string;
         trial: boolean;
         currentPeriodEnd: Date | null;
+        graceEndsAt: Date | null;
       };
     }
   }

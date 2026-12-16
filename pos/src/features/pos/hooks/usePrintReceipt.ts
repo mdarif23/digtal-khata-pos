@@ -160,6 +160,15 @@ export function usePrintReceipt() {
         return false;
       }
 
+      if (window.ezposDesktop) {
+        try {
+          await window.ezposDesktop.print(receipt.saleId,!!options?.reprint);
+          return true;
+        } catch {
+          toast.add({title:"Check the printer and paper. The sale is saved. Reprint from the register menu.", type:"warning"});
+          return false;
+        }
+      }
       if (options?.reprint) receipt={...receipt,invoiceNumber:"COPY "+receipt.invoiceNumber};
       const dispatch=async()=>{
       if (isPrintingRef.current && !options?.isAutoPrint) return false;

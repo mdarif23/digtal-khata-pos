@@ -1,0 +1,1085 @@
+import { Allowances } from "./Allowances";
+import { Baskets } from "./Baskets";
+import { Tracking } from "./Tracking";
+import type { BasketMenu } from "@ezpos/pos-core";
+import { isStorageError } from "../platform/storageError";
+import { Pad } from "./Pad";
+import type { Slot } from "../platform/allowances";
+import { useEffect, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Keyboard,
+  ScrollView,
+  Share,
+  Text,
+  View,
+  useWindowDimensions,
+} from "react-native";
+import { CameraView, useCameraPermissions } from "expo-camera";
+import { DeviceAccessDenied } from "@ezpos/pos-core";
+import type { Reader, Overview } from "../platform/client";
+import {
+  type Customer,
+  type Variant,
+  type Pending,
+  type Row,
+  type Receipt,
+  type Quote,
+  type Shift,
+  type Status,
+  adjust,
+  basketQuantity,
+  hasTracking,
+  trackingLabel,
+  canAdd,
+  amount,
+  receiptText,
+} from "../platform/cash";
+import { ui, Button, Field, teal } from "./ui";
+import { Office } from "./Office";
+import { Stock } from "./Stock";
+import { Trade } from "./Trade";
+import { RegisterActions } from "./RegisterActions";
+import { PhoneScanner } from "./PhoneScanner";
+import { OverviewPanel } from "./Overview";
+
+type Props = {
+  api: NonNullable<Reader["register"]>;
+  summary: Overview;
+  bn: boolean;
+  changeLanguage: () => void;
+  refresh: () => void;
+  onLeave: () => void;
+  permissionDialog: (active: boolean) => void;
+};
+type Page =
+  | "office"
+  | "stock"
+  | "trade"
+  | "actions"
+  | "counter"
+  | "start"
+  | "sell"
+  | "cart"
+  | "baskets"
+  | "tracking"
+  | "quantity"
+  | "receipts"
+  | "customers"
+  | "cash"
+  | "receipt"
+  | "close"
+  | "closed"
+  | "recover"
+  | "offline"
+  | "dashboard";
+const money = (n: number) => Number(n).toFixed(2);
+
+export default function Register({
+  api,
+  summary,
+  bn,
+  changeLanguage,
+  refresh,
+  onLeave,
+  permissionDialog,
+}: Props) {
+  const t = (en: string, bangla: string) => (bn ? bangla : en);
+  const wide = useWindowDimensions().width >= 720;
+  const scroll = useRef<ScrollView>(null);
+  const lock = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [page, setPage] = useState<Page>("start");
+  const [counter, setCounter] = useState<ReturnType<typeof api.counter.read>>(
+    {},
+  );
+  const [slots, setSlots] = useState<Slot[]>([]);
+  const [syncMessage, setSyncMessage] = useState("");
+  const outstanding = slots.filter(
+    (s) => s.state !== "confirmed" && s.state !== "ready",
+  ).length;
+  const [state, setState] = useState<Status>();
+  const [drawer, setDrawer] = useState<number>();
+  const [value, setValue] = useState("");
+  const [rows, setRows] = useState<Row[]>([]);
+  const [basketMenu, setBasketMenu] = useState<BasketMenu>();
+  const [selection,setSelection] = useState<{
+    product:Variant; kind:"batch"|"serial"; first:Awaited<ReturnType<typeof api.tracking>>;
+    original?:Row; fromCart:boolean;
+  }>();
+  const tracked=rows.some(hasTracking);
+  function pick(product:Variant) {
+    const kind=product.tracking;
+    if(kind!=="serial" && kind!=="batch")return;
+    void run(async()=>{
+      const first=await api.tracking(product.id,kind,"",0);
+      setSelection({product,kind,first,original:rows.find(r=>r.variantId===product.id),fromCart:page==="cart"});
+      go("tracking");
+    });
+  }
+  const [editing, setEditing] = useState<Row>();
+  const [recent, setRecent] = useState<Receipt[]>([]);
+  const [items, setItems] = useState<Variant[]>([]);
+  const [more, setMore] = useState(false);
+  const [text, setText] = useState("");
+  const last = useRef({ q: "", scan: false });
+  const [customer, setCustomer] = useState<Customer | null>(null);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [name, setName] = useState("");
+  const [quote, setQuote] = useState<Quote>();
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [closed, setClosed] =
+    useState<Pick<Shift, "countedCash" | "difference">>();
+  const [history, setHistory] = useState<
+    ReturnType<typeof api.operations.read>
+  >({});
+  const [permission, ask] = useCameraPermissions();
+  const camera = useRef(false);
+  const [scanning, setScanning] = useState(false);
+  const shift = state?.shift;
+  const change = quote
+    ? Math.round(Number(value) * 100) - Math.round(quote.total * 100)
+    : 0;
+
+  function stop() {
+    camera.current = false;
+    setScanning(false);
+  }
+  function go(next: Page) {
+    stop();
+    Keyboard.dismiss();
+    setError("");
+    setPage(next);
+    setValue("");
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  }
+  async function run(work: () => Promise<void>) {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    Keyboard.dismiss();
+    try {
+      await work();
+    } catch (e) {
+      try {
+        const waiting = api.pending();
+        if (waiting) {
+          setPending(waiting);
+          go("recover");
+        } else if (api.office.read().pending) {
+          go("office");
+        } else if (api.stock.read().pending) {
+          go("stock");
+        } else if (api.trade.read().pending) {
+          go("trade");
+        } else if (api.operations.read().pending) {
+          go("actions");
+        } else if (page === "recover") {
+          setPending(null);
+          go("start");
+          setState(undefined);
+        }
+      } catch {
+        go("start");
+        setState(undefined);
+      }
+      setError(
+        e instanceof DeviceAccessDenied
+          ? t(
+              "Sign in again on the original till.",
+              "আগের কাউন্টারে আবার প্রবেশ করুন।",
+            )
+          : isStorageError(e)
+            ? t(
+                "Storage error. Check saved receipts before taking cash again. Do not clear app data.",
+                "স্টোরেজ সমস্যা। আবার টাকা নেওয়ার আগে সংরক্ষিত রসিদ দেখুন। অ্যাপের ডেটা মুছবেন না।",
+              )
+          : e instanceof Error
+            ? e.message
+            : t(
+                "Check connection and device storage.",
+                "সংযোগ ও ফোনের জায়গা পরীক্ষা করুন।",
+              ),
+      );
+      scroll.current?.scrollTo({ y: 0 });
+    } finally {
+      setBusy(false);
+      try {
+        setHistory(api.operations.read());
+        setCounter(api.counter.read());
+        setSlots(api.slots());
+      } catch {
+        setError("Check local storage before continuing.");
+      }
+      lock.current = false;
+    }
+  }
+  async function sync() {
+    try {
+      await api.sync();
+      setSyncMessage(t("Queue checked", "সিঙ্ক সম্পন্ন"));
+    } catch (e) {
+      setSyncMessage(
+        isStorageError(e)
+          ? t(
+              "Sync interrupted. Check device storage and retry sync. Do not collect cash again.",
+              "সিঙ্ক বন্ধ হয়েছে। ফোনের স্টোরেজ দেখে আবার সিঙ্ক করুন। আবার টাকা নেবেন না।",
+            )
+          : e instanceof Error
+          ? e.message
+          : t("Reconnect to check receipts.", "রসিদ যাচাই করতে সংযোগ করুন।"),
+      );
+    } finally {
+      setSlots(api.slots());
+    }
+  }
+  async function search(q: string, scan = false, after = 0) {
+    if (!after) {
+      setItems([]);
+      setMore(false);
+    }
+    const result = await api.catalog(q, scan, after);
+    last.current = { q, scan };
+    setMore(result.more);
+    setItems((old) => (after ? [...old, ...result.items] : result.items));
+    if (!result.items.length)
+      setError(t("No matching item.", "পণ্য পাওয়া যায়নি।"));
+  }
+  async function load() {
+    const p = api.pending();
+    setPending(p);
+    if (p) {
+      go("recover");
+      return;
+    }
+    if (api.office.read().pending) {
+      go("office");
+      return;
+    }
+    if (api.stock.read().pending) {
+      go("stock");
+      return;
+    }
+    if (api.trade.read().pending) {
+      go("trade");
+      return;
+    }
+    if (api.operations.read().pending) {
+      go("actions");
+      return;
+    }
+    setReceipt(api.last());
+    setRecent([]);
+    const saved = api.slots();
+    setSlots(saved);
+    if (
+      saved.some((slot) => slot.state !== "ready" && slot.state !== "confirmed")
+    )
+      await sync();
+    if (api.disconnected) {
+      go("offline");
+      return;
+    }
+    const status = await api.current();
+    setState(status);
+    const assistant = api.counter.read();
+    const resumeCounter = !!(assistant.pending || assistant.link);
+    if (status.shift) {
+      go(resumeCounter ? "counter" : "sell");
+      if (!resumeCounter) await search("");
+    } else {
+      setDrawer(status.drawers.length === 1 ? status.drawers[0].id : undefined);
+      go(resumeCounter ? "counter" : "start");
+    }
+  }
+  useEffect(() => {
+    void run(load);
+    return () => {
+      camera.current = false;
+    };
+  }, []);
+  function confirmed(r: Receipt) {
+    setRecent([]);
+    setReceipt(r);
+    setPending(null);
+    setRows([]);
+    setCustomer(null);
+    setName("");
+    setText("");
+    setQuote(undefined);
+    go("receipt");
+  }
+  useEffect(() => {
+    if (!outstanding) return;
+    const timer = setInterval(() => {
+      if (lock.current) return;
+      void sync().catch(() => setSyncMessage("Check local storage."));
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [outstanding, api]);
+  async function scan() {
+    if (!permission?.granted) {
+      permissionDialog(true);
+      try {
+        if (!(await ask()).granted) {
+          setError(
+            t(
+              "Camera permission denied. Search by name or barcode.",
+              "ক্যামেরার অনুমতি নেই। নাম বা বারকোড লিখুন।",
+            ),
+          );
+          return;
+        }
+      } finally {
+        permissionDialog(false);
+      }
+    }
+    camera.current = true;
+    setScanning(true);
+  }
+  const button = (
+    title: string,
+    action: () => void,
+    quiet = false,
+    disabled = false,
+  ) => (
+    <Button
+      title={title}
+      onPress={action}
+      quiet={quiet}
+      disabled={busy || disabled}
+    />
+  );
+  const back = button(t("Back", "ফিরুন"), () => go("sell"), true);
+  const basketTools = state?.baskets && !api.disconnected && shift ? button(
+    t("Holds and quotations", "রাখা ঝুড়ি ও কোটেশন"), () => run(async () => {
+      setBasketMenu(await api.baskets<BasketMenu>({ action: "menu" }));
+      go("baskets");
+    }), true, !!outstanding,
+  ) : null;
+  function finishEdit(quantity?: number) {
+    if (editing && quantity != null) {
+      setRows((old) => adjust(old, editing, quantity - editing.quantity));
+      setQuote(undefined);
+    }
+    setEditing(undefined);
+    go(wide ? "sell" : "cart");
+  }
+  const catalog = (
+    <View style={{ gap: 12 }}>
+      <View style={ui.row}>
+        <View style={{ flex: 1 }}>
+          <Field
+            label={t("Product or barcode", "পণ্য বা বারকোড")}
+            value={text}
+            maxLength={120}
+            onChangeText={setText}
+            onSubmitEditing={() => run(() => search(text))}
+            returnKeyType="search"
+          />
+        </View>
+        {button(t("Search", "খুঁজুন"), () => run(() => search(text)))}
+      </View>
+      {scanning ? (
+        <>
+          <CameraView
+            style={{ height: 210 }}
+            onMountError={() => {
+              stop();
+              setError(t("Use search instead.", "নাম দিয়ে খুঁজুন।"));
+            }}
+            barcodeScannerSettings={{
+              barcodeTypes: [
+                "ean13",
+                "ean8",
+                "upc_a",
+                "upc_e",
+                "code128",
+                "code39",
+                "itf14",
+              ],
+            }}
+            onBarcodeScanned={({ data }) => {
+              if (!camera.current || lock.current) return;
+              stop();
+              setText(data);
+              void run(() => search(data, true));
+            }}
+          />
+          {button(t("Cancel scan", "স্ক্যান বন্ধ"), stop, true)}
+        </>
+      ) : (
+        button(t("Scan barcode", "বারকোড স্ক্যান"), () => run(scan), true)
+      )}
+      {rows.length >= 100 ? <Text style={ui.detail}>{t("Basket limit · 100 lines", "ঝুড়ির সীমা · ১০০টি লাইন")}</Text> : null}
+      {items.map((v) => (
+        <View key={v.id} style={ui.card}>
+          <Text style={ui.heading}>{v.name}</Text>
+          <Text style={ui.detail}>
+            {v.sku || v.barcode || "#" + v.id} · {summary.currency}{" "}
+            {money(v.price)} / {v.unit}
+          </Text>
+          {summary.inventory && v.onHand != null ? (
+            <Text style={ui.label}>
+              {t("On hand", "মজুত")} · {v.onHand} {v.unit}
+            </Text>
+          ) : null}
+          <View style={ui.wrap}>
+            {v.tracking==="batch" || v.tracking==="serial" ? button(
+              v.tracking==="batch" ? t("Choose batch","ব্যাচ বাছুন") : t("Choose serials","সিরিয়াল বাছুন"),
+              ()=>pick(v), false, rows.length>=100 && !rows.some(r=>r.variantId===v.id),
+            ) : [{ id: null, label: v.unit, factor: 1 }, ...v.packs].map(
+              (unit) => (
+                <Button
+                  key={unit.id ?? "base"}
+                  title={
+                    "+ " + unit.label + (unit.id ? " × " + unit.factor : "")
+                  }
+                  disabled={busy || !canAdd(rows, v.id, unit.id)}
+                  onPress={() =>
+                    setRows((old) =>
+                      adjust(
+                        old,
+                        {
+                          variantId: v.id,
+                          name: v.name + " · " + (v.sku || "#" + v.id),
+                          unit,
+                        },
+                        1,
+                      ),
+                    )
+                  }
+                />
+              ),
+            )}
+          </View>
+        </View>
+      ))}
+      {more
+        ? button(
+            t("Load more", "আরও দেখুন"),
+            () =>
+              run(() =>
+                search(
+                  last.current.q,
+                  last.current.scan,
+                  items[items.length - 1].id,
+                ),
+              ),
+            true,
+          )
+        : null}
+    </View>
+  );
+  const cart = (
+    <View style={{ gap: 12 }}>
+      <Text style={ui.heading}>
+        {t("Basket", "ঝুড়ি")} · {rows.length}
+      </Text>
+      {rows.map((r) => (
+        <View style={ui.card} key={r.variantId + ":" + r.unit.id}>
+          <Text style={ui.label}>{r.name}</Text>
+          {hasTracking(r) ? <>
+            <Text style={ui.detail}>{trackingLabel(r)}</Text>
+            {button(r.quantity+" "+r.unit.label+" · "+t("Edit selection","নির্বাচন বদলান"),()=>pick({
+              id:r.variantId,name:r.name,sku:null,barcode:null,price:0,packs:[],unit:r.unit.label,
+              tracking:r.batchId?"batch":"serial",
+            }),true)}
+          </> : <View style={ui.row}>
+            {button("−", () => setRows((old) => adjust(old, r, -1)), true)}
+            <View style={{ flex: 1 }}>
+              {button(r.quantity + " " + r.unit.label + " · " + t("Edit", "বদলান"), () => {
+                setEditing(r);
+                go("quantity");
+                setValue(String(r.quantity));
+              }, true)}
+            </View>
+            {button("+", () => setRows((old) => adjust(old, r, 1)), true, r.quantity >= 99999)}
+          </View>}
+        </View>
+      ))}
+      {api.canChooseCustomer
+        ? button(
+            customer?.name ??
+              t("Walk-in · choose customer", "সাধারণ ক্রেতা · গ্রাহক বাছুন"),
+            () =>
+              run(async () => {
+                setName("");
+                setCustomers(await api.customers(""));
+                go("customers");
+              }),
+            true,
+          )
+        : null}
+      {button(
+        t("Get server quote", "দাম যাচাই"),
+        () =>
+          run(async () => {
+            const q = await api.quote(shift!.id, customer?.id ?? null, rows);
+            setQuote(q);
+            go("cash");
+          }),
+        false,
+        !rows.length,
+      )}
+      {rows.length || page === "cart" ? basketTools : null}
+      {!tracked && state?.handoff &&
+      rows.length > 0 &&
+      !customer &&
+      !counter.link &&
+      !counter.pending
+        ? button(
+            t("Send to Windows counter", "উইন্ডোজ কাউন্টারে পাঠান"),
+            () =>
+              run(async () => {
+                try {
+                  await api.counter.hold(rows);
+                } catch (error) {
+                  if (api.counter.read().pending) {
+                    setRows([]);
+                    go("counter");
+                  }
+                  throw error;
+                }
+                setRows([]);
+                go("counter");
+              }),
+            true,
+          )
+        : null}
+      {!tracked && state?.offline &&
+      !slots.some((slot) => slot.state === "request") &&
+      rows.length > 0 &&
+      !customer &&
+      rows.every((r) => r.unit.id === null)
+        ? button(
+            t("Reserve one offline basket", "অফলাইনের জন্য একটি ঝুড়ি বরাদ্দ"),
+            () =>
+              run(async () => {
+                try {
+                  await api.reserve(shift!.id, rows);
+                } catch (error) {
+                  if (api.slots().some((slot) => slot.state === "request")) {
+                    setRows([]);
+                    go("offline");
+                  }
+                  throw error;
+                }
+                setRows([]);
+                go("offline");
+              }),
+            true,
+          )
+        : null}
+      {rows.length ? button(t("Clear basket", "ঝুড়ি খালি করুন"), () =>
+        Alert.alert(t("Clear basket?", "ঝুড়ি খালি করবেন?"),
+          t("Remove all items and the selected customer?", "সব পণ্য ও নির্বাচিত গ্রাহক মুছবেন?"), [
+            { text: t("Cancel", "বাতিল"), style: "cancel" },
+            { text: t("Clear", "মুছুন"), style: "destructive", onPress: () => {
+              setRows([]);
+              setQuote(undefined);
+              setCustomer(null);
+              setName("");
+              go("sell");
+            } },
+          ]), true) : null}
+      {page === "cart" ? back : null}
+    </View>
+  );
+  return (
+    <View style={{ flex: 1 }}>
+      <ScrollView
+        ref={scroll}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={[
+          ui.content,
+          { maxWidth: 1060, padding: 16, gap: 12 },
+        ]}
+      >
+        <View style={ui.row}>
+          <View style={{ flex: 1 }}>
+            <Text style={ui.heading}>
+              {summary.branch} · #{api.terminalId}
+            </Text>
+            <Text style={ui.detail}>{summary.business}</Text>
+          </View>
+          {button(bn ? "EN" : "বাংলা", changeLanguage, true)}
+        </View>
+        {busy ? <ActivityIndicator color={teal} /> : null}
+        {error ? (
+          <View style={ui.card}>
+            <Text style={ui.error}>{error}</Text>
+            {page === "recover"
+              ? null
+              : button(
+                  t("Reload register", "রেজিস্টার পুনরায় খুলুন"),
+                  refresh,
+                  true,
+                )}
+            {page === "start" || page === "recover"
+              ? button(t("Sign out", "সাইন আউট"), onLeave, true)
+              : null}
+          </View>
+        ) : null}
+        {page === "sell" && !rows.length ? basketTools : null}
+        {page==="tracking" && selection && <Tracking product={selection.product} first={selection.first}
+          original={selection.original} bn={bn} busy={busy} run={run}
+          search={(q,after)=>api.tracking(selection.product.id,selection.kind,q,after)}
+          done={row=>{
+            if(row!==undefined){
+              setRows(old=>{
+                const rest=old.filter(r=>r.variantId!==selection.product.id);
+                return row?[...rest,row]:rest;
+              });
+              setQuote(undefined);
+            }
+            setSelection(undefined);
+            go(selection.fromCart?"cart":"sell");
+          }}/>}
+        {page === "baskets" && basketMenu ? (
+          <Baskets initial={basketMenu} request={api.baskets} bn={bn} rows={rows}
+            customer={customer} currency={summary.currency} run={run} busy={busy}
+            finish={(next,paid) => {
+              if (paid) {
+                setText("");
+                setItems([]);
+                go("sell");
+                void search("").catch(()=>setError(t("Refresh stock before continuing.","আগে মজুত হালনাগাদ করুন।")));
+                return;
+              }
+              if (next) {
+                setCustomer(null);
+                setName("");
+                setQuote(undefined);
+                setRows(next);
+              }
+              go((next ?? rows).length && !wide ? "cart" : "sell");
+            }} />
+        ) : null}
+        {receipt && !rows.length && (page === "start" || page === "sell")
+          ? button(t("Recent cash receipts", "সাম্প্রতিক নগদ রসিদ"), () =>
+              run(async () => {
+                setRecent(api.recent());
+                go("receipts");
+              }), true)
+          : null}
+        {page==="office"&&<Office api={api.office} bn={bn} back={()=>run(load)}/>}
+        {(page==="sell"||page==="start")&&state?.officeTools&&!rows.length&&!api.disconnected?
+          button(t("Reports and orders","রিপোর্ট ও অর্ডার"),()=>go("office"),true):null}
+        {page==="stock"&&<Stock api={api.stock} bn={bn} permissionDialog={permissionDialog} back={()=>run(load)}/>}
+        {(page==="sell"||page==="start")&&state?.stockTools&&!rows.length&&!api.disconnected&&!slots.some(s=>s.state!=="confirmed")?
+          button(t("Stock and purchases","মজুত ও ক্রয়"),()=>go("stock"),true):null}
+        {page === "trade" && (
+          <Trade
+            api={api.trade}
+            bn={bn}
+            busy={busy}
+            run={run}
+            basket={{
+              shiftId: shift?.id ?? 0,
+              customerId: customer?.id ?? null,
+              total: quote?.total ?? 0,
+              items: rows.map((r) => ({
+                variantId: r.variantId,
+                quantity: r.quantity,
+                uomConversionId: r.unit.id,
+              })),
+            }}
+            done={() => {
+              setRows([]);
+              setCustomer(null);
+              setQuote(undefined);
+              setName("");
+              setText("");
+            }}
+            back={() => (rows.length && quote ? go("cash") : run(load))}
+          />
+        )}
+        {page === "sell" && state?.trade && !rows.length
+          ? button(
+              t("Returns and voids", "ফেরত ও বাতিল"),
+              () => go("trade"),
+              true,
+            )
+          : null}
+        {page === "actions" ? (
+          <RegisterActions
+            api={api.operations}
+            history={history}
+            run={run}
+            bn={bn}
+            busy={busy}
+            back={() => run(load)}
+          />
+        ) : null}
+        {page === "sell" && state?.registerOperations && !rows.length
+          ? button(
+              t("Cash and customers", "নগদ ও গ্রাহক"),
+              () => go("actions"),
+              true,
+            )
+          : null}
+        {page === "counter" ? (
+          <PhoneScanner
+            state={counter}
+            api={api.counter}
+            busy={busy}
+            bn={bn}
+            enabled={!!state?.scanner}
+            run={run}
+            permissionDialog={permissionDialog}
+            back={() => {
+              go(shift ? "sell" : "start");
+              if (shift && !items.length) void run(() => search(""));
+            }}
+          />
+        ) : null}
+        {(page === "sell" || page === "start") &&
+        !rows.length &&
+        state &&
+        (state.scanner || counter.pending || counter.link || counter.held)
+          ? button(t("Phone baskets", "ফোনের ঝুড়ি"), () => go("counter"), true)
+          : null}
+        {(page === "sell" || page === "start") &&
+        !rows.length &&
+        (slots.length > 0 || (state?.offline && shift))
+          ? button(
+              t("Offline baskets", "অফলাইন ঝুড়ি") +
+                " · " +
+                outstanding +
+                " " +
+                t("pending", "বাকি"),
+              () => go("offline"),
+              true,
+            )
+          : null}
+        {syncMessage && page === "offline" ? (
+          <Text style={ui.detail}>{syncMessage}</Text>
+        ) : null}
+        {page === "offline" ? (
+          <Allowances
+            slots={slots}
+            bn={bn}
+            busy={busy}
+            available={api.available}
+            onSell={(key, cash) =>
+              run(async () => {
+                await api.offlineCash(key, cash);
+                setSlots(api.slots());
+                scroll.current?.scrollTo({ y: 0 });
+                setSyncMessage("");
+              })
+            }
+            onReturn={(key) =>
+              run(async () => {
+                api.surrender(key);
+                await sync();
+              })
+            }
+            onSync={() => run(sync)}
+            back={() =>
+              api.disconnected || !state
+                ? refresh()
+                : go(shift ? "sell" : "start")
+            }
+          />
+        ) : null}
+        {page === "recover" && pending ? (
+          <View style={ui.card}>
+            <Text style={ui.heading}>
+              {t("Payment not confirmed", "পেমেন্ট নিশ্চিত হয়নি")}
+            </Text>
+            <Text selectable style={ui.detail}>
+              {pending.key}
+            </Text>
+            <Text style={ui.heading}>
+              {summary.currency} {money(pending.total)}
+            </Text>
+            <Text style={ui.detail}>
+              {t(
+                "Do not collect cash again. Check this payment on the original till.",
+                "আবার টাকা নেবেন না। এই পেমেন্ট যাচাই করুন।",
+              )}
+            </Text>
+            {button(t("Retry same payment", "একই পেমেন্ট যাচাই"), () =>
+              run(async () => confirmed(await api.retry())),
+            )}
+          </View>
+        ) : null}
+        {page === "start" && state ? (
+          <>
+            <Text style={ui.title}>{t("Open shift", "শিফট খুলুন")}</Text>
+            {state.drawers.map((d) => (
+              <Button
+                key={d.id}
+                title={d.name}
+                quiet={drawer !== d.id}
+                onPress={() => setDrawer(d.id)}
+              />
+            ))}
+            {!state.drawers.length ? (
+              <Text style={ui.error}>
+                {t("No available register here.", "খালি রেজিস্টার নেই।")}
+              </Text>
+            ) : (
+              <>
+                <Text style={ui.label}>
+                  {t("Opening cash", "শুরুর নগদ")} · {summary.currency}
+                </Text>
+                <Pad value={value} setValue={setValue} />
+                {button(
+                  t("Open register", "রেজিস্টার খুলুন"),
+                  () =>
+                    run(async () => {
+                      await api.open(drawer!, amount(value || "0"));
+                      await load();
+                    }),
+                  false,
+                  !drawer,
+                )}
+              </>
+            )}
+            {button(t("Dashboard", "ড্যাশবোর্ড"), () => go("dashboard"), true)}
+            {button(t("Sign out", "সাইন আউট"), onLeave, true)}
+          </>
+        ) : null}
+        {page === "dashboard" ? (
+          <>
+            {button(t("Register", "রেজিস্টার"), () => go("start"), true)}
+            <OverviewPanel data={summary} />
+          </>
+        ) : null}
+        {page === "sell" ? (
+          <>
+            <View style={ui.row}>
+              <Text style={[ui.label, { flex: 1 }]}>{shift?.registerName}</Text>
+              {button(
+                t("Close shift", "শিফট বন্ধ"),
+                () =>
+                  run(async () => {
+                    const status = await api.current();
+                    if (!status.shift || status.shift.id !== shift?.id)
+                      throw Error("Refresh this register.");
+                    setState(status);
+                    go("close");
+                  }),
+                true,
+                !!rows.length,
+              )}
+            </View>
+            {wide ? (
+              <View style={[ui.row, { alignItems: "flex-start", gap: 20 }]}>
+                <View style={{ flex: 1.3 }}>{catalog}</View>
+                <View style={{ flex: 1 }}>{cart}</View>
+              </View>
+            ) : (
+              catalog
+            )}
+          </>
+        ) : null}
+        {page === "cart" ? cart : null}
+        {page === "quantity" && editing ? (
+          <>
+            <Text style={ui.heading}>{editing.name}</Text>
+            <Field label={t("Quantity", "পরিমাণ") + " · " + editing.unit.label}
+              keyboardType="number-pad" selectTextOnFocus value={value} onChangeText={setValue} />
+            <Text style={ui.detail}>{t("Whole numbers from 1 to 99999", "১ থেকে ৯৯৯৯৯ পর্যন্ত পূর্ণ সংখ্যা")}</Text>
+            {button(t("Update quantity", "পরিমাণ বদলান"), () => {
+              const n = basketQuantity(value);
+              if (n != null) finishEdit(n);
+            }, false, basketQuantity(value) == null)}
+            {button(t("Remove item", "পণ্য মুছুন"), () => finishEdit(0), true)}
+            {button(t("Cancel", "বাতিল"), () => finishEdit(), true)}
+          </>
+        ) : null}
+        {page === "customers" ? (
+          <>
+            <Field
+              label={t("Customer name or phone", "নাম বা ফোন")}
+              value={name}
+              onChangeText={setName}
+              returnKeyType="search"
+              onSubmitEditing={() =>
+                run(async () => setCustomers(await api.customers(name)))
+              }
+            />
+            {button(t("Search", "খুঁজুন"), () =>
+              run(async () => setCustomers(await api.customers(name))),
+            )}
+            {button(
+              t("Walk-in", "সাধারণ ক্রেতা"),
+              () => {
+                setCustomer(null);
+                go("cart");
+              },
+              true,
+            )}
+            {customers.map((c) => (
+              <Button
+                key={c.id}
+                title={c.name + " · " + (c.suffix || "#" + c.id)}
+                quiet
+                onPress={() => {
+                  setCustomer(c);
+                  go("cart");
+                }}
+              />
+            ))}
+            {button(t("Cancel", "বাতিল"), () => go("cart"), true)}
+          </>
+        ) : null}
+
+        {page === "cash" && quote ? (
+          <>
+            <Text style={ui.heading}>
+              {t("Review payment", "পেমেন্ট যাচাই")} ·{" "}
+              {customer?.name ?? t("Walk-in", "সাধারণ ক্রেতা")}
+            </Text>
+            <View style={ui.card}>
+              {rows.map((r) => (
+                <Text style={ui.detail} key={r.variantId + ":" + r.unit.id}>
+                  {r.name} × {r.quantity} {r.unit.label}
+                  {hasTracking(r) ? " · "+trackingLabel(r) : ""}
+                </Text>
+              ))}
+              {quote.subtotal != null ? (
+                <Text style={ui.label}>{t("Subtotal", "উপমোট")} {money(quote.subtotal)}</Text>
+              ) : null}
+              {quote.discount != null && quote.discount > 0 ? (
+                <Text style={ui.label}>{t("Discount", "ছাড়")} −{money(quote.discount)}</Text>
+              ) : null}
+              <Text style={ui.label}>
+                {t("VAT", "ভ্যাট")} {money(quote.vat)}
+              </Text>
+              <Text style={ui.title}>
+                {t("Total", "মোট")} · {summary.currency} {money(quote.total)}
+              </Text>
+            </View>
+            {!tracked && state?.trade
+              ? button(
+                  t("Split, credit, QR or exchange", "ভাগ, বাকি, কিউআর বা বদল"),
+                  () => go("trade"),
+                )
+              : null}
+            <View style={[ui.row, { justifyContent: "space-between" }]}>
+              <Text style={ui.label}>{t("Cash received", "নগদ গ্রহণ")}</Text>
+              {button(
+                t("Exact cash", "সমপরিমাণ"),
+                () => setValue(money(quote.total)),
+                true,
+              )}
+            </View>
+            <Pad value={value} setValue={setValue} />
+            <Text style={ui.heading}>
+              {change < 0 ? t("Remaining", "বাকি") : t("Change", "ফেরত")} ·{" "}
+              {money(Math.abs(change) / 100)}
+            </Text>
+            {button(
+              t("Confirm cash payment", "নগদ পেমেন্ট নিশ্চিত করুন"),
+              () =>
+                run(async () => {
+                  confirmed(await api.charge(quote, amount(value)));
+                }),
+              false,
+              change < 0 || !value,
+            )}
+            {button(t("Edit basket", "ঝুড়ি পরিবর্তন"), () => go("cart"), true)}
+          </>
+        ) : null}
+        {page === "receipts" ? (
+          <>
+            <Text style={ui.heading}>{t("Recent cash receipts", "সাম্প্রতিক নগদ রসিদ")}</Text>
+            <Text style={ui.detail}>
+              {t("Your last 20 connected cash payments on this register.", "এই রেজিস্টারে আপনার শেষ ২০টি অনলাইন নগদ পেমেন্ট।")}
+            </Text>
+            {button(t("Return to register", "রেজিস্টারে ফিরুন"), () => go(shift ? "sell" : "start"), true)}
+            {recent.map((r) => (
+              <Button key={r.key} quiet
+                title={r.invoice + " · " + r.currency + " " + money(r.total) + "\n" + new Date(r.date).toLocaleString()}
+                onPress={() => { setReceipt(r); go("receipt"); }} />
+            ))}
+          </>
+        ) : null}
+        {page === "receipt" && receipt ? (
+          <>
+            <Text style={ui.title}>{t("Paid receipt", "পরিশোধিত রসিদ")}</Text>
+            <View style={ui.card}>
+              <Text selectable style={ui.heading}>
+                {receiptText(receipt, bn)}
+              </Text>
+            </View>
+            {recent.length ? button(t("Back to receipts", "রসিদ তালিকায় ফিরুন"), () => go("receipts"), true) : null}
+            {button(t("Share receipt", "রসিদ শেয়ার"), () =>
+              run(async () => {
+                await Share.share({ message: receiptText(receipt, bn) });
+              }),
+            )}
+            {button(
+              t("Return to register", "রেজিস্টারে ফিরুন"),
+              () => run(load),
+              true,
+            )}
+          </>
+        ) : null}
+        {page === "close" && shift ? (
+          <>
+            <Text style={ui.title}>{t("Close shift", "শিফট বন্ধ")}</Text>
+            <Text style={ui.label}>{shift.registerName}</Text>
+            {shift.expectedCash != null ? (
+              <Text style={ui.heading}>
+                {t("Expected cash", "প্রত্যাশিত নগদ")} ·{" "}
+                {money(shift.expectedCash)}
+              </Text>
+            ) : null}
+            <Text style={ui.label}>{t("Counted cash", "গণনা করা নগদ")}</Text>
+            <Pad value={value} setValue={setValue} />
+            {button(
+              t("Confirm closing count", "হিসাব নিশ্চিত করুন"),
+              () =>
+                run(async () => {
+                  setClosed(await api.close(shift.id, amount(value)));
+                  go("closed");
+                }),
+              false,
+              !value,
+            )}
+            {back}
+          </>
+        ) : null}
+        {page === "closed" && closed ? (
+          <>
+            <Text style={ui.title}>{t("Shift closed", "শিফট বন্ধ হয়েছে")}</Text>
+            <View style={ui.card}>
+              <Text style={ui.heading}>
+                {t("Counted", "গণনা")} · {money(closed.countedCash ?? 0)}
+              </Text>
+              {closed.difference != null ? (
+                <Text style={ui.heading}>
+                  {t("Difference", "পার্থক্য")} · {money(closed.difference)}
+                </Text>
+              ) : null}
+            </View>
+            {button(t("Refresh totals", "হিসাব হালনাগাদ"), refresh)}
+            {button(t("Sign out", "সাইন আউট"), onLeave, true)}
+          </>
+        ) : null}
+      </ScrollView>
+      {page === "sell" && !wide ? (
+        <View style={{ padding: 12, backgroundColor: "white" }}>
+          {button(
+            t("Review basket", "ঝুড়ি দেখুন") +
+              " · " +
+              rows.reduce((sum, r) => sum + r.quantity, 0),
+            () => go("cart"),
+            false,
+            !rows.length,
+          )}
+        </View>
+      ) : null}
+    </View>
+  );
+}

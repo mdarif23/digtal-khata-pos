@@ -1,3 +1,4 @@
+import {deliveryFailure} from "./deliveryPolicy.js";
 import {allocationDeadline} from "../store/verificationWindow.js";
 import {randomUUID} from "node:crypto";
 import {sql} from "drizzle-orm";
@@ -528,14 +529,14 @@ export async function sendWork(scope:Scope,send:(input:Decision)=>Promise<unknow
         recorded_at:new Date().toISOString(),counter_id:null,shift_id:null});
     });
   }
-  const due=await pool.query(`SELECT d.id,d.event,d.action,d.recorded_at,d.counter_id,d.shift_id,w.digest,d.proof,d.instruction,d.review
+  const due=await pool.query(`SELECT s.attempts,d.id,d.event,d.action,d.recorded_at,d.counter_id,d.shift_id,w.digest,d.proof,d.instruction,d.review
     FROM store_decisions d JOIN store_work w USING(id) JOIN store_delivery s USING(id)
     WHERE w.business_id=$1 AND w.location_id=$2 AND w.generation=$3
       AND s.confirmed_at IS NULL AND NOT s.needs_review AND s.next_attempt<=now()
       AND (w.terms->'team'->>'previous' IS NULL OR EXISTS(SELECT FROM store_delivery parent
         WHERE parent.id::text=w.terms->'team'->>'previous' AND parent.confirmed_at IS NOT NULL))
     ORDER BY d.recorded_at LIMIT 20`,args);
-  for(const {proof,instruction:detail,review:approval,...row} of due.rows){
+  for(const {attempts,proof,instruction:detail,review:approval,...row} of due.rows){
     try{
       const d=resultSchema.parse({...row,...(approval&&{review:approval}),...(detail&&{instruction:detail}),recorded_at:row.recorded_at.toISOString()});
       check(sha256OfJson(d)===proof);
@@ -545,11 +546,11 @@ export async function sendWork(scope:Scope,send:(input:Decision)=>Promise<unknow
       await pool.query("UPDATE store_delivery SET confirmed_at=now(),remote_posting=$2,needs_review=false WHERE id=$1 AND confirmed_at IS NULL",
         [d.id,reply.posting]);
     }catch(error){
-      const status=Number((error as {status?:number})?.status);
-      await pool.query(`UPDATE store_delivery SET attempts=attempts+1,needs_review=attempts>=9 OR $2,
-        next_attempt=now()+make_interval(secs=>least(300,5*power(2,least(attempts,6)))::int)
-        WHERE id=$1 AND confirmed_at IS NULL`,[row.id,[400,403,409,422].includes(status)]);
-      if(!status||status===401||status===403||status===429||status>=500)break;
+      const failure=deliveryFailure(error,attempts);
+      await pool.query(`UPDATE store_delivery SET attempts=attempts+1,needs_review=$2,
+        next_attempt=now()+$3::double precision*interval '1 millisecond'
+        WHERE id=$1 AND confirmed_at IS NULL`,[row.id,failure.review,failure.delay]);
+      if(failure.stop) break;
     }
   }
 }

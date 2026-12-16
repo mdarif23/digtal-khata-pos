@@ -6,15 +6,24 @@ interface SyncStatusData {
   lanMode?: boolean;
   agentEnabled: boolean;
   pendingCount: number;
-  delivery?: { mode:string; reason:string|null; outstanding:number; review:number; waiting:number; retryAt:string|null };
+  delivery?: { oldestAgeSeconds?:number|null; queueReason?:string|null; stockDeferred?:boolean; customers?:number; mode:string; reason:string|null; outstanding:number; review:number; waiting:number; retryAt:string|null };
   streams: {
     stream: string;
+    pending?: number;
+    oldestAgeSeconds?: number;
+    queueReason?: string;
     cursor: string | null;
     lastPushAt: string | null;
     lastPullAt: string | null;
     lastError: string | null;
     updatedAt: string | null;
   }[];
+}
+
+function waitingTime(seconds:number) {
+  if (seconds<60) return "less than a minute";
+  if (seconds<3600) return Math.floor(seconds/60)+" min";
+  return Math.floor(seconds/3600)+" h "+Math.floor(seconds%3600/60)+" min";
 }
 
 /**
@@ -58,7 +67,8 @@ export function LocalSyncStatus() {
   if (gone) return null;
   if (unavailable) return <p role="status">Sync status unavailable. Keep pending receipts and check the connection.</p>;
   if (!status) return null;
-  const healthy = (!status.delivery || (status.delivery.mode === "events" && !status.delivery.review)) && status.agentEnabled && status.streams.some(s => s.lastPushAt) &&
+  const age=status.delivery?.oldestAgeSeconds;
+  const healthy = (!status.delivery || (status.delivery.mode === "events" && !status.delivery.stockDeferred && !status.delivery.review)) && status.agentEnabled && status.streams.some(s => s.lastPushAt) &&
     !status.streams.some(s => s.lastError);
 
   return (
@@ -84,7 +94,10 @@ export function LocalSyncStatus() {
         </span>
       </div>
       {status.delivery && <div className="space-y-1 text-sm" role="status">
-        <p>{status.delivery.outstanding} uploads outstanding · {status.delivery.waiting} waiting for customers · {status.delivery.review} need review</p>
+        <p>{status.delivery.outstanding} uploads outstanding · {status.delivery.customers ?? 0} customer uploads · {status.delivery.waiting} waiting for customers · {status.delivery.review} need review</p>
+        {age!=null && <p>Oldest upload waiting {waitingTime(age)}</p>}
+        {status.delivery.queueReason && <p>{status.delivery.queueReason}</p>}
+        {status.delivery.stockDeferred && <p>Stock refresh is on hold. Only verified assigned stock is available.</p>}
         {status.delivery.mode !== "events" && <p>{status.delivery.reason || "Uploads are on hold. Keep this server and its records intact."}</p>}
         {status.delivery.retryAt && Date.parse(status.delivery.retryAt)>Date.now() && <p>Retry after {formatDateTime(status.delivery.retryAt)}</p>}
       </div>}
@@ -92,9 +105,9 @@ export function LocalSyncStatus() {
         <thead className="text-left text-xs uppercase tracking-wide text-slate-400">
           <tr>
             <th className="py-1">Stream</th>
-            <th className="py-1">Last push</th>
-            <th className="py-1">Last pull</th>
-            <th className="py-1">Error</th>
+            <th className="py-1">Last successful push</th>
+            <th className="py-1">Last successful pull</th>
+            <th className="py-1">Queue or error</th>
           </tr>
         </thead>
         <tbody>
@@ -107,7 +120,10 @@ export function LocalSyncStatus() {
               <td className="py-1.5 text-slate-500">
                 {stream.lastPullAt ? formatDateTime(stream.lastPullAt) : "—"}
               </td>
-              <td className="py-1.5 text-rose-600">{stream.lastError ?? "—"}</td>
+              <td className="py-1.5 text-rose-600">
+                {stream.oldestAgeSeconds!=null && <div>{stream.pending} pending · oldest {waitingTime(stream.oldestAgeSeconds)}</div>}
+                {stream.lastError ?? stream.queueReason ?? "—"}
+              </td>
             </tr>
           ))}
           {status.streams.length === 0 ? (

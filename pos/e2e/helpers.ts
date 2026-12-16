@@ -30,7 +30,8 @@ async function assertOk(res: Awaited<ReturnType<APIRequestContext["post"]>>, wha
 export async function seedBusiness(
   request: APIRequestContext,
 ): Promise<E2EBusiness> {
-  const email = `e2e-${Date.now()}-${Math.floor(Math.random() * 10000)}@example.test`;
+  const fixtureId = crypto.randomUUID();
+  const email = `e2e-${fixtureId}@example.test`;
   await assertOk(
     await request.post(`${BACKEND}/api/auth/register`, {
       data: { fullName: "E2E Owner", email, password: PASSWORD },
@@ -58,7 +59,7 @@ export async function seedBusiness(
 
   const bizRes = await request.post(`${BACKEND}/api/businesses`, {
     headers: authHeaders(ctx),
-    data: { name: `E2E Biz ${Date.now()}` },
+    data: { name: `E2E Biz ${fixtureId}` },
   });
   await assertOk(bizRes, "business create");
   const bizBody = (await bizRes.json()) as { business: { id: number } };

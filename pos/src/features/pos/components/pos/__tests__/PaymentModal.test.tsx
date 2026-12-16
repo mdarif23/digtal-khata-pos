@@ -5,6 +5,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PaymentModal } from "../PaymentModal";
+import { useOfflineStore } from "../../../offline/offlineStore.js";
 import { cartSchema, type CartSchemaType } from "../../../schemas/cart.schema";
 
 // The modal fetches the customer's store-credit / loyalty balances while it
@@ -67,11 +68,13 @@ function mockBalances({
 
 function Harness({
   finalTotal = 100,
+  quotePending = false,
   customerId = null,
   onVerifiedCard,
   deliveryFee,
 }: {
   finalTotal?: number;
+  quotePending?: boolean;
   customerId?: number | null;
   onVerifiedCard?: () => void;
   deliveryFee?: number;
@@ -94,6 +97,7 @@ function Harness({
     <QueryClientProvider client={paymentTestQueryClient}>
       <PaymentModal
         finalTotal={finalTotal}
+        quotePending={quotePending}
         form={form}
         isPaymentDialogOpen
         setIsPaymentDialogOpen={() => {}}
@@ -111,6 +115,31 @@ const paymentTestQueryClient = new QueryClient({
 const confirm = () => screen.getByRole("button", { name: "Confirm Payment" });
 
 describe("PaymentModal", () => {
+  it("does not wait for a server quote when collecting cash offline", async () => {
+    const user = userEvent.setup();
+    const { online } = useOfflineStore.getState();
+    useOfflineStore.setState({ online: false });
+    try {
+      const { unmount } = render(<Harness quotePending />);
+      await user.click(screen.getByRole("button", { name: "Exact" }));
+      expect(confirm()).toBeEnabled();
+      unmount();
+    } finally {
+      useOfflineStore.setState({ online });
+    }
+  });
+
+  it("waits for the current quote and checks cash against the updated total", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<Harness quotePending />);
+    await user.click(screen.getByRole("button", { name: "Exact" }));
+    expect(confirm()).toBeDisabled();
+    rerender(<Harness finalTotal={120} />);
+    expect(confirm()).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Exact" }));
+    expect(confirm()).toBeEnabled();
+  });
+
   it("validates delivery details before verified checkout and clears them when delivery is turned off", async () => {
     const user = userEvent.setup();
     const start = vi.fn();

@@ -1,5 +1,5 @@
 import {websiteAccount} from "../../services/payments/websiteGateway.js";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { sales } from "../../db/schema/sales.js";
 import { salePayments } from "../../db/schema/salePayments.js";
 import { salePaymentIntents } from "../../db/schema/salePaymentIntents.js";
@@ -125,6 +125,8 @@ export async function postSaleLedgerEntry(
   const [sale] = await tx
     .select({
       id: sales.id,
+      businessDay: sql<string>`(SELECT to_char(${sales.saleDate} AT TIME ZONE 'UTC' AT TIME ZONE b.timezone,'YYYY-MM-DD')
+        FROM businesses b WHERE b.id=${sales.businessId})`,
       finalTotal: sales.finalTotal,
       vat: sales.vat,
       deliveryFee: sales.deliveryFee,
@@ -285,6 +287,7 @@ export async function postSaleLedgerEntry(
 
   await postJournalEntry(tx, {
     businessId: params.businessId,
+    entryDate: sale.businessDay,
     memo: `Sale ${params.saleId}`,
     sourceType: "sale",
     sourceId: params.saleId,

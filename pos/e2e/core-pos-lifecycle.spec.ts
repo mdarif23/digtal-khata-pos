@@ -9,6 +9,21 @@ function writeResponse(page: Page, path: string, method = "POST") {
   );
 }
 
+// A bound register reserves whole units for disconnected sales. The public
+// sell-unit count excludes that grant even after a return to physical stock.
+function checkBoundStock(business: number, variant: number, onHand: number, reserved: number, available: number) {
+  for (const id of [business, variant]) expect(Number.isSafeInteger(id) && id > 0).toBe(true);
+  runE2ESql(`DO $$ BEGIN
+    IF (SELECT sum(quantity) FROM inventory_stock WHERE business_id = ${business} AND variant_id = ${variant})
+         IS DISTINCT FROM ${onHand}
+      OR (SELECT sum(allocated_qty - consumed_qty) FROM offline_allocations
+          WHERE business_id = ${business} AND variant_id = ${variant} AND status = 'active' AND expires_at > now())
+         IS DISTINCT FROM ${reserved}
+    THEN RAISE EXCEPTION 'Physical stock or offline grant does not reconcile'; END IF;
+  END $$;`);
+  expect(available).toBe(onHand - reserved);
+}
+
 async function setupRegister(page: Page) {
   await page.goto("/");
   const setup = page.getByRole("dialog", { name: "Set up this PC as your sales terminal?" });
@@ -151,7 +166,8 @@ test("runs product, purchase, split receiving, checkout and refund through the b
   const variantId = sale.receipt.items[0].variantId;
   const products = await request.get(`${BACKEND}/api/variant/${variantId}/sell-units`, { headers });
   expect(products.ok()).toBe(true);
-  expect((await products.json()).data.units.find((entry: { uomConversionId: number | null }) => entry.uomConversionId === null).availablePackages).toBe(8);
+  const baseUnit = (await products.json()).data.units.find((entry: { uomConversionId: number | null }) => entry.uomConversionId === null);
+  checkBoundStock(business.businessId, variantId, 8, 2, baseUnit.availablePackages);
   const profit = await request.get(`${BACKEND}/api/reports/financial/profit?startDate=2020-01-01&endDate=2030-12-31`, { headers });
   expect(profit.ok()).toBe(true);
   const { data: { totals } } = await profit.json();
@@ -445,6 +461,7 @@ test("manages a packaging unit and locks its factor after a package sale", async
 
   const row = page.getByRole("row", { name: /Browser box/ });
   await expect(row).toHaveAttribute("data-status", "active");
+  await expect(row).toContainText("per Browser box");
   await row.getByRole("button", { name: "Edit", exact: true }).click();
   const edit = page.getByRole("dialog", { name: "Edit Browser box" });
   await expect(edit.getByRole("spinbutton", { name: "Contains (qty of base unit)" })).toHaveValue("12");
@@ -483,7 +500,8 @@ test("manages a packaging unit and locks its factor after a package sale", async
   await expect(edit.getByRole("spinbutton", { name: "Sale price (optional)" })).toBeEnabled();
   const availability = await request.get(`${BACKEND}/api/variant/${variantId}/sell-units`, { headers });
   expect(availability.ok(), await availability.text()).toBe(true);
-  expect((await availability.json()).data.units.find((unit: { uomConversionId: number | null }) => unit.uomConversionId === null).availablePackages).toBe(12);
+  const baseUnit = (await availability.json()).data.units.find((unit: { uomConversionId: number | null }) => unit.uomConversionId === null);
+  checkBoundStock(business.businessId, variantId, 12, 6, baseUnit.availablePackages);
 });
 
 test("holds a cart, resumes it, records a due sale and takes a partial collection", async ({ page, request }) => {
@@ -536,6 +554,35 @@ test("holds a cart, resumes it, records a due sale and takes a partial collectio
   const receipt = await request.get(`${BACKEND}/api/sales/${data.sale.id}/receipt`, { headers: authHeaders(business) });
   expect(receipt.ok()).toBe(true);
   expect(Number((await receipt.json()).dueAmount)).toBe(60);
+
+  // The API persisted the payment session, but the response never reached
+  // this browser. A fresh page must find and resume the same session.
+  const openDue = async () => {
+    await page.goto("/sales");
+    await page.getByRole("textbox", { name: "Search sales" }).fill(data.sale.invoiceNumber);
+    await page.getByRole("row").filter({ hasText: data.sale.invoiceNumber }).getByRole("button", { name: "Details" }).click();
+    await page.getByRole("button", { name: "Collect due via QR / Card" }).click();
+  };
+  await openDue();
+  let starts = 0;
+  await page.route(`**/api/sales/${data.sale.id}/payment-intents`, async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    starts++;
+    const response = await route.fetch();
+    expect(response.status()).toBe(201);
+    await route.abort("failed");
+  });
+  await page.getByRole("button", { name: "Continue to payment" }).click();
+  await expect(page.getByText("Check payment status before starting another collection.")).toBeVisible();
+  await openDue();
+  await page.getByRole("button", { name: "Check payment status" }).click();
+  await page.getByRole("button", { name: "Resume payment" }).click();
+  await expect(page.getByText("Payment verified and recorded against the sale.")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("This payment was already recorded.")).toBeVisible();
+  expect(starts).toBe(1);
+  const paid = await request.get(`${BACKEND}/api/sales/${data.sale.id}/receipt`, { headers: authHeaders(business) });
+  expect(Number((await paid.json()).dueAmount)).toBe(0);
 });
 
 test("switching branches changes the stock shown in Products and the register", async ({ page, request }) => {
@@ -786,8 +833,10 @@ test("receives dated batches and checks out against the earliest eligible expiry
     INSERT INTO inventory_movements (business_id,variant_id,location_id,quantity,movement_type,reference_type,created_at)
       VALUES (${tenant},${sku},${branch},440,'adjustment','product_opening',now()-interval '45 days');
     WITH transactions AS (
-      INSERT INTO sales (business_id,location_id,status,channel,created_at)
-        SELECT ${tenant},${branch},'completed','pos',now()-n*interval '1 day' FROM generate_series(1,30) n RETURNING id,created_at
+      -- The default invoice sequence can overlap the real checkout's business sequence.
+      INSERT INTO sales (business_id,location_id,invoice_number,status,channel,created_at)
+        SELECT ${tenant},${branch},'E2E-FORECAST-' || n,'completed','pos',now()-n*interval '1 day'
+        FROM generate_series(1,30) n RETURNING id,created_at
     ), lines AS (
       INSERT INTO sale_items (business_id,sale_id,variant_id,quantity,selling_price,cost_at_sale,line_total)
         SELECT ${tenant},id,${sku},8,100,60,800 FROM transactions
@@ -841,8 +890,14 @@ test("receives dated batches and checks out against the earliest eligible expiry
   if (process.env.E2E_BATCH_REPORT_SCREENSHOTS === "1") {
     await selector.screenshot({ path: testInfo.outputPath("batch-offer.png") });
   }
-  const priced = writeResponse(page, "/sales/quote");
+  // The regular-price quote can still be in flight when a scanner is fast.
+  const priced = page.waitForResponse(response => {
+    if (response.url() !== `${BACKEND}/api/sales/quote` || response.request().method() !== "POST") return false;
+    const line = response.request().postDataJSON().items[0];
+    return line.batchId === label.id && line.markdownId != null;
+  });
   await offer.click();
+  await expect(page.getByRole("button", { name: /Offer.*FORECAST-10/ })).toBeVisible();
   expect((await (await priced).json()).data.finalTotal).toBe(90);
   await page.getByRole("button", { name: /charge customer/i }).click();
   await page.getByRole("spinbutton", { name: "Cash Receive" }).fill("90");

@@ -1,3 +1,5 @@
+import { withSender } from "./sender.js";
+import {forgetResume} from "./resume.js";
 import {checkOfflineReady,destination,sameCounter,type Connection} from "./continuity.js";
 import { create } from "zustand";
 import { isAxiosError } from "axios";
@@ -96,15 +98,18 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
   log: [],
 
   refresh: async () => {
-    const entries = await listOutbox();
-    const legacyCount = await legacyPendingCount();
+    const scope = registerScope("outbox");
+    const target = destination();
+    const [rows, legacyCount, logs] = await Promise.all([listOutbox(), legacyPendingCount(), readSyncLog(30)]);
+    if (scope !== registerScope("outbox") || target !== destination()) return;
+    const entries = rows.filter(row => row.destination === target);
     set({
       pendingCount: entries.filter((e) => e.status === "pending").length,
       failedCount: entries.filter((e) => e.status === "failed").length,
       legacyCount,
       history: entries.slice(-100).reverse(),
     });
-    set({ log: await readSyncLog(30) });
+    set({ log: logs.filter(row => !row.destination || row.destination === target) });
   },
 
   recordOfflineSale: async (input) => {
@@ -129,7 +134,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
     if(originalScope!==registerScope("outbox") || originalDestination!==destination()) throw new Error("Recheck the active counter.");
     const clientSaleId = input.opId ?? crypto.randomUUID();
     const entry: OutboxEntry = {
-      scope: originalScope,destination:originalDestination,
+      version: 1, scope: originalScope, destination: originalDestination,
       clientSaleId,
       status: "pending",
       kind: input.kind,
@@ -153,6 +158,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
       await putOutboxEntry(entry);
     }
     await appendSyncLog({
+      scope: originalScope, destination: originalDestination,
       at: new Date().toISOString(),
       kind: "recorded_offline",
       clientSaleId,
@@ -180,170 +186,182 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
   syncNow: async () => {
     if (get().syncing || !get().online) return { synced: 0, failed: 0 };
     set({ syncing: true });
-    let synced = 0;
-    let failed = 0;
+    const scope = registerScope("outbox");
+    const target = destination();
+    const current = () => scope === registerScope("outbox") && target === destination();
     try {
-      const sessionReady = await bootstrapSession().then(() => true, () => false);
-      if (!sessionReady) {
-        set({ online: false, offlineMode: true });
-        return { synced, failed };
-      }
-      const scope = registerScope("outbox");
-      const entries = (await listOutbox()).filter((e) => e.status === "pending");
-      // Sequential replay preserves the order the sales were recorded in —
-      // stock consumption on the server must match the register's history.
-      for (const entry of entries) {
-        if (scope !== registerScope("outbox") || entry.scope !== scope) break;
-        if(entry.destination!==destination()){
-          entry.status="failed";
-          entry.lastError="Verify the original destination before retrying. The sale has been preserved.";
-          entry.errorCode="CHECK_DESTINATION";
-          await putOutboxEntry(entry);
-          failed++;
-          continue;
+      return await withSender(scope, async (owns) => {
+        let synced = 0;
+        let failed = 0;
+        const sessionReady = await bootstrapSession().then(() => true, () => false);
+        if (!sessionReady) {
+          set({ online: false, offlineMode: true });
+          return { synced, failed };
         }
-        try {
-          let invoiceNumber: string | null = null;
-          let conflictId: number | undefined;
-          let conflictMessage: string | undefined;
-          if (entry.offlineOrigin) {
-            // Offline-originated op (Phase 3): allocation-aware application,
-            // per-op results, conflicts recorded server-side for review.
-            const opType =
-              entry.kind === "sale" ? "sale.create" : (entry.kind as string);
-            const res = await axios.post<{
-              data: {
-                results: {
-                  opId: string;
-                  status: string;
-                  saleId?: number;
-                  invoiceNumber?:string;
-                  conflictId?: number;
-                  conflictMessage?: string;
-                  error?: string;
-                }[];
-              };
-            }>("/offline/sync", {
-              ops: [
-                {
-                  opId: entry.clientSaleId,
-                  type: opType,
-                  // The offline op contract wraps each op's domain payload —
-                  // sale ops carry { sale: CreateSalePayload }, the same
-                  // shape the LAN sync agent pushes.
-                  payload:
-                    opType === "sale.create"
-                      ? { sale: entry.payload }
-                      : entry.payload,
-                },
-              ],
-            });
-            const result = res.data?.data?.results?.[0];
-            if (scope !== registerScope("outbox")) break;
-            if (!result || result.opId !== entry.clientSaleId || res.data.data.results.length !== 1 ||
-              !["applied", "duplicate", "failed"].includes(result.status)) {
-              // The original operation may have committed. Retry its key,
-              // never mark another operation's acknowledgement as success.
-              entry.attempts += 1;
-              entry.lastError = "Unconfirmed sync response. Waiting to verify the same operation.";
-              await putOutboxEntry(entry);
-              break;
-            }
-            if (result.status === "failed") {
-              const error = new Error(result.error ?? "The op was rejected.");
-              (error as { response?: unknown }).response = { data: { message: result.error } };
-              throw error;
-            }
-            conflictId = result.conflictId;
-            conflictMessage = result.conflictMessage;
-            invoiceNumber=result.invoiceNumber??null;
-            if(result.saleId) entry.serverSaleId=result.saleId;
-          } else {
-            const res = await axios.post<{
-              data: { sale: { invoiceNumber: string } };
-            }>("/sales", entry.payload as never);
-            if (scope !== registerScope("outbox")) break;
-            invoiceNumber = res.data?.data?.sale?.invoiceNumber ?? null;
-            if (!invoiceNumber) {
-              entry.attempts += 1;
-              entry.lastError = "Missing receipt. Waiting for confirmation.";
-              await putOutboxEntry(entry);
-              break;
-            }
+        if (!current()) return { synced, failed };
+        const entries = (await listOutbox()).filter((e) => e.status === "pending");
+        // Sequential replay preserves the order the sales were recorded in —
+        // stock consumption on the server must match the register's history.
+        for (const entry of entries) {
+          if (!await owns() || !current() || entry.scope !== scope) break;
+          if (entry.version !== undefined && entry.version !== 1) break;
+          // Another endpoint may use the same numeric IDs. Leave its new
+          // records untouched and keep old unassigned work in manual review.
+          if (!entry.destination || (entry.version === 1 && entry.destination !== target)) continue;
+          if(entry.destination!==target){
+            entry.status="failed";
+            entry.lastError="Verify the original destination before retrying. The sale has been preserved.";
+            entry.errorCode="CHECK_DESTINATION";
+            await putOutboxEntry(entry);
+            failed++;
+            continue;
           }
-          entry.status = "synced";
-          entry.syncedAt = new Date().toISOString();
-          entry.invoiceNumber = invoiceNumber;
-          if (conflictId !== undefined) entry.conflictId = conflictId;
-          entry.attempts += 1;
-          entry.lastError = null;
-          delete entry.errorCode;
-          await putOutboxEntry(entry);
-          await appendSyncLog({
-            at: new Date().toISOString(),
-            kind: "sync_ok",
-            clientSaleId: entry.clientSaleId,
-            detail: `Synced — invoice ${entry.invoiceNumber ?? "(replayed)"}`,
-          });
-          synced += 1;
-          backoffMs = 5_000; // success resets the backoff
-          if (conflictId !== undefined) {
-            await appendSyncLog({
+          try {
+            let invoiceNumber: string | null = null;
+            let conflictId: number | undefined;
+            let conflictMessage: string | undefined;
+            if (entry.offlineOrigin) {
+              // Offline-originated op (Phase 3): allocation-aware application,
+              // per-op results, conflicts recorded server-side for review.
+              const opType =
+                entry.kind === "sale" ? "sale.create" : (entry.kind as string);
+              const res = await axios.post<{
+                data: {
+                  results: {
+                    opId: string;
+                    status: string;
+                    saleId?: number;
+                    invoiceNumber?:string;
+                    conflictId?: number;
+                    conflictMessage?: string;
+                    error?: string;
+                  }[];
+                };
+              }>("/offline/sync", {
+                ops: [
+                  {
+                    opId: entry.clientSaleId,
+                    type: opType,
+                    // The offline op contract wraps each op's domain payload —
+                    // sale ops carry { sale: CreateSalePayload }, the same
+                    // shape the LAN sync agent pushes.
+                    payload:
+                      opType === "sale.create"
+                        ? { sale: entry.payload }
+                        : entry.payload,
+                  },
+                ],
+              });
+              const result = res.data?.data?.results?.[0];
+              if (!await owns() || !current()) break;
+              if (!result || result.opId !== entry.clientSaleId || res.data.data.results.length !== 1 ||
+                !["applied", "duplicate", "failed"].includes(result.status) ||
+                (entry.version === 1 && opType === "sale.create" && result.status !== "failed" &&
+                  (!Number.isSafeInteger(result.saleId) || !(Number(result.saleId) > 0) || !result.invoiceNumber?.trim()))) {
+                // The original operation may have committed. Retry its key,
+                // never mark another operation's acknowledgement as success.
+                entry.attempts += 1;
+                entry.lastError = "Unconfirmed sync response. Waiting to verify the same operation.";
+                await putOutboxEntry(entry);
+                break;
+              }
+              if (result.status === "failed") {
+                const error = new Error(result.error ?? "The op was rejected.");
+                (error as { response?: unknown }).response = { data: { message: result.error } };
+                throw error;
+              }
+              conflictId = result.conflictId;
+              conflictMessage = result.conflictMessage;
+              invoiceNumber=result.invoiceNumber??null;
+              if(result.saleId) entry.serverSaleId=result.saleId;
+            } else {
+              const res = await axios.post<{
+                data: { sale: { invoiceNumber: string } };
+              }>("/sales", entry.payload as never);
+              if (!await owns() || !current()) break;
+              invoiceNumber = res.data?.data?.sale?.invoiceNumber ?? null;
+              if (!invoiceNumber) {
+                entry.attempts += 1;
+                entry.lastError = "Missing receipt. Waiting for confirmation.";
+                await putOutboxEntry(entry);
+                break;
+              }
+            }
+            entry.status = "synced";
+            entry.syncedAt = new Date().toISOString();
+            entry.invoiceNumber = invoiceNumber;
+            if (conflictId !== undefined) entry.conflictId = conflictId;
+            entry.attempts += 1;
+            entry.lastError = null;
+            delete entry.errorCode;
+            await putOutboxEntry(entry);
+            await appendSyncLog({ scope, destination: target,
+              at: new Date().toISOString(),
+              kind: "sync_ok",
+              clientSaleId: entry.clientSaleId,
+              detail: `Synced — invoice ${entry.invoiceNumber ?? "(replayed)"}`,
+            }).catch(() => undefined);
+            synced += 1;
+            backoffMs = 5_000; // success resets the backoff
+            if (conflictId !== undefined) {
+              await appendSyncLog({ scope, destination: target,
+                at: new Date().toISOString(),
+                kind: "conflict",
+                clientSaleId: entry.clientSaleId,
+                detail: conflictMessage ?? "Applied, but flagged for manager review.",
+              }).catch(() => undefined);
+            }
+          } catch (err) {
+            if (!await owns() || !current()) break;
+            entry.status = "pending";
+            entry.attempts += 1;
+            if (!(err as { response?: unknown })?.response || (isAxiosError(err) && [401, 408, 425, 429, 500, 502, 503, 504].includes(err.response?.status ?? 0))) {
+              // Network down again mid-sync — keep pending for the next round.
+              entry.lastError = "Sync interrupted. Retrying the same operation when available.";
+              await putOutboxEntry(entry);
+              break;
+            }
+            // The backend REJECTED the sale (stale price, deleted product,
+            // stock conflict, offline-eligible validation) — a real conflict,
+            // never retried. Requires manual review by the cashier/manager.
+            entry.status = "failed";
+            // A3-001: persist the machine code (retryFailed skips entries the
+            // SURFACE_NOT_ACTIVE gate rejected — matching the English message
+            // breaks as soon as a gate uses a custom wording).
+            const errorCode = (
+              err as { response?: { data?: { code?: string } } }
+            )?.response?.data?.code;
+            if (typeof errorCode === "string" && errorCode.length > 0) entry.errorCode = errorCode;
+            else delete entry.errorCode;
+            entry.lastError =
+              (err as { response?: { data?: { message?: string } } })?.response?.data
+                ?.message ?? "The sale was rejected by the server.";
+            await putOutboxEntry(entry);
+            await appendSyncLog({ scope, destination: target,
               at: new Date().toISOString(),
               kind: "conflict",
               clientSaleId: entry.clientSaleId,
-              detail: conflictMessage ?? "Applied, but flagged for manager review.",
-            });
+              detail: `REJECTED — ${entry.lastError} (৳${entry.summary.total.toFixed(2)} taken offline; review required)`,
+            }).catch(() => undefined);
+            failed += 1;
           }
-        } catch (err) {
-          if (scope !== registerScope("outbox")) break;
-          entry.attempts += 1;
-          if (isAxiosError(err) && (!err.response || [408, 429, 500, 502, 503, 504].includes(err.response.status))) {
-            // Network down again mid-sync — keep pending for the next round.
-            entry.lastError = "Sync interrupted. Retrying the same operation when available.";
-            await putOutboxEntry(entry);
-            break;
-          }
-          // The backend REJECTED the sale (stale price, deleted product,
-          // stock conflict, offline-eligible validation) — a real conflict,
-          // never retried. Requires manual review by the cashier/manager.
-          entry.status = "failed";
-          // A3-001: persist the machine code (retryFailed skips entries the
-          // SURFACE_NOT_ACTIVE gate rejected — matching the English message
-          // breaks as soon as a gate uses a custom wording).
-          const errorCode = (
-            err as { response?: { data?: { code?: string } } }
-          )?.response?.data?.code;
-          if (typeof errorCode === "string" && errorCode.length > 0) entry.errorCode = errorCode;
-          else delete entry.errorCode;
-          entry.lastError =
-            (err as { response?: { data?: { message?: string } } })?.response?.data
-              ?.message ?? "The sale was rejected by the server.";
-          await putOutboxEntry(entry);
-          await appendSyncLog({
-            at: new Date().toISOString(),
-            kind: "conflict",
-            clientSaleId: entry.clientSaleId,
-            detail: `REJECTED — ${entry.lastError} (৳${entry.summary.total.toFixed(2)} taken offline; review required)`,
-          });
-          failed += 1;
         }
-      }
-      if (scope !== registerScope("outbox")) return { synced, failed };
-      if (synced > 0 || failed > 0) {
-        set({ lastSyncAt: new Date().toISOString() });
-      }
-      // Synced sales decremented server-side stock; the grid and the
-      // sell-units cache won't reflect it until refreshed (best-effort).
-      if (synced > 0) {
-        set({ online: true, offlineMode: false });
-        void refreshStockAfterTransaction();
-      }
+        if (!current()) return { synced, failed };
+        if (synced > 0 || failed > 0) {
+          set({ lastSyncAt: new Date().toISOString() });
+        }
+        // Synced sales decremented server-side stock; the grid and the
+        // sell-units cache won't reflect it until refreshed (best-effort).
+        if (synced > 0) {
+          set({ online: true, offlineMode: false });
+          void refreshStockAfterTransaction();
+        }
+        return { synced, failed };
+      }) ?? { synced: 0, failed: 0 };
     } finally {
       set({ syncing: false });
       await get().refresh();
     }
-    return { synced, failed };
   },
 
   retryFailed: async () => {
@@ -357,17 +375,20 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
     // Matched on the SURFACE_NOT_ACTIVE code; R3-002: legacy entries that
     // failed before the errorCode field existed still carry only the
     // English message — skip those too for this transition release.
-    const entries = (await listOutbox()).filter(
-      (e) =>
-        e.status === "failed" &&
-        e.errorCode !== "SURFACE_NOT_ACTIVE" && e.destination===destination() &&
-        !e.lastError?.includes("not active for the current operating model"),
-    );
-    for (const entry of entries) {
-      entry.status = "pending";
-      entry.lastError = "Manually re-queued after review.";
-      await putOutboxEntry(entry);
-    }
+    const scope = registerScope("outbox");
+    const target = destination();
+    await withSender(scope, async owns => {
+      const entries = (await listOutbox()).filter(e =>
+        e.status === "failed" && (e.version === undefined || e.version === 1) &&
+        e.errorCode !== "SURFACE_NOT_ACTIVE" && e.destination === target &&
+        !e.lastError?.includes("not active for the current operating model"));
+      for (const entry of entries) {
+        if (!await owns() || entry.scope !== scope || scope !== registerScope("outbox") || target !== destination()) break;
+        entry.status = "pending";
+        entry.lastError = "Manually re-queued after review.";
+        await putOutboxEntry(entry);
+      }
+    });
     await get().refresh();
     void get().syncNow();
   },
@@ -376,7 +397,11 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
     // WP-015: single-instance guard — every call added fresh listeners and
     // another backoff timer chain (stacked per mode switch / permission
     // change, since loadSession re-runs this). One loop per page load.
-    if (watchersStarted) return;
+    if (watchersStarted) {
+      set({ history: [], log: [], pendingCount: 0, failedCount: 0, legacyCount: 0 });
+      void get().refresh().catch(() => undefined);
+      return;
+    }
     watchersStarted = true;
     void get().refresh().catch(() => undefined);
     // Reconnect + periodic retry with backoff. The engine never overlaps.
@@ -467,8 +492,10 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
           return;
         }
         await bootstrapSession();
+        const receivedAt=Date.now();
         const {data:{data}}=await axios.get<{data:Connection}>("/sync/operations",{timeout:3500});
-        if(registerScope("outbox")!==scope || target!==destination())return;
+        if(!navigator.onLine || registerScope("outbox")!==scope || target!==destination())return;
+        if(!data?.canSell || !data.ready || !sameCounter(data,scope))forgetResume();
         if(!data?.ready || !sameCounter(data,scope)){
           successes=0;
           set({connection:null,checkingFailed:true,online:false,offlineMode:true});
@@ -477,18 +504,24 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
         failures=0;
         successes++;
         const recovered=get().online || successes>=2;
-        set({connection:{...data,checkedScope:scope,checkedDestination:target},checkedAt:Date.now(),checkingFailed:false,online:recovered,offlineMode:!recovered});
+        set({connection:{...data,receivedAt,checkedScope:scope,checkedDestination:target},checkedAt:Date.now(),checkingFailed:false,online:recovered,offlineMode:!recovered});
         if(recovered && successes===2) void get().syncNow().then(()=>refreshGrants());
       }catch(error){
         successes=0;
         if(scope!==registerScope("outbox")) return;
         const refused=isAxiosError(error) && !!error.response;
+        if(refused && [401,403].includes(error.response!.status))forgetResume();
         if(refused || ++failures>=2) set({checkingFailed:true,online:false,offlineMode:true,...(refused?{connection:null}:{})});
         else set({checkingFailed:true});
       }finally{probing=false;}
     };
     window.addEventListener("online",()=>void probe());
-    window.addEventListener("offline",()=>void probe());
+    window.addEventListener("offline", () => {
+      // Loss of connectivity stops online quoting immediately. Keep the
+      // verified register identity for the offline eligibility checks.
+      successes = 0;
+      set({ online: false, offlineMode: true, checkingFailed: true });
+    });
     window.setInterval(()=>void probe(),15000);
     void probe();
     window.addEventListener("ezpos:catalog-ready", () => {

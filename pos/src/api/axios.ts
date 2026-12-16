@@ -273,10 +273,15 @@ export async function logout(): Promise<void> {
   }
   clearSession();
   try { localStorage.removeItem(OFFLINE_SESSION_KEY); } catch { /* local storage unavailable */ }
+  if (window.ezposDesktop) return window.ezposDesktop.lock();
   window.location.href = storeRuntime ? "/?store-login" : `${WEBSITE_URL}/sign-in`;
 }
 
 function redirectToSignIn(reason?: string): never {
+  if (window.ezposDesktop) {
+    void window.ezposDesktop.lock();
+    throw new Error("session_redirect: register");
+  }
   // Offline fallback: the device cannot reach the network — mount with the
   // cached session instead of bouncing to the website sign-in.
   if (offlineFallbackActive || (!navigator.onLine && tryRestoreOfflineSession())) {
@@ -453,7 +458,7 @@ async function loadSession(reconnecting = false): Promise<void> {
     }catch{forgetResume();}
   }
   // Snapshot for the offline fallback (Phase 3) — after everything resolved.
-  if (!storeRuntime) saveOfflineSessionSnapshot();
+  if (!storeRuntime && !window.ezposDesktop) saveOfflineSessionSnapshot();
 
   // 4. Signed in but no business yet — the website dashboard is where
   //    businesses are created.
@@ -478,7 +483,11 @@ async function initializeOfflinePos(businessId: number): Promise<void> {
   bindTerminalScope(getSessionUser()?.id ?? "anon", businessId, activeLocationId, baseURL, storeRuntime);
   const { bindOutboxScope } = await import("../features/pos/offline/db.js");
   bindOutboxScope(activeLocationId, currentTerminalId());
-  useOfflineStore.getState().startWatchers();
+  if (window.ezposDesktop) {
+    // A reachable LAN shop can take a payment even when Windows reports no WAN.
+    // Disconnected workstation checkout stays disabled until grants are approved.
+    useOfflineStore.setState({online:true, offlineMode:false, connection:null});
+  } else useOfflineStore.getState().startWatchers();
   // Cart recovery (Module 1.5): restore a checkout interrupted by a
   // refresh/crash. After the offline scope is bound, before the first UI.
   const { restorePersistedCart } = await import(
@@ -567,6 +576,16 @@ export function bootstrapSession(): Promise<void> {
 }
 
 api.interceptors.request.use((config) => {
+  // A cookie refresh may establish a different cashier. Never automatically
+  // replay a POS write using the replacement session's headers.
+  if (config.method === "post" && /^\/(?:sales(?:\/card-checkout(?:\/.*)?)?|offline\/(?:sync|allocations))$/.test(config.url ?? "")) {
+    const write = config as typeof config & { checkoutOwner?: string };
+    const owner = JSON.stringify([sessionUser?.id, activeBusinessId, activeLocationId, currentTerminalId(), baseURL]);
+    if (write.checkoutOwner && write.checkoutOwner !== owner) {
+      throw new axios.AxiosError("Register changed. Verify the original checkout.", "ERR_CANCELED", config);
+    }
+    write.checkoutOwner = owner;
+  }
   if(storeRuntime&&offlineFallbackActive){
     if(Date.now()>=resumeUntil){clearSession();redirectToSignIn("expired");}
     // Never replay a cached identity into an unrelated server session.

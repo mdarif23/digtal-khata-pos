@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>ezPos · Windows register</title>
+<link rel="stylesheet" href="/setup.css"><script type="module" src="/setup.js"></script></head>
+<body>
+<main>
+<aside>
+  <div class="brand"><span>e</span>ezPos</div>
+  <div class="intro"><small>WINDOWS PILOT</small>
+    <h1>Open your<br>register</h1>
+    <p>Connect to the assigned cloud or shop server for cash sales. Open your shift under Register before taking payment.</p>
+  </div>
+  <section><div id="state" role="status">Checking protected storage… First setup can take up to 20 seconds.</div>
+    <div id="queue"></div>
+    <p>Keep pending receipts on this PC. Reconnect to the original server to check their status.</p>
+    <button id="support" type="button">Export support summary</button>
+  </section>
+</aside>
+<form>
+  <h2>Sign in to this counter</h2>
+  <p>Use the server and counter assigned by your manager.</p>
+  <button id="resume" type="button" hidden>Resume protected session</button>
+  <label>Server address<input name="origin" type="url" placeholder="https://shop.example.com" required></label>
+  <div class="row">
+    <label>Business ID<input type="number" min="1" name="businessId" required></label>
+    <label>Location ID<input type="number" min="1" name="locationId" required></label>
+    <label>Terminal ID<input type="number" min="1" name="terminalId" required></label>
+  </div>
+  <label>PC pairing code <em>First assignment only</em><input name="code" maxlength="20" autocomplete="off"></label>
+  <label>Work email<input name="email" type="email" required></label>
+  <label>Password<input name="password" type="password" autocomplete="off" required></label>
+  <label class="consent"><input type="checkbox" name="reconciled" required> I checked the old browser for pending receipts and stopped using it for this counter.</label>
+  <button type="submit" disabled>Open register</button>
+  <div id="message" role="alert"></div>
+  <details><summary>Scanner and receipt printer</summary>
+    <p>Use a USB keyboard scanner with Enter as its suffix. Scan into the product search box.</p>
+    <div class="row"><label>Printer<select id="printers"><option value="">Select a printer</option></select></label>
+    <label>Paper<select id="width"><option>80</option><option>58</option></select> mm</label></div>
+    <button type="button" id="save" disabled>Save printer</button>
+  </details>
+</form>
+</main></body></html>

@@ -4,27 +4,38 @@ ezPos is a web-based point of sale for small and medium retailers, packaged
 as a commercial SaaS: a public marketing website with subscription signup,
 a customer billing portal, and a platform-owner admin panel.
 
-## Repository layout (three apps, one git repo)
+## Repository layout
 
 | Path | App | Stack | Dev port |
 |---|---|---|---|
 | `ezPosBackend/` | API (auth, tenancy, subscriptions, payments, jobs) | Express 5, TypeScript, PostgreSQL, Drizzle ORM | 3000 |
 | `pos/` | POS application (customer product) | React 19, Vite, react-router v7, Tailwind v4 | 5173 |
 | `ezPosWebsite/` | Marketing site + customer portal (`/account`) + admin panel (`/saas-admin`) | Next.js 16 App Router | 3001 |
+| `ezPosStorefront/` | Hosted storefront | Next.js | 3002 |
+| `ezPosHardwareBridge/` | Hardware bridge | Node.js | — |
+| [`ezPosDesktop/`](docs/multi-terminal/phase-09-windows-pilot.md) | Windows cash register pilot with [stock and purchasing](docs/multi-terminal/phase-11-3-inventory-and-procurement.md) and [reports and orders](docs/multi-terminal/phase-11-4-reporting-and-commerce.md), separate installer and lockfile | Electron, packaged React POS, SQLite | — |
+| [`ezPosMobile/`](docs/multi-terminal/phase-10-4-android-counter.md) | Android owner, inventory, checkout, [offline cash](docs/multi-terminal/phase-10-3-android-offline.md), Windows handoff, [register operations](docs/multi-terminal/phase-11-1-register-operations.md), [payments and reversals](docs/multi-terminal/phase-11-2-payments-and-reversals.md), [stock and purchasing](docs/multi-terminal/phase-11-3-inventory-and-procurement.md) and [reports and orders](docs/multi-terminal/phase-11-4-reporting-and-commerce.md), separate lockfile | Expo, React Native, SQLite | — |
+| `packages/contracts/` | Versioned checkout request, response and error schemas | TypeScript, Zod | — |
+| `packages/pos-core/` | Cart pricing and unit conversions | TypeScript | — |
 
 ## Development
 
 ```bash
-# 1. PostgreSQL (any 16+) and .env files from each app's .env.example
-# 2. Migrate + seed
-cd ezPosBackend && npm run db:migrate
-#    optional example catalog: psql -f scripts/seed-example-plans.sql
-#    optional trial plan backfill: psql -f scripts/seed-trial-plan.sql
-# 3. Run all three
-cd ezPosBackend && npm run dev        # API on :3000
-cd ezPosWebsite && npm run dev        # website on :3001
-cd pos && npm run dev                 # POS on :5173
+# From the repository root with Node 22 and PostgreSQL 16+.
+# Configure the apps using their .env.example files.
+npm ci                             # API, POS and both shared packages
+npm ci --prefix ezPosWebsite
+npm ci --prefix ezPosStorefront
+npm run db:migrate -w ezPosBackend  # use a development database
+npm run dev                        # API, POS, website and storefront
 ```
+
+The workspaces use one root lockfile. Run `npm run build` at the root to build
+the packages, API and POS in order. Run `npm run build:shared` after editing
+shared code during development. The existing per-app scripts still work.
+The bridge has its own install with `npm ci --prefix ezPosHardwareBridge`.
+See the [Phase 03 guide](docs/multi-terminal/phase-03-workspaces.md) for
+import rules, Docker build commands and verification.
 
 A new signup gets a 14-day trial automatically; verification and password
 emails print to the backend console until `EMAIL_PROVIDER` is configured.
@@ -32,6 +43,9 @@ emails print to the backend console until `EMAIL_PROVIDER` is configured.
 ## Tests
 
 ```bash
+npm run test:shared
+npm run typecheck -w pos
+npm test -w pos
 cd ezPosBackend
 npx tsc --noEmit                 # typecheck
 npm test                         # unit tests only
@@ -41,7 +55,7 @@ INTEGRATION_TESTS=1 DATABASE_URL=postgres://.../ezpos_test npm test
 ```
 
 CI (`.github/workflows/ci.yml`) runs backend tsc + migrations + the full
-suite and both frontend builds on every PR.
+suite, shared checks, workspace image builds and independent app checks on every PR.
 
 ## Production
 

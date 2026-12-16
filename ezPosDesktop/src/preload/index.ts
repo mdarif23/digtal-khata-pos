@@ -1,0 +1,26 @@
+import {contextBridge,ipcRenderer} from "electron";
+const call=(name:string,...args:unknown[])=>ipcRenderer.invoke(name,...args);
+if (location.host==="setup") {
+  contextBridge.exposeInMainWorld("pilot",{
+    info:()=>call("info"), login:(details:unknown)=>call("login",details),
+    resume:()=>call("resume"), printer:(name:string,width:number)=>call("printer",name,width),
+    support:()=>call("support")
+  });
+}
+if (location.host==="register") {
+  contextBridge.exposeInMainWorld("ezposDesktop",{
+    tracking:ipcRenderer.sendSync("tracking"),
+    customerLookup:ipcRenderer.sendSync("customerLookup"),
+    baskets:ipcRenderer.sendSync("baskets"),
+    officeTools:ipcRenderer.sendSync("officeTools"),
+    stockTools:ipcRenderer.sendSync("stockTools"),
+    tradeTools:ipcRenderer.sendSync("tradeTools"),
+    cashTools:ipcRenderer.sendSync("cashTools"),
+    counter:ipcRenderer.sendSync("counter"),
+    terminalId:ipcRenderer.sendSync("terminal"),
+    draft:()=>call("draft"),saveCart:(cart:unknown[],key:string|null)=>call("saveCart",cart,key),
+    pending:()=>call("pending"),freeze:(order:unknown,cart:unknown[])=>call("freeze",order,cart),
+    finish:(id:string,applied:boolean)=>call("finish",id,applied),
+    print:(id:number,copy:boolean)=>call("print",id,copy),lock:()=>call("lock")
+  });
+}

@@ -1,0 +1,114 @@
+{
+  "scope": "Phase 12 isolated lab",
+  "files": {
+    "close12hold.log": {
+      "passed": 8,
+      "outcome": "held",
+      "unresolved": 1,
+      "sha256": "400925140430b34b535703d276cbf56ecdcf9ecaca1b0c40233c1ba598eca180"
+    },
+    "gapcontrol12.log": {
+      "passed": 8,
+      "outcome": "reopened",
+      "shopMs": 17513,
+      "cloudMs": 18321,
+      "sha256": "3af3742535adc00e4239f86587825eb906552a2a62f33d8e6e2a21567c590d61"
+    },
+    "close12salvage.log": {
+      "passed": 8,
+      "outcome": "reopened",
+      "shopMs": 18822,
+      "cloudMs": 20606,
+      "sha256": "4e2193cd340d15178a5d08f24eea35cb8921aa4e6b65b4c92ad01dfa1fdd6f10"
+    },
+    "close12archive.log": {
+      "passed": 9,
+      "shopMs": 59094,
+      "cloudMs": 60716,
+      "sha256": "ef2a8a392eb8cd3d1a2f00d65ee52724e02de683f84123dd17dee2f224fcff7e"
+    },
+    "link12b.log": {
+      "passed": 8,
+      "drainMs": 117225,
+      "sha256": "505445def1edeb0f0713c1efcec9a6d44234ac6f5d7cd968e198ad4cf1eaf430"
+    },
+    "close12offline.log": {
+      "passed": 50,
+      "sha256": "2df53530fa20816c035e2703aa1fcdc9d3ae689d2e9876688999a0ad1fa05d1f"
+    },
+    "close12phone.log": {
+      "passed": 15,
+      "reconciliationMs": 71,
+      "replacementMs": 111,
+      "sha256": "735ca16e3d00bea173131e2aec5a5c7415476ddfe940b4d88869f59b57580597"
+    },
+    "till12.log": {
+      "passed": 1,
+      "reconciliationMs": 1554,
+      "replacementMs": 2183,
+      "sha256": "5b054a80a8f002d7cb3bbb472001a4c34d2102f3237cc1e8a29c96d936be4092"
+    },
+    "scan12e.log": {
+      "passed": 1,
+      "p95Ms": 266,
+      "sha256": "8db978b4abca63485b1959744b4d1fa71dd2336ca387553ea8b81c9a897de988"
+    },
+    "closure12bridge.log": {
+      "faultCases": 5,
+      "sha256": "ad1958627e5cbb503ef361f9f4e659a9e16686157491520480b5a1a3587c6cdf"
+    },
+    "close12desk.log": {
+      "passed": 7,
+      "sha256": "8c4ecc3c805ff350d5eb1278eaca5660f328373e1f5b010db7e58c8596acb51a"
+    },
+    "close12mobile.log": {
+      "passed": 44,
+      "sha256": "483130acdeb789e4bba20a5e8ef445e4e36685abd9a592aa340be7705ce77774"
+    },
+    "close12bridgeunit.log": {
+      "passed": 31,
+      "sha256": "6ecab635b86d29c715656cdc3b927213acaea5e33a965e20d4c06b78b77557fd"
+    },
+    "close12server.log": {
+      "passed": 20,
+      "sha256": "7fd2dcd8d3e1a045cf3953103dd018bc2db48e9e53944b38c013c3755eb6e9f7"
+    },
+    "close12web.log": {
+      "passed": 10,
+      "sha256": "7b231db2cdbf5a1068c97d90cf26a2c79aab82df8c5bcb5bcfd8324f0b241a24"
+    },
+    "close12posunit.log": {
+      "passed": 672,
+      "sha256": "a4dd0621b028c148ce137effac40f9f6a9f28e5542404c4bd9f01aceee59c8a0"
+    },
+    "queue12-201.log": {
+      "passed": 14,
+      "events": 201,
+      "drainMs": 862,
+      "checkouts": 34,
+      "sha256": "859c3383c025c143fb1def162501807b89d88e25b737bedbbccd98ee9cc045ca"
+    },
+    "queue12-1000.log": {
+      "passed": 14,
+      "events": 1000,
+      "drainMs": 3768,
+      "checkouts": 100,
+      "sha256": "29aa892122411f5e444fbaf0be48a0430533c64247ce9cd4a98b259b41a8da62"
+    },
+    "queue12-10000.log": {
+      "passed": 14,
+      "events": 10000,
+      "drainMs": 31054,
+      "checkouts": 100,
+      "sha256": "93040fd78df3c72d4eaa86171579bfda86b3b667378de87911b5e21078066194"
+    },
+    "cold.log": {
+      "elapsedMs": 4863,
+      "sha256": "a8858906fc905405eaa5e89271615b3ee37717dda7cb71bca7373fe555ff9882"
+    },
+    "coldboot.log": {
+      "elapsedMs": 52376,
+      "sha256": "9553ffaaeb376573283dceb62d845a0560f841c21ea38ff55279e22cf19608a8"
+    }
+  }
+}

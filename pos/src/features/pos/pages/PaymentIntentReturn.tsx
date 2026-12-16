@@ -11,7 +11,7 @@ import { verifyPaymentIntentByTranApi } from "@/features/pos/sales.api.js";
  */
 export function PaymentIntentReturn() {
   const [params] = useSearchParams();
-  const [state, setState] = useState<"verifying" | "paid" | "already" | "failed" | "error">(
+  const [state, setState] = useState<"verifying" | "paid" | "already" | "error">(
     "verifying",
   );
   const [message, setMessage] = useState("");
@@ -26,12 +26,8 @@ export function PaymentIntentReturn() {
     const tranId = params.get("tran");
 
     if (intent !== "success") {
-      setState("failed");
-      setMessage(
-        intent === "cancelled"
-          ? "The payment was cancelled. Nothing was recorded."
-          : "The payment failed. Nothing was recorded — you can retry from the sale.",
-      );
+      setState("error");
+      setMessage("The payment page closed without confirmation. Check payment status on the invoice before collecting again.");
       return;
     }
     if (!valId || !tranId) {
@@ -51,7 +47,7 @@ export function PaymentIntentReturn() {
               : "Payment verified and recorded against the sale.",
           );
         } else {
-          setState("failed");
+          setState("error");
           setMessage(outcome.reason ?? "The payment could not be verified.");
         }
       })
@@ -70,11 +66,10 @@ export function PaymentIntentReturn() {
           {state === "verifying" && "⏳"}
           {state === "paid" && "✅"}
           {state === "already" && "✅"}
-          {state === "failed" && "❌"}
           {state === "error" && "⚠️"}
         </div>
         <h1 className="text-lg font-semibold capitalize">
-          {state === "verifying" ? "Verifying payment…" : state === "paid" || state === "already" ? "Payment received" : "Payment not completed"}
+          {state === "verifying" ? "Verifying payment…" : state === "paid" || state === "already" ? "Payment received" : "Check payment status"}
         </h1>
         <p className="mt-2 text-sm text-muted-foreground">{message}</p>
         <Button className="mt-6 w-full" onClick={() => (window.location.href = "/")}>

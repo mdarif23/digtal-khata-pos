@@ -7,9 +7,10 @@
   "type": "module",
   "main": "src/server.ts",
   "scripts": {
-    "dev": "tsx watch src/server.ts",
+    "dev": "node --watch --import tsx src/server.ts",
     "build": "tsc",
-    "prebuild": "node scripts/storefront-reference.mjs",
+    "prebuild": "tsc -b ../packages/contracts && node scripts/storefront-reference.mjs",
+    "pretest": "tsc -b ../packages/contracts",
     "docs:storefront": "node scripts/storefront-reference.mjs --write",
     "start": "node dist/src/server.js",
     "test": "tsx --test --test-force-exit \"src/**/*.test.ts\"",
@@ -22,6 +23,7 @@
     "admin:promote": "tsx scripts/promote-admin.ts"
   },
   "dependencies": {
+    "@ezpos/contracts": "0.1.0",
     "@aws-sdk/client-s3": "^3.1189.0",
     "@aws-sdk/s3-request-presigner": "^3.1189.0",
     "@node-rs/argon2": "^2.2.2",
@@ -39,13 +41,6 @@
     "sharp": "^0.35.6",
     "tar-stream": "^3.2.2",
     "zod": "^4.6.7"
-  },
-  "overrides": {
-    "exceljs-community": {
-      "readdir-glob": {
-        "minimatch": "11.0.12"
-      }
-    }
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",

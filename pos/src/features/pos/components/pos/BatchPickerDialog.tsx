@@ -1,3 +1,4 @@
+import { WindowsStockPicker } from "./WindowsStockPicker";
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -40,7 +41,14 @@ const statusBadgeVariant = (status: BatchOption["expiryStatus"]) =>
  * automatically when the cashier leaves it alone). Live options have passed
  * the expiry policy. Offline the dialog reads the catalog cache.
  */
-export function BatchPickerDialog({
+export function BatchPickerDialog(props:Parameters<typeof WebBatchPickerDialog>[0]){
+  if(!window.ezposDesktop) return <WebBatchPickerDialog {...props}/>;
+  return props.dialogOpen ? <WindowsStockPicker key={props.variantId}
+    kind="batch" variantId={props.variantId} selected={props.selectedBatchId}
+    apply={props.onConfirm} close={()=>props.setDialogOpen(false)}/> : null;
+}
+
+function WebBatchPickerDialog({
   variantId,
   selectedBatchId,
   allowOffer = true,

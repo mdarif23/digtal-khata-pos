@@ -1,5 +1,5 @@
 import { lockCounterMode } from "../businesses/checkoutAccess.js";
-import { and, asc, eq, isNotNull, lt } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, lt, or } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { heldSales } from "../../db/schema/heldSales.js";
 import { users } from "../../db/schema/users.js";
@@ -41,7 +41,7 @@ export async function expireHeldSales(
 ): Promise<number> {
   const deleted = await tx
     .delete(heldSales)
-    .where(isNotNull(heldSales.expiresAt) && lt(heldSales.expiresAt, new Date()))
+    .where(lt(heldSales.expiresAt, new Date()))
     .returning({ id: heldSales.id });
   return deleted.length;
 }
@@ -53,12 +53,12 @@ export async function createHeldSale(input: {
   name: string;
   items: HeldSaleItem[];
   note?: string | null;
-}): Promise<{ id: number; name: string }> {
+}, transaction?: DbTransaction): Promise<{ id: number; name: string }> {
   if (input.items.length === 0) {
     throw new NotFoundError("A held sale requires at least one item.");
   }
   const ttl = ttlMs();
-  const created = await db.transaction(async (tx) => {
+  const save = async (tx: DbTransaction) => {
     await lockCounterMode(tx,input.businessId);
     const [created] = await tx
       .insert(heldSales)
@@ -86,7 +86,10 @@ export async function createHeldSale(input: {
       },
     });
     return created;
-  });
+  };
+  // A caller owning the transaction publishes only after its commit.
+  if (transaction) return save(transaction);
+  const created = await db.transaction(save);
   publishRealtime(input.businessId, input.locationId, {
     kind: "held_sales.changed",
     locationId: input.locationId,
@@ -128,13 +131,15 @@ export async function deleteHeldSale(
   locationId: number,
   id: number,
   actorUserId: number | null,
+  transaction?: DbTransaction,
 ): Promise<{ deleted: boolean }> {
-  return db.transaction(async (tx) => {
+  const remove = async (tx: DbTransaction) => {
     const [deleted] = await tx
       .delete(heldSales)
       .where(
         and(
           eq(heldSales.id, id),
+          or(isNull(heldSales.expiresAt), gt(heldSales.expiresAt, new Date())),
           eq(heldSales.businessId, businessId),
           eq(heldSales.locationId, locationId),
         ),
@@ -149,12 +154,11 @@ export async function deleteHeldSale(
       entityId: id,
       metadata: {},
     });
-    publishRealtime(businessId, locationId, {
-      kind: "held_sales.changed",
-      locationId,
-    });
     return { deleted: true };
-  });
+  };
+  if (transaction) return remove(transaction);
+  const result = await db.transaction(remove);
+  if (!result.deleted) return result;
   publishRealtime(businessId, locationId, {
     kind: "held_sales.changed",
     locationId,

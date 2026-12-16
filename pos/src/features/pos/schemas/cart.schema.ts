@@ -1,21 +1,7 @@
 import { z } from "zod";
+import { paymentSchema, saleRequestV1, saleLineV1 } from "@ezpos/contracts";
 
-export const PAYMENT_ROW_METHODS = [
-  "cash",
-  "bangla_qr",
-  "card",
-  "due",
-  "store_credit",
-  "loyalty_points",
-  "gift_card",
-] as const;
-
-export const paymentSchema = z.object({
-  method: z.enum(PAYMENT_ROW_METHODS),
-  amount: z.number().nonnegative().optional(),
-  tendered: z.number().nonnegative().optional(),
-  reference: z.string().trim().optional(),
-});
+export { PAYMENT_ROW_METHODS, paymentSchema } from "@ezpos/contracts";
 
 /**
  * P3 Phase 1 (F1): named sale-level charges — delivery, service, packing.
@@ -87,91 +73,28 @@ export const cartSchema = z
 
 export type CartSchemaType = z.infer<typeof cartSchema>;
 export type PaymentSchemaType = z.infer<typeof paymentSchema>;
-// 1. Define what a single cart item should look like when sent to the DB
-const cartItemPayloadSchema = z.object({
-  variantId: z.number().int().positive("Variant ID is required"),
-  // Quantity in the SELECTED sell unit (2 = two boxes; 0.5 = half a kg on a
-  // sold-by-weight variant). Fractional amounts are legal up to 3 decimals —
-  // scale scans and the weight quantity input only produce them for
-  // sold-by-weight lines, and the server re-enforces the per-variant rule
-  // (identity lines must be whole UNLESS the variant is sold by weight).
-  quantity: z
-    .number()
-    .positive("Quantity must be at least 1")
-    .refine(
-      // Round-trip compare — a plain `Math.round(v*1000) === v*1000` falsely
-      // rejects legal decimals like 1.005 (float representation).
-      (v) => Math.round(v * 1000) / 1000 === v,
-      "Quantity supports up to 3 decimals.",
-    ),
-  // Advisory per-selected-unit price — the server re-resolves trusted prices.
-  salespersonUserId: z.number().int().positive().optional(),
-  unitPrice: z.number().nonnegative("Unit price cannot be negative"),
-  discount: z
-    .object({
-      type: z.enum(["percentage", "fixed"]),
-      value: z.number().min(0),
-    })
-    .nullable(),
-  serialNumbers: z.array(z.string().trim().min(1)).optional(),
-  // U4 (A2-001): manual FEFO batch selection — the schema used to strip
-  // batchId from every cart payload, making manual batch picks unreachable
-  // online AND offline (the offline sync replays the same stripped payload).
-  // The BE schema already accepts it and policy-gates the choice.
-  batchId: z.number().int().positive().nullish(),
+
+// Keep Date objects and the existing form rules until JSON serialization.
+// The API applies its own stricter policy and normalizes delivery phones.
+const checkoutLine = z.object({
+  ...saleLineV1.shape,
+  discount: cartSchema.shape.discount,
   batchScan: z.string().nullish(),
-  markdownId: z.number().int().positive().nullish(),
-  // Packaging-unit selling: null = base unit line.
-  uomConversionId: z.number().int().positive().nullable().optional(),
-  // Phase 6: permission-gated price override (unit price in the selected
-  // sell unit). The server re-checks the permission and the minimum floors.
-  priceOverride: z
-    .object({
-      unitPrice: z.number().min(0),
-      reason: z.string().trim().max(300).optional(),
-      clearance: z.boolean().optional(),
-    })
-    .nullish(),
 });
 
-// 2. Define the full Payload schema
-export const createSalePayloadSchema = z.object({
+export const createSalePayloadSchema = saleRequestV1.extend({
   saleDate: z.date(),
-  customerId: z.number().nullable(),
   delivery: counterDeliverySchema.extend({
-    quotedFee: z.number().min(0).max(99_999_999.99).multipleOf(0.01).optional(),
+    quotedFee: saleRequestV1.shape.delivery.unwrap().shape.quotedFee,
   }).optional(),
-  /** Selected salesperson for items without their own assignment. */
-  salespersonUserId: z.number().nullable().optional(),
-  commissionSplit: z.array(z.object({ userId: z.number().int().positive(), shareBps: z.number().int().min(1).max(10000) })).optional(),
-  payments: z.array(paymentSchema).min(1, "Select a payment method"),
-  discount: z
-    .object({
-      type: z.enum(["percentage", "fixed"]),
-      value: z.number().min(0),
-    })
-    .nullable(),
-  vatPercent: z.number().nullable(),
-  couponCode: z.string().trim().max(60).optional(),
-
-  // P3 Phase 1 (F1): named sale-level charges (server re-validates).
-  charges: z.array(saleChargeSchema).max(20).optional(),
-
-  // Client-generated key making checkout retries idempotent (see useCartStore).
+  salespersonUserId: cartSchema.shape.salespersonUserId,
+  commissionSplit: z.array(saleRequestV1.shape.commissionSplit.unwrap().element).optional(),
+  discount: cartSchema.shape.discount,
+  couponCode: cartSchema.shape.couponCode,
+  charges: cartSchema.shape.charges,
   idempotencyKey: z.string().min(8).max(120).optional(),
-
-  // Mandatory when a line lands below its minimum floor and the cashier holds
-  // pricing.below_minimum_override (Phase 6).
-  belowMinimumReason: z.string().trim().max(300).optional(),
-  pricingApprovalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
-  discountApprovalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
-  creditApprovalToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
   discountApprovalReason: z.string().trim().min(1).max(300).optional(),
-  reviewedTotal: z.number().min(0).multipleOf(0.01).optional(),
-
-  // ✅ Add the items array here!
-  items: z.array(cartItemPayloadSchema).min(1, "Cart cannot be empty"),
+  items: z.array(checkoutLine).min(1, "Cart cannot be empty"),
 });
 
-// 3. Export the TypeScript type for your payload
 export type CreateSalePayload = z.infer<typeof createSalePayloadSchema>;

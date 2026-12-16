@@ -35,6 +35,56 @@ if (runtime === "cloud" && process.env.EZPOS_SYNC_ENABLED?.trim() === "true") {
 
 export const env = {
   runtime,
+  // Off until the additive receipt table has been reviewed and provisioned.
+  operationReceipts: (() => {
+    const mode = process.env.EZPOS_OPERATION_RECEIPTS?.trim() || "off";
+    if (mode !== "off" && mode !== "read" && mode !== "write") {
+      throw new Error("EZPOS_OPERATION_RECEIPTS must be off, read or write.");
+    }
+    return mode;
+  })(),
+  nativeConversion: process.env.EZPOS_NATIVE_CONVERSION === "true",
+  nativeReceipts: process.env.EZPOS_NATIVE_RECEIPTS === "true",
+  windowsTracking: process.env.EZPOS_WINDOWS_TRACKING === "true",
+  windowsCustomers: process.env.EZPOS_WINDOWS_CUSTOMERS === "true",
+  androidTracking: process.env.EZPOS_ANDROID_TRACKING === "true",
+  nativeBaskets: process.env.EZPOS_NATIVE_BASKETS === "true",
+  nativeDailyReports: process.env.EZPOS_NATIVE_DAILY_REPORTS === "true",
+  nativeExpenses: process.env.EZPOS_NATIVE_EXPENSES === "true",
+  nativeExpenseEntry: process.env.EZPOS_NATIVE_EXPENSE_ENTRY === "true",
+  nativeFinance: process.env.EZPOS_NATIVE_FINANCE === "true",
+  nativeCommissions: process.env.EZPOS_NATIVE_COMMISSIONS === "true",
+  nativeLoyalty: process.env.EZPOS_NATIVE_LOYALTY === "true",
+  nativeWarranties: process.env.EZPOS_NATIVE_WARRANTIES === "true",
+  nativeFulfillment: process.env.EZPOS_NATIVE_FULFILLMENT === "true",
+  nativeOrderProcess: process.env.EZPOS_NATIVE_ORDER_PROCESS === "true",
+  nativeOrderPack: process.env.EZPOS_NATIVE_ORDER_PACK === "true",
+  nativeOrderReady: process.env.EZPOS_NATIVE_ORDER_READY === "true",
+  nativeOrderShip: process.env.EZPOS_NATIVE_ORDER_SHIP === "true",
+  nativeAlerts: process.env.EZPOS_NATIVE_ALERTS === "true",
+  nativeReceiving: process.env.EZPOS_NATIVE_RECEIVING === "true",
+  nativePurchaseReturns: process.env.EZPOS_NATIVE_PURCHASE_RETURNS === "true",
+  nativeSupplierBalances: process.env.EZPOS_NATIVE_SUPPLIER_BALANCES === "true",
+  nativeCounts: process.env.EZPOS_NATIVE_COUNTS === "true",
+  nativeAdjustments: process.env.EZPOS_NATIVE_ADJUSTMENTS === "true",
+  nativeTransfers: process.env.EZPOS_NATIVE_TRANSFERS === "true",
+  nativeDue: process.env.EZPOS_NATIVE_DUE === "true",
+  nativeSplit: process.env.EZPOS_NATIVE_SPLIT === "true",
+  nativeCard: process.env.EZPOS_NATIVE_CARD === "true",
+  nativeQr: process.env.EZPOS_NATIVE_QR === "true",
+  nativeReturns: process.env.EZPOS_NATIVE_RETURNS === "true",
+  nativeExchanges: process.env.EZPOS_NATIVE_EXCHANGES === "true",
+  nativeVoids: process.env.EZPOS_NATIVE_VOIDS === "true",
+  nativeCash: process.env.EZPOS_NATIVE_CASH === "true",
+  nativeCustomers: process.env.EZPOS_NATIVE_CUSTOMERS === "true",
+  nativeCollections: process.env.EZPOS_NATIVE_COLLECTIONS === "true",
+  androidHandoff: process.env.EZPOS_ANDROID_HANDOFF === "true",
+  androidScanner: process.env.EZPOS_ANDROID_SCANNER === "true",
+  androidOffline: process.env.EZPOS_ANDROID_OFFLINE === "true",
+  androidCheckout: process.env.EZPOS_ANDROID_CHECKOUT === "true",
+  androidReads: process.env.EZPOS_ANDROID_READS === "true",
+  windowsPilot: process.env.EZPOS_WINDOWS_PILOT === "true",
+  nativeEnrollmentEnabled: process.env.EZPOS_NATIVE_ENROLLMENT === "true",
   enrollmentEnabled: process.env.EZPOS_ENROLLMENT_ENABLED === "true",
   databaseFingerprint: process.env.EZPOS_DATABASE_FINGERPRINT?.trim() ?? "",
   /** HS256 signing secret for access tokens. */
@@ -132,6 +182,7 @@ export const env = {
     if (!["auto", "shadow", "events"].includes(value)) throw new Error("Unknown EZPOS_EVENT_SENDER.");
     return value;
   })(),
+  stockRefreshPaused: process.env.EZPOS_STOCK_REFRESH_PAUSED?.trim() === "true",
   syncPaused: process.env.EZPOS_SYNC_PAUSED?.trim() === "true",
   drawerPaused: process.env.EZPOS_DRAWER_PAUSED?.trim() === "true",
   syncEnabled: runtime === "store",

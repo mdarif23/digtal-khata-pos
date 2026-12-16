@@ -80,9 +80,11 @@ export function requireTerminalContext() {
         .limit(1);
       const key = "ezpos_station_" + terminalId + "=";
       const cookie = req.headers.cookie?.split(";").map(s => s.trim()).find(s => s.startsWith(key))?.slice(key.length);
+      const proof = req.desktop?.terminalId === terminalId ? req.desktop.station :
+        cookie ? hashTerminalSecret(cookie) : null;
       if (!terminal || terminal.isAgent || terminal.status !== "active" ||
           ((env.syncEnabled || terminal.stationHash || terminal.stationExpires) &&
-            (!cookie || terminal.stationHash !== hashTerminalSecret(cookie) ||
+            (!proof || terminal.stationHash !== proof ||
              !terminal.stationExpires || terminal.stationExpires.getTime() <= Date.now()))) {
         throw new ForbiddenError(
           "This terminal is revoked or not authorized for this location. Ask a manager to check Settings → Hardware.",

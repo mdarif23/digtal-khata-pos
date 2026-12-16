@@ -60,6 +60,7 @@ export const flags = {
 };
 export const limits = {
   maxLocations: ["Locations", "শাখা"],
+  maxTerminals: ["Active POS terminals", "সক্রিয় পিওএস টার্মিনাল"],
   maxUsers: ["Users", "ব্যবহারকারী"],
   maxProducts: ["Products", "পণ্য"],
   maxConnectedStores: ["Connections", "সংযোগ"],

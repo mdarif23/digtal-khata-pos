@@ -142,8 +142,9 @@ export async function addOrderPackage(
   orderId: number,
   actorUserId: number | null | undefined,
   data: PackageInput,
+  parent?: Tx,
 ): Promise<PackageRow> {
-  return db.transaction(async (tx) => {
+  return (parent ?? db).transaction(async (tx) => {
     const sale = await getEditableSaleInTx(tx, businessId, orderId);
     if (!EDITABLE_STATES.has(sale.fulfillmentStatus)) {
       throw new ConflictError(
@@ -422,8 +423,9 @@ export async function shipOrder(
   orderId: number,
   actorUserId: number | null | undefined,
   data?: ShipmentInput,
+  parent?: Tx,
 ): Promise<ShipmentRow> {
-  return db.transaction(async (tx) => {
+  return (parent ?? db).transaction(async (tx) => {
     const sale = await getEditableSaleInTx(tx, businessId, orderId);
     const [existing] = await tx.select().from(saleShipments)
       .where(and(eq(saleShipments.businessId, businessId), eq(saleShipments.saleId, orderId))).for("update");

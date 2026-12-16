@@ -38,7 +38,7 @@ import { getBusinessTimezone, isLedgerActivatedInTx, postJournalEntry } from "..
 import { businessLocalDate } from "../../utils/money.js";
 import { readInsightLots } from "../inventoryHealth/inventoryHealth.insightQueries.js";
 import { sliceTransferLots } from "./transferLots.js";
-import { stockTolerance } from "../inventory/stockAvailability.js";
+import { freeStock, stockTolerance } from "../inventory/stockAvailability.js";
 import { resolveUomContext } from "../uom/uom.service.js";
 import { MICROS, quantityToMillis } from "../uom/uom.money.js";
 import { requireEnabledTransferLane } from "./transferLane.service.js";
@@ -547,8 +547,9 @@ export async function authorizeTransfer(
   transferId: number,
   input: ApproveTransferInput,
   automation?: { laneId: number; sourceFloors: ReadonlyMap<number, number> },
+  parent?: import("../../services/audit.js").Tx,
 ): Promise<TransferDetail> {
-  return db.transaction(async (tx) => {
+  return (parent ?? db).transaction(async (tx) => {
     const [transfer] = await tx
       .select()
       .from(stockTransfers)
@@ -813,12 +814,10 @@ async function readTransferableStock(
           WHERE stock_id = ${stock.id} AND business_id = ${businessId} AND location_id = ${locationId} AND variant_id = ${variantId}
           AND status = 'active' AND expires_at > clock_timestamp()), 0))
       + pos_card_held_quantity(${stock.id}) + stock_transfer_held_quantity(${stock.id})
-      + COALESCE((SELECT SUM(GREATEST(allocated_qty - consumed_qty, 0)) FROM offline_allocations
-          WHERE business_id = ${businessId} AND location_id = ${locationId} AND variant_id = ${variantId}
-          AND status = 'active'), 0))::float8 AS quantity
+      + browser_held_quantity(${stock.id}))::float8 AS quantity
   `) : null;
   const otherHolds = Math.max(0, (held?.rows[0]?.quantity ?? 0) - reservationCredit);
-  const available = Math.max(0, Number(stock?.quantity ?? 0) - otherHolds);
+  const available = freeStock(stock?.quantity,undefined,otherHolds);
   if (!stock || !Number.isFinite(available) || available + stockTolerance < quantity) {
     throw new BadRequestError(
       `Insufficient unreserved stock at the source for variant ${variantId}. Available: ${available}, requested: ${quantity}`,
@@ -841,7 +840,7 @@ async function readTransferableStock(
     inArray(inventoryBatches.id, batches.map((batch) => batch.id))));
   const availability = new Map(eligible.map((batch) => [batch.id, batch.available]));
   const sellable = eligible.reduce((sum, batch) => sum + batch.available, 0);
-  if (sellable - otherHolds + stockTolerance < quantity) {
+  if (freeStock(stock.quantity,sellable,otherHolds) + stockTolerance < quantity) {
     throw new BadRequestError(`Insufficient sellable unreserved batches for variant ${variantId} at the source.`);
   }
   const [tracking] = await tx.select({ type: products.trackingType, productType: products.productType,

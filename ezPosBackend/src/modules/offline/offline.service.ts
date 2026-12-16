@@ -1,3 +1,4 @@
+import { AcceptedOperation, operationReceipt, refundRequestKey, type OperationReceipt } from "./operationReceipt.js";
 import { browserQuoteSchema } from "../../sync/acceptedSale.js";
 import { env } from "../../config/env.js";
 import { captureCustomer } from "../../sync/capture.js";
@@ -8,6 +9,7 @@ import { posSettings } from "../../db/schema/posSettings.js";
 import { offlineAllocations, syncConflicts } from "../../db/schema/offline.js";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
 import { readEligibleStock } from "../inventory/batchAvailability.js";
+import { freeStock } from "../inventory/stockAvailability.js";
 import { nonBrowserReservations } from "../sales/posCardStockHolds.js";
 import { products } from "../../db/schema/products.js";
 import { productVariants } from "../../db/schema/productVariants.js";
@@ -31,7 +33,7 @@ import {
   ExpiredBatchError,
   NotFoundError,
 } from "../../utils/handleError.js";
-import { recordAudit, recordAuditInTx } from "../../services/audit.js";
+import { recordAudit, recordAuditInTx, type Tx } from "../../services/audit.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
 import { isApprovalRequired } from "../../services/managerApproval.js";
 import {
@@ -225,8 +227,8 @@ export async function grantAllocations(
           ((env.syncEnabled || requestedOnly) && row.trackingType==="batch")) continue;
       const scale = row.soldByWeight ? 1000 : 1;
       const balance = byVariant.get(row.variantId);
-      const available = Math.min(Number(balance?.quantity ?? 0),eligible.get(row.variantId) ?? Infinity)
-        - Number(balance?.reservedQuantity ?? 0) - Number(row.othersAllowance ?? 0);
+      const available = freeStock(balance?.quantity,eligible.get(row.variantId),
+        Number(balance?.reservedQuantity ?? 0)+Number(row.othersAllowance ?? 0));
       // Background browser preparation must leave units for connected tills.
       const share = requestedOnly ? 0.25 : 1;
       const allowance = Math.max(0, Math.floor(available * scale * share + 1e-8) / scale);
@@ -240,7 +242,10 @@ export async function grantAllocations(
         DO UPDATE SET allocated_qty = greatest(offline_allocations.allocated_qty, EXCLUDED.allocated_qty + offline_allocations.consumed_qty),
                       location_id = EXCLUDED.location_id,
                       expires_at = EXCLUDED.expires_at,
-                      updated_at = now() WHERE offline_allocations.location_id=EXCLUDED.location_id`);
+                      updated_at = now() WHERE offline_allocations.location_id=EXCLUDED.location_id
+          AND offline_allocations.business_id=EXCLUDED.business_id
+          AND (offline_allocations.expires_at>clock_timestamp()
+            OR offline_allocations.consumed_qty>=offline_allocations.allocated_qty)`);
     }
   });
 
@@ -260,6 +265,7 @@ export async function grantAllocations(
 // ---------------------------------------------------------------------------
 
 export interface OfflineOp {
+  version?: 1;
   opId: string;
   type: "sale.create" | "customer.create" | "drawer.open" | "drawer.movement" | "drawer.close" | "return.create";
   recordedAt?: string;
@@ -271,8 +277,10 @@ export interface OfflineOpResult {
   status: "applied" | "duplicate" | "failed";
   invoiceNumber?:string;
   saleId?: number;
+  refundId?: number;
   customerId?: number;
   sessionId?: number;
+  adopted?: boolean;
   conflictId?: number;
   conflictMessage?: string;
   error?: string;
@@ -311,6 +319,22 @@ function permissionDenied(opId: string, permission: string): OfflineOpResult {
   };
 }
 
+// Verify each operation before returning an existing result or attempting a write.
+const operationPermissions = {
+  "sale.create": "pos.create_sale", "customer.create": "customers.create",
+  "drawer.open": "cash_register.open", "drawer.close": "cash_register.close",
+  "drawer.movement": "cash_movement.create", "return.create": "sales.return",
+} as const;
+
+async function applyInTransaction(receipt: OperationReceipt | undefined, apply: (tx: Tx) => Promise<OfflineOpResult>) {
+  return db.transaction(async tx => {
+    await receipt?.lock(tx);
+    const result = await apply(tx);
+    await receipt?.commit(tx, result);
+    return result;
+  });
+}
+
 export async function applyOfflineOps(
   rawCtx: OfflineContext,
   ops: OfflineOp[],
@@ -325,24 +349,32 @@ export async function applyOfflineOps(
   };
   for (const op of ops) {
     try {
+      if (op.version !== undefined && op.version !== 1) throw new BadRequestError("Unsupported offline operation version.");
+      const permission = operationPermissions[op.type];
+      if (!holdsPermission(ctx, permission)) {
+        results.push(permissionDenied(op.opId, permission));
+        continue;
+      }
+      const receipt = operationReceipt(ctx, op);
+      await receipt?.lookup();
       switch (op.type) {
         case "sale.create":
-          results.push(await applySaleOp(ctx, op));
+          results.push(await applySaleOp(ctx, op, receipt));
           break;
         case "customer.create":
-          results.push(await applyCustomerOp(ctx, op));
+          results.push(await applyInTransaction(receipt, tx => applyCustomerOp(ctx, op, tx)));
           break;
         case "drawer.open":
-          results.push(await applyDrawerOpenOp(ctx, op));
+          results.push(await applyInTransaction(receipt, tx => applyDrawerOpenOp(ctx, op, tx)));
           break;
         case "drawer.movement":
-          results.push(await applyDrawerMovementOp(ctx, op));
+          results.push(await applyInTransaction(receipt, tx => applyDrawerMovementOp(ctx, op, tx)));
           break;
         case "drawer.close":
-          results.push(await applyDrawerCloseOp(ctx, op));
+          results.push(await applyDrawerCloseOp(ctx, op, receipt));
           break;
         case "return.create":
-          results.push(await applyReturnOp(ctx, op));
+          results.push(await applyReturnOp(ctx, op, receipt));
           break;
         default:
           results.push({
@@ -352,10 +384,12 @@ export async function applyOfflineOps(
           });
       }
     } catch (err) {
+      if (err instanceof AcceptedOperation) { results.push(err.result); continue; }
       results.push({
         opId: op.opId,
         status: "failed",
-        error: err instanceof Error ? err.message : "Op application failed.",
+        error: err instanceof BadRequestError || err instanceof NotFoundError || err instanceof ConflictError
+          ? err.message : "Operation unconfirmed. Preserve the original key and review before retrying.",
       });
     }
   }
@@ -408,7 +442,7 @@ async function offlineLineBaseQty(
     item.uomConversionId,
     { requireActive: false },
   );
-  return roundMoney(item.quantity * uom.factor);
+  return Math.round(item.quantity * uom.factor * 1000) / 1000;
 }
 
 /** Per-variant offline eligibility for a sale's lines. */
@@ -477,7 +511,7 @@ async function loadEffectivePermissions(
   return new Set(rows.map((row) => row.key));
 }
 
-async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineOpResult> {
+async function applySaleOp(ctx: OfflineContext, op: OfflineOp, receipt?: OperationReceipt): Promise<OfflineOpResult> {
   const payload = op.payload as { sale?: CreateSalePayload };
   // Back-compat: outboxes recorded before the browser client adopted the
   // wrapped contract hold the bare CreateSalePayload — accept both shapes.
@@ -490,6 +524,8 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
     throw new BadRequestError(`Invalid sale payload: ${JSON.stringify(parsed.error.flatten())}`);
   }
   const sale = parsed.data;
+  // Legacy bare sales may only have the queue ID. Keep any existing sale key.
+  sale.idempotencyKey ??= op.opId;
   // Previous browser versions can still drain their original credit operations.
   // New cash receipts always carry the amount shown before disconnection.
   if (quote.data && sale.payments.some(payment=>payment.method!=="cash")) {
@@ -502,16 +538,12 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
     if (sale.payments.some(({ method }) => method !== "cash" && method !== "due")) {
       throw new BadRequestError("Offline delivery checkout supports cash and due payments.");
     }
-    sale.idempotencyKey ??= op.opId;
   }
 
   // A3-006/K3-001: the online path gates sale creation AND discounts /
   // price overrides on permissions — replay must not become a bypass.
   // Checked against the batch permission snapshot (role changes take
   // effect on the NEXT batch, same freshness contract as the session).
-  if (!holdsPermission(ctx, "pos.create_sale")) {
-    return permissionDenied(op.opId, "pos.create_sale");
-  }
   const hasDiscount =
     (sale.discount?.value ?? 0) > 0 ||
     sale.items.some((item) => (item.discount?.value ?? 0) > 0);
@@ -565,10 +597,11 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
       ctx.userId,
       sale,
       ctx.terminalId,
-      { channel: "offline", allowNegativeStock: true, offlineOpId: op.opId, ...(quote.data && {browserQuote:quote.data}) },
+      { channel: "offline", allowNegativeStock: !quote.data, offlineOpId: op.opId, ...(receipt && { deviceReceipt: receipt }), ...(quote.data && {browserQuote:quote.data}) },
     );
   } catch (err) {
-    if(err instanceof ConflictError && (err.code==="ONLINE_STOCK_HELD" || err.code==="OFFLINE_STOCK_HELD")){
+    if(err instanceof ConflictError && ["ONLINE_STOCK_HELD","OFFLINE_STOCK_HELD","POS_CARD_STOCK_HELD",
+        "TRANSFER_STOCK_HELD","OFFLINE_GRANT_REQUIRED"].includes(err.code??"")){
       const conflictId=await createConflict(ctx,op.opId,op.type,"allocation_exceeded",err.message,{salePayload:op.payload,reason:err.code});
       return {opId:op.opId,status:"failed",conflictId,error:err.message};
     }
@@ -670,11 +703,8 @@ async function applySaleOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineO
   return { opId: op.opId, status: "applied", invoiceNumber:result.sale.invoiceNumber,saleId: result.sale.id };
 }
 
-async function applyCustomerOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineOpResult> {
+async function applyCustomerOp(ctx: OfflineContext, op: OfflineOp, tx: Tx): Promise<OfflineOpResult> {
   // K3-001: creation is customers.create online; replay must hold it too.
-  if (!holdsPermission(ctx, "customers.create")) {
-    return permissionDenied(op.opId, "customers.create");
-  }
   const payload = op.payload as {
     clientUuid?: string;
     name?: string;
@@ -685,8 +715,8 @@ async function applyCustomerOp(ctx: OfflineContext, op: OfflineOp): Promise<Offl
   if (!payload?.clientUuid || !payload?.name) {
     throw new BadRequestError("customer.create requires clientUuid and name.");
   }
-  const [existing] = await db
-    .select({ id: customers.id })
+  const [existing] = await tx
+    .select({ id: customers.id, name: customers.name, phone: customers.phone, email: customers.email, address: customers.address })
     .from(customers)
     .where(
       and(
@@ -695,26 +725,25 @@ async function applyCustomerOp(ctx: OfflineContext, op: OfflineOp): Promise<Offl
       ),
     );
   if (existing) {
+    if (existing.name !== payload.name || existing.phone !== (payload.phone ?? null) ||
+        existing.email !== (payload.email ?? null) || existing.address !== (payload.address ?? null)) {
+      throw new ConflictError("Different contact details for the same customer. Review the original record.");
+    }
     return { opId: op.opId, status: "duplicate", customerId: existing.id };
   }
   const { name, clientUuid } = payload;
-  return db.transaction(async tx => {
-    const [created] = await tx.insert(customers).values({
-      businessId: ctx.businessId, name, clientUuid,
-      phone: payload.phone ?? null, email: payload.email ?? null, address: payload.address ?? null,
-    }).returning({ id: customers.id });
-    if (!created) throw new Error("Customer op insert returned no row.");
-    if (env.syncEnabled) await captureCustomer(tx, created.id, ctx.userId, ctx.terminalId);
-    return { opId: op.opId, status: "applied" as const, customerId: created.id };
-  });
+  const [created] = await tx.insert(customers).values({
+    businessId: ctx.businessId, name, clientUuid,
+    phone: payload.phone ?? null, email: payload.email ?? null, address: payload.address ?? null,
+  }).returning({ id: customers.id });
+  if (!created) throw new Error("Customer op insert returned no row.");
+  if (env.syncEnabled) await captureCustomer(tx, created.id, ctx.userId, ctx.terminalId);
+  return { opId: op.opId, status: "applied", customerId: created.id };
 }
 
-async function applyDrawerOpenOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineOpResult> {
+async function applyDrawerOpenOp(ctx: OfflineContext, op: OfflineOp, tx: Tx): Promise<OfflineOpResult> {
   // K3-001/J3-001: opening a drawer is cash_register.open online — the DB
   // exclude constraint was the only guard, and the replay wrote no audit.
-  if (!holdsPermission(ctx, "cash_register.open")) {
-    return permissionDenied(op.opId, "cash_register.open");
-  }
   const payload = op.payload as {
     clientSessionId?: string;
     registerId?: number;
@@ -724,14 +753,22 @@ async function applyDrawerOpenOp(ctx: OfflineContext, op: OfflineOp): Promise<Of
   if (!payload?.clientSessionId || !Number.isInteger(payload.registerId)) {
     throw new BadRequestError("drawer.open requires clientSessionId and registerId.");
   }
-  const [existing] = await db
-    .select({ id: registerSessions.id })
+  const [existing] = await tx
+    .select({ id: registerSessions.id, businessId: registerSessions.businessId, terminalId: registerSessions.terminalId,
+      userId: registerSessions.userId, registerId: registerSessions.registerId, openingCash: registerSessions.openingCash,
+      locationId: registers.locationId })
     .from(registerSessions)
+    .innerJoin(registers, eq(registers.id, registerSessions.registerId))
     .where(eq(registerSessions.clientSessionId, payload.clientSessionId));
   if (existing) {
+    if (existing.businessId !== ctx.businessId || existing.locationId !== ctx.locationId ||
+        existing.userId !== ctx.userId || existing.terminalId !== ctx.terminalId ||
+        existing.registerId !== payload.registerId || existing.openingCash !== roundMoney(Number(payload.openingCash ?? 0))) {
+      throw new ConflictError("Different drawer opening details. Review the original session.");
+    }
     return { opId: op.opId, status: "duplicate", sessionId: existing.id };
   }
-  const [register] = await db
+  const [register] = await tx
     .select({ id: registers.id })
     .from(registers)
     .where(
@@ -752,7 +789,7 @@ async function applyDrawerOpenOp(ctx: OfflineContext, op: OfflineOp): Promise<Of
   // is the system of record — adopt it instead of failing the op forever.
   // Same-user only: operating someone else's drawer would break the
   // session-ownership rule the movement ops enforce.
-  const [openSession] = await db
+  const [openSession] = await tx
     .select({ id: registerSessions.id, userId: registerSessions.userId })
     .from(registerSessions)
     .where(
@@ -769,7 +806,7 @@ async function applyDrawerOpenOp(ctx: OfflineContext, op: OfflineOp): Promise<Of
         "This register (or user) already has an open session on the server.",
       );
     }
-    recordAudit({
+    await recordAuditInTx(tx, {
       businessId: ctx.businessId,
       actorUserId: ctx.userId,
       action: "register.opened",
@@ -781,10 +818,10 @@ async function applyDrawerOpenOp(ctx: OfflineContext, op: OfflineOp): Promise<Of
         offlineReplay: true,
       },
     });
-    return { opId: op.opId, status: "applied", sessionId: openSession.id };
+    return { opId: op.opId, status: "applied", sessionId: openSession.id, adopted: true };
   }
   try {
-    const [session] = await db
+    const [session] = await tx
       .insert(registerSessions)
       .values({
         businessId: ctx.businessId,
@@ -799,7 +836,7 @@ async function applyDrawerOpenOp(ctx: OfflineContext, op: OfflineOp): Promise<Of
     if (!session) throw new Error("Session insert returned no row.");
     // K3-001: the online open audits (register.opened) — the replay must
     // leave the same trail.
-    recordAudit({
+    await recordAuditInTx(tx, {
       businessId: ctx.businessId,
       actorUserId: ctx.userId,
       action: "register.opened",
@@ -829,12 +866,16 @@ async function findSessionByClientId(
   businessId: number,
   clientSessionId: string,
   locationId: number,
-): Promise<{ id: number; userId: number; status: string } | null> {
-  const [session] = await db
+  tx: Tx | typeof db = db,
+) {
+  const [session] = await tx
     .select({
       id: registerSessions.id,
       userId: registerSessions.userId,
       status: registerSessions.status,
+      terminalId: registerSessions.terminalId,
+      countedCash: registerSessions.countedCash,
+      notes: registerSessions.notes,
     })
     .from(registerSessions)
     .innerJoin(registers, and(eq(registers.id, registerSessions.registerId), eq(registers.businessId, businessId)))
@@ -844,18 +885,15 @@ async function findSessionByClientId(
         eq(registerSessions.clientSessionId, clientSessionId),
         eq(registers.locationId, locationId),
       ),
-    );
+    ).for("update", {of: registerSessions});
   return session ?? null;
 }
 
-async function applyDrawerMovementOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineOpResult> {
+async function applyDrawerMovementOp(ctx: OfflineContext, op: OfflineOp, tx: Tx): Promise<OfflineOpResult> {
   // K3-001/J3-001: movements are cash_movement.create online, session-scoped
   // to their owner, and (G1-01) subject to the manager-approval policy —
   // the replay path skipped ALL three: any terminal-bound full-access user
   // could move cash out of any drawer at the location with zero checks.
-  if (!holdsPermission(ctx, "cash_movement.create")) {
-    return permissionDenied(op.opId, "cash_movement.create");
-  }
   const payload = op.payload as {
     clientSessionId?: string;
     clientOpId?: string;
@@ -866,15 +904,23 @@ async function applyDrawerMovementOp(ctx: OfflineContext, op: OfflineOp): Promis
   if (!payload?.clientSessionId || !payload?.clientOpId || !payload?.type) {
     throw new BadRequestError("drawer.movement requires clientSessionId, clientOpId and type.");
   }
-  const [existing] = await db
-    .select({ id: registerTransactions.id })
+  const session = await findSessionByClientId(ctx.businessId, payload.clientSessionId, ctx.locationId, tx);
+  if (!session) throw new NotFoundError("Drawer session not found (open it first).");
+  if (session.terminalId !== ctx.terminalId) throw new ConflictError("Review the original drawer terminal.");
+  const [existing] = await tx
+    .select({ sessionId: registerTransactions.sessionId, businessId: registerTransactions.businessId,
+      userId: registerTransactions.userId, type: registerTransactions.type, amount: registerTransactions.amount,
+      note: registerTransactions.note })
     .from(registerTransactions)
     .where(eq(registerTransactions.clientOpId, payload.clientOpId));
   if (existing) {
-    return { opId: op.opId, status: "duplicate" };
+    if (existing.sessionId !== session.id || existing.businessId !== ctx.businessId || existing.userId !== ctx.userId ||
+        existing.type !== payload.type || existing.amount !== roundMoney(Number(payload.amount ?? 0)) ||
+        existing.note !== (payload.note ?? null)) {
+      throw new ConflictError("Different cash movement details. Review the original transaction.");
+    }
+    return { opId: op.opId, status: "duplicate", sessionId: session.id };
   }
-  const session = await findSessionByClientId(ctx.businessId, payload.clientSessionId, ctx.locationId);
-  if (!session) throw new NotFoundError("Drawer session not found (open it first).");
   if (session.status !== "open") {
     throw new ConflictError("This drawer session is already closed.");
   }
@@ -896,7 +942,7 @@ async function applyDrawerMovementOp(ctx: OfflineContext, op: OfflineOp): Promis
   // G1-01 policy, fail-closed: the offline UI never collects an approval
   // token, so when the business mandates approval for cash movements the
   // replay CANNOT satisfy it — the op fails (never silently applied).
-  if (await isApprovalRequired(ctx.businessId, "cash_movement")) {
+  if (await isApprovalRequired(ctx.businessId, "cash_movement", tx)) {
     return {
       opId: op.opId,
       status: "failed",
@@ -904,7 +950,7 @@ async function applyDrawerMovementOp(ctx: OfflineContext, op: OfflineOp): Promis
         "This business requires manager approval for cash movements — record this movement while online.",
     };
   }
-  await db.insert(registerTransactions).values({
+  await tx.insert(registerTransactions).values({
     businessId: ctx.businessId,
     sessionId: session.id,
     userId: ctx.userId,
@@ -915,7 +961,7 @@ async function applyDrawerMovementOp(ctx: OfflineContext, op: OfflineOp): Promis
     note: payload.note ?? null,
   });
   // K3-001: same audit trail as the online movement (cash.movement).
-  recordAudit({
+  await recordAuditInTx(tx, {
     businessId: ctx.businessId,
     actorUserId: ctx.userId,
     action: "cash.movement",
@@ -932,12 +978,9 @@ async function applyDrawerMovementOp(ctx: OfflineContext, op: OfflineOp): Promis
   return { opId: op.opId, status: "applied", sessionId: session.id };
 }
 
-async function applyDrawerCloseOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineOpResult> {
+async function applyDrawerCloseOp(ctx: OfflineContext, op: OfflineOp, receipt?: OperationReceipt): Promise<OfflineOpResult> {
   // K3-001: closing is cash_register.close online; closeSession (shared
   // with the online path) enforces ownership + approval + its own audit.
-  if (!holdsPermission(ctx, "cash_register.close")) {
-    return permissionDenied(op.opId, "cash_register.close");
-  }
   const payload = op.payload as {
     clientSessionId?: string;
     countedCash?: number;
@@ -948,7 +991,12 @@ async function applyDrawerCloseOp(ctx: OfflineContext, op: OfflineOp): Promise<O
   }
   const session = await findSessionByClientId(ctx.businessId, payload.clientSessionId, ctx.locationId);
   if (!session) throw new NotFoundError("Drawer session not found.");
+  if (session.terminalId !== ctx.terminalId || (session.userId !== ctx.userId && !ctx.callerIsOwner)) {
+    throw new ConflictError("Review the original drawer terminal and cashier.");
+  }
   if (session.status !== "open") {
+    if (session.status !== "closed" || session.countedCash !== roundMoney(Number(payload.countedCash)) ||
+        (payload.notes ?? null) !== session.notes) throw new ConflictError("Review the original closing count.");
     return { opId: op.opId, status: "duplicate", sessionId: session.id };
   }
   // The acting user closes; sessions of OTHER cashiers require the owner —
@@ -961,18 +1009,17 @@ async function applyDrawerCloseOp(ctx: OfflineContext, op: OfflineOp): Promise<O
     session.id,
     roundMoney(Number(payload.countedCash)),
     payload.notes ?? undefined,
-    { allowedLocationIds: [ctx.locationId] },
+    { allowedLocationIds: [ctx.locationId], ...(receipt && { offline: {
+      lock: receipt.lock, commit: (tx: Tx) => receipt.commit(tx, { opId: op.opId, status: "applied", sessionId: session.id }),
+    } }) },
   );
   return { opId: op.opId, status: "applied", sessionId: session.id };
 }
 
-async function applyReturnOp(ctx: OfflineContext, op: OfflineOp): Promise<OfflineOpResult> {
+async function applyReturnOp(ctx: OfflineContext, op: OfflineOp, receipt?: OperationReceipt): Promise<OfflineOpResult> {
   // K3-001: refunds are sales.return online (with a manager-approval
   // policy and the offline cap as the only brakes here) — the replay must
   // at least hold the permission.
-  if (!holdsPermission(ctx, "sales.return")) {
-    return permissionDenied(op.opId, "sales.return");
-  }
   const payload = op.payload as {
     originalSaleId?: number;
     reason?: string;
@@ -1010,11 +1057,12 @@ async function applyReturnOp(ctx: OfflineContext, op: OfflineOp): Promise<Offlin
     return { opId: op.opId, status: "failed", conflictId, error: "Offline refund cap exceeded." };
   }
   try {
-    await salesService.createMultipleRefunds(
+    const refund = await salesService.createMultipleRefunds(
       ctx.businessId,
       payload.originalSaleId!,
       {
         reason: (payload.reason as never) ?? "other",
+        idempotencyKey: refundRequestKey(op.opId),
         notes: payload.notes ?? "Created offline",
         disposition: (payload.disposition as never) ?? "restock",
         refundMethod: "cash",
@@ -1022,13 +1070,17 @@ async function applyReturnOp(ctx: OfflineContext, op: OfflineOp): Promise<Offlin
       ctx.userId,
       undefined,
       [ctx.locationId],
+      ctx.terminalId,
+      receipt && {
+        lock: receipt.lock,
+        commit: (tx, refundId) => receipt.commit(tx, { opId: op.opId, status: "applied", refundId }),
+      },
     );
-    return { opId: op.opId, status: "applied" };
+    return { opId: op.opId, status: refund.replayed ? "duplicate" : "applied", refundId: refund.refundId };
   } catch (err) {
-    if (err instanceof ConflictError) {
-      // Already refunded / nothing left — the replayed op's work is done.
-      return { opId: op.opId, status: "duplicate" };
-    }
+    // A conflict is not proof of a previous payout. Only return duplicate
+    // when the refund service has matched the original key and payload.
+    if (err instanceof ConflictError) throw new ConflictError("Review the original refund. " + err.message);
     throw err;
   }
 }

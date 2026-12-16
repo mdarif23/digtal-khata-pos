@@ -47,6 +47,11 @@ function isInsideDialog(target: EventTarget | null): boolean {
   return target.closest("[role='dialog'], [data-state='open']") !== null;
 }
 
+function available(action: PosHotkeyAction | null) {
+  return !window.ezposDesktop ||
+    (action !== "hold-sale" && action !== "retrieve-held" && action !== "customer-request");
+}
+
 export function PosHotkeyManager() {
   const [helpOpen, setHelpOpen] = useState(false);
   const { t } = useTranslation();
@@ -87,7 +92,7 @@ export function PosHotkeyManager() {
         return;
       }
 
-      if (action === null) return;
+      if (action === null || !available(action)) return;
       // Typing guard: never hijack printable typing inside fields; bare
       // function keys remain safe even there (cashier muscle memory).
       if (isTypingTarget(event.target) && !event.key.startsWith("F")) return;
@@ -146,7 +151,7 @@ export function PosHotkeyManager() {
                   {t(group.titleKey, { defaultValue: group.title })}
                 </h3>
                 <ul className="divide-y divide-border overflow-hidden rounded-lg border">
-                  {group.items.map((item) => (
+                  {group.items.filter((item) => available(item.action)).map((item) => (
                     <li
                       key={item.label}
                       className="flex items-center justify-between gap-3 px-3 py-2"

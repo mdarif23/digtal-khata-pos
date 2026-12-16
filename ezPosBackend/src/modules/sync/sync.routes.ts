@@ -1,8 +1,8 @@
 import {receiveWork,workReceipts} from "../../sync/work.js";
-import {receiveCash} from "../../sync/cash.js";
+import {receiveCash,receiveReleases} from "../../sync/cash.js";
 import {receiveReviews} from "../../sync/cases.js";
 import {ingest,workday} from "../../sync/operations.js";
-import {publishPage,requestSchema} from "../../sync/stockFeed.js";
+import {publishPage,requestSchema,StalePublication} from "../../sync/stockFeed.js";
 import {activateEvents,lookupReceipt,receiveEvent} from "../../sync/inbox.js";
 import express from "express";
 import { z } from "zod";
@@ -35,6 +35,7 @@ router.get(["/api/sync/bootstrap", "/api/sync/stock"], ...syncAgent, (_req, res)
 router.post("/api/sync/store-work",...syncAgent,receiveWork);
 router.post("/api/sync/store-work/receipts",...syncAgent,workReceipts);
 router.post("/api/sync/cash-outcome",...syncAgent,receiveCash);
+router.post("/api/sync/cash-releases",...syncAgent,receiveReleases);
 router.post("/api/sync/case-batch",...syncAgent,receiveReviews);
 router.post("/api/sync/workday",...syncAgent,async(req,res)=>{
   const parsed=workday.safeParse(req.body);
@@ -48,8 +49,9 @@ router.post("/api/sync/revisions", ...syncAgent, async (req,res) => {
   const agent=getSyncAgent(req);
   if (!request.success || !agent.generation) return res.status(400).json({message:"Check store revision and generation."});
   try {
-    res.set("Cache-Control","no-store").json({data:await publishPage(agent,request.data)});
+    res.set("Cache-Control","no-store").json({data:await publishPage(agent,request.data,req.get("X-Store-Serial-States")==="1")});
   } catch (error) {
+    if(error instanceof StalePublication) return res.status(409).json({message:"Restart the staged inventory download."});
     return sendSafeError(res,error,"Unable to prepare the store inventory revision.");
   }
 });
@@ -57,7 +59,7 @@ router.post("/api/sync/revisions", ...syncAgent, async (req,res) => {
 router.get("/api/sync/bootstrap/v2", ...syncAgent, async (req: Request, res: Response) => {
   try {
     const data = await getBootstrap(getSyncAgent(req),req.get("X-Store-Work")==="251",req.get("X-Store-Allowances")==="252",req.get("X-Store-Team")==="253");
-    res.set("Cache-Control","no-store").status(200).json({ data: {...data, cloudTime:Date.now()} });
+    res.set("Cache-Control","no-store").status(200).json({ data: {...data, cloudTime:Date.now(), cashReleaseBatch:1} });
   } catch (err: unknown) {
     return sendSafeError(res, err, "Unable to build the sync bootstrap.");
   }

@@ -1,0 +1,247 @@
+import type { DeviceSnapshot } from "@ezpos/pos-core";
+import type { Database } from "./counts";
+
+export type Unit = { id: number | null; label: string; factor: number };
+export type Variant = {
+  tracking?: "none" | "batch" | "serial";
+  id: number;
+  name: string;
+  sku: string | null;
+  barcode: string | null;
+  unit: string;
+  price: number;
+  onHand?: number | null;
+  packs: Unit[];
+};
+export type Customer = { id: number; name: string; suffix: string | null };
+export type Row = {
+  batchId?:number;
+  batch?:string;
+  serialNumbers?:string[];
+  variantId: number;
+  name: string;
+  unit: Unit;
+  quantity: number;
+};
+export type TrackingChoice={id:number;code:string;batchId:number;batch:string;expiry:string|null;available:number};
+export function hasTracking(r:Row) { return !!(r.batchId || r.serialNumbers?.length); }
+export function trackingLabel(r:Row) {
+  return r.serialNumbers?.join(", ") ?? (r.batchId ? (r.batch+" · #"+r.batchId) : "");
+}
+export function trackedRow(v:Variant,serials:string[],lot?:TrackingChoice,quantity=1):Row {
+  const item={variantId:v.id,name:v.name+" · "+(v.sku || "#"+v.id),unit:{id:null,label:v.unit,factor:1}};
+  if (v.tracking==="batch" && lot && !serials.length && Number.isInteger(quantity) &&
+      quantity>0 && quantity<=Math.min(99999,lot.available))
+    return {...item,batchId:lot.batchId,batch:lot.batch,quantity};
+  if (v.tracking==="serial" && !lot && serials.length>0 && serials.length<=100 &&
+      serials.every(n=>n.trim()) && new Set(serials).size===serials.length)
+    return {...item,serialNumbers:[...serials],quantity:serials.length};
+  throw Error("Check the batch quantity or selected serial numbers.");
+}
+export type Quote = {
+  key: string;
+  value: string;
+  signature: string;
+  total: number;
+  subtotal?: number;
+  discount?: number;
+  vat: number;
+};
+export type Receipt = {
+  key: string;
+  invoice: string;
+  business: string;
+  currency: string;
+  date: string;
+  total: number;
+  change: number;
+  cash: number;
+  discount: number;
+  vat: number;
+  items: {
+    name: string;
+    variant: string | null;
+    quantity: number;
+    unit: string;
+    total: number;
+  }[];
+};
+export type Shift = {
+  id: number;
+  registerName: string;
+  openingCash: number;
+  expectedCash: number | null;
+  countedCash: number | null;
+  difference: number | null;
+};
+export type Status = {
+  tracking?:boolean;
+  baskets?: boolean;
+  officeTools?:boolean;
+  stockTools?:boolean;
+  trade?: boolean;
+  registerOperations?: boolean;
+  offline?: boolean;
+  scanner?: boolean;
+  handoff?: boolean;
+  shift: Shift | null;
+  drawers: { id: number; name: string }[];
+};
+export type Pending = {
+  key: string;
+  value: string;
+  signature: string;
+  cash: number;
+  total: number;
+};
+
+export function receiptText(r: Receipt, bn: boolean) {
+  const fmt = (x: number) => Number(x).toFixed(2);
+  return [
+    r.business,
+    r.invoice,
+    new Date(r.date).toLocaleString(),
+    ...r.items.map((i) =>
+      [i.name, i.variant, i.quantity, i.unit, "·", fmt(i.total)]
+        .filter(Boolean)
+        .join(" "),
+    ),
+    (bn ? "ছাড়" : "Discount") + "  " + fmt(r.discount),
+    (bn ? "ভ্যাট" : "VAT") + "  " + fmt(r.vat),
+    (bn ? "মোট" : "Total") + "  " + r.currency + " " + fmt(r.total),
+    (bn ? "নগদ" : "Cash") + "  " + fmt(r.cash),
+    (bn ? "ফেরত" : "Change") + "  " + fmt(r.change),
+    bn ? "ধন্যবাদ" : "Thank you",
+  ].join("\n");
+}
+export function basketQuantity(input: string) {
+  const digits = input.replace(/[০-৯]/g, (c) => String(c.charCodeAt(0) - 0x09e6));
+  return /^[1-9]\d{0,4}$/.test(digits) ? Number(digits) : null;
+}
+
+export function canAdd(rows: Row[], variantId: number, unitId: number | null) {
+  const row = rows.find((r) => r.variantId === variantId && r.unit.id === unitId);
+  return row ? row.quantity < 99999 : rows.length < 100;
+}
+
+export function adjust(
+  rows: Row[],
+  item: Omit<Row, "quantity">,
+  delta: number,
+) {
+  const match = (r: Row) =>
+    r.variantId === item.variantId && r.unit.id === item.unit.id;
+  if (item.serialNumbers || rows.some(r=>match(r) && !!r.serialNumbers)) return rows;
+  if (!Number.isInteger(delta) || delta > 99999) return rows;
+  if (!rows.some(match))
+    return delta > 0 && rows.length < 100 ? [...rows, { ...item, quantity: delta }] : rows;
+  return rows
+    .map((r) =>
+      match(r) ? { ...r, quantity: Math.min(99999, r.quantity + delta) } : r,
+    )
+    .filter((r) => r.quantity > 0);
+}
+export function amount(text: string) {
+  if (!/^\d{1,8}(\.\d{0,2})?$/.test(text)) throw Error("Enter a valid amount.");
+  return Number(text);
+}
+
+export function cashScope(origin: string, s: DeviceSnapshot) {
+  if (!s.terminalId || !origin || !s.destination || s.platform !== "android")
+    throw Error("Verify your assigned register.");
+  return JSON.stringify([
+    origin,
+    s.destination,
+    s.installationId,
+    s.businessId,
+    s.locationId,
+    s.terminalId,
+    s.userId,
+  ]);
+}
+
+// One unresolved online tender per installation. No offline creation or
+// background retries. One SQLite statement replaces a pending proof with the
+// authoritative receipt, even when the caller retried a previous connection.
+export function journal(db: Database, scope: string) {
+  db.execSync(`PRAGMA synchronous=FULL;
+    CREATE TABLE IF NOT EXISTS mobile_cash(
+      op TEXT PRIMARY KEY,scope TEXT NOT NULL, pending INTEGER NOT NULL,body TEXT NOT NULL);
+    CREATE UNIQUE INDEX IF NOT EXISTS one_mobile_tender ON mobile_cash(pending) WHERE pending=1;`);
+  function state() {
+    const [row] = db.getAllSync<{ body: string; scope: string }>(
+      "SELECT body,scope FROM mobile_cash WHERE pending=1",
+    );
+    if (row && row.scope !== scope)
+      throw Error(
+        "An unresolved payment belongs to another cashier or register. Return to the original account.",
+      );
+    return row ? (JSON.parse(row.body) as Pending) : null;
+  }
+  return {
+    state,
+    recent() {
+      return db.getAllSync<{ body: string }>(
+        "SELECT body FROM mobile_cash WHERE pending=0 AND scope=? ORDER BY rowid DESC LIMIT 20",
+        scope,
+      ).map((row) => JSON.parse(row.body) as Receipt);
+    },
+    last() {
+      const [r] = db.getAllSync<{ body: string }>(
+        "SELECT body FROM mobile_cash WHERE pending=0 AND scope=? ORDER BY rowid DESC LIMIT 1",
+        scope,
+      );
+      return r ? (JSON.parse(r.body) as Receipt) : null;
+    },
+    freeze(q: Quote, cash: number) {
+      if (
+        !Number.isFinite(cash) ||
+        cash < q.total ||
+        !Number.isSafeInteger(Math.round(cash * 100)) ||
+        Math.round(cash * 100) / 100 !== cash
+      )
+        throw Error("Check cash received.");
+      const record = {
+        key: q.key,
+        value: q.value,
+        signature: q.signature,
+        cash,
+        total: q.total,
+      };
+      db.runSync(
+        "INSERT INTO mobile_cash(op,scope,pending,body) VALUES(?,?,1,?)",
+        q.key,
+        scope,
+        JSON.stringify(record),
+      );
+      return record;
+    },
+    reject(key: string) {
+      db.runSync(
+        "DELETE FROM mobile_cash WHERE op=? AND scope=? AND pending=1",
+        key,
+        scope,
+      );
+    },
+    confirm(receipt: Receipt) {
+      const p = state();
+      if (
+        !p ||
+        receipt.key !== p.key ||
+        !receipt.invoice ||
+        receipt.cash !== p.cash ||
+        receipt.total !== p.total ||
+        Math.round(receipt.change * 100) !==
+          Math.round(p.cash * 100) - Math.round(p.total * 100) ||
+        !receipt.items?.length
+      )
+        throw Error("Check the original receipt before taking more money.");
+      db.runSync(
+        "UPDATE mobile_cash SET pending=0,body=? WHERE op=? AND scope=? AND pending=1",
+        JSON.stringify(receipt),
+        p.key,
+        scope,
+      );
+    },
+  };
+}

@@ -2,7 +2,9 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {randomBytes} from "node:crypto";
 import {tmpdir} from "node:os";
-import {mkdtemp,writeFile,readFile,copyFile} from "node:fs/promises";
+import {mkdtemp,writeFile,readFile,copyFile,mkdir} from "node:fs/promises";
+import {spawnSync} from "node:child_process";
+import {fileURLToPath} from "node:url";
 import {join} from "node:path";
 import {archiveWal,recoverFile} from "./archive.mjs";
 import {mirrorArchive} from "./archive.mjs";
@@ -40,6 +42,45 @@ test("a separate archive copy is read back and rejects conflicts, missing keys a
   await writeFile(join(dest,name+".ezpg"),"conflict");
   await assert.rejects(mirrorArchive(source,key,name,dest),/Conflicting archive/);
   assert.equal(await readFile(join(dest,name+".ezpg"),"utf8"),"conflict");
+});
+test("archive_command reports failure until an unavailable required mirror catches up", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "wal retry "));
+  const mirror = join(dir, "destination");
+  const input = join(dir, "input");
+  const name = "000000010000000000000007";
+  const key = randomBytes(32).toString("hex");
+  const bytes = randomBytes(8192);
+  await writeFile(input, bytes);
+  const archive = fileURLToPath(new URL("./archive.mjs", import.meta.url));
+  const publish = () => spawnSync(process.execPath, [archive, "archive", name, input], {
+    windowsHide: true,
+    timeout: 15000,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      EZPOS_ARCHIVE_DIR: dir,
+      EZPOS_ARCHIVE_KEY: key,
+      EZPOS_ARCHIVE_MIRROR: mirror,
+      EZPOS_WAL_REQUIRE_MIRROR: "true",
+    },
+  });
+  const failed = publish();
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /Archive operation failed/);
+  assert.ok(!failed.stderr.includes(key));
+  const local = join(dir, name + ".ezpg");
+  const encrypted = await readFile(local);
+  assert.deepEqual(await readFile(input), bytes);
+  await mkdir(mirror);
+  for (let retry = 0; retry < 2; retry++) {
+    const result = publish();
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(await readFile(local), encrypted);
+    assert.deepEqual(await readFile(join(mirror, name + ".ezpg")), encrypted);
+  }
+  const restored = join(dir, "recovered");
+  await recoverFile(mirror, key, name, restored);
+  assert.deepEqual(await readFile(restored), bytes);
 });
 test("maintenance blocks unknown queues, missing authority and unresolved work",()=>{
   const row={profile:"store",fingerprint:"qa",receipts:0,movements:0,shifts:0,commands:0,unconfirmed:0,reviews:0,signoffs:0,cash:0,work:0};

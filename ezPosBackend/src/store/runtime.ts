@@ -60,6 +60,8 @@ export async function startRuntime() {
 export async function stopRuntime() {
   const client = owner;
   owner = null;
+  identity = null;
+  recovery = true;
   if (client) client.release(true);
 }
 
@@ -89,8 +91,8 @@ export async function contactCloud(path: string, body: unknown) {
 
 // Explicit HTTP surface. Unmounted routers also stay inaccessible if a path
 // is added to the application later.
-const read = /^\/api\/(auth\/me|accessible-locations|locations|businesses|users|roles|permissions|products?|variants|categories|brands|units|tax-rates|customers|pos-settings|sales|sold_products|registers|sessions|cash-registers|terminals|hardware\/commands|offline\/session|sync\/(status|operations|review|fleet)|bridge\/terminal|held-sales|realtime|speed-keys|devices|document-settings|barcodes)(\/|$)/;
-const write = /^\/api\/(auth\/(login|refresh|logout)|sync\/(support|review|cases|signoff)|sales(\/(quote|cash-return|cash-void|store-team|store-work|cash-release|cash-retry))?|variants\/batch-snapshots|customers|offline\/(sync|allocations)|terminals(\/\d+)?(\/pairing-code|\/rotate-secret)?|devices\/(issue|preview|station|staff|revoke)|hardware\/commands(\/approve|\/observe)?|bridge\/(pair|preview|commands\/claim|commands\/\d+\/ack)|held-sales(\/\d+)?|realtime\/ticket|registers\/\d+\/open|sessions\/\d+\/(close|cash-movement))\/?$/;
+const read = /^\/api\/(auth\/(me|device\/(status|report|sessions|register))|accessible-locations|locations|businesses|users|roles|permissions|products?|variants|categories|brands|units|tax-rates|customers|pos-settings|sales|sold_products|registers|sessions|cash-registers|terminals|hardware\/commands|offline\/session|sync\/(status|operations|review|fleet|recovery)|bridge\/terminal|held-sales|realtime|speed-keys|devices|document-settings|barcodes)(\/|$)/;
+const write = /^\/api\/(auth\/(login|refresh|logout|device\/(login|refresh|logout|revoke))|sync\/(support|review|cases|signoff|recovery)|sales(\/(quote|cash-return|cash-void|store-team|store-work|cash-release|cash-retry))?|variants\/batch-snapshots|customers|offline\/(sync|allocations)|terminals(\/\d+)?(\/pairing-code|\/rotate-secret)?|devices\/(issue|preview|station|staff|revoke)|hardware\/commands(\/approve|\/observe)?|bridge\/(pair|preview|commands\/claim|commands\/\d+\/ack)|held-sales(\/\d+)?|realtime\/ticket|registers\/\d+\/open|sessions\/\d+\/(close|cash-movement))\/?$/;
 
 export const storeBoundary: RequestHandler = (req, res, next) => {
   if (!env.syncEnabled) return next();

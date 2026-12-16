@@ -624,6 +624,22 @@ describe("stock transfers integration", { skip: !runIntegration }, () => {
     assert.equal(Number((await readTransferCustodyValue(db, owner.businessId)).exceptions), Number(initialValue.exceptions));
   });
 
+  it("does not transfer the last unit held by an expired disconnected counter",async()=>{
+    const {pool}=await import("../db/schema/index.js");
+    const product=await createStockedProduct(owner,"Offline transfer "+stamp,1,locationA);
+    const draft=await api(owner,"POST","/api/stock-transfers",{fromLocationId:locationA,toLocationId:locationB,
+      items:[{variantId:product.variantId,quantity:1}]});
+    assert.equal(draft.status,201);
+    await pool.query(`WITH terminal AS (INSERT INTO pos_terminals(business_id,location_id,name)
+      VALUES($1,$2,'Disconnected transfer test') RETURNING id)
+      INSERT INTO offline_allocations(business_id,location_id,terminal_id,variant_id,allocated_qty,expires_at)
+      SELECT $1,$2,id,$3,1,now()-interval '1 minute' FROM terminal`,[owner.businessId,locationA,product.variantId]);
+    const response=await api(owner,"POST","/api/stock-transfers/"+draft.body.data.id+"/authorize",{});
+    assert.equal(response.status,400,JSON.stringify(response.body));
+    assert.match(response.body.message,/unreserved stock/);
+    assert.equal(await getStock(owner,product.variantId,locationA),1);
+  });
+
   it("serializes competing approvals and releases a cancelled reservation", async () => {
     const product = await createStockedProduct(owner, `Competing approvals ${stamp}`, 10, locationA);
     const draft = () => api(owner, "POST", "/api/stock-transfers", {

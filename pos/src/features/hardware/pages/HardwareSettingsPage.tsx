@@ -52,6 +52,7 @@ export function HardwareSettingsPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [addName, setAddName] = useState("");
   const [addCreating, setAddCreating] = useState(false);
+  const activeLocationId = useSessionStore((s) => s.activeLocationId);
   const activeLocationName = useSessionStore((s) => s.activeLocationName);
   const [requireTerminal, setRequireTerminal] = useState<boolean | null>(null);
 
@@ -203,7 +204,7 @@ export function HardwareSettingsPage() {
         </div>
       </div>
 
-      <StoreOperations key={"setup-"+activeLocationName+"-"+boundId} location={activeLocationName} terminal={boundTerminal}/>
+      <StoreOperations key={"setup-"+activeLocationId+"-"+boundId} locationId={activeLocationId} location={activeLocationName} terminal={boundTerminal}/>
       <DeviceEnrollment key={activeLocationName} terminals={terminals.data ?? []} branch={activeLocationName ?? "Active location"} />
       {!onStoreServer() && <>
       <div className="flex items-center justify-between gap-4 rounded-xl border border-border p-4">

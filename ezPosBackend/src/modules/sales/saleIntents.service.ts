@@ -1,5 +1,5 @@
 import { hasClearPaymentRisk } from "../../services/payments/provider.js";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { releaseEligibleInvoiceCommissionInTx } from "../commission/commission.service.js";
 import { db } from "../../db/schema/index.js";
 import { sales } from "../../db/schema/sales.js";
@@ -29,8 +29,6 @@ import { postDueCollectionLedgerEntry } from "./sales.ledger.js";
  * separate, unchanged flow — this layer adds VERIFIED electronic payments.
  */
 
-const EPSILON = 0.01;
-
 export interface CreateIntentInput {
   provider: string;
   /** Method recorded on the captured payment row. */
@@ -54,8 +52,8 @@ export interface IntentResult {
 }
 
 function salePaymentStatus(paid: number, due: number) {
-  if (due <= EPSILON) return "paid" as const;
-  if (paid > EPSILON) return "partial" as const;
+  if (due <= 0) return "paid" as const;
+  if (paid > 0) return "partial" as const;
   return "unpaid" as const;
 }
 
@@ -79,6 +77,7 @@ export async function createSalePaymentIntent(
       .select({
         id: sales.id,
         dueAmount: sales.dueAmount,
+        status:sales.status,
         paymentStatus: sales.paymentStatus,
         locationId: sales.locationId,
       })
@@ -109,11 +108,16 @@ export async function createSalePaymentIntent(
 
     const replay = await findReplay();
     if (replay) return replay;
+    const [active]=await tx.select({id:salePaymentIntents.id}).from(salePaymentIntents).where(and(
+      eq(salePaymentIntents.businessId,businessId),eq(salePaymentIntents.saleId,saleId),
+      eq(salePaymentIntents.status,"pending"))).limit(1);
+    if (active) throw new ConflictError("Check the existing payment before starting another collection.");
+    if (sale.status!=="completed") throw new ConflictError("Only completed invoices can collect payments.");
     if (sale.paymentStatus === "paid") {
       throw new ConflictError("This sale is already fully paid.");
     }
     const due = Number(sale.dueAmount);
-    if (amount > due + EPSILON) {
+    if (amount > due) {
       throw new BadRequestError(
         `The payment amount exceeds the outstanding due (${due.toFixed(2)}).`,
       );
@@ -152,43 +156,19 @@ export async function createSalePaymentIntent(
     return winner;
   });
 
-  // 2. Existing intent with a session? Replay it — never re-initiate a
-  // gateway session for the same idempotency key.
-  const [intent] = await db
-    .select({
-      id: salePaymentIntents.id,
-      saleId: salePaymentIntents.saleId,
-      status: salePaymentIntents.status,
-      amount: salePaymentIntents.amount,
-      provider: salePaymentIntents.provider,
-      gatewayUrl: salePaymentIntents.gatewayUrl,
-    })
-    .from(salePaymentIntents)
-    .where(eq(salePaymentIntents.id, intentId.id))
-    .limit(1);
-  if (!intent) throw new NotFoundError("Payment intent not found.");
-  if (intent.status === "cancelled") {
-    throw new ConflictError(
-      "This payment was cancelled — start a new payment to retry.",
-    );
-  }
-  if (intent.gatewayUrl) {
-    return {
-      intentId: intent.id,
-      saleId: intent.saleId,
-      status: intent.status,
-      amount: Number(intent.amount),
-      provider: intent.provider,
-      gatewayUrl: intent.gatewayUrl,
-      replayed: true,
-    };
-  }
+  // Only the transaction that inserted the reference can start a session.
+  if (intentId.replayed) return currentIntent(intentId.id,businessId);
+  const intent={id:intentId.id,saleId,provider:input.provider,status:"pending"};
 
   // 3. Initiate the gateway session OUTSIDE any transaction — network I/O
   // never holds row locks. The gateway tran_id is the idempotency key, so
   // IPN callbacks and provider retries always land on this row.
   const resolved = await resolveIntentProvider(businessId, intent.provider);
-  if ("error" in resolved) throw new BadRequestError(resolved.error);
+  if ("error" in resolved) {
+    await db.update(salePaymentIntents).set({status:"failed",lastError:"Provider unavailable before initiation."})
+      .where(and(eq(salePaymentIntents.id,intent.id),eq(salePaymentIntents.status,"pending"),isNull(salePaymentIntents.providerTxnId)));
+    throw new BadRequestError(resolved.error);
+  }
   const [saleCustomer] = await db
     .select({ name: customers.name, phone: customers.phone, email: customers.email })
     .from(sales)
@@ -210,17 +190,18 @@ export async function createSalePaymentIntent(
       urls: input.redirectUrls,
       ipnUrl: `${env.backendUrl}/api/sales/payment-intents/ipn`,
     });
-    await db
+    const [started]=await db
       .update(salePaymentIntents)
       .set({
         gatewayUrl: session.gatewayUrl,
         providerSessionId: session.sessionId,
-        // A retry after a failed session-init returns the intent to pending.
-        status: "pending",
         lastError: null,
         updatedAt: new Date(),
       })
-      .where(eq(salePaymentIntents.id, intent.id));
+      .where(and(eq(salePaymentIntents.id, intent.id),eq(salePaymentIntents.status,"pending"),isNull(salePaymentIntents.providerTxnId)))
+      .returning({id:salePaymentIntents.id});
+    // A callback can commit while the session request is in flight.
+    if (!started) return currentIntent(intent.id,businessId);
     return {
       intentId: intent.id,
       saleId: intent.saleId,
@@ -230,17 +211,45 @@ export async function createSalePaymentIntent(
       gatewayUrl: session.gatewayUrl,
       replayed: intentId.replayed,
     };
-  } catch (err) {
-    await db
-      .update(salePaymentIntents)
-      .set({
-        status: "failed",
-        lastError: err instanceof Error ? err.message : "Gateway session failed.",
-        updatedAt: new Date(),
-      })
-      .where(eq(salePaymentIntents.id, intent.id));
-    throw err;
+  } catch {
+    await db.update(salePaymentIntents)
+      .set({lastError:"Session result unknown. Check the original provider reference.",updatedAt:new Date()})
+      .where(and(eq(salePaymentIntents.id,intent.id),eq(salePaymentIntents.status,"pending"),isNull(salePaymentIntents.providerTxnId)));
+    return currentIntent(intent.id,businessId);
   }
+}
+
+async function currentIntent(id:number,businessId:number):Promise<IntentResult> {
+  const [row]=await db.select().from(salePaymentIntents).where(and(
+    eq(salePaymentIntents.id,id),eq(salePaymentIntents.businessId,businessId)));
+  if (!row) throw new NotFoundError("Payment intent not found.");
+  return {intentId:id,saleId:row.saleId,status:row.status==="pending" && row.providerTxnId ? "review" : row.status,amount:row.amount,provider:row.provider,
+    gatewayUrl:row.status==="pending" && !row.providerTxnId ? row.gatewayUrl : null,replayed:true};
+}
+
+// Read the original reference under the authenticated sale scope. Provider
+// calls run outside transactions, and only the normal verification path posts.
+export async function recoverDuePayment(businessId:number,saleId:number,allowedLocationIds?:number[]|null) {
+  const [sale]=await db.select({locationId:sales.locationId}).from(sales)
+    .where(and(eq(sales.id,saleId),eq(sales.businessId,businessId)));
+  if (!sale) throw new NotFoundError("Sale not found.");
+  assertLocationInScope(sale.locationId,allowedLocationIds);
+  const [intent]=await db.select().from(salePaymentIntents).where(and(
+    eq(salePaymentIntents.businessId,businessId),eq(salePaymentIntents.saleId,saleId),
+    eq(salePaymentIntents.status,"pending"))).orderBy(salePaymentIntents.id).limit(1);
+  if (!intent) return null;
+  if (intent.providerTxnId) return currentIntent(intent.id,businessId);
+  const resolved=await resolveIntentProvider(businessId,intent.provider);
+  if (!("error" in resolved) && resolved.provider.lookupPayment) {
+    const result=await resolved.provider.lookupPayment(intent.idempotencyKey);
+    if (result.validationId) {
+      await verifySalePaymentIntent({businessId,intentId:intent.id,allowedLocationIds:allowedLocationIds??null},result.validationId);
+    } else if (result.status) {
+      await db.update(salePaymentIntents).set({status:result.status,gatewayUrl:null,updatedAt:new Date()})
+        .where(and(eq(salePaymentIntents.id,intent.id),eq(salePaymentIntents.status,"pending"),isNull(salePaymentIntents.providerTxnId)));
+    }
+  }
+  return currentIntent(intent.id,businessId);
 }
 
 export interface VerifyOutcome {
@@ -321,10 +330,10 @@ export async function verifySalePaymentIntent(
       .update(salePaymentIntents)
       .set({
         verifyAttempts: sql`${salePaymentIntents.verifyAttempts} + 1`,
-        lastError: err instanceof Error ? err.message : "Verification failed.",
+        lastError: "Verification interrupted. Check the original payment.",
         updatedAt: new Date(),
       })
-      .where(eq(salePaymentIntents.id, intent.id));
+      .where(and(eq(salePaymentIntents.id, intent.id),eq(salePaymentIntents.status,"pending"),isNull(salePaymentIntents.providerTxnId)));
     throw err;
   }
 
@@ -350,6 +359,17 @@ export async function verifySalePaymentIntent(
       } satisfies VerifyOutcome;
     }
 
+    if (locked.providerTxnId) return {verified:false,alreadyCaptured:false,intentId:locked.id,
+      saleId:locked.saleId,reason:"Confirmed charge needs settlement review. Do not charge again."};
+    if (locked.provider==="sslcommerz" && (!verification.valid || verification.raw.tran_id!==locked.idempotencyKey)) {
+      // A missing validator response or unrelated validation ID cannot
+      // establish that this invoice was unpaid.
+      await tx.update(salePaymentIntents).set({lastError:"Awaiting provider confirmation.",
+        verifyAttempts:sql`${salePaymentIntents.verifyAttempts}+1`,updatedAt:new Date()})
+        .where(eq(salePaymentIntents.id,locked.id));
+      return {verified:false,alreadyCaptured:false,intentId:locked.id,saleId:locked.saleId,
+        reason:"Payment unconfirmed. Check the original reference."};
+    }
     if (!verification.valid) {
       await tx
         .update(salePaymentIntents)
@@ -382,50 +402,27 @@ export async function verifySalePaymentIntent(
       } satisfies VerifyOutcome;
     }
 
-    if (
-      verification.amount !== null &&
-      Math.abs(verification.amount - Number(locked.amount)) > EPSILON
-    ) {
-      await tx
-        .update(salePaymentIntents)
-        .set({
-          status: "failed",
-          verifyAttempts: sql`${salePaymentIntents.verifyAttempts} + 1`,
-          lastError: `Amount mismatch: gateway reported ${verification.amount}, intent ${locked.amount}`,
-          rawResponse: verification.raw,
-          updatedAt: new Date(),
-        })
-        .where(eq(salePaymentIntents.id, locked.id));
-      await recordAuditInTx(tx, {
-        businessId: locked.businessId,
-        actorUserId: null,
-        action: "sale.payment_intent.failed",
-        locationId: intent.locationId,
-        entityType: "sale_payment_intent",
-        entityId: locked.id,
-        metadata: {
-          saleId: locked.saleId,
-          providerStatus: verification.status,
-          reason: "amount_mismatch",
-        },
-      });
-      return {
-        verified: false,
-        alreadyCaptured: false,
-        intentId: locked.id,
-        saleId: locked.saleId,
-        reason: "The gateway-reported amount does not match the payment.",
-      } satisfies VerifyOutcome;
-    }
-
     const bankReference = verification.raw.bank_tran_id;
-    if (locked.provider === "sslcommerz" &&
-      (verification.raw.tran_id !== locked.idempotencyKey || verification.currency !== "BDT"
-        || verification.amount !== Number(locked.amount) || !hasClearPaymentRisk(verification.raw.risk_level)
-        || typeof bankReference !== "string" || bankReference.trim().length < 6 || bankReference.length > 100)) {
-      throw new ConflictError("SSLCommerz did not verify the transaction, amount, currency and bank reference for this sale.");
-    }
-    const paymentReference = locked.provider === "sslcommerz" ? String(bankReference).trim() : verification.transactionId;
+    const paymentReference = locked.provider === "sslcommerz" ? String(bankReference??"").trim() : verification.transactionId;
+    const review = async (reason:string):Promise<VerifyOutcome> => {
+      await tx.update(salePaymentIntents).set({
+        lastError:"Settlement review required. "+reason,
+        providerTxnId:paymentReference && paymentReference.length<=100 ? paymentReference : locked.idempotencyKey,
+        rawResponse:verification.raw,gatewayUrl:null,updatedAt:new Date(),
+        verifyAttempts:sql`${salePaymentIntents.verifyAttempts}+1`,
+      }).where(eq(salePaymentIntents.id,locked.id));
+      await recordAuditInTx(tx,{businessId:locked.businessId,actorUserId:null,locationId:intent.locationId,
+        action:"sale.payment.capture_refused",entityType:"sale_payment_intent",entityId:locked.id,
+        metadata:{saleId:locked.saleId,reason}});
+      return {verified:false,alreadyCaptured:false,intentId:locked.id,saleId:locked.saleId,
+        reason:"Confirmed charge needs settlement review. Do not charge again."};
+    };
+    if (verification.amount!==null && verification.amount !== Number(locked.amount))
+      return review("amount_mismatch");
+    if (locked.provider==="sslcommerz" && (verification.currency!=="BDT" ||
+        verification.amount!==Number(locked.amount) || !hasClearPaymentRisk(verification.raw.risk_level) ||
+        typeof bankReference!=="string" || bankReference.trim().length<6 || bankReference.length>100))
+      return review("provider_details");
 
     // Lock the sale and reduce its due by the verified amount.
     const [sale] = await tx
@@ -446,37 +443,8 @@ export async function verifySalePaymentIntent(
       )
       .for("update");
     if (!sale) throw new NotFoundError("Sale not found.");
-    // E3-003: a voided sale must never capture. The void flow cancels
-    // pending intents, but a verify racing the void holds this intent's
-    // row first — fail it HERE instead of landing money on a cancelled
-    // invoice that no refund can ever return (refunds require completed).
-    if (sale.status === "cancelled") {
-      await tx
-        .update(salePaymentIntents)
-        .set({
-          status: "failed",
-          lastError: "The sale was voided before the payment was captured.",
-          updatedAt: new Date(),
-        })
-        .where(eq(salePaymentIntents.id, locked.id));
-      await recordAuditInTx(tx, {
-        businessId: locked.businessId,
-        actorUserId: null,
-        action: "sale.payment.capture_refused",
-        locationId: intent.locationId,
-        entityType: "sale_payment_intent",
-        entityId: locked.id,
-        metadata: { saleId: locked.saleId, reason: "sale_cancelled" },
-      });
-      return {
-        verified: false,
-        alreadyCaptured: false,
-        intentId: locked.id,
-        saleId: locked.saleId,
-        reason:
-          "The sale was voided — this payment can no longer be captured.",
-      } satisfies VerifyOutcome;
-    }
+    if (sale.status==="cancelled") return review("sale_cancelled");
+    if (Number(locked.amount) > Number(sale.dueAmount)) return review("balance_changed");
 
     const newDue = roundMoney(
       Math.max(0, Number(sale.dueAmount) - Number(locked.amount)),
@@ -484,76 +452,84 @@ export async function verifySalePaymentIntent(
     const paid = roundMoney(Number(sale.finalTotal) - newDue);
     const nextStatus = salePaymentStatus(paid, newDue);
 
-    const [paymentRow] = await tx
-      .insert(salePayments)
-      .values({
-        businessId: locked.businessId,
-        saleId: locked.saleId,
-        amount: roundMoney(Number(locked.amount)),
-        paymentMethod: locked.method,
-        reference: paymentReference,
-      })
-      .returning({ id: salePayments.id });
-    if (!paymentRow) {
-      throw new Error("Sale payment insert returned no row.");
-    }
+    // Keep verified evidence if posting fails (for example, a closed
+    // ledger period). Roll back all financial effects before flagging it.
+    try {
+      return await tx.transaction(async (tx) => {
+        const [paymentRow] = await tx
+          .insert(salePayments)
+          .values({
+            businessId: locked.businessId,
+            saleId: locked.saleId,
+            amount: roundMoney(Number(locked.amount)),
+            paymentMethod: locked.method,
+            reference: paymentReference,
+          })
+          .returning({ id: salePayments.id });
+        if (!paymentRow) {
+          throw new Error("Sale payment insert returned no row.");
+        }
 
-    await tx
-      .update(sales)
-      .set({ dueAmount: newDue, paymentStatus: nextStatus })
-      .where(
-        and(
-          eq(sales.id, locked.saleId),
-          eq(sales.businessId, locked.businessId),
-        ),
-      );
+        await tx
+          .update(sales)
+          .set({ dueAmount: newDue, paymentStatus: nextStatus })
+          .where(
+            and(
+              eq(sales.id, locked.saleId),
+              eq(sales.businessId, locked.businessId),
+            ),
+          );
 
-    await tx
-      .update(salePaymentIntents)
-      .set({
-        status: "captured",
-        providerTxnId: paymentReference,
-        capturedSalePaymentId: paymentRow.id,
-        rawResponse: verification.raw,
-        lastError: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(salePaymentIntents.id, locked.id));
-    await releaseEligibleInvoiceCommissionInTx(tx, locked.businessId, locked.saleId);
+        await tx
+          .update(salePaymentIntents)
+          .set({
+            status: "captured",
+            providerTxnId: paymentReference,
+            capturedSalePaymentId: paymentRow.id,
+            rawResponse: verification.raw,
+            lastError: null,
+            updatedAt: new Date(),
+          })
+          .where(eq(salePaymentIntents.id, locked.id));
+        await releaseEligibleInvoiceCommissionInTx(tx, locked.businessId, locked.saleId);
 
-    if (locked.provider === "sslcommerz") {
-      await postDueCollectionLedgerEntry(tx, {
-        businessId: locked.businessId, paymentId: paymentRow.id,
-        amount: Number(locked.amount), method: locked.method, sslcommerzClearing: true,
-        locationId: sale.locationId, actorUserId: null,
+        if (locked.provider === "sslcommerz") {
+          await postDueCollectionLedgerEntry(tx, {
+            businessId: locked.businessId, paymentId: paymentRow.id,
+            amount: Number(locked.amount), method: locked.method, sslcommerzClearing: true,
+            locationId: sale.locationId, actorUserId: null,
+          });
+        }
+
+        await recordAuditInTx(tx, {
+          businessId: locked.businessId,
+          actorUserId: null,
+          action: "sale.payment.captured",
+          locationId: sale.locationId,
+          entityType: "sale_payment_intent",
+          entityId: locked.id,
+          metadata: {
+            saleId: locked.saleId,
+            salePaymentId: paymentRow.id,
+            amount: Number(locked.amount),
+            provider: locked.provider,
+            method: locked.method,
+            source: input.businessId === null ? "ipn" : "verify",
+          },
+        });
+
+        return {
+          verified: true,
+          alreadyCaptured: false,
+          intentId: locked.id,
+          saleId: locked.saleId,
+          salePaymentId: paymentRow.id,
+          salePaymentStatus: nextStatus,
+        } satisfies VerifyOutcome;
       });
+    } catch {
+      return review("posting_failed");
     }
-
-    await recordAuditInTx(tx, {
-      businessId: locked.businessId,
-      actorUserId: null,
-      action: "sale.payment.captured",
-      locationId: sale.locationId,
-      entityType: "sale_payment_intent",
-      entityId: locked.id,
-      metadata: {
-        saleId: locked.saleId,
-        salePaymentId: paymentRow.id,
-        amount: Number(locked.amount),
-        provider: locked.provider,
-        method: locked.method,
-        source: input.businessId === null ? "ipn" : "verify",
-      },
-    });
-
-    return {
-      verified: true,
-      alreadyCaptured: false,
-      intentId: locked.id,
-      saleId: locked.saleId,
-      salePaymentId: paymentRow.id,
-      salePaymentStatus: nextStatus,
-    } satisfies VerifyOutcome;
   });
 
   return outcome;
@@ -567,7 +543,7 @@ export async function cancelSalePaymentIntent(
 ): Promise<{ cancelled: boolean }> {
   return db.transaction(async (tx) => {
     const [intent] = await tx
-      .select({ id: salePaymentIntents.id, status: salePaymentIntents.status, locationId: sales.locationId })
+      .select({ id: salePaymentIntents.id, status: salePaymentIntents.status, provider:salePaymentIntents.provider, providerTxnId:salePaymentIntents.providerTxnId, locationId: sales.locationId })
       .from(salePaymentIntents)
       .innerJoin(sales, and(eq(sales.id, salePaymentIntents.saleId), eq(sales.businessId, salePaymentIntents.businessId)))
       .where(
@@ -581,6 +557,9 @@ export async function cancelSalePaymentIntent(
     assertLocationInScope(intent.locationId, allowedLocationIds);
     if (intent.status === "captured") {
       throw new ConflictError("A captured payment cannot be cancelled.");
+    }
+    if (intent.status==="pending" && (intent.providerTxnId || intent.provider==="sslcommerz")) {
+      throw new ConflictError("Check provider status before cancelling this payment.");
     }
     if (intent.status !== "pending") {
       return { cancelled: false };

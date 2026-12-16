@@ -59,7 +59,8 @@ export async function listPaymentDiscrepancies(businessId: number, locations: nu
     }).from(intents).innerJoin(sales, and(eq(sales.id, intents.saleId), eq(sales.businessId, intents.businessId)))
       .leftJoin(payments, and(eq(payments.id, intents.capturedSalePaymentId),
         eq(payments.businessId, intents.businessId), eq(payments.saleId, intents.saleId)))
-      .where(and(eq(intents.businessId, businessId), scope, eq(intents.status, "captured"), gte(intents.updatedAt, since),
+      .where(and(eq(intents.businessId, businessId), scope, or(eq(intents.status, "captured"),
+        and(eq(intents.status,"pending"),isNotNull(intents.providerTxnId))), gte(intents.updatedAt, since),
         or(isNull(payments.id), ne(payments.amount, intents.amount), ne(payments.paymentMethod, intents.method))))
       .orderBy(desc(intents.updatedAt), desc(intents.id)).limit(limit + 1).offset(offset));
   }

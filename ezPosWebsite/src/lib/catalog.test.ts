@@ -117,3 +117,9 @@ it("rejects malformed prices and incomplete inquiries", () => {
     }).success,
   ).toBe(false);
 });
+
+it("keeps an explicit terminal cap and leaves older plans uncapped", () => {
+  expect(basic.limits?.maxTerminals).toBeUndefined();
+  expect(subscriptionPlanSchema.parse({ ...basic, limits: { maxTerminals: 3 } }).limits?.maxTerminals).toBe(3);
+  expect(subscriptionPlanSchema.safeParse({ ...basic, limits: { maxTerminals: 0 } }).success).toBe(false);
+});

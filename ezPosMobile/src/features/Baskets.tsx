@@ -1,0 +1,184 @@
+import { useState } from "react";
+import { Alert, Text, View } from "react-native";
+import { mayConvert, type ReceiptPage, type CounterReceiptDetail } from "@ezpos/pos-core";
+import { hasTracking } from "../platform/cash";
+import * as Crypto from "expo-crypto";
+import { matchesHold, quoteActions, type BasketMenu, type BasketResult, type BasketReview, type BranchQuoteDetail } from "@ezpos/pos-core";
+import type { Customer, Row } from "../platform/cash";
+import { Button, Field, ui } from "./ui";
+
+type Props = {
+  request: <T>(body:unknown) => Promise<T>;
+  initial: BasketMenu;
+  rows: Row[];
+  customer: Customer|null;
+  bn: boolean;
+  currency: string;
+  busy: boolean;
+  run: (work:()=>Promise<void>)=>Promise<void>;
+  finish: (rows?: Row[], paid?: boolean)=>void;
+};
+export function Baskets({request,initial,rows,customer,bn,currency,busy,run,finish}:Props) {
+  const t = (en:string, b:string) => bn ? b : en;
+  const [menu,setMenu] = useState(initial);
+  const [waiting,setWaiting] = useState(initial.waiting);
+  const [detail,setDetail] = useState<BranchQuoteDetail>();
+  const [history,setHistory]=useState<ReceiptPage>();
+  const [invoice,setInvoice]=useState("");
+  const [term,setTerm]=useState("");
+  const [receipt,setReceipt]=useState<CounterReceiptDetail>();
+  function lookup(more=false) {
+    void run(async()=>{
+      const search=more?term:invoice.trim();
+      const before=more && history ? history.items[history.items.length-1].id : undefined;
+      const page=await request<ReceiptPage>({action:"receipts",search,before});
+      setTerm(search);
+      setHistory({...page,items:more && history?[...history.items,...page.items]:page.items});
+    });
+  }
+  const [preview,setPreview] = useState<BasketReview>();
+  const [search,setSearch] = useState("");
+  const [name,setName] = useState("");
+  const [notes,setNotes] = useState("");
+  const [uncertain,setUncertain] = useState(false);
+  const items = rows.map(r=>({variantId:r.variantId,quantity:r.quantity}));
+  const basic = rows.every(r=>r.unit.id===null && !hasTracking(r));
+  const offer = {items,customerId:customer?.id??null,notes};
+  const money = (n:number) => currency+" "+n.toFixed(2);
+  const button = (title:string,action:()=>void,quiet=false,disabled=false) =>
+    <Button title={title} onPress={action} quiet={quiet} disabled={busy||disabled}/>;
+  function reload() {
+    void run(async()=>{
+      const next = await request<BasketMenu>({action:"menu",search});
+      setMenu(next);
+      setWaiting(next.waiting);
+      setPreview(undefined);
+      setUncertain(false);
+    });
+  }
+  function write(body:{action:BasketResult["action"]} & Record<string,unknown>) {
+    void run(async()=>{
+      const key=Crypto.randomUUID();
+      setUncertain(true);
+      setDetail(undefined);
+      const result=await request<BasketResult>({...body,key});
+      if (result.key!==key || result.action!==body.action) throw Error("Check the saved basket.");
+      setWaiting(result);
+      setUncertain(false);
+    });
+  }
+  const back=button(t("Back to register","রেজিস্টারে ফিরুন"),()=>finish(),true);
+  if (uncertain) return <>
+    <Text style={ui.label}>{t("Check the last result. Do not collect cash again.","শেষ ফলাফল যাচাই করুন। আবার টাকা নেবেন না।")}</Text>
+    {button(t("Check saved baskets","সংরক্ষিত ঝুড়ি দেখুন"),reload)}
+    {back}
+  </>;
+  if (waiting) {
+    const occupied=waiting.action==="retrieve" && rows.length>0;
+    const clear=waiting.action==="hold" && !customer && basic && matchesHold(items,waiting.items);
+    return <>
+      <Text style={ui.title}>{waiting.action==="convert"?t("Paid receipt","পরিশোধিত রসিদ"):waiting.action==="transition"?t("Status updated","অবস্থা বদলেছে"):waiting.action==="quote"?t("Draft saved","খসড়া সংরক্ষিত"):waiting.action==="hold"?t("Basket held","ঝুড়ি রাখা হয়েছে"):t("Basket retrieved","ঝুড়ি পাওয়া গেছে")}</Text>
+      <View style={ui.card}>
+        {waiting.action==="convert" ? <Text selectable style={ui.heading}>{waiting.quoteNumber} · {waiting.invoice} · {money(waiting.total)}</Text>
+          : waiting.action==="transition" ? <Text style={ui.heading}>{waiting.quoteNumber} · {waiting.status}</Text>
+          : waiting.action==="quote" ? <Text style={ui.heading}>{waiting.quoteNumber} · {money(waiting.total)}</Text>
+          : waiting.action==="hold" ? <Text style={ui.heading}>#{waiting.id} · {waiting.name}</Text>
+          : waiting.items.map(i=><Text key={i.variantId} style={ui.label}>{i.productName} × {i.quantity} {i.unit}</Text>)}
+      </View>
+      {waiting.action!=="convert" && <Text style={ui.detail}>{t("No payment taken. Stock is not reserved.","পেমেন্ট নেওয়া হয়নি। মজুত বরাদ্দ হয়নি।")}</Text>}
+      {occupied ? <><Text style={ui.error}>{t("Empty the current basket before restoring.","আগে বর্তমান ঝুড়ি খালি করুন।")}</Text>{back}</> :
+        button(waiting.action==="retrieve"?t("Open basket","ঝুড়ি খুলুন"):t("Done","সম্পন্ন"),()=>run(async()=>{
+          const next = waiting.action==="retrieve" ? waiting.items.map(i=>({
+            variantId:i.variantId, quantity:i.quantity, name:i.productName+" · "+(i.sku||"#"+i.variantId),
+            unit:{id:null,label:i.unit,factor:1},
+          })) : clear ? [] : undefined;
+          await request({action:"ack",key:waiting.key});
+          finish(next, waiting.action==="convert");
+        }))}
+    </>;
+  }
+  if (receipt) return <>
+    <Text selectable style={ui.heading}>{receipt.invoice} · {receipt.status}</Text>
+    <Text style={ui.detail}>{new Date(receipt.date).toLocaleString()}</Text>
+    {receipt.items.map((i,index)=><View style={ui.card} key={index}>
+      <Text style={ui.label}>{i.name} · {i.variant} × {i.quantity} {i.unit} · {money(i.total)}</Text>
+      {!!i.serials.length && <Text selectable style={ui.detail}>{i.serials.join(", ")}</Text>}
+    </View>)}
+    <Text style={ui.detail}>{t("Discount","ছাড়")} {money(receipt.discount)} · {t("VAT","ভ্যাট")} {money(receipt.vat)} · {t("Charges","চার্জ")} {money(receipt.charges)}</Text>
+    <Text style={ui.heading}>{t("Total","মোট")} · {money(receipt.total)}</Text>
+    {receipt.payments.map((p,i)=><Text key={i} style={ui.detail}>{p.method} · {money(p.amount)}</Text>)}
+    <Text style={ui.label}>{t("Due","বাকি")} {money(receipt.due)} · {t("Change","ফেরত")} {money(receipt.change)}</Text>
+    {button(t("Back to receipts","রসিদে ফিরুন"),()=>setReceipt(undefined),true)}
+  </>;
+  if (history) return <>
+    <Text style={ui.heading}>{history.branch?t("Branch receipts","শাখার রসিদ"):t("My register receipts","আমার রেজিস্টারের রসিদ")}</Text>
+    {button(t("Back to list","তালিকায় ফিরুন"),()=>setHistory(undefined),true)}
+    <Field label={t("Invoice number","চালান নম্বর")} maxLength={80} value={invoice} onChangeText={setInvoice}/>
+    {button(t("Find receipts","রসিদ খুঁজুন"),()=>lookup())}
+    {!history.items.length && <Text style={ui.label}>{t("No receipts found","রসিদ পাওয়া যায়নি")}</Text>}
+    {history.items.map(r=><Button key={r.id} quiet disabled={busy}
+      title={r.invoice+" · "+money(r.total)+" · "+r.status+"\n"+new Date(r.date).toLocaleString()}
+      onPress={()=>run(async()=>setReceipt(await request<CounterReceiptDetail>({action:"receipt",id:r.id})))}/>)}
+    {history.more && button(t("Load more","আরও দেখুন"),()=>lookup(true),true)}
+  </>;
+  if (detail) return <>
+    <Text style={ui.title}>{detail.number} · {detail.status}</Text>
+    {detail.customer && <Text style={ui.label}>{detail.customer}</Text>}
+    {detail.items.map((i,index)=><Text key={index} style={ui.label}>{i.name} × {i.quantity} · {money(i.total)}</Text>)}
+    <Text style={ui.detail}>{t("Discount","ছাড়")} {money(detail.discount)} · {t("VAT","ভ্যাট")} {money(detail.vat)}</Text>
+    <Text style={ui.heading}>{t("Total","মোট")} · {money(detail.total)}</Text>
+    {detail.notes && <Text style={ui.detail}>{detail.notes}</Text>}
+    {detail.validUntil && <Text style={ui.detail}>{t("Valid until","মেয়াদ")} · {detail.validUntil}</Text>}
+    {mayConvert(menu,detail,!rows.length) && button(t("Convert to cash sale","নগদ বিক্রয় করুন"),()=>
+      Alert.alert(t("Confirm exact cash?","সঠিক নগদ নিশ্চিত করবেন?"), detail.number+" · "+money(detail.total)+"\n"+
+        t("Confirm only after receiving the full amount.","পুরো টাকা পাওয়ার পর নিশ্চিত করুন।"),[
+        {text:t("Back","ফিরুন"),style:"cancel"},
+        {text:t("Confirm payment","পেমেন্ট নিশ্চিত করুন"),onPress:()=>write({action:"convert",id:detail.id,
+          total:detail.total,version:detail.version,shiftId:menu.shiftId})}]))}
+    {detail.saleId && menu.receipts && button(t("View linked receipt","বিক্রয়ের রসিদ দেখুন"),
+      ()=>run(async()=>setReceipt(await request<CounterReceiptDetail>({action:"receipt",id:detail.saleId}))),true)}
+    {menu.create && quoteActions(detail.status).map(to=>{
+      const label = {sent:t("Mark as sent","পাঠানো হয়েছে"), accepted:t("Mark as accepted","গৃহীত হয়েছে"),
+        rejected:t("Mark as rejected","প্রত্যাখ্যাত হয়েছে"), cancelled:t("Cancel quotation","কোটেশন বাতিল করুন")}[to];
+      return <Button key={to} title={label} quiet disabled={busy} onPress={()=>Alert.alert(label+"?",
+        detail.number+" · "+t("This changes the record only. No message is sent.","শুধু রেকর্ড বদলাবে। কোনো বার্তা পাঠানো হবে না।"),
+        [{text:t("Back","ফিরুন"),style:"cancel"},{text:t("Confirm","নিশ্চিত করুন"),
+          onPress:()=>write({action:"transition",id:detail.id,version:detail.version,to})}])}/>;
+    })}
+    {button(t("Back to list","তালিকায় ফিরুন"),()=>setDetail(undefined),true)}
+  </>;
+  return <>
+    <Text style={ui.heading}>{t("Holds and quotations","রাখা ঝুড়ি ও কোটেশন")}</Text>
+    {back}
+    {menu.receipts && button(t("Receipt history","রসিদের ইতিহাস"),()=>lookup(),true)}
+    {rows.length>0 ? !basic ? <Text style={ui.error}>{t("Holds and quotations require untracked base units.","ঝুড়ি রাখা ও কোটেশনে ব্যাচ ও সিরিয়াল ছাড়া মূল একক ব্যবহার করুন।")}</Text> : <>
+      {!customer ? <View style={ui.card}>
+        <Field label={t("Hold name","ঝুড়ির নাম")} value={name} onChangeText={setName} maxLength={120}/>
+        {button(t("Hold basket","ঝুড়ি রাখুন"),()=>write({action:"hold",name,items}),false,!name.trim())}
+      </View> : <Text style={ui.detail}>{t("Choose Walk-in before holding. Holds contain items only.","ঝুড়ি রাখতে সাধারণ ক্রেতা বাছুন। শুধু পণ্য রাখা হবে।")}</Text>}
+      {menu.create && <View style={ui.card}>
+        <Text style={ui.heading}>{t("Quotation","কোটেশন")} · {customer?.name??t("Walk-in","সাধারণ ক্রেতা")}</Text>
+        <Field label={t("Notes (optional)","নোট (ঐচ্ছিক)")} value={notes} maxLength={500} onChangeText={s=>{setNotes(s);setPreview(undefined);}} editable={!busy}/>
+        {preview ? <>
+          <Text style={ui.label}>{t("VAT","ভ্যাট")} {money(preview.vat)} · {t("Total","মোট")} {money(preview.total)}</Text>
+          {button(t("Save draft quotation","খসড়া কোটেশন সংরক্ষণ"),()=>write({action:"quote",...offer,review:preview.review}))}
+        </> : button(t("Review quotation","কোটেশন দেখুন"),()=>run(async()=>setPreview(await request<BasketReview>({action:"review",...offer}))))}
+      </View>}
+    </> : null}
+    <Field label={t("Hold name or quotation number","ঝুড়ির নাম বা কোটেশন নম্বর")} value={search} onChangeText={setSearch} maxLength={80}/>
+    {button(t("Search / refresh","খুঁজুন / হালনাগাদ"),reload,true)}
+    {!rows.length && <>
+      <Text style={ui.heading}>{t("Retrieve a hold","রাখা ঝুড়ি নিন")}</Text>
+      {!menu.holds.length && <Text style={ui.detail}>{t("No holds found","কোনো ঝুড়ি পাওয়া যায়নি")}</Text>}
+      {menu.holds.map(h=><Button key={h.id} quiet disabled={busy}
+        title={h.name+" · #"+h.id+" · "+h.count+t(" lines","টি লাইন")} onPress={()=>write({action:"retrieve",id:h.id})}/>)}
+    </>}
+    {menu.view && <>
+      <Text style={ui.heading}>{t("Branch quotations","শাখার কোটেশন")}</Text>
+      {!menu.quotes.length && <Text style={ui.detail}>{t("No quotations found","কোনো কোটেশন পাওয়া যায়নি")}</Text>}
+      {menu.quotes.map(q=><Button key={q.id} quiet disabled={busy}
+        title={q.number+" · "+q.status+" · "+money(q.total)}
+        onPress={()=>run(async()=>setDetail(await request<BranchQuoteDetail>({action:"detail",id:q.id})))}/>)}
+    </>}
+  </>;
+}

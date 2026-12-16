@@ -157,7 +157,7 @@ export function buildApp() {
   // Gateway IPNs (SSLCommerz) post form-urlencoded payloads.
   app.use(express.urlencoded({ extended: false }));
   app.get("/api/store/profile", (_req, res) => {
-    res.set("Cache-Control", "no-store").json({ profile: env.runtime,
+    res.set("Cache-Control", "no-store").json({ profile: env.runtime, windowsPilot: env.windowsPilot,
       ...(env.syncEnabled && { ready: storeReady(), businessId: storeIdentity()?.businessId, locationId: storeIdentity()?.locationId }) });
   });
   app.use(storeBoundary);

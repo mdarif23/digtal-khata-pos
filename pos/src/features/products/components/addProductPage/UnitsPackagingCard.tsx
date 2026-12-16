@@ -385,7 +385,7 @@ function PackagingRow({
               <span>Sale {formatMoney(row.salePrice)}</span>
             ) : derivedSalePrice !== null ? (
               <span className="text-muted-foreground">
-                Sale ≈ {formatMoney(derivedSalePrice)} per {baseLabel}
+                Sale ≈ {formatMoney(derivedSalePrice)} per {row.unitName}
                 <span className="ms-1">(derived)</span>
               </span>
             ) : (

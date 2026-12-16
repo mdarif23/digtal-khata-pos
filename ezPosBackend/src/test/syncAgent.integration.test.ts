@@ -12,6 +12,10 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { buildApp } from "../app.js";
+import { pullRevision } from "../sync/applyStock.js";
+import { env } from "../config/env.js";
+import { stream } from "../sync/stockFeed.js";
+import { sha256OfJson } from "../utils/canonicalJson.js";
 import {
   SyncCloudClient,
   pushOnce,
@@ -220,15 +224,15 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
     };
   });
 
-  async function ringSale(idempotencyKey: string, withCustomer: boolean) {
+  async function ringSale(idempotencyKey: string, withCustomer: boolean, quantity = 2) {
     const res = await api("POST", "/api/sales", {
       saleDate: new Date().toISOString(),
       customerId: withCustomer ? customerId : null,
-      payments: [{ method: "cash", amount: 100, tendered: 100 }],
+      payments: [{ method: "cash", amount: 50 * quantity, tendered: 50 * quantity }],
       discount: null,
       vatPercent: 0,
       idempotencyKey,
-      items: [{ variantId, quantity: 2, unitPrice: 50, discount: null }],
+      items: [{ variantId, quantity, unitPrice: 50, discount: null }],
     });
     assert.equal(res.status, 201);
     return res.json.data.sale.id as number;
@@ -307,8 +311,11 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
     });
 
     // Sweep 1: bootstrap+push — the customer op goes out, the sale waits.
+    cloudCalls.length = 0;
     const deferred = await pushOnce(client, { businessId, locationId: mainLocationId, name: "LAN Server" });
     assert.equal(deferred.pending, 1);
+    assert.equal(deferred.pushed, 0);
+    assert.ok(!cloudCalls.some(c=>/stock|revisions/.test(c.url)));
     assert.ok(customerOpSeen, "customer.create pushed first");
     assert.equal(saleOpSeenInFirstPush, false, "sale deferred until the customer is mapped");
     assert.equal((await dbClient.query(`SELECT synced_at FROM sales WHERE id = $1`, [saleId])).rows[0].synced_at, null);
@@ -353,13 +360,15 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
     const id = await ringSale("blocked-" + Date.now(), false);
     const agent = { businessId, locationId: mainLocationId, name: "LAN Server" };
     cloudCalls.length = 0;
-    assert.equal((await pushOnce(client, { ...agent, locationId: mainLocationId + 1 })).pending, 1);
+    const other = await pushOnce(client, { ...agent, locationId: mainLocationId + 1 });
     await dbClient.query("UPDATE sales SET sync_attempts=1000 WHERE id=$1", [id]);
     assert.equal((await pushOnce(client, agent)).pending, 1);
     await runSweep(client);
     assert.ok(!cloudCalls.some(c => /ops|stock|catalog/.test(c.url)));
     await dbClient.query("UPDATE sales SET sync_attempts=0 WHERE id=$1", [id]);
     assert.equal((await pushOnce(client, agent)).pending, 0);
+    assert.equal(other.pending, 0, "only count receipts at the paired branch");
+    assert.equal(other.ok, false, "unexpected branch data still blocks replacement");
   });
 
   it("retains an unconfirmed due receipt and retries the same valid payload", async () => {
@@ -516,5 +525,51 @@ describe("LAN sync agent (Phase 2, scripted cloud)", { skip: !runIntegration, co
     assert.equal(stock.rows.length, 0, "no new balance inserted in an active store");
     const catalogCursor = await dbClient.query(`SELECT cursor FROM sync_state WHERE stream = 'catalog'`);
     assert.equal(catalogCursor.rows[0].cursor, "2026-11-06T00:00:00.000Z");
+  });
+
+  it("pauses replacement without stopping uploads or clearing receipts", async () => {
+    const previous = env.stockRefreshPaused;
+    try {
+      Object.assign(env, { stockRefreshPaused: true });
+      await ringSale("pause-" + Date.now(), false);
+      cloudCalls.length = 0;
+      await runSweep(client);
+      assert.equal(await pendingSales(), 0);
+      assert.ok(cloudCalls.some(c => c.url.endsWith("/ops")));
+      assert.ok(!cloudCalls.some(c => /stock|catalog|revisions/.test(c.url)));
+      const status = await api("GET", "/api/sync/status");
+      assert.match(status.json.data.streams.find((s:{stream:string}) => s.stream === "stock").lastError, /paused/);
+    } finally { Object.assign(env, { stockRefreshPaused: previous }); }
+  });
+
+  it("S04 keeps the actual checkout deduction when a revision arrives during a sale", async () => {
+    const scope = { businessId, locationId: mainLocationId, generation: 1 };
+    const stock = async () => (await dbClient.query(
+      "SELECT quantity FROM inventory_stock WHERE business_id=$1 AND location_id=$2 AND variant_id=$3",
+      [businessId, mainLocationId, variantId])).rows[0].quantity;
+    const before = await stock();
+    const applied = await pullRevision(scope, async req => {
+      const contents = [{ table: "balances" as const, row: { business_id: businessId,
+        location_id: mainLocationId, variant_id: variantId, physical: before, assigned: before } }];
+      const manifest = { ...scope, stream, requestId: req.requestId, cursor: req.cursor,
+        revision: req.cursor+1, repair: req.repair, count: 1, hashes: [sha256OfJson(contents)] };
+      await ringSale("mid-download-" + Date.now(), false, 1);
+      return { manifest, contents };
+    }, async () => assert.fail(), async () => assert.fail());
+    assert.equal(applied, false);
+    assert.equal(await stock(), before - 1);
+    assert.equal(await pendingSales(), 1);
+    await pushOnce(client, { ...scope, name: "LAN Server" });
+  });
+
+  it("rejects ambiguous replies and settles a matching duplicate with its cloud invoice", async () => {
+    const agent = { businessId, locationId: mainLocationId, name: "LAN Server" };
+    await ringSale("duplicate-" + Date.now(), false);
+    for (const invalid of [{type:"customer.create" as const}, {customerId: 9}, {opId: "unrelated"}, {status:"duplicate" as const,invoiceNumber:""}]) {
+      opsHandler = ({ops}) => ({results:[{opId:ops[0].opId,status:"applied",saleId:8,...invalid}]});
+      assert.equal((await pushOnce(client, agent)).pending, 1);
+    }
+    opsHandler = ({ops}) => ({results:[{opId:ops[0].opId,status:"duplicate",saleId:8,invoiceNumber:"INV-8"}]});
+    assert.equal((await pushOnce(client, agent)).pending, 0);
   });
 });

@@ -1,0 +1,206 @@
+import { createHash } from "node:crypto";
+import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { z } from "zod";
+import { env } from "../../config/env.js";
+import { db, pool } from "../../db/schema/index.js";
+import { heldSales } from "../../db/schema/heldSales.js";
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "../../utils/handleError.js";
+import { registerAccess } from "./registerOperations.js";
+import { convertNative, receiptPage, receiptDetail } from "./nativeCheckout.js";
+import { getCurrentSession } from "../cashRegisters/cashRegisters.service.js";
+import { createHeldSale, deleteHeldSale } from "../heldSales/heldSales.service.js";
+import { createQuotation, transitionQuotation } from "../quotations/quotations.service.js";
+import { quoteSaleTotals } from "../sales/sales.service.js";
+import { publishRealtime } from "../realtime/realtime.service.js";
+import { lockCounterMode } from "../businesses/checkoutAccess.js";
+
+const id = z.number().int().positive().max(2147483647);
+const key = z.uuid();
+const lines = z.array(z.object({
+  variantId: id, quantity: z.number().int().min(1).max(99999),
+}).strict()).min(1).max(100);
+const offer = {
+  items: lines, customerId: id.nullable(), notes: z.string().trim().max(500),
+};
+const command = z.discriminatedUnion("action", [
+  z.object({action:z.literal("receipts"),search:z.string().trim().max(80),before:id.optional()}).strict(),
+  z.object({action:z.literal("receipt"),id}).strict(),
+  z.object({action:z.literal("convert"),key,id,version:z.string().min(1).max(64),shiftId:id,
+    total:z.number().positive().max(99999999.99).multipleOf(0.01)}).strict(),
+  z.object({ action: z.literal("menu"), search: z.string().trim().max(80).optional() }).strict(),
+  z.object({ action: z.literal("detail"), id }).strict(),
+  z.object({ action: z.literal("transition"), key, id, version:z.string().min(1).max(64),
+    to:z.enum(["sent","accepted","rejected","cancelled"]) }).strict(),
+  z.object({ action: z.literal("ack"), key }).strict(),
+  z.object({ action: z.literal("hold"), key, items: lines, name: z.string().trim().min(1).max(120) }).strict(),
+  z.object({ action: z.literal("retrieve"), key, id }).strict(),
+  z.object({ action: z.literal("review"), ...offer }).strict(),
+  z.object({ action: z.literal("quote"), key, ...offer, review: z.string().length(64) }).strict(),
+]);
+const hash = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
+const denied = () => new ForbiddenError("Check register and basket permissions.");
+const unavailable = () => new ConflictError("Basket unavailable. Refresh the branch list.");
+const standard = () => new BadRequestError("Use the web POS for tracked items, packs or adjusted prices.");
+export async function basketsEnabled() {
+  return env.nativeBaskets && !env.syncEnabled &&
+    !!(await pool.query("SELECT to_regclass('native_basket_operations') AS name")).rows[0].name;
+}
+
+export async function basketOperation(header: string | undefined, input: unknown) {
+  if (!(await basketsEnabled())) throw denied();
+  const actor = await registerAccess(header, true);
+  const { b, l, u, t, owner, can } = actor;
+  if (!can("pos.create_sale") || !can("products.view")) throw denied();
+  const c = command.parse(input);
+  const view = can("quotations.view"), create = can("quotations.create");
+  const convert = env.nativeConversion && view && can("quotations.convert");
+  const receipts = env.nativeReceipts && can("sales.view");
+  if (c.action==="receipts" || c.action==="receipt") {
+    if (!receipts) throw denied();
+    if (c.action==="receipts") return receiptPage(actor,c.search,c.before);
+    return receiptDetail(actor,c.id);
+  }
+  if (c.action==="convert") {
+    if (!convert) throw denied();
+    return convertNative(actor,c);
+  }
+  if (c.action === "menu") {
+    const q = "%" + (c.search ?? "") + "%";
+    const waiting = (await pool.query(
+      "SELECT result FROM native_basket_operations WHERE owner_digest=$1 AND acknowledged_at IS NULL", [owner],
+    )).rows[0]?.result ?? null;
+    if (waiting?.action === "quote" && !create) throw denied();
+    if (waiting?.action === "transition" && (!create || !view)) throw denied();
+    if (waiting?.action === "convert" && !view) throw denied();
+    const holds = (await pool.query(`
+      SELECT id,name,created_at AS "createdAt",jsonb_array_length(items) AS count
+      FROM held_sales WHERE business_id=$1 AND location_id=$2 AND name ILIKE $3
+        AND (expires_at IS NULL OR expires_at>now()) ORDER BY id DESC LIMIT 50`, [b,l,q])).rows;
+    const quotes = view ? (await pool.query(`
+      SELECT id,quote_number AS number,status,grand_total::float8 AS total FROM quotations
+      WHERE business_id=$1 AND location_id=$2 AND quote_number ILIKE $3
+      ORDER BY id DESC LIMIT 50`, [b,l,q])).rows : [];
+    const shift=convert ? await getCurrentSession(b,u) : null;
+    return { holds, quotes, waiting, create, view, convert, receipts,
+      shiftId:shift?.locationId===l && shift.terminalId===t ? shift.id : null };
+  }
+  if (c.action === "detail") {
+    if (!view) throw denied();
+    const row = (await pool.query(`
+      SELECT q.id,q.quote_number AS number,q.status,q.grand_total::float8 AS total,q.updated_at::text AS version,
+        q.converted_sale_id AS "saleId",
+        q.vat_total::float8 AS vat,q.discount_total::float8 AS discount,q.notes,q.valid_until AS "validUntil",
+        CASE WHEN $4 THEN q.customer_name_snapshot END AS customer,
+        (SELECT json_agg(json_build_object('name',i.variant_name_snapshot,'quantity',i.quantity,
+          'price',i.unit_price,'total',i.line_total) ORDER BY i.id)
+          FROM quotation_items i WHERE i.business_id=q.business_id AND i.quotation_id=q.id) AS items
+      FROM quotations q WHERE q.business_id=$1 AND q.location_id=$2 AND q.id=$3`,
+      [b,l,c.id,can("customers.view")])).rows[0];
+    if (!row) throw new NotFoundError("Quotation unavailable.");
+    return row;
+  }
+  if (c.action === "ack") {
+    const updated = await pool.query(`UPDATE native_basket_operations SET acknowledged_at=coalesce(acknowledged_at,now())
+      WHERE op=$1 AND owner_digest=$2 RETURNING op`, [c.key,owner]);
+    if (!updated.rowCount) throw unavailable();
+    return { key: c.key };
+  }
+  if (c.action==="transition" && (!create || !view)) throw denied();
+  if ((c.action === "quote" || c.action === "review") &&
+      (!create || (c.customerId !== null && !can("customers.view")))) throw denied();
+
+  // Re-price every draft before saving. Web quotations represent a flat VAT
+  // percentage, so reject baskets the document model cannot reproduce exactly.
+  async function price(data: z.infer<typeof command> & { action: "quote" | "review" }) {
+    const { items, customerId, notes } = data;
+    if (customerId !== null && !(await pool.query(
+      "SELECT id FROM customers WHERE business_id=$1 AND id=$2", [b,customerId])).rowCount)
+      throw new BadRequestError("Customer unavailable.");
+    const totals = await quoteSaleTotals(b,l,{items,customerId,cartDiscount:null,vatPercent:0},false,undefined,true);
+    if (!totals.installedLines || totals.marginProtection.reviewKey ||
+        totals.itemsBase !== totals.afterDiscount || totals.chargesTotal || totals.usesTaxRules)
+      throw standard();
+    const priced = z.array(z.tuple([id,z.number().positive(),z.number().nonnegative()]))
+      .parse(JSON.parse(totals.installedLines))
+      .map(([variantId,quantity,unitPrice]) => ({variantId,quantity,unitPrice}));
+    const cents = priced.reduce((sum,i) => sum + i.quantity * Math.round(i.unitPrice*100),0);
+    if (cents + Math.round(totals.vat*100) !== Math.round(totals.finalTotal*100)) throw standard();
+    const draft = { items: priced, customerId, customerNameSnapshot:null, notes:notes || null, vatPercent:Number(totals.vatPercent) };
+    return { draft, review:hash([owner,draft,totals.finalTotal]), total:totals.finalTotal, vat:totals.vat };
+  }
+
+  const outcome = await db.transaction(async tx => {
+    if (c.action !== "review") {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${owner}, 0))`);
+      const prior = (await tx.execute(sql`SELECT owner_digest,request_digest,result,acknowledged_at
+        FROM native_basket_operations WHERE op=${c.key}`)).rows[0];
+      if (prior) {
+        if (prior.owner_digest !== owner || prior.request_digest !== hash(c) || prior.acknowledged_at) throw unavailable();
+        return { reply:prior.result, notify:false };
+      }
+      if ((await tx.execute(sql`SELECT op FROM native_basket_operations
+        WHERE owner_digest=${owner} AND acknowledged_at IS NULL`)).rows.length)
+        throw new ConflictError("Check the previous basket result first.");
+    }
+    await lockCounterMode(tx,b);
+    if (c.action==="transition") {
+      // Recheck both the branch and the displayed revision under the same row lock
+      // used by the web quotation service. A web edit requires a fresh review.
+      const row = (await tx.execute(sql`SELECT quote_number,updated_at::text AS version,
+        valid_until < (now() AT TIME ZONE (SELECT timezone FROM businesses WHERE id=${b}))::date AS expired
+        FROM quotations WHERE id=${c.id} AND business_id=${b} AND location_id=${l} FOR UPDATE`)).rows[0];
+      if (!row || row.version!==c.version || (row.expired && c.to!=="cancelled"))
+        throw new ConflictError("Quotation changed or expired. Open it again.");
+      const changed=await transitionQuotation(b,u,c.id,c.to,tx);
+      const reply={...changed,key:c.key,action:c.action,quoteNumber:row.quote_number};
+      await tx.execute(sql`INSERT INTO native_basket_operations(op,owner_digest,request_digest,result)
+        VALUES (${c.key},${owner},${hash(c)},${JSON.stringify(reply)}::jsonb)`);
+      return {reply,notify:false};
+    }
+    let items: z.infer<typeof lines>;
+    if (c.action === "retrieve") {
+      const [row] = await tx.select().from(heldSales).where(and(
+        eq(heldSales.businessId,b), eq(heldSales.locationId,l), eq(heldSales.id,c.id),
+        or(isNull(heldSales.expiresAt),gt(heldSales.expiresAt,new Date())),
+      )).for("update");
+      if (!row) throw unavailable();
+      if (row.items.some(i => i.uomConversionId || i.discount?.value || i.serialNumbers?.length)) throw standard();
+      const parsed = lines.safeParse(row.items.map(({variantId,quantity})=>({variantId,quantity})));
+      if (!parsed.success) throw standard();
+      items = parsed.data;
+    } else items = c.items;
+    const ids = items.map(i => i.variantId);
+    if (new Set(ids).size !== ids.length) throw standard();
+    const variants = (await tx.execute(sql`
+      SELECT v.id,p.name,v.sku,coalesce(un.abbreviation,'pc') AS unit
+      FROM product_variants v JOIN products p ON p.business_id=v.business_id AND p.id=v.product_id
+      LEFT JOIN units un ON un.id=p.unit_id AND un.business_id=p.business_id
+      WHERE v.business_id=${b} AND v.id IN (${sql.join(ids.map(v=>sql`${v}`),sql`,`)})
+        AND v.status='active' AND p.status='active' AND coalesce(p.tracking_type,'none')='none'`)).rows;
+    if (variants.length !== ids.length) throw standard();
+    const resolved = items.map(i => {
+      const v = variants.find(v => v.id === i.variantId)!;
+      return {...i, productName:String(v.name).slice(0,255), sku:v.sku, unit:String(v.unit)};
+    });
+    let reply;
+    if (c.action === "hold") {
+      const held = await createHeldSale({businessId:b,locationId:l,actorUserId:u,name:c.name,
+        items:resolved.map(({variantId,quantity,productName})=>({variantId,quantity,productName}))},tx);
+      reply = {action:c.action,key:c.key,...held,items};
+    } else if (c.action === "retrieve") {
+      if (!(await deleteHeldSale(b,l,c.id,u,tx)).deleted) throw unavailable();
+      reply = {action:c.action,key:c.key,id:c.id,items:resolved};
+    } else {
+      const {draft,review,total,vat} = await price(c);
+      if (c.action === "review") return { reply:{review,total,vat}, notify:false };
+      if (review !== c.review) throw new ConflictError("Prices changed. Review the quotation again.");
+      const quote = await createQuotation(b,l,u,draft,tx);
+      reply = {action:c.action,key:c.key,...quote,total};
+    }
+    await tx.execute(sql`INSERT INTO native_basket_operations(op,owner_digest,request_digest,result)
+      VALUES (${c.key},${owner},${hash(c)},${JSON.stringify(reply)}::jsonb)`);
+    return { reply, notify:c.action !== "quote" };
+  });
+  if (outcome.notify) publishRealtime(b,l,{kind:"held_sales.changed",locationId:l});
+  return outcome.reply;
+}

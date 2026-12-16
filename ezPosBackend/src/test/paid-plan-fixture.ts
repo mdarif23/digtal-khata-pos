@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import type { Client } from "pg";
 
+// Migrations do not create the trial catalog row. Device suites must also
+// work before any web or tenancy test has populated the disposable database.
+export async function ensureTestTrial(pg: Client) {
+  assert.equal(process.env.INTEGRATION_TESTS, "1");
+  const db = await pg.query("SELECT current_database() AS db");
+  assert.equal(db.rows[0]?.db, "ezpos_test");
+  await pg.query(`INSERT INTO subscription_plans (name, slug, interval, price, currency, is_active)
+    VALUES ('Free trial', 'free-trial', 'monthly', 0, 'BDT', true)
+    ON CONFLICT (slug) DO NOTHING`);
+}
+
 /** Install a billable catalog choice on the test owner's existing trial.
  * This does not activate the subscription or issue an invoice. */
 export async function selectTestBillingPlan(pg: Client, businessId: number) {

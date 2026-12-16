@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CartTotalsView } from "./components/pos/CartItems.js";
+import type { CartTotalsView } from "./hooks/useCartTotals.js";
 import type { CartType } from "./types/cart.types.js";
 import type { CreateSalePayload } from "./schemas/cart.schema.js";
 import {

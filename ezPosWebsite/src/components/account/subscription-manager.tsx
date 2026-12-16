@@ -482,6 +482,12 @@ export function SubscriptionManager() {
                           : "Unlimited users"}
                       </li>
                     )}
+                    {p.limits?.maxTerminals !== undefined && (
+                      <li>
+                        {p.limits.maxTerminals.toLocaleString(bn ? "bn-BD" : "en-BD")} {bn ? "টি সক্রিয় পিওএস টার্মিনাল" : "active POS terminal"}
+                        {bn || p.limits.maxTerminals === 1 ? "" : "s"}
+                      </li>
+                    )}
                     {p.limits?.maxLocations !== undefined ? (
                       <li>
                         {p.limits.maxLocations.toLocaleString(bn ? "bn-BD" : "en-BD")} {bn ? "টি শাখা" : "location"}

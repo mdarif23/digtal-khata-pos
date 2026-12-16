@@ -2,10 +2,26 @@ name: CI
 
 on:
   push:
-    branches: [main, code-review]
+    branches: [main, code-review, development]
   pull_request:
 
 jobs:
+  workspace:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+      - run: npm run test:shared
+      - run: docker build -f ezPosBackend/Dockerfile -t ezpos-api:ci .
+      - run: docker build -f pos/Dockerfile -t ezpos-pos:ci .
+
   developer-guides:
     runs-on: ubuntu-latest
     steps:
@@ -18,11 +34,11 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install -r docs/developer/requirements.txt
       - name: Verify website reference and download sources
-        working-directory: ezPosBackend
         env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
         run: |
           npm ci
+          cd ezPosBackend
           node scripts/storefront-reference.mjs
           node --import tsx scripts/webhook-docs.ts --check
           node scripts/channel-starters.mjs --check
@@ -68,12 +84,21 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: ezPosBackend/package-lock.json
+          cache-dependency-path: package-lock.json
       - run: npm ci
+        working-directory: .
       - run: npx tsc --noEmit
       - run: npm run db:migrate
       - name: Tests (unit + integration against the CI ezpos_test)
         run: INTEGRATION_TESTS=1 npm test
+      - name: Rehearse optional operation receipts on disposable CI databases
+        env:
+          NODE_ENV: test
+          INTEGRATION_TESTS: "1"
+          EZPOS_OPERATION_RECEIPTS: write
+        run: |
+          docker exec -i "${{ job.services.postgres.id }}" psql -U postgres -d ezpos_test -X -1 -v ON_ERROR_STOP=1 < drafts/offline-operation-receipts.sql
+          node --import tsx --test --test-force-exit --test-concurrency=1 src/test/offlineTerminal.integration.test.ts src/test/crossMode.integration.test.ts
       - run: npm audit --omit=dev --audit-level=critical
 
   pos:
@@ -87,8 +112,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: pos/package-lock.json
+          cache-dependency-path: package-lock.json
       - run: npm ci
+        working-directory: .
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
       - run: npm run typecheck
       - name: Tests (vitest)
         run: npm test
@@ -103,7 +131,8 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-        working-directory: ezPosBackend
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
       - name: Store recovery, deployment and Windows service previews
         shell: pwsh
         run: |

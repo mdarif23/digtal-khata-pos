@@ -74,11 +74,14 @@ export async function issue(scope: Scope, actor: number, input: {
     const generation = input.kind === "station" ? storeIdentity()?.generation ?? 0 : current?.server_generation ?? 0;
     let target: number | null = current?.id ?? null;
     if (input.kind === "station") {
-      const { rows: [counter] } = await c.query(`SELECT id,station_hash FROM pos_terminals
+      const { rows: [counter] } = await c.query(`SELECT id,station_hash,station_expires_at FROM pos_terminals
         WHERE business_id=$1 AND location_id=$2 AND id=$3 AND NOT is_sync_agent AND status='active' FOR UPDATE`,
         [scope.businessId, scope.locationId, input.terminalId]);
       if (!counter) throw new ForbiddenError("Choose an active counter in this branch.");
-      if (counter.station_hash && !input.confirmed) throw new ConflictError("Confirm replacement of the current station.");
+      if (counter.station_hash || counter.station_expires_at) {
+        if (!input.confirmed) throw new ConflictError("Review pending receipts and confirm station replacement.");
+        await checkReplacement(c, counter.id);
+      }
       target = counter.id;
     } else if (input.kind === "staff") {
       if (!current?.server_generation || current.status !== "active") throw new ConflictError("Enroll the server first.");
@@ -133,7 +136,33 @@ export async function ticket(c: PoolClient, code: string, claim: boolean): Promi
   return row;
 }
 
-export function checkTarget(t: Ticket, scope: Scope) {
+async function checkReplacement(c: PoolClient, id: number) {
+  const pending = await c.query(`SELECT 1 WHERE
+    EXISTS (SELECT FROM register_sessions WHERE terminal_id=$1 AND status='open')
+    OR EXISTS (SELECT FROM offline_allocations WHERE terminal_id=$1 AND status='active' AND allocated_qty>consumed_qty)
+    OR EXISTS (SELECT FROM sync_conflicts WHERE terminal_id=$1 AND status IN ('open','awaiting_fee_settlement'))`, [id]);
+  if (pending.rowCount) throw new ConflictError("Close this register and reconcile offline stock and conflicts before replacement.");
+}
+
+export async function activateStation(c: PoolClient, scope: Scope & {terminalId: number; code: string},
+  digest: string) {
+  const t = await ticket(c, scope.code, true);
+  checkTarget(t, scope);
+  if (t.kind !== "station" || t.targetId !== scope.terminalId || t.generation !== (storeIdentity()?.generation ?? 0)) {
+    throw new ForbiddenError("Wrong station assignment.");
+  }
+  const { rows: [station] } = await c.query(`SELECT station_hash,station_expires_at FROM pos_terminals
+    WHERE id=$1 AND business_id=$2 AND location_id=$3 AND status='active' AND NOT is_sync_agent FOR UPDATE`,
+    [scope.terminalId, scope.businessId, scope.locationId]);
+  if (!station) throw new ConflictError("This terminal has changed.");
+  if (station.station_hash || station.station_expires_at) await checkReplacement(c, scope.terminalId);
+  const { rows: [updated] } = await c.query(`UPDATE pos_terminals SET station_hash=$1,
+    station_expires_at=now()+interval '90 days' WHERE id=$2 RETURNING id,name,station_expires_at`, [digest,t.targetId]);
+  await event(c, t, t.issuedBy, "activate.station", t.targetId, t.generation);
+  return { terminalId: updated.id, name: updated.name, expiresAt: updated.station_expires_at as Date };
+}
+
+export function checkTarget(t: Scope, scope: Scope) {
   if (t.businessId !== scope.businessId || t.locationId !== scope.locationId) {
     throw new ForbiddenError("The selected branch does not match the code.");
   }

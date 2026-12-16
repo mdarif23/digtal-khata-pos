@@ -1,0 +1,362 @@
+import { useEffect, useMemo, useState } from "react";
+import { View, Text } from "react-native";
+import qr from "qrcode-generator";
+import {
+  blankTrade,
+  tradeCommand,
+  usedBasket,
+  type Basket,
+  type TradeForm,
+  type Original,
+  type TradeReceipt,
+  type TradeRights,
+} from "@ezpos/pos-core";
+import { ui, Field, Button } from "./ui";
+import type { trades } from "../platform/trade";
+
+function Code({ value }: { value: string }) {
+  return useMemo(() => {
+    const q = qr(0, "M");
+    q.addData(value);
+    q.make();
+    const n = q.getModuleCount(),
+      size = Math.max(1, Math.floor(268 / (n + 8)));
+    const runs = [];
+    for (let y = 0; y < n; y++)
+      for (let x = 0; x < n; x++) {
+        if (!q.isDark(y, x)) continue;
+        const start = x;
+        while (x + 1 < n && q.isDark(y, x + 1)) x++;
+        runs.push(
+          <View
+            key={y * n + start}
+            style={{
+              position: "absolute",
+              top: (y + 4) * size,
+              left: (start + 4) * size,
+              width: (x - start + 1) * size,
+              height: size,
+              backgroundColor: "black",
+            }}
+          />,
+        );
+      }
+    return (
+      <View
+        accessibilityLabel="Payment QR"
+        style={{
+          alignSelf: "center",
+          backgroundColor: "white",
+          width: (n + 8) * size,
+          height: (n + 8) * size,
+        }}
+      >
+        {runs}
+      </View>
+    );
+  }, [value]);
+}
+type Props = {
+  api: ReturnType<typeof trades>;
+  bn: boolean;
+  basket: Basket;
+  busy: boolean;
+  run: (work: () => Promise<void>) => Promise<void>;
+  done: () => void;
+  back: () => void;
+};
+export function Trade({ api, bn, basket, busy, run, done, back }: Props) {
+  const t = (a: string, b: string) => (bn ? b : a);
+  const labels = {
+    due: t("Customer due", "গ্রাহকের বাকি"),
+    card: t("Verified card", "কার্ড যাচাই"),
+    bangla_qr: t("Bangla QR", "বাংলা কিউআর"),
+    return: t("Return", "ফেরত"),
+    exchange: t("Exchange", "বদল"),
+    void: t("Void sale", "বিক্রয় বাতিল"),
+    cancelled: t("Not posted", "রেকর্ড হয়নি"),
+  };
+  const [rights, setRights] = useState<TradeRights>(),
+    [form, set] = useState<TradeForm>(),
+    [invoice, search] = useState(""),
+    [original, select] = useState<Original>(),
+    [result, show] = useState<TradeReceipt>(),
+    [error, fail] = useState("");
+  const { pending, last } = api.read();
+  const filled = !!basket.items.length;
+  useEffect(() => {
+    if (!api.read().pending)
+      void api
+        .rights()
+        .then(setRights)
+        .catch(() =>
+          fail(t("Reconnect to review a sale.", "বিক্রয় দেখতে সংযোগ দিন।")),
+        );
+  }, [api]);
+  const button = (title: string, onPress: () => void, quiet = false) => (
+    <Button
+      key={title}
+      title={title}
+      disabled={busy}
+      onPress={onPress}
+      quiet={quiet}
+    />
+  );
+  const act = (fn: () => Promise<void>) =>
+    run(async () => {
+      fail("");
+      try {
+        await fn();
+      } catch (e) {
+        fail(e instanceof Error ? e.message : "Check connection.");
+      }
+    });
+  const present = (receipt: TradeReceipt) => {
+    show(receipt);
+    set(undefined);
+    if (usedBasket(receipt)) done();
+  };
+  const patch = (v: Partial<TradeForm>) => form && set({ ...form, ...v });
+  const reverse = form && ["return", "exchange", "void"].includes(form.action);
+  const r = result ?? (!pending && !form ? last : undefined);
+  const options = filled
+    ? (["due", "card", "bangla_qr", "exchange"] as const)
+    : (["return", "void"] as const);
+  const cash = Number(form?.amount || 0);
+  return (
+    <>
+      <Text style={ui.title}>
+        {form
+          ? labels[form.action]
+          : t("Payments and returns", "পেমেন্ট ও ফেরত")}
+      </Text>
+      {error ? <Text style={ui.error}>{error}</Text> : null}
+      {r ? (
+        <View style={ui.card}>
+          <Text style={ui.heading}>
+            {labels[r.action]} · {r.status}
+          </Text>
+          {r.invoice ? (
+            <Text selectable style={ui.heading}>
+              {r.invoice}
+              {r.replacement ? " → " + r.replacement : ""}
+            </Text>
+          ) : null}
+          {r.total != null ? (
+            <Text style={ui.detail}>
+              {t("Total", "মোট")} {r.total.toFixed(2)} · {t("Cash", "নগদ")}{" "}
+              {r.cash?.toFixed(2)} ·{" "}
+              {r.due != null
+                ? t("Due", "বাকি") + " " + r.due.toFixed(2)
+                : t("Provider", "প্রদানকারী") +
+                  " " +
+                  r.providerAmount?.toFixed(2)}
+            </Text>
+          ) : null}
+          {r.cashOut != null ? (
+            <Text style={ui.detail}>
+              {t("Cash out", "নগদ প্রদান")} {r.cashOut.toFixed(2)} ·{" "}
+              {t("Due reduced", "বাকি কমেছে")}{" "}
+              {(r.receivableReduction ?? 0).toFixed(2)} ·{" "}
+              {t("Electronic", "ইলেকট্রনিক")} {(r.electronic ?? 0).toFixed(2)}
+            </Text>
+          ) : null}
+          {r.difference != null ? (
+            <Text style={ui.detail}>
+              {t("Difference", "পার্থক্য")} {r.difference.toFixed(2)}
+            </Text>
+          ) : null}
+          {r.code && pending ? (
+            <>
+              <Text style={ui.label}>
+                {r.action === "card"
+                  ? t(
+                      "Customer scans to open secure card checkout",
+                      "গ্রাহক স্ক্যান করে কার্ডে পরিশোধ করবেন",
+                    )
+                  : t(
+                      "Scan with a Bangla QR app",
+                      "বাংলা কিউআর অ্যাপে স্ক্যান করুন",
+                    )}
+              </Text>
+              <Code value={r.code} />
+            </>
+          ) : null}
+          <Text selectable style={ui.detail}>
+            {r.transactionId} {r.key}
+          </Text>
+        </View>
+      ) : null}
+      {pending ? (
+        <>
+          <Text selectable style={ui.label}>
+            {pending.key}
+          </Text>
+          <Text style={ui.error}>
+            {t(
+              "Awaiting verification. Do not repeat payment or payout.",
+              "যাচাই চলছে। আবার টাকা নেবেন বা দেবেন না।",
+            )}
+          </Text>
+          {button(t("Check original transaction", "মূল লেনদেন যাচাই"), () =>
+            act(async () => present(await api.recover())),
+          )}
+        </>
+      ) : result ? null : !form ? (
+        <>
+          {filled ? (
+            <Text style={ui.heading}>
+              {t("Basket", "ঝুড়ি")} · {basket.total.toFixed(2)}
+            </Text>
+          ) : null}
+          {options.map((a) =>
+            rights?.[a]
+              ? button(labels[a], () => {
+                  search("");
+                  select(undefined);
+                  set({ ...blankTrade, action: a });
+                  fail("");
+                })
+              : null,
+          )}
+          {rights && !options.some((a) => rights[a]) ? (
+            <Text style={ui.detail}>
+              {t(
+                "Unavailable for this account or API.",
+                "এই অ্যাকাউন্টে সুবিধাটি নেই।",
+              )}
+            </Text>
+          ) : null}
+          {!filled && rights?.exchange ? (
+            <Text style={ui.detail}>
+              {t(
+                "For an exchange, add replacements and request a quote.",
+                "বদলের জন্য নতুন পণ্য যোগ করে দাম যাচাই করুন।",
+              )}
+            </Text>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {reverse ? (
+            <>
+              <Field
+                label={t("Original invoice", "মূল চালান")}
+                value={invoice}
+                onChangeText={(v) => {
+                  search(v);
+                  select(undefined);
+                  patch({ line: 0 });
+                }}
+              />
+              {button(
+                t("Find sale", "বিক্রয় খুঁজুন"),
+                () => act(async () => select(await api.lookup(invoice))),
+                true,
+              )}
+              {original ? (
+                <>
+                  <Text style={ui.heading}>
+                    {original.invoice} · {original.total.toFixed(2)} ·{" "}
+                    {t("Due", "বাকি")} {original.due.toFixed(2)}
+                  </Text>
+                  {form.action !== "void"
+                    ? original.lines
+                        .filter((l) => l.remaining > 0)
+                        .map((l) =>
+                          button(
+                            (l.saleItemId === form.line ? "✓ " : "") +
+                              l.name +
+                              " · " +
+                              (l.sku ?? "") +
+                              " × " +
+                              l.remaining +
+                              " #" +
+                              l.saleItemId,
+                            () => patch({ line: l.saleItemId }),
+                            form.line !== l.saleItemId,
+                          ),
+                        )
+                    : null}
+                  {form.action === "return" ? (
+                    <Field
+                      label={t("Base units to restock", "ফেরতের একক")}
+                      value={form.quantity}
+                      keyboardType="numeric"
+                      onChangeText={(quantity) => patch({ quantity })}
+                    />
+                  ) : null}
+                  {form.action === "exchange" ? (
+                    <Field
+                      label={t(
+                        "Whole line · cash difference (+ collect, − pay)",
+                        "সম্পূর্ণ লাইন · নগদ পার্থক্য (+ নিন, − দিন)",
+                      )}
+                      value={form.amount}
+                      onChangeText={(amount) => patch({ amount })}
+                    />
+                  ) : null}
+                  <Text style={ui.detail}>
+                    {t(
+                      "Resalable stock only. Verify goods and cash with the original sale.",
+                      "বিক্রয়যোগ্য পণ্য ও নগদ মূল চালানের সাথে মিলিয়ে নিন।",
+                    )}
+                  </Text>
+                  <Field
+                    label={t("Reason", "কারণ")}
+                    value={form.reason}
+                    onChangeText={(reason) => patch({ reason })}
+                  />
+                  <Field
+                    label={t("Your manager PIN", "ম্যানেজার পিন")}
+                    value={form.pin}
+                    secureTextEntry
+                    keyboardType="number-pad"
+                    maxLength={8}
+                    onChangeText={(pin) => patch({ pin })}
+                  />
+                </>
+              ) : null}
+            </>
+          ) : (
+            <>
+              {rights?.split ? (
+                <Field
+                  label={t("Cash portion (optional)", "নগদ অংশ (ঐচ্ছিক)")}
+                  value={form.amount}
+                  keyboardType="decimal-pad"
+                  onChangeText={(amount) => patch({ amount })}
+                />
+              ) : null}
+              <Text style={ui.heading}>
+                {labels[form.action]} · {(basket.total - cash).toFixed(2)}
+              </Text>
+            </>
+          )}
+          {!reverse || original
+            ? button(
+                t("Confirm", "নিশ্চিত করুন") + " · " + labels[form.action],
+                () =>
+                  act(async () => {
+                    const cmd = tradeCommand(form, basket, original);
+                    patch({ pin: "" });
+                    present(await api.write(cmd));
+                  }),
+              )
+            : null}
+          {button(
+            t("Back", "ফিরুন"),
+            () => {
+              set(undefined);
+              fail("");
+            },
+            true,
+          )}
+        </>
+      )}
+      {!pending
+        ? button(t("Return to register", "রেজিস্টারে ফিরুন"), back, true)
+        : null}
+    </>
+  );
+}

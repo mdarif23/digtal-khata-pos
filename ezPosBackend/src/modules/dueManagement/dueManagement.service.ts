@@ -393,6 +393,7 @@ export async function getCustomerDueRows(
 export async function getSupplierDueRows(
   businessId: number,
   query: DueRowQuery,
+  branchPage?: { locationId: number; after: number },
 ) {
   const search = query.search?.trim();
   const overdueDays = query.overdueDays ?? 30;
@@ -425,6 +426,14 @@ export async function getSupplierDueRows(
       )!,
     );
   }
+  if (branchPage) {
+    // Filter open balances before pagination so another branch cannot crowd out this page.
+    conditions.push(
+      eq(purchases.locationId, branchPage.locationId),
+      sql`${purchases.id} > ${branchPage.after}`,
+      sql`${outstandingSql} > ${EPSILON}`,
+    );
+  }
   if (query.supplierId !== undefined) {
     conditions.push(eq(purchases.supplierId, query.supplierId));
   }
@@ -453,8 +462,8 @@ export async function getSupplierDueRows(
     .from(purchases)
     .leftJoin(suppliers, eq(suppliers.id, purchases.supplierId))
     .where(and(...conditions))
-    .orderBy(purchases.purchaseDate)
-    .limit(1000);
+    .orderBy(branchPage ? purchases.id : purchases.purchaseDate)
+    .limit(branchPage ? 26 : 1000);
 
   const cutoff = Date.now() - overdueDays * 24 * 60 * 60 * 1000;
 

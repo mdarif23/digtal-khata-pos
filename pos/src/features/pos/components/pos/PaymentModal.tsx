@@ -60,6 +60,7 @@ import { CounterDeliveryFields } from "./CounterDeliveryFields.js";
 
 export function PaymentModal({
   finalTotal: quotedFinalTotal,
+  quotePending,
   deliveryFee,
   cachedDeliveryFee,
   deliveryQuoteError,
@@ -71,6 +72,7 @@ export function PaymentModal({
   onVerifiedBanglaQr,
 }: {
   finalTotal: number;
+  quotePending?: boolean | undefined;
   deliveryFee?: number | undefined;
   cachedDeliveryFee?: boolean | undefined;
   deliveryQuoteError?: boolean | undefined;
@@ -83,6 +85,9 @@ export function PaymentModal({
 }) {
   const { t } = useTranslation();
   const cart = useCartStore((state) => state.cart);
+  const tracked = window.ezposDesktop ? cart.filter(i=>i.trackingType==="batch" || i.trackingType==="serial") : [];
+  const selectionMissing = tracked.some(i=>!window.ezposDesktop?.tracking || i.uomConversionId ||
+    (i.trackingType==="batch" ? !i.batchId : i.serialNumbers?.length!==i.quantity));
   // The server quote is the authoritative charge target: it already includes
   // the coupon discount and the exclusive/inclusive tax split. Deriving the
   // charge from subTotal + vat here double-counts inclusive tax and misses
@@ -95,13 +100,15 @@ export function PaymentModal({
   const customerId = useWatch({ control: form.control, name: "customerId" });
 
   // Balance tenders need the customer's live store-credit / loyalty numbers.
-  const tender = useTenderBalances(customerId, isPaymentDialogOpen);
+  const tender = useTenderBalances(customerId, isPaymentDialogOpen && !window.ezposDesktop);
 
   const mode = getMode(payments);
   const online = useOfflineStore(state=>state.online);
   const disconnected = !online || cachedDeliveryFee===true;
+  // A failed quote must still allow the submit handler to request a retry.
+  const waitingForQuote = !disconnected && quotePending;
   const [storeMode,setStoreMode]=useState(false);
-  const cashOnly=storeMode || disconnected;
+  const cashOnly=!!window.ezposDesktop || storeMode || disconnected;
   const [verifiedOnly,setVerifiedOnly]=useState(false);
   const [creditPaused, setCreditPaused] = useState(() => creditPausedAtRegister() === true);
   useEffect(() => {
@@ -174,6 +181,12 @@ export function PaymentModal({
             {t("payment:totalDue", { defaultValue: "Total due:" })}{" "}
             <span className="tabular-nums">{waitingForDeliveryFee ? "—" : formatCurrency(finalTotal)}</span>
           </DialogDescription>
+          {tracked.length>0 && <div className="max-h-32 overflow-auto text-sm">
+            {tracked.map(i=><p className="break-words" key={i.variants[0]?.id}>
+              {i.name} × {i.quantity} · {i.trackingType==="batch"?i.batchNumber:i.serialNumbers?.join(", ")}
+            </p>)}
+            {selectionMissing && <p role="alert" className="text-destructive">Return to the cart and select eligible batches and serial numbers in base units before taking cash.</p>}
+          </div>}
           {deliveryFee !== undefined && (
             <div className="flex justify-between text-sm">
               <span>{t("payment:delivery.fee")}</span>
@@ -257,6 +270,11 @@ export function PaymentModal({
         </div>
 
         <CounterDeliveryFields form={form} />
+        {waitingForQuote && !waitingForDeliveryFee && (
+          <p role="status" className="text-sm text-muted-foreground">
+            {t("pos:reviewUpdatedQuote", { defaultValue: "Wait for the updated cart total, then review it before taking payment." })}
+          </p>
+        )}
         {cachedDeliveryFee && (
           <p role="status" className="text-sm text-muted-foreground">
             {t("payment:delivery.cachedFee")} {t("payment:delivery.offlineTenders")}
@@ -280,19 +298,19 @@ export function PaymentModal({
             }
           />
           {!cashOnly && mode === "card" && onVerifiedCard && (
-            <Button type="button" disabled={isSubmitting || waitingForDeliveryFee || cachedDeliveryFee || finalTotal <= 0} onClick={() => void verifyPayment(onVerifiedCard)}>
+            <Button type="button" disabled={isSubmitting || waitingForQuote || waitingForDeliveryFee || cachedDeliveryFee || finalTotal <= 0} onClick={() => void verifyPayment(onVerifiedCard)}>
               {t("payment:verifiedCard", { defaultValue: "Pay with SSLCommerz" })}
             </Button>
           )}
           {!cashOnly && mode === "bangla_qr" && onVerifiedBanglaQr && (
-            <Button type="button" disabled={isSubmitting || waitingForDeliveryFee || cachedDeliveryFee || finalTotal < 10 || finalTotal > 500_000} onClick={() => void verifyPayment(onVerifiedBanglaQr)}>
+            <Button type="button" disabled={isSubmitting || waitingForQuote || waitingForDeliveryFee || cachedDeliveryFee || finalTotal < 10 || finalTotal > 500_000} onClick={() => void verifyPayment(onVerifiedBanglaQr)}>
               {t("payment:verifiedBanglaQr", { defaultValue: "Generate verified Bangla QR" })}
             </Button>
           )}
           <Button
             form="cart-form"
             type="submit"
-            disabled={!valid || isSubmitting || waitingForDeliveryFee || unsupportedOfflineTender}
+            disabled={selectionMissing || !valid || isSubmitting || waitingForQuote || waitingForDeliveryFee || unsupportedOfflineTender}
           >
             {t("payment:confirmPayment", { defaultValue: "Confirm Payment" })}
           </Button>

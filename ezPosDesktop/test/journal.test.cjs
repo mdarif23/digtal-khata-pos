@@ -1,0 +1,145 @@
+const {test}=require("node:test");
+const assert=require("node:assert/strict");
+const {spawnSync}=require("node:child_process");
+const {backup,DatabaseSync}=require("node:sqlite");
+const {existsSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync}=require("node:fs");
+const {tmpdir}=require("node:os");
+const {join}=require("node:path");
+const {Journal}=require("../build/journal.cjs");
+const order={kind:"sale",version:1,scope:"cart:1",destination:"ezpos://register/api",
+  payload:{idempotencyKey:"sale-0001",items:[{variantId:1,quantity:2}],payments:[{method:"cash",amount:50}]}};
+const reply={sale:{id:1,invoiceNumber:"R-1"},receipt:{saleId:1,invoiceNumber:"R-1",finalTotal:50,items:[]}};
+function profile(t) {
+  const dir=mkdtempSync(join(tmpdir(),"ezpos-pairing-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  return dir;
+}
+test("a missing database never replaces a vault or orphaned SQLite sidecars",t=>{
+  for(const name of ["device.bin","register.sqlite-wal","register.sqlite-shm","register.sqlite-journal"]) {
+    const dir=profile(t), evidence=join(dir,name);
+    writeFileSync(evidence,"preserve");
+    assert.throws(()=>Journal.openProfile(dir),/Recover/);
+    assert.equal(existsSync(join(dir,"register.sqlite")),false);
+    assert.equal(readFileSync(evidence,"utf8"),"preserve");
+  }
+});
+test("an established profile cannot initialize a truncated or unversioned database",t=>{
+  const dir=profile(t), file=join(dir,"register.sqlite");
+  writeFileSync(join(dir,"device.bin"),"synthetic");
+  writeFileSync(file,"");
+  assert.throws(()=>Journal.openProfile(dir),/Recover/);
+  assert.equal(statSync(file).size,0);
+  const db=new DatabaseSync(file);
+  db.exec("CREATE TABLE unrelated(id INTEGER)");
+  db.close();
+  const bytes=readFileSync(file);
+  assert.throws(()=>Journal.openProfile(dir),/recovery/);
+  assert.deepEqual(readFileSync(file),bytes);
+});
+test("a missing vault blocks reuse even before the first cash sale",t=>{
+  const dir=profile(t);
+  Journal.openProfile(dir).close();
+  const db=Journal.openProfile(dir);
+  db.cache("a","register-history",{pending:"shift"});
+  db.close();
+  assert.throws(()=>Journal.openProfile(dir),/Recover/);
+  writeFileSync(join(dir,"device.bin"),"synthetic");
+  const reopened=Journal.openProfile(dir);
+  assert.deepEqual(reopened.read("a","register-history"),{pending:"shift"});
+  reopened.close();
+});
+for (const stage of ["before","during","after","commit"]) test("restart after abrupt exit "+stage,()=>{
+  const file=join(mkdtempSync(join(tmpdir(),"ezpos-crash-")),"register.sqlite");
+  const child=spawnSync(process.execPath,[join(__dirname,"crash.cjs"),file,stage]);
+  assert.equal(child.status,42,child.stderr.toString());
+  const db=new Journal(file);
+  assert.equal(db.pending("other"),null);
+  if (stage==="before"||stage==="during") {
+    assert.equal(db.pending("a"),null);
+    assert.equal(db.read("a","cart").checkoutIdempotencyKey,null);
+    assert.equal(db.remaining("a","lot"),5);
+  } else {
+    assert.deepEqual(db.pending("a"),order);
+    assert.equal(db.remaining("a","lot"),3);
+    assert.throws(()=>db.freeze("a",order,[],[{id:"lot",units:2}]));
+    const retry=db.sending("a",order.payload);
+    assert.equal(retry.first,stage!=="commit");
+    if (!retry.first) assert.deepEqual(retry.payload,JSON.parse(readFileSync(file+".accepted")));
+    assert.throws(()=>db.sending("a",{...order.payload,items:[]}));
+    db.confirm("a",retry.payload.idempotencyKey,reply);
+    assert.equal(db.summary().confirmed,1);
+    assert.equal(db.pending("a"),null);
+    assert.equal(db.remaining("a","lot"),3);
+    assert.throws(()=>db.confirm("a",retry.payload.idempotencyKey,reply));
+  }
+  db.close();
+});
+test("an isolated WAL backup retains drawer claims and reconciles a lost reply exactly once",async t=>{
+  const dir=mkdtempSync(join(tmpdir(),"ezpos-rehearsal-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const live=join(dir,"register.sqlite"),copy=join(dir,"recovery.sqlite");
+  const source=new Journal(live);
+  const key="sale-0002";
+  const next={...order,payload:{...order.payload,idempotencyKey:key}};
+  const accepted={sale:{id:2,invoiceNumber:"R-2"},receipt:{...reply.receipt,saleId:2,invoiceNumber:"R-2"}};
+  let started;
+  try{
+    source.freeze("a",order,[]);
+    source.sending("a",order.payload);
+    source.confirm("a",order.payload.idempotencyKey,reply);
+    source.claimDrawer("a",1,"unknown");
+    source.freeze("a",next,[]);
+    source.sending("a",next.payload);
+    const reader=new DatabaseSync(live,{readOnly:true});
+    started=performance.now();
+    try { await backup(reader,copy); } finally { reader.close(); }
+  }finally{source.close();}
+  const restored=new Journal(copy);
+  try{
+    assert.deepEqual(restored.saved("a",1),reply.receipt);
+    assert.throws(()=>restored.claimDrawer("a",1,"repeat"));
+    assert.equal(restored.pending("replacement"),null);
+    assert.deepEqual(restored.pending("a"),next);
+    assert.throws(()=>restored.freeze("replacement",order,[]));
+    assert.throws(()=>restored.confirm("a",order.payload.idempotencyKey,reply));
+    restored.confirm("a",key,accepted);
+    assert.throws(()=>restored.confirm("a",key,accepted));
+    assert.equal(restored.summary().confirmed,2);
+    assert.equal(restored.pending("a"),null);
+    t.diagnostic("SQLite backup and verification "+Math.ceil(performance.now()-started)+" ms, "+statSync(copy).size+" bytes");
+  }finally{restored.close();}
+});
+
+test("invalid, insufficient, expired or reused grants and secret fields cannot produce an operation",()=>{
+  const db=new Journal(":memory:");
+  const g={id:"lot",variantId:1,units:1,expiresAt:Date.now()+60000};
+  db.grant("a",g);
+  db.grant("a",{...g,units:10});
+  db.grant("a",{...g,id:"old",expiresAt:0});
+  for (const debits of [[{id:"lot",units:2}],[{id:"lot",units:1}],[{id:"lot",units:1},{id:"old",units:1}]]) {
+    assert.throws(()=>db.freeze("a",order,[],debits));
+    assert.equal(db.remaining("a","lot"),1);
+    assert.equal(db.pending("a"),null);
+  }
+  assert.throws(()=>db.freeze("a",{...order,payload:{...order.payload,approvalToken:"private"}},[]));
+  assert.throws(()=>db.freeze("a",order,[{installationKey:"private"}]));
+  assert.equal(db.summary().recorded,0);
+  db.close();
+});
+test("drawer timeout, paper failure and reprint leave the original receipt intact",()=>{
+  const db=new Journal(":memory:");
+  db.freeze("a",order,[]);
+  db.sending("a",order.payload);
+  assert.throws(()=>db.confirm("a","sale-0001",{...reply,receipt:{...reply.receipt,saleId:2}}));
+  db.confirm("a","sale-0001",reply);
+  db.claimDrawer("a",1,"unknown");
+  for(const failure of ["paper out","printer disconnected","timeout"]) {
+    const print=()=>{db.saved("a",1);throw Error(failure);};
+    assert.throws(print);
+    assert.deepEqual(db.saved("a",1),reply.receipt);
+    assert.throws(()=>db.claimDrawer("a",1,"repeat"));
+  }
+  assert.throws(()=>db.saved("other",1));
+  assert.equal(db.summary().confirmed,1);
+  db.close();
+});

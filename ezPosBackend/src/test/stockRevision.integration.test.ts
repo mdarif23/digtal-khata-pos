@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import { pool } from "../db/schema/index.js";
+import { backlog } from "../sync/backlog.js";
 import { pullRevision,verifyPage } from "../sync/applyStock.js";
 import { stream,type Change,type PageRequest } from "../sync/stockFeed.js";
 import { sha256OfJson } from "../utils/canonicalJson.js";
@@ -29,6 +30,31 @@ describe("managed stock revisions",{skip:!run,concurrency:1},()=>{
   after(async()=>{await reset();await pool.end();});
   const cursor=async()=>Number((await pool.query("SELECT revision FROM store_revision WHERE business_id=-244")).rows[0]?.revision);
   const noCustomers=async()=>{};
+  it("counts delayed and review sales independently of customer results and other scopes", async () => {
+    const c = await pool.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query(`INSERT INTO sync_outbox
+        (event_id,business_id,location_id,generation,kind,local_id,entity_id,seq,document,state,next_attempt)
+        SELECT gen_random_uuid(),b,l,2,k,id,gen_random_uuid(),nextval('sync_event_sequence'),'{}',s,now()+interval '1 day'
+        FROM (VALUES (-244,-244,'sale',1,'pending'),(-244,-244,'sale',2,'needs_review'),
+          (-244,-244,'customer',3,'pending'),(-244,-245,'sale',4,'pending'),
+          (-245,-244,'sale',5,'pending')) t(b,l,k,id,s)`);
+      const before = await backlog(c,-244,-244);
+      assert.equal(before.pending, 2);
+      assert.equal(before.review, 1);
+      assert.equal(before.customers, 1);
+      assert.equal(before.outstanding, 3);
+      await c.query("UPDATE sync_outbox SET state='acknowledged',receipt='{}' WHERE business_id=-244 AND kind='customer'");
+      const after = await backlog(c,-244,-244);
+      assert.equal(after.pending, 2);
+      assert.equal(after.outstanding, 2);
+      assert.ok(after.blocked);
+    } finally {
+      await c.query("ROLLBACK");
+      c.release();
+    }
+  });
   it("rejects corrupted contents and a different generation before applying",()=>{
     const req={page:0,cursor:0,requestId:randomUUID(),repair:false};
     assert.throws(()=>verifyPage(scope,req,{...mock(req),contents:[]}),/verification/);
@@ -90,5 +116,50 @@ describe("managed stock revisions",{skip:!run,concurrency:1},()=>{
     await assert.rejects(delayed,/revision changed/);
     assert.equal(writes,2);
     assert.equal(await cursor(),3);
+  });
+
+  it("recovers damaged staging and an evicted cloud publication without moving the safe cursor",async()=>{
+    const fail=async()=>{throw new Error("stop before apply");};
+    await assert.rejects(pullRevision(scope,async req=>mock(req),fail,noCustomers),/stop before apply/);
+    await pool.query("UPDATE stock_pages SET contents='[]' WHERE business_id=-244 AND page=1");
+    let stale="";
+    await assert.rejects(pullRevision(scope,async req=>{
+      assert.equal(req.page,1);
+      stale=req.requestId;
+      throw Object.assign(new Error("evicted"),{status:409});
+    },fail,noCustomers),/evicted/);
+    assert.equal(await cursor(),3);
+    await assert.rejects(pullRevision(scope,async req=>{
+      assert.notEqual(req.requestId,stale);
+      assert.equal(req.cursor,3);
+      return mock(req);
+    },fail,noCustomers),/stop before apply/);
+    await pool.query("DELETE FROM stock_pages WHERE business_id=-244 AND page=0");
+    const seen:number[]=[];
+    await assert.rejects(pullRevision(scope,async req=>{
+      seen.push(req.page);
+      return mock(req);
+    },fail,noCustomers),/stop before apply/);
+    assert.deepEqual(seen,[0,1]);
+    assert.equal(await cursor(),3);
+    await pool.query("DELETE FROM stock_stage WHERE business_id=-244");
+  });
+
+  it("defers for a non-checkout stock writer and resumes after it leaves", async () => {
+    const writer = await pool.connect();
+    try {
+      await writer.query("BEGIN");
+      const applied = await pullRevision(scope, async req => {
+        await writer.query("LOCK TABLE inventory_batches IN ROW EXCLUSIVE MODE");
+        return mock(req);
+      }, async () => 1, noCustomers);
+      assert.equal(applied, false);
+      assert.equal(await cursor(), 3);
+    } finally {
+      await writer.query("ROLLBACK");
+      writer.release();
+    }
+    assert.equal(await pullRevision(scope, async req => mock(req), async () => 1, noCustomers), true);
+    assert.equal(await cursor(), 4);
   });
 });

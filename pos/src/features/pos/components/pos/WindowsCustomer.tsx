@@ -1,0 +1,53 @@
+import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { useCustomerStore } from "@/store/useCustomerStore";
+import { formatCurrency } from "@/lib/format";
+import api from "@/api/axios";
+
+type Summary={
+  points:number|null;
+  storeCredit:number|null;
+  credit:{outstanding:number;available:number|null;creditLimit:number|null}|null;
+  products:{name:string;sku:string|null;variantId:number;purchases:number}[]|null;
+};
+type Props={add:(variantId:number)=>Promise<void>};
+
+export function WindowsCustomer({add}:Props){
+  const id=useCustomerStore(s=>s.showCustomerInfo?.id);
+  return id && id>0 ? <CustomerPanel key={id} customerId={id} add={add}/> : null;
+}
+
+function CustomerPanel({customerId,add}:Props & {customerId:number}){
+  const [open,setOpen]=useState(false);
+  const [data,setData]=useState<Summary>();
+  const [error,setError]=useState(false);
+  const [adding,setAdding]=useState(false);
+  useEffect(()=>{
+    if(!open) return;
+    const controller=new AbortController();
+    api.post<{data:Summary}>("/auth/device/register/lookup",{action:"customer",customerId},{signal:controller.signal})
+      .then(res=>{if(!controller.signal.aborted)setData(res.data.data);})
+      .catch(()=>{if(!controller.signal.aborted)setError(true);});
+    return ()=>controller.abort();
+  },[customerId,open]);
+  return <div className="mt-2 text-sm">
+    <Button type="button" size="sm" variant="outline" aria-expanded={open}
+      onClick={()=>{setData(undefined);setError(false);setOpen(!open);}}>Customer balances and Buy again</Button>
+    {open && <div className="mt-1 max-h-40 space-y-1 overflow-auto rounded border p-2">
+      {error ? <p role="alert">Customer information unavailable. Reopen to retry.</p>
+       : !data ? <p role="status">Checking customer…</p> : <>
+        {data.points!==null && <p>Loyalty points · {data.points}</p>}
+        {data.storeCredit!==null && <p>Store credit · {formatCurrency(data.storeCredit)}</p>}
+        {data.credit && <p>Outstanding · {formatCurrency(data.credit.outstanding)}
+          {data.credit.available!==null && " · Available credit "+formatCurrency(data.credit.available)}</p>}
+        {data.products===null ? <p>Purchase suggestions unavailable.</p> :
+         data.products.length===0 ? <p>No eligible purchases at this branch.</p> :
+         data.products.map(p=><div key={p.variantId} className="flex items-center justify-between gap-2">
+           <span>{p.name} {p.sku} · Bought {p.purchases}×</span>
+           <Button type="button" size="sm" variant="outline" disabled={adding}
+             onClick={()=>{setAdding(true);void add(p.variantId).finally(()=>setAdding(false));}}>Add</Button>
+         </div>)}
+      </>}
+    </div>}
+  </div>;
+}

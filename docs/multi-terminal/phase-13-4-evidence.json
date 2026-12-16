@@ -1,0 +1,40 @@
+{
+  "scope": "isolated lab",
+  "production": "hold",
+  "legacyReader": "retain",
+  "windows": {
+    "previous": "4f350dc0e2a72abd311d941149c5f1990e3c9933664765d18d385724c3f299d4",
+    "candidate": "d8518356cf50dbc9d2ae2b80c69d7bd2f8d03b722669d7f0a86f04bbb93d2377",
+    "fresh": true,
+    "versions": [
+      "0.9.0",
+      "0.9.1-alpha.1"
+    ],
+    "journal": 1,
+    "closes": 3
+  },
+  "support": {
+    "active": 0,
+    "confirmed": 2,
+    "released": 1,
+    "pending": 0,
+    "balanced": 4,
+    "sales": 3,
+    "paid": 300,
+    "hardware": 0,
+    "actions": [
+      "recovery.escalate",
+      "recovery.verify"
+    ]
+  },
+  "web": {
+    "unitTests": 672,
+    "browserCasesPerMode": 10
+  },
+  "digests": {
+    "handover134windows.log": "a6b0695211d62a5b955d50a7c8143c8b4460a8bf8a0272f6f7070de6f96ba10e",
+    "handover134off.log": "8cffc642b8342ee347ed01d81d1d2af2b4751f68412efe22d0f7d847efbb4b2c",
+    "handover134groups.log": "dd1322622bafd03e9a46ee5b3bc3b4591b0273e2ec3fe4be22ce71f4a1cc8c25",
+    "handover134units.log": "2ad3ad0496383285125dfd8da9f1d09534ae79f6806bdaf25226010a9bef861e"
+  }
+}

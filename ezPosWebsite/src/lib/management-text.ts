@@ -15,6 +15,7 @@ const copy: Record<string, string> = {
   "Storefront analytics": "স্টোরের পরিসংখ্যান",
   "Max users": "সর্বোচ্চ ব্যবহারকারী",
   "Max locations": "সর্বোচ্চ শাখা",
+  "Max active POS terminals": "সর্বোচ্চ সক্রিয় পিওএস টার্মিনাল",
   "Max products": "সর্বোচ্চ পণ্য",
   "Max connected stores": "সর্বোচ্চ সংযুক্ত স্টোর",
   "Max webhook endpoints": "সর্বোচ্চ ওয়েবহুক এন্ডপয়েন্ট",

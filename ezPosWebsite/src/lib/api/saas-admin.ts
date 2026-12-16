@@ -373,6 +373,7 @@ export const PLAN_FEATURE_FLAGS: { key: string; label: string }[] = [
 export const PLAN_LIMIT_FIELDS: { key: string; label: string }[] = [
   { key: "maxUsers", label: "Max users" },
   { key: "maxLocations", label: "Max locations" },
+  { key: "maxTerminals", label: "Max active POS terminals" },
   { key: "maxProducts", label: "Max products" },
   { key: "maxConnectedStores", label: "Max connected stores" },
   { key: "maxWebhookEndpoints", label: "Max webhook endpoints" },

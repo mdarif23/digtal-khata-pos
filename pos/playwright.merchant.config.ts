@@ -76,7 +76,7 @@ const servers: NonNullable<PlaywrightTestConfig["webServer"]> = [
     },
     {
       command:
-        "node node_modules/vite/bin/vite.js preview --outDir node_modules/.cache/" + (isolated ? "merchant-isolated" : "merchant-pos") + " --host localhost --port " + posPort + " --strictPort",
+        "npm run preview -- --outDir node_modules/.cache/" + (isolated ? "merchant-isolated" : "merchant-pos") + " --host localhost --port " + posPort + " --strictPort",
       cwd: ".",
       port: posPort,
       env: { VITE_API_URL: api + "/api", VITE_WEBSITE_URL: website },

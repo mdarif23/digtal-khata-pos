@@ -1,6 +1,8 @@
+import { backlog,deliveryQueues } from "./backlog.js";
 import express from "express";
 import type { Request, Response } from "express";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { requireTerminalContext } from "../middleware/terminalContext.js";
 import { requireAuth } from "../middleware/auth.js";
 import { requireBusinessContext, getBusinessId } from "../middleware/business.js";
 import { sendSafeError } from "../utils/safeError.js";
@@ -24,13 +26,19 @@ import {callerHasPermission,requirePermission} from "../middleware/permissions.j
 import {recordAuditInTx} from "../services/audit.js";
 import {storeIdentity} from "../store/runtime.js";
 import {openCase,decideCase,signShift} from "./cases.js";
+import {recoveryHealth,recoveryLookup} from "./managerRecovery.js";
+import {requireFullAccess} from "../middleware/business.js";
 import {onlineManager} from "../store/access.js";
 const router = express.Router();
 const scoped=[requireAuth,requireBusinessContext(),requireLocationAccess()] as const;
-router.get("/api/sync/operations",...scoped,requirePermission("pos.view"),async(req,res)=>{
+router.get("/api/sync/operations",...scoped,requirePermission("pos.view"),
+  (req,res,next)=>req.get("X-Terminal-Id") ? requireTerminalContext()(req,res,next) : next(),async(req,res)=>{
   try{
     const business=getBusinessId(req),location=getLocationId(req);
     const {rows:[row]}=await pool.query(`SELECT
+      (SELECT mode FROM businesses WHERE id=$1) AS mode,
+      (SELECT station_expires_at FROM pos_terminals WHERE id=$4 AND business_id=$1 AND location_id=$2) AS "stationExpires",
+      (SELECT last_error IS NOT NULL FROM sync_state WHERE stream='stock') AS "stockError",
       (SELECT expires_at FROM store_access WHERE user_id=$3) AS expires,
       (SELECT updated_at FROM sync_state WHERE stream='sweep' AND last_error IS NULL) AS sweep,
       (SELECT last_error IS NOT NULL FROM sync_state WHERE stream='workday') AS "shiftError",
@@ -38,13 +46,20 @@ router.get("/api/sync/operations",...scoped,requirePermission("pos.view"),async(
         AND status='active' AND secret_hash IS NOT NULL) AS bridge,
       (SELECT device_info->>'queue' FROM pos_terminals WHERE business_id=$1 AND location_id=$2 AND id=$4
         AND NOT is_sync_agent AND status='active' AND secret_hash IS NOT NULL) AS queue,
-      count(*)::int+(SELECT count(*)::int FROM store_delivery WHERE confirmed_at IS NULL)+(SELECT count(*)::int FROM cash_delivery d JOIN cash_holds h USING(origin)
+      count(*)::int+(SELECT count(*)::int FROM store_delivery d JOIN store_work w USING(id) WHERE w.business_id=$1 AND w.location_id=$2 AND d.confirmed_at IS NULL)+(SELECT count(*)::int FROM cash_delivery d JOIN cash_holds h USING(origin)
         WHERE h.business_id=$1 AND h.location_id=$2 AND d.confirmed_at IS NULL) AS pending,
-      count(*) FILTER(WHERE state='needs_review')::int+(SELECT count(*)::int FROM store_delivery WHERE needs_review AND confirmed_at IS NULL)+(SELECT count(*)::int FROM cash_delivery d JOIN cash_holds h USING(origin)
+      count(*) FILTER(WHERE state='needs_review')::int+(SELECT count(*)::int FROM store_delivery d JOIN store_work w USING(id) WHERE w.business_id=$1 AND w.location_id=$2 AND d.needs_review AND d.confirmed_at IS NULL)+(SELECT count(*)::int FROM cash_delivery d JOIN cash_holds h USING(origin)
         WHERE h.business_id=$1 AND h.location_id=$2 AND d.needs_review AND d.confirmed_at IS NULL) AS disputed
       FROM sync_outbox WHERE business_id=$1 AND location_id=$2 AND state<>'acknowledged'`,
       [business,location,req.user!.id,Number(req.get("X-Terminal-Id"))||null]);
+    const state = env.syncEnabled ? await backlog(pool,business,location) : undefined;
+    const plan = req.subscriptionAccess;
+    const canSell = !!req.terminal && row.mode !== "online_only" && plan?.accessMode === "full"
+      && callerHasPermission(req,"pos.create_sale");
     return res.set("Cache-Control","no-store").json({data:{...row,store:env.syncEnabled,
+      canSell,accessUntil:plan?.graceEndsAt ?? plan?.currentPeriodEnd,verifiedAt:Date.now(),
+      stockDeferred:state && Boolean(env.stockRefreshPaused || state.blocked || row.stockError),
+      pendingSales:state?.pending,
       ready:!env.syncEnabled||storeReady(),business,location,user:req.user!.id,generation:storeIdentity()?.generation??null}});
   }catch(error){return sendSafeError(res,error,"Cannot verify this counter.");}
 });
@@ -115,6 +130,9 @@ router.post("/api/sync/cases/resolve",...scoped,requirePermission("reports.sales
 router.post("/api/sync/signoff",...scoped,requirePermission("reports.sales.view"),
   requirePermission("pos_terminal.manage"),onlineManager,signShift);
 const fleetAccess=[...scoped,requirePermission("pos_terminal.manage"),requirePermission("reports.sales.view")] as const;
+const recoveryAccess=[...fleetAccess,requirePermission("sales.view")] as const;
+router.get("/api/sync/recovery",...recoveryAccess,recoveryHealth);
+router.post("/api/sync/recovery",...recoveryAccess,requireFullAccess,onlineManager,recoveryLookup);
 router.post("/api/sync/review",...fleetAccess,async(req,res)=>{
   const parsed=z.strictObject({event:z.uuid(),request:z.uuid(),action:z.enum(["retry","escalate"])}).safeParse(req.body);
   const store=storeIdentity();
@@ -200,32 +218,24 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const businessId = getBusinessId(req);
-      const [pending] = await db
-        .select({
-          count: sql<number>`COUNT(*)::int`,
-          oldestId: sql<number | null>`MIN(${sales.id})`,
-        })
-        .from(sales)
-        .where(
-          and(
-            eq(sales.businessId, businessId),
-            isNull(sales.syncedAt),
-            // LAN (sync enabled): offline-channel sales are locally recorded
-            // work that must still be pushed. Cloud: only POS sales are
-            // "pending" — offline rows there are already-synced replicas.
-            env.syncEnabled
-              ? inArray(sales.channel, ["pos", "offline"])
-              : eq(sales.channel, "pos"),
-            eq(sales.status, "completed"),
-          ),
-        );
-      const delivery = env.syncEnabled ? (await pool.query(`SELECT d.mode,d.reason,d.retry_at AS "retryAt",
-        count(o.event_id)::int AS outstanding,
-        count(*) FILTER(WHERE o.state='waiting')::int AS waiting,
-        count(*) FILTER(WHERE o.state='needs_review')::int AS review
-        FROM sync_delivery d LEFT JOIN sync_outbox o ON o.business_id=$1 AND o.state<>'acknowledged'
-        GROUP BY d.mode,d.reason,d.retry_at`,[businessId])).rows[0] : undefined;
+      const store = storeIdentity();
+      const state = env.syncEnabled && store && store.businessId === businessId
+        ? await backlog(pool, businessId, store.locationId) : undefined;
+      if (env.syncEnabled && !state) {
+        return res.status(503).json({message:"Verify this branch before checking receipts."});
+      }
+      const [pending] = state ? [{count:state.pending, oldestId:state.oldest}] : await db
+        .select({count: sql<number>`COUNT(*)::int`, oldestId: sql<number | null>`MIN(${sales.id})`})
+        .from(sales).where(and(eq(sales.businessId,businessId), isNull(sales.syncedAt),
+          eq(sales.channel,"pos"), eq(sales.status,"completed")));
       const streams = await db.select().from(syncState);
+      const queues=state && store ? await deliveryQueues(pool,store) : undefined;
+      const delivery = state ? {
+        ...(await pool.query('SELECT mode,reason,retry_at AS "retryAt" FROM sync_delivery WHERE singleton')).rows[0],
+        oldestAgeSeconds:state.oldestAgeSeconds,queueReason:state.queueReason,
+        outstanding:state.outstanding, waiting:state.waiting, review:state.review, customers:state.customers,
+        stockDeferred:env.stockRefreshPaused || state.blocked || streams.some(s=>s.stream==="stock" && s.lastError),
+      } : undefined;
       res.status(200).json({
         data: {
           lanMode: env.syncEnabled,
@@ -235,6 +245,7 @@ router.get(
           oldestPendingSaleId: pending?.oldestId ?? null,
           streams: streams.map((stream) => ({
             stream: stream.stream,
+            ...queues?.get(stream.stream),
             cursor: stream.cursor,
             lastPushAt: stream.lastPushAt,
             lastPullAt: stream.lastPullAt,

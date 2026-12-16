@@ -1,0 +1,224 @@
+import { useRef, useState } from "react";
+import { isAxiosError } from "axios";
+import { mayConvert, type ReceiptPage, type CounterReceiptDetail } from "@ezpos/pos-core";
+import { matchesHold, quoteActions, type QuoteAction, type BasketMenu, type BasketResult, type BasketReview, type BranchQuoteDetail } from "@ezpos/pos-core";
+import api from "@/api/axios";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { resumeHeldItems, useCartStore } from "../../stores/useCartStore";
+
+const request = async <T,>(body: unknown) =>
+  (await api.post<{data:T}>("/auth/device/baskets",body)).data.data;
+type Props = {
+  blocked: boolean;
+  customerId: number|null;
+  adjusted: boolean;
+  reset: () => void;
+};
+export function BasketDialog({blocked,customerId,adjusted,reset}:Props) {
+  const [open,setOpen] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const lock = useRef(false);
+  const [error,setError] = useState("");
+  const [menu,setMenu] = useState<BasketMenu>();
+  const [waiting,setWaiting] = useState<BasketResult|null>(null);
+  const [detail,setDetail] = useState<BranchQuoteDetail>();
+  const [confirming,setConfirming]=useState(false);
+  const [history,setHistory]=useState<ReceiptPage>();
+  const [receipt,setReceipt]=useState<CounterReceiptDetail>();
+  const [invoice,setInvoice]=useState("");
+  const [term,setTerm]=useState("");
+  const [change,setChange] = useState<QuoteAction>();
+  const [review,setReview] = useState<BasketReview>();
+  const [name,setName] = useState("");
+  const [notes,setNotes] = useState("");
+  const [search,setSearch] = useState("");
+  const cart = useCartStore(s=>s.cart);
+  const items = cart.map(i=>({variantId:i.variants[0]?.id??0,quantity:i.quantity}));
+  const basic = !adjusted && !cart.some(i=>i.uomConversionId || i.priceOverride || i.discount?.value ||
+    i.markdownId || i.batchId || i.serialNumbers?.length || (i.trackingType && i.trackingType!=="none"));
+  const offer = {items,customerId,notes};
+
+  async function run(work:()=>Promise<void>) {
+    if (lock.current || blocked) return;
+    lock.current=true;
+    setBusy(true);
+    setError("");
+    try { await work(); }
+    catch(e) {
+      setError(isAxiosError(e) ? e.response?.data?.message || "Reconnect and refresh to check the last request." :
+        e instanceof Error ? e.message : "Refresh and check the last request.");
+    } finally { setBusy(false); lock.current=false; }
+  }
+  function load(query:string) {
+    void run(async()=>{
+      setMenu(undefined);
+      setReview(undefined);
+      const next=await request<BasketMenu>({action:"menu",search:query});
+      setMenu(next);
+      setWaiting(next.waiting);
+    });
+  }
+  function lookup(more=false) {
+    void run(async()=>{
+      const search=more?term:invoice.trim();
+      // The server only sets more on a full 20-row page.
+      const before=more && history ? history.items[history.items.length-1]!.id : undefined;
+      const page=await request<ReceiptPage>({action:"receipts",search,before});
+      setTerm(search);
+      setHistory({...page,items:more && history?[...history.items,...page.items]:page.items});
+    });
+  }
+  function copy(id:number) {
+    void run(async()=>setReceipt(await request<CounterReceiptDetail>({action:"receipt",id})));
+  }
+  function write(body:{action:BasketResult["action"]} & Record<string,unknown>) {
+    void run(async()=>{
+      if (body.action==="convert" && useCartStore.getState().cart.length) throw Error("Finish the current basket first.");
+      setConfirming(false);
+      const key=crypto.randomUUID();
+      setDetail(undefined);
+      setChange(undefined);
+      setMenu(undefined);
+      const result=await request<BasketResult>({...body,key});
+      if (result.key!==key || body.action!==result.action) throw Error("Refresh to check the original request.");
+      setWaiting(result);
+    });
+  }
+  function accept(result:BasketResult) {
+    void run(async()=>{
+      const store=useCartStore.getState();
+      if (result.action==="retrieve") {
+        if (store.cart.length) throw Error("Finish or clear the active basket first.");
+        const {lines,missing}=await resumeHeldItems(result.items);
+        if (missing.length || lines.length!==result.items.length || useCartStore.getState().cart.length)
+          throw Error("Check the catalog and retry. The retrieved basket is still saved.");
+        await request({action:"ack",key:result.key});
+        reset();
+        store.addHoldItemsToCart(lines);
+      } else {
+        await request({action:"ack",key:result.key});
+        if (result.action==="convert" && !useCartStore.getState().cart.length) reset();
+        if (result.action==="hold" && basic && !customerId && cart===useCartStore.getState().cart && matchesHold(items,result.items))
+          reset();
+      }
+      setWaiting(null);
+      setOpen(false);
+    });
+  }
+  return <>
+    <Button type="button" size="sm" variant="outline" disabled={blocked} onClick={()=>{
+      setName("");setNotes("");setSearch("");setDetail(undefined);setWaiting(null);setChange(undefined);
+      setConfirming(false);setReceipt(undefined);setHistory(undefined);setInvoice("");
+      setOpen(true);load("");
+    }}>Holds and quotations</Button>
+    <Dialog open={open} onOpenChange={next=>{if (!lock.current) setOpen(next);}}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Holds and quotations</DialogTitle>
+          <DialogDescription>Saving a draft or hold takes no payment. Confirm a cash sale only once.</DialogDescription>
+        </DialogHeader>
+        {busy && <p role="status">Checking register…</p>}
+        {error && <p role="alert" className="text-destructive">{error}</p>}
+        <fieldset className="grid min-w-0 gap-3" disabled={busy||blocked}>
+          {waiting ? <>
+            {waiting.action==="hold" ? <p>Basket held · #{waiting.id} · {waiting.name}</p>
+              : waiting.action==="convert" ? <strong>Paid · {waiting.invoice} · {waiting.total.toFixed(2)} · {waiting.quoteNumber}</strong>
+              : waiting.action==="transition" ? <p>Status updated · {waiting.quoteNumber} · {waiting.status}</p>
+              : waiting.action==="quote" ? <p>Draft saved · {waiting.quoteNumber} · {waiting.total.toFixed(2)}</p>
+              : <>
+                <strong>Basket retrieved · #{waiting.id}</strong>
+                {waiting.items.map(i=><p key={i.variantId}>{i.productName} · {i.sku} × {i.quantity} {i.unit}</p>)}
+              </>}
+            <Button type="button" onClick={()=>accept(waiting)}>{waiting.action==="retrieve"?"Open basket":"Done"}</Button>
+          </> : receipt ? <>
+            <strong>{receipt.invoice} · {receipt.status}</strong>
+            <p>{new Date(receipt.date).toLocaleString()}</p>
+            {receipt.items.map((i,index)=><div key={index} className="break-words border-b pb-2">
+              <p>{i.name} · {i.variant} × {i.quantity} {i.unit} · {i.total.toFixed(2)}</p>
+              {!!i.serials.length && <p>{i.serials.join(", ")}</p>}
+            </div>)}
+            <p>Discount {receipt.discount.toFixed(2)} · VAT {receipt.vat.toFixed(2)} · Charges {receipt.charges.toFixed(2)}</p>
+            <strong>Total {receipt.total.toFixed(2)}</strong>
+            {receipt.payments.map((p,i)=><p key={i}>{p.method} · {p.amount.toFixed(2)}</p>)}
+            <p>Due {receipt.due.toFixed(2)} · Change {receipt.change.toFixed(2)}</p>
+            <Button type="button" variant="outline" onClick={()=>setReceipt(undefined)}>Back</Button>
+          </> : history ? <>
+            <strong>{history.branch?"Branch receipts":"My register receipts"}</strong>
+            <div className="flex gap-2">
+              <Input aria-label="Invoice number" placeholder="Invoice number" maxLength={80} value={invoice} onChange={e=>setInvoice(e.target.value)}/>
+              <Button type="button" onClick={()=>lookup()}>Find receipts</Button>
+            </div>
+            <Button type="button" variant="outline" onClick={()=>setHistory(undefined)}>Back to list</Button>
+            {!history.items.length && <p>No receipts found</p>}
+            {history.items.map(r=><Button type="button" variant="outline" className="h-auto flex-wrap" key={r.id} onClick={()=>copy(r.id)}>
+              {r.invoice} · {r.total.toFixed(2)} · {r.status} · {new Date(r.date).toLocaleString()}
+            </Button>)}
+            {history.more && <Button type="button" onClick={()=>lookup(true)}>Load more</Button>}
+          </> : detail ? <>
+            <strong>{detail.number} · {detail.status}</strong>
+            {detail.customer && <p>{detail.customer}</p>}
+            {detail.items.map((i,index)=><p key={index}>{i.name} × {i.quantity} · {i.total.toFixed(2)}</p>)}
+            <p>Discount {detail.discount.toFixed(2)} · VAT {detail.vat.toFixed(2)}</p>
+            <strong>Total {detail.total.toFixed(2)}</strong>
+            {detail.notes && <p className="break-words">{detail.notes}</p>}
+            {detail.validUntil && <p>Valid until {detail.validUntil}</p>}
+            {menu && !change && mayConvert(menu,detail,!cart.length) && (confirming ? <>
+              <p>Confirm only after receiving exact cash of {detail.total.toFixed(2)} for {detail.number}.</p>
+              <Button type="button" onClick={()=>write({action:"convert",id:detail.id,version:detail.version,
+                shiftId:menu.shiftId,total:detail.total})}>Confirm cash payment</Button>
+              <Button type="button" variant="outline" onClick={()=>setConfirming(false)}>Cancel payment</Button>
+            </> : <Button type="button" onClick={()=>setConfirming(true)}>Convert to cash sale</Button>)}
+            {detail.saleId && menu?.receipts && <Button type="button" onClick={()=>copy(detail.saleId!)}>View linked receipt</Button>}
+            {!confirming && menu?.create && (change ? <>
+              <p>Mark {detail.number} as {change}? This changes the record only. No message is sent.</p>
+              <Button type="button" onClick={()=>write({action:"transition",id:detail.id,version:detail.version,to:change})}>Confirm status</Button>
+              <Button type="button" variant="outline" onClick={()=>setChange(undefined)}>Keep current status</Button>
+            </> : <div className="flex flex-wrap gap-2">{quoteActions(detail.status).map(to=>
+              <Button key={to} type="button" size="sm" variant="outline" onClick={()=>setChange(to)}>
+                {to==="cancelled"?"Cancel quotation":"Mark as "+to}
+              </Button>)}</div>)}
+            <Button type="button" variant="outline" onClick={()=>{setConfirming(false);setChange(undefined);setDetail(undefined);}}>Back to list</Button>
+          </> : !menu ? <Button type="button" onClick={()=>load(search)}>Check saved baskets</Button> : <>
+            {menu.receipts && <Button type="button" variant="outline" onClick={()=>lookup()}>Receipt history</Button>}
+            {cart.length>0 && (!basic ? <p>Use a standard basket with base units and no manual adjustments.</p> : <>
+              {customerId ? <p>Choose walk-in before holding. Holds store items only.</p> :
+                <div className="flex gap-2">
+                  <Input aria-label="Hold name" maxLength={120} placeholder="Hold name" value={name} onChange={e=>setName(e.target.value)}/>
+                  <Button type="button" disabled={!name.trim()} onClick={()=>write({action:"hold",items,name})}>Hold basket</Button>
+                </div>}
+              {menu.create && <div className="grid gap-2 rounded-md border p-3">
+                <strong>Quotation · {customerId?"Customer #"+customerId:"Walk-in"}</strong>
+                <Input aria-label="Quotation notes" maxLength={500} placeholder="Notes (optional)" value={notes}
+                  onChange={e=>{setNotes(e.target.value);setReview(undefined);}}/>
+                {review ? <>
+                  <p>VAT {review.vat.toFixed(2)} · Total {review.total.toFixed(2)}</p>
+                  <Button type="button" onClick={()=>write({action:"quote",...offer,review:review.review})}>Save draft quotation</Button>
+                </> : <Button type="button" onClick={()=>run(async()=>setReview(await request<BasketReview>({action:"review",...offer})))}>Review quotation</Button>}
+              </div>}
+            </>)}
+            <div className="flex gap-2">
+              <Input aria-label="Find saved baskets" placeholder="Hold name or quotation number" maxLength={80} value={search} onChange={e=>setSearch(e.target.value)}/>
+              <Button type="button" variant="outline" onClick={()=>load(search)}>Search / refresh</Button>
+            </div>
+            {!cart.length && <>
+              <strong>Retrieve a hold</strong>
+              {!menu.holds.length && <p>No holds found</p>}
+              {menu.holds.map(h=><Button type="button" className="h-auto whitespace-normal break-all" variant="outline" key={h.id}
+                onClick={()=>write({action:"retrieve",id:h.id})}>{h.name} · #{h.id} · {h.count} lines</Button>)}
+            </>}
+            {menu.view && <>
+              <strong>Branch quotations</strong>
+              {!menu.quotes.length && <p>No quotations found</p>}
+              {menu.quotes.map(q=><Button type="button" variant="outline" key={q.id}
+                onClick={()=>run(async()=>setDetail(await request<BranchQuoteDetail>({action:"detail",id:q.id})))}>
+                {q.number} · {q.status} · {q.total.toFixed(2)}
+              </Button>)}
+            </>}
+          </>}
+        </fieldset>
+      </DialogContent>
+    </Dialog>
+  </>;
+}

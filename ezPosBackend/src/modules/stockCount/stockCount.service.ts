@@ -62,8 +62,8 @@ export interface CreateSessionInput {
   blind?: boolean | undefined;
 }
 
-export async function createStockCountSession(input: CreateSessionInput) {
-  return db.transaction(async (tx) => {
+export async function createStockCountSession(input: CreateSessionInput, parent?: CountTx) {
+  return (parent ?? db).transaction(async (tx) => {
     let lines: { variantId: number; expected: number }[];
     if (input.variantIds && input.variantIds.length > 0) {
       const uniqueIds = [...new Set(input.variantIds)];
@@ -284,11 +284,12 @@ export async function submitStockCount(
   counts: { variantId: number; countedQuantity: number; batchNumber?: string | undefined;
     presentSerials?: string[] | undefined; recountReason?: string | undefined }[],
   mayRecount = false,
+  parent?: CountTx,
 ) {
   if (counts.length === 0) {
     throw new BadRequestError("No counted quantities submitted.");
   }
-  return db.transaction(async (tx) => {
+  return (parent ?? db).transaction(async (tx) => {
     const [session] = await tx
       .select({ id: stockCountSessions.id, status: stockCountSessions.status, scope: stockCountSessions.scope })
       .from(stockCountSessions)
@@ -434,8 +435,9 @@ export async function approveStockCount(
   sessionId: number,
   actorUserId: number,
   approvalToken?: string,
+  parent?: CountTx,
 ) {
-  return db.transaction(async (tx) => {
+  return (parent ?? db).transaction(async (tx) => {
     const [session] = await tx
       .select({ id: stockCountSessions.id, status: stockCountSessions.status, scope: stockCountSessions.scope })
       .from(stockCountSessions)
@@ -718,7 +720,7 @@ export async function approveStockCount(
       },
     });
 
-    publishRealtime(businessId, locationId, {
+    if (!parent) publishRealtime(businessId, locationId, {
       kind: "stock.changed",
       locationId,
     });

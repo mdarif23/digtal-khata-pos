@@ -5,6 +5,7 @@ import { integrations } from "../../db/schema/integrations.js";
 import { inventoryReservations } from "../../db/schema/inventoryReservations.js";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
 import { ConflictError } from "../../utils/handleError.js";
+import { freeStock, stockTolerance } from "../inventory/stockAvailability.js";
 import { totalReservedStockQuantity } from "../sales/posCardStockHolds.js";
 import { readPolicy } from "../integrations/channelPolicy.js";
 import { createHash } from "node:crypto";
@@ -270,7 +271,8 @@ export async function getOnlineAvailability(
 
   const result = new Map<number, number>();
   for (const row of stockRows) {
-    const available = row.visible?Math.floor(Math.min(row.quantity??0,eligible.get(row.variantId)??Infinity)-(row.reservedQuantity??0)-(policy?.buffer??0)):0;
+    const available = row.visible ? Math.floor(freeStock(row.quantity,eligible.get(row.variantId),
+      Number(row.reservedQuantity??0)+Number(policy?.buffer??0))+stockTolerance) : 0;
     const allocation = allocationByVariant.get(row.variantId);
     result.set(
       row.variantId,

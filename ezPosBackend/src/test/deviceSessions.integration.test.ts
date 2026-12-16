@@ -1,0 +1,1832 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { before, after, describe, it } from "node:test";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import pg from "pg";
+import { ensureTestTrial, selectTestBillingPlan } from "./paid-plan-fixture.js";
+
+const enabled = process.env.INTEGRATION_TESTS === "1" && !!process.env.DATABASE_URL;
+describe("Installed sessions and existing web access", { skip: !enabled }, () => {
+  const sql = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  const login = { email: "device-" + randomUUID() + "@example.test", password: "test-password-123" };
+  let server: Server, base: string, web: string, userId: number, businessId: number, locationId: number;
+  let env: typeof import("../config/env.js").env;
+  let original: boolean;
+  const api = async (path: string, body?: unknown, token = web, terminalId?: number,shiftId?:number) => {
+    const res = await fetch(base + "/api/" + path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: "Bearer " + token } : {}),
+        ...(businessId ? { "X-Business-Id": String(businessId) } : {}),
+        ...(locationId ? { "X-Location-Id": String(locationId) } : {}),
+        ...(shiftId?{"X-Register-Session-Id":String(shiftId)}:{}),
+        ...(terminalId ? { "X-Terminal-Id": String(terminalId) } : {}),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const value = await res.json() as any;
+    return { status: res.status, data: value.data ?? value, cookie: res.headers.has("set-cookie") };
+  };
+  const device = (terminalId: number | null = null) => ({
+    businessId, locationId, terminalId, platform: "windows", installationId: randomUUID(),
+    installationKey: randomBytes(32).toString("base64url"),
+  });
+  const status = (token: string) => api("auth/device/status", undefined, token);
+  const claim = (terminalId: number, confirmed = false) =>
+    api("devices/issue", { kind: "station", terminalId, confirmed });
+  const setCap = async (cap: number) => sql.query(`UPDATE subscription_plans SET limits=jsonb_build_object('maxTerminals',$2::int)
+    WHERE id=(SELECT plan_id FROM subscriptions WHERE business_id=$1)`, [businessId, cap]);
+
+  before(async () => {
+    await sql.connect();
+    await ensureTestTrial(sql);
+    const { buildApp } = await import("../app.js");
+    env = (await import("../config/env.js")).env;
+    original = env.nativeEnrollmentEnabled;
+    Object.assign(env, { nativeEnrollmentEnabled: true });
+    const { ensureRbacSeed } = await import("../rbac/seed.js");
+    await ensureRbacSeed();
+    server = buildApp().listen(0, "127.0.0.1");
+    await once(server, "listening");
+    base = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+    assert.equal((await api("auth/register", { ...login, fullName: "Device Owner" })).status, 201);
+    const browser = await api("auth/login", login);
+    assert.equal(browser.cookie, true);
+    web = browser.data.accessToken;
+    userId = browser.data.user.id;
+    businessId = (await api("businesses", { name: "Session shop" })).data.business.id;
+    locationId = (await api("locations", { name: "Main" })).data.id;
+    await selectTestBillingPlan(sql, businessId);
+  });
+  after(async () => {
+    if (env) Object.assign(env, { nativeEnrollmentEnabled: original });
+    server?.close();
+    await sql.end();
+  });
+
+  it("keeps browser login available when installed sign-in is paused", async () => {
+    Object.assign(env, { nativeEnrollmentEnabled: false });
+    assert.equal((await api("auth/device/login", { ...login, ...device() })).status, 403);
+    assert.equal((await api("auth/login", login)).status, 200);
+    Object.assign(env, { nativeEnrollmentEnabled: true });
+  });
+
+  it("isolates owner reports, rotates once under contention and revokes a single installation", async () => {
+    const d = device();
+    const first = await api("auth/device/login", { ...login, ...d });
+    assert.equal(first.status, 200);
+    assert.equal(first.cookie, false);
+    const { accessToken, refreshToken, snapshot, sessionId } = first.data;
+    assert.equal(snapshot.subscription, "trialing");
+    assert.equal(snapshot.canSell, false);
+    assert.equal(snapshot.userId, userId);
+    assert.ok(snapshot.expiresAt > snapshot.issuedAt && snapshot.expiresAt - snapshot.issuedAt <= 14400000);
+    assert.equal((await api("auth/device/report", undefined, accessToken)).data.completedSales, 0);
+    assert.equal((await api("auth/me", undefined, accessToken)).status, 401);
+    assert.equal((await status(web)).status, 401);
+    assert.equal((await api("offline/sync", { ops: [] }, accessToken)).status, 401);
+    const rotate = (change = {}) => api("auth/device/refresh", { ...d, refreshToken, ...change });
+    for (const change of [{ locationId: locationId + 1 }, { installationId: randomUUID() },
+      { installationKey: device().installationKey }, { platform: "ios" }]) assert.equal((await rotate(change)).status, 401);
+    const responses = await Promise.all([rotate(), rotate()]);
+    assert.deepEqual(responses.map(r => r.status).sort(), [200, 401]);
+    const next = responses.find(r => r.status === 200)!.data;
+    assert.equal((await status(accessToken)).status, 401);
+    assert.equal((await status(next.accessToken)).status, 200);
+    assert.equal((await api("auth/device/sessions")).data[0].id, sessionId);
+    const other = (await api("auth/device/login", { ...login, ...device(), platform: "android" })).data;
+    await api("auth/device/revoke", { sessionId });
+    assert.equal((await status(next.accessToken)).status, 401);
+    assert.equal((await rotate({ refreshToken: next.refreshToken })).status, 401);
+    assert.equal((await status(other.accessToken)).status, 200);
+  });
+
+  it("serializes concurrent terminal creation and rechecks the limit on reactivation", async () => {
+    await setCap(1);
+    const created = await Promise.all(["A","B"].map(name => api("terminals", { name })));
+    assert.deepEqual(created.map(r => r.status).sort(), [201,403]);
+    const terminalId = created.find(r => r.status === 201)!.data.id;
+    const { updateTerminal } = await import("../modules/hardware/terminals.service.js");
+    const unusedCode = (await claim(terminalId)).data.code;
+    await updateTerminal(businessId, terminalId, null, { status: "inactive" }, userId);
+    assert.equal((await api("terminals", { name: "Second" })).status, 201);
+    await assert.rejects(updateTerminal(businessId, terminalId, null, { status: "active" }, userId), /plan allows/);
+    const pair = await api("terminals/pairing-code", {});
+    assert.equal(pair.status, 201);
+    assert.equal((await api("bridge/pair", { code:pair.data.code, deviceName:"Third" })).status, 403);
+    await setCap(3);
+    await updateTerminal(businessId, terminalId, null, { status: "active" }, userId);
+    assert.equal((await api("auth/device/login", { ...login, ...device(terminalId), code:unusedCode })).status, 409);
+  });
+
+  it("checks mode, subscription, pairing and revocation on every operation without opening cash", async () => {
+    const terminalId = (await api("terminals", { name: "Till" })).data.id;
+    const d = device(terminalId);
+    const { code } = (await claim(terminalId)).data;
+    const input = { ...login, ...d, code };
+    const item = (await sql.query("INSERT INTO products (business_id,name) VALUES ($1,'Shared item') RETURNING id", [businessId])).rows[0].id;
+    const mode = async (mode: string, devicesSynced = true) => {
+      const state = await api("businesses/" + businessId + "/operations");
+      const result = await fetch(base + "/api/businesses/" + businessId + "/mode", {
+        method:"PATCH",headers:{ Authorization:"Bearer " + web, "Content-Type":"application/json" },
+        body:JSON.stringify({ mode, devicesSynced, revision:state.data.operations.channels.impact.revision }),
+      });
+      assert.equal(result.status, devicesSynced ? 200 : 409);
+      if (!devicesSynced) assert.equal((await result.json() as any).code, "TERMINAL_REVIEW_REQUIRED");
+    };
+    await mode("online_only", false);
+    await mode("online_only");
+    assert.equal((await api("auth/device/login", input)).status, 403);
+    await mode("omnichannel");
+    const products = await sql.query("SELECT id FROM products WHERE business_id=$1 AND name='Shared item'", [businessId]);
+    assert.deepEqual(products.rows, [{id:item}]);
+    const paired = await api("auth/device/login", input);
+    assert.equal(paired.status, 200);
+    const { accessToken, refreshToken } = paired.data;
+    const pilot = env.windowsPilot;
+    try {
+      Object.assign(env,{windowsPilot:false});
+      assert.equal((await api("auth/device/register",undefined,accessToken,terminalId)).status,401);
+      Object.assign(env,{windowsPilot:true});
+      const register = await api("auth/device/register",undefined,accessToken,terminalId);
+      assert.equal(register.status,200);
+      assert.equal(register.data.terminalId,terminalId);
+      assert.equal((await api("auth/device/register",undefined,accessToken,terminalId+1)).status,403);
+      assert.equal((await api("auth/me",undefined,accessToken,terminalId)).status,401);
+      assert.equal((await api("offline/sync",{ops:[]},accessToken,terminalId)).status,401);
+      assert.equal((await api("terminals",{name:"Unapproved"},accessToken,terminalId)).status,401);
+      assert.equal((await api("hardware/commands",{terminalId,type:"drawer_open"},accessToken,terminalId)).status,401);
+      assert.equal((await api("sales",{saleDate:new Date().toISOString(),customerId:null,
+        payments:[{method:"card",amount:100}],discount:null,vatPercent:0,idempotencyKey:randomUUID(),
+        items:[{variantId:1,quantity:1,unitPrice:100,discount:null}]},accessToken,terminalId)).status,400);
+    } finally {
+      Object.assign(env,{windowsPilot:pilot});
+    }
+    assert.equal((await api("auth/device/login", input)).status, 409);
+    assert.equal((await api("auth/device/report", undefined, accessToken)).status, 403);
+    assert.equal((await claim(terminalId)).status, 409);
+    const replacement = await claim(terminalId, true);
+    await sql.query(`INSERT INTO sync_conflicts (business_id,terminal_id,op_id,op_type,reason,message)
+      VALUES ($1,$2,$3,'sale.create','stock','Pending receipt')`, [businessId,terminalId,randomUUID()]);
+    assert.equal((await api("auth/device/login", { ...input, code: replacement.data.code })).status, 409);
+    assert.equal((await claim(terminalId, true)).status, 409);
+    assert.equal((await api("auth/device/login", { ...login, ...device(terminalId) })).status, 401);
+    assert.equal((await api("sync/operations", undefined, web, terminalId)).status, 403);
+    assert.equal((await status(accessToken)).data.accessMode, "full");
+    const mobile = await api("auth/device/login", { ...login, ...device(), platform:"ios" });
+    assert.equal(mobile.status, 200);
+    await sql.query("UPDATE subscriptions SET current_period_end=now()-interval '1 minute' WHERE business_id=$1", [businessId]);
+    assert.equal((await status(accessToken)).data.accessMode, "read_only");
+    assert.equal((await status(mobile.data.accessToken)).data.accessMode, "read_only");
+    assert.equal((await api("terminals", {name:"During lapse"})).status, 403);
+    assert.equal((await api("offline/sync", { ops: [] },web,terminalId)).status, 403);
+    await sql.query("UPDATE subscriptions SET status='active',current_period_end=now()+interval '1 month' WHERE business_id=$1", [businessId]);
+    assert.equal((await status(accessToken)).data.accessMode, "full");
+    assert.equal((await status(mobile.data.accessToken)).data.accessMode, "full");
+    assert.equal((await api("devices/revoke", { kind: "station", terminalId })).status, 200);
+    assert.equal((await status(accessToken)).status, 401);
+    assert.equal((await api("auth/device/refresh", { ...d, refreshToken })).status, 401);
+    const { updateTerminal } = await import("../modules/hardware/terminals.service.js");
+    await assert.rejects(updateTerminal(businessId, terminalId, null, { locationId:locationId+1 }, userId), /conflicts/);
+    assert.equal((await sql.query("SELECT FROM register_sessions WHERE business_id=$1",[businessId])).rowCount, 0);
+  });
+
+  it("rechecks a cashier's current role and branch and denies inventory-only staff at the till", async () => {
+    await setCap(4);
+    const terminalId = (await api("terminals", { name:"Staff" })).data.id;
+    const d = device(terminalId);
+    const { code } = (await claim(terminalId)).data;
+    const cashier = (await sql.query("SELECT id FROM roles WHERE business_id=$1 AND slug='cashier'",[businessId])).rows[0].id;
+    const credentials = { email: "cashier-"+randomUUID()+"@example.test", password:login.password };
+    const created = await api("users", { ...credentials, fullName:"Staff member", roleIds:[cashier], locationIds:[locationId] });
+    assert.equal(created.status, 201);
+    const staffId = created.data.userId;
+    const signed = await api("auth/device/login", { ...credentials, ...d, code });
+    assert.equal(signed.status, 200);
+    assert.ok(signed.data.snapshot.permissions.includes("pos.view"));
+    const previous={windowsPilot:env.windowsPilot,windowsCustomers:env.windowsCustomers,windowsTracking:env.windowsTracking};
+    try {
+      Object.assign(env,{windowsPilot:true,windowsCustomers:true,windowsTracking:true});
+      const lookup=(body:unknown)=>api("auth/device/register/lookup",body,signed.data.accessToken,terminalId);
+      const customerId=(await sql.query("INSERT INTO customers(business_id,name,phone) VALUES($1,'Private ledger','01700000092') RETURNING id",[businessId])).rows[0].id;
+      const limited=(await sql.query("INSERT INTO roles(business_id,name,slug) VALUES($1,'Limited register','limited-register') RETURNING id",[businessId])).rows[0].id;
+      await sql.query("INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE key IN ('customers.view','pos.create_sale','pos.view','products.view','cash_register.view')",[limited]);
+      for(const table of ["user_roles","business_memberships"]){
+        await sql.query("UPDATE "+table+" SET role_id=$1 WHERE business_id=$2 AND user_id=$3",[limited,businessId,staffId]);
+      }
+      const result=await lookup({action:"customer",customerId});
+      assert.equal(result.status,200,JSON.stringify(result.data));
+      assert.equal(result.data.credit,null);
+      assert.equal(result.data.points,null);
+      assert.equal(result.data.storeCredit,null);
+      assert.equal((await lookup({action:"stock",kind:"serial",variantId:1,q:"",after:0})).status,403);
+      await sql.query("DELETE FROM role_permissions WHERE role_id=$1 AND permission_id IN (SELECT id FROM permissions WHERE key='customers.view')",[limited]);
+      assert.equal((await lookup({action:"customer",customerId})).status,403);
+    }finally{Object.assign(env,previous);}
+    const cashierWeb=(await api("auth/login",credentials)).data.accessToken;
+    assert.equal((await api("sync/recovery",undefined,cashierWeb)).status,403);
+    assert.equal((await api("sync/recovery",{reference:randomUUID(),request:randomUUID(),decision:"inspect"},cashierWeb)).status,403);
+    assert.equal((await api("auth/device/login", { ...credentials,...device() })).status, 403);
+    const stock = (await sql.query(`INSERT INTO roles(business_id,name,slug) VALUES ($1,'Stock only','stock-only') RETURNING id`,
+      [businessId])).rows[0].id;
+    await sql.query("INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE key='inventory.view'", [stock]);
+    for (const table of ["user_roles","business_memberships"]) {
+      await sql.query("UPDATE " + table + " SET role_id=$1 WHERE business_id=$2 AND user_id=$3", [stock,businessId,staffId]);
+    }
+    assert.equal((await status(signed.data.accessToken)).status, 403);
+    assert.equal((await api("auth/device/refresh", { ...d, refreshToken: signed.data.refreshToken })).status, 403);
+  });
+
+  it("isolates Android reads by live assignment, permission and branch, including online-only shops", async () => {
+    const flag=env.androidReads;
+    const basePath="auth/device/android/";
+    const call=(path:string,token:string)=>api(basePath+path,undefined,token);
+    try {
+      Object.assign(env,{androidReads:false});
+      assert.equal((await api(basePath+"branches",login)).status,403);
+      Object.assign(env,{androidReads:true});
+      const other=(await api("locations",{name:"East"})).data.id;
+      assert.ok(other);
+      const choices=await api(basePath+"branches",login);
+      assert.equal(choices.cookie,false);
+      assert.equal(choices.data.filter((r:any)=>r.businessId===businessId).length,2);
+      assert.equal((await call("overview",web)).status,401);
+      const win=(await api("auth/device/login",{...login,...device()})).data;
+      assert.equal((await call("overview",win.accessToken)).status,403);
+      const android={...device(),platform:"android"};
+      const owner=(await api("auth/device/login",{...login,...android})).data.accessToken;
+      assert.equal((await api("sales",{},owner)).status,401);
+      const sku=randomUUID();
+      const {rows:[v]}=await sql.query(`WITH p AS (INSERT INTO products(business_id,name,status)
+        VALUES($1,'Tea','active') RETURNING id)
+        INSERT INTO product_variants(business_id,product_id,sku,barcode,status,selling_price,alert_quantity)
+        SELECT $1,p.id,$2,'810041','active',40,5 FROM p RETURNING id`,[businessId,sku]);
+      await sql.query(`INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity)
+        VALUES($1,$2,$3,3),($1,$4,$3,99)`,[businessId,locationId,v.id,other]);
+      // Direct fixtures must not take INV numbers from the legacy global default.
+      // On a fresh database those collide with the first real checkout in this business.
+      await sql.query(`INSERT INTO sales(business_id,location_id,channel,final_total,due_amount,payment_status,invoice_number)
+        VALUES($1,$2,'custom_storefront',40,10,'partial','FIX-STORE'),($1,$3,'woocommerce',120,0,'paid','FIX-WOO')`,[businessId,locationId,other]);
+      await sql.query("UPDATE businesses SET mode='online_only' WHERE id=$1",[businessId]);
+      const summary=await call("overview",owner);
+      assert.equal(summary.status,200);
+      assert.equal(Number(summary.data.sales),40);
+      assert.equal(Number(summary.data.dues),10);
+      assert.equal(Number(summary.data.low),1);
+      assert.equal(summary.data.orders.length,1);
+      assert.equal(summary.data.orders[0].channel,"custom_storefront");
+      assert.equal((await call("products?locationId="+other,owner)).status,400);
+      for(const query of ["barcode=810041","q="+sku]) {
+        const products=await call("products?"+query,owner);
+        assert.equal(products.status,200);
+        assert.equal(products.data.items.length,1);
+        assert.equal(Number(products.data.items[0].quantity),3);
+        assert.equal(products.data.items[0].cost,undefined);
+      }
+      const staff=(await sql.query("INSERT INTO roles(business_id,name,slug) VALUES($1,'Android stock','android-stock') RETURNING id",[businessId])).rows[0].id;
+      await sql.query("INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE key='inventory.view'",[staff]);
+      const credentials={ email:"stock-"+randomUUID()+"@example.test",password:login.password };
+      const member=await api("users",{...credentials,fullName:"Reader",roleIds:[staff],locationIds:[locationId]});
+      assert.equal(member.status,201);
+      assert.equal((await api(basePath+"branches",credentials)).data.length,1);
+      const request={...credentials,...device(),platform:"android"};
+      assert.equal((await api("auth/device/login",request)).status,403);
+      await sql.query("INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE key='products.view'",[staff]);
+      assert.equal((await api("auth/device/login",{...request,locationId:other})).status,403);
+      const stock=(await api("auth/device/login",request)).data.accessToken;
+      const view=await call("overview",stock);
+      assert.equal(view.status,200);
+      for(const key of ["sales","profit","dues","orders"]) assert.equal(view.data[key],null);
+      assert.equal((await api("auth/device/report",undefined,stock)).status,403);
+      assert.equal((await call("products",stock)).status,200);
+      await sql.query("DELETE FROM user_location_assignments WHERE business_id=$1 AND user_id=$2",[businessId,member.data.userId]);
+      assert.equal((await call("products",stock)).status,403);
+      Object.assign(env,{androidReads:false});
+      assert.equal((await call("overview",owner)).status,403);
+    } finally {
+      Object.assign(env,{androidReads:flag});
+      await sql.query("UPDATE businesses SET mode='omnichannel' WHERE id=$1",[businessId]);
+    }
+  });
+
+  it("runs a phone-only shift, checks the reviewed pack and recovers one cash receipt",async(t)=>{
+    const flags={androidReads:env.androidReads,androidCheckout:env.androidCheckout};
+    const path="auth/device/android/";
+    const {terminalId:_,...install}={...device(),platform:"android",...login};
+    try{
+      Object.assign(env,{androidReads:true,androidCheckout:false});
+      assert.equal((await api(path+"setup",install)).status,403);
+      Object.assign(env,{androidCheckout:true});
+      await setCap(10);
+      const setup=await api(path+"setup",install);
+      assert.equal(setup.status,200);
+      const {terminalId,code}=setup.data;
+      const first=await api("auth/device/login",{...install,terminalId,code});
+      assert.equal(first.status,200);
+      const token=first.data.accessToken;
+      const call=(route:string,data?:unknown)=>api(path+route,data,token);
+      assert.deepEqual((await api(path+"setup",install)).data,{terminalId});
+      assert.equal((await api("sales",{},token)).status,401);
+      const reader=await api("auth/device/login",{...install,terminalId:null});
+      assert.equal((await api(path+"till",undefined,reader.data.accessToken)).status,403);
+      const {rows:[customer]}=await sql.query("INSERT INTO customers(business_id,name,phone) VALUES($1,'Anika','01711112222') RETURNING id",[businessId]);
+      const {rows:[pack]}=await sql.query(`WITH u AS (INSERT INTO units(business_id,name,abbreviation)
+         VALUES($1,'Box','box') RETURNING id),
+         p AS (INSERT INTO products(business_id,name,status) VALUES($1,'Tea packets','active') RETURNING id),
+         v AS (INSERT INTO product_variants(business_id,product_id,sku,barcode,status,selling_price)
+         SELECT $1,p.id,'pack-'||p.id,'871555','active',10 FROM p RETURNING id,product_id)
+         INSERT INTO product_unit_conversions(business_id,product_id,variant_id,unit_id,conversion_factor,sale_price)
+         SELECT $1,v.product_id,v.id,u.id,6,55 FROM v,u RETURNING id,variant_id`,[businessId]);
+      await sql.query("INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity) VALUES($1,$2,$3,30)",[businessId,locationId,pack.variant_id]);
+      await sql.query(`INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining)
+        VALUES($1,$2,$3,'PACK-1',5,30,30)`,[businessId,locationId,pack.variant_id]);
+      const secondBranch=(await api("locations",{name:"Pack warehouse"})).data.id;
+      await sql.query("INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity) VALUES($1,$2,$3,90)",[businessId,secondBranch,pack.variant_id]);
+      const search=await call("catalog?barcode=871555");
+      assert.equal(search.status,200);
+      assert.equal(search.data.items.length,1);
+      assert.equal((await call("catalog?locationId="+secondBranch)).status,400);
+      assert.equal(search.data.items[0].packs[0].factor,6);
+      assert.equal(search.data.items[0].onHand,30);
+      assert.equal((await call("customers?q=Anika")).data[0].id,customer.id);
+      const original=await call("overview");
+      const till=await call("till");
+      assert.equal(till.status,200);
+      const drawer=till.data.drawers.find((d:any)=>d.name.startsWith("Android ")).id;
+      const order={shiftId:1,customerId:customer.id,items:[{variantId:pack.variant_id,uomConversionId:pack.id,quantity:1},
+        {variantId:pack.variant_id,uomConversionId:null,quantity:1}]};
+      assert.equal((await call("quote",order)).status,409);
+      const opened=await call("open",{drawer,amount:100});
+      assert.equal(opened.status,200);
+      order.shiftId=opened.data.id;
+      const review=await call("quote",order);
+      assert.equal(review.status,200);
+      assert.equal(review.data.total,65);
+      assert.equal(review.data.subtotal,65);
+      assert.equal(review.data.discount,0);
+      const payment={value:review.data.value,signature:review.data.signature,cash:70};
+      assert.equal((await call("pay",{...payment,value:payment.value+" "})).status,400);
+      assert.equal((await call("pay",{...payment,cash:64})).status,400);
+      const second=(await call("quote",order)).data;
+      const otherInstall={...device(),platform:"android",...login};
+      const otherSetup=await api(path+"setup",{...install,installationId:otherInstall.installationId,installationKey:otherInstall.installationKey});
+      const otherLogin=await api("auth/device/login",{...otherInstall,...otherSetup.data});
+      assert.equal(otherLogin.status,200);
+      assert.equal((await api(path+"pay",payment,otherLogin.data.accessToken)).status,403);
+      assert.equal((await api(path+"close",{shiftId:order.shiftId,counted:100,key:randomUUID()},otherLogin.data.accessToken)).status,403);
+      await sql.query("UPDATE product_variants SET selling_price=12 WHERE id=$1",[pack.variant_id]);
+      assert.equal((await call("pay",payment)).status,409);
+      await sql.query("UPDATE product_variants SET selling_price=10 WHERE id=$1",[pack.variant_id]);
+      await sql.query("UPDATE product_unit_conversions SET conversion_factor=7 WHERE id=$1",[pack.id]);
+      assert.equal((await call("pay",payment)).status,409);
+      await sql.query("UPDATE product_unit_conversions SET conversion_factor=6 WHERE id=$1",[pack.id]);
+      const [a,b]=await Promise.all([call("pay",payment),call("pay",payment)]);
+      assert.equal(a.status,200);assert.equal(b.status,200);
+      assert.equal(a.data.invoice,b.data.invoice);
+      assert.equal(a.data.change,5);
+      assert.equal(a.data.items.length,2);
+      const after=await call("overview");
+      assert.equal(Number(after.data.sales)-Number(original.data.sales),65);
+      const closing={shiftId:order.shiftId,counted:165,key:randomUUID()};
+      assert.equal((await call("close",{...closing,shiftId:order.shiftId+1})).status,403);
+      const done=await call("close",closing);
+      assert.equal(done.status,200);
+      assert.equal(done.data.difference,0);
+      assert.equal((await call("pay",payment)).data.invoice,a.data.invoice);
+      const unpaid={value:second.value,signature:second.signature,cash:70};
+      assert.equal((await call("pay",unpaid)).status,409);
+      t.mock.timers.enable({apis:["Date"],now:Date.now()+301000});
+      try {
+        assert.equal((await call("pay",payment)).data.invoice,a.data.invoice);
+        assert.equal((await call("pay",unpaid)).data.code,"ANDROID_QUOTE_EXPIRED");
+      } finally {t.mock.timers.reset();}
+      assert.equal(Number((await sql.query("SELECT quantity FROM inventory_stock WHERE variant_id=$1 AND location_id=$2",[pack.variant_id,locationId])).rows[0].quantity),23);
+      assert.equal((await call("catalog?barcode=871555")).data.items[0].onHand,23);
+      const role=(await sql.query("INSERT INTO roles(business_id,name,slug) VALUES($1,'Till only','till-only') RETURNING id",[businessId])).rows[0].id;
+      await sql.query("INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE key IN ('pos.view','pos.create_sale','products.view','cash_register.view')",[role]);
+      const cashier={email:randomUUID()+"@example.test",password:login.password};
+      assert.equal((await api("users",{...cashier,fullName:"Till only",roleIds:[role],locationIds:[locationId]})).status,201);
+      const limited=(await api("terminals",{name:"Limited stock visibility"})).data.id;
+      const staffLogin=await api("auth/device/login",{...device(limited),code:(await claim(limited)).data.code,...cashier,platform:"android"});
+      assert.equal(staffLogin.status,200);
+      const hidden=await api(path+"catalog?barcode=871555",undefined,staffLogin.data.accessToken);
+      assert.equal(hidden.status,200);
+      assert.equal(hidden.data.items[0].onHand,null);
+      assert.equal((await sql.query("SELECT FROM sales WHERE business_id=$1 AND customer_id=$2",[businessId,customer.id])).rowCount,1);
+      Object.assign(env,{androidCheckout:false});
+      assert.equal((await call("till")).status,403);
+    }finally{Object.assign(env,flags);}
+  });
+
+  it("reserves exact Android stock and value, survives a lost reply and never reclaims on expiry",async(t)=>{
+    if(!(await sql.query("SELECT to_regclass('android_offline_grants') AS name")).rows[0].name)
+      return t.skip("Requires the optional Android pilot draft on ezpos_test.");
+    const flags={androidReads:env.androidReads,androidCheckout:env.androidCheckout,androidOffline:env.androidOffline};
+    const path="auth/device/android/";
+    try {
+      Object.assign(env,{androidReads:true,androidCheckout:true,androidOffline:true});
+      await setCap(25);
+      const {rows:[variant]}=await sql.query(`WITH p AS (INSERT INTO products(business_id,name,status) VALUES($1,'Mobile allowance','active') RETURNING id)
+        INSERT INTO product_variants(business_id,product_id,sku,status,selling_price)
+        SELECT $1,p.id,'allow-'||p.id,'active',1000 FROM p RETURNING id`,[businessId]);
+      await sql.query("INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity) VALUES($1,$2,$3,22)",[businessId,locationId,variant.id]);
+      await sql.query(`INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining)
+        VALUES($1,$2,$3,'OFF-1',500,22,22)`,[businessId,locationId,variant.id]);
+      const cashier=(await sql.query("SELECT id FROM roles WHERE business_id=$1 AND slug='cashier'",[businessId])).rows[0].id;
+      async function phone(n:number){
+        const credentials={email:randomUUID()+"@example.test",password:login.password};
+        const uid=(await api("users",{...credentials,fullName:"Mobile "+n,roleIds:[cashier],locationIds:[locationId]})).data.userId;
+        const d=device();
+        const terminalId=(await api("terminals",{name:"Android "+n})).data.id;
+        const drawer=(await api("registers",{name:"Android drawer "+n})).data.id;
+        const code=(await claim(terminalId)).data.code;
+        const token=(await api("auth/device/login",{...d,terminalId,code,...credentials,platform:"android"})).data.accessToken;
+        const call=(route:string,data?:unknown)=>api(path+route,data,token);
+        const shiftId=(await call("open",{drawer,amount:0})).data.id;
+        assert.ok(shiftId);
+        const request=(quantity=2,key=randomUUID())=>({key,shiftId,items:[{variantId:variant.id,quantity}]});
+        assert.equal((await call("reserve",request())).status,403);
+        assert.equal((await call("till")).data.offline,false);
+        await sql.query(`INSERT INTO android_offline_approvals(business_id,location_id,terminal_id,user_id,installation_id,approved_by,valid_until)
+          VALUES($1,$2,$3,$4,$5,$6,now()+interval '4 minutes')`,[businessId,locationId,terminalId,uid,d.installationId,userId]);
+        assert.equal((await call("till")).data.offline,true);
+        return {call,request,shiftId,terminalId,drawer,credentials};
+      }
+      const a=await phone(1),b=await phone(2),c=await phone(3);
+      assert.equal((await a.call("reserve",a.request(3))).status,400);
+      assert.equal((await a.call("reserve",a.request(0.5))).status,400);
+      const missing=a.request();
+      for(let n=0;n<2;n++)assert.equal((await a.call("recover",missing)).data.state,"cancelled");
+      assert.equal((await a.call("reserve",missing)).status,409);
+      const req=a.request();
+      const first=await a.call("reserve",req);
+      assert.equal(first.status,200,JSON.stringify(first.data));
+      assert.equal(first.data.poisha,200000);
+      assert.ok(first.data.expires-first.data.issued<=241000);
+      assert.equal((await a.call("reserve",req)).data.key,req.key);
+      await assert.rejects(sql.query("UPDATE offline_allocations SET consumed_qty=allocated_qty WHERE terminal_id=$1 AND variant_id=$2",
+        [a.terminalId,variant.id]),/Reconcile outstanding Android stock/);
+      const grants=[req.key];
+      for(let n=0;n<4;n++)grants.push((await a.call("reserve",a.request())).data.key);
+      assert.equal((await a.call("reserve",a.request(1))).status,409);
+      assert.equal((await a.call("close",{shiftId:a.shiftId,counted:0,key:randomUUID()})).status,409);
+      for(let n=0;n<4;n++)assert.equal((await b.call("reserve",b.request())).status,200);
+      const race=await Promise.all([b.call("reserve",b.request()),c.call("reserve",c.request())]);
+      assert.deepEqual(race.map(r=>r.status).sort(),[200,409]);
+      const stock=async()=>Number((await sql.query("SELECT browser_held_quantity(id) AS held FROM inventory_stock WHERE variant_id=$1",[variant.id])).rows[0].held);
+      assert.equal(await stock(),20);
+      const op={key:req.key,at:first.data.issued+10,cash:200000};
+      const review=()=>api("sync/recovery",{reference:req.key,request:randomUUID(),decision:"inspect"});
+      assert.equal((await review()).data.state,"device_pending");
+      // Optional cross-platform fixture runs with both workspaces present.
+      const copy = process.env.EZPOS_SQLITE_DRILL === "1"
+        ? await (await import(new URL("../../../ezPosMobile/test/recovery-fixture.mjs",import.meta.url).href))
+            .snapshotPending(t,req,first.data,op)
+        : null;
+      assert.equal((await b.call("upload",op)).status,409);
+      assert.equal((await a.call("upload",{...op,at:first.data.expires})).status,400);
+      assert.equal((await a.call("upload",{...op,cash:199999})).status,400);
+      await sql.query("UPDATE product_variants SET selling_price=1100 WHERE id=$1",[variant.id]);
+      assert.equal((await a.call("upload",op)).status,409);
+      assert.equal(await stock(),20);
+      await sql.query("UPDATE product_variants SET selling_price=1000 WHERE id=$1",[variant.id]);
+      Object.assign(env,{androidOffline:false});
+      assert.equal((await a.call("reserve",a.request())).status,403);
+      const recovered=await a.call("recover",req);
+      assert.equal(recovered.data.expires,first.data.expires);
+      assert.equal(recovered.data.poisha,200000);
+      assert.equal((await b.call("recover",req)).status,409);
+      t.mock.timers.enable({apis:["Date"],now:first.data.expires+100});
+      let result;
+      try{
+        // A reconnect obtains a fresh access token in the app. Keep the
+        // integration access JWT valid by limiting the permit to a few seconds.
+        result=await a.call("upload",op);
+      }finally{t.mock.timers.reset();}
+      assert.equal(result.status,200,JSON.stringify(result.data));
+      assert.equal((await a.call("upload",op)).data.invoice,result.data.invoice);
+      assert.equal(await stock(),18);
+      assert.equal((await a.call("resolve",{key:req.key,saleId:null})).status,409);
+      assert.equal((await review()).data.state,"device_ack");
+      if(process.env.EZPOS_QA_EMULATOR){
+        const {runRecoveryEmulator}=await import(new URL("../../../ezPosMobile/test/run-recovery-emulator.mjs",import.meta.url).href);
+        await runRecoveryEmulator({ticket:first.data,request:req,payment:op,accepted:result.data,call:a.call});
+        assert.equal((await review()).data.state,"confirmed");
+        assert.equal(await stock(),18);
+      }
+      const ack={key:req.key,saleId:result.data.saleId};
+      for(let n=0;n<2;n++)assert.equal((await a.call("resolve",ack)).data.state,"confirmed");
+      assert.equal((await review()).data.state,"confirmed");
+      const reviewStarted = performance.now();
+      if(copy){
+        // A reply was lost after the server committed. Compare to the
+        // confirmed operation, then retry the immutable original key once.
+        const [pending]=copy.list();
+        const accepted=await sql.query("SELECT sale_id FROM android_offline_grants WHERE op=$1 AND state='confirmed'",[pending.key]);
+        assert.equal(accepted.rows[0].sale_id,result.data.saleId);
+        const retry=await a.call("upload",pending.payment);
+        assert.equal(retry.data.invoice,result.data.invoice);
+        copy.posted(retry.data);
+        copy.finish((await a.call("resolve",ack)).data);
+        assert.equal(copy.list()[0].state,"confirmed");
+        assert.equal(await stock(),18);
+      }
+      for(const key of grants.slice(1))assert.equal((await a.call("resolve",{key,saleId:null})).data.state,"released");
+      assert.equal(await stock(),10);
+      // Missing phone, no local evidence. Its outstanding grants survive
+      // revocation and cannot be adopted by a replacement counter.
+      assert.equal((await claim(b.terminalId,true)).status,409);
+      assert.equal((await api("devices/revoke",{kind:"station",terminalId:b.terminalId})).status,200);
+      assert.ok([401,403].includes((await b.call("till")).status));
+      assert.equal((await claim(b.terminalId,true)).status,409);
+      assert.equal(await stock(),10);
+      assert.equal((await a.call("upload",{...op,key:grants[1]})).status,409);
+      assert.equal((await a.call("close",{shiftId:a.shiftId,counted:2000,key:randomUUID()})).data.difference,0);
+      assert.equal((await sql.query("SELECT FROM sales WHERE business_id=$1 AND idempotency_key=$2",[businessId,req.key])).rowCount,1);
+      if (copy) {
+        // Start the replacement clock only after the original receipt, grants
+        // and shift balance are reconciled. The missing phone stays fenced.
+        const reconciled = performance.now();
+        Object.assign(env, { androidOffline: true });
+        const terminalId = a.terminalId;
+        assert.equal((await api("devices/revoke", { kind: "station", terminalId })).status, 200);
+        assert.ok([401, 403].includes((await a.call("till")).status));
+        const issued = await claim(terminalId, true);
+        assert.ok(issued.data.code);
+        const replacement = await api("auth/device/login", {
+          ...device(terminalId), ...a.credentials, platform: "android", code: issued.data.code,
+        });
+        assert.equal(replacement.status, 200);
+        const next = (route: string, data?: unknown) =>
+          api(path + route, data, replacement.data.accessToken);
+        const till = await next("till");
+        assert.equal(till.status, 200);
+        assert.equal(till.data.offline, false, "A fresh installation needs its own offline approval");
+        const shift = await next("open", { drawer: a.drawer, amount: 0 });
+        assert.equal(shift.status, 200);
+        const shiftId = shift.data.id;
+        assert.equal((await next("reserve", { ...a.request(1), shiftId })).status, 403);
+        const quote = await next("quote", {
+          shiftId, customerId: null,
+          items: [{ variantId: variant.id, uomConversionId: null, quantity: 1 }],
+        });
+        assert.equal(quote.status, 200);
+        const tender = { value: quote.data.value, signature: quote.data.signature, cash: 1000 };
+        const paid = await next("pay", tender);
+        assert.equal(paid.status, 200);
+        const replacementMs = Math.ceil(performance.now() - reconciled);
+        assert.ok(paid.data.invoice && paid.data.invoice !== result.data.invoice);
+        assert.equal((await next("pay", tender)).data.invoice, paid.data.invoice);
+        assert.equal((await next("close", { shiftId, counted: 1000, key: randomUUID() })).data.difference, 0);
+        assert.ok([401, 403].includes((await a.call("upload", op)).status));
+        assert.equal((await claim(b.terminalId, true)).status, 409);
+        assert.equal(await stock(), 10);
+        const balance = await sql.query("SELECT quantity FROM inventory_stock WHERE variant_id=$1", [variant.id]);
+        assert.equal(Number(balance.rows[0].quantity), 19);
+        assert.equal((await review()).data.state, "confirmed");
+        assert.ok(replacementMs <= 60 * 60000);
+        t.diagnostic("ANDROID_REPLACEMENT " + JSON.stringify({
+          reconciliationMs: Math.ceil(reconciled - reviewStarted), replacementMs,
+          unitsRemaining: 19, unitsHeld: 10,
+        }));
+      }
+    } finally {Object.assign(env,flags);}
+  });
+
+  it("allows one Windows claim and one sale per review and acknowledges a scan exactly once",async(t)=>{
+    if(!(await sql.query("SELECT to_regclass('counter_baskets') AS name")).rows[0].name)
+      return t.skip("Requires optional android-counter-pilot.sql on ezpos_test.");
+    const flags={androidReads:env.androidReads,androidCheckout:env.androidCheckout,windowsPilot:env.windowsPilot,
+      androidHandoff:env.androidHandoff,androidScanner:env.androidScanner};
+    try{
+      Object.assign(env,{androidReads:true,androidCheckout:true,windowsPilot:true,androidHandoff:true,androidScanner:true});
+      await setCap(40);
+      const barcode=randomUUID();
+      const {rows:[variant]}=await sql.query(`WITH p AS (INSERT INTO products(business_id,name,status) VALUES($1,'Scanned tea','active') RETURNING id)
+        INSERT INTO product_variants(business_id,product_id,sku,barcode,status,selling_price)
+        SELECT $1,p.id,'scan-'||p.id,$2,'active',100 FROM p RETURNING id`,[businessId,barcode]);
+      await sql.query("INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity) VALUES($1,$2,$3,20)",[businessId,locationId,variant.id]);
+      await sql.query(`INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining)
+        VALUES($1,$2,$3,'SCAN-1',50,20,20)`,[businessId,locationId,variant.id]);
+      const role=(await sql.query("SELECT id FROM roles WHERE business_id=$1 AND slug='cashier'",[businessId])).rows[0].id;
+      async function station(n:number,platform="windows"){
+        const credentials={email:randomUUID()+"@example.test",password:login.password};
+        await api("users",{...credentials,fullName:"Counter "+n,roleIds:[role],locationIds:[locationId]});
+        const terminal=(await api("terminals",{name:"Counter "+n})).data.id;
+        const code=(await claim(terminal)).data.code;
+        const token=(await api("auth/device/login",{...device(terminal),code,...credentials,platform})).data.accessToken;
+        assert.ok(token);
+        const call=(data:unknown)=>api("auth/device/"+(platform==="windows"?"register":"android")+"/assist",data,token,terminal);
+        let shift:number|undefined;
+        if(platform==="windows"){
+          const drawer=(await api("registers",{name:"Counter "+n})).data.id;
+          const res=await api("registers/"+drawer+"/open",{openingCash:0},token,terminal);
+          assert.equal(res.status,201,JSON.stringify(res.data));
+          shift=res.data.id;
+        }
+        return {call,terminal,pay:(data:unknown)=>api("sales",data,token,terminal,shift)};
+      }
+      const a=await station(1),b=await station(2),phone=await station(3,"android"),other=await station(4,"android");
+      const hold={action:"hold",id:randomUUID(),items:[{variantId:variant.id,uomConversionId:null,quantity:2}]};
+      assert.equal((await phone.call({...hold,cash:100})).status,400);
+      for(let i=0;i<2;i++)assert.equal((await phone.call(hold)).data.id,hold.id);
+      assert.equal((await phone.call({...hold,items:[{...hold.items[0],quantity:1}]})).status,409);
+      assert.equal((await other.call(hold)).status,409);
+      const cmd={action:"claim",id:hold.id,revision:1};
+      assert.equal((await phone.call(cmd)).status,400);
+      assert.equal((await a.call({...cmd,revision:2})).status,409);
+      const race=await Promise.all([a.call(cmd),b.call(cmd)]);
+      assert.deepEqual(race.map(r=>r.status).sort(),[200,409],JSON.stringify(race));
+      const [winner,loser]=race[0]!.status===200?[a,b]:[b,a];
+      assert.equal((await loser.call({action:"list"})).data.length,0);
+      const review={...cmd,action:"review",revision:2};
+      assert.equal((await loser.call(review)).status,409);
+      await sql.query("UPDATE product_variants SET selling_price=110 WHERE id=$1",[variant.id]);
+      const q=await winner.call(review);
+      assert.equal(q.data.total,220,JSON.stringify(q));
+      assert.equal((await winner.call(review)).status,409);
+      function order(q:any,quantity:number){
+        return {saleDate:q.saleDate,customerId:null,items:[{variantId:variant.id,quantity,uomConversionId:null,unitPrice:0,discount:null}],
+         reviewedTotal:q.total,vatPercent:0,discount:null,idempotencyKey:q.key,payments:[{method:"cash",amount:q.total,tendered:q.total}]};
+      }
+      const payment=order(q.data,2);
+      assert.equal((await loser.pay(payment)).status,409);
+      assert.equal((await winner.pay(order(q.data,1))).status,409);
+      await sql.query("UPDATE product_variants SET selling_price=120 WHERE id=$1",[variant.id]);
+      assert.equal((await winner.pay(payment)).status,409);
+      const fresh=await winner.call({...review,revision:3});
+      assert.equal(fresh.data.total,240);
+      assert.equal((await winner.pay(payment)).status,409);
+      const paid=await Promise.all([winner.pay(order(fresh.data,2)),winner.pay(order(fresh.data,2))]);
+      assert.equal(paid[0]!.status,201,JSON.stringify(paid[0]!.data).slice(0,250));
+      assert.equal(paid[0]!.data.sale.id,paid[1]!.data.sale.id);
+      assert.equal((await winner.call({...review,revision:5})).status,409);
+      const pair=(await a.call({action:"invite"})).data;
+      const second=(await b.call({action:"invite"})).data;
+      assert.equal((await phone.call({action:"pair",code:pair.code})).data.terminal,a.terminal);
+      assert.equal((await other.call({action:"pair",code:pair.code})).status,409);
+      assert.equal((await phone.call({action:"pair",code:second.code})).status,409);
+      const scan={action:"scan",id:pair.id,event:randomUUID(),barcode};
+      assert.equal((await other.call(scan)).status,403);
+      const twice=await Promise.all([phone.call(scan),phone.call(scan)]);
+      assert.equal(twice[0]!.data.quantity,1,JSON.stringify(twice));
+      assert.deepEqual(twice[0],twice[1]);
+      assert.equal((await phone.call({...scan,barcode:"000"})).status,409);
+      assert.equal((await a.call({action:"list"})).data[0].lines[0].quantity,1);
+      const scanQuote=await a.call({action:"review",id:pair.id,revision:twice[0]!.data.revision});
+      assert.equal(scanQuote.data.total,120);
+      assert.equal((await phone.call({...scan,event:randomUUID()})).status,409);
+      assert.equal((await a.pay(order(scanQuote.data,1))).status,201);
+      assert.deepEqual(await phone.call(scan),twice[0]);
+      assert.equal((await phone.call({...scan,event:randomUUID()})).status,409);
+      assert.equal(Number((await sql.query("SELECT quantity FROM inventory_stock WHERE variant_id=$1",[variant.id])).rows[0].quantity),17);
+      assert.equal((await sql.query("SELECT FROM counter_baskets WHERE business_id=$1 AND state='paid'",[businessId])).rowCount,2);
+      Object.assign(env,{androidHandoff:false,androidScanner:false});
+      assert.equal((await phone.call({...hold,id:randomUUID()})).status,403);
+      assert.equal((await a.call({action:"invite"})).status,403);
+      assert.deepEqual(await phone.call(scan),twice[0]);
+      assert.equal((await phone.call({action:"disconnect",id:pair.id})).data.disconnected,true);
+      assert.equal((await phone.call(hold)).data.accepted,true);
+      assert.equal((await a.pay(order(scanQuote.data,1))).status,201);
+    }finally{Object.assign(env,flags)}
+  });
+
+  it("shares holds and reviewed draft quotations across web, Windows and Android without ringing a sale",async(t)=>{
+    if(!(await sql.query("SELECT to_regclass('native_basket_operations') AS name")).rows[0].name)
+      return t.skip("Requires native-baskets-pilot.sql");
+    const flags={androidReads:env.androidReads,androidCheckout:env.androidCheckout,windowsPilot:env.windowsPilot,nativeBaskets:env.nativeBaskets};
+    try {
+      Object.assign(env,{androidReads:true,androidCheckout:true,windowsPilot:true,nativeBaskets:true});
+      await setCap(80);
+      const route="auth/device/baskets";
+      async function station(platform:string,credentials=login){
+        const terminal=(await api("terminals",{name:"Basket "+randomUUID()})).data.id;
+        const code=(await claim(terminal)).data.code;
+        const token=(await api("auth/device/login",{...device(terminal),code,...credentials,platform})).data.accessToken;
+        assert.ok(token);
+        return (body:unknown)=>api(route,body,token,terminal);
+      }
+      const win=await station("windows"),phone=await station("android");
+      const v=(await sql.query(`WITH p AS (INSERT INTO products(business_id,name,status) VALUES($1,'Basket tea','active') RETURNING id)
+        INSERT INTO product_variants(business_id,product_id,sku,status,selling_price)
+        SELECT $1,id,'hold-'||id,'active',12 FROM p RETURNING id`,[businessId])).rows[0].id;
+      await sql.query("INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity) VALUES($1,$2,$3,12)",[businessId,locationId,v]);
+      const items=[{variantId:v,quantity:2}];
+      const menu={action:"menu"};
+      const hold={action:"hold",key:randomUUID(),name:"Blue table",items};
+      assert.equal((await phone({...hold,locationId:locationId+1})).status,400);
+      assert.equal((await phone({...hold,items:[{...items[0],unitPrice:1}]})).status,400);
+      const [first,replay]=await Promise.all([phone(hold),phone(hold)]);
+      assert.equal(first.status,200,JSON.stringify(first.data));
+      assert.deepEqual(first.data,replay.data);
+      assert.equal((await phone({...hold,name:"Changed"})).status,409);
+      assert.equal((await win(hold)).status,409);
+      assert.deepEqual((await phone(menu)).data.waiting,first.data);
+      assert.equal((await win({action:"ack",key:hold.key})).status,409);
+      assert.equal((await phone({action:"ack",key:hold.key})).status,200);
+      assert.equal((await phone(hold)).status,409);
+      const id=first.data.id;
+      assert.ok((await api("held-sales")).data.some((r:any)=>r.id===id));
+      assert.ok((await win(menu)).data.holds.some((r:any)=>r.id===id));
+      const take={action:"retrieve",id,key:randomUUID()};
+      const [one,two]=await Promise.all([win(take),phone({...take,key:randomUUID()})]);
+      assert.deepEqual([one.status,two.status].sort(),[200,409]);
+      const winner=one.status===200?win:phone;
+      const result=(await winner(menu)).data.waiting;
+      assert.equal(result.items[0].quantity,2);
+      assert.deepEqual((await winner({...take,key:result.key})).data,result);
+      await winner({action:"ack",key:result.key});
+      assert.equal((await api("held-sales")).data.some((r:any)=>r.id===id),false);
+      const webHold=await api("held-sales",{name:"From browser",items:[{...items[0],productName:"Browser tea"}]});
+      assert.equal(webHold.status,201,JSON.stringify(webHold.data));
+      const restored=await phone({...take,id:webHold.data.id,key:randomUUID()});
+      assert.equal(restored.data.items[0].productName,"Basket tea");
+      await phone({action:"ack",key:restored.data.key});
+      const protectedHold=await api("held-sales",{name:"Adjusted",items:[{...items[0],productName:"Adjusted",discount:{type:"fixed",value:1}}]});
+      assert.equal((await win({...take,id:protectedHold.data.id,key:randomUUID()})).status,400);
+      assert.ok((await api("held-sales")).data.some((r:any)=>r.id===protectedHold.data.id));
+      await sql.query("UPDATE held_sales SET expires_at=now()-interval '1 minute' WHERE id=$1",[protectedHold.data.id]);
+      assert.equal((await win({...take,id:protectedHold.data.id,key:randomUUID()})).status,409);
+      const input={items,customerId:null,notes:"Valid at this branch"};
+      const preview=await win({action:"review",...input});
+      assert.equal(preview.status,200,JSON.stringify(preview.data));
+      assert.equal(preview.data.total,24);
+      const quote={action:"quote",key:randomUUID(),...input,review:preview.data.review};
+      assert.equal((await phone(quote)).status,409);
+      await sql.query("UPDATE product_variants SET selling_price=13 WHERE id=$1",[v]);
+      assert.equal((await win(quote)).status,409);
+      quote.review=(await win({action:"review",...input})).data.review;
+      const saved=await win(quote);
+      assert.equal(saved.status,200,JSON.stringify(saved.data));
+      assert.deepEqual((await win(quote)).data,saved.data);
+      await win({action:"ack",key:quote.key});
+      const detail=await phone({action:"detail",id:saved.data.id});
+      assert.equal(detail.status,200,JSON.stringify(detail.data));
+      assert.equal(detail.data.status,"draft");
+      assert.equal(detail.data.total,26);
+      assert.equal(detail.data.items[0].quantity,2);
+      const send={action:"transition",key:randomUUID(),id:saved.data.id,version:detail.data.version,to:"sent"};
+      assert.equal((await phone({...send,to:"converted"})).status,400);
+      assert.equal((await phone(send)).data.status,"sent");
+      assert.equal((await phone(send)).data.status,"sent");
+      await phone({action:"ack",key:send.key});
+      assert.equal((await win({...send,key:randomUUID(),to:"accepted"})).status,409);
+      const current=(await win({action:"detail",id:saved.data.id})).data;
+      const accept={...send,key:randomUUID(),version:current.version,to:"accepted"};
+      assert.equal((await win(accept)).data.status,"accepted");
+      await win({action:"ack",key:accept.key});
+      const role=(await sql.query("INSERT INTO roles(business_id,name,slug) VALUES($1,'Basket cashier','basket-cashier') RETURNING id",[businessId])).rows[0].id;
+      await sql.query("INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE key IN ('pos.view','pos.create_sale','products.view','cash_register.view')",[role]);
+      const staff={email:randomUUID()+"@example.test",password:login.password};
+      assert.equal((await api("users",{...staff,fullName:"Basket cashier",roleIds:[role],locationIds:[locationId]})).status,201);
+      const limited=await station("android",staff);
+      assert.deepEqual((await limited(menu)).data.quotes,[]);
+      assert.equal((await limited({action:"detail",id:saved.data.id})).status,403);
+      assert.equal((await limited({action:"review",...input})).status,403);
+      assert.equal((await limited(accept)).status,403);
+      assert.equal((await api("quotations/"+saved.data.id)).status,200);
+      const other=(await api("locations",{name:"Basket east"})).data.id;
+      await sql.query("UPDATE quotations SET location_id=$1 WHERE id=$2",[other,saved.data.id]);
+      assert.equal((await phone({action:"detail",id:saved.data.id})).status,404);
+      assert.ok(!(await phone(menu)).data.quotes.some((r:any)=>r.id===saved.data.id));
+      assert.equal((await sql.query("SELECT quantity::int AS n FROM inventory_stock WHERE variant_id=$1",[v])).rows[0].n,12);
+      assert.equal((await sql.query("SELECT FROM sale_items WHERE variant_id=$1",[v])).rowCount,0);
+      Object.assign(env,{nativeBaskets:false});
+      assert.equal((await phone(menu)).status,403);
+      assert.equal((await win(menu)).status,403);
+    }finally{Object.assign(env,flags);}
+  });
+
+  it("converts exactly once on both registers and validates installed stock selections and receipt history",async(t)=>{
+    if(!(await sql.query("SELECT to_regclass('native_basket_operations') AS name")).rows[0].name)
+      return t.skip("Requires native-baskets-pilot.sql");
+    const flags={androidReads:env.androidReads,androidCheckout:env.androidCheckout,windowsPilot:env.windowsPilot,
+      nativeBaskets:env.nativeBaskets,nativeConversion:env.nativeConversion,nativeReceipts:env.nativeReceipts,
+      nativeCash:env.nativeCash,androidTracking:env.androidTracking,windowsTracking:env.windowsTracking,windowsCustomers:env.windowsCustomers};
+    try {
+      Object.assign(env,{androidReads:true,androidCheckout:true,windowsPilot:true,nativeBaskets:true,
+        nativeConversion:true,nativeReceipts:true,nativeCash:true,androidTracking:true});
+      await setCap(85);
+      async function product(kind:string){
+        const v=(await sql.query(`WITH p AS (INSERT INTO products(business_id,name,status,tracking_type)
+            VALUES($1,'Pilot '||$2::text,'active',$3) RETURNING id)
+          INSERT INTO product_variants(business_id,product_id,sku,status,selling_price)
+            SELECT $1,id,'pilot9-'||id,'active',10 FROM p RETURNING id`,[businessId,kind,kind])).rows[0].id;
+        await sql.query("INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity) VALUES($1,$2,$3,8)",[businessId,locationId,v]);
+        const lots=(await sql.query(`INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining,expiry_date)
+          SELECT $1,$2,$3,'Lot-'||i,3,4,4,current_date+CASE WHEN i=1 THEN -3 ELSE 90 END FROM generate_series(1,2) i RETURNING id`,[businessId,locationId,v])).rows;
+        return {v,expired:lots[0].id,lot:lots[1].id};
+      }
+      const regular=await product("none"),batch=await product("batch"),serial=await product("serial");
+      await sql.query(`INSERT INTO serial_numbers(business_id,location_id,variant_id,batch_id,serial_number,status)
+        SELECT $1,$2,$3,$4,'RC9-SN-'||i,'in_stock' FROM generate_series(1,2) i`,[businessId,locationId,serial.v,serial.lot]);
+      for(const platform of ["windows","android"]){
+        const terminal=(await api("terminals",{name:"Conversion "+randomUUID()})).data.id;
+        const code=(await claim(terminal)).data.code;
+        const token=(await api("auth/device/login",{...device(terminal),code,...login,platform})).data.accessToken;
+        assert.ok(token);
+        const call=(cmd:unknown)=>api("auth/device/baskets",cmd,token,terminal);
+        const reg=(cmd:unknown)=>api("auth/device/operations",cmd,token,terminal);
+        const drawer=(await api("registers",{name:"Conversion "+platform})).data.id;
+        const shiftId=(await reg({action:"open",drawer,amount:0,key:randomUUID()})).data.shiftId;
+        assert.ok(shiftId);
+        const draft=await api("quotations",{customerId:null,items:[{quantity:1,unitPrice:10,variantId:regular.v}],vatPercent:0});
+        const id=draft.data.id;
+        assert.ok(id,JSON.stringify(draft));
+        const detail=async()=>(await call({action:"detail",id})).data;
+        const pay={action:"convert",id,version:(await detail()).version,total:10,key:randomUUID(),shiftId};
+        assert.equal((await call(pay)).status,409);
+        await sql.query("UPDATE quotations SET status='accepted' WHERE id=$1",[id]);
+        pay.version=(await detail()).version;
+        Object.assign(env,{nativeConversion:false});
+        assert.equal((await call(pay)).status,403);
+        Object.assign(env,{nativeConversion:true});
+        await sql.query("UPDATE quotations SET valid_until=current_date-1 WHERE id=$1",[id]);
+        assert.equal((await call(pay)).status,409);
+        await sql.query("UPDATE quotations SET valid_until=NULL WHERE id=$1",[id]);
+        await sql.query("UPDATE product_variants SET selling_price=12 WHERE id=$1",[regular.v]);
+        assert.ok([400,409].includes((await call(pay)).status));
+        await sql.query("UPDATE product_variants SET selling_price=10 WHERE id=$1",[regular.v]);
+        assert.equal((await call({...pay,total:9})).status,409);
+        assert.equal((await call({...pay,shiftId:shiftId+100})).status,409);
+        assert.equal((await detail()).status,"accepted");
+        const [sale,retry]=await Promise.all([call(pay),call(pay)]);
+        assert.equal(sale.status,200,JSON.stringify(sale.data));
+        assert.deepEqual(sale.data,retry.data);
+        assert.equal((await detail()).saleId,sale.data.saleId);
+        assert.equal((await call({action:"menu"})).data.waiting.invoice,sale.data.invoice);
+        await call({action:"ack",key:pay.key});
+        assert.equal((await call({...pay,key:randomUUID()})).status,409);
+        assert.equal((await api("quotations/"+id+"/convert",{payments:[{method:"cash",amount:10}]})).status,409);
+        const history=await call({action:"receipts",search:sale.data.invoice});
+        assert.equal(history.data.items.length,1);
+        assert.equal((await call({action:"receipts",search:sale.data.invoice,before:sale.data.saleId})).data.items.length,0);
+        const copy=await call({action:"receipt",id:sale.data.saleId});
+        assert.equal(copy.status,200,JSON.stringify(copy.data));
+        assert.equal(copy.data.items.length,1);
+        assert.equal(copy.data.customer,undefined);
+        assert.equal((await call({action:"receipt",id:sale.data.saleId,locationId})).status,400);
+        const branch=(await api("locations",{name:platform+" receipt isolation"})).data.id;
+        const foreignId=(await sql.query(`INSERT INTO sales(business_id,location_id,cashier_user_id,invoice_number,
+          subtotal,final_total) VALUES($1,$2,$3,$4,10,10) RETURNING id`,[businessId,branch,userId,"RC9-"+randomUUID()])).rows[0].id;
+        assert.equal((await call({action:"receipt",id:foreignId})).status,404);
+        assert.equal((await call({action:"receipts",search:"RC9-"})).data.items.length,0);
+        assert.equal(copy.data.total,10);
+        Object.assign(env,{nativeReceipts:false});
+        assert.equal((await call({action:"receipt",id:sale.data.saleId})).status,403);
+        Object.assign(env,{nativeReceipts:true});
+        if(platform==="android"){
+          const phone=(path:string,cmd?:unknown)=>api("auth/device/android/"+path,cmd,token);
+          const options={variantId:batch.v,kind:"batch",q:"",after:0};
+          const pick=await phone("tracking",options);
+          assert.equal((await phone("tracking",{...options,locationId:branch})).status,400);
+          assert.ok(!(await phone("catalog?q=Pilot")).data.items.some((i:any)=>i.id===batch.v));
+          assert.ok((await phone("catalog?q=Pilot&tracked=1")).data.items.some((i:any)=>i.id===batch.v && i.tracking==="batch"));
+          assert.equal(pick.status,200,JSON.stringify(pick.data));
+          assert.deepEqual(pick.data.items.map((r:any)=>r.id),[batch.lot]);
+          const serials=await phone("tracking",{...options,variantId:serial.v,kind:"serial"});
+          assert.equal(serials.data.items.length,2);
+          const serialLine={variantId:serial.v,uomConversionId:null,quantity:2,serialNumbers:["RC9-SN-1","RC9-SN-2"]};
+          const lotLine={variantId:batch.v,uomConversionId:null,quantity:1,batchId:batch.lot};
+          const review=(items:unknown[])=>phone("quote",{shiftId,customerId:null,items});
+          assert.equal((await review([{...lotLine,batchId:batch.expired}])).status,409);
+          assert.equal((await review([{...lotLine,batchId:serial.lot}])).status,409);
+          assert.equal((await review([{...serialLine,serialNumbers:["RC9-SN-1","RC9-SN-1"]}])).status,400);
+          assert.equal((await review([{...serialLine,serialNumbers:["RC9-SN-1","bogus"]}])).status,409);
+          const q=await review([lotLine,serialLine]);
+          assert.equal(q.status,200,JSON.stringify(q.data));
+          const proof={value:q.data.value,signature:q.data.signature,cash:30};
+          await sql.query("UPDATE serial_numbers SET status='reserved' WHERE variant_id=$1 AND serial_number='RC9-SN-2'",[serial.v]);
+          assert.ok([400,409].includes((await phone("pay",proof)).status));
+          assert.equal((await sql.query("SELECT quantity_remaining::int AS n FROM inventory_batches WHERE id=$1",[batch.lot])).rows[0].n,4);
+          await sql.query("UPDATE serial_numbers SET status='in_stock' WHERE variant_id=$1 AND serial_number='RC9-SN-2'",[serial.v]);
+          const paid=await phone("pay",proof);
+          assert.equal(paid.status,200,JSON.stringify(paid.data));
+          assert.equal((await phone("pay",proof)).data.invoice,paid.data.invoice);
+          assert.equal((await sql.query("SELECT FROM serial_numbers WHERE variant_id=$1 AND status='sold'",[serial.v])).rowCount,2);
+          assert.equal((await sql.query("SELECT quantity_remaining::int AS n FROM inventory_batches WHERE id=$1",[batch.lot])).rows[0].n,3);
+          Object.assign(env,{androidTracking:false});
+          assert.equal((await phone("tracking",options)).status,403);
+        }
+        if(platform==="windows"){
+          const lookup=(body:unknown)=>api("auth/device/register/lookup",body,token,terminal);
+          const stock={action:"stock",kind:"batch",variantId:batch.v,q:"",after:0};
+          Object.assign(env,{windowsTracking:false,windowsCustomers:false});
+          assert.equal((await lookup(stock)).status,403);
+          Object.assign(env,{windowsTracking:true,windowsCustomers:true});
+          const page=await lookup(stock);
+          assert.equal(page.status,200,JSON.stringify(page.data));
+          assert.deepEqual(page.data.items.map((r:any)=>r.id),[batch.lot]);
+          assert.equal((await lookup({...stock,locationId:branch})).status,400);
+          assert.equal((await lookup({...stock,after:batch.lot})).data.items.length,0);
+          assert.equal((await lookup({...stock,kind:"serial",variantId:serial.v,q:"sn-2"})).data.items.length,1);
+          assert.equal((await api("auth/device/register/lookup",stock,token,terminal+1)).status,403);
+          const customerId=(await sql.query("INSERT INTO customers (business_id,name,phone) VALUES($1,'RC10 Buyer','01700000093') RETURNING id",[businessId])).rows[0].id;
+          const customer={action:"customer",customerId};
+          const summary=await lookup(customer);
+          assert.equal(summary.status,200,JSON.stringify(summary.data));
+          assert.equal(summary.data.points,0);
+          assert.equal(summary.data.storeCredit,0);
+          assert.equal(summary.data.credit.outstanding,0);
+          assert.equal(summary.data.phone,undefined);
+          assert.equal((await lookup({...customer,customerId:2147483647})).status,404);
+          const lot=await product("batch"),sn=await product("serial");
+          await sql.query("INSERT INTO serial_numbers(business_id,location_id,variant_id,batch_id,serial_number,status) VALUES($1,$2,$3,$4,'WIN-10','in_stock')",[businessId,locationId,sn.v,sn.lot]);
+          const line={variantId:lot.v,quantity:1,unitPrice:10,discount:null,batchId:lot.lot};
+          const tracked={variantId:sn.v,quantity:1,unitPrice:10,discount:null,serialNumbers:["WIN-10"]};
+          const order={customerId,saleDate:new Date().toISOString(),discount:null,vatPercent:0,
+            payments:[{method:"cash",amount:20}],reviewedTotal:20,idempotencyKey:randomUUID(),items:[line,tracked]};
+          const sell=(body:unknown)=>api("sales",body,token,terminal,shiftId);
+          const bad=async(items:unknown[])=>assert.ok([400,409].includes((await sell({...order,items})).status));
+          await bad([{...line,batchId:lot.expired},tracked]);
+          await bad([{...line,batchId:null},tracked]);
+          await bad([{...line,batchId:batch.lot},tracked]);
+          await bad([line,{...tracked,serialNumbers:["WIN-10","WIN-10"],quantity:2}]);
+          await bad([line,{...tracked,serialNumbers:["unknown"]}]);
+          Object.assign(env,{windowsTracking:false,windowsCustomers:false});
+          assert.equal((await lookup(customer)).status,403);
+          await bad(order.items);
+          Object.assign(env,{windowsTracking:true,windowsCustomers:true});
+          await sql.query("UPDATE serial_numbers SET status='reserved' WHERE variant_id=$1",[sn.v]);
+          await bad(order.items);
+          assert.equal((await sql.query("SELECT quantity_remaining::int AS n FROM inventory_batches WHERE id=$1",[lot.lot])).rows[0].n,4);
+          await sql.query("UPDATE serial_numbers SET status='in_stock' WHERE variant_id=$1",[sn.v]);
+          const paid=await sell(order);
+          assert.equal(paid.status,201,JSON.stringify(paid.data));
+          assert.equal((await sell(order)).data.sale.id,paid.data.sale.id);
+          assert.equal((await lookup({...stock,kind:"serial",variantId:sn.v})).data.items.length,0);
+          assert.equal((await sql.query("SELECT quantity_remaining::int AS n FROM inventory_batches WHERE id=$1",[lot.lot])).rows[0].n,3);
+        }
+        const close=await reg({action:"close",shiftId,amount:platform==="android"?40:30,key:randomUUID()});
+        assert.equal(close.status,200,JSON.stringify(close.data));
+        assert.equal(close.data.difference,0);
+      }
+    }finally{Object.assign(env,flags);}
+  });
+
+  it("reconciles connected register activity once on Android and Windows and fences missing operations",async(t)=>{
+    if(!(await sql.query("SELECT to_regclass('native_register_operations') AS name")).rows[0].name)
+      return t.skip("Requires optional native-register-pilot.sql on ezpos_test.");
+    const flags={androidReads:env.androidReads,androidCheckout:env.androidCheckout,windowsPilot:env.windowsPilot,
+      nativeCash:env.nativeCash,nativeCustomers:env.nativeCustomers,nativeCollections:env.nativeCollections};
+    try{
+      Object.assign(env,{androidReads:true,androidCheckout:true,windowsPilot:true,nativeCash:true,nativeCustomers:true,nativeCollections:true});
+      await setCap(55);
+      const path="auth/device/operations";
+      async function station(platform:string,credentials=login){
+        const terminal=(await api("terminals",{name:"Wave A "+randomUUID()})).data.id;
+        const code=(await claim(terminal)).data.code;
+        const token=(await api("auth/device/login",{...device(terminal),code,...credentials,platform})).data.accessToken;
+        assert.ok(token);
+        return (cmd:unknown)=>api(path,cmd,token,terminal);
+      }
+      const cashier=(await sql.query("SELECT id FROM roles WHERE business_id=$1 AND slug='cashier'",[businessId])).rows[0].id;
+      const staff={email:randomUUID()+"@example.test",password:login.password};
+      await api("users",{...staff,fullName:"Assistant",roleIds:[cashier],locationIds:[locationId]});
+      const other=await station("android",staff);
+      assert.equal((await api(path,{action:"status"})).status,401);
+      for(const platform of ["android","windows"]){
+        const call=await station(platform);
+        const drawer=(await api("registers",{name:"Wave "+platform})).data.id;
+        const open={action:"open",drawer,amount:100,key:randomUUID()};
+        const first=await call(open);
+        assert.equal(first.status,200,JSON.stringify(first));
+        const shiftId=first.data.shiftId;
+        assert.deepEqual(await call(open),first);
+        const late={action:"cash_in",amount:10,note:"Float",shiftId,key:randomUUID()};
+        assert.equal((await call({action:"recover",key:late.key})).data.action,"cancelled");
+        assert.equal((await call(late)).status,409);
+        const incoming={...late,key:randomUUID()};
+        const twice=await Promise.all([call(incoming),call(incoming)]);
+        assert.equal(twice[0]!.status,200,JSON.stringify(twice[0]));
+        assert.deepEqual(twice[0],twice[1]);
+        assert.equal((await call({...incoming,amount:70})).status,409);
+        assert.equal((await other({action:"recover",key:incoming.key})).status,409);
+        assert.equal((await other({...late,key:randomUUID()})).status,409);
+        assert.equal((await call({...late,key:randomUUID(),amount:0.001})).status,400);
+        assert.equal((await call({...late,key:randomUUID(),action:"cash_out",note:"Courier",amount:5})).status,200);
+        const make={action:"customer",name:"Test "+platform,phone:platform==="android"?"01712345677":"01712345678",shiftId,key:randomUUID()};
+        const created=await call(make);
+        assert.equal(created.status,200,JSON.stringify(created));
+        assert.deepEqual(await call(make),created);
+        assert.equal((await call({...make,key:randomUUID()})).status,409);
+        const customerId=created.data.customerId;
+        const {rows:[sale]}=await sql.query(`INSERT INTO sales(business_id,location_id,customer_id,status,invoice_number,purchase_date,
+          subtotal,final_total,due_amount,payment_status) VALUES($1,$2,$3,'completed',$4,now(),60,60,60,'unpaid') RETURNING id`,
+          [businessId,locationId,customerId,"WAVE-"+platform]);
+        const found=await call({action:"invoices",query:"WAVE-"+platform});
+        assert.equal(found.data[0]?.balance,60,JSON.stringify(found));
+        const collect={action:"collect",saleId:sale.id,customerId,shiftId,amount:40,balance:60,key:randomUUID()};
+        assert.equal((await call({...collect,customerId:customerId+1})).status,409);
+        assert.equal((await call({...collect,amount:61})).status,400);
+        assert.equal((await other(collect)).status,409);
+        const ops=[collect,{...collect,key:randomUUID()}];
+        const results=await Promise.all(ops.map(call));
+        assert.deepEqual(results.map(r=>r.status).sort(),[200,409],JSON.stringify(results));
+        const i=results[0]!.status===200?0:1;
+        assert.equal(results[i]!.data.remaining,20);
+        assert.deepEqual(await call(ops[i]),results[i]);
+        const receipt={action:"recover",key:ops[i]!.key};
+        Object.assign(env,{nativeCollections:false});
+        assert.deepEqual(await call(receipt),results[i]);
+        assert.equal((await call({...collect,key:randomUUID(),balance:20,amount:20})).status,403);
+        Object.assign(env,{nativeCollections:true});
+        assert.equal((await sql.query("SELECT FROM sale_payments WHERE sale_id=$1",[sale.id])).rowCount,1);
+        assert.equal((await sql.query("SELECT FROM register_transactions WHERE session_id=$1 AND reference_type='sale_payment'",[shiftId])).rowCount,1);
+        assert.equal((await call({action:"status"})).data.shift.expectedCash,145);
+        // Read back through the regular web endpoints with the owner's browser token.
+        assert.equal((await api("sessions/current")).data.expectedCash,145);
+        const ledger=await api("due-management/customers");
+        assert.equal(ledger.status,200);
+        assert.equal(ledger.data.find((row:{saleId:number})=>row.saleId===sale.id)?.outstandingAmount,20);
+        const before=(await sql.query("SELECT approval_required,register_reconciliation_policy FROM pos_settings WHERE business_id=$1",[businessId])).rows[0];
+        try{
+          await sql.query(`INSERT INTO pos_settings(business_id,approval_required,register_reconciliation_policy)
+            VALUES($1,'{"cash_movement":true}','{"blindClose":true}')
+            ON CONFLICT(business_id) DO UPDATE SET approval_required=excluded.approval_required,
+              register_reconciliation_policy=excluded.register_reconciliation_policy`,[businessId]);
+          const restricted=(await call({action:"status"})).data;
+          assert.equal(restricted.shift.expectedCash,null);
+          assert.equal(restricted.approval,true);
+          assert.equal(restricted.rights.cash,false);
+          assert.equal((await call({...incoming,key:randomUUID()})).status,403);
+        }finally{
+          if(before) await sql.query("UPDATE pos_settings SET approval_required=$2,register_reconciliation_policy=$3 WHERE business_id=$1",
+            [businessId,before.approval_required,before.register_reconciliation_policy]);
+          else await sql.query("DELETE FROM pos_settings WHERE business_id=$1",[businessId]);
+        }
+        const close={action:"close",key:randomUUID(),shiftId,amount:144};
+        const closed=await call(close);
+        assert.equal(closed.data.difference,-1,JSON.stringify(closed));
+        assert.deepEqual(await call(close),closed);
+        const audit=await sql.query(`SELECT o.action FROM native_register_operations o JOIN audit_log a
+          ON a.business_id=o.business_id AND a.request_id=o.op::text AND a.actor_user_id=o.user_id
+          AND a.entity_id=o.shift_id AND a.action='register.native_'||o.action
+          WHERE o.business_id=$1 AND o.shift_id=$2 ORDER BY o.action`,[businessId,shiftId]);
+        assert.deepEqual(audit.rows.map(row=>row.action),["cash_in","cash_out","close","collect","customer","open"]);
+        assert.equal((await call({...late,key:randomUUID()})).status,409);
+        Object.assign(env,{nativeCash:false,nativeCustomers:false,nativeCollections:false});
+        assert.deepEqual(await call(receipt),results[i]);
+        assert.equal((await call({...open,key:randomUUID()})).status,403);
+        Object.assign(env,{nativeCash:true,nativeCustomers:true,nativeCollections:true});
+      }
+    }finally{Object.assign(env,flags)}
+  });
+
+  it("settles native splits and verifies electronic tenders, approvals, stock and reversals on both platforms",async t=>{
+    if(!(await sql.query("SELECT to_regclass('native_trade_operations') AS name")).rows[0].name)
+      return t.skip("Requires optional native-trade-pilot.sql on ezpos_test.");
+    const flags={...env};
+    try{
+    Object.assign(env,{windowsPilot:true,androidReads:true,androidCheckout:true,nativeCash:true,nativeCollections:true,nativeSplit:true,nativeDue:true,nativeCard:true,
+      nativeQr:true,nativeReturns:true,nativeExchanges:true,nativeVoids:true});
+    await setCap(64);
+    const {setManagerPin}=await import("../services/managerApproval.js");
+    const pin="142857";
+    await setManagerPin(businessId,userId,pin);
+    const {rows:[customer]}=await sql.query("INSERT INTO customers(business_id,name,phone) VALUES($1,'Wave B','01710000123') RETURNING id",[businessId]);
+    async function product(price:number){
+      const {rows:[v]}=await sql.query(`WITH p AS (INSERT INTO products(business_id,name,status) VALUES($1,'Coffee','active') RETURNING id)
+        INSERT INTO product_variants(business_id,product_id,sku,status,selling_price)
+        SELECT $1,p.id,'cup-'||p.id,'active',$2 FROM p RETURNING id`,[businessId,price]);
+      await sql.query("INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity) VALUES($1,$2,$3,60)",[businessId,locationId,v.id]);
+      await sql.query(`INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining)
+        VALUES($1,$2,$3,'CUP-'||$3::int::text,5,60,60)`,[businessId,locationId,v.id]);
+      return v.id;
+    }
+    const variantId=await product(20),replacement=await product(45);
+    async function stock(v:number){return Number((await sql.query("SELECT quantity FROM inventory_stock WHERE business_id=$1 AND location_id=$2 AND variant_id=$3",[businessId,locationId,v])).rows[0].quantity)}
+    const {encryptSecret}=await import("../utils/encryption.js");
+    const config={storeId:"test",storePassword:"test",posHostedCard:"true",posBanglaQrEnabled:"true",
+      posBanglaQrInvoiceRefer:"TEST-BANGLA-QR",posCheckoutPhone:"01700000000",posCheckoutEmail:"qr@example.test"};
+    await sql.query("INSERT INTO payment_provider_configs(business_id,provider,credentials_encrypted) VALUES($1,'sslcommerz',$2)",[businessId,encryptSecret(JSON.stringify(config))]);
+    const real=globalThis.fetch;
+    let starts=0,refunds=0,tran="",qr=false,amount="",valid=false;
+    t.mock.method(globalThis,"fetch",async(input:string|URL|Request,init?:RequestInit)=>{
+      const url=new URL(input instanceof Request?input.url:input);
+      if(url.hostname==="127.0.0.1")return real(input,init);
+      assert.equal(url.hostname,"sandbox.sslcommerz.com");
+      const form=new URLSearchParams(String(init?.body));
+      if(url.pathname.endsWith("/merchantRefundAPI.php")){
+        refunds++;
+        assert.equal(form.get("bank_tran_id"),"BANK"+tran);
+        assert.equal(form.get("refund_amount"),"30.00");
+        return Response.json({status:"refunded",refund_ref:"R"+tran,refund_amount:"30.00",bank_tran_id:"BANK"+tran});
+      }
+      if(url.pathname.startsWith("/gwprocess/")){
+        starts++;tran=form.get("tran_id")!;amount=form.get("total_amount")!;qr=url.pathname.endsWith("invoice.php");
+        return Response.json(qr?{status:"success",invoice_refer:config.posBanglaQrInvoiceRefer,invoice_id:"TEST-"+starts,
+          bangla_qr_code:"00020101021253030505405"+amount+"5802BD63049D32"}:{status:"SUCCESS",GatewayPageURL:"https://sandbox.sslcommerz.com/checkout"});
+      }
+      const found=valid?[{tran_id:tran,status:"VALID",val_id:"TEST-VALID"}]:[];
+      if(url.pathname==="/validator/api/v4/")return Response.json({APIConnect:"DONE",status:"success",refer:config.posBanglaQrInvoiceRefer,invoice_id:"TEST-"+starts,
+        payment_status:valid?"VALID":"PENDING",transaction:found});
+      if(url.pathname.includes("merchantTransID"))return Response.json({APIConnect:"DONE",element:found});
+      assert.equal(url.pathname,"/validator/api/validationserverAPI.php");
+      return Response.json({status:"VALID",tran_id:tran,val_id:"TEST-VALID",amount,currency:"BDT",risk_level:"0",card_brand:qr?"MOBILE BANKING":"VISA",bank_tran_id:"BANK"+tran});
+    });
+    const path="auth/device/trade";
+    assert.equal((await api(path,{action:"status"})).status,401);
+    for(const platform of ["windows","android"]){
+      const terminal=(await api("terminals",{name:"Trade "+randomUUID()})).data.id;
+      const code=(await claim(terminal)).data.code;
+      const token=(await api("auth/device/login",{...device(terminal),code,...login,platform})).data.accessToken;
+      assert.ok(token);
+      const call=(cmd:unknown)=>api(path,cmd,token,terminal);
+      async function ok(cmd:unknown){
+        const r=await call(cmd);
+        assert.equal(r.status,200,JSON.stringify(r));
+        return r.data;
+      }
+      const drawer=(await api("registers",{name:"Trade "+platform})).data.id;
+      const reg=(cmd:unknown)=>api("auth/device/operations",cmd,token,terminal);
+      const shiftId=(await reg({action:"open",drawer,amount:100,key:randomUUID()})).data.shiftId;
+      assert.ok(shiftId);
+      const initial=await stock(variantId),other=await stock(replacement);
+      const order={key:randomUUID(),action:"due",shiftId,items:[{variantId,quantity:2,uomConversionId:null}],customerId:customer.id,total:40,cash:15};
+      assert.equal((await call({...order,customerId:null})).status,400);
+      assert.equal((await call({...order,total:41})).status,409);
+      const recover=(key:string)=>ok({action:"recover",key});
+      const late={...order,key:randomUUID()};
+      assert.equal((await recover(late.key)).status,"cancelled");
+      assert.equal((await call(late)).status,409);
+      const [first,again]=await Promise.all([ok(order),ok(order)]);
+      assert.deepEqual(first,again);
+      assert.equal(first.due,25);
+      assert.equal(await stock(variantId),initial-2);
+      const invoice=await ok({action:"lookup",invoice:first.invoice});
+      assert.equal(invoice.due,25);
+      const reversal={action:"return",key:randomUUID(),shiftId,invoice:first.invoice,saleId:first.saleId,saleItemId:invoice.lines[0].saleItemId,quantity:1,pin,reason:"Unopened"};
+      assert.equal((await call({...reversal,pin:"5555"})).status,403);
+      const partial=await ok(reversal);
+      assert.equal(partial.receivableReduction,20);
+      assert.equal(partial.cashOut,0);
+      assert.deepEqual(await recover(reversal.key),partial);
+      assert.equal((await call({...reversal,key:randomUUID(),quantity:2})).status,409);
+      const rest=await ok({...reversal,key:randomUUID()});
+      assert.equal(rest.cashOut,15);
+      assert.equal(rest.receivableReduction,5);
+      assert.equal(await stock(variantId),initial);
+      const credit=await ok({...order,key:randomUUID(),cash:0});
+      assert.equal(credit.due,40);
+      const cancel={action:"void",key:randomUUID(),shiftId,invoice:credit.invoice,saleId:credit.saleId,pin,reason:"Incorrect sale"};
+      const cancelled=await ok(cancel);
+      assert.equal(cancelled.receivableReduction,40);
+      assert.equal(cancelled.cashOut,0);
+      const ledger=await api("due-management/customers");
+      assert.equal(ledger.status,200);
+      assert.equal(ledger.data.some((entry:{saleId:number})=>entry.saleId===credit.saleId),false);
+      assert.deepEqual(await ok(cancel),cancelled);
+      assert.equal((await call({...cancel,key:randomUUID()})).status,409);
+      assert.equal(await stock(variantId),initial);
+      const splitVoid=await ok({...order,key:randomUUID()});
+      const reversed=await ok({...cancel,key:randomUUID(),invoice:splitVoid.invoice,saleId:splitVoid.saleId});
+      assert.equal(reversed.cashOut,15);
+      assert.equal(reversed.receivableReduction,25);
+      assert.equal(await stock(variantId),initial);
+      const settled=await ok({...order,key:randomUUID()});
+      const payment=await reg({action:"collect",key:randomUUID(),shiftId,saleId:settled.saleId,customerId:customer.id,amount:25,balance:25});
+      assert.equal(payment.status,200,JSON.stringify(payment));
+      const original=await ok({action:"lookup",invoice:settled.invoice});
+      const exchange={action:"exchange",key:randomUUID(),invoice:settled.invoice,saleId:settled.saleId,shiftId,pin,reason:"Change item",
+        saleItemId:original.lines[0].saleItemId,replacements:[{variantId:replacement,quantity:1,uomConversionId:null}],difference:5};
+      const swapped=await ok(exchange);
+      assert.equal(swapped.difference,5);
+      assert.deepEqual(await ok(exchange),swapped);
+      assert.equal(await stock(replacement),other-1);
+      assert.equal(await stock(variantId),initial);
+      for(const action of ["card","bangla_qr"]){
+        valid=false;
+        const before=starts;
+        const pay={...order,action,key:randomUUID(),customerId:null,cash:action==="card"?10:0};
+        const pending=await ok(pay);
+        assert.equal(pending.status,"pending",JSON.stringify(pending));
+        assert.ok(pending.code);
+        assert.equal(amount,(40-pay.cash).toFixed(2));
+        assert.equal((await recover(pay.key)).status,"pending");
+        assert.equal((await reg({action:"close",shiftId,key:randomUUID(),amount:145})).status,409);
+        assert.equal((await call({...pay,key:randomUUID()})).status,409);
+        assert.equal(starts,before+1);
+        assert.equal((await call({...pay,cash:1})).status,409);
+        valid=true;
+        const done=await recover(pay.key);
+        assert.equal(done.status,"completed",JSON.stringify(done));
+        assert.ok(done.invoice);
+        assert.deepEqual(await recover(pay.key),done);
+        assert.equal(starts,before+1);
+        const capture=await sql.query(`SELECT p.amount::float8 amount,p.payment_method FROM sale_payment_intents i JOIN sale_payments p
+          ON p.id=i.captured_sale_payment_id WHERE i.business_id=$1 AND i.sale_id=$2 AND i.status='captured'`,[businessId,done.saleId]);
+        assert.deepEqual(capture.rows,[{amount:40-pay.cash,payment_method:action}]);
+        assert.equal((await call({...cancel,key:randomUUID(),saleId:done.saleId,invoice:done.invoice})).status,409);
+        if(action==="card"){
+          const line=(await ok({action:"lookup",invoice:done.invoice})).lines[0];
+          const refund={...reversal,key:randomUUID(),saleId:done.saleId,invoice:done.invoice,saleItemId:line.saleItemId,quantity:2};
+          const beforeRefunds=refunds;
+          const returned=await ok(refund);
+          assert.equal(returned.cashOut,10);
+          assert.equal(returned.electronic,30);
+          assert.equal(returned.status,"completed",JSON.stringify(returned));
+          assert.deepEqual(await recover(refund.key),returned);
+          assert.equal(refunds,beforeRefunds+1);
+        }
+      }
+      assert.equal(await stock(variantId),initial-2);
+      Object.assign(env,{nativeDue:false});
+      assert.deepEqual(await recover(order.key),first);
+      assert.equal((await call({...order,key:randomUUID()})).status,403);
+      Object.assign(env,{nativeDue:true});
+      assert.equal((await api("sessions/current")).data.expectedCash,145);
+      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:145});
+      assert.equal(closed.data.difference,0,JSON.stringify(closed));
+    }
+    }finally{Object.assign(env,flags)}
+  });
+
+  it("posts stock once, checks authority, and reconciles branch transfers across installed clients", async (t) => {
+    if (!(await sql.query("SELECT to_regclass('native_stock_operations') AS name")).rows[0].name)
+      return t.skip("Requires optional native-stock-pilot.sql on ezpos_test.");
+    const flags = { ...env },
+      origin = locationId;
+    try {
+      Object.assign(env, {
+        androidReads: true,
+        androidCheckout: true,
+        windowsPilot: true,
+        nativeReceiving: true,
+        nativePurchaseReturns: true,
+        nativeSupplierBalances: true,
+        nativeCounts: true,
+        nativeAdjustments: true,
+        nativeTransfers: true,
+      });
+      await setCap(75);
+      const route = "auth/device/stock";
+      assert.equal((await api(route, { action: "menu" })).status, 401);
+      async function client(platform: string) {
+        const terminal = (await api("terminals", { name: "Stock " + randomUUID() })).data.id;
+        const code = (await claim(terminal)).data.code;
+        const token = (await api("auth/device/login", { ...device(terminal), code, ...login, platform })).data
+          .accessToken;
+        assert.ok(token);
+        const call = (cmd: unknown) => api(route, cmd, token, terminal);
+        async function ok(cmd: any) {
+          const res = await call(cmd);
+          assert.equal(res.status, 200, cmd.action + " " + JSON.stringify(res.data));
+          return res.data;
+        }
+        const list = (section: string, query = "") => ok({ action: "list", section, query });
+        return { ok, call, list };
+      }
+      const { ok, call, list } = await client("windows");
+      const dest = (await api("locations", { name: "Wave C" })).data.id;
+      assert.ok(dest);
+      locationId = dest;
+      const phone = await client("android");
+      locationId = origin;
+      assert.ok((await ok({ action: "menu" })).locations.find((i: any) => i.id === dest));
+      const supplierId = (
+        await api("contacts/supplier", {
+          supplierName: "Wave C",
+          phone: "+8801711000000",
+          address: "Test address",
+          email: randomUUID() + "@example.test",
+        })
+      ).data.supplierId;
+      assert.ok(supplierId);
+      async function order(tracking: string, pack = false) {
+        const {
+          rows: [v],
+        } = await sql.query(
+          `WITH p AS (INSERT INTO products(business_id,name,status,tracking_type) VALUES($1,'Tea','active',$2) RETURNING id)
+          INSERT INTO product_variants(business_id,product_id,sku,status,selling_price)
+          SELECT $1,p.id,'tea-'||p.id,'active',12 FROM p RETURNING id,sku,product_id`,
+          [businessId, tracking],
+        );
+        let uomConversionId;
+        if (pack) {
+          const unit = (
+            await sql.query("INSERT INTO units(business_id,name,abbreviation) VALUES($1,'Box','box') RETURNING id", [
+              businessId,
+            ])
+          ).rows[0];
+          uomConversionId = (
+            await sql.query(
+              `INSERT INTO product_unit_conversions(business_id,product_id,unit_id,conversion_factor) VALUES($1,$2,$3,12) RETURNING id`,
+              [businessId, v.product_id, unit.id],
+            )
+          ).rows[0].id;
+        }
+        const po = (
+          await api("purchases", {
+            items: [{ variantId: v.id, quantity: 8, purchasePrice: pack ? 60 : 5, uomConversionId }],
+            supplierId,
+            purchaseDate: new Date().toISOString(),
+          })
+        ).data;
+        assert.ok(po.id, JSON.stringify(po));
+        return v.sku;
+      }
+      const sku = await order("none");
+      const reason = "Pilot check";
+      const cmd = (action: string, { id, tag }: any, body = {}) => ({ action, id, tag, key: randomUUID(), ...body });
+      const receive = { quantity: 4, batch: "", expiry: "", serials: [] };
+      const [row] = await list("orders", sku);
+      const part = cmd("receive", row, receive);
+      assert.equal((await phone.list("orders", sku)).length, 1); // Unassigned until first receipt.
+      assert.equal((await phone.call(part)).status, 409);
+      const [first, again] = await Promise.all([ok(part), ok(part)]);
+      assert.deepEqual(first, again);
+      assert.equal(first.after, 4);
+      assert.deepEqual(await phone.list("orders", sku), []);
+      assert.equal((await call({ ...part, key: randomUUID() })).status, 409);
+      assert.equal((await phone.call({ action: "recover", key: part.key })).status, 409);
+      Object.assign(env, { nativeReceiving: false });
+      assert.deepEqual(await ok({ action: "recover", key: part.key }), first);
+      const rest = cmd("receive", (await list("orders", sku))[0], receive);
+      assert.equal((await call(rest)).status, 403);
+      Object.assign(env, { nativeReceiving: true });
+      assert.equal((await ok(rest)).after, 8);
+      const ret = await ok(
+        cmd("supplierReturn", (await list("orders", sku))[0], { quantity: 1, serials: [], reason }),
+      );
+      assert.equal(ret.after, 7);
+      assert.equal(Number(ret.credit), 5);
+      const [due] = await list("balances", "Wave C");
+      assert.match(due.detail, /35\.00/);
+      assert.deepEqual(await phone.list("balances", "Wave C"), []);
+      assert.deepEqual(await ok({ action: "list", section: "balances", query: "Wave C", after: due.id }), []);
+      Object.assign(env, { syncEnabled: true });
+      const unavailable = await call({ action: "menu" });
+      assert.equal(unavailable.status, 503);
+      assert.equal(unavailable.data.code, "STORE_RECOVERY");
+      const { stockOperation, stockEnabled } = await import("../modules/auth/stockOperations.js");
+      assert.equal(await stockEnabled(), false);
+      await assert.rejects(stockOperation(undefined, part), /inventory permissions/);
+      Object.assign(env, { syncEnabled: false });
+      const stock = async () => (await list("stock", sku))[0];
+      const counted = await ok(cmd("count", await stock(), { reason, quantity: 6, batch: "", serials: [] }));
+      assert.equal(counted.after, 7);
+      assert.equal((await ok(cmd("approve", (await list("counts", sku))[0]))).after, 6);
+      const adjust = cmd("adjust", await stock(), { quantity: 5, reason, kind: "damaged" });
+      await ok({ action: "recover", key: adjust.key });
+      assert.equal((await call(adjust)).status, 409);
+      assert.equal((await ok({ ...adjust, key: randomUUID() })).after, 5);
+      const draft = await ok(cmd("transfer", await stock(), { quantity: 2, destination: dest, reason }));
+      assert.equal(draft.after, 5);
+      const transfer = async () => (await list("transfers", sku))[0];
+      assert.equal((await ok(cmd("reserve", await transfer()))).after, 5);
+      assert.equal((await ok(cmd("ship", await transfer()))).after, 3);
+      for (const expected of [1, 2]) {
+        const accept = cmd("accept", (await phone.list("transfers", sku))[0], { quantity: 1, serials: [] });
+        const got = await phone.ok(accept);
+        assert.equal(got.after, expected);
+        assert.deepEqual(await phone.ok(accept), got);
+      }
+      const movements = await sql.query(
+        `SELECT location_id, count(*)::int AS total
+          FROM inventory_movements WHERE business_id=$1 AND variant_id=$2 GROUP BY location_id`,
+        [businessId, first.variant],
+      );
+      // Two receipts, one return, one count approval, one correction and one shipment.
+      assert.equal(movements.rows.find((r) => r.location_id === origin).total, 6);
+      assert.equal(movements.rows.find((r) => r.location_id === dest).total, 2);
+      const unaudited = await sql.query(
+        `SELECT op FROM native_stock_operations n WHERE business_id=$1
+          AND NOT EXISTS (SELECT FROM audit_log a WHERE a.business_id=n.business_id AND a.location_id=n.location_id
+            AND a.request_id=n.op::text AND a.action='inventory.native_'||n.action)`,
+        [businessId],
+      );
+      assert.equal(unaudited.rowCount, 0);
+      const boxes = await order("none", true);
+      const boxLine = async () => (await list("orders", boxes))[0];
+      assert.equal((await boxLine()).factor, 12);
+      const half = await ok(cmd("receive", await boxLine(), receive));
+      assert.equal(half.after, 48);
+      const freight = await api("purchases/" + half.document + "/landed-cost", {
+        method: "quantity",
+        expenses: [{ expenseType: "shipping", amount: 96, isCapitalizable: true }],
+      });
+      assert.equal(freight.status, 201, JSON.stringify(freight.data));
+      assert.equal((await api("landed-costs/" + freight.data.id + "/post", {})).status, 200);
+      const full = await ok(cmd("receive", await boxLine(), receive));
+      assert.equal(full.after, 96);
+      assert.equal(full.landedCost.amount, 48);
+      const credit = await ok(cmd("supplierReturn", await boxLine(), { reason, quantity: 1, serials: [] }));
+      assert.equal(credit.after, 84);
+      assert.equal(Number(credit.credit), 60);
+      assert.equal(credit.landedCost.amount, 12);
+      const lot = (await list("orders", await order("batch")))[0];
+      assert.equal(
+        (await call(cmd("receive", lot, { ...receive, batch: "LOT", expiry: "2001-01-01" }))).status,
+        400,
+      );
+      assert.equal((await ok(cmd("receive", lot, { ...receive, batch: "LOT", expiry: "2099-01-01" }))).after, 4);
+      const serialSku = await order("serial");
+      const serial = async () => (await list("orders", serialSku))[0];
+      const serials = [randomUUID(), randomUUID()];
+      assert.equal((await ok(cmd("receive", await serial(), { ...receive, quantity: 2, serials }))).after, 2);
+      const send = cmd("supplierReturn", await serial(), { quantity: 1, reason });
+      assert.equal((await call({ ...send, serials: [randomUUID()] })).status, 409);
+      assert.equal((await ok({ ...send, serials: serials.slice(1) })).after, 1);
+    } finally {
+      Object.assign(env, flags);
+      locationId = origin;
+    }
+  });
+
+  it("reconciles native daily reports with the web and never rings a second online order", async (t) => {
+    if (!(await sql.query("SELECT to_regclass('native_office_operations') AS name")).rows[0].name)
+      return t.skip("Requires optional native-office-pilot.sql on ezpos_test.");
+    const flags = { ...env },
+      origin = locationId;
+    try {
+      Object.assign(env, {
+        androidReads: true,
+        androidCheckout: true,
+        windowsPilot: true,
+        nativeDailyReports: true,
+        nativeExpenses: true,
+        nativeExpenseEntry: true,
+        nativeFinance: true,
+        nativeCommissions: true,
+        nativeLoyalty: true,
+        nativeWarranties: true,
+        nativeFulfillment: true,
+        nativeOrderProcess: true,
+        nativeOrderPack: true,
+        nativeOrderReady: true,
+        nativeOrderShip: true,
+        nativeAlerts: true,
+      });
+      await setCap(85);
+      const route = "auth/device/office";
+      assert.equal((await api(route, { action: "menu" })).status, 401);
+      async function client(platform: string) {
+        const terminal = (await api("terminals", { name: "Office " + randomUUID() })).data.id;
+        const code = (await claim(terminal)).data.code;
+        const token = (await api("auth/device/login", { ...device(terminal), code, ...login, platform })).data
+          .accessToken;
+        assert.ok(token);
+        const call = (cmd: unknown) => api(route, cmd, token, terminal);
+        async function ok(cmd: any) {
+          const res = await call(cmd);
+          assert.equal(res.status, 200, JSON.stringify([cmd.action, cmd.section, res.data]));
+          return res.data;
+        }
+        const list = (section: string, query = "") => ok({ action: "list", section, query });
+        return { ok, call, list };
+      }
+      const win = await client("windows"),
+        phone = await client("android");
+      const menu = await win.ok({ action: "menu" });
+      assert.equal(menu.sections.length, 8);
+      const role = (
+        await sql.query(
+          "INSERT INTO roles(business_id,name,slug) VALUES($1,'Office reader','office-reader') RETURNING id",
+          [businessId],
+        )
+      ).rows[0].id;
+      await sql.query(
+        "INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE key IN ('pos.view','pos.create_sale','cash_register.view','products.view','reports.sales.view','orders.view')",
+        [role],
+      );
+      const reader = { email: "reader-" + randomUUID() + "@example.test", password: login.password };
+      assert.equal(
+        (await api("users", { ...reader, fullName: "Office reader", roleIds: [role], locationIds: [locationId] }))
+          .status,
+        201,
+      );
+      const station = (await api("terminals", { name: "Limited office" })).data.id;
+      const token = (
+        await api("auth/device/login", { ...device(station), ...reader, code: (await claim(station)).data.code })
+      ).data.accessToken;
+      assert.ok(token);
+      const limited = (body: unknown) => api(route, body, token, station);
+      assert.deepEqual((await limited({ action: "menu" })).data.sections, ["day", "orders"]);
+      assert.equal((await limited({ action: "list", section: "finance" })).status, 403);
+      assert.equal(
+        (await limited({ action: "list", section: "day" })).data.metrics.some((m: any) => m.label === "Expenses"),
+        false,
+      );
+      const activation = await api("finance/activation", {
+        accounts: [{ name: "Office test cash", type: "cash", openingBalance: 100 }],
+      });
+      assert.ok([200, 201].includes(activation.status), JSON.stringify(activation.data));
+      const cmd = {
+        action: "expense",
+        key: randomUUID(),
+        cents: 1275,
+        category: null,
+        title: "Courier bags",
+        day: menu.today,
+      };
+      assert.equal((await limited(cmd)).status, 403);
+      const late = { ...cmd, key: randomUUID() };
+      assert.equal((await win.ok({ action: "recover", key: late.key })).action, "cancelled");
+      assert.equal((await win.call(late)).status, 409);
+      assert.equal((await win.call({ ...cmd, day: "2020-01-01" })).status, 409);
+      const [expense, again] = await Promise.all([win.ok(cmd), win.ok(cmd)]);
+      assert.deepEqual(again, expense);
+      assert.equal((await phone.call({ action: "recover", key: cmd.key })).status, 409);
+      assert.equal((await win.call({ ...cmd, cents: 2500 })).status, 409);
+      Object.assign(env, { nativeExpenseEntry: false });
+      assert.equal((await win.call({ ...cmd, key: randomUUID() })).status, 403);
+      assert.deepEqual(await win.ok({ action: "recover", key: cmd.key }), expense);
+      assert.equal((await phone.list("expenses", "Courier bags")).rows.length, 1);
+      const entries = await phone.list("finance", "expense");
+      assert.equal(entries.rows.length, 1);
+      assert.match(entries.rows[0].detail, /Debit 12.75.*Credit 12.75/);
+      assert.equal(
+        (
+          await sql.query(
+            "SELECT id FROM journal_entries WHERE source_type='expense' AND business_id=$1 AND source_id=$2",
+            [businessId, expense.document],
+          )
+        ).rowCount,
+        1,
+      );
+      assert.equal(
+        (
+          await sql.query("SELECT * FROM expense_payments WHERE business_id=$1 AND expense_id=$2", [
+            businessId,
+            expense.document,
+          ])
+        ).rowCount,
+        0,
+      );
+      const {
+        rows: [v],
+      } = await sql.query(
+        `WITH p AS (INSERT INTO products(business_id,name,status,tracking_type) VALUES($1,'Wave D tea','active','none') RETURNING id)
+    INSERT INTO product_variants(business_id,product_id,sku,status,selling_price,alert_quantity)
+    SELECT $1,p.id,'wave-'||p.id,'active',50,10 FROM p RETURNING id,product_id`,
+        [businessId],
+      );
+      await sql.query(
+        "INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity) VALUES($1,$2,$3,10)",
+        [businessId, locationId, v.id],
+      );
+      await sql.query(
+        `INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining)
+    VALUES($1,$2,$3,'PACK-D',10,10,10)`,
+        [businessId, locationId, v.id],
+      );
+      const { createOnlineOrder, confirmOnlineOrder } = await import("../modules/commerce/orders.service.js");
+      const integrationId = (
+        await sql.query(
+          "INSERT INTO integrations(business_id,platform,name,location_id,status) VALUES($1,'custom_storefront','Wave D shop',$2,'connected') RETURNING id",
+          [businessId, locationId],
+        )
+      ).rows[0].id;
+      const external = {
+        businessId,
+        channel: "custom_storefront" as const,
+        integrationId,
+        requestHash: "a".repeat(64),
+        externalOrderId: "WEB-114",
+        locationId,
+        customer: { name: "Web shopper", phone: "+8801711223344" },
+        lines: [{ variantId: v.id, quantity: 2 }],
+        idempotencyKey: "web-" + randomUUID(),
+      };
+      const initial = (await sql.query("SELECT count(*)::int n FROM sales WHERE business_id=$1", [businessId]))
+        .rows[0].n;
+      const [online, duplicate] = await Promise.all([
+        createOnlineOrder(external),
+        createOnlineOrder({ ...external, idempotencyKey: randomUUID() }),
+      ]);
+      assert.equal(online.saleId, duplicate.saleId);
+      assert.notEqual(online.duplicated, duplicate.duplicated);
+      await confirmOnlineOrder(businessId, online.saleId);
+      const order = async () => (await phone.list("orders", "WEB-114")).rows[0];
+      locationId = (await api("locations", { name: "Wave D second" })).data.id;
+      const other = await client("android");
+      locationId = origin;
+      assert.equal((await other.list("orders")).rows.length, 0);
+      assert.equal((await other.list("expenses")).rows.length, 0);
+      for (const [action, fields] of [
+        ["process", {}],
+        ["pack", { packageType: "Box" }],
+        ["ready", {}],
+        ["dispatch", { courier: "Local courier", tracking: "D-119" }],
+      ] as const) {
+        const row = await order();
+        assert.equal(row?.id, online.saleId, JSON.stringify(row));
+        assert.match(row.title, /WEB-114/);
+        assert.match(row.detail, /Wave D tea .* × 2/);
+        assert.ok(row.actions.includes(action), JSON.stringify(row));
+        const payload = { action, ...fields, key: randomUUID(), id: row.id, tag: row.tag };
+        assert.equal((await limited(payload)).status, 403);
+        const out = await phone.ok(payload);
+        assert.deepEqual(await phone.ok(payload), out);
+        assert.deepEqual(await phone.ok({ action: "recover", key: payload.key }), out);
+        assert.equal((await phone.call({ ...payload, key: randomUUID() })).status, 409);
+      }
+      const repeated = await createOnlineOrder({ ...external, idempotencyKey: randomUUID() });
+      await assert.rejects(createOnlineOrder({ ...external, requestHash: "b".repeat(64) }), /different request/);
+      assert.equal(repeated.saleId, online.saleId);
+      assert.equal(repeated.duplicated, true);
+      assert.equal(
+        (await sql.query("SELECT count(*)::int n FROM sales WHERE business_id=$1", [businessId])).rows[0].n,
+        initial + 1,
+      );
+      assert.equal(
+        (await sql.query("SELECT quantity FROM inventory_stock WHERE variant_id=$1", [v.id])).rows[0].quantity,
+        8,
+      );
+      for (const table of ["sale_packages", "sale_shipments"])
+        assert.equal(
+          (await sql.query("SELECT id FROM " + table + " WHERE sale_id=$1", [online.saleId])).rowCount,
+          1,
+        );
+      assert.equal(
+        (
+          await sql.query("SELECT id FROM sale_order_events WHERE sale_id=$1 AND event_type='shipped'", [
+            online.saleId,
+          ])
+        ).rowCount,
+        1,
+      );
+      const {
+        rows: [customer],
+      } = await sql.query(
+        "INSERT INTO customers(business_id,name,phone) VALUES($1,'Pilot buyer','01711111994') RETURNING id",
+        [businessId],
+      );
+      await sql.query(
+        `INSERT INTO sales(business_id,location_id,customer_id,status,subtotal,discount,final_total,due_amount,payment_status,invoice_number)
+      VALUES($1,$2,$3,'completed',25,5,20,20,'unpaid','FIX-DUE')`,
+        [businessId, locationId, customer.id],
+      );
+      {
+        await sql.query(
+          "INSERT INTO loyalty_ledger(business_id,customer_id,points,source_type) VALUES($1,$2,25,'manual')",
+          [businessId, customer.id],
+        );
+        assert.ok(
+          (await phone.list("loyalty")).rows.some((r: any) => r.id === customer.id && r.detail.startsWith("25")),
+        );
+      }
+      await sql.query(
+        `INSERT INTO customer_warranties(business_id,location_id,warranty_number,sale_id,sale_item_id,product_id,variant_id,provider,warranty_type,duration,duration_unit,start_date,expiry_date)
+      SELECT $1,$2,'W-114',sale_id,id,$3,variant_id,'store','replacement',1,'year',now(),now()+interval '1 year' FROM sale_items WHERE sale_id=$4`,
+        [businessId, origin, v.product_id, online.saleId],
+      );
+      const rule = (
+        await sql.query(
+          "INSERT INTO commission_rules(business_id,name,calc_method,rate) VALUES($1,'Tea','fixed_per_sale',5) RETURNING id",
+          [businessId],
+        )
+      ).rows[0];
+      await sql.query(
+        `INSERT INTO commission_entries(business_id,sale_id,salesperson_user_id,rule_id,rule_name_snapshot,calc_method,rate,base_amount,amount)
+      VALUES($1,$2,$3,$4,'Tea','fixed_per_sale',5,100,5)`,
+        [businessId, online.saleId, userId, rule.id],
+      );
+      for (const section of menu.sections) {
+        const left = await win.list(section),
+          right = await phone.list(section);
+        if (section === "orders") {
+          assert.notEqual(left.rows[0].tag, right.rows[0].tag);
+          for (const row of [...left.rows, ...right.rows]) delete row.tag;
+        }
+        assert.deepEqual(left, right, section);
+      }
+      assert.equal((await win.list("alerts", "Wave D tea")).rows.length, 1);
+      assert.match((await win.list("warranties", "W-114")).rows[0].detail, /active/);
+      assert.match((await win.list("commissions", "Tea")).rows[0].detail, /5/);
+      const report = await win.list("day");
+      const metrics = Object.fromEntries(report.metrics.map((m: any) => [m.label, m.value]));
+      async function webReport(path: string) {
+        const r = await api("reports/" + path + "?period=today&locationId=" + locationId);
+        assert.equal(r.status, 200, JSON.stringify(r.data));
+        return r.data;
+      }
+      assert.ok(metrics.Discounts >= 5);
+      assert.ok(metrics["Customer dues now"] >= 20);
+      const audits = await sql.query(
+        `SELECT n.action FROM native_office_operations n WHERE n.business_id=$1 AND NOT EXISTS(SELECT FROM audit_log a
+     WHERE a.business_id=n.business_id AND a.location_id=n.location_id AND a.request_id=n.op::text AND a.action='office.native_'||n.action)`,
+        [businessId],
+      );
+      assert.equal(audits.rowCount, 0);
+      const s = (await webReport("sales/summary")).totals;
+      assert.equal(metrics["Gross sales"], Number(s.total_gross_sales));
+      assert.equal(metrics["Net sales"], Number(s.total_net_sales));
+      assert.equal(metrics.Refunds, Number(s.total_refunds));
+      assert.equal(metrics.Discounts, Number(s.total_discount));
+      assert.equal(metrics.Expenses, Number((await webReport("financial/expenses")).summary.grandTotal));
+      assert.equal(
+        metrics["Stock now · base units"],
+        Number((await webReport("inventory/stock")).valuation.totalUnits),
+      );
+      assert.equal(
+        metrics["Closed drawers · counted"],
+        Number((await webReport("financial/register-close")).totals.countedCash),
+      );
+      assert.equal(
+        metrics["Customer dues now"],
+        Number((await webReport("financial/receivables")).totals.totalReceivable),
+      );
+      assert.equal(
+        metrics["Supplier dues now"],
+        Number((await webReport("purchases/payables")).totals.totalPayable),
+      );
+      Object.assign(env, { syncEnabled: true });
+      const { officeEnabled, officeOperation } = await import("../modules/auth/office.js");
+      assert.equal(await officeEnabled(), false);
+      await assert.rejects(officeOperation(undefined, cmd), /branch and permissions/);
+    } finally {
+      locationId = origin;
+      Object.assign(env, flags);
+    }
+  });
+
+  it("separates rejected work from applied reviews and verifies only current branch evidence", async () => {
+    const route = "sync/recovery";
+    const station = (await api("terminals",{name:"Recovery desk"})).data.id;
+    const reference = randomUUID(), card = randomUUID(), invoice = "TEST-" + randomUUID().slice(0,10);
+    const inspect = (ref:string = reference) => api(route,{reference:ref,decision:"inspect",request:randomUUID()});
+    assert.equal((await api(route,undefined,"")).status,401);
+    assert.equal((await api(route)).status,200);
+    await sql.query(`INSERT INTO sync_conflicts (business_id,terminal_id,op_id,op_type,reason,message,payload)
+      VALUES ($1,$2,$3,'sale.create','stock','private detail','{"contact":"private"}')`,[businessId,station,reference]);
+    const rejected = await inspect();
+    assert.equal(rejected.status,200);
+    assert.equal(rejected.data.state,"unapplied");
+    assert.ok(!JSON.stringify(rejected.data).includes("private"));
+    const decision = {reference,decision:"verify",request:randomUUID(),revision:rejected.data.revision};
+    assert.equal((await api(route,decision)).status,409);
+    assert.equal((await api(route,{...decision,decision:"escalate"})).status,200);
+    await sql.query(`INSERT INTO sales(business_id,location_id,terminal_id,channel,status,idempotency_key,invoice_number,final_total,due_amount,payment_status)
+      VALUES ($1,$2,$3,'pos','completed',$4,$5,5,0,'paid')`,[businessId,locationId,station,reference,invoice]);
+    const applied = await inspect(invoice);
+    assert.equal(applied.data.state,"applied_review");
+    assert.equal(applied.data.reason,"stock");
+    await sql.query("UPDATE sync_conflicts SET status='resolved_applied' WHERE business_id=$1 AND op_id=$2",[businessId,reference]);
+    assert.equal((await api(route,{...decision,request:randomUUID(),revision:applied.data.revision})).status,409);
+    const confirmed = await inspect();
+    assert.equal(confirmed.data.state,"confirmed");
+    assert.equal(confirmed.data.last.action,"recovery.escalate");
+    const verify = {...decision,request:randomUUID(),revision:confirmed.data.revision};
+    const saved = await Promise.all([api(route,verify),api(route,verify)]);
+    for (const result of saved) assert.equal(result.data.last.action,"recovery.verify");
+    const events = await sql.query("SELECT * FROM audit_log WHERE business_id=$1 AND request_id=$2",[businessId,verify.request]);
+    assert.equal(events.rowCount,1);
+    assert.equal(events.rows[0].actor_user_id,userId);
+    assert.equal(events.rows[0].metadata.operation,reference);
+    assert.equal((await api(route,{...verify,reference:invoice})).status,409);
+    await sql.query(`INSERT INTO pos_card_checkouts (business_id,location_id,terminal_id,cashier_id,checkout_id,transaction_id,origin,payload,amount,status)
+      VALUES ($1,$2,$3,$4,$5,$6,'pos','{}',5,'review')`,[businessId,locationId,station,userId,card,"txn-"+card.slice(0,12)]);
+    assert.equal((await inspect(card)).data.state,"payment_uncertain");
+    assert.ok((await api(route)).data.payments>=1);
+    await sql.query("UPDATE pos_card_checkouts SET status='failed' WHERE checkout_id=$1",[card]);
+    assert.equal((await inspect(card)).data.state,"payment_rejected");
+    // The printed provisional reference is useful before an ACK exists.
+    // A mismatched digest must never make the alleged cloud invoice verifiable.
+    const provisional="P-"+randomUUID(), event=randomUUID(), originId=randomUUID();
+    const pendingSale=(await sql.query(`INSERT INTO sales(business_id,location_id,terminal_id,channel,status,sync_uuid,final_total,due_amount,payment_status,invoice_number)
+      VALUES ($1,$2,$3,'pos','completed',$4,5,0,'paid','FIX-PENDING') RETURNING id`,[businessId,locationId,station,originId])).rows[0].id;
+    await sql.query(`INSERT INTO accepted_receipts(business_id,location_id,sale_id,origin_uuid,business_day,currency,counter_id,provisional,facts,digest,initial_payment_ids)
+      VALUES ($1,$2,$3,$4,current_date,'BDT',$5,$6,'{}','original','{}')`,[businessId,locationId,pendingSale,originId,station,provisional]);
+    await sql.query(`INSERT INTO sync_outbox(event_id,business_id,location_id,generation,kind,local_id,entity_id,seq,document)
+      VALUES ($1,$2,$3,1,'sale',$4,$5,-$4::integer,jsonb_build_object('recordedAt',now()))`,[event,businessId,locationId,pendingSale,originId]);
+    const awaiting=await inspect(provisional);
+    assert.equal(awaiting.data.state,"awaiting_ack");
+    assert.equal(awaiting.data.verifiable,false);
+    assert.equal(awaiting.data.terminal,station);
+    await sql.query(`UPDATE sync_outbox SET state='acknowledged',receipt=$2 WHERE event_id=$1`,
+      [event,{entityId:originId,factsDigest:"mismatch",invoiceNumber:"untrusted"}]);
+    const disputed=await inspect(provisional);
+    assert.equal(disputed.data.state,"applied_review");
+    assert.equal(disputed.data.invoice,null);
+    assert.equal(disputed.data.verifiable,false);
+    const flag = (decision:string)=>api(route,{decision,terminal:station,request:randomUUID()});
+    assert.equal((await flag("update_failed")).status,200);
+    assert.equal((await api(route)).data.updates,1);
+    const origin = locationId;
+    try {
+      locationId = (await api("locations",{name:"Other recovery desk"})).data.id;
+      assert.equal((await inspect()).status,404);
+      assert.equal((await inspect(card)).status,404);
+      assert.equal((await flag("update_restored")).status,404);
+      assert.equal((await api(route)).data.updates,0);
+    } finally { locationId = origin; }
+    assert.equal((await flag("update_restored")).status,200);
+    assert.equal((await api(route)).data.updates,0);
+  });
+
+  it("invalidates logout and applies role changes to an already signed-in owner", async () => {
+    const d = device();
+    const first = (await api("auth/device/login", { ...login, ...d })).data;
+    await api("auth/device/logout", { ...d, refreshToken:first.refreshToken });
+    assert.equal((await status(first.accessToken)).status, 401);
+    const current = (await api("auth/device/login", { ...login, ...d })).data;
+    await sql.query(`UPDATE business_memberships m SET role_id=r.id FROM roles r
+      WHERE r.business_id=m.business_id AND r.slug='manager' AND m.user_id=$1 AND m.business_id=$2`, [userId,businessId]);
+    assert.equal((await status(current.accessToken)).status, 403);
+  });
+});

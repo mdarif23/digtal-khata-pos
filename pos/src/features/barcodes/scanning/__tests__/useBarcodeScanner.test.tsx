@@ -65,6 +65,37 @@ describe("useBarcodeScanner", () => {
     expect(onResolve).toHaveBeenCalledWith(makeMatch());
   });
 
+  it("preserves one complete scan across a catalog refresh with unchanged timing", async () => {
+    lookupMock.mockResolvedValue(makeMatch());
+    const first = vi.fn(),
+      refreshed = vi.fn();
+    const { rerender } = renderHook(
+      ({ onResolve }) =>
+        useBarcodeScanner({ capture: "window", onResolve, wedge: { maxCharDelayMs: 500 } }),
+      { initialProps: { onResolve: first } },
+    );
+    for (const key of "400638") await keyDown(key);
+    rerender({ onResolve: refreshed });
+    await wedgeScan("1333931");
+    expect(lookupMock).toHaveBeenCalledTimes(1);
+    expect(lookupMock).toHaveBeenCalledWith("4006381333931");
+    expect(first).not.toHaveBeenCalled();
+    expect(refreshed).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops an unfinished scan when payment disables capture", async () => {
+    const { rerender } = renderHook(
+      (enabled: boolean) => useBarcodeScanner({ capture: "window", enabled }),
+      { initialProps: true },
+    );
+    for (const key of "400638") await keyDown(key);
+    rerender(false);
+    await wedgeScan("1333931");
+    rerender(true);
+    await keyDown("Enter");
+    expect(lookupMock).not.toHaveBeenCalled();
+  });
+
   it("never intercepts typing inside inputs and form fields", async () => {
     const onResolve = vi.fn();
     renderHook(() => useBarcodeScanner({ capture: "window", onResolve }));

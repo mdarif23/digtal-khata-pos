@@ -2,10 +2,12 @@ import type { PoolClient } from "pg";
 import {checkCloudTime} from "../store/verificationWindow.js";
 import {installWork,sendWork,reconcileWork} from "./work.js";
 import {installGrants,sendCashOutcomes} from "./cash.js";
+import { backlog,deliveryQueues,type DeliveryStream } from "./backlog.js";
 import { pullRevision } from "./applyStock.js";
 import type { Page,PageRequest } from "./stockFeed.js";
 import { captureCustomer, captureSale } from "./capture.js";
-import { pushEvents, retryAfter } from "./outbox.js";
+import {authRequired} from "./deliveryPolicy.js";
+import { authPause, pauseForAuth, pushEvents, retryAfter } from "./outbox.js";
 import type { StoreEvent } from "./protocol.js";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db, pool } from "../db/schema/index.js";
@@ -54,6 +56,17 @@ const SYNC_SALE_COLUMNS = {
 import {sendReviews} from "./cases.js";
 import {reportWorkday} from "./operations.js";
 export class SyncCloudClient {
+  private retryAt = 0;
+  private releaseBatch = false;
+
+  get supportsReleaseBatch() { return this.releaseBatch; }
+  get retryInMs() { return Math.max(0, Math.ceil(this.retryAt - performance.now())); }
+
+  checkThrottle() {
+    const delay = this.retryInMs;
+    if (delay) throw new CloudSyncError("Waiting for the cloud retry window.",429,delay);
+  }
+
   constructor(
     private readonly baseUrl: string,
     private readonly terminalId: number,
@@ -75,6 +88,13 @@ export class SyncCloudClient {
     path: string,
     body?: unknown,
   ): Promise<T> {
+    if (env.syncEnabled) {
+      const owner=storeIdentity();
+      if (!owner || owner.terminalId!==this.terminalId || owner.generation!==this.generation)
+        throw new Error("Store worker no longer owns this assignment.");
+      if (Date.parse(owner.expiresAt)<=Date.now()) throw new CloudSyncError(authPause,401);
+    }
+    this.checkThrottle();
     const res = await fetch(`${this.baseUrl}${path}`, {
       method,
       redirect: "error",
@@ -86,10 +106,16 @@ export class SyncCloudClient {
         "X-Store-Work": "251",
         "X-Store-Allowances": "252",
         "X-Store-Team": "253",
+        "X-Store-Serial-States": "1",
         ...(this.generation ? { "X-Store-Generation": String(this.generation) } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
+    // The cloud quota belongs to this terminal across all sync streams.
+    // Capture it before reading a potentially interrupted response body.
+    const retryMs = retryAfter(res.headers.get("retry-after"));
+    if (res.status===429)
+      this.retryAt = Math.max(this.retryAt, performance.now() + (retryMs || 60_000));
     const text = await res.text();
     let json: unknown = null;
     try {
@@ -102,7 +128,7 @@ export class SyncCloudClient {
       const message =
         (json as { message?: string } | null)?.message ??
         `cloud ${method} ${path} -> ${res.status}`;
-      throw new CloudSyncError(message, res.status, retryAfter(res.headers.get("retry-after")));
+      throw new CloudSyncError(message, res.status, res.status===429 ? this.retryInMs : retryMs);
     }
     return json as T;
   }
@@ -110,6 +136,7 @@ export class SyncCloudClient {
   async bootstrap() {
     const response = await this.request<{ data: BootstrapSnapshot }>("GET", "/api/sync/bootstrap/v2");
     if (response.data.terminal.id !== this.terminalId || response.data.terminal.generation !== this.generation) throw new Error("Sync terminal mismatch.");
+    this.releaseBatch = response.data.cashReleaseBatch === 1;
     return response;
   }
   async workReceipts(body:{ids:string[]}){
@@ -120,6 +147,9 @@ export class SyncCloudClient {
   }
   async cash(body:unknown){
     return this.request<unknown>("POST","/api/sync/cash-outcome",body);
+  }
+  async releases(body:unknown){
+    return this.request<unknown>("POST","/api/sync/cash-releases",body);
   }
   async reviews(body:unknown){
     return this.request<unknown>("POST","/api/sync/case-batch",body);
@@ -144,6 +174,9 @@ export class SyncCloudClient {
   activate() {
     return this.request<{data:{active:boolean;version:number}}>("POST","/api/sync/events/activate",{});
   }
+  lookup(eventId:string) {
+    return this.request<{data:unknown}>("GET","/api/sync/events/"+encodeURIComponent(eventId));
+  }
   send(events:StoreEvent[]) {
     return this.request<{data:{results:unknown[]}}>("POST","/api/sync/events",{events});
   }
@@ -165,6 +198,7 @@ export class CloudSyncError extends Error {
 }
 
 export interface BootstrapSnapshot {
+  cashReleaseBatch?: number;
   cloudTime?: number;
   terminal: { id: number; name: string; locationId: number; generation?: number };
   business: Record<string, unknown>;
@@ -207,9 +241,11 @@ export interface CustomersDelta {
 }
 export interface PushOpResult {
   opId: string;
+  type?: "sale.create" | "customer.create";
   status: "applied" | "duplicate" | "failed";
   customerId?: number;
   saleId?: number;
+  invoiceNumber?: string;
   error?: string;
 }
 
@@ -396,7 +432,7 @@ export async function pushOnce(
     const error = result.mode==="paused" ? "Sync paused. Reconcile outbox coverage before restarting." :
       result.mode==="shadow" ? "Events are retained. Awaiting approved cutover." :
       result.failed ? "Check pending events and review rejected receipts." : undefined;
-    await recordSyncState("push",{pending:result.pending,...(error ? {error} : {})});
+    await recordSyncState("push",{ok:result.ok,pending:result.pending,...(error ? {error} : {})});
     return result;
   }
   // Count the durable backlog independently from the upload page. Blocked
@@ -405,10 +441,11 @@ export async function pushOnce(
     eq(sales.businessId, agent.businessId), isNull(sales.syncedAt),
     inArray(sales.channel, ["pos", "offline"]), eq(sales.status, "completed"),
   );
+  let mappedCustomers = 0;
   async function finish(pushed: number, failed: number, error?: string): Promise<PushOutcome> {
-    const [row] = await db.select({ count: sql<number>`count(*)::int` }).from(sales).where(unresolved);
-    const pending = row!.count;
-    if (!error && !pushed && pending && !failed) {
+    const { pending, misplaced } = await backlog(pool, agent.businessId, agent.locationId);
+    if (misplaced) error = "Verify receipts outside this store assignment.";
+    if (!error && !pushed && !mappedCustomers && pending && !failed) {
       error = "Receipts blocked. Check location, retry limits and customer mapping.";
     }
     const ok = !error && failed === 0;
@@ -451,7 +488,7 @@ export async function pushOnce(
       .from(customers)
       .where(and(eq(customers.businessId, agent.businessId), inArray(customers.id, [...unmappedCustomerIds])));
     for (const customer of rows) {
-      const opId = `cust-${customer.id}-${Date.now()}`;
+      const opId = "cust-" + customer.clientUuid;
       customerOps.set(customer.id, opId);
       ops.push({
         opId,
@@ -511,7 +548,12 @@ export async function pushOnce(
       const type = expected.get(result.opId);
       expected.delete(result.opId);
       const id = type === "sale.create" ? result.saleId : result.customerId;
-      return !type || (result.status !== "failed" &&
+      const sale = type === "sale.create";
+      if (!type || (result.type !== undefined && result.type !== type)) return true;
+      if (sale ? result.customerId !== undefined : result.saleId !== undefined || result.invoiceNumber !== undefined) return true;
+      if (sale && result.status === "duplicate" &&
+          (typeof result.invoiceNumber !== "string" || !result.invoiceNumber.trim())) return true;
+      return (result.status !== "failed" &&
         (!["applied", "duplicate"].includes(result.status) || !Number.isSafeInteger(id) || !id || id < 1));
     })) throw new Error("Missing or invalid upload acknowledgements.");
     let pushed = 0;
@@ -526,11 +568,11 @@ export async function pushOnce(
         );
         continue;
       }
-      pushed += 1;
       const customerEntry = [...customerOps.entries()].find(
         ([, opId]) => opId === result.opId,
       );
       if (customerEntry && result.customerId) {
+        mappedCustomers++;
         await db
           .insert(syncIdMap)
           .values({
@@ -545,11 +587,12 @@ export async function pushOnce(
           });
       }
       const saleId = saleIdByOpId(saleOpBySaleId, ops, result.opId);
-      if (saleId !== null && result.status === "applied") {
-        await db
+      if (saleId !== null) {
+        const updated = await db
           .update(sales)
           .set({ syncedAt: new Date() })
           .where(and(eq(sales.id, saleId), eq(sales.locationId, agent.locationId), unresolved));
+        pushed += updated.rowCount ?? 0;
       }
     }
     return finish(pushed, failed, failed ? `${failed} op(s) failed` : undefined);
@@ -1008,21 +1051,23 @@ async function recordSyncState(
   stream: string,
   update: { cursor?: string; ok?: boolean; pulled?: boolean; pending?: number; error?: string },
 ): Promise<void> {
+  const pushed=update.ok && !update.error;
+  const pulled=(update.pulled || update.cursor!==undefined) && !update.error;
   await db
     .insert(syncState)
     .values({
       stream,
       cursor: update.cursor ?? null,
-      lastPushAt: stream === "push" ? new Date() : null,
-      lastPullAt: update.pulled ? new Date() : null,
+      lastPushAt: pushed ? new Date() : null,
+      lastPullAt: pulled ? new Date() : null,
       lastError: update.error ?? null,
     })
     .onConflictDoUpdate({
       target: syncState.stream,
       set: {
         ...(update.cursor !== undefined ? { cursor: update.cursor } : {}),
-        ...(stream === "push" ? { lastPushAt: new Date() } : {}),
-        ...(update.pulled ? { lastPullAt: new Date() } : {}),
+        ...(pushed ? { lastPushAt: new Date() } : {}),
+        ...(pulled ? { lastPullAt: new Date() } : {}),
         lastError: update.error ?? null,
         updatedAt: new Date(),
       },
@@ -1066,43 +1111,75 @@ export function stopSyncAgent(): void {
 }
 
 export async function runSweep(client: SyncCloudClient): Promise<void> {
-  if (sweeping || (env.syncEnabled && !storeIdentity())) return;
+  if (sweeping || client.retryInMs || (env.syncEnabled && !storeIdentity())) return;
   sweeping = true;
+  let activeStream="identity";
   try {
     // Bootstrap first: it carries this terminal's location (push needs it)
     // and upserts identity only — no stock, so it cannot violate the gate.
     await pullBootstrap(client);
     const agent = await agentMeta();
     if (!agent) return;
+    if (env.syncEnabled) {
+      await pool.query("UPDATE sync_delivery SET mode='shadow',reason=NULL WHERE mode='paused' AND reason=$1",[authPause]);
+    }
+    activeStream="push";
     const push = await pushOnce(client, agent);
+    client.checkThrottle();
     const scope=storeIdentity();
+    let auxiliaryOk=true;
     if(scope){
+      const errors=new Map<DeliveryStream,string>();
+      activeStream="cash";
       try {
-        await sendCashOutcomes(scope,body=>client.cash(body));
-      }catch{
-        await recordSyncState("cash",{error:"Check store cash returns."});
+        await sendCashOutcomes(scope,body=>client.cash(body),
+          client.supportsReleaseBatch ? body=>client.releases(body) : undefined);
+      } catch(error) {
+        if(error instanceof CloudSyncError && authRequired(error.status)) throw error;
+        errors.set("cash","Check store cash returns.");
       }
+      client.checkThrottle();
+      activeStream="store_work";
       try {
         await sendWork(scope,body=>client.work(body));
+        client.checkThrottle();
         await reconcileWork(scope,body=>client.workReceipts(body));
-        await recordSyncState("store_work",{ok:true});
-      }catch{
-        await recordSyncState("store_work",{error:"Verify pending store work."});
+      } catch(error) {
+        if(error instanceof CloudSyncError && authRequired(error.status)) throw error;
+        errors.set("store_work","Verify pending store work.");
       }
+      client.checkThrottle();
+      activeStream="workday";
       try {
         await reportWorkday(scope,body=>client.report(body));
+        client.checkThrottle();
         await sendReviews(scope,body=>client.reviews(body));
-        await recordSyncState("workday",{ok:true});
-      } catch {
-        await recordSyncState("workday",{error:"Unconfirmed shift report. Keep cash records for review."});
+      } catch(error) {
+        if(error instanceof CloudSyncError && authRequired(error.status)) throw error;
+        errors.set("workday","Unconfirmed shift report. Keep cash records for review.");
+      }
+      client.checkThrottle();
+      const queues=await deliveryQueues(pool,scope);
+      for(const stream of ["cash","store_work","workday"] as const) {
+        const error=errors.get(stream) ?? queues.get(stream)?.queueReason;
+        if(error) auxiliaryOk=false;
+        await recordSyncState(stream,error ? {error} : {ok:true});
       }
     }
+    activeStream="stock";
     // Hard gate: never pull catalog/stock while local sales are not yet
     // uploaded — the stock snapshot would resurrect sold units.
+    if (env.stockRefreshPaused) {
+      await recordSyncState("stock", { error: "Stock refresh paused. Check assigned stock before selling." });
+      return;
+    }
     if (push.ok && push.pending === 0) {
       const store=storeIdentity();
       if (store) {
-        if (!await pullRevision(store,request=>client.revision(request),upsertRows,mergeCustomerRows)) return;
+        if (!await pullRevision(store,request=>client.revision(request),upsertRows,mergeCustomerRows)) {
+          await recordSyncState("stock", { error: "Stock refresh deferred. Check outstanding work and retry." });
+          return;
+        }
         await setvalAll();
       } else {
         await pullCatalog(client);
@@ -1111,8 +1188,19 @@ export async function runSweep(client: SyncCloudClient): Promise<void> {
       }
     }
     if (push.ok && push.pending === 0) await setRecovery(false);
-    await recordSyncState("sweep", {});
+    await recordSyncState("sweep",push.ok && !push.pending && auxiliaryOk ? {pulled:true} : {error:"Uploads outstanding. Check the affected stream."});
   } catch (error) {
+    if (error instanceof CloudSyncError && error.status===429) {
+      // Preserve the existing recovery state, access expiry and offline limits.
+      const note = {error:"Cloud rate limit reached. Waiting to retry pending sync."};
+      await recordSyncState(activeStream,note);
+      await recordSyncState("sweep",note);
+      return;
+    }
+    const paused=error instanceof CloudSyncError && authRequired(error.status);
+    if (paused && env.syncEnabled) await pauseForAuth();
+    await recordSyncState(activeStream,{error:paused ? authPause : activeStream==="stock"
+      ? "Stock download interrupted. Keeping the last verified revision." : "Sync interrupted. Pending records retained."});
     // Network loss alone can use the last verified, bounded grant.
     if (!(error instanceof TypeError && error.message === "fetch failed") &&
         !(error instanceof DOMException && error.name === "TimeoutError")) await setRecovery(true);

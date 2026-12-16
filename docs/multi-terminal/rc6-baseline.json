@@ -1,0 +1,22 @@
+{
+  "baseline": "RC.6",
+  "scope": "Isolated lab software only",
+  "rollout": "HOLD",
+  "hardware": "DEFERRED",
+  "signing": "NOT AUTHORIZED",
+  "frozenUtc": "2026-12-16T11:14:49.933Z",
+  "parentGitRevision": "506c0c58230932d6eacd2a92771617118da2fce9",
+  "includesLocalChanges": true,
+  "buildInputs": 2552,
+  "originalEvidenceFiles": 52,
+  "extractedWindowsFiles": 73,
+  "webUnitPassed": 672,
+  "webBrowserPassed": 10,
+  "backendBuild": "PASS",
+  "node": "v26.13.0",
+  "npm": "11.21.3",
+  "labDirectory": "D:/ezposzcode/rc6-freeze",
+  "manifestSha256": "5aaa88f9cdb6f66fd997b7ec2bb3cf6aa93d8396f6e668adb643a85f635b2433",
+  "fileCount": 2728,
+  "verifierSha256": "1184d6541fa3e194a853d307079c3d78bb8ee5e89a824d4133e8c909602f3c4b"
+}

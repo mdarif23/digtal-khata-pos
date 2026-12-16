@@ -1,9 +1,11 @@
+import deviceSessions from "./device.routes.js";
 import express from "express";
 import * as authController from "./auth.controller.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { authRateLimit, refreshRateLimit } from "../../middleware/rateLimit.js";
 
 const router = express.Router();
+router.use("/api/auth/device", deviceSessions);
 
 // POST /api/auth/register
 // Body: { fullName, email, password, phone? }

@@ -1,5 +1,5 @@
 import { getLinePricing, money } from "./cartPricing.js";
-import type { CartTotalsView } from "./components/pos/CartItems.js";
+import type { CartTotalsView } from "./hooks/useCartTotals.js";
 import type { CreateSalePayload } from "./schemas/cart.schema.js";
 import type { CartType } from "./types/cart.types.js";
 import type {

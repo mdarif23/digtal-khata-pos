@@ -1,3 +1,4 @@
+import {deliveryFailure} from "./deliveryPolicy.js";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Request, Response } from "express";
@@ -28,6 +29,14 @@ const isVoid=(reason:string)=>reason==="void_duplicate"||reason==="void_error";
 const outcome=local.omit({confirm:true}).extend({actor:id,grant:z.uuid(),shift:id,counter:id,
   digest:z.string().regex(/^[a-f0-9]{64}$/),at:z.iso.datetime()});
 type Outcome=z.infer<typeof outcome>;
+const releaseLimit = 20;
+const releases = z.strictObject({
+  releases: z.array(outcome.extend({
+    reason: z.literal("released"),
+    detail: z.null().optional(),
+    replacement: z.null().optional(),
+  })).min(1).max(releaseLimit),
+});
 function ensure(ok:unknown,message="Check the original receipt, operator and store assignment."):asserts ok {
   if(!ok) throw new ConflictError(message);
 }
@@ -217,7 +226,52 @@ export async function receiveCash(req:Request,res:Response){
   }catch(error){return sendSafeError(res,error,"Reconcile this return with its store receipt.");}
 }
 
-export async function sendCashOutcomes(scope:Scope,send:(body:Outcome)=>Promise<unknown>){
+// Only surrender unused holds here. Refunds, exchanges and voids continue
+// through the single-outcome endpoint with their own confirmation rules.
+export async function receiveReleases(req:Request,res:Response){
+  const agent = getSyncAgent(req);
+  const { generation } = agent;
+  const input = releases.safeParse(req.body);
+  if (env.syncEnabled || !generation || !input.success)
+    return res.status(400).json({message:"Invalid store releases."});
+  const batch = input.data.releases;
+  if (new Set(batch.map(r=>r.origin)).size !== batch.length ||
+      new Set(batch.map(r=>r.event)).size !== batch.length)
+    return res.status(400).json({message:"Duplicate store releases."});
+  try {
+    const results = await db.transaction(async tx => {
+      await checkWriter(tx,agent.businessId,agent.locationId,{...agent,events:true});
+      const replies = [];
+      // Lock grants in a consistent order, including across overlapping retries.
+      for (const item of batch.sort((a,b)=>a.grant.localeCompare(b.grant))) {
+        replies.push(await post(tx,{...agent,generation},item.actor,{...item,confirm:true},null,item));
+      }
+      return replies;
+    });
+    return res.json({results});
+  } catch (error) {
+    return sendSafeError(res,error,"Reconcile unused holds with the original receipts.");
+  }
+}
+
+const releaseReply = z.object({
+  origin:z.uuid(), event:z.uuid(), amount:money, reason:z.literal("released"),
+  refund:z.null(), voidSale:z.null(),
+});
+
+export function verifyReleaseReplies(batch:Outcome[], response:unknown) {
+  const {results} = z.object({results:z.array(releaseReply).length(batch.length)}).parse(response);
+  const expected = new Map(batch.map(item=>[item.origin,item]));
+  for (const reply of results) {
+    const item = expected.get(reply.origin);
+    ensure(item && item.reason==="released" && item.event===reply.event && item.amount===reply.amount);
+    expected.delete(reply.origin);
+  }
+  ensure(expected.size===0);
+}
+
+export async function sendCashOutcomes(scope:Scope,send:(body:Outcome)=>Promise<unknown>,
+  sendReleases?:(body:{releases:Outcome[]})=>Promise<unknown>){
   const args=[scope.businessId,scope.locationId,scope.generation];
   // An expired or closed shift can surrender unused receipts. The unique
   // outcome key makes a concurrent return either win or roll back in full.
@@ -231,7 +285,7 @@ export async function sendCashOutcomes(scope:Scope,send:(body:Outcome)=>Promise<
       AND (g.valid_until<=clock_timestamp() OR r.status<>'open' OR r.reopened_at>=a.created_at)
     ON CONFLICT(origin) DO NOTHING RETURNING origin)
     INSERT INTO cash_delivery(origin) SELECT origin FROM released`,args);
-  const rows=await pool.query(`SELECT h.origin,o.event_id AS event,coalesce(o.payout,h.amount)::float AS amount,o.reason,o.detail,o.replacement,h.actor,
+  const rows=await pool.query(`SELECT d.attempts,h.origin,o.event_id AS event,coalesce(o.payout,h.amount)::float AS amount,o.reason,o.detail,o.replacement,h.actor,
       h.grant_id AS grant,h.shift_id AS shift,h.counter_id AS counter,h.digest,o.recorded_at AS at
     FROM cash_delivery d JOIN cash_outcomes o USING(origin) JOIN cash_holds h USING(origin)
     JOIN cash_authority g ON g.id=h.grant_id JOIN receipt_status r ON r.business_id=h.business_id AND r.origin_uuid=h.origin
@@ -243,8 +297,34 @@ export async function sendCashOutcomes(scope:Scope,send:(body:Outcome)=>Promise<
   // Prefer actual payouts. Drain closed-shift releases without starving the
   // shift report or other queues on slow connections.
   const started=performance.now();
-  for(const row of rows.rows){
+  for(let i=0;i<rows.rows.length;i++){
     if(performance.now()-started>=4000)break;
+    const {attempts,...row}=rows.rows[i];
+    // The query orders all real payouts before the unused releases.
+    if(sendReleases && row.reason==="released" && i+1<rows.rows.length){
+      const batch = rows.rows.slice(i,i+releaseLimit).map(({attempts:_,...item})=>
+        outcome.parse({...item,at:item.at.toISOString()}));
+      const origins = batch.map(item=>item.origin);
+      try {
+        verifyReleaseReplies(batch,await sendReleases({releases:batch}));
+        await pool.query(`UPDATE cash_delivery SET confirmed_at=now(),needs_review=false
+          WHERE origin=ANY($1::uuid[]) AND confirmed_at IS NULL`,[origins]);
+        i+=batch.length-1;
+        continue;
+      } catch(error) {
+        const failure=deliveryFailure(error,attempts);
+        if(!failure.review){
+          // A lost or malformed response proves nothing. Replay the same IDs.
+          await pool.query(`UPDATE cash_delivery SET attempts=attempts+1,
+            next_attempt=now()+$2::double precision*interval '1 millisecond'
+            WHERE origin=ANY($1::uuid[]) AND confirmed_at IS NULL`,[origins,failure.delay]);
+          break;
+        }
+        // A rejected transaction cannot identify the bad member. Isolate
+        // conflicts individually, including after a cloud version rollback.
+        sendReleases=undefined;
+      }
+    }
     const body=outcome.parse({...row,at:row.at.toISOString()});
     try{
       const reply=z.object({origin:z.uuid(),event:z.uuid(),amount:money,reason:outcome.shape.reason,
@@ -255,12 +335,12 @@ export async function sendCashOutcomes(scope:Scope,send:(body:Outcome)=>Promise<
       await pool.query(`UPDATE cash_delivery SET confirmed_at=now(),remote_refund=$2,remote_void=$3,needs_review=false
         WHERE origin=$1 AND confirmed_at IS NULL`,[body.origin,reply.refund,reply.voidSale??null]);
     }catch(error){
-      const status=Number((error as {status?:number})?.status);
+      const failure=deliveryFailure(error,attempts);
       await pool.query(`UPDATE cash_delivery SET attempts=attempts+1,
-        next_attempt=now()+make_interval(secs=>least(300,5*power(2,least(attempts,6)))::int),
-        needs_review=attempts>=9 OR $2 WHERE origin=$1 AND confirmed_at IS NULL`,
-        [body.origin,[400,403,409,422].includes(status)]);
-      if(!status || status===401 || status===403 || status===429 || status>=500) break;
+        next_attempt=now()+$3::double precision*interval '1 millisecond',
+        needs_review=$2 WHERE origin=$1 AND confirmed_at IS NULL`,
+        [body.origin,failure.review,failure.delay]);
+      if(failure.stop) break;
     }
   }
 }
