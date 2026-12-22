@@ -29,6 +29,7 @@ export type TradeRights = Record<Tender | Reversal | "split", boolean> & {
   redemption?: Redemption | null;
 };
 export type Original = {
+  multiLine?: boolean;
   saleId: number;
   invoice: string;
   total: number;
@@ -46,6 +47,7 @@ export type Original = {
     packFactor?: number | null;
   }[];
 };
+type Restock = { saleItemId: number; quantity: number; packFactor?: number };
 export type TradeWrite = { shiftId: number } & (
   | (BasketPricing & InstalledExtras & {
       action: Tender;
@@ -56,10 +58,11 @@ export type TradeWrite = { shiftId: number } & (
       customerId: number | null;
     })
   | ({ saleId: number; invoice: string; pin: string; reason: string } & (
-      | { action: "return"; saleItemId: number; quantity: number; packFactor?:number }
+      | (Restock & { action: "return"; additional?: Restock[] })
       | {
           action: "exchange";
           saleItemId: number;
+          additional?: number[];
           replacements: TradeLine[];
           discount?: BasketDiscount;
           couponCode?: string;
@@ -253,14 +256,13 @@ export function tradeJournal(
   }
   return { read, start, resolve, reject, clear };
 }
-export type TradeForm = {
+type Selection = { line:number; quantity:string; byPack?:boolean };
+export type TradeForm = Selection & {
+  savedLines?: Selection[];
   action: TradeWrite["action"];
   amount: string;
-  quantity: string;
-  byPack?: boolean;
   reason: string;
   pin: string;
-  line: number;
 };
 export const blankTrade: TradeForm = {
   action: "due",
@@ -288,7 +290,7 @@ export function redemptionPoints(total: number, cash: number, program?: Redempti
 
 export function requiresSale(basket:Basket) {
   return !!(basket.delivery || basket.charges?.length ||
-    basket.items.some(i=>i.priceOverride || !Number.isInteger(i.quantity)));
+    basket.items.some(i=>i.priceOverride));
 }
 export type ReturnLine = Original["lines"][number];
 export function selectReturnLine(line?:ReturnLine) {
@@ -307,6 +309,32 @@ export function returnQuantity(line:ReturnLine, form:Pick<TradeForm,"quantity"|"
   if(!Number.isFinite(quantity) || quantity<=0 || quantity>99999 || quantity>line.remaining) return;
   return {quantity,...(form.byPack && {packFactor:factor})};
 }
+// Keep the current editor separate from saved rows. Revalidate every row
+// against the invoice again at submission, including a refreshed lookup.
+export function reversalLines(original: Original | undefined, form?: TradeForm) {
+  const saved = form?.savedLines ?? [];
+  const available = original?.lines.filter(l => l.remaining > 0 &&
+    (form?.action !== "exchange" || l.quantity === l.remaining) &&
+    !saved.some(s => s.line === l.saleItemId)) ?? [];
+  const selected = available.find(l => l.saleItemId === form?.line);
+  const restock = selected && form?.action === "return" ? returnQuantity(selected,form) : undefined;
+  const canAdd = original?.multiLine && form && selected && available.length > 1 &&
+    saved.length < 99 && (restock || form.action === "exchange");
+  const next = canAdd ? {
+    ...selectReturnLine(), amount:"", pin:"",
+    savedLines:[...saved,{line:form.line,quantity:form.quantity,byPack:!!form.byPack}],
+  } : undefined;
+  const rows = saved.map(s => {
+    const item = original?.lines.find(l => l.saleItemId === s.line);
+    const quantity = item && (form?.action === "exchange" ? item.quantity : returnQuantity(item,s)?.quantity);
+    return {
+      id:s.line, name:item?.name, quantity, unit:item?.baseUnit,
+      remove:{savedLines:saved.filter(i => i.line !== s.line),amount:"",pin:""},
+    };
+  });
+  return {available,selected,restock,next,rows};
+}
+
 export function tradeCommand(
   f: TradeForm,
   basket: Basket,
@@ -316,7 +344,7 @@ export function tradeCommand(
   const { action, pin, reason, line } = f;
   const { shiftId, items } = basket;
   if(requiresSale(basket) && (action==="exchange" || action==="return" || action==="void"))
-    throw Error("Use a new sale for delivery, charges, fractional quantities or overrides.");
+    throw Error("Use a new sale for delivery, charges or overrides.");
   if(basket.delivery && (!id(basket.delivery.zoneId) || !money(basket.delivery.quotedFee)))
     throw Error("Review the delivery fee.");
   if (adjustedBasket(basket) && (!money(basket.total) || basket.total <= 0))
@@ -344,19 +372,29 @@ export function tradeCommand(
   const { saleId, invoice } = original;
   const base = { saleId, invoice, shiftId, pin, reason };
   if (action === "void") return { ...base, action };
-  const item = original.lines.find((i) => i.saleItemId === line);
-  if (!item || item.remaining <= 0) throw Error("Select a returnable item.");
+  const picks: Selection[] = [...f.savedLines ?? [], ...(line ? [f] : [])];
+  if (!picks.length || picks.length > 100 || (picks.length > 1 && !original.multiLine) ||
+      new Set(picks.map(p => p.line)).size !== picks.length)
+    throw Error("Check the selected invoice lines.");
+  const chosen = picks.map(p => {
+    const item = original.lines.find(i => i.saleItemId === p.line);
+    if (!item || item.remaining <= 0) throw Error("Select a returnable item.");
+    return { item, pick:p };
+  });
+  const saleItemId = chosen[0]!.item.saleItemId;
   if (action === "exchange") {
-    if (!items.length || item.quantity !== item.remaining)
-      throw Error(
-        "Select the entire original line and add replacements to the basket.",
-      );
+    if (!items.length || chosen.some(({item}) => item.quantity !== item.remaining))
+      throw Error("Select whole original lines and add replacements to the basket.");
+    const weighed = items.some(i => !Number.isInteger(i.quantity));
+    if (weighed && (!original.multiLine || !money(basket.total) || basket.total <= 0))
+      throw Error("Review weighed replacements on an updated register.");
     return {
       ...base,
       action,
-      saleItemId: line,
+      saleItemId,
+      ...(chosen.length > 1 && {additional:chosen.slice(1).map(({item}) => item.saleItemId)}),
       replacements: items,
-      ...(adjustedBasket(basket) && {
+      ...((adjustedBasket(basket) || weighed) && {
         reviewedTotal: basket.total, customerId: basket.customerId,
         ...(basket.discount && {discount:basket.discount}),
         ...(basket.couponCode && {couponCode:basket.couponCode}),
@@ -364,7 +402,10 @@ export function tradeCommand(
       difference: value,
     };
   }
-  const units=returnQuantity(item,f);
-  if(!units) throw Error("Check the return quantity and selling unit.");
-  return { ...base, action, saleItemId: line, ...units };
+  const returns = chosen.map(({item,pick}) => {
+    const units = returnQuantity(item,pick);
+    if (!units) throw Error("Check the return quantity and selling unit.");
+    return {saleItemId:item.saleItemId, ...units};
+  });
+  return { ...base, action, ...returns[0]!, ...(returns.length > 1 && {additional:returns.slice(1)}) };
 }

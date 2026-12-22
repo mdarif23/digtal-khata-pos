@@ -42,6 +42,11 @@ const item = z
     uomConversionId: id.nullable(),
   })
   .strict();
+const returnLine = z.object({
+  saleItemId: id,
+  quantity: nativeQuantity,
+  packFactor: id.optional(),
+}).strict();
 const change = {
   key,
   shiftId: id,
@@ -80,10 +85,8 @@ const schema = z.union([
     .object({
       action: z.literal("return"),
       ...change,
-      saleItemId: id,
-      // The refund ledger always uses stock units, including packaged sales.
-      quantity: nativeQuantity,
-      packFactor: id.optional(),
+      ...returnLine.shape,
+      additional: z.array(returnLine).min(1).max(99).optional(),
     })
     .strict(),
   z
@@ -91,7 +94,8 @@ const schema = z.union([
       action: z.literal("exchange"),
       ...change,
       saleItemId: id,
-      replacements: z.array(item.extend({discount:nativeDiscount.optional()})).min(1).max(100),
+      additional: z.array(id).min(1).max(99).optional(),
+      replacements: z.array(item.extend({quantity:nativeQuantity,discount:nativeDiscount.optional()})).min(1).max(100),
       discount: nativeDiscount.optional(),
       couponCode: nativeCoupon.optional(),
       reviewedTotal: money.positive().optional(),
@@ -193,7 +197,7 @@ async function lookup({ b, l }: Actor, invoice: string) {
  ${returnTables} WHERE i.business_id=$1 AND i.sale_id=$2 ORDER BY i.id`,
     [b, sale.saleId],
   );
-  return { ...sale, lines:advancedEnabled() ? lines :
+  return { ...sale, multiLine:advancedEnabled(), lines:advancedEnabled() ? lines :
     lines.map(line=>({...line,weighted:false,packFactor:null})) };
 }
 type Saved = {
@@ -349,15 +353,32 @@ export async function tradeOperation(
           await tx.execute(sql`SELECT id FROM sales WHERE business_id=${b} AND location_id=${l} AND id=${cmd.saleId} AND invoice_number=${cmd.invoice}
         AND channel='pos' AND NOT counter_delivery AND status='completed' FOR UPDATE`);
         if (!s) throw conflict();
-        if(cmd.action==="return" && (cmd.packFactor || !Number.isInteger(cmd.quantity))) {
-          if(!advancedEnabled()) throw deny();
-          const [line]=(await tx.execute(sql`SELECT ${sql.raw(returnUnits)} ${sql.raw(returnTables)}
-            WHERE i.business_id=${b} AND i.sale_id=${cmd.saleId} AND i.id=${cmd.saleItemId}
-            FOR SHARE OF i,v,p`)).rows;
-          if(!line || (cmd.packFactor
-            ? cmd.packFactor!==line.packFactor || cmd.quantity%cmd.packFactor!==0
-            : !line.weighted))
-            throw new BadRequestError("Check the original selling unit and return quantity.");
+        if (cmd.action === "return" || cmd.action === "exchange") {
+          if (cmd.additional && !advancedEnabled()) throw deny();
+          const ids = [cmd.saleItemId, ...(cmd.action === "return"
+            ? cmd.additional?.map(i => i.saleItemId) ?? []
+            : cmd.additional ?? [])];
+          if (new Set(ids).size !== ids.length)
+            throw new BadRequestError("Select each invoice line only once.");
+        }
+        if (cmd.action === "return") {
+          const special = [cmd, ...cmd.additional ?? []].filter(
+            i => i.packFactor || !Number.isInteger(i.quantity),
+          );
+          if (special.length) {
+            if (!advancedEnabled()) throw deny();
+            const lines = (await tx.execute(sql`SELECT i.id, ${sql.raw(returnUnits)} ${sql.raw(returnTables)}
+              WHERE i.business_id=${b} AND i.sale_id=${cmd.saleId}
+                AND i.id IN (${sql.join(special.map(i => sql`${i.saleItemId}`), sql`,`)})
+              ORDER BY i.id FOR SHARE OF i,v,p`)).rows;
+            for (const i of special) {
+              const line = lines.find(row => row.id === i.saleItemId);
+              if (!line || (i.packFactor
+                ? i.packFactor !== line.packFactor || i.quantity % i.packFactor !== 0
+                : !line.weighted))
+                throw new BadRequestError("Check the original selling unit and return quantity.");
+            }
+          }
         }
         if (
           (
@@ -481,7 +502,9 @@ export async function tradeOperation(
     } else {
       if (cmd.action === "exchange") {
         checkPricing({...cmd,items:cmd.replacements},can("pos.apply_discount"));
-        const adjusted = cmd.discount || cmd.couponCode || cmd.replacements.some(i=>i.discount);
+        checkInstalledLines(cmd.replacements, false);
+        const adjusted = cmd.discount || cmd.couponCode ||
+          cmd.replacements.some(i => i.discount || !Number.isInteger(i.quantity));
         if (adjusted && (!cmd.reviewedTotal || cmd.customerId === undefined ||
             (cmd.customerId && !can("customers.view"))))
           throw new BadRequestError("Review the replacement basket and customer first.");
@@ -489,7 +512,7 @@ export async function tradeOperation(
       const exchange: ExchangePayload | undefined =
         cmd.action === "exchange"
           ? {
-              returns: [{ saleItemId: cmd.saleItemId }],
+              returns: [cmd.saleItemId, ...cmd.additional ?? []].map(saleItemId => ({ saleItemId })),
               replacements: cmd.replacements,
               ...(cmd.reviewedTotal && {reviewedTotal:cmd.reviewedTotal,customerId:cmd.customerId ?? null}),
               ...(cmd.discount && {discount:cmd.discount}),
@@ -541,9 +564,7 @@ export async function tradeOperation(
             notes: cmd.reason,
             disposition: "restock",
             refundMethod: "original_tenders",
-            quantities: [
-              { saleItemId: cmd.saleItemId, quantity: cmd.quantity },
-            ],
+            quantities: [cmd, ...cmd.additional ?? []].map(({ saleItemId, quantity }) => ({ saleItemId, quantity })),
             idempotencyKey: cmd.key,
             approvalToken: token,
           },

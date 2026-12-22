@@ -3,7 +3,7 @@ import { View, Text } from "react-native";
 import qr from "qrcode-generator";
 import {
   blankTrade,
-  returnQuantity,
+  reversalLines,
   selectReturnLine,
   requiresSale,
   tradeCommand,
@@ -124,8 +124,7 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
     if (usedBasket(receipt)) done();
   };
   const patch = (v: Partial<TradeForm>) => form && set({ ...form, ...v });
-  const selected=original?.lines.find(l=>l.saleItemId===form?.line);
-  const restock=selected && form?.action==="return" ? returnQuantity(selected,form) : undefined;
+  const {available,selected,restock,rows,next} = reversalLines(original,form);
   const reverse = form && ["return", "exchange", "void"].includes(form.action);
   const r = result ?? (!pending && !form ? last : undefined);
   const options = filled
@@ -263,7 +262,7 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                 onChangeText={(v) => {
                   search(v);
                   select(undefined);
-                  patch(selectReturnLine());
+                  patch({...selectReturnLine(),savedLines:[],amount:"",pin:""});
                 }}
               />
               {button(
@@ -277,9 +276,12 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                     {original.invoice} · {original.total.toFixed(2)} ·{" "}
                     {t("Due", "বাকি")} {original.due.toFixed(2)}
                   </Text>
+                  {rows.map(row => button(
+                    t("Remove","বাদ দিন")+" · "+row.name+" #"+row.id+" × "+row.quantity+" "+(row.unit||t("base units","মূল একক")),
+                    () => patch(row.remove), true,
+                  ))}
                   {form.action !== "void"
-                    ? original.lines
-                        .filter((l) => l.remaining > 0)
+                    ? available
                         .map((l) =>
                           button(
                             (l.saleItemId === form.line ? "✓ " : "") +
@@ -291,7 +293,7 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                               (l.packFactor ? " · "+(l.packUnit||t("Pack","প্যাকেট"))+" × "+l.packFactor : "") +
                               " #" +
                               l.saleItemId,
-                            () => patch(selectReturnLine(l)),
+                            () => patch({...selectReturnLine(l),amount:"",pin:""}),
                             form.line !== l.saleItemId,
                           ),
                         )
@@ -314,11 +316,12 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                       {restock && <Text style={ui.detail}>{t("Restock","মজুদে ফেরত")} · {restock.quantity} {selected?.baseUnit||t("base units","মূল একক")}</Text>}
                     </>
                   ) : null}
+                  {next && button(t("Add another line","আরেকটি লাইন যোগ করুন"),()=>patch(next),true)}
                   {form.action === "exchange" ? (
                     <Field
                       label={t(
-                        "Whole line · cash difference (+ collect, − pay)",
-                        "সম্পূর্ণ লাইন · নগদ পার্থক্য (+ নিন, − দিন)",
+                        "Whole lines · cash difference (+ collect, − pay)",
+                        "নির্বাচিত সম্পূর্ণ লাইন · নগদ পার্থক্য (+ নিন, − দিন)",
                       )}
                       value={form.amount}
                       onChangeText={(amount) => patch({ amount })}

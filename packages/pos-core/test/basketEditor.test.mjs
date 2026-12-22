@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { returnQuantity, selectReturnLine, mayConvert, quoteCapabilities, basketLine, verifiedPortion, matchesHold, matchesContext, quotationSplit, blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
+import { reversalLines, returnQuantity, selectReturnLine, mayConvert, quoteCapabilities, basketLine, verifiedPortion, matchesHold, matchesContext, quotationSplit, blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
 
 test("returns use sold factors, exact weight and never carry quantities to a different pack",()=>{
   const pack={saleItemId:3,quantity:12,remaining:7,packFactor:6};
@@ -18,6 +18,50 @@ test("returns use sold factors, exact weight and never carry quantities to a dif
     {items:[],shiftId:1,total:0,customerId:null},{lines:[pack],invoice:"T",saleId:2});
   assert.equal(cmd.quantity,6);
   assert.equal(cmd.packFactor,6);
+});
+
+test("one return combines a sold box and a weight without stale quantities or duplicate lines",()=>{
+  const box={saleItemId:2,quantity:3,remaining:3,packFactor:3};
+  const scale={saleItemId:3,quantity:0.5,remaining:0.375,weighted:true};
+  const invoice={multiLine:true,invoice:"TEST",saleId:3,lines:[box,scale]};
+  const basket={items:[],total:0,shiftId:4,customerId:null};
+  const form={...blankTrade,action:"return",line:2,quantity:"1",byPack:true,pin:"1234",reason:"Unopened"};
+  const {next}=reversalLines(invoice,form);
+  assert.equal(next.pin,"");
+  assert.equal(next.byPack,false);
+  const current={...form,...next,line:3,quantity:"০.১২৫",pin:"1234"};
+  const staged=reversalLines(invoice,current);
+  assert.deepEqual(staged.available,[scale]);
+  assert.equal(staged.rows[0].quantity,3);
+  assert.equal(staged.next,undefined);
+  const cmd=tradeCommand(current,basket,invoice);
+  assert.equal(cmd.quantity,3);
+  assert.equal(cmd.packFactor,3);
+  assert.deepEqual(cmd.additional,[{saleItemId:3,quantity:0.125}]);
+  assert.throws(()=>tradeCommand({...current,line:2},basket,invoice));
+  assert.throws(()=>tradeCommand(current,basket,{...invoice,multiLine:false}));
+  assert.throws(()=>tradeCommand(current,basket,{...invoice,lines:[{...box,remaining:2},scale]}));
+  const single=tradeCommand({...current,...staged.rows[0].remove,pin:"1234"},basket,invoice);
+  assert.equal(single.saleItemId,3);
+  assert.equal(single.additional,undefined);
+});
+
+test("exchanges restrict selections to untouched lines and bind weighed replacements to a reviewed basket",()=>{
+  const lines=[1,2,3].map(id=>({saleItemId:id,quantity:2,remaining:id===3?1:2}));
+  const invoice={multiLine:true,invoice:"TEST",saleId:3,lines};
+  const basket={items:[{variantId:7,quantity:0.75,uomConversionId:null}],total:75,shiftId:4,customerId:9};
+  const form={...blankTrade,action:"exchange",line:1,amount:"8",pin:"1234",reason:"Change"};
+  const {available,next}=reversalLines(invoice,form);
+  assert.equal(available.length,2);
+  assert.equal(next.amount,"");
+  const current={...form,...next,line:2,amount:"5",pin:"1234"};
+  const cmd=tradeCommand(current,basket,invoice);
+  assert.equal(cmd.reviewedTotal,75);
+  assert.equal(cmd.customerId,9);
+  assert.equal(cmd.difference,5);
+  assert.deepEqual(cmd.additional,[2]);
+  assert.throws(()=>tradeCommand({...current,line:3},basket,invoice));
+  assert.throws(()=>tradeCommand(form,basket,{...invoice,multiLine:false}));
 });
 
 test("packaged quotation conversion needs a capable register and empty basket",()=>{

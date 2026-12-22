@@ -2330,7 +2330,56 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         assert.notEqual((await detail()).version,pay.version);
         assert.equal(await stock(variantId),oldStock);
       }
-      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:267.5});
+      // Mixed returns and exchanges must settle once or roll back every line.
+      await sql.query("UPDATE product_unit_conversions SET conversion_factor=2 WHERE id=$1",[pair]);
+      const beforePack=await stock(variantId), beforeWeight=await stock(weighed);
+      const mixedSale=async()=>{
+        const sale=await ok({...order,key:randomUUID(),items:[
+          {variantId,uomConversionId:pair,quantity:1},line17],total:70,cash:65});
+        const lookup=await ok({action:"lookup",invoice:sale.invoice});
+        assert.equal(lookup.multiLine,true);
+        const box=lookup.lines.find((l:{packFactor?:number})=>l.packFactor===2);
+        const scale=lookup.lines.find((l:{weighted?:boolean})=>l.weighted);
+        return {sale,box:box.saleItemId,scale:scale.saleItemId};
+      };
+      const firstMixed=await mixedSale();
+      const mixedReturn={...reversal,key:randomUUID(),saleId:firstMixed.sale.saleId,invoice:firstMixed.sale.invoice,
+        saleItemId:firstMixed.scale,quantity:0.375,additional:[{saleItemId:firstMixed.box,quantity:2,packFactor:2}]};
+      for(const invalid of [
+        {saleItemId:firstMixed.scale,quantity:0.125},
+        {saleItemId:firstMixed.box,quantity:2,packFactor:3},
+        {saleItemId:firstMixed.box,quantity:0.5},
+        {saleItemId:sold.saleItemId,quantity:1},
+      ]) assert.equal((await call({...mixedReturn,key:randomUUID(),additional:[invalid]})).status,400);
+      Object.assign(env,{nativeAdvanced:false});
+      assert.equal((await call(mixedReturn)).status,403);
+      Object.assign(env,{nativeAdvanced:true});
+      assert.equal(await stock(weighed),beforeWeight-0.375);
+      assert.equal(await stock(variantId),beforePack-2);
+      const refund=await ok(mixedReturn);
+      assert.equal(refund.cashOut,65);
+      assert.equal(refund.receivableReduction,5);
+      assert.deepEqual(await ok(mixedReturn),refund);
+      assert.equal(await stock(weighed),beforeWeight);
+      assert.equal(await stock(variantId),beforePack);
+      const secondMixed=await mixedSale();
+      const collected=await reg({action:"collect",key:randomUUID(),shiftId,saleId:secondMixed.sale.saleId,
+        customerId:customer.id,amount:5,balance:5});
+      assert.equal(collected.status,200,JSON.stringify(collected));
+      const mixedSwap={...exchange,key:randomUUID(),saleId:secondMixed.sale.saleId,invoice:secondMixed.sale.invoice,
+        saleItemId:secondMixed.box,additional:[secondMixed.scale],reviewedTotal:75,customerId:customer.id,
+        replacements:[{variantId:weighed,quantity:0.75,uomConversionId:null}],difference:5};
+      assert.equal((await call({...mixedSwap,additional:[secondMixed.box]})).status,400);
+      assert.equal((await call({...mixedSwap,reviewedTotal:76})).status,409);
+      assert.equal((await call({...mixedSwap,replacements:[{variantId,quantity:0.75,uomConversionId:null}]})).status,400);
+      assert.equal(await stock(variantId),beforePack-2);
+      assert.equal(await stock(weighed),beforeWeight-0.375);
+      const received=await ok(mixedSwap);
+      assert.equal(received.difference,5);
+      assert.deepEqual(await recover(mixedSwap.key),received);
+      assert.equal(await stock(weighed),beforeWeight-0.75);
+      assert.equal(await stock(variantId),beforePack);
+      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:342.5});
       assert.equal(closed.data.difference,0,JSON.stringify(closed));
     }
     }finally{Object.assign(env,flags)}

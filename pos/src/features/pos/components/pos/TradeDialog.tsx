@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import {
   blankTrade,
-  returnQuantity,
+  reversalLines,
   selectReturnLine,
   requiresSale,
   tradeCommand,
@@ -160,8 +160,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
           !!order?.customerId || a==="card" || a==="bangla_qr")
 
     : (["return", "void"] as const);
-  const selected=original?.lines.find(l=>l.saleItemId===form?.line);
-  const restock=selected && form?.action==="return" ? returnQuantity(selected,form) : undefined;
+  const {available,selected,restock,rows,next} = reversalLines(original,form);
   const reverse = form && ["return", "exchange", "void"].includes(form.action);
   const r = result ?? (!pending && !form ? history.last : undefined);
   return (
@@ -303,7 +302,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                       onChange={(e) => {
                         search(e.target.value);
                         select(undefined);
-                        patch(selectReturnLine());
+                        patch({...selectReturnLine(),savedLines:[],amount:"",pin:""});
                       }}
                     />
                   </label>
@@ -325,6 +324,12 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                         {original.invoice} · Total {money(original.total)} · Due{" "}
                         {money(original.due)}
                       </p>
+                      {rows.map(row => (
+                        <div key={row.id} className="flex items-center justify-between gap-2">
+                          <span>{row.name} #{row.id} × {row.quantity} {row.unit || "base units"}</span>
+                          <Button variant="outline" onClick={() => patch(row.remove)}>Remove line #{row.id}</Button>
+                        </div>
+                      ))}
                       {form.action !== "void" && (
                         <label>
                           Original line
@@ -332,12 +337,11 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                             className={input}
                             value={form.line}
                             onChange={(e) =>
-                              patch(selectReturnLine(original.lines.find(l=>l.saleItemId===Number(e.target.value))))
+                              patch({...selectReturnLine(available.find(l=>l.saleItemId===Number(e.target.value))),amount:"",pin:""})
                             }
                           >
                             <option value={0}>Select a returnable item</option>
-                            {original.lines
-                              .filter((l) => l.remaining > 0)
+                            {available
                               .map((l) => (
                                 <option key={l.saleItemId} value={l.saleItemId}>
                                   {l.name} · {l.sku} · {l.remaining} {l.baseUnit} left{l.packFactor ? ` · ${l.packUnit || "pack"} × ${l.packFactor}` : ""}
@@ -368,9 +372,10 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                           {restock && <p>Restock {restock.quantity} {selected?.baseUnit || "base units"}</p>}
                         </div>
                       )}
+                      {next && <Button variant="outline" onClick={() => patch(next)}>Add another line</Button>}
                       {form.action === "exchange" && (
                         <label>
-                          Whole line · cash difference (+ collect, − pay)
+                          Whole lines · cash difference (+ collect, − pay)
                           <input
                             className={input}
                             value={form.amount}

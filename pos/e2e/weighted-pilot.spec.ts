@@ -201,24 +201,25 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
       await expect(page.getByText(/× 1 bx/)).toBeVisible();
       await button("Open basket").click();
       await expect(button("Change sell unit")).toHaveText("bx");
+      await add();
       await button("Holds and quotations").click();
       await button("Review quotation").click();
       await expect(page.getByText(/1 bx × 3 · 159\.00 \/ bx/)).toBeVisible();
       await button("Save draft quotation").click();
-      await expect(page.getByText(/Draft saved · .*159\.00/)).toBeVisible();
+      await expect(page.getByText(/Draft saved · .*259\.00/)).toBeVisible();
       await button("Done").click();
       await park("Rechecked carton");
       await button("Holds and quotations").click();
-      await page.getByRole("button",{name:/ · draft · 159\.00/}).click();
+      await page.getByRole("button",{name:/ · draft · 259\.00/}).click();
       await expect(page.getByText(/\[bx × 3\].*1 × 159\.00/)).toBeVisible();
       await button("Mark as accepted").click();
       await button("Confirm status").click();
       await button("Done").click();
       await button("Holds and quotations").click();
-      await page.getByRole("button",{name:/ · accepted · 159\.00/}).click();
+      await page.getByRole("button",{name:/ · accepted · 259\.00/}).click();
       await button("Convert to cash sale").click();
       await button("Confirm cash payment").click();
-      const paid=page.getByText(/Paid · INV-.*159\.00/);
+      const paid=page.getByText(/Paid · INV-.*259\.00/);
       await expect(paid).toBeVisible();
       const invoice=(await paid.innerText()).split(" · ")[1]!;
       await button("Done").click();
@@ -234,19 +235,28 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
         await button("Return items").click();
         await page.getByLabel("Original invoice").fill(invoice);
         await button("Find sale").click();
-        await page.getByLabel("Original line").selectOption({index:1});
+        const originalLine=page.getByLabel("Original line");
+        const carton=originalLine.getByRole("option",{name:/Carton test/});
+        await originalLine.selectOption(await carton.getAttribute("value") as string);
         await page.getByLabel("Base units to restock").fill("2");
         await page.getByLabel("Return unit").selectOption("pack");
         const quantity=page.getByLabel("Whole packages to restock");
         await expect(quantity).toHaveValue("");
         await quantity.fill("1");
         await expect(page.getByText(/^Restock 3 /)).toBeVisible();
-        await page.getByLabel("Reason").fill("Sealed box");
+        await button("Add another line").click();
+        await expect(originalLine.getByRole("option")).toHaveCount(2);
+        await originalLine.selectOption({index:1});
+        await page.getByLabel("Weight to restock").fill("0.125");
+        await expect(page.getByText(/^Restock 0\.125 /)).toBeVisible();
+        await page.getByLabel("Reason").fill("Sealed box and loose tea");
         await page.getByLabel("Your manager PIN").fill("142857");
         await button("Confirm return items").click();
-        await expect(page.getByText("Cash out 159.00 · Due reduced 0.00 · Electronic 0.00")).toBeVisible();
+        await expect(page.getByText("Cash out 171.50 · Due reduced 0.00 · Electronic 0.00")).toBeVisible();
         await button("Done").click();
         runE2ESql(`DO $$ BEGIN IF
+          (SELECT count(*) FROM sale_refunds WHERE business_id=${b} AND refund_total=171.5)<>1 OR
+          (SELECT count(*) FROM sale_refund_items WHERE business_id=${b} AND quantity=0.125 AND refund_total=12.5)<>1 OR
           (SELECT count(*) FROM sale_refund_items WHERE business_id=${b} AND quantity=3 AND refund_total=159)<>1 OR
           (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${pack.variantId}) IS DISTINCT FROM 12
           THEN RAISE EXCEPTION 'Packaged return mismatch'; END IF; END $$;`);

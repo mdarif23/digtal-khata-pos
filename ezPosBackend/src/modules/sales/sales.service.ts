@@ -4719,6 +4719,11 @@ export async function createSaleExchange(
       replacementItems,
     );
     const variantMap = new Map(existingVariants.map((v) => [v.id, v]));
+    if (native && replacementItems.some(item =>
+      !Number.isInteger(item.quantity) && !variantMap.get(item.variantId)?.soldByWeight
+    )) {
+      throw new BadRequestError("Fractional replacements require a weighed product.");
+    }
     for (const variant of existingVariants) {
       if (variant.trackingType === "serial") {
         throw new BadRequestError(

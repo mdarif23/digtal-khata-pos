@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { trades } from "../src/platform/trade.ts";
+import { cashScope } from "../src/platform/cash.ts";
 import { tradeCommand, blankTrade, usedBasket } from "@ezpos/pos-core";
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "wave-b-")),
@@ -39,6 +40,46 @@ function fixture(t) {
     },
   };
 }
+test("a two-line exchange survives restart only for the original register and cashier", async t=>{
+  const f=fixture(t);
+  const identity={platform:"android",installationId:"device",destination:"shop",businessId:1,
+    locationId:2,terminalId:3,userId:4};
+  const scope=cashScope("https://lab.test",identity);
+  const others=[
+    cashScope("https://other.test",identity),
+    ...Object.keys(identity).filter(k=>k!=="platform").map(k=>
+      cashScope("https://lab.test",{...identity,[k]:typeof identity[k]==="number"?99:"other"})),
+  ];
+  const cmd=tradeCommand({...blankTrade,action:"exchange",pin:"142857",reason:"New size",
+    savedLines:[{line:1,quantity:"1"}],line:2,amount:"5"},
+    {items:[{variantId:8,quantity:2.5,uomConversionId:null}],customerId:null,total:25,shiftId:5},
+    {multiLine:true,invoice:"INV-1",saleId:1,lines:[1,2].map(saleItemId=>({saleItemId,quantity:1,remaining:1}))});
+  let key;
+  const first=f.client(async request=>{
+    assert.deepEqual(request.additional,[2]);
+    key=request.key;
+    throw Error("Lost response");
+  },scope);
+  await assert.rejects(first.write(cmd),/Lost response/);
+  f.restart();
+  const checkOthers=()=>{
+    for(const other of others) assert.deepEqual(f.client(()=>assert.fail(),other).read(),{});
+  };
+  checkOthers();
+  const receipt={action:"exchange",key,shiftId:5,status:"completed",invoice:"INV-1",
+    saleId:1,refundId:2,replacementId:3,replacement:"INV-2",difference:5};
+  const retry=f.client(async request=>{
+    assert.deepEqual(request,{action:"recover",key});
+    return receipt;
+  },scope);
+  assert.doesNotMatch(JSON.stringify(retry.read()),/142857|New size|replacements|additional/);
+  await assert.rejects(retry.write(cmd));
+  assert.deepEqual(await retry.recover(),receipt);
+  f.restart();
+  checkOthers();
+  assert.deepEqual(f.client(()=>assert.fail(),scope).read(),{last:receipt});
+});
+
 const base = {
   action: "card",
   shiftId: 5,
