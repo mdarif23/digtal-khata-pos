@@ -11,6 +11,8 @@ if (location.host==="register") {
   contextBridge.exposeInMainWorld("ezposDesktop",{
     tracking:ipcRenderer.sendSync("tracking"),
     customerLookup:ipcRenderer.sendSync("customerLookup"),
+    offlineEnabled:ipcRenderer.sendSync("offlineEnabled"),
+    offlineCash:(cmd:unknown)=>call("offlineCash",cmd),
     pricing:ipcRenderer.sendSync("pricing"),
     baskets:ipcRenderer.sendSync("baskets"),
     officeTools:ipcRenderer.sendSync("officeTools"),

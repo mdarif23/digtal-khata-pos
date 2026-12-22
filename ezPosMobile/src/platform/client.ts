@@ -423,9 +423,10 @@ export async function connect(choice?: {
         stock.clear();
         trade.clear();
         operations.clear();
-        if (local.state() || rows.some((r) => r.unit.id !== null || r.batchId || r.serialNumbers))
+        if (local.state() || rows.some((r) => r.unit.id !== null || r.batchId || r.serialNumbers || r.discount))
           throw Error("Only whole base units qualify.");
-        const order = {
+        const order: Basket = {
+          pricingVersion: 2,
           key: Crypto.randomUUID(),
           shiftId,
           items: rows.map((r) => ({

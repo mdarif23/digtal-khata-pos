@@ -1,4 +1,5 @@
 export * from "./access/installed.js";
+export * as offlineCash from "./checkout/allowances.js";
 export * from "./checkout/cartPricing.js";
 export * from "./checkout/basketEditor.js";
 export * from "./checkout/prepare.js";

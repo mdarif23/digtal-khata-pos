@@ -10,6 +10,7 @@ import { LanguageToggle } from "@/i18n/LanguageToggle.js";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
 import { ProductList } from "@/features/pos/components/pos/ProductList.js";
 import { BundleCards } from "@/features/pos/components/pos/BundleCards.js";
+import { WindowsOfflineCash } from "../components/pos/WindowsOfflineCash.js";
 import { WindowsBasketEditor } from "../components/pos/WindowsBasketEditor.js";
 import { SpeedKeyGrid } from "@/features/pos/speedKeys/SpeedKeyGrid";
 import { CartHeader } from "@/features/pos/components/pos/CartHeader.js";
@@ -805,6 +806,13 @@ function Pos() {
                 onClick={() => void refreshDesktopStock()}>
                 {refreshingStock ? "Refreshing…" : "Refresh stock"}
               </Button>}
+              {window.ezposDesktop?.offlineEnabled && <WindowsOfflineCash
+                online={online}
+                blocked={!!saved || !!cardCheckoutId || storageBlocked || isPaymentDialogOpen || isSuccessDialogOpen || counterOpen}
+                adjusted={!!form.watch("customerId") || !!form.watch("discount")?.value || !!form.watch("couponCode")}
+                reset={()=>{resetCart({restoreStock:true});form.reset();setShowCustomerInfo(null);}}
+                refresh={()=>void queryClient.invalidateQueries({queryKey:productKeys.catalog()})}
+              />}
               {window.ezposDesktop?.pricing && !!cart.length && <WindowsBasketEditor
                 blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || isSuccessDialogOpen || counterOpen}
                 allowed={hasPermission("pos.apply_discount")}

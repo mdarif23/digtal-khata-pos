@@ -8,6 +8,7 @@ import {officeJournal} from "../../../packages/pos-core/src/office.js";
 import {stockJournal} from "../../../packages/pos-core/src/stockOperations.js";
 import {tradeJournal,usedBasket} from "../../../packages/pos-core/src/trade.js";
 import {registerJournal} from "../../../packages/pos-core/src/register.js";
+import * as cash from "../../../packages/pos-core/src/checkout/allowances.js";
 import { Journal, checkout } from "./journal";
 import { waitForWindowsProfile } from "./profile";
 
@@ -18,6 +19,16 @@ type Secrets = {
   target?: Target; session:Stored; printer?:string; width?:58|80;
 };
 const id=z.number().int().positive().max(2147483647);
+const offlineCommand=z.discriminatedUnion("action",[
+  z.object({action:z.literal("list")}).strict(),
+  z.object({action:z.literal("reserve"),items:z.array(z.object({
+    variantId:id, quantity:z.number().int().min(1).max(99999),
+  }).strict()).min(1).max(50)}).strict(),
+  z.object({action:z.literal("sell"),key:z.string().uuid(),cash:z.number().int().positive().max(9999999999)}).strict(),
+  z.object({action:z.literal("return"),key:z.string().uuid()}).strict(),
+  z.object({action:z.literal("sync")}).strict(),
+]);
+class OfflineRejection extends Error {}
 export const login=z.object({origin:z.string().url().max(256),businessId:id,locationId:id,terminalId:id,
   email:z.string().email(),password:z.string().min(1).max(128),code:z.string().regex(/^[a-f0-9]{20}$/i).optional(),
   reconciled:z.literal(true)}).strict();
@@ -141,6 +152,7 @@ export class Register {
     if (this.busy || this.identity) throw Error("Register is busy.");
     this.busy=true;
     try {
+      const start=performance.now();
       if (raw) {
         const {origin:input,businessId,locationId,terminalId,email,password,code}=login.parse(raw);
         const origin=validOrigin(input);
@@ -155,13 +167,87 @@ export class Register {
         this.persist({...this.data,target});
       } else await this.client!.refresh();
       await this.identify();
+      const s=this.data.session!.snapshot;
+      this.clock.anchor(start,s.issuedAt,s.expiresAt);
     } finally {this.busy=false;}
   }
   async lock() {
     if (this.busy) throw Error("Check the payment before leaving.");
+    this.clock.reset();
     this.identity=undefined;
     if (this.data.session) await this.client?.logout().catch(()=>{});
   }
+  private clock=cash.trustedClock();
+  get offlineEnabled() {
+    return !!this.identity && (!!this.identity.offlineCash || this.db.hasOffline(this.scope));
+  }
+  async offline(raw:unknown) {
+    if(!this.offlineEnabled) throw Error("Offline pilot unavailable.");
+    const command=offlineCommand.parse(raw);
+    const scope=this.scope, session=this.data.session!, s=session.snapshot;
+    const identity=cash.ticketScope(s);
+    const ledger=cash.allowances(this.db.offlineStorage(),scope,identity);
+    if(command.action==="list")return ledger.list();
+    if(this.busy)throw Error("Check the previous operation.");
+    this.busy=true;
+    try {
+      const origin=this.data.target!.origin;
+      const call=async<T>(path:string,body:unknown):Promise<T>=>{
+        const r=await this.request(origin,"/auth/device/windows/"+path,body,this.data.session!.accessToken);
+        if(!r.ok){
+          if(r.status===401 || r.status===403)this.clock.reset();
+          if([400,403,409,422].includes(r.status))throw new OfflineRejection();
+          throw Error("Reconnect and sync.");
+        }
+        return (await r.json()).data;
+      };
+      if(command.action==="reserve" || command.action==="sell"){
+        this.office(scope).clear();
+        this.stock(scope).clear();
+        this.trade(scope).clear();
+        if(this.db.pending(scope) || this.operations(scope).read().pending)
+          throw Error("Check the pending checkout.");
+      }
+      if(command.action==="reserve"){
+        if(!this.identity.offlineCash)throw Error("New reservations paused.");
+        const r=await this.request(origin,"/sessions/current",undefined,session.accessToken);
+        if(!r.ok)throw Error("Check the shift.");
+        const shift=(await r.json()).data;
+        if(shift?.status!=="open" || shift.terminalId!==s.terminalId || shift.locationId!==s.locationId)
+          throw Error("Open this register.");
+        const request:cash.Basket={pricingVersion:2,key:randomUUID(),shiftId:id.parse(shift.id),items:command.items};
+        ledger.begin(request);
+        const start=performance.now();
+        try {
+          const ticket=await call<cash.Ticket>("reserve",request);
+          if(ticket.key!==request.key)throw Error("Check the original reservation.");
+          ledger.accept(ticket);
+          this.clock.anchor(start,ticket.verified,s.expiresAt);
+        } catch(e){
+          if(e instanceof OfflineRejection)ledger.rejectRequest(request.key);
+          throw e;
+        }
+      } else if(command.action==="sell"){
+        const access=await this.client!.offline(s);
+        if(!["pos.create_sale","cash_register.view","products.view"].every(p=>access.permissions.includes(p)))
+          throw new DeviceAccessDenied();
+        ledger.sell(command.key,command.cash,this.clock.now);
+      } else if(command.action==="return"){
+        ledger.surrender(command.key);
+      } else {
+        await cash.reconcile(ledger,async req=>{
+          const result=await call<cash.Ticket|{key:string;scope:string;state:"cancelled"}>("recover",req);
+          if(result.scope!==identity || result.key!==req.key) throw Error("Reservation changed.");
+          if("state" in result){
+            if(result.state!=="cancelled")throw Error("Verify reservation.");
+            ledger.rejectRequest(req.key);
+          } else ledger.accept(result);
+        },call,e=>e instanceof OfflineRejection);
+      }
+      return ledger.list();
+    } finally {this.busy=false;}
+  }
+
   async freeze(record:unknown,cart:unknown[]) {
     if (this.busy) throw Error("Wait for the register.");
     const active=this.scope;

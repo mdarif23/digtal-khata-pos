@@ -49,7 +49,20 @@ export class Journal {
     }
     return journal;
   }
+  hasOffline(scope?:string) {
+    if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='android_slots'").get()) return false;
+    return !!(scope ? this.db.prepare("SELECT 1 FROM android_slots WHERE scope=? AND state!='released' LIMIT 1").get(scope)
+      : this.db.prepare("SELECT 1 FROM android_slots LIMIT 1").get());
+  }
+  offlineStorage() {
+    return {
+      execSync:(sql:string)=>this.db.exec(sql),
+      runSync:(sql:string,...args:(number|string)[])=>this.db.prepare(sql).run(...args),
+      getAllSync:<T>(sql:string,...args:string[])=>this.db.prepare(sql).all(...args) as T[],
+    };
+  }
   private hasHistory() {
+    if(this.hasOffline())return true;
     return !!this.db.prepare(`SELECT 1 WHERE EXISTS(SELECT 1 FROM operations)
       OR EXISTS(SELECT 1 FROM receipts) OR EXISTS(SELECT 1 FROM grants)
       OR EXISTS(SELECT 1 FROM cache)`).get();

@@ -1465,6 +1465,7 @@ export interface CreateSaleOptions {
   androidQuote?: { expiresAt: number; lines: string; tracking?: boolean; canDiscount?: boolean };
   counterBasket?: (tx:DbTransaction,saleId:number)=>Promise<void>;
   androidAllowance?: {
+    pricing?: ReservedPricing;
     debit(tx:DbTransaction):Promise<void>;
     posted(tx:DbTransaction,saleId:number):Promise<void>;
   };
@@ -1661,7 +1662,14 @@ export async function createSale(
     );
     const listed=replay?.accepted.facts.lines.some(l=>Array.isArray(l.price_adjustments) &&
       l.price_adjustments.some(a=>a.kind==="price_list"));
-    const baseItems = options.channel === "offline" && !listed ? normalizedItems : await applySalePriceLists(
+    const frozen = options.androidAllowance?.pricing;
+    const baseItems = frozen ? normalizedItems.map(item => {
+      const line = frozen.lines.find(l=>l.variantId===item.variantId);
+      if(!line || line.quantity!==item.quantity || item.uomSnapshot?.conversionId != null)
+        throw new ConflictError("Check the original reservation.");
+      return {...item, unitPrice:line.unitPrice, priceListSource:line.priceListSource,
+        uomSnapshot:line.uomSnapshot, listUnitPrice:line.listUnitPrice ?? null};
+    }) : options.channel === "offline" && !listed ? normalizedItems : await applySalePriceLists(
       tx, { businessId, customerId, locationId }, normalizedItems,
     );
 
@@ -1810,7 +1818,7 @@ export async function createSale(
     // product carries tax rules, VAT comes from those rules (server-side,
     // snapshotted per line) and the legacy cart-wide vatPercent is not
     // applied at all — mixing the two semantics would double-tax.
-    const taxRulesByVariant = policy?.taxes ?? await resolveTaxRulesForSale(
+    const taxRulesByVariant = frozen ? new Map(frozen.taxes) : policy?.taxes ?? await resolveTaxRulesForSale(
       tx,
       businessId,
       locationId,
@@ -1833,7 +1841,7 @@ export async function createSale(
     const groupInput = toCartGroupInput(groupPricing);
     // Promotion layer (Phase 5): auto-applied, priced on the POST-GROUP
     // bases; a coupon in the cart suppresses non-stacking promotions.
-    const promoEvaluation = await evaluateSalePromotions(
+    const promoEvaluation = frozen?.promotions ?? await evaluateSalePromotions(
       tx,
       businessId,
       trustedItems,
@@ -5184,6 +5192,13 @@ export interface SaleQuotePayload {
   charges?: { label: string; amount: number }[] | null | undefined;
 }
 
+// Only the server may supply these facts for an exact, reserved basket.
+export type ReservedPricing = {
+  lines: Pick<BaseSaleItem,"variantId"|"quantity"|"unitPrice"|"priceListSource"|"listUnitPrice"|"uomSnapshot">[];
+  taxes: [number, TaxRuleSnapshot[]][];
+  promotions: Awaited<ReturnType<typeof evaluateSalePromotions>>;
+};
+
 export async function quoteSaleTotals(
   businessId: number,
   locationId: number,
@@ -5191,6 +5206,7 @@ export async function quoteSaleTotals(
   canViewCost = false,
   profitPreview?: { sellingCosts: { fixedTotal: number; feePercent: number } | undefined },
   installed = false,
+  capture?: (pricing: ReservedPricing) => void,
 ) {
   if (payload.items.length === 0) {
     throw new BadRequestError("A quote requires at least one item.");
@@ -5409,6 +5425,12 @@ export async function quoteSaleTotals(
         : roundMoney(grossProfit - fees.fixedTotal - netRevenue * fees.feePercent / 100);
       return { netRevenue, estimatedCost, grossProfit, grossMargin, contribution };
     })() : undefined;
+    capture?.({
+      lines: trustedItems.map(({variantId,quantity,unitPrice,priceListSource,listUnitPrice,uomSnapshot}) =>
+        ({variantId,quantity,unitPrice,priceListSource,listUnitPrice:listUnitPrice ?? null,uomSnapshot})),
+      taxes: [...taxRulesByVariant],
+      promotions: {...promoEvaluation,nearMisses:[]},
+    });
     return {
       itemsBase: totals.itemsBase,
       itemDiscount: totals.itemDiscount,

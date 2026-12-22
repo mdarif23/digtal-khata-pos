@@ -924,6 +924,82 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
     }finally{Object.assign(env,flags);}
   });
 
+  for(const platform of ["windows","android"]) {
+    it("honors reserved pricing through lost replies and catalog changes on "+platform,async t=>{
+      if(!(await sql.query("SELECT to_regclass('android_offline_grants') AS name")).rows[0].name)
+        return t.skip("Requires optional offline draft");
+      const flags={...env};
+      try {
+        Object.assign(env,{windowsPilot:true,windowsOffline:true,androidReads:true,androidCheckout:true,
+          androidOffline:true,nativeCash:true,nativePricing:true});
+        await setCap(85);
+        const terminal=(await api("terminals",{name:"Offline "+randomUUID()})).data.id;
+        const code=(await claim(terminal)).data.code;
+        const d=device(terminal);
+        const token=(await api("auth/device/login",{...d,code,...login,platform})).data.accessToken;
+        const reg=(body:unknown)=>api("auth/device/operations",body,token,terminal);
+        const drawer=(await api("registers",{name:"Offline "+platform})).data.id;
+        const shiftId=(await reg({action:"open",drawer,amount:0,key:randomUUID()})).data.shiftId;
+        assert.ok(shiftId);
+        const call=(path:string,body:unknown)=>api("auth/device/"+platform+"/"+path,body,token,terminal);
+        const item=async(price:number)=>{
+          const variantId=(await sql.query(`WITH p AS (INSERT INTO products(business_id,name,status) VALUES($1,'Offers','active') RETURNING id)
+            INSERT INTO product_variants(business_id,product_id,sku,status,selling_price)
+            SELECT $1,p.id,'promo-'||p.id,'active',$2 FROM p RETURNING id`,[businessId,price])).rows[0].id;
+          await sql.query("INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity) VALUES($1,$2,$3,10)",[businessId,locationId,variantId]);
+          await sql.query(`INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining)
+            VALUES($1,$2,$3,'PROMO-'||$3::int::text,5,10,10)`,[businessId,locationId,variantId]);
+          return {variantId,quantity:1,uomConversionId:null};
+        };
+        const a=await item(100), b=await item(30);
+        const offer=await api("promotions",{name:"Reserved pair "+platform,promoKind:"bundle",discountType:"fixed",discountValue:0,
+          rule:{bundlePrice:110},isActive:true,components:[a,b].map(({variantId})=>({variantId,quantity:1}))});
+        assert.equal(offer.status,201,JSON.stringify(offer));
+        const key=randomUUID();
+        const req={key,shiftId,pricingVersion:2,items:[a,b].map(({variantId,quantity})=>({variantId,quantity}))};
+        assert.equal((await call("reserve",req)).status,403);
+        await sql.query(`INSERT INTO android_offline_approvals(business_id,location_id,terminal_id,user_id,installation_id,approved_by,valid_until)
+          VALUES($1,$2,$3,$4,$5,$4,now()+interval '4 minutes')`,[businessId,locationId,terminal,userId,d.installationId]);
+        assert.equal((await call("reserve",{...req,discount:5})).status,400);
+        const wrong=platform==="windows"?"android":"windows";
+        assert.equal((await api("auth/device/"+wrong+"/reserve",req,token,terminal)).status,403);
+        await sql.query("UPDATE pricing_promotions SET usage_limit=2 WHERE id=$1",[offer.data.id]);
+        assert.equal((await call("reserve",req)).status,400);
+        await sql.query("UPDATE pricing_promotions SET usage_limit=NULL WHERE id=$1",[offer.data.id]);
+        const reserved=await call("reserve",req);
+        assert.equal(reserved.status,200,JSON.stringify(reserved));
+        const {priceRef,issued,poisha,savings,subtotal,offers}=reserved.data;
+        assert.ok(priceRef);
+        assert.equal(reserved.data.frozen,undefined);
+        assert.deepEqual([subtotal,savings,poisha,offers[0].amount],[13000,2000,11000,2000]);
+        await sql.query("UPDATE product_variants SET selling_price=175 WHERE id=$1",[a.variantId]);
+        await sql.query(`WITH t AS (INSERT INTO tax_rates(business_id,name,rate,is_inclusive,is_active)
+          VALUES($2,'After reservation '||$3,10,false,true) RETURNING id)
+          INSERT INTO product_taxes(product_id,tax_rate_id)
+          SELECT v.product_id,t.id FROM product_variants v,t WHERE v.id=$1`,[a.variantId,businessId,platform]);
+        await sql.query("UPDATE pricing_promotions SET is_active=false WHERE business_id=$1 AND name=$2",[businessId,"Reserved pair "+platform]);
+        const recovered=(await call("recover",req)).data;
+        assert.equal(recovered.priceRef,priceRef);
+        assert.equal(recovered.poisha,poisha);
+        assert.equal(recovered.frozen,undefined);
+        const payment={key,priceRef,total:poisha,cash:12000,at:issued};
+        assert.equal((await call("upload",{...payment,priceRef:randomUUID()})).status,400);
+        assert.equal((await call("upload",{...payment,total:1})).status,400);
+        Object.assign(env,{androidOffline:false,windowsOffline:false,nativePricing:false});
+        const first=await call("upload",payment);
+        assert.equal(first.status,200,JSON.stringify(first));
+        assert.equal(first.data.total,11000);
+        assert.equal(first.data.change,1000);
+        assert.deepEqual((await call("upload",payment)).data,first.data);
+        const ack={key,saleId:first.data.saleId};
+        for(let i=0;i<2;i++)assert.equal((await call("resolve",ack)).data.state,"confirmed");
+        assert.equal(Number((await sql.query("SELECT quantity FROM inventory_stock WHERE variant_id=$1",[a.variantId])).rows[0].quantity),9);
+        const closed=await reg({action:"close",shiftId,amount:110,key:randomUUID()});
+        assert.equal(closed.status,200,JSON.stringify(closed));
+      } finally {Object.assign(env,flags);}
+    });
+  }
+
   it("preserves adjusted holds and converts discounted quotations once across both platforms",async t=>{
     if(!(await sql.query("SELECT to_regclass('native_basket_operations') AS name")).rows[0].name)
       return t.skip("Requires native-baskets-pilot.sql");

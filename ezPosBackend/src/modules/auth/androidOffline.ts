@@ -14,9 +14,12 @@ import { getBomsForVariants } from "../bom/bom.service.js";
 import { readEligibleStock } from "../inventory/batchAvailability.js";
 import { freeStock } from "../inventory/stockAvailability.js";
 import { totalReservedStockQuantity } from "../sales/posCardStockHolds.js";
-import { createSale } from "../sales/sales.service.js";
-import { binding, quote, till, hasOfflineSchema } from "./androidCheckout.js";
+import { randomUUID } from "node:crypto";
+import { verifyDevice } from "./deviceSessions.js";
+import { createSale, quoteSaleTotals, type ReservedPricing } from "../sales/sales.service.js";
+import { binding, current, quote, till, hasOfflineSchema } from "./androidCheckout.js";
 
+type Platform = "windows" | "android";
 type Scope = Awaited<ReturnType<typeof till>>;
 const item = z
   .object({
@@ -27,6 +30,7 @@ const item = z
 const reserveInput = z
   .object({
     key: z.uuid(),
+    pricingVersion: z.literal(2).optional(),
     shiftId: z.number().int().positive().max(2147483647),
     items: z.array(item).min(1).max(50),
   })
@@ -37,21 +41,39 @@ type Ticket = z.infer<typeof reserveInput> & {
   poisha: number;
   vat: number;
   prices: string;
+  frozen?: ReservedPricing;
+  priceRef?: string;
+  subtotal?: number;
+  savings?: number;
+  offers?: { name: string; amount: number }[];
   names: string[];
   business: string;
   scope: string;
 };
+function publicTicket({ frozen: _private, ...ticket }: Ticket, verified: number) {
+  return { ...ticket, verified };
+}
+
+async function windowsTill(header: string | undefined, permissions: string[]) {
+  const s = await verifyDevice(header);
+  if (!env.windowsPilot || s.platform !== "windows" || !s.terminalId ||
+      s.accessMode !== "full" ||
+      !["cash_register.view", ...permissions].every(p => s.permissions.includes(p)))
+    throw new ForbiddenError("Verify this Windows till and cashier permissions.");
+  return { ...s, terminalId: s.terminalId };
+}
 async function authorized(
+  platform: Platform,
   header: string | undefined,
   ...permissions: string[]
 ) {
-  const s = await till(header, ...permissions);
+  const s = platform === "windows" ? await windowsTill(header, permissions) : await till(header, ...permissions);
   if (!(await hasOfflineSchema()))
     throw new ForbiddenError("Use the original pilot cloud server.");
   return s;
 }
 const stockMismatch = () =>
-  new ConflictError("Check the original mobile stock allocation.");
+  new ConflictError("Check the original installed stock allocation.");
 async function lockStock(tx: Tx, s: Scope, ids: number[]) {
   return tx
     .select({
@@ -82,6 +104,7 @@ async function findGrant(tx: Tx, s: Scope, req: Request) {
   if (
     row.scope !== binding(s) ||
     row.state !== "ready" ||
+    ticket.pricingVersion !== req.pricingVersion ||
     ticket.shiftId !== req.shiftId ||
     ticket.items.length !== req.items.length ||
     ticket.items.some(
@@ -91,7 +114,7 @@ async function findGrant(tx: Tx, s: Scope, req: Request) {
     )
   )
     throw stockMismatch();
-  return { ...ticket, verified: s.issuedAt };
+  return publicTicket(ticket, s.issuedAt);
 }
 async function lockDevice(tx: Tx, s: Scope) {
   await tx.execute(
@@ -101,9 +124,9 @@ async function lockDevice(tx: Tx, s: Scope) {
 
 // A retry after an unknown response may retrieve the original reservation,
 // but it must never create a new one with changed prices or a new deadline.
-export async function recover(header: string | undefined, input: unknown) {
+export async function recover(header: string | undefined, input: unknown, platform: Platform = "android") {
   const req = reserveInput.parse(input);
-  const s = await authorized(header, "pos.create_sale", "products.view");
+  const s = await authorized(platform, header, "pos.create_sale", "products.view");
   return db.transaction(async (tx) => {
     await lockDevice(tx, s);
     const ticket = await findGrant(tx, s, req);
@@ -114,15 +137,44 @@ export async function recover(header: string | undefined, input: unknown) {
   });
 }
 
+async function priceReservation(s: Scope, req: Request) {
+  if ((await current(s))?.id !== req.shiftId)
+    throw new ConflictError("Open your shift first.");
+  let frozen: ReservedPricing | undefined;
+  const totals = await quoteSaleTotals(s.businessId, s.locationId,
+    {items: req.items, customerId: null, cartDiscount: null, vatPercent: 0},
+    false, undefined, true, snapshot => { frozen = snapshot; });
+  if (!frozen || !totals.installedLines || totals.marginProtection.reviewKey)
+    throw new BadRequestError("This basket needs connected review.");
+  const applied = frozen.promotions.applied;
+  if (applied.length) {
+    const eligible = await pool.query(
+      `SELECT id FROM pricing_promotions WHERE business_id=$1 AND id=ANY($2::int[])
+       AND usage_limit IS NULL AND per_customer_limit IS NULL`,
+      [s.businessId, applied.map(p => p.id)]);
+    if (!env.nativePricing || eligible.rowCount !== applied.length)
+      throw new BadRequestError("Complete this offer at the connected counter.");
+  }
+  return {
+    total: totals.finalTotal, vat: totals.vat,
+    lines: totals.installedLines,
+    facts: {
+      frozen, priceRef: randomUUID(), subtotal: Math.round(totals.itemsBase * 100),
+      savings: Math.round((totals.itemsBase - totals.afterDiscount) * 100),
+      offers: applied.map(p => ({ name: p.name, amount: Math.round(p.amount * 100) })),
+    },
+  };
+}
+
 // One slot authorizes exactly one pre-priced walk-in basket. The caller
 // persists its UUID before requesting the slot. A lost response cannot add
 // another reservation, and restoring a ticket cannot refill a consumed one.
-export async function reserve(header: string | undefined, input: unknown) {
-  if (!env.androidOffline)
+export async function reserve(header: string | undefined, input: unknown, platform: Platform = "android") {
+  if (!(platform === "windows" ? env.windowsOffline : env.androidOffline))
     throw new ForbiddenError("New disconnected grants are paused.");
   const req = reserveInput.parse(input);
   const s = await authorized(
-    header,
+    platform, header,
     "pos.create_sale",
     "products.view",
     "cash_register.open",
@@ -131,7 +183,9 @@ export async function reserve(header: string | undefined, input: unknown) {
   const ids = req.items.map((i) => i.variantId);
   if (new Set(ids).size !== ids.length)
     throw new BadRequestError("Combine duplicate variants.");
-  const priced = await quote(header, {
+  if (platform === "windows" && !req.pricingVersion)
+    throw new BadRequestError("Update the Windows pilot.");
+  const priced = req.pricingVersion ? await priceReservation(s, req) : await quote(header, {
     shiftId: req.shiftId,
     customerId: null,
     items: req.items.map((i) => ({ ...i, uomConversionId: null })),
@@ -174,7 +228,7 @@ export async function reserve(header: string | undefined, input: unknown) {
         AND a.valid_until>clock_timestamp() FOR UPDATE OF rs,a`);
     if (!permit)
       throw new ForbiddenError(
-        "Obtain a named mobile allowance for this shift.",
+        "Obtain a named cash allowance for this shift.",
       );
     const expires = Math.min(
       s.expiresAt,
@@ -246,7 +300,8 @@ export async function reserve(header: string | undefined, input: unknown) {
       poisha,
       vat: priced.vat,
       business: String(permit.name),
-      prices: JSON.parse(priced.value).lines,
+      ...("facts" in priced ? priced.facts : {}),
+      prices: "lines" in priced ? priced.lines : JSON.parse(priced.value).lines,
       names: ids.map((id) => {
         const v = variants.rows.find((i) => i.id === id)!;
         return v.name + " · " + (v.sku || "#" + id);
@@ -256,7 +311,7 @@ export async function reserve(header: string | undefined, input: unknown) {
       shift_id,approved_by,scope,issued_at,expires_at,poisha,basket) VALUES(${req.key},${b},${l},${t},${s.userId},${s.installationId},
       ${req.shiftId},${permit.approved_by},${ticket.scope},to_timestamp(${ticket.issued}/1000.0),to_timestamp(${expires}/1000.0),
       ${poisha},${JSON.stringify(ticket)}::jsonb)`);
-    return { ...ticket, verified: s.issuedAt };
+    return publicTicket(ticket, s.issuedAt);
   });
 }
 
@@ -280,11 +335,13 @@ async function consume(tx: Tx, s: Scope, ticket: Ticket, releasing: boolean) {
   }
 }
 
-export async function upload(header: string | undefined, input: unknown) {
-  const s = await authorized(header, "pos.create_sale", "products.view");
-  const { key, at, cash } = z
+export async function upload(header: string | undefined, input: unknown, platform: Platform = "android") {
+  const s = await authorized(platform, header, "pos.create_sale", "products.view");
+  const { key, at, cash, priceRef, total: reviewed } = z
     .object({
       key: z.uuid(),
+      priceRef: z.uuid().optional(),
+      total: z.number().int().positive().max(200000).optional(),
       at: z.number().int().positive().safe(),
       cash: z.number().int().positive().max(9999999999),
     })
@@ -299,6 +356,8 @@ export async function upload(header: string | undefined, input: unknown) {
   if (!row || row.state === "released") throw stockMismatch();
   const ticket = row.basket as Ticket;
   if (
+    ticket.priceRef !== priceRef ||
+    (ticket.pricingVersion === 2 && (!ticket.frozen || !priceRef || reviewed !== ticket.poisha)) ||
     at < ticket.issued ||
     at >= ticket.expires ||
     at > Date.now() + 2000 ||
@@ -333,6 +392,7 @@ export async function upload(header: string | undefined, input: unknown) {
       desktopShift: ticket.shiftId,
       androidQuote: { expiresAt: ticket.expires, lines: ticket.prices },
       androidAllowance: {
+        ...(ticket.frozen ? { pricing: ticket.frozen } : {}),
         async debit(tx) {
           const r = await tx.execute(
             sql`SELECT FROM android_offline_grants WHERE op=${key} AND scope=${binding(s)} AND state='ready' FOR UPDATE`,
@@ -363,8 +423,8 @@ export async function upload(header: string | undefined, input: unknown) {
 // Capacity stays reserved through lost acknowledgements. Only after SQLite
 // durably holds the invoice, or has irreversibly surrendered an unused slot,
 // can the device resolve it. No automatic reclaim on deadline or logout.
-export async function resolve(header: string | undefined, input: unknown) {
-  const s = await authorized(header, "pos.create_sale");
+export async function resolve(header: string | undefined, input: unknown, platform: Platform = "android") {
+  const s = await authorized(platform, header, "pos.create_sale");
   const { key, saleId } = z
     .object({ key: z.uuid(), saleId: z.number().int().positive().nullable() })
     .strict()

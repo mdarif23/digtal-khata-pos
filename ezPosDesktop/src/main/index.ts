@@ -127,6 +127,8 @@ async function start() {
   win.on("closed",()=>display?.destroy());
   ipcMain.on("tracking",e=>{e.returnValue=trusted(e,pos)&&register.tracking;});
   ipcMain.on("customerLookup",e=>{e.returnValue=trusted(e,pos)&&register.customerLookup;});
+  ipcMain.on("offlineEnabled",e=>{e.returnValue=trusted(e,pos)&&register.offlineEnabled;});
+  handle("offlineCash",pos,cmd=>register.offline(cmd));
   ipcMain.on("pricing",e=>{e.returnValue=trusted(e,pos)&&register.pricing;});
   ipcMain.on("baskets",e=>{e.returnValue=trusted(e,pos)&&register.baskets;});
   ipcMain.on("officeTools",e=>{e.returnValue=trusted(e,pos)&&register.officeTools;});

@@ -87,6 +87,7 @@ export const env = {
   androidOffline: process.env.EZPOS_ANDROID_OFFLINE === "true",
   androidCheckout: process.env.EZPOS_ANDROID_CHECKOUT === "true",
   androidReads: process.env.EZPOS_ANDROID_READS === "true",
+  windowsOffline: process.env.EZPOS_WINDOWS_OFFLINE === "true",
   windowsPilot: process.env.EZPOS_WINDOWS_PILOT === "true",
   nativeEnrollmentEnabled: process.env.EZPOS_NATIVE_ENROLLMENT === "true",
   enrollmentEnabled: process.env.EZPOS_ENROLLMENT_ENABLED === "true",

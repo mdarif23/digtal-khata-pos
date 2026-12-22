@@ -12,6 +12,25 @@ import {
 } from "../src/platform/allowances.ts";
 import { open, grant, receipt, basket, ticket } from "./allowance-fixture.mjs";
 import {snapshotPending} from "./recovery-fixture.mjs";
+test("v2 rejects mismatched prices, offers and totals without spending the reservation", t=>{
+  const {db,ledger}=open();
+  t.after(()=>db.close());
+  const local=ledger(), request={...basket,pricingVersion:2};
+  const priced={...ticket,...request,priceRef:"approved",prices:"[[1,1,60]]",
+    subtotal:6000,savings:1000,offers:[{name:"Tea",amount:1000}]};
+  local.begin(request);
+  for(const invalid of [{pricingVersion:undefined},{priceRef:""},{prices:"[[1,2,30]]"},
+    {prices:"[[2,1,60]]"},{subtotal:5000},{savings:0},{offers:[]},{poisha:4999}]){
+    assert.throws(()=>local.accept({...priced,...invalid}));
+    assert.equal(local.list()[0].state,"request");
+  }
+  local.accept(priced);
+  assert.throws(()=>local.sell("slot",4999,()=>1100));
+  local.sell("slot",6000,()=>1100);
+  assert.throws(()=>local.sell("slot",6000,()=>1100));
+  assert.deepEqual(local.list()[0].payment,{key:"slot",cash:6000,at:1100,total:5000,priceRef:"approved"});
+});
+
 test("a WAL snapshot retains pending cash and requires the matching server receipt",async t=>{
  const local=await snapshotPending(t,basket,ticket,{key:"slot",cash:6000,at:1100});
  assert.throws(()=>local.posted({...receipt,total:receipt.total+1}));

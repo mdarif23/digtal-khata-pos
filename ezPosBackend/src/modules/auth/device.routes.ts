@@ -14,6 +14,7 @@ import { logout, refresh, refreshInput, signIn, signInInput, verifyDevice } from
 
 import { androidBranches, androidOverview, androidProducts } from "./androidReads.js";
 
+import { env } from "../../config/env.js";
 import * as disconnected from "./androidOffline.js";
 import {registerEnabled,registerOperation} from "./registerOperations.js";
 import { officeEnabled, officeOperation } from "./office.js";
@@ -52,7 +53,7 @@ router.get("/register", requireAuth, requireBusinessContext(), requireLocationAc
       businesses: [{businessId:actor.businessId,businessName:business.name,mode:business.mode,
         roleSlug:actor.roleSlug,roleName:actor.roleName,permissions}],
       location:{ id:req.location!.locationId,name:req.location!.name,isDefault:true,status:"active" },
-      ...windowsFeatures(req), baskets:await basketsEnabled(),officeTools:await officeEnabled(),stockTools:await stockEnabled(),trade:await tradeEnabled(),registerOperations:await registerEnabled(),counter:await counter.features(),terminalId:req.desktop.terminalId, accessMode:req.subscriptionAccess?.accessMode };
+      ...windowsFeatures(req), offlineCash:env.windowsOffline && await phone.hasOfflineSchema(), baskets:await basketsEnabled(),officeTools:await officeEnabled(),stockTools:await stockEnabled(),trade:await tradeEnabled(),registerOperations:await registerEnabled(),counter:await counter.features(),terminalId:req.desktop.terminalId, accessMode:req.subscriptionAccess?.accessMode };
   }));
 router.post("/register/lookup", requireAuth, requireBusinessContext(), requireLocationAccess(), requireTerminalContext(), handle(windowsLookup));
 router.post("/baskets",handle(req=>basketOperation(req.get("Authorization"),req.body)));
@@ -80,6 +81,10 @@ router.post("/android/reserve", handle(req => disconnected.reserve(req.get("Auth
 router.post("/android/recover", handle(req => disconnected.recover(req.get("Authorization"),req.body)));
 router.post("/android/upload", handle(req => disconnected.upload(req.get("Authorization"),req.body)));
 router.post("/android/resolve", handle(req => disconnected.resolve(req.get("Authorization"),req.body)));
+router.post("/windows/reserve", handle(req => disconnected.reserve(req.get("Authorization"),req.body,"windows")));
+router.post("/windows/recover", handle(req => disconnected.recover(req.get("Authorization"),req.body,"windows")));
+router.post("/windows/upload", handle(req => disconnected.upload(req.get("Authorization"),req.body,"windows")));
+router.post("/windows/resolve", handle(req => disconnected.resolve(req.get("Authorization"),req.body,"windows")));
 router.get("/status", handle(req => verifyDevice(req.get("Authorization"))));
 router.get("/report", handle(async req => {
   const snapshot = await verifyDevice(req.get("Authorization"));

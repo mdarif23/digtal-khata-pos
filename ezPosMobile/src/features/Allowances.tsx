@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Alert, Text, View } from "react-native";
-import type { Slot, Ticket } from "../platform/allowances";
+import { priceLines, type Slot, type Ticket } from "../platform/allowances";
 import { Button, ui } from "./ui";
 import { amount } from "../platform/cash";
 import { Pad } from "./Pad";
@@ -58,8 +58,20 @@ export function Allowances({
     released: t("Returned", "ফেরত"),
     confirmed: t("Confirmed", "নিশ্চিত"),
   };
-  const lines = (slot: Slot) =>
-    slot.ticket?.items.map((i, n) => (
+  const lines = (slot: Slot) => slot.ticket?.pricingVersion === 2 ? (
+    <View>
+      {priceLines(slot.ticket).map(l => <Text key={l.variantId} style={ui.detail}>
+        {l.name} · {l.quantity} × {l.price.toFixed(2)}
+      </Text>)}
+      {slot.ticket.offers?.map((o,i) => <Text key={i} style={ui.label}>
+        {o.name} · −{money(o.amount)}
+      </Text>)}
+      <Text style={ui.detail}>
+        {t("Reserved subtotal","বরাদ্দ মূল্য")} {money(slot.ticket.subtotal!)} · {t("Saved","সাশ্রয়")} {money(slot.ticket.savings!)}
+        {" · VAT "}{slot.ticket.vat.toFixed(2)}
+      </Text>
+    </View>
+  ) : slot.ticket?.items.map((i, n) => (
       <Text key={i.variantId} style={ui.detail}>
         {slot.ticket!.names[n]} × {i.quantity}
       </Text>
