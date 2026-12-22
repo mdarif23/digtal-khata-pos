@@ -1,6 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { matchesHold, matchesContext, quotationSplit, blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
+import { basketLine, verifiedPortion, matchesHold, matchesContext, quotationSplit, blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
+
+test("a delayed hold never clears a different pack or changed factor",()=>{
+  const line=basketLine(3,{quantity:2,uomConversionId:4,conversionFactor:6});
+  assert.ok(matchesHold([line],[{...line}]));
+  assert.ok(!matchesHold([line],[{...line,conversionFactor:8}]));
+  assert.ok(!matchesHold([line],[{variantId:3,quantity:2}]));
+});
+test("QR limits and cash splits use only the provider portion",()=>{
+  const gateways={card:true,bangla_qr:true,split:true};
+  assert.deepEqual(verifiedPortion(30,"","card",gateways),{balance:30,cash:0});
+  assert.deepEqual(verifiedPortion(30.05,"20.05","bangla_qr",gateways),{balance:10,cash:20.05});
+  for(const cash of ["20.06","30","1e1","1.111","-2"]) assert.equal(verifiedPortion(30.05,cash,"bangla_qr",gateways),undefined);
+  assert.equal(verifiedPortion(30,"2","card",{...gateways,split:false}),undefined);
+  assert.equal(verifiedPortion(30,"","card",{...gateways,card:false}),undefined);
+});
 
 test("split quotation payments use cents, permissions and the reviewed point limits",()=>{
   const methods={due:true,store_credit:false,loyalty_points:true,redemption:{rate:2,min:2,max:5}};

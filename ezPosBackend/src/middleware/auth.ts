@@ -12,6 +12,8 @@ const jwtSecret = new TextEncoder().encode(env.jwtSecret);
 // offline replay, payments, arbitrary hardware actions or other branches.
 function registerRoute(req: Request) {
   const path = req.originalUrl.split("?")[0] ?? "";
+  if (req.method==="GET" && env.nativeAdvanced && !env.syncEnabled &&
+      /^\/api\/variant\/[1-9]\d*\/sell-units$/.test(path)) return true;
   if (req.method === "GET") return /^\/api\/(auth\/device\/register|products|product\/(select-options|variant-options)|variants|categories|brands|units|tax-rates|customers|pos-settings|receipt-settings|document-settings|speed-keys|registers(\/denominations)?|sessions\/current|sales\/delivery-zones|sync\/operations|hardware\/commands\/(\d+|request\/[\da-f-]+))$/.test(path);
   if (req.method !== "POST") return false;
   if (path === "/api/auth/device/register/lookup" || path === "/api/auth/device/register/assist") return true;

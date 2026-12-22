@@ -5,11 +5,11 @@ import { join } from "node:path";
 import { authHeaders, BACKEND, seedBusiness, seedProduct } from "./helpers";
 import { runE2ESql } from "./global-setup";
 
-test("Windows weighs, overrides and settles one split delivery", async ({request}) => {
+test("Windows weighs, overrides, restores packages and settles delivery quotations", async ({request}) => {
   test.skip(!process.env.EZPOS_PILOT_EXE || [
     "EZPOS_NATIVE_DELIVERY", "EZPOS_NATIVE_ADVANCED", "EZPOS_NATIVE_DUE", "EZPOS_NATIVE_SPLIT", "EZPOS_NATIVE_ENROLLMENT", "EZPOS_WINDOWS_PILOT", "EZPOS_NATIVE_PRICING", "EZPOS_NATIVE_CASH",
   ].some(key => process.env[key] !== "true"), "Requires the packaged connected pricing pilot");
-  test.setTimeout(100_000);
+  test.setTimeout(180_000);
   const shop = await seedBusiness(request);
   const b = shop.businessId;
   const post = async (path: string, data: unknown) => {
@@ -19,6 +19,11 @@ test("Windows weighs, overrides and settles one split delivery", async ({request
   };
   const product = "Lunch tea " + Date.now();
   const first = await seedProduct(request, shop, product);
+  const boxed="Carton test "+Date.now();
+  const pack=await seedProduct(request,shop,boxed,12,"none",60);
+  runE2ESql(`WITH u AS (INSERT INTO units(business_id,name,abbreviation) VALUES(${b},'Tea box','bx') RETURNING id)
+    INSERT INTO product_unit_conversions(business_id,product_id,variant_id,unit_id,conversion_factor,sale_price)
+      SELECT ${b},${pack.productId},${pack.variantId},u.id,3,165 FROM u;`);
   runE2ESql(`INSERT INTO customers(business_id,name,phone) VALUES(${b},'Credit shopper','01710000222');
     UPDATE product_variants SET sold_by_weight=true WHERE id=${first.variantId} AND business_id=${b};
     WITH shop AS (
@@ -170,6 +175,56 @@ test("Windows weighs, overrides and settles one split delivery", async ({request
            AND s.final_total=65 AND s.due_amount=40 AND s.customer_id=q.customer_id)<>1 OR
         (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${first.variantId}) IS DISTINCT FROM 9.250
         THEN RAISE EXCEPTION 'Quotation payment mismatch'; END IF; END $$;`);
+    }
+    if(process.env.EZPOS_NATIVE_BASKETS==="true"){
+      await page.getByText(boxed,{exact:true}).first().click();
+      await button("Change sell unit").click();
+      await page.getByRole("button",{name:/Tea box/}).click();
+      await expect(button("Change sell unit")).toHaveText("bx");
+      const park=async(name:string)=>{
+        await button("Holds and quotations").click();
+        await expect(button("Review quotation")).toHaveCount(0);
+        await page.getByLabel("Hold name",{exact:true}).fill(name);
+        await button("Hold basket").click();
+        await expect(page.getByText(/Basket held · #/)).toBeVisible();
+        await button("Done").click();
+      };
+      await park("Box for pickup");
+      await button("Holds and quotations").click();
+      await page.getByRole("button",{name:/Box for pickup · #/}).click();
+      await expect(page.getByText(/× 1 bx/)).toBeVisible();
+      await button("Open basket").click();
+      await expect(button("Change sell unit")).toHaveText("bx");
+      await park("Rechecked carton");
+    }
+    // Optional local-only simulated processor. The isolated API must have
+    // loaded the fixture before enabling this part of the rehearsal.
+    if(process.env.EZPOS_E2E_GATEWAY_FIXTURE){
+      expect(new URL(BACKEND).hostname).toMatch(/^(localhost|127\.0\.0\.1)$/);
+      const fixture=JSON.stringify(JSON.parse(process.env.EZPOS_E2E_GATEWAY_FIXTURE)).replaceAll("'","''");
+      runE2ESql(`INSERT INTO payment_provider_configs(business_id,provider,credentials_encrypted)
+        VALUES(${b},'sslcommerz','${fixture}');`);
+      for(const method of ["Card","Bangla QR"]){
+        const quote=await post("quotations",{customerId:null,items:[{quantity:1,unitPrice:60,variantId:pack.variantId}],vatPercent:0});
+        runE2ESql(`UPDATE quotations SET status='accepted' WHERE business_id=${b} AND id=${quote.id};`);
+        await button("Holds and quotations").click();
+        await page.getByRole("button",{name:/ · accepted · 60\.00/}).click();
+        await button("Pay by "+method).click();
+        if(method==="Card") await page.getByLabel("Cash portion (optional)").fill("5");
+        await button("Start verified payment").click();
+        await expect(page.getByAltText("Customer payment QR")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await button("Holds and quotations").click();
+        await button("Check payment").click();
+        await expect(page.getByText(/Paid · INV-.*60\.00/)).toBeVisible();
+        await button("Done").click();
+      }
+      runE2ESql(`DO $$ BEGIN IF
+        (SELECT count(*) FROM pos_card_checkouts c JOIN quotations q ON q.converted_sale_id=c.sale_id
+          WHERE c.business_id=${b} AND c.status='completed' AND q.status='converted'
+          AND ((c.payment_method='card' AND c.amount=55) OR (c.payment_method='bangla_qr' AND c.amount=60)))<>2 OR
+        (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${pack.variantId}) IS DISTINCT FROM 10
+        THEN RAISE EXCEPTION 'Verified quotation mismatch'; END IF; END $$;`);
     }
   } finally {await app.close().catch(()=>{});}
 });

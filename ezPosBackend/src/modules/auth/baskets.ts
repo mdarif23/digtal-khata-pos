@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { advancedBasket, basketLines as lines, checkBasketAccess, extrasSchema, resolveSelection } from "./advancedBaskets.js";
+import { advancedBasket, basketLines as lines, checkBasketAccess, extrasSchema, holdLines, resolvePack, resolveSelection } from "./advancedBaskets.js";
 import { advancedEnabled, checkPricing, nativeCoupon, nativeDiscount, pricingEnabled } from "./registerPricing.js";
 import { env } from "../../config/env.js";
 import { db, pool } from "../../db/schema/index.js";
@@ -9,7 +9,7 @@ import { heldSales } from "../../db/schema/heldSales.js";
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "../../utils/handleError.js";
 import { registerAccess } from "./registerOperations.js";
 import { findCounterDeliveryFee } from "../commerce/deliveryZones.service.js";
-import { quotationMethods, splitPayment, convertNative, receiptPage, receiptDetail, quotationExtras } from "./nativeCheckout.js";
+import { quotationGateways, quotationPayment, quotationMethods, splitPayment, convertNative, receiptPage, receiptDetail, quotationExtras } from "./nativeCheckout.js";
 import { getCurrentSession } from "../cashRegisters/cashRegisters.service.js";
 import { createHeldSale, deleteHeldSale } from "../heldSales/heldSales.service.js";
 import { roundMoney } from "../../utils/roundMoney.js";
@@ -22,7 +22,7 @@ const id = z.number().int().positive().max(2147483647);
 const key = z.uuid();
 const adjustments = { discount:nativeDiscount.optional(), couponCode:nativeCoupon.optional() };
 const capable = { advanced:z.literal(true).optional() };
-const handoff = { handoff:z.literal(true).optional() };
+const handoff = { packs:z.literal(true).optional(), handoff:z.literal(true).optional() };
 const contextSchema=z.object({customerId:id.optional(),...extrasSchema.shape}).strict();
 const heldPricing = z.object(adjustments).strict();
 const offer = {
@@ -31,14 +31,18 @@ const offer = {
 const command = z.discriminatedUnion("action", [
   z.object({action:z.literal("receipts"),search:z.string().trim().max(80),before:id.optional()}).strict(),
   z.object({action:z.literal("receipt"),id}).strict(),
+  z.object({action:z.literal("verified"),...capable,key,id,version:z.string().min(1).max(64),shiftId:id,
+    total:z.number().positive().max(99999999.99).multipleOf(0.01),
+    method:z.enum(["card","bangla_qr"]),cash:z.number().min(0).max(99999999.99).multipleOf(0.01)}).strict(),
+  z.object({action:z.literal("checkPayment"),key}).strict(),
   z.object({action:z.literal("convert"),...capable,payment:splitPayment.optional(),key,id,version:z.string().min(1).max(64),shiftId:id,
     total:z.number().positive().max(99999999.99).multipleOf(0.01)}).strict(),
-  z.object({ action: z.literal("menu"), ...capable, ...handoff, search: z.string().trim().max(80).optional() }).strict(),
+  z.object({ action: z.literal("menu"), verified:z.literal(true).optional(), ...capable, ...handoff, search: z.string().trim().max(80).optional() }).strict(),
   z.object({ action: z.literal("detail"), id }).strict(),
   z.object({ action: z.literal("transition"), key, id, version:z.string().min(1).max(64),
     to:z.enum(["sent","accepted","rejected","cancelled"]) }).strict(),
   z.object({ action: z.literal("ack"), key }).strict(),
-  z.object({ action: z.literal("hold"), key, ...adjustments, ...handoff, ...contextSchema.shape, items: lines, name: z.string().trim().min(1).max(120) }).strict(),
+  z.object({ action: z.literal("hold"), key, ...adjustments, ...handoff, ...contextSchema.shape, items: holdLines, name: z.string().trim().min(1).max(120) }).strict(),
   z.object({ action: z.literal("retrieve"), ...capable, ...handoff, key, id }).strict(),
   z.object({ action: z.literal("review"), ...offer }).strict(),
   z.object({ action: z.literal("quote"), key, ...offer, review: z.string().length(64) }).strict(),
@@ -66,7 +70,8 @@ export async function basketOperation(header: string | undefined, input: unknown
     if (c.action==="receipts") return receiptPage(actor,c.search,c.before);
     return receiptDetail(actor,c.id);
   }
-  if (c.action==="convert") {
+  if(c.action==="checkPayment") return quotationPayment(actor,c.key,true);
+  if (c.action==="convert" || c.action==="verified") {
     if (!convert) throw denied();
     return convertNative(actor,c);
   }
@@ -74,6 +79,8 @@ export async function basketOperation(header: string | undefined, input: unknown
   function checkHandoff(value:unknown) {
     const result=value as (z.infer<typeof extrasSchema> & {action:string;items:z.infer<typeof lines>;customer?:unknown})|null;
     if(result?.action!=="retrieve" && result?.action!=="hold") return;
+    if(result.items.some(i=>"uomConversionId" in i && i.uomConversionId) &&
+       (!("packs" in c && c.packs) || !advancedEnabled())) throw denied();
     if(result.customer || result.delivery || result.charges) {
       if(!("handoff" in c && c.handoff) || !advancedEnabled() || !can("customers.view")) throw denied();
       checkBasketAccess(actor,result.items,result);
@@ -85,9 +92,13 @@ export async function basketOperation(header: string | undefined, input: unknown
   }
   if (c.action === "menu") {
     const q = "%" + (c.search ?? "") + "%";
-    const waiting = (await pool.query(
+    let waiting = (await pool.query(
       "SELECT result - 'pricingSnapshot' AS result FROM native_basket_operations WHERE owner_digest=$1 AND acknowledged_at IS NULL", [owner],
     )).rows[0]?.result ?? null;
+    if(waiting?.action==="verified") {
+      if(!c.verified) throw new ConflictError("Check the verified quotation payment on an updated register.");
+      waiting=await quotationPayment(actor,waiting.key,false);
+    }
     checkHandoff(waiting);
     const supported=!!(c.advanced && c.handoff && advancedEnabled() && can("customers.view"));
     if (waiting?.action === "quote" && !create) throw denied();
@@ -98,9 +109,10 @@ export async function basketOperation(header: string | undefined, input: unknown
         items->0->'basketContext'->'delivery' IS NOT NULL AS delivery
       FROM held_sales WHERE business_id=$1 AND location_id=$2 AND name ILIKE $3
         AND ($4 OR items->0->>'nativeOnly' IS DISTINCT FROM 'true')
+        AND ($7 OR items->0->>'nativePacks' IS DISTINCT FROM 'true')
         AND ($5 OR items->0->'basketContext' IS NULL)
         AND ($6 OR (items->0->'basketContext'->'delivery' IS NULL AND items->0->'basketContext'->'charges' IS NULL))
-        AND (expires_at IS NULL OR expires_at>now()) ORDER BY id DESC LIMIT 50`, [b,l,q,!!c.advanced,supported,env.nativeDelivery && pricingEnabled()])).rows;
+        AND (expires_at IS NULL OR expires_at>now()) ORDER BY id DESC LIMIT 50`, [b,l,q,!!c.advanced,supported,env.nativeDelivery && pricingEnabled(),!!c.packs && advancedEnabled() && !!c.advanced])).rows;
     const quotes = view ? (await pool.query(`
       SELECT id,quote_number AS number,status,grand_total::float8 AS total FROM quotations
       WHERE business_id=$1 AND location_id=$2 AND quote_number ILIKE $3
@@ -108,6 +120,7 @@ export async function basketOperation(header: string | undefined, input: unknown
     const shift=convert ? await getCurrentSession(b,u) : null;
     return { holds, quotes, waiting, create, view, convert, receipts, handoff:supported,
       methods:convert ? await quotationMethods(actor) : undefined,
+      gateways:c.verified && convert ? await quotationGateways(actor) : undefined,
       shiftId:shift?.locationId===l && shift.terminalId===t ? shift.id : null };
   }
   if (c.action === "detail") {
@@ -126,10 +139,23 @@ export async function basketOperation(header: string | undefined, input: unknown
     return {...row,...await quotationExtras(actor,c.id)};
   }
   if (c.action === "ack") {
-    const updated = await pool.query(`UPDATE native_basket_operations SET acknowledged_at=coalesce(acknowledged_at,now()),
-      result=CASE WHEN result->>'action' IN ('hold','retrieve') THEN result-'delivery'-'customer' ELSE result END
-      WHERE op=$1 AND owner_digest=$2 RETURNING op`, [c.key,owner]);
-    if (!updated.rowCount) throw unavailable();
+    await db.transaction(async tx=>{
+      const pending=(await tx.execute(sql`SELECT result FROM native_basket_operations
+        WHERE op=${c.key} AND owner_digest=${owner} AND acknowledged_at IS NULL FOR UPDATE`)).rows[0];
+      // Check once more before the phone opens the retrieved lines. A pack
+      // could have changed while the cashier was reviewing a lost response.
+      const saved=pending?.result as {action:string;items?:z.infer<typeof holdLines>}|undefined;
+      if(saved?.action==="retrieve" && saved.items?.some(i=>i.uomConversionId)){
+        if(!advancedEnabled()) throw denied();
+        for(const item of saved.items) await resolvePack(tx,b,item);
+      }
+      const updated=await tx.execute(sql`UPDATE native_basket_operations SET acknowledged_at=coalesce(acknowledged_at,now()),
+        result=CASE WHEN result->>'action' IN ('hold','retrieve') THEN result-'delivery'-'customer' ELSE result END
+        WHERE op=${c.key} AND owner_digest=${owner} AND (result->>'action'<>'verified' OR EXISTS (
+          SELECT 1 FROM pos_card_checkouts WHERE business_id=${b} AND location_id=${l} AND checkout_id=${c.key}
+          AND status IN ('completed','cancelled','failed','refunded'))) RETURNING op`);
+      if(!updated.rowCount) throw unavailable();
+    });
     return { key: c.key };
   }
   if (c.action==="transition" && (!create || !view)) throw denied();
@@ -208,7 +234,7 @@ export async function basketOperation(header: string | undefined, input: unknown
         VALUES (${c.key},${owner},${hash(c)},${JSON.stringify(reply)}::jsonb)`);
       return {reply,notify:false};
     }
-    let items: z.infer<typeof lines>;
+    let items: z.infer<typeof holdLines>;
     let pricing: z.infer<typeof heldPricing> = {};
     let context:z.infer<typeof contextSchema>={};
     let customer:{id:number;name:string;suffix:string|null}|undefined;
@@ -220,13 +246,13 @@ export async function basketOperation(header: string | undefined, input: unknown
       if (!row) throw unavailable();
       const nativeOnly=row.items[0]?.nativeOnly===true;
       if(nativeOnly && !c.advanced) throw standard();
-      if (row.items.some(i => i.uomConversionId || (!nativeOnly && i.serialNumbers?.length) ||
+      if (row.items.some(i => !nativeOnly && (i.uomConversionId || i.serialNumbers?.length) ||
           (i.discount?.value && !pricingEnabled()))) throw standard();
       if(nativeOnly) context=contextSchema.parse(row.items[0]?.basketContext??{});
       pricing = heldPricing.parse(row.items[0]?.basketPricing ?? {});
-      const parsed = lines.safeParse(row.items.map(({variantId,quantity,discount,batchId,serialNumbers,priceOverride})=>({
+      const parsed = holdLines.safeParse(row.items.map(({variantId,quantity,discount,batchId,serialNumbers,priceOverride,uomConversionId,conversionFactor})=>({
         variantId,quantity,...(discount?.value && {discount}),
-        ...(nativeOnly && {batchId,serialNumbers,priceOverride}),
+        ...(nativeOnly && {batchId,serialNumbers,priceOverride,uomConversionId:uomConversionId??undefined,conversionFactor}),
       })));
       if (!parsed.success) throw standard();
       items = parsed.data;
@@ -251,8 +277,10 @@ export async function basketOperation(header: string | undefined, input: unknown
         throw new ConflictError("Delivery zone unavailable. Check the branch settings.");
     }
     const restored={customer,delivery:context.delivery,charges:context.charges};
-    const ids = items.map(i => i.variantId);
-    if (new Set(ids).size !== ids.length) throw standard();
+    const packed=items.some(i=>i.uomConversionId);
+    if(packed && (!("packs" in c && c.packs) || !advancedEnabled())) throw denied();
+    const ids = [...new Set(items.map(i => i.variantId))];
+    if (new Set(items.map(i=>[i.variantId,i.uomConversionId??0].join("/"))).size!==items.length) throw standard();
     const variants = (await tx.execute(sql`
       SELECT v.id,p.name,v.sku,v.sold_by_weight,coalesce(p.tracking_type,'none') AS tracking,coalesce(un.abbreviation,'pc') AS unit
       FROM product_variants v JOIN products p ON p.business_id=v.business_id AND p.id=v.product_id
@@ -263,20 +291,23 @@ export async function basketOperation(header: string | undefined, input: unknown
     const resolved = [];
     for (const i of items) {
       const v = variants.find(v => v.id === i.variantId)!;
-      const weighted=advancedEnabled() && v.sold_by_weight===true;
+      const pack=await resolvePack(tx,b,i);
+      const weighted=!pack && advancedEnabled() && v.sold_by_weight===true;
       if(!Number.isInteger(i.quantity) && !weighted)
         throw new BadRequestError("Fractional quantities require a connected weighed base unit.");
       const selection=await resolveSelection(actor,i,v.tracking,tx);
-      resolved.push({...i,...selection,...(weighted && {soldByWeight:true}),productName:String(v.name).slice(0,255),sku:v.sku,unit:String(v.unit)});
+      resolved.push({...i,...selection,...(weighted && {soldByWeight:true}),productName:String(v.name).slice(0,255),sku:v.sku,unit:pack??String(v.unit)});
     }
     let reply;
     let snapshot: Awaited<ReturnType<typeof price>>["pricingSnapshot"];
     if (c.action === "hold") {
       const held = await createHeldSale({businessId:b,locationId:l,actorUserId:u,name:c.name,
-        items:resolved.map(({variantId,quantity,productName,discount,priceOverride,batchId,serialNumbers},index)=>({
+        items:resolved.map(({variantId,quantity,productName,discount,priceOverride,batchId,serialNumbers,uomConversionId,conversionFactor},index)=>({
           variantId,quantity,productName,...(discount && {discount}),...(priceOverride && {priceOverride}),
           ...(batchId && {batchId}),...(serialNumbers && {serialNumbers}),
-          ...(index===0 && (extended || advancedBasket(items,{})) && {nativeOnly:true}),
+          ...(uomConversionId && {uomConversionId,conversionFactor:conversionFactor!,enteredQuantity:quantity}),
+          ...(index===0 && packed && {nativePacks:true}),
+          ...(index===0 && (packed || extended || advancedBasket(items,{})) && {nativeOnly:true}),
           ...(index===0 && extended && {basketContext:context}),
           ...(index===0 && (pricing.discount || pricing.couponCode) && {basketPricing:pricing}),
         }))},tx);

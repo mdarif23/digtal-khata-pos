@@ -236,6 +236,15 @@ export async function lockRedemption(tx:Tx,b:number,amount:number,points?:number
     throw new ConflictError("Loyalty rate changed. Review the points before paying.");
 }
 
+export async function verifiedMethods(b:number,allowed:{card:boolean;bangla_qr:boolean}){
+  if(!allowed.card && !allowed.bangla_qr) return {card:false,bangla_qr:false};
+  const provider=await resolveIntentProvider(b,"sslcommerz");
+  return {
+    card:allowed.card && !("error" in provider) && !!provider.posHostedCard,
+    bangla_qr:allowed.bangla_qr && !("error" in provider) && !!provider.posBanglaQr,
+  };
+}
+
 export async function tradeOperation(
   header: string | undefined,
   body: unknown,
@@ -246,14 +255,7 @@ export async function tradeOperation(
   const cmd = schema.parse(body),
     allowed = await tradeRights(actor);
   if (cmd.action === "status") {
-    if (allowed.card || allowed.bangla_qr) {
-      const provider = await resolveIntentProvider(b, "sslcommerz");
-      allowed.card =
-        allowed.card && !("error" in provider) && !!provider.posHostedCard;
-      allowed.bangla_qr =
-        allowed.bangla_qr && !("error" in provider) && !!provider.posBanglaQr;
-    }
-    return allowed;
+    return {...allowed,...await verifiedMethods(b,allowed)};
   }
   if (cmd.action === "lookup") {
     if (!allowed.return && !allowed.exchange && !allowed.void) throw deny();

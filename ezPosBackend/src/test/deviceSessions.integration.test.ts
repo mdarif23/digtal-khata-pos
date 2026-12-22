@@ -1258,7 +1258,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         const call=(body:unknown)=>api("auth/device/baskets",body,token,terminal);
         const reg=(body:unknown)=>api("auth/device/operations",body,token,terminal);
         const drawer=(await api("registers",{name:"Advanced "+platform})).data.id;
-        return {call,reg,drawer};
+        return {call,reg,drawer,read:(path:string)=>api(path,undefined,token,terminal)};
       };
       const windows=await station("windows"),phone=await station("android");
       const product=async(kind:string)=>{
@@ -1271,6 +1271,47 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
           VALUES($1,$2,$3,'Lot-'||$3::int,3,4,4,current_date+90) RETURNING id`,[businessId,locationId,variantId])).rows[0].id;
         return {variantId,lot};
       };
+      const ordinary=await product("none");
+      const pack=(await sql.query(`WITH u AS (INSERT INTO units(business_id,name,abbreviation)
+        VALUES($1,'Gift carton','ct21') RETURNING id)
+        INSERT INTO product_unit_conversions(business_id,product_id,variant_id,unit_id,conversion_factor,sale_price)
+        SELECT $1,v.product_id,v.id,u.id,3,27 FROM product_variants v,u WHERE v.id=$2 RETURNING id`,
+        [businessId,ordinary.variantId])).rows[0].id;
+      const unitPath="variant/"+ordinary.variantId+"/sell-units";
+      assert.equal((await windows.read(unitPath)).status,200);
+      assert.equal((await phone.read(unitPath)).status,403);
+      assert.equal((await windows.read(unitPath.replace("sell-units","purchase-units"))).status,401);
+      Object.assign(env,{nativeAdvanced:false});
+      assert.equal((await windows.read(unitPath)).status,401);
+      Object.assign(env,{nativeAdvanced:true});
+      for(const [from,to] of [[windows,phone],[phone,windows]] as const){
+        const unit={variantId:ordinary.variantId,quantity:1,uomConversionId:pack,conversionFactor:3};
+        const hold={action:"hold",key:randomUUID(),packs:true,name:"Carton",items:[unit,{variantId:unit.variantId,quantity:1}]};
+        assert.equal((await from.call({...hold,items:[{...unit,quantity:1.5}]})).status,400);
+        assert.equal((await from.call({...hold,items:[{...unit,conversionFactor:4}]})).status,409);
+        const saved=await from.call(hold);
+        assert.equal(saved.status,200,JSON.stringify(saved));
+        await from.call({action:"ack",key:hold.key});
+        const old={action:"menu",advanced:true,handoff:true};
+        assert.ok(!(await to.call(old)).data.holds.some((h:any)=>h.id===saved.data.id));
+        const get={action:"retrieve",key:randomUUID(),id:saved.data.id,advanced:true};
+        assert.equal((await to.call(get)).status,403);
+        const resume={...get,packs:true};
+        await sql.query("UPDATE product_unit_conversions SET conversion_factor=4 WHERE id=$1",[pack]);
+        assert.equal((await to.call(resume)).status,409);
+        await sql.query("UPDATE product_unit_conversions SET conversion_factor=3 WHERE id=$1",[pack]);
+        const opened=await to.call(resume);
+        assert.equal(opened.status,200,JSON.stringify(opened));
+        assert.equal(opened.data.items[0].unit,"ct21");
+        assert.equal(opened.data.items[0].conversionFactor,3);
+        assert.equal(opened.data.items[1].uomConversionId,undefined);
+        assert.equal((await to.call(old)).status,403);
+        assert.deepEqual((await to.call(resume)).data,opened.data);
+        await sql.query("UPDATE product_unit_conversions SET is_sale_enabled=false WHERE id=$1",[pack]);
+        assert.equal((await to.call({action:"ack",key:get.key})).status,409);
+        await sql.query("UPDATE product_unit_conversions SET is_sale_enabled=true WHERE id=$1",[pack]);
+        assert.equal((await to.call({action:"ack",key:get.key})).status,200);
+      }
       const batch=await product("batch"),serial=await product("serial");
       await sql.query(`INSERT INTO serial_numbers(business_id,location_id,variant_id,batch_id,serial_number,status)
         SELECT $1,$2,$3,$4,'ADV-'||i,'in_stock' FROM generate_series(1,2) i`,[businessId,locationId,serial.variantId,serial.lot]);
@@ -1841,7 +1882,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       posBanglaQrInvoiceRefer:"TEST-BANGLA-QR",posCheckoutPhone:"01700000000",posCheckoutEmail:"qr@example.test"};
     await sql.query("INSERT INTO payment_provider_configs(business_id,provider,credentials_encrypted) VALUES($1,'sslcommerz',$2)",[businessId,encryptSecret(JSON.stringify(config))]);
     const real=globalThis.fetch;
-    let starts=0,refunds=0,tran="",qr=false,amount="",valid=false;
+    let starts=0,refunds=0,tran="",qr=false,amount="",valid=false,failed=false;
     t.mock.method(globalThis,"fetch",async(input:string|URL|Request,init?:RequestInit)=>{
       const url=new URL(input instanceof Request?input.url:input);
       if(url.hostname==="127.0.0.1")return real(input,init);
@@ -1858,7 +1899,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         return Response.json(qr?{status:"success",invoice_refer:config.posBanglaQrInvoiceRefer,invoice_id:"TEST-"+starts,
           bangla_qr_code:"00020101021253030505405"+amount+"5802BD63049D32"}:{status:"SUCCESS",GatewayPageURL:"https://sandbox.sslcommerz.com/checkout"});
       }
-      const found=valid?[{tran_id:tran,status:"VALID",val_id:"TEST-VALID"}]:[];
+      const found=failed?[{tran_id:tran,status:"FAILED"}]:valid?[{tran_id:tran,status:"VALID",val_id:"TEST-VALID"}]:[];
       if(url.pathname==="/validator/api/v4/")return Response.json({APIConnect:"DONE",status:"success",refer:config.posBanglaQrInvoiceRefer,invoice_id:"TEST-"+starts,
         payment_status:valid?"VALID":"PENDING",transaction:found});
       if(url.pathname.includes("merchantTransID"))return Response.json({APIConnect:"DONE",element:found});
@@ -2082,7 +2123,77 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         AND s.final_total=45 AND i.quantity=0.375 AND i.selling_price=80 AND i.price_adjustments::text LIKE '%Approved counter price%'`,[businessId,weighed]);
       assert.equal(matching.rows[0].n,3);
       assert.equal((await api("sessions/current")).data.expectedCash,257.5);
-      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:257.5});
+      Object.assign(env,{nativeBaskets:true,nativeConversion:true,nativeReceipts:true});
+      const basket=(body:unknown)=>api("auth/device/baskets",body,token,terminal);
+      const menu={action:"menu",verified:true};
+      const gateways=(await basket(menu)).data.gateways;
+      assert.ok(gateways.card && gateways.bangla_qr);
+      for(const method of ["card","bangla_qr"]){
+        valid=false;
+        const oldStarts=starts,oldStock=await stock(variantId);
+        const draft=await api("quotations",{customerId:null,items:[{quantity:2,unitPrice:20,variantId}],vatPercent:0});
+        const id=draft.data.id;
+        await sql.query("UPDATE quotations SET status='accepted' WHERE id=$1",[id]);
+        const detail=async()=>(await basket({action:"detail",id})).data;
+        const version=(await detail()).version;
+        const cash=method==="card"?10:0;
+        const pay={action:"verified",method,id,shiftId,cash,version,total:40,key:randomUUID()};
+        const refresh={action:"checkPayment",key:pay.key};
+        assert.equal((await basket({...pay,reference:"fake"})).status,400);
+        const result=await basket(pay);
+        assert.equal(result.status,200,JSON.stringify(result));
+        assert.equal(result.data.status,"pending");
+        assert.ok(result.data.code);
+        assert.equal(result.data.balance,40-cash);
+        assert.equal((await basket({...pay,cash:5})).status,409);
+        assert.equal((await basket({action:"ack",key:pay.key})).status,409);
+        assert.equal((await basket({action:"menu"})).status,409);
+        assert.equal((await basket(menu)).data.waiting.transactionId,result.data.transactionId);
+        assert.equal((await basket(refresh)).data.status,"pending");
+        assert.equal((await detail()).status,"converting");
+        assert.equal((await api("quotations/"+id+"/convert",{payments:[{method:"cash",amount:40}]})).status,409);
+        assert.equal(await stock(variantId),oldStock);
+        valid=true;
+        const paid=await basket(refresh);
+        assert.equal(paid.data.status,"completed",JSON.stringify(paid));
+        assert.equal((await detail()).saleId,paid.data.saleId);
+        assert.equal((await detail()).status,"converted");
+        assert.deepEqual((await basket(pay)).data,paid.data);
+        assert.deepEqual((await basket(refresh)).data,paid.data);
+        assert.equal(starts,oldStarts+1);
+        assert.equal(await stock(variantId),oldStock-2);
+        assert.equal((await basket({action:"ack",key:pay.key})).status,200);
+      }
+      // A provider failure releases the draft, but a mismatched confirmed
+      // amount stays in finance review until an external refund is recorded.
+      const oldStock=await stock(variantId);
+      const id=(await api("quotations",{customerId:null,items:[{quantity:1,unitPrice:20,variantId}],vatPercent:0})).data.id;
+      await sql.query("UPDATE quotations SET status='sent' WHERE id=$1",[id]);
+      const detail=async()=>(await basket({action:"detail",id})).data;
+      for(const mismatch of [false,true]) {
+        valid=false;
+        const pay={action:"verified",method:"card",id,shiftId,cash:0,version:(await detail()).version,total:20,key:randomUUID()};
+        const pending=await basket(pay);
+        assert.equal(pending.data.status,"pending",JSON.stringify(pending));
+        failed=!mismatch;valid=mismatch;
+        if(mismatch) amount="19.00";
+        const check=await basket({action:"checkPayment",key:pay.key});
+        failed=false;
+        assert.equal(check.data.status,mismatch?"review":"failed",JSON.stringify(check));
+        assert.ok(!check.data.code && !check.data.saleId);
+        if(mismatch){
+          assert.equal((await detail()).status,"converting");
+          assert.equal((await basket({action:"ack",key:pay.key})).status,409);
+          const refund=await api("finance/card-checkout-reviews/"+pay.key+"/external-refund",
+            {reference:"LAB-"+randomUUID(),note:"Simulated provider refund confirmation"});
+          assert.equal(refund.status,200,JSON.stringify(refund));
+        }
+        assert.equal((await basket({action:"ack",key:pay.key})).status,200);
+        assert.equal((await detail()).status,"sent");
+        assert.notEqual((await detail()).version,pay.version);
+        assert.equal(await stock(variantId),oldStock);
+      }
+      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:267.5});
       assert.equal(closed.data.difference,0,JSON.stringify(closed));
     }
     }finally{Object.assign(env,flags)}

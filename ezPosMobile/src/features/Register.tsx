@@ -392,7 +392,7 @@ export default function Register({
     }),true) : null;
   const basketTools = (!(hasExtras || tracked || rows.some(r=>r.priceOverride)) || state?.advanced) && state?.baskets && !api.disconnected && shift ? button(
     t("Holds and quotations", "রাখা ঝুড়ি ও কোটেশন"), () => run(async () => {
-      setBasketMenu(await api.baskets<BasketMenu>({ action: "menu", ...(state?.advanced && {advanced:true,handoff:true}) }));
+      setBasketMenu(await api.baskets<BasketMenu>({ action: "menu", verified:true, ...(state?.advanced && {advanced:true,handoff:true,packs:true}) }));
       go("baskets");
     }), true, !!outstanding,
   ) : null;

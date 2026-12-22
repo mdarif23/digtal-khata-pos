@@ -16,7 +16,7 @@ import {
 import { ui, Field, Button } from "./ui";
 import type { trades } from "../platform/trade";
 
-function Code({ value }: { value: string }) {
+export function Code({ value }: { value: string }) {
   return useMemo(() => {
     const q = qr(0, "M");
     q.addData(value);

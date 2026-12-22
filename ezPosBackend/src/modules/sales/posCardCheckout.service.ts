@@ -1,11 +1,12 @@
 import { InvalidInvoiceCode } from "../../services/payments/sslcommerzBanglaQr.js";
 import { hasClearPaymentRisk } from "../../services/payments/provider.js";
 import { randomBytes } from "node:crypto";
-import { and, eq, inArray, isNull, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { env } from "../../config/env.js";
 import { customers } from "../../db/schema/customers.js";
 import { db } from "../../db/schema/index.js";
-import { posCardCheckouts, type VerifiedCheckoutMethod } from "../../db/schema/posCardCheckouts.js";
+import { recordAuditInTx, type Tx } from "../../services/audit.js";
+import { posCardCheckouts, type QuotationClaim, type VerifiedCheckoutMethod } from "../../db/schema/posCardCheckouts.js";
 import type { GatewaySessionInput } from "../../services/payments/provider.js";
 import { resolveIntentProvider } from "../../services/payments/saleProviders.js";
 import { BadRequestError, ConflictError, NotFoundError } from "../../utils/handleError.js";
@@ -57,7 +58,7 @@ export async function startCardCheckout(input: {
   paymentMethod: VerifiedCheckoutMethod;
   payload: CreateSalePayload;
   allowBelowMinimum: boolean;
-  native?: {shiftId: number; cash: number; operation: TradeOperation};
+  native?: {shiftId: number; cash: number; operation: TradeOperation; quotation?:QuotationClaim; canOverride?:boolean};
 }) {
   const { businessId, locationId, cashierId, terminalId, checkoutId, payload, origin, allowBelowMinimum, paymentMethod } = input;
   const scope = checkoutScope(businessId, checkoutId);
@@ -86,6 +87,7 @@ export async function startCardCheckout(input: {
   try {
     await createSale(businessId, locationId, cashierId, payload, terminalId, {
       allowBelowMinimum,
+      ...(input.native?.quotation && {desktopShift:input.native.shiftId,quotationTracking:true,installedOverride:input.native.canOverride===true}),
       checkCardTotal: (total, stockDemand, fee) => {
         amount = total;
         deliveryFee = fee;
@@ -130,7 +132,9 @@ export async function startCardCheckout(input: {
     const expiresAt = new Date(Date.now() + CARD_HOLD_MS);
     const [created] = await tx.insert(posCardCheckouts).values({
       businessId, locationId, cashierId, terminalId, checkoutId, transactionId,
-      payload: { ...payload, ...(input.native && { nativeShift: input.native.shiftId }), ...(payload.delivery?.zoneId && { confirmedDeliveryFee: deliveryFee }) },
+      payload: { ...payload, ...(input.native && { nativeShift: input.native.shiftId }),
+        ...(input.native?.quotation && {nativeQuotation:input.native.quotation}),
+        ...(payload.delivery?.zoneId && { confirmedDeliveryFee: deliveryFee }) },
       origin, amount, paymentMethod,
       allowBelowMinimum: allowBelowMinimum ? 1 : 0, holdExpiresAt: expiresAt,
     }).onConflictDoNothing({ target: [posCardCheckouts.businessId, posCardCheckouts.checkoutId] }).returning();
@@ -241,13 +245,30 @@ export async function reconcileCardCheckout(checkout: Checkout, validationId?: s
   return finalizeVerifiedCardCheckout(recovered);
 }
 
+// A provider claim has no five-minute web timeout. Only its own checkout
+// may release or consume it, even if a late callback follows cancellation.
+function claimScope(c:Checkout,q:QuotationClaim) {
+  return sql`business_id=${c.businessId} AND location_id=${c.locationId} AND id=${q.id}
+    AND status='converting' AND converted_sale_id IS NULL AND converted_claimed_at IS NULL
+    AND updated_at::text=${q.version} AND grand_total=${q.total}`;
+}
+
+export async function releaseQuotationClaim(tx:Tx,c:Checkout){
+  const q=c.payload.nativeQuotation;
+  if(q) await tx.execute(sql`UPDATE quotations SET status=${q.prior}, updated_at=clock_timestamp()
+    WHERE ${claimScope(c,q)}`);
+}
+
 async function closeUnpaidCheckout(checkout: Checkout, status: "failed" | "cancelled", ...conditions: SQL[]) {
   await db.transaction(async (tx) => {
     const [updated] = await tx.update(posCardCheckouts).set({ status, gatewayUrl: null, qrPayload: null })
       .where(and(checkoutScope(checkout.businessId, checkout.checkoutId),
         eq(posCardCheckouts.status, "pending"), ...conditions))
       .returning({ id: posCardCheckouts.checkoutId });
-    if (updated) await releaseCardStockInTx(tx, checkout.businessId, checkout.checkoutId);
+    if (updated) {
+      await releaseCardStockInTx(tx, checkout.businessId, checkout.checkoutId);
+      await releaseQuotationClaim(tx,checkout);
+    }
   });
 }
 
@@ -256,6 +277,7 @@ export async function finalizeVerifiedCardCheckout(checkout: Checkout, reviewAct
   if (checkout.status !== "review" || !providerReference) {
     throw new ConflictError("This payment cannot be retried. Review it with SSLCommerz first.");
   }
+  const q=checkout.payload.nativeQuotation;
   const shift = checkout.payload.nativeShift;
   const cash = shift ? checkout.payload.payments[1]?.amount ?? 0 : 0;
   try {
@@ -269,6 +291,22 @@ export async function finalizeVerifiedCardCheckout(checkout: Checkout, reviewAct
       {
         allowBelowMinimum: checkout.allowBelowMinimum === 1,
         ...(shift && {desktopShift: shift}),
+        ...(q && {
+          quotationTracking:true,
+          event:{
+            async lock(tx:Tx) {
+              if(!(await tx.execute(sql`SELECT id FROM quotations WHERE ${claimScope(checkout,q)} FOR UPDATE`)).rowCount)
+                throw new ConflictError("This payment no longer owns the quotation. Review the original transaction.");
+            },
+            async commit(tx:Tx,sale:{id:number;finalTotal:unknown}) {
+              if(Number(sale.finalTotal)!==q.total) throw new ConflictError("Quotation total changed.");
+              await tx.execute(sql`UPDATE quotations SET status='converted',converted_sale_id=${sale.id},
+                converted_at=now(),updated_at=now() WHERE ${claimScope(checkout,q)}`);
+              await recordAuditInTx(tx,{businessId,actorUserId:checkout.cashierId,action:"quotation.converted",
+                entityType:"quotation",entityId:q.id,metadata:{saleId:sale.id,quoteNumber:q.number,grandTotal:q.total,checkoutId}});
+            },
+          },
+        }),
         hostedCard: {
           cash, checkoutId, amount: checkout.amount, bankReference: providerReference, transactionId,
           paymentMethod: checkout.paymentMethod, providerInvoiceId: checkout.providerInvoiceId,

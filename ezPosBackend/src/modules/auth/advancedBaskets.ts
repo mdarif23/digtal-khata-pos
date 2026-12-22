@@ -1,5 +1,6 @@
 import { saleChargeSchema, saleInputV1 } from "@ezpos/contracts";
 import { z } from "zod";
+import { sql } from "drizzle-orm";
 import { env } from "../../config/env.js";
 import type { DbTransaction } from "../purchases/purchase.types.js";
 import { BadRequestError, ConflictError, ForbiddenError } from "../../utils/handleError.js";
@@ -13,6 +14,30 @@ export const basketLines=z.array(z.object({
   priceOverride:nativeOverride.optional(),batchId:id.optional(),
   serialNumbers:z.array(z.string().trim().min(1).max(100)).min(1).max(100).optional(),
 }).strict()).min(1).max(100);
+// Only holds can carry packs. Quotation documents still price base units.
+export const holdLines=z.array(basketLines.element.extend({
+  uomConversionId:id.optional(),conversionFactor:id.optional(),
+}).strict().refine(i=>!!i.uomConversionId===!!i.conversionFactor &&
+  (!i.uomConversionId || (Number.isInteger(i.quantity) && !i.batchId && !i.serialNumbers && !i.priceOverride)),
+  "Use a whole, untracked package without an override.")).min(1).max(100);
+
+export async function resolvePack(tx:DbTransaction,businessId:number,line:z.infer<typeof holdLines>[number]){
+  if(!line.uomConversionId) return;
+  const [pack]=(await tx.execute(sql`
+    SELECT u.abbreviation FROM product_unit_conversions c
+      JOIN product_variants v ON v.business_id=c.business_id AND v.product_id=c.product_id
+      JOIN units u ON u.business_id=c.business_id AND u.id=c.unit_id
+    WHERE c.business_id=${businessId} AND c.id=${line.uomConversionId} AND v.id=${line.variantId}
+      AND (c.variant_id IS NULL OR c.variant_id=v.id)
+      AND c.status='active' AND c.is_sale_enabled AND c.conversion_factor=${line.conversionFactor}
+      AND NOT EXISTS (SELECT 1 FROM product_unit_conversions other WHERE other.business_id=c.business_id
+        AND other.product_id=c.product_id AND other.unit_id=c.unit_id AND other.variant_id=v.id
+        AND other.status='active' AND other.is_sale_enabled AND c.variant_id IS NULL)
+    FOR SHARE OF c`)).rows;
+  if(!pack) throw new ConflictError("Package or size changed. Check the selling unit before resuming.");
+  return String(pack.abbreviation);
+}
+
 export const extrasSchema=z.object({
   delivery:saleInputV1.shape.delivery.unwrap().omit({quotedFee:true}).extend({zoneId:id}).strict().optional(),
   charges:z.array(saleChargeSchema.extend({amount:z.number().positive().max(99999999.99).multipleOf(0.01)}).strict()).min(1).max(20).optional(),

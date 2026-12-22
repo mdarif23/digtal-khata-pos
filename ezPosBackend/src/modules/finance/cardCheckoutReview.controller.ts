@@ -8,7 +8,7 @@ import { getBusinessId } from "../../middleware/business.js";
 import { recordAudit, recordAuditInTx } from "../../services/audit.js";
 import { BadRequestError, ConflictError, NotFoundError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
-import { checkoutScope, finalizeVerifiedCardCheckout } from "../sales/posCardCheckout.service.js";
+import { checkoutScope, finalizeVerifiedCardCheckout, releaseQuotationClaim } from "../sales/posCardCheckout.service.js";
 import { releaseCardStockInTx } from "../sales/posCardStockHolds.js";
 
 const PAGE_SIZE = 25;
@@ -98,6 +98,7 @@ export async function recordRefund(req: Request, res: Response) {
       }).where(scope).returning();
       if (!checkout) throw new NotFoundError("Open card payment review not found.");
       await releaseCardStockInTx(tx, checkout.businessId, checkout.checkoutId);
+      await releaseQuotationClaim(tx,checkout);
       await recordAuditInTx(tx, {
         businessId: checkout.businessId, actorUserId: req.user!.id, locationId: checkout.locationId,
         action: "sale.card_checkout_external_refund_recorded", entityType: "pos_card_checkout",

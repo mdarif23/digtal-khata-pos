@@ -50,6 +50,8 @@ export const heldSales = pgTable(
           discount?: { type: "percentage" | "fixed"; value: number } | null;
           serialNumbers?: string[];
           nativeOnly?: boolean;
+          nativePacks?: boolean;
+          conversionFactor?: number;
           // First line only. Validate this JSON with the installed hold schema on retrieval.
           basketContext?: unknown;
           batchId?: number;

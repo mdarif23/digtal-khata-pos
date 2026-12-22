@@ -305,7 +305,8 @@ export class Register {
       return denied("Check basket access and resolve pending payments first.",409);
     const allowed=post ? /^\/(auth\/device\/baskets|auth\/device\/office|auth\/device\/stock|auth\/device\/trade|auth\/device\/operations|auth\/device\/register\/(assist|lookup)|sales(\/quote)?|variants\/batch-snapshots|registers\/\d+\/open|sessions\/\d+\/close|hardware\/commands)$/ :
       /^\/(products|product\/(select-options|variant-options)|variants|categories|brands|units|tax-rates|customers|pos-settings|receipt-settings|document-settings|speed-keys|registers(\/denominations)?|sessions\/current|sales\/delivery-zones|sync\/operations|hardware\/commands\/(\d+|request\/[a-f0-9-]+))$/;
-    if (!allowed.test(path)) return denied("This task is unavailable on the Windows pilot.",404);
+    const sellingUnits=!post && this.advanced && /^\/variant\/[1-9]\d*\/sell-units$/.test(path);
+    if (!sellingUnits && !allowed.test(path)) return denied("This task is unavailable on the Windows pilot.",404);
     if (post && /^\/(sessions|registers)\//.test(path) && this.db.summary().pending)
       return denied("Check the pending receipt before changing shifts.",409);
     if(post&&!operations&&history.read().pending&&(/^\/(sessions|registers)\//.test(path)||path==="/auth/device/register/assist"))

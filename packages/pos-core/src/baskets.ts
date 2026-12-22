@@ -3,6 +3,7 @@ import type { BasketDiscount, BasketPricing } from "./trade.js";
 export type BasketLine = {
   discount?:BasketDiscount; variantId:number; quantity:number;
   batchId?:number; serialNumbers?:string[];
+  uomConversionId?:number;conversionFactor?:number;
   priceOverride?:{unitPrice:number;reason:string};
 };
 export type QuotationExtras = {
@@ -11,10 +12,12 @@ export type QuotationExtras = {
 };
 type QuotationFees={deliveryFee?:number;charges?:QuotationExtras["charges"]};
 export function basketLine(variantId:number,row:{
+  uomConversionId?:number|null|undefined;conversionFactor?:number|null|undefined;
   quantity:number;discount?:BasketDiscount|null|undefined;batchId?:number|null|undefined;
   serialNumbers?:string[]|undefined;priceOverride?:{unitPrice:number;reason?:string|undefined}|null|undefined;
 }):BasketLine {
   return {variantId,quantity:row.quantity,...(row.discount?.value && {discount:row.discount}),
+    ...(row.uomConversionId && {uomConversionId:row.uomConversionId,conversionFactor:row.conversionFactor??0}),
     ...(row.batchId && {batchId:row.batchId}),...(row.serialNumbers?.length && {serialNumbers:row.serialNumbers}),
     ...(row.priceOverride && {priceOverride:{unitPrice:row.priceOverride.unitPrice,reason:row.priceOverride.reason?.trim()??""}})};
 }
@@ -23,7 +26,26 @@ export type HoldContext = QuotationExtras & { customer?:{id:number;name:string;s
 export const quoteMethods=["due","store_credit","loyalty_points"] as const;
 export type QuoteMethod=typeof quoteMethods[number];
 type QuotePayment={method:QuoteMethod;cash:number;points?:number};
+export const gatewayMethods=["card","bangla_qr"] as const;
+export type GatewayMethod=typeof gatewayMethods[number];
+export type VerifiedQuotation={
+  action:"verified";key:string;id:number;quoteNumber:string;transactionId:string;total:number;
+  cash:number;balance:number;method:GatewayMethod;invoice?:string;saleId?:number;code?:string;
+  status:"pending"|"review"|"completed"|"cancelled"|"failed"|"refunded";
+};
+export function paymentOpen(result:VerifiedQuotation){
+  return result.status==="pending" || result.status==="review";
+}
+export function verifiedPortion(total:number,text:string,method:GatewayMethod,gateways:BasketMenu["gateways"]) {
+  if(!gateways?.[method] || !/^\d{1,8}(?:\.\d{1,2})?$/.test(text.trim()||"0")) return;
+  const cash=Number(text);
+  const balance=(Math.round(total*100)-Math.round(cash*100))/100;
+  if(!Number.isFinite(balance) || balance<=0 || (cash && !gateways.split) ||
+    (method==="bangla_qr" && (balance<10 || balance>500000))) return;
+  return {cash,balance};
+}
 export type BasketResult =
+  | VerifiedQuotation
   | { action:"convert"; payment?:QuotePayment; balance?:number; key:string; id:number; quoteNumber:string; invoice:string; saleId:number; total:number }
   | { action:"transition"; key:string; id:number; quoteNumber:string; status:string }
   | (BasketPricing & HoldContext & { action:"hold"; key:string; id:number; name:string; items:BasketLine[] })
@@ -36,6 +58,7 @@ export type BasketMenu = {
   convert?:boolean;
   shiftId?:number|null;
   handoff?:boolean;
+  gateways?:Pick<TradeRights,GatewayMethod|"split">;
   methods?:Pick<TradeRights, QuoteMethod|"redemption">;
   holds:{delivery?:boolean;id:number;name:string;count:number;createdAt:string}[];
   quotes:BranchQuote[];
@@ -101,6 +124,7 @@ export function matchesHold(items: BasketLine[], saved: BasketLine[], pricing:Ba
   return same(pricing.discount,held.discount) && pricing.couponCode===held.couponCode &&
     items.length === saved.length && items.every((item, i) =>
       item.variantId === saved[i]?.variantId && item.quantity === saved[i]?.quantity &&
+      item.uomConversionId===saved[i]?.uomConversionId && item.conversionFactor===saved[i]?.conversionFactor &&
       item.batchId === saved[i]?.batchId &&
       item.priceOverride?.unitPrice === saved[i]?.priceOverride?.unitPrice &&
       item.priceOverride?.reason === saved[i]?.priceOverride?.reason &&
