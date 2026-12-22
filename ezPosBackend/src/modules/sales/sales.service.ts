@@ -1477,6 +1477,8 @@ export interface CreateSaleOptions {
   replayCommissionAttribution?: boolean;
   writer?: Writer;
   event?: {
+    /** Only an authorized quotation conversion can specify an exact due balance here. */
+    quotationDue?: number;
     lock(tx: DbTransaction): Promise<void>;
     commit(tx: DbTransaction, sale: {id:number; invoiceNumber:string; finalTotal:unknown}): Promise<void>;
   };
@@ -2024,7 +2026,7 @@ export async function createSale(
     if (options.desktopShift !== undefined) {
       if (!Number.isSafeInteger(options.desktopShift) || options.desktopShift < 1 || options.desktopShift > 2147483647)
         throw new BadRequestError("Verify the original shift.");
-      if ((dueAmount > 0 && !options.nativeCredit) || !terminalId || !cashierUserId) throw new BadRequestError("Collect the entire balance in cash.");
+      if ((!options.nativeCredit && dueAmount !== (options.event?.quotationDue ?? 0)) || !terminalId || !cashierUserId) throw new BadRequestError("Collect the entire balance in cash.");
       const shift = await tx.execute(sql`SELECT s.id FROM register_sessions s
         JOIN registers r ON r.id=s.register_id AND r.business_id=s.business_id
         WHERE s.business_id=${businessId} AND r.location_id=${locationId} AND s.terminal_id=${terminalId}

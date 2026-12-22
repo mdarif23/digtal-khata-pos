@@ -150,9 +150,10 @@ export default function Register({
   const [text, setText] = useState("");
   const last = useRef({ q: "", scan: false });
   const [customer, setCustomer] = useState<Customer | null>(null);
-  useEffect(()=>{
-    setExtras(old=>old.delivery ? (old.charges ? {charges:old.charges} : {}) : old);
-  },[customer?.id]);
+  function chooseBuyer(next:Customer|null){
+    if(next?.id!==customer?.id) setExtras(old=>old.charges?{charges:old.charges}:{});
+    setCustomer(next);
+  }
   const [details, setDetails] = useState<CustomerDetails>();
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [name, setName] = useState("");
@@ -391,7 +392,7 @@ export default function Register({
     }),true) : null;
   const basketTools = (!(hasExtras || tracked || rows.some(r=>r.priceOverride)) || state?.advanced) && state?.baskets && !api.disconnected && shift ? button(
     t("Holds and quotations", "রাখা ঝুড়ি ও কোটেশন"), () => run(async () => {
-      setBasketMenu(await api.baskets<BasketMenu>({ action: "menu", ...(state?.advanced && {advanced:true}) }));
+      setBasketMenu(await api.baskets<BasketMenu>({ action: "menu", ...(state?.advanced && {advanced:true,handoff:true}) }));
       go("baskets");
     }), true, !!outstanding,
   ) : null;
@@ -756,9 +757,10 @@ export default function Register({
                 return;
               }
               if (next) {
-                setExtras({});
-                setPricing(restored ?? {});
-                setCustomer(null);
+                const {customer:buyer,delivery,charges,...discounts}=restored??{};
+                setExtras({...(delivery && {delivery:{...delivery,instructions:delivery.instructions??""}}),...(charges && {charges})});
+                setPricing(discounts);
+                setCustomer(buyer??null);
                 setName("");
                 setQuote(undefined);
                 setRows(next);
@@ -1029,7 +1031,7 @@ export default function Register({
               t("Walk-in", "সাধারণ ক্রেতা"),
               () => {
                 setQuote(undefined);
-                setCustomer(null);
+                chooseBuyer(null);
                 go("cart");
               },
               true,
@@ -1041,7 +1043,7 @@ export default function Register({
                 quiet
                 onPress={() => {
                   setQuote(undefined);
-                  setCustomer(c);
+                  chooseBuyer(c);
                   go("cart");
                 }}
               />

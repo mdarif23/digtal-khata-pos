@@ -8,7 +8,8 @@ import { db, pool } from "../../db/schema/index.js";
 import { heldSales } from "../../db/schema/heldSales.js";
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "../../utils/handleError.js";
 import { registerAccess } from "./registerOperations.js";
-import { convertNative, receiptPage, receiptDetail, quotationExtras } from "./nativeCheckout.js";
+import { findCounterDeliveryFee } from "../commerce/deliveryZones.service.js";
+import { quotationMethods, splitPayment, convertNative, receiptPage, receiptDetail, quotationExtras } from "./nativeCheckout.js";
 import { getCurrentSession } from "../cashRegisters/cashRegisters.service.js";
 import { createHeldSale, deleteHeldSale } from "../heldSales/heldSales.service.js";
 import { roundMoney } from "../../utils/roundMoney.js";
@@ -21,6 +22,8 @@ const id = z.number().int().positive().max(2147483647);
 const key = z.uuid();
 const adjustments = { discount:nativeDiscount.optional(), couponCode:nativeCoupon.optional() };
 const capable = { advanced:z.literal(true).optional() };
+const handoff = { handoff:z.literal(true).optional() };
+const contextSchema=z.object({customerId:id.optional(),...extrasSchema.shape}).strict();
 const heldPricing = z.object(adjustments).strict();
 const offer = {
   ...adjustments, ...extrasSchema.shape, items: lines, customerId: id.nullable(), notes: z.string().trim().max(500),
@@ -28,15 +31,15 @@ const offer = {
 const command = z.discriminatedUnion("action", [
   z.object({action:z.literal("receipts"),search:z.string().trim().max(80),before:id.optional()}).strict(),
   z.object({action:z.literal("receipt"),id}).strict(),
-  z.object({action:z.literal("convert"),...capable,key,id,version:z.string().min(1).max(64),shiftId:id,
+  z.object({action:z.literal("convert"),...capable,payment:splitPayment.optional(),key,id,version:z.string().min(1).max(64),shiftId:id,
     total:z.number().positive().max(99999999.99).multipleOf(0.01)}).strict(),
-  z.object({ action: z.literal("menu"), ...capable, search: z.string().trim().max(80).optional() }).strict(),
+  z.object({ action: z.literal("menu"), ...capable, ...handoff, search: z.string().trim().max(80).optional() }).strict(),
   z.object({ action: z.literal("detail"), id }).strict(),
   z.object({ action: z.literal("transition"), key, id, version:z.string().min(1).max(64),
     to:z.enum(["sent","accepted","rejected","cancelled"]) }).strict(),
   z.object({ action: z.literal("ack"), key }).strict(),
-  z.object({ action: z.literal("hold"), key, ...adjustments, items: lines, name: z.string().trim().min(1).max(120) }).strict(),
-  z.object({ action: z.literal("retrieve"), ...capable, key, id }).strict(),
+  z.object({ action: z.literal("hold"), key, ...adjustments, ...handoff, ...contextSchema.shape, items: lines, name: z.string().trim().min(1).max(120) }).strict(),
+  z.object({ action: z.literal("retrieve"), ...capable, ...handoff, key, id }).strict(),
   z.object({ action: z.literal("review"), ...offer }).strict(),
   z.object({ action: z.literal("quote"), key, ...offer, review: z.string().length(64) }).strict(),
 ]);
@@ -67,29 +70,44 @@ export async function basketOperation(header: string | undefined, input: unknown
     if (!convert) throw denied();
     return convertNative(actor,c);
   }
+  // RC.19 registers know about tracked lines, but cannot restore customer or delivery fields.
+  function checkHandoff(value:unknown) {
+    const result=value as (z.infer<typeof extrasSchema> & {action:string;items:z.infer<typeof lines>;customer?:unknown})|null;
+    if(result?.action!=="retrieve" && result?.action!=="hold") return;
+    if(result.customer || result.delivery || result.charges) {
+      if(!("handoff" in c && c.handoff) || !advancedEnabled() || !can("customers.view")) throw denied();
+      checkBasketAccess(actor,result.items,result);
+    }
+    if(result.action==="retrieve" && advancedBasket(result.items,{})) {
+      if(!("advanced" in c && c.advanced)) throw standard();
+      checkBasketAccess(actor,result.items,{});
+    }
+  }
   if (c.action === "menu") {
     const q = "%" + (c.search ?? "") + "%";
     const waiting = (await pool.query(
       "SELECT result - 'pricingSnapshot' AS result FROM native_basket_operations WHERE owner_digest=$1 AND acknowledged_at IS NULL", [owner],
     )).rows[0]?.result ?? null;
-    if(waiting?.action==="retrieve" && advancedBasket(waiting.items,{})) {
-      if(!c.advanced) throw standard();
-      checkBasketAccess(actor,waiting.items,{});
-    }
+    checkHandoff(waiting);
+    const supported=!!(c.advanced && c.handoff && advancedEnabled() && can("customers.view"));
     if (waiting?.action === "quote" && !create) throw denied();
     if (waiting?.action === "transition" && (!create || !view)) throw denied();
     if (waiting?.action === "convert" && !view) throw denied();
     const holds = (await pool.query(`
-      SELECT id,name,created_at AS "createdAt",jsonb_array_length(items) AS count
+      SELECT id,name,created_at AS "createdAt",jsonb_array_length(items) AS count,
+        items->0->'basketContext'->'delivery' IS NOT NULL AS delivery
       FROM held_sales WHERE business_id=$1 AND location_id=$2 AND name ILIKE $3
         AND ($4 OR items->0->>'nativeOnly' IS DISTINCT FROM 'true')
-        AND (expires_at IS NULL OR expires_at>now()) ORDER BY id DESC LIMIT 50`, [b,l,q,!!c.advanced])).rows;
+        AND ($5 OR items->0->'basketContext' IS NULL)
+        AND ($6 OR (items->0->'basketContext'->'delivery' IS NULL AND items->0->'basketContext'->'charges' IS NULL))
+        AND (expires_at IS NULL OR expires_at>now()) ORDER BY id DESC LIMIT 50`, [b,l,q,!!c.advanced,supported,env.nativeDelivery && pricingEnabled()])).rows;
     const quotes = view ? (await pool.query(`
       SELECT id,quote_number AS number,status,grand_total::float8 AS total FROM quotations
       WHERE business_id=$1 AND location_id=$2 AND quote_number ILIKE $3
       ORDER BY id DESC LIMIT 50`, [b,l,q])).rows : [];
     const shift=convert ? await getCurrentSession(b,u) : null;
-    return { holds, quotes, waiting, create, view, convert, receipts,
+    return { holds, quotes, waiting, create, view, convert, receipts, handoff:supported,
+      methods:convert ? await quotationMethods(actor) : undefined,
       shiftId:shift?.locationId===l && shift.terminalId===t ? shift.id : null };
   }
   if (c.action === "detail") {
@@ -98,7 +116,7 @@ export async function basketOperation(header: string | undefined, input: unknown
       SELECT q.id,q.quote_number AS number,q.status,q.grand_total::float8 AS total,q.updated_at::text AS version,
         q.converted_sale_id AS "saleId",
         q.vat_total::float8 AS vat,q.discount_total::float8 AS discount,q.notes,q.valid_until AS "validUntil",
-        CASE WHEN $4 THEN q.customer_name_snapshot END AS customer,
+        CASE WHEN $4 THEN q.customer_name_snapshot END AS customer, ($4 AND q.customer_id IS NOT NULL) AS "linkedCustomer",
         (SELECT json_agg(json_build_object('name',i.variant_name_snapshot,'quantity',i.quantity,
           'price',i.unit_price,'total',i.line_total) ORDER BY i.id)
           FROM quotation_items i WHERE i.business_id=q.business_id AND i.quotation_id=q.id) AS items
@@ -108,7 +126,8 @@ export async function basketOperation(header: string | undefined, input: unknown
     return {...row,...await quotationExtras(actor,c.id)};
   }
   if (c.action === "ack") {
-    const updated = await pool.query(`UPDATE native_basket_operations SET acknowledged_at=coalesce(acknowledged_at,now())
+    const updated = await pool.query(`UPDATE native_basket_operations SET acknowledged_at=coalesce(acknowledged_at,now()),
+      result=CASE WHEN result->>'action' IN ('hold','retrieve') THEN result-'delivery'-'customer' ELSE result END
       WHERE op=$1 AND owner_digest=$2 RETURNING op`, [c.key,owner]);
     if (!updated.rowCount) throw unavailable();
     return { key: c.key };
@@ -167,6 +186,7 @@ export async function basketOperation(header: string | undefined, input: unknown
         FROM native_basket_operations WHERE op=${c.key}`)).rows[0];
       if (prior) {
         if (prior.owner_digest !== owner || prior.request_digest !== hash(c) || prior.acknowledged_at) throw unavailable();
+        checkHandoff(prior.result);
         return { reply:prior.result, notify:false };
       }
       if ((await tx.execute(sql`SELECT op FROM native_basket_operations
@@ -190,6 +210,8 @@ export async function basketOperation(header: string | undefined, input: unknown
     }
     let items: z.infer<typeof lines>;
     let pricing: z.infer<typeof heldPricing> = {};
+    let context:z.infer<typeof contextSchema>={};
+    let customer:{id:number;name:string;suffix:string|null}|undefined;
     if (c.action === "retrieve") {
       const [row] = await tx.select().from(heldSales).where(and(
         eq(heldSales.businessId,b), eq(heldSales.locationId,l), eq(heldSales.id,c.id),
@@ -200,6 +222,7 @@ export async function basketOperation(header: string | undefined, input: unknown
       if(nativeOnly && !c.advanced) throw standard();
       if (row.items.some(i => i.uomConversionId || (!nativeOnly && i.serialNumbers?.length) ||
           (i.discount?.value && !pricingEnabled()))) throw standard();
+      if(nativeOnly) context=contextSchema.parse(row.items[0]?.basketContext??{});
       pricing = heldPricing.parse(row.items[0]?.basketPricing ?? {});
       const parsed = lines.safeParse(row.items.map(({variantId,quantity,discount,batchId,serialNumbers,priceOverride})=>({
         variantId,quantity,...(discount?.value && {discount}),
@@ -209,10 +232,25 @@ export async function basketOperation(header: string | undefined, input: unknown
       items = parsed.data;
     } else {
       items = c.items;
+      if(c.action==="hold") context={customerId:c.customerId,delivery:c.delivery,charges:c.charges};
       pricing = {...(c.discount && {discount:c.discount}), ...(c.couponCode && {couponCode:c.couponCode})};
     }
     checkPricing({...pricing,items},can("pos.apply_discount"));
-    checkBasketAccess(actor,items,c.action==="quote" || c.action==="review"?c:{});
+    checkBasketAccess(actor,items,c.action==="quote" || c.action==="review"?c:context);
+    const extended=!!(context.customerId || context.delivery || context.charges);
+    if(extended) {
+      if(!("handoff" in c && c.handoff) || !advancedEnabled() || !can("customers.view")) throw denied();
+      if(context.customerId) {
+        const row=(await tx.execute(sql`SELECT id,name,right(phone,4) AS suffix FROM customers
+          WHERE business_id=${b} AND id=${context.customerId} FOR SHARE`)).rows[0];
+        if(!row) throw unavailable();
+        customer={id:Number(row.id),name:String(row.name),suffix:row.suffix==null?null:String(row.suffix)};
+      }
+      // Never retain a quoted fee on a hold. The register reviews current pricing on resume.
+      if(context.delivery && await findCounterDeliveryFee(tx,b,context.delivery.zoneId,0)===null)
+        throw new ConflictError("Delivery zone unavailable. Check the branch settings.");
+    }
+    const restored={customer,delivery:context.delivery,charges:context.charges};
     const ids = items.map(i => i.variantId);
     if (new Set(ids).size !== ids.length) throw standard();
     const variants = (await tx.execute(sql`
@@ -238,13 +276,14 @@ export async function basketOperation(header: string | undefined, input: unknown
         items:resolved.map(({variantId,quantity,productName,discount,priceOverride,batchId,serialNumbers},index)=>({
           variantId,quantity,productName,...(discount && {discount}),...(priceOverride && {priceOverride}),
           ...(batchId && {batchId}),...(serialNumbers && {serialNumbers}),
-          ...(index===0 && advancedBasket(items,{}) && {nativeOnly:true}),
+          ...(index===0 && (extended || advancedBasket(items,{})) && {nativeOnly:true}),
+          ...(index===0 && extended && {basketContext:context}),
           ...(index===0 && (pricing.discount || pricing.couponCode) && {basketPricing:pricing}),
         }))},tx);
-      reply = {action:c.action,key:c.key,...held,items,...pricing};
+      reply = {action:c.action,key:c.key,...held,items,...pricing,...restored};
     } else if (c.action === "retrieve") {
       if (!(await deleteHeldSale(b,l,c.id,u,tx)).deleted) throw unavailable();
-      reply = {action:c.action,key:c.key,id:c.id,items:resolved,...pricing};
+      reply = {action:c.action,key:c.key,id:c.id,items:resolved,...pricing,...restored};
     } else {
       const {draft,fees,deliveryFee,review,total,vat,savings,pricingSnapshot} = await price(c);
       if (c.action === "review") return { reply:{review,total,vat,savings,deliveryFee,charges:c.charges}, notify:false };

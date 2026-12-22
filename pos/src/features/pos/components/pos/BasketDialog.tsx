@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { basketLine, type QuotationExtras, type BasketPricing, mayConvert, type ReceiptPage, type CounterReceiptDetail } from "@ezpos/pos-core";
-import { matchesHold, quoteActions, type QuoteAction, type BasketMenu, type BasketResult, type BasketReview, type BranchQuoteDetail } from "@ezpos/pos-core";
+import { matchesContext, type HoldContext, quoteMethods, quotationSplit, type QuoteMethod, matchesHold, quoteActions, type QuoteAction, type BasketMenu, type BasketResult, type BasketReview, type BranchQuoteDetail } from "@ezpos/pos-core";
 import api from "@/api/axios";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,7 +16,7 @@ type Props = {
   pricing: BasketPricing;
   unsupported: boolean;
   extras: QuotationExtras;
-  restore: (pricing:BasketPricing)=>void;
+  restore: (pricing:BasketPricing & HoldContext)=>void;
   reset: () => void;
 };
 export function BasketDialog({blocked,customerId,pricing,extras,unsupported,restore,reset}:Props) {
@@ -28,6 +28,10 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
   const [waiting,setWaiting] = useState<BasketResult|null>(null);
   const [detail,setDetail] = useState<BranchQuoteDetail>();
   const [confirming,setConfirming]=useState(false);
+  const [method,setMethod]=useState<QuoteMethod>();
+  const [cash,setCash]=useState("");
+  const split=method && detail && quotationSplit(detail.total,cash,method,menu?.methods);
+  const labels={due:"Customer due",store_credit:"Store credit",loyalty_points:"Loyalty points"};
   const [history,setHistory]=useState<ReceiptPage>();
   const [receipt,setReceipt]=useState<CounterReceiptDetail>();
   const [invoice,setInvoice]=useState("");
@@ -39,7 +43,7 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
   const [search,setSearch] = useState("");
   const cart = useCartStore(s=>s.cart);
   const items=cart.map(i=>basketLine(i.variants[0]?.id??0,i));
-  const capable=window.ezposDesktop?.advanced?{advanced:true}:{};
+  const capable=window.ezposDesktop?.advanced?{advanced:true,handoff:true}:{};
   const fees=!!(extras.delivery || extras.charges?.length);
   const basic=!unsupported && !cart.some(i=>i.uomConversionId || i.markdownId || i.priceOverride?.clearance) &&
     (capable.advanced || !(fees || items.some(i=>i.priceOverride || i.batchId || i.serialNumbers)));
@@ -81,7 +85,7 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
   function write(body:{action:BasketResult["action"]} & Record<string,unknown>) {
     void run(async()=>{
       if (body.action==="convert" && useCartStore.getState().cart.length) throw Error("Finish the current basket first.");
-      setConfirming(false);
+      setConfirming(false);setMethod(undefined);setCash("");
       const key=crypto.randomUUID();
       setDetail(undefined);
       setChange(undefined);
@@ -110,7 +114,7 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
       } else {
         await request({action:"ack",key:result.key});
         if (result.action==="convert" && !useCartStore.getState().cart.length) reset();
-        if (result.action==="hold" && basic && !fees && !customerId && cart===useCartStore.getState().cart && matchesHold(items,result.items,pricing,result))
+        if (result.action==="hold" && basic && matchesContext(customerId,extras,result) && cart===useCartStore.getState().cart && matchesHold(items,result.items,pricing,result))
           reset();
       }
       setWaiting(null);
@@ -120,25 +124,31 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
   return <>
     <Button type="button" size="sm" variant="outline" disabled={blocked} onClick={()=>{
       setName("");setNotes("");setSearch("");setDetail(undefined);setWaiting(null);setChange(undefined);
-      setConfirming(false);setReceipt(undefined);setHistory(undefined);setInvoice("");
+      setConfirming(false);setMethod(undefined);setCash("");setReceipt(undefined);setHistory(undefined);setInvoice("");
       setOpen(true);load("");
     }}>Holds and quotations</Button>
     <Dialog open={open} onOpenChange={next=>{if (!lock.current) setOpen(next);}}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Holds and quotations</DialogTitle>
-          <DialogDescription>Saving a draft or hold takes no payment. Confirm a cash sale only once.</DialogDescription>
+          <DialogDescription>Saving a draft or hold takes no payment. Confirm a sale only once.</DialogDescription>
         </DialogHeader>
         {busy && <p role="status">Checking register…</p>}
         {error && <p role="alert" className="text-destructive">{error}</p>}
         <fieldset className="grid min-w-0 gap-3" disabled={busy||blocked}>
           {waiting ? <>
             {waiting.action==="hold" ? <p>Basket held · #{waiting.id} · {waiting.name}</p>
-              : waiting.action==="convert" ? <strong>Paid · {waiting.invoice} · {waiting.total.toFixed(2)} · {waiting.quoteNumber}</strong>
+              : waiting.action==="convert" ? <>
+                <strong>{waiting.payment?.method==="due"?"Part paid":"Paid"} · {waiting.invoice} · {waiting.total.toFixed(2)} · {waiting.quoteNumber}</strong>
+                {waiting.payment && <p>Cash {waiting.payment.cash.toFixed(2)} · {labels[waiting.payment.method]} {waiting.balance?.toFixed(2)}</p>}
+              </>
               : waiting.action==="transition" ? <p>Status updated · {waiting.quoteNumber} · {waiting.status}</p>
               : waiting.action==="quote" ? <p>Draft saved · {waiting.quoteNumber} · {waiting.total.toFixed(2)}</p>
               : <>
                 <strong>Basket retrieved · #{waiting.id}</strong>
+                {waiting.customer && <p>{waiting.customer.name} · #{waiting.customer.id}</p>}
+                {waiting.delivery && <p>Delivery · {waiting.delivery.name} · {waiting.delivery.address}. Review the current fee at payment.</p>}
+                {waiting.charges?.map((c,i)=><p key={i}>{c.label} · {c.amount.toFixed(2)}</p>)}
                 {waiting.items.map(i=><p key={i.variantId}>{i.productName} · {i.sku} × {i.quantity} {i.unit}
                   {i.batchId && <> · {i.batch} #{i.batchId}</>}{i.serialNumbers && <> · {i.serialNumbers.join(", ")}</>}
                   {i.priceOverride && <> · Override {i.priceOverride.unitPrice.toFixed(2)}</>}</p>)}
@@ -184,14 +194,27 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
             <strong>Total {detail.total.toFixed(2)}</strong>
             {detail.notes && <p className="break-words">{detail.notes}</p>}
             {detail.validUntil && <p>Valid until {detail.validUntil}</p>}
-            {menu && !change && mayConvert(menu,detail,!cart.length) && (confirming ? <>
+            {menu && !change && mayConvert(menu,detail,!cart.length) && (method ? <div className="grid gap-2 rounded-md border p-3">
+              <strong>Cash + {labels[method]}</strong>
+              <label>Cash portion<Input inputMode="decimal" autoFocus value={cash} onChange={e=>setCash(e.target.value)}/></label>
+              {split ? <p>Cash {split.payment.cash.toFixed(2)} · {labels[method]} {split.balance.toFixed(2)}
+                {split.payment.points ? " · "+split.payment.points+" points" : ""}</p>
+                : <p>Enter a positive cash amount below the total{method==="loyalty_points"?" within the redemption limits":""}.</p>}
+              <Button type="button" disabled={!split} onClick={()=>split && write({action:"convert",...(detail.advanced && {advanced:true}),
+                id:detail.id,version:detail.version,shiftId:menu.shiftId,total:detail.total,payment:split.payment})}>Confirm split payment</Button>
+              <Button type="button" variant="outline" onClick={()=>setMethod(undefined)}>Cancel payment</Button>
+            </div> : confirming ? <>
               <p>Confirm only after receiving exact cash of {detail.total.toFixed(2)} for {detail.number}.</p>
-              <Button type="button" onClick={()=>write({action:"convert",...(detail.advanced && capable),id:detail.id,version:detail.version,
+              <Button type="button" onClick={()=>write({action:"convert",...(detail.advanced && {advanced:true}),id:detail.id,version:detail.version,
                 shiftId:menu.shiftId,total:detail.total})}>Confirm cash payment</Button>
               <Button type="button" variant="outline" onClick={()=>setConfirming(false)}>Cancel payment</Button>
-            </> : <Button type="button" onClick={()=>setConfirming(true)}>Convert to cash sale</Button>)}
+            </> : <>
+              <Button type="button" onClick={()=>setConfirming(true)}>Convert to cash sale</Button>
+              {detail.linkedCustomer && quoteMethods.map(m=>menu.methods?.[m] && <Button key={m} type="button" variant="outline"
+                onClick={()=>{setCash("");setMethod(m);}}>Cash + {labels[m]}</Button>)}
+            </>)}
             {detail.saleId && menu?.receipts && <Button type="button" onClick={()=>copy(detail.saleId!)}>View linked receipt</Button>}
-            {!confirming && menu?.create && (change ? <>
+            {!confirming && !method && menu?.create && (change ? <>
               <p>Mark {detail.number} as {change}? This changes the record only. No message is sent.</p>
               <Button type="button" onClick={()=>write({action:"transition",id:detail.id,version:detail.version,to:change})}>Confirm status</Button>
               <Button type="button" variant="outline" onClick={()=>setChange(undefined)}>Keep current status</Button>
@@ -199,14 +222,14 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
               <Button key={to} type="button" size="sm" variant="outline" onClick={()=>setChange(to)}>
                 {to==="cancelled"?"Cancel quotation":"Mark as "+to}
               </Button>)}</div>)}
-            <Button type="button" variant="outline" onClick={()=>{setConfirming(false);setChange(undefined);setDetail(undefined);}}>Back to list</Button>
+            <Button type="button" variant="outline" onClick={()=>{setConfirming(false);setMethod(undefined);setChange(undefined);setDetail(undefined);}}>Back to list</Button>
           </> : !menu ? <Button type="button" onClick={()=>load(search)}>Check saved baskets</Button> : <>
             {menu.receipts && <Button type="button" variant="outline" onClick={()=>lookup()}>Receipt history</Button>}
             {cart.length>0 && (!basic ? <p>Use connected base units without clearance or manual VAT.</p> : <>
-              {fees ? <p>Save delivery and charges as a quotation.</p> : customerId ? <p>Choose walk-in before holding. Prices are checked again at checkout.</p> :
+              {(fees || customerId) && !menu.handoff ? <p>Check access to customer and delivery holds.</p> :
                 <div className="flex gap-2">
                   <Input aria-label="Hold name" maxLength={120} placeholder="Hold name" value={name} onChange={e=>setName(e.target.value)}/>
-                  <Button type="button" disabled={!name.trim()} onClick={()=>write({action:"hold",items,name,...pricing})}>Hold basket</Button>
+                  <Button type="button" disabled={!name.trim()} onClick={()=>write({action:"hold",items,name,...pricing,...extras,...(customerId && {customerId}),...(menu.handoff && {handoff:true})})}>Hold basket</Button>
                 </div>}
               {menu.create && <div className="grid gap-2 rounded-md border p-3">
                 <strong>Quotation · {customerId?"Customer #"+customerId:"Walk-in"}</strong>
@@ -228,7 +251,7 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
               <strong>Retrieve a hold</strong>
               {!menu.holds.length && <p>No holds found</p>}
               {menu.holds.map(h=><Button type="button" className="h-auto whitespace-normal break-all" variant="outline" key={h.id}
-                onClick={()=>write({action:"retrieve",id:h.id,...capable})}>{h.name} · #{h.id} · {h.count} lines</Button>)}
+                onClick={()=>write({action:"retrieve",id:h.id,...capable})}>{h.name} · #{h.id} · {h.count} lines{h.delivery?" · Delivery":""}</Button>)}
             </>}
             {menu.view && <>
               <strong>Branch quotations</strong>

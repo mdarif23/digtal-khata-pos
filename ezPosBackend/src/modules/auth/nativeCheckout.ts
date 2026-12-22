@@ -1,3 +1,5 @@
+import { lockRedemption, tradeEnabled, tradeRights } from "./trade.js";
+import { roundMoney } from "../../utils/roundMoney.js";
 import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { saleInputV1 } from "@ezpos/contracts";
@@ -9,7 +11,7 @@ import { db, pool } from "../../db/schema/index.js";
 import { recordAuditInTx } from "../../services/audit.js";
 import { ConflictError, ForbiddenError, NotFoundError } from "../../utils/handleError.js";
 import { createSale, getSaleReceipt } from "../sales/sales.service.js";
-import type { registerAccess } from "./registerOperations.js";
+import { ownShift, type registerAccess } from "./registerOperations.js";
 
 type Actor = Awaited<ReturnType<typeof registerAccess>>;
 const snapshotSchema = z.object({
@@ -34,8 +36,21 @@ export async function quotationExtras(actor:Actor,id:number) {
     }),
   };
 }
-type Conversion = { action:"convert"; advanced?:true|undefined; key:string; id:number; version:string; shiftId:number; total:number };
-const conflict = () => new ConflictError("Check the original quotation, shift and payment before taking cash again.");
+const money=z.number().positive().max(99999999.99).multipleOf(0.01);
+export const splitPayment=z.discriminatedUnion("method",[
+  z.object({method:z.literal("due"),cash:money}).strict(),
+  z.object({method:z.literal("store_credit"),cash:money}).strict(),
+  z.object({method:z.literal("loyalty_points"),cash:money,points:money}).strict(),
+]);
+
+export async function quotationMethods(actor:Actor) {
+  if(!await tradeEnabled()) return;
+  const {due,store_credit,loyalty_points,split,redemption}=await tradeRights(actor);
+  if(split && (due || store_credit || loyalty_points)) return {due,store_credit,loyalty_points,redemption};
+}
+
+type Conversion = { action:"convert"; payment?:z.infer<typeof splitPayment>|undefined; advanced?:true|undefined; key:string; id:number; version:string; shiftId:number; total:number };
+const conflict = () => new ConflictError("Check the original quotation, shift and payment before taking payment again.");
 
 // The same owner and receipt protocol as holds, but ownership, document link,
 // stock and register entries are committed by the sale engine in one transaction.
@@ -82,6 +97,11 @@ export async function convertNative(actor:Actor, c:Conversion) {
            row.unitPrice!==p.unitPrice || row.discount!==p.discount;
        })) throw conflict();
   }
+  const payment=c.payment;
+  const cash=payment?.cash??c.total;
+  const balance=roundMoney(c.total-cash);
+  if(payment && (!quote.customer_id || balance<=0 || !(await quotationMethods(actor))?.[payment.method]))
+    throw new ForbiddenError("Check split payment access, customer and cash portion.");
   const data=saleInputV1.parse({
     customerId:quote.customer_id,saleDate:new Date().toISOString(),
     items:items.map(i=>{
@@ -92,7 +112,7 @@ export async function convertNative(actor:Actor, c:Conversion) {
     ...(snapshot?.charges && {charges:snapshot.charges}),
     idempotencyKey:c.key,
     ...(snapshot?.couponCode && {couponCode:snapshot.couponCode}),
-    payments:[{method:"cash",amount:c.total,tendered:c.total}],
+    payments:[{method:"cash",amount:cash,tendered:cash},...(payment?[{method:payment.method,amount:balance}]:[])],
     reviewedTotal:c.total,vatPercent:quote.vat,discount:snapshot?.discount ?? null,
   });
   try {
@@ -100,21 +120,29 @@ export async function convertNative(actor:Actor, c:Conversion) {
       desktopShift:c.shiftId,installedOverride:can("pricing.price_override"),
       quotationTracking:!!snapshot?.items.some(i=>i.batchId || i.serialNumbers),
       event:{
+        ...(payment?.method==="due" && {quotationDue:balance}),
         async lock(tx) {
           await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${owner},0))`);
           if((await tx.execute(sql`SELECT op FROM native_basket_operations WHERE op=${c.key}
             OR (owner_digest=${owner} AND acknowledged_at IS NULL)`)).rowCount) throw conflict();
+          if(payment) {
+            await ownShift(tx,actor,c.shiftId);
+            if((await tx.execute(sql`SELECT 1 FROM pos_card_checkouts WHERE business_id=${b}
+              AND status IN ('pending','review') AND payload->>'nativeShift'=${String(c.shiftId)} LIMIT 1`)).rowCount)
+              throw new ConflictError("Check the pending verified payment first.");
+          }
           const row=await tx.execute(sql`SELECT id FROM quotations
             WHERE business_id=${b} AND location_id=${l} AND id=${c.id} AND updated_at::text=${c.version}
               AND status IN ('sent','accepted') AND converted_sale_id IS NULL AND grand_total=${c.total}
               AND (valid_until IS NULL OR valid_until >= (now() AT TIME ZONE
                 (SELECT timezone FROM businesses WHERE id=${b}))::date) FOR UPDATE`);
           if(!row.rowCount) throw conflict();
+          if(payment?.method==="loyalty_points") await lockRedemption(tx,b,balance,payment.points);
         },
         async commit(tx,sale) {
           if(Number(sale.finalTotal)!==c.total) throw conflict();
           const reply={action:c.action,key:c.key,id:c.id,quoteNumber:quote.quote_number,
-            invoice:sale.invoiceNumber,saleId:sale.id,total:c.total};
+            invoice:sale.invoiceNumber,saleId:sale.id,total:c.total,...(payment && {payment,balance})};
           await tx.execute(sql`UPDATE quotations SET status='converted',converted_sale_id=${sale.id},
             converted_at=now(),updated_at=now() WHERE business_id=${b} AND id=${c.id}`);
           await recordAuditInTx(tx,{businessId:b,actorUserId:u,action:"quotation.converted",

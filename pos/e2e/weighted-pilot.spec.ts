@@ -105,7 +105,16 @@ test("Windows weighs, overrides and settles one split delivery", async ({request
     if(process.env.EZPOS_NATIVE_BASKETS==="true"){
       await page.keyboard.press("Escape");
       await button("Holds and quotations").click();
-      await expect(button("Hold basket")).toHaveCount(0);
+      await page.getByLabel("Hold name",{exact:true}).fill("Tea delivery");
+      await button("Hold basket").click();
+      await expect(page.getByText(/Basket held · #/)).toBeVisible();
+      await button("Done").click();
+      await button("Holds and quotations").click();
+      await page.getByRole("button",{name:/Tea delivery · #.*Delivery/}).click();
+      await expect(page.getByText(/Demo recipient · Delivery lab lane/)).toBeVisible();
+      await expect(page.getByText(/Credit shopper · #/)).toBeVisible();
+      await button("Open basket").click();
+      await button("Holds and quotations").click();
       await button("Review quotation").click();
       await expect(page.getByRole("dialog").getByText("Delivery · 30.00",{exact:true})).toBeVisible();
       await expect(page.getByRole("dialog").getByText("Packing · 5.00",{exact:true})).toBeVisible();
@@ -136,5 +145,31 @@ test("Windows weighs, overrides and settles one split delivery", async ({request
       (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${first.variantId}) IS DISTINCT FROM 9.625 OR
       EXISTS(SELECT FROM hardware_commands WHERE business_id=${b})
       THEN RAISE EXCEPTION 'Weighted checkout mismatch'; END IF; END $$;`);
+    if(process.env.EZPOS_NATIVE_BASKETS==="true"){
+      await page.keyboard.press("Escape");
+      const quote=()=>page.getByRole("button",{name:/ · (draft|accepted) · 65\.00/});
+      await button("Holds and quotations").click();
+      await quote().click();
+      await button("Mark as accepted").click();
+      await button("Confirm status").click();
+      await button("Done").click();
+      await button("Holds and quotations").click();
+      await quote().click();
+      await button("Cash + Customer due").click();
+      await page.getByLabel("Cash portion",{exact:true}).fill("65");
+      await expect(button("Confirm split payment")).toBeDisabled();
+      await page.getByLabel("Cash portion",{exact:true}).fill("25");
+      await expect(page.getByText("Cash 25.00 · Customer due 40.00")).toBeVisible();
+      await button("Confirm split payment").click();
+      await expect(page.getByText(/Part paid · INV-/)).toBeVisible();
+      await button("Done").click();
+      runE2ESql(`DO $$ BEGIN IF
+        (SELECT count(*) FROM sales WHERE business_id=${b})<>2 OR
+        (SELECT count(*) FROM quotations q JOIN sales s ON s.id=q.converted_sale_id
+         WHERE q.business_id=${b} AND q.status='converted' AND s.counter_delivery AND s.delivery_fee=30
+           AND s.final_total=65 AND s.due_amount=40 AND s.customer_id=q.customer_id)<>1 OR
+        (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${first.variantId}) IS DISTINCT FROM 9.250
+        THEN RAISE EXCEPTION 'Quotation payment mismatch'; END IF; END $$;`);
+    }
   } finally {await app.close().catch(()=>{});}
 });

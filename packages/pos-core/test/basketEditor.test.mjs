@@ -1,6 +1,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { matchesHold, blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
+import { matchesHold, matchesContext, quotationSplit, blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
+
+test("split quotation payments use cents, permissions and the reviewed point limits",()=>{
+  const methods={due:true,store_credit:false,loyalty_points:true,redemption:{rate:2,min:2,max:5}};
+  for(const value of ["0","-1","1e1","20.00","0.001","NaN",""]) assert.equal(quotationSplit(20,value,"due",methods),undefined);
+  assert.equal(quotationSplit(20,"10","store_credit",methods),undefined);
+  assert.equal(quotationSplit(20,"9","loyalty_points",methods),undefined);
+  assert.equal(quotationSplit(20,"19","loyalty_points",methods),undefined);
+  assert.equal(quotationSplit(20,"10","loyalty_points",methods).payment.points,5);
+  assert.equal(quotationSplit(20.11,"20.01","due",methods).balance,0.10);
+});
+test("hold acknowledgement compares the customer, recipient and every charge",()=>{
+  const delivery={zoneId:5,name:"Buyer",phone:"01700000000",address:"Lab lane"};
+  const saved={delivery,customer:{id:3},charges:[{label:"Pack",amount:2}]};
+  assert.ok(matchesContext(3,{...saved,delivery:{...delivery,phone:"+88 01700000000"}},saved));
+  assert.ok(!matchesContext(null,saved,saved));
+  assert.ok(!matchesContext(3,{...saved,delivery:{...delivery,address:"New lane"}},saved));
+  assert.ok(!matchesContext(3,{...saved,charges:[]},saved));
+});
 
 test("only weight rows accept fractional quantities at scale precision",()=>{
   const draft=editBasket([{quantity:1},{quantity:2}]);

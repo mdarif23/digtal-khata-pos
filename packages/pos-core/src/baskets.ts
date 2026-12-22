@@ -1,3 +1,4 @@
+import { redemptionPoints, type TradeRights } from "./trade.js";
 import type { BasketDiscount, BasketPricing } from "./trade.js";
 export type BasketLine = {
   discount?:BasketDiscount; variantId:number; quantity:number;
@@ -18,11 +19,15 @@ export function basketLine(variantId:number,row:{
     ...(row.priceOverride && {priceOverride:{unitPrice:row.priceOverride.unitPrice,reason:row.priceOverride.reason?.trim()??""}})};
 }
 export type BasketClaim = BasketLine & { batch?:string; soldByWeight?:boolean; productName: string; unit: string; sku: string | null };
+export type HoldContext = QuotationExtras & { customer?:{id:number;name:string;suffix:string|null} };
+export const quoteMethods=["due","store_credit","loyalty_points"] as const;
+export type QuoteMethod=typeof quoteMethods[number];
+type QuotePayment={method:QuoteMethod;cash:number;points?:number};
 export type BasketResult =
-  | { action:"convert"; key:string; id:number; quoteNumber:string; invoice:string; saleId:number; total:number }
+  | { action:"convert"; payment?:QuotePayment; balance?:number; key:string; id:number; quoteNumber:string; invoice:string; saleId:number; total:number }
   | { action:"transition"; key:string; id:number; quoteNumber:string; status:string }
-  | (BasketPricing & { action:"hold"; key:string; id:number; name:string; items:BasketLine[] })
-  | (BasketPricing & { action:"retrieve"; key:string; id:number; items:BasketClaim[] })
+  | (BasketPricing & HoldContext & { action:"hold"; key:string; id:number; name:string; items:BasketLine[] })
+  | (BasketPricing & HoldContext & { action:"retrieve"; key:string; id:number; items:BasketClaim[] })
   | { action:"quote"; key:string; id:number; quoteNumber:string; total:number };
 export type BasketReview = QuotationFees & { savings?:number; review:string; total:number; vat:number };
 export type BranchQuote = { id:number; number:string; status:string; total:number };
@@ -30,13 +35,16 @@ export type BasketMenu = {
   receipts?:boolean;
   convert?:boolean;
   shiftId?:number|null;
-  holds:{id:number;name:string;count:number;createdAt:string}[];
+  handoff?:boolean;
+  methods?:Pick<TradeRights, QuoteMethod|"redemption">;
+  holds:{delivery?:boolean;id:number;name:string;count:number;createdAt:string}[];
   quotes:BranchQuote[];
   waiting:BasketResult|null;
   create:boolean;
   view:boolean;
 };
 export type BranchQuoteDetail = BranchQuote & QuotationFees & {
+  linkedCustomer?:boolean;
   advanced?:boolean;
   selections?:{overridden:boolean;batchId?:number;serialNumbers?:string[]}[];
   saleId?:number|null;
@@ -52,6 +60,31 @@ export type CounterReceiptDetail = CounterReceipt & {
   items:{name:string;variant:string|null;quantity:number;unit:string;unitPrice?:number;overridden?:boolean;total:number;serials:string[]}[];
   payments:{method:string;amount:number}[];
 };
+export function quotationSplit(total:number,input:string,method:QuoteMethod,methods:BasketMenu["methods"]) {
+  if(!methods?.[method] || !/^\d{1,8}(?:\.\d{1,2})?$/.test(input.trim())) return;
+  const cash=Number(input);
+  const balance=(Math.round(total*100)-Math.round(cash*100))/100;
+  if(cash<=0 || balance<=0 || !Number.isFinite(balance)) return;
+  const payment:QuotePayment={method,cash};
+  if(method==="loyalty_points"){
+    const program=methods.redemption;
+    const points=redemptionPoints(total,cash,program);
+    if(!program || !points || points<program.min || (program.max!==null && points>program.max)) return;
+    payment.points=points;
+  }
+  return {payment,balance};
+}
+
+// A delayed acknowledgement must never clear a different customer's basket.
+export function matchesContext(customerId:number|null,current:QuotationExtras,saved:HoldContext) {
+  const normalize=({delivery:d,charges}:QuotationExtras)=>JSON.stringify([
+    d && [d.zoneId,d.name.trim(),d.phone.trim().replace(/[\s()-]/g,"").replace(/^(?:\+?88)(?=01)/,""),
+      d.address.trim(),d.instructions?.trim()??""],
+    charges?.map(c=>[c.label.trim(),c.amount])??[],
+  ]);
+  return customerId===(saved.customer?.id??null) && normalize(current)===normalize(saved);
+}
+
 export function mayConvert(menu:BasketMenu,quote:BranchQuoteDetail,empty:boolean) {
   return !!(empty && menu.convert && menu.shiftId && !quote.saleId && quote.total>0 &&
     (quote.status==="sent" || quote.status==="accepted"));

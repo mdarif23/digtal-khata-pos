@@ -839,6 +839,12 @@ function Pos() {
                   ...(form.watch("couponCode") && {couponCode:form.getValues("couponCode")!}),
                 }}
                 restore={pricing=>{
+                  if(pricing.customer){
+                    form.setValue("customerId",pricing.customer.id);
+                    setShowCustomerInfo({id:pricing.customer.id,name:pricing.customer.name,phone:"",address:""});
+                  }
+                  if(pricing.charges) form.setValue("charges",pricing.charges);
+                  if(pricing.delivery) form.setValue("delivery",{...pricing.delivery,instructions:pricing.delivery.instructions??""});
                   form.setValue("discount",pricing.discount ?? null);
                   form.setValue("couponCode",pricing.couponCode);
                 }}

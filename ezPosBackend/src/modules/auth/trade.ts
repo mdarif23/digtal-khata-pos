@@ -133,7 +133,7 @@ export async function tradeEnabled() {
     (await installed())
   );
 }
-async function rights({ b, can, role }: Actor) {
+export async function tradeRights({ b, can, role }: Actor) {
   const sell = can("pos.create_sale") && can("products.view");
   const manager = (role === "owner" || role === "manager") && can("sales.view");
   const payments = sell && role === "owner" && can("customers.view") &&
@@ -228,6 +228,14 @@ async function readReceipt({ b, l, t, u }: Actor, r: Saved, recheck: boolean) {
   return { ...r, status: r.action === "cancelled" ? "cancelled" : "completed" };
 }
 
+export async function lockRedemption(tx:Tx,b:number,amount:number,points?:number) {
+  const {rows:[program]}=await tx.execute(sql`
+    SELECT redeem_value FROM loyalty_programs
+    WHERE business_id=${b} AND is_active AND redeem_value>0 FOR SHARE`);
+  if(!program || !points || roundMoney(amount/Number(program.redeem_value))!==points)
+    throw new ConflictError("Loyalty rate changed. Review the points before paying.");
+}
+
 export async function tradeOperation(
   header: string | undefined,
   body: unknown,
@@ -236,7 +244,7 @@ export async function tradeOperation(
   if (!(await installed())) throw deny();
   const { b, l, t, u, owner, can } = actor;
   const cmd = schema.parse(body),
-    allowed = await rights(actor);
+    allowed = await tradeRights(actor);
   if (cmd.action === "status") {
     if (allowed.card || allowed.bangla_qr) {
       const provider = await resolveIntentProvider(b, "sslcommerz");
@@ -303,13 +311,7 @@ export async function tradeOperation(
       if (replay) throw new Recorded(replay);
       await ownShift(tx, actor, cmd.shiftId);
       if (cmd.action === "loyalty_points") {
-        // Bind the reviewed points to the rate through sale commit.
-        const { rows: [program] } = await tx.execute(sql`
-          SELECT redeem_value FROM loyalty_programs
-          WHERE business_id=${b} AND is_active AND redeem_value>0 FOR SHARE`);
-        const amount = roundMoney(cmd.total - cmd.cash);
-        if (!program || !cmd.points || roundMoney(amount / Number(program.redeem_value)) !== cmd.points)
-          throw new ConflictError("Loyalty rate changed. Review the points before paying.");
+        await lockRedemption(tx,b,roundMoney(cmd.total-cmd.cash),cmd.points);
       }
       if (
         (

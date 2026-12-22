@@ -1281,6 +1281,13 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         SELECT id,'Local','{Local}',10 FROM shop RETURNING id`,
         [businessId,"advanced-"+randomUUID().slice(0,10)])).rows[0].id;
       const rate=(n:number)=>sql.query("UPDATE storefront_delivery_zones SET rate=$2 WHERE id=$1",[zoneId,n]);
+      Object.assign(env,{nativeSplit:true,nativeDue:true,nativeCustomerPayments:true});
+      const customerId=(await sql.query("INSERT INTO customers(business_id,name,phone) VALUES($1,'Split buyer','01700000202') RETURNING id",[businessId])).rows[0].id;
+      await sql.query("INSERT INTO loyalty_programs(business_id,is_active,earn_rate,redeem_value,min_redemption_points) VALUES($1,true,0,2,1)",[businessId]);
+      t.after(async()=>{await sql.query("DELETE FROM loyalty_programs WHERE business_id=$1",[businessId]);});
+      await sql.query("INSERT INTO customer_credits(business_id,customer_id,amount,source_type) VALUES($1,$2,10,'manual')",[businessId,customerId]);
+      await sql.query("INSERT INTO loyalty_ledger(business_id,customer_id,points,source_type) VALUES($1,$2,5,'manual')",[businessId,customerId]);
+      await sql.query("INSERT INTO loyalty_points_batches(business_id,customer_id,points_original,points_remaining) VALUES($1,$2,5,5)",[businessId,customerId]);
       for(const [from,to,sn] of [[windows,phone,"ADV-1"],[phone,windows,"ADV-2"]] as const){
         const change=(status:string)=>sql.query("UPDATE serial_numbers SET status=$1 WHERE variant_id=$2 AND serial_number=$3",[status,serial.variantId,sn]);
         const selected={variantId:batch.variantId,quantity:1,batchId:batch.lot,priceOverride:{unitPrice:8,reason:"Price match"}};
@@ -1306,8 +1313,32 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         assert.deepEqual(result.data.items[1].priceOverride,selected.priceOverride);
         assert.deepEqual((await to.call(take)).data,result.data);
         await to.call({action:"ack",key:take.key});
-        const draft={items,customerId:null,notes:"Deliver",charges:[{label:"Packing",amount:5}],
+        const draft={items,customerId,notes:"Deliver",charges:[{label:"Packing",amount:5}],
           delivery:{zoneId,phone:"01700000000",name:"Test buyer",address:"Lab street"}};
+        const deliveryHold={...hold,handoff:true,key:randomUUID(),customerId,delivery:draft.delivery,charges:draft.charges};
+        const held=await from.call(deliveryHold);
+        assert.equal(held.status,200,JSON.stringify(held));
+        await from.call({action:"ack",key:deliveryHold.key});
+        const menu={action:"menu",advanced:true,handoff:true};
+        assert.equal((await to.call({action:"menu",advanced:true})).data.holds.some((h:any)=>h.id===held.data.id),false);
+        assert.ok(!JSON.stringify((await to.call(menu)).data).includes("Lab street"));
+        const resume={...take,id:held.data.id,key:randomUUID()};
+        assert.equal((await to.call(resume)).status,403);
+        const capable={...resume,handoff:true};
+        await sql.query("UPDATE storefront_delivery_zones SET is_active=false WHERE id=$1",[zoneId]);
+        assert.equal((await to.call(capable)).status,409);
+        await sql.query("UPDATE storefront_delivery_zones SET is_active=true WHERE id=$1",[zoneId]);
+        const handoff=await to.call(capable);
+        assert.equal(handoff.status,200,JSON.stringify(handoff));
+        assert.deepEqual(handoff.data.delivery,draft.delivery);
+        assert.equal(handoff.data.customer.id,customerId);
+        assert.deepEqual(handoff.data.charges,draft.charges);
+        assert.deepEqual((await to.call(menu)).data.waiting,handoff.data);
+        Object.assign(env,{nativeDelivery:false});
+        assert.equal((await to.call(menu)).status,403);
+        assert.equal((await to.call(capable)).status,403);
+        Object.assign(env,{nativeDelivery:true});
+        await to.call({action:"ack",key:capable.key});
         const review=await to.call({action:"review",...draft});
         assert.equal(review.status,200,JSON.stringify(review));
         assert.equal(review.data.deliveryFee,10);
@@ -1327,7 +1358,15 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         const accepted=await from.call({action:"transition",key:randomUUID(),id,version:info.version,to:"accepted"});
         await from.call({action:"ack",key:accepted.data.key});
         const shiftId=(await from.reg({action:"open",drawer:from.drawer,amount:0,key:randomUUID()})).data.shiftId;
-        const pay={action:"convert",advanced:true,id,version:(await detail()).version,total:33,key:randomUUID(),shiftId};
+        const payment=from===windows?{method:"store_credit",cash:23}:{method:"loyalty_points",cash:23,points:5};
+        const pay={action:"convert",advanced:true,id,version:(await detail()).version,total:33,key:randomUUID(),shiftId,payment};
+        assert.equal(info.linkedCustomer,true);
+        assert.equal((await from.call({...pay,payment:{method:"card",cash:23}})).status,400);
+        assert.equal((await from.call({...pay,payment:{...payment,cash:33}})).status,403);
+        Object.assign(env,{nativeSplit:false});
+        assert.equal((await from.call(pay)).status,403);
+        Object.assign(env,{nativeSplit:true});
+        if(from===phone) assert.equal((await from.call({...pay,payment:{...payment,points:4}})).status,409);
         await rate(20);
         assert.equal((await from.call(pay)).status,409);
         await rate(10);
@@ -1339,15 +1378,32 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         assert.equal(paid.status,200,JSON.stringify(paid));
         assert.deepEqual((await from.call(pay)).data,paid.data);
         const receipt=(await from.call({action:"receipt",id:paid.data.saleId})).data;
+        assert.deepEqual(paid.data.payment,payment);
+        assert.equal((await from.call({...pay,payment:{...payment,cash:20}})).status,409);
+        assert.ok(receipt.payments.some((p:any)=>p.method===payment.method && p.amount===10));
         assert.equal(receipt.deliveryFee,10);
         assert.equal(receipt.charges,5);
         assert.ok(receipt.items.some((i:any)=>i.overridden && i.unitPrice===8));
         assert.ok(receipt.items.some((i:any)=>i.serials.includes(sn)));
         await from.call({action:"ack",key:pay.key});
-        assert.equal((await from.reg({action:"close",shiftId,amount:33,key:randomUUID()})).data.difference,0);
+        const dueDraft={...draft,items:[selected]};
+        const check=await to.call({action:"review",...dueDraft});
+        const second=await to.call({action:"quote",...dueDraft,key:randomUUID(),review:check.data.review});
+        await to.call({action:"ack",key:second.data.key});
+        const dueDetail=async()=>(await from.call({action:"detail",id:second.data.id})).data;
+        const sent=await from.call({action:"transition",key:randomUUID(),id:second.data.id,version:(await dueDetail()).version,to:"sent"});
+        await from.call({action:"ack",key:sent.data.key});
+        const due={...pay,id:second.data.id,key:randomUUID(),version:(await dueDetail()).version,total:23,payment:{method:"due",cash:3}};
+        const attempts=await Promise.all([from.call(due),from.call(due)]);
+        assert.equal(attempts[0].status,200,JSON.stringify(attempts));
+        assert.deepEqual(attempts[0].data,attempts[1].data);
+        const invoice=(await from.call({action:"receipt",id:attempts[0].data.saleId})).data;
+        assert.equal(invoice.due,20);
+        await from.call({action:"ack",key:due.key});
+        assert.equal((await from.reg({action:"close",shiftId,amount:26,key:randomUUID()})).data.difference,0);
       }
       for(const v of [batch,serial])
-        assert.equal(Number((await sql.query("SELECT quantity_remaining FROM inventory_batches WHERE id=$1",[v.lot])).rows[0].quantity_remaining),2);
+        assert.equal(Number((await sql.query("SELECT quantity_remaining FROM inventory_batches WHERE id=$1",[v.lot])).rows[0].quantity_remaining),v===batch?0:2);
     } finally {Object.assign(env,flags)}
   });
 
