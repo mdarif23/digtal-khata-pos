@@ -1,12 +1,13 @@
-export type BasketLine = { variantId: number; quantity: number };
+import type { BasketDiscount, BasketPricing } from "./trade.js";
+export type BasketLine = { discount?:BasketDiscount; variantId: number; quantity: number };
 export type BasketClaim = BasketLine & { productName: string; unit: string; sku: string | null };
 export type BasketResult =
   | { action:"convert"; key:string; id:number; quoteNumber:string; invoice:string; saleId:number; total:number }
   | { action:"transition"; key:string; id:number; quoteNumber:string; status:string }
-  | { action:"hold"; key:string; id:number; name:string; items:BasketLine[] }
-  | { action:"retrieve"; key:string; id:number; items:BasketClaim[] }
+  | (BasketPricing & { action:"hold"; key:string; id:number; name:string; items:BasketLine[] })
+  | (BasketPricing & { action:"retrieve"; key:string; id:number; items:BasketClaim[] })
   | { action:"quote"; key:string; id:number; quoteNumber:string; total:number };
-export type BasketReview = { review:string; total:number; vat:number };
+export type BasketReview = { savings?:number; review:string; total:number; vat:number };
 export type BranchQuote = { id:number; number:string; status:string; total:number };
 export type BasketMenu = {
   receipts?:boolean;
@@ -42,7 +43,10 @@ export function quoteActions(status:string):readonly QuoteAction[] {
   if (status==="accepted") return ["cancelled"] as const;
   return [];
 }
-export function matchesHold(items: BasketLine[], saved: BasketLine[]) {
-  return items.length === saved.length && items.every((item, i) =>
-    item.variantId === saved[i]?.variantId && item.quantity === saved[i]?.quantity);
+export function matchesHold(items: BasketLine[], saved: BasketLine[], pricing:BasketPricing={}, held:BasketPricing={}) {
+  const same = (a?:BasketDiscount,b?:BasketDiscount) => a?.type===b?.type && a?.value===b?.value;
+  return same(pricing.discount,held.discount) && pricing.couponCode===held.couponCode &&
+    items.length === saved.length && items.every((item, i) =>
+      item.variantId === saved[i]?.variantId && item.quantity === saved[i]?.quantity &&
+      same(item.discount,saved[i]?.discount));
 }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
+import { matchesHold, blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
 
 test("adjusted tenders preserve the reviewed basket or stop before collecting money", () => {
   const basket = {
@@ -15,8 +15,22 @@ test("adjusted tenders preserve the reviewed basket or stop before collecting mo
     assert.deepEqual(command.items,basket.items);
     if (action==="loyalty_points") assert.equal(command.points,40);
   }
-  for (const action of ["card","bangla_qr","exchange"])
-    assert.throws(()=>tradeCommand({...blankTrade,action},basket),/adjustments/);
+  for (const action of ["card","bangla_qr"]) {
+    const pay=tradeCommand({...blankTrade,action,amount:"3"},basket);
+    assert.equal(pay.total,83);
+    assert.equal(pay.couponCode,"SPRING");
+    assert.deepEqual(pay.items,basket.items);
+  }
+  const swap=tradeCommand({...blankTrade,action:"exchange",pin:"1234",reason:"Size",line:6,amount:"5"},
+    basket,{saleId:7,invoice:"INV",lines:[{saleItemId:6,quantity:1,remaining:1}]});
+  assert.equal(swap.reviewedTotal,83);
+  assert.equal(swap.customerId,3);
+  assert.equal(swap.couponCode,"SPRING");
+  assert.deepEqual(swap.replacements,basket.items);
+  assert.throws(()=>tradeCommand({...blankTrade,action:"card"},{...basket,total:0}),/review/i);
+  assert.ok(matchesHold(basket.items,basket.items,basket,basket));
+  assert.equal(matchesHold(basket.items,basket.items,basket,{}),false);
+  assert.equal(matchesHold(basket.items,[{...basket.items[0],discount:undefined}]),false);
 });
 
 test("draft edits preserve the source, accept Bengali numbers and remove only selected rows", () => {

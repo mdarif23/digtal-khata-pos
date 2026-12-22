@@ -16,7 +16,9 @@ import { HeldItemsDialog } from "./HeldItemsDialog";
 import { Kbd } from "@/components/common/Kbd";
 import { useHotkeyAction } from "../../hotkeys/hotkeyBus";
 
-export function HoldDropdownMenu() {
+export function HoldDropdownMenu({restorePricing}:{
+  restorePricing:(pricing:import("@ezpos/pos-core").BasketPricing)=>void;
+}) {
   const [open, setOpen] = useState(false);
   function handleOpenChange(nextOpen: boolean) {
     setOpen(nextOpen);
@@ -84,7 +86,7 @@ export function HoldDropdownMenu() {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <HeldItemsDialog open={open} handleOpenChange={handleOpenChange} />
+      <HeldItemsDialog restorePricing={restorePricing} open={open} handleOpenChange={handleOpenChange} />
     </>
   );
 }

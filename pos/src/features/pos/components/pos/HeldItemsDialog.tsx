@@ -20,7 +20,9 @@ import { toast } from "@/components/ui/toast";
 export function HeldItemsDialog({
   open,
   handleOpenChange,
+  restorePricing,
 }: {
+  restorePricing:(pricing:import("@ezpos/pos-core").BasketPricing)=>void;
   open: boolean;
   handleOpenChange: (open: boolean) => void;
 }) {
@@ -79,6 +81,7 @@ export function HeldItemsDialog({
                         return;
                       }
                       addHoldItemsToCart(lines);
+                      if (cart.pricing) restorePricing(cart.pricing);
                       handleOpenChange(false);
                     }
                     } finally {

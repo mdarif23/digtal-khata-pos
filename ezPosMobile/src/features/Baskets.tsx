@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Alert, Text, View } from "react-native";
-import { mayConvert, type ReceiptPage, type CounterReceiptDetail } from "@ezpos/pos-core";
+import { type BasketPricing, mayConvert, type ReceiptPage, type CounterReceiptDetail } from "@ezpos/pos-core";
 import { hasTracking } from "../platform/cash";
 import * as Crypto from "expo-crypto";
 import { matchesHold, quoteActions, type BasketMenu, type BasketResult, type BasketReview, type BranchQuoteDetail } from "@ezpos/pos-core";
@@ -16,9 +16,10 @@ type Props = {
   currency: string;
   busy: boolean;
   run: (work:()=>Promise<void>)=>Promise<void>;
-  finish: (rows?: Row[], paid?: boolean)=>void;
+  pricing: BasketPricing;
+  finish: (rows?: Row[], paid?: boolean, restored?: BasketPricing)=>void;
 };
-export function Baskets({request,initial,rows,customer,bn,currency,busy,run,finish}:Props) {
+export function Baskets({request,initial,rows,pricing,customer,bn,currency,busy,run,finish}:Props) {
   const t = (en:string, b:string) => bn ? b : en;
   const [menu,setMenu] = useState(initial);
   const [waiting,setWaiting] = useState(initial.waiting);
@@ -41,9 +42,9 @@ export function Baskets({request,initial,rows,customer,bn,currency,busy,run,fini
   const [name,setName] = useState("");
   const [notes,setNotes] = useState("");
   const [uncertain,setUncertain] = useState(false);
-  const items = rows.map(r=>({variantId:r.variantId,quantity:r.quantity}));
+  const items = rows.map(r=>({variantId:r.variantId,quantity:r.quantity,...(r.discount && {discount:r.discount})}));
   const basic = rows.every(r=>r.unit.id===null && !hasTracking(r));
-  const offer = {items,customerId:customer?.id??null,notes};
+  const offer = {...pricing,items,customerId:customer?.id??null,notes};
   const money = (n:number) => currency+" "+n.toFixed(2);
   const button = (title:string,action:()=>void,quiet=false,disabled=false) =>
     <Button title={title} onPress={action} quiet={quiet} disabled={busy||disabled}/>;
@@ -75,7 +76,7 @@ export function Baskets({request,initial,rows,customer,bn,currency,busy,run,fini
   </>;
   if (waiting) {
     const occupied=waiting.action==="retrieve" && rows.length>0;
-    const clear=waiting.action==="hold" && !customer && basic && matchesHold(items,waiting.items);
+    const clear=waiting.action==="hold" && !customer && basic && matchesHold(items,waiting.items,pricing,waiting);
     return <>
       <Text style={ui.title}>{waiting.action==="convert"?t("Paid receipt","পরিশোধিত রসিদ"):waiting.action==="transition"?t("Status updated","অবস্থা বদলেছে"):waiting.action==="quote"?t("Draft saved","খসড়া সংরক্ষিত"):waiting.action==="hold"?t("Basket held","ঝুড়ি রাখা হয়েছে"):t("Basket retrieved","ঝুড়ি পাওয়া গেছে")}</Text>
       <View style={ui.card}>
@@ -89,11 +90,15 @@ export function Baskets({request,initial,rows,customer,bn,currency,busy,run,fini
       {occupied ? <><Text style={ui.error}>{t("Empty the current basket before restoring.","আগে বর্তমান ঝুড়ি খালি করুন।")}</Text>{back}</> :
         button(waiting.action==="retrieve"?t("Open basket","ঝুড়ি খুলুন"):t("Done","সম্পন্ন"),()=>run(async()=>{
           const next = waiting.action==="retrieve" ? waiting.items.map(i=>({
+            ...(i.discount && {discount:i.discount}),
             variantId:i.variantId, quantity:i.quantity, name:i.productName+" · "+(i.sku||"#"+i.variantId),
             unit:{id:null,label:i.unit,factor:1},
           })) : clear ? [] : undefined;
           await request({action:"ack",key:waiting.key});
-          finish(next, waiting.action==="convert");
+          finish(next, waiting.action==="convert",waiting.action==="retrieve" ? {
+            ...(waiting.discount && {discount:waiting.discount}),
+            ...(waiting.couponCode && {couponCode:waiting.couponCode}),
+          } : undefined);
         }))}
     </>;
   }
@@ -154,13 +159,13 @@ export function Baskets({request,initial,rows,customer,bn,currency,busy,run,fini
     {rows.length>0 ? !basic ? <Text style={ui.error}>{t("Holds and quotations require untracked base units.","ঝুড়ি রাখা ও কোটেশনে ব্যাচ ও সিরিয়াল ছাড়া মূল একক ব্যবহার করুন।")}</Text> : <>
       {!customer ? <View style={ui.card}>
         <Field label={t("Hold name","ঝুড়ির নাম")} value={name} onChangeText={setName} maxLength={120}/>
-        {button(t("Hold basket","ঝুড়ি রাখুন"),()=>write({action:"hold",name,items}),false,!name.trim())}
-      </View> : <Text style={ui.detail}>{t("Choose Walk-in before holding. Holds contain items only.","ঝুড়ি রাখতে সাধারণ ক্রেতা বাছুন। শুধু পণ্য রাখা হবে।")}</Text>}
+        {button(t("Hold basket","ঝুড়ি রাখুন"),()=>write({action:"hold",name,items,...pricing}),false,!name.trim())}
+      </View> : <Text style={ui.detail}>{t("Choose Walk-in before holding. Prices are checked at checkout.","ঝুড়ি রাখতে সাধারণ ক্রেতা বাছুন। বিক্রির সময় দাম যাচাই করা হবে।")}</Text>}
       {menu.create && <View style={ui.card}>
         <Text style={ui.heading}>{t("Quotation","কোটেশন")} · {customer?.name??t("Walk-in","সাধারণ ক্রেতা")}</Text>
         <Field label={t("Notes (optional)","নোট (ঐচ্ছিক)")} value={notes} maxLength={500} onChangeText={s=>{setNotes(s);setPreview(undefined);}} editable={!busy}/>
         {preview ? <>
-          <Text style={ui.label}>{t("VAT","ভ্যাট")} {money(preview.vat)} · {t("Total","মোট")} {money(preview.total)}</Text>
+          <Text style={ui.label}>{t("VAT","ভ্যাট")} {money(preview.vat)} · {t("Discount","ছাড়")} {money(preview.savings ?? 0)} · {t("Total","মোট")} {money(preview.total)}</Text>
           {button(t("Save draft quotation","খসড়া কোটেশন সংরক্ষণ"),()=>write({action:"quote",...offer,review:preview.review}))}
         </> : button(t("Review quotation","কোটেশন দেখুন"),()=>run(async()=>setPreview(await request<BasketReview>({action:"review",...offer}))))}
       </View>}

@@ -52,6 +52,10 @@ export type TradeWrite = { shiftId: number } & (
           action: "exchange";
           saleItemId: number;
           replacements: TradeLine[];
+          discount?: BasketDiscount;
+          couponCode?: string;
+          reviewedTotal?: number;
+          customerId?: number | null;
           difference: number;
         }
       | { action: "void" }
@@ -280,8 +284,8 @@ export function tradeCommand(
 ): TradeWrite {
   const { action, pin, reason, line } = f;
   const { shiftId, items } = basket;
-  if (adjustedBasket(basket) && ["card","bangla_qr","exchange"].includes(action))
-    throw Error("Remove basket adjustments before using this payment method.");
+  if (adjustedBasket(basket) && (!money(basket.total) || basket.total <= 0))
+    throw Error("Review the adjusted total first.");
   if (!/^-?\d+(\.\d{1,2})?$/.test(f.amount || "0"))
     throw Error("Check the amount.");
   const value = Number(f.amount || 0);
@@ -317,6 +321,11 @@ export function tradeCommand(
       action,
       saleItemId: line,
       replacements: items,
+      ...(adjustedBasket(basket) && {
+        reviewedTotal: basket.total, customerId: basket.customerId,
+        ...(basket.discount && {discount:basket.discount}),
+        ...(basket.couponCode && {couponCode:basket.couponCode}),
+      }),
       difference: value,
     };
   }

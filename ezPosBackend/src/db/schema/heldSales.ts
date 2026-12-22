@@ -46,6 +46,7 @@ export const heldSales = pgTable(
         {
           variantId: number;
           quantity: number;
+          basketPricing?: { discount?: {type:"percentage"|"fixed";value:number} | undefined; couponCode?:string | undefined };
           discount?: { type: "percentage" | "fixed"; value: number } | null;
           serialNumbers?: string[];
           productName: string;

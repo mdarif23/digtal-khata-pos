@@ -1,4 +1,4 @@
-import { checkPricing } from "../auth/registerPricing.js";
+import { checkPricing, pricingEnabled } from "../auth/registerPricing.js";
 import { choices } from "../auth/stockChoices.js";
 import { lockCounterMode } from "../businesses/checkoutAccess.js";
 import { containsText, matchingVariants } from "../products/catalogSearch.js";
@@ -4490,6 +4490,11 @@ export async function updateAvailableSerial(
 // ---------------------------------------------------------------------------
 
 export interface ExchangePayload {
+  /** Installed exchanges bind the quoted basket to the original customer. */
+  reviewedTotal?: number;
+  customerId?: number | null;
+  discount?: DiscountInput;
+  couponCode?: string;
   websiteExchangeId?:string|undefined;
   /** Full-item returns (the existing refund model is per sale item). */
   returns: { saleItemId: number }[];
@@ -4728,14 +4733,36 @@ export async function createSaleExchange(
     const usesTaxRules = [...taxRulesByVariant.values()].some(
       (rules) => rules.length > 0,
     );
+    // Reprice installed replacement baskets inside the refund transaction.
+    // Legacy web exchanges keep their existing line-only calculation.
+    const reviewed = !!native && payload.reviewedTotal != null;
+    if (reviewed && payload.customerId !== original.customerId)
+      throw new ConflictError("Choose the customer from the original invoice before exchanging.");
+    const discount = reviewed ? payload.discount ?? null : null;
+    const couponCode = reviewed ? payload.couponCode : undefined;
+    // A bundle can qualify without a manual discount or coupon. The installed
+    // operation also checks the exact difference before committing the refund.
+    const group = native && pricingEnabled()
+      ? await evaluateSaleGroupPricing(tx,businessId,original.customerId,trustedReplacements)
+      : null;
+    const promo = group && await evaluateSalePromotions(tx,businessId,trustedReplacements,
+      group,!!couponCode,{locationId:exchangeLocationId,customerId:original.customerId});
+    const groupInput = group ? toCartGroupInput(group) : undefined;
+    const promoInput = promo ? toCartPromotionInput(promo) : undefined;
     const totals = usesTaxRules
-      ? getCartTotalsWithTaxRules(trustedReplacements, null, taxRulesByVariant)
-      : getCartTotals(trustedReplacements, null, 0);
+      ? getCartTotalsWithTaxRules(trustedReplacements,discount,taxRulesByVariant,groupInput,promoInput)
+      : getCartTotals(trustedReplacements,discount,0,groupInput,promoInput);
     const lineTaxes = "perLine" in totals ? totals.perLine : null;
 
     // 6. Difference settlement. Both directions must be fully settled:
     // exchanges never create dues.
-    const replacementTotal = totals.finalTotal;
+    const coupon = couponCode ? await evaluateCouponInTx(tx,{
+      businessId,code:couponCode,afterDiscountTotal:totals.afterDiscount,customerId:original.customerId,
+    }) : null;
+    const couponAmount = coupon?.discountAmount ?? 0;
+    const replacementTotal = roundMoney(Math.max(0,totals.finalTotal-couponAmount));
+    if (reviewed && payload.reviewedTotal !== replacementTotal)
+      throw new ConflictError("Replacement prices changed. Review the basket before exchanging.");
     await enforceDiscountPolicy(tx, {
       businessId, locationId: exchangeLocationId, actorUserId, customerId: original.customerId, items: trustedReplacements,
       cartDiscount: totals.cartDiscountAmount, finalTotal: replacementTotal, operation: `exchange:${saleId}`,
@@ -4802,7 +4829,8 @@ export async function createSaleExchange(
         saleDate: new Date(),
         customerId: original.customerId,
         subtotal: totals.itemsBase,
-        discount: roundMoney(totals.itemDiscount + totals.cartDiscountAmount),
+        discount: roundMoney(totals.itemsBase - totals.afterDiscount),
+        customerGroupId: group?.groupId ?? null,
         vat: totals.vat,
         finalTotal: replacementTotal,
         dueAmount: 0,
@@ -4839,7 +4867,15 @@ export async function createSaleExchange(
     // must both move, plus the sale movement row — omitting the stock
     // decrement desynchronized batches from inventory_stock (audit R1).
     const exchangeWarrantyItems: WarrantyGenerationItem[] = [];
-    const exchangeRevenue = lineNetRevenue(trustedReplacements, totals, 0);
+    if (coupon) await recordCouponRedemptionInTx(tx,{
+      businessId,couponId:coupon.couponId,saleId:exchangeSale.id,customerId:original.customerId,
+      discountAmount:couponAmount,
+    });
+    const promotions = new Map(promo?.applied.map(p=>[p.id,p.name] as const));
+    if (promotions.size) await tx.insert(promotionUsage).values([...promotions.keys()].map(promotionId=>({
+      businessId,promotionId,saleId:exchangeSale.id,customerId:original.customerId,
+    })));
+    const exchangeRevenue = lineNetRevenue(trustedReplacements, totals, couponAmount);
     const { minMarginPercent } = await getPricingSettingsView(businessId, tx);
     for (const [itemIndex, item] of trustedReplacements.entries()) {
       const line = getLinePricing(item.unitPrice, item.quantity, item.discount);
@@ -4877,10 +4913,16 @@ export async function createSaleExchange(
           discount: line.discountAmount,
           taxAmount: lineTax?.taxAmount ?? 0,
           taxDetail: lineTax?.detail ?? [],
-          priceAdjustments: item.priceListSource ? [{
-            kind: "price_list", refId: item.priceListSource.ruleId, name: item.priceListSource.name,
-            listId: item.priceListSource.listId, listRevision: item.priceListSource.revision, amount: 0,
-          }] : [],
+          priceAdjustments: [
+            ...(item.priceListSource ? [{
+              kind: "price_list" as const, refId: item.priceListSource.ruleId, name: item.priceListSource.name,
+              listId: item.priceListSource.listId, listRevision: item.priceListSource.revision, amount: 0,
+            }] : []),
+            ...(("perLine" in totals ? lineTax?.groupAdjustments : totals.groupLineAdjustments[itemIndex]) ?? [])
+              .map(a=>({kind:"group" as const,refId:a.refId,name:group?.groupName ?? null,amount:a.amount})),
+            ...(("perLine" in totals ? lineTax?.promotionAdjustments : totals.promoLineAdjustments[itemIndex]) ?? [])
+              .map(a=>({kind:"promotion" as const,refId:a.refId,name:promotions.get(a.refId ?? -1) ?? null,amount:a.amount})),
+          ],
         })
         .returning({ id: saleItems.id });
       if (!saleItem) throw new Error("Failed to create exchange sale item.");
@@ -5379,7 +5421,7 @@ export async function quoteSaleTotals(
       chargesTotal,
       ...(deliveryFee === undefined ? {} : { deliveryFee }),
       finalTotal,
-      ...(installed ? { installedLines: installedQuoteLines(trustedItems) } : {}),
+      ...(installed ? { installedLines: installedQuoteLines(trustedItems), installedNet: revenue } : {}),
       usesTaxRules,
       perLine,
       ...(trustedItems.some((item) => item.priceListSource || item.markdownId) ? {

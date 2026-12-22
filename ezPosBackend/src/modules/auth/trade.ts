@@ -85,7 +85,11 @@ const schema = z.union([
       action: z.literal("exchange"),
       ...change,
       saleItemId: id,
-      replacements: z.array(item).min(1).max(100),
+      replacements: z.array(item.extend({discount:nativeDiscount.optional()})).min(1).max(100),
+      discount: nativeDiscount.optional(),
+      couponCode: nativeCoupon.optional(),
+      reviewedTotal: money.positive().optional(),
+      customerId: id.nullable().optional(),
       difference: z
         .number()
         .min(-99999999.99)
@@ -384,9 +388,7 @@ export async function tradeOperation(
     }
     if ("items" in cmd) {
       checkPricing(cmd,can("pos.apply_discount"));
-      if ((cmd.action==="card" || cmd.action==="bangla_qr") &&
-          (cmd.discount || cmd.couponCode || cmd.items.some(i=>i.discount)))
-        throw new BadRequestError("Use a standard basket for verified gateway payments.");
+
       if (
         cmd.cash >= cmd.total ||
         (cmd.cash > 0 && !allowed.split) ||
@@ -433,11 +435,21 @@ export async function tradeOperation(
           native: { operation, shiftId: cmd.shiftId, cash: cmd.cash },
         });
     } else {
+      if (cmd.action === "exchange") {
+        checkPricing({...cmd,items:cmd.replacements},can("pos.apply_discount"));
+        const adjusted = cmd.discount || cmd.couponCode || cmd.replacements.some(i=>i.discount);
+        if (adjusted && (!cmd.reviewedTotal || cmd.customerId === undefined ||
+            (cmd.customerId && !can("customers.view"))))
+          throw new BadRequestError("Review the replacement basket and customer first.");
+      }
       const exchange: ExchangePayload | undefined =
         cmd.action === "exchange"
           ? {
               returns: [{ saleItemId: cmd.saleItemId }],
               replacements: cmd.replacements,
+              ...(cmd.reviewedTotal && {reviewedTotal:cmd.reviewedTotal,customerId:cmd.customerId ?? null}),
+              ...(cmd.discount && {discount:cmd.discount}),
+              ...(cmd.couponCode && {couponCode:cmd.couponCode}),
               disposition: "restock",
               reason: "customer_request",
               notes: cmd.reason,

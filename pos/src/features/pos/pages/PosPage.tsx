@@ -816,7 +816,15 @@ function Pos() {
               {window.ezposDesktop?.baskets && <BasketDialog
                 blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || isSuccessDialogOpen || counterOpen}
                 customerId={form.watch("customerId") || null}
-                adjusted={!!(form.watch("discount")?.value || form.watch("couponCode") || form.watch("charges")?.length || form.watch("vatPercent"))}
+                unsupported={!!(form.watch("charges")?.length || form.watch("vatPercent"))}
+                pricing={{
+                  ...(form.watch("discount")?.value && {discount:form.getValues("discount")!}),
+                  ...(form.watch("couponCode") && {couponCode:form.getValues("couponCode")!}),
+                }}
+                restore={pricing=>{
+                  form.setValue("discount",pricing.discount ?? null);
+                  form.setValue("couponCode",pricing.couponCode);
+                }}
                 reset={()=>{ resetCart({restoreStock:true});form.reset();setShowCustomerInfo(null);void queryClient.invalidateQueries({queryKey:productKeys.catalog()}); }}
               />}
               {window.ezposDesktop?.officeTools && <OfficeDialog blocked={!!cart.length || !!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen}/>}

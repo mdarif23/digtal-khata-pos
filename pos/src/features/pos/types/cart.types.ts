@@ -180,6 +180,7 @@ export interface CashForm {
   vat: number;
 }
 export interface HoldCartItems {
+  pricing?: import("@ezpos/pos-core").BasketPricing | undefined;
   id: number;
   name: string;
   time: string;

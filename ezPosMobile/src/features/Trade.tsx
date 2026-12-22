@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import { View, Text } from "react-native";
 import qr from "qrcode-generator";
 import {
-  adjustedBasket,
   blankTrade,
   tradeCommand,
   redemptionPoints,
@@ -127,7 +126,7 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
   const options = filled
     ? (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
         .filter(a => basket.customerId || (a !== "store_credit" && a !== "loyalty_points"))
-        .filter(a => !(adjustedBasket(basket)) || !["card","bangla_qr","exchange"].includes(a))
+
     : (["return", "void"] as const);
   const cash = Number(form?.amount || 0);
   return (

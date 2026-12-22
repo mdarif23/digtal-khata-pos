@@ -87,18 +87,56 @@ test("Windows completes a bundle, edits discounts and reconciles a coupon", asyn
     await button("Edit basket").click();
     await dialog.getByLabel("Coupon code").fill("win13");
     await button("Apply basket edits").click();
+    const saved = process.env.EZPOS_NATIVE_BASKETS==="true" && process.env.EZPOS_NATIVE_CONVERSION==="true";
+    const tools=button("Holds and quotations");
+    if(saved) {
+      await button("Edit basket").click();
+      await dialog.getByLabel("Line discount",{exact:true}).fill("10");
+      await button("Apply basket edits").click();
+      await tools.click();
+      await dialog.getByLabel("Hold name",{exact:true}).fill("Discounted table");
+      await button("Hold basket").click();
+      await button("Done").click();
+      await tools.click();
+      await dialog.getByRole("button",{name:/Discounted table/}).click();
+      await button("Open basket").click();
+      await tools.click();
+      await button("Review quotation").click();
+      await expect(dialog.getByText(/Discount 17\.00 .*Total 83\.00/)).toBeVisible();
+      await button("Save draft quotation").click();
+      await button("Done").click();
+      await button("Edit basket").click();
+      await expect(dialog.getByLabel("Coupon code")).toHaveValue("WIN13");
+      await dialog.getByLabel("Line discount",{exact:true}).fill("");
+      await button("Apply basket edits").click();
+    }
     await pay(93);
+    if(saved) {
+      await tools.click();
+      await dialog.getByRole("button",{name:/QT-.*draft/}).click();
+      await button("Mark as sent").click();
+      await button("Confirm status").click();
+      await button("Done").click();
+      await tools.click();
+      await dialog.getByRole("button",{name:/QT-.*sent/}).click();
+      await button("Convert to cash sale").click();
+      await button("Confirm cash payment").click();
+      await expect(dialog.getByText(/^Paid · /)).toBeVisible();
+      await button("Done").click();
+    }
+    const expected=saved?491:408;
     await button("Register").click();
     await button("Close shift").click();
-    await page.getByLabel("Counted cash").fill("408");
+    await page.getByLabel("Counted cash").fill(String(expected));
     await button("Confirm close shift").click();
-    await expect(page.getByText("Expected 408.00 · Difference 0.00")).toBeVisible();
+    await expect(page.getByText(`Expected ${expected}.00 · Difference 0.00`)).toBeVisible();
     runE2ESql(`DO $$ BEGIN IF
       (SELECT array_agg(final_total ORDER BY id) FROM sales WHERE business_id=${b})
-        IS DISTINCT FROM ARRAY[140,175,93]::numeric[] OR
-      (SELECT used_count FROM coupons WHERE business_id=${b} AND code='WIN13') IS DISTINCT FROM 1 OR
+        IS DISTINCT FROM ARRAY[140,175,93${saved?",83":""}]::numeric[] OR
+      (SELECT used_count FROM coupons WHERE business_id=${b} AND code='WIN13') IS DISTINCT FROM ${saved?2:1} OR
+      EXISTS(SELECT FROM held_sales WHERE business_id=${b}) OR
       (SELECT count(*) FROM promotion_usage WHERE business_id=${b} AND promotion_id=${promo.id})<>1 OR
-      (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${first.variantId}) IS DISTINCT FROM 6 OR
+      (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${first.variantId}) IS DISTINCT FROM ${saved?5:6} OR
       (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${second.variantId}) IS DISTINCT FROM 9 OR
       EXISTS(SELECT FROM hardware_commands WHERE business_id=${b})
       THEN RAISE EXCEPTION 'Pricing rehearsal failed'; END IF; END $$;`);

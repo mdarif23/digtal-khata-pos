@@ -480,6 +480,7 @@ interface HoldCartStore {
 
 /** Slim, serializable hold snapshot sent to the server. */
 interface HeldItemPayload {
+  basketPricing?: import("@ezpos/pos-core").BasketPricing;
   variantId: number;
   /** P3 Phase 2 (F.2): manual batch selection (null = FEFO default). */
   batchId?: number | null;
@@ -532,6 +533,7 @@ export const useHoldCartStore = create<HoldCartStore>()((set, get) => ({
           time: `${new Date(row.createdAt).toLocaleTimeString()}${
             row.heldByName ? ` · ${row.heldByName}` : ""
           }`,
+          pricing:row.items[0]?.basketPricing,
           // items are the slim payloads; reconstruction happens on resume.
           items: row.items.map((item) => ({
             ...item,

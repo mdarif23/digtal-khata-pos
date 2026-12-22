@@ -1,13 +1,22 @@
 import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { saleInputV1 } from "@ezpos/contracts";
-import { pool } from "../../db/schema/index.js";
+import { z } from "zod";
+import { installedQuotationPricing } from "../quotations/quotations.service.js";
+import { nativeDiscount, nativeCoupon, checkPricing, pricingEnabled } from "./registerPricing.js";
+import { db, pool } from "../../db/schema/index.js";
 import { recordAuditInTx } from "../../services/audit.js";
 import { ConflictError, ForbiddenError, NotFoundError } from "../../utils/handleError.js";
 import { createSale, getSaleReceipt } from "../sales/sales.service.js";
 import type { registerAccess } from "./registerOperations.js";
 
 type Actor = Awaited<ReturnType<typeof registerAccess>>;
+const snapshotSchema = z.object({
+  locationId:z.number(),customerId:z.number().nullable(),
+  discount:nativeDiscount.optional(),couponCode:nativeCoupon.optional(),
+  items:z.array(z.object({variantId:z.number(),quantity:z.number(),discount:nativeDiscount.optional()})),
+  priced:z.array(z.object({variantId:z.number(),quantity:z.number(),unitPrice:z.number(),discount:z.number()})),
+});
 type Conversion = { action:"convert"; key:string; id:number; version:string; shiftId:number; total:number };
 const conflict = () => new ConflictError("Check the original quotation, shift and payment before taking cash again.");
 
@@ -35,13 +44,28 @@ export async function convertNative({b,l,t,u,owner,can}:Actor, c:Conversion) {
   const items=(await pool.query(`SELECT variant_id AS "variantId",quantity::float8 AS quantity,
     unit_price::float8 AS "unitPrice",discount::float8 AS discount FROM quotation_items
     WHERE business_id=$1 AND quotation_id=$2 ORDER BY id`,[b,c.id])).rows;
-  if(!items.length || items.some(i=>i.discount || !Number.isInteger(i.quantity)))
-    throw new ConflictError("Use web conversion for discounted or fractional lines.");
+  const savedPricing=await installedQuotationPricing(db,b,c.id);
+  const snapshot=savedPricing ? snapshotSchema.parse(savedPricing) : null;
+  if(!items.length || items.some(i=>!Number.isInteger(i.quantity) || (i.discount && !snapshot)))
+    throw new ConflictError("Use web conversion for this quotation.");
+  if(snapshot) {
+    if(!pricingEnabled()) throw new ForbiddenError("Connected pricing is unavailable.");
+    checkPricing(snapshot,can("pos.apply_discount"));
+    if(snapshot.locationId!==l || snapshot.customerId!==quote.customer_id ||
+       snapshot.priced.length!==items.length || snapshot.items.length!==items.length ||
+       snapshot.priced.some((p,index)=>{
+         const row=items[index];
+         return row.variantId!==p.variantId || row.quantity!==p.quantity ||
+           row.unitPrice!==p.unitPrice || row.discount!==p.discount;
+       })) throw conflict();
+  }
   const data=saleInputV1.parse({
     customerId:quote.customer_id,saleDate:new Date().toISOString(),
-    items:items.map(i=>({...i,discount:null})), idempotencyKey:c.key,
+    items:items.map(i=>({...i,discount:snapshot?.items.find(x=>x.variantId===i.variantId)?.discount ?? null})),
+    idempotencyKey:c.key,
+    ...(snapshot?.couponCode && {couponCode:snapshot.couponCode}),
     payments:[{method:"cash",amount:c.total,tendered:c.total}],
-    reviewedTotal:c.total,vatPercent:quote.vat,discount:null,
+    reviewedTotal:c.total,vatPercent:quote.vat,discount:snapshot?.discount ?? null,
   });
   try {
     await createSale(b,l,u,data,t,{

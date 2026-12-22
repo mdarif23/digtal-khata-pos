@@ -924,6 +924,91 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
     }finally{Object.assign(env,flags);}
   });
 
+  it("preserves adjusted holds and converts discounted quotations once across both platforms",async t=>{
+    if(!(await sql.query("SELECT to_regclass('native_basket_operations') AS name")).rows[0].name)
+      return t.skip("Requires native-baskets-pilot.sql");
+    const flags={...env};
+    try {
+      Object.assign(env,{androidReads:true,androidCheckout:true,windowsPilot:true,nativeBaskets:true,
+        nativeConversion:true,nativeReceipts:true,nativeCash:true,nativePricing:true});
+      await setCap(85);
+      const variantId=(await sql.query(`WITH p AS (INSERT INTO products(business_id,name,status) VALUES($1,'Draft tea','active') RETURNING id)
+        INSERT INTO product_variants(business_id,product_id,sku,status,selling_price)
+        SELECT $1,p.id,'draft-'||p.id,'active',100 FROM p RETURNING id`,[businessId])).rows[0].id;
+      await sql.query("INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity) VALUES($1,$2,$3,10)",[businessId,locationId,variantId]);
+      await sql.query(`INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining)
+        VALUES($1,$2,$3,'RC14-DRAFT',5,10,10)`,[businessId,locationId,variantId]);
+      const register=async(platform:string)=>{
+        const terminal=(await api("terminals",{name:"Draft "+randomUUID()})).data.id;
+        const code=(await claim(terminal)).data.code;
+        const token=(await api("auth/device/login",{...device(terminal),code,...login,platform})).data.accessToken;
+        const call=(body:unknown)=>api("auth/device/baskets",body,token,terminal);
+        const reg=(body:unknown)=>api("auth/device/operations",body,token,terminal);
+        const drawer=(await api("registers",{name:"Draft "+platform})).data.id;
+        return {call,reg,drawer};
+      };
+      const windows=await register("windows"),android=await register("android");
+      const items=[{variantId,quantity:1,discount:{type:"percentage",value:10}}];
+      const couponCode="DRAFT14";
+      assert.equal((await api("coupons",{code:couponCode,discountType:"fixed",value:7})).status,201);
+      for(const [from,to,useCoupon] of [[windows,android,true],[android,windows,false]] as const){
+        const pricing=useCoupon?{couponCode}:{discount:{type:"fixed",value:5}};
+        const total=useCoupon?83:85;
+        const hold={action:"hold",key:randomUUID(),name:"Window",items,...pricing};
+        const created=await from.call(hold);
+        assert.equal(created.status,200,JSON.stringify(created));
+        assert.deepEqual((await from.call(hold)).data,created.data);
+        await from.call({action:"ack",key:hold.key});
+        const take={action:"retrieve",key:randomUUID(),id:created.data.id};
+        Object.assign(env,{nativePricing:false});
+        assert.ok([400,403].includes((await to.call(take)).status));
+        Object.assign(env,{nativePricing:true});
+        const restored=await to.call(take);
+        assert.equal(restored.data.items[0].discount.value,10);
+        assert.equal(useCoupon?restored.data.couponCode:restored.data.discount.value,useCoupon?couponCode:5);
+        assert.deepEqual((await to.call({action:"menu"})).data.waiting,restored.data);
+        await to.call({action:"ack",key:take.key});
+        const draft={items,customerId:null,notes:"Review",...pricing};
+        const preview=await to.call({action:"review",...draft});
+        assert.equal(preview.status,200,JSON.stringify(preview));
+        assert.equal(preview.data.total,total);
+        assert.equal(preview.data.savings,100-total);
+        const quote={action:"quote",...draft,review:preview.data.review,key:randomUUID()};
+        assert.equal((await to.call({...quote,items:[{...items[0],quantity:2}]})).status,409);
+        const saved=await to.call(quote);
+        assert.equal(saved.status,200,JSON.stringify(saved));
+        const id=saved.data.id;
+        assert.equal(saved.data.pricingSnapshot,undefined);
+        assert.deepEqual((await to.call(quote)).data,saved.data);
+        assert.deepEqual((await to.call({action:"menu"})).data.waiting,saved.data);
+        await to.call({action:"ack",key:quote.key});
+        const detail=async()=>(await from.call({action:"detail",id})).data;
+        assert.equal((await detail()).discount,100-total);
+        const accepted=await from.call({action:"transition",key:randomUUID(),id,version:(await detail()).version,to:"accepted"});
+        await from.call({action:"ack",key:accepted.data.key});
+        assert.equal((await api("quotations/"+id+"/convert",{payments:[{method:"cash",amount:total}]})).status,409);
+        const shiftId=(await from.reg({action:"open",drawer:from.drawer,amount:0,key:randomUUID()})).data.shiftId;
+        const payment={action:"convert",id,version:(await detail()).version,total,key:randomUUID(),shiftId};
+        if(useCoupon){
+          await sql.query("UPDATE coupons SET is_active=false WHERE business_id=$1 AND code=$2",[businessId,couponCode]);
+          assert.equal((await from.call(payment)).status,400);
+          assert.equal((await detail()).status,"accepted");
+          await sql.query("UPDATE coupons SET is_active=true WHERE business_id=$1 AND code=$2",[businessId,couponCode]);
+        }
+        const paid=await from.call(payment);
+        assert.equal(paid.status,200,JSON.stringify(paid));
+        assert.deepEqual((await from.call(payment)).data,paid.data);
+        const receipt=await from.call({action:"receipt",id:paid.data.saleId});
+        assert.equal(receipt.data.discount,100-total);
+        await from.call({action:"ack",key:payment.key});
+        const close=await from.reg({action:"close",shiftId,amount:total,key:randomUUID()});
+        assert.equal(close.data.difference,0,JSON.stringify(close));
+      }
+      assert.equal((await sql.query("SELECT used_count FROM coupons WHERE business_id=$1 AND code=$2",[businessId,couponCode])).rows[0].used_count,1);
+      assert.equal(Number((await sql.query("SELECT quantity FROM inventory_stock WHERE variant_id=$1",[variantId])).rows[0].quantity),8);
+    } finally {Object.assign(env,flags)}
+  });
+
   it("converts exactly once on both registers and validates installed stock selections and receipt history",async(t)=>{
     if(!(await sql.query("SELECT to_regclass('native_basket_operations') AS name")).rows[0].name)
       return t.skip("Requires native-baskets-pilot.sql");
@@ -1312,7 +1397,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
     const flags={...env};
     try{
     Object.assign(env,{windowsPilot:true,androidReads:true,androidCheckout:true,nativeCash:true,nativeCollections:true,nativeSplit:true,nativeDue:true,nativeCard:true,
-      nativeQr:true,nativeReturns:true,nativeExchanges:true,nativeVoids:true});
+      nativeQr:true,nativeReturns:true,nativeExchanges:true,nativeVoids:true,nativePricing:true});
     await setCap(64);
     const {setManagerPin}=await import("../services/managerApproval.js");
     const pin="142857";
@@ -1468,8 +1553,68 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       assert.deepEqual(await recover(order.key),first);
       assert.equal((await call({...order,key:randomUUID()})).status,403);
       Object.assign(env,{nativeDue:true});
-      assert.equal((await api("sessions/current")).data.expectedCash,145);
-      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:145});
+      const couponCode="RC14"+platform.toUpperCase();
+      assert.equal((await api("coupons",{code:couponCode,discountType:"fixed",value:2})).status,201);
+      const uses=async()=>Number((await sql.query("SELECT used_count FROM coupons WHERE business_id=$1 AND code=$2",[businessId,couponCode])).rows[0].used_count);
+      const discounted={...order,customerId:null,items:order.items.map(i=>({...i,discount:{type:"percentage",value:10}}))};
+      for (const action of ["card","bangla_qr"]) {
+        const before=starts;
+        valid=false;
+        const pay={...discounted,key:randomUUID(),action,total:34,cash:action==="card"?4:0,
+          ...(action==="card"?{discount:{type:"fixed",value:2}}:{couponCode})};
+        Object.assign(env,{nativePricing:false});
+        assert.equal((await call(pay)).status,403);
+        Object.assign(env,{nativePricing:true});
+        assert.equal((await call({...pay,total:35})).status,409);
+        assert.equal(starts,before);
+        assert.equal((await ok(pay)).status,"pending");
+        assert.equal((await recover(pay.key)).status,"pending");
+        assert.equal(amount,(34-pay.cash).toFixed(2));
+        assert.equal(await uses(),0);
+        valid=true;
+        const done=await recover(pay.key);
+        assert.equal(done.status,"completed",JSON.stringify(done));
+        assert.deepEqual(await recover(pay.key),done);
+        assert.equal(starts,before+1);
+        const sale=(await sql.query("SELECT final_total::float8 AS total FROM sales WHERE business_id=$1 AND id=$2",[businessId,done.saleId])).rows[0];
+        assert.equal(sale.total,34);
+      }
+      assert.equal(await uses(),1);
+      const another=await ok({...order,key:randomUUID()});
+      assert.equal((await reg({action:"collect",key:randomUUID(),shiftId,saleId:another.saleId,customerId:customer.id,amount:25,balance:25})).status,200);
+      const line=(await ok({action:"lookup",invoice:another.invoice})).lines[0];
+      const swap={...exchange,key:randomUUID(),saleId:another.saleId,invoice:another.invoice,saleItemId:line.saleItemId,
+        replacements:exchange.replacements.map(i=>({...i,discount:{type:"percentage",value:10}})),
+        couponCode,customerId:customer.id,reviewedTotal:38.5,difference:-1.5};
+      const before=await stock(variantId);
+      assert.equal((await call({...swap,customerId:null})).status,409);
+      assert.equal((await call({...swap,reviewedTotal:39})).status,409);
+      assert.equal((await call({...swap,difference:-2})).status,409);
+      assert.equal(await stock(variantId),before);
+      assert.equal(await stock(replacement),other-1);
+      assert.equal(await uses(),1);
+      const doneSwap=await ok(swap);
+      assert.equal(doneSwap.difference,-1.5);
+      assert.deepEqual(await recover(swap.key),doneSwap);
+      assert.equal(await uses(),2);
+      assert.equal(await stock(replacement),other-2);
+      assert.equal(await stock(variantId),before+2);
+      // Automatic offers have no discount field on the replacement command.
+      const source=await ok({...order,key:randomUUID()});
+      assert.equal((await reg({action:"collect",key:randomUUID(),shiftId,saleId:source.saleId,customerId:customer.id,amount:25,balance:25})).status,200);
+      const sourceLine=(await ok({action:"lookup",invoice:source.invoice})).lines[0];
+      const bundle=await api("promotions",{name:"Swap "+platform,promoKind:"bundle",discountType:"fixed",discountValue:0,
+        rule:{bundlePrice:55},isActive:true,components:[{variantId,quantity:1},{variantId:replacement,quantity:1}]});
+      assert.equal(bundle.status,201,JSON.stringify(bundle));
+      const bundleSwap={...exchange,key:randomUUID(),saleId:source.saleId,invoice:source.invoice,saleItemId:sourceLine.saleItemId,
+        replacements:[...exchange.replacements,{variantId,quantity:1,uomConversionId:null}],difference:15};
+      const offerSale=await ok(bundleSwap);
+      assert.equal(offerSale.difference,15);
+      assert.deepEqual(await recover(bundleSwap.key),offerSale);
+      assert.equal((await sql.query("SELECT count(*)::int AS n FROM promotion_usage WHERE business_id=$1 AND promotion_id=$2",[businessId,bundle.data.id])).rows[0].n,1);
+      await sql.query("UPDATE pricing_promotions SET is_active=false WHERE id=$1 AND business_id=$2",[bundle.data.id,businessId]);
+      assert.equal((await api("sessions/current")).data.expectedCash,242.5);
+      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:242.5});
       assert.equal(closed.data.difference,0,JSON.stringify(closed));
     }
     }finally{Object.assign(env,flags)}

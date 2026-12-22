@@ -26,6 +26,20 @@ import { roundMoney } from "../../utils/roundMoney.js";
  */
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+// The optional pilot journal owns the original pricing instructions. Its
+// allocated document amounts must never be reapplied as manual discounts.
+export async function installedQuotationPricing(tx:Tx | typeof db,businessId:number,id:number) {
+  if (!(await tx.execute(sql`SELECT to_regclass('native_basket_operations') AS journal`)).rows[0]?.journal)
+    return null;
+  const result = await tx.execute(sql`SELECT result->'pricingSnapshot' AS snapshot
+    FROM native_basket_operations WHERE result->>'action'='quote' AND result->>'id'=${String(id)}
+    AND result->'pricingSnapshot'->>'businessId'=${String(businessId)} LIMIT 1`);
+  return result.rows[0]?.snapshot ?? null;
+}
+async function requireWebDraft(tx:Tx,businessId:number,id:number) {
+  if (await installedQuotationPricing(tx,businessId,id))
+    throw new ConflictError("Use an installed register to convert this priced quotation or create a new draft.");
+}
 type QuotationStatus = (typeof quotationStatusEnum.enumValues)[number];
 
 export interface QuotationItemInput {
@@ -202,13 +216,14 @@ export async function updateQuotationDraft(
   const totals = computeTotals(input.items, input.vatPercent);
   await db.transaction(async (tx) => {
     const [existing] = await tx
-      .select({ status: quotations.status, customerId: quotations.customerId })
+      .select({ status: quotations.status, customerId: quotations.customerId, discount:quotations.discountTotal })
       .from(quotations)
       .where(
         and(eq(quotations.id, quotationId), eq(quotations.businessId, businessId)),
       )
       .for("update");
     if (!existing) throw new NotFoundError("Quotation not found.");
+    if (Number(existing.discount)>0) await requireWebDraft(tx,businessId,quotationId);
     if (existing.status !== "draft") {
       throw new ConflictError("Only draft quotations can be edited.");
     }
@@ -347,6 +362,7 @@ export async function convertQuotation(
       )
       .for("update");
     if (!existing) throw new NotFoundError("Quotation not found.");
+    if (Number(existing.discountTotal)>0) await requireWebDraft(tx,businessId,quotationId);
     if (existing.status === "converting") {
       const stale =
         existing.convertedClaimedAt !== null &&

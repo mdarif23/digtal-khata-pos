@@ -841,7 +841,10 @@ export function CartCalculation({
           <ClearCartDialog />
         </div>
         {!desktop && <div className={actionWidth}>
-          <HoldDropdownMenu />
+          <HoldDropdownMenu restorePricing={pricing=>{
+            form.setValue("discount",pricing.discount ?? null);
+            form.setValue("couponCode",pricing.couponCode);
+          }}/>
         </div>}
         <div className={actionWidth}>
           {/* discount is applied on the amount after item discounts */}

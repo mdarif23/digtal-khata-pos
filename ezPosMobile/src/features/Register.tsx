@@ -379,7 +379,7 @@ export default function Register({
       setOffers(await api.bundles(shift.id));
       go("offers");
     }),true) : null;
-  const basketTools = state?.baskets && !api.disconnected && shift && !adjusted ? button(
+  const basketTools = state?.baskets && !api.disconnected && shift ? button(
     t("Holds and quotations", "রাখা ঝুড়ি ও কোটেশন"), () => run(async () => {
       setBasketMenu(await api.baskets<BasketMenu>({ action: "menu" }));
       go("baskets");
@@ -721,9 +721,9 @@ export default function Register({
             go(selection.fromCart?"cart":"sell");
           }}/>}
         {page === "baskets" && basketMenu ? (
-          <Baskets initial={basketMenu} request={api.baskets} bn={bn} rows={rows}
+          <Baskets pricing={pricing} initial={basketMenu} request={api.baskets} bn={bn} rows={rows}
             customer={customer} currency={summary.currency} run={run} busy={busy}
-            finish={(next,paid) => {
+            finish={(next,paid,restored) => {
               if (paid) {
                 setText("");
                 setItems([]);
@@ -732,6 +732,7 @@ export default function Register({
                 return;
               }
               if (next) {
+                setPricing(restored ?? {});
                 setCustomer(null);
                 setName("");
                 setQuote(undefined);

@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { isAxiosError } from "axios";
-import { mayConvert, type ReceiptPage, type CounterReceiptDetail } from "@ezpos/pos-core";
+import { type BasketPricing, mayConvert, type ReceiptPage, type CounterReceiptDetail } from "@ezpos/pos-core";
 import { matchesHold, quoteActions, type QuoteAction, type BasketMenu, type BasketResult, type BasketReview, type BranchQuoteDetail } from "@ezpos/pos-core";
 import api from "@/api/axios";
 import { Button } from "@/components/ui/button";
@@ -13,10 +13,12 @@ const request = async <T,>(body: unknown) =>
 type Props = {
   blocked: boolean;
   customerId: number|null;
-  adjusted: boolean;
+  pricing: BasketPricing;
+  unsupported: boolean;
+  restore: (pricing:BasketPricing)=>void;
   reset: () => void;
 };
-export function BasketDialog({blocked,customerId,adjusted,reset}:Props) {
+export function BasketDialog({blocked,customerId,pricing,unsupported,restore,reset}:Props) {
   const [open,setOpen] = useState(false);
   const [busy,setBusy] = useState(false);
   const lock = useRef(false);
@@ -35,10 +37,11 @@ export function BasketDialog({blocked,customerId,adjusted,reset}:Props) {
   const [notes,setNotes] = useState("");
   const [search,setSearch] = useState("");
   const cart = useCartStore(s=>s.cart);
-  const items = cart.map(i=>({variantId:i.variants[0]?.id??0,quantity:i.quantity}));
-  const basic = !adjusted && !cart.some(i=>i.uomConversionId || i.priceOverride || i.discount?.value ||
+  const items = cart.map(i=>({variantId:i.variants[0]?.id??0,quantity:i.quantity,
+    ...(i.discount?.value && {discount:i.discount})}));
+  const basic = !unsupported && !cart.some(i=>i.uomConversionId || i.priceOverride ||
     i.markdownId || i.batchId || i.serialNumbers?.length || (i.trackingType && i.trackingType!=="none"));
-  const offer = {items,customerId,notes};
+  const offer = {items,customerId,notes,...pricing};
 
   async function run(work:()=>Promise<void>) {
     if (lock.current || blocked) return;
@@ -97,10 +100,11 @@ export function BasketDialog({blocked,customerId,adjusted,reset}:Props) {
         await request({action:"ack",key:result.key});
         reset();
         store.addHoldItemsToCart(lines);
+        restore(result);
       } else {
         await request({action:"ack",key:result.key});
         if (result.action==="convert" && !useCartStore.getState().cart.length) reset();
-        if (result.action==="hold" && basic && !customerId && cart===useCartStore.getState().cart && matchesHold(items,result.items))
+        if (result.action==="hold" && basic && !customerId && cart===useCartStore.getState().cart && matchesHold(items,result.items,pricing,result))
           reset();
       }
       setWaiting(null);
@@ -182,18 +186,18 @@ export function BasketDialog({blocked,customerId,adjusted,reset}:Props) {
             <Button type="button" variant="outline" onClick={()=>{setConfirming(false);setChange(undefined);setDetail(undefined);}}>Back to list</Button>
           </> : !menu ? <Button type="button" onClick={()=>load(search)}>Check saved baskets</Button> : <>
             {menu.receipts && <Button type="button" variant="outline" onClick={()=>lookup()}>Receipt history</Button>}
-            {cart.length>0 && (!basic ? <p>Use a standard basket with base units and no manual adjustments.</p> : <>
-              {customerId ? <p>Choose walk-in before holding. Holds store items only.</p> :
+            {cart.length>0 && (!basic ? <p>Use untracked base units without charges, overrides or manual VAT.</p> : <>
+              {customerId ? <p>Choose walk-in before holding. Prices are checked again at checkout.</p> :
                 <div className="flex gap-2">
                   <Input aria-label="Hold name" maxLength={120} placeholder="Hold name" value={name} onChange={e=>setName(e.target.value)}/>
-                  <Button type="button" disabled={!name.trim()} onClick={()=>write({action:"hold",items,name})}>Hold basket</Button>
+                  <Button type="button" disabled={!name.trim()} onClick={()=>write({action:"hold",items,name,...pricing})}>Hold basket</Button>
                 </div>}
               {menu.create && <div className="grid gap-2 rounded-md border p-3">
                 <strong>Quotation · {customerId?"Customer #"+customerId:"Walk-in"}</strong>
                 <Input aria-label="Quotation notes" maxLength={500} placeholder="Notes (optional)" value={notes}
                   onChange={e=>{setNotes(e.target.value);setReview(undefined);}}/>
                 {review ? <>
-                  <p>VAT {review.vat.toFixed(2)} · Total {review.total.toFixed(2)}</p>
+                  <p>Discount {(review.savings ?? 0).toFixed(2)} · VAT {review.vat.toFixed(2)} · Total {review.total.toFixed(2)}</p>
                   <Button type="button" onClick={()=>write({action:"quote",...offer,review:review.review})}>Save draft quotation</Button>
                 </> : <Button type="button" onClick={()=>run(async()=>setReview(await request<BasketReview>({action:"review",...offer})))}>Review quotation</Button>}
               </div>}
