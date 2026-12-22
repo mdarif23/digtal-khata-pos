@@ -1,3 +1,4 @@
+import { CustomerPanel } from "./CustomerPanel";
 import { Allowances } from "./Allowances";
 import { Baskets } from "./Baskets";
 import { Tracking } from "./Tracking";
@@ -21,6 +22,8 @@ import { DeviceAccessDenied } from "@ezpos/pos-core";
 import type { Reader, Overview } from "../platform/client";
 import {
   type Customer,
+  type CustomerDetails,
+  repeatItem,
   type Variant,
   type Pending,
   type Row,
@@ -67,6 +70,7 @@ type Page =
   | "quantity"
   | "receipts"
   | "customers"
+  | "customerDetails"
   | "cash"
   | "receipt"
   | "close"
@@ -126,6 +130,7 @@ export default function Register({
   const [text, setText] = useState("");
   const last = useRef({ q: "", scan: false });
   const [customer, setCustomer] = useState<Customer | null>(null);
+  const [details, setDetails] = useState<CustomerDetails>();
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [name, setName] = useState("");
   const [quote, setQuote] = useState<Quote>();
@@ -149,6 +154,7 @@ export default function Register({
     setScanning(false);
   }
   function go(next: Page) {
+    if(next!=="customerDetails") setDetails(undefined);
     stop();
     Keyboard.dismiss();
     setError("");
@@ -475,6 +481,44 @@ export default function Register({
         : null}
     </View>
   );
+  const chooseCustomer = api.canChooseCustomer ? button(
+    customer?.name ?? t("Walk-in · choose customer", "সাধারণ ক্রেতা · গ্রাহক বাছুন"),
+    () => run(async () => {
+      setName("");
+      setCustomers(await api.customers(""));
+      go("customers");
+    }), true,
+  ) : null;
+  function viewCustomer() {
+    if (!customer || !shift) return;
+    void run(async()=>{
+      go("cart");
+      const result=await api.customerDetails(customer.id,shift.id);
+      setDetails(result);
+      go("customerDetails");
+    });
+  }
+  function buyAgain(variantId:number) {
+    if (!customer || !shift) return;
+    void run(async()=>{
+      go("cart");
+      const v=await api.repeatProduct(customer.id,shift.id,variantId);
+      if(v.id!==variantId) throw Error(t("Refresh purchases.","কেনাকাটার তালিকা হালনাগাদ করুন।"));
+      if(v.tracking==="batch"){
+        const original=rows.find(r=>r.variantId===v.id);
+        if((original && !original.batchId) || (!original && rows.length>=100))
+          throw Error(t("Review the basket first.","আগে ঝুড়ি যাচাই করুন।"));
+        const first=await api.tracking(v.id,"batch","",0);
+        setSelection({product:v,kind:"batch",first,original,fromCart:true});
+        go("tracking");
+        return;
+      }
+      const updated=repeatItem(rows,variantId,v);
+      if(!updated) throw Error(t("Check basket limits before adding this item.","পণ্য যোগ করার আগে ঝুড়ির সীমা দেখুন।"));
+      setRows(updated);
+      setQuote(undefined);
+    });
+  }
   const cart = (
     <View style={{ gap: 12 }}>
       <Text style={ui.heading}>
@@ -502,19 +546,9 @@ export default function Register({
           </View>}
         </View>
       ))}
-      {api.canChooseCustomer
-        ? button(
-            customer?.name ??
-              t("Walk-in · choose customer", "সাধারণ ক্রেতা · গ্রাহক বাছুন"),
-            () =>
-              run(async () => {
-                setName("");
-                setCustomers(await api.customers(""));
-                go("customers");
-              }),
-            true,
-          )
-        : null}
+      {chooseCustomer}
+      {customer && state?.customerLookup && shift && !api.disconnected &&
+        button(t("Balances and Buy again","ব্যালেন্স ও আবার কিনুন"),viewCustomer,true)}
       {button(
         t("Get server quote", "দাম যাচাই"),
         () =>
@@ -626,6 +660,8 @@ export default function Register({
           </View>
         ) : null}
         {page === "sell" && !rows.length ? basketTools : null}
+        {page==="sell" && !wide && !rows.length && state?.customerLookup && !api.disconnected &&
+          (customer ? button(customer.name+" · "+t("View basket","ঝুড়ি দেখুন"),()=>go("cart"),true) : chooseCustomer)}
         {page==="tracking" && selection && <Tracking product={selection.product} first={selection.first}
           original={selection.original} bn={bn} busy={busy} run={run}
           search={(q,after)=>api.tracking(selection.product.id,selection.kind,q,after)}
@@ -896,6 +932,9 @@ export default function Register({
             {button(t("Cancel", "বাতিল"), () => finishEdit(), true)}
           </>
         ) : null}
+        {page==="customerDetails" && customer && details && <CustomerPanel
+          customer={customer} data={details} currency={summary.currency} bn={bn} busy={busy}
+          back={()=>go("cart")} refresh={viewCustomer} buy={buyAgain}/>}
         {page === "customers" ? (
           <>
             <Field
@@ -913,6 +952,7 @@ export default function Register({
             {button(
               t("Walk-in", "সাধারণ ক্রেতা"),
               () => {
+                setQuote(undefined);
                 setCustomer(null);
                 go("cart");
               },
@@ -924,6 +964,7 @@ export default function Register({
                 title={c.name + " · " + (c.suffix || "#" + c.id)}
                 quiet
                 onPress={() => {
+                  setQuote(undefined);
                   setCustomer(c);
                   go("cart");
                 }}

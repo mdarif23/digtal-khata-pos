@@ -1,0 +1,44 @@
+import { Text, View } from "react-native";
+import { Button, ui } from "./ui";
+import type { Customer, CustomerDetails } from "../platform/cash";
+
+type Props = {
+  customer: Customer;
+  data: CustomerDetails;
+  currency: string;
+  bn: boolean;
+  busy: boolean;
+  back: () => void;
+  refresh: () => void;
+  buy: (id:number) => void;
+};
+
+export function CustomerPanel({customer,data,currency,bn,busy,back,refresh,buy}:Props) {
+  const t=(en:string, local:string)=>bn?local:en;
+  const amount=(n:number)=>currency+" "+Number(n).toFixed(2);
+  return <>
+    <Text style={ui.heading}>{customer.name} · {customer.suffix || "#"+customer.id}</Text>
+    <Button title={t("Back to basket","ঝুড়িতে ফিরুন")} disabled={busy} quiet onPress={back}/>
+    {(data.credit || data.storeCredit!==null || data.points!==null) &&
+      <View style={ui.card}>
+        <Text style={ui.label}>{t("Customer balances","গ্রাহকের ব্যালেন্স")}</Text>
+        {data.credit && <>
+          <Text style={ui.detail}>{t("Outstanding","বকেয়া")} · {amount(data.credit.outstanding)}</Text>
+          {data.credit.creditLimit!==null && <Text style={ui.detail}>{t("Credit limit","বাকির সীমা")} · {amount(data.credit.creditLimit)}</Text>}
+          {data.credit.available!==null && <Text style={ui.detail}>{t("Available credit","বাকি নেওয়ার সুযোগ")} · {amount(data.credit.available)}</Text>}
+        </>}
+        {data.storeCredit!==null && <Text style={ui.detail}>{t("Store credit","স্টোর ক্রেডিট")} · {amount(data.storeCredit)}</Text>}
+        {data.points!==null && <Text style={ui.detail}>{t("Loyalty points","লয়্যালটি পয়েন্ট")} · {data.points}</Text>}
+      </View>}
+    <Text style={ui.heading}>{t("Buy again","আবার কিনুন")}</Text>
+    {data.products===null ? <Text style={ui.detail}>{t("Purchase suggestions unavailable.","কেনাকাটার পরামর্শ পাওয়া যাচ্ছে না।")}</Text> :
+      !data.products.length ? <Text style={ui.detail}>{t("No eligible purchases at this branch.","এই শাখায় আবার কেনার মতো পণ্য নেই।")}</Text> :
+      <Text style={ui.detail}>{t("Add one unit or choose a batch. Review current prices before payment.","একটি পণ্য যোগ করুন বা ব্যাচ বাছুন। পেমেন্টের আগে বর্তমান দাম দেখুন।")}</Text>}
+    {data.products?.map(p=><View key={p.variantId} style={ui.card}>
+      <Text style={ui.label}>{p.name} · {p.sku || "#"+p.variantId}</Text>
+      <Text style={ui.detail}>{t("Previous purchases","আগের কেনাকাটা")} · {p.purchases}</Text>
+      <Button title={t("Add to basket","ঝুড়িতে যোগ করুন")} disabled={busy} onPress={()=>buy(p.variantId)}/>
+    </View>)}
+    <Button title={t("Refresh","হালনাগাদ করুন")} disabled={busy} quiet onPress={refresh}/>
+  </>;
+}

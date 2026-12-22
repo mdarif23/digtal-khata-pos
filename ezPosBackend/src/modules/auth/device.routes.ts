@@ -70,6 +70,7 @@ router.post("/android/open", handle(req => phone.open(req.get("Authorization"),r
 router.post("/android/close", handle(req => phone.close(req.get("Authorization"),req.body)));
 router.post("/android/tracking",handle(req=>phone.tracking(req.get("Authorization"),req.body)));
 router.get("/android/catalog", handle(req => phone.catalog(req.get("Authorization"),req.query)));
+router.post("/android/customer", handle(req => phone.customer(req.get("Authorization"),req.body)));
 router.get("/android/customers", handle(req => phone.customers(req.get("Authorization"),req.query)));
 router.post("/android/quote", handle(req => phone.quote(req.get("Authorization"),req.body)));
 router.post("/android/pay", handle(req => phone.pay(req.get("Authorization"),req.body)));

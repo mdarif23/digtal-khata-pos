@@ -14,6 +14,12 @@ export type Variant = {
   packs: Unit[];
 };
 export type Customer = { id: number; name: string; suffix: string | null };
+export type CustomerDetails = {
+  points: number | null;
+  storeCredit: number | null;
+  credit: { outstanding:number; available:number|null; creditLimit:number|null } | null;
+  products: { variantId:number; name:string; sku:string|null; purchases:number }[] | null;
+};
 export type Row = {
   batchId?:number;
   batch?:string;
@@ -75,6 +81,7 @@ export type Shift = {
   difference: number | null;
 };
 export type Status = {
+  customerLookup?:boolean;
   tracking?:boolean;
   baskets?: boolean;
   officeTools?:boolean;
@@ -141,6 +148,19 @@ export function adjust(
     )
     .filter((r) => r.quantity > 0);
 }
+// A purchase suggestion adds one current base unit. Tracked stock must
+// go through the live picker and cannot inherit an earlier sale's lot.
+export function repeatItem(rows: Row[], expected: number, product: Variant) {
+  if (product.id !== expected || product.tracking !== "none" ||
+      rows.some(row=>row.variantId===expected && hasTracking(row)) ||
+      !canAdd(rows,expected,null)) return null;
+  return adjust(rows,{
+    variantId: product.id,
+    name: product.name + " · " + (product.sku || "#" + product.id),
+    unit: {id:null,label:product.unit,factor:1},
+  },1);
+}
+
 export function amount(text: string) {
   if (!/^\d{1,8}(\.\d{0,2})?$/.test(text)) throw Error("Enter a valid amount.");
   return Number(text);

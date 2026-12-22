@@ -8,6 +8,7 @@ import {
   cashScope,
   journal,
   adjust,
+  repeatItem,
   basketQuantity,
   trackedRow,
   trackingLabel,
@@ -15,6 +16,26 @@ import {
   amount,
   receiptText,
 } from "../src/platform/cash.ts";
+
+test("Buy again adds one current base unit without copying a pack or its earlier price",()=>{
+  const product={id:7,name:"Tea",sku:"T-7",unit:"pc",price:15,tracking:"none"};
+  const pack={variantId:7,name:"Tea pack",unit:{id:4,label:"box",factor:6},quantity:2};
+  const added=repeatItem([pack],7,product);
+  assert.deepEqual(added,[pack,{variantId:7,name:"Tea · T-7",unit:{id:null,label:"pc",factor:1},quantity:1}]);
+  assert.equal(repeatItem(added,7,product)[1].quantity,2);
+  assert.equal(added[1].quantity,1);
+});
+
+test("Buy again rejects stale choices, tracked rows and exhausted cart limits",()=>{
+  const product={id:7,name:"Tea",sku:"T-7",unit:"pc",tracking:"none"};
+  const row=repeatItem([],7,product)[0];
+  assert.equal(repeatItem([],8,product),null);
+  for(const tracking of ["batch","serial",undefined])
+    assert.equal(repeatItem([],7,{...product,tracking}),null);
+  assert.equal(repeatItem([{...row,batchId:3}],7,product),null);
+  assert.equal(repeatItem([{...row,quantity:99999}],7,product),null);
+  assert.equal(repeatItem(Array.from({length:100},(_,i)=>({...row,variantId:i+8})),7,product),null);
+});
 
 const station = {
   platform: "android",

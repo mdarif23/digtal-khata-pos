@@ -47,6 +47,7 @@ export const env = {
   nativeReceipts: process.env.EZPOS_NATIVE_RECEIPTS === "true",
   windowsTracking: process.env.EZPOS_WINDOWS_TRACKING === "true",
   windowsCustomers: process.env.EZPOS_WINDOWS_CUSTOMERS === "true",
+  androidCustomers: process.env.EZPOS_ANDROID_CUSTOMERS === "true",
   androidTracking: process.env.EZPOS_ANDROID_TRACKING === "true",
   nativeBaskets: process.env.EZPOS_NATIVE_BASKETS === "true",
   nativeDailyReports: process.env.EZPOS_NATIVE_DAILY_REPORTS === "true",

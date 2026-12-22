@@ -136,7 +136,7 @@ async function request<T>(
     });
     if (response.status === 429)
       throw new RateLimited(response.headers.get("Retry-After"), response.headers.get("Date"));
-    if ((path === "baskets" || path === "stock" || path === "office" || path === "trade") && response.status === 403)
+    if ((path === "android/customer" || path === "baskets" || path === "stock" || path === "office" || path === "trade") && response.status === 403)
       throw new Rejected(
         (await response.json()).message || "Check permissions.",
       );
@@ -526,6 +526,10 @@ export async function connect(choice?: {
             "&after=" +
             after + (trackingEnabled ? "&tracked=1" : ""),
         ),
+      customerDetails: (customerId:number,shiftId:number) =>
+        call<import("./cash").CustomerDetails>("customer",{customerId,shiftId}),
+      repeatProduct: (customerId:number,shiftId:number,variantId:number) =>
+        call<Variant>("customer",{customerId,shiftId,variantId}),
       customers: (q: string) =>
         call<Customer[]>("customers?q=" + encodeURIComponent(q.trim())),
       quote: (shiftId: number, customerId: number | null, rows: Row[]) =>

@@ -1,3 +1,4 @@
+import { registerCustomer } from "./registerCustomer.js";
 import { createHmac, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { sql } from "drizzle-orm";
@@ -176,7 +177,7 @@ export async function status(header?: string) {
         [s.businessId, s.locationId, s.terminalId, s.userId, s.installationId],
       )
     ).rowCount;
-  return { shift, drawers, offline, tracking: trackingEnabled(s) };
+  return { shift, drawers, offline, tracking: trackingEnabled(s), customerLookup: !!shift && customerEnabled(s) };
 }
 export async function open(header: string | undefined, input: unknown) {
   const s = await till(header, "cash_register.open");
@@ -242,6 +243,41 @@ export async function customers(header: string | undefined, input: unknown) {
     )
   ).rows;
 }
+function customerEnabled(s: Till) {
+  return env.androidCustomers && !env.syncEnabled &&
+    ["pos.view","customers.view","products.view","pos.create_sale"].every(p=>s.permissions.includes(p));
+}
+
+export async function customer(header:string|undefined,input:unknown) {
+  const s=await till(header,"pos.view","customers.view","products.view","pos.create_sale");
+  if (!customerEnabled(s)) throw new ForbiddenError("Customer lookup unavailable.");
+  const {customerId,shiftId,variantId}=z.object({customerId:id,shiftId:id,variantId:id.optional()}).strict().parse(input);
+  if ((await current(s))?.id!==shiftId) throw new ConflictError("Refresh your current shift.");
+  const actor=await readBusinessActor(s.businessId,s.userId);
+  if (actor?.status!=="active" || actor.subscriptionAccess.accessMode!=="full")
+    throw new ForbiddenError("Customer lookup unavailable.");
+  const summary=await registerCustomer(s.businessId,s.locationId,customerId,actor.membership.permissions);
+  if (!summary.products) {
+    if (variantId) throw new ForbiddenError("Purchase suggestions unavailable.");
+    return summary;
+  }
+  // Recheck the customer's current branch history on every add. Do not
+  // accept a client price, use a stale catalog page or copy a previous lot.
+  const ids=summary.products.map(p=>p.variantId);
+  const eligible=ids.length ? (await pool.query(
+    `SELECT v.id,coalesce(p.tracking_type,'none') AS tracking
+     FROM product_variants v JOIN products p ON p.id=v.product_id AND p.business_id=v.business_id
+     WHERE v.business_id=$1 AND v.id=ANY($2::int[]) AND (coalesce(p.tracking_type,'none')='none'
+        OR ($3 AND p.tracking_type='batch'))`,[s.businessId,ids,trackingEnabled(s)])).rows : [];
+  const products=summary.products.filter(p=>eligible.some(v=>v.id===p.variantId));
+  if (!variantId) return {...summary,products};
+  if (!products.some(p=>p.variantId===variantId)) throw new ConflictError("Refresh the available purchases.");
+  const page=await catalogPage(s,{tracked:"1"},variantId);
+  const item=page.items[0];
+  if (!item || item.tracking==="serial") throw new ConflictError("Refresh the available purchases.");
+  return item;
+}
+
 function trackingEnabled(s: Till) {
   return env.androidTracking && !env.syncEnabled && s.permissions.includes("inventory.view");
 }
@@ -256,6 +292,9 @@ export async function tracking(header:string|undefined,input:unknown) {
 }
 export async function catalog(header: string | undefined, input: unknown) {
   const s = await till(header, "products.view", "pos.create_sale");
+  return catalogPage(s,input);
+}
+async function catalogPage(s:Till,input:unknown,exactId?:number) {
   const { q, barcode, after, tracked } = query
     .extend({
       tracked: z.literal("1").optional(),
@@ -265,7 +304,7 @@ export async function catalog(header: string | undefined, input: unknown) {
     .strict()
     .parse(input);
   const term = "%" + q + "%";
-  const match = barcode
+  const match = exactId ? sql`v.id=${exactId}` : barcode
     ? sql`v.barcode=${barcode}`
     : sql`(p.name ILIKE ${term} OR v.sku ILIKE ${term} OR v.barcode ILIKE ${term})`;
   const { rows } =
