@@ -10,6 +10,7 @@ import { LanguageToggle } from "@/i18n/LanguageToggle.js";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
 import { ProductList } from "@/features/pos/components/pos/ProductList.js";
 import { BundleCards } from "@/features/pos/components/pos/BundleCards.js";
+import { WindowsBasketEditor } from "../components/pos/WindowsBasketEditor.js";
 import { SpeedKeyGrid } from "@/features/pos/speedKeys/SpeedKeyGrid";
 import { CartHeader } from "@/features/pos/components/pos/CartHeader.js";
 import CartItems, {
@@ -804,6 +805,14 @@ function Pos() {
                 onClick={() => void refreshDesktopStock()}>
                 {refreshingStock ? "Refreshing…" : "Refresh stock"}
               </Button>}
+              {window.ezposDesktop?.pricing && !!cart.length && <WindowsBasketEditor
+                blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || isSuccessDialogOpen || counterOpen}
+                allowed={hasPermission("pos.apply_discount")}
+                discount={form.watch("discount")} coupon={form.watch("couponCode")}
+                apply={pricing=>{
+                  form.setValue("discount",pricing.discount ?? null);
+                  form.setValue("couponCode",pricing.couponCode);
+                }}/>}
               {window.ezposDesktop?.baskets && <BasketDialog
                 blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || isSuccessDialogOpen || counterOpen}
                 customerId={form.watch("customerId") || null}
@@ -814,9 +823,13 @@ function Pos() {
               {window.ezposDesktop?.stockTools && <StockDialog blocked={!!cart.length || !!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen}/>}
               {window.ezposDesktop?.tradeTools && <TradeDialog blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || (!!cart.length && totals.quoteCurrent===false)} basket={()=>{
                 const values=form.getValues();
-                if(values.discount?.value||values.couponCode||values.charges?.length||values.vatPercent||cart.some(i=>i.discount?.value||i.batchId||i.markdownId||i.priceOverride||i.serialNumbers?.length))
-                  throw Error("Use a standard basket without manual adjustments.");
-                return {items:cart.map(i=>({variantId:i.variants[0]!.id!,quantity:i.quantity,uomConversionId:i.uomConversionId??null})),
+                if(totals.couponError) throw Error(totals.couponError);
+                if(values.charges?.length||values.vatPercent||cart.some(i=>i.batchId||i.markdownId||i.priceOverride||i.serialNumbers?.length))
+                  throw Error("Use untracked items without charges, overrides or manual VAT.");
+                return {items:cart.map(i=>({variantId:i.variants[0]!.id!,quantity:i.quantity,uomConversionId:i.uomConversionId??null,
+                      ...(i.discount?.value && {discount:i.discount})})),
+                    ...(values.discount?.value && {discount:values.discount}),
+                    ...(values.couponCode && {couponCode:values.couponCode}),
                     customerId:values.customerId||null,total:totals.finalTotal};
               }} finish={()=>{resetCart();form.reset();setShowCustomerInfo(null);void queryClient.invalidateQueries();}}/>}
               {window.ezposDesktop?.cashTools ? <RegisterActions blocked={!!cart.length || !!saved || !!cardCheckoutId || storageBlocked}
@@ -867,7 +880,8 @@ function Pos() {
         {/* Bundle & Combo Phase 2: live fixed bundles with one-tap add.
             Self-hiding — absent offline, while loading, or with no live
             bundles — so scanning and the grid keep their rhythm. */}
-        {!window.ezposDesktop && !pendingCheckout && <BundleCards />}
+        {(!window.ezposDesktop || (window.ezposDesktop.pricing && online && !storageBlocked && !counterOpen &&
+          !isPaymentDialogOpen && !isSuccessDialogOpen)) && !pendingCheckout && <BundleCards />}
         <section inert={Boolean(pendingCheckout || storageBlocked)} className="flex h-[60dvh] min-h-[420px] shrink-0 flex-col overflow-hidden rounded-xl border bg-background shadow-sm lg:h-full lg:min-h-0 lg:shrink">
           {/* Page-scoped wedge capture pauses while checkout/receipt dialogs
               are up — scans must never edit the cart mid-payment. */}

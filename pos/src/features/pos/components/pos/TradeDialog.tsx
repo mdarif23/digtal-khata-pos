@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  adjustedBasket,
   blankTrade,
   tradeCommand,
   redemptionPoints,
@@ -147,6 +148,7 @@ export function TradeDialog({ blocked, basket, finish }: Props) {
   const choices = filled
     ? (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
         .filter(a => order?.customerId || (a !== "store_credit" && a !== "loyalty_points"))
+        .filter(a => !(order && adjustedBasket(order)) || !["card","bangla_qr","exchange"].includes(a))
     : (["return", "void"] as const);
   const reverse = form && ["return", "exchange", "void"].includes(form.action);
   const r = result ?? (!pending && !form ? history.last : undefined);

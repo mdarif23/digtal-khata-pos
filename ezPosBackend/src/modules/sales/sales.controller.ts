@@ -1,3 +1,4 @@
+import { windowsFeatures } from "../auth/windowsLookup.js";
 import { historyPage } from "./historyPage.js";
 import { readBulkList } from "../sales/checkoutQueue.js";
 import type { Request, Response } from "express";
@@ -105,7 +106,8 @@ export async function createSale(req: Request, res: Response) {
       });
     }
     if (req.desktop && (!payload.idempotencyKey || payload.payments.length !== 1 ||
-        payload.payments[0]?.method !== "cash" || hasOverride || hasDiscount || payload.delivery ||
+        payload.payments[0]?.method !== "cash" || hasOverride || payload.delivery ||
+        ((hasDiscount || payload.couponCode) && (!windowsFeatures(req).pricing || payload.reviewedTotal == null)) ||
         payload.items.some(i => !Number.isSafeInteger(i.quantity)))) {
       return res.status(400).json({message:"The Windows pilot supports whole-unit cash sales only."});
     }

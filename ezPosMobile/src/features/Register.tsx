@@ -1,3 +1,5 @@
+import { BasketEditor } from "./BasketEditor";
+import type { BasketPricing, BundleOffer, BasketDiscount } from "@ezpos/pos-core";
 import { CustomerPanel } from "./CustomerPanel";
 import { Allowances } from "./Allowances";
 import { Baskets } from "./Baskets";
@@ -24,6 +26,7 @@ import {
   type Customer,
   type CustomerDetails,
   repeatItem,
+  completeBundle,
   type Variant,
   type Pending,
   type Row,
@@ -67,6 +70,8 @@ type Page =
   | "cart"
   | "baskets"
   | "tracking"
+  | "editBasket"
+  | "offers"
   | "quantity"
   | "receipts"
   | "customers"
@@ -108,6 +113,14 @@ export default function Register({
   const [drawer, setDrawer] = useState<number>();
   const [value, setValue] = useState("");
   const [rows, setRows] = useState<Row[]>([]);
+  const [pricing,setPricing]=useState<BasketPricing>({});
+  const [offers,setOffers]=useState<BundleOffer[]>([]);
+  const adjusted=!!(pricing.discount || pricing.couponCode || rows.some(r=>r.discount));
+  const discountLabel=(d:BasketDiscount)=>d.value+(d.type==="percentage"?"%":" "+summary.currency);
+  useEffect(()=>{
+    setQuote(undefined);
+    if (!rows.length) setPricing({});
+  },[rows]);
   const [basketMenu, setBasketMenu] = useState<BasketMenu>();
   const [selection,setSelection] = useState<{
     product:Variant; kind:"batch"|"serial"; first:Awaited<ReturnType<typeof api.tracking>>;
@@ -361,7 +374,12 @@ export default function Register({
     />
   );
   const back = button(t("Back", "ফিরুন"), () => go("sell"), true);
-  const basketTools = state?.baskets && !api.disconnected && shift ? button(
+  const offerButton = state?.pricing && shift && !api.disconnected ? button(
+    t("Bundle offers","বান্ডেল অফার"),()=>run(async()=>{
+      setOffers(await api.bundles(shift.id));
+      go("offers");
+    }),true) : null;
+  const basketTools = state?.baskets && !api.disconnected && shift && !adjusted ? button(
     t("Holds and quotations", "রাখা ঝুড়ি ও কোটেশন"), () => run(async () => {
       setBasketMenu(await api.baskets<BasketMenu>({ action: "menu" }));
       go("baskets");
@@ -527,6 +545,7 @@ export default function Register({
       {rows.map((r) => (
         <View style={ui.card} key={r.variantId + ":" + r.unit.id}>
           <Text style={ui.label}>{r.name}</Text>
+          {r.discount && <Text style={ui.detail}>{t("Line discount","পণ্যের ছাড়")} · {discountLabel(r.discount)}</Text>}
           {hasTracking(r) ? <>
             <Text style={ui.detail}>{trackingLabel(r)}</Text>
             {button(r.quantity+" "+r.unit.label+" · "+t("Edit selection","নির্বাচন বদলান"),()=>pick({
@@ -546,6 +565,10 @@ export default function Register({
           </View>}
         </View>
       ))}
+      {pricing.discount && <Text style={ui.label}>{t("Basket discount","ঝুড়ির ছাড়")} · {discountLabel(pricing.discount)}</Text>}
+      {pricing.couponCode && <Text style={ui.label}>{t("Coupon","কুপন")} · {pricing.couponCode}</Text>}
+      {state?.pricing && !api.disconnected && rows.length>0 && button(t("Edit basket","ঝুড়ি সম্পাদনা"),()=>go("editBasket"),true)}
+      {offerButton}
       {chooseCustomer}
       {customer && state?.customerLookup && shift && !api.disconnected &&
         button(t("Balances and Buy again","ব্যালেন্স ও আবার কিনুন"),()=>viewCustomer(),true)}
@@ -553,7 +576,7 @@ export default function Register({
         t("Get server quote", "দাম যাচাই"),
         () =>
           run(async () => {
-            const q = await api.quote(shift!.id, customer?.id ?? null, rows);
+            const q = await api.quote(shift!.id, customer?.id ?? null, rows, pricing);
             setQuote(q);
             go("cash");
           }),
@@ -561,7 +584,7 @@ export default function Register({
         !rows.length,
       )}
       {rows.length || page === "cart" ? basketTools : null}
-      {!tracked && state?.handoff &&
+      {!adjusted && !tracked && state?.handoff &&
       rows.length > 0 &&
       !customer &&
       !counter.link &&
@@ -585,7 +608,7 @@ export default function Register({
             true,
           )
         : null}
-      {!tracked && state?.offline &&
+      {!adjusted && !tracked && state?.offline &&
       !slots.some((slot) => slot.state === "request") &&
       rows.length > 0 &&
       !customer &&
@@ -660,6 +683,27 @@ export default function Register({
           </View>
         ) : null}
         {page === "sell" && !rows.length ? basketTools : null}
+        {page==="sell" && !wide && !rows.length ? offerButton : null}
+        {page==="editBasket" && <BasketEditor rows={rows} pricing={pricing} bn={bn} allowed={!!state?.manualDiscount}
+          apply={(next,changes)=>{setRows(next);setPricing(changes);go("cart");}}
+          cancel={()=>go("cart")}/>}
+        {page==="offers" && <>
+          <Text style={ui.heading}>{t("Bundle offers","বান্ডেল অফার")}</Text>
+          <Text style={ui.detail}>{offers.length?t("Add only the missing units. The server confirms savings at checkout.","শুধু বাকি পণ্য যোগ করুন। পেমেন্টের আগে ছাড় যাচাই করুন।"):
+            t("No available bundles at this branch.","এই শাখায় কোনো বান্ডেল নেই।")}</Text>
+          {offers.map(offer=><View key={offer.id} style={ui.card}>
+            <Text style={ui.label}>{offer.name}
+              {typeof offer.rule?.bundlePrice==="number"?" · "+summary.currency+" "+money(offer.rule.bundlePrice):""}</Text>
+            {offer.components.map(c=><Text key={c.variantId} style={ui.detail}>{c.productName} · {c.sku} × {c.quantity} {c.unit}</Text>)}
+            {button(t("Add missing items","বাকি পণ্য যোগ করুন"),()=>run(async()=>{
+              const next=completeBundle(rows,offer);
+              if(next===rows) throw Error(t("All items already in basket.","সব পণ্য ঝুড়িতে আছে।"));
+              setRows(next);
+              go("cart");
+            }))}
+          </View>)}
+          {button(t("Back","ফিরুন"),()=>go(rows.length?"cart":"sell"),true)}
+        </>}
         {page==="sell" && !wide && !rows.length && state?.customerLookup && !api.disconnected &&
           (customer ? button(customer.name+" · "+t("View basket","ঝুড়ি দেখুন"),()=>go("cart"),true) : chooseCustomer)}
         {page==="tracking" && selection && <Tracking product={selection.product} first={selection.first}
@@ -669,7 +713,7 @@ export default function Register({
             if(row!==undefined){
               setRows(old=>{
                 const rest=old.filter(r=>r.variantId!==selection.product.id);
-                return row?[...rest,row]:rest;
+                return row?[...rest,{...row,...(selection.original?.discount && {discount:selection.original.discount})}]:rest;
               });
               setQuote(undefined);
             }
@@ -719,11 +763,13 @@ export default function Register({
             basket={{
               shiftId: shift?.id ?? 0,
               customerId: customer?.id ?? null,
-              total: quote?.total ?? 0,
+                total: quote?.total ?? 0,
+                ...pricing,
               items: rows.map((r) => ({
                 variantId: r.variantId,
                 quantity: r.quantity,
-                uomConversionId: r.unit.id,
+                  uomConversionId: r.unit.id,
+                  ...(r.discount && {discount:r.discount}),
               })),
             }}
             done={() => {
@@ -991,6 +1037,11 @@ export default function Register({
               {quote.subtotal != null ? (
                 <Text style={ui.label}>{t("Subtotal", "উপমোট")} {money(quote.subtotal)}</Text>
               ) : null}
+              {quote.itemDiscount ? <Text style={ui.detail}>{t("Line discounts","পণ্যের ছাড়")} −{money(quote.itemDiscount)}</Text>:null}
+              {quote.cartDiscount ? <Text style={ui.detail}>{t("Basket discount","ঝুড়ির ছাড়")} −{money(quote.cartDiscount)}</Text>:null}
+              {quote.promotions?.map(p=><Text key={p.id} style={ui.detail}>{p.name} · −{money(p.amount)}</Text>)}
+              {quote.coupon && <Text style={ui.detail}>{quote.coupon.code} · −{money(quote.coupon.discountAmount)}</Text>}
+              {quote.nearMisses?.slice(0,3).map(p=><Text key={p.name} style={ui.detail}>{p.name} · {p.reason}</Text>)}
               {quote.discount != null && quote.discount > 0 ? (
                 <Text style={ui.label}>{t("Discount", "ছাড়")} −{money(quote.discount)}</Text>
               ) : null}

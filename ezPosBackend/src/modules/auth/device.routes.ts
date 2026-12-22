@@ -45,7 +45,8 @@ router.get("/register", requireAuth, requireBusinessContext(), requireLocationAc
     const actor = req.membership!;
     const { rows: [business] } = await pool.query("SELECT name,mode FROM businesses WHERE id=$1", [actor.businessId]);
     const permissions = ["pos.view","pos.create_sale","products.view","customers.view","inventory.view","taxes.view",
-      "cash_register.open","cash_register.close","cash_register.view","cash_drawer.open","receipt_settings.view"]
+      "cash_register.open","cash_register.close","cash_register.view","cash_drawer.open","receipt_settings.view",
+      ...(windowsFeatures(req).pricing ? ["pos.apply_discount"] : [])]
       .filter(p => callerHasPermission(req,p) && (req.subscriptionAccess?.accessMode === "full" || p.endsWith(".view")));
     return { user: { id:req.user!.id, fullName:req.user!.fullName, email:req.user!.email },
       businesses: [{businessId:actor.businessId,businessName:business.name,mode:business.mode,
@@ -72,6 +73,7 @@ router.post("/android/tracking",handle(req=>phone.tracking(req.get("Authorizatio
 router.get("/android/catalog", handle(req => phone.catalog(req.get("Authorization"),req.query)));
 router.post("/android/customer", handle(req => phone.customer(req.get("Authorization"),req.body)));
 router.get("/android/customers", handle(req => phone.customers(req.get("Authorization"),req.query)));
+router.post("/android/bundles", handle(req => phone.bundles(req.get("Authorization"),req.body)));
 router.post("/android/quote", handle(req => phone.quote(req.get("Authorization"),req.body)));
 router.post("/android/pay", handle(req => phone.pay(req.get("Authorization"),req.body)));
 router.post("/android/reserve", handle(req => disconnected.reserve(req.get("Authorization"),req.body)));

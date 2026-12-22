@@ -12,6 +12,11 @@ import type { PosBundle } from "./bundleCart.js";
 export async function fetchActiveBundlesApi(
   locationId: number | null,
 ): Promise<PosBundle[]> {
+  if (window.ezposDesktop) {
+    if (!window.ezposDesktop.pricing) return [];
+    const response = await axios.post<{data:PosBundle[]}>("/auth/device/register/lookup",{action:"bundles"});
+    return response.data.data;
+  }
   const res = await axios.get<{ data: PosBundle[] }>("/promotions/active-bundles", {
     params: locationId != null ? { locationId } : {},
   });
@@ -28,7 +33,7 @@ export function useActiveBundles(enabled = true) {
   return useQuery({
     queryKey: bundlesKeys.location(activeLocationId ?? null),
     queryFn: () => fetchActiveBundlesApi(activeLocationId ?? null),
-    enabled: enabled && navigator.onLine,
+    enabled: enabled && navigator.onLine && (!window.ezposDesktop || !!window.ezposDesktop.pricing),
     staleTime: 60_000,
     retry: 1,
   });

@@ -18,6 +18,38 @@ import {
 import { fetchSellUnits } from "../hooks/useSellUnits.js";
 import { useSessionStore } from "@/auth/sessionStore.js";
 
+// Apply stock movements in base units across all selling units of a SKU.
+// Release decreases only after every increase has succeeded.
+export function applyBasketLines(
+  original: CartStore["cart"],
+  lines: ReturnType<typeof import("@ezpos/pos-core").reviewBasket>["lines"],
+) {
+  if (original !== useCartStore.getState().cart || lines.length !== original.length)
+    throw Error("Basket changed. Reopen the editor.");
+  const changes = new Map<number,number>();
+  const next = original.flatMap((row,index)=>{
+    const line = lines[index];
+    if (line && line.quantity !== row.quantity &&
+        (row.serialNumbers?.length || row.batchId || row.trackingType==="serial" || row.trackingType==="batch"))
+      throw Error("Edit tracked quantities in the stock picker.");
+    const id = row.variants[0]!.id!;
+    const delta = ((line?.quantity ?? 0)-row.quantity)*(row.conversionFactor ?? 1);
+    changes.set(id,(changes.get(id) ?? 0)+delta);
+    return line ? [{...row,quantity:line.quantity,enteredQuantity:line.quantity,discount:line.discount ?? null}] : [];
+  });
+  const taken = new Map<number,number>();
+  for (const [id,n] of changes) {
+    if (n<=0) continue;
+    if (!productCatalogActions.tryTakeVariantStock(id,n)) {
+      for (const [key,amount] of taken) productCatalogActions.returnVariantStock(key,amount);
+      throw Error("Not enough stock for these quantities.");
+    }
+    taken.set(id,n);
+  }
+  for (const [id,n] of changes) if (n<0) productCatalogActions.returnVariantStock(id,-n);
+  useCartStore.setState({cart:next,checkoutIdempotencyKey:null});
+}
+
 /** Unit fields stamped onto every line so persisted carts are self-describing. */
 function unitFieldsFor(unit: SellUnitRef | undefined, fallbackPrice: number) {
   if (unit && unit.uomConversionId != null) {
@@ -337,11 +369,17 @@ export const useCartStore = create<CartStore>((set, get) => ({
       };
     });
   },
-  addDiscount: (variantId, discountValue, discountType) => {
+  addDiscount: (variantId, discountValue, discountType, unit) => {
     set((state) => {
+      // Older callers omit the unit. Only infer it for an unambiguous line.
+      const matches = state.cart.filter(item =>
+        item.variants.some(v => v.id === variantId) &&
+        (unit === undefined || lineMatchesUnit(item, unit))
+      );
+      if (matches.length !== 1) return state;
       return {
         cart: state.cart.map((item) =>
-          item.variants.some((v) => v.id === variantId)
+          item === matches[0]
             ? {
                 ...item,
                 discount: { value: discountValue, type: discountType },

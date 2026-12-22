@@ -69,6 +69,7 @@ export const env = {
   nativeCounts: process.env.EZPOS_NATIVE_COUNTS === "true",
   nativeAdjustments: process.env.EZPOS_NATIVE_ADJUSTMENTS === "true",
   nativeTransfers: process.env.EZPOS_NATIVE_TRANSFERS === "true",
+  nativePricing: process.env.EZPOS_NATIVE_PRICING === "true",
   nativeDue: process.env.EZPOS_NATIVE_DUE === "true",
   nativeCustomerPayments: process.env.EZPOS_NATIVE_CUSTOMER_PAYMENTS === "true",
   nativeCustomerHistory: process.env.EZPOS_NATIVE_CUSTOMER_HISTORY === "true",

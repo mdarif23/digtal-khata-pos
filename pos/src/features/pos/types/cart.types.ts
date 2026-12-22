@@ -137,6 +137,7 @@ export interface CartStore {
     variantId: number,
     discountValue: number,
     discountType: DiscountType,
+    uomConversionId?: number | null,
   ) => void;
   addSerialItem: (
     product: ProductType,

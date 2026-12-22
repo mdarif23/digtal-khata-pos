@@ -454,6 +454,7 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
   const switchLineUnit = useCartStore((s) => s.switchLineUnit);
   const replaceLineUnit = useCartStore((s) => s.replaceLineUnit);
   const addDiscount = useCartStore((s) => s.addDiscount);
+  const { hasPermission } = usePermissions();
   const addSerialItem = useCartStore((s) => s.addSerialItem);
   const catalogProducts = useRegisterProducts() ?? [];
 
@@ -598,14 +599,14 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
               )}
 
               {quotedPrice?.source && <span className="text-xs text-muted-foreground">{quotedPrice.source.name}</span>}
-              <CartItemDiscount
+              {(!window.ezposDesktop || (window.ezposDesktop.pricing && hasPermission("pos.apply_discount"))) && <CartItemDiscount
                 variantId={variantId}
                 discount={item.discount}
                 lineBase={line.base}
                 lineTotal={line.total}
                 hasDiscount={line.discountAmount > 0}
-                addDiscount={addDiscount}
-              />
+                addDiscount={(id,value,type)=>addDiscount(id,value,type,lineUnit)}
+              />}
 
               <PriceOverrideDialog item={item} variantId={variantId} lineUnit={lineUnit} />
             </div>
@@ -844,7 +845,8 @@ export function CartCalculation({
         </div>}
         <div className={actionWidth}>
           {/* discount is applied on the amount after item discounts */}
-          <DiscountModal form={form} subTotal={totals.itemsTotal} openSignal={discountSignal} />
+          {(!desktop || (window.ezposDesktop?.pricing && hasPermission("pos.apply_discount"))) &&
+            <DiscountModal form={form} subTotal={totals.itemsTotal} openSignal={discountSignal} />}
         </div>
         {quoteShown && (
           <div className="col-span-3">
@@ -864,7 +866,7 @@ export function CartCalculation({
         {/* Full-width rows (12/12): the coupon placeholder and the charge
             button must span the whole footer. */}
         <div className="col-span-12">
-          <CouponInput form={form} />
+          {(!desktop || window.ezposDesktop?.pricing) && <CouponInput form={form} />}
         </div>
         <div className="col-span-12">
           <ChargesEditor form={form} />

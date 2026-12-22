@@ -88,6 +88,7 @@ export class Register {
   }
   get tracking(){return this.identity?.tracking === true;}
   get customerLookup(){return this.identity?.customerLookup === true;}
+  get pricing(){return this.identity?.pricing === true;}
   get baskets(){return this.identity?.baskets === true;}
   get officeTools(){return !!this.identity && (!!this.identity.officeTools||!!this.office(this.scope).read().pending);}
   private stock(scope:string){

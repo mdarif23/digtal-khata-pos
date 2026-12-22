@@ -1,5 +1,6 @@
 export * from "./access/installed.js";
 export * from "./checkout/cartPricing.js";
+export * from "./checkout/basketEditor.js";
 export * from "./checkout/prepare.js";
 export * from "./checkout/workflow.js";
 export * from "./register.js";

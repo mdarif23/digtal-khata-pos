@@ -40,7 +40,8 @@ export const useHardwareStore = create<HardwareState>()(
   persist(
     (set, get) => ({
       mode: "browser",
-      autoDrawerKick: true,
+      // New installed registers start without an accepted drawer. Preserve saved settings.
+      autoDrawerKick: typeof window === "undefined" || !window.ezposDesktop,
       usbSupported: isUsbSupported(),
       connected: false,
       lastError: null,

@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { env } from "../../config/env.js";
+import { checkPricing, nativeCoupon, nativeDiscount } from "./registerPricing.js";
 import { getLoyaltyProgram } from "../../services/loyalty.js";
 import { roundMoney } from "../../utils/roundMoney.js";
 import { db, pool } from "../../db/schema/index.js";
@@ -63,7 +64,9 @@ const schema = z.union([
       points: z.number().positive().multipleOf(0.01).optional(),
       key,
       shiftId: id,
-      items: z.array(item).min(1).max(100),
+      items: z.array(item.extend({discount:nativeDiscount.optional()})).min(1).max(100),
+      discount: nativeDiscount.optional(),
+      couponCode: nativeCoupon.optional(),
       customerId: id.nullable(),
       total: money.positive(),
       cash: money,
@@ -380,6 +383,10 @@ export async function tradeOperation(
         throw new BadRequestError("Use active untracked counter items.");
     }
     if ("items" in cmd) {
+      checkPricing(cmd,can("pos.apply_discount"));
+      if ((cmd.action==="card" || cmd.action==="bangla_qr") &&
+          (cmd.discount || cmd.couponCode || cmd.items.some(i=>i.discount)))
+        throw new BadRequestError("Use a standard basket for verified gateway payments.");
       if (
         cmd.cash >= cmd.total ||
         (cmd.cash > 0 && !allowed.split) ||
@@ -395,8 +402,9 @@ export async function tradeOperation(
         customerId: cmd.customerId,
         idempotencyKey: cmd.key,
         saleDate: new Date().toISOString(),
-        items: cmd.items.map((i) => ({ ...i, unitPrice: 0, discount: null })),
-        discount: null,
+        items: cmd.items.map((i) => ({ ...i, unitPrice: 0, discount: i.discount ?? null })),
+        discount: cmd.discount ?? null,
+        ...(cmd.couponCode && {couponCode:cmd.couponCode}),
         vatPercent: 0,
         reviewedTotal: cmd.total,
         payments: [

@@ -1,3 +1,4 @@
+import { checkPricing, nativeCoupon, nativeDiscount, pricingEnabled, registerBundles } from "./registerPricing.js";
 import { registerCustomer } from "./registerCustomer.js";
 import { createHmac, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -177,7 +178,9 @@ export async function status(header?: string) {
         [s.businessId, s.locationId, s.terminalId, s.userId, s.installationId],
       )
     ).rowCount;
-  return { shift, drawers, offline, tracking: trackingEnabled(s), customerLookup: !!shift && customerEnabled(s) };
+  const pricing = !!shift && pricingEnabled() && ["pos.view","pos.create_sale","products.view"].every(p=>s.permissions.includes(p));
+  return { shift, drawers, offline, tracking: trackingEnabled(s), customerLookup: !!shift && customerEnabled(s),
+    pricing, manualDiscount: pricing && s.permissions.includes("pos.apply_discount") };
 }
 export async function open(header: string | undefined, input: unknown) {
   const s = await till(header, "cash_register.open");
@@ -334,10 +337,19 @@ async function catalogPage(s:Till,input:unknown,exactId?:number) {
   return { items: rows.slice(0, 20), more: rows.length > 20 };
 }
 
+export async function bundles(header:string|undefined, input:unknown) {
+  const s = await till(header,"pos.view","pos.create_sale","products.view");
+  const {shiftId} = z.object({shiftId:id}).strict().parse(input);
+  if ((await current(s))?.id!==shiftId) throw new ConflictError("Refresh the current shift.");
+  return registerBundles(s.businessId,s.locationId);
+}
+
 const cart = z
   .object({
     shiftId: id,
     customerId: id.nullable(),
+    discount: nativeDiscount.optional(),
+    couponCode: nativeCoupon.optional(),
     items: z
       .array(
         z
@@ -345,6 +357,7 @@ const cart = z
             variantId: id,
             quantity: z.number().int().positive().max(99999),
             uomConversionId: id.nullable(),
+            discount: nativeDiscount.optional(),
             batchId:id.optional(),
             serialNumbers:z.array(z.string().trim().min(1).max(100)).min(1).max(100).optional(),
           })
@@ -379,6 +392,7 @@ export async function quote(header: string | undefined, input: unknown) {
   if ((await current(s))?.id !== order.shiftId)
     throw new ConflictError("Open your shift first.");
   checkCustomer(s, order.customerId);
+  checkPricing(order,s.permissions.includes("pos.apply_discount"));
   const ids = [...new Set(order.items.map((item) => item.variantId))];
   const valid = await pool.query(
     `SELECT v.id,coalesce(p.tracking_type,'none') AS tracking FROM product_variants v JOIN products p ON p.id=v.product_id AND p.business_id=v.business_id
@@ -409,13 +423,15 @@ export async function quote(header: string | undefined, input: unknown) {
     {
       items: order.items,
       customerId: order.customerId,
-      cartDiscount: null,
+      cartDiscount: order.discount ?? null,
+      couponCode: order.couponCode,
       vatPercent: 0,
     },
     false,
     undefined,
     true,
   );
+  if (totals.couponError) throw new BadRequestError(totals.couponError);
   if (
     !totals.installedLines ||
     totals.finalTotal <= 0 ||
@@ -442,7 +458,13 @@ export async function quote(header: string | undefined, input: unknown) {
     key,
     total: totals.finalTotal,
     subtotal: totals.itemsBase,
-    discount: Math.round((totals.itemsBase - totals.afterDiscount) * 100) / 100,
+    discount: Math.round((totals.itemsBase - totals.afterDiscount + (totals.coupon?.discountAmount ?? 0)) * 100) / 100,
+    ...(pricingEnabled() && {
+      itemDiscount:totals.itemDiscount, cartDiscount:totals.cartDiscountAmount,
+      promotions:totals.promotions?.applied.map(({id,name,amount})=>({id,name,amount})),
+      nearMisses:totals.nearMisses?.map(({name,reason})=>({name,reason})),
+      coupon:totals.coupon && {code:totals.coupon.code,discountAmount:totals.coupon.discountAmount},
+    }),
     vat: totals.vat,
   };
 }
@@ -478,11 +500,12 @@ export async function pay(header: string | undefined, input: unknown) {
   const sale = saleInputV1.parse({
     saleDate,
     customerId: order.customerId,
-    items: order.items.map((i) => ({ ...i, unitPrice: 0, discount: null })),
+    items: order.items.map((i) => ({ ...i, unitPrice: 0, discount: i.discount ?? null })),
     payments: [{ method: "cash", amount: total, tendered: proof.cash }],
     reviewedTotal: total,
     vatPercent: 0,
-    discount: null,
+    discount: order.discount ?? null,
+    ...(order.couponCode && {couponCode: order.couponCode}),
     idempotencyKey: key,
   });
   const { receipt: r } = await createSale(
@@ -494,7 +517,7 @@ export async function pay(header: string | undefined, input: unknown) {
     {
       desktopShift: order.shiftId,
       androidQuote: { lines, expiresAt: Date.parse(saleDate) + 5 * 60_000,
-        tracking:trackingEnabled(s) },
+        tracking:trackingEnabled(s), canDiscount:s.permissions.includes("pos.apply_discount") },
     },
   );
   return {

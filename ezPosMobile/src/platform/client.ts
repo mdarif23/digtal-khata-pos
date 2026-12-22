@@ -532,14 +532,17 @@ export async function connect(choice?: {
         call<Variant>("customer",{customerId,shiftId,variantId}),
       customers: (q: string) =>
         call<Customer[]>("customers?q=" + encodeURIComponent(q.trim())),
-      quote: (shiftId: number, customerId: number | null, rows: Row[]) =>
+      bundles: (shiftId:number) => call<import("@ezpos/pos-core").BundleOffer[]>("bundles",{shiftId}),
+      quote: (shiftId: number, customerId: number | null, rows: Row[], pricing:import("@ezpos/pos-core").BasketPricing={}) =>
         call<Quote>("quote", {
+          ...pricing,
           shiftId,
           customerId,
           items: rows.map((r) => ({
             variantId: r.variantId,
             quantity: r.quantity,
             uomConversionId: r.unit.id,
+            ...(r.discount ? {discount:r.discount} : {}),
             ...(r.batchId ? {batchId:r.batchId} : {}),
             ...(r.serialNumbers ? {serialNumbers:r.serialNumbers} : {}),
           })),

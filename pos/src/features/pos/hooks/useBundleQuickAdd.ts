@@ -53,6 +53,10 @@ export function useBundleQuickAdd() {
         return false;
       }
 
+      if (useCartStore.getState().cart !== cart) {
+        toast.add({type:"info",description:"Basket changed. Review it and add the bundle again."});
+        return false;
+      }
       const missing = missingForBundle(bundle, cartQuantityByVariant(cart));
       if (missing.length === 0) {
         toast.add({
@@ -90,7 +94,8 @@ export function useBundleQuickAdd() {
           p.variants.some((v) => v.id === component.variantId),
         );
         if (!product) continue; // quickAddBlocks already rejected this case
-        state.addToCart(product, undefined, component.missing);
+        const variant = product.variants.find(v=>v.id===component.variantId)!;
+        state.addToCart({...product,variants:[variant]}, undefined, component.missing);
       }
       toast.add({
         type: "success",

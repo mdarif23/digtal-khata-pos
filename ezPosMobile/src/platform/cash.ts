@@ -22,6 +22,7 @@ export type CustomerDetails = {
   products: { variantId:number; name:string; sku:string|null; purchases:number }[] | null;
 };
 export type Row = {
+  discount?: import("@ezpos/pos-core").BasketDiscount;
   batchId?:number;
   batch?:string;
   serialNumbers?:string[];
@@ -52,6 +53,11 @@ export type Quote = {
   total: number;
   subtotal?: number;
   discount?: number;
+  itemDiscount?: number;
+  cartDiscount?: number;
+  coupon?: { code:string;discountAmount:number };
+  promotions?: {id:number;name:string;amount:number}[];
+  nearMisses?: {name:string;reason:string}[];
   vat: number;
 };
 export type Receipt = {
@@ -82,6 +88,8 @@ export type Shift = {
   difference: number | null;
 };
 export type Status = {
+  pricing?:boolean;
+  manualDiscount?:boolean;
   customerLookup?:boolean;
   tracking?:boolean;
   baskets?: boolean;
@@ -160,6 +168,27 @@ export function repeatItem(rows: Row[], expected: number, product: Variant) {
     name: product.name + " · " + (product.sku || "#" + product.id),
     unit: {id:null,label:product.unit,factor:1},
   },1);
+}
+
+// Bundle quantities are expressed in base units. Top up only what is missing
+// and never mutate the original basket when a later component is invalid.
+export function completeBundle(rows:Row[], offer:import("@ezpos/pos-core").BundleOffer) {
+  let next=rows;
+  for (const component of offer.components) {
+    const matching=next.filter(row=>row.variantId===component.variantId);
+    const count=matching.reduce((sum,row)=>sum+row.quantity*row.unit.factor,0);
+    const missing=component.quantity-count;
+    if (!Number.isSafeInteger(missing) || matching.some(hasTracking)) throw Error("Review bundle units.");
+    if (missing<=0) continue;
+    const base=matching.find(r=>r.unit.id===null);
+    if ((!base && next.length>=100) || (base?.quantity ?? 0)+missing>99999)
+      throw Error("Check basket limits before adding the bundle.");
+    next=adjust(next,{
+      variantId:component.variantId, name:(component.productName ?? offer.name)+" · "+(component.sku || "#"+component.variantId),
+      unit:{id:null,label:component.unit,factor:1},
+    },missing);
+  }
+  return next;
 }
 
 export function amount(text: string) {

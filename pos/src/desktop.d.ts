@@ -3,6 +3,7 @@ interface Window {
   ezposDesktop?: {
     readonly tracking?:boolean;
     readonly customerLookup?:boolean;
+    readonly pricing?:boolean;
     readonly baskets?:boolean;
     readonly officeTools?:boolean;
     readonly stockTools?:boolean;

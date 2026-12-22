@@ -35,6 +35,7 @@ vi.mock("@/features/products/hooks/useProducts.js", () => ({
 }));
 
 import {
+  applyBasketLines,
   resumeHeldItems,
   restorePersistedCart,
   useCartStore,
@@ -314,6 +315,28 @@ const boxUnit = {
 } as const;
 
 describe("UOM cart lines", () => {
+  it("restores earlier stock and leaves the basket unchanged if the second increase fails", () => {
+    const store = useCartStore.getState();
+    store.addToCart(product(1, [variant(11)]), boxUnit);
+    store.addToCart(product(2, [variant(22)]));
+    const cart = useCartStore.getState().cart;
+    catalogState.tryTakeVariantStock.mockReturnValueOnce(true).mockReturnValueOnce(false);
+    expect(() => applyBasketLines(cart, [{quantity:2},{quantity:3}])).toThrow(/stock/);
+    expect(catalogState.returnVariantStock).toHaveBeenCalledWith(11,boxUnit.conversionFactor);
+    expect(useCartStore.getState().cart).toBe(cart);
+  });
+  it("edits the discount on one selling unit without changing another", () => {
+    const item = product(1, [variant(11)]);
+    const store = useCartStore.getState();
+    store.addToCart(item);
+    store.addToCart(item, boxUnit);
+    store.addDiscount(11, 5, "fixed", boxUnit.uomConversionId);
+    store.addDiscount(11, 12, "percentage", null);
+    expect(useCartStore.getState().cart.map(row => row.discount)).toEqual([
+      {type:"percentage",value:12}, {type:"fixed",value:5},
+    ]);
+  });
+
   it("adds a Box line with per-unit price, factor and enteredQuantity mirror", () => {
     useCartStore.getState().addToCart(product(1, [variant(11)]), boxUnit);
 

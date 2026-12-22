@@ -1,3 +1,4 @@
+import { checkPricing } from "../auth/registerPricing.js";
 import { choices } from "../auth/stockChoices.js";
 import { lockCounterMode } from "../businesses/checkoutAccess.js";
 import { containsText, matchingVariants } from "../products/catalogSearch.js";
@@ -922,7 +923,8 @@ export interface WarrantyReceiptSummary {
   validUntil: Date;
 }
 
-export async function getSaleReceipt(businessId: number, saleId: number, allowedLocationIds?: number[] | null) {
+export async function getSaleReceipt(businessId: number, saleId: number, allowedLocationIds?: number[] | null,
+  options: { includeCouponInDiscount?: boolean } = {}) {
   const [sale] = await db
     .select({
       id: sales.id,
@@ -933,7 +935,13 @@ export async function getSaleReceipt(businessId: number, saleId: number, allowed
       saleDate: sales.saleDate,
       createdAt: sales.createdAt,
       subtotal: sales.subtotal,
-      discount: sales.discount,
+      // Installed receipts show one savings total. The sale ledger stores coupons separately.
+      discount: options.includeCouponInDiscount
+        ? sql<number>`coalesce(${sales.discount},0) + coalesce((
+            SELECT cr.discount_amount FROM coupon_redemptions cr
+            WHERE cr.business_id=${sales.businessId} AND cr.sale_id=${sales.id}
+          ),0)`
+        : sales.discount,
       vat: sales.vat,
       finalTotal: sales.finalTotal,
       dueAmount: sales.dueAmount,
@@ -1454,7 +1462,7 @@ export interface CreateSaleOptions {
   /** Original installed register shift, shared by Windows and Android. */
   desktopShift?: number;
   windowsTracking?: boolean;
-  androidQuote?: { expiresAt: number; lines: string; tracking?: boolean };
+  androidQuote?: { expiresAt: number; lines: string; tracking?: boolean; canDiscount?: boolean };
   counterBasket?: (tx:DbTransaction,saleId:number)=>Promise<void>;
   androidAllowance?: {
     debit(tx:DbTransaction):Promise<void>;
@@ -1572,6 +1580,9 @@ export async function createSale(
 
     // The operation lock above rules out an in-flight winner. An expired
     // quote without a sale can be safely released on the original phone.
+    // Resolve committed replays before enforcing current discount access on new sales.
+    if (options.androidQuote && !options.androidAllowance)
+      checkPricing(data,options.androidQuote.canDiscount===true);
     if (options.androidQuote && !options.androidAllowance && Date.now() >= options.androidQuote.expiresAt)
       throw new ConflictError("Quote expired without a sale. Review cash and request a new quote.", "ANDROID_QUOTE_EXPIRED");
 
@@ -2927,7 +2938,9 @@ export async function createSale(
     if (original?.terminal !== terminalId || original?.cashier !== cashierUserId)
       throw new ConflictError("Check the original cashier and terminal.");
   }
-  const receipt = await getSaleReceipt(businessId, result.sale.id);
+  const receipt = await getSaleReceipt(businessId, result.sale.id, null, {
+    includeCouponInDiscount: options.desktopShift !== undefined && !!couponCode,
+  });
   if ("replayed" in result) return { ...result, receipt };
   // Real-time register updates (Module 11): other registers at this
   // location refresh their stock views. Signal only — they refetch through

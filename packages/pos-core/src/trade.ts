@@ -1,4 +1,7 @@
+export type BasketDiscount = {type:"percentage"|"fixed"; value:number};
+export type BasketPricing = {discount?:BasketDiscount;couponCode?:string};
 export type TradeLine = {
+  discount?: BasketDiscount;
   variantId: number;
   quantity: number;
   uomConversionId: number | null;
@@ -35,14 +38,14 @@ export type Original = {
   }[];
 };
 export type TradeWrite = { shiftId: number } & (
-  | {
+  | (BasketPricing & {
       action: Tender;
       points?: number;
       total: number;
       cash: number;
       items: TradeLine[];
       customerId: number | null;
-    }
+    })
   | ({ saleId: number; invoice: string; pin: string; reason: string } & (
       | { action: "return"; saleItemId: number; quantity: number }
       | {
@@ -253,12 +256,16 @@ export const blankTrade: TradeForm = {
   pin: "",
   line: 0,
 };
-export type Basket = {
+export type Basket = BasketPricing & {
   items: TradeLine[];
   customerId: number | null;
   total: number;
   shiftId: number;
 };
+export function adjustedBasket(basket:Basket) {
+  return !!(basket.discount?.value || basket.couponCode || basket.items.some(i=>i.discount?.value));
+}
+
 export function redemptionPoints(total: number, cash: number, program?: Redemption | null) {
   if (!program || program.rate <= 0 || !money(total) || !money(cash) || cash >= total) return 0;
   const amount = (cents(total) - cents(cash)) / 100;
@@ -273,6 +280,8 @@ export function tradeCommand(
 ): TradeWrite {
   const { action, pin, reason, line } = f;
   const { shiftId, items } = basket;
+  if (adjustedBasket(basket) && ["card","bangla_qr","exchange"].includes(action))
+    throw Error("Remove basket adjustments before using this payment method.");
   if (!/^-?\d+(\.\d{1,2})?$/.test(f.amount || "0"))
     throw Error("Check the amount.");
   const value = Number(f.amount || 0);

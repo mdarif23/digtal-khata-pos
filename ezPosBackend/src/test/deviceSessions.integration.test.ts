@@ -312,6 +312,83 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
     }
   });
 
+  it("prices native edits, coupons and eligible bundles and recovers one adjusted receipt",async()=>{
+    const flags={...env};
+    try {
+      Object.assign(env,{androidReads:true,androidCheckout:true,nativeCash:true,nativePricing:true});
+      await setCap(64);
+      const terminal=(await api("terminals",{name:"Pricing "+randomUUID()})).data.id;
+      const code=(await claim(terminal)).data.code;
+      const token=(await api("auth/device/login",{...device(terminal),code,...login,platform:"android"})).data.accessToken;
+      assert.ok(token);
+      const call=(path:string,body?:unknown)=>api("auth/device/android/"+path,body,token,terminal);
+      const drawer=(await api("registers",{name:"Pricing shift"})).data.id;
+      const shiftId=(await call("open",{drawer,amount:0})).data.id;
+      assert.ok(shiftId);
+      const item=async(price:number)=>{
+        const variantId=(await sql.query(`WITH p AS (INSERT INTO products(business_id,name,status) VALUES($1,'Offers','active') RETURNING id)
+          INSERT INTO product_variants(business_id,product_id,sku,status,selling_price)
+          SELECT $1,p.id,'promo-'||p.id,'active',$2 FROM p RETURNING id`,[businessId,price])).rows[0].id;
+        await sql.query("INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity) VALUES($1,$2,$3,10)",[businessId,locationId,variantId]);
+        await sql.query(`INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining)
+          VALUES($1,$2,$3,'PROMO-'||$3::int::text,5,10,10)`,[businessId,locationId,variantId]);
+        return {variantId,quantity:1,uomConversionId:null};
+      };
+      const a=await item(100), b=await item(30);
+      const offer=await api("promotions",{name:"Lunch pair",promoKind:"bundle",discountType:"fixed",discountValue:0,
+        rule:{bundlePrice:110},isActive:true,components:[a,b].map(({variantId})=>({variantId,quantity:1}))});
+      assert.equal(offer.status,201,JSON.stringify(offer));
+      const menu=await call("bundles",{shiftId});
+      assert.equal(menu.status,200,JSON.stringify(menu));
+      assert.equal(menu.data[0].name,"Lunch pair");
+      assert.equal((await call("bundles",{shiftId,locationId})).status,400);
+      assert.equal((await call("bundles",{shiftId:shiftId+1})).status,409);
+      const pair={shiftId,customerId:null,items:[a,b]};
+      const q=await call("quote",pair);
+      assert.equal(q.data.total,110,JSON.stringify(q));
+      assert.equal(q.data.promotions[0].name,"Lunch pair");
+      await sql.query("UPDATE inventory_stock SET reserved_quantity=10 WHERE variant_id=$1",[b.variantId]);
+      assert.deepEqual((await call("bundles",{shiftId})).data,[]);
+      await sql.query("UPDATE inventory_stock SET reserved_quantity=0 WHERE variant_id=$1",[b.variantId]);
+      const single={...pair,items:[{...a,discount:{type:"percentage",value:10}}]};
+      const edited={...single,discount:{type:"fixed",value:5}};
+      assert.equal((await call("quote",{...edited,discount:{type:"percentage",value:101}})).status,400);
+      assert.equal((await call("quote",{...edited,couponCode:"SPRING"})).status,400);
+      assert.equal((await call("quote",{...single,couponCode:"UNKNOWN"})).status,400);
+      const quote=await call("quote",edited);
+      assert.equal(quote.data.total,85,JSON.stringify(quote));
+      const payment={value:quote.data.value,signature:quote.data.signature,cash:90};
+      Object.assign(env,{nativePricing:false});
+      assert.equal((await call("bundles",{shiftId})).status,403);
+      assert.equal((await call("quote",edited)).status,403);
+      assert.equal((await call("pay",payment)).status,403);
+      Object.assign(env,{nativePricing:true});
+      await sql.query("UPDATE product_variants SET selling_price=105 WHERE id=$1",[a.variantId]);
+      assert.equal((await call("pay",payment)).status,409);
+      await sql.query("UPDATE product_variants SET selling_price=100 WHERE id=$1",[a.variantId]);
+      const paid=await call("pay",payment);
+      assert.equal(paid.status,200,JSON.stringify(paid));
+      assert.equal(paid.data.change,5);
+      Object.assign(env,{nativePricing:false});
+      assert.equal((await call("pay",payment)).data.invoice,paid.data.invoice);
+      Object.assign(env,{nativePricing:true});
+      assert.equal((await api("coupons",{code:"SPRING",discountType:"fixed",value:7})).status,201);
+      const coupon=await call("quote",{...single,couponCode:"SPRING"});
+      assert.equal(coupon.data.total,83,JSON.stringify(coupon));
+      assert.equal(coupon.data.discount,17);
+      const cash={value:coupon.data.value,signature:coupon.data.signature,cash:83};
+      const redeemed = await call("pay",cash);
+      assert.equal(redeemed.status,200);
+      assert.equal(redeemed.data.discount,17);
+      assert.equal((await call("pay",cash)).data.discount,17);
+      assert.equal((await sql.query("SELECT used_count FROM coupons WHERE business_id=$1 AND code='SPRING'",[businessId])).rows[0].used_count,1);
+      assert.equal((await call("pay",{value:q.data.value,signature:q.data.signature,cash:110})).status,200);
+      assert.equal((await sql.query("SELECT count(*)::int AS n FROM promotion_usage WHERE business_id=$1 AND promotion_id=$2",[businessId,offer.data.id])).rows[0].n,1);
+      const close=await call("close",{shiftId,counted:278,key:randomUUID()});
+      assert.equal(close.data.difference,0,JSON.stringify(close));
+    } finally { Object.assign(env,flags); }
+  });
+
   it("runs a phone-only shift, checks the reviewed pack and recovers one cash receipt",async(t)=>{
     const flags={androidReads:env.androidReads,androidCheckout:env.androidCheckout,androidCustomers:env.androidCustomers};
     const path="auth/device/android/";
