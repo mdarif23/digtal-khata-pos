@@ -1,7 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { basketLine, verifiedPortion, matchesHold, matchesContext, quotationSplit, blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
+import { mayConvert, quoteCapabilities, basketLine, verifiedPortion, matchesHold, matchesContext, quotationSplit, blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
 
+test("packaged quotation conversion needs a capable register and empty basket",()=>{
+  const quote={packaged:true,advanced:true,status:"accepted",total:26.99};
+  const menu={convert:true,shiftId:3};
+  assert.equal(mayConvert(menu,quote,true),false);
+  assert.equal(mayConvert({...menu,packQuotes:true},quote,true),true);
+  assert.equal(mayConvert({...menu,packQuotes:true},quote,false),false);
+  assert.deepEqual(quoteCapabilities(quote),{advanced:true,packs:true});
+  assert.deepEqual(quoteCapabilities({}),{});
+  assert.equal(mayConvert(menu,{...quote,packaged:false},true),true);
+});
 test("a delayed hold never clears a different pack or changed factor",()=>{
   const line=basketLine(3,{quantity:2,uomConversionId:4,conversionFactor:6});
   assert.ok(matchesHold([line],[{...line}]));

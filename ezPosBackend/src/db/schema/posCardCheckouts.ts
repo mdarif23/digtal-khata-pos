@@ -4,7 +4,11 @@ import type { CreateSalePayload } from "../../modules/sales/schemas/sales.schema
 import { businesses } from "./businesses.js";
 import { inventoryStock } from "./inventoryStock.js";
 
-export type QuotationClaim={id:number;version:string;prior:"sent"|"accepted";number:string;total:number};
+export type QuotedPack={
+  index:number;variantId:number;quantity:number;unitPrice:number;
+  uomConversionId:number;conversionFactor:number;unit:string;
+};
+export type QuotationClaim={packs?:QuotedPack[];id:number;version:string;prior:"sent"|"accepted";number:string;total:number};
 export type VerifiedCheckoutMethod = "card" | "bangla_qr";
 
 export const posCardCheckouts = pgTable("pos_card_checkouts", {

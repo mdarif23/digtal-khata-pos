@@ -43,6 +43,9 @@ async function requireWebDraft(tx:Tx,businessId:number,id:number) {
 type QuotationStatus = (typeof quotationStatusEnum.enumValues)[number];
 
 export interface QuotationItemInput {
+  /** Server-resolved label for installed quotations. */
+  packUnit?: string;
+  conversionFactor?: number;
   variantId: number;
   quantity: number;
   unitPrice: number;
@@ -188,7 +191,9 @@ export async function createQuotation(
         businessId,
         quotationId: quotation.id,
         variantId: item.variantId,
-        variantNameSnapshot: variantNames.get(item.variantId)!.name.slice(0, 255),
+        variantNameSnapshot: transaction && item.packUnit
+          ? (`[${item.packUnit} × ${item.conversionFactor}] `+variantNames.get(item.variantId)!.name).slice(0,255)
+          : variantNames.get(item.variantId)!.name.slice(0, 255),
         quantity: item.quantity,
         unitPrice: roundMoney(item.unitPrice),
         discount: roundMoney(item.discount ?? 0),
@@ -219,14 +224,14 @@ export async function updateQuotationDraft(
   const totals = computeTotals(input.items, input.vatPercent);
   await db.transaction(async (tx) => {
     const [existing] = await tx
-      .select({ status: quotations.status, customerId: quotations.customerId, discount:quotations.discountTotal })
+      .select({ status: quotations.status, customerId: quotations.customerId })
       .from(quotations)
       .where(
         and(eq(quotations.id, quotationId), eq(quotations.businessId, businessId)),
       )
       .for("update");
     if (!existing) throw new NotFoundError("Quotation not found.");
-    if (Number(existing.discount)>0) await requireWebDraft(tx,businessId,quotationId);
+    await requireWebDraft(tx,businessId,quotationId);
     if (existing.status !== "draft") {
       throw new ConflictError("Only draft quotations can be edited.");
     }
@@ -365,7 +370,9 @@ export async function convertQuotation(
       )
       .for("update");
     if (!existing) throw new NotFoundError("Quotation not found.");
-    if (Number(existing.discountTotal)>0) await requireWebDraft(tx,businessId,quotationId);
+    // A full-price package or tracked line can still require the installed
+    // pricing journal. The web sale path only understands base quantities.
+    await requireWebDraft(tx,businessId,quotationId);
     if (existing.status === "converting") {
       const stale =
         existing.convertedClaimedAt !== null &&

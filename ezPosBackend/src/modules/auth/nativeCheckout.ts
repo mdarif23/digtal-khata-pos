@@ -1,3 +1,4 @@
+import type { QuotedPack } from "../../db/schema/posCardCheckouts.js";
 import { env } from "../../config/env.js";
 import { getCardCheckout, reconcileCardCheckout, startCardCheckout } from "../sales/posCardCheckout.service.js";
 import { lockRedemption, tradeEnabled, tradeRights, verifiedMethods } from "./trade.js";
@@ -7,7 +8,7 @@ import { sql } from "drizzle-orm";
 import { saleInputV1 } from "@ezpos/contracts";
 import { z } from "zod";
 import { installedQuotationPricing } from "../quotations/quotations.service.js";
-import { advancedBasket, basketLines, checkBasketAccess, extrasSchema } from "./advancedBaskets.js";
+import { advancedBasket, basketEntries, resolvePack, checkBasketAccess, extrasSchema } from "./advancedBaskets.js";
 import { checkInstalledLines, nativeDiscount, nativeCoupon, checkPricing, pricingEnabled } from "./registerPricing.js";
 import { db, pool } from "../../db/schema/index.js";
 import { lockCounterMode } from "../businesses/checkoutAccess.js";
@@ -20,8 +21,8 @@ type Actor = Awaited<ReturnType<typeof registerAccess>>;
 const snapshotSchema = z.object({
   locationId:z.number(),customerId:z.number().nullable(),
   discount:nativeDiscount.optional(),couponCode:nativeCoupon.optional(),
-  items:basketLines,...extrasSchema.shape,deliveryFee:z.number().nonnegative().optional(),
-  priced:z.array(z.object({variantId:z.number(),quantity:z.number(),unitPrice:z.number(),discount:z.number()})),
+  items:basketEntries,...extrasSchema.shape,deliveryFee:z.number().nonnegative().optional(),
+  priced:z.array(z.object({variantId:z.number(),quantity:z.number(),unitPrice:z.number(),discount:z.number(),packUnit:z.string().min(1).optional(),conversionFactor:z.number().int().positive().optional()})),
 });
 // Exclude recipient data and override reasons from branch quotation history.
 export async function quotationExtras(actor:Actor,id:number) {
@@ -30,10 +31,12 @@ export async function quotationExtras(actor:Actor,id:number) {
   const snapshot=snapshotSchema.parse(saved);
   if(snapshot.locationId!==actor.l) throw new ForbiddenError("Check the quotation branch.");
   if(!advancedBasket(snapshot.items,snapshot)) return {};
+  const ordered=[...snapshot.items].sort((a,b)=>a.variantId-b.variantId);
   return {
+    packaged:ordered.some(i=>i.uomConversionId),
     advanced:true,deliveryFee:snapshot.deliveryFee,charges:snapshot.charges,
-    selections:snapshot.priced.map(p=>{
-      const i=snapshot.items.find(x=>x.variantId===p.variantId);
+    selections:snapshot.priced.map((_,index)=>{
+      const i=ordered[index];
       return {overridden:!!i?.priceOverride,...(actor.can("inventory.view") &&
         {batchId:i?.batchId,serialNumbers:i?.serialNumbers})};
     }),
@@ -52,7 +55,7 @@ export async function quotationMethods(actor:Actor) {
   if(split && (due || store_credit || loyalty_points)) return {due,store_credit,loyalty_points,redemption};
 }
 
-type Conversion = { advanced?:true|undefined; key:string; id:number; version:string; shiftId:number; total:number } & (
+type Conversion = { packs?:true|undefined; advanced?:true|undefined; key:string; id:number; version:string; shiftId:number; total:number } & (
   {action:"convert";payment?:z.infer<typeof splitPayment>|undefined} |
   {action:"verified";method:"card"|"bangla_qr";cash:number}
 );
@@ -115,6 +118,10 @@ export async function convertNative(actor:Actor, c:Conversion) {
   checkInstalledLines(items.map(i=>({quantity:i.quantity})),false);
   if(!items.length || items.some(i=>i.discount && !snapshot))
     throw new ConflictError("Use web conversion for this quotation.");
+  // Legacy snapshots may be in cart order. Both pricing and the document
+  // sort stably by variant, preserving distinct selling units within a SKU.
+  const ordered=snapshot ? [...snapshot.items].sort((a,b)=>a.variantId-b.variantId) : [];
+  const packs:QuotedPack[]=[];
   if(snapshot) {
     if(!pricingEnabled()) throw new ForbiddenError("Connected pricing is unavailable.");
     if(advancedBasket(snapshot.items,snapshot) && !c.advanced) throw conflict();
@@ -125,8 +132,13 @@ export async function convertNative(actor:Actor, c:Conversion) {
        snapshot.priced.length!==items.length || snapshot.items.length!==items.length ||
        snapshot.priced.some((p,index)=>{
          const row=items[index];
-         const original=snapshot.items.find(i=>i.variantId===p.variantId);
-         return !original || original.quantity!==p.quantity || row.variantId!==p.variantId || row.quantity!==p.quantity ||
+         const original=ordered[index];
+         if(original?.uomConversionId) {
+           if(!c.packs || !p.packUnit || !p.conversionFactor || p.conversionFactor!==original.conversionFactor) throw conflict();
+           packs.push({index,variantId:p.variantId,quantity:p.quantity,unitPrice:p.unitPrice,unit:p.packUnit,
+             uomConversionId:original.uomConversionId,conversionFactor:p.conversionFactor});
+         }
+         return !original || original.variantId!==p.variantId || original.quantity!==p.quantity || row.variantId!==p.variantId || row.quantity!==p.quantity ||
            row.unitPrice!==p.unitPrice || row.discount!==p.discount;
        })) throw conflict();
   }
@@ -143,8 +155,8 @@ export async function convertNative(actor:Actor, c:Conversion) {
   const cashLine=cash?[{method:"cash",amount:cash,tendered:cash}]:[];
   const data=saleInputV1.parse({
     customerId:quote.customer_id,saleDate:new Date().toISOString(),
-    items:items.map(i=>{
-      const original=snapshot?.items.find(x=>x.variantId===i.variantId);
+    items:items.map((i,index)=>{
+      const original=ordered[index];
       return {...i,...original,discount:original?.discount??null};
     }),
     ...(snapshot?.delivery && {delivery:{...snapshot.delivery,quotedFee:snapshot.deliveryFee}}),
@@ -160,6 +172,7 @@ export async function convertNative(actor:Actor, c:Conversion) {
     if((await tx.execute(sql`SELECT op FROM native_basket_operations WHERE op=${c.key}
       OR (owner_digest=${owner} AND acknowledged_at IS NULL)`)).rowCount) throw conflict();
     if(c.action==="verified") await lockCounterMode(tx,b);
+    for(const pack of packs) if(await resolvePack(tx,b,pack)!==pack.unit) throw conflict();
     if(payment || c.action==="verified") {
       await ownShift(tx,actor,c.shiftId);
       if((await tx.execute(sql`SELECT 1 FROM pos_card_checkouts WHERE business_id=${b}
@@ -180,7 +193,7 @@ export async function convertNative(actor:Actor, c:Conversion) {
         businessId:b,locationId:l,cashierId:u,terminalId:t,checkoutId:c.key,allowBelowMinimum:false,
         origin:env.corsOrigins[0]??env.backendUrl,paymentMethod:c.method,payload:data,
         native:{shiftId:c.shiftId,cash,canOverride:can("pricing.price_override"),
-          quotation:{id:c.id,number:quote.quote_number,prior:quote.status,total:c.total,version:c.version},
+          quotation:{...(packs.length && {packs}),id:c.id,number:quote.quote_number,prior:quote.status,total:c.total,version:c.version},
           operation:{lock,async commit(tx,provider) {
             await tx.execute(sql`UPDATE quotations SET status='converting',converted_claimed_at=NULL
               WHERE id=${c.id} AND business_id=${b}`);
@@ -193,6 +206,7 @@ export async function convertNative(actor:Actor, c:Conversion) {
       });
     } else await createSale(b,l,u,data,t,{
       desktopShift:c.shiftId,installedOverride:can("pricing.price_override"),
+      quotationPacks:packs,
       quotationTracking:!!snapshot?.items.some(i=>i.batchId || i.serialNumbers),
       event:{
         lock,

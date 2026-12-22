@@ -183,7 +183,7 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
       await expect(button("Change sell unit")).toHaveText("bx");
       const park=async(name:string)=>{
         await button("Holds and quotations").click();
-        await expect(button("Review quotation")).toHaveCount(0);
+        await expect(button("Review quotation")).toBeVisible();
         await page.getByLabel("Hold name",{exact:true}).fill(name);
         await button("Hold basket").click();
         await expect(page.getByText(/Basket held · #/)).toBeVisible();
@@ -195,7 +195,31 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
       await expect(page.getByText(/× 1 bx/)).toBeVisible();
       await button("Open basket").click();
       await expect(button("Change sell unit")).toHaveText("bx");
+      await button("Holds and quotations").click();
+      await button("Review quotation").click();
+      await expect(page.getByText(/1 bx × 3 · 165\.00 \/ bx/)).toBeVisible();
+      await button("Save draft quotation").click();
+      await expect(page.getByText(/Draft saved · .*165\.00/)).toBeVisible();
+      await button("Done").click();
       await park("Rechecked carton");
+      await button("Holds and quotations").click();
+      await page.getByRole("button",{name:/ · draft · 165\.00/}).click();
+      await expect(page.getByText(/\[bx × 3\].*1 × 165\.00/)).toBeVisible();
+      await button("Mark as accepted").click();
+      await button("Confirm status").click();
+      await button("Done").click();
+      await button("Holds and quotations").click();
+      await page.getByRole("button",{name:/ · accepted · 165\.00/}).click();
+      await button("Convert to cash sale").click();
+      await button("Confirm cash payment").click();
+      await expect(page.getByText(/Paid · INV-.*165\.00/)).toBeVisible();
+      await button("Done").click();
+      runE2ESql(`DO $$ BEGIN IF
+        (SELECT count(*) FROM quotations q JOIN sale_items i ON q.converted_sale_id=i.sale_id
+          WHERE q.business_id=${b} AND q.status='converted' AND i.variant_id=${pack.variantId}
+          AND i.quantity=3 AND i.entered_quantity=1 AND i.conversion_factor=3 AND i.entered_unit_price=165)<>1 OR
+        (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${pack.variantId}) IS DISTINCT FROM 9
+        THEN RAISE EXCEPTION 'Packaged quotation mismatch'; END IF; END $$;`);
     }
     // Optional local-only simulated processor. The isolated API must have
     // loaded the fixture before enabling this part of the rehearsal.
@@ -223,7 +247,7 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
         (SELECT count(*) FROM pos_card_checkouts c JOIN quotations q ON q.converted_sale_id=c.sale_id
           WHERE c.business_id=${b} AND c.status='completed' AND q.status='converted'
           AND ((c.payment_method='card' AND c.amount=55) OR (c.payment_method='bangla_qr' AND c.amount=60)))<>2 OR
-        (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${pack.variantId}) IS DISTINCT FROM 10
+        (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${pack.variantId}) IS DISTINCT FROM 7
         THEN RAISE EXCEPTION 'Verified quotation mismatch'; END IF; END $$;`);
     }
   } finally {await app.close().catch(()=>{});}

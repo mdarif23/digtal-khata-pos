@@ -51,9 +51,12 @@ export type BasketResult =
   | (BasketPricing & HoldContext & { action:"hold"; key:string; id:number; name:string; items:BasketLine[] })
   | (BasketPricing & HoldContext & { action:"retrieve"; key:string; id:number; items:BasketClaim[] })
   | { action:"quote"; key:string; id:number; quoteNumber:string; total:number };
-export type BasketReview = QuotationFees & { savings?:number; review:string; total:number; vat:number };
+export type BasketReview = QuotationFees & {
+  packages?:{name:string;quantity:number;unit:string;factor:number;price:number}[];
+  savings?:number; review:string; total:number; vat:number };
 export type BranchQuote = { id:number; number:string; status:string; total:number };
 export type BasketMenu = {
+  packQuotes?:boolean;
   receipts?:boolean;
   convert?:boolean;
   shiftId?:number|null;
@@ -67,6 +70,7 @@ export type BasketMenu = {
   view:boolean;
 };
 export type BranchQuoteDetail = BranchQuote & QuotationFees & {
+  packaged?:boolean;
   linkedCustomer?:boolean;
   advanced?:boolean;
   selections?:{overridden:boolean;batchId?:number;serialNumbers?:string[]}[];
@@ -108,8 +112,11 @@ export function matchesContext(customerId:number|null,current:QuotationExtras,sa
   return customerId===(saved.customer?.id??null) && normalize(current)===normalize(saved);
 }
 
+export function quoteCapabilities(detail:BranchQuoteDetail) {
+  return {...(detail.advanced && {advanced:true}),...(detail.packaged && {packs:true})};
+}
 export function mayConvert(menu:BasketMenu,quote:BranchQuoteDetail,empty:boolean) {
-  return !!(empty && menu.convert && menu.shiftId && !quote.saleId && quote.total>0 &&
+  return !!(empty && menu.convert && (!quote.packaged || menu.packQuotes) && menu.shiftId && !quote.saleId && quote.total>0 &&
     (quote.status==="sent" || quote.status==="accepted"));
 }
 export type QuoteAction="sent"|"accepted"|"rejected"|"cancelled";

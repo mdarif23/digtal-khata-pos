@@ -1463,6 +1463,7 @@ export interface CreateSaleOptions {
   desktopShift?: number;
   windowsTracking?: boolean;
   quotationTracking?: boolean;
+  quotationPacks?: import("../../db/schema/posCardCheckouts.js").QuotedPack[] | undefined;
   installedOverride?: boolean;
   androidQuote?: { expiresAt: number; lines: string; tracking?: boolean; canOverride?: boolean; canDiscount?: boolean };
   counterBasket?: (tx:DbTransaction,saleId:number)=>Promise<void>;
@@ -1820,6 +1821,15 @@ export async function createSale(
       if (trustedItems.some((item) => variantMap.get(item.variantId)?.trackingType === "batch" && item.batchId == null)) {
         throw new ConflictError("An offline batch sale must identify the physical batch.", "OFFLINE_BATCH_REQUIRED");
       }
+    }
+    // A total alone cannot detect a pack resized at the same selling price.
+    for(const pack of options.quotationPacks??[]) {
+      const line=trustedItems[pack.index], unit=line?.uomSnapshot;
+      if(!line || !unit || line.variantId!==pack.variantId || (line.trackingType??"none")!=="none" ||
+        unit.conversionId!==pack.uomConversionId || unit.conversionFactor!==pack.conversionFactor ||
+        unit.enteredQuantity!==pack.quantity || unit.enteredUnitPrice!==pack.unitPrice ||
+        line.quantity!==pack.quantity*pack.conversionFactor)
+        throw new ConflictError("Quotation package changed. Check the original package, price and quantity.");
     }
     if (options.androidQuote && installedQuoteLines(trustedItems) !== options.androidQuote.lines)
       throw new ConflictError("Review the updated prices and units.", "POS_TOTAL_CHANGED");

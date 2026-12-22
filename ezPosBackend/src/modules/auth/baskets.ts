@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { advancedBasket, basketLines as lines, checkBasketAccess, extrasSchema, holdLines, resolvePack, resolveSelection } from "./advancedBaskets.js";
+import { advancedBasket, checkBasketAccess, extrasSchema, basketEntries, resolvePack, resolveSelection } from "./advancedBaskets.js";
 import { advancedEnabled, checkPricing, nativeCoupon, nativeDiscount, pricingEnabled } from "./registerPricing.js";
 import { env } from "../../config/env.js";
 import { db, pool } from "../../db/schema/index.js";
@@ -14,35 +14,36 @@ import { getCurrentSession } from "../cashRegisters/cashRegisters.service.js";
 import { createHeldSale, deleteHeldSale } from "../heldSales/heldSales.service.js";
 import { roundMoney } from "../../utils/roundMoney.js";
 import { computeTotals as quotationTotals, createQuotation, transitionQuotation } from "../quotations/quotations.service.js";
-import { quoteSaleTotals } from "../sales/sales.service.js";
+import { quoteSaleTotals, type ReservedPricing } from "../sales/sales.service.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
 import { lockCounterMode } from "../businesses/checkoutAccess.js";
 
 const id = z.number().int().positive().max(2147483647);
 const key = z.uuid();
 const adjustments = { discount:nativeDiscount.optional(), couponCode:nativeCoupon.optional() };
+const packageSupport = { packs:z.literal(true).optional() };
 const capable = { advanced:z.literal(true).optional() };
-const handoff = { packs:z.literal(true).optional(), handoff:z.literal(true).optional() };
+const handoff = { ...packageSupport, handoff:z.literal(true).optional() };
 const contextSchema=z.object({customerId:id.optional(),...extrasSchema.shape}).strict();
 const heldPricing = z.object(adjustments).strict();
 const offer = {
-  ...adjustments, ...extrasSchema.shape, items: lines, customerId: id.nullable(), notes: z.string().trim().max(500),
+  ...adjustments, ...extrasSchema.shape, ...packageSupport, items: basketEntries, customerId: id.nullable(), notes: z.string().trim().max(500),
 };
 const command = z.discriminatedUnion("action", [
   z.object({action:z.literal("receipts"),search:z.string().trim().max(80),before:id.optional()}).strict(),
   z.object({action:z.literal("receipt"),id}).strict(),
-  z.object({action:z.literal("verified"),...capable,key,id,version:z.string().min(1).max(64),shiftId:id,
+  z.object({action:z.literal("verified"),...capable,...packageSupport,key,id,version:z.string().min(1).max(64),shiftId:id,
     total:z.number().positive().max(99999999.99).multipleOf(0.01),
     method:z.enum(["card","bangla_qr"]),cash:z.number().min(0).max(99999999.99).multipleOf(0.01)}).strict(),
   z.object({action:z.literal("checkPayment"),key}).strict(),
-  z.object({action:z.literal("convert"),...capable,payment:splitPayment.optional(),key,id,version:z.string().min(1).max(64),shiftId:id,
+  z.object({action:z.literal("convert"),...capable,...packageSupport,payment:splitPayment.optional(),key,id,version:z.string().min(1).max(64),shiftId:id,
     total:z.number().positive().max(99999999.99).multipleOf(0.01)}).strict(),
   z.object({ action: z.literal("menu"), verified:z.literal(true).optional(), ...capable, ...handoff, search: z.string().trim().max(80).optional() }).strict(),
   z.object({ action: z.literal("detail"), id }).strict(),
   z.object({ action: z.literal("transition"), key, id, version:z.string().min(1).max(64),
     to:z.enum(["sent","accepted","rejected","cancelled"]) }).strict(),
   z.object({ action: z.literal("ack"), key }).strict(),
-  z.object({ action: z.literal("hold"), key, ...adjustments, ...handoff, ...contextSchema.shape, items: holdLines, name: z.string().trim().min(1).max(120) }).strict(),
+  z.object({ action: z.literal("hold"), key, ...adjustments, ...handoff, ...contextSchema.shape, items: basketEntries, name: z.string().trim().min(1).max(120) }).strict(),
   z.object({ action: z.literal("retrieve"), ...capable, ...handoff, key, id }).strict(),
   z.object({ action: z.literal("review"), ...offer }).strict(),
   z.object({ action: z.literal("quote"), key, ...offer, review: z.string().length(64) }).strict(),
@@ -50,7 +51,7 @@ const command = z.discriminatedUnion("action", [
 const hash = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
 const denied = () => new ForbiddenError("Check register and basket permissions.");
 const unavailable = () => new ConflictError("Basket unavailable. Refresh the branch list.");
-const standard = () => new BadRequestError("Use an eligible base-unit basket and check connected pricing.");
+const standard = () => new BadRequestError("Use an supported basket and check connected pricing.");
 export async function basketsEnabled() {
   return env.nativeBaskets && !env.syncEnabled &&
     !!(await pool.query("SELECT to_regclass('native_basket_operations') AS name")).rows[0].name;
@@ -77,7 +78,7 @@ export async function basketOperation(header: string | undefined, input: unknown
   }
   // RC.19 registers know about tracked lines, but cannot restore customer or delivery fields.
   function checkHandoff(value:unknown) {
-    const result=value as (z.infer<typeof extrasSchema> & {action:string;items:z.infer<typeof lines>;customer?:unknown})|null;
+    const result=value as (z.infer<typeof extrasSchema> & {action:string;items:z.infer<typeof basketEntries>;customer?:unknown})|null;
     if(result?.action!=="retrieve" && result?.action!=="hold") return;
     if(result.items.some(i=>"uomConversionId" in i && i.uomConversionId) &&
        (!("packs" in c && c.packs) || !advancedEnabled())) throw denied();
@@ -118,7 +119,7 @@ export async function basketOperation(header: string | undefined, input: unknown
       WHERE business_id=$1 AND location_id=$2 AND quote_number ILIKE $3
       ORDER BY id DESC LIMIT 50`, [b,l,q])).rows : [];
     const shift=convert ? await getCurrentSession(b,u) : null;
-    return { holds, quotes, waiting, create, view, convert, receipts, handoff:supported,
+    return { packQuotes:!!(c.packs && c.advanced && advancedEnabled() && pricingEnabled()), holds, quotes, waiting, create, view, convert, receipts, handoff:supported,
       methods:convert ? await quotationMethods(actor) : undefined,
       gateways:c.verified && convert ? await quotationGateways(actor) : undefined,
       shiftId:shift?.locationId===l && shift.terminalId===t ? shift.id : null };
@@ -144,7 +145,7 @@ export async function basketOperation(header: string | undefined, input: unknown
         WHERE op=${c.key} AND owner_digest=${owner} AND acknowledged_at IS NULL FOR UPDATE`)).rows[0];
       // Check once more before the phone opens the retrieved lines. A pack
       // could have changed while the cashier was reviewing a lost response.
-      const saved=pending?.result as {action:string;items?:z.infer<typeof holdLines>}|undefined;
+      const saved=pending?.result as {action:string;items?:z.infer<typeof basketEntries>}|undefined;
       if(saved?.action==="retrieve" && saved.items?.some(i=>i.uomConversionId)){
         if(!advancedEnabled()) throw denied();
         for(const item of saved.items) await resolvePack(tx,b,item);
@@ -164,26 +165,38 @@ export async function basketOperation(header: string | undefined, input: unknown
 
   // Re-price every draft before saving. Web quotations represent a flat VAT
   // percentage, so reject baskets the document model cannot reproduce exactly.
-  async function price(data: z.infer<typeof command> & { action: "quote" | "review" }) {
+  async function price(data: z.infer<typeof command> & { action: "quote" | "review" }, units: Map<number,string>) {
     const { items, customerId, notes } = data;
     if (customerId !== null && !(await pool.query(
       "SELECT id FROM customers WHERE business_id=$1 AND id=$2", [b,customerId])).rowCount)
       throw new BadRequestError("Customer unavailable.");
     checkPricing(data,can("pos.apply_discount"));
+    let captured:ReservedPricing | undefined;
     const totals = await quoteSaleTotals(b,l,{items,customerId,cartDiscount:data.discount ?? null,
-      couponCode:data.couponCode,deliveryZoneId:data.delivery?.zoneId,charges:data.charges,vatPercent:0},false,undefined,true);
+      couponCode:data.couponCode,deliveryZoneId:data.delivery?.zoneId,charges:data.charges,vatPercent:0},false,undefined,true,pricing=>{captured=pricing});
     if (totals.couponError) throw new BadRequestError(totals.couponError);
     const fees=roundMoney(totals.chargesTotal+(totals.deliveryFee??0));
     const savings=roundMoney(totals.itemsBase-totals.finalTotal+totals.vat+fees);
-    if (!totals.installedLines || !totals.installedNet || totals.marginProtection.reviewKey ||
+    if (!captured || !totals.installedNet || totals.marginProtection.reviewKey ||
         (savings && !pricingEnabled()) || totals.usesTaxRules || totals.finalTotal<=0)
       throw standard();
-    const priced = z.array(z.tuple([id,z.number().positive(),z.number().nonnegative()]))
-      .parse(JSON.parse(totals.installedLines))
-      .map(([variantId,quantity,unitPrice],index) => ({
-        variantId,quantity,unitPrice,
-        discount:roundMoney(roundMoney(quantity*unitPrice)-totals.installedNet![index]!),
-      }));
+    // The sale engine sorts stably by variant. Keep each package in that
+    // order, including a loose line for the same SKU. Never divide a rounded
+    // per-piece price to reconstruct the customer's package price.
+    const ordered = [...items].sort((a,b)=>a.variantId-b.variantId);
+    const priced = captured.lines.map(({variantId,quantity,unitPrice,uomSnapshot},index) => {
+      const entry=ordered[index]!;
+      const packUnit=entry.uomConversionId ? units.get(entry.uomConversionId) : undefined;
+      if(entry.variantId!==variantId || (uomSnapshot?.conversionId ?? undefined)!==entry.uomConversionId ||
+         uomSnapshot?.conversionFactor!==entry.conversionFactor ||
+         (uomSnapshot?.enteredQuantity??quantity)!==entry.quantity || (uomSnapshot && !packUnit)) throw standard();
+      const price=uomSnapshot?.enteredUnitPrice??unitPrice;
+      const gross=roundMoney(entry.quantity*price);
+      if(gross!==roundMoney(quantity*unitPrice) || roundMoney(price)!==price) throw standard();
+      return {variantId,quantity:entry.quantity,unitPrice:price,
+        ...(packUnit && {packUnit,conversionFactor:entry.conversionFactor!}),
+        discount:roundMoney(gross-totals.installedNet![index]!)};
+    });
     // Fractional lines can have sub-cent gross amounts. Use the document's
     // rounding rules and refuse a draft that would disagree with checkout.
     const document = quotationTotals(priced,Number(totals.vatPercent));
@@ -198,7 +211,7 @@ export async function basketOperation(header: string | undefined, input: unknown
     // Persist the original instructions separately from the allocated document
     // amounts so conversion can validate live promotions and redeem coupons once.
     const pricingSnapshot = savings || data.discount || data.couponCode || items.some(i=>i.discount) || advancedBasket(items,data)
-      ? {businessId:b,locationId:l,customerId,items,discount:data.discount,couponCode:data.couponCode,priced,
+      ? {businessId:b,locationId:l,customerId,items:ordered,discount:data.discount,couponCode:data.couponCode,priced,
           delivery:data.delivery,deliveryFee:totals.deliveryFee,charges:data.charges}
       : undefined;
     return { draft, fees, deliveryFee:totals.deliveryFee, pricingSnapshot, review:hash([owner,draft,pricingSnapshot,totals.finalTotal]),
@@ -234,7 +247,7 @@ export async function basketOperation(header: string | undefined, input: unknown
         VALUES (${c.key},${owner},${hash(c)},${JSON.stringify(reply)}::jsonb)`);
       return {reply,notify:false};
     }
-    let items: z.infer<typeof holdLines>;
+    let items: z.infer<typeof basketEntries>;
     let pricing: z.infer<typeof heldPricing> = {};
     let context:z.infer<typeof contextSchema>={};
     let customer:{id:number;name:string;suffix:string|null}|undefined;
@@ -250,7 +263,7 @@ export async function basketOperation(header: string | undefined, input: unknown
           (i.discount?.value && !pricingEnabled()))) throw standard();
       if(nativeOnly) context=contextSchema.parse(row.items[0]?.basketContext??{});
       pricing = heldPricing.parse(row.items[0]?.basketPricing ?? {});
-      const parsed = holdLines.safeParse(row.items.map(({variantId,quantity,discount,batchId,serialNumbers,priceOverride,uomConversionId,conversionFactor})=>({
+      const parsed = basketEntries.safeParse(row.items.map(({variantId,quantity,discount,batchId,serialNumbers,priceOverride,uomConversionId,conversionFactor})=>({
         variantId,quantity,...(discount?.value && {discount}),
         ...(nativeOnly && {batchId,serialNumbers,priceOverride,uomConversionId:uomConversionId??undefined,conversionFactor}),
       })));
@@ -288,10 +301,12 @@ export async function basketOperation(header: string | undefined, input: unknown
       WHERE v.business_id=${b} AND v.id IN (${sql.join(ids.map(v=>sql`${v}`),sql`,`)})
         AND v.status='active' AND p.status='active'`)).rows;
     if (variants.length !== ids.length) throw standard();
+    const units=new Map<number,string>();
     const resolved = [];
     for (const i of items) {
       const v = variants.find(v => v.id === i.variantId)!;
       const pack=await resolvePack(tx,b,i);
+      if(pack) units.set(i.uomConversionId!,pack);
       const weighted=!pack && advancedEnabled() && v.sold_by_weight===true;
       if(!Number.isInteger(i.quantity) && !weighted)
         throw new BadRequestError("Fractional quantities require a connected weighed base unit.");
@@ -316,8 +331,12 @@ export async function basketOperation(header: string | undefined, input: unknown
       if (!(await deleteHeldSale(b,l,c.id,u,tx)).deleted) throw unavailable();
       reply = {action:c.action,key:c.key,id:c.id,items:resolved,...pricing,...restored};
     } else {
-      const {draft,fees,deliveryFee,review,total,vat,savings,pricingSnapshot} = await price(c);
-      if (c.action === "review") return { reply:{review,total,vat,savings,deliveryFee,charges:c.charges}, notify:false };
+      const {draft,fees,deliveryFee,review,total,vat,savings,pricingSnapshot} = await price(c,units);
+      if (c.action === "review") return { reply:{review,total,vat,savings,deliveryFee,charges:c.charges,
+        ...(packed && {packages:draft.items.filter(i=>i.packUnit).map(i=>({
+          name:variants.find(v=>v.id===i.variantId)!.name,quantity:i.quantity,unit:i.packUnit,
+          factor:i.conversionFactor,price:i.unitPrice,
+        }))})}, notify:false };
       if (review !== c.review) throw new ConflictError("Prices changed. Review the quotation again.");
       const quote = await createQuotation(b,l,u,draft,tx,fees);
       reply = {action:c.action,key:c.key,...quote,total};

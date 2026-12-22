@@ -1,3 +1,4 @@
+import { resolvePack } from "../auth/advancedBaskets.js";
 import { InvalidInvoiceCode } from "../../services/payments/sslcommerzBanglaQr.js";
 import { hasClearPaymentRisk } from "../../services/payments/provider.js";
 import { randomBytes } from "node:crypto";
@@ -87,7 +88,7 @@ export async function startCardCheckout(input: {
   try {
     await createSale(businessId, locationId, cashierId, payload, terminalId, {
       allowBelowMinimum,
-      ...(input.native?.quotation && {desktopShift:input.native.shiftId,quotationTracking:true,installedOverride:input.native.canOverride===true}),
+      ...(input.native?.quotation && {desktopShift:input.native.shiftId,quotationTracking:true,quotationPacks:input.native.quotation.packs,installedOverride:input.native.canOverride===true}),
       checkCardTotal: (total, stockDemand, fee) => {
         amount = total;
         deliveryFee = fee;
@@ -292,9 +293,13 @@ export async function finalizeVerifiedCardCheckout(checkout: Checkout, reviewAct
         allowBelowMinimum: checkout.allowBelowMinimum === 1,
         ...(shift && {desktopShift: shift}),
         ...(q && {
-          quotationTracking:true,
+          quotationTracking:true,quotationPacks:q.packs,
           event:{
             async lock(tx:Tx) {
+              for(const pack of q.packs??[]) {
+                if(await resolvePack(tx,businessId,pack)!==pack.unit)
+                  throw new ConflictError("Quotation package changed. Review the verified payment.");
+              }
               if(!(await tx.execute(sql`SELECT id FROM quotations WHERE ${claimScope(checkout,q)} FOR UPDATE`)).rowCount)
                 throw new ConflictError("This payment no longer owns the quotation. Review the original transaction.");
             },

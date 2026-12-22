@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Alert, Text, View } from "react-native";
-import { type BasketPricing, mayConvert, type ReceiptPage, type CounterReceiptDetail } from "@ezpos/pos-core";
+import { type BasketPricing, mayConvert, quoteCapabilities, type ReceiptPage, type CounterReceiptDetail } from "@ezpos/pos-core";
 import { basketLine, type QuotationExtras } from "@ezpos/pos-core";
 import * as Crypto from "expo-crypto";
 import { Code } from "./Trade";
@@ -58,7 +58,7 @@ export function Baskets({request,initial,rows,pricing,extras,advanced,customer,b
   const packed=items.some(i=>i.uomConversionId);
   const basic=!packed || advanced;
   const fees=!!(extras.delivery || extras.charges?.length);
-  const offer={...pricing,...extras,items,customerId:customer?.id??null,notes};
+  const offer={...(packed && {packs:true}),...pricing,...extras,items,customerId:customer?.id??null,notes};
   const money = (n:number) => currency+" "+n.toFixed(2);
   const button = (title:string,action:()=>void,quiet=false,disabled=false) =>
     <Button title={title} onPress={action} quiet={quiet} disabled={busy||disabled}/>;
@@ -193,7 +193,7 @@ export function Baskets({request,initial,rows,pricing,extras,advanced,customer,b
       {portion ? <>
         <Text style={ui.label}>{t("Cash","নগদ")} {money(portion.cash)} · {gatewayLabel[gateway]} {money(portion.balance)}</Text>
         {button(t("Start verified payment","যাচাইযোগ্য পেমেন্ট শুরু করুন"),()=>write({action:"verified",method:gateway,cash:portion.cash,
-          ...(detail.advanced && {advanced:true}),id:detail.id,total:detail.total,version:detail.version,shiftId:menu.shiftId}))}
+          ...quoteCapabilities(detail),id:detail.id,total:detail.total,version:detail.version,shiftId:menu.shiftId}))}
       </>:<Text style={ui.detail}>{t("Check the amount and QR limits.","পরিমাণ ও কিউআর সীমা যাচাই করুন।")}</Text>}
       {button(t("Cancel payment","পেমেন্ট বাতিল"),()=>setGateway(undefined),true)}
     </View>:gatewayMethods.map(m=>menu.gateways?.[m] && <Button key={m} quiet disabled={busy}
@@ -207,7 +207,7 @@ export function Baskets({request,initial,rows,pricing,extras,advanced,customer,b
           {button(t("Confirm split payment","বিভক্ত পেমেন্ট নিশ্চিত করুন"),()=>Alert.alert(detail.number,
             t("Cash","নগদ")+" "+money(split.payment.cash)+" · "+labels[method]+" "+money(split.balance),[
               {text:t("Back","ফিরুন"),style:"cancel"},
-              {text:t("Confirm","নিশ্চিত করুন"),onPress:()=>write({action:"convert",...(detail.advanced && {advanced:true}),
+              {text:t("Confirm","নিশ্চিত করুন"),onPress:()=>write({action:"convert",...quoteCapabilities(detail),
                 id:detail.id,version:detail.version,shiftId:menu.shiftId,total:detail.total,payment:split.payment})}]))}
         </> : <Text style={ui.detail}>{t("Check the cash portion and redemption limits.","নগদ অংশ ও পয়েন্ট সীমা যাচাই করুন।")}</Text>}
         {button(t("Cancel payment","পেমেন্ট বাতিল"),()=>setMethod(undefined),true)}
@@ -218,7 +218,7 @@ export function Baskets({request,initial,rows,pricing,extras,advanced,customer,b
       Alert.alert(t("Confirm exact cash?","সঠিক নগদ নিশ্চিত করবেন?"), detail.number+" · "+money(detail.total)+"\n"+
         t("Confirm only after receiving the full amount.","পুরো টাকা পাওয়ার পর নিশ্চিত করুন।"),[
         {text:t("Back","ফিরুন"),style:"cancel"},
-        {text:t("Confirm payment","পেমেন্ট নিশ্চিত করুন"),onPress:()=>write({action:"convert",...(detail.advanced && {advanced:true}),id:detail.id,
+        {text:t("Confirm payment","পেমেন্ট নিশ্চিত করুন"),onPress:()=>write({action:"convert",...quoteCapabilities(detail),id:detail.id,
           total:detail.total,version:detail.version,shiftId:menu.shiftId})}]))}
     {detail.saleId && menu.receipts && button(t("View linked receipt","বিক্রয়ের রসিদ দেখুন"),
       ()=>run(async()=>setReceipt(await request<CounterReceiptDetail>({action:"receipt",id:detail.saleId}))),true)}
@@ -241,11 +241,12 @@ export function Baskets({request,initial,rows,pricing,extras,advanced,customer,b
         <Field label={t("Hold name","ঝুড়ির নাম")} value={name} onChangeText={setName} maxLength={120}/>
         {button(t("Hold basket","ঝুড়ি রাখুন"),()=>write({action:"hold",...(packed && {packs:true}),name,items,...pricing,...extras,...(customer && {customerId:customer.id}),...(menu.handoff && {handoff:true})}),false,!name.trim())}
       </View> : <Text style={ui.detail}>{t("Check access to customer and delivery holds.","ক্রেতা ও ডেলিভারির ঝুড়ি রাখার অনুমতি যাচাই করুন।")}</Text>}
-      {packed && <Text style={ui.detail}>{t("Holds keep packages. Use base units for quotations.","ঝুড়িতে প্যাকেট রাখা যাবে। কোটেশনে মূল একক ব্যবহার করুন।")}</Text>}
-      {!packed && menu.create && <View style={ui.card}>
+      {packed && !menu.packQuotes && <Text style={ui.detail}>{t("Packaged quotations need updated connected pricing.","প্যাকেটের কোটেশনের জন্য সংযুক্ত মূল্য ব্যবস্থা হালনাগাদ করুন।")}</Text>}
+      {(!packed || menu.packQuotes) && menu.create && <View style={ui.card}>
         <Text style={ui.heading}>{t("Quotation","কোটেশন")} · {customer?.name??t("Walk-in","সাধারণ ক্রেতা")}</Text>
         <Field label={t("Notes (optional)","নোট (ঐচ্ছিক)")} value={notes} maxLength={500} onChangeText={s=>{setNotes(s);setPreview(undefined);}} editable={!busy}/>
         {preview ? <>
+          {preview.packages?.map((p,i)=><Text key={i} style={ui.detail}>{p.name} · {p.quantity} {p.unit} × {p.factor} · {money(p.price)} / {p.unit}</Text>)}
           {preview.charges?.map((c,i)=><Text key={i} style={ui.detail}>{c.label} · {money(c.amount)}</Text>)}
           {preview.deliveryFee!=null && <Text style={ui.detail}>{t("Delivery","ডেলিভারি")} · {money(preview.deliveryFee)}</Text>}
           <Text style={ui.label}>{t("VAT","ভ্যাট")} {money(preview.vat)} · {t("Discount","ছাড়")} {money(preview.savings ?? 0)} · {t("Total","মোট")} {money(preview.total)}</Text>

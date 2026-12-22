@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { isAxiosError } from "axios";
-import { basketLine, type QuotationExtras, type BasketPricing, mayConvert, type ReceiptPage, type CounterReceiptDetail } from "@ezpos/pos-core";
+import { basketLine, type QuotationExtras, type BasketPricing, mayConvert, quoteCapabilities, type ReceiptPage, type CounterReceiptDetail } from "@ezpos/pos-core";
 import QRCode from "qrcode";
 import { gatewayMethods, paymentOpen, verifiedPortion, type GatewayMethod, type VerifiedQuotation } from "@ezpos/pos-core";
 import { matchesContext, type HoldContext, quoteMethods, quotationSplit, type QuoteMethod, matchesHold, quoteActions, type QuoteAction, type BasketMenu, type BasketResult, type BasketReview, type BranchQuoteDetail } from "@ezpos/pos-core";
@@ -66,7 +66,7 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
   const fees=!!(extras.delivery || extras.charges?.length);
   const basic=!unsupported && (!packed || capable.packs) && !cart.some(i=>i.markdownId || i.priceOverride?.clearance) &&
     (capable.advanced || !(fees || items.some(i=>i.priceOverride || i.batchId || i.serialNumbers)));
-  const offer={items,customerId,notes,...pricing,...extras};
+  const offer={...(packed && {packs:true}),items,customerId,notes,...pricing,...extras};
 
   async function run(work:()=>Promise<void>) {
     if (lock.current || blocked) return;
@@ -237,7 +237,7 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
               {portion?<p>Cash {portion.cash.toFixed(2)} · {gatewayLabel[gateway]} {portion.balance.toFixed(2)}</p>:
                 <p>Check the cash portion{gateway==="bangla_qr"?" and QR amount (10 to 500,000)":""}.</p>}
               <Button type="button" disabled={!portion} onClick={()=>portion && write({action:"verified",method:gateway,
-                ...(detail.advanced && {advanced:true}),id:detail.id,version:detail.version,
+                ...quoteCapabilities(detail),id:detail.id,version:detail.version,
                 shiftId:menu.shiftId,total:detail.total,cash:portion.cash})}>Start verified payment</Button>
               <Button type="button" variant="outline" onClick={()=>setGateway(undefined)}>Cancel payment</Button>
             </div> : method ? <div className="grid gap-2 rounded-md border p-3">
@@ -246,12 +246,12 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
               {split ? <p>Cash {split.payment.cash.toFixed(2)} · {labels[method]} {split.balance.toFixed(2)}
                 {split.payment.points ? " · "+split.payment.points+" points" : ""}</p>
                 : <p>Enter a positive cash amount below the total{method==="loyalty_points"?" within the redemption limits":""}.</p>}
-              <Button type="button" disabled={!split} onClick={()=>split && write({action:"convert",...(detail.advanced && {advanced:true}),
+              <Button type="button" disabled={!split} onClick={()=>split && write({action:"convert",...quoteCapabilities(detail),
                 id:detail.id,version:detail.version,shiftId:menu.shiftId,total:detail.total,payment:split.payment})}>Confirm split payment</Button>
               <Button type="button" variant="outline" onClick={()=>setMethod(undefined)}>Cancel payment</Button>
             </div> : confirming ? <>
               <p>Confirm only after receiving exact cash of {detail.total.toFixed(2)} for {detail.number}.</p>
-              <Button type="button" onClick={()=>write({action:"convert",...(detail.advanced && {advanced:true}),id:detail.id,version:detail.version,
+              <Button type="button" onClick={()=>write({action:"convert",...quoteCapabilities(detail),id:detail.id,version:detail.version,
                 shiftId:menu.shiftId,total:detail.total})}>Confirm cash payment</Button>
               <Button type="button" variant="outline" onClick={()=>setConfirming(false)}>Cancel payment</Button>
             </> : <>
@@ -279,12 +279,13 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
                   <Input aria-label="Hold name" maxLength={120} placeholder="Hold name" value={name} onChange={e=>setName(e.target.value)}/>
                   <Button type="button" disabled={!name.trim()} onClick={()=>write({action:"hold",...(packed && {packs:true}),items,name,...pricing,...extras,...(customerId && {customerId}),...(menu.handoff && {handoff:true})})}>Hold basket</Button>
                 </div>}
-              {packed && <p>Holds keep the selected package. Use base units for quotations.</p>}
-              {!packed && menu.create && <div className="grid gap-2 rounded-md border p-3">
+              {packed && !menu.packQuotes && <p>Packaged quotations need updated connected pricing.</p>}
+              {(!packed || menu.packQuotes) && menu.create && <div className="grid gap-2 rounded-md border p-3">
                 <strong>Quotation · {customerId?"Customer #"+customerId:"Walk-in"}</strong>
                 <Input aria-label="Quotation notes" maxLength={500} placeholder="Notes (optional)" value={notes}
                   onChange={e=>{setNotes(e.target.value);setReview(undefined);}}/>
                 {review ? <>
+                  {review.packages?.map((p,i)=><p key={i}>{p.name} · {p.quantity} {p.unit} × {p.factor} · {p.price.toFixed(2)} / {p.unit}</p>)}
                   {review.charges?.map((c,i)=><p key={i}>{c.label} · {c.amount.toFixed(2)}</p>)}
                   {review.deliveryFee!=null && <p>Delivery · {review.deliveryFee.toFixed(2)}</p>}
                   <p>Discount {(review.savings ?? 0).toFixed(2)} · VAT {review.vat.toFixed(2)} · Total {review.total.toFixed(2)}</p>

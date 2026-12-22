@@ -1312,6 +1312,52 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         await sql.query("UPDATE product_unit_conversions SET is_sale_enabled=true WHERE id=$1",[pack]);
         assert.equal((await to.call({action:"ack",key:get.key})).status,200);
       }
+      // One product, two selling units. A non-divisible carton price must
+      // remain the entered price on the quotation, invoice and stock ledger.
+      const resize=async(factor:number,price:number)=>sql.query(
+        "UPDATE product_unit_conversions SET conversion_factor=$2,sale_price=$3 WHERE id=$1",[pack,factor,price]);
+      await resize(3,26.99);
+      const carton={variantId:ordinary.variantId,quantity:1,uomConversionId:pack,conversionFactor:3};
+      const mixed={packs:true,customerId:null,notes:"RC22",items:[carton,{variantId:ordinary.variantId,quantity:1}]};
+      const review={action:"review",...mixed};
+      assert.equal((await windows.call({...review,packs:undefined})).status,403);
+      assert.equal((await windows.call({...review,items:[carton,carton]})).status,400);
+      assert.equal((await windows.call({...review,items:[{...carton,quantity:0.5}]})).status,400);
+      const preview=await windows.call(review);
+      assert.equal(preview.status,200,JSON.stringify(preview));
+      assert.equal(preview.data.total,36.99);
+      assert.equal(preview.data.packages[0].factor,3);
+      const save={action:"quote",...mixed,key:randomUUID(),review:preview.data.review};
+      await resize(3,28);
+      assert.equal((await windows.call(save)).status,409);
+      await resize(3,26.99);
+      const draftPack=await windows.call(save);
+      assert.equal(draftPack.status,200,JSON.stringify(draftPack));
+      await windows.call({action:"ack",key:save.key});
+      const packId=draftPack.data.id;
+      const openPack=async()=>(await phone.call({action:"detail",id:packId})).data;
+      const doc=await openPack();
+      assert.equal(doc.packaged,true);
+      assert.match(doc.items[0].name,/ct21 × 3/);
+      assert.deepEqual(doc.items.map((i:any)=>[i.quantity,i.price]),[[1,26.99],[1,10]]);
+      const sentPack=await phone.call({action:"transition",id:packId,key:randomUUID(),version:doc.version,to:"sent"});
+      await phone.call({action:"ack",key:sentPack.data.key});
+      const till=(await phone.reg({action:"open",drawer:phone.drawer,amount:0,key:randomUUID()})).data.shiftId;
+      const settle={action:"convert",advanced:true,packs:true,id:packId,shiftId:till,total:36.99,
+        version:(await openPack()).version,key:randomUUID()};
+      assert.equal((await api("quotations/"+packId+"/convert",{payments:[{method:"cash",amount:36.99}]})).status,409);
+      assert.equal((await phone.call({...settle,packs:undefined})).status,409);
+      await resize(4,26.99);
+      assert.equal((await phone.call(settle)).status,409);
+      await resize(3,26.99);
+      const paidPack=await phone.call(settle);
+      assert.equal(paidPack.status,200,JSON.stringify(paidPack));
+      assert.deepEqual((await phone.call(settle)).data,paidPack.data);
+      await phone.call({action:"ack",key:settle.key});
+      const receiptPack=(await phone.call({action:"receipt",id:paidPack.data.saleId})).data;
+      assert.ok(receiptPack.items.some((i:any)=>i.unit==="ct21" && i.quantity===1 && i.unitPrice===26.99));
+      assert.equal(Number((await sql.query("SELECT quantity_remaining FROM inventory_batches WHERE id=$1",[ordinary.lot])).rows[0].quantity_remaining),0);
+      assert.equal((await phone.reg({action:"close",shiftId:till,key:randomUUID(),amount:36.99})).data.difference,0);
       const batch=await product("batch"),serial=await product("serial");
       await sql.query(`INSERT INTO serial_numbers(business_id,location_id,variant_id,batch_id,serial_number,status)
         SELECT $1,$2,$3,$4,'ADV-'||i,'in_stock' FROM generate_series(1,2) i`,[businessId,locationId,serial.variantId,serial.lot]);
@@ -2128,16 +2174,25 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       const menu={action:"menu",verified:true};
       const gateways=(await basket(menu)).data.gateways;
       assert.ok(gateways.card && gateways.bangla_qr);
+      const pair=(await sql.query(`WITH u AS (INSERT INTO units(business_id,name,abbreviation)
+        VALUES($1,'Pair '||$3::text,$3) RETURNING id)
+        INSERT INTO product_unit_conversions(business_id,product_id,variant_id,unit_id,conversion_factor,sale_price)
+        SELECT $1,v.product_id,v.id,u.id,2,40 FROM product_variants v,u WHERE v.id=$2 RETURNING id`,
+        [businessId,variantId,"p"+terminal])).rows[0].id;
       for(const method of ["card","bangla_qr"]){
         valid=false;
         const oldStarts=starts,oldStock=await stock(variantId);
-        const draft=await api("quotations",{customerId:null,items:[{quantity:2,unitPrice:20,variantId}],vatPercent:0});
+        const offer={customerId:null,notes:"",packs:true,items:[{quantity:1,variantId,uomConversionId:pair,conversionFactor:2}]};
+        const preview=await basket({action:"review",...offer});
+        assert.equal(preview.status,200,JSON.stringify(preview));
+        const draft=await basket({action:"quote",key:randomUUID(),...offer,review:preview.data.review});
+        await basket({action:"ack",key:draft.data.key});
         const id=draft.data.id;
         await sql.query("UPDATE quotations SET status='accepted' WHERE id=$1",[id]);
         const detail=async()=>(await basket({action:"detail",id})).data;
         const version=(await detail()).version;
         const cash=method==="card"?10:0;
-        const pay={action:"verified",method,id,shiftId,cash,version,total:40,key:randomUUID()};
+        const pay={action:"verified",advanced:true,packs:true,method,id,shiftId,cash,version,total:40,key:randomUUID()};
         const refresh={action:"checkPayment",key:pay.key};
         assert.equal((await basket({...pay,reference:"fake"})).status,400);
         const result=await basket(pay);
@@ -2163,6 +2218,35 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         assert.equal(starts,oldStarts+1);
         assert.equal(await stock(variantId),oldStock-2);
         assert.equal((await basket({action:"ack",key:pay.key})).status,200);
+      }
+      // The gateway can confirm after a manager resizes a carton. Never
+      // post a different stock movement or silently issue another checkout.
+      {
+        valid=false;
+        const before=await stock(variantId);
+        const offer={customerId:null,notes:"",packs:true,items:[{quantity:1,variantId,uomConversionId:pair,conversionFactor:2}]};
+        const preview=await basket({action:"review",...offer});
+        const draft=await basket({action:"quote",key:randomUUID(),...offer,review:preview.data.review});
+        await basket({action:"ack",key:draft.data.key});
+        const id=draft.data.id;
+        await sql.query("UPDATE quotations SET status='sent' WHERE id=$1",[id]);
+        const detail=async()=>(await basket({action:"detail",id})).data;
+        const key=randomUUID();
+        const pending=await basket({action:"verified",advanced:true,packs:true,method:"card",id,shiftId,
+          cash:0,version:(await detail()).version,total:40,key});
+        assert.equal(pending.data.status,"pending",JSON.stringify(pending));
+        await sql.query("UPDATE product_unit_conversions SET conversion_factor=3 WHERE id=$1",[pair]);
+        valid=true;
+        const check=await basket({action:"checkPayment",key});
+        assert.equal(check.data.status,"review",JSON.stringify(check));
+        assert.equal((await detail()).status,"converting");
+        assert.equal((await basket({action:"ack",key})).status,409);
+        const refund=await api("finance/card-checkout-reviews/"+key+"/external-refund",
+          {reference:"LAB-"+randomUUID(),note:"Simulated refund after a package change"});
+        assert.equal(refund.status,200,JSON.stringify(refund));
+        assert.equal((await detail()).status,"sent");
+        assert.equal((await basket({action:"ack",key})).status,200);
+        assert.equal(await stock(variantId),before);
       }
       // A provider failure releases the draft, but a mismatched confirmed
       // amount stays in finance review until an external refund is recorded.
