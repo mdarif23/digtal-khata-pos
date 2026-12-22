@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
 import { saleInputV1 } from "@ezpos/contracts";
 import { z } from "zod";
 import { installedQuotationPricing } from "../quotations/quotations.service.js";
-import { nativeDiscount, nativeCoupon, checkPricing, pricingEnabled } from "./registerPricing.js";
+import { checkInstalledLines, nativeDiscount, nativeCoupon, checkPricing, pricingEnabled } from "./registerPricing.js";
 import { db, pool } from "../../db/schema/index.js";
 import { recordAuditInTx } from "../../services/audit.js";
 import { ConflictError, ForbiddenError, NotFoundError } from "../../utils/handleError.js";
@@ -46,7 +46,8 @@ export async function convertNative({b,l,t,u,owner,can}:Actor, c:Conversion) {
     WHERE business_id=$1 AND quotation_id=$2 ORDER BY id`,[b,c.id])).rows;
   const savedPricing=await installedQuotationPricing(db,b,c.id);
   const snapshot=savedPricing ? snapshotSchema.parse(savedPricing) : null;
-  if(!items.length || items.some(i=>!Number.isInteger(i.quantity) || (i.discount && !snapshot)))
+  checkInstalledLines(items.map(i=>({quantity:i.quantity})),false);
+  if(!items.length || items.some(i=>i.discount && !snapshot))
     throw new ConflictError("Use web conversion for this quotation.");
   if(snapshot) {
     if(!pricingEnabled()) throw new ForbiddenError("Connected pricing is unavailable.");
@@ -131,6 +132,7 @@ export async function receiptDetail({b,l,u,t,role}:Actor,id:number) {
     ...(r.counterDelivery && {delivery:true,deliveryFee:r.deliveryFee}),
     chargeLines:r.charges.map(({label,amount})=>({label,amount})),
     items:r.items.map(i=>({name:i.productName,variant:i.variantName,quantity:i.enteredQuantity??i.quantity,
-      unit:i.enteredUnitAbbreviation??i.unitName??"pc",total:i.lineTotal,serials:i.serialNumbers??[]})),
+      unit:i.enteredUnitAbbreviation??i.unitName??"pc",unitPrice:i.enteredUnitPrice??i.unitPrice,
+      overridden:i.priceAdjustments.some(a=>a.kind==="manual"),total:i.lineTotal,serials:i.serialNumbers??[]})),
     payments:r.payments.map(p=>({method:p.method,amount:p.amount}))};
 }

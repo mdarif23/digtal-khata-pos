@@ -389,7 +389,7 @@ export default function Register({
       setOffers(await api.bundles(shift.id));
       go("offers");
     }),true) : null;
-  const basketTools = !specialLines && !hasExtras && state?.baskets && !api.disconnected && shift ? button(
+  const basketTools = !rows.some(r=>r.priceOverride) && !hasExtras && state?.baskets && !api.disconnected && shift ? button(
     t("Holds and quotations", "রাখা ঝুড়ি ও কোটেশন"), () => run(async () => {
       setBasketMenu(await api.baskets<BasketMenu>({ action: "menu" }));
       go("baskets");
@@ -736,7 +736,8 @@ export default function Register({
             if(row!==undefined){
               setRows(old=>{
                 const rest=old.filter(r=>r.variantId!==selection.product.id);
-                return row?[...rest,{...row,...(selection.original?.discount && {discount:selection.original.discount})}]:rest;
+                return row?[...rest,{...row,...(selection.original?.discount && {discount:selection.original.discount}),
+                  ...(selection.original?.priceOverride && {priceOverride:selection.original.priceOverride})}]:rest;
               });
               setQuote(undefined);
             }

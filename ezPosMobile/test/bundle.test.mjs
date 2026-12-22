@@ -19,6 +19,15 @@ test("a bundle fills only missing base units, retains discounts and ignores dupl
   assert.equal(bun.quantity,1);
 });
 
+test("partial weights complete a bundle once without losing line adjustments", () => {
+  const tea={...bun,variantId:1,quantity:0.375,soldByWeight:true,priceOverride:{unitPrice:9,reason:"Lab"}};
+  const rows=completeBundle([pack,tea,bun],offer);
+  assert.deepEqual(rows[1],{...tea,quantity:2});
+  assert.equal(tea.quantity,0.375);
+  assert.deepEqual(completeBundle(rows,offer),rows);
+  assert.throws(()=>completeBundle([{...tea,soldByWeight:false},bun],offer),/units/);
+});
+
 test("a later tracked component or full basket leaves no partial bundle", () => {
   const rows=[pack,{...bun,batchId:1}];
   assert.throws(()=>completeBundle(rows,offer),/units/);

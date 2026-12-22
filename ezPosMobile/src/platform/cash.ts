@@ -195,9 +195,17 @@ export function completeBundle(rows:Row[], offer:import("@ezpos/pos-core").Bundl
     const matching=next.filter(row=>row.variantId===component.variantId);
     const count=matching.reduce((sum,row)=>sum+row.quantity*row.unit.factor,0);
     const missing=component.quantity-count;
-    if (!Number.isSafeInteger(missing) || matching.some(hasTracking)) throw Error("Review bundle units.");
+    if (matching.some(hasTracking)) throw Error("Review bundle units.");
     if (missing<=0) continue;
     const base=matching.find(r=>r.unit.id===null);
+    // A partial weight can complete an offer without rounding up to a whole unit.
+    if (!Number.isSafeInteger(missing)) {
+      const quantity=Math.round(((base?.quantity ?? 0)+missing)*1000)/1000;
+      if(!base?.soldByWeight || quantity>99999 ||
+         Math.abs(quantity-base.quantity-missing)>1e-9) throw Error("Review bundle units.");
+      next=next.map(row=>row===base ? {...row,quantity} : row);
+      continue;
+    }
     if ((!base && next.length>=100) || (base?.quantity ?? 0)+missing>99999)
       throw Error("Check basket limits before adding the bundle.");
     next=adjust(next,{

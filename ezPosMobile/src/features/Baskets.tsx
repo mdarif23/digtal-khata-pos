@@ -43,7 +43,7 @@ export function Baskets({request,initial,rows,pricing,customer,bn,currency,busy,
   const [notes,setNotes] = useState("");
   const [uncertain,setUncertain] = useState(false);
   const items = rows.map(r=>({variantId:r.variantId,quantity:r.quantity,...(r.discount && {discount:r.discount})}));
-  const basic = rows.every(r=>r.unit.id===null && !hasTracking(r));
+  const basic = rows.every(r=>r.unit.id===null && !hasTracking(r) && !r.priceOverride);
   const offer = {...pricing,items,customerId:customer?.id??null,notes};
   const money = (n:number) => currency+" "+n.toFixed(2);
   const button = (title:string,action:()=>void,quiet=false,disabled=false) =>
@@ -91,6 +91,7 @@ export function Baskets({request,initial,rows,pricing,customer,bn,currency,busy,
         button(waiting.action==="retrieve"?t("Open basket","ঝুড়ি খুলুন"):t("Done","সম্পন্ন"),()=>run(async()=>{
           const next = waiting.action==="retrieve" ? waiting.items.map(i=>({
             ...(i.discount && {discount:i.discount}),
+            ...(i.soldByWeight && {soldByWeight:true}),
             variantId:i.variantId, quantity:i.quantity, name:i.productName+" · "+(i.sku||"#"+i.variantId),
             unit:{id:null,label:i.unit,factor:1},
           })) : clear ? [] : undefined;
@@ -107,6 +108,7 @@ export function Baskets({request,initial,rows,pricing,customer,bn,currency,busy,
     <Text style={ui.detail}>{new Date(receipt.date).toLocaleString()}</Text>
     {receipt.items.map((i,index)=><View style={ui.card} key={index}>
       <Text style={ui.label}>{i.name} · {i.variant} × {i.quantity} {i.unit} · {money(i.total)}</Text>
+      {i.unitPrice!=null && <Text style={ui.detail}>{i.overridden?t("Overridden price","পরিবর্তিত মূল্য"):t("Unit price","একক মূল্য")} · {money(i.unitPrice)} / {i.unit}</Text>}
       {!!i.serials.length && <Text selectable style={ui.detail}>{i.serials.join(", ")}</Text>}
     </View>)}
     <Text style={ui.detail}>{t("Discount","ছাড়")} {money(receipt.discount)} · {t("VAT","ভ্যাট")} {money(receipt.vat)} · {t("Charges","চার্জ")} {money(receipt.charges)}</Text>
@@ -131,7 +133,7 @@ export function Baskets({request,initial,rows,pricing,customer,bn,currency,busy,
   if (detail) return <>
     <Text style={ui.title}>{detail.number} · {detail.status}</Text>
     {detail.customer && <Text style={ui.label}>{detail.customer}</Text>}
-    {detail.items.map((i,index)=><Text key={index} style={ui.label}>{i.name} × {i.quantity} · {money(i.total)}</Text>)}
+    {detail.items.map((i,index)=><Text key={index} style={ui.label}>{i.name} · {i.quantity} × {money(i.price)} · {money(i.total)}</Text>)}
     <Text style={ui.detail}>{t("Discount","ছাড়")} {money(detail.discount)} · {t("VAT","ভ্যাট")} {money(detail.vat)}</Text>
     <Text style={ui.heading}>{t("Total","মোট")} · {money(detail.total)}</Text>
     {detail.notes && <Text style={ui.detail}>{detail.notes}</Text>}

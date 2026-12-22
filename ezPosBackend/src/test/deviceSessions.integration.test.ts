@@ -1173,6 +1173,62 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       }
       assert.equal((await sql.query("SELECT used_count FROM coupons WHERE business_id=$1 AND code=$2",[businessId,couponCode])).rows[0].used_count,1);
       assert.equal(Number((await sql.query("SELECT quantity FROM inventory_stock WHERE variant_id=$1",[variantId])).rows[0].quantity),8);
+      const stock=async()=>Number((await sql.query("SELECT quantity FROM inventory_stock WHERE variant_id=$1",[variantId])).rows[0].quantity);
+      const weighed=[{variantId,quantity:0.375}];
+      const firstHold={action:"hold",name:"Tea by weight",key:randomUUID(),items:weighed};
+      Object.assign(env,{nativeAdvanced:true});
+      assert.equal((await windows.call(firstHold)).status,400);
+      await sql.query("UPDATE product_variants SET sold_by_weight=true,selling_price=99.99 WHERE id=$1",[variantId]);
+      Object.assign(env,{nativeAdvanced:false});
+      assert.equal((await windows.call(firstHold)).status,400);
+      Object.assign(env,{nativeAdvanced:true});
+      assert.equal((await windows.call({...firstHold,items:[{variantId,quantity:0.3751}]})).status,400);
+      for(const [from,to,discount] of [[windows,android,0],[android,windows,5]] as const){
+        const key=randomUUID();
+        const held=await from.call({...firstHold,key});
+        assert.equal(held.status,200,JSON.stringify(held));
+        await from.call({action:"ack",key});
+        const take={action:"retrieve",id:held.data.id,key:randomUUID()};
+        Object.assign(env,{nativeAdvanced:false});
+        assert.equal((await to.call(take)).status,400);
+        Object.assign(env,{nativeAdvanced:true});
+        const restored=await to.call(take);
+        assert.equal(restored.data.items[0].quantity,0.375);
+        assert.equal(restored.data.items[0].soldByWeight,true);
+        assert.deepEqual((await to.call(take)).data,restored.data);
+        await to.call({action:"ack",key:take.key});
+        const draft={items:weighed,customerId:null,notes:"Weighed",...(discount && {discount:{type:"fixed",value:discount}})};
+        const preview=await to.call({action:"review",...draft});
+        assert.equal(preview.status,200,JSON.stringify(preview));
+        const total=37.5-discount;
+        assert.equal(preview.data.total,total);
+        const quote={action:"quote",key:randomUUID(),...draft,review:preview.data.review};
+        assert.equal((await to.call({...quote,items:[{variantId,quantity:0.5}]})).status,409);
+        const saved=await to.call(quote);
+        assert.equal(saved.status,200,JSON.stringify(saved));
+        const id=saved.data.id;
+        await to.call({action:"ack",key:quote.key});
+        const detail=async()=>(await from.call({action:"detail",id})).data;
+        assert.equal((await detail()).items[0].quantity,0.375);
+        const accepted=await from.call({action:"transition",key:randomUUID(),id,version:(await detail()).version,to:"accepted"});
+        await from.call({action:"ack",key:accepted.data.key});
+        const shiftId=(await from.reg({action:"open",drawer:from.drawer,amount:0,key:randomUUID()})).data.shiftId;
+        const pay={action:"convert",shiftId,id,key:randomUUID(),version:(await detail()).version,total};
+        Object.assign(env,{nativeAdvanced:false});
+        assert.equal((await from.call(pay)).status,400);
+        Object.assign(env,{nativeAdvanced:true});
+        assert.equal(await stock(),discount?7.625:8);
+        const paid=await from.call(pay);
+        assert.equal(paid.status,200,JSON.stringify(paid));
+        assert.deepEqual((await from.call(pay)).data,paid.data);
+        const receipt=await from.call({action:"receipt",id:paid.data.saleId});
+        assert.equal(receipt.data.items[0].unitPrice,99.99);
+        assert.equal(receipt.data.items[0].quantity,0.375);
+        assert.equal(receipt.data.total,total);
+        await from.call({action:"ack",key:pay.key});
+        assert.equal((await from.reg({action:"close",shiftId,amount:total,key:randomUUID()})).data.difference,0);
+      }
+      assert.equal(await stock(),7.25);
     } finally {Object.assign(env,flags)}
   });
 

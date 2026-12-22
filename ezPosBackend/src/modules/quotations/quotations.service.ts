@@ -103,7 +103,7 @@ async function assertVariantsInBusiness(
   return byId;
 }
 
-function computeTotals(items: QuotationItemInput[], vatPercent: number) {
+export function computeTotals(items: QuotationItemInput[], vatPercent: number) {
   let subtotal = 0;
   let discountTotal = 0;
   for (const item of items) {

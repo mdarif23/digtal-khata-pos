@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { checkPricing, nativeCoupon, nativeDiscount, pricingEnabled } from "./registerPricing.js";
+import { advancedEnabled, checkPricing, nativeQuantity, nativeCoupon, nativeDiscount, pricingEnabled } from "./registerPricing.js";
 import { env } from "../../config/env.js";
 import { db, pool } from "../../db/schema/index.js";
 import { heldSales } from "../../db/schema/heldSales.js";
@@ -10,7 +10,8 @@ import { registerAccess } from "./registerOperations.js";
 import { convertNative, receiptPage, receiptDetail } from "./nativeCheckout.js";
 import { getCurrentSession } from "../cashRegisters/cashRegisters.service.js";
 import { createHeldSale, deleteHeldSale } from "../heldSales/heldSales.service.js";
-import { createQuotation, transitionQuotation } from "../quotations/quotations.service.js";
+import { roundMoney } from "../../utils/roundMoney.js";
+import { computeTotals as quotationTotals, createQuotation, transitionQuotation } from "../quotations/quotations.service.js";
 import { quoteSaleTotals } from "../sales/sales.service.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
 import { lockCounterMode } from "../businesses/checkoutAccess.js";
@@ -20,7 +21,7 @@ const key = z.uuid();
 const adjustments = { discount:nativeDiscount.optional(), couponCode:nativeCoupon.optional() };
 const lines = z.array(z.object({
   discount:nativeDiscount.optional(),
-  variantId: id, quantity: z.number().int().min(1).max(99999),
+  variantId: id, quantity: nativeQuantity,
 }).strict()).min(1).max(100);
 const heldPricing = z.object(adjustments).strict();
 const offer = {
@@ -132,10 +133,12 @@ export async function basketOperation(header: string | undefined, input: unknown
       .parse(JSON.parse(totals.installedLines))
       .map(([variantId,quantity,unitPrice],index) => ({
         variantId,quantity,unitPrice,
-        discount:Math.round((quantity*unitPrice-totals.installedNet![index]!)*100)/100,
+        discount:roundMoney(roundMoney(quantity*unitPrice)-totals.installedNet![index]!),
       }));
-    const cents = priced.reduce((sum,i) => sum + i.quantity * Math.round(i.unitPrice*100)-Math.round(i.discount*100),0);
-    if (priced.some(i=>i.discount<0) || cents + Math.round(cents*Number(totals.vatPercent)/100) !== Math.round(totals.finalTotal*100))
+    // Fractional lines can have sub-cent gross amounts. Use the document's
+    // rounding rules and refuse a draft that would disagree with checkout.
+    const document = quotationTotals(priced,Number(totals.vatPercent));
+    if (priced.some(i=>i.discount<0) || document.vatTotal!==totals.vat || document.grandTotal!==totals.finalTotal)
       throw standard();
     const draft = { items: priced, customerId, customerNameSnapshot:null, notes:notes || null, vatPercent:Number(totals.vatPercent) };
     // Persist the original instructions separately from the allocated document
@@ -199,7 +202,7 @@ export async function basketOperation(header: string | undefined, input: unknown
     const ids = items.map(i => i.variantId);
     if (new Set(ids).size !== ids.length) throw standard();
     const variants = (await tx.execute(sql`
-      SELECT v.id,p.name,v.sku,coalesce(un.abbreviation,'pc') AS unit
+      SELECT v.id,p.name,v.sku,v.sold_by_weight,coalesce(un.abbreviation,'pc') AS unit
       FROM product_variants v JOIN products p ON p.business_id=v.business_id AND p.id=v.product_id
       LEFT JOIN units un ON un.id=p.unit_id AND un.business_id=p.business_id
       WHERE v.business_id=${b} AND v.id IN (${sql.join(ids.map(v=>sql`${v}`),sql`,`)})
@@ -207,7 +210,10 @@ export async function basketOperation(header: string | undefined, input: unknown
     if (variants.length !== ids.length) throw standard();
     const resolved = items.map(i => {
       const v = variants.find(v => v.id === i.variantId)!;
-      return {...i, productName:String(v.name).slice(0,255), sku:v.sku, unit:String(v.unit)};
+      const weighted=advancedEnabled() && v.sold_by_weight===true;
+      if(!Number.isInteger(i.quantity) && !weighted)
+        throw new BadRequestError("Fractional quantities require a connected weighed base unit.");
+      return {...i, ...(weighted && {soldByWeight:true}), productName:String(v.name).slice(0,255), sku:v.sku, unit:String(v.unit)};
     });
     let reply;
     let snapshot: Awaited<ReturnType<typeof price>>["pricingSnapshot"];

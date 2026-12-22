@@ -56,6 +56,22 @@ test("Windows weighs, overrides and settles one split delivery", async ({request
     await button("Edit basket").click();
     await page.getByRole("textbox",{name:"Quantity",exact:true}).fill("0.375");
     await button("Apply basket edits").click();
+    if(process.env.EZPOS_NATIVE_BASKETS==="true"){
+      await button("Holds and quotations").click();
+      await page.getByLabel("Hold name",{exact:true}).fill("Loose tea");
+      await button("Hold basket").click();
+      await expect(page.getByText(/Basket held · #/)).toBeVisible();
+      await button("Done").click();
+      await button("Holds and quotations").click();
+      await page.getByRole("button",{name:/Loose tea · #/}).click();
+      await expect(page.getByText(/× 0\.375 /)).toBeVisible();
+      await button("Open basket").click();
+      await button("Holds and quotations").click();
+      await button("Review quotation").click();
+      await button("Save draft quotation").click();
+      await expect(page.getByText(/Draft saved/)).toBeVisible();
+      await button("Done").click();
+    }
     await button("Override price").click();
     await page.locator("#override-price-"+first.variantId).fill("80");
     await page.locator("#override-reason-"+first.variantId).fill("Lab counter price");
@@ -82,6 +98,12 @@ test("Windows weighs, overrides and settles one split delivery", async ({request
     await button("Confirm customer due").click();
     await expect(page.getByText("Total 65.00 · Cash 25.00 · Due 40.00")).toBeVisible();
     await button("Done").click();
+    if(process.env.EZPOS_NATIVE_BASKETS==="true" && process.env.EZPOS_NATIVE_RECEIPTS==="true"){
+      await button("Holds and quotations").click();
+      await button("Receipt history").click();
+      await page.getByRole("button",{name:/INV-.*65\.00/}).click();
+      await expect(page.getByText(/Overridden price · 80\.00/)).toBeVisible();
+    }
     runE2ESql(`DO $$ BEGIN IF
       (SELECT count(*) FROM sales WHERE business_id=${b})<>1 OR
       (SELECT count(*) FROM sales s JOIN sale_items i ON s.id=i.sale_id WHERE s.business_id=${b}

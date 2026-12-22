@@ -141,6 +141,7 @@ export function BasketDialog({blocked,customerId,pricing,unsupported,restore,res
             <p>{new Date(receipt.date).toLocaleString()}</p>
             {receipt.items.map((i,index)=><div key={index} className="break-words border-b pb-2">
               <p>{i.name} · {i.variant} × {i.quantity} {i.unit} · {i.total.toFixed(2)}</p>
+              {i.unitPrice!=null && <p>{i.overridden?"Overridden price":"Unit price"} · {i.unitPrice.toFixed(2)} / {i.unit}</p>}
               {!!i.serials.length && <p>{i.serials.join(", ")}</p>}
             </div>)}
             <p>Discount {receipt.discount.toFixed(2)} · VAT {receipt.vat.toFixed(2)} · Charges {receipt.charges.toFixed(2)}</p>
@@ -165,7 +166,7 @@ export function BasketDialog({blocked,customerId,pricing,unsupported,restore,res
           </> : detail ? <>
             <strong>{detail.number} · {detail.status}</strong>
             {detail.customer && <p>{detail.customer}</p>}
-            {detail.items.map((i,index)=><p key={index}>{i.name} × {i.quantity} · {i.total.toFixed(2)}</p>)}
+            {detail.items.map((i,index)=><p key={index}>{i.name} · {i.quantity} × {i.price.toFixed(2)} · {i.total.toFixed(2)}</p>)}
             <p>Discount {detail.discount.toFixed(2)} · VAT {detail.vat.toFixed(2)}</p>
             <strong>Total {detail.total.toFixed(2)}</strong>
             {detail.notes && <p className="break-words">{detail.notes}</p>}

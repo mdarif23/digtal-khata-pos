@@ -1,6 +1,6 @@
 import type { BasketDiscount, BasketPricing } from "./trade.js";
 export type BasketLine = { discount?:BasketDiscount; variantId: number; quantity: number };
-export type BasketClaim = BasketLine & { productName: string; unit: string; sku: string | null };
+export type BasketClaim = BasketLine & { soldByWeight?:boolean; productName: string; unit: string; sku: string | null };
 export type BasketResult =
   | { action:"convert"; key:string; id:number; quoteNumber:string; invoice:string; saleId:number; total:number }
   | { action:"transition"; key:string; id:number; quoteNumber:string; status:string }
@@ -30,7 +30,7 @@ export type ReceiptPage = {items:CounterReceipt[];more:boolean;branch:boolean};
 export type CounterReceiptDetail = CounterReceipt & {
   discount:number; vat:number; charges:number; change:number;
   deliveryFee?:number; chargeLines?:{label:string;amount:number}[];
-  items:{name:string;variant:string|null;quantity:number;unit:string;total:number;serials:string[]}[];
+  items:{name:string;variant:string|null;quantity:number;unit:string;unitPrice?:number;overridden?:boolean;total:number;serials:string[]}[];
   payments:{method:string;amount:number}[];
 };
 export function mayConvert(menu:BasketMenu,quote:BranchQuoteDetail,empty:boolean) {
