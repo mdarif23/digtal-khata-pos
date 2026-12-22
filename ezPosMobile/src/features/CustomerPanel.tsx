@@ -9,7 +9,7 @@ type Props = {
   bn: boolean;
   busy: boolean;
   back: () => void;
-  refresh: () => void;
+  refresh: (before?:number) => void;
   buy: (id:number) => void;
 };
 
@@ -39,6 +39,23 @@ export function CustomerPanel({customer,data,currency,bn,busy,back,refresh,buy}:
       <Text style={ui.detail}>{t("Previous purchases","আগের কেনাকাটা")} · {p.purchases}</Text>
       <Button title={t("Add to basket","ঝুড়িতে যোগ করুন")} disabled={busy} onPress={()=>buy(p.variantId)}/>
     </View>)}
-    <Button title={t("Refresh","হালনাগাদ করুন")} disabled={busy} quiet onPress={refresh}/>
+    {data.history && <>
+      <Text style={ui.heading}>{t("Transaction history · This branch","লেনদেনের ইতিহাস · এই শাখা")}</Text>
+      {!data.history.entries.length && <Text style={ui.detail}>{t("No counter sales found.","কাউন্টারে কোনো বিক্রয় নেই।")}</Text>}
+      {data.history.entries.map(row=><View key={row.id} style={ui.card}>
+        <Text selectable style={ui.label}>{row.invoice} · {row.status}</Text>
+        <Text style={ui.detail}>{row.date} · {t("Total","মোট")} {amount(row.total)}</Text>
+        {row.payments.map((p,i)=><Text key={i} style={ui.detail}>
+          {p.method==="store_credit"?t("Store credit","স্টোর ক্রেডিট"):
+           p.method==="loyalty_points"?t("Loyalty points","লয়্যালটি পয়েন্ট"):
+           p.method==="cash"?t("Cash","নগদ"):p.method.replaceAll("_"," ")} · {amount(p.amount)}
+        </Text>)}
+        {row.due>0 && <Text style={ui.detail}>{t("Due","বকেয়া")} {amount(row.due)}</Text>}
+        {row.refunded>0 && <Text style={ui.detail}>{t("Refunded","ফেরত")} {amount(row.refunded)}</Text>}
+      </View>)}
+      {data.history.more && <Button title={t("Older transactions","আগের লেনদেন")} disabled={busy} quiet
+        onPress={()=>refresh(data.history?.entries.at(-1)?.id)}/>}
+    </>}
+    <Button title={data.history?t("Refresh latest","সাম্প্রতিক লেনদেন দেখুন"):t("Refresh","হালনাগাদ করুন")} disabled={busy} quiet onPress={()=>refresh()}/>
   </>;
 }

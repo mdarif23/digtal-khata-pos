@@ -661,7 +661,7 @@ export async function redeemLoyaltyPointsInTx(
   if (amount <= 0) {
     throw new BadRequestError("Loyalty payment amount must be positive.");
   }
-  let pointsSpent = roundMoney(amount / program.redeemValue);
+  const pointsSpent = roundMoney(amount / program.redeemValue);
   if (pointsSpent <= 0) {
     throw new BadRequestError("Loyalty payment converts to zero points.");
   }
@@ -674,9 +674,10 @@ export async function redeemLoyaltyPointsInTx(
     );
   }
 
-  // Lock the ledger rows — concurrent checkouts serialize here.
-  const rows = await tx
-    .select({ points: loyaltyLedger.points })
+  // A waiting SELECT FOR UPDATE can miss a debit inserted by the lock
+  // holder. Read the balance in a fresh statement after acquiring the locks.
+  await tx
+    .select({ id: loyaltyLedger.id })
     .from(loyaltyLedger)
     .where(
       and(
@@ -685,15 +686,18 @@ export async function redeemLoyaltyPointsInTx(
       ),
     )
     .for("update");
+  const rows = await tx.select({ points: loyaltyLedger.points })
+    .from(loyaltyLedger)
+    .where(and(eq(loyaltyLedger.businessId, input.businessId),
+      eq(loyaltyLedger.customerId, input.customerId)));
   const balance = roundMoney(
     rows.reduce((sum, row) => sum + Number(row.points), 0),
   );
-  if (balance < pointsSpent - 0.01) {
+  if (balance < pointsSpent) {
     throw new ConflictError(
       `Insufficient loyalty points: balance ${balance}, needed ${pointsSpent}.`,
     );
   }
-  if (pointsSpent > balance) pointsSpent = balance;
   if (
     program.minRedemptionPoints > 0 &&
     pointsSpent < program.minRedemptionPoints
@@ -703,7 +707,7 @@ export async function redeemLoyaltyPointsInTx(
     );
   }
 
-  // Consume expiry batches FIFO — soonest expiry first, never-expiring last.
+  // Exclude unswept expired batches before consuming the earliest expiry.
   let remaining = pointsSpent;
   const batches = await tx
     .select()
@@ -713,6 +717,7 @@ export async function redeemLoyaltyPointsInTx(
         eq(loyaltyPointsBatches.businessId, input.businessId),
         eq(loyaltyPointsBatches.customerId, input.customerId),
         gt(loyaltyPointsBatches.pointsRemaining, 0),
+        sql`(${loyaltyPointsBatches.expiresAt} IS NULL OR ${loyaltyPointsBatches.expiresAt} > now())`,
       ),
     )
     .orderBy(
@@ -734,7 +739,7 @@ export async function redeemLoyaltyPointsInTx(
       .where(eq(loyaltyPointsBatches.id, batch.id));
     remaining = roundMoney(remaining - take);
   }
-  if (remaining > 0.01) {
+  if (remaining > 0) {
     // Ledger/batch drift — fail safe rather than silently over-consume.
     throw new ConflictError(
       "Loyalty batches are inconsistent with the ledger; redeem a smaller amount.",

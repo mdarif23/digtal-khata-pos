@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import QRCode from "qrcode";
 import api from "@/api/axios";
+import { useCustomerStore } from "@/store/useCustomerStore";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -13,6 +14,7 @@ import {
 import {
   blankTrade,
   tradeCommand,
+  redemptionPoints,
   usedBasket,
   type Basket,
   type TradeForm,
@@ -26,6 +28,8 @@ const call = async <T,>(body: unknown) =>
   (await api.post<{ data: T }>("/auth/device/trade", body)).data.data;
 const title = {
   due: "Customer due",
+  store_credit: "Pay with store credit",
+  loyalty_points: "Redeem loyalty points",
   card: "Verified card",
   bangla_qr: "Bangla QR",
   return: "Return items",
@@ -54,6 +58,7 @@ export function TradeDialog({ blocked, basket, finish }: Props) {
     [result, present] = useState<TradeReceipt>(),
     [code, image] = useState("");
   const pending = history.pending;
+  const customer = useCustomerStore(s=>s.showCustomerInfo);
   useEffect(() => {
     void call<TradeHistory>({ action: "local" })
       .then((h) => {
@@ -123,7 +128,7 @@ export function TradeDialog({ blocked, basket, finish }: Props) {
     if (recover && pending) body = { action: "recover", key: pending.key };
     else if (form && order) {
       body = {
-        ...tradeCommand(form, order, original),
+        ...tradeCommand(form, order, original, rights?.redemption),
         key: crypto.randomUUID(),
       };
       set({ ...form, pin: "" });
@@ -140,7 +145,8 @@ export function TradeDialog({ blocked, basket, finish }: Props) {
     form && set({ ...form, ...change });
   const filled = !!order?.items.length;
   const choices = filled
-    ? (["due", "card", "bangla_qr", "exchange"] as const)
+    ? (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
+        .filter(a => order?.customerId || (a !== "store_credit" && a !== "loyalty_points"))
     : (["return", "void"] as const);
   const reverse = form && ["return", "exchange", "void"].includes(form.action);
   const r = result ?? (!pending && !form ? history.last : undefined);
@@ -193,7 +199,9 @@ export function TradeDialog({ blocked, basket, finish }: Props) {
               {r.total != null && (
                 <p>
                   Total {money(r.total)} · Cash {money(r.cash!)} ·{" "}
-                  {r.due != null
+                  {r.redeemed != null
+                    ? "Redeemed " + money(r.redeemed) + (r.points != null ? " · " + r.points + " points" : "")
+                    : r.due != null
                     ? "Due " + money(r.due)
                     : "Provider " + money(r.providerAmount!)}
                 </p>
@@ -372,6 +380,9 @@ export function TradeDialog({ blocked, basket, finish }: Props) {
                 </>
               ) : (
                 <>
+                  {(form.action === "store_credit" || form.action === "loyalty_points") && (
+                    <p>Deduct the remaining amount from {customer?.id===order.customerId ? customer?.name : "customer"} #{order.customerId}.</p>
+                  )}
                   {rights?.split && (
                     <label>
                       Cash portion (optional)
@@ -386,6 +397,14 @@ export function TradeDialog({ blocked, basket, finish }: Props) {
                   <p className="text-lg font-semibold">
                     {title[form.action]} ·{" "}
                     {money(order.total - Number(form.amount || 0))}
+                    {form.action === "loyalty_points" && rights?.redemption && (
+                      <span className="block text-sm">
+                        {redemptionPoints(order.total, Number(form.amount || 0), rights.redemption)} points
+                        {" · "}Each worth {rights.redemption.rate}
+                        {" · "}Minimum {rights.redemption.min}
+                        {rights.redemption.max != null && " · Maximum " + rights.redemption.max}
+                      </span>
+                    )}
                   </p>
                 </>
               )}

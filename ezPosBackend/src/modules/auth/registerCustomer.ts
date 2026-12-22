@@ -1,4 +1,5 @@
-import { db } from "../../db/schema/index.js";
+import { db, pool } from "../../db/schema/index.js";
+import { env } from "../../config/env.js";
 import { getEntitlements } from "../../services/entitlements.js";
 import { getBusinessTimezone } from "../../services/ledger.js";
 import { getLoyaltyBalance } from "../../services/loyalty.js";
@@ -8,18 +9,39 @@ import { getProfileCustomer } from "../customerIntelligence/customerAnalytics.js
 import { getBuyAgain } from "../customerIntelligence/customerProducts.js";
 import { hasPermission } from "../../middleware/permissions.js";
 
-export async function registerCustomer(businessId:number,locationId:number,id:number,permissions:string[]) {
+// Keyset pagination keeps newly posted sales from shifting older pages.
+async function transactionHistory(businessId:number,locationId:number,id:number,before?:number) {
+  const timezone = await getBusinessTimezone(db,businessId);
+  const {rows} = await pool.query(`
+    SELECT s.id, s.invoice_number AS invoice, s.status,
+      to_char(s.created_at AT TIME ZONE $5,'YYYY-MM-DD HH24:MI') AS date,
+      s.final_total::float8 AS total,
+      CASE WHEN s.status='completed' THEN s.due_amount ELSE 0 END::float8 AS due,
+      COALESCE((SELECT sum(r.refund_total) FROM sale_refunds r
+        WHERE r.business_id=s.business_id AND r.sale_id=s.id),0)::float8 AS refunded,
+      COALESCE((SELECT json_agg(json_build_object('method',p.payment_method,'amount',p.amount) ORDER BY p.id)
+        FROM sale_payments p WHERE p.business_id=s.business_id AND p.sale_id=s.id),'[]') AS payments
+    FROM sales s
+    WHERE s.business_id=$1 AND s.location_id=$2 AND s.customer_id=$3
+      AND s.channel='pos' AND NOT s.counter_delivery AND ($4::int IS NULL OR s.id<$4)
+    ORDER BY s.id DESC LIMIT 11`, [businessId,locationId,id,before ?? null,timezone]);
+  return {entries:rows.slice(0,10), more:rows.length>10};
+}
+
+export async function registerCustomer(businessId:number,locationId:number,id:number,permissions:string[],before?:number) {
   const customer=await getProfileCustomer(businessId,id);
   // Financial balances cover the whole business. Match the owner restriction
   // on the customer profile. Suggestions use the assigned branch only.
   const owner=permissions.includes("*");
   const ledger=owner && hasPermission(permissions,"customers.view_ledger");
   const advanced=(await getEntitlements(businessId)).plan?.features?.advancedReports===true;
-  const [points,credit,storeCredit,products]=await Promise.all([
+  const [points,credit,storeCredit,products,history]=await Promise.all([
     owner && hasPermission(permissions,"loyalty.view") ? getLoyaltyBalance(businessId,id) : null,
     ledger ? getCustomerCreditSummary(businessId,id) : null,
     ledger ? getCustomerStoreCredit(businessId,id) : null,
     advanced ? getBuyAgain(businessId,locationId,businessLocalDate(new Date(),await getBusinessTimezone(db,businessId)),customer.canonicalId) : null,
+    env.nativeCustomerHistory && ledger && hasPermission(permissions,"sales.view")
+      ? transactionHistory(businessId,locationId,id,before) : undefined,
   ]);
-  return {points,credit,storeCredit,products};
+  return {points,credit,storeCredit,products,...(history && {history})};
 }

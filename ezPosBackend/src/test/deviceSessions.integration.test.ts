@@ -452,7 +452,9 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       await sql.query("INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE key IN ('customers.view','cash_register.open','cash_register.close')",[role]);
       const staff=(route:string,body:unknown)=>api(path+route,body,staffLogin.data.accessToken);
       const staffShift=(await staff("open",{drawer,amount:0})).data.id;
+      Object.assign(env,{nativeCustomerHistory:true,nativeCustomerPayments:true});
       const restricted=await staff("customer",{...identity,shiftId:staffShift});
+      assert.equal(restricted.data.history,undefined);
       assert.equal(restricted.status,200,JSON.stringify(restricted.data));
       assert.equal(restricted.data.points,null);
       assert.equal(restricted.data.storeCredit,null);
@@ -1120,6 +1122,112 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       }
     }finally{Object.assign(env,flags)}
   });
+
+  for (const platform of ["windows","android"]) {
+    it("redeems once and pages branch transaction history on "+platform,async t=>{
+      if (!(await sql.query("SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('native_trade_operations') AND conname='native_trade_customer_action_check'")).rowCount)
+        return t.skip("Requires native-customer-payments-pilot.sql");
+      const flags={...env};
+      try {
+        Object.assign(env,{windowsPilot:true,androidReads:true,androidCheckout:true,nativeCash:true,
+          nativeSplit:true,androidCustomers:true,windowsCustomers:true,nativeCustomerHistory:true,nativeCustomerPayments:true});
+        await setCap(64);
+        const terminal=(await api("terminals",{name:"Rewards "+randomUUID()})).data.id;
+        const code=(await claim(terminal)).data.code;
+        const token=(await api("auth/device/login",{...device(terminal),code,...login,platform})).data.accessToken;
+        assert.ok(token);
+        const call=(cmd:unknown)=>api("auth/device/trade",cmd,token,terminal);
+        const reg=(cmd:unknown)=>api("auth/device/operations",cmd,token,terminal);
+        const drawer=(await api("registers",{name:"Rewards "+platform})).data.id;
+        const shiftId=(await reg({action:"open",drawer,amount:0,key:randomUUID()})).data.shiftId;
+        assert.ok(shiftId);
+        const customerId=(await sql.query("INSERT INTO customers(business_id,name,phone) VALUES($1,'Rewards',$2) RETURNING id",
+          [businessId,platform==="android"?"01700000801":"01700000802"])).rows[0].id;
+        const lookup=(before?:number)=>platform==="android"
+          ? api("auth/device/android/customer",{customerId,shiftId,before},token,terminal)
+          : api("auth/device/register/lookup",{action:"customer",customerId,before},token,terminal);
+        const variantId=(await sql.query(`WITH p AS (INSERT INTO products(business_id,name,status) VALUES($1,'Tea','active') RETURNING id)
+          INSERT INTO product_variants(business_id,product_id,sku,status,selling_price)
+          SELECT $1,p.id,'reward-'||p.id,'active',20 FROM p RETURNING id`,[businessId])).rows[0].id;
+        await sql.query("INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity) VALUES($1,$2,$3,20)",[businessId,locationId,variantId]);
+        await sql.query(`INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining)
+          VALUES($1,$2,$3,'TEST-'||$3::int::text,5,20,20)`,[businessId,locationId,variantId]);
+        await sql.query("INSERT INTO loyalty_programs(business_id,is_active,earn_rate,redeem_value,min_redemption_points,max_redemption_points_per_sale) VALUES($1,true,0,2,2,9)",[businessId]);
+        await sql.query("INSERT INTO customer_credits(business_id,customer_id,amount,source_type) VALUES($1,$2,20,'manual')",[businessId,customerId]);
+        await sql.query("INSERT INTO loyalty_ledger(business_id,customer_id,points,source_type) VALUES($1,$2,8,'manual')",[businessId,customerId]);
+        await sql.query("INSERT INTO loyalty_points_batches(business_id,customer_id,points_original,points_remaining,expires_at) VALUES($1,$2,8,8,now()-interval '1 day')",[businessId,customerId]);
+        const credit={key:randomUUID(),action:"store_credit",shiftId,items:[{variantId,quantity:1,uomConversionId:null}],customerId,total:20,cash:0};
+        const points={...credit,key:randomUUID(),action:"loyalty_points",points:8,cash:4};
+        const rights=await call({action:"status"});
+        assert.equal(rights.data.store_credit,true,JSON.stringify(rights));
+        assert.deepEqual(rights.data.redemption,{rate:2,min:2,max:9});
+        assert.equal((await call({...credit,customerId:null})).status,400);
+        assert.equal((await call({...points,shiftId:shiftId+1})).status,409);
+        assert.equal((await call({...points,points:7})).status,409);
+        assert.equal((await call({...points,cash:0,points:10})).status,409);
+        assert.equal((await call(points)).status,409);
+        await sql.query("UPDATE loyalty_points_batches SET expires_at=null WHERE customer_id=$1",[customerId]);
+        assert.equal((await call({...points,cash:3.98,points:8.01})).status,409);
+        const [paid,repeat]=await Promise.all([call(points),call(points)]);
+        assert.equal(paid.status,200,JSON.stringify(paid));
+        assert.deepEqual(repeat.data,paid.data);
+        assert.equal(paid.data.points,8);
+        assert.equal(paid.data.redeemed,16);
+        assert.equal((await call({...points,cash:8,points:6})).status,409);
+        const race=await Promise.all([call(credit),call({...credit,key:randomUUID()})]);
+        assert.deepEqual(race.map(r=>r.status).sort(),[200,409],JSON.stringify(race));
+        const posted=race.find(r=>r.status===200)!.data;
+        assert.equal(posted.redeemed,20);
+        assert.equal((await call({...credit,key:randomUUID(),cash:19.99})).status,409);
+        const details=await lookup();
+        assert.equal(details.status,200,JSON.stringify(details));
+        assert.equal(details.data.points,0);
+        assert.equal(details.data.storeCredit,0);
+        const entries=details.data.history.entries;
+        assert.deepEqual(entries.map((r:any)=>r.invoice),[posted.invoice,paid.data.invoice]);
+        assert.deepEqual(entries[0].payments,[{method:"store_credit",amount:20}]);
+        assert.deepEqual(entries[1].payments.map((p:any)=>p.method).sort(),["cash","loyalty_points"]);
+        assert.equal((await lookup(posted.saleId)).data.history.entries.length,1);
+        assert.equal((await lookup(paid.data.saleId)).data.history.entries.length,0);
+        Object.assign(env,{nativeCustomerPayments:false,nativeCustomerHistory:false});
+        assert.equal((await lookup()).data.history,undefined);
+        assert.equal((await call({...credit,key:randomUUID()})).status,403);
+        assert.deepEqual((await call({action:"recover",key:points.key})).data,paid.data);
+        assert.equal(Number((await sql.query("SELECT quantity FROM inventory_stock WHERE variant_id=$1 AND location_id=$2",[variantId,locationId])).rows[0].quantity),18);
+        // A web till and an installed client compete for one remaining payment.
+        Object.assign(env,{nativeCustomerPayments:true,nativeCustomerHistory:true});
+        await sql.query("UPDATE loyalty_programs SET max_redemption_points_per_sale=10 WHERE business_id=$1",[businessId]);
+        await sql.query("INSERT INTO loyalty_ledger(business_id,customer_id,points,source_type) VALUES($1,$2,10,'manual')",[businessId,customerId]);
+        await sql.query("INSERT INTO loyalty_points_batches(business_id,customer_id,points_original,points_remaining) VALUES($1,$2,10,10)",[businessId,customerId]);
+        await sql.query("INSERT INTO customer_credits(business_id,customer_id,amount,source_type) VALUES($1,$2,20,'manual')",[businessId,customerId]);
+        const webSale=(method:string)=>api("sales",{saleDate:new Date().toISOString(),idempotencyKey:randomUUID(),
+          customerId,discount:null,vatPercent:0,payments:[{method,amount:20}],items:[{variantId,quantity:1,unitPrice:20,discount:null}]});
+        for(const cmd of [credit,{...points,points:10,cash:0}]) {
+          const responses=await Promise.all([webSale(cmd.action),call({...cmd,key:randomUUID()})]);
+          assert.equal(responses.filter(r=>r.status===409).length,1,JSON.stringify(responses));
+          assert.equal(responses.filter(r=>r.status===201 || r.status===200).length,1,JSON.stringify(responses));
+        }
+        const final=(await lookup()).data;
+        assert.equal(final.history.entries.length,4);
+        assert.equal(final.points,0);
+        assert.equal(final.storeCredit,0);
+        await sql.query("INSERT INTO customer_credits(business_id,customer_id,amount,source_type) VALUES($1,$2,140,'manual')",[businessId,customerId]);
+        for(let i=0;i<7;i++) assert.equal((await webSale("store_credit")).status,201);
+        const page=(await lookup()).data.history;
+        assert.equal(page.entries.length,10);
+        assert.equal(page.more,true);
+        const older=(await lookup(page.entries[9].id)).data.history;
+        assert.equal(older.more,false);
+        assert.deepEqual(older.entries.map((r:any)=>r.invoice),[paid.data.invoice]);
+        assert.equal(Number((await sql.query("SELECT quantity FROM inventory_stock WHERE variant_id=$1 AND location_id=$2",[variantId,locationId])).rows[0].quantity),9);
+        const close=await reg({action:"close",shiftId,key:randomUUID(),amount:4});
+        assert.equal(close.data.difference,0,JSON.stringify(close));
+      } finally {
+        await sql.query("DELETE FROM loyalty_programs WHERE business_id=$1",[businessId]);
+        Object.assign(env,flags);
+      }
+    });
+  }
 
   it("settles native splits and verifies electronic tenders, approvals, stock and reversals on both platforms",async t=>{
     if(!(await sql.query("SELECT to_regclass('native_trade_operations') AS name")).rows[0].name)

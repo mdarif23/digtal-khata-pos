@@ -4,6 +4,7 @@ import qr from "qrcode-generator";
 import {
   blankTrade,
   tradeCommand,
+  redemptionPoints,
   usedBasket,
   type Basket,
   type TradeForm,
@@ -60,15 +61,18 @@ type Props = {
   api: ReturnType<typeof trades>;
   bn: boolean;
   basket: Basket;
+  customerName?: string | undefined;
   busy: boolean;
   run: (work: () => Promise<void>) => Promise<void>;
   done: () => void;
   back: () => void;
 };
-export function Trade({ api, bn, basket, busy, run, done, back }: Props) {
+export function Trade({ api, bn, basket, customerName, busy, run, done, back }: Props) {
   const t = (a: string, b: string) => (bn ? b : a);
   const labels = {
     due: t("Customer due", "গ্রাহকের বাকি"),
+    store_credit: t("Pay with store credit", "স্টোর ক্রেডিট দিয়ে পরিশোধ"),
+    loyalty_points: t("Redeem loyalty points", "লয়্যালটি পয়েন্ট ব্যবহার"),
     card: t("Verified card", "কার্ড যাচাই"),
     bangla_qr: t("Bangla QR", "বাংলা কিউআর"),
     return: t("Return", "ফেরত"),
@@ -120,7 +124,8 @@ export function Trade({ api, bn, basket, busy, run, done, back }: Props) {
   const reverse = form && ["return", "exchange", "void"].includes(form.action);
   const r = result ?? (!pending && !form ? last : undefined);
   const options = filled
-    ? (["due", "card", "bangla_qr", "exchange"] as const)
+    ? (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
+        .filter(a => basket.customerId || (a !== "store_credit" && a !== "loyalty_points"))
     : (["return", "void"] as const);
   const cash = Number(form?.amount || 0);
   return (
@@ -146,7 +151,10 @@ export function Trade({ api, bn, basket, busy, run, done, back }: Props) {
             <Text style={ui.detail}>
               {t("Total", "মোট")} {r.total.toFixed(2)} · {t("Cash", "নগদ")}{" "}
               {r.cash?.toFixed(2)} ·{" "}
-              {r.due != null
+              {r.redeemed != null
+                ? t("Redeemed", "ব্যবহৃত") + " " + r.redeemed.toFixed(2) +
+                  (r.points != null ? " · " + r.points + t(" points"," পয়েন্ট") : "")
+                : r.due != null
                 ? t("Due", "বাকি") + " " + r.due.toFixed(2)
                 : t("Provider", "প্রদানকারী") +
                   " " +
@@ -320,6 +328,9 @@ export function Trade({ api, bn, basket, busy, run, done, back }: Props) {
             </>
           ) : (
             <>
+              {form.action === "store_credit" || form.action === "loyalty_points" ? (
+                <Text style={ui.detail}>{t("Deduct from customer","গ্রাহকের ব্যালেন্স থেকে কাটুন")} · {customerName} #{basket.customerId}</Text>
+              ) : null}
               {rights?.split ? (
                 <Field
                   label={t("Cash portion (optional)", "নগদ অংশ (ঐচ্ছিক)")}
@@ -331,6 +342,14 @@ export function Trade({ api, bn, basket, busy, run, done, back }: Props) {
               <Text style={ui.heading}>
                 {labels[form.action]} · {(basket.total - cash).toFixed(2)}
               </Text>
+              {form.action === "loyalty_points" && rights?.redemption ? (
+                <Text style={ui.label}>
+                  {redemptionPoints(basket.total,cash,rights.redemption)} {t("points","পয়েন্ট")}
+                  {" · "}{t("Value per point","প্রতি পয়েন্টের মূল্য")} {rights.redemption.rate}
+                  {" · "}{t("Minimum","সর্বনিম্ন")} {rights.redemption.min}
+                  {rights.redemption.max != null && " · " + t("Maximum","সর্বোচ্চ") + " " + rights.redemption.max}
+                </Text>
+              ) : null}
             </>
           )}
           {!reverse || original
@@ -338,7 +357,7 @@ export function Trade({ api, bn, basket, busy, run, done, back }: Props) {
                 t("Confirm", "নিশ্চিত করুন") + " · " + labels[form.action],
                 () =>
                   act(async () => {
-                    const cmd = tradeCommand(form, basket, original);
+                    const cmd = tradeCommand(form, basket, original, rights?.redemption);
                     patch({ pin: "" });
                     present(await api.write(cmd));
                   }),

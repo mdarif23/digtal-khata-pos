@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { trades } from "../src/platform/trade.ts";
+import { tradeCommand, blankTrade, usedBasket } from "@ezpos/pos-core";
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "wave-b-")),
     path = join(dir, "register.db");
@@ -46,6 +47,40 @@ const base = {
   cash: 20,
   total: 100,
 };
+for (const action of ["store_credit","loyalty_points"]) {
+  test(action+" keeps the original receipt after a lost response and rejects changed amounts", async t=>{
+    const f=fixture(t);
+    const basket={shiftId:5,customerId:7007,items:base.items,total:100};
+    const program={rate:2,min:5,max:50};
+    const form={...blankTrade,action,amount:"20"};
+    assert.throws(()=>tradeCommand(form,{...basket,customerId:null},undefined,program));
+    if (action==="loyalty_points") {
+      assert.throws(()=>tradeCommand({...form,amount:"98"},basket,undefined,program));
+      assert.throws(()=>tradeCommand(form,basket,undefined,{...program,max:39}));
+    }
+    const payload=tradeCommand(form,basket,undefined,program);
+    let receipt;
+    const first=f.client(async cmd=>{
+      assert.equal(cmd.cash,20);
+      if(action==="loyalty_points") assert.equal(cmd.points,40);
+      receipt={key:cmd.key,action,shiftId:5,total:100,cash:20,redeemed:80,due:0,
+        ...(action==="loyalty_points" && {points:40}),saleId:8,invoice:"INV8",status:"completed"};
+      throw Error("lost");
+    });
+    await assert.rejects(first.write(payload),/lost/);
+    assert.doesNotMatch(JSON.stringify(first.read()),/7007|variantId/);
+    f.restart();
+    await assert.rejects(f.client(async()=>({...receipt,redeemed:79})).recover());
+    if(action==="loyalty_points") await assert.rejects(f.client(async()=>({...receipt,points:39})).recover());
+    const again=f.client(async cmd=>{
+      assert.deepEqual(cmd,{action:"recover",key:receipt.key});
+      return receipt;
+    });
+    assert.equal(usedBasket(await again.recover()),true);
+    assert.deepEqual(again.read(),{last:receipt});
+  });
+}
+
 test("only provider confirmation releases a split after a restart", async (t) => {
   const f = fixture(t);
   let key;

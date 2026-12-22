@@ -10,7 +10,7 @@ const id=z.number().int().positive().max(2147483647);
 const lookup=z.discriminatedUnion("action",[
   z.object({action:z.literal("stock"),kind:z.enum(["batch","serial"]),variantId:id,
     after:id.or(z.literal(0)),q:z.string().trim().max(100)}).strict(),
-  z.object({action:z.literal("customer"),customerId:id}).strict(),
+  z.object({action:z.literal("customer"),customerId:id,before:id.optional()}).strict(),
 ]);
 
 export function windowsFeatures(req:Request) {
@@ -34,5 +34,5 @@ export async function windowsLookup(req:Request) {
     return {items:rows.slice(0,20),more:rows.length>20};
   }
   if(!features.customerLookup) throw new ForbiddenError("Customer lookup unavailable.");
-  return registerCustomer(businessId,locationId,input.customerId,req.membership!.permissions);
+  return registerCustomer(businessId,locationId,input.customerId,req.membership!.permissions,input.before);
 }

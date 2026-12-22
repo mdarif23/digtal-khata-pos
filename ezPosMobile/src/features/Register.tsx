@@ -489,11 +489,11 @@ export default function Register({
       go("customers");
     }), true,
   ) : null;
-  function viewCustomer() {
+  function viewCustomer(before?:number) {
     if (!customer || !shift) return;
     void run(async()=>{
       go("cart");
-      const result=await api.customerDetails(customer.id,shift.id);
+      const result=await api.customerDetails(customer.id,shift.id,before);
       setDetails(result);
       go("customerDetails");
     });
@@ -548,7 +548,7 @@ export default function Register({
       ))}
       {chooseCustomer}
       {customer && state?.customerLookup && shift && !api.disconnected &&
-        button(t("Balances and Buy again","ব্যালেন্স ও আবার কিনুন"),viewCustomer,true)}
+        button(t("Balances and Buy again","ব্যালেন্স ও আবার কিনুন"),()=>viewCustomer(),true)}
       {button(
         t("Get server quote", "দাম যাচাই"),
         () =>
@@ -712,6 +712,7 @@ export default function Register({
         {page === "trade" && (
           <Trade
             api={api.trade}
+            customerName={customer?.name}
             bn={bn}
             busy={busy}
             run={run}
@@ -1002,7 +1003,7 @@ export default function Register({
             </View>
             {!tracked && state?.trade
               ? button(
-                  t("Split, credit, QR or exchange", "ভাগ, বাকি, কিউআর বা বদল"),
+                  t("More payments and exchange", "অন্যান্য পেমেন্ট ও বদল"),
                   () => go("trade"),
                 )
               : null}

@@ -526,8 +526,8 @@ export async function connect(choice?: {
             "&after=" +
             after + (trackingEnabled ? "&tracked=1" : ""),
         ),
-      customerDetails: (customerId:number,shiftId:number) =>
-        call<import("./cash").CustomerDetails>("customer",{customerId,shiftId}),
+      customerDetails: (customerId:number,shiftId:number,before?:number) =>
+        call<import("./cash").CustomerDetails>("customer",{customerId,shiftId,before}),
       repeatProduct: (customerId:number,shiftId:number,variantId:number) =>
         call<Variant>("customer",{customerId,shiftId,variantId}),
       customers: (q: string) =>

@@ -3,9 +3,23 @@ export type TradeLine = {
   quantity: number;
   uomConversionId: number | null;
 };
-export type Tender = "due" | "card" | "bangla_qr";
+export type Tender = "due" | "card" | "bangla_qr" | "store_credit" | "loyalty_points";
+export type Redemption = { rate: number; min: number; max: number | null };
+export type CustomerTransaction = {
+  id: number;
+  invoice: string;
+  date: string;
+  status: string;
+  total: number;
+  due: number;
+  refunded: number;
+  payments: { method: string; amount: number }[];
+};
+export type CustomerHistory = { entries: CustomerTransaction[]; more: boolean };
 export type Reversal = "return" | "exchange" | "void";
-export type TradeRights = Record<Tender | Reversal | "split", boolean>;
+export type TradeRights = Record<Tender | Reversal | "split", boolean> & {
+  redemption?: Redemption | null;
+};
 export type Original = {
   saleId: number;
   invoice: string;
@@ -23,6 +37,7 @@ export type Original = {
 export type TradeWrite = { shiftId: number } & (
   | {
       action: Tender;
+      points?: number;
       total: number;
       cash: number;
       items: TradeLine[];
@@ -58,6 +73,8 @@ export type TradeReceipt = {
   transactionId?: string;
   code?: string | null;
   providerAmount?: number;
+  redeemed?: number;
+  points?: number;
   refundId?: number;
   refundTotal?: number;
   cashOut?: number;
@@ -74,6 +91,7 @@ export type TradeHistory = {
     shiftId: number;
     total?: number;
     cash?: number;
+    points?: number;
     saleId?: number;
     invoice?: string;
     difference?: number;
@@ -82,7 +100,7 @@ export type TradeHistory = {
 };
 export const usedBasket = (r: TradeReceipt) =>
   r.status === "completed" &&
-  ["due", "card", "bangla_qr", "exchange"].includes(r.action);
+  ["due", "card", "bangla_qr", "exchange", "store_credit", "loyalty_points"].includes(r.action);
 const cents = (v: number) => Math.round(v * 100);
 const money = (v: unknown): v is number =>
   typeof v === "number" &&
@@ -116,9 +134,11 @@ export function tradeJournal(
         !money(cmd.total) ||
         cmd.cash >= cmd.total ||
         !cmd.items.length ||
-        (action === "due" && !id(cmd.customerId))
+        (["due", "store_credit", "loyalty_points"].includes(action) && !id(cmd.customerId)) ||
+        (action === "loyalty_points" && (!money(cmd.points) || cmd.points <= 0))
       )
         throw invalid();
+      if (action === "loyalty_points" && cmd.points) pending.points = cmd.points;
       pending.cash = cmd.cash;
       pending.total = cmd.total;
     } else {
@@ -173,6 +193,12 @@ export function tradeJournal(
       else if (r.status !== "completed") throw invalid();
       if (r.status === "completed" && (!id(r.saleId) || !r.invoice))
         throw invalid();
+      if (
+        (r.action === "loyalty_points" || r.action === "store_credit") &&
+        (r.due !== 0 || !money(r.redeemed) ||
+          cents(r.redeemed) !== cents(p.total!) - cents(p.cash!) ||
+          p.points !== r.points)
+      ) throw invalid();
       if (
         r.action === "due" &&
         (!money(r.due) || cents(r.due) !== cents(p.total!) - cents(p.cash!))
@@ -233,21 +259,36 @@ export type Basket = {
   total: number;
   shiftId: number;
 };
+export function redemptionPoints(total: number, cash: number, program?: Redemption | null) {
+  if (!program || program.rate <= 0 || !money(total) || !money(cash) || cash >= total) return 0;
+  const amount = (cents(total) - cents(cash)) / 100;
+  return cents(amount / program.rate + Number.EPSILON) / 100;
+}
+
 export function tradeCommand(
   f: TradeForm,
   basket: Basket,
   original?: Original,
+  program?: Redemption | null,
 ): TradeWrite {
   const { action, pin, reason, line } = f;
   const { shiftId, items } = basket;
   if (!/^-?\d+(\.\d{1,2})?$/.test(f.amount || "0"))
     throw Error("Check the amount.");
   const value = Number(f.amount || 0);
-  if (action === "due" || action === "card" || action === "bangla_qr") {
+  if (action === "due" || action === "card" || action === "bangla_qr" ||
+      action === "store_credit" || action === "loyalty_points") {
     if (!money(value) || value >= basket.total || !items.length)
       throw Error("Check the cash portion and total.");
-    if (action === "due" && !basket.customerId)
-      throw Error("Choose a customer before selling on credit.");
+    if (["due", "store_credit", "loyalty_points"].includes(action) && !id(basket.customerId))
+      throw Error("Choose a customer before using credit or points.");
+    if (action === "loyalty_points") {
+      const points = redemptionPoints(basket.total, value, program);
+      if (!program || !money(points) || !points || points < program.min ||
+          (program.max !== null && points > program.max))
+        throw Error("Check the loyalty redemption limits and cash portion.");
+      return { ...basket, action, cash: value, points };
+    }
     return { ...basket, action, cash: value };
   }
   if (!original || !/^\d{4,8}$/.test(pin) || reason.trim().length < 3)

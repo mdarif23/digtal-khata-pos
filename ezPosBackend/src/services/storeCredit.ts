@@ -204,7 +204,7 @@ export async function consumeStoreCreditInTx(
       ? await loadCreditRows(tx, input.businessId, input.customerId)
       : [];
   const { available } = replayCreditLedger(rows);
-  if (available < amount - 0.01) {
+  if (roundMoney(available) < amount) {
     throw new ConflictError(
       `Insufficient store credit: available ৳${available.toFixed(2)}, tried to use ৳${amount.toFixed(2)}.`,
     );

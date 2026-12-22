@@ -15,6 +15,7 @@ export type Variant = {
 };
 export type Customer = { id: number; name: string; suffix: string | null };
 export type CustomerDetails = {
+  history?: import("@ezpos/pos-core").CustomerHistory;
   points: number | null;
   storeCredit: number | null;
   credit: { outstanding:number; available:number|null; creditLimit:number|null } | null;

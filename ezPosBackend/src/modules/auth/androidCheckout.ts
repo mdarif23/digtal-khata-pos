@@ -251,12 +251,14 @@ function customerEnabled(s: Till) {
 export async function customer(header:string|undefined,input:unknown) {
   const s=await till(header,"pos.view","customers.view","products.view","pos.create_sale");
   if (!customerEnabled(s)) throw new ForbiddenError("Customer lookup unavailable.");
-  const {customerId,shiftId,variantId}=z.object({customerId:id,shiftId:id,variantId:id.optional()}).strict().parse(input);
+  const {customerId,shiftId,variantId,before}=z.object({
+    customerId:id,shiftId:id,variantId:id.optional(),before:id.optional(),
+  }).strict().parse(input);
   if ((await current(s))?.id!==shiftId) throw new ConflictError("Refresh your current shift.");
   const actor=await readBusinessActor(s.businessId,s.userId);
   if (actor?.status!=="active" || actor.subscriptionAccess.accessMode!=="full")
     throw new ForbiddenError("Customer lookup unavailable.");
-  const summary=await registerCustomer(s.businessId,s.locationId,customerId,actor.membership.permissions);
+  const summary=await registerCustomer(s.businessId,s.locationId,customerId,actor.membership.permissions,before);
   if (!summary.products) {
     if (variantId) throw new ForbiddenError("Purchase suggestions unavailable.");
     return summary;

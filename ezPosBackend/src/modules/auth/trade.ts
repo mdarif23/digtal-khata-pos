@@ -2,6 +2,8 @@ import { createHmac } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { env } from "../../config/env.js";
+import { getLoyaltyProgram } from "../../services/loyalty.js";
+import { roundMoney } from "../../utils/roundMoney.js";
 import { db, pool } from "../../db/schema/index.js";
 import { recordAuditInTx, type Tx } from "../../services/audit.js";
 import { verifyPinAndMintApproval } from "../../services/managerApproval.js";
@@ -57,7 +59,8 @@ const schema = z.union([
   z.object({ action: z.literal("recover"), key }).strict(),
   z
     .object({
-      action: z.enum(["due", "card", "bangla_qr"]),
+      action: z.enum(["due", "card", "bangla_qr", "store_credit", "loyalty_points"]),
+      points: z.number().positive().multipleOf(0.01).optional(),
       key,
       shiftId: id,
       items: z.array(item).min(1).max(100),
@@ -101,6 +104,11 @@ const conflict = () =>
 const installed = async () =>
   !!(await pool.query("SELECT to_regclass('native_trade_operations') AS name"))
     .rows[0].name;
+async function customerPaymentsReady() {
+  return env.nativeCustomerPayments && !!(await pool.query(
+    "SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('native_trade_operations') AND conname='native_trade_customer_action_check' AND convalidated",
+  )).rowCount;
+}
 export async function tradeEnabled() {
   return (
     !env.syncEnabled &&
@@ -109,14 +117,24 @@ export async function tradeEnabled() {
       env.nativeQr ||
       env.nativeReturns ||
       env.nativeExchanges ||
-      env.nativeVoids) &&
+      env.nativeVoids ||
+      await customerPaymentsReady()) &&
     (await installed())
   );
 }
-function rights({ can, role }: Actor) {
+async function rights({ b, can, role }: Actor) {
   const sell = can("pos.create_sale") && can("products.view");
   const manager = (role === "owner" || role === "manager") && can("sales.view");
+  const payments = sell && role === "owner" && can("customers.view") &&
+    can("customers.view_ledger") && await customerPaymentsReady();
+  const program = payments && can("loyalty.view") ? await getLoyaltyProgram(b) : null;
+  const redemption = program?.isActive && program.redeemValue > 0
+    ? { rate: program.redeemValue, min: program.minRedemptionPoints, max: program.maxRedemptionPointsPerSale }
+    : null;
   return {
+    store_credit: payments,
+    loyalty_points: !!redemption,
+    redemption,
     due: env.nativeDue && sell && can("customers.view"),
     split: env.nativeSplit,
     card: env.nativeCard && sell,
@@ -207,7 +225,7 @@ export async function tradeOperation(
   if (!(await installed())) throw deny();
   const { b, l, t, u, owner, can } = actor;
   const cmd = schema.parse(body),
-    allowed = rights(actor);
+    allowed = await rights(actor);
   if (cmd.action === "status") {
     if (allowed.card || allowed.bangla_qr) {
       const provider = await resolveIntentProvider(b, "sslcommerz");
@@ -273,6 +291,15 @@ export async function tradeOperation(
       const replay = await load(tx);
       if (replay) throw new Recorded(replay);
       await ownShift(tx, actor, cmd.shiftId);
+      if (cmd.action === "loyalty_points") {
+        // Bind the reviewed points to the rate through sale commit.
+        const { rows: [program] } = await tx.execute(sql`
+          SELECT redeem_value FROM loyalty_programs
+          WHERE business_id=${b} AND is_active AND redeem_value>0 FOR SHARE`);
+        const amount = roundMoney(cmd.total - cmd.cash);
+        if (!program || !cmd.points || roundMoney(amount / Number(program.redeem_value)) !== cmd.points)
+          throw new ConflictError("Loyalty rate changed. Review the points before paying.");
+      }
       if (
         (
           await tx.execute(sql`SELECT 1 FROM pos_card_checkouts
@@ -322,6 +349,11 @@ export async function tradeOperation(
         values.cashOut = paid.amount;
         values.receivableReduction = paid.credit ?? 0;
       }
+      if (cmd.action === "store_credit" || cmd.action === "loyalty_points") {
+        if (values.due !== 0) throw conflict();
+        values.redeemed = roundMoney(cmd.total - cmd.cash);
+        if (cmd.action === "loyalty_points") values.points = cmd.points;
+      }
       await save(tx, {
         ...("saleId" in cmd
           ? { saleId: cmd.saleId, invoice: cmd.invoice }
@@ -352,7 +384,8 @@ export async function tradeOperation(
         cmd.cash >= cmd.total ||
         (cmd.cash > 0 && !allowed.split) ||
         (cmd.customerId && !can("customers.view")) ||
-        (cmd.action === "due" && !cmd.customerId)
+        (["due", "store_credit", "loyalty_points"].includes(cmd.action) && !cmd.customerId) ||
+        ((cmd.action === "loyalty_points") !== (cmd.points !== undefined))
       )
         throw new BadRequestError(
           "Check the cash portion, customer and payment method.",
@@ -373,7 +406,7 @@ export async function tradeOperation(
             : []),
         ],
       });
-      if (cmd.action === "due")
+      if (cmd.action !== "card" && cmd.action !== "bangla_qr")
         await createSale(b, l, u, data, t, {
           desktopShift: cmd.shiftId,
           nativeCredit: operation,
