@@ -13,6 +13,8 @@ import {
 } from "@/components/ui/dialog";
 import {
   blankTrade,
+  returnQuantity,
+  selectReturnLine,
   requiresSale,
   tradeCommand,
   redemptionPoints,
@@ -158,6 +160,8 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
           !!order?.customerId || a==="card" || a==="bangla_qr")
 
     : (["return", "void"] as const);
+  const selected=original?.lines.find(l=>l.saleItemId===form?.line);
+  const restock=selected && form?.action==="return" ? returnQuantity(selected,form) : undefined;
   const reverse = form && ["return", "exchange", "void"].includes(form.action);
   const r = result ?? (!pending && !form ? history.last : undefined);
   return (
@@ -299,7 +303,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                       onChange={(e) => {
                         search(e.target.value);
                         select(undefined);
-                        patch({ line: 0 });
+                        patch(selectReturnLine());
                       }}
                     />
                   </label>
@@ -328,7 +332,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                             className={input}
                             value={form.line}
                             onChange={(e) =>
-                              patch({ line: Number(e.target.value) })
+                              patch(selectReturnLine(original.lines.find(l=>l.saleItemId===Number(e.target.value))))
                             }
                           >
                             <option value={0}>Select a returnable item</option>
@@ -336,23 +340,33 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                               .filter((l) => l.remaining > 0)
                               .map((l) => (
                                 <option key={l.saleItemId} value={l.saleItemId}>
-                                  {l.name} · {l.sku} · {l.remaining} left
+                                  {l.name} · {l.sku} · {l.remaining} {l.baseUnit} left{l.packFactor ? ` · ${l.packUnit || "pack"} × ${l.packFactor}` : ""}
                                 </option>
                               ))}
                           </select>
                         </label>
                       )}
                       {form.action === "return" && (
-                        <label>
-                          Base units to restock
-                          <input
-                            className={input}
-                            value={form.quantity}
-                            onChange={(e) =>
-                              patch({ quantity: e.target.value })
-                            }
-                          />
-                        </label>
+                        <div className="grid gap-2">
+                          {selected?.packFactor && <label>
+                            Return unit
+                            <select className={input} value={form.byPack?"pack":"base"}
+                              onChange={e=>patch({byPack:e.target.value==="pack",quantity:""})}>
+                              <option value="base">Base units {selected.baseUnit}</option>
+                              <option value="pack" disabled={selected.remaining<selected.packFactor}>
+                                {selected.packUnit || "Pack"} × {selected.packFactor}
+                              </option>
+                            </select>
+                          </label>}
+                          <label>
+                            {form.byPack?"Whole packages to restock":selected?.weighted?"Weight to restock":"Base units to restock"}
+                            <input className={input} value={form.quantity} disabled={!selected}
+                              inputMode={selected?.weighted?"decimal":"numeric"}
+                              onChange={e=>patch({quantity:e.target.value})}/>
+                          </label>
+                          {selected?.weighted && <p>Use up to three decimals in {selected.baseUnit || "the original unit"}.</p>}
+                          {restock && <p>Restock {restock.quantity} {selected?.baseUnit || "base units"}</p>}
+                        </div>
                       )}
                       {form.action === "exchange" && (
                         <label>

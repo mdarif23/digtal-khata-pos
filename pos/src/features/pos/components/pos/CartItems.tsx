@@ -1144,6 +1144,7 @@ function PriceOverrideDialog({
           <div className="space-y-1.5">
             <Label htmlFor={`override-price-${variantId}`}>
               {t("pos:unitPriceLabel", { defaultValue: "Unit price" })}
+              {window.ezposDesktop && lineUnit && <> / {item.unitAbbreviation || item.unitName || "pack"} × {item.conversionFactor}</>}
             </Label>
             <Input
               id={`override-price-${variantId}`}

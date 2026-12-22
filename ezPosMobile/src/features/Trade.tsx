@@ -3,6 +3,8 @@ import { View, Text } from "react-native";
 import qr from "qrcode-generator";
 import {
   blankTrade,
+  returnQuantity,
+  selectReturnLine,
   requiresSale,
   tradeCommand,
   redemptionPoints,
@@ -122,6 +124,8 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
     if (usedBasket(receipt)) done();
   };
   const patch = (v: Partial<TradeForm>) => form && set({ ...form, ...v });
+  const selected=original?.lines.find(l=>l.saleItemId===form?.line);
+  const restock=selected && form?.action==="return" ? returnQuantity(selected,form) : undefined;
   const reverse = form && ["return", "exchange", "void"].includes(form.action);
   const r = result ?? (!pending && !form ? last : undefined);
   const options = filled
@@ -259,7 +263,7 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                 onChangeText={(v) => {
                   search(v);
                   select(undefined);
-                  patch({ line: 0 });
+                  patch(selectReturnLine());
                 }}
               />
               {button(
@@ -283,21 +287,32 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                               " · " +
                               (l.sku ?? "") +
                               " × " +
-                              l.remaining +
+                              l.remaining + (l.baseUnit ? " "+l.baseUnit : "") +
+                              (l.packFactor ? " · "+(l.packUnit||t("Pack","প্যাকেট"))+" × "+l.packFactor : "") +
                               " #" +
                               l.saleItemId,
-                            () => patch({ line: l.saleItemId }),
+                            () => patch(selectReturnLine(l)),
                             form.line !== l.saleItemId,
                           ),
                         )
                     : null}
                   {form.action === "return" ? (
-                    <Field
-                      label={t("Base units to restock", "ফেরতের একক")}
-                      value={form.quantity}
-                      keyboardType="numeric"
-                      onChangeText={(quantity) => patch({ quantity })}
-                    />
+                    <>
+                      {selected?.packFactor && selected.remaining>=selected.packFactor && button(
+                        form.byPack?t("Use base units","মূল একক ব্যবহার করুন"):
+                          t("Use whole packages","পুরো প্যাকেটে ফেরত")+" × "+selected.packFactor,
+                        ()=>patch({byPack:!form.byPack,quantity:""}),true)}
+                      <Field
+                        label={form.byPack?t("Whole packages to restock","ফেরতের পুরো প্যাকেট"):
+                          selected?.weighted?t("Weight to restock (up to 3 decimals)","ফেরতের ওজন (দশমিকের পর ৩ ঘর)"):
+                          t("Base units to restock", "ফেরতের একক")}
+                        editable={!!selected}
+                        value={form.quantity}
+                        keyboardType={selected?.weighted?"decimal-pad":"numeric"}
+                        onChangeText={(quantity) => patch({ quantity })}
+                      />
+                      {restock && <Text style={ui.detail}>{t("Restock","মজুদে ফেরত")} · {restock.quantity} {selected?.baseUnit||t("base units","মূল একক")}</Text>}
+                    </>
                   ) : null}
                   {form.action === "exchange" ? (
                     <Field

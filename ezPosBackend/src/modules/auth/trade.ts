@@ -81,7 +81,9 @@ const schema = z.union([
       action: z.literal("return"),
       ...change,
       saleItemId: id,
-      quantity: id.max(99999),
+      // The refund ledger always uses stock units, including packaged sales.
+      quantity: nativeQuantity,
+      packFactor: id.optional(),
     })
     .strict(),
   z
@@ -155,6 +157,23 @@ export async function tradeRights({ b, can, role }: Actor) {
     void: env.nativeVoids && manager && can("sales.void"),
   };
 }
+// Use the invoice's saved factor even if the catalog now sells another size.
+// A fractional historical sale must remain returnable after a catalog edit.
+const returnUnits = `
+  i.quantity::float8 AS quantity, base.abbreviation AS "baseUnit",
+  (i.uom_conversion_id IS NULL AND coalesce(p.tracking_type,'none')='none'
+    AND (coalesce(v.sold_by_weight,false) OR i.quantity<>trunc(i.quantity))) AS weighted,
+  CASE WHEN i.uom_conversion_id IS NOT NULL AND i.conversion_factor BETWEEN 1 AND 99999
+    AND i.conversion_factor=trunc(i.conversion_factor) AND i.entered_quantity=trunc(i.entered_quantity)
+    AND i.quantity=i.entered_quantity*i.conversion_factor AND coalesce(p.tracking_type,'none')='none'
+    THEN i.conversion_factor::int END AS "packFactor", pack.abbreviation AS "packUnit"`;
+const returnTables = `FROM sale_items i
+  JOIN product_variants v ON v.id=i.variant_id AND v.business_id=i.business_id
+  JOIN products p ON p.id=v.product_id AND p.business_id=v.business_id
+  LEFT JOIN units base ON base.id=p.unit_id AND base.business_id=i.business_id
+  LEFT JOIN product_unit_conversions c ON c.id=i.uom_conversion_id AND c.business_id=i.business_id
+  LEFT JOIN units pack ON pack.id=c.unit_id AND pack.business_id=i.business_id`;
+
 async function lookup({ b, l }: Actor, invoice: string) {
   const {
     rows: [sale],
@@ -169,13 +188,13 @@ async function lookup({ b, l }: Actor, invoice: string) {
       "Enter a completed counter invoice from this branch.",
     );
   const { rows: lines } = await pool.query(
-    `SELECT i.id AS "saleItemId",p.name,v.sku,i.quantity,
- i.quantity-coalesce((SELECT sum(r.quantity) FROM sale_refund_items r WHERE r.business_id=i.business_id AND r.sale_item_id=i.id),0) AS remaining
- FROM sale_items i JOIN product_variants v ON v.id=i.variant_id AND v.business_id=i.business_id
- JOIN products p ON p.id=v.product_id AND p.business_id=v.business_id WHERE i.business_id=$1 AND i.sale_id=$2 ORDER BY i.id`,
+    `SELECT i.id AS "saleItemId",p.name,v.sku,${returnUnits},
+ (i.quantity-coalesce((SELECT sum(r.quantity) FROM sale_refund_items r WHERE r.business_id=i.business_id AND r.sale_item_id=i.id),0))::float8 AS remaining
+ ${returnTables} WHERE i.business_id=$1 AND i.sale_id=$2 ORDER BY i.id`,
     [b, sale.saleId],
   );
-  return { ...sale, lines };
+  return { ...sale, lines:advancedEnabled() ? lines :
+    lines.map(line=>({...line,weighted:false,packFactor:null})) };
 }
 type Saved = {
   key: string;
@@ -330,6 +349,16 @@ export async function tradeOperation(
           await tx.execute(sql`SELECT id FROM sales WHERE business_id=${b} AND location_id=${l} AND id=${cmd.saleId} AND invoice_number=${cmd.invoice}
         AND channel='pos' AND NOT counter_delivery AND status='completed' FOR UPDATE`);
         if (!s) throw conflict();
+        if(cmd.action==="return" && (cmd.packFactor || !Number.isInteger(cmd.quantity))) {
+          if(!advancedEnabled()) throw deny();
+          const [line]=(await tx.execute(sql`SELECT ${sql.raw(returnUnits)} ${sql.raw(returnTables)}
+            WHERE i.business_id=${b} AND i.sale_id=${cmd.saleId} AND i.id=${cmd.saleItemId}
+            FOR SHARE OF i,v,p`)).rows;
+          if(!line || (cmd.packFactor
+            ? cmd.packFactor!==line.packFactor || cmd.quantity%cmd.packFactor!==0
+            : !line.weighted))
+            throw new BadRequestError("Check the original selling unit and return quantity.");
+        }
         if (
           (
             await tx.execute(

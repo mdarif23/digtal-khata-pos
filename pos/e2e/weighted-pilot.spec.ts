@@ -31,6 +31,8 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
     VALUES(${b},'Delivery lab','delivery-${b}','fashion-aura') RETURNING id)
     INSERT INTO storefront_delivery_zones(storefront_id,name,areas,rate)
     SELECT id,'Lab zone','{Lab}',30 FROM shop;`);
+  const returns=process.env.EZPOS_NATIVE_RETURNS==="true";
+  if(returns) await post("manager-approval/pin",{pin:"142857"});
   const terminal = await post("terminals",{name:"Delivery counter"});
   await post("registers",{name:"Delivery drawer"});
   const {code} = await post("devices/issue",{kind:"station", terminalId:terminal.id, confirmed:true});
@@ -181,6 +183,10 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
       await button("Change sell unit").click();
       await page.getByRole("button",{name:/Tea box/}).click();
       await expect(button("Change sell unit")).toHaveText("bx");
+      await button("Override price").click();
+      await page.locator("#override-price-"+pack.variantId).fill("159");
+      await page.locator("#override-reason-"+pack.variantId).fill("Lab box price");
+      await button("Apply").click();
       const park=async(name:string)=>{
         await button("Holds and quotations").click();
         await expect(button("Review quotation")).toBeVisible();
@@ -197,29 +203,54 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
       await expect(button("Change sell unit")).toHaveText("bx");
       await button("Holds and quotations").click();
       await button("Review quotation").click();
-      await expect(page.getByText(/1 bx × 3 · 165\.00 \/ bx/)).toBeVisible();
+      await expect(page.getByText(/1 bx × 3 · 159\.00 \/ bx/)).toBeVisible();
       await button("Save draft quotation").click();
-      await expect(page.getByText(/Draft saved · .*165\.00/)).toBeVisible();
+      await expect(page.getByText(/Draft saved · .*159\.00/)).toBeVisible();
       await button("Done").click();
       await park("Rechecked carton");
       await button("Holds and quotations").click();
-      await page.getByRole("button",{name:/ · draft · 165\.00/}).click();
-      await expect(page.getByText(/\[bx × 3\].*1 × 165\.00/)).toBeVisible();
+      await page.getByRole("button",{name:/ · draft · 159\.00/}).click();
+      await expect(page.getByText(/\[bx × 3\].*1 × 159\.00/)).toBeVisible();
       await button("Mark as accepted").click();
       await button("Confirm status").click();
       await button("Done").click();
       await button("Holds and quotations").click();
-      await page.getByRole("button",{name:/ · accepted · 165\.00/}).click();
+      await page.getByRole("button",{name:/ · accepted · 159\.00/}).click();
       await button("Convert to cash sale").click();
       await button("Confirm cash payment").click();
-      await expect(page.getByText(/Paid · INV-.*165\.00/)).toBeVisible();
+      const paid=page.getByText(/Paid · INV-.*159\.00/);
+      await expect(paid).toBeVisible();
+      const invoice=(await paid.innerText()).split(" · ")[1]!;
       await button("Done").click();
       runE2ESql(`DO $$ BEGIN IF
         (SELECT count(*) FROM quotations q JOIN sale_items i ON q.converted_sale_id=i.sale_id
           WHERE q.business_id=${b} AND q.status='converted' AND i.variant_id=${pack.variantId}
-          AND i.quantity=3 AND i.entered_quantity=1 AND i.conversion_factor=3 AND i.entered_unit_price=165)<>1 OR
+          AND i.quantity=3 AND i.entered_quantity=1 AND i.conversion_factor=3 AND i.entered_unit_price=159
+          AND i.price_adjustments::text LIKE '%Lab box price%')<>1 OR
         (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${pack.variantId}) IS DISTINCT FROM 9
         THEN RAISE EXCEPTION 'Packaged quotation mismatch'; END IF; END $$;`);
+      if(returns){
+        await button("Payments & returns").click();
+        await button("Return items").click();
+        await page.getByLabel("Original invoice").fill(invoice);
+        await button("Find sale").click();
+        await page.getByLabel("Original line").selectOption({index:1});
+        await page.getByLabel("Base units to restock").fill("2");
+        await page.getByLabel("Return unit").selectOption("pack");
+        const quantity=page.getByLabel("Whole packages to restock");
+        await expect(quantity).toHaveValue("");
+        await quantity.fill("1");
+        await expect(page.getByText(/^Restock 3 /)).toBeVisible();
+        await page.getByLabel("Reason").fill("Sealed box");
+        await page.getByLabel("Your manager PIN").fill("142857");
+        await button("Confirm return items").click();
+        await expect(page.getByText("Cash out 159.00 · Due reduced 0.00 · Electronic 0.00")).toBeVisible();
+        await button("Done").click();
+        runE2ESql(`DO $$ BEGIN IF
+          (SELECT count(*) FROM sale_refund_items WHERE business_id=${b} AND quantity=3 AND refund_total=159)<>1 OR
+          (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${pack.variantId}) IS DISTINCT FROM 12
+          THEN RAISE EXCEPTION 'Packaged return mismatch'; END IF; END $$;`);
+      }
     }
     // Optional local-only simulated processor. The isolated API must have
     // loaded the fixture before enabling this part of the rehearsal.
@@ -247,7 +278,7 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
         (SELECT count(*) FROM pos_card_checkouts c JOIN quotations q ON q.converted_sale_id=c.sale_id
           WHERE c.business_id=${b} AND c.status='completed' AND q.status='converted'
           AND ((c.payment_method='card' AND c.amount=55) OR (c.payment_method='bangla_qr' AND c.amount=60)))<>2 OR
-        (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${pack.variantId}) IS DISTINCT FROM 7
+        (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${pack.variantId}) IS DISTINCT FROM ${process.env.EZPOS_NATIVE_BASKETS==="true" && !returns ? 7 : 10}
         THEN RAISE EXCEPTION 'Verified quotation mismatch'; END IF; END $$;`);
     }
   } finally {await app.close().catch(()=>{});}

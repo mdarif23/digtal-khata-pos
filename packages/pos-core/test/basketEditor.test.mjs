@@ -1,6 +1,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mayConvert, quoteCapabilities, basketLine, verifiedPortion, matchesHold, matchesContext, quotationSplit, blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
+import { returnQuantity, selectReturnLine, mayConvert, quoteCapabilities, basketLine, verifiedPortion, matchesHold, matchesContext, quotationSplit, blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
+
+test("returns use sold factors, exact weight and never carry quantities to a different pack",()=>{
+  const pack={saleItemId:3,quantity:12,remaining:7,packFactor:6};
+  assert.deepEqual(selectReturnLine(pack),{line:3,quantity:"",byPack:false});
+  assert.deepEqual(returnQuantity(pack,{quantity:"১",byPack:true}),{quantity:6,packFactor:6});
+  assert.deepEqual(returnQuantity(pack,{quantity:"7"}),{quantity:7});
+  for(const quantity of ["2","0","-1","1.5","1e0",""])assert.equal(returnQuantity(pack,{quantity,byPack:true}),undefined);
+  assert.equal(returnQuantity(pack,{quantity:"0.5"}),undefined);
+  const weight={weighted:true,quantity:1.5,remaining:0.375};
+  assert.deepEqual(returnQuantity(weight,{quantity:"০.১২৫"}),{quantity:0.125});
+  assert.equal(returnQuantity(weight,{quantity:"0.0001"}),undefined);
+  assert.equal(returnQuantity(weight,{quantity:"0.376"}),undefined);
+  assert.equal(returnQuantity(weight,{quantity:"1",byPack:true}),undefined);
+  const cmd=tradeCommand({...blankTrade,action:"return",line:3,quantity:"1",byPack:true,pin:"1234",reason:"Unopened"},
+    {items:[],shiftId:1,total:0,customerId:null},{lines:[pack],invoice:"T",saleId:2});
+  assert.equal(cmd.quantity,6);
+  assert.equal(cmd.packFactor,6);
+});
 
 test("packaged quotation conversion needs a capable register and empty basket",()=>{
   const quote={packaged:true,advanced:true,status:"accepted",total:26.99};

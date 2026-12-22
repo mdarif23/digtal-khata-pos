@@ -40,6 +40,10 @@ export type Original = {
     sku: string | null;
     quantity: number;
     remaining: number;
+    weighted?: boolean;
+    baseUnit?: string | null;
+    packUnit?: string | null;
+    packFactor?: number | null;
   }[];
 };
 export type TradeWrite = { shiftId: number } & (
@@ -52,7 +56,7 @@ export type TradeWrite = { shiftId: number } & (
       customerId: number | null;
     })
   | ({ saleId: number; invoice: string; pin: string; reason: string } & (
-      | { action: "return"; saleItemId: number; quantity: number }
+      | { action: "return"; saleItemId: number; quantity: number; packFactor?:number }
       | {
           action: "exchange";
           saleItemId: number;
@@ -253,6 +257,7 @@ export type TradeForm = {
   action: TradeWrite["action"];
   amount: string;
   quantity: string;
+  byPack?: boolean;
   reason: string;
   pin: string;
   line: number;
@@ -284,6 +289,23 @@ export function redemptionPoints(total: number, cash: number, program?: Redempti
 export function requiresSale(basket:Basket) {
   return !!(basket.delivery || basket.charges?.length ||
     basket.items.some(i=>i.priceOverride || !Number.isInteger(i.quantity)));
+}
+export type ReturnLine = Original["lines"][number];
+export function selectReturnLine(line?:ReturnLine) {
+  return {line:line?.saleItemId??0,byPack:false,
+    quantity:line && !line.weighted && !line.packFactor ? "1" : ""};
+}
+
+// Both platforms submit stock quantities. Package mode also names the
+// expected historical factor so the server can reject a mismatched invoice.
+export function returnQuantity(line:ReturnLine, form:Pick<TradeForm,"quantity"|"byPack">) {
+  const input=form.quantity.trim().replace(/[০-৯]/g,c=>String(c.charCodeAt(0)-0x09e6));
+  const factor=form.byPack ? line.packFactor : 1;
+  const fractional=line.weighted && !line.packFactor && !form.byPack;
+  if(!id(factor) || !(fractional ? /^\d+(?:\.\d{1,3})?$/ : /^\d+$/).test(input)) return;
+  const quantity=Number(input)*factor;
+  if(!Number.isFinite(quantity) || quantity<=0 || quantity>99999 || quantity>line.remaining) return;
+  return {quantity,...(form.byPack && {packFactor:factor})};
 }
 export function tradeCommand(
   f: TradeForm,
@@ -342,8 +364,7 @@ export function tradeCommand(
       difference: value,
     };
   }
-  const quantity = Number(f.quantity);
-  if (!id(quantity) || quantity > item.remaining)
-    throw Error("Check the return quantity.");
-  return { ...base, action, saleItemId: line, quantity };
+  const units=returnQuantity(item,f);
+  if(!units) throw Error("Check the return quantity and selling unit.");
+  return { ...base, action, saleItemId: line, ...units };
 }

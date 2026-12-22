@@ -18,8 +18,8 @@ export const basketLines=z.array(z.object({
 export const basketEntries=z.array(basketLines.element.extend({
   uomConversionId:id.optional(),conversionFactor:id.optional(),
 }).strict().refine(i=>!!i.uomConversionId===!!i.conversionFactor &&
-  (!i.uomConversionId || (Number.isInteger(i.quantity) && !i.batchId && !i.serialNumbers && !i.priceOverride)),
-  "Use a whole, untracked package without an override.")).min(1).max(100);
+  (!i.uomConversionId || (Number.isInteger(i.quantity) && !i.batchId && !i.serialNumbers)),
+  "Use a whole, untracked package.")).min(1).max(100);
 
 export async function resolvePack(tx:DbTransaction,businessId:number,line:{variantId:number;uomConversionId?:number|undefined;conversionFactor?:number|undefined}){
   if(!line.uomConversionId) return;

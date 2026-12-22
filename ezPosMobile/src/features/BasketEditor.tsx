@@ -56,13 +56,13 @@ export function BasketEditor({rows,pricing,bn,allowed,canOverride,apply,cancel}:
     {rows.map((row,i)=>{
       const line=draft.lines[i]!;
       return <View key={i} style={ui.card}>
-        <Text style={ui.label}>{row.name} · {row.unit.label}</Text>
+        <Text style={ui.label}>{row.name} · {row.unit.label}{row.unit.id ? " × "+row.unit.factor : ""}</Text>
         {!line.remove && <>
           {hasTracking(row)?<Text style={ui.detail}>{row.quantity} · {t("Edit in stock picker","স্টক থেকে পরিবর্তন করুন")}</Text>:
             <Field label={t("Quantity","পরিমাণ")} keyboardType={row.soldByWeight?"decimal-pad":"numeric"} value={line.quantity} onChangeText={quantity=>change(i,{quantity})}/>}
           {row.soldByWeight && <Text style={ui.detail}>{t("Weight · up to three decimals","ওজন · দশমিকের পর তিন ঘর পর্যন্ত")} · {row.unit.label}</Text>}
           {canOverride && <>
-            <Field label={t("Override unit price (optional)","একক মূল্য পরিবর্তন (ঐচ্ছিক)")} keyboardType="decimal-pad"
+            <Field label={row.unit.id ? t("Override package price","প্যাকেটের মূল্য পরিবর্তন")+" / "+row.unit.label : t("Override unit price (optional)","একক মূল্য পরিবর্তন (ঐচ্ছিক)")} keyboardType="decimal-pad"
               value={prices[i]!.value} onChangeText={value=>editPrice(i,{value})}/>
             {!!(prices[i]!.value || prices[i]!.reason) && <>
               <Field label={t("Reason for price change","মূল্য পরিবর্তনের কারণ")} maxLength={300}

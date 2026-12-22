@@ -1285,7 +1285,8 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       assert.equal((await windows.read(unitPath)).status,401);
       Object.assign(env,{nativeAdvanced:true});
       for(const [from,to] of [[windows,phone],[phone,windows]] as const){
-        const unit={variantId:ordinary.variantId,quantity:1,uomConversionId:pack,conversionFactor:3};
+        const unit={variantId:ordinary.variantId,quantity:1,uomConversionId:pack,conversionFactor:3,
+          priceOverride:{unitPrice:25.55,reason:"Carton price"}};
         const hold={action:"hold",key:randomUUID(),packs:true,name:"Carton",items:[unit,{variantId:unit.variantId,quantity:1}]};
         assert.equal((await from.call({...hold,items:[{...unit,quantity:1.5}]})).status,400);
         assert.equal((await from.call({...hold,items:[{...unit,conversionFactor:4}]})).status,409);
@@ -1303,6 +1304,8 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         const opened=await to.call(resume);
         assert.equal(opened.status,200,JSON.stringify(opened));
         assert.equal(opened.data.items[0].unit,"ct21");
+        assert.deepEqual(opened.data.items[0].priceOverride,unit.priceOverride);
+        assert.equal(opened.data.items[1].priceOverride,undefined);
         assert.equal(opened.data.items[0].conversionFactor,3);
         assert.equal(opened.data.items[1].uomConversionId,undefined);
         assert.equal((await to.call(old)).status,403);
@@ -1320,6 +1323,11 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       const carton={variantId:ordinary.variantId,quantity:1,uomConversionId:pack,conversionFactor:3};
       const mixed={packs:true,customerId:null,notes:"RC22",items:[carton,{variantId:ordinary.variantId,quantity:1}]};
       const review={action:"review",...mixed};
+      const overridden={...carton,priceOverride:{unitPrice:25.55,reason:"Approved pack price"}};
+      assert.equal((await phone.call({...review,items:[{...overridden,priceOverride:{unitPrice:25,reason:" "}}]})).status,400);
+      const manualPreview=await phone.call({...review,items:[overridden,mixed.items[1]]});
+      assert.equal(manualPreview.data.total,35.55,JSON.stringify(manualPreview));
+      assert.equal(manualPreview.data.packages[0].price,25.55);
       assert.equal((await windows.call({...review,packs:undefined})).status,403);
       assert.equal((await windows.call({...review,items:[carton,carton]})).status,400);
       assert.equal((await windows.call({...review,items:[{...carton,quantity:0.5}]})).status,400);
@@ -1985,6 +1993,9 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       assert.equal(invoice.due,25);
       const reversal={action:"return",key:randomUUID(),shiftId,invoice:first.invoice,saleId:first.saleId,saleItemId:invoice.lines[0].saleItemId,quantity:1,pin,reason:"Unopened"};
       assert.equal((await call({...reversal,pin:"5555"})).status,403);
+      Object.assign(env,{nativeAdvanced:true});
+      assert.equal((await call({...reversal,quantity:0.5})).status,400);
+      assert.equal((await call({...reversal,packFactor:1})).status,400);
       const partial=await ok(reversal);
       assert.equal(partial.receivableReduction,20);
       assert.equal(partial.cashOut,0);
@@ -2164,6 +2175,28 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         await sql.query("UPDATE storefront_delivery_zones SET rate=10 WHERE id=$1",[zoneId]);
       }
       assert.equal(await stock(weighed),58.875);
+      // Native returns must follow the original weight, refund the receivable
+      // first and preserve a single receipt through retries.
+      const weighedSale=await ok({...order,key:randomUUID(),items:[line17],total:30,cash:5});
+      const weightedLine=async()=>(await ok({action:"lookup",invoice:weighedSale.invoice})).lines[0];
+      const sold=await weightedLine();
+      assert.equal(sold.weighted,true);
+      assert.equal(sold.remaining,0.375);
+      const weighReturn={...reversal,key:randomUUID(),saleId:weighedSale.saleId,invoice:weighedSale.invoice,
+        saleItemId:sold.saleItemId,quantity:0.125};
+      assert.equal((await call({...weighReturn,quantity:0.0001})).status,400);
+      Object.assign(env,{nativeAdvanced:false});
+      assert.equal((await call(weighReturn)).status,403);
+      Object.assign(env,{nativeAdvanced:true});
+      const part=await ok(weighReturn);
+      assert.equal(part.receivableReduction,10);
+      assert.deepEqual(await recover(weighReturn.key),part);
+      assert.equal((await weightedLine()).remaining,0.25);
+      assert.equal((await call({...weighReturn,key:randomUUID(),quantity:0.251})).status,409);
+      const lastWeight=await ok({...weighReturn,key:randomUUID(),quantity:0.25});
+      assert.equal(lastWeight.receivableReduction,15);
+      assert.equal(lastWeight.cashOut,5);
+      assert.equal(await stock(weighed),58.875);
       const matching=await sql.query(`SELECT count(*)::int AS n FROM sales s JOIN sale_items i ON s.id=i.sale_id
         WHERE s.business_id=$1 AND i.variant_id=$2 AND s.counter_delivery AND s.delivery_fee=10
         AND s.final_total=45 AND i.quantity=0.375 AND i.selling_price=80 AND i.price_adjustments::text LIKE '%Approved counter price%'`,[businessId,weighed]);
@@ -2179,10 +2212,30 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         INSERT INTO product_unit_conversions(business_id,product_id,variant_id,unit_id,conversion_factor,sale_price)
         SELECT $1,v.product_id,v.id,u.id,2,40 FROM product_variants v,u WHERE v.id=$2 RETURNING id`,
         [businessId,variantId,"p"+terminal])).rows[0].id;
+      {
+        const before=await stock(variantId);
+        const pairs=await ok({...order,key:randomUUID(),items:[{variantId,uomConversionId:pair,quantity:2}],total:80,cash:5});
+        await sql.query("UPDATE product_unit_conversions SET conversion_factor=3 WHERE id=$1",[pair]);
+        const originalPair=(await ok({action:"lookup",invoice:pairs.invoice})).lines[0];
+        assert.equal(originalPair.packFactor,2);
+        assert.equal(originalPair.remaining,4);
+        const packReturn={...reversal,key:randomUUID(),invoice:pairs.invoice,saleId:pairs.saleId,
+          saleItemId:originalPair.saleItemId,packFactor:2,quantity:2};
+        assert.equal((await call({...packReturn,packFactor:3,quantity:3})).status,400);
+        assert.equal((await call({...packReturn,quantity:1})).status,400);
+        const returned=await ok(packReturn);
+        assert.equal(returned.receivableReduction,40);
+        assert.deepEqual(await ok(packReturn),returned);
+        assert.equal(await stock(variantId),before-2);
+        assert.equal((await ok({...packReturn,key:randomUUID()})).cashOut,5);
+        assert.equal(await stock(variantId),before);
+        await sql.query("UPDATE product_unit_conversions SET conversion_factor=2 WHERE id=$1",[pair]);
+      }
       for(const method of ["card","bangla_qr"]){
         valid=false;
         const oldStarts=starts,oldStock=await stock(variantId);
-        const offer={customerId:null,notes:"",packs:true,items:[{quantity:1,variantId,uomConversionId:pair,conversionFactor:2}]};
+        const offer={customerId:null,notes:"",packs:true,items:[{quantity:1,variantId,uomConversionId:pair,conversionFactor:2,
+          ...(method==="card" && {priceOverride:{unitPrice:40,reason:"Agreed pair price"}})}]};
         const preview=await basket({action:"review",...offer});
         assert.equal(preview.status,200,JSON.stringify(preview));
         const draft=await basket({action:"quote",key:randomUUID(),...offer,review:preview.data.review});
