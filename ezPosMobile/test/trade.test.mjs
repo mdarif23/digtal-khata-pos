@@ -121,10 +121,14 @@ const base = {
   cash: 20,
   total: 100,
 };
-for (const action of ["store_credit","loyalty_points"]) {
-  test(action+" keeps the original receipt after a lost response and rejects changed amounts", async t=>{
+for (const action of ["store_credit","loyalty_points"]) for (const tracked of [false,true]) {
+  test(action+(tracked?" with tracked stock":"")+" keeps the original receipt after a lost response and rejects changed amounts", async t=>{
     const f=fixture(t);
-    const basket={shiftId:5,customerId:7007,items:base.items,total:100};
+    const items=tracked ? [
+      {...base.items[0],batchId:347},
+      {...base.items[0],variantId:2,serialNumbers:["TRACK-27"]},
+    ] : base.items;
+    const basket={shiftId:5,customerId:7007,items,total:100};
     const program={rate:2,min:5,max:50};
     const form={...blankTrade,action,amount:"20"};
     assert.throws(()=>tradeCommand(form,{...basket,customerId:null},undefined,program));
@@ -136,13 +140,14 @@ for (const action of ["store_credit","loyalty_points"]) {
     let receipt;
     const first=f.client(async cmd=>{
       assert.equal(cmd.cash,20);
+      assert.deepEqual(cmd.items,items);
       if(action==="loyalty_points") assert.equal(cmd.points,40);
       receipt={key:cmd.key,action,shiftId:5,total:100,cash:20,redeemed:80,due:0,
         ...(action==="loyalty_points" && {points:40}),saleId:8,invoice:"INV8",status:"completed"};
       throw Error("lost");
     });
     await assert.rejects(first.write(payload),/lost/);
-    assert.doesNotMatch(JSON.stringify(first.read()),/7007|variantId/);
+    assert.doesNotMatch(JSON.stringify(first.read()),/7007|variantId|batchId|serialNumbers|TRACK-27/);
     f.restart();
     await assert.rejects(f.client(async()=>({...receipt,redeemed:79})).recover());
     if(action==="loyalty_points") await assert.rejects(f.client(async()=>({...receipt,points:39})).recover());

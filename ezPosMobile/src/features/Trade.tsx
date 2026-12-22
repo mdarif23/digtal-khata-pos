@@ -5,7 +5,7 @@ import {
   blankTrade,
   reversalLines,
   selectReversalLine,
-  requiresSale,
+  basketTradeActions,
   trackedReplacements,
   tradeCommand,
   redemptionPoints,
@@ -130,10 +130,7 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
   const r = result ?? (!pending && !form ? last : undefined);
   const tracked = basket ? trackedReplacements(basket) : [];
   const options = filled
-    ? (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
-        .filter(a => a==="exchange" ? !!basket && !requiresSale(basket) && (!tracked.length || !!rights?.trackedExchange) :
-          !tracked.length && (!!basket.customerId || a==="card" || a==="bangla_qr"))
-
+    ? basketTradeActions(basket!, rights)
     : (["return", "void"] as const);
   const cash = Number(form?.amount || 0);
   return (

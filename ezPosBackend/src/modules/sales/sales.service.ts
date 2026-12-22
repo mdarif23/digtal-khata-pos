@@ -1483,6 +1483,7 @@ export interface CreateSaleOptions {
   desktopShift?: number;
   windowsTracking?: boolean;
   quotationTracking?: boolean;
+  trackedCustomerPayment?: boolean;
   quotationPacks?: import("../../db/schema/posCardCheckouts.js").QuotedPack[] | undefined;
   installedOverride?: boolean;
   androidQuote?: { expiresAt: number; lines: string; tracking?: boolean; canOverride?: boolean; canDiscount?: boolean };
@@ -1726,7 +1727,9 @@ export async function createSale(
         if (!Number.isInteger(item.quantity) && kind!=="none")
           throw new BadRequestError("Use whole units for tracked stock.");
         if (kind==="none" && !item.batchId && !item.serialNumbers?.length) continue;
-        const checkSelection = options.quotationTracking || (options.windowsTracking && env.windowsPilot && env.windowsTracking);
+        const checkSelection = options.quotationTracking ||
+          (options.nativeCredit && options.trackedCustomerPayment) ||
+          (options.windowsTracking && env.windowsPilot && env.windowsTracking);
         if (!(checkSelection || options.androidQuote?.tracking) || options.androidAllowance || env.syncEnabled || item.uomConversionId ||
             seen.has(item.variantId) || (item.serialNumbers?.length ?? 0)>100 ||
             !(kind==="batch" && item.batchId && !item.serialNumbers?.length ||

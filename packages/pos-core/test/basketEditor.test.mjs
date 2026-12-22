@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { selectReversalLine, reversalLines, returnQuantity, selectReturnLine, mayConvert, quoteCapabilities, basketLine, verifiedPortion, matchesHold, matchesContext, quotationSplit, blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
+import { basketTradeActions, selectReversalLine, reversalLines, returnQuantity, selectReturnLine, mayConvert, quoteCapabilities, basketLine, verifiedPortion, matchesHold, matchesContext, quotationSplit, blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
 
 test("returns use sold factors, exact weight and never carry quantities to a different pack",()=>{
   const pack={saleItemId:3,quantity:12,remaining:7,packFactor:6};
@@ -93,7 +93,7 @@ test("partial exchanges preserve stock units, reset settlement and require avail
   assert.equal(tradeCommand(form,basket,invoice).partial,undefined);
 });
 
-test("tracked exchange quotes preserve exact batches and serials without enabling other tenders",()=>{
+test("tracked exchange quotes preserve exact batches and serials without enabling hosted payments",()=>{
   const pack={variantId:1,quantity:1,uomConversionId:13};
   const batch={variantId:2,quantity:2,uomConversionId:null,batchId:4};
   const unit={variantId:3,quantity:2,uomConversionId:null,serialNumbers:["SN-A","SN-B"]};
@@ -109,10 +109,32 @@ test("tracked exchange quotes preserve exact batches and serials without enablin
     [{...batch,quantity:1.5}],[{...unit,serialNumbers:[" ","SN-B"]}]]){
     assert.throws(()=>tradeCommand(form,{...order,items},original));
   }
-  for(const action of ["card","bangla_qr","due","loyalty_points","store_credit"]){
+  for(const action of ["card","bangla_qr"]){
     assert.throws(()=>tradeCommand({...form,action},{...order,customerId:11},original),/tracked checkout/);
   }
   assert.throws(()=>tradeCommand(form,{...order,total:0},original));
+});
+
+test("tracked customer payments need a customer and current server support and retain each selection",()=>{
+  const items=[{variantId:2,quantity:1,uomConversionId:null,batchId:11},
+    {variantId:3,quantity:1,uomConversionId:null,serialNumbers:["SN-2"]}];
+  const order={items,shiftId:3,total:45,customerId:11};
+  const rights={trackedCustomerPayment:true};
+  const actions=["due","store_credit","loyalty_points"];
+  assert.deepEqual(basketTradeActions(order),[]);
+  assert.deepEqual(basketTradeActions(order,{trackedExchange:true}),["exchange"]);
+  assert.deepEqual(basketTradeActions(order,rights),actions);
+  assert.deepEqual(basketTradeActions({...order,customerId:null},rights),[]);
+  for(const action of actions){
+    const form={...blankTrade,action,amount:"৫"};
+    const pay=tradeCommand(form,order,undefined,{rate:2,min:1,max:20});
+    assert.deepEqual(pay.items,items);
+    assert.equal(pay.cash,5);
+    if(action==="loyalty_points") assert.equal(pay.points,20);
+    for(const patch of [{customerId:null},{total:0},{charges:[{label:"Extra",amount:1}]},
+      {items:[items[0],items[0]]},{items:[{...items[1],quantity:2}]}])
+      assert.throws(()=>tradeCommand(form,{...order,...patch},undefined,{rate:2,min:1,max:20}));
+  }
 });
 
 test("packaged quotation conversion needs a capable register and empty basket",()=>{

@@ -1899,7 +1899,62 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         assert.equal(balances.points,0);
         assert.equal(balances.storeCredit,0);
         assert.equal(Number((await sql.query("SELECT quantity FROM inventory_stock WHERE variant_id=$1 AND location_id=$2",[variantId,locationId])).rows[0].quantity),8);
-        const close=await reg({action:"close",shiftId,key:randomUUID(),amount:4});
+        // Select the second lot and one exact serial for customer payments.
+        const trackedProduct=async(kind:string)=>{
+          const {rows:[v]}=await sql.query(`WITH p AS (INSERT INTO products(business_id,name,status,tracking_type)
+            VALUES($1,'Rewards stock','active',$2) RETURNING id)
+            INSERT INTO product_variants(business_id,product_id,sku,status,selling_price)
+            SELECT $1,id,'reward-stock-'||id,'active',20 FROM p RETURNING id`,[businessId,kind]);
+          await sql.query("INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity) VALUES($1,$2,$3,4)",[businessId,locationId,v.id]);
+          const lots=await sql.query(`INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining)
+            SELECT $1,$2,$3,'REWARD-'||$3::int::text||'-'||n,5,2,2 FROM generate_series(1,2) n RETURNING id`,[businessId,locationId,v.id]);
+          return {variantId:v.id,quantity:1,uomConversionId:null,batchId:lots.rows[1].id};
+        };
+        const batch=await trackedProduct("batch"), serial=await trackedProduct("serial");
+        const sn="REDEEM-"+platform;
+        await sql.query(`INSERT INTO serial_numbers(business_id,location_id,variant_id,batch_id,serial_number,status)
+          VALUES($1,$2,$3,$4,$5,'in_stock')`,[businessId,locationId,serial.variantId,serial.batchId,sn]);
+        const pick={variantId:serial.variantId,quantity:1,uomConversionId:null,serialNumbers:[sn]};
+        const tracked={...credit,key:randomUUID(),items:[batch,pick],total:40,cash:5};
+        const remaining=async()=>Number((await sql.query("SELECT quantity_remaining FROM inventory_batches WHERE id=$1",[batch.batchId])).rows[0].quantity_remaining);
+        Object.assign(env,{nativeDue:true,windowsTracking:false,androidTracking:false});
+        assert.equal((await call({action:"status"})).data.trackedCustomerPayment,false);
+        assert.equal((await call(tracked)).status,403);
+        Object.assign(env,{windowsTracking:platform==="windows",androidTracking:platform==="android"});
+        assert.equal((await call({action:"status"})).data.trackedCustomerPayment,true);
+        assert.notEqual((await call(tracked)).status,200); // insufficient credit
+        await sql.query("INSERT INTO customer_credits(business_id,customer_id,amount,source_type) VALUES($1,$2,35,'manual')",[businessId,customerId]);
+        for(const patch of [
+          {items:[batch,{...pick,serialNumbers:["MISSING"]}]},{items:[batch,batch]},
+          {items:[{...batch,batchId:serial.batchId},pick]},{items:[batch,{...pick,serialNumbers:undefined}]},
+          {action:"bangla_qr"},{action:"card"},{total:39},{customerId:null},
+          {charges:[{label:"Extra",amount:1}],total:41},
+        ]) assert.ok([400,403,409].includes((await call({...tracked,...patch})).status));
+        assert.equal(await remaining(),2);
+        assert.equal((await lookup()).data.storeCredit,35);
+        const [first,again]=await Promise.all([call(tracked),call(tracked)]);
+        assert.equal(first.status,200,JSON.stringify(first));
+        assert.deepEqual(again.data,first.data);
+        assert.equal(first.data.redeemed,35);
+        assert.equal((await lookup()).data.storeCredit,0);
+        assert.equal(await remaining(),1);
+        const sold=(await sql.query(`SELECT s.invoice_number FROM serial_numbers n JOIN sale_items i ON i.id=n.sale_item_id
+          JOIN sales s ON s.id=i.sale_id WHERE n.business_id=$1 AND n.serial_number=$2 AND n.status='sold'`,[businessId,sn])).rows;
+        assert.deepEqual(sold,[{invoice_number:first.data.invoice}]);
+        assert.notEqual((await call({...tracked,key:randomUUID(),action:"due"})).status,200);
+        assert.equal(await remaining(),1);
+        await sql.query("INSERT INTO loyalty_ledger(business_id,customer_id,points,source_type) VALUES($1,$2,8,'manual')",[businessId,customerId]);
+        await sql.query("INSERT INTO loyalty_points_batches(business_id,customer_id,points_original,points_remaining) VALUES($1,$2,8,8)",[businessId,customerId]);
+        const redemption=await call({...points,key:randomUUID(),items:[batch]});
+        assert.equal(redemption.status,200,JSON.stringify(redemption));
+        assert.equal(redemption.data.points,8);
+        assert.equal(await remaining(),0);
+        const due=await call({...credit,key:randomUUID(),items:[{...batch,batchId:(await sql.query("SELECT min(id) AS id FROM inventory_batches WHERE variant_id=$1",[batch.variantId])).rows[0].id}],action:"due",cash:5});
+        assert.equal(due.status,200,JSON.stringify(due));
+        assert.equal(due.data.due,15);
+        Object.assign(env,{windowsTracking:false,androidTracking:false});
+        assert.deepEqual((await call({action:"recover",key:tracked.key})).data,first.data);
+        const close=await reg({action:"close",shiftId,key:randomUUID(),amount:18});
         assert.equal(close.data.difference,0,JSON.stringify(close));
       } finally {
         await sql.query("DELETE FROM loyalty_programs WHERE business_id=$1",[businessId]);

@@ -15,7 +15,7 @@ import {
   blankTrade,
   reversalLines,
   selectReversalLine,
-  requiresSale,
+  basketTradeActions,
   trackedReplacements,
   tradeCommand,
   redemptionPoints,
@@ -157,10 +157,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
   const filled = !!order?.items.length;
   const tracked = order ? trackedReplacements(order) : [];
   const choices = filled
-    ? (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
-        .filter(a => a==="exchange" ? !!order && !requiresSale(order) && (!tracked.length || !!rights?.trackedExchange) :
-          !tracked.length && (!!order?.customerId || a==="card" || a==="bangla_qr"))
-
+    ? basketTradeActions(order!, rights)
     : (["return", "void"] as const);
   const {available,selected,restock,rows,next,editQuantity,toggle} = reversalLines(original,form);
   const reverse = form && ["return", "exchange", "void"].includes(form.action);

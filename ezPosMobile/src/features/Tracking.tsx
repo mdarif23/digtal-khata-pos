@@ -30,7 +30,7 @@ export function Tracking({product,original,first,bn,busy,search,run,done}:Props)
   }
   return <>
     <Text style={ui.heading}>{product.name} · {product.sku}</Text>
-    <Text style={ui.detail}>{t("Connected cash only. Check the label before payment.","শুধু অনলাইন নগদ। পেমেন্টের আগে লেবেল মিলিয়ে নিন।")}</Text>
+    <Text style={ui.detail}>{t("Stay connected. Check the label before payment.","অনলাইনে থাকুন। পেমেন্টের আগে লেবেল মিলিয়ে নিন।")}</Text>
     <Button title={t("Back","ফিরুন")} quiet disabled={busy} onPress={()=>done()}/>
     <View style={ui.card}>
       {serial ? <>

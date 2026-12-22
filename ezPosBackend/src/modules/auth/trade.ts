@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { env } from "../../config/env.js";
 import { saleInputV1, saleChargeSchema } from "@ezpos/contracts";
-import { advancedEnabled, checkInstalledLines, nativeOverride, nativeQuantity, checkPricing, nativeCoupon, nativeDiscount } from "./registerPricing.js";
+import { advancedEnabled, checkInstalledLines, nativeQuantity, checkPricing, nativeCoupon, nativeDiscount } from "./registerPricing.js";
 import { basketLines, resolveSelection } from "./advancedBaskets.js";
 import { getLoyaltyProgram } from "../../services/loyalty.js";
 import { roundMoney } from "../../utils/roundMoney.js";
@@ -36,13 +36,7 @@ import { resolveIntentProvider } from "../../services/payments/saleProviders.js"
 const id = z.number().int().positive().max(2147483647),
   key = z.uuid();
 const money = z.number().min(0).max(99999999.99).multipleOf(0.01);
-const item = z
-  .object({
-    variantId: id,
-    quantity: id.max(99999),
-    uomConversionId: id.nullable(),
-  })
-  .strict();
+const paymentLine = basketLines.element.extend({ uomConversionId: id.nullable() });
 const returnLine = z.object({
   saleItemId: id,
   quantity: nativeQuantity,
@@ -71,8 +65,7 @@ const schema = z.union([
       points: z.number().positive().multipleOf(0.01).optional(),
       key,
       shiftId: id,
-      items: z.array(item.extend({quantity:nativeQuantity,discount:nativeDiscount.optional(),
-        priceOverride:nativeOverride.optional()})).min(1).max(100),
+      items: z.array(paymentLine).min(1).max(100),
       delivery:saleInputV1.shape.delivery.unwrap().extend({zoneId:id,quotedFee:money}).strict().optional(),
       charges:z.array(saleChargeSchema.extend({amount:money.positive()}).strict()).max(20).optional(),
       discount: nativeDiscount.optional(),
@@ -153,6 +146,8 @@ export async function tradeRights({ b, can, role, platform }: Actor) {
     ? { rate: program.redeemValue, min: program.minRedemptionPoints, max: program.maxRedemptionPointsPerSale }
     : null;
   const exchange = env.nativeExchanges && manager && can("sales.return") && sell;
+  const tracking = advancedEnabled() && can("inventory.view") &&
+    (platform === "windows" ? env.windowsTracking : env.androidTracking);
   return {
     store_credit: payments,
     loyalty_points: !!redemption,
@@ -163,8 +158,8 @@ export async function tradeRights({ b, can, role, platform }: Actor) {
     bangla_qr: env.nativeQr && sell,
     return: env.nativeReturns && manager && can("sales.return"),
     exchange,
-    trackedExchange: exchange && advancedEnabled() && can("inventory.view") &&
-      (platform === "windows" ? env.windowsTracking : env.androidTracking),
+    trackedExchange: exchange && tracking,
+    trackedCustomerPayment: tracking && (payments || (env.nativeDue && sell && can("customers.view"))),
     void: env.nativeVoids && manager && can("sales.void"),
   };
 }
@@ -456,13 +451,20 @@ export async function tradeOperation(
         : "replacements" in cmd
           ? cmd.replacements
           : [];
+    const trackedPayment = "items" in cmd && cmd.items.some(i => i.batchId || i.serialNumbers);
+    if (trackedPayment) {
+      if (!allowed.trackedCustomerPayment || cmd.action === "card" || cmd.action === "bangla_qr")
+        throw deny();
+      if (cmd.delivery || cmd.charges?.length || cmd.items.some(i => i.priceOverride))
+        throw new BadRequestError("Use tracked customer payments without delivery, charges or price overrides.");
+    }
     if (items.length) {
       const ids = [...new Set(items.map((row) => row.variantId))];
       const valid = await pool.query(
         `SELECT v.id FROM product_variants v JOIN products p ON p.id=v.product_id AND p.business_id=v.business_id
      WHERE v.business_id=$1 AND v.id=ANY($2::int[]) AND p.status='active' AND v.status='active'
        AND (coalesce(p.tracking_type,'none')='none' OR $3::boolean)`,
-        [b, ids, cmd.action === "exchange" && allowed.trackedExchange],
+        [b, ids, trackedPayment || (cmd.action === "exchange" && allowed.trackedExchange)],
       );
       if (valid.rowCount !== ids.length)
         throw new BadRequestError("Check active counter items and stock selection access.");
@@ -508,6 +510,7 @@ export async function tradeOperation(
           desktopShift: cmd.shiftId,
           installedOverride:can("pricing.price_override"),
           nativeCredit: operation,
+          trackedCustomerPayment: trackedPayment,
         });
       else
         await startCardCheckout({

@@ -350,5 +350,33 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
         (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${pack.variantId}) IS DISTINCT FROM ${partialExchange && !trackedSwap ? 9 : process.env.EZPOS_NATIVE_BASKETS==="true" && !returns ? 7 : 10}
         THEN RAISE EXCEPTION 'Verified quotation mismatch'; END IF; END $$;`);
     }
+    if(trackedSwap){
+      await page.getByPlaceholder("Select a customer").fill("Credit shopper");
+      await page.getByRole("option",{name:"Credit shopper"}).click();
+      await page.getByText(batchName,{exact:true}).first().click();
+      await page.getByRole("button",{name:/Choose batch/}).click();
+      await page.getByRole("dialog",{name:"Choose batch"}).getByRole("button",{name:/EX-SECOND/}).click();
+      await page.getByText(serialName,{exact:true}).first().click();
+      const serialPicker=page.getByRole("dialog",{name:"Select serial numbers"});
+      await serialPicker.getByRole("button",{name:/EX-SN-1/}).click();
+      await serialPicker.getByRole("button",{name:/Apply serials/}).click();
+      await button("Payments & returns").click();
+      await expect(page.getByRole("dialog").getByText(/EX-SN-1 × 1/)).toBeVisible();
+      await expect(button("Verified card")).toHaveCount(0);
+      await button("Customer due").click();
+      await page.getByLabel("Cash portion (optional)").fill("65");
+      await expect(page.getByText("Customer due · 135.00")).toBeVisible();
+      await button("Confirm customer due").click();
+      await expect(page.getByText("Total 200.00 · Cash 65.00 · Due 135.00")).toBeVisible();
+      await button("Done").click();
+      runE2ESql(`DO $$ BEGIN IF
+        (SELECT quantity_remaining FROM inventory_batches WHERE business_id=${b} AND batch_number='EX-FIRST') IS DISTINCT FROM 2 OR
+        (SELECT quantity_remaining FROM inventory_batches WHERE business_id=${b} AND batch_number='EX-SECOND') IS DISTINCT FROM 0 OR
+        (SELECT count(*) FROM serial_numbers sn JOIN sale_items i ON i.id=sn.sale_item_id JOIN sales s ON s.id=i.sale_id
+          JOIN customers c ON c.id=s.customer_id JOIN sale_payments p ON p.sale_id=s.id
+          WHERE sn.business_id=${b} AND sn.serial_number='EX-SN-1' AND sn.status='sold' AND c.name='Credit shopper'
+          AND s.due_amount=135 AND s.final_total=200 AND p.payment_method='cash' AND p.amount=65)<>1
+        THEN RAISE EXCEPTION 'Tracked customer payment mismatch'; END IF; END $$;`);
+    }
   } finally {await app.close().catch(()=>{});}
 });

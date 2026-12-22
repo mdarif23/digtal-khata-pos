@@ -30,6 +30,7 @@ export type Reversal = "return" | "exchange" | "void";
 export type TradeRights = Record<Tender | Reversal | "split", boolean> & {
   redemption?: Redemption | null;
   trackedExchange?: boolean;
+  trackedCustomerPayment?: boolean;
 };
 export type Original = {
   multiLine?: boolean;
@@ -297,7 +298,7 @@ export function trackedReplacements(basket: Basket) {
   return basket.items.filter(i => i.batchId != null || i.serialNumbers != null);
 }
 
-function checkReplacements(basket: Basket, tracked: TradeLine[]) {
+function checkTrackedLines(basket: Basket, tracked: TradeLine[]) {
   for (const item of tracked) {
     const serials = item.serialNumbers;
     const valid = serials
@@ -314,6 +315,17 @@ export function requiresSale(basket:Basket) {
   return !!(basket.delivery || basket.charges?.length ||
     basket.items.some(i=>i.priceOverride));
 }
+export function basketTradeActions(basket: Basket, rights?: TradeRights | null) {
+  const tracked = trackedReplacements(basket).length > 0;
+  const standard = !requiresSale(basket);
+  return (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
+    .filter(action => {
+      if (action === "exchange") return standard && (!tracked || !!rights?.trackedExchange);
+      if (action === "card" || action === "bangla_qr") return !tracked;
+      return !!basket.customerId && (!tracked || (standard && !!rights?.trackedCustomerPayment));
+    });
+}
+
 export type ReturnLine = Original["lines"][number];
 export function selectReturnLine(line?:ReturnLine) {
   return {line:line?.saleItemId??0,byPack:false,
@@ -378,8 +390,12 @@ export function tradeCommand(
   const { action, pin, reason, line } = f;
   const { shiftId, items } = basket;
   const tracked = trackedReplacements(basket);
-  if (tracked.length && action !== "exchange")
-    throw Error("Use the tracked checkout or an exchange for selected stock.");
+  if (tracked.length) {
+    if (!["exchange", "due", "store_credit", "loyalty_points"].includes(action) ||
+        requiresSale(basket) || !money(basket.total) || basket.total <= 0)
+      throw Error("Review the tracked checkout and select an available payment or exchange.");
+    checkTrackedLines(basket, tracked);
+  }
   if(requiresSale(basket) && (action==="exchange" || action==="return" || action==="void"))
     throw Error("Use a new sale for delivery, charges or overrides.");
   if(basket.delivery && (!id(basket.delivery.zoneId) || !money(basket.delivery.quotedFee)))
@@ -432,7 +448,6 @@ export function tradeCommand(
         throw Error("Enter the remaining quantity to exchange.");
       }
     }
-    checkReplacements(basket,tracked);
     const reviewed = tracked.length > 0 || items.some(i => !Number.isInteger(i.quantity)) || partial.length > 0;
     if (reviewed && (!original.multiLine || !money(basket.total) || basket.total <= 0))
       throw Error("Review the replacement basket on an updated register.");
