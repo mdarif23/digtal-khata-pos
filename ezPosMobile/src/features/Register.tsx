@@ -799,6 +799,8 @@ export default function Register({
                 variantId: r.variantId,
                 quantity: r.quantity,
                   uomConversionId: r.unit.id,
+                  ...(r.batchId && {batchId:r.batchId}),
+                  ...(r.serialNumbers?.length && {serialNumbers:r.serialNumbers}),
                   ...(r.discount && {discount:r.discount}),
                   ...(r.priceOverride && {priceOverride:r.priceOverride}),
               })),
@@ -1089,8 +1091,10 @@ export default function Register({
                 {t("Total", "মোট")} · {summary.currency} {money(quote.total)}
               </Text>
             </View>
-            {(!(hasExtras || specialLines) || state?.advanced) && !tracked && state?.trade
+            {(!(hasExtras || specialLines || tracked) || state?.advanced) && state?.trade &&
+              (!tracked || (!hasExtras && !rows.some(r=>r.priceOverride)))
               ? button(
+                  tracked ? t("Exchange selected stock","নির্বাচিত পণ্য বদল করুন") :
                   hasExtras || specialLines ? t("More payments","অন্যান্য পেমেন্ট") : t("More payments and exchange", "অন্যান্য পেমেন্ট ও বদল"),
                   () => go("trade"),
                 )

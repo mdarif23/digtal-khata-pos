@@ -2423,7 +2423,66 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       assert.deepEqual(await recover(lastPart.key),lastPart);
       assert.equal(await stock(variantId),beforePack);
       assert.equal(await stock(weighed),Number((beforeWeight-1.85).toFixed(3)));
-      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:452.5});
+      // Two batches have stock. The operator deliberately selects the second.
+      const batchV=await product(20), serialV=await product(25);
+      await sql.query(`UPDATE products p SET tracking_type=CASE WHEN v.id=$2 THEN 'batch' ELSE 'serial' END
+        FROM product_variants v WHERE p.business_id=$1 AND p.id=v.product_id AND v.id IN ($2,$3)`,
+        [businessId,batchV,serialV]);
+      const lot=(await sql.query(`INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining)
+        VALUES($1,$2,$3,'SWAP-'||$3::int::text,6,2,2) RETURNING id`,[businessId,locationId,batchV])).rows[0].id;
+      await sql.query("UPDATE inventory_stock SET quantity=62 WHERE variant_id=$1",[batchV]);
+      const code26="EX-"+terminal;
+      await sql.query(`INSERT INTO serial_numbers(business_id,location_id,variant_id,batch_id,serial_number,status)
+        SELECT $1,$2,$3,id,$4,'in_stock' FROM inventory_batches WHERE business_id=$1 AND variant_id=$3`,
+        [businessId,locationId,serialV,code26]);
+      const available=async()=>Number((await sql.query("SELECT quantity_remaining FROM inventory_batches WHERE id=$1",[lot])).rows[0].quantity_remaining);
+      const snState=async()=>(await sql.query("SELECT status,sale_item_id FROM serial_numbers WHERE business_id=$1 AND serial_number=$2",[businessId,code26])).rows[0];
+      const toSwap=await ok({...order,key:randomUUID()});
+      assert.equal((await reg({action:"collect",key:randomUUID(),shiftId,saleId:toSwap.saleId,customerId:customer.id,amount:25,balance:25})).status,200);
+      const startLine=(await ok({action:"lookup",invoice:toSwap.invoice})).lines[0];
+      const batchPick={variantId:batchV,quantity:1,uomConversionId:null,batchId:lot};
+      const snPick={variantId:serialV,quantity:1,uomConversionId:null,serialNumbers:[code26]};
+      const packagePick={variantId,quantity:1,uomConversionId:pair};
+      const trackedSwap={...exchange,key:randomUUID(),invoice:toSwap.invoice,saleId:toSwap.saleId,
+        saleItemId:startLine.saleItemId,replacements:[batchPick,snPick,packagePick],
+        difference:45,reviewedTotal:85,customerId:customer.id};
+      Object.assign(env,{windowsTracking:false,androidTracking:false});
+      assert.equal((await ok({action:"status"})).trackedExchange,false);
+      assert.notEqual((await call(trackedSwap)).status,200);
+      Object.assign(env,{windowsTracking:platform==="windows",androidTracking:platform==="android"});
+      assert.equal((await ok({action:"status"})).trackedExchange,true);
+      assert.equal((await call({...trackedSwap,reviewedTotal:undefined})).status,400);
+      for(const invalid of [
+        [batchPick,{...snPick,serialNumbers:[code26,code26],quantity:2},packagePick],
+        [batchPick,{...snPick,serialNumbers:["missing"]},packagePick],
+        [{...batchPick,batchId:undefined},snPick,packagePick],
+        [batchPick,{...snPick,uomConversionId:pair},packagePick],
+        [batchPick,batchPick,snPick],
+      ]) assert.ok([400,409].includes((await call({...trackedSwap,replacements:invalid})).status));
+      assert.equal((await call({...trackedSwap,difference:44})).status,400);
+      assert.equal(await available(),2);
+      assert.equal((await snState()).status,"in_stock");
+      assert.equal(await stock(variantId),beforePack-2);
+      const swap26=await ok(trackedSwap);
+      assert.deepEqual(await recover(trackedSwap.key),swap26);
+      assert.deepEqual(await ok(trackedSwap),swap26);
+      const out=(await ok({action:"lookup",invoice:swap26.replacement})).lines;
+      const item26=async(v:number)=>(await sql.query("SELECT id FROM sale_items WHERE sale_id=$1 AND variant_id=$2",[swap26.replacementId,v])).rows[0].id;
+      assert.equal(out.find((l:{packFactor?:number})=>l.packFactor===2).quantity,2);
+      assert.deepEqual(await snState(),{status:"sold",sale_item_id:await item26(serialV)});
+      assert.equal(await available(),1);
+      assert.equal(await stock(batchV),61);
+      assert.equal(await stock(serialV),59);
+      const sendBack={...reversal,key:randomUUID(),invoice:swap26.replacement,saleId:swap26.replacementId,
+        saleItemId:await item26(serialV),quantity:1,additional:[{saleItemId:await item26(batchV),quantity:1}]};
+      const restored=await ok(sendBack);
+      assert.equal(restored.cashOut,45);
+      assert.deepEqual(await recover(sendBack.key),restored);
+      assert.equal((await snState()).status,"in_stock");
+      assert.equal(await available(),2);
+      assert.equal(await stock(batchV),62);
+      assert.equal(await stock(serialV),60);
+      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:492.5});
       assert.equal(closed.data.difference,0,JSON.stringify(closed));
     }
     }finally{Object.assign(env,flags)}

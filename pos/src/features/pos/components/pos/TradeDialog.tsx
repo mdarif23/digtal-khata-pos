@@ -16,6 +16,7 @@ import {
   reversalLines,
   selectReversalLine,
   requiresSale,
+  trackedReplacements,
   tradeCommand,
   redemptionPoints,
   usedBasket,
@@ -154,10 +155,11 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
   const patch = (change: Partial<TradeForm>) =>
     form && set({ ...form, ...change });
   const filled = !!order?.items.length;
+  const tracked = order ? trackedReplacements(order) : [];
   const choices = filled
     ? (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
-        .filter(a => a==="exchange" ? !!order && !requiresSale(order) :
-          !!order?.customerId || a==="card" || a==="bangla_qr")
+        .filter(a => a==="exchange" ? !!order && !requiresSale(order) && (!tracked.length || !!rights?.trackedExchange) :
+          !tracked.length && (!!order?.customerId || a==="card" || a==="bangla_qr"))
 
     : (["return", "void"] as const);
   const {available,selected,restock,rows,next,editQuantity,toggle} = reversalLines(original,form);
@@ -191,6 +193,9 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
               Counter {window.ezposDesktop?.terminalId}{" "}
               {order ? "· Shift #" + order.shiftId : ""}{" "}
               {filled ? "· Basket " + money(order!.total) : ""}
+              {!pending && !result && tracked.map(i=><span key={i.variantId} className="block">
+                {i.serialNumbers?.join(", ") ?? "Batch #"+i.batchId} × {i.quantity}
+              </span>)}
               {order?.delivery && <span className="block">Delivery · {money(order.delivery.quotedFee)} · {order.delivery.name}</span>}
               {order?.charges?.map((c,i)=><span className="block" key={i}>{c.label} · {money(c.amount)}</span>)}
             </DialogDescription>

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { env } from "../../config/env.js";
 import { saleInputV1, saleChargeSchema } from "@ezpos/contracts";
 import { advancedEnabled, checkInstalledLines, nativeOverride, nativeQuantity, checkPricing, nativeCoupon, nativeDiscount } from "./registerPricing.js";
+import { basketLines, resolveSelection } from "./advancedBaskets.js";
 import { getLoyaltyProgram } from "../../services/loyalty.js";
 import { roundMoney } from "../../utils/roundMoney.js";
 import { db, pool } from "../../db/schema/index.js";
@@ -96,7 +97,9 @@ const schema = z.union([
       saleItemId: id,
       additional: z.array(id).min(1).max(99).optional(),
       partial: z.array(returnLine).min(1).max(100).optional(),
-      replacements: z.array(item.extend({quantity:nativeQuantity,discount:nativeDiscount.optional()})).min(1).max(100),
+      replacements: z.array(basketLines.element.omit({priceOverride:true}).extend({
+        uomConversionId:id.nullable(),
+      })).min(1).max(100),
       discount: nativeDiscount.optional(),
       couponCode: nativeCoupon.optional(),
       reviewedTotal: money.positive().optional(),
@@ -140,7 +143,7 @@ export async function tradeEnabled() {
     (await installed())
   );
 }
-export async function tradeRights({ b, can, role }: Actor) {
+export async function tradeRights({ b, can, role, platform }: Actor) {
   const sell = can("pos.create_sale") && can("products.view");
   const manager = (role === "owner" || role === "manager") && can("sales.view");
   const payments = sell && role === "owner" && can("customers.view") &&
@@ -149,6 +152,7 @@ export async function tradeRights({ b, can, role }: Actor) {
   const redemption = program?.isActive && program.redeemValue > 0
     ? { rate: program.redeemValue, min: program.minRedemptionPoints, max: program.maxRedemptionPointsPerSale }
     : null;
+  const exchange = env.nativeExchanges && manager && can("sales.return") && sell;
   return {
     store_credit: payments,
     loyalty_points: !!redemption,
@@ -158,7 +162,9 @@ export async function tradeRights({ b, can, role }: Actor) {
     card: env.nativeCard && sell,
     bangla_qr: env.nativeQr && sell,
     return: env.nativeReturns && manager && can("sales.return"),
-    exchange: env.nativeExchanges && manager && can("sales.return") && sell,
+    exchange,
+    trackedExchange: exchange && advancedEnabled() && can("inventory.view") &&
+      (platform === "windows" ? env.windowsTracking : env.androidTracking),
     void: env.nativeVoids && manager && can("sales.void"),
   };
 }
@@ -362,6 +368,18 @@ export async function tradeOperation(
             : cmd.additional ?? [])];
           if (new Set(ids).size !== ids.length)
             throw new BadRequestError("Select each invoice line only once.");
+          // Verify the selected stock before returning any goods. A serial on
+          // the original invoice cannot be its own in-stock replacement.
+          if (cmd.action === "exchange") {
+            for (const item of cmd.replacements) {
+              if (!item.batchId && !item.serialNumbers) continue;
+              if (!allowed.trackedExchange) throw deny();
+              const {uomConversionId, ...selection} = item;
+              if (uomConversionId || cmd.replacements.filter(r => r.variantId === item.variantId).length !== 1)
+                throw new BadRequestError("Use a single base-unit line per tracked replacement.");
+              await resolveSelection(actor, selection, item.batchId ? "batch" : "serial", tx);
+            }
+          }
           if (cmd.action === "exchange" && cmd.partial) {
             const parts = cmd.partial.map(p => p.saleItemId);
             if (new Set(parts).size !== parts.length || parts.some(id => !ids.includes(id)))
@@ -442,11 +460,12 @@ export async function tradeOperation(
       const ids = [...new Set(items.map((row) => row.variantId))];
       const valid = await pool.query(
         `SELECT v.id FROM product_variants v JOIN products p ON p.id=v.product_id AND p.business_id=v.business_id
-     WHERE v.business_id=$1 AND v.id=ANY($2::int[]) AND p.status='active' AND v.status='active' AND coalesce(p.tracking_type,'none')='none'`,
-        [b, ids],
+     WHERE v.business_id=$1 AND v.id=ANY($2::int[]) AND p.status='active' AND v.status='active'
+       AND (coalesce(p.tracking_type,'none')='none' OR $3::boolean)`,
+        [b, ids, cmd.action === "exchange" && allowed.trackedExchange],
       );
       if (valid.rowCount !== ids.length)
-        throw new BadRequestError("Use active untracked counter items.");
+        throw new BadRequestError("Check active counter items and stock selection access.");
     }
     if ("items" in cmd) {
       checkPricing(cmd,can("pos.apply_discount"));
@@ -508,7 +527,7 @@ export async function tradeOperation(
         checkPricing({...cmd,items:cmd.replacements},can("pos.apply_discount"));
         checkInstalledLines(cmd.replacements, false);
         const adjusted = cmd.partial || cmd.discount || cmd.couponCode ||
-          cmd.replacements.some(i => i.discount || !Number.isInteger(i.quantity));
+          cmd.replacements.some(i => i.discount || i.batchId || i.serialNumbers || !Number.isInteger(i.quantity));
         if (adjusted && (!cmd.reviewedTotal || cmd.customerId === undefined ||
             (cmd.customerId && !can("customers.view"))))
           throw new BadRequestError("Review the replacement basket and customer first.");

@@ -93,6 +93,28 @@ test("partial exchanges preserve stock units, reset settlement and require avail
   assert.equal(tradeCommand(form,basket,invoice).partial,undefined);
 });
 
+test("tracked exchange quotes preserve exact batches and serials without enabling other tenders",()=>{
+  const pack={variantId:1,quantity:1,uomConversionId:13};
+  const batch={variantId:2,quantity:2,uomConversionId:null,batchId:4};
+  const unit={variantId:3,quantity:2,uomConversionId:null,serialNumbers:["SN-A","SN-B"]};
+  const order={items:[pack,batch,unit],shiftId:3,total:85,customerId:null};
+  const original={saleId:5,invoice:"RC",multiLine:true,lines:[{saleItemId:9,quantity:1,remaining:1}]};
+  const form={...blankTrade,action:"exchange",line:9,pin:"142857",reason:"Size",amount:"45"};
+  const cmd=tradeCommand(form,order,original);
+  assert.equal(cmd.reviewedTotal,85);
+  assert.equal(cmd.customerId,null);
+  assert.deepEqual(cmd.replacements,order.items);
+  for(const items of [[batch,batch],[{...unit,serialNumbers:["SN-A","SN-A"]}],
+    [{...unit,quantity:1}],[{...unit,batchId:4}],[{...unit,uomConversionId:13}],
+    [{...batch,quantity:1.5}],[{...unit,serialNumbers:[" ","SN-B"]}]]){
+    assert.throws(()=>tradeCommand(form,{...order,items},original));
+  }
+  for(const action of ["card","bangla_qr","due","loyalty_points","store_credit"]){
+    assert.throws(()=>tradeCommand({...form,action},{...order,customerId:11},original),/tracked checkout/);
+  }
+  assert.throws(()=>tradeCommand(form,{...order,total:0},original));
+});
+
 test("packaged quotation conversion needs a capable register and empty basket",()=>{
   const quote={packaged:true,advanced:true,status:"accepted",total:26.99};
   const menu={convert:true,shiftId:3};

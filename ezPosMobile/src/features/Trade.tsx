@@ -6,6 +6,7 @@ import {
   reversalLines,
   selectReversalLine,
   requiresSale,
+  trackedReplacements,
   tradeCommand,
   redemptionPoints,
   usedBasket,
@@ -127,10 +128,11 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
   const {available,selected,restock,rows,next,editQuantity,toggle} = reversalLines(original,form);
   const reverse = form && ["return", "exchange", "void"].includes(form.action);
   const r = result ?? (!pending && !form ? last : undefined);
+  const tracked = basket ? trackedReplacements(basket) : [];
   const options = filled
     ? (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
-        .filter(a => a==="exchange" ? !!basket && !requiresSale(basket) :
-          !!basket.customerId || a==="card" || a==="bangla_qr")
+        .filter(a => a==="exchange" ? !!basket && !requiresSale(basket) && (!tracked.length || !!rights?.trackedExchange) :
+          !tracked.length && (!!basket.customerId || a==="card" || a==="bangla_qr"))
 
     : (["return", "void"] as const);
   const cash = Number(form?.amount || 0);
@@ -203,6 +205,11 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
           </Text>
         </View>
       ) : null}
+      {!pending && !result && tracked.map(i=>(
+        <Text key={i.variantId} style={ui.detail}>
+          {i.serialNumbers?.join(", ") ?? t("Batch","ব্যাচ")+" #"+i.batchId} × {i.quantity}
+        </Text>
+      ))}
       {pending ? (
         <>
           <Text selectable style={ui.label}>

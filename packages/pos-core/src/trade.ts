@@ -5,6 +5,8 @@ export type InstalledExtras = {
   charges?: {label:string;amount:number}[];
 };
 export type TradeLine = {
+  batchId?: number;
+  serialNumbers?: string[];
   priceOverride?: {unitPrice:number;reason:string};
   discount?: BasketDiscount;
   variantId: number;
@@ -27,6 +29,7 @@ export type CustomerHistory = { entries: CustomerTransaction[]; more: boolean };
 export type Reversal = "return" | "exchange" | "void";
 export type TradeRights = Record<Tender | Reversal | "split", boolean> & {
   redemption?: Redemption | null;
+  trackedExchange?: boolean;
 };
 export type Original = {
   multiLine?: boolean;
@@ -290,6 +293,23 @@ export function redemptionPoints(total: number, cash: number, program?: Redempti
   return cents(amount / program.rate + Number.EPSILON) / 100;
 }
 
+export function trackedReplacements(basket: Basket) {
+  return basket.items.filter(i => i.batchId != null || i.serialNumbers != null);
+}
+
+function checkReplacements(basket: Basket, tracked: TradeLine[]) {
+  for (const item of tracked) {
+    const serials = item.serialNumbers;
+    const valid = serials
+      ? item.batchId == null && serials.length === item.quantity && serials.length <= 100 &&
+        serials.every(s => s.trim() && s.length <= 100) && new Set(serials.map(s => s.trim())).size === serials.length
+      : id(item.batchId);
+    if (!valid || !id(item.quantity) || item.uomConversionId != null ||
+        basket.items.filter(i => i.variantId === item.variantId).length !== 1)
+      throw Error("Choose one batch or distinct serial numbers in base units.");
+  }
+}
+
 export function requiresSale(basket:Basket) {
   return !!(basket.delivery || basket.charges?.length ||
     basket.items.some(i=>i.priceOverride));
@@ -357,6 +377,9 @@ export function tradeCommand(
 ): TradeWrite {
   const { action, pin, reason, line } = f;
   const { shiftId, items } = basket;
+  const tracked = trackedReplacements(basket);
+  if (tracked.length && action !== "exchange")
+    throw Error("Use the tracked checkout or an exchange for selected stock.");
   if(requiresSale(basket) && (action==="exchange" || action==="return" || action==="void"))
     throw Error("Use a new sale for delivery, charges or overrides.");
   if(basket.delivery && (!id(basket.delivery.zoneId) || !money(basket.delivery.quotedFee)))
@@ -409,8 +432,9 @@ export function tradeCommand(
         throw Error("Enter the remaining quantity to exchange.");
       }
     }
-    const weighed = items.some(i => !Number.isInteger(i.quantity));
-    if ((weighed || partial.length) && (!original.multiLine || !money(basket.total) || basket.total <= 0))
+    checkReplacements(basket,tracked);
+    const reviewed = tracked.length > 0 || items.some(i => !Number.isInteger(i.quantity)) || partial.length > 0;
+    if (reviewed && (!original.multiLine || !money(basket.total) || basket.total <= 0))
       throw Error("Review the replacement basket on an updated register.");
     return {
       ...base,
@@ -419,7 +443,7 @@ export function tradeCommand(
       ...(chosen.length > 1 && {additional:chosen.slice(1).map(({item}) => item.saleItemId)}),
       replacements: items,
       ...(partial.length > 0 && {partial}),
-      ...((adjustedBasket(basket) || weighed || partial.length > 0) && {
+      ...((adjustedBasket(basket) || reviewed) && {
         reviewedTotal: basket.total, customerId: basket.customerId,
         ...(basket.discount && {discount:basket.discount}),
         ...(basket.couponCode && {couponCode:basket.couponCode}),

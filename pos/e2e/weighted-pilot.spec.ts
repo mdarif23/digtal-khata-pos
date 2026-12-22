@@ -34,6 +34,20 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
   const returns=process.env.EZPOS_NATIVE_RETURNS==="true";
   const partialExchange=returns && process.env.EZPOS_NATIVE_BASKETS==="true" &&
     process.env.EZPOS_NATIVE_EXCHANGES==="true";
+  const trackedSwap=partialExchange && process.env.EZPOS_WINDOWS_TRACKING==="true";
+  const batchName="Replacement tea", serialName="Replacement mug";
+  if(trackedSwap){
+    const lot=await seedProduct(request,shop,batchName,4,"batch");
+    const mug=await seedProduct(request,shop,serialName,2);
+    runE2ESql(`UPDATE inventory_batches SET batch_number='EX-FIRST',quantity_received=2,quantity_remaining=2,expiry_date=current_date+30
+      WHERE business_id=${b} AND variant_id=${lot.variantId};
+      INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining,expiry_date)
+        VALUES(${b},${shop.locationId},${lot.variantId},'EX-SECOND',40,2,2,current_date+80);
+      UPDATE products SET tracking_type='serial' WHERE business_id=${b} AND id=${mug.productId};
+      INSERT INTO serial_numbers(business_id,location_id,variant_id,batch_id,serial_number,status)
+        SELECT business_id,location_id,variant_id,id,'EX-SN-'||i,'in_stock'
+        FROM inventory_batches CROSS JOIN generate_series(1,2) i WHERE business_id=${b} AND variant_id=${mug.variantId};`);
+  }
   if(returns) await post("manager-approval/pin",{pin:"142857"});
   const terminal = await post("terminals",{name:"Delivery counter"});
   await post("registers",{name:"Delivery drawer"});
@@ -263,8 +277,20 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
           (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${pack.variantId}) IS DISTINCT FROM 12
           THEN RAISE EXCEPTION 'Packaged return mismatch'; END IF; END $$;`);
         if(partialExchange){
-          await page.getByText(boxed,{exact:true}).first().click();
+          if(trackedSwap){
+            await page.getByText(batchName,{exact:true}).first().click();
+            await page.getByRole("button",{name:/Choose batch/}).click();
+            await page.getByRole("dialog",{name:"Choose batch"}).getByRole("button",{name:/EX-SECOND/}).click();
+            await page.getByText(serialName,{exact:true}).first().click();
+            const picker=page.getByRole("dialog",{name:"Select serial numbers"});
+            await picker.getByRole("button",{name:/EX-SN-2/}).click();
+            await picker.getByRole("button",{name:/Apply serials/}).click();
+          }else await page.getByText(boxed,{exact:true}).first().click();
           await button("Payments & returns").click();
+          if(trackedSwap){
+            await expect(page.getByRole("dialog").getByText(/EX-SN-2 × 1/)).toBeVisible();
+            await expect(button("Verified card")).toHaveCount(0);
+          }
           await button("Exchange").click();
           await page.getByLabel("Original invoice").fill(invoice);
           await button("Find sale").click();
@@ -274,18 +300,24 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
           await expect(weight).toHaveValue("");
           await weight.fill("0.5");
           await expect(page.getByText(/^Restock 0\.5 /)).toBeVisible();
-          await page.getByLabel(/Cash difference/).fill("10");
+          await page.getByLabel(/Cash difference/).fill(trackedSwap?"150":"10");
           await page.getByLabel("Reason").fill("Exchange loose tea");
           await page.getByLabel("Your manager PIN").fill("142857");
           await button("Confirm exchange").click();
           await expect(page.getByText("Exchange · completed")).toBeVisible();
-          await expect(page.getByText("Cash difference 10.00")).toBeVisible();
+          await expect(page.getByText(trackedSwap?"Cash difference 150.00":"Cash difference 10.00")).toBeVisible();
           await button("Done").click();
           runE2ESql(`DO $$ BEGIN IF
             (SELECT count(*) FROM sale_refund_items WHERE business_id=${b} AND quantity=0.5 AND refund_total=50)<>1 OR
-            (SELECT count(*) FROM sales WHERE business_id=${b} AND exchange_of_sale_id IS NOT NULL AND final_total=60)<>1 OR
+            (SELECT count(*) FROM sales WHERE business_id=${b} AND exchange_of_sale_id IS NOT NULL AND final_total=${trackedSwap?200:60})<>1 OR
             (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${first.variantId}) IS DISTINCT FROM 8.875
             THEN RAISE EXCEPTION 'Partial exchange mismatch'; END IF; END $$;`);
+          if(trackedSwap) runE2ESql(`DO $$ BEGIN IF
+            (SELECT quantity_remaining FROM inventory_batches WHERE business_id=${b} AND batch_number='EX-FIRST') IS DISTINCT FROM 2 OR
+            (SELECT quantity_remaining FROM inventory_batches WHERE business_id=${b} AND batch_number='EX-SECOND') IS DISTINCT FROM 1 OR
+            (SELECT count(*) FROM serial_numbers sn JOIN sale_items i ON i.id=sn.sale_item_id JOIN sales s ON s.id=i.sale_id
+             WHERE sn.business_id=${b} AND sn.serial_number='EX-SN-2' AND sn.status='sold' AND s.exchange_of_sale_id IS NOT NULL)<>1
+            THEN RAISE EXCEPTION 'Tracked exchange mismatch'; END IF; END $$;`);
         }
       }
     }
@@ -315,7 +347,7 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
         (SELECT count(*) FROM pos_card_checkouts c JOIN quotations q ON q.converted_sale_id=c.sale_id
           WHERE c.business_id=${b} AND c.status='completed' AND q.status='converted'
           AND ((c.payment_method='card' AND c.amount=55) OR (c.payment_method='bangla_qr' AND c.amount=60)))<>2 OR
-        (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${pack.variantId}) IS DISTINCT FROM ${partialExchange ? 9 : process.env.EZPOS_NATIVE_BASKETS==="true" && !returns ? 7 : 10}
+        (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${pack.variantId}) IS DISTINCT FROM ${partialExchange && !trackedSwap ? 9 : process.env.EZPOS_NATIVE_BASKETS==="true" && !returns ? 7 : 10}
         THEN RAISE EXCEPTION 'Verified quotation mismatch'; END IF; END $$;`);
     }
   } finally {await app.close().catch(()=>{});}

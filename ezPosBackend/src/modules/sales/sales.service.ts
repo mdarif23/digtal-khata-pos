@@ -718,6 +718,26 @@ export async function consumeSerials(
     serialIds,
   };
 }
+async function linkSoldSerials(tx: DbTransaction, businessId: number, variantId: number, saleItemId: number, serialIds: number[]) {
+  const linkedSerials = await tx
+    .update(serialNumbers)
+    .set({ saleItemId: saleItemId })
+    .where(
+      and(
+        inArray(serialNumbers.id, serialIds),
+        eq(serialNumbers.businessId, businessId),
+        eq(serialNumbers.variantId, variantId),
+        eq(serialNumbers.status, "sold"),
+      ),
+    )
+    .returning({ id: serialNumbers.id });
+  if (linkedSerials.length !== serialIds.length) {
+    throw new Error(
+      `Failed to link serial numbers for variant ${variantId}.`,
+    );
+  }
+}
+
 function getPaymentStatus(paid: number, due: number): "paid" | "partial" | "unpaid" {
   if (due <= 0) return "paid";
   if (paid > 0) return "partial";
@@ -2436,23 +2456,7 @@ export async function createSale(
       // guards re-assert the business/variant ownership of the rows; a row
       // count mismatch aborts the transaction (full rollback).
       if (item.trackingType === "serial" && cost.serialIds?.length) {
-        const linkedSerials = await tx
-          .update(serialNumbers)
-          .set({ saleItemId: saleItem.id })
-          .where(
-            and(
-              inArray(serialNumbers.id, cost.serialIds),
-              eq(serialNumbers.businessId, businessId),
-              eq(serialNumbers.variantId, item.variantId),
-              eq(serialNumbers.status, "sold"),
-            ),
-          )
-          .returning({ id: serialNumbers.id });
-        if (linkedSerials.length !== cost.serialIds.length) {
-          throw new Error(
-            `Failed to link serial numbers for variant ${item.variantId}.`,
-          );
-        }
+        await linkSoldSerials(tx, businessId, item.variantId, saleItem.id, cost.serialIds);
       }
 
       // Phase 4 (Feature 9): composite lines do NOT decrement the parent —
@@ -4536,6 +4540,8 @@ export interface ExchangePayload {
   replacements: {
     variantId: number;
     quantity: number;
+    batchId?: number | undefined;
+    serialNumbers?: string[] | undefined;
     discount?: { type: "percentage" | "fixed"; value: number } | null | undefined;
     uomConversionId?: number | null | undefined;
   }[];
@@ -4719,14 +4725,15 @@ export async function createSaleExchange(
       { exchange: true },
     );
 
-    // 4. Replacement side: trusted prices from the database, serial-tracked
-    // replacements rejected (serial selection is a POS workflow — v1).
+    // 4. Recheck tracking mode and use the reviewed stock on installed registers.
     const replacementItems = payload.replacements.map((r) => ({
       variantId: r.variantId,
       quantity: r.quantity,
       unitPrice: 0, // replaced by the DB price below
       discount: r.discount ?? null,
       uomConversionId: r.uomConversionId ?? null,
+      ...(native && r.batchId && { batchId: r.batchId }),
+      ...(native && r.serialNumbers && { serialNumbers: r.serialNumbers }),
     }));
     const { variantIds, existingVariants } = await validateVariants(
       tx,
@@ -4739,12 +4746,25 @@ export async function createSaleExchange(
     )) {
       throw new BadRequestError("Fractional replacements require a weighed product.");
     }
-    for (const variant of existingVariants) {
-      if (variant.trackingType === "serial") {
-        throw new BadRequestError(
-          "Serial-tracked products cannot be exchanged automatically yet — sell the replacement as a normal sale.",
-        );
+    for (const item of replacementItems) {
+      const kind = variantMap.get(item.variantId)?.trackingType ?? "none";
+      if (!native) {
+        if (kind === "serial")
+          throw new BadRequestError("Serial-tracked products cannot be exchanged automatically yet — sell the replacement as a normal sale.");
+        continue;
       }
+      if (kind === "none" && !item.batchId && !item.serialNumbers) continue;
+      if (env.syncEnabled || !payload.reviewedTotal || item.uomConversionId || !Number.isInteger(item.quantity) ||
+          !(kind === "batch" && item.batchId && !item.serialNumbers ||
+            kind === "serial" && !item.batchId && item.serialNumbers?.length === item.quantity &&
+            new Set(item.serialNumbers).size === item.quantity)) {
+        throw new BadRequestError("Review the exact batch or serial numbers for the replacement.");
+      }
+    }
+    if (native && replacementItems.some(i => i.batchId || i.serialNumbers)) {
+      const boms = await getBomsForVariants(businessId,
+        replacementItems.filter(i => i.batchId || i.serialNumbers).map(i => i.variantId), tx);
+      if (boms.size) throw new BadRequestError("Use standard tracked replacement products.");
     }
     // UOM boundary: identical conversion to createSale (base quantities +
     // per-base prices; entered units preserved as snapshots).
@@ -4934,12 +4954,12 @@ export async function createSaleExchange(
     const { minMarginPercent } = await getPricingSettingsView(businessId, tx);
     for (const [itemIndex, item] of trustedReplacements.entries()) {
       const line = getLinePricing(item.unitPrice, item.quantity, item.discount);
-      const cost = await consumeStockFifo(
-        tx,
-        businessId,
-        exchangeLocationId,
-        item.variantId,
-        item.quantity,
+      const serialCost = item.serialNumbers
+        ? await consumeSerials(tx, businessId, item.variantId, item.serialNumbers, {locationId: exchangeLocationId})
+        : undefined;
+      const cost = serialCost ? {...serialCost, consumed: serialCost.used} : await consumeStockFifo(
+        tx, businessId, exchangeLocationId, item.variantId, item.quantity,
+        item.batchId ? { manualBatchId: item.batchId } : {},
       );
       const floor = variantMap.get(item.variantId)?.minSellingPrice;
       const violations = evaluateMinimumFloors([{
@@ -4962,6 +4982,10 @@ export async function createSaleExchange(
           saleId: exchangeSale.id,
           variantId: item.variantId,
           quantity: item.quantity,
+          uomConversionId: item.uomSnapshot?.conversionId ?? null,
+          enteredQuantity: item.uomSnapshot?.enteredQuantity ?? null,
+          enteredUnitPrice: item.uomSnapshot?.enteredUnitPrice ?? null,
+          conversionFactor: item.uomSnapshot?.conversionFactor ?? null,
           sellingPrice: item.unitPrice,
           costAtSale: cost.costAtSale,
           lineTotal: line.total,
@@ -4981,6 +5005,7 @@ export async function createSaleExchange(
         })
         .returning({ id: saleItems.id });
       if (!saleItem) throw new Error("Failed to create exchange sale item.");
+      if (serialCost) await linkSoldSerials(tx, businessId, item.variantId, saleItem.id, serialCost.serialIds);
       if (cost.consumed?.length) {
         await insertSaleItemConsumptions(
           tx,
@@ -5023,15 +5048,13 @@ export async function createSaleExchange(
         referenceId: exchangeSale.id,
       });
 
-      // Replacement items earn warranties like any other sale (D2). Serial-
-      // tracked replacements are rejected upstream, so these are always
-      // quantity-based rows keyed to the replacement sale's customer.
+      // Serial warranties follow the replacement sale item just as in checkout.
       exchangeWarrantyItems.push({
         saleItemId: saleItem.id,
         productId: item.productId,
         variantId: item.variantId,
         quantity: item.quantity,
-        serialIds: [],
+        serialIds: serialCost?.serialIds ?? [],
       });
     }
 

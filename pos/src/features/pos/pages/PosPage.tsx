@@ -855,14 +855,20 @@ function Pos() {
               {window.ezposDesktop?.tradeTools && <TradeDialog requested={tradeRequest} blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || (!!cart.length && totals.quoteCurrent===false)} basket={()=>{
                 const values=form.getValues();
                 if(totals.couponError) throw Error(totals.couponError);
-                if(values.vatPercent||cart.some(i=>i.batchId||i.markdownId||i.serialNumbers?.length))
-                  throw Error("Use untracked items without manual VAT.");
+                if(values.vatPercent || cart.some(i=>i.markdownId))
+                  throw Error("Use items without markdowns or manual VAT.");
+                if(cart.some(i=> (i.trackingType==="batch" || i.trackingType==="serial") &&
+                  (!window.ezposDesktop?.tracking || !window.ezposDesktop.advanced || !totals.quoteCurrent ||
+                    i.uomConversionId || (i.trackingType==="batch" ? !i.batchId : i.serialNumbers?.length!==i.quantity))))
+                  throw Error("Review the replacement batch or serial numbers on a connected register.");
                 if(values.delivery || values.charges?.length || cart.some(i=>i.priceOverride || !Number.isInteger(i.quantity))){
                   if(!window.ezposDesktop?.advanced || !totals.quoteCurrent || totals.cachedDeliveryFee ||
                      (values.delivery && totals.deliveryFee==null))
                     throw Error("Review the current price and delivery fee on a connected register.");
                 }
                 return {items:cart.map(i=>({variantId:i.variants[0]!.id!,quantity:i.quantity,uomConversionId:i.uomConversionId??null,
+                      ...(i.batchId && {batchId:i.batchId}),
+                      ...(i.serialNumbers?.length && {serialNumbers:i.serialNumbers}),
                       ...(i.priceOverride && {priceOverride:{unitPrice:i.priceOverride.unitPrice,reason:i.priceOverride.reason??""}}),
                       ...(i.discount?.value && {discount:i.discount})})),
                     ...(values.delivery && {delivery:{...values.delivery,quotedFee:totals.deliveryFee!}}),
