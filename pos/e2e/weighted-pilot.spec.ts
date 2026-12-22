@@ -38,7 +38,8 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
   const batchName="Replacement tea", serialName="Replacement mug";
   if(trackedSwap){
     const lot=await seedProduct(request,shop,batchName,4,"batch");
-    const mug=await seedProduct(request,shop,serialName,2);
+    const mugCount=process.env.EZPOS_E2E_GATEWAY_FIXTURE?4:2;
+    const mug=await seedProduct(request,shop,serialName,mugCount);
     runE2ESql(`UPDATE inventory_batches SET batch_number='EX-FIRST',quantity_received=2,quantity_remaining=2,expiry_date=current_date+30
       WHERE business_id=${b} AND variant_id=${lot.variantId};
       INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining,expiry_date)
@@ -46,7 +47,7 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
       UPDATE products SET tracking_type='serial' WHERE business_id=${b} AND id=${mug.productId};
       INSERT INTO serial_numbers(business_id,location_id,variant_id,batch_id,serial_number,status)
         SELECT business_id,location_id,variant_id,id,'EX-SN-'||i,'in_stock'
-        FROM inventory_batches CROSS JOIN generate_series(1,2) i WHERE business_id=${b} AND variant_id=${mug.variantId};`);
+        FROM inventory_batches CROSS JOIN generate_series(1,${mugCount}) i WHERE business_id=${b} AND variant_id=${mug.variantId};`);
   }
   if(returns) await post("manager-approval/pin",{pin:"142857"});
   const terminal = await post("terminals",{name:"Delivery counter"});
@@ -362,7 +363,7 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
       await serialPicker.getByRole("button",{name:/Apply serials/}).click();
       await button("Payments & returns").click();
       await expect(page.getByRole("dialog").getByText(/EX-SN-1 × 1/)).toBeVisible();
-      await expect(button("Verified card")).toHaveCount(0);
+      if(process.env.EZPOS_E2E_GATEWAY_FIXTURE) await expect(button("Verified card")).toBeVisible();
       await button("Customer due").click();
       await page.getByLabel("Cash portion (optional)").fill("65");
       await expect(page.getByText("Customer due · 135.00")).toBeVisible();
@@ -377,6 +378,38 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
           WHERE sn.business_id=${b} AND sn.serial_number='EX-SN-1' AND sn.status='sold' AND c.name='Credit shopper'
           AND s.due_amount=135 AND s.final_total=200 AND p.payment_method='cash' AND p.amount=65)<>1
         THEN RAISE EXCEPTION 'Tracked customer payment mismatch'; END IF; END $$;`);
+      if(process.env.EZPOS_E2E_GATEWAY_FIXTURE) for(const method of ["Verified card","Bangla QR"]){
+        const card=method==="Verified card", sn=card?"EX-SN-4":"EX-SN-3";
+        await page.getByText(batchName,{exact:true}).first().click();
+        await page.getByRole("button",{name:/Choose batch/}).click();
+        await page.getByRole("dialog",{name:"Choose batch"}).getByRole("button",{name:/EX-FIRST/}).click();
+        await page.getByText(serialName,{exact:true}).first().click();
+        await serialPicker.getByRole("button",{name:new RegExp(sn)}).click();
+        await serialPicker.getByRole("button",{name:/Apply serials/}).click();
+        await button("Payments & returns").click();
+        await expect(page.getByRole("dialog").getByText(sn+" × 1")).toBeVisible();
+        await button(method).click();
+        if(card) await page.getByLabel("Cash portion (optional)").fill("15");
+        await button("Confirm "+method.toLowerCase()).click();
+        await expect(page.getByAltText("Payment QR",{exact:true})).toBeVisible();
+        runE2ESql(`DO $$ BEGIN IF
+          (SELECT count(*) FROM pos_card_stock_holds h JOIN pos_card_checkouts c USING(business_id,checkout_id)
+            WHERE h.business_id=${b} AND c.status='pending' AND c.amount=${card?185:200})<>2 OR
+          (SELECT status FROM serial_numbers WHERE business_id=${b} AND serial_number='${sn}') IS DISTINCT FROM 'in_stock' OR
+          (SELECT quantity_remaining FROM inventory_batches WHERE business_id=${b} AND batch_number='EX-FIRST') IS DISTINCT FROM ${card?2:1}
+          THEN RAISE EXCEPTION 'Verified stock hold mismatch'; END IF; END $$;`);
+        await button("Check original transaction").click();
+        await expect(page.getByText(method+" · completed")).toBeVisible();
+        await button("Done").click();
+        runE2ESql(`DO $$ BEGIN IF
+          EXISTS(SELECT FROM pos_card_stock_holds WHERE business_id=${b}) OR
+          (SELECT quantity_remaining FROM inventory_batches WHERE business_id=${b} AND batch_number='EX-FIRST') IS DISTINCT FROM ${card?1:0} OR
+          (SELECT count(*) FROM serial_numbers sn JOIN sale_items i ON i.id=sn.sale_item_id JOIN sales s ON s.id=i.sale_id
+            JOIN pos_card_checkouts c ON c.sale_id=s.id WHERE sn.business_id=${b} AND sn.serial_number='${sn}' AND sn.status='sold'
+            AND s.due_amount=0 AND s.final_total=200 AND c.status='completed' AND c.payment_method='${card?"card":"bangla_qr"}'
+            AND c.amount=${card?185:200})<>1
+          THEN RAISE EXCEPTION 'Verified tracked sale mismatch'; END IF; END $$;`);
+      }
     }
   } finally {await app.close().catch(()=>{});}
 });

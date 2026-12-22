@@ -160,13 +160,17 @@ for (const action of ["store_credit","loyalty_points"]) for (const tracked of [f
   });
 }
 
-test("only provider confirmation releases a split after a restart", async (t) => {
+for (const method of ["untracked","card","bangla_qr"]) test(method+" restores a verified split by key after a restart", async (t) => {
+  const action=method==="untracked"?"card":method;
+  const items=method==="untracked"?base.items:[{...base.items[0],batchId:42},{...base.items[0],variantId:2,serialNumbers:["LAB28"]}];
+  const payload={...base,action,items};
   const f = fixture(t);
   let key;
   const client = f.client(async (cmd) => {
+    assert.deepEqual(cmd.items, items);
     key = cmd.key;
     return {
-      action: "card",
+      action,
       key,
       shiftId: 5,
       total: 100,
@@ -177,11 +181,11 @@ test("only provider confirmation releases a split after a restart", async (t) =>
       code: "private-link",
     };
   });
-  const reply = await client.write(base);
+  const reply = await client.write(payload);
   assert.equal(reply.status, "pending");
   assert.doesNotMatch(
     JSON.stringify(client.read()),
-    /private-link|7007|variantId/,
+    /private-link|7007|variantId|batchId|serialNumbers|LAB28/,
   );
   f.restart();
   const other = f.client(() => assert.fail(), "other");
@@ -190,7 +194,7 @@ test("only provider confirmation releases a split after a restart", async (t) =>
     assert.deepEqual(cmd, { action: "recover", key });
     return { ...reply, status: "completed", invoice: "INV-1", saleId: 22 };
   });
-  await assert.rejects(again.write(base));
+  await assert.rejects(again.write(payload));
   assert.equal((await again.recover()).invoice, "INV-1");
   assert.equal(again.read().pending, undefined);
   assert.equal(again.read().last.code, undefined);

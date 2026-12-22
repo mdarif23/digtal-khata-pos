@@ -2006,7 +2006,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       if(url.pathname.startsWith("/gwprocess/")){
         starts++;tran=form.get("tran_id")!;amount=form.get("total_amount")!;qr=url.pathname.endsWith("invoice.php");
         return Response.json(qr?{status:"success",invoice_refer:config.posBanglaQrInvoiceRefer,invoice_id:"TEST-"+starts,
-          bangla_qr_code:"00020101021253030505405"+amount+"5802BD63049D32"}:{status:"SUCCESS",GatewayPageURL:"https://sandbox.sslcommerz.com/checkout"});
+          bangla_qr_code:"000201010212530305054"+String(amount.length).padStart(2,"0")+amount+"5802BD63049D32"}:{status:"SUCCESS",GatewayPageURL:"https://sandbox.sslcommerz.com/checkout"});
       }
       const found=failed?[{tran_id:tran,status:"FAILED"}]:valid?[{tran_id:tran,status:"VALID",val_id:"TEST-VALID"}]:[];
       if(url.pathname==="/validator/api/v4/")return Response.json({APIConnect:"DONE",status:"success",refer:config.posBanglaQrInvoiceRefer,invoice_id:"TEST-"+starts,
@@ -2537,7 +2537,84 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       assert.equal(await available(),2);
       assert.equal(await stock(batchV),62);
       assert.equal(await stock(serialV),60);
-      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:492.5});
+      // Direct verified sales must protect the exact selections while the
+      // customer is paying, even when the same SKU has other stock.
+      const {choices}=await import("../modules/auth/stockChoices.js");
+      const visibleLot=async()=>Number((await choices({businessId,locationId},batchV,"batch","",0,{batchId:lot}))[0]?.available??0);
+      const visibleSerial=async()=> (await choices({businessId,locationId},serialV,"serial","",0,{serialNumbers:[code26]})).length;
+      const trackedPay={...order,action:"card",key:randomUUID(),items:[batchPick,snPick],total:45,cash:5,customerId:null};
+      const holds=async(key:string)=>(await sql.query("SELECT * FROM pos_card_stock_holds WHERE business_id=$1 AND checkout_id=$2",[businessId,key])).rowCount;
+      valid=false;
+      const initialStarts=starts;
+      Object.assign(env,{windowsTracking:false,androidTracking:false});
+      assert.equal((await ok({action:"status"})).trackedVerifiedPayment,false);
+      assert.equal((await call(trackedPay)).status,403);
+      Object.assign(env,{windowsTracking:platform==="windows",androidTracking:platform==="android"});
+      assert.equal((await ok({action:"status"})).trackedVerifiedPayment,true);
+      for(const patch of [{total:44},{items:[batchPick,{...snPick,serialNumbers:["MISSING"]}]},
+        {items:[batchPick,{...snPick,serialNumbers:undefined}]},{items:[{...batchPick,batchId:lot+99999},snPick]}])
+        assert.ok([400,409].includes((await call({...trackedPay,...patch})).status));
+      assert.equal(starts,initialStarts);
+      const pending28=await ok(trackedPay);
+      assert.equal(pending28.status,"pending");
+      assert.equal(pending28.providerAmount,40);
+      assert.equal(await holds(trackedPay.key),2);
+      assert.equal(await visibleSerial(),0);
+      assert.equal(await visibleLot(),1);
+      assert.equal((await snState()).status,"in_stock");
+      assert.equal(await available(),2);
+      const competing=async(item:object,price:number,qty:number)=>api("sales",{
+        saleDate:new Date().toISOString(),idempotencyKey:randomUUID(),customerId:null,discount:null,vatPercent:0,
+        payments:[{method:"cash",amount:price*qty}],items:[{...item,unitPrice:price,discount:null,quantity:qty}]});
+      for (const result of [await competing(snPick,25,1),await competing(batchPick,20,2)])
+        assert.equal(result.status,409,JSON.stringify(result));
+      assert.equal((await recover(trackedPay.key)).status,"pending");
+      failed=true;
+      assert.equal((await recover(trackedPay.key)).status,"failed");
+      failed=false;
+      assert.equal(await holds(trackedPay.key),0);
+      assert.equal(await visibleSerial(),1);
+      assert.equal(await visibleLot(),2);
+
+      // If the original batch becomes ineligible after capture, never switch
+      // to the other lot. Route the payment to review and release its holds.
+      const changed={...trackedPay,action:"bangla_qr",key:randomUUID(),cash:0};
+      assert.equal((await ok(changed)).status,"pending");
+      await sql.query("UPDATE inventory_batches SET expiry_date=current_date-1 WHERE id=$1",[lot]);
+      valid=true;
+      assert.equal((await recover(changed.key)).status,"review");
+      assert.equal(await holds(changed.key),0);
+      assert.equal((await snState()).status,"in_stock");
+      assert.equal(await available(),2);
+      const resolved=await api("finance/card-checkout-reviews/"+changed.key+"/external-refund",
+        {reference:"LAB-"+randomUUID(),note:"Simulated refund after lot expiry"});
+      assert.equal(resolved.status,200,JSON.stringify(resolved));
+      await sql.query("UPDATE inventory_batches SET expiry_date=null WHERE id=$1",[lot]);
+
+      for(const action of ["card","bangla_qr"]){
+        valid=false;
+        const before=starts, card=action==="card";
+        const pay={...trackedPay,action,key:randomUUID(),
+          items:card?[batchPick,snPick]:[batchPick,{variantId:replacement,quantity:2,uomConversionId:null}],
+          total:card?45:110,cash:card?5:0};
+        const pending=await ok(pay);
+        assert.equal(pending.status,"pending");
+        assert.ok(pending.code);
+        assert.equal((await ok(pay)).transactionId,pending.transactionId);
+        assert.equal(Number(amount),pay.total-pay.cash);
+        valid=true;
+        const done=await recover(pay.key);
+        assert.equal(done.status,"completed",JSON.stringify(done));
+        assert.deepEqual(await recover(pay.key),done);
+        assert.equal(starts,before+1);
+        assert.equal(await holds(pay.key),0);
+        assert.equal(await available(),card?1:0);
+        if(card) assert.equal((await snState()).sale_item_id,
+          (await sql.query("SELECT id FROM sale_items WHERE sale_id=$1 AND variant_id=$2",[done.saleId,serialV])).rows[0].id);
+      }
+      assert.equal(await stock(batchV),60);
+      assert.equal(await stock(serialV),59);
+      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:497.5});
       assert.equal(closed.data.difference,0,JSON.stringify(closed));
     }
     }finally{Object.assign(env,flags)}

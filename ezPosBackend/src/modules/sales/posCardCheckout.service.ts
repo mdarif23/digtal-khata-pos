@@ -84,10 +84,12 @@ export async function startCardCheckout(input: {
   let amount = 0;
   let deliveryFee = 0;
   let demand: ReadonlyMap<number, number> = new Map();
+  const selected = input.native ? payload.items.filter(i => i.batchId || i.serialNumbers?.length) : [];
   const stopAfterPricing = new Error("Card checkout preflight complete.");
   try {
     await createSale(businessId, locationId, cashierId, payload, terminalId, {
       allowBelowMinimum,
+      ...(input.native && selected.length && {desktopShift:input.native.shiftId,verifiedTracking:true}),
       ...(input.native?.quotation && {desktopShift:input.native.shiftId,quotationTracking:true,quotationPacks:input.native.quotation.packs,installedOverride:input.native.canOverride===true}),
       checkCardTotal: (total, stockDemand, fee) => {
         amount = total;
@@ -140,7 +142,7 @@ export async function startCardCheckout(input: {
       allowBelowMinimum: allowBelowMinimum ? 1 : 0, holdExpiresAt: expiresAt,
     }).onConflictDoNothing({ target: [posCardCheckouts.businessId, posCardCheckouts.checkoutId] }).returning();
     if (!created) return null;
-    await reserveCardStockInTx(tx, { businessId, locationId, checkoutId, expiresAt, demand });
+    await reserveCardStockInTx(tx, { businessId, locationId, checkoutId, expiresAt, demand, selected });
     await input.native?.operation.commit(tx, { transactionId, providerAmount: amount });
     return created;
   });
@@ -291,7 +293,8 @@ export async function finalizeVerifiedCardCheckout(checkout: Checkout, reviewAct
       checkout.terminalId,
       {
         allowBelowMinimum: checkout.allowBelowMinimum === 1,
-        ...(shift && {desktopShift: shift}),
+        ...(shift && {desktopShift: shift,
+          verifiedTracking:checkout.payload.items.some(i => i.batchId || i.serialNumbers?.length)}),
         ...(q && {
           quotationTracking:true,quotationPacks:q.packs,
           event:{

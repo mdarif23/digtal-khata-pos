@@ -93,7 +93,7 @@ test("partial exchanges preserve stock units, reset settlement and require avail
   assert.equal(tradeCommand(form,basket,invoice).partial,undefined);
 });
 
-test("tracked exchange quotes preserve exact batches and serials without enabling hosted payments",()=>{
+test("tracked exchange quotes preserve exact batches and serials",()=>{
   const pack={variantId:1,quantity:1,uomConversionId:13};
   const batch={variantId:2,quantity:2,uomConversionId:null,batchId:4};
   const unit={variantId:3,quantity:2,uomConversionId:null,serialNumbers:["SN-A","SN-B"]};
@@ -109,10 +109,25 @@ test("tracked exchange quotes preserve exact batches and serials without enablin
     [{...batch,quantity:1.5}],[{...unit,serialNumbers:[" ","SN-B"]}]]){
     assert.throws(()=>tradeCommand(form,{...order,items},original));
   }
-  for(const action of ["card","bangla_qr"]){
-    assert.throws(()=>tradeCommand({...form,action},{...order,customerId:11},original),/tracked checkout/);
-  }
   assert.throws(()=>tradeCommand(form,{...order,total:0},original));
+});
+
+test("verified payments keep selected stock, require new server support and allow walk-ins",()=>{
+  const items=[{variantId:2,quantity:1,uomConversionId:null,batchId:14},
+    {variantId:3,quantity:2,uomConversionId:null,serialNumbers:["A","B"]}];
+  const order={items,shiftId:3,total:100,customerId:null};
+  const rights={trackedVerifiedPayment:true};
+  assert.deepEqual(basketTradeActions(order,{card:true,bangla_qr:true}),[]);
+  assert.deepEqual(basketTradeActions(order,rights),["card","bangla_qr"]);
+  for (const action of ["card","bangla_qr"]) {
+    const form={...blankTrade,action,amount:"20"};
+    assert.deepEqual(tradeCommand(form,order),{...order,action,cash:20});
+    assert.throws(()=>tradeCommand({...form,amount:"100"},order));
+    for(const patch of [{total:0},{items:[items[0],items[0]]},{items:[{...items[1],serialNumbers:["A","A"]}]},
+      {delivery:{zoneId:1,quotedFee:5}},{charges:[{label:"Extra",amount:1}]},
+      {items:[{...items[0],priceOverride:{unitPrice:12,reason:"Offer"}}]}])
+      assert.throws(()=>tradeCommand(form,{...order,...patch}));
+  }
 });
 
 test("tracked customer payments need a customer and current server support and retain each selection",()=>{

@@ -1,4 +1,6 @@
 import { and, asc, eq, inArray, lte, sql } from "drizzle-orm";
+import { checkSelectedStock } from "../auth/stockChoices.js";
+import type { CreateSalePayload } from "./schemas/sales.schema.js";
 import { db } from "../../db/schema/index.js";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
 import { posCardStockHolds } from "../../db/schema/posCardCheckouts.js";
@@ -20,6 +22,7 @@ export async function reserveCardStockInTx(
     checkoutId: string;
     expiresAt: Date;
     demand: ReadonlyMap<number, number>;
+    selected: CreateSalePayload["items"];
   },
 ) {
   const { businessId, locationId, checkoutId, expiresAt, demand } = input;
@@ -51,6 +54,11 @@ export async function reserveCardStockInTx(
     }
     return { businessId, checkoutId, stockId: row.id, quantity, expiresAt };
   });
+  // Pricing ran in a separate transaction. A concurrent sale or payment
+  // can claim the exact serial or lot while variant stock is still available.
+  for (const item of input.selected) {
+    await checkSelectedStock(tx,businessId,locationId,item);
+  }
   await tx.insert(posCardStockHolds).values(rows);
 }
 

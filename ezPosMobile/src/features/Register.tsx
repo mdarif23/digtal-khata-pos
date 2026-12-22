@@ -1094,8 +1094,7 @@ export default function Register({
             {(!(hasExtras || specialLines || tracked) || state?.advanced) && state?.trade &&
               (!tracked || (!hasExtras && !rows.some(r=>r.priceOverride)))
               ? button(
-                  tracked && !customer ? t("Exchange selected stock","নির্বাচিত পণ্য বদল করুন") :
-                  hasExtras || specialLines ? t("More payments","অন্যান্য পেমেন্ট") : t("More payments and exchange", "অন্যান্য পেমেন্ট ও বদল"),
+                  !tracked && (hasExtras || specialLines) ? t("More payments","অন্যান্য পেমেন্ট") : t("More payments and exchange", "অন্যান্য পেমেন্ট ও বদল"),
                   () => go("trade"),
                 )
               : null}

@@ -1,5 +1,6 @@
 import { checkInstalledLines, checkPricing, pricingEnabled } from "../auth/registerPricing.js";
-import { choices } from "../auth/stockChoices.js";
+import { checkSelectedStock } from "../auth/stockChoices.js";
+import { heldBatchUnits, serialNotHeld } from "./verifiedSelections.js";
 import { lockCounterMode } from "../businesses/checkoutAccess.js";
 import { containsText, matchingVariants } from "../products/catalogSearch.js";
 import { runCheckout } from "./checkoutQueue.js";
@@ -482,7 +483,9 @@ export async function consumeStockFifo(
     eq(inventoryBatches.locationId, locationId),
     manualBatchId === undefined ? undefined : eq(inventoryBatches.id, manualBatchId),
   );
-  const freeQuantity = layerAvailability(businessId);
+  const eligible = layerAvailability(businessId);
+  const freeQuantity = opts.lockedUntracked ? eligible :
+    sql<number>`(${eligible}) - ${heldBatchUnits(businessId,locationId,variantId,sql`inventory_batches.id`)}`;
   const candidateWhere = and(scope, gt(inventoryBatches.quantityRemaining, 0), valid, sql`(${freeQuantity}) > 0`);
   const query = tx
     .select({
@@ -617,6 +620,7 @@ export async function consumeSerials(
         eq(serialNumbers.variantId, variantId),
         eq(serialNumbers.businessId, businessId),
         inArray(serialNumbers.serialNumber, serials),
+        serialNotHeld(businessId,options.locationId ?? sql`serial_numbers.location_id`,variantId,sql`serial_numbers.serial_number`),
         eq(serialNumbers.status, "in_stock"),
         options.locationId === undefined ? undefined : eq(serialNumbers.locationId, options.locationId),
       ),
@@ -1484,6 +1488,7 @@ export interface CreateSaleOptions {
   windowsTracking?: boolean;
   quotationTracking?: boolean;
   trackedCustomerPayment?: boolean;
+  verifiedTracking?: boolean;
   quotationPacks?: import("../../db/schema/posCardCheckouts.js").QuotedPack[] | undefined;
   installedOverride?: boolean;
   androidQuote?: { expiresAt: number; lines: string; tracking?: boolean; canOverride?: boolean; canDiscount?: boolean };
@@ -1727,7 +1732,7 @@ export async function createSale(
         if (!Number.isInteger(item.quantity) && kind!=="none")
           throw new BadRequestError("Use whole units for tracked stock.");
         if (kind==="none" && !item.batchId && !item.serialNumbers?.length) continue;
-        const checkSelection = options.quotationTracking ||
+        const checkSelection = options.quotationTracking || options.verifiedTracking ||
           (options.nativeCredit && options.trackedCustomerPayment) ||
           (options.windowsTracking && env.windowsPilot && env.windowsTracking);
         if (!(checkSelection || options.androidQuote?.tracking) || options.androidAllowance || env.syncEnabled || item.uomConversionId ||
@@ -1740,11 +1745,7 @@ export async function createSale(
         if (checkSelection) {
           if (data.reviewedTotal == null || bomByVariant.has(item.variantId))
             throw new BadRequestError("Review a standard tracked item before payment.");
-          const rows = await choices({businessId,locationId},item.variantId,kind==="batch"?"batch":"serial","",0,
-            {batchId:item.batchId??undefined,serialNumbers:item.serialNumbers??undefined},tx);
-          if (rows.length !== (kind==="batch"?1:item.quantity) ||
-              rows.some(r=>Number(r.available)<(kind==="batch"?item.quantity:rows.filter(i=>i.batchId===r.batchId).length)))
-            throw new ConflictError("Selected stock changed. Refresh the batch or serial numbers.");
+          await checkSelectedStock(tx,businessId,locationId,item);
         }
       }
     }

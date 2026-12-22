@@ -31,6 +31,7 @@ export type TradeRights = Record<Tender | Reversal | "split", boolean> & {
   redemption?: Redemption | null;
   trackedExchange?: boolean;
   trackedCustomerPayment?: boolean;
+  trackedVerifiedPayment?: boolean;
 };
 export type Original = {
   multiLine?: boolean;
@@ -321,7 +322,8 @@ export function basketTradeActions(basket: Basket, rights?: TradeRights | null) 
   return (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
     .filter(action => {
       if (action === "exchange") return standard && (!tracked || !!rights?.trackedExchange);
-      if (action === "card" || action === "bangla_qr") return !tracked;
+      if (action === "card" || action === "bangla_qr")
+        return !tracked || (standard && !!rights?.trackedVerifiedPayment);
       return !!basket.customerId && (!tracked || (standard && !!rights?.trackedCustomerPayment));
     });
 }
@@ -391,7 +393,7 @@ export function tradeCommand(
   const { shiftId, items } = basket;
   const tracked = trackedReplacements(basket);
   if (tracked.length) {
-    if (!["exchange", "due", "store_credit", "loyalty_points"].includes(action) ||
+    if (action === "return" || action === "void" ||
         requiresSale(basket) || !money(basket.total) || basket.total <= 0)
       throw Error("Review the tracked checkout and select an available payment or exchange.");
     checkTrackedLines(basket, tracked);
