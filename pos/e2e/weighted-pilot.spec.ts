@@ -383,6 +383,10 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
         await page.getByText(batchName,{exact:true}).first().click();
         await page.getByRole("button",{name:/Choose batch/}).click();
         await page.getByRole("dialog",{name:"Choose batch"}).getByRole("button",{name:/EX-FIRST/}).click();
+        await button("Override price").click();
+        await page.locator('[id^="override-price-"]').fill("110");
+        await page.locator('[id^="override-reason-"]').fill("Lab rate");
+        await button("Apply").click();
         await page.getByText(serialName,{exact:true}).first().click();
         await serialPicker.getByRole("button",{name:new RegExp(sn)}).click();
         await serialPicker.getByRole("button",{name:/Apply serials/}).click();
@@ -404,6 +408,7 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
           await button("Payments & returns").click();
         }
         await expect(page.getByRole("dialog").getByText("Packing · 5.00",{exact:true})).toBeVisible();
+        await expect(page.getByRole("dialog").getByText(/Unit price 110\.00 · Lab rate/)).toBeVisible();
         await expect(button("Exchange")).toHaveCount(0);
         await expect(page.getByRole("dialog").getByText(sn+" × 1")).toBeVisible();
         await button(method).click();
@@ -412,7 +417,7 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
         await expect(page.getByAltText("Payment QR",{exact:true})).toBeVisible();
         runE2ESql(`DO $$ BEGIN IF
           (SELECT count(*) FROM pos_card_stock_holds h JOIN pos_card_checkouts c USING(business_id,checkout_id)
-            WHERE h.business_id=${b} AND c.status='pending' AND c.amount=${card?220:205})<>2 OR
+            WHERE h.business_id=${b} AND c.status='pending' AND c.amount=${card?230:215})<>2 OR
           (SELECT status FROM serial_numbers WHERE business_id=${b} AND serial_number='${sn}') IS DISTINCT FROM 'in_stock' OR
           (SELECT quantity_remaining FROM inventory_batches WHERE business_id=${b} AND batch_number='EX-FIRST') IS DISTINCT FROM ${card?2:1}
           THEN RAISE EXCEPTION 'Verified stock hold mismatch'; END IF; END $$;`);
@@ -424,10 +429,12 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
           (SELECT quantity_remaining FROM inventory_batches WHERE business_id=${b} AND batch_number='EX-FIRST') IS DISTINCT FROM ${card?1:0} OR
           (SELECT count(*) FROM serial_numbers sn JOIN sale_items i ON i.id=sn.sale_item_id JOIN sales s ON s.id=i.sale_id
             JOIN pos_card_checkouts c ON c.sale_id=s.id WHERE sn.business_id=${b} AND sn.serial_number='${sn}' AND sn.status='sold'
-            AND s.due_amount=0 AND s.final_total=${card?235:205} AND s.counter_delivery=${card}
+            AND s.due_amount=0 AND s.final_total=${card?245:215} AND s.counter_delivery=${card}
+            AND (SELECT count(*) FROM sale_items x WHERE x.sale_id=s.id AND x.selling_price=110
+              AND x.price_adjustments @> '[{"kind":"manual","reason":"Lab rate"}]'::jsonb)=1
             AND s.delivery_fee=${card?30:0} AND (SELECT count(*) FROM sale_charges sc WHERE sc.sale_id=s.id AND sc.label='Packing' AND sc.amount=5)=1
             AND c.status='completed' AND c.payment_method='${card?"card":"bangla_qr"}'
-            AND c.amount=${card?220:205})<>1
+            AND c.amount=${card?230:215})<>1
           THEN RAISE EXCEPTION 'Verified tracked sale mismatch'; END IF; END $$;`);
       }
     }

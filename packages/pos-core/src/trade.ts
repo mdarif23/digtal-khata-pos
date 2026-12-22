@@ -31,6 +31,7 @@ export type TradeRights = Record<Tender | Reversal | "split", boolean> & {
   redemption?: Redemption | null;
   trackedExchange?: boolean;
   trackedExtras?: boolean;
+  trackedPriceOverride?: boolean;
   trackedCustomerPayment?: boolean;
   trackedVerifiedPayment?: boolean;
 };
@@ -320,7 +321,8 @@ export function requiresSale(basket:Basket) {
 export function basketTradeActions(basket: Basket, rights?: TradeRights | null) {
   const tracked = trackedReplacements(basket).length > 0;
   const hasExtras = !!(basket.delivery || basket.charges?.length);
-  const trackedPayment = !basket.items.some(i=>i.priceOverride) && (!hasExtras || !!rights?.trackedExtras);
+  const trackedPayment = (!basket.items.some(i=>i.priceOverride) || !!rights?.trackedPriceOverride) &&
+    (!hasExtras || !!rights?.trackedExtras);
   return (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
     .filter(action => {
       if (action === "exchange") return !requiresSale(basket) && (!tracked || !!rights?.trackedExchange);
@@ -396,9 +398,14 @@ export function tradeCommand(
   const tracked = trackedReplacements(basket);
   if (tracked.length) {
     if (action === "return" || action === "void" ||
-        items.some(i=>i.priceOverride) || !money(basket.total) || basket.total <= 0)
+        !money(basket.total) || basket.total <= 0)
       throw Error("Review the tracked checkout and select an available payment or exchange.");
     checkTrackedLines(basket, tracked);
+    for (const {priceOverride: price} of items) {
+      if (price && (!money(price.unitPrice) || price.unitPrice <= 0 ||
+          !price.reason?.trim() || price.reason.trim().length > 300))
+        throw Error("Enter a positive price and a reason for each override.");
+    }
     const { delivery, charges } = basket;
     if (charges && (charges.length > 20 || charges.some(c =>
       !c.label?.trim() || c.label.trim().length > 120 || !money(c.amount) || c.amount <= 0)))

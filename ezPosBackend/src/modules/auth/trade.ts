@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { env } from "../../config/env.js";
 import { saleInputV1, saleChargeSchema } from "@ezpos/contracts";
-import { advancedEnabled, checkInstalledLines, nativeQuantity, checkPricing, nativeCoupon, nativeDiscount } from "./registerPricing.js";
+import { advancedEnabled, pricingEnabled, checkInstalledLines, nativeQuantity, checkPricing, nativeCoupon, nativeDiscount } from "./registerPricing.js";
 import { basketLines, resolveSelection } from "./advancedBaskets.js";
 import { getLoyaltyProgram } from "../../services/loyalty.js";
 import { roundMoney } from "../../utils/roundMoney.js";
@@ -159,6 +159,7 @@ export async function tradeRights({ b, can, role, platform }: Actor) {
     return: env.nativeReturns && manager && can("sales.return"),
     exchange,
     trackedExchange: exchange && tracking,
+    trackedPriceOverride: tracking && sell && pricingEnabled() && can("pricing.price_override"),
     trackedExtras: tracking && sell && env.nativeDelivery && can("pos.view"),
     trackedVerifiedPayment: tracking && sell && (env.nativeCard || env.nativeQr),
     trackedCustomerPayment: tracking && (payments || (env.nativeDue && sell && can("customers.view"))),
@@ -458,8 +459,7 @@ export async function tradeOperation(
       const verified = cmd.action === "card" || cmd.action === "bangla_qr";
       if (!(verified ? allowed.trackedVerifiedPayment : allowed.trackedCustomerPayment)) throw deny();
       if ((cmd.delivery || cmd.charges?.length) && !allowed.trackedExtras) throw deny();
-      if (cmd.items.some(i => i.priceOverride))
-        throw new BadRequestError("Use tracked payments without price overrides.");
+      if (cmd.items.some(i => i.priceOverride) && !allowed.trackedPriceOverride) throw deny();
     }
     if (items.length) {
       const ids = [...new Set(items.map((row) => row.variantId))];
@@ -526,7 +526,7 @@ export async function tradeOperation(
           paymentMethod: cmd.action,
           payload: data,
           allowBelowMinimum: false,
-          native: { operation, shiftId: cmd.shiftId, cash: cmd.cash },
+          native: { operation, shiftId: cmd.shiftId, cash: cmd.cash, canOverride: can("pricing.price_override") },
         });
     } else {
       if (cmd.action === "exchange") {

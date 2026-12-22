@@ -160,9 +160,10 @@ for (const action of ["store_credit","loyalty_points"]) for (const tracked of [f
   });
 }
 
-for (const method of ["untracked","card","bangla_qr","delivery-card","delivery-qr"]) test(method+" restores a verified split by key after a restart", async (t) => {
+for (const method of ["untracked","card","bangla_qr","delivery-card","delivery-qr","override-card","override-qr"]) test(method+" restores a verified split by key after a restart", async (t) => {
   const action=method.endsWith("qr")?"bangla_qr":"card";
   const items=method==="untracked"?base.items:[{...base.items[0],batchId:42},{...base.items[0],variantId:2,serialNumbers:["LAB28"]}];
+  if(method.startsWith("override-")) items[1].priceOverride={unitPrice:55,reason:"Price match"};
   const extras=method.startsWith("delivery-") ? {
     delivery:{name:"Buyer29",phone:"01700000000",zoneId:19,quotedFee:10,address:"Lab lane"},
     charges:[{label:"Wrap29",amount:5}],

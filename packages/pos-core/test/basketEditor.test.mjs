@@ -125,9 +125,34 @@ test("verified payments keep selected stock, require new server support and allo
     assert.throws(()=>tradeCommand({...form,amount:"100"},order));
     for(const patch of [{total:0},{items:[items[0],items[0]]},{items:[{...items[1],serialNumbers:["A","A"]}]},
       {delivery:{zoneId:1,quotedFee:5}},{charges:[{label:"Extra",amount:0}]},
-      {items:[{...items[0],priceOverride:{unitPrice:12,reason:"Offer"}}]}])
+      {items:[{...items[0],priceOverride:{unitPrice:12,reason:" "}}]}])
       assert.throws(()=>tradeCommand(form,{...order,...patch}));
   }
+});
+
+test("tracked price overrides require separate server support and keep the reviewed price and reason",()=>{
+  const priceOverride={unitPrice:21.50,reason:"Price match"};
+  const items=[{variantId:2,quantity:1,uomConversionId:null,batchId:11,priceOverride},
+    {variantId:3,quantity:1,uomConversionId:null,serialNumbers:["SN-2"]}];
+  const order={items,shiftId:3,total:46.50,customerId:11};
+  const old={trackedCustomerPayment:true,trackedVerifiedPayment:true,trackedExtras:true,trackedExchange:true};
+  assert.deepEqual(basketTradeActions(order,old),[]);
+  const rights={...old,trackedPriceOverride:true};
+  const actions=["due","store_credit","loyalty_points","card","bangla_qr"];
+  assert.deepEqual(basketTradeActions(order,rights),actions);
+  const extra={...order,charges:[{label:"Pack",amount:2}],total:48.50};
+  assert.deepEqual(basketTradeActions(extra,{...rights,trackedExtras:false}),[]);
+  assert.deepEqual(basketTradeActions(extra,rights),actions);
+  for(const action of actions){
+    const form={...blankTrade,action,amount:"6.50"};
+    const pay=tradeCommand(form,order,undefined,{rate:2,min:1,max:20});
+    assert.deepEqual(pay.items,items);
+    assert.equal(pay.cash,6.50);
+  }
+  for(const change of [{unitPrice:0},{unitPrice:2.555},{unitPrice:Infinity},{reason:" "},{reason:"x".repeat(301)}])
+    assert.throws(()=>tradeCommand({...blankTrade,action:"card"},{...order,items:[
+      {...items[0],priceOverride:{...priceOverride,...change}},items[1]]}));
+  assert.throws(()=>tradeCommand({...blankTrade,action:"exchange"},order),/new sale/);
 });
 
 test("tracked customer payments need a customer and current server support and retain each selection",()=>{

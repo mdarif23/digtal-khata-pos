@@ -89,7 +89,9 @@ export async function startCardCheckout(input: {
   try {
     await createSale(businessId, locationId, cashierId, payload, terminalId, {
       allowBelowMinimum,
-      ...(input.native && selected.length && {desktopShift:input.native.shiftId,verifiedTracking:true}),
+      ...(input.native && selected.length && {
+        desktopShift:input.native.shiftId,verifiedTracking:true,installedOverride:input.native.canOverride===true,
+      }),
       ...(input.native?.quotation && {desktopShift:input.native.shiftId,quotationTracking:true,quotationPacks:input.native.quotation.packs,installedOverride:input.native.canOverride===true}),
       checkCardTotal: (total, stockDemand, fee) => {
         amount = total;

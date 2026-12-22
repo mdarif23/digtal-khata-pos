@@ -609,7 +609,8 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       await sql.query("INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE key IN ('customers.view','cash_register.open','cash_register.close')",[role]);
       const staff=(route:string,body:unknown)=>api(path+route,body,staffLogin.data.accessToken);
       const staffShift=(await staff("open",{drawer,amount:0})).data.id;
-      const priorPricing={nativePricing:env.nativePricing,nativeAdvanced:env.nativeAdvanced,nativeBaskets:env.nativeBaskets};
+      const priorPricing={nativePricing:env.nativePricing,nativeAdvanced:env.nativeAdvanced,nativeBaskets:env.nativeBaskets,
+        androidTracking:env.androidTracking,nativeCard:env.nativeCard};
       try {
         Object.assign(env,{nativeAdvanced:true,nativePricing:true});
         const request={shiftId:staffShift,customerId:null,items:[{variantId:pack.variant_id,quantity:1,uomConversionId:null,priceOverride:{unitPrice:9,reason:"Test reason"}}]};
@@ -624,7 +625,16 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         await api("auth/device/baskets",{action:"ack",key:hold.key},staffLogin.data.accessToken,limited);
         const priced=await staff("quote",request);
         assert.equal(priced.status,200,JSON.stringify(priced));
+        Object.assign(env,{androidTracking:true,nativeCard:true});
+        await sql.query("INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE key='inventory.view'",[role]);
+        const tillTrade=(cmd:unknown)=>api("auth/device/trade",cmd,staffLogin.data.accessToken,limited);
+        assert.equal((await tillTrade({action:"status"})).data.trackedPriceOverride,true);
         await sql.query("DELETE FROM role_permissions WHERE role_id=$1 AND permission_id IN (SELECT id FROM permissions WHERE key='pricing.price_override')",[role]);
+        const revoked=(await tillTrade({action:"status"})).data;
+        assert.equal(revoked.trackedVerifiedPayment,true);
+        assert.equal(revoked.trackedPriceOverride,false);
+        assert.equal((await tillTrade({...request,action:"card",key:randomUUID(),total:9,cash:0,
+          items:[{...request.items[0],batchId:1}]})).status,403);
         assert.equal((await staff("pay",{value:priced.data.value,signature:priced.data.signature,cash:10})).status,403);
         const retrieve={action:"retrieve",id:parked.data.id,advanced:true,key:randomUUID()};
         assert.equal((await api("auth/device/baskets",retrieve,staffLogin.data.accessToken,limited)).status,403);
@@ -1966,7 +1976,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         Object.assign(env,{nativeDelivery:true});
         assert.equal((await call({action:"status"})).data.trackedExtras,true);
         for(const patch of [{delivery:{...ship,quotedFee:9}},{delivery:{...ship,phone:"123"}},
-          {charges:[{label:"",amount:5}]},{total:34},{items:[{...lot29,priceOverride:{unitPrice:20,reason:"Test"}}]}])
+          {charges:[{label:"",amount:5}]},{total:34},{items:[{...lot29,priceOverride:{unitPrice:20,reason:" "}}]}])
           assert.ok([400,409].includes((await call({...chargeSale,...patch})).status));
         assert.equal((await lookup()).data.storeCredit,20);
         const shipped=await call(chargeSale);
@@ -1979,15 +1989,23 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         const pickup=await call({...points,key:randomUUID(),items:[lot29],charges:fees,cash:9,total:25});
         assert.equal(pickup.status,200,JSON.stringify(pickup));
         assert.equal(pickup.data.points,8);
-        const onAccount=await call({...chargeSale,action:"due",key:randomUUID(),items:[
-          {variantId:unit29.variantId,quantity:1,uomConversionId:null,serialNumbers:[serial29]}]});
+        const dueOrder={...chargeSale,action:"due",key:randomUUID(),total:37,items:[
+          {variantId:unit29.variantId,quantity:1,uomConversionId:null,serialNumbers:[serial29],
+            priceOverride:{unitPrice:22,reason:"Serial order"}}]};
+        Object.assign(env,{nativePricing:false});
+        assert.equal((await call({action:"status"})).data.trackedPriceOverride,false);
+        assert.equal((await call(dueOrder)).status,403);
+        Object.assign(env,{nativePricing:true});
+        assert.equal((await call({action:"status"})).data.trackedPriceOverride,true);
+        const onAccount=await call(dueOrder);
         assert.equal(onAccount.status,200,JSON.stringify(onAccount));
-        assert.equal(onAccount.data.due,20);
+        assert.equal(onAccount.data.due,22);
+        assert.deepEqual((await call({action:"recover",key:dueOrder.key})).data,onAccount.data);
         for(const receipt of [shipped.data,pickup.data,onAccount.data]){
           const saved=await sql.query(`SELECT counter_delivery,delivery_fee::float8 fee,final_total::float8 total
             FROM sales WHERE id=$1 AND business_id=$2`,[receipt.saleId,businessId]);
           const isDelivery=receipt!==pickup.data;
-          assert.deepEqual(saved.rows,[{counter_delivery:isDelivery,fee:isDelivery?10:0,total:isDelivery?35:25}]);
+          assert.deepEqual(saved.rows,[{counter_delivery:isDelivery,fee:isDelivery?10:0,total:receipt===onAccount.data?37:isDelivery?35:25}]);
           assert.deepEqual((await sql.query("SELECT label,amount::float8 amount FROM sale_charges WHERE sale_id=$1 ORDER BY sort_order",[receipt.saleId])).rows,fees);
         }
         Object.assign(env,{windowsTracking:false,androidTracking:false});
@@ -2632,9 +2650,17 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       for(const action of ["card","bangla_qr"]){
         valid=false;
         const before=starts, card=action==="card";
+        const adjusted={...batchPick,priceOverride:{unitPrice:21.5,reason:"Counter match"}};
         const pay={...trackedPay,action,key:randomUUID(),
-          items:card?[batchPick,snPick]:[batchPick,{variantId:replacement,quantity:2,uomConversionId:null}],
-          delivery,charges:[{label:"Packing",amount:5}],total:card?60:125,cash:card?5:0};
+          items:card?[adjusted,snPick]:[adjusted,{variantId:replacement,quantity:2,uomConversionId:null}],
+          delivery,charges:[{label:"Packing",amount:5}],total:card?61.5:126.5,cash:card?5:0};
+        Object.assign(env,{nativePricing:false});
+        assert.equal((await ok({action:"status"})).trackedPriceOverride,false);
+        assert.equal((await call(pay)).status,403);
+        Object.assign(env,{nativePricing:true});
+        assert.equal((await ok({action:"status"})).trackedPriceOverride,true);
+        for(const priceOverride of [{unitPrice:21.5,reason:" "},{unitPrice:0,reason:"Zero"},{unitPrice:21.5,reason:"Sale",clearance:true}])
+          assert.equal((await call({...pay,items:[{...batchPick,priceOverride},pay.items[1]]})).status,400);
         assert.equal((await call({...pay,delivery:{...delivery,quotedFee:9}})).status,409);
         assert.equal((await call({...pay,total:pay.total-1})).status,409);
         assert.equal(starts,before);
@@ -2650,6 +2676,10 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         const snapshot=await sql.query(`SELECT s.delivery_fee::float8 fee,s.final_total::float8 total,c.label,c.amount::float8 amount
           FROM sales s JOIN sale_charges c ON c.sale_id=s.id WHERE s.id=$1 AND s.counter_delivery`,[done.saleId]);
         assert.deepEqual(snapshot.rows,[{fee:10,total:pay.total,label:"Packing",amount:5}]);
+        const changedPrice=await sql.query(`SELECT selling_price::float8 price,price_adjustments FROM sale_items
+          WHERE sale_id=$1 AND variant_id=$2`,[done.saleId,batchV]);
+        assert.equal(changedPrice.rows[0].price,21.5);
+        assert.equal(changedPrice.rows[0].price_adjustments.filter((a:any)=>a.kind==="manual" && a.reason==="Counter match").length,1);
         assert.equal(done.status,"completed",JSON.stringify(done));
         assert.deepEqual(await recover(pay.key),done);
         assert.equal(starts,before+1);
