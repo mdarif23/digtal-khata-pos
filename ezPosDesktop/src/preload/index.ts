@@ -13,6 +13,7 @@ if (location.host==="register") {
     customerLookup:ipcRenderer.sendSync("customerLookup"),
     offlineEnabled:ipcRenderer.sendSync("offlineEnabled"),
     offlineCash:(cmd:unknown)=>call("offlineCash",cmd),
+    delivery:ipcRenderer.sendSync("delivery"),
     pricing:ipcRenderer.sendSync("pricing"),
     baskets:ipcRenderer.sendSync("baskets"),
     officeTools:ipcRenderer.sendSync("officeTools"),

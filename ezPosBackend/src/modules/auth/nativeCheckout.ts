@@ -109,9 +109,11 @@ export async function convertNative({b,l,t,u,owner,can}:Actor, c:Conversion) {
 // other cashier's account data is sent to a cashier's device.
 export async function receiptPage({b,l,u,t,role}:Actor,search:string,before?:number) {
   const branch=role==="owner" || role==="manager";
-  const rows=(await pool.query(`SELECT id,invoice_number AS invoice,purchase_date AS date,status,
+  // Match the receipt reader. Drizzle stores this timestamp as UTC without a
+  // zone. An unqualified pg timestamp would use the API host's local zone.
+  const rows=(await pool.query(`SELECT id,invoice_number AS invoice,purchase_date AT TIME ZONE 'UTC' AS date,status,counter_delivery AS delivery,
       final_total::float8 AS total,due_amount::float8 AS due
-    FROM sales WHERE business_id=$1 AND location_id=$2 AND channel='pos' AND NOT counter_delivery
+    FROM sales WHERE business_id=$1 AND location_id=$2 AND channel='pos'
       AND ($3 OR (cashier_user_id=$4 AND terminal_id=$5))
       AND ($6::int IS NULL OR id<$6) AND strpos(lower(invoice_number),lower($7))>0
     ORDER BY id DESC LIMIT 21`,[b,l,branch,u,t,before??null,search])).rows;
@@ -120,12 +122,14 @@ export async function receiptPage({b,l,u,t,role}:Actor,search:string,before?:num
 export async function receiptDetail({b,l,u,t,role}:Actor,id:number) {
   const branch=role==="owner" || role==="manager";
   const row=(await pool.query(`SELECT status FROM sales WHERE business_id=$1 AND location_id=$2 AND id=$3
-    AND channel='pos' AND NOT counter_delivery AND ($4 OR (cashier_user_id=$5 AND terminal_id=$6))`,
+    AND channel='pos' AND ($4 OR (cashier_user_id=$5 AND terminal_id=$6))`,
     [b,l,id,branch,u,t])).rows[0];
   if(!row) throw new NotFoundError("Receipt unavailable.");
   const r=await getSaleReceipt(b,id,[l],{includeCouponInDiscount:true});
   return {id,invoice:r.invoiceNumber,date:r.saleDate,status:row.status,total:r.finalTotal,due:r.dueAmount,
     discount:r.discount,vat:r.vat,charges:r.chargesTotal,change:r.change,
+    ...(r.counterDelivery && {delivery:true,deliveryFee:r.deliveryFee}),
+    chargeLines:r.charges.map(({label,amount})=>({label,amount})),
     items:r.items.map(i=>({name:i.productName,variant:i.variantName,quantity:i.enteredQuantity??i.quantity,
       unit:i.enteredUnitAbbreviation??i.unitName??"pc",total:i.lineTotal,serials:i.serialNumbers??[]})),
     payments:r.payments.map(p=>({method:p.method,amount:p.amount}))};

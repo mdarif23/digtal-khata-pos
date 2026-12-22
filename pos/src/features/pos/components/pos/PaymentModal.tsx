@@ -269,7 +269,7 @@ export function PaymentModal({
           </div>
         </div>
 
-        <CounterDeliveryFields form={form} />
+        {(!window.ezposDesktop || window.ezposDesktop.delivery) && <CounterDeliveryFields form={form} />}
         {waitingForQuote && !waitingForDeliveryFee && (
           <p role="status" className="text-sm text-muted-foreground">
             {t("pos:reviewUpdatedQuote", { defaultValue: "Wait for the updated cart total, then review it before taking payment." })}

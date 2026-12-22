@@ -106,10 +106,13 @@ export async function createSale(req: Request, res: Response) {
       });
     }
     if (req.desktop && (!payload.idempotencyKey || payload.payments.length !== 1 ||
-        payload.payments[0]?.method !== "cash" || hasOverride || payload.delivery ||
+        payload.payments[0]?.method !== "cash" || hasOverride ||
+        (payload.delivery && (!payload.delivery.zoneId || payload.delivery.quotedFee == null ||
+          payload.reviewedTotal == null || !callerHasPermission(req,"products.view") ||
+          !callerHasPermission(req,"cash_register.view"))) ||
         ((hasDiscount || payload.couponCode) && (!windowsFeatures(req).pricing || payload.reviewedTotal == null)) ||
         payload.items.some(i => !Number.isSafeInteger(i.quantity)))) {
-      return res.status(400).json({message:"The Windows pilot supports whole-unit cash sales only."});
+      return res.status(400).json({message:"Use whole-unit cash checkout and review the current delivery fee."});
     }
     const sale = payload.idempotencyKey?.startsWith("counter-v1-")
       ? await (await import("../auth/counter.js")).pay(req,payload)

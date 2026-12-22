@@ -4,7 +4,8 @@ import { createHmac, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { sql } from "drizzle-orm";
 import { choices } from "./stockChoices.js";
-import { saleInputV1 } from "@ezpos/contracts";
+import { saleInputV1, saleChargeSchema } from "@ezpos/contracts";
+import { listCounterDeliveryZones } from "../commerce/deliveryZones.service.js";
 import { env } from "../../config/env.js";
 import { db, pool } from "../../db/schema/index.js";
 import { readBusinessActor } from "../../middleware/business.js";
@@ -179,7 +180,7 @@ export async function status(header?: string) {
       )
     ).rowCount;
   const pricing = !!shift && pricingEnabled() && ["pos.view","pos.create_sale","products.view"].every(p=>s.permissions.includes(p));
-  return { shift, drawers, offline, tracking: trackingEnabled(s), customerLookup: !!shift && customerEnabled(s),
+  return { shift, drawers, offline, delivery: !!shift && deliveryEnabled(s), tracking: trackingEnabled(s), customerLookup: !!shift && customerEnabled(s),
     pricing, manualDiscount: pricing && s.permissions.includes("pos.apply_discount") };
 }
 export async function open(header: string | undefined, input: unknown) {
@@ -344,10 +345,28 @@ export async function bundles(header:string|undefined, input:unknown) {
   return registerBundles(s.businessId,s.locationId);
 }
 
+function deliveryEnabled(s: Till) {
+  return env.nativeDelivery && !env.syncEnabled &&
+    ["pos.view","pos.create_sale","products.view"].every(p=>s.permissions.includes(p));
+}
+
+export async function deliveryZones(header:string | undefined, input:unknown) {
+  const s = await till(header,"pos.view","pos.create_sale","products.view");
+  const {shiftId}=z.object({shiftId:id}).strict().parse(input);
+  if(!deliveryEnabled(s) || (await current(s))?.id !== shiftId)
+    throw new ForbiddenError("Verify the connected delivery register.");
+  const zones=await listCounterDeliveryZones(s.businessId);
+  return zones.map(({id,name,storefrontName,rate,freeThreshold})=>({
+    id,name,storefrontName,rate:Number(rate),freeThreshold:freeThreshold==null ? null : Number(freeThreshold),
+  }));
+}
+
 const cart = z
   .object({
     shiftId: id,
     customerId: id.nullable(),
+    delivery: saleInputV1.shape.delivery.unwrap().omit({quotedFee:true}).extend({zoneId:id}).strict().optional(),
+    charges: z.array(saleChargeSchema.extend({amount:money.positive()}).strict()).max(20).optional(),
     discount: nativeDiscount.optional(),
     couponCode: nativeCoupon.optional(),
     items: z
@@ -389,6 +408,8 @@ function checkCustomer(s: Till, customerId: number | null) {
 export async function quote(header: string | undefined, input: unknown) {
   const s = await till(header, "pos.create_sale", "products.view");
   const order = cart.parse(input);
+  if ((order.delivery || order.charges?.length) && !deliveryEnabled(s))
+    throw new ForbiddenError("Delivery and charges are paused.");
   if ((await current(s))?.id !== order.shiftId)
     throw new ConflictError("Open your shift first.");
   checkCustomer(s, order.customerId);
@@ -424,6 +445,8 @@ export async function quote(header: string | undefined, input: unknown) {
       items: order.items,
       customerId: order.customerId,
       cartDiscount: order.discount ?? null,
+      deliveryZoneId: order.delivery?.zoneId,
+      charges: order.charges,
       couponCode: order.couponCode,
       vatPercent: 0,
     },
@@ -449,6 +472,7 @@ export async function quote(header: string | undefined, input: unknown) {
     key,
     total: totals.finalTotal,
     lines: totals.installedLines,
+    ...(order.delivery && {deliveryFee:totals.deliveryFee}),
   };
   const value = JSON.stringify(reviewed);
   if(value.length>50000) throw new BadRequestError("Split the basket before taking payment.");
@@ -458,6 +482,8 @@ export async function quote(header: string | undefined, input: unknown) {
     key,
     total: totals.finalTotal,
     subtotal: totals.itemsBase,
+    ...(order.delivery && {deliveryFee:totals.deliveryFee}),
+    ...(order.charges?.length && {charges:order.charges}),
     discount: Math.round((totals.itemsBase - totals.afterDiscount + (totals.coupon?.discountAmount ?? 0)) * 100) / 100,
     ...(pricingEnabled() && {
       itemDiscount:totals.itemDiscount, cartDiscount:totals.cartDiscountAmount,
@@ -480,13 +506,14 @@ export async function pay(header: string | undefined, input: unknown) {
     .parse(input);
   if (signature(proof.value) !== proof.signature)
     throw new BadRequestError("Invalid quote.");
-  const { order, scope, saleDate, key, total, lines } = z
+  const { order, scope, saleDate, key, total, lines, deliveryFee } = z
     .object({
       order: cart,
       scope: z.string(),
       saleDate: z.iso.datetime(),
       key: z.uuid(),
       total: money,
+      deliveryFee: money.optional(),
       lines: z.string(),
     })
     .parse(JSON.parse(proof.value));
@@ -503,6 +530,8 @@ export async function pay(header: string | undefined, input: unknown) {
     items: order.items.map((i) => ({ ...i, unitPrice: 0, discount: i.discount ?? null })),
     payments: [{ method: "cash", amount: total, tendered: proof.cash }],
     reviewedTotal: total,
+    ...(order.delivery && {delivery:{...order.delivery,quotedFee:deliveryFee}}),
+    ...(order.charges?.length && {charges:order.charges}),
     vatPercent: 0,
     discount: order.discount ?? null,
     ...(order.couponCode && {couponCode: order.couponCode}),
@@ -529,6 +558,8 @@ export async function pay(header: string | undefined, input: unknown) {
     total: r.finalTotal,
     vat: r.vat,
     discount: r.discount,
+    ...(r.deliveryFee != null && {deliveryFee:r.deliveryFee}),
+    ...(r.charges?.length && {charges:r.charges.map(c=>({label:c.label,amount:c.amount}))}),
     cash: proof.cash,
     change: r.change,
     items: r.items.map((i) => ({

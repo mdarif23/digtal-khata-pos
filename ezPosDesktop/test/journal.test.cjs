@@ -14,6 +14,26 @@ function profile(t) {
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   return dir;
 }
+test("delivery stays recoverable until the exact fee and charge lines match",t=>{
+  const file=join(profile(t),"register.sqlite");
+  const journal=new Journal(file);
+  const charges=[{label:"Packing",amount:5}];
+  const sale={...order,payload:{...order.payload,charges,reviewedTotal:50,
+    delivery:{zoneId:1,quotedFee:10,address:"Private address"}}};
+  journal.freeze("scope",sale,[]);
+  journal.sending("scope",sale.payload);
+  const confirm=(deliveryFee,lines)=>journal.confirm("scope","sale-0001",{...reply,
+    receipt:{...reply.receipt,deliveryFee,charges:lines}});
+  assert.throws(()=>confirm(9,charges));
+  assert.throws(()=>confirm(10,[]));
+  assert.deepEqual(journal.pending("scope"),sale);
+  confirm(10,charges);
+  assert.equal(journal.pending("scope"),null);
+  journal.close();
+  const db=new DatabaseSync(file);
+  assert.doesNotMatch(db.prepare("SELECT record FROM operations").get().record,/Private address/);
+  db.close();
+});
 test("a missing database never replaces a vault or orphaned SQLite sidecars",t=>{
   for(const name of ["device.bin","register.sqlite-wal","register.sqlite-shm","register.sqlite-journal"]) {
     const dir=profile(t), evidence=join(dir,name);

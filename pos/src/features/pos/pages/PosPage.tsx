@@ -491,6 +491,10 @@ function Pos() {
       return;
     }
     const offline = !useOfflineStore.getState().online || !!totals.cachedDeliveryFee;
+    if(window.ezposDesktop && data.delivery && (!window.ezposDesktop.delivery || offline || !totals.quoteCurrent)){
+      toast.add({type:"error",title:"Reconnect and review the delivery fee before taking cash."});
+      return;
+    }
     const reason = useCartStore.getState().belowMinimumReason.trim();
     const protection = totals.marginProtection;
     const decision = checkoutDecision({
@@ -809,7 +813,7 @@ function Pos() {
               {window.ezposDesktop?.offlineEnabled && <WindowsOfflineCash
                 online={online}
                 blocked={!!saved || !!cardCheckoutId || storageBlocked || isPaymentDialogOpen || isSuccessDialogOpen || counterOpen}
-                adjusted={!!form.watch("customerId") || !!form.watch("discount")?.value || !!form.watch("couponCode")}
+                adjusted={!!form.watch("delivery") || !!form.watch("charges")?.length || !!form.watch("vatPercent") || !!form.watch("customerId") || !!form.watch("discount")?.value || !!form.watch("couponCode")}
                 reset={()=>{resetCart({restoreStock:true});form.reset();setShowCustomerInfo(null);}}
                 refresh={()=>void queryClient.invalidateQueries({queryKey:productKeys.catalog()})}
               />}
@@ -824,7 +828,7 @@ function Pos() {
               {window.ezposDesktop?.baskets && <BasketDialog
                 blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || isSuccessDialogOpen || counterOpen}
                 customerId={form.watch("customerId") || null}
-                unsupported={!!(form.watch("charges")?.length || form.watch("vatPercent"))}
+                unsupported={!!(form.watch("delivery") || form.watch("charges")?.length || form.watch("vatPercent"))}
                 pricing={{
                   ...(form.watch("discount")?.value && {discount:form.getValues("discount")!}),
                   ...(form.watch("couponCode") && {couponCode:form.getValues("couponCode")!}),
@@ -840,8 +844,8 @@ function Pos() {
               {window.ezposDesktop?.tradeTools && <TradeDialog blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || (!!cart.length && totals.quoteCurrent===false)} basket={()=>{
                 const values=form.getValues();
                 if(totals.couponError) throw Error(totals.couponError);
-                if(values.charges?.length||values.vatPercent||cart.some(i=>i.batchId||i.markdownId||i.priceOverride||i.serialNumbers?.length))
-                  throw Error("Use untracked items without charges, overrides or manual VAT.");
+                if(values.delivery||values.charges?.length||values.vatPercent||cart.some(i=>i.batchId||i.markdownId||i.priceOverride||i.serialNumbers?.length))
+                  throw Error("Use untracked items without delivery, charges, overrides or manual VAT.");
                 return {items:cart.map(i=>({variantId:i.variants[0]!.id!,quantity:i.quantity,uomConversionId:i.uomConversionId??null,
                       ...(i.discount?.value && {discount:i.discount})})),
                     ...(values.discount?.value && {discount:values.discount}),

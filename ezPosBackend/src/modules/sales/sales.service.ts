@@ -1579,6 +1579,13 @@ export async function createSale(
       }
     }
 
+    // Always recover a committed installed receipt, even when new deliveries are paused.
+    if (options.desktopShift !== undefined && delivery &&
+        (!env.nativeDelivery || env.syncEnabled || !delivery.zoneId || delivery.quotedFee == null || data.reviewedTotal == null))
+      throw new ConflictError("Review delivery on the connected register.");
+    if (options.androidQuote && data.charges?.length && (!env.nativeDelivery || env.syncEnabled))
+      throw new ConflictError("Review the sale charges on the connected register.");
+
     // The operation lock above rules out an in-flight winner. An expired
     // quote without a sale can be safely released on the original phone.
     // Resolve committed replays before enforcing current discount access on new sales.

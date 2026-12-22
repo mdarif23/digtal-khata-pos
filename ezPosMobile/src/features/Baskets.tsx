@@ -111,6 +111,8 @@ export function Baskets({request,initial,rows,pricing,customer,bn,currency,busy,
     </View>)}
     <Text style={ui.detail}>{t("Discount","ছাড়")} {money(receipt.discount)} · {t("VAT","ভ্যাট")} {money(receipt.vat)} · {t("Charges","চার্জ")} {money(receipt.charges)}</Text>
     <Text style={ui.heading}>{t("Total","মোট")} · {money(receipt.total)}</Text>
+    {receipt.chargeLines?.map((c,i)=><Text key={i} style={ui.detail}>{c.label} · {money(c.amount)}</Text>)}
+    {receipt.deliveryFee != null && <Text style={ui.label}>{t("Delivery","ডেলিভারি")} · {money(receipt.deliveryFee)}</Text>}
     {receipt.payments.map((p,i)=><Text key={i} style={ui.detail}>{p.method} · {money(p.amount)}</Text>)}
     <Text style={ui.label}>{t("Due","বাকি")} {money(receipt.due)} · {t("Change","ফেরত")} {money(receipt.change)}</Text>
     {button(t("Back to receipts","রসিদে ফিরুন"),()=>setReceipt(undefined),true)}

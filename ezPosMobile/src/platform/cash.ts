@@ -46,7 +46,14 @@ export function trackedRow(v:Variant,serials:string[],lot?:TrackingChoice,quanti
     return {...item,serialNumbers:[...serials],quantity:serials.length};
   throw Error("Check the batch quantity or selected serial numbers.");
 }
-export type Quote = {
+export type DeliveryZone = {id:number;name:string;storefrontName:string;rate:number;freeThreshold:number|null};
+export type ExtraCharges = {label:string;amount:number}[];
+export type SaleExtras = {
+  charges?:ExtraCharges;
+  delivery?:{zoneId:number;name:string;phone:string;address:string;instructions:string};
+};
+type Fees = {charges?:ExtraCharges;deliveryFee?:number};
+export type Quote = Fees & {
   key: string;
   value: string;
   signature: string;
@@ -60,7 +67,7 @@ export type Quote = {
   nearMisses?: {name:string;reason:string}[];
   vat: number;
 };
-export type Receipt = {
+export type Receipt = Fees & {
   key: string;
   invoice: string;
   business: string;
@@ -88,6 +95,7 @@ export type Shift = {
   difference: number | null;
 };
 export type Status = {
+  delivery?:boolean;
   pricing?:boolean;
   manualDiscount?:boolean;
   customerLookup?:boolean;
@@ -103,7 +111,7 @@ export type Status = {
   shift: Shift | null;
   drawers: { id: number; name: string }[];
 };
-export type Pending = {
+export type Pending = Fees & {
   key: string;
   value: string;
   signature: string;
@@ -124,6 +132,8 @@ export function receiptText(r: Receipt, bn: boolean) {
     ),
     (bn ? "ছাড়" : "Discount") + "  " + fmt(r.discount),
     (bn ? "ভ্যাট" : "VAT") + "  " + fmt(r.vat),
+    ...(r.charges ?? []).map(c=>c.label+"  "+fmt(c.amount)),
+    ...(r.deliveryFee == null ? [] : [(bn ? "ডেলিভারি" : "Delivery")+"  "+fmt(r.deliveryFee)]),
     (bn ? "মোট" : "Total") + "  " + r.currency + " " + fmt(r.total),
     (bn ? "নগদ" : "Cash") + "  " + fmt(r.cash),
     (bn ? "ফেরত" : "Change") + "  " + fmt(r.change),
@@ -257,6 +267,8 @@ export function journal(db: Database, scope: string) {
         signature: q.signature,
         cash,
         total: q.total,
+        ...(q.deliveryFee != null && {deliveryFee:q.deliveryFee}),
+        ...(q.charges?.length && {charges:q.charges}),
       };
       db.runSync(
         "INSERT INTO mobile_cash(op,scope,pending,body) VALUES(?,?,1,?)",
@@ -281,6 +293,9 @@ export function journal(db: Database, scope: string) {
         !receipt.invoice ||
         receipt.cash !== p.cash ||
         receipt.total !== p.total ||
+        receipt.deliveryFee !== p.deliveryFee ||
+        (receipt.charges?.length ?? 0) !== (p.charges?.length ?? 0) ||
+        p.charges?.some((c,i)=>c.label!==receipt.charges?.[i]?.label || c.amount!==receipt.charges[i]?.amount) ||
         Math.round(receipt.change * 100) !==
           Math.round(p.cash * 100) - Math.round(p.total * 100) ||
         !receipt.items?.length

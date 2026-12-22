@@ -75,6 +75,7 @@ router.get("/android/catalog", handle(req => phone.catalog(req.get("Authorizatio
 router.post("/android/customer", handle(req => phone.customer(req.get("Authorization"),req.body)));
 router.get("/android/customers", handle(req => phone.customers(req.get("Authorization"),req.query)));
 router.post("/android/bundles", handle(req => phone.bundles(req.get("Authorization"),req.body)));
+router.post("/android/delivery-zones", handle(req => phone.deliveryZones(req.get("Authorization"),req.body)));
 router.post("/android/quote", handle(req => phone.quote(req.get("Authorization"),req.body)));
 router.post("/android/pay", handle(req => phone.pay(req.get("Authorization"),req.body)));
 router.post("/android/reserve", handle(req => disconnected.reserve(req.get("Authorization"),req.body)));

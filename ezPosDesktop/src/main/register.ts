@@ -99,6 +99,7 @@ export class Register {
   }
   get tracking(){return this.identity?.tracking === true;}
   get customerLookup(){return this.identity?.customerLookup === true;}
+  get delivery(){return this.identity?.delivery === true;}
   get pricing(){return this.identity?.pricing === true;}
   get baskets(){return this.identity?.baskets === true;}
   get officeTools(){return !!this.identity && (!!this.identity.officeTools||!!this.office(this.scope).read().pending);}
@@ -257,6 +258,7 @@ export class Register {
     this.trade(active).clear();
     if(this.operations(active).read().pending)throw Error("Check the outstanding register operation.");
     const order=checkout.parse(record);
+    if(order.payload.delivery && !this.delivery)throw Error("Review delivery on a connected register.");
     if (this.identity.accessMode!=="full" || !this.identity.businesses[0].permissions.includes("pos.create_sale") ||
         order.scope!=="cart:"+s.userId+":"+s.businessId+":t"+s.terminalId+":checkout:"+s.locationId)
       throw Error("Verify the signed-in cashier and register.");

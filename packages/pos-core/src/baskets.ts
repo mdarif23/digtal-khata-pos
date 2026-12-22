@@ -25,10 +25,11 @@ export type BranchQuoteDetail = BranchQuote & {
   notes:string|null; customer:string|null; vat:number; discount:number; validUntil:string|null;
   items:{name:string;quantity:number;price:number;total:number}[];
 };
-export type CounterReceipt = {id:number; invoice:string; date:string; status:string; total:number; due:number};
+export type CounterReceipt = {delivery?:boolean;id:number; invoice:string; date:string; status:string; total:number; due:number};
 export type ReceiptPage = {items:CounterReceipt[];more:boolean;branch:boolean};
 export type CounterReceiptDetail = CounterReceipt & {
   discount:number; vat:number; charges:number; change:number;
+  deliveryFee?:number; chargeLines?:{label:string;amount:number}[];
   items:{name:string;variant:string|null;quantity:number;unit:string;total:number;serials:string[]}[];
   payments:{method:string;amount:number}[];
 };

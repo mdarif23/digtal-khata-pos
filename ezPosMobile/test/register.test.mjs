@@ -156,6 +156,22 @@ test("decimal keypad preserves poisha and blocks invalid tenders", () => {
   assert.equal(j.state(), null);
   db.close();
 });
+test("only matching fees can confirm delivery, including free delivery",()=>{
+  for (const deliveryFee of [0,10]) {
+    const db=database(), j=journal(db,scope);
+    const charges=[{label:"Packing",amount:5}];
+    const total=quote.total+deliveryFee+5;
+    j.freeze({...quote,total,deliveryFee,charges},90);
+    const confirmed={...receipt,cash:90,total,change:90-total,deliveryFee,charges};
+    assert.throws(()=>j.confirm({...confirmed,deliveryFee:undefined}));
+    assert.throws(()=>j.confirm({...confirmed,charges:[{label:"Other",amount:5}]}));
+    assert.equal(j.state().deliveryFee,deliveryFee);
+    j.confirm(confirmed);
+    assert.match(receiptText(j.last(),false),/Packing  5.00/);
+    assert.match(receiptText(j.last(),true),/ডেলিভারি/);
+    db.close();
+  }
+});
 test("a restart recovers the exact tender and prevents a second payment until verified", () => {
   const dir = mkdtempSync(join(tmpdir(), "ez-cash-"));
   const path = join(dir, "till.db");

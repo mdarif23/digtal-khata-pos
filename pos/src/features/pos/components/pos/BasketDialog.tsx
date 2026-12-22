@@ -144,6 +144,8 @@ export function BasketDialog({blocked,customerId,pricing,unsupported,restore,res
               {!!i.serials.length && <p>{i.serials.join(", ")}</p>}
             </div>)}
             <p>Discount {receipt.discount.toFixed(2)} · VAT {receipt.vat.toFixed(2)} · Charges {receipt.charges.toFixed(2)}</p>
+            {receipt.chargeLines?.map((c,i)=><p key={i}>{c.label} · {c.amount.toFixed(2)}</p>)}
+            {receipt.deliveryFee != null && <p>Delivery · {receipt.deliveryFee.toFixed(2)}</p>}
             <strong>Total {receipt.total.toFixed(2)}</strong>
             {receipt.payments.map((p,i)=><p key={i}>{p.method} · {p.amount.toFixed(2)}</p>)}
             <p>Due {receipt.due.toFixed(2)} · Change {receipt.change.toFixed(2)}</p>

@@ -16,6 +16,7 @@ export const checkout = z.object({
   kind:z.literal("sale"), version:z.literal(1), payload:sale,
 }).strict();
 type Checkout = z.infer<typeof checkout>;
+const feeLines=z.array(z.object({label:z.string().trim(),amount:z.number().nonnegative()}));
 const receipt = z.object({saleId:z.number().int().positive(),invoiceNumber:z.string().trim().min(1),
   items:z.array(z.unknown()),finalTotal:z.number().finite()}).loose();
 
@@ -166,7 +167,7 @@ export class Journal {
   }
   reject(scope:string,id:string) {
     this.atomic(()=>{
-      const row=this.db.prepare("UPDATE operations SET state='rejected' WHERE scope=? AND id=? AND state='sent' RETURNING cart").get(scope,id);
+      const row=this.db.prepare("UPDATE operations SET state='rejected',record=json_remove(record,'$.payload.delivery') WHERE scope=? AND id=? AND state='sent' RETURNING cart").get(scope,id);
       if (!row) throw Error("Verify this payment.");
       this.cache(scope,"cart",{cart:JSON.parse(String(row.cart)),checkoutIdempotencyKey:null});
     });
@@ -176,7 +177,16 @@ export class Journal {
     if (result.sale.id!==result.receipt.saleId || result.sale.invoiceNumber!==result.receipt.invoiceNumber)
       throw Error("Invoice does not match this sale.");
     this.atomic(()=>{
-      const row=this.db.prepare("UPDATE operations SET state='applied' WHERE scope=? AND id=? AND state='sent'").run(scope,id);
+      const pending=this.pending(scope)?.payload;
+      if(pending?.delivery || (Array.isArray(pending?.charges) && pending.charges.length)){
+        const fee=pending.delivery ? z.object({quotedFee:z.number().nonnegative()}).parse(pending.delivery).quotedFee : undefined;
+        if(fee!==result.receipt.deliveryFee ||
+           (pending.reviewedTotal!=null && pending.reviewedTotal!==result.receipt.finalTotal) ||
+           !isDeepStrictEqual(feeLines.parse(pending.charges??[]),feeLines.parse(result.receipt.charges??[])))
+          throw Error("Verify the original delivery fee and charges.");
+      }
+      // Only unresolved requests need the recipient and address for replay.
+      const row=this.db.prepare("UPDATE operations SET state='applied',record=json_remove(record,'$.payload.delivery') WHERE scope=? AND id=? AND state='sent'").run(scope,id);
       if (row.changes!==1) throw Error("Verify this payment.");
       this.db.prepare("INSERT INTO receipts VALUES(?,?,?,?,NULL)").run(scope,id,result.sale.id,encode(result.receipt));
       this.cache(scope,"cart",{cart:[],checkoutIdempotencyKey:null});

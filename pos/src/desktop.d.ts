@@ -5,6 +5,7 @@ interface Window {
     readonly customerLookup?:boolean;
     readonly offlineEnabled?:boolean;
     offlineCash(cmd:unknown): Promise<import("@ezpos/pos-core").offlineCash.Slot[]>;
+    readonly delivery?:boolean;
     readonly pricing?:boolean;
     readonly baskets?:boolean;
     readonly officeTools?:boolean;

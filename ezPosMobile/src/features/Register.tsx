@@ -48,6 +48,8 @@ import { Stock } from "./Stock";
 import { Trade } from "./Trade";
 import { RegisterActions } from "./RegisterActions";
 import { PhoneScanner } from "./PhoneScanner";
+import { Delivery } from "./Delivery";
+import type { DeliveryZone, SaleExtras } from "../platform/cash";
 import { OverviewPanel } from "./Overview";
 
 type Props = {
@@ -71,6 +73,7 @@ type Page =
   | "baskets"
   | "tracking"
   | "editBasket"
+  | "delivery"
   | "offers"
   | "quantity"
   | "receipts"
@@ -115,11 +118,14 @@ export default function Register({
   const [rows, setRows] = useState<Row[]>([]);
   const [pricing,setPricing]=useState<BasketPricing>({});
   const [offers,setOffers]=useState<BundleOffer[]>([]);
-  const adjusted=!!(pricing.discount || pricing.couponCode || rows.some(r=>r.discount));
+  const [extras,setExtras]=useState<SaleExtras>({});
+  const [zones,setZones]=useState<DeliveryZone[]>([]);
+  const hasExtras=!!(extras.delivery || extras.charges?.length);
+  const adjusted=hasExtras || !!(pricing.discount || pricing.couponCode || rows.some(r=>r.discount));
   const discountLabel=(d:BasketDiscount)=>d.value+(d.type==="percentage"?"%":" "+summary.currency);
   useEffect(()=>{
     setQuote(undefined);
-    if (!rows.length) setPricing({});
+    if (!rows.length) {setPricing({});setExtras({});}
   },[rows]);
   const [basketMenu, setBasketMenu] = useState<BasketMenu>();
   const [selection,setSelection] = useState<{
@@ -143,6 +149,9 @@ export default function Register({
   const [text, setText] = useState("");
   const last = useRef({ q: "", scan: false });
   const [customer, setCustomer] = useState<Customer | null>(null);
+  useEffect(()=>{
+    setExtras(old=>old.delivery ? (old.charges ? {charges:old.charges} : {}) : old);
+  },[customer?.id]);
   const [details, setDetails] = useState<CustomerDetails>();
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [name, setName] = useState("");
@@ -379,7 +388,7 @@ export default function Register({
       setOffers(await api.bundles(shift.id));
       go("offers");
     }),true) : null;
-  const basketTools = state?.baskets && !api.disconnected && shift ? button(
+  const basketTools = !hasExtras && state?.baskets && !api.disconnected && shift ? button(
     t("Holds and quotations", "রাখা ঝুড়ি ও কোটেশন"), () => run(async () => {
       setBasketMenu(await api.baskets<BasketMenu>({ action: "menu" }));
       go("baskets");
@@ -570,13 +579,21 @@ export default function Register({
       {state?.pricing && !api.disconnected && rows.length>0 && button(t("Edit basket","ঝুড়ি সম্পাদনা"),()=>go("editBasket"),true)}
       {offerButton}
       {chooseCustomer}
+      {state?.delivery && shift && !api.disconnected && !!rows.length &&
+        button(t("Delivery and charges","ডেলিভারি ও চার্জ"),()=>run(async()=>{
+          setZones(await api.zones(shift.id));
+          go("delivery");
+        }),true)}
+      {extras.delivery && <Text style={ui.label}>{t("Delivery","ডেলিভারি")} · {zones.find(z=>z.id===extras.delivery?.zoneId)?.name} · {extras.delivery.name}</Text>}
+      {extras.charges?.map((c,i)=><Text key={i} style={ui.label}>{c.label} · {money(c.amount)}</Text>)}
+      {hasExtras && <Text style={ui.detail}>{t("Connected cash only. Remove delivery and charges for other actions.","শুধু সংযুক্ত নগদ। অন্য কাজের জন্য ডেলিভারি ও চার্জ সরান।")}</Text>}
       {customer && state?.customerLookup && shift && !api.disconnected &&
         button(t("Balances and Buy again","ব্যালেন্স ও আবার কিনুন"),()=>viewCustomer(),true)}
       {button(
         t("Get server quote", "দাম যাচাই"),
         () =>
           run(async () => {
-            const q = await api.quote(shift!.id, customer?.id ?? null, rows, pricing);
+            const q = await api.quote(shift!.id, customer?.id ?? null, rows, pricing, extras);
             setQuote(q);
             go("cash");
           }),
@@ -684,6 +701,8 @@ export default function Register({
         ) : null}
         {page === "sell" && !rows.length ? basketTools : null}
         {page==="sell" && !wide && !rows.length ? offerButton : null}
+        {page==="delivery" && <Delivery initial={extras} zones={zones} bn={bn}
+          save={value=>{setExtras(value);setQuote(undefined);go("cart");}} cancel={()=>go("cart")}/>}
         {page==="editBasket" && <BasketEditor rows={rows} pricing={pricing} bn={bn} allowed={!!state?.manualDiscount}
           apply={(next,changes)=>{setRows(next);setPricing(changes);go("cart");}}
           cancel={()=>go("cart")}/>}
@@ -1049,11 +1068,16 @@ export default function Register({
               <Text style={ui.label}>
                 {t("VAT", "ভ্যাট")} {money(quote.vat)}
               </Text>
+              {quote.charges?.map((c,i)=><Text key={i} style={ui.label}>{c.label} · {money(c.amount)}</Text>)}
+              {quote.deliveryFee!=null && extras.delivery && <>
+                <Text style={ui.label}>{t("Delivery","ডেলিভারি")} · {money(quote.deliveryFee)}</Text>
+                <Text style={ui.detail}>{extras.delivery.name} · {extras.delivery.phone} · {extras.delivery.address}</Text>
+              </>}
               <Text style={ui.title}>
                 {t("Total", "মোট")} · {summary.currency} {money(quote.total)}
               </Text>
             </View>
-            {!tracked && state?.trade
+            {!hasExtras && !tracked && state?.trade
               ? button(
                   t("More payments and exchange", "অন্যান্য পেমেন্ট ও বদল"),
                   () => go("trade"),

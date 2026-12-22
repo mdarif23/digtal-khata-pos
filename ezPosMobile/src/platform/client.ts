@@ -534,8 +534,10 @@ export async function connect(choice?: {
       customers: (q: string) =>
         call<Customer[]>("customers?q=" + encodeURIComponent(q.trim())),
       bundles: (shiftId:number) => call<import("@ezpos/pos-core").BundleOffer[]>("bundles",{shiftId}),
-      quote: (shiftId: number, customerId: number | null, rows: Row[], pricing:import("@ezpos/pos-core").BasketPricing={}) =>
+      zones: (shiftId:number) => call<import("./cash").DeliveryZone[]>("delivery-zones",{shiftId}),
+      quote: (shiftId: number, customerId: number | null, rows: Row[], pricing:import("@ezpos/pos-core").BasketPricing={},extras:import("./cash").SaleExtras={}) =>
         call<Quote>("quote", {
+          ...extras,
           ...pricing,
           shiftId,
           customerId,
