@@ -13,6 +13,7 @@ import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
 import { buildApp } from "../app.js";
 import { ensureRbacSeed } from "../rbac/seed.js";
+import { ensureTestTrial, selectTestBillingPlan } from "./paid-plan-fixture.js";
 import { createSale } from "../modules/sales/sales.service.js";
 import {
   confirmOnlineOrder,
@@ -41,6 +42,7 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
       );
     }
     pg = client;
+    await ensureTestTrial(client);
     await ensureRbacSeed();
 
     const app = buildApp();
@@ -225,7 +227,7 @@ describe("online order fulfillment integration", { skip: !runIntegration }, () =
 
   it("moves complete live reservations atomically before fulfillment", async () => {
     const owner = await createOwnerCtx("Fulfillment location change");
-    await pg!.query("UPDATE subscriptions SET plan_id=(SELECT id FROM subscription_plans WHERE slug='professional-monthly') WHERE business_id=$1",[owner.businessId]);
+    await selectTestBillingPlan(pg!, owner.businessId, { multiLocation: true });
     const variantId = await seedVariant(owner.businessId, 10);
     const orderId = await createCodOrder(owner, variantId, "reroute");
     const { rows: [source] } = await pg!.query("SELECT location_id FROM sales WHERE id = $1", [orderId]);

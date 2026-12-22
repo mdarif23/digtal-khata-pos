@@ -22,6 +22,7 @@ import {
 import { deliverOrder } from "../modules/commerce/fulfillment.service.js";
 import { runSteadfastRefundReminderSweep } from "../modules/finance/steadfastCodRefundReminders.js";
 import { createOwnerCtx } from "./helpers/fixtures.js";
+import { ensureTestTrial, selectTestBillingPlan } from "./paid-plan-fixture.js";
 
 const runIntegration =
   process.env.INTEGRATION_TESTS === "1" && Boolean(process.env.DATABASE_URL);
@@ -46,6 +47,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
       );
     }
     pg = client;
+    await ensureTestTrial(client);
     await ensureRbacSeed();
 
     const app = buildApp();
@@ -195,7 +197,7 @@ describe("online order GL posting (Phase 4)", { skip: !runIntegration }, () => {
 
   it("imports Steadfast Excel and CSV reports and posts matched COD remittances once", async () => {
     // The reconciliation check reads advanced profitability reports.
-    await pg!.query("UPDATE subscriptions SET plan_id=(SELECT id FROM subscription_plans WHERE slug='professional-monthly') WHERE business_id=$1",[owner.businessId]);
+    await selectTestBillingPlan(pg!, owner.businessId, { advancedReports: true });
     const path = "/api/finance/steadfast-payouts";
     const importCsv = (kind: "settlement" | "deposit", csv: string, target = path) =>
       api(owner, "POST", `${target}/imports`, { kind, filename: `${kind}.csv`, csv });

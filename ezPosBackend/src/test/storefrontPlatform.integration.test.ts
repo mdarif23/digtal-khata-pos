@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { ensureTestTrial } from "./paid-plan-fixture.js";
 
 // Object storage env must be set BEFORE env.ts is evaluated (this suite is
 // the only process importing it), so the presign path is exercised. The
@@ -49,6 +50,12 @@ describe("storefront platform integration", { skip: !runIntegration }, () => {
       );
     }
     pg = client;
+    await ensureTestTrial(client);
+
+    // Hosted checkout only accepts the mock gateway in a test process.
+    // Set both before loading the application and its payment configuration.
+    process.env.NODE_ENV = "test";
+    process.env.PAYMENT_PROVIDER = "mock";
 
     // Persistent test DB: clear leftovers from earlier runs so the suite is
     // idempotent (subdomains/domains are globally unique). Businesses from
