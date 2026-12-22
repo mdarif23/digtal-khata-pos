@@ -1,5 +1,5 @@
 import { lockCounterMode } from "../businesses/checkoutAccess.js";
-import { and, asc, eq, gt, isNull, lt, or } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { heldSales } from "../../db/schema/heldSales.js";
 import { users } from "../../db/schema/users.js";
@@ -22,6 +22,9 @@ export interface HeldSaleItem {
   quantity: number;
   discount?: { type: "percentage" | "fixed"; value: number } | null;
   serialNumbers?: string[];
+  nativeOnly?: boolean;
+  batchId?: number;
+  priceOverride?: {unitPrice:number;reason:string};
   productName: string;
   /** UOM (migration 0062): packaging unit + entered qty; re-resolved at
    * resume (factor/price are never trusted from the hold). */
@@ -117,6 +120,8 @@ export async function listHeldSales(businessId: number, locationId: number) {
       and(
         eq(heldSales.businessId, businessId),
         eq(heldSales.locationId, locationId),
+        // Older web tills cannot restore native overrides or stock selections.
+        sql`${heldSales.items}->0->>'nativeOnly' IS DISTINCT FROM 'true'`,
       ),
     )
     .orderBy(asc(heldSales.createdAt));
@@ -139,6 +144,7 @@ export async function deleteHeldSale(
       .where(
         and(
           eq(heldSales.id, id),
+          transaction ? undefined : sql`${heldSales.items}->0->>'nativeOnly' IS DISTINCT FROM 'true'`,
           or(isNull(heldSales.expiresAt), gt(heldSales.expiresAt, new Date())),
           eq(heldSales.businessId, businessId),
           eq(heldSales.locationId, locationId),

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
+import { escapeHtml } from "@/lib/escapeHtml";
 import { Printer, RefreshCcw } from "lucide-react";
 import { toast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
@@ -155,7 +156,7 @@ export function QuotationsPage() {
     const itemsHtml = detail.items
       .map(
         (item) => `<tr>
-          <td>${item.variantNameSnapshot}</td>
+          <td>${escapeHtml(item.variantNameSnapshot)}</td>
           <td style="text-align:right">${Number(item.quantity)}</td>
           <td style="text-align:right">${formatCurrency(Number(item.unitPrice))}</td>
           <td style="text-align:right">${formatCurrency(Number(item.discount))}</td>
@@ -163,16 +164,16 @@ export function QuotationsPage() {
         </tr>`,
       )
       .join("");
-    win.document.write(`<!doctype html><html><head><title>${detail.quoteNumber}</title>
+    win.document.write(`<!doctype html><html><head><title>${escapeHtml(detail.quoteNumber)}</title>
       <style>body{font-family:system-ui,sans-serif;padding:32px;color:#111}
       h1{margin:0 0 4px}table{width:100%;border-collapse:collapse;margin-top:16px}
       th,td{padding:6px 8px;border-bottom:1px solid #ddd;font-size:14px}
       th{text-align:left}
       .totals{margin-top:16px;width:280px;margin-left:auto}
       .totals div{display:flex;justify-content:space-between;padding:2px 0}
-      .muted{color:#666;font-size:13px}</style></head><body>
-      <h1>Quotation ${detail.quoteNumber}</h1>
-      <div class="muted">${detail.customerNameSnapshot ?? "Walk-in customer"} · ${new Date(detail.createdAt).toLocaleDateString()}${detail.validUntil ? ` · valid until ${detail.validUntil}` : ""}</div>
+      .muted{color:#666;font-size:13px;white-space:pre-line;overflow-wrap:anywhere}</style></head><body>
+      <h1>Quotation ${escapeHtml(detail.quoteNumber)}</h1>
+      <div class="muted">${escapeHtml(detail.customerNameSnapshot ?? "Walk-in customer")} · ${new Date(detail.createdAt).toLocaleDateString()}${detail.validUntil ? ` · valid until ${escapeHtml(detail.validUntil)}` : ""}</div>
       <table><thead><tr><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Unit</th><th style="text-align:right">Discount</th><th style="text-align:right">Line</th></tr></thead>
       <tbody>${itemsHtml}</tbody></table>
       <div class="totals">
@@ -181,8 +182,8 @@ export function QuotationsPage() {
         <div><span>VAT (${Number(detail.vatPercent)}%)</span><span>${formatCurrency(Number(detail.vatTotal))}</span></div>
         <div style="font-weight:700"><span>Total</span><span>${formatCurrency(Number(detail.grandTotal))}</span></div>
       </div>
-      ${detail.terms ? `<p class="muted">Terms: ${detail.terms}</p>` : ""}
-      ${detail.notes ? `<p class="muted">${detail.notes}</p>` : ""}
+      ${detail.terms ? `<p class="muted">Terms: ${escapeHtml(detail.terms)}</p>` : ""}
+      ${detail.notes ? `<p class="muted">${escapeHtml(detail.notes)}</p>` : ""}
       </body></html>`);
     win.document.close();
     win.print();
@@ -330,7 +331,7 @@ export function QuotationsPage() {
                 </span>
               </div>
               {detail.terms ? (
-                <p className="text-xs text-muted-foreground">Terms: {detail.terms}</p>
+                <p className="whitespace-pre-line text-xs text-muted-foreground">Terms: {detail.terms}</p>
               ) : null}
               <div className="flex flex-wrap gap-2">
                 {detail.status === "draft" && canTransition ? (

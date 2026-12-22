@@ -76,6 +76,17 @@ test("Windows weighs, overrides and settles one split delivery", async ({request
     await page.locator("#override-price-"+first.variantId).fill("80");
     await page.locator("#override-reason-"+first.variantId).fill("Lab counter price");
     await button("Apply").click();
+    if(process.env.EZPOS_NATIVE_BASKETS==="true"){
+      await button("Holds and quotations").click();
+      await page.getByLabel("Hold name",{exact:true}).fill("Price match");
+      await button("Hold basket").click();
+      await expect(page.getByText(/Basket held · #/)).toBeVisible();
+      await button("Done").click();
+      await button("Holds and quotations").click();
+      await page.getByRole("button",{name:/Price match · #/}).click();
+      await expect(page.getByText(/Override 80\.00/)).toBeVisible();
+      await button("Open basket").click();
+    }
     await page.getByPlaceholder("Select a customer").fill("Credit shopper");
     await page.getByRole("option",{name:"Credit shopper"}).click();
     await button("Add charges").click();
@@ -91,6 +102,18 @@ test("Windows weighs, overrides and settles one split delivery", async ({request
     await page.locator("#checkout-delivery-name").fill("Demo recipient");
     await page.locator("#checkout-delivery-phone").fill("01700000000");
     await page.locator("#checkout-delivery-address").fill("Delivery lab lane");
+    if(process.env.EZPOS_NATIVE_BASKETS==="true"){
+      await page.keyboard.press("Escape");
+      await button("Holds and quotations").click();
+      await expect(button("Hold basket")).toHaveCount(0);
+      await button("Review quotation").click();
+      await expect(page.getByRole("dialog").getByText("Delivery · 30.00",{exact:true})).toBeVisible();
+      await expect(page.getByRole("dialog").getByText("Packing · 5.00",{exact:true})).toBeVisible();
+      await button("Save draft quotation").click();
+      await expect(page.getByText(/Draft saved .*65\.00/)).toBeVisible();
+      await button("Done").click();
+      await page.getByRole("button",{name:/charge customer/i}).click();
+    }
     await button("More delivery payments").click();
     await button("Customer due").click();
     await page.getByLabel("Cash portion (optional)").fill("25");

@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { isAxiosError } from "axios";
-import { type BasketPricing, mayConvert, type ReceiptPage, type CounterReceiptDetail } from "@ezpos/pos-core";
+import { basketLine, type QuotationExtras, type BasketPricing, mayConvert, type ReceiptPage, type CounterReceiptDetail } from "@ezpos/pos-core";
 import { matchesHold, quoteActions, type QuoteAction, type BasketMenu, type BasketResult, type BasketReview, type BranchQuoteDetail } from "@ezpos/pos-core";
 import api from "@/api/axios";
 import { Button } from "@/components/ui/button";
@@ -15,10 +15,11 @@ type Props = {
   customerId: number|null;
   pricing: BasketPricing;
   unsupported: boolean;
+  extras: QuotationExtras;
   restore: (pricing:BasketPricing)=>void;
   reset: () => void;
 };
-export function BasketDialog({blocked,customerId,pricing,unsupported,restore,reset}:Props) {
+export function BasketDialog({blocked,customerId,pricing,extras,unsupported,restore,reset}:Props) {
   const [open,setOpen] = useState(false);
   const [busy,setBusy] = useState(false);
   const lock = useRef(false);
@@ -37,11 +38,12 @@ export function BasketDialog({blocked,customerId,pricing,unsupported,restore,res
   const [notes,setNotes] = useState("");
   const [search,setSearch] = useState("");
   const cart = useCartStore(s=>s.cart);
-  const items = cart.map(i=>({variantId:i.variants[0]?.id??0,quantity:i.quantity,
-    ...(i.discount?.value && {discount:i.discount})}));
-  const basic = !unsupported && !cart.some(i=>i.uomConversionId || i.priceOverride ||
-    i.markdownId || i.batchId || i.serialNumbers?.length || (i.trackingType && i.trackingType!=="none"));
-  const offer = {items,customerId,notes,...pricing};
+  const items=cart.map(i=>basketLine(i.variants[0]?.id??0,i));
+  const capable=window.ezposDesktop?.advanced?{advanced:true}:{};
+  const fees=!!(extras.delivery || extras.charges?.length);
+  const basic=!unsupported && !cart.some(i=>i.uomConversionId || i.markdownId || i.priceOverride?.clearance) &&
+    (capable.advanced || !(fees || items.some(i=>i.priceOverride || i.batchId || i.serialNumbers)));
+  const offer={items,customerId,notes,...pricing,...extras};
 
   async function run(work:()=>Promise<void>) {
     if (lock.current || blocked) return;
@@ -58,7 +60,7 @@ export function BasketDialog({blocked,customerId,pricing,unsupported,restore,res
     void run(async()=>{
       setMenu(undefined);
       setReview(undefined);
-      const next=await request<BasketMenu>({action:"menu",search:query});
+      const next=await request<BasketMenu>({action:"menu",search:query,...capable});
       setMenu(next);
       setWaiting(next.waiting);
     });
@@ -99,12 +101,16 @@ export function BasketDialog({blocked,customerId,pricing,unsupported,restore,res
           throw Error("Check the catalog and retry. The retrieved basket is still saved.");
         await request({action:"ack",key:result.key});
         reset();
-        store.addHoldItemsToCart(lines);
+        store.addHoldItemsToCart(lines.map((line,index)=>{
+          const saved=result.items[index]!;
+          return {...line,...(saved.priceOverride && {priceOverride:saved.priceOverride}),
+            ...(saved.batch && {batchNumber:saved.batch})};
+        }));
         restore(result);
       } else {
         await request({action:"ack",key:result.key});
         if (result.action==="convert" && !useCartStore.getState().cart.length) reset();
-        if (result.action==="hold" && basic && !customerId && cart===useCartStore.getState().cart && matchesHold(items,result.items,pricing,result))
+        if (result.action==="hold" && basic && !fees && !customerId && cart===useCartStore.getState().cart && matchesHold(items,result.items,pricing,result))
           reset();
       }
       setWaiting(null);
@@ -133,7 +139,9 @@ export function BasketDialog({blocked,customerId,pricing,unsupported,restore,res
               : waiting.action==="quote" ? <p>Draft saved · {waiting.quoteNumber} · {waiting.total.toFixed(2)}</p>
               : <>
                 <strong>Basket retrieved · #{waiting.id}</strong>
-                {waiting.items.map(i=><p key={i.variantId}>{i.productName} · {i.sku} × {i.quantity} {i.unit}</p>)}
+                {waiting.items.map(i=><p key={i.variantId}>{i.productName} · {i.sku} × {i.quantity} {i.unit}
+                  {i.batchId && <> · {i.batch} #{i.batchId}</>}{i.serialNumbers && <> · {i.serialNumbers.join(", ")}</>}
+                  {i.priceOverride && <> · Override {i.priceOverride.unitPrice.toFixed(2)}</>}</p>)}
               </>}
             <Button type="button" onClick={()=>accept(waiting)}>{waiting.action==="retrieve"?"Open basket":"Done"}</Button>
           </> : receipt ? <>
@@ -166,14 +174,19 @@ export function BasketDialog({blocked,customerId,pricing,unsupported,restore,res
           </> : detail ? <>
             <strong>{detail.number} · {detail.status}</strong>
             {detail.customer && <p>{detail.customer}</p>}
-            {detail.items.map((i,index)=><p key={index}>{i.name} · {i.quantity} × {i.price.toFixed(2)} · {i.total.toFixed(2)}</p>)}
+            {detail.items.map((i,index)=><p key={index}>{i.name} · {i.quantity} × {i.price.toFixed(2)} · {i.total.toFixed(2)}
+              {detail.selections?.[index]?.overridden && " · Override"}
+              {detail.selections?.[index]?.batchId && <> · Batch #{detail.selections[index].batchId}</>}
+              {detail.selections?.[index]?.serialNumbers && <> · {detail.selections[index].serialNumbers?.join(", ")}</>}</p>)}
+            {detail.charges?.map((c,i)=><p key={i}>{c.label} · {c.amount.toFixed(2)}</p>)}
+            {detail.deliveryFee!=null && <p>Delivery · {detail.deliveryFee.toFixed(2)}</p>}
             <p>Discount {detail.discount.toFixed(2)} · VAT {detail.vat.toFixed(2)}</p>
             <strong>Total {detail.total.toFixed(2)}</strong>
             {detail.notes && <p className="break-words">{detail.notes}</p>}
             {detail.validUntil && <p>Valid until {detail.validUntil}</p>}
             {menu && !change && mayConvert(menu,detail,!cart.length) && (confirming ? <>
               <p>Confirm only after receiving exact cash of {detail.total.toFixed(2)} for {detail.number}.</p>
-              <Button type="button" onClick={()=>write({action:"convert",id:detail.id,version:detail.version,
+              <Button type="button" onClick={()=>write({action:"convert",...(detail.advanced && capable),id:detail.id,version:detail.version,
                 shiftId:menu.shiftId,total:detail.total})}>Confirm cash payment</Button>
               <Button type="button" variant="outline" onClick={()=>setConfirming(false)}>Cancel payment</Button>
             </> : <Button type="button" onClick={()=>setConfirming(true)}>Convert to cash sale</Button>)}
@@ -189,8 +202,8 @@ export function BasketDialog({blocked,customerId,pricing,unsupported,restore,res
             <Button type="button" variant="outline" onClick={()=>{setConfirming(false);setChange(undefined);setDetail(undefined);}}>Back to list</Button>
           </> : !menu ? <Button type="button" onClick={()=>load(search)}>Check saved baskets</Button> : <>
             {menu.receipts && <Button type="button" variant="outline" onClick={()=>lookup()}>Receipt history</Button>}
-            {cart.length>0 && (!basic ? <p>Use untracked base units without charges, overrides or manual VAT.</p> : <>
-              {customerId ? <p>Choose walk-in before holding. Prices are checked again at checkout.</p> :
+            {cart.length>0 && (!basic ? <p>Use connected base units without clearance or manual VAT.</p> : <>
+              {fees ? <p>Save delivery and charges as a quotation.</p> : customerId ? <p>Choose walk-in before holding. Prices are checked again at checkout.</p> :
                 <div className="flex gap-2">
                   <Input aria-label="Hold name" maxLength={120} placeholder="Hold name" value={name} onChange={e=>setName(e.target.value)}/>
                   <Button type="button" disabled={!name.trim()} onClick={()=>write({action:"hold",items,name,...pricing})}>Hold basket</Button>
@@ -200,6 +213,8 @@ export function BasketDialog({blocked,customerId,pricing,unsupported,restore,res
                 <Input aria-label="Quotation notes" maxLength={500} placeholder="Notes (optional)" value={notes}
                   onChange={e=>{setNotes(e.target.value);setReview(undefined);}}/>
                 {review ? <>
+                  {review.charges?.map((c,i)=><p key={i}>{c.label} · {c.amount.toFixed(2)}</p>)}
+                  {review.deliveryFee!=null && <p>Delivery · {review.deliveryFee.toFixed(2)}</p>}
                   <p>Discount {(review.savings ?? 0).toFixed(2)} · VAT {review.vat.toFixed(2)} · Total {review.total.toFixed(2)}</p>
                   <Button type="button" onClick={()=>write({action:"quote",...offer,review:review.review})}>Save draft quotation</Button>
                 </> : <Button type="button" onClick={()=>run(async()=>setReview(await request<BasketReview>({action:"review",...offer})))}>Review quotation</Button>}
@@ -213,7 +228,7 @@ export function BasketDialog({blocked,customerId,pricing,unsupported,restore,res
               <strong>Retrieve a hold</strong>
               {!menu.holds.length && <p>No holds found</p>}
               {menu.holds.map(h=><Button type="button" className="h-auto whitespace-normal break-all" variant="outline" key={h.id}
-                onClick={()=>write({action:"retrieve",id:h.id})}>{h.name} · #{h.id} · {h.count} lines</Button>)}
+                onClick={()=>write({action:"retrieve",id:h.id,...capable})}>{h.name} · #{h.id} · {h.count} lines</Button>)}
             </>}
             {menu.view && <>
               <strong>Branch quotations</strong>

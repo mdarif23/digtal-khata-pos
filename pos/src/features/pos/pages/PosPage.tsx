@@ -829,7 +829,11 @@ function Pos() {
               {window.ezposDesktop?.baskets && <BasketDialog
                 blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || isSuccessDialogOpen || counterOpen}
                 customerId={form.watch("customerId") || null}
-                unsupported={!!(form.watch("delivery") || form.watch("charges")?.length || form.watch("vatPercent"))}
+                unsupported={!!form.watch("vatPercent")}
+                extras={{
+                  ...(form.watch("delivery") && {delivery:form.getValues("delivery")!}),
+                  ...(form.watch("charges")?.length && {charges:form.getValues("charges")!}),
+                }}
                 pricing={{
                   ...(form.watch("discount")?.value && {discount:form.getValues("discount")!}),
                   ...(form.watch("couponCode") && {couponCode:form.getValues("couponCode")!}),

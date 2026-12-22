@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import { saleInputV1 } from "@ezpos/contracts";
 import { z } from "zod";
 import { installedQuotationPricing } from "../quotations/quotations.service.js";
+import { advancedBasket, basketLines, checkBasketAccess, extrasSchema } from "./advancedBaskets.js";
 import { checkInstalledLines, nativeDiscount, nativeCoupon, checkPricing, pricingEnabled } from "./registerPricing.js";
 import { db, pool } from "../../db/schema/index.js";
 import { recordAuditInTx } from "../../services/audit.js";
@@ -14,15 +15,32 @@ type Actor = Awaited<ReturnType<typeof registerAccess>>;
 const snapshotSchema = z.object({
   locationId:z.number(),customerId:z.number().nullable(),
   discount:nativeDiscount.optional(),couponCode:nativeCoupon.optional(),
-  items:z.array(z.object({variantId:z.number(),quantity:z.number(),discount:nativeDiscount.optional()})),
+  items:basketLines,...extrasSchema.shape,deliveryFee:z.number().nonnegative().optional(),
   priced:z.array(z.object({variantId:z.number(),quantity:z.number(),unitPrice:z.number(),discount:z.number()})),
 });
-type Conversion = { action:"convert"; key:string; id:number; version:string; shiftId:number; total:number };
+// Exclude recipient data and override reasons from branch quotation history.
+export async function quotationExtras(actor:Actor,id:number) {
+  const saved=await installedQuotationPricing(db,actor.b,id);
+  if(!saved) return {};
+  const snapshot=snapshotSchema.parse(saved);
+  if(snapshot.locationId!==actor.l) throw new ForbiddenError("Check the quotation branch.");
+  if(!advancedBasket(snapshot.items,snapshot)) return {};
+  return {
+    advanced:true,deliveryFee:snapshot.deliveryFee,charges:snapshot.charges,
+    selections:snapshot.priced.map(p=>{
+      const i=snapshot.items.find(x=>x.variantId===p.variantId);
+      return {overridden:!!i?.priceOverride,...(actor.can("inventory.view") &&
+        {batchId:i?.batchId,serialNumbers:i?.serialNumbers})};
+    }),
+  };
+}
+type Conversion = { action:"convert"; advanced?:true|undefined; key:string; id:number; version:string; shiftId:number; total:number };
 const conflict = () => new ConflictError("Check the original quotation, shift and payment before taking cash again.");
 
 // The same owner and receipt protocol as holds, but ownership, document link,
 // stock and register entries are committed by the sale engine in one transaction.
-export async function convertNative({b,l,t,u,owner,can}:Actor, c:Conversion) {
+export async function convertNative(actor:Actor, c:Conversion) {
+  const {b,l,t,u,owner,can}=actor;
   const digest=createHash("sha256").update(JSON.stringify(c)).digest("hex");
   async function previous() {
     const prior=(await pool.query(`SELECT owner_digest,request_digest,result FROM native_basket_operations WHERE op=$1`,[c.key])).rows[0];
@@ -51,18 +69,27 @@ export async function convertNative({b,l,t,u,owner,can}:Actor, c:Conversion) {
     throw new ConflictError("Use web conversion for this quotation.");
   if(snapshot) {
     if(!pricingEnabled()) throw new ForbiddenError("Connected pricing is unavailable.");
+    if(advancedBasket(snapshot.items,snapshot) && !c.advanced) throw conflict();
+    checkBasketAccess(actor,snapshot.items,snapshot);
     checkPricing(snapshot,can("pos.apply_discount"));
+    if(snapshot.delivery && snapshot.deliveryFee==null) throw conflict();
     if(snapshot.locationId!==l || snapshot.customerId!==quote.customer_id ||
        snapshot.priced.length!==items.length || snapshot.items.length!==items.length ||
        snapshot.priced.some((p,index)=>{
          const row=items[index];
-         return row.variantId!==p.variantId || row.quantity!==p.quantity ||
+         const original=snapshot.items.find(i=>i.variantId===p.variantId);
+         return !original || original.quantity!==p.quantity || row.variantId!==p.variantId || row.quantity!==p.quantity ||
            row.unitPrice!==p.unitPrice || row.discount!==p.discount;
        })) throw conflict();
   }
   const data=saleInputV1.parse({
     customerId:quote.customer_id,saleDate:new Date().toISOString(),
-    items:items.map(i=>({...i,discount:snapshot?.items.find(x=>x.variantId===i.variantId)?.discount ?? null})),
+    items:items.map(i=>{
+      const original=snapshot?.items.find(x=>x.variantId===i.variantId);
+      return {...i,...original,discount:original?.discount??null};
+    }),
+    ...(snapshot?.delivery && {delivery:{...snapshot.delivery,quotedFee:snapshot.deliveryFee}}),
+    ...(snapshot?.charges && {charges:snapshot.charges}),
     idempotencyKey:c.key,
     ...(snapshot?.couponCode && {couponCode:snapshot.couponCode}),
     payments:[{method:"cash",amount:c.total,tendered:c.total}],
@@ -70,7 +97,8 @@ export async function convertNative({b,l,t,u,owner,can}:Actor, c:Conversion) {
   });
   try {
     await createSale(b,l,u,data,t,{
-      desktopShift:c.shiftId,
+      desktopShift:c.shiftId,installedOverride:can("pricing.price_override"),
+      quotationTracking:!!snapshot?.items.some(i=>i.batchId || i.serialNumbers),
       event:{
         async lock(tx) {
           await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${owner},0))`);

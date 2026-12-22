@@ -1462,6 +1462,7 @@ export interface CreateSaleOptions {
   /** Original installed register shift, shared by Windows and Android. */
   desktopShift?: number;
   windowsTracking?: boolean;
+  quotationTracking?: boolean;
   installedOverride?: boolean;
   androidQuote?: { expiresAt: number; lines: string; tracking?: boolean; canOverride?: boolean; canDiscount?: boolean };
   counterBasket?: (tx:DbTransaction,saleId:number)=>Promise<void>;
@@ -1702,15 +1703,15 @@ export async function createSale(
         if (!Number.isInteger(item.quantity) && kind!=="none")
           throw new BadRequestError("Use whole units for tracked stock.");
         if (kind==="none" && !item.batchId && !item.serialNumbers?.length) continue;
-        const windows = options.windowsTracking && env.windowsPilot && env.windowsTracking;
-        if (!(windows || options.androidQuote?.tracking) || options.androidAllowance || env.syncEnabled || item.uomConversionId ||
+        const checkSelection = options.quotationTracking || (options.windowsTracking && env.windowsPilot && env.windowsTracking);
+        if (!(checkSelection || options.androidQuote?.tracking) || options.androidAllowance || env.syncEnabled || item.uomConversionId ||
             seen.has(item.variantId) || (item.serialNumbers?.length ?? 0)>100 ||
             !(kind==="batch" && item.batchId && !item.serialNumbers?.length ||
               kind==="serial" && !item.batchId && item.serialNumbers?.length===item.quantity &&
               new Set(item.serialNumbers).size===item.quantity))
           throw new BadRequestError("Review tracked stock on a connected register.");
         seen.add(item.variantId);
-        if (windows) {
+        if (checkSelection) {
           if (data.reviewedTotal == null || bomByVariant.has(item.variantId))
             throw new BadRequestError("Review a standard tracked item before payment.");
           const rows = await choices({businessId,locationId},item.variantId,kind==="batch"?"batch":"serial","",0,

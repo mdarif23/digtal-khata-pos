@@ -59,6 +59,15 @@ test("adjusted tenders preserve the reviewed basket or stop before collecting mo
   assert.equal(matchesHold(basket.items,[{...basket.items[0],discount:undefined}]),false);
 });
 
+test("acknowledging a hold requires the exact batch, serials and price instruction", () => {
+  const items=[{variantId:1,quantity:1,batchId:3,priceOverride:{unitPrice:9,reason:"Match"}},
+    {variantId:2,quantity:2,serialNumbers:["A","B"]}];
+  assert.ok(matchesHold(items,structuredClone(items)));
+  for(const patch of [{batchId:5},{priceOverride:{unitPrice:9,reason:"Other"}},{priceOverride:{unitPrice:10,reason:"Match"}}])
+    assert.equal(matchesHold(items,[{...items[0],...patch},items[1]]),false);
+  assert.equal(matchesHold(items,[items[0],{...items[1],serialNumbers:["A","C"]}]),false);
+});
+
 test("draft edits preserve the source, accept Bengali numbers and remove only selected rows", () => {
   const source = [{quantity:1,discount:{type:"fixed",value:2}}, {quantity:4}];
   const draft = editBasket(source);

@@ -141,7 +141,7 @@ export async function registerAccess(header: string | undefined, trade = false) 
     u,
     owner,
     active,
-    can, role: actor.membership.roleSlug,
+    can, platform:s.platform, role: actor.membership.roleSlug,
     rights: {
       open: active && can("cash_register.open"),
       close: active && can("cash_register.close"),

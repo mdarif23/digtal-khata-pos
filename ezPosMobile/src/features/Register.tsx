@@ -389,9 +389,9 @@ export default function Register({
       setOffers(await api.bundles(shift.id));
       go("offers");
     }),true) : null;
-  const basketTools = !rows.some(r=>r.priceOverride) && !hasExtras && state?.baskets && !api.disconnected && shift ? button(
+  const basketTools = (!(hasExtras || tracked || rows.some(r=>r.priceOverride)) || state?.advanced) && state?.baskets && !api.disconnected && shift ? button(
     t("Holds and quotations", "রাখা ঝুড়ি ও কোটেশন"), () => run(async () => {
-      setBasketMenu(await api.baskets<BasketMenu>({ action: "menu" }));
+      setBasketMenu(await api.baskets<BasketMenu>({ action: "menu", ...(state?.advanced && {advanced:true}) }));
       go("baskets");
     }), true, !!outstanding,
   ) : null;
@@ -745,7 +745,7 @@ export default function Register({
             go(selection.fromCart?"cart":"sell");
           }}/>}
         {page === "baskets" && basketMenu ? (
-          <Baskets pricing={pricing} initial={basketMenu} request={api.baskets} bn={bn} rows={rows}
+          <Baskets extras={extras} advanced={!!state?.advanced} pricing={pricing} initial={basketMenu} request={api.baskets} bn={bn} rows={rows}
             customer={customer} currency={summary.currency} run={run} busy={busy}
             finish={(next,paid,restored) => {
               if (paid) {
@@ -756,6 +756,7 @@ export default function Register({
                 return;
               }
               if (next) {
+                setExtras({});
                 setPricing(restored ?? {});
                 setCustomer(null);
                 setName("");

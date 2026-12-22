@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { advancedEnabled, checkPricing, nativeQuantity, nativeCoupon, nativeDiscount, pricingEnabled } from "./registerPricing.js";
+import { advancedBasket, basketLines as lines, checkBasketAccess, extrasSchema, resolveSelection } from "./advancedBaskets.js";
+import { advancedEnabled, checkPricing, nativeCoupon, nativeDiscount, pricingEnabled } from "./registerPricing.js";
 import { env } from "../../config/env.js";
 import { db, pool } from "../../db/schema/index.js";
 import { heldSales } from "../../db/schema/heldSales.js";
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "../../utils/handleError.js";
 import { registerAccess } from "./registerOperations.js";
-import { convertNative, receiptPage, receiptDetail } from "./nativeCheckout.js";
+import { convertNative, receiptPage, receiptDetail, quotationExtras } from "./nativeCheckout.js";
 import { getCurrentSession } from "../cashRegisters/cashRegisters.service.js";
 import { createHeldSale, deleteHeldSale } from "../heldSales/heldSales.service.js";
 import { roundMoney } from "../../utils/roundMoney.js";
@@ -19,26 +20,23 @@ import { lockCounterMode } from "../businesses/checkoutAccess.js";
 const id = z.number().int().positive().max(2147483647);
 const key = z.uuid();
 const adjustments = { discount:nativeDiscount.optional(), couponCode:nativeCoupon.optional() };
-const lines = z.array(z.object({
-  discount:nativeDiscount.optional(),
-  variantId: id, quantity: nativeQuantity,
-}).strict()).min(1).max(100);
+const capable = { advanced:z.literal(true).optional() };
 const heldPricing = z.object(adjustments).strict();
 const offer = {
-  ...adjustments, items: lines, customerId: id.nullable(), notes: z.string().trim().max(500),
+  ...adjustments, ...extrasSchema.shape, items: lines, customerId: id.nullable(), notes: z.string().trim().max(500),
 };
 const command = z.discriminatedUnion("action", [
   z.object({action:z.literal("receipts"),search:z.string().trim().max(80),before:id.optional()}).strict(),
   z.object({action:z.literal("receipt"),id}).strict(),
-  z.object({action:z.literal("convert"),key,id,version:z.string().min(1).max(64),shiftId:id,
+  z.object({action:z.literal("convert"),...capable,key,id,version:z.string().min(1).max(64),shiftId:id,
     total:z.number().positive().max(99999999.99).multipleOf(0.01)}).strict(),
-  z.object({ action: z.literal("menu"), search: z.string().trim().max(80).optional() }).strict(),
+  z.object({ action: z.literal("menu"), ...capable, search: z.string().trim().max(80).optional() }).strict(),
   z.object({ action: z.literal("detail"), id }).strict(),
   z.object({ action: z.literal("transition"), key, id, version:z.string().min(1).max(64),
     to:z.enum(["sent","accepted","rejected","cancelled"]) }).strict(),
   z.object({ action: z.literal("ack"), key }).strict(),
   z.object({ action: z.literal("hold"), key, ...adjustments, items: lines, name: z.string().trim().min(1).max(120) }).strict(),
-  z.object({ action: z.literal("retrieve"), key, id }).strict(),
+  z.object({ action: z.literal("retrieve"), ...capable, key, id }).strict(),
   z.object({ action: z.literal("review"), ...offer }).strict(),
   z.object({ action: z.literal("quote"), key, ...offer, review: z.string().length(64) }).strict(),
 ]);
@@ -74,13 +72,18 @@ export async function basketOperation(header: string | undefined, input: unknown
     const waiting = (await pool.query(
       "SELECT result - 'pricingSnapshot' AS result FROM native_basket_operations WHERE owner_digest=$1 AND acknowledged_at IS NULL", [owner],
     )).rows[0]?.result ?? null;
+    if(waiting?.action==="retrieve" && advancedBasket(waiting.items,{})) {
+      if(!c.advanced) throw standard();
+      checkBasketAccess(actor,waiting.items,{});
+    }
     if (waiting?.action === "quote" && !create) throw denied();
     if (waiting?.action === "transition" && (!create || !view)) throw denied();
     if (waiting?.action === "convert" && !view) throw denied();
     const holds = (await pool.query(`
       SELECT id,name,created_at AS "createdAt",jsonb_array_length(items) AS count
       FROM held_sales WHERE business_id=$1 AND location_id=$2 AND name ILIKE $3
-        AND (expires_at IS NULL OR expires_at>now()) ORDER BY id DESC LIMIT 50`, [b,l,q])).rows;
+        AND ($4 OR items->0->>'nativeOnly' IS DISTINCT FROM 'true')
+        AND (expires_at IS NULL OR expires_at>now()) ORDER BY id DESC LIMIT 50`, [b,l,q,!!c.advanced])).rows;
     const quotes = view ? (await pool.query(`
       SELECT id,quote_number AS number,status,grand_total::float8 AS total FROM quotations
       WHERE business_id=$1 AND location_id=$2 AND quote_number ILIKE $3
@@ -102,7 +105,7 @@ export async function basketOperation(header: string | undefined, input: unknown
       FROM quotations q WHERE q.business_id=$1 AND q.location_id=$2 AND q.id=$3`,
       [b,l,c.id,can("customers.view")])).rows[0];
     if (!row) throw new NotFoundError("Quotation unavailable.");
-    return row;
+    return {...row,...await quotationExtras(actor,c.id)};
   }
   if (c.action === "ack") {
     const updated = await pool.query(`UPDATE native_basket_operations SET acknowledged_at=coalesce(acknowledged_at,now())
@@ -123,11 +126,12 @@ export async function basketOperation(header: string | undefined, input: unknown
       throw new BadRequestError("Customer unavailable.");
     checkPricing(data,can("pos.apply_discount"));
     const totals = await quoteSaleTotals(b,l,{items,customerId,cartDiscount:data.discount ?? null,
-      couponCode:data.couponCode,vatPercent:0},false,undefined,true);
+      couponCode:data.couponCode,deliveryZoneId:data.delivery?.zoneId,charges:data.charges,vatPercent:0},false,undefined,true);
     if (totals.couponError) throw new BadRequestError(totals.couponError);
-    const savings = Math.round((totals.itemsBase-totals.finalTotal+totals.vat)*100)/100;
+    const fees=roundMoney(totals.chargesTotal+(totals.deliveryFee??0));
+    const savings=roundMoney(totals.itemsBase-totals.finalTotal+totals.vat+fees);
     if (!totals.installedLines || !totals.installedNet || totals.marginProtection.reviewKey ||
-        (savings && !pricingEnabled()) || totals.chargesTotal || totals.usesTaxRules || totals.finalTotal<=0)
+        (savings && !pricingEnabled()) || totals.usesTaxRules || totals.finalTotal<=0)
       throw standard();
     const priced = z.array(z.tuple([id,z.number().positive(),z.number().nonnegative()]))
       .parse(JSON.parse(totals.installedLines))
@@ -138,15 +142,21 @@ export async function basketOperation(header: string | undefined, input: unknown
     // Fractional lines can have sub-cent gross amounts. Use the document's
     // rounding rules and refuse a draft that would disagree with checkout.
     const document = quotationTotals(priced,Number(totals.vatPercent));
-    if (priced.some(i=>i.discount<0) || document.vatTotal!==totals.vat || document.grandTotal!==totals.finalTotal)
+    if (priced.some(i=>i.discount<0) || document.vatTotal!==totals.vat || roundMoney(document.grandTotal+fees)!==totals.finalTotal)
       throw standard();
-    const draft = { items: priced, customerId, customerNameSnapshot:null, notes:notes || null, vatPercent:Number(totals.vatPercent) };
+    const terms=[
+      ...(data.charges??[]).map(charge=>charge.label+" · "+charge.amount.toFixed(2)),
+      ...(data.delivery?["Delivery · "+(totals.deliveryFee??0).toFixed(2)]:[]),
+    ].join("\n");
+    const draft = { items: priced, customerId, customerNameSnapshot:null, notes:notes || null,
+      terms:terms||null, vatPercent:Number(totals.vatPercent) };
     // Persist the original instructions separately from the allocated document
     // amounts so conversion can validate live promotions and redeem coupons once.
-    const pricingSnapshot = savings || data.discount || data.couponCode || items.some(i=>i.discount)
-      ? {businessId:b,locationId:l,customerId,items,discount:data.discount,couponCode:data.couponCode,priced}
+    const pricingSnapshot = savings || data.discount || data.couponCode || items.some(i=>i.discount) || advancedBasket(items,data)
+      ? {businessId:b,locationId:l,customerId,items,discount:data.discount,couponCode:data.couponCode,priced,
+          delivery:data.delivery,deliveryFee:totals.deliveryFee,charges:data.charges}
       : undefined;
-    return { draft, pricingSnapshot, review:hash([owner,draft,pricingSnapshot,totals.finalTotal]),
+    return { draft, fees, deliveryFee:totals.deliveryFee, pricingSnapshot, review:hash([owner,draft,pricingSnapshot,totals.finalTotal]),
       total:totals.finalTotal, vat:totals.vat, savings };
   }
 
@@ -186,11 +196,14 @@ export async function basketOperation(header: string | undefined, input: unknown
         or(isNull(heldSales.expiresAt),gt(heldSales.expiresAt,new Date())),
       )).for("update");
       if (!row) throw unavailable();
-      if (row.items.some(i => i.uomConversionId || i.serialNumbers?.length ||
+      const nativeOnly=row.items[0]?.nativeOnly===true;
+      if(nativeOnly && !c.advanced) throw standard();
+      if (row.items.some(i => i.uomConversionId || (!nativeOnly && i.serialNumbers?.length) ||
           (i.discount?.value && !pricingEnabled()))) throw standard();
       pricing = heldPricing.parse(row.items[0]?.basketPricing ?? {});
-      const parsed = lines.safeParse(row.items.map(({variantId,quantity,discount})=>({
+      const parsed = lines.safeParse(row.items.map(({variantId,quantity,discount,batchId,serialNumbers,priceOverride})=>({
         variantId,quantity,...(discount?.value && {discount}),
+        ...(nativeOnly && {batchId,serialNumbers,priceOverride}),
       })));
       if (!parsed.success) throw standard();
       items = parsed.data;
@@ -199,28 +212,33 @@ export async function basketOperation(header: string | undefined, input: unknown
       pricing = {...(c.discount && {discount:c.discount}), ...(c.couponCode && {couponCode:c.couponCode})};
     }
     checkPricing({...pricing,items},can("pos.apply_discount"));
+    checkBasketAccess(actor,items,c.action==="quote" || c.action==="review"?c:{});
     const ids = items.map(i => i.variantId);
     if (new Set(ids).size !== ids.length) throw standard();
     const variants = (await tx.execute(sql`
-      SELECT v.id,p.name,v.sku,v.sold_by_weight,coalesce(un.abbreviation,'pc') AS unit
+      SELECT v.id,p.name,v.sku,v.sold_by_weight,coalesce(p.tracking_type,'none') AS tracking,coalesce(un.abbreviation,'pc') AS unit
       FROM product_variants v JOIN products p ON p.business_id=v.business_id AND p.id=v.product_id
       LEFT JOIN units un ON un.id=p.unit_id AND un.business_id=p.business_id
       WHERE v.business_id=${b} AND v.id IN (${sql.join(ids.map(v=>sql`${v}`),sql`,`)})
-        AND v.status='active' AND p.status='active' AND coalesce(p.tracking_type,'none')='none'`)).rows;
+        AND v.status='active' AND p.status='active'`)).rows;
     if (variants.length !== ids.length) throw standard();
-    const resolved = items.map(i => {
+    const resolved = [];
+    for (const i of items) {
       const v = variants.find(v => v.id === i.variantId)!;
       const weighted=advancedEnabled() && v.sold_by_weight===true;
       if(!Number.isInteger(i.quantity) && !weighted)
         throw new BadRequestError("Fractional quantities require a connected weighed base unit.");
-      return {...i, ...(weighted && {soldByWeight:true}), productName:String(v.name).slice(0,255), sku:v.sku, unit:String(v.unit)};
-    });
+      const selection=await resolveSelection(actor,i,v.tracking,tx);
+      resolved.push({...i,...selection,...(weighted && {soldByWeight:true}),productName:String(v.name).slice(0,255),sku:v.sku,unit:String(v.unit)});
+    }
     let reply;
     let snapshot: Awaited<ReturnType<typeof price>>["pricingSnapshot"];
     if (c.action === "hold") {
       const held = await createHeldSale({businessId:b,locationId:l,actorUserId:u,name:c.name,
-        items:resolved.map(({variantId,quantity,productName,discount},index)=>({
-          variantId,quantity,productName,...(discount && {discount}),
+        items:resolved.map(({variantId,quantity,productName,discount,priceOverride,batchId,serialNumbers},index)=>({
+          variantId,quantity,productName,...(discount && {discount}),...(priceOverride && {priceOverride}),
+          ...(batchId && {batchId}),...(serialNumbers && {serialNumbers}),
+          ...(index===0 && advancedBasket(items,{}) && {nativeOnly:true}),
           ...(index===0 && (pricing.discount || pricing.couponCode) && {basketPricing:pricing}),
         }))},tx);
       reply = {action:c.action,key:c.key,...held,items,...pricing};
@@ -228,10 +246,10 @@ export async function basketOperation(header: string | undefined, input: unknown
       if (!(await deleteHeldSale(b,l,c.id,u,tx)).deleted) throw unavailable();
       reply = {action:c.action,key:c.key,id:c.id,items:resolved,...pricing};
     } else {
-      const {draft,review,total,vat,savings,pricingSnapshot} = await price(c);
-      if (c.action === "review") return { reply:{review,total,vat,savings}, notify:false };
+      const {draft,fees,deliveryFee,review,total,vat,savings,pricingSnapshot} = await price(c);
+      if (c.action === "review") return { reply:{review,total,vat,savings,deliveryFee,charges:c.charges}, notify:false };
       if (review !== c.review) throw new ConflictError("Prices changed. Review the quotation again.");
-      const quote = await createQuotation(b,l,u,draft,tx);
+      const quote = await createQuotation(b,l,u,draft,tx,fees);
       reply = {action:c.action,key:c.key,...quote,total};
       snapshot = pricingSnapshot;
     }

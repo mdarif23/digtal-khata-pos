@@ -128,6 +128,7 @@ export async function createQuotation(
   userId: number,
   input: QuotationInput,
   transaction?: Tx,
+  installedFees = 0,
 ): Promise<{ id: number; quoteNumber: string }> {
   if (input.items.length === 0) {
     throw new BadRequestError("A quotation needs at least one line.");
@@ -154,6 +155,8 @@ export async function createQuotation(
     customerName = customer.name;
   }
   const totals = computeTotals(input.items, input.vatPercent);
+  // Reviewed delivery and named charges sit outside merchandise VAT.
+  totals.grandTotal = roundMoney(totals.grandTotal + installedFees);
 
   const save = async (tx: Tx) => {
     const seq = await nextDocumentNumber(tx, businessId, "quotation");

@@ -38,15 +38,8 @@ export function formatDocumentDate(date: string | Date | null | undefined): stri
   return d.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 }
 
-/** Escape untrusted text for interpolation into the print HTML. */
-export function escapeHtml(value: unknown): string {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
+import { escapeHtml } from "../../../lib/escapeHtml.js";
+export { escapeHtml };
 
 /**
  * Human duration label for a warranty snapshot — "12 Months", "30 Days",
