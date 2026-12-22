@@ -140,8 +140,6 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
           ? labels[form.action]
           : t("Payments and returns", "পেমেন্ট ও ফেরত")}
       </Text>
-      {basket.delivery && <Text style={ui.label}>{t("Delivery","ডেলিভারি")} · {basket.delivery.quotedFee.toFixed(2)}</Text>}
-      {basket.charges?.map((c,i)=><Text key={i} style={ui.detail}>{c.label} · {c.amount.toFixed(2)}</Text>)}
       {error ? <Text style={ui.error}>{error}</Text> : null}
       {r ? (
         <View style={ui.card}>
@@ -202,6 +200,13 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
           </Text>
         </View>
       ) : null}
+      {!pending && !result && basket.delivery && <>
+        <Text style={ui.detail}>{t("Delivery","ডেলিভারি")} · {basket.delivery.quotedFee.toFixed(2)} · {basket.delivery.name}</Text>
+        <Text style={ui.detail}>{basket.delivery.phone} · {basket.delivery.address}</Text>
+      </>}
+      {!pending && !result && basket.charges?.map((c,i)=>(
+        <Text key={i} style={ui.detail}>{c.label} · {c.amount.toFixed(2)}</Text>
+      ))}
       {!pending && !result && tracked.map(i=>(
         <Text key={i.variantId} style={ui.detail}>
           {i.serialNumbers?.join(", ") ?? t("Batch","ব্যাচ")+" #"+i.batchId} × {i.quantity}

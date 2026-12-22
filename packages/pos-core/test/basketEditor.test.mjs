@@ -124,7 +124,7 @@ test("verified payments keep selected stock, require new server support and allo
     assert.deepEqual(tradeCommand(form,order),{...order,action,cash:20});
     assert.throws(()=>tradeCommand({...form,amount:"100"},order));
     for(const patch of [{total:0},{items:[items[0],items[0]]},{items:[{...items[1],serialNumbers:["A","A"]}]},
-      {delivery:{zoneId:1,quotedFee:5}},{charges:[{label:"Extra",amount:1}]},
+      {delivery:{zoneId:1,quotedFee:5}},{charges:[{label:"Extra",amount:0}]},
       {items:[{...items[0],priceOverride:{unitPrice:12,reason:"Offer"}}]}])
       assert.throws(()=>tradeCommand(form,{...order,...patch}));
   }
@@ -146,10 +146,39 @@ test("tracked customer payments need a customer and current server support and r
     assert.deepEqual(pay.items,items);
     assert.equal(pay.cash,5);
     if(action==="loyalty_points") assert.equal(pay.points,20);
-    for(const patch of [{customerId:null},{total:0},{charges:[{label:"Extra",amount:1}]},
+    for(const patch of [{customerId:null},{total:0},{charges:[{label:"Extra",amount:-1}]},
       {items:[items[0],items[0]]},{items:[{...items[1],quantity:2}]}])
       assert.throws(()=>tradeCommand(form,{...order,...patch},undefined,{rate:2,min:1,max:20}));
   }
+});
+
+test("tracked delivery and pickup charges require a capable server and retain the reviewed selection",()=>{
+  const items=[{variantId:2,quantity:1,uomConversionId:null,batchId:11},
+    {variantId:3,quantity:1,uomConversionId:null,serialNumbers:["SN-2"]}];
+  const delivery={name:"Lab",phone:"01700000000",address:"Test lane",zoneId:2,quotedFee:10};
+  const charges=[{label:"Packing",amount:3.5},{label:"Handling",amount:1.5}];
+  const basket={items,shiftId:3,customerId:11,total:60,delivery,charges};
+  const older={trackedCustomerPayment:true,trackedVerifiedPayment:true,trackedExchange:true};
+  const rights={...older,trackedExtras:true};
+  const methods=["due","store_credit","loyalty_points","card","bangla_qr"];
+  for(const order of [basket,{...basket,delivery:undefined,total:50},{...basket,charges:undefined,total:55}]){
+    assert.deepEqual(basketTradeActions(order,older),[]);
+    assert.deepEqual(basketTradeActions(order,rights),methods);
+    assert.deepEqual(basketTradeActions({...order,customerId:null},rights),methods.slice(3));
+    for(const action of methods){
+      const cmd=tradeCommand({...blankTrade,action,amount:"10"},order,undefined,{rate:2,min:1,max:30});
+      assert.deepEqual(cmd.items,items);
+      assert.deepEqual(cmd.delivery,order.delivery);
+      assert.deepEqual(cmd.charges,order.charges);
+      assert.equal(cmd.total,order.total);
+      if(action==="loyalty_points") assert.equal(cmd.points,(order.total-10)/2);
+    }
+    assert.throws(()=>tradeCommand({...blankTrade,action:"exchange"},order));
+  }
+  for(const patch of [{delivery:{...delivery,quotedFee:undefined}},{delivery:{...delivery,phone:"bad"}},
+    {delivery:{...delivery,address:"ss"}},{charges:[{label:" ",amount:1}]},{charges:Array(21).fill(charges[0])},
+    {charges:[{label:"Test",amount:0.123}]}])
+    assert.throws(()=>tradeCommand({...blankTrade,action:"card"},{...basket,...patch}));
 });
 
 test("packaged quotation conversion needs a capable register and empty basket",()=>{

@@ -159,6 +159,7 @@ export async function tradeRights({ b, can, role, platform }: Actor) {
     return: env.nativeReturns && manager && can("sales.return"),
     exchange,
     trackedExchange: exchange && tracking,
+    trackedExtras: tracking && sell && env.nativeDelivery && can("pos.view"),
     trackedVerifiedPayment: tracking && sell && (env.nativeCard || env.nativeQr),
     trackedCustomerPayment: tracking && (payments || (env.nativeDue && sell && can("customers.view"))),
     void: env.nativeVoids && manager && can("sales.void"),
@@ -456,8 +457,9 @@ export async function tradeOperation(
     if (trackedPayment) {
       const verified = cmd.action === "card" || cmd.action === "bangla_qr";
       if (!(verified ? allowed.trackedVerifiedPayment : allowed.trackedCustomerPayment)) throw deny();
-      if (cmd.delivery || cmd.charges?.length || cmd.items.some(i => i.priceOverride))
-        throw new BadRequestError("Use tracked payments without delivery, charges or price overrides.");
+      if ((cmd.delivery || cmd.charges?.length) && !allowed.trackedExtras) throw deny();
+      if (cmd.items.some(i => i.priceOverride))
+        throw new BadRequestError("Use tracked payments without price overrides.");
     }
     if (items.length) {
       const ids = [...new Set(items.map((row) => row.variantId))];

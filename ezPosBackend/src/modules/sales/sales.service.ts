@@ -1732,6 +1732,10 @@ export async function createSale(
         if (!Number.isInteger(item.quantity) && kind!=="none")
           throw new BadRequestError("Use whole units for tracked stock.");
         if (kind==="none" && !item.batchId && !item.serialNumbers?.length) continue;
+        // A verified payment uses the fees already approved at initiation.
+        // Fresh tracked cash sales also need the delivery switch for standalone charges.
+        if (!options.hostedCard && data.charges?.length && (!env.nativeDelivery || data.reviewedTotal == null))
+          throw new ConflictError("Review the sale charges on the connected register.");
         const checkSelection = options.quotationTracking || options.verifiedTracking ||
           (options.nativeCredit && options.trackedCustomerPayment) ||
           (options.windowsTracking && env.windowsPilot && env.windowsTracking);

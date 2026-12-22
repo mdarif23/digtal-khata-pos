@@ -193,8 +193,11 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
               {!pending && !result && tracked.map(i=><span key={i.variantId} className="block">
                 {i.serialNumbers?.join(", ") ?? "Batch #"+i.batchId} × {i.quantity}
               </span>)}
-              {order?.delivery && <span className="block">Delivery · {money(order.delivery.quotedFee)} · {order.delivery.name}</span>}
-              {order?.charges?.map((c,i)=><span className="block" key={i}>{c.label} · {money(c.amount)}</span>)}
+              {!pending && !result && order?.delivery && <>
+                <span className="block">Delivery · {money(order.delivery.quotedFee)} · {order.delivery.name}</span>
+                <span className="block break-words">{order.delivery.phone} · {order.delivery.address}</span>
+              </>}
+              {!pending && !result && order?.charges?.map((c,i)=><span className="block" key={i}>{c.label} · {money(c.amount)}</span>)}
             </DialogDescription>
           </DialogHeader>
           {error && (

@@ -160,14 +160,20 @@ for (const action of ["store_credit","loyalty_points"]) for (const tracked of [f
   });
 }
 
-for (const method of ["untracked","card","bangla_qr"]) test(method+" restores a verified split by key after a restart", async (t) => {
-  const action=method==="untracked"?"card":method;
+for (const method of ["untracked","card","bangla_qr","delivery-card","delivery-qr"]) test(method+" restores a verified split by key after a restart", async (t) => {
+  const action=method.endsWith("qr")?"bangla_qr":"card";
   const items=method==="untracked"?base.items:[{...base.items[0],batchId:42},{...base.items[0],variantId:2,serialNumbers:["LAB28"]}];
-  const payload={...base,action,items};
+  const extras=method.startsWith("delivery-") ? {
+    delivery:{name:"Buyer29",phone:"01700000000",zoneId:19,quotedFee:10,address:"Lab lane"},
+    charges:[{label:"Wrap29",amount:5}],
+  } : {};
+  const payload={...base,action,items,...extras};
   const f = fixture(t);
   let key;
   const client = f.client(async (cmd) => {
     assert.deepEqual(cmd.items, items);
+    assert.deepEqual(cmd.delivery,extras.delivery);
+    assert.deepEqual(cmd.charges,extras.charges);
     key = cmd.key;
     return {
       action,
@@ -185,7 +191,7 @@ for (const method of ["untracked","card","bangla_qr"]) test(method+" restores a 
   assert.equal(reply.status, "pending");
   assert.doesNotMatch(
     JSON.stringify(client.read()),
-    /private-link|7007|variantId|batchId|serialNumbers|LAB28/,
+    /private-link|7007|variantId|batchId|serialNumbers|LAB28|Buyer29|01700000000|Lab lane|Wrap29/,
   );
   f.restart();
   const other = f.client(() => assert.fail(), "other");

@@ -1928,7 +1928,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
           {items:[batch,{...pick,serialNumbers:["MISSING"]}]},{items:[batch,batch]},
           {items:[{...batch,batchId:serial.batchId},pick]},{items:[batch,{...pick,serialNumbers:undefined}]},
           {action:"bangla_qr"},{action:"card"},{total:39},{customerId:null},
-          {charges:[{label:"Extra",amount:1}],total:41},
+          {charges:[{label:"Extra",amount:0}],total:40},
         ]) assert.ok([400,403,409].includes((await call({...tracked,...patch})).status));
         assert.equal(await remaining(),2);
         assert.equal((await lookup()).data.storeCredit,35);
@@ -1952,9 +1952,47 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         const due=await call({...credit,key:randomUUID(),items:[{...batch,batchId:(await sql.query("SELECT min(id) AS id FROM inventory_batches WHERE variant_id=$1",[batch.variantId])).rows[0].id}],action:"due",cash:5});
         assert.equal(due.status,200,JSON.stringify(due));
         assert.equal(due.data.due,15);
+        const lot29=await trackedProduct("batch"), unit29=await trackedProduct("serial");
+        const serial29="DELIVERY-"+platform;
+        await sql.query(`INSERT INTO serial_numbers(business_id,location_id,variant_id,batch_id,serial_number,status)
+          VALUES($1,$2,$3,$4,$5,'in_stock')`,[businessId,locationId,unit29.variantId,unit29.batchId,serial29]);
+        const ship={zoneId,quotedFee:10,name:"Recipient",phone:"01700000000",address:"Test lane"};
+        const fees=[{label:"Packing",amount:3.5},{label:"Handling",amount:1.5}];
+        const chargeSale={...credit,key:randomUUID(),items:[lot29],delivery:ship,charges:fees,cash:15,total:35};
+        await sql.query("INSERT INTO customer_credits(business_id,customer_id,amount,source_type) VALUES($1,$2,20,'manual')",[businessId,customerId]);
+        Object.assign(env,{nativeDelivery:false});
+        assert.equal((await call({action:"status"})).data.trackedExtras,false);
+        assert.equal((await call(chargeSale)).status,403);
+        Object.assign(env,{nativeDelivery:true});
+        assert.equal((await call({action:"status"})).data.trackedExtras,true);
+        for(const patch of [{delivery:{...ship,quotedFee:9}},{delivery:{...ship,phone:"123"}},
+          {charges:[{label:"",amount:5}]},{total:34},{items:[{...lot29,priceOverride:{unitPrice:20,reason:"Test"}}]}])
+          assert.ok([400,409].includes((await call({...chargeSale,...patch})).status));
+        assert.equal((await lookup()).data.storeCredit,20);
+        const shipped=await call(chargeSale);
+        assert.equal(shipped.status,200,JSON.stringify(shipped));
+        assert.equal(shipped.data.redeemed,20);
+        assert.equal((await lookup()).data.storeCredit,0);
+        assert.deepEqual((await call({action:"recover",key:chargeSale.key})).data,shipped.data);
+        await sql.query("INSERT INTO loyalty_ledger(business_id,customer_id,points,source_type) VALUES($1,$2,8,'manual')",[businessId,customerId]);
+        await sql.query("INSERT INTO loyalty_points_batches(business_id,customer_id,points_original,points_remaining) VALUES($1,$2,8,8)",[businessId,customerId]);
+        const pickup=await call({...points,key:randomUUID(),items:[lot29],charges:fees,cash:9,total:25});
+        assert.equal(pickup.status,200,JSON.stringify(pickup));
+        assert.equal(pickup.data.points,8);
+        const onAccount=await call({...chargeSale,action:"due",key:randomUUID(),items:[
+          {variantId:unit29.variantId,quantity:1,uomConversionId:null,serialNumbers:[serial29]}]});
+        assert.equal(onAccount.status,200,JSON.stringify(onAccount));
+        assert.equal(onAccount.data.due,20);
+        for(const receipt of [shipped.data,pickup.data,onAccount.data]){
+          const saved=await sql.query(`SELECT counter_delivery,delivery_fee::float8 fee,final_total::float8 total
+            FROM sales WHERE id=$1 AND business_id=$2`,[receipt.saleId,businessId]);
+          const isDelivery=receipt!==pickup.data;
+          assert.deepEqual(saved.rows,[{counter_delivery:isDelivery,fee:isDelivery?10:0,total:isDelivery?35:25}]);
+          assert.deepEqual((await sql.query("SELECT label,amount::float8 amount FROM sale_charges WHERE sale_id=$1 ORDER BY sort_order",[receipt.saleId])).rows,fees);
+        }
         Object.assign(env,{windowsTracking:false,androidTracking:false});
         assert.deepEqual((await call({action:"recover",key:tracked.key})).data,first.data);
-        const close=await reg({action:"close",shiftId,key:randomUUID(),amount:18});
+        const close=await reg({action:"close",shiftId,key:randomUUID(),amount:57});
         assert.equal(close.data.difference,0,JSON.stringify(close));
       } finally {
         await sql.query("DELETE FROM loyalty_programs WHERE business_id=$1",[businessId]);
@@ -2596,14 +2634,22 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         const before=starts, card=action==="card";
         const pay={...trackedPay,action,key:randomUUID(),
           items:card?[batchPick,snPick]:[batchPick,{variantId:replacement,quantity:2,uomConversionId:null}],
-          total:card?45:110,cash:card?5:0};
+          delivery,charges:[{label:"Packing",amount:5}],total:card?60:125,cash:card?5:0};
+        assert.equal((await call({...pay,delivery:{...delivery,quotedFee:9}})).status,409);
+        assert.equal((await call({...pay,total:pay.total-1})).status,409);
+        assert.equal(starts,before);
         const pending=await ok(pay);
         assert.equal(pending.status,"pending");
         assert.ok(pending.code);
         assert.equal((await ok(pay)).transactionId,pending.transactionId);
         assert.equal(Number(amount),pay.total-pay.cash);
+        await sql.query("UPDATE storefront_delivery_zones SET rate=25 WHERE id=$1",[zoneId]);
         valid=true;
         const done=await recover(pay.key);
+        await sql.query("UPDATE storefront_delivery_zones SET rate=10 WHERE id=$1",[zoneId]);
+        const snapshot=await sql.query(`SELECT s.delivery_fee::float8 fee,s.final_total::float8 total,c.label,c.amount::float8 amount
+          FROM sales s JOIN sale_charges c ON c.sale_id=s.id WHERE s.id=$1 AND s.counter_delivery`,[done.saleId]);
+        assert.deepEqual(snapshot.rows,[{fee:10,total:pay.total,label:"Packing",amount:5}]);
         assert.equal(done.status,"completed",JSON.stringify(done));
         assert.deepEqual(await recover(pay.key),done);
         assert.equal(starts,before+1);

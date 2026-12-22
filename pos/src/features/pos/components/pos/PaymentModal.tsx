@@ -273,7 +273,8 @@ export function PaymentModal({
 
         {(!window.ezposDesktop || window.ezposDesktop.delivery) && <CounterDeliveryFields form={form} />}
         {onMorePayments && delivery && <Button type="button" variant="outline"
-          disabled={isSubmitting || waitingForQuote || waitingForDeliveryFee || disconnected || tracked.length>0}
+          disabled={isSubmitting || waitingForQuote || waitingForDeliveryFee || disconnected || selectionMissing ||
+            (tracked.length>0 && (!window.ezposDesktop?.advanced || cart.some(i=>i.priceOverride)))}
           onClick={()=>void verifyPayment(onMorePayments)}>More delivery payments</Button>}
         {waitingForQuote && !waitingForDeliveryFee && (
           <p role="status" className="text-sm text-muted-foreground">

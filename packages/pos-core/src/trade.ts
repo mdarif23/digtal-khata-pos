@@ -30,6 +30,7 @@ export type Reversal = "return" | "exchange" | "void";
 export type TradeRights = Record<Tender | Reversal | "split", boolean> & {
   redemption?: Redemption | null;
   trackedExchange?: boolean;
+  trackedExtras?: boolean;
   trackedCustomerPayment?: boolean;
   trackedVerifiedPayment?: boolean;
 };
@@ -318,13 +319,14 @@ export function requiresSale(basket:Basket) {
 }
 export function basketTradeActions(basket: Basket, rights?: TradeRights | null) {
   const tracked = trackedReplacements(basket).length > 0;
-  const standard = !requiresSale(basket);
+  const hasExtras = !!(basket.delivery || basket.charges?.length);
+  const trackedPayment = !basket.items.some(i=>i.priceOverride) && (!hasExtras || !!rights?.trackedExtras);
   return (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
     .filter(action => {
-      if (action === "exchange") return standard && (!tracked || !!rights?.trackedExchange);
+      if (action === "exchange") return !requiresSale(basket) && (!tracked || !!rights?.trackedExchange);
       if (action === "card" || action === "bangla_qr")
-        return !tracked || (standard && !!rights?.trackedVerifiedPayment);
-      return !!basket.customerId && (!tracked || (standard && !!rights?.trackedCustomerPayment));
+        return !tracked || (trackedPayment && !!rights?.trackedVerifiedPayment);
+      return !!basket.customerId && (!tracked || (trackedPayment && !!rights?.trackedCustomerPayment));
     });
 }
 
@@ -394,9 +396,18 @@ export function tradeCommand(
   const tracked = trackedReplacements(basket);
   if (tracked.length) {
     if (action === "return" || action === "void" ||
-        requiresSale(basket) || !money(basket.total) || basket.total <= 0)
+        items.some(i=>i.priceOverride) || !money(basket.total) || basket.total <= 0)
       throw Error("Review the tracked checkout and select an available payment or exchange.");
     checkTrackedLines(basket, tracked);
+    const { delivery, charges } = basket;
+    if (charges && (charges.length > 20 || charges.some(c =>
+      !c.label?.trim() || c.label.trim().length > 120 || !money(c.amount) || c.amount <= 0)))
+      throw Error("Check the charge names and amounts.");
+    if (delivery && (!delivery.name?.trim() || delivery.name.trim().length > 100 ||
+        !delivery.phone || !/^(?:\+?88)?01\d{9}$/.test(delivery.phone.replace(/[\s()-]/g,"")) ||
+        !delivery.address || delivery.address.trim().length < 5 || delivery.address.trim().length > 250 ||
+        (delivery.instructions?.trim().length ?? 0) > 250))
+      throw Error("Check the delivery recipient, phone and address.");
   }
   if(requiresSale(basket) && (action==="exchange" || action==="return" || action==="void"))
     throw Error("Use a new sale for delivery, charges or overrides.");
