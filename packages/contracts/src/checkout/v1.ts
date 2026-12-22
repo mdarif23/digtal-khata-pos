@@ -77,6 +77,8 @@ export const saleLineV1 = z
     // UOM (migration 0062): the selling unit for this line. The server
     // resolves the authoritative factor/price — client values advisory.
     uomConversionId: z.number().int().positive().nullish(),
+    // Installed tills echo the reviewed number of tracked pieces per pack.
+    trackedPackSize: z.number().int().positive().max(2147483647).optional(),
     // POS price override (Phase 6, migration 0063): replaces the DB selling
     // price FOR THIS LINE ONLY (never the variant row). The unit price is in
     // the ENTERED selling unit. Gated by pricing.price_override; the line is

@@ -18,8 +18,8 @@ export const basketLines=z.array(z.object({
 export const basketEntries=z.array(basketLines.element.extend({
   uomConversionId:id.optional(),conversionFactor:id.optional(),
 }).strict().refine(i=>!!i.uomConversionId===!!i.conversionFactor &&
-  (!i.uomConversionId || (Number.isInteger(i.quantity) && !i.batchId && !i.serialNumbers)),
-  "Use a whole, untracked package.")).min(1).max(100);
+  (!i.uomConversionId || Number.isInteger(i.quantity)),
+  "Use a whole package with its reviewed size.")).min(1).max(100);
 
 export async function resolvePack(tx:DbTransaction,businessId:number,line:{variantId:number;uomConversionId?:number|undefined;conversionFactor?:number|undefined}){
   if(!line.uomConversionId) return;
@@ -66,14 +66,15 @@ export function checkBasketAccess(actor:Actor, items:Line[], extras:Extras) {
 // A hold does not reserve stock. Resolve identifiers again at each handoff.
 export async function resolveSelection(actor:Actor,line:Line,kind:unknown,tx:DbTransaction) {
   if(kind==="none" && !line.batchId && !line.serialNumbers) return {};
-  if(!Number.isInteger(line.quantity) || !(
+  const pieces=line.quantity*(line.conversionFactor??1);
+  if(!Number.isInteger(line.quantity) || !Number.isSafeInteger(pieces) || !(
     kind==="batch" && line.batchId && !line.serialNumbers ||
-    kind==="serial" && !line.batchId && line.serialNumbers?.length===line.quantity &&
-    new Set(line.serialNumbers).size===line.quantity
+    kind==="serial" && !line.batchId && line.serialNumbers?.length===pieces &&
+    new Set(line.serialNumbers).size===pieces
   )) throw new BadRequestError("Choose the exact batch or distinct serial numbers.");
   const rows=await choices({businessId:actor.b,locationId:actor.l},line.variantId,kind,"",0,line,tx);
   if(rows.length!==(line.serialNumbers?.length??1) ||
-    rows.some(r=>Number(r.available)<(kind==="batch"?line.quantity:rows.filter(x=>x.batchId===r.batchId).length)))
+    rows.some(r=>Number(r.available)<(kind==="batch"?pieces:rows.filter(x=>x.batchId===r.batchId).length)))
     throw new ConflictError("Selected stock is unavailable. Check the batch or serial numbers.");
   return kind==="batch"?{batch:String(rows[0]!.batch)}:{};
 }

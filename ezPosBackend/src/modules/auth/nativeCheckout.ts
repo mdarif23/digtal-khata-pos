@@ -157,7 +157,9 @@ export async function convertNative(actor:Actor, c:Conversion) {
     customerId:quote.customer_id,saleDate:new Date().toISOString(),
     items:items.map((i,index)=>{
       const original=ordered[index];
-      return {...i,...original,discount:original?.discount??null};
+      return {...i,...original,discount:original?.discount??null,
+        ...(original?.uomConversionId && (original.batchId || original.serialNumbers) &&
+          {trackedPackSize:original.conversionFactor})};
     }),
     ...(snapshot?.delivery && {delivery:{...snapshot.delivery,quotedFee:snapshot.deliveryFee}}),
     ...(snapshot?.charges && {charges:snapshot.charges}),

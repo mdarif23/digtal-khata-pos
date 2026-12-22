@@ -39,14 +39,18 @@ export function hasTracking(r:Row) { return !!(r.batchId || r.serialNumbers?.len
 export function trackingLabel(r:Row) {
   return r.serialNumbers?.join(", ") ?? (r.batchId ? (r.batch+" · #"+r.batchId) : "");
 }
-export function trackedRow(v:Variant,serials:string[],lot?:TrackingChoice,quantity=1):Row {
-  const item={variantId:v.id,name:v.name+" · "+(v.sku || "#"+v.id),unit:{id:null,label:v.unit,factor:1}};
+export function trackedRow(v:Variant,serials:string[],lot?:TrackingChoice,quantity=1,pack?:Unit):Row {
+  const unit=pack??{id:null,label:v.unit,factor:1};
+  if(!Number.isSafeInteger(unit.factor) || unit.factor<1 || (unit.id===null ? unit.factor!==1 :
+      !v.packs.some(p=>p.id===unit.id && p.factor===unit.factor)))
+    throw Error("Check the current package size.");
+  const item={variantId:v.id,name:v.name+" · "+(v.sku || "#"+v.id),unit};
   if (v.tracking==="batch" && lot && !serials.length && Number.isInteger(quantity) &&
-      quantity>0 && quantity<=Math.min(99999,lot.available))
+      quantity>0 && quantity<=99999 && quantity*unit.factor<=lot.available)
     return {...item,batchId:lot.batchId,batch:lot.batch,quantity};
-  if (v.tracking==="serial" && !lot && serials.length>0 && serials.length<=100 &&
+  if (v.tracking==="serial" && !lot && serials.length>0 && serials.length<=100 && serials.length%unit.factor===0 &&
       serials.every(n=>n.trim()) && new Set(serials).size===serials.length)
-    return {...item,serialNumbers:[...serials],quantity:serials.length};
+    return {...item,serialNumbers:[...serials],quantity:serials.length/unit.factor};
   throw Error("Check the batch quantity or selected serial numbers.");
 }
 export type DeliveryZone = {id:number;name:string;storefrontName:string;rate:number;freeThreshold:number|null};

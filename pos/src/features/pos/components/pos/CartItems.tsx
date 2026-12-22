@@ -509,8 +509,10 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
 
   // Sell units for the switcher chip — lazily fetched per cart line and
   // cached; single-unit products never render any of this UI.
-  const { data: sellUnits } = useSellUnits(variantId, !isSerial);
-  const units = sellUnits?.units ?? [];
+  const trackedUnits=!!(window.ezposDesktop?.advanced && window.ezposDesktop.tracking && (isSerial || isBatchLine));
+  const { data: sellUnits } = useSellUnits(variantId, !isSerial || trackedUnits);
+  const units = (sellUnits?.units ?? []).filter(u=>!trackedUnits ||
+    (Number.isSafeInteger(u.conversionFactor) && u.conversionFactor>0 && (!isSerial || u.conversionFactor<=100)));
   const hasPackagingUnits = units.length > 1;
   const baseUnitLabel =
     sellUnits?.baseUnit?.abbreviation ?? sellUnits?.baseUnit?.name ?? null;
@@ -519,6 +521,10 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
     (hasPackagingUnits ? baseUnitLabel : null);
 
   const handleSwitchUnit = (unit: SellUnitOption) => {
+    if (trackedUnits && isSerial && cartSerials.length % unit.conversionFactor !== 0) {
+      toast.add({type:"error",description:"Select serials for complete packs of "+unit.conversionFactor+" pieces."});
+      return;
+    }
     const result = switchLineUnit(variantId, lineUnit, unit);
     if (!result.ok) {
       if (result.reason === "below-one-package") {
@@ -566,7 +572,7 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
       {/* Compact density: the POS must show 5+ lines on a laptop — controls
           share ONE toolbar row instead of stacking three always-open blocks. */}
       <CardContent className="p-2 sm:p-3">
-        <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+        <div className={trackedUnits ? "flex flex-wrap items-center gap-2" : "flex flex-wrap items-center gap-2 sm:flex-nowrap"}>
           <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-muted/40">
             <ProductImage src={item.variants[0]?.imageUrl??item.imageUrl ?? null} alt={item.name} />
           </div>
@@ -589,7 +595,7 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
             </span>
 
             <div className="flex flex-wrap items-center gap-1">
-              {(isUomLine || hasPackagingUnits) && !isSerial && (
+              {(isUomLine || hasPackagingUnits) && (!isSerial || trackedUnits) && (
                 <UnitSwitcher
                   units={units}
                   currentUomConversionId={lineUnit}
@@ -620,6 +626,10 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
                 variantId={variantId}
                 selected={cartSerials}
                 onConfirm={(serials) => {
+                  if (isUomLine && serials.length % conversionFactor !== 0) {
+                    toast.add({type:"error",description:"Select complete packs of "+conversionFactor+" serials."});
+                    return false;
+                  }
                   if (
                     !addSerialItem(
                       { ...item, name: item.name },
@@ -639,7 +649,7 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
                   return true;
                 }}
               />
-              <div className="ml-auto flex w-full items-center justify-end gap-2 sm:w-auto">
+              <div className={`ml-auto flex w-full items-center justify-end gap-2 ${trackedUnits ? "" : "sm:w-auto"}`}>
                 <Button
                   type="button"
                   onClick={() => {
@@ -691,7 +701,7 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
                 />
               )}
               <div
-                className={`ml-auto flex w-full items-center justify-end gap-1 sm:w-auto ${
+                className={`ml-auto flex w-full items-center justify-end gap-1 ${trackedUnits ? "" : "sm:w-auto"} ${
                   isBatchLine ? "flex-wrap" : ""
                 }`}
               >

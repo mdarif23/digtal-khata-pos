@@ -152,7 +152,27 @@ test("tracked price overrides require separate server support and keep the revie
   for(const change of [{unitPrice:0},{unitPrice:2.555},{unitPrice:Infinity},{reason:" "},{reason:"x".repeat(301)}])
     assert.throws(()=>tradeCommand({...blankTrade,action:"card"},{...order,items:[
       {...items[0],priceOverride:{...priceOverride,...change}},items[1]]}));
-  assert.throws(()=>tradeCommand({...blankTrade,action:"exchange"},order),/new sale/);
+  assert.deepEqual(basketTradeActions(order,{...rights,exchangePriceOverride:true}),[...actions,"exchange"]);
+  assert.deepEqual(basketTradeActions(extra,{...rights,exchangePriceOverride:true}),actions);
+});
+
+test("tracked packages bind whole pieces and the override to reviewed exchanges",()=>{
+  const serial={variantId:8,quantity:1,uomConversionId:3,trackedPackSize:2,serialNumbers:["A","B"]};
+  const lot={variantId:9,quantity:2,uomConversionId:5,trackedPackSize:3,batchId:10,
+    priceOverride:{unitPrice:30,reason:"Box rate"}};
+  const order={items:[serial,lot],shiftId:3,total:80,customerId:null};
+  const old={trackedExchange:true,trackedPriceOverride:true,trackedVerifiedPayment:true};
+  assert.deepEqual(basketTradeActions(order,old),[]);
+  assert.deepEqual(basketTradeActions(order,{...old,trackedPacks:true}),["card","bangla_qr"]);
+  assert.deepEqual(basketTradeActions(order,{...old,trackedPacks:true,exchangePriceOverride:true}),["card","bangla_qr","exchange"]);
+  const original={saleId:5,invoice:"RC",multiLine:true,lines:[{saleItemId:9,quantity:1,remaining:1}]};
+  const form={...blankTrade,action:"exchange",line:9,pin:"142857",reason:"Size",amount:"40"};
+  const cmd=tradeCommand(form,order,original);
+  assert.equal(cmd.reviewedTotal,80);
+  assert.deepEqual(cmd.replacements,order.items);
+  for(const invalid of [{trackedPackSize:1},{trackedPackSize:undefined},{trackedPackSize:2.5},{quantity:2},{uomConversionId:null}])
+    assert.throws(()=>tradeCommand(form,{...order,items:[{...serial,...invalid}]},original));
+  assert.throws(()=>tradeCommand(form,{...order,charges:[{label:"Fee",amount:1}]},original));
 });
 
 test("tracked customer payments need a customer and current server support and retain each selection",()=>{

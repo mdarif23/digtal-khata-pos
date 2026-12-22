@@ -88,8 +88,8 @@ export function PaymentModal({
   const { t } = useTranslation();
   const cart = useCartStore((state) => state.cart);
   const tracked = window.ezposDesktop ? cart.filter(i=>i.trackingType==="batch" || i.trackingType==="serial") : [];
-  const selectionMissing = tracked.some(i=>!window.ezposDesktop?.tracking || i.uomConversionId ||
-    (i.trackingType==="batch" ? !i.batchId : i.serialNumbers?.length!==i.quantity));
+  const selectionMissing = tracked.some(i=>!window.ezposDesktop?.tracking || (i.uomConversionId && !window.ezposDesktop.advanced) ||
+    (i.trackingType==="batch" ? !i.batchId : i.serialNumbers?.length!==i.quantity*(i.conversionFactor??1)));
   // The server quote is the authoritative charge target: it already includes
   // the coupon discount and the exclusive/inclusive tax split. Deriving the
   // charge from subTotal + vat here double-counts inclusive tax and misses
@@ -185,7 +185,7 @@ export function PaymentModal({
           </DialogDescription>
           {tracked.length>0 && <div className="max-h-32 overflow-auto text-sm">
             {tracked.map(i=><p className="break-words" key={i.variants[0]?.id}>
-              {i.name} × {i.quantity} · {i.trackingType==="batch"?i.batchNumber:i.serialNumbers?.join(", ")}
+              {i.name} × {i.quantity}{i.uomConversionId && " × "+i.conversionFactor+" pieces"} · {i.trackingType==="batch"?i.batchNumber:i.serialNumbers?.join(", ")}
             </p>)}
             {selectionMissing && <p role="alert" className="text-destructive">Return to the cart and select eligible batches and serial numbers in base units before taking cash.</p>}
           </div>}

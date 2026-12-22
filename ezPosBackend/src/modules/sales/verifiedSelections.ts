@@ -14,7 +14,8 @@ function heldLines(businessId: number, locationId: number | SQL, variantId: numb
 }
 
 export function heldBatchUnits(businessId: number, locationId: number, variantId: number, batch: SQL) {
-  return sql<number>`(SELECT coalesce(sum((held.line->>'quantity')::double precision),0)
+  return sql<number>`(SELECT coalesce(sum(CASE WHEN held.line->>'trackedPackSize' IS NOT NULL
+      THEN h.quantity ELSE (held.line->>'quantity')::double precision END),0)
     ${heldLines(businessId,locationId,variantId)}
     AND held.line->>'batchId'=(${batch})::text)`;
 }

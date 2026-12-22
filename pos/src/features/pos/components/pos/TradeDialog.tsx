@@ -192,6 +192,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
               {filled ? "· Basket " + money(order!.total) : ""}
               {!pending && !result && tracked.map(i=><span key={i.variantId} className="block">
                 {i.serialNumbers?.join(", ") ?? "Batch #"+i.batchId} × {i.quantity}
+                {i.trackedPackSize && " × "+i.trackedPackSize+" pieces"}
                 {i.priceOverride && <> · Unit price {money(i.priceOverride.unitPrice)} · {i.priceOverride.reason}</>}
               </span>)}
               {!pending && !result && order?.delivery && <>

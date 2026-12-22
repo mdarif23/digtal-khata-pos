@@ -5,6 +5,7 @@ export type InstalledExtras = {
   charges?: {label:string;amount:number}[];
 };
 export type TradeLine = {
+  trackedPackSize?: number;
   batchId?: number;
   serialNumbers?: string[];
   priceOverride?: {unitPrice:number;reason:string};
@@ -30,6 +31,8 @@ export type Reversal = "return" | "exchange" | "void";
 export type TradeRights = Record<Tender | Reversal | "split", boolean> & {
   redemption?: Redemption | null;
   trackedExchange?: boolean;
+  trackedPacks?: boolean;
+  exchangePriceOverride?: boolean;
   trackedExtras?: boolean;
   trackedPriceOverride?: boolean;
   trackedCustomerPayment?: boolean;
@@ -304,28 +307,33 @@ export function trackedReplacements(basket: Basket) {
 function checkTrackedLines(basket: Basket, tracked: TradeLine[]) {
   for (const item of tracked) {
     const serials = item.serialNumbers;
+    const pieces = item.quantity * (item.trackedPackSize ?? 1);
+    if (item.uomConversionId != null ? !id(item.uomConversionId) || !id(item.trackedPackSize) : item.trackedPackSize != null)
+      throw Error("Review the tracked package size.");
     const valid = serials
-      ? item.batchId == null && serials.length === item.quantity && serials.length <= 100 &&
+      ? item.batchId == null && serials.length === pieces && serials.length <= 100 &&
         serials.every(s => s.trim() && s.length <= 100) && new Set(serials.map(s => s.trim())).size === serials.length
       : id(item.batchId);
-    if (!valid || !id(item.quantity) || item.uomConversionId != null ||
+    if (!valid || !id(item.quantity) || !id(pieces) ||
         basket.items.filter(i => i.variantId === item.variantId).length !== 1)
-      throw Error("Choose one batch or distinct serial numbers in base units.");
+      throw Error("Choose one batch or distinct serial numbers for every piece.");
   }
 }
 
 export function requiresSale(basket:Basket) {
-  return !!(basket.delivery || basket.charges?.length ||
-    basket.items.some(i=>i.priceOverride));
+  return !!(basket.delivery || basket.charges?.length);
 }
 export function basketTradeActions(basket: Basket, rights?: TradeRights | null) {
-  const tracked = trackedReplacements(basket).length > 0;
+  const selections = trackedReplacements(basket);
+  const tracked = selections.length > 0;
+  if (selections.some(i=>i.uomConversionId) && !rights?.trackedPacks) return [];
   const hasExtras = !!(basket.delivery || basket.charges?.length);
   const trackedPayment = (!basket.items.some(i=>i.priceOverride) || !!rights?.trackedPriceOverride) &&
     (!hasExtras || !!rights?.trackedExtras);
   return (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
     .filter(action => {
-      if (action === "exchange") return !requiresSale(basket) && (!tracked || !!rights?.trackedExchange);
+      if (action === "exchange") return !requiresSale(basket) && (!tracked || !!rights?.trackedExchange) &&
+        (!basket.items.some(i=>i.priceOverride) || !!rights?.exchangePriceOverride);
       if (action === "card" || action === "bangla_qr")
         return !tracked || (trackedPayment && !!rights?.trackedVerifiedPayment);
       return !!basket.customerId && (!tracked || (trackedPayment && !!rights?.trackedCustomerPayment));
@@ -401,11 +409,6 @@ export function tradeCommand(
         !money(basket.total) || basket.total <= 0)
       throw Error("Review the tracked checkout and select an available payment or exchange.");
     checkTrackedLines(basket, tracked);
-    for (const {priceOverride: price} of items) {
-      if (price && (!money(price.unitPrice) || price.unitPrice <= 0 ||
-          !price.reason?.trim() || price.reason.trim().length > 300))
-        throw Error("Enter a positive price and a reason for each override.");
-    }
     const { delivery, charges } = basket;
     if (charges && (charges.length > 20 || charges.some(c =>
       !c.label?.trim() || c.label.trim().length > 120 || !money(c.amount) || c.amount <= 0)))
@@ -416,8 +419,15 @@ export function tradeCommand(
         (delivery.instructions?.trim().length ?? 0) > 250))
       throw Error("Check the delivery recipient, phone and address.");
   }
-  if(requiresSale(basket) && (action==="exchange" || action==="return" || action==="void"))
-    throw Error("Use a new sale for delivery, charges or overrides.");
+  const overrides = items.some(i=>i.priceOverride);
+  if (tracked.length || action==="exchange") for (const {priceOverride: price} of items) {
+    if (price && (!money(price.unitPrice) || price.unitPrice <= 0 ||
+        !price.reason?.trim() || price.reason.trim().length > 300))
+      throw Error("Enter a positive price and a reason for each override.");
+  }
+  if((requiresSale(basket) && action==="exchange") ||
+     ((requiresSale(basket) || overrides) && (action==="return" || action==="void")))
+    throw Error("Use a new sale for delivery or extra charges.");
   if(basket.delivery && (!id(basket.delivery.zoneId) || !money(basket.delivery.quotedFee)))
     throw Error("Review the delivery fee.");
   if (adjustedBasket(basket) && (!money(basket.total) || basket.total <= 0))
@@ -468,7 +478,7 @@ export function tradeCommand(
         throw Error("Enter the remaining quantity to exchange.");
       }
     }
-    const reviewed = tracked.length > 0 || items.some(i => !Number.isInteger(i.quantity)) || partial.length > 0;
+    const reviewed = overrides || tracked.length > 0 || items.some(i => !Number.isInteger(i.quantity)) || partial.length > 0;
     if (reviewed && (!original.multiLine || !money(basket.total) || basket.total <= 0))
       throw Error("Review the replacement basket on an updated register.");
     return {

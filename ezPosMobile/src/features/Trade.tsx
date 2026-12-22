@@ -210,6 +210,7 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
       {!pending && !result && tracked.map(i=>(
         <Text key={i.variantId} style={ui.detail}>
           {i.serialNumbers?.join(", ") ?? t("Batch","ব্যাচ")+" #"+i.batchId} × {i.quantity}
+          {i.trackedPackSize && " × "+i.trackedPackSize+" "+t("pieces","পিস")}
           {i.priceOverride && " · "+t("Unit price","একক মূল্য")+" "+i.priceOverride.unitPrice.toFixed(2)+" · "+i.priceOverride.reason}
         </Text>
       ))}

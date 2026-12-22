@@ -4,7 +4,7 @@ import { z } from "zod";
 import { env } from "../../config/env.js";
 import { saleInputV1, saleChargeSchema } from "@ezpos/contracts";
 import { advancedEnabled, pricingEnabled, checkInstalledLines, nativeQuantity, checkPricing, nativeCoupon, nativeDiscount } from "./registerPricing.js";
-import { basketLines, resolveSelection } from "./advancedBaskets.js";
+import { basketLines, resolvePack, resolveSelection } from "./advancedBaskets.js";
 import { getLoyaltyProgram } from "../../services/loyalty.js";
 import { roundMoney } from "../../utils/roundMoney.js";
 import { db, pool } from "../../db/schema/index.js";
@@ -36,7 +36,9 @@ import { resolveIntentProvider } from "../../services/payments/saleProviders.js"
 const id = z.number().int().positive().max(2147483647),
   key = z.uuid();
 const money = z.number().min(0).max(99999999.99).multipleOf(0.01);
-const paymentLine = basketLines.element.extend({ uomConversionId: id.nullable() });
+const paymentLine = basketLines.element.extend({ uomConversionId: id.nullable(), trackedPackSize:id.optional() })
+  .refine(i=>!!i.trackedPackSize===!!(i.uomConversionId && (i.batchId || i.serialNumbers)),
+    "Review the selected package size.");
 const returnLine = z.object({
   saleItemId: id,
   quantity: nativeQuantity,
@@ -90,9 +92,7 @@ const schema = z.union([
       saleItemId: id,
       additional: z.array(id).min(1).max(99).optional(),
       partial: z.array(returnLine).min(1).max(100).optional(),
-      replacements: z.array(basketLines.element.omit({priceOverride:true}).extend({
-        uomConversionId:id.nullable(),
-      })).min(1).max(100),
+      replacements: z.array(paymentLine).min(1).max(100),
       discount: nativeDiscount.optional(),
       couponCode: nativeCoupon.optional(),
       reviewedTotal: money.positive().optional(),
@@ -159,6 +159,8 @@ export async function tradeRights({ b, can, role, platform }: Actor) {
     return: env.nativeReturns && manager && can("sales.return"),
     exchange,
     trackedExchange: exchange && tracking,
+    trackedPacks: tracking && sell,
+    exchangePriceOverride: exchange && advancedEnabled() && pricingEnabled() && can("pricing.price_override"),
     trackedPriceOverride: tracking && sell && pricingEnabled() && can("pricing.price_override"),
     trackedExtras: tracking && sell && env.nativeDelivery && can("pos.view"),
     trackedVerifiedPayment: tracking && sell && (env.nativeCard || env.nativeQr),
@@ -372,9 +374,11 @@ export async function tradeOperation(
             for (const item of cmd.replacements) {
               if (!item.batchId && !item.serialNumbers) continue;
               if (!allowed.trackedExchange) throw deny();
-              const {uomConversionId, ...selection} = item;
-              if (uomConversionId || cmd.replacements.filter(r => r.variantId === item.variantId).length !== 1)
-                throw new BadRequestError("Use a single base-unit line per tracked replacement.");
+              const {uomConversionId, trackedPackSize, ...stock} = item;
+              if (cmd.replacements.filter(r => r.variantId === item.variantId).length !== 1)
+                throw new BadRequestError("Use a single line per tracked replacement.");
+              const selection = {...stock, uomConversionId:uomConversionId??undefined, conversionFactor:trackedPackSize};
+              await resolvePack(tx,b,selection);
               await resolveSelection(actor, selection, item.batchId ? "batch" : "serial", tx);
             }
           }
@@ -531,9 +535,9 @@ export async function tradeOperation(
     } else {
       if (cmd.action === "exchange") {
         checkPricing({...cmd,items:cmd.replacements},can("pos.apply_discount"));
-        checkInstalledLines(cmd.replacements, false);
+        checkInstalledLines(cmd.replacements, can("pricing.price_override"));
         const adjusted = cmd.partial || cmd.discount || cmd.couponCode ||
-          cmd.replacements.some(i => i.discount || i.batchId || i.serialNumbers || !Number.isInteger(i.quantity));
+          cmd.replacements.some(i => i.priceOverride || i.discount || i.batchId || i.serialNumbers || !Number.isInteger(i.quantity));
         if (adjusted && (!cmd.reviewedTotal || cmd.customerId === undefined ||
             (cmd.customerId && !can("customers.view"))))
           throw new BadRequestError("Review the replacement basket and customer first.");

@@ -2554,23 +2554,44 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       const batchPick={variantId:batchV,quantity:1,uomConversionId:null,batchId:lot};
       const snPick={variantId:serialV,quantity:1,uomConversionId:null,serialNumbers:[code26]};
       const packagePick={variantId,quantity:1,uomConversionId:pair};
+      const packFor=async(v:number)=>(await sql.query(`WITH u AS (INSERT INTO units(business_id,name,abbreviation)
+        VALUES($1,'Twin '||$3::text,$3) RETURNING id)
+        INSERT INTO product_unit_conversions(business_id,product_id,variant_id,unit_id,conversion_factor,sale_price)
+        SELECT $1,v.product_id,v.id,u.id,2,40 FROM product_variants v,u WHERE v.id=$2 RETURNING id`,
+        [businessId,v,"t"+v])).rows[0].id;
+      const lotPack=await packFor(batchV), serialPack=await packFor(serialV);
+      await sql.query(`INSERT INTO serial_numbers(business_id,location_id,variant_id,batch_id,serial_number,status)
+        SELECT $1,$2,$3,id,$4,'in_stock' FROM inventory_batches WHERE business_id=$1 AND variant_id=$3`,
+        [businessId,locationId,serialV,code26+"B"]);
+      const boxed={...batchPick,trackedPackSize:2,uomConversionId:lotPack,priceOverride:{unitPrice:42,reason:"Twin rate"}};
+      const paired={...snPick,trackedPackSize:2,uomConversionId:serialPack,serialNumbers:[code26,code26+"B"],
+        priceOverride:{unitPrice:52,reason:"Pair rate"}};
       const trackedSwap={...exchange,key:randomUUID(),invoice:toSwap.invoice,saleId:toSwap.saleId,
-        saleItemId:startLine.saleItemId,replacements:[batchPick,snPick,packagePick],
-        difference:45,reviewedTotal:85,customerId:customer.id};
+        saleItemId:startLine.saleItemId,replacements:[boxed,paired,packagePick],
+        difference:94,reviewedTotal:134,customerId:customer.id};
       Object.assign(env,{windowsTracking:false,androidTracking:false});
       assert.equal((await ok({action:"status"})).trackedExchange,false);
       assert.notEqual((await call(trackedSwap)).status,200);
       Object.assign(env,{windowsTracking:platform==="windows",androidTracking:platform==="android"});
       assert.equal((await ok({action:"status"})).trackedExchange,true);
       assert.equal((await call({...trackedSwap,reviewedTotal:undefined})).status,400);
+      assert.equal((await ok({action:"status"})).trackedPacks,true);
+      Object.assign(env,{nativePricing:false});
+      assert.equal((await call(trackedSwap)).status,403);
+      Object.assign(env,{nativePricing:true});
+      assert.equal((await ok({action:"status"})).exchangePriceOverride,true);
       for(const invalid of [
+        [{...boxed,trackedPackSize:1},paired,packagePick],
+        [boxed,{...paired,serialNumbers:[code26]},packagePick],
+        [boxed,{...paired,priceOverride:{unitPrice:52,reason:" "}},packagePick],
+        [boxed,{...paired,priceOverride:{unitPrice:54,reason:"Changed"}},packagePick],
         [batchPick,{...snPick,serialNumbers:[code26,code26],quantity:2},packagePick],
         [batchPick,{...snPick,serialNumbers:["missing"]},packagePick],
         [{...batchPick,batchId:undefined},snPick,packagePick],
         [batchPick,{...snPick,uomConversionId:pair},packagePick],
         [batchPick,batchPick,snPick],
       ]) assert.ok([400,409].includes((await call({...trackedSwap,replacements:invalid})).status));
-      assert.equal((await call({...trackedSwap,difference:44})).status,400);
+      assert.equal((await call({...trackedSwap,difference:93})).status,400);
       assert.equal(await available(),2);
       assert.equal((await snState()).status,"in_stock");
       assert.equal(await stock(variantId),beforePack-2);
@@ -2581,13 +2602,17 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       const item26=async(v:number)=>(await sql.query("SELECT id FROM sale_items WHERE sale_id=$1 AND variant_id=$2",[swap26.replacementId,v])).rows[0].id;
       assert.equal(out.find((l:{packFactor?:number})=>l.packFactor===2).quantity,2);
       assert.deepEqual(await snState(),{status:"sold",sale_item_id:await item26(serialV)});
-      assert.equal(await available(),1);
-      assert.equal(await stock(batchV),61);
-      assert.equal(await stock(serialV),59);
+      assert.equal(await available(),0);
+      assert.equal(await stock(batchV),60);
+      assert.equal(await stock(serialV),58);
+      const overrides=await sql.query(`SELECT entered_unit_price::float8 price,price_adjustments->0->>'reason' reason
+        FROM sale_items WHERE sale_id=$1 AND quantity=2 AND entered_quantity=1 AND conversion_factor=2
+        AND variant_id IN ($2,$3) ORDER BY price`,[swap26.replacementId,batchV,serialV]);
+      assert.deepEqual(overrides.rows,[{price:42,reason:"Twin rate"},{price:52,reason:"Pair rate"}]);
       const sendBack={...reversal,key:randomUUID(),invoice:swap26.replacement,saleId:swap26.replacementId,
-        saleItemId:await item26(serialV),quantity:1,additional:[{saleItemId:await item26(batchV),quantity:1}]};
+        saleItemId:await item26(serialV),quantity:2,additional:[{saleItemId:await item26(batchV),quantity:2}]};
       const restored=await ok(sendBack);
-      assert.equal(restored.cashOut,45);
+      assert.equal(restored.cashOut,94);
       assert.deepEqual(await recover(sendBack.key),restored);
       assert.equal((await snState()).status,"in_stock");
       assert.equal(await available(),2);
@@ -2650,10 +2675,14 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       for(const action of ["card","bangla_qr"]){
         valid=false;
         const before=starts, card=action==="card";
-        const adjusted={...batchPick,priceOverride:{unitPrice:21.5,reason:"Counter match"}};
+        if(!card){
+          await sql.query("UPDATE inventory_batches SET quantity_received=3,quantity_remaining=2 WHERE id=$1",[lot]);
+          await sql.query("UPDATE inventory_stock SET quantity=quantity+1 WHERE variant_id=$1",[batchV]);
+        }
+        const adjusted={...(card?batchPick:boxed),priceOverride:{unitPrice:card?21.5:43,reason:"Counter match"}};
         const pay={...trackedPay,action,key:randomUUID(),
-          items:card?[adjusted,snPick]:[adjusted,{variantId:replacement,quantity:2,uomConversionId:null}],
-          delivery,charges:[{label:"Packing",amount:5}],total:card?61.5:126.5,cash:card?5:0};
+          items:card?[adjusted,paired]:[adjusted,{variantId:replacement,quantity:2,uomConversionId:null}],
+          delivery,charges:[{label:"Packing",amount:5}],total:card?88.5:148,cash:card?5:0};
         Object.assign(env,{nativePricing:false});
         assert.equal((await ok({action:"status"})).trackedPriceOverride,false);
         assert.equal((await call(pay)).status,403);
@@ -2663,8 +2692,14 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
           assert.equal((await call({...pay,items:[{...batchPick,priceOverride},pay.items[1]]})).status,400);
         assert.equal((await call({...pay,delivery:{...delivery,quotedFee:9}})).status,409);
         assert.equal((await call({...pay,total:pay.total-1})).status,409);
+        if(!card){
+          await sql.query("UPDATE product_unit_conversions SET conversion_factor=3 WHERE id=$1",[lotPack]);
+          assert.equal((await call(pay)).status,409);
+          await sql.query("UPDATE product_unit_conversions SET conversion_factor=2 WHERE id=$1",[lotPack]);
+        }
         assert.equal(starts,before);
         const pending=await ok(pay);
+        assert.equal(await visibleLot(),card?1:0);
         assert.equal(pending.status,"pending");
         assert.ok(pending.code);
         assert.equal((await ok(pay)).transactionId,pending.transactionId);
@@ -2689,7 +2724,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
           (await sql.query("SELECT id FROM sale_items WHERE sale_id=$1 AND variant_id=$2",[done.saleId,serialV])).rows[0].id);
       }
       assert.equal(await stock(batchV),60);
-      assert.equal(await stock(serialV),59);
+      assert.equal(await stock(serialV),58);
       const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:497.5});
       assert.equal(closed.data.difference,0,JSON.stringify(closed));
     }

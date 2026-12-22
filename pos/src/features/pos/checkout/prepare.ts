@@ -40,6 +40,8 @@ export function legacyCheckout(input: Preparation) {
       ...(item.batchScan ? { batchScan: item.batchScan } : {}),
       ...(item.markdownId ? { markdownId: item.markdownId } : {}),
       uomConversionId: item.uomConversionId ?? null,
+      ...(item.uomConversionId && (item.batchId || item.serialNumbers?.length) && window.ezposDesktop &&
+        {trackedPackSize:item.conversionFactor}),
       priceOverride: item.priceOverride ?? null,
     })),
     salespersonUserId: useSelectedAttribution ? salespersonUserId : null,

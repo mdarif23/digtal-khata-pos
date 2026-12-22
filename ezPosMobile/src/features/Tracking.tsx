@@ -20,6 +20,9 @@ export function Tracking({product,original,first,bn,busy,search,run,done}:Props)
   const [selected,setSelected]=useState(original?.serialNumbers??[]);
   const [lot,setLot]=useState(first.items.find(r=>r.id===original?.batchId));
   const n=basketQuantity(quantity);
+  const [unit,setUnit]=useState(original?.unit ?? {id:null,label:product.unit,factor:1});
+  const pieces=serial?selected.length:(n??0)*unit.factor;
+  const incomplete=serial ? !pieces || pieces%unit.factor!==0 : !lot || !n || pieces>lot.available;
   function find(more=false){
     void run(async()=>{
       const text=more?term:query.trim();
@@ -32,6 +35,13 @@ export function Tracking({product,original,first,bn,busy,search,run,done}:Props)
     <Text style={ui.heading}>{product.name} · {product.sku}</Text>
     <Text style={ui.detail}>{t("Stay connected. Check the label before payment.","অনলাইনে থাকুন। পেমেন্টের আগে লেবেল মিলিয়ে নিন।")}</Text>
     <Button title={t("Back","ফিরুন")} quiet disabled={busy} onPress={()=>done()}/>
+    {product.packs.length>0 && <View style={ui.wrap}>
+      {[{id:null,label:product.unit,factor:1},...product.packs].map(p=>
+        <Button key={p.id??"base"} title={p.label+(p.id?" × "+p.factor:"")} quiet={p.id!==unit.id}
+          disabled={busy || (serial && p.factor>100)} onPress={()=>setUnit(p)}/>)}
+    </View>}
+    {unit.id && <Text style={ui.detail}>{unit.label+" × "+unit.factor+" · "+pieces+" "+product.unit}
+      {serial && pieces%unit.factor!==0 ? " · "+t("Select complete packs","পুরো প্যাকেট নির্বাচন করুন") : ""}</Text>}
     <View style={ui.card}>
       {serial ? <>
         <Text style={ui.label}>{t("Selected serials","নির্বাচিত সিরিয়াল")} · {selected.length}/100</Text>
@@ -41,8 +51,8 @@ export function Tracking({product,original,first,bn,busy,search,run,done}:Props)
         <Text style={ui.label}>{lot ? lot.batch+" · #"+lot.batchId+" · "+lot.available+" "+product.unit : t("Choose a batch below","নিচে ব্যাচ বাছুন")}</Text>
         <Field label={t("Quantity","পরিমাণ")} keyboardType="number-pad" value={quantity} onChangeText={setQuantity} selectTextOnFocus/>
       </>}
-      <Button title={t("Apply selection","নির্বাচন রাখুন")} disabled={busy || (serial?!selected.length:!lot||!n||n>lot.available)}
-        onPress={()=>run(async()=>done(trackedRow(product,selected,serial?undefined:lot,n??1)))}/>
+      <Button title={t("Apply selection","নির্বাচন রাখুন")} disabled={busy || incomplete}
+        onPress={()=>run(async()=>done(trackedRow(product,selected,serial?undefined:lot,n??1,unit)))}/>
       {original && <Button quiet title={t("Remove item","পণ্য মুছুন")} disabled={busy} onPress={()=>done(null)}/>}
     </View>
     <Field label={serial?t("Serial number","সিরিয়াল নম্বর"):t("Batch number","ব্যাচ নম্বর")}

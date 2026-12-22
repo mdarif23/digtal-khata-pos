@@ -545,6 +545,7 @@ export async function connect(choice?: {
             variantId: r.variantId,
             quantity: r.quantity,
             uomConversionId: r.unit.id,
+            ...(r.unit.id && (r.batchId || r.serialNumbers?.length) && {trackedPackSize:r.unit.factor}),
             ...(r.priceOverride && {priceOverride:r.priceOverride}),
             ...(r.discount ? {discount:r.discount} : {}),
             ...(r.batchId ? {batchId:r.batchId} : {}),

@@ -37,13 +37,17 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
   const trackedSwap=partialExchange && process.env.EZPOS_WINDOWS_TRACKING==="true";
   const batchName="Replacement tea", serialName="Replacement mug";
   if(trackedSwap){
-    const lot=await seedProduct(request,shop,batchName,4,"batch");
-    const mugCount=process.env.EZPOS_E2E_GATEWAY_FIXTURE?4:2;
+    const lot=await seedProduct(request,shop,batchName,5,"batch");
+    const mugCount=process.env.EZPOS_E2E_GATEWAY_FIXTURE?5:3;
     const mug=await seedProduct(request,shop,serialName,mugCount);
     runE2ESql(`UPDATE inventory_batches SET batch_number='EX-FIRST',quantity_received=2,quantity_remaining=2,expiry_date=current_date+30
       WHERE business_id=${b} AND variant_id=${lot.variantId};
       INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining,expiry_date)
-        VALUES(${b},${shop.locationId},${lot.variantId},'EX-SECOND',40,2,2,current_date+80);
+        VALUES(${b},${shop.locationId},${lot.variantId},'EX-SECOND',40,3,3,current_date+80);
+      WITH u AS (INSERT INTO units(business_id,name,abbreviation) VALUES(${b},'Twin pack','duo') RETURNING id)
+      INSERT INTO product_unit_conversions(business_id,product_id,variant_id,unit_id,conversion_factor,sale_price)
+        SELECT ${b},v.product_id,v.id,u.id,2,200 FROM product_variants v,u
+        WHERE v.business_id=${b} AND v.id IN (${lot.variantId},${mug.variantId});
       UPDATE products SET tracking_type='serial' WHERE business_id=${b} AND id=${mug.productId};
       INSERT INTO serial_numbers(business_id,location_id,variant_id,batch_id,serial_number,status)
         SELECT business_id,location_id,variant_id,id,'EX-SN-'||i,'in_stock'
@@ -282,15 +286,26 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
             await page.getByText(batchName,{exact:true}).first().click();
             await page.getByRole("button",{name:/Choose batch/}).click();
             await page.getByRole("dialog",{name:"Choose batch"}).getByRole("button",{name:/EX-SECOND/}).click();
+            await button("Change sell unit").click();
+            await page.getByRole("button",{name:/Twin pack/}).click();
+            await expect(button("Change sell unit")).toHaveText("duo");
+            await button("Override price").click();
+            await page.locator('[id^="override-price-"]').fill("210");
+            await page.locator('[id^="override-reason-"]').fill("Exchange pair");
+            await button("Apply").click();
             await page.getByText(serialName,{exact:true}).first().click();
             const picker=page.getByRole("dialog",{name:"Select serial numbers"});
             await picker.getByRole("button",{name:/EX-SN-2/}).click();
+            await picker.getByRole("button",{name:process.env.EZPOS_E2E_GATEWAY_FIXTURE?/EX-SN-5/:/EX-SN-3/}).click();
             await picker.getByRole("button",{name:/Apply serials/}).click();
+            await button("Change sell unit").filter({hasNotText:"duo"}).click();
+            await page.getByRole("button",{name:/Twin pack/}).click();
+            await expect(button("Change sell unit").filter({hasText:"duo"})).toHaveCount(2);
           }else await page.getByText(boxed,{exact:true}).first().click();
           await button("Payments & returns").click();
           if(trackedSwap){
-            await expect(page.getByRole("dialog").getByText(/EX-SN-2 × 1/)).toBeVisible();
-            await expect(button("Verified card")).toHaveCount(0);
+            await expect(page.getByRole("dialog").getByText(/EX-SN-2.*× 1 × 2 pieces/)).toBeVisible();
+            await expect(page.getByRole("dialog").getByText(/Unit price 210\.00 · Exchange pair/)).toBeVisible();
           }
           await button("Exchange").click();
           await page.getByLabel("Original invoice").fill(invoice);
@@ -301,21 +316,26 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
           await expect(weight).toHaveValue("");
           await weight.fill("0.5");
           await expect(page.getByText(/^Restock 0\.5 /)).toBeVisible();
-          await page.getByLabel(/Cash difference/).fill(trackedSwap?"150":"10");
+          await page.getByLabel(/Cash difference/).fill(trackedSwap?"360":"10");
           await page.getByLabel("Reason").fill("Exchange loose tea");
           await page.getByLabel("Your manager PIN").fill("142857");
           await button("Confirm exchange").click();
           await expect(page.getByText("Exchange · completed")).toBeVisible();
-          await expect(page.getByText(trackedSwap?"Cash difference 150.00":"Cash difference 10.00")).toBeVisible();
+          await expect(page.getByText(trackedSwap?"Cash difference 360.00":"Cash difference 10.00")).toBeVisible();
           await button("Done").click();
           runE2ESql(`DO $$ BEGIN IF
             (SELECT count(*) FROM sale_refund_items WHERE business_id=${b} AND quantity=0.5 AND refund_total=50)<>1 OR
-            (SELECT count(*) FROM sales WHERE business_id=${b} AND exchange_of_sale_id IS NOT NULL AND final_total=${trackedSwap?200:60})<>1 OR
+            (SELECT count(*) FROM sales WHERE business_id=${b} AND exchange_of_sale_id IS NOT NULL AND final_total=${trackedSwap?410:60})<>1 OR
             (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${first.variantId}) IS DISTINCT FROM 8.875
             THEN RAISE EXCEPTION 'Partial exchange mismatch'; END IF; END $$;`);
           if(trackedSwap) runE2ESql(`DO $$ BEGIN IF
             (SELECT quantity_remaining FROM inventory_batches WHERE business_id=${b} AND batch_number='EX-FIRST') IS DISTINCT FROM 2 OR
             (SELECT quantity_remaining FROM inventory_batches WHERE business_id=${b} AND batch_number='EX-SECOND') IS DISTINCT FROM 1 OR
+            (SELECT count(*) FROM sale_items i JOIN sales s ON s.id=i.sale_id WHERE s.business_id=${b}
+              AND s.exchange_of_sale_id IS NOT NULL AND i.conversion_factor=2 AND i.entered_quantity=1 AND i.quantity=2)<>2 OR
+            (SELECT count(*) FROM sale_items i JOIN sales s ON s.id=i.sale_id WHERE s.business_id=${b}
+              AND s.exchange_of_sale_id IS NOT NULL AND i.entered_unit_price=210 AND i.selling_price=105
+              AND i.price_adjustments @> '[{"kind":"manual","reason":"Exchange pair"}]'::jsonb)<>1 OR
             (SELECT count(*) FROM serial_numbers sn JOIN sale_items i ON i.id=sn.sale_item_id JOIN sales s ON s.id=i.sale_id
              WHERE sn.business_id=${b} AND sn.serial_number='EX-SN-2' AND sn.status='sold' AND s.exchange_of_sale_id IS NOT NULL)<>1
             THEN RAISE EXCEPTION 'Tracked exchange mismatch'; END IF; END $$;`);

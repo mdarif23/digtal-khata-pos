@@ -1,4 +1,5 @@
-import { checkInstalledLines, checkPricing, pricingEnabled } from "../auth/registerPricing.js";
+import { resolvePack } from "../auth/advancedBaskets.js";
+import { advancedEnabled, checkInstalledLines, checkPricing, pricingEnabled } from "../auth/registerPricing.js";
 import { checkSelectedStock } from "../auth/stockChoices.js";
 import { heldBatchUnits, serialNotHeld } from "./verifiedSelections.js";
 import { lockCounterMode } from "../businesses/checkoutAccess.js";
@@ -1727,7 +1728,7 @@ export async function createSale(
 
     if (options.desktopShift !== undefined) {
       const seen = new Set<number>();
-      for (const item of items) {
+      for (const [index,item] of items.entries()) {
         const kind=existingVariants.find(v=>v.id===item.variantId)?.trackingType ?? "none";
         if (!Number.isInteger(item.quantity) && kind!=="none")
           throw new BadRequestError("Use whole units for tracked stock.");
@@ -1739,17 +1740,25 @@ export async function createSale(
         const checkSelection = options.quotationTracking || options.verifiedTracking ||
           (options.nativeCredit && options.trackedCustomerPayment) ||
           (options.windowsTracking && env.windowsPilot && env.windowsTracking);
-        if (!(checkSelection || options.androidQuote?.tracking) || options.androidAllowance || env.syncEnabled || item.uomConversionId ||
+        const stockLine=normalizedItems[index]!;
+        if (item.uomConversionId) {
+          if ((!advancedEnabled() && !options.hostedCard) || !item.trackedPackSize ||
+              stockLine.uomSnapshot?.conversionFactor!==item.trackedPackSize)
+            throw new ConflictError("Check the current tracked package size.");
+          await resolvePack(tx,businessId,{variantId:item.variantId,uomConversionId:item.uomConversionId,
+            conversionFactor:item.trackedPackSize});
+        } else if(item.trackedPackSize) throw new BadRequestError("Choose a selling package.");
+        if (!(checkSelection || options.androidQuote?.tracking) || options.androidAllowance || env.syncEnabled ||
             seen.has(item.variantId) || (item.serialNumbers?.length ?? 0)>100 ||
             !(kind==="batch" && item.batchId && !item.serialNumbers?.length ||
-              kind==="serial" && !item.batchId && item.serialNumbers?.length===item.quantity &&
-              new Set(item.serialNumbers).size===item.quantity))
+              kind==="serial" && !item.batchId && item.serialNumbers?.length===stockLine.quantity &&
+              new Set(item.serialNumbers).size===stockLine.quantity))
           throw new BadRequestError("Review tracked stock on a connected register.");
         seen.add(item.variantId);
-        if (checkSelection) {
+        if (checkSelection || item.uomConversionId) {
           if (data.reviewedTotal == null || bomByVariant.has(item.variantId))
             throw new BadRequestError("Review a standard tracked item before payment.");
-          await checkSelectedStock(tx,businessId,locationId,item);
+          await checkSelectedStock(tx,businessId,locationId,stockLine);
         }
       }
     }
@@ -4548,6 +4557,8 @@ export interface ExchangePayload {
   replacements: {
     variantId: number;
     quantity: number;
+    trackedPackSize?: number | undefined;
+    priceOverride?: {unitPrice:number;reason:string} | undefined;
     batchId?: number | undefined;
     serialNumbers?: string[] | undefined;
     discount?: { type: "percentage" | "fixed"; value: number } | null | undefined;
@@ -4740,6 +4751,7 @@ export async function createSaleExchange(
       unitPrice: 0, // replaced by the DB price below
       discount: r.discount ?? null,
       uomConversionId: r.uomConversionId ?? null,
+      ...(native && r.priceOverride && { priceOverride:r.priceOverride }),
       ...(native && r.batchId && { batchId: r.batchId }),
       ...(native && r.serialNumbers && { serialNumbers: r.serialNumbers }),
     }));
@@ -4754,7 +4766,7 @@ export async function createSaleExchange(
     )) {
       throw new BadRequestError("Fractional replacements require a weighed product.");
     }
-    for (const item of replacementItems) {
+    for (const [index,item] of replacementItems.entries()) {
       const kind = variantMap.get(item.variantId)?.trackingType ?? "none";
       if (!native) {
         if (kind === "serial")
@@ -4762,10 +4774,13 @@ export async function createSaleExchange(
         continue;
       }
       if (kind === "none" && !item.batchId && !item.serialNumbers) continue;
-      if (env.syncEnabled || !payload.reviewedTotal || item.uomConversionId || !Number.isInteger(item.quantity) ||
+      const reviewedLine=payload.replacements[index]!;
+      const pieces=item.quantity*(reviewedLine.trackedPackSize??1);
+      if (env.syncEnabled || !payload.reviewedTotal || !Number.isInteger(item.quantity) ||
+          !!item.uomConversionId!==!!reviewedLine.trackedPackSize ||
           !(kind === "batch" && item.batchId && !item.serialNumbers ||
-            kind === "serial" && !item.batchId && item.serialNumbers?.length === item.quantity &&
-            new Set(item.serialNumbers).size === item.quantity)) {
+            kind === "serial" && !item.batchId && item.serialNumbers?.length === pieces &&
+            new Set(item.serialNumbers).size === pieces)) {
         throw new BadRequestError("Review the exact batch or serial numbers for the replacement.");
       }
     }
@@ -4782,6 +4797,11 @@ export async function createSaleExchange(
       existingVariants,
       replacementItems,
     );
+    if (native) for (const [index,line] of normalizedReplacements.entries()) {
+      if ((line.batchId || line.serialNumbers) &&
+          line.uomSnapshot?.conversionFactor!==payload.replacements[index]?.trackedPackSize)
+        throw new ConflictError("Review the replacement package size.");
+    }
     const baseReplacements = await applySalePriceLists(
       tx, { businessId, customerId: original.customerId, locationId: exchangeLocationId }, normalizedReplacements,
     );
@@ -4959,6 +4979,17 @@ export async function createSaleExchange(
       businessId,promotionId,saleId:exchangeSale.id,customerId:original.customerId,
     })));
     const exchangeRevenue = lineNetRevenue(trustedReplacements, totals, couponAmount);
+    const adjustments=trustedReplacements.map(item=>item.overrideSnapshot ? {
+      variantId:item.variantId,entries:[{
+        kind:"manual" as const,refId:null,name:"Price override",reason:item.overrideSnapshot.reason,
+        amount:roundMoney(((item.listUnitPrice??item.unitPrice)-item.unitPrice)*item.quantity),
+      }],
+    } : null);
+    const overrides=adjustments.filter(o=>o!==null);
+    if(overrides.length) await recordAuditInTx(tx,{
+      businessId,actorUserId,locationId:exchangeLocationId,action:"pricing.price_override",
+      entityType:"sale",entityId:exchangeSale.id,metadata:{overrides,exchangeOf:saleId},
+    });
     const { minMarginPercent } = await getPricingSettingsView(businessId, tx);
     for (const [itemIndex, item] of trustedReplacements.entries()) {
       const line = getLinePricing(item.unitPrice, item.quantity, item.discount);
@@ -5009,6 +5040,7 @@ export async function createSaleExchange(
               .map(a=>({kind:"group" as const,refId:a.refId,name:group?.groupName ?? null,amount:a.amount})),
             ...(("perLine" in totals ? lineTax?.promotionAdjustments : totals.promoLineAdjustments[itemIndex]) ?? [])
               .map(a=>({kind:"promotion" as const,refId:a.refId,name:promotions.get(a.refId ?? -1) ?? null,amount:a.amount})),
+            ...(adjustments[itemIndex]?.entries ?? []),
           ],
         })
         .returning({ id: saleItems.id });

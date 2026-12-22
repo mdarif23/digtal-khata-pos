@@ -380,6 +380,7 @@ const cart = z
             quantity: nativeQuantity,
             priceOverride: nativeOverride.optional(),
             uomConversionId: id.nullable(),
+            trackedPackSize: id.optional(),
             discount: nativeDiscount.optional(),
             batchId:id.optional(),
             serialNumbers:z.array(z.string().trim().min(1).max(100)).min(1).max(100).optional(),
@@ -432,15 +433,21 @@ export async function quote(header: string | undefined, input: unknown) {
   for(const line of order.items) {
     const kind=valid.rows.find(v=>v.id===line.variantId)?.tracking;
     if(kind==="none" && !line.batchId && !line.serialNumbers) continue;
-    if(!trackingEnabled(s) || line.uomConversionId || seen.has(line.variantId) ||
+    const pieces=line.quantity*(line.trackedPackSize??1);
+    if(line.uomConversionId && (!advancedEnabled() || !line.trackedPackSize || !(await pool.query(
+      `SELECT 1 FROM product_unit_conversions WHERE business_id=$1 AND id=$2 AND conversion_factor=$3
+        AND status='active' AND is_sale_enabled`,[s.businessId,line.uomConversionId,line.trackedPackSize])).rowCount))
+      throw new ConflictError("Check the current package size.");
+    if(!trackingEnabled(s) || (!line.uomConversionId && line.trackedPackSize) ||
+       !Number.isSafeInteger(pieces) || seen.has(line.variantId) ||
        !(kind==="batch" && line.batchId && !line.serialNumbers ||
-         kind==="serial" && !line.batchId && line.serialNumbers?.length===line.quantity &&
-         new Set(line.serialNumbers).size===line.quantity))
+         kind==="serial" && !line.batchId && line.serialNumbers?.length===pieces &&
+         new Set(line.serialNumbers).size===pieces))
       throw new BadRequestError("Choose one exact batch or distinct serials for each tracked item.");
     seen.add(line.variantId);
     const rows=await choices(s,line.variantId,kind,"",0,line);
     if(rows.length!==(line.serialNumbers?.length??1) ||
-       rows.some(r=>Number(r.available)<(kind==="serial"?rows.filter(i=>i.batchId===r.batchId).length:line.quantity)))
+       rows.some(r=>Number(r.available)<(kind==="serial"?rows.filter(i=>i.batchId===r.batchId).length:pieces)))
       throw new ConflictError("Selected stock is no longer available. Choose again.");
   }
   const totals = await quoteSaleTotals(

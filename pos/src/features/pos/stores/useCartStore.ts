@@ -306,6 +306,8 @@ export const useCartStore = create<CartStore>((set, get) => ({
           ? {
               ...p,
               quantity: convertedQuantity,
+              ...(window.ezposDesktop && (p.trackingType==="serial" || p.trackingType==="batch") &&
+                {priceOverride:null,discount:null}),
               markdownId: null,
               enteredQuantity: convertedQuantity,
               uomConversionId: unit.uomConversionId,
@@ -399,6 +401,8 @@ export const useCartStore = create<CartStore>((set, get) => ({
     );
     const previousQuantity =
       existing?.serialNumbers?.length ?? existing?.quantity ?? 0;
+    const factor = existing?.uomConversionId ? existing.conversionFactor : 1;
+    if (!factor || !Number.isSafeInteger(factor) || factor<1 || serials.length%factor!==0) return false;
     const quantityDelta = serials.length - previousQuantity;
     if (
       quantityDelta > 0 &&
@@ -421,7 +425,8 @@ export const useCartStore = create<CartStore>((set, get) => ({
               ? {
                   ...item,
                   serialNumbers: serials,
-                  quantity: serials.length,
+                  quantity: serials.length/factor,
+                  ...(existing?.uomConversionId && {enteredQuantity:serials.length/factor}),
                 }
               : item,
           ),

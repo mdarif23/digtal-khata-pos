@@ -80,6 +80,18 @@ function database(path = ":memory:") {
     close: () => db.close(),
   };
 }
+test("tracked packages select whole sets of serials and check the lot in pieces",()=>{
+  const pack={id:5,label:"box",factor:2};
+  const v={id:3,name:"Tin",unit:"pc",sku:"T",tracking:"batch",packs:[pack]};
+  const lot={batchId:7,batch:"Second",available:3};
+  assert.equal(trackedRow(v,[],lot,1,pack).unit.factor,2);
+  assert.throws(()=>trackedRow(v,[],lot,2,pack));
+  assert.throws(()=>trackedRow(v,[],lot,1,{...pack,factor:1}));
+  const mug={...v,tracking:"serial"};
+  assert.throws(()=>trackedRow(mug,["a"],undefined,1,pack));
+  assert.equal(trackedRow(mug,["a","b","c","d"],undefined,1,pack).quantity,2);
+});
+
 test("tracked lines preserve exact lots and never change serial counts via plus or minus", () => {
   const v={id:5,name:"Test",unit:"pc",sku:"X",tracking:"batch"};
   const lot={id:4,batchId:4,batch:"LOT-4",available:2};

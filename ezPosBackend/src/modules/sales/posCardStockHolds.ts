@@ -57,7 +57,8 @@ export async function reserveCardStockInTx(
   // Pricing ran in a separate transaction. A concurrent sale or payment
   // can claim the exact serial or lot while variant stock is still available.
   for (const item of input.selected) {
-    await checkSelectedStock(tx,businessId,locationId,item);
+    // A tracked variant has one line. Reserve its validated base demand.
+    await checkSelectedStock(tx,businessId,locationId,{...item,quantity:demand.get(item.variantId) ?? item.quantity});
   }
   await tx.insert(posCardStockHolds).values(rows);
 }

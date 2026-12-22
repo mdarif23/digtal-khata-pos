@@ -486,8 +486,8 @@ function Pos() {
   ) {
     if (cardCheckoutId || cardInProgress || new URLSearchParams(window.location.search).has("cardCheckout")) return;
     if(window.ezposDesktop && cart.some(i=>(i.trackingType==="batch" || i.trackingType==="serial") &&
-      (!window.ezposDesktop?.tracking || i.uomConversionId || (i.trackingType==="batch"?!i.batchId:i.serialNumbers?.length!==i.quantity)))){
-      toast.add({type:"error", title:"Select available batches and serials in base units before payment."});
+      (!window.ezposDesktop?.tracking || (i.uomConversionId && !window.ezposDesktop.advanced) || (i.trackingType==="batch"?!i.batchId:i.serialNumbers?.length!==i.quantity*(i.conversionFactor??1))))){
+      toast.add({type:"error", title:"Select a batch or one serial per piece before payment."});
       return;
     }
     const offline = !useOfflineStore.getState().online || !!totals.cachedDeliveryFee;
@@ -859,7 +859,7 @@ function Pos() {
                   throw Error("Use items without markdowns or manual VAT.");
                 if(cart.some(i=> (i.trackingType==="batch" || i.trackingType==="serial") &&
                   (!window.ezposDesktop?.tracking || !window.ezposDesktop.advanced || !totals.quoteCurrent ||
-                    i.uomConversionId || (i.trackingType==="batch" ? !i.batchId : i.serialNumbers?.length!==i.quantity))))
+                    (i.trackingType==="batch" ? !i.batchId : i.serialNumbers?.length!==i.quantity*(i.conversionFactor??1)))))
                   throw Error("Review the replacement batch or serial numbers on a connected register.");
                 if(values.delivery || values.charges?.length || cart.some(i=>i.priceOverride || !Number.isInteger(i.quantity))){
                   if(!window.ezposDesktop?.advanced || !totals.quoteCurrent || totals.cachedDeliveryFee ||
@@ -867,6 +867,7 @@ function Pos() {
                     throw Error("Review the current price and delivery fee on a connected register.");
                 }
                 return {items:cart.map(i=>({variantId:i.variants[0]!.id!,quantity:i.quantity,uomConversionId:i.uomConversionId??null,
+                      ...(i.uomConversionId && (i.batchId || i.serialNumbers?.length) && {trackedPackSize:i.conversionFactor!}),
                       ...(i.batchId && {batchId:i.batchId}),
                       ...(i.serialNumbers?.length && {serialNumbers:i.serialNumbers}),
                       ...(i.priceOverride && {priceOverride:{unitPrice:i.priceOverride.unitPrice,reason:i.priceOverride.reason??""}}),

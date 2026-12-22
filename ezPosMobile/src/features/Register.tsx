@@ -139,7 +139,7 @@ export default function Register({
     if(kind!=="serial" && kind!=="batch")return;
     void run(async()=>{
       const first=await api.tracking(product.id,kind,"",0);
-      setSelection({product,kind,first,original:rows.find(r=>r.variantId===product.id),fromCart:page==="cart"});
+      setSelection({product:state?.advanced?product:{...product,packs:[]},kind,first,original:rows.find(r=>r.variantId===product.id),fromCart:page==="cart"});
       go("tracking");
     });
   }
@@ -563,7 +563,7 @@ export default function Register({
           {hasTracking(r) ? <>
             <Text style={ui.detail}>{trackingLabel(r)}</Text>
             {button(r.quantity+" "+r.unit.label+" · "+t("Edit selection","নির্বাচন বদলান"),()=>pick({
-              id:r.variantId,name:r.name,sku:null,barcode:null,price:0,packs:[],unit:r.unit.label,
+              id:r.variantId,name:r.name,sku:null,barcode:null,price:0,packs:r.unit.id?[r.unit]:[],unit:r.unit.id?t("pieces","পিস"):r.unit.label,
               tracking:r.batchId?"batch":"serial",
             }),true)}
           </> : <View style={ui.row}>
@@ -737,8 +737,10 @@ export default function Register({
             if(row!==undefined){
               setRows(old=>{
                 const rest=old.filter(r=>r.variantId!==selection.product.id);
-                return row?[...rest,{...row,...(selection.original?.discount && {discount:selection.original.discount}),
-                  ...(selection.original?.priceOverride && {priceOverride:selection.original.priceOverride})}]:rest;
+                const oldLine=selection.original;
+                const sameUnit=oldLine?.unit.id===row?.unit.id && oldLine?.unit.factor===row?.unit.factor;
+                return row?[...rest,{...row,...(sameUnit && oldLine?.discount && {discount:oldLine.discount}),
+                  ...(sameUnit && oldLine?.priceOverride && {priceOverride:oldLine.priceOverride})}]:rest;
               });
               setQuote(undefined);
             }
@@ -799,6 +801,7 @@ export default function Register({
                 variantId: r.variantId,
                 quantity: r.quantity,
                   uomConversionId: r.unit.id,
+                  ...(r.unit.id && hasTracking(r) && {trackedPackSize:r.unit.factor}),
                   ...(r.batchId && {batchId:r.batchId}),
                   ...(r.serialNumbers?.length && {serialNumbers:r.serialNumbers}),
                   ...(r.discount && {discount:r.discount}),
@@ -1094,7 +1097,7 @@ export default function Register({
             {(!(hasExtras || specialLines || tracked) || state?.advanced) && state?.trade &&
               (!tracked || !rows.some(r=>r.priceOverride) || state.priceOverride)
               ? button(
-                  hasExtras || (!tracked && specialLines) ? t("More payments","অন্যান্য পেমেন্ট") : t("More payments and exchange", "অন্যান্য পেমেন্ট ও বদল"),
+                  hasExtras ? t("More payments","অন্যান্য পেমেন্ট") : t("More payments and exchange", "অন্যান্য পেমেন্ট ও বদল"),
                   () => go("trade"),
                 )
               : null}
