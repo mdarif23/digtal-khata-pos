@@ -106,13 +106,13 @@ export async function createSale(req: Request, res: Response) {
       });
     }
     if (req.desktop && (!payload.idempotencyKey || payload.payments.length !== 1 ||
-        payload.payments[0]?.method !== "cash" || hasOverride ||
+        payload.payments[0]?.method !== "cash" ||
         (payload.delivery && (!payload.delivery.zoneId || payload.delivery.quotedFee == null ||
           payload.reviewedTotal == null || !callerHasPermission(req,"products.view") ||
           !callerHasPermission(req,"cash_register.view"))) ||
         ((hasDiscount || payload.couponCode) && (!windowsFeatures(req).pricing || payload.reviewedTotal == null)) ||
-        payload.items.some(i => !Number.isSafeInteger(i.quantity)))) {
-      return res.status(400).json({message:"Use whole-unit cash checkout and review the current delivery fee."});
+        ((hasOverride || payload.items.some(i => !Number.isInteger(i.quantity))) && payload.reviewedTotal==null))) {
+      return res.status(400).json({message:"Review the current prices, quantities and fees before taking cash."});
     }
     const sale = payload.idempotencyKey?.startsWith("counter-v1-")
       ? await (await import("../auth/counter.js")).pay(req,payload)
@@ -124,10 +124,11 @@ export async function createSale(req: Request, res: Response) {
       getTerminalId(req),
       {
         ...(req.desktop ? {desktopShift: Number(req.get("X-Register-Session-Id")),
+          installedOverride:callerHasPermission(req,"pricing.price_override"),
           windowsTracking: ["inventory.view","products.view","cash_register.view","pos.view"].every(p=>callerHasPermission(req,p))} : {}),
         // Direct exceptions need this permission. A separately minted
         // manager approval is validated and consumed by the sale service.
-        allowBelowMinimum: callerHasPermission(req, "pricing.below_minimum_override"),
+        allowBelowMinimum: !req.desktop && callerHasPermission(req, "pricing.below_minimum_override"),
       },
     );
     return res

@@ -3,6 +3,7 @@ import type { Database } from "./counts";
 
 export type Unit = { id: number | null; label: string; factor: number };
 export type Variant = {
+  soldByWeight?:boolean;
   tracking?: "none" | "batch" | "serial";
   id: number;
   name: string;
@@ -22,6 +23,8 @@ export type CustomerDetails = {
   products: { variantId:number; name:string; sku:string|null; purchases:number }[] | null;
 };
 export type Row = {
+  soldByWeight?:boolean;
+  priceOverride?:{unitPrice:number;reason:string};
   discount?: import("@ezpos/pos-core").BasketDiscount;
   batchId?:number;
   batch?:string;
@@ -95,6 +98,8 @@ export type Shift = {
   difference: number | null;
 };
 export type Status = {
+  advanced?:boolean;
+  priceOverride?:boolean;
   delivery?:boolean;
   pricing?:boolean;
   manualDiscount?:boolean;
@@ -140,8 +145,9 @@ export function receiptText(r: Receipt, bn: boolean) {
     bn ? "ধন্যবাদ" : "Thank you",
   ].join("\n");
 }
-export function basketQuantity(input: string) {
+export function basketQuantity(input: string, weighted=false) {
   const digits = input.replace(/[০-৯]/g, (c) => String(c.charCodeAt(0) - 0x09e6));
+  if(weighted) return /^\d{1,5}(\.\d{1,3})?$/.test(digits) && Number(digits)>0 && Number(digits)<=99999 ? Number(digits) : null;
   return /^[1-9]\d{0,4}$/.test(digits) ? Number(digits) : null;
 }
 
@@ -163,7 +169,7 @@ export function adjust(
     return delta > 0 && rows.length < 100 ? [...rows, { ...item, quantity: delta }] : rows;
   return rows
     .map((r) =>
-      match(r) ? { ...r, quantity: Math.min(99999, r.quantity + delta) } : r,
+      match(r) ? { ...r, quantity: Math.min(99999, Math.round((r.quantity + delta)*1000)/1000) } : r,
     )
     .filter((r) => r.quantity > 0);
 }
@@ -175,6 +181,7 @@ export function repeatItem(rows: Row[], expected: number, product: Variant) {
       !canAdd(rows,expected,null)) return null;
   return adjust(rows,{
     variantId: product.id,
+    ...(product.soldByWeight && {soldByWeight:true}),
     name: product.name + " · " + (product.sku || "#" + product.id),
     unit: {id:null,label:product.unit,factor:1},
   },1);

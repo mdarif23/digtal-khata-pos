@@ -1,0 +1,95 @@
+import { test, expect, _electron } from "@playwright/test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { authHeaders, BACKEND, seedBusiness, seedProduct } from "./helpers";
+import { runE2ESql } from "./global-setup";
+
+test("Windows weighs, overrides and settles one split delivery", async ({request}) => {
+  test.skip(!process.env.EZPOS_PILOT_EXE || [
+    "EZPOS_NATIVE_DELIVERY", "EZPOS_NATIVE_ADVANCED", "EZPOS_NATIVE_DUE", "EZPOS_NATIVE_SPLIT", "EZPOS_NATIVE_ENROLLMENT", "EZPOS_WINDOWS_PILOT", "EZPOS_NATIVE_PRICING", "EZPOS_NATIVE_CASH",
+  ].some(key => process.env[key] !== "true"), "Requires the packaged connected pricing pilot");
+  test.setTimeout(100_000);
+  const shop = await seedBusiness(request);
+  const b = shop.businessId;
+  const post = async (path: string, data: unknown) => {
+    const res = await request.post(BACKEND + "/api/" + path, {data, headers: authHeaders(shop)});
+    expect(res.ok(), path + " HTTP " + res.status()).toBeTruthy();
+    return (await res.json()).data;
+  };
+  const product = "Lunch tea " + Date.now();
+  const first = await seedProduct(request, shop, product);
+  runE2ESql(`INSERT INTO customers(business_id,name,phone) VALUES(${b},'Credit shopper','01710000222');
+    UPDATE product_variants SET sold_by_weight=true WHERE id=${first.variantId} AND business_id=${b};
+    WITH shop AS (
+    INSERT INTO storefronts(business_id,name,subdomain,theme_id)
+    VALUES(${b},'Delivery lab','delivery-${b}','fashion-aura') RETURNING id)
+    INSERT INTO storefront_delivery_zones(storefront_id,name,areas,rate)
+    SELECT id,'Lab zone','{Lab}',30 FROM shop;`);
+  const terminal = await post("terminals",{name:"Delivery counter"});
+  await post("registers",{name:"Delivery drawer"});
+  const {code} = await post("devices/issue",{kind:"station", terminalId:terminal.id, confirmed:true});
+  const dir = mkdtempSync(join(tmpdir(),"ezpos-delivery-"));
+  const launch = () => _electron.launch({
+    executablePath:process.env.EZPOS_PILOT_EXE!, args:["--user-data-dir="+dir], timeout:20000,
+  });
+  const app = await launch();
+  try {
+    const page = await app.firstWindow();
+    const button = (name:string) => page.getByRole("button",{name,exact:true});
+    await expect(page.getByText(/Local storage ready/)).toBeVisible({timeout:25000});
+    for (const [key,value] of Object.entries({
+      origin:BACKEND,businessId:b,locationId:shop.locationId,terminalId:terminal.id,code,
+      email:shop.email,password:shop.password,
+    })) await page.locator('input[name="'+key+'"]').fill(String(value));
+    await page.locator('input[type="checkbox"]').check();
+    await page.locator('button[type="submit"]').click();
+    await button("Register").click({timeout:18000});
+    await button("Open shift").click();
+    await page.getByLabel("Opening cash").fill("0");
+    await button("Confirm open shift").click();
+    await button("Done").click();
+    await expect(button("Close shift")).toBeEnabled();
+    await page.keyboard.press("Escape");
+    const add = () => page.getByText(product,{exact:true}).first().click();
+    await add();
+    await button("Edit basket").click();
+    await page.getByRole("textbox",{name:"Quantity",exact:true}).fill("0.375");
+    await button("Apply basket edits").click();
+    await button("Override price").click();
+    await page.locator("#override-price-"+first.variantId).fill("80");
+    await page.locator("#override-reason-"+first.variantId).fill("Lab counter price");
+    await button("Apply").click();
+    await page.getByPlaceholder("Select a customer").fill("Credit shopper");
+    await page.getByRole("option",{name:"Credit shopper"}).click();
+    await button("Add charges").click();
+    await page.locator("#charge-label").fill("Packing");
+    await page.locator("#charge-amount").fill("5");
+    await page.locator("#charge-amount").locator("../..").getByRole("button").click();
+    await button("Done").click();
+    await page.getByRole("button",{name:/charge customer/i}).click();
+    await page.getByLabel("Deliver this sale").check();
+    const zone=page.locator("#checkout-delivery-zone");
+    await expect(zone).toContainText("Lab zone");
+    await zone.selectOption({index:1});
+    await page.locator("#checkout-delivery-name").fill("Demo recipient");
+    await page.locator("#checkout-delivery-phone").fill("01700000000");
+    await page.locator("#checkout-delivery-address").fill("Delivery lab lane");
+    await button("More delivery payments").click();
+    await button("Customer due").click();
+    await page.getByLabel("Cash portion (optional)").fill("25");
+    await expect(page.getByText("Customer due · 40.00")).toBeVisible();
+    await button("Confirm customer due").click();
+    await expect(page.getByText("Total 65.00 · Cash 25.00 · Due 40.00")).toBeVisible();
+    await button("Done").click();
+    runE2ESql(`DO $$ BEGIN IF
+      (SELECT count(*) FROM sales WHERE business_id=${b})<>1 OR
+      (SELECT count(*) FROM sales s JOIN sale_items i ON s.id=i.sale_id WHERE s.business_id=${b}
+       AND s.counter_delivery AND s.delivery_fee=30 AND s.final_total=65 AND s.due_amount=40
+       AND i.quantity=0.375 AND i.selling_price=80 AND i.price_adjustments::text LIKE '%Lab counter price%')<>1 OR
+      (SELECT count(*) FROM sale_charges WHERE business_id=${b} AND label='Packing' AND amount=5)<>1 OR
+      (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${first.variantId}) IS DISTINCT FROM 9.625 OR
+      EXISTS(SELECT FROM hardware_commands WHERE business_id=${b})
+      THEN RAISE EXCEPTION 'Weighted checkout mismatch'; END IF; END $$;`);
+  } finally {await app.close().catch(()=>{});}
+});

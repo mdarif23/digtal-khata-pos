@@ -347,6 +347,12 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       const q=await call("quote",pair);
       assert.equal(q.data.total,110,JSON.stringify(q));
       assert.equal(q.data.promotions[0].name,"Lunch pair");
+      Object.assign(env,{nativeAdvanced:true});
+      await sql.query("UPDATE product_variants SET sold_by_weight=true WHERE id=$1",[a.variantId]);
+      const part=await call("quote",{...pair,items:[{...a,quantity:0.375},b]});
+      assert.equal(part.status,200,JSON.stringify(part));
+      assert.match(part.data.nearMisses[0].reason,/0\.625/);
+      await sql.query("UPDATE product_variants SET sold_by_weight=false WHERE id=$1",[a.variantId]);
       await sql.query("UPDATE inventory_stock SET reserved_quantity=10 WHERE variant_id=$1",[b.variantId]);
       assert.deepEqual((await call("bundles",{shiftId})).data,[]);
       await sql.query("UPDATE inventory_stock SET reserved_quantity=0 WHERE variant_id=$1",[b.variantId]);
@@ -603,6 +609,17 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       await sql.query("INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE key IN ('customers.view','cash_register.open','cash_register.close')",[role]);
       const staff=(route:string,body:unknown)=>api(path+route,body,staffLogin.data.accessToken);
       const staffShift=(await staff("open",{drawer,amount:0})).data.id;
+      const priorPricing={nativePricing:env.nativePricing,nativeAdvanced:env.nativeAdvanced};
+      try {
+        Object.assign(env,{nativeAdvanced:true,nativePricing:true});
+        const request={shiftId:staffShift,customerId:null,items:[{variantId:pack.variant_id,quantity:1,uomConversionId:null,priceOverride:{unitPrice:9,reason:"Test reason"}}]};
+        assert.equal((await staff("quote",request)).status,403);
+        await sql.query("INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE key='pricing.price_override'",[role]);
+        const priced=await staff("quote",request);
+        assert.equal(priced.status,200,JSON.stringify(priced));
+        await sql.query("DELETE FROM role_permissions WHERE role_id=$1 AND permission_id IN (SELECT id FROM permissions WHERE key='pricing.price_override')",[role]);
+        assert.equal((await staff("pay",{value:priced.data.value,signature:priced.data.signature,cash:10})).status,403);
+      } finally {Object.assign(env,priorPricing);}
       Object.assign(env,{nativeCustomerHistory:true,nativeCustomerPayments:true});
       const restricted=await staff("customer",{...identity,shiftId:staffShift});
       assert.equal(restricted.data.history,undefined);
@@ -1532,6 +1549,30 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         assert.equal(older.more,false);
         assert.deepEqual(older.entries.map((r:any)=>r.invoice),[paid.data.invoice]);
         assert.equal(Number((await sql.query("SELECT quantity FROM inventory_stock WHERE variant_id=$1 AND location_id=$2",[variantId,locationId])).rows[0].quantity),9);
+        // A half unit at 20 plus 10 delivery can be covered by either balance.
+        Object.assign(env,{nativeAdvanced:true,nativeDelivery:true});
+        await sql.query("UPDATE product_variants SET sold_by_weight=true WHERE id=$1",[variantId]);
+        const zoneId=(await sql.query(`WITH shop AS (
+          INSERT INTO storefronts(business_id,name,subdomain,theme_id)
+          VALUES($1,'Rewards delivery',$2,'fashion-aura') RETURNING id)
+          INSERT INTO storefront_delivery_zones(storefront_id,name,areas,rate)
+          SELECT id,'Local','{Local}',10 FROM shop RETURNING id`,
+          [businessId,"rewards-"+randomUUID().slice(0,10)])).rows[0].id;
+        await sql.query("INSERT INTO customer_credits(business_id,customer_id,amount,source_type) VALUES($1,$2,20,'manual')",[businessId,customerId]);
+        await sql.query("INSERT INTO loyalty_ledger(business_id,customer_id,points,source_type) VALUES($1,$2,10,'manual')",[businessId,customerId]);
+        await sql.query("INSERT INTO loyalty_points_batches(business_id,customer_id,points_original,points_remaining) VALUES($1,$2,10,10)",[businessId,customerId]);
+        for(const cmd of [credit,{...points,points:10,cash:0}]){
+          const request={...cmd,key:randomUUID(),items:[{variantId,quantity:0.5,uomConversionId:null}],
+            delivery:{zoneId,quotedFee:10,name:"Test recipient",address:"Test address",phone:"01700000000"}};
+          const receipt=await call(request);
+          assert.equal(receipt.status,200,JSON.stringify(receipt));
+          assert.equal(receipt.data.redeemed,20);
+          assert.deepEqual((await call({action:"recover",key:request.key})).data,receipt.data);
+        }
+        const balances=(await lookup()).data;
+        assert.equal(balances.points,0);
+        assert.equal(balances.storeCredit,0);
+        assert.equal(Number((await sql.query("SELECT quantity FROM inventory_stock WHERE variant_id=$1 AND location_id=$2",[variantId,locationId])).rows[0].quantity),8);
         const close=await reg({action:"close",shiftId,key:randomUUID(),amount:4});
         assert.equal(close.data.difference,0,JSON.stringify(close));
       } finally {
@@ -1763,8 +1804,54 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       assert.deepEqual(await recover(bundleSwap.key),offerSale);
       assert.equal((await sql.query("SELECT count(*)::int AS n FROM promotion_usage WHERE business_id=$1 AND promotion_id=$2",[businessId,bundle.data.id])).rows[0].n,1);
       await sql.query("UPDATE pricing_promotions SET is_active=false WHERE id=$1 AND business_id=$2",[bundle.data.id,businessId]);
-      assert.equal((await api("sessions/current")).data.expectedCash,242.5);
-      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:242.5});
+      Object.assign(env,{nativeAdvanced:true,nativeDelivery:true});
+      const zoneId=(await sql.query(`WITH shop AS (
+        INSERT INTO storefronts(business_id,name,subdomain,theme_id)
+        VALUES($1,'Weighed delivery',$2,'fashion-aura') RETURNING id)
+        INSERT INTO storefront_delivery_zones(storefront_id,name,areas,rate)
+        SELECT id,'Local','{Local}',10 FROM shop RETURNING id`,
+        [businessId,"weighted-"+randomUUID().slice(0,10)])).rows[0].id;
+      const weighed=await product(100);
+      const delivery={zoneId,quotedFee:10,name:"Test recipient",address:"Test address",phone:"01700000000"};
+      const line17={variantId:weighed,quantity:0.375,uomConversionId:null,
+        priceOverride:{unitPrice:80,reason:"Approved counter price"}};
+      const delivered={...order,key:randomUUID(),items:[line17],delivery,
+        charges:[{label:"Packing",amount:5}],total:45,cash:5};
+      assert.equal((await call(delivered)).status,400);
+      await sql.query("UPDATE product_variants SET sold_by_weight=true WHERE id=$1",[weighed]);
+      assert.equal((await call({...delivered,items:[{...line17,quantity:0.3755}]})).status,400);
+      assert.equal((await call({...delivered,items:[{...line17,priceOverride:{unitPrice:80,reason:" "}}]})).status,400);
+      assert.equal((await call({...delivered,delivery:{...delivery,quotedFee:0}})).status,409);
+      Object.assign(env,{nativeAdvanced:false});
+      assert.ok([400,403].includes((await call(delivered)).status));
+      Object.assign(env,{nativeAdvanced:true});
+      assert.equal(await stock(weighed),60);
+      const paid=await ok(delivered);
+      assert.equal(paid.due,40);
+      assert.deepEqual(await recover(delivered.key),paid);
+      for(const action of ["card","bangla_qr"]){
+        const request={...delivered,action,key:randomUUID(),customerId:null};
+        const count=starts;
+        valid=false;
+        assert.equal((await call({...request,total:44})).status,409);
+        assert.equal(starts,count);
+        assert.equal((await ok(request)).status,"pending");
+        assert.equal(amount,"40.00");
+        await sql.query("UPDATE storefront_delivery_zones SET rate=20 WHERE id=$1",[zoneId]);
+        valid=true;
+        const captured=await recover(request.key);
+        assert.equal(captured.status,"completed",JSON.stringify(captured));
+        assert.deepEqual(await recover(request.key),captured);
+        assert.equal(starts,count+1);
+        await sql.query("UPDATE storefront_delivery_zones SET rate=10 WHERE id=$1",[zoneId]);
+      }
+      assert.equal(await stock(weighed),58.875);
+      const matching=await sql.query(`SELECT count(*)::int AS n FROM sales s JOIN sale_items i ON s.id=i.sale_id
+        WHERE s.business_id=$1 AND i.variant_id=$2 AND s.counter_delivery AND s.delivery_fee=10
+        AND s.final_total=45 AND i.quantity=0.375 AND i.selling_price=80 AND i.price_adjustments::text LIKE '%Approved counter price%'`,[businessId,weighed]);
+      assert.equal(matching.rows[0].n,3);
+      assert.equal((await api("sessions/current")).data.expectedCash,257.5);
+      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:257.5});
       assert.equal(closed.data.difference,0,JSON.stringify(closed));
     }
     }finally{Object.assign(env,flags)}

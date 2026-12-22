@@ -47,6 +47,7 @@ router.get("/register", requireAuth, requireBusinessContext(), requireLocationAc
     const { rows: [business] } = await pool.query("SELECT name,mode FROM businesses WHERE id=$1", [actor.businessId]);
     const permissions = ["pos.view","pos.create_sale","products.view","customers.view","inventory.view","taxes.view",
       "cash_register.open","cash_register.close","cash_register.view","cash_drawer.open","receipt_settings.view",
+      ...(windowsFeatures(req).advanced && windowsFeatures(req).pricing ? ["pricing.price_override"] : []),
       ...(windowsFeatures(req).pricing ? ["pos.apply_discount"] : [])]
       .filter(p => callerHasPermission(req,p) && (req.subscriptionAccess?.accessMode === "full" || p.endsWith(".view")));
     return { user: { id:req.user!.id, fullName:req.user!.fullName, email:req.user!.email },

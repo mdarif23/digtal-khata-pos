@@ -729,6 +729,7 @@ function Pos() {
     }
   }
 
+  const [tradeRequest,requestTrade]=useState(0);
   const [counterOpen,setCounterOpen]=useState(false);
   const getWorkflow = (counter=false)=>browserCheckout({
     cart, createSale,
@@ -841,13 +842,21 @@ function Pos() {
               />}
               {window.ezposDesktop?.officeTools && <OfficeDialog blocked={!!cart.length || !!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen}/>}
               {window.ezposDesktop?.stockTools && <StockDialog blocked={!!cart.length || !!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen}/>}
-              {window.ezposDesktop?.tradeTools && <TradeDialog blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || (!!cart.length && totals.quoteCurrent===false)} basket={()=>{
+              {window.ezposDesktop?.tradeTools && <TradeDialog requested={tradeRequest} blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || (!!cart.length && totals.quoteCurrent===false)} basket={()=>{
                 const values=form.getValues();
                 if(totals.couponError) throw Error(totals.couponError);
-                if(values.delivery||values.charges?.length||values.vatPercent||cart.some(i=>i.batchId||i.markdownId||i.priceOverride||i.serialNumbers?.length))
-                  throw Error("Use untracked items without delivery, charges, overrides or manual VAT.");
+                if(values.vatPercent||cart.some(i=>i.batchId||i.markdownId||i.serialNumbers?.length))
+                  throw Error("Use untracked items without manual VAT.");
+                if(values.delivery || values.charges?.length || cart.some(i=>i.priceOverride || !Number.isInteger(i.quantity))){
+                  if(!window.ezposDesktop?.advanced || !totals.quoteCurrent || totals.cachedDeliveryFee ||
+                     (values.delivery && totals.deliveryFee==null))
+                    throw Error("Review the current price and delivery fee on a connected register.");
+                }
                 return {items:cart.map(i=>({variantId:i.variants[0]!.id!,quantity:i.quantity,uomConversionId:i.uomConversionId??null,
+                      ...(i.priceOverride && {priceOverride:{unitPrice:i.priceOverride.unitPrice,reason:i.priceOverride.reason??""}}),
                       ...(i.discount?.value && {discount:i.discount})})),
+                    ...(values.delivery && {delivery:{...values.delivery,quotedFee:totals.deliveryFee!}}),
+                    ...(values.charges?.length && {charges:values.charges}),
                     ...(values.discount?.value && {discount:values.discount}),
                     ...(values.couponCode && {couponCode:values.couponCode}),
                     customerId:values.customerId||null,total:totals.finalTotal};
@@ -971,6 +980,10 @@ function Pos() {
                 <CartCalculation
                   isPaymentDialogOpen={isPaymentDialogOpen}
                   setIsPaymentDialogOpen={togglePayment}
+                  onMorePayments={window.ezposDesktop?.advanced && window.ezposDesktop.tradeTools ? ()=>{
+                    setIsPaymentDialogOpen(false);
+                    requestTrade(n=>n+1);
+                  }:undefined}
                   form={form}
                   totals={totals}
                   onVerifiedCard={verifiedMethods.enabled && !cardCheckoutId && !cardInProgress

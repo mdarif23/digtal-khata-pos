@@ -44,7 +44,7 @@ export function Delivery({initial,zones,bn,save,cancel}:{
   }
   return <>
     <Text style={ui.heading}>{t("Delivery and charges","ডেলিভারি ও চার্জ")}</Text>
-    <Text style={ui.detail}>{t("Connected cash only. Review the final fee before collecting cash.","সংযুক্ত অবস্থায় শুধু নগদ। পেমেন্টের আগে চূড়ান্ত ফি যাচাই করুন।")}</Text>
+    <Text style={ui.detail}>{t("Review the final fee before taking payment.","পেমেন্টের আগে চূড়ান্ত ফি যাচাই করুন।")}</Text>
     <Button title={t("Counter pickup","কাউন্টার থেকে সংগ্রহ")} quiet={!!zone} onPress={()=>choose(undefined)}/>
     {!zones.length && <Text style={ui.detail}>{t("No active delivery zones.","সক্রিয় ডেলিভারি এলাকা নেই।")}</Text>}
     {zones.map(z=><Button key={z.id} quiet={zone!==z.id} onPress={()=>choose(z.id)}

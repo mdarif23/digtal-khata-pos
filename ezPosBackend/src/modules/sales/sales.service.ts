@@ -1,4 +1,4 @@
-import { checkPricing, pricingEnabled } from "../auth/registerPricing.js";
+import { checkInstalledLines, checkPricing, pricingEnabled } from "../auth/registerPricing.js";
 import { choices } from "../auth/stockChoices.js";
 import { lockCounterMode } from "../businesses/checkoutAccess.js";
 import { containsText, matchingVariants } from "../products/catalogSearch.js";
@@ -1462,7 +1462,8 @@ export interface CreateSaleOptions {
   /** Original installed register shift, shared by Windows and Android. */
   desktopShift?: number;
   windowsTracking?: boolean;
-  androidQuote?: { expiresAt: number; lines: string; tracking?: boolean; canDiscount?: boolean };
+  installedOverride?: boolean;
+  androidQuote?: { expiresAt: number; lines: string; tracking?: boolean; canOverride?: boolean; canDiscount?: boolean };
   counterBasket?: (tx:DbTransaction,saleId:number)=>Promise<void>;
   androidAllowance?: {
     pricing?: ReservedPricing;
@@ -1580,7 +1581,11 @@ export async function createSale(
     }
 
     // Always recover a committed installed receipt, even when new deliveries are paused.
-    if (options.desktopShift !== undefined && delivery &&
+    // Verify the live cashier before accepting a new installed order. Hosted
+    // completion uses the already authorized payload and fee from preflight.
+    if(options.desktopShift !== undefined && !options.hostedCard)
+      checkInstalledLines(items,options.androidQuote?.canOverride===true || options.installedOverride===true);
+    if (options.desktopShift !== undefined && delivery && !options.hostedCard &&
         (!env.nativeDelivery || env.syncEnabled || !delivery.zoneId || delivery.quotedFee == null || data.reviewedTotal == null))
       throw new ConflictError("Review delivery on the connected register.");
     if (options.androidQuote && data.charges?.length && (!env.nativeDelivery || env.syncEnabled))
@@ -1694,6 +1699,8 @@ export async function createSale(
       const seen = new Set<number>();
       for (const item of items) {
         const kind=existingVariants.find(v=>v.id===item.variantId)?.trackingType ?? "none";
+        if (!Number.isInteger(item.quantity) && kind!=="none")
+          throw new BadRequestError("Use whole units for tracked stock.");
         if (kind==="none" && !item.batchId && !item.serialNumbers?.length) continue;
         const windows = options.windowsTracking && env.windowsPilot && env.windowsTracking;
         if (!(windows || options.androidQuote?.tracking) || options.androidAllowance || env.syncEnabled || item.uomConversionId ||

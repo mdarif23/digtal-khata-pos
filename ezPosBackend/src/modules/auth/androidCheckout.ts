@@ -1,4 +1,4 @@
-import { checkPricing, nativeCoupon, nativeDiscount, pricingEnabled, registerBundles } from "./registerPricing.js";
+import { checkInstalledLines, advancedEnabled, nativeQuantity, nativeOverride, checkPricing, nativeCoupon, nativeDiscount, pricingEnabled, registerBundles } from "./registerPricing.js";
 import { registerCustomer } from "./registerCustomer.js";
 import { createHmac, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -180,7 +180,9 @@ export async function status(header?: string) {
       )
     ).rowCount;
   const pricing = !!shift && pricingEnabled() && ["pos.view","pos.create_sale","products.view"].every(p=>s.permissions.includes(p));
-  return { shift, drawers, offline, delivery: !!shift && deliveryEnabled(s), tracking: trackingEnabled(s), customerLookup: !!shift && customerEnabled(s),
+  return { shift, drawers, offline, advanced:advancedEnabled(),
+    priceOverride: advancedEnabled() && pricingEnabled() && s.permissions.includes("pricing.price_override"),
+    delivery: !!shift && deliveryEnabled(s), tracking: trackingEnabled(s), customerLookup: !!shift && customerEnabled(s),
     pricing, manualDiscount: pricing && s.permissions.includes("pos.apply_discount") };
 }
 export async function open(header: string | undefined, input: unknown) {
@@ -317,6 +319,7 @@ async function catalogPage(s:Till,input:unknown,exactId?:number) {
     await db.execute(sql`SELECT v.id,${variantNameSql(sql`p.name`, sql`opts.option_label`)} AS name,
     v.sku,v.barcode,coalesce(u.abbreviation,'pc') AS unit,v.selling_price AS price,
     coalesce(p.tracking_type,'none') AS tracking,
+    (${advancedEnabled()} AND coalesce(v.sold_by_weight,false)) AS "soldByWeight",
     CASE WHEN ${s.permissions.includes("inventory.view")} THEN
       coalesce(stock.quantity,0)::float8 END AS "onHand",
     COALESCE((SELECT json_agg(pack ORDER BY pack.factor) FROM (
@@ -374,7 +377,8 @@ const cart = z
         z
           .object({
             variantId: id,
-            quantity: z.number().int().positive().max(99999),
+            quantity: nativeQuantity,
+            priceOverride: nativeOverride.optional(),
             uomConversionId: id.nullable(),
             discount: nativeDiscount.optional(),
             batchId:id.optional(),
@@ -408,6 +412,7 @@ function checkCustomer(s: Till, customerId: number | null) {
 export async function quote(header: string | undefined, input: unknown) {
   const s = await till(header, "pos.create_sale", "products.view");
   const order = cart.parse(input);
+  checkInstalledLines(order.items,s.permissions.includes("pricing.price_override"));
   if ((order.delivery || order.charges?.length) && !deliveryEnabled(s))
     throw new ForbiddenError("Delivery and charges are paused.");
   if ((await current(s))?.id !== order.shiftId)
@@ -546,7 +551,7 @@ export async function pay(header: string | undefined, input: unknown) {
     {
       desktopShift: order.shiftId,
       androidQuote: { lines, expiresAt: Date.parse(saleDate) + 5 * 60_000,
-        tracking:trackingEnabled(s), canDiscount:s.permissions.includes("pos.apply_discount") },
+        tracking:trackingEnabled(s), canOverride:s.permissions.includes("pricing.price_override"), canDiscount:s.permissions.includes("pos.apply_discount") },
     },
   );
   return {

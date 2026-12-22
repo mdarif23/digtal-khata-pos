@@ -101,6 +101,11 @@ test("tracked lines preserve exact lots and never change serial counts via plus 
 test("editing quantities respects register limits, including Bengali numerals", () => {
   assert.equal(basketQuantity("১২"), 12);
   assert.equal(basketQuantity("99999"), 99999);
+  assert.equal(basketQuantity("০.৩৭৫", true), 0.375);
+  assert.equal(basketQuantity("0.001", true), 0.001);
+  for (const value of ["0.375", "০.৩৭৫"]) assert.equal(basketQuantity(value), null);
+  for (const value of ["0.000", "0.0001", "99999.001", "-0.5", "1e-3", "0,375"])
+    assert.equal(basketQuantity(value, true), null);
   for (const value of ["", "0", "0002", "-2", "2.1", "1e3", "100000", " 5"])
     assert.equal(basketQuantity(value), null);
   const item = {variantId: 1, name: "Tea", unit: {id: null, label: "pc", factor: 1}};

@@ -121,7 +121,8 @@ export default function Register({
   const [extras,setExtras]=useState<SaleExtras>({});
   const [zones,setZones]=useState<DeliveryZone[]>([]);
   const hasExtras=!!(extras.delivery || extras.charges?.length);
-  const adjusted=hasExtras || !!(pricing.discount || pricing.couponCode || rows.some(r=>r.discount));
+  const specialLines=rows.some(r=>r.soldByWeight || r.priceOverride || !Number.isInteger(r.quantity));
+  const adjusted=hasExtras || specialLines || !!(pricing.discount || pricing.couponCode || rows.some(r=>r.discount));
   const discountLabel=(d:BasketDiscount)=>d.value+(d.type==="percentage"?"%":" "+summary.currency);
   useEffect(()=>{
     setQuote(undefined);
@@ -388,7 +389,7 @@ export default function Register({
       setOffers(await api.bundles(shift.id));
       go("offers");
     }),true) : null;
-  const basketTools = !hasExtras && state?.baskets && !api.disconnected && shift ? button(
+  const basketTools = !specialLines && !hasExtras && state?.baskets && !api.disconnected && shift ? button(
     t("Holds and quotations", "রাখা ঝুড়ি ও কোটেশন"), () => run(async () => {
       setBasketMenu(await api.baskets<BasketMenu>({ action: "menu" }));
       go("baskets");
@@ -396,7 +397,7 @@ export default function Register({
   ) : null;
   function finishEdit(quantity?: number) {
     if (editing && quantity != null) {
-      setRows((old) => adjust(old, editing, quantity - editing.quantity));
+      setRows(old=>old.map(r=>r===editing ? {...r,quantity} : r));
       setQuote(undefined);
     }
     setEditing(undefined);
@@ -479,6 +480,7 @@ export default function Register({
                         old,
                         {
                           variantId: v.id,
+                          ...(v.soldByWeight && unit.id===null && {soldByWeight:true}),
                           name: v.name + " · " + (v.sku || "#" + v.id),
                           unit,
                         },
@@ -554,6 +556,8 @@ export default function Register({
       {rows.map((r) => (
         <View style={ui.card} key={r.variantId + ":" + r.unit.id}>
           <Text style={ui.label}>{r.name}</Text>
+          {r.soldByWeight && <Text style={ui.detail}>{t("Sold by weight","ওজন অনুযায়ী বিক্রি")} · {r.unit.label}</Text>}
+          {r.priceOverride && <Text style={ui.detail}>{t("Unit price","একক মূল্য")} · {money(r.priceOverride.unitPrice)} · {r.priceOverride.reason}</Text>}
           {r.discount && <Text style={ui.detail}>{t("Line discount","পণ্যের ছাড়")} · {discountLabel(r.discount)}</Text>}
           {hasTracking(r) ? <>
             <Text style={ui.detail}>{trackingLabel(r)}</Text>
@@ -586,7 +590,7 @@ export default function Register({
         }),true)}
       {extras.delivery && <Text style={ui.label}>{t("Delivery","ডেলিভারি")} · {zones.find(z=>z.id===extras.delivery?.zoneId)?.name} · {extras.delivery.name}</Text>}
       {extras.charges?.map((c,i)=><Text key={i} style={ui.label}>{c.label} · {money(c.amount)}</Text>)}
-      {hasExtras && <Text style={ui.detail}>{t("Connected cash only. Remove delivery and charges for other actions.","শুধু সংযুক্ত নগদ। অন্য কাজের জন্য ডেলিভারি ও চার্জ সরান।")}</Text>}
+      {hasExtras && <Text style={ui.detail}>{t("Review delivery and charges before payment.","পেমেন্টের আগে ডেলিভারি ও চার্জ যাচাই করুন।")}</Text>}
       {customer && state?.customerLookup && shift && !api.disconnected &&
         button(t("Balances and Buy again","ব্যালেন্স ও আবার কিনুন"),()=>viewCustomer(),true)}
       {button(
@@ -703,7 +707,7 @@ export default function Register({
         {page==="sell" && !wide && !rows.length ? offerButton : null}
         {page==="delivery" && <Delivery initial={extras} zones={zones} bn={bn}
           save={value=>{setExtras(value);setQuote(undefined);go("cart");}} cancel={()=>go("cart")}/>}
-        {page==="editBasket" && <BasketEditor rows={rows} pricing={pricing} bn={bn} allowed={!!state?.manualDiscount}
+        {page==="editBasket" && <BasketEditor rows={rows} pricing={pricing} bn={bn} allowed={!!state?.manualDiscount} canOverride={!!state?.priceOverride}
           apply={(next,changes)=>{setRows(next);setPricing(changes);go("cart");}}
           cancel={()=>go("cart")}/>}
         {page==="offers" && <>
@@ -784,12 +788,15 @@ export default function Register({
               shiftId: shift?.id ?? 0,
               customerId: customer?.id ?? null,
                 total: quote?.total ?? 0,
+                ...(extras.delivery && quote?.deliveryFee!=null && {delivery:{...extras.delivery,quotedFee:quote.deliveryFee}}),
+                ...(quote?.charges?.length && {charges:quote.charges}),
                 ...pricing,
               items: rows.map((r) => ({
                 variantId: r.variantId,
                 quantity: r.quantity,
                   uomConversionId: r.unit.id,
                   ...(r.discount && {discount:r.discount}),
+                  ...(r.priceOverride && {priceOverride:r.priceOverride}),
               })),
             }}
             done={() => {
@@ -989,12 +996,12 @@ export default function Register({
           <>
             <Text style={ui.heading}>{editing.name}</Text>
             <Field label={t("Quantity", "পরিমাণ") + " · " + editing.unit.label}
-              keyboardType="number-pad" selectTextOnFocus value={value} onChangeText={setValue} />
-            <Text style={ui.detail}>{t("Whole numbers from 1 to 99999", "১ থেকে ৯৯৯৯৯ পর্যন্ত পূর্ণ সংখ্যা")}</Text>
+              keyboardType={editing.soldByWeight?"decimal-pad":"number-pad"} selectTextOnFocus value={value} onChangeText={setValue} />
+            <Text style={ui.detail}>{editing.soldByWeight?t("Weight · up to three decimals","ওজন · দশমিকের পর তিন ঘর পর্যন্ত"):t("Whole numbers from 1 to 99999", "১ থেকে ৯৯৯৯৯ পর্যন্ত পূর্ণ সংখ্যা")}</Text>
             {button(t("Update quantity", "পরিমাণ বদলান"), () => {
-              const n = basketQuantity(value);
+              const n = basketQuantity(value,editing.soldByWeight);
               if (n != null) finishEdit(n);
-            }, false, basketQuantity(value) == null)}
+            }, false, basketQuantity(value,editing.soldByWeight) == null)}
             {button(t("Remove item", "পণ্য মুছুন"), () => finishEdit(0), true)}
             {button(t("Cancel", "বাতিল"), () => finishEdit(), true)}
           </>
@@ -1052,6 +1059,7 @@ export default function Register({
                 <Text style={ui.detail} key={r.variantId + ":" + r.unit.id}>
                   {r.name} × {r.quantity} {r.unit.label}
                   {hasTracking(r) ? " · "+trackingLabel(r) : ""}
+                  {r.priceOverride ? " · "+money(r.priceOverride.unitPrice)+" / "+r.unit.label : ""}
                 </Text>
               ))}
               {quote.subtotal != null ? (
@@ -1077,9 +1085,9 @@ export default function Register({
                 {t("Total", "মোট")} · {summary.currency} {money(quote.total)}
               </Text>
             </View>
-            {!hasExtras && !tracked && state?.trade
+            {(!(hasExtras || specialLines) || state?.advanced) && !tracked && state?.trade
               ? button(
-                  t("More payments and exchange", "অন্যান্য পেমেন্ট ও বদল"),
+                  hasExtras || specialLines ? t("More payments","অন্যান্য পেমেন্ট") : t("More payments and exchange", "অন্যান্য পেমেন্ট ও বদল"),
                   () => go("trade"),
                 )
               : null}

@@ -5,12 +5,17 @@ import { hasTracking, type Row } from "../platform/cash";
 import { ui, Field, Button } from "./ui";
 
 type Props = {
-  rows: Row[]; pricing:BasketPricing; bn:boolean; allowed:boolean;
+  rows: Row[]; pricing:BasketPricing; bn:boolean; allowed:boolean; canOverride:boolean;
   apply:(rows:Row[],pricing:BasketPricing)=>void; cancel:()=>void;
 };
 
-export function BasketEditor({rows,pricing,bn,allowed,apply,cancel}:Props) {
+export function BasketEditor({rows,pricing,bn,allowed,canOverride,apply,cancel}:Props) {
   const [draft,set]=useState(()=>editBasket(rows,pricing.discount,pricing.couponCode));
+  const [prices,setPrices]=useState(()=>rows.map(r=>({
+    value:r.priceOverride ? String(r.priceOverride.unitPrice) : "", reason:r.priceOverride?.reason ?? "",
+  })));
+  const editPrice=(index:number,patch:{value?:string;reason?:string})=>
+    setPrices(old=>old.map((p,i)=>i===index ? {...p,...patch} : p));
   const [error,fail]=useState("");
   const t=(en:string,local:string)=>bn?local:en;
   const change=(index:number,patch:Partial<typeof draft.lines[number]>)=>
@@ -27,15 +32,21 @@ export function BasketEditor({rows,pricing,bn,allowed,apply,cancel}:Props) {
   );
   function save(){
     try {
-      const result=reviewBasket(draft,allowed);
+      const result=reviewBasket(draft,allowed,rows.map(r=>!!r.soldByWeight && r.unit.id===null && !hasTracking(r)));
       const next=rows.flatMap((row,index)=>{
         const line=result.lines[index];
-        const {discount:old,...rest}=row;
-        return line?[{...rest,...line}]:[];
+        if(!line)return [];
+        const {discount:old,priceOverride,...rest}=row;
+        const p=prices[index]!;
+        const value=p.value.trim().replace(/[০-৯]/g,c=>String(c.charCodeAt(0)-0x09e6));
+        if(!value && !p.reason.trim())return [{...rest,...line}];
+        if(!canOverride || !/^\d{1,8}(\.\d{1,2})?$/.test(value) || Number(value)<=0 || !p.reason.trim())
+          throw Error("Enter a positive unit price and a reason, or reset the price.");
+        return [{...rest,...line,priceOverride:{unitPrice:Number(value),reason:p.reason.trim()}}];
       });
       apply(next,result.pricing);
     } catch(e){
-      fail(bn?"পরিমাণ ও ছাড় যাচাই করুন। কুপন এবং ঝুড়ির ছাড় একসাথে ব্যবহার করা যাবে না।":
+      fail(bn?"পরিমাণ, মূল্য, কারণ ও ছাড় যাচাই করুন। কুপন এবং ঝুড়ির ছাড় একসাথে ব্যবহার করা যাবে না।":
         e instanceof Error?e.message:"Check the basket.");
     }
   }
@@ -48,7 +59,17 @@ export function BasketEditor({rows,pricing,bn,allowed,apply,cancel}:Props) {
         <Text style={ui.label}>{row.name} · {row.unit.label}</Text>
         {!line.remove && <>
           {hasTracking(row)?<Text style={ui.detail}>{row.quantity} · {t("Edit in stock picker","স্টক থেকে পরিবর্তন করুন")}</Text>:
-            <Field label={t("Quantity","পরিমাণ")} keyboardType="numeric" value={line.quantity} onChangeText={quantity=>change(i,{quantity})}/>}
+            <Field label={t("Quantity","পরিমাণ")} keyboardType={row.soldByWeight?"decimal-pad":"numeric"} value={line.quantity} onChangeText={quantity=>change(i,{quantity})}/>}
+          {row.soldByWeight && <Text style={ui.detail}>{t("Weight · up to three decimals","ওজন · দশমিকের পর তিন ঘর পর্যন্ত")} · {row.unit.label}</Text>}
+          {canOverride && <>
+            <Field label={t("Override unit price (optional)","একক মূল্য পরিবর্তন (ঐচ্ছিক)")} keyboardType="decimal-pad"
+              value={prices[i]!.value} onChangeText={value=>editPrice(i,{value})}/>
+            {!!(prices[i]!.value || prices[i]!.reason) && <>
+              <Field label={t("Reason for price change","মূল্য পরিবর্তনের কারণ")} maxLength={300}
+                value={prices[i]!.reason} onChangeText={reason=>editPrice(i,{reason})}/>
+              <Button quiet title={t("Reset to list price","তালিকা মূল্য ব্যবহার করুন")} onPress={()=>editPrice(i,{value:"",reason:""})}/>
+            </>}
+          </>}
           {reduction(t("Line discount","পণ্যের ছাড়"),line.reduction,reduction=>change(i,{reduction}))}
         </>}
         <Button title={line.remove?t("Undo removal","ফিরিয়ে আনুন"):t("Remove","মুছুন")} quiet onPress={()=>change(i,{remove:!line.remove})}/>

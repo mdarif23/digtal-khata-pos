@@ -423,7 +423,7 @@ export async function connect(choice?: {
         stock.clear();
         trade.clear();
         operations.clear();
-        if (local.state() || rows.some((r) => r.unit.id !== null || r.batchId || r.serialNumbers || r.discount))
+        if (local.state() || rows.some((r) => r.unit.id !== null || r.batchId || r.serialNumbers || r.discount || r.soldByWeight || r.priceOverride || !Number.isInteger(r.quantity)))
           throw Error("Only whole base units qualify.");
         const order: Basket = {
           pricingVersion: 2,
@@ -545,6 +545,7 @@ export async function connect(choice?: {
             variantId: r.variantId,
             quantity: r.quantity,
             uomConversionId: r.unit.id,
+            ...(r.priceOverride && {priceOverride:r.priceOverride}),
             ...(r.discount ? {discount:r.discount} : {}),
             ...(r.batchId ? {batchId:r.batchId} : {}),
             ...(r.serialNumbers ? {serialNumbers:r.serialNumbers} : {}),

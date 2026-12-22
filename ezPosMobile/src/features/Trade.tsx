@@ -3,6 +3,7 @@ import { View, Text } from "react-native";
 import qr from "qrcode-generator";
 import {
   blankTrade,
+  requiresSale,
   tradeCommand,
   redemptionPoints,
   usedBasket,
@@ -125,7 +126,8 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
   const r = result ?? (!pending && !form ? last : undefined);
   const options = filled
     ? (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
-        .filter(a => basket.customerId || (a !== "store_credit" && a !== "loyalty_points"))
+        .filter(a => a==="exchange" ? !!basket && !requiresSale(basket) :
+          !!basket.customerId || a==="card" || a==="bangla_qr")
 
     : (["return", "void"] as const);
   const cash = Number(form?.amount || 0);
@@ -136,6 +138,8 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
           ? labels[form.action]
           : t("Payments and returns", "পেমেন্ট ও ফেরত")}
       </Text>
+      {basket.delivery && <Text style={ui.label}>{t("Delivery","ডেলিভারি")} · {basket.delivery.quotedFee.toFixed(2)}</Text>}
+      {basket.charges?.map((c,i)=><Text key={i} style={ui.detail}>{c.label} · {c.amount.toFixed(2)}</Text>)}
       {error ? <Text style={ui.error}>{error}</Text> : null}
       {r ? (
         <View style={ui.card}>

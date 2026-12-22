@@ -99,6 +99,7 @@ export class Register {
   }
   get tracking(){return this.identity?.tracking === true;}
   get customerLookup(){return this.identity?.customerLookup === true;}
+  get advanced(){return this.identity?.advanced === true;}
   get delivery(){return this.identity?.delivery === true;}
   get pricing(){return this.identity?.pricing === true;}
   get baskets(){return this.identity?.baskets === true;}

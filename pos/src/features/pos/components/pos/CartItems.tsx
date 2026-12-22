@@ -811,10 +811,12 @@ export function CartCalculation({
   isPaymentDialogOpen,
   setIsPaymentDialogOpen,
   totals,
+  onMorePayments,
   onVerifiedCard,
   onVerifiedBanglaQr,
 }: ShowCustomerInfoProps & {
   totals: CartTotalsView;
+  onMorePayments?: (() => void) | undefined;
   onVerifiedCard?: (() => void) | undefined;
   onVerifiedBanglaQr?: (() => void) | undefined;
 }) {
@@ -888,6 +890,7 @@ export function CartCalculation({
             cachedDeliveryFee={totals.cachedDeliveryFee}
             deliveryQuoteError={totals.deliveryQuoteError}
             retryDeliveryQuote={totals.retryDeliveryQuote}
+            onMorePayments={onMorePayments}
             onVerifiedCard={onVerifiedCard}
             onVerifiedBanglaQr={onVerifiedBanglaQr}
           />
@@ -1090,6 +1093,10 @@ function PriceOverrideDialog({
 
   const commit = () => {
     const value = Number(price);
+    if(window.ezposDesktop && (!reason.trim() || !/^\d{1,8}(\.\d{1,2})?$/.test(price.trim()) || value<=0)){
+      toast.add({type:"error",description:"Enter a positive price and a reason."});
+      return;
+    }
     if (!Number.isFinite(value) || value < 0) {
       toast.add({
         type: "error",
@@ -1149,7 +1156,7 @@ function PriceOverrideDialog({
           </div>
           <div className="space-y-1.5">
             <Label htmlFor={`override-reason-${variantId}`}>
-              {t("pos:reasonBelowMinimum", {
+              {window.ezposDesktop ? "Reason for price change" : t("pos:reasonBelowMinimum", {
                 defaultValue: "Reason (required when below the minimum)",
               })}
             </Label>
@@ -1163,10 +1170,10 @@ function PriceOverrideDialog({
             />
           </div>
         </div>
-        <label className="flex items-center gap-2 text-sm">
+        {!window.ezposDesktop && <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={clearance} onChange={(event) => setClearance(event.target.checked)} />
           {t("pos:clearancePriceOverride", { defaultValue: "Inventory clearance price" })}
-        </label>
+        </label>}
         <DialogFooter className="gap-2">
           {current && (
             <Button

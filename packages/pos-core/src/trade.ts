@@ -1,6 +1,11 @@
 export type BasketDiscount = {type:"percentage"|"fixed"; value:number};
 export type BasketPricing = {discount?:BasketDiscount;couponCode?:string};
+export type InstalledExtras = {
+  delivery?: {zoneId:number;quotedFee:number;name:string;phone:string;address:string;instructions?:string|undefined};
+  charges?: {label:string;amount:number}[];
+};
 export type TradeLine = {
+  priceOverride?: {unitPrice:number;reason:string};
   discount?: BasketDiscount;
   variantId: number;
   quantity: number;
@@ -38,7 +43,7 @@ export type Original = {
   }[];
 };
 export type TradeWrite = { shiftId: number } & (
-  | (BasketPricing & {
+  | (BasketPricing & InstalledExtras & {
       action: Tender;
       points?: number;
       total: number;
@@ -260,7 +265,7 @@ export const blankTrade: TradeForm = {
   pin: "",
   line: 0,
 };
-export type Basket = BasketPricing & {
+export type Basket = BasketPricing & InstalledExtras & {
   items: TradeLine[];
   customerId: number | null;
   total: number;
@@ -276,6 +281,10 @@ export function redemptionPoints(total: number, cash: number, program?: Redempti
   return cents(amount / program.rate + Number.EPSILON) / 100;
 }
 
+export function requiresSale(basket:Basket) {
+  return !!(basket.delivery || basket.charges?.length ||
+    basket.items.some(i=>i.priceOverride || !Number.isInteger(i.quantity)));
+}
 export function tradeCommand(
   f: TradeForm,
   basket: Basket,
@@ -284,6 +293,10 @@ export function tradeCommand(
 ): TradeWrite {
   const { action, pin, reason, line } = f;
   const { shiftId, items } = basket;
+  if(requiresSale(basket) && (action==="exchange" || action==="return" || action==="void"))
+    throw Error("Use a new sale for delivery, charges, fractional quantities or overrides.");
+  if(basket.delivery && (!id(basket.delivery.zoneId) || !money(basket.delivery.quotedFee)))
+    throw Error("Review the delivery fee.");
   if (adjustedBasket(basket) && (!money(basket.total) || basket.total <= 0))
     throw Error("Review the adjusted total first.");
   if (!/^-?\d+(\.\d{1,2})?$/.test(f.amount || "0"))

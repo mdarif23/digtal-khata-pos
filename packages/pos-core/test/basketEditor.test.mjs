@@ -2,6 +2,32 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { matchesHold, blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
 
+test("only weight rows accept fractional quantities at scale precision",()=>{
+  const draft=editBasket([{quantity:1},{quantity:2}]);
+  draft.lines[0].quantity="০.৩৭৫";
+  assert.equal(reviewBasket(draft,false,[true,false]).lines[0].quantity,0.375);
+  assert.throws(()=>reviewBasket(draft,true,[false,true]));
+  for(const input of ["0","-1","0.0001","1e2","0.1255","99999.001"]){
+    draft.lines[0].quantity=input;
+    assert.throws(()=>reviewBasket(draft,true,[true,false]));
+  }
+});
+test("delivery tenders carry the quoted fee, packing and unit override",()=>{
+  const basket={shiftId:1,customerId:3,total:45,
+    delivery:{zoneId:2,quotedFee:10,name:"Lab",phone:"01700000000",address:"Lab lane"},
+    charges:[{label:"Packing",amount:5}],
+    items:[{variantId:2,quantity:0.375,uomConversionId:null,priceOverride:{unitPrice:80,reason:"Lab rate"}}]};
+  for(const action of ["card","bangla_qr","due","store_credit","loyalty_points"]){
+    const cmd=tradeCommand({...blankTrade,action,amount:"5"},basket,undefined,{rate:2,min:1,max:45});
+    assert.equal(cmd.cash,5);
+    assert.deepEqual(cmd.delivery,basket.delivery);
+    assert.deepEqual(cmd.charges,basket.charges);
+    assert.deepEqual(cmd.items,basket.items);
+  }
+  assert.throws(()=>tradeCommand({...blankTrade,action:"exchange"},basket));
+  assert.throws(()=>tradeCommand({...blankTrade,action:"due"},{...basket,delivery:{zoneId:2}}));
+});
+
 test("adjusted tenders preserve the reviewed basket or stop before collecting money", () => {
   const basket = {
     shiftId:1, customerId:3, total:83, couponCode:"SPRING",

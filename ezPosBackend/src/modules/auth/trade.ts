@@ -2,7 +2,8 @@ import { createHmac } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { env } from "../../config/env.js";
-import { checkPricing, nativeCoupon, nativeDiscount } from "./registerPricing.js";
+import { saleInputV1, saleChargeSchema } from "@ezpos/contracts";
+import { advancedEnabled, checkInstalledLines, nativeOverride, nativeQuantity, checkPricing, nativeCoupon, nativeDiscount } from "./registerPricing.js";
 import { getLoyaltyProgram } from "../../services/loyalty.js";
 import { roundMoney } from "../../utils/roundMoney.js";
 import { db, pool } from "../../db/schema/index.js";
@@ -64,7 +65,10 @@ const schema = z.union([
       points: z.number().positive().multipleOf(0.01).optional(),
       key,
       shiftId: id,
-      items: z.array(item.extend({discount:nativeDiscount.optional()})).min(1).max(100),
+      items: z.array(item.extend({quantity:nativeQuantity,discount:nativeDiscount.optional(),
+        priceOverride:nativeOverride.optional()})).min(1).max(100),
+      delivery:saleInputV1.shape.delivery.unwrap().extend({zoneId:id,quotedFee:money}).strict().optional(),
+      charges:z.array(saleChargeSchema.extend({amount:money.positive()}).strict()).max(20).optional(),
       discount: nativeDiscount.optional(),
       couponCode: nativeCoupon.optional(),
       customerId: id.nullable(),
@@ -388,6 +392,10 @@ export async function tradeOperation(
     }
     if ("items" in cmd) {
       checkPricing(cmd,can("pos.apply_discount"));
+      checkInstalledLines(cmd.items,can("pricing.price_override"));
+      if((cmd.delivery || cmd.charges?.length) &&
+         (!advancedEnabled() || !env.nativeDelivery || !can("pos.view") || !can("products.view")))
+        throw deny();
 
       if (
         cmd.cash >= cmd.total ||
@@ -402,6 +410,8 @@ export async function tradeOperation(
       const amount = Math.round((cmd.total - cmd.cash) * 100) / 100;
       const data = createSalePayloadSchema.parse({
         customerId: cmd.customerId,
+        ...(cmd.delivery && {delivery:cmd.delivery}),
+        ...(cmd.charges?.length && {charges:cmd.charges}),
         idempotencyKey: cmd.key,
         saleDate: new Date().toISOString(),
         items: cmd.items.map((i) => ({ ...i, unitPrice: 0, discount: i.discount ?? null })),
@@ -419,6 +429,7 @@ export async function tradeOperation(
       if (cmd.action !== "card" && cmd.action !== "bangla_qr")
         await createSale(b, l, u, data, t, {
           desktopShift: cmd.shiftId,
+          installedOverride:can("pricing.price_override"),
           nativeCredit: operation,
         });
       else

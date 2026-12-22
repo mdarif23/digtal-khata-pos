@@ -148,10 +148,9 @@ function lineTotalOf(item: EvalItem): number {
   return roundMoney(Math.max(0, base - roundMoney(Math.min(Math.max(raw, 0), base))));
 }
 
-/** Near-miss quantity text: integers plain, weight quantities 2dp. */
+/** Keep the same thousandth-unit precision as the basket. */
 function formatMissingQty(qty: number): string {
-  if (Math.abs(qty - Math.round(qty)) < 1e-9) return String(Math.round(qty));
-  return String(roundMoney(qty));
+  return String(Math.round(qty * 1000) / 1000);
 }
 
 /**

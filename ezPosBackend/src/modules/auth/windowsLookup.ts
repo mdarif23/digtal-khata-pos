@@ -20,6 +20,7 @@ export function windowsFeatures(req:Request) {
     req.subscriptionAccess?.accessMode==="full" &&
     ["cash_register.view","pos.view","pos.create_sale","products.view"].every(p=>callerHasPermission(req,p));
   return {
+    advanced:full && env.nativeAdvanced,
     delivery:full && env.nativeDelivery,
     pricing:full && pricingEnabled(),
     tracking:full && env.windowsTracking && callerHasPermission(req,"inventory.view"),

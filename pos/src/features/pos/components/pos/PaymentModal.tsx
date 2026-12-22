@@ -68,6 +68,7 @@ export function PaymentModal({
   form,
   isPaymentDialogOpen,
   setIsPaymentDialogOpen,
+  onMorePayments,
   onVerifiedCard,
   onVerifiedBanglaQr,
 }: {
@@ -80,6 +81,7 @@ export function PaymentModal({
   form: UseFormReturn<CartSchemaType>;
   isPaymentDialogOpen: boolean;
   setIsPaymentDialogOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  onMorePayments?: (() => void) | undefined;
   onVerifiedCard?: (() => void) | undefined;
   onVerifiedBanglaQr?: (() => void) | undefined;
 }) {
@@ -270,6 +272,9 @@ export function PaymentModal({
         </div>
 
         {(!window.ezposDesktop || window.ezposDesktop.delivery) && <CounterDeliveryFields form={form} />}
+        {onMorePayments && delivery && <Button type="button" variant="outline"
+          disabled={isSubmitting || waitingForQuote || waitingForDeliveryFee || disconnected || tracked.length>0}
+          onClick={()=>void verifyPayment(onMorePayments)}>More delivery payments</Button>}
         {waitingForQuote && !waitingForDeliveryFee && (
           <p role="status" className="text-sm text-muted-foreground">
             {t("pos:reviewUpdatedQuote", { defaultValue: "Wait for the updated cart total, then review it before taking payment." })}

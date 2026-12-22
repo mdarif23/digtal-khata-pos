@@ -34,7 +34,8 @@ export function WindowsBasketEditor({blocked,allowed,discount,coupon,apply}:{
     if (blocked || !original || original!==useCartStore.getState().cart)
       return fail("Basket changed. Reopen the editor.");
     try {
-      const {lines,pricing} = reviewBasket(draft,allowed);
+      const {lines,pricing} = reviewBasket(draft,allowed,original.map(r=>!!window.ezposDesktop?.advanced &&
+        r.variants[0]?.soldByWeight===true && !r.uomConversionId && !r.batchId && !r.serialNumbers?.length));
       applyBasketLines(original, lines);
       apply(pricing);
       start(undefined);
@@ -58,7 +59,7 @@ export function WindowsBasketEditor({blocked,allowed,discount,coupon,apply}:{
             </div>
             {!line.remove && <>
               <label>Quantity
-                <input className="ml-2 w-24 rounded border p-2" inputMode="numeric" value={line.quantity}
+                <input className="ml-2 w-24 rounded border p-2" inputMode={row.variants[0]?.soldByWeight?"decimal":"numeric"} value={line.quantity}
                   disabled={!!(row.serialNumbers?.length || row.batchId || row.trackingType==="serial" || row.trackingType==="batch")}
                   onChange={e=>change(i,{quantity:e.target.value})}/>
               </label>

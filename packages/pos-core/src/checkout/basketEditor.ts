@@ -40,16 +40,19 @@ function parseReduction(draft: DiscountDraft, allowed:boolean) {
 
 // Validate the entire draft before changing the basket or reserving stock.
 // Each index identifies a specific selling unit, even for identical SKUs.
-export function reviewBasket(draft:BasketDraft, allowed:boolean) {
+export function reviewBasket(draft:BasketDraft, allowed:boolean, weighted:readonly boolean[]=[]) {
   const discount = parseReduction(draft.reduction, allowed);
   const couponCode = draft.coupon.trim().toUpperCase();
   if (couponCode.length>60 || (discount && couponCode))
     throw Error("Use a coupon or a basket discount, not both.");
   const pricing:BasketPricing = {...(discount && {discount}), ...(couponCode && {couponCode})};
-  const lines = draft.lines.map(line=>{
+  const lines = draft.lines.map((line,index)=>{
     if (line.remove) return null;
     const quantity = digits(line.quantity);
-    if (!/^[1-9]\d{0,4}$/.test(quantity)) throw Error("Enter 1 to 99999 whole units.");
+    if (weighted[index]) {
+      if (!/^\d{1,5}(\.\d{1,3})?$/.test(quantity) || Number(quantity)<=0 || Number(quantity)>99999)
+        throw Error("Enter a positive weight up to 99999 with at most three decimals.");
+    } else if (!/^[1-9]\d{0,4}$/.test(quantity)) throw Error("Enter 1 to 99999 whole units.");
     const discount = parseReduction(line.reduction, allowed);
     return {quantity:Number(quantity), ...(discount && {discount})};
   });

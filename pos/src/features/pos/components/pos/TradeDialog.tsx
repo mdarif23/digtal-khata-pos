@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import {
   blankTrade,
+  requiresSale,
   tradeCommand,
   redemptionPoints,
   usedBasket,
@@ -40,11 +41,12 @@ const title = {
 const input = "block w-full rounded-md border px-3 py-2 mt-1";
 const money = (v: number) => v.toFixed(2);
 type Props = {
+  requested?:number;
   blocked: boolean;
   basket: () => Omit<Basket, "shiftId">;
   finish: () => void;
 };
-export function TradeDialog({ blocked, basket, finish }: Props) {
+export function TradeDialog({ requested, blocked, basket, finish }: Props) {
   const [open, show] = useState(false),
     [busy, busySet] = useState(false),
     lock = useRef(false);
@@ -122,6 +124,12 @@ export function TradeDialog({ blocked, basket, finish }: Props) {
       allow(await call<TradeRights>({ action: "status" }));
     });
   }
+  const handled=useRef(requested);
+  useEffect(()=>{
+    if(handled.current===requested)return;
+    handled.current=requested;
+    if(!open && !busy && !blocked)start();
+  },[requested,blocked,busy,open,start]);
   async function submit(recover: boolean) {
     image("");
     let body: unknown;
@@ -146,7 +154,8 @@ export function TradeDialog({ blocked, basket, finish }: Props) {
   const filled = !!order?.items.length;
   const choices = filled
     ? (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
-        .filter(a => order?.customerId || (a !== "store_credit" && a !== "loyalty_points"))
+        .filter(a => a==="exchange" ? !!order && !requiresSale(order) :
+          !!order?.customerId || a==="card" || a==="bangla_qr")
 
     : (["return", "void"] as const);
   const reverse = form && ["return", "exchange", "void"].includes(form.action);
@@ -179,6 +188,8 @@ export function TradeDialog({ blocked, basket, finish }: Props) {
               Counter {window.ezposDesktop?.terminalId}{" "}
               {order ? "· Shift #" + order.shiftId : ""}{" "}
               {filled ? "· Basket " + money(order!.total) : ""}
+              {order?.delivery && <span className="block">Delivery · {money(order.delivery.quotedFee)} · {order.delivery.name}</span>}
+              {order?.charges?.map((c,i)=><span className="block" key={i}>{c.label} · {money(c.amount)}</span>)}
             </DialogDescription>
           </DialogHeader>
           {error && (
