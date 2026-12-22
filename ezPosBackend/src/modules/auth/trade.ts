@@ -95,6 +95,7 @@ const schema = z.union([
       ...change,
       saleItemId: id,
       additional: z.array(id).min(1).max(99).optional(),
+      partial: z.array(returnLine).min(1).max(100).optional(),
       replacements: z.array(item.extend({quantity:nativeQuantity,discount:nativeDiscount.optional()})).min(1).max(100),
       discount: nativeDiscount.optional(),
       couponCode: nativeCoupon.optional(),
@@ -165,6 +166,7 @@ export async function tradeRights({ b, can, role }: Actor) {
 // A fractional historical sale must remain returnable after a catalog edit.
 const returnUnits = `
   i.quantity::float8 AS quantity, base.abbreviation AS "baseUnit",
+  (coalesce(p.tracking_type,'none')='none') AS "canExchangePart",
   (i.uom_conversion_id IS NULL AND coalesce(p.tracking_type,'none')='none'
     AND (coalesce(v.sold_by_weight,false) OR i.quantity<>trunc(i.quantity))) AS weighted,
   CASE WHEN i.uom_conversion_id IS NOT NULL AND i.conversion_factor BETWEEN 1 AND 99999
@@ -198,7 +200,7 @@ async function lookup({ b, l }: Actor, invoice: string) {
     [b, sale.saleId],
   );
   return { ...sale, multiLine:advancedEnabled(), lines:advancedEnabled() ? lines :
-    lines.map(line=>({...line,weighted:false,packFactor:null})) };
+    lines.map(line=>({...line,weighted:false,packFactor:null,canExchangePart:false})) };
 }
 type Saved = {
   key: string;
@@ -360,11 +362,13 @@ export async function tradeOperation(
             : cmd.additional ?? [])];
           if (new Set(ids).size !== ids.length)
             throw new BadRequestError("Select each invoice line only once.");
-        }
-        if (cmd.action === "return") {
-          const special = [cmd, ...cmd.additional ?? []].filter(
-            i => i.packFactor || !Number.isInteger(i.quantity),
-          );
+          if (cmd.action === "exchange" && cmd.partial) {
+            const parts = cmd.partial.map(p => p.saleItemId);
+            if (new Set(parts).size !== parts.length || parts.some(id => !ids.includes(id)))
+              throw new BadRequestError("Check the invoice lines selected for partial exchange.");
+          }
+          const special = cmd.action === "exchange" ? cmd.partial ?? [] :
+            [cmd, ...cmd.additional ?? []].filter(i => i.packFactor || !Number.isInteger(i.quantity));
           if (special.length) {
             if (!advancedEnabled()) throw deny();
             const lines = (await tx.execute(sql`SELECT i.id, ${sql.raw(returnUnits)} ${sql.raw(returnTables)}
@@ -373,9 +377,9 @@ export async function tradeOperation(
               ORDER BY i.id FOR SHARE OF i,v,p`)).rows;
             for (const i of special) {
               const line = lines.find(row => row.id === i.saleItemId);
-              if (!line || (i.packFactor
-                ? i.packFactor !== line.packFactor || i.quantity % i.packFactor !== 0
-                : !line.weighted))
+              if (!line || (cmd.action === "exchange" && !line.canExchangePart) ||
+                  (i.packFactor ? i.packFactor !== line.packFactor || i.quantity % i.packFactor !== 0
+                    : !Number.isInteger(i.quantity) && !line.weighted))
                 throw new BadRequestError("Check the original selling unit and return quantity.");
             }
           }
@@ -503,7 +507,7 @@ export async function tradeOperation(
       if (cmd.action === "exchange") {
         checkPricing({...cmd,items:cmd.replacements},can("pos.apply_discount"));
         checkInstalledLines(cmd.replacements, false);
-        const adjusted = cmd.discount || cmd.couponCode ||
+        const adjusted = cmd.partial || cmd.discount || cmd.couponCode ||
           cmd.replacements.some(i => i.discount || !Number.isInteger(i.quantity));
         if (adjusted && (!cmd.reviewedTotal || cmd.customerId === undefined ||
             (cmd.customerId && !can("customers.view"))))
@@ -512,7 +516,10 @@ export async function tradeOperation(
       const exchange: ExchangePayload | undefined =
         cmd.action === "exchange"
           ? {
-              returns: [cmd.saleItemId, ...cmd.additional ?? []].map(saleItemId => ({ saleItemId })),
+              returns: [cmd.saleItemId, ...cmd.additional ?? []].map(saleItemId => {
+                const part = cmd.partial?.find(p => p.saleItemId === saleItemId);
+                return part ? {saleItemId, quantity:part.quantity} : {saleItemId};
+              }),
               replacements: cmd.replacements,
               ...(cmd.reviewedTotal && {reviewedTotal:cmd.reviewedTotal,customerId:cmd.customerId ?? null}),
               ...(cmd.discount && {discount:cmd.discount}),

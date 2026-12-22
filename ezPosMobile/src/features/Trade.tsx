@@ -4,7 +4,7 @@ import qr from "qrcode-generator";
 import {
   blankTrade,
   reversalLines,
-  selectReturnLine,
+  selectReversalLine,
   requiresSale,
   tradeCommand,
   redemptionPoints,
@@ -124,7 +124,7 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
     if (usedBasket(receipt)) done();
   };
   const patch = (v: Partial<TradeForm>) => form && set({ ...form, ...v });
-  const {available,selected,restock,rows,next} = reversalLines(original,form);
+  const {available,selected,restock,rows,next,editQuantity,toggle} = reversalLines(original,form);
   const reverse = form && ["return", "exchange", "void"].includes(form.action);
   const r = result ?? (!pending && !form ? last : undefined);
   const options = filled
@@ -262,7 +262,7 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                 onChangeText={(v) => {
                   search(v);
                   select(undefined);
-                  patch({...selectReturnLine(),savedLines:[],amount:"",pin:""});
+                  patch({...selectReversalLine(form.action),savedLines:[]});
                 }}
               />
               {button(
@@ -293,17 +293,21 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                               (l.packFactor ? " · "+(l.packUnit||t("Pack","প্যাকেট"))+" × "+l.packFactor : "") +
                               " #" +
                               l.saleItemId,
-                            () => patch({...selectReturnLine(l),amount:"",pin:""}),
+                            () => patch(selectReversalLine(form.action,l)),
                             form.line !== l.saleItemId,
                           ),
                         )
                     : null}
-                  {form.action === "return" ? (
+                  {toggle && button(form.partial
+                    ? t("Exchange whole line","সম্পূর্ণ লাইন বদল করুন")
+                    : t("Exchange part of this line","এই লাইনের কিছু অংশ বদল করুন"),
+                    ()=>patch(toggle),true)}
+                  {editQuantity ? (
                     <>
                       {selected?.packFactor && selected.remaining>=selected.packFactor && button(
                         form.byPack?t("Use base units","মূল একক ব্যবহার করুন"):
                           t("Use whole packages","পুরো প্যাকেটে ফেরত")+" × "+selected.packFactor,
-                        ()=>patch({byPack:!form.byPack,quantity:""}),true)}
+                        ()=>patch({byPack:!form.byPack,quantity:"",amount:"",pin:""}),true)}
                       <Field
                         label={form.byPack?t("Whole packages to restock","ফেরতের পুরো প্যাকেট"):
                           selected?.weighted?t("Weight to restock (up to 3 decimals)","ফেরতের ওজন (দশমিকের পর ৩ ঘর)"):
@@ -311,7 +315,7 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                         editable={!!selected}
                         value={form.quantity}
                         keyboardType={selected?.weighted?"decimal-pad":"numeric"}
-                        onChangeText={(quantity) => patch({ quantity })}
+                        onChangeText={(quantity) => patch({ quantity, amount:"", pin:"" })}
                       />
                       {restock && <Text style={ui.detail}>{t("Restock","মজুদে ফেরত")} · {restock.quantity} {selected?.baseUnit||t("base units","মূল একক")}</Text>}
                     </>
@@ -320,8 +324,8 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                   {form.action === "exchange" ? (
                     <Field
                       label={t(
-                        "Whole lines · cash difference (+ collect, − pay)",
-                        "নির্বাচিত সম্পূর্ণ লাইন · নগদ পার্থক্য (+ নিন, − দিন)",
+                        "Cash difference (+ collect, − pay)",
+                        "নগদ পার্থক্য (+ নিন, − দিন)",
                       )}
                       value={form.amount}
                       onChangeText={(amount) => patch({ amount })}

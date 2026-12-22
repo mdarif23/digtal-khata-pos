@@ -80,6 +80,39 @@ test("a two-line exchange survives restart only for the original register and ca
   assert.deepEqual(f.client(()=>assert.fail(),scope).read(),{last:receipt});
 });
 
+test("partial exchange recovers a cash payout after restart without a second write", async t=>{
+  const f=fixture(t);
+  const cmd=tradeCommand({...blankTrade,action:"exchange",pin:"142857",reason:"Fewer units",
+    line:9,partial:true,quantity:"0.75",amount:"−২.৫০"},
+    {items:[{variantId:8,quantity:1,uomConversionId:null}],customerId:null,total:5,shiftId:5},
+    {multiLine:true,invoice:"INV-4",saleId:4,lines:[
+      {saleItemId:9,quantity:2,remaining:1,canExchangePart:true,weighted:true},
+    ]});
+  let key, writes=0;
+  const first=f.client(async request=>{
+    writes++;
+    key=request.key;
+    assert.deepEqual(request.partial,[{saleItemId:9,quantity:0.75}]);
+    assert.equal(request.difference,-2.5);
+    throw Error("Lost reply");
+  });
+  await assert.rejects(first.write(cmd),/Lost reply/);
+  f.restart();
+  const receipt={action:"exchange",key,shiftId:5,status:"completed",invoice:"INV-4",
+    saleId:4,refundId:8,replacementId:10,replacement:"INV-5",difference:-2.5};
+  const wrong=f.client(async ()=>({...receipt,difference:2.5}));
+  await assert.rejects(wrong.recover());
+  assert.doesNotMatch(JSON.stringify(wrong.read()),/142857|Fewer units|partial|replacements/);
+  await assert.rejects(first.write(cmd));
+  const retry=f.client(async request=>{
+    assert.deepEqual(request,{action:"recover",key});
+    return receipt;
+  });
+  assert.deepEqual(await retry.recover(),receipt);
+  assert.equal(writes,1);
+  assert.deepEqual(retry.read(),{last:receipt});
+});
+
 const base = {
   action: "card",
   shiftId: 5,

@@ -2379,7 +2379,51 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       assert.deepEqual(await recover(mixedSwap.key),received);
       assert.equal(await stock(weighed),beforeWeight-0.75);
       assert.equal(await stock(variantId),beforePack);
-      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:342.5});
+      // Exchange one box and part of the weight, then settle the remainder.
+      const splitSale=await ok({...order,key:randomUUID(),items:[
+        {variantId,uomConversionId:pair,quantity:2},line17],total:110,cash:105});
+      const splitInvoice=async()=>ok({action:"lookup",invoice:splitSale.invoice});
+      const splitLines=(await splitInvoice()).lines;
+      const cartonId=splitLines.find((l:{packFactor?:number})=>l.packFactor===2).saleItemId;
+      const teaId=splitLines.find((l:{weighted?:boolean})=>l.weighted).saleItemId;
+      assert.ok(splitLines.every((l:{canExchangePart:boolean})=>l.canExchangePart));
+      const boxPart={saleItemId:cartonId,quantity:2,packFactor:2};
+      const teaPart={saleItemId:teaId,quantity:0.125};
+      const partSwap={...mixedSwap,key:randomUUID(),invoice:splitSale.invoice,saleId:splitSale.saleId,
+        saleItemId:cartonId,additional:[teaId],partial:[boxPart,teaPart],reviewedTotal:45,
+        replacements:[{variantId:weighed,quantity:0.45,uomConversionId:null}],difference:-5};
+      assert.equal((await call(partSwap)).status,409);
+      const payBalance=await reg({action:"collect",key:randomUUID(),shiftId,saleId:splitSale.saleId,
+        customerId:customer.id,amount:5,balance:5});
+      assert.equal(payBalance.status,200,JSON.stringify(payBalance));
+      for(const partial of [[boxPart,boxPart],[{...teaPart,saleItemId:secondMixed.scale}],
+          [{...boxPart,packFactor:3}],[{...teaPart,quantity:0.0001}],[{saleItemId:cartonId,quantity:1.5}]]) {
+        assert.equal((await call({...partSwap,partial})).status,400);
+      }
+      Object.assign(env,{nativeAdvanced:false});
+      assert.equal((await call({...partSwap,additional:undefined,partial:[boxPart],replacements:[{variantId:replacement,quantity:1,uomConversionId:null}]})).status,403);
+      Object.assign(env,{nativeAdvanced:true});
+      assert.equal((await call({...partSwap,difference:-6})).status,409);
+      assert.equal(await stock(variantId),beforePack-4);
+      const firstPart=await ok(partSwap);
+      assert.equal(firstPart.difference,-5);
+      assert.deepEqual(await ok(partSwap),firstPart);
+      const left=(await splitInvoice()).lines;
+      assert.equal(left.find((l:{saleItemId:number})=>l.saleItemId===cartonId).remaining,2);
+      assert.equal(left.find((l:{saleItemId:number})=>l.saleItemId===teaId).remaining,0.25);
+      const restSwap={...partSwap,key:randomUUID(),partial:[boxPart,{...teaPart,quantity:0.25}],
+        replacements:[{variantId:weighed,quantity:0.65,uomConversionId:null}],reviewedTotal:65,difference:5};
+      assert.equal((await call({...restSwap,partial:undefined})).status,409);
+      assert.equal((await call({...restSwap,partial:[boxPart,{...teaPart,quantity:0.251}]})).status,409);
+      assert.equal(await stock(variantId),beforePack-2);
+      const lastPart=await ok(restSwap);
+      assert.equal(lastPart.difference,5);
+      assert.notEqual(firstPart.refundId,lastPart.refundId);
+      assert.deepEqual(await recover(firstPart.key),firstPart);
+      assert.deepEqual(await recover(lastPart.key),lastPart);
+      assert.equal(await stock(variantId),beforePack);
+      assert.equal(await stock(weighed),Number((beforeWeight-1.85).toFixed(3)));
+      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:452.5});
       assert.equal(closed.data.difference,0,JSON.stringify(closed));
     }
     }finally{Object.assign(env,flags)}

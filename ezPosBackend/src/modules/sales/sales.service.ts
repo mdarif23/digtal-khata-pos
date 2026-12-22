@@ -4531,8 +4531,8 @@ export interface ExchangePayload {
   discount?: DiscountInput;
   couponCode?: string;
   websiteExchangeId?:string|undefined;
-  /** Full-item returns (the existing refund model is per sale item). */
-  returns: { saleItemId: number }[];
+  /** Installed registers can specify stock units. Omitted quantities require an untouched line. */
+  returns: { saleItemId: number; quantity?: number }[];
   replacements: {
     variantId: number;
     quantity: number;
@@ -4610,6 +4610,9 @@ export async function createSaleExchange(
     if (idempotencyKey) {
       const replay = await findSaleByIdempotencyKey(tx, businessId, idempotencyKey, payloadHash, exchangeLocationId, saleId);
       if (replay) {
+        // Native retries already resolved by native.lock have their exact receipt.
+        // Never guess which of several partial refunds belongs to an orphaned key.
+        if (native) throw new ConflictError("Check the original exchange receipt.");
         const [recorded] = await tx.select({
           id: saleRefunds.id, total: saleRefunds.refundTotal, method: saleRefunds.refundMethod,
           providerRefundId: saleRefunds.providerRefundId,
@@ -4654,7 +4657,12 @@ export async function createSaleExchange(
        if(!valid.rowCount)throw new ConflictError("Exchange request changed, closed or does not match the submitted items.");
        if(payload.reason==="damaged"&&payload.disposition==="restock")throw new BadRequestError("Send damaged goods to inspection or damaged inventory.");
     }
-    // 2. Returned items must belong to this sale and not be refunded yet.
+    // 2. Only explicitly sized native lines may follow a prior partial return.
+    const partial = payload.returns.some(r => r.quantity !== undefined);
+    if (partial && (!native || payload.returns.some(r => r.quantity !== undefined &&
+      (!Number.isFinite(r.quantity) || r.quantity <= 0)))) {
+      throw new BadRequestError("Invalid exchange quantities.");
+    }
     const returnIds = payload.returns.map((r) => r.saleItemId);
     const returnable = await tx
       .select()
@@ -4666,7 +4674,9 @@ export async function createSaleExchange(
           inArray(saleItems.id, returnIds),
         ),
       );
-    if (returnable.length !== new Set(returnIds).size) {
+    if (new Set(returnIds).size !== returnIds.length)
+      throw new BadRequestError("Select each exchange line only once.");
+    if (returnable.length !== returnIds.length) {
       throw new NotFoundError(
         "One or more returned items do not belong to this sale.",
       );
@@ -4682,7 +4692,8 @@ export async function createSaleExchange(
           inArray(saleRefundItems.saleItemId, returnIds),
         ),
       );
-    if (alreadyRefunded.length > 0) {
+    const whole = new Set(payload.returns.filter(r => r.quantity === undefined).map(r => r.saleItemId));
+    if (alreadyRefunded.some(r => r.saleItemId !== null && whole.has(r.saleItemId))) {
       throw new ConflictError(
         "One or more returned items have already been refunded.",
       );
@@ -4700,6 +4711,10 @@ export async function createSaleExchange(
         notes: payload.notes,
         disposition: payload.disposition,
         refundMethod: payload.refundMethod,
+        ...(partial && { quantities: returnable.map(item => ({
+          saleItemId: item.id,
+          quantity: payload.returns.find(r => r.saleItemId === item.id)?.quantity ?? item.quantity,
+        })) }),
       },
       { exchange: true },
     );

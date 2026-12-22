@@ -14,7 +14,7 @@ import {
 import {
   blankTrade,
   reversalLines,
-  selectReturnLine,
+  selectReversalLine,
   requiresSale,
   tradeCommand,
   redemptionPoints,
@@ -160,7 +160,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
           !!order?.customerId || a==="card" || a==="bangla_qr")
 
     : (["return", "void"] as const);
-  const {available,selected,restock,rows,next} = reversalLines(original,form);
+  const {available,selected,restock,rows,next,editQuantity,toggle} = reversalLines(original,form);
   const reverse = form && ["return", "exchange", "void"].includes(form.action);
   const r = result ?? (!pending && !form ? history.last : undefined);
   return (
@@ -302,7 +302,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                       onChange={(e) => {
                         search(e.target.value);
                         select(undefined);
-                        patch({...selectReturnLine(),savedLines:[],amount:"",pin:""});
+                        patch({...selectReversalLine(form.action),savedLines:[]});
                       }}
                     />
                   </label>
@@ -337,7 +337,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                             className={input}
                             value={form.line}
                             onChange={(e) =>
-                              patch({...selectReturnLine(available.find(l=>l.saleItemId===Number(e.target.value))),amount:"",pin:""})
+                              patch(selectReversalLine(form.action,available.find(l=>l.saleItemId===Number(e.target.value))))
                             }
                           >
                             <option value={0}>Select a returnable item</option>
@@ -350,12 +350,15 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                           </select>
                         </label>
                       )}
-                      {form.action === "return" && (
+                      {toggle && <Button variant="outline" onClick={() => patch(toggle)}>
+                        {form.partial ? "Exchange whole line" : "Exchange part of this line"}
+                      </Button>}
+                      {editQuantity && (
                         <div className="grid gap-2">
                           {selected?.packFactor && <label>
                             Return unit
                             <select className={input} value={form.byPack?"pack":"base"}
-                              onChange={e=>patch({byPack:e.target.value==="pack",quantity:""})}>
+                              onChange={e=>patch({byPack:e.target.value==="pack",quantity:"",amount:"",pin:""})}>
                               <option value="base">Base units {selected.baseUnit}</option>
                               <option value="pack" disabled={selected.remaining<selected.packFactor}>
                                 {selected.packUnit || "Pack"} × {selected.packFactor}
@@ -366,7 +369,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                             {form.byPack?"Whole packages to restock":selected?.weighted?"Weight to restock":"Base units to restock"}
                             <input className={input} value={form.quantity} disabled={!selected}
                               inputMode={selected?.weighted?"decimal":"numeric"}
-                              onChange={e=>patch({quantity:e.target.value})}/>
+                              onChange={e=>patch({quantity:e.target.value,amount:"",pin:""})}/>
                           </label>
                           {selected?.weighted && <p>Use up to three decimals in {selected.baseUnit || "the original unit"}.</p>}
                           {restock && <p>Restock {restock.quantity} {selected?.baseUnit || "base units"}</p>}
@@ -375,7 +378,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                       {next && <Button variant="outline" onClick={() => patch(next)}>Add another line</Button>}
                       {form.action === "exchange" && (
                         <label>
-                          Whole lines · cash difference (+ collect, − pay)
+                          Cash difference (+ collect, − pay)
                           <input
                             className={input}
                             value={form.amount}

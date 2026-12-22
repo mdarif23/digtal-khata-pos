@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { reversalLines, returnQuantity, selectReturnLine, mayConvert, quoteCapabilities, basketLine, verifiedPortion, matchesHold, matchesContext, quotationSplit, blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
+import { selectReversalLine, reversalLines, returnQuantity, selectReturnLine, mayConvert, quoteCapabilities, basketLine, verifiedPortion, matchesHold, matchesContext, quotationSplit, blankTrade, editBasket, reviewBasket, tradeCommand } from "../dist/index.js";
 
 test("returns use sold factors, exact weight and never carry quantities to a different pack",()=>{
   const pack={saleItemId:3,quantity:12,remaining:7,packFactor:6};
@@ -62,6 +62,35 @@ test("exchanges restrict selections to untouched lines and bind weighed replacem
   assert.deepEqual(cmd.additional,[2]);
   assert.throws(()=>tradeCommand({...current,line:3},basket,invoice));
   assert.throws(()=>tradeCommand(form,basket,{...invoice,multiLine:false}));
+});
+
+test("partial exchanges preserve stock units, reset settlement and require available quantities",()=>{
+  const box={saleItemId:1,canExchangePart:true,quantity:6,remaining:6,packFactor:3};
+  const tea={saleItemId:2,canExchangePart:true,quantity:1,remaining:0.5,weighted:true};
+  const invoice={multiLine:true,invoice:"TEST",saleId:3,lines:[box,tea]};
+  const basket={items:[{variantId:7,quantity:1,uomConversionId:null}],total:35,shiftId:4,customerId:null};
+  const form={...blankTrade,action:"exchange",line:1,pin:"1234",amount:"10",reason:"Change"};
+  const {toggle}=reversalLines(invoice,form);
+  assert.deepEqual(toggle,{partial:true,byPack:false,quantity:"",pin:"",amount:""});
+  const part={...form,...toggle,byPack:true,quantity:"১"};
+  const {next}=reversalLines(invoice,part);
+  assert.equal(next.partial,false);
+  assert.equal(next.byPack,false);
+  const select=selectReversalLine("exchange",tea);
+  assert.equal(select.partial,true);
+  assert.equal(select.quantity,"");
+  const current={...form,...next,...select,quantity:"০.১২৫",pin:"1234",amount:"−২.৫০"};
+  const rows=reversalLines(invoice,current);
+  assert.equal(rows.rows[0].quantity,3);
+  assert.equal(rows.toggle,undefined);
+  const cmd=tradeCommand(current,basket,invoice);
+  assert.equal(cmd.reviewedTotal,35);
+  assert.equal(cmd.difference,-2.5);
+  assert.deepEqual(cmd.partial,[{saleItemId:1,quantity:3,packFactor:3},{saleItemId:2,quantity:0.125}]);
+  assert.throws(()=>tradeCommand({...current,quantity:"0.501"},basket,invoice));
+  assert.throws(()=>tradeCommand({...current,partial:false},basket,invoice));
+  assert.throws(()=>tradeCommand(current,basket,{...invoice,lines:[{...box,canExchangePart:false},tea]}));
+  assert.equal(tradeCommand(form,basket,invoice).partial,undefined);
 });
 
 test("packaged quotation conversion needs a capable register and empty basket",()=>{

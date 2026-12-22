@@ -32,6 +32,8 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
     INSERT INTO storefront_delivery_zones(storefront_id,name,areas,rate)
     SELECT id,'Lab zone','{Lab}',30 FROM shop;`);
   const returns=process.env.EZPOS_NATIVE_RETURNS==="true";
+  const partialExchange=returns && process.env.EZPOS_NATIVE_BASKETS==="true" &&
+    process.env.EZPOS_NATIVE_EXCHANGES==="true";
   if(returns) await post("manager-approval/pin",{pin:"142857"});
   const terminal = await post("terminals",{name:"Delivery counter"});
   await post("registers",{name:"Delivery drawer"});
@@ -260,6 +262,31 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
           (SELECT count(*) FROM sale_refund_items WHERE business_id=${b} AND quantity=3 AND refund_total=159)<>1 OR
           (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${pack.variantId}) IS DISTINCT FROM 12
           THEN RAISE EXCEPTION 'Packaged return mismatch'; END IF; END $$;`);
+        if(partialExchange){
+          await page.getByText(boxed,{exact:true}).first().click();
+          await button("Payments & returns").click();
+          await button("Exchange").click();
+          await page.getByLabel("Original invoice").fill(invoice);
+          await button("Find sale").click();
+          await expect(originalLine.getByRole("option")).toHaveCount(2);
+          await originalLine.selectOption({index:1});
+          const weight=page.getByLabel("Weight to restock");
+          await expect(weight).toHaveValue("");
+          await weight.fill("0.5");
+          await expect(page.getByText(/^Restock 0\.5 /)).toBeVisible();
+          await page.getByLabel(/Cash difference/).fill("10");
+          await page.getByLabel("Reason").fill("Exchange loose tea");
+          await page.getByLabel("Your manager PIN").fill("142857");
+          await button("Confirm exchange").click();
+          await expect(page.getByText("Exchange · completed")).toBeVisible();
+          await expect(page.getByText("Cash difference 10.00")).toBeVisible();
+          await button("Done").click();
+          runE2ESql(`DO $$ BEGIN IF
+            (SELECT count(*) FROM sale_refund_items WHERE business_id=${b} AND quantity=0.5 AND refund_total=50)<>1 OR
+            (SELECT count(*) FROM sales WHERE business_id=${b} AND exchange_of_sale_id IS NOT NULL AND final_total=60)<>1 OR
+            (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${first.variantId}) IS DISTINCT FROM 8.875
+            THEN RAISE EXCEPTION 'Partial exchange mismatch'; END IF; END $$;`);
+        }
       }
     }
     // Optional local-only simulated processor. The isolated API must have
@@ -288,7 +315,7 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
         (SELECT count(*) FROM pos_card_checkouts c JOIN quotations q ON q.converted_sale_id=c.sale_id
           WHERE c.business_id=${b} AND c.status='completed' AND q.status='converted'
           AND ((c.payment_method='card' AND c.amount=55) OR (c.payment_method='bangla_qr' AND c.amount=60)))<>2 OR
-        (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${pack.variantId}) IS DISTINCT FROM ${process.env.EZPOS_NATIVE_BASKETS==="true" && !returns ? 7 : 10}
+        (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${pack.variantId}) IS DISTINCT FROM ${partialExchange ? 9 : process.env.EZPOS_NATIVE_BASKETS==="true" && !returns ? 7 : 10}
         THEN RAISE EXCEPTION 'Verified quotation mismatch'; END IF; END $$;`);
     }
   } finally {await app.close().catch(()=>{});}
