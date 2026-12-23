@@ -19,7 +19,7 @@ type Filters = {
   categoryId?: string;
   variantId?: number;
 };
-type Page = ProductsCache & { nextAfterId: number | null };
+type Page = ProductsCache & { nextAfterId: number | null; checkedAt?: number };
 
 export function localPage(rows: ProductType[], filters: Filters, afterId: number, limit: number) {
   const term = filters.search?.trim().toLowerCase();
@@ -53,7 +53,10 @@ async function requestPage(filters: Filters, afterId: number, pageSize: number, 
       (data.nextAfterId !== null && (!data.items.length || data.nextAfterId !== data.items.at(-1)?.id))) {
       throw new Error("Invalid product page.");
     }
-    return { data: data.items, nextAfterId: data.nextAfterId, fromCache: false };
+    // Stock edits patch the query's updatedAt locally. Only stamp a verified
+    // response so adding a product cannot make stale data look current.
+    return { data: data.items, nextAfterId: data.nextAfterId, fromCache: false,
+      ...(window.ezposDesktop && { checkedAt: Date.now() }) };
   } catch (error) {
     if (signal?.aborted || scope !== registerScope("products")) throw error;
     // Only network errors may read the last complete, scoped snapshot.
@@ -145,7 +148,7 @@ export function useCatalogPage(filters: Filters, checkout = false) {
   }, [checkout, terminal, ready, business, location]);
   const next = result.data?.nextAfterId;
   return {
-    ...result, data: result.data?.data, pageNumber: cursors.length, hasNext: next != null,
+    ...result, checkedAt: result.data?.checkedAt, data: result.data?.data, pageNumber: cursors.length, hasNext: next != null,
     previous: () => { if (cursors.length > 1) setPosition({ identity, cursors: cursors.slice(0, -1) }); },
     next: () => { if (next != null) setPosition({ identity, cursors: [...cursors, next] }); },
     exportAll: () => allMatchingProducts(normalized),

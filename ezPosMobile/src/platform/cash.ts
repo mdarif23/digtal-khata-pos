@@ -99,6 +99,8 @@ export type Receipt = Fees & {
 };
 export type Shift = {
   id: number;
+  blindCount?: boolean;
+  closeWindow?: string;
   registerName: string;
   openingCash: number;
   expectedCash: number | null;
@@ -106,6 +108,9 @@ export type Shift = {
   difference: number | null;
 };
 export type Status = {
+  denominationCounts?: boolean;
+  denominationValues?: number[];
+  blockers?: {offline: number; payments: number};
   quickKeys?:boolean;
   advanced?:boolean;
   priceOverride?:boolean;

@@ -3,6 +3,7 @@ import { currentTerminalId } from "../../../auth/terminalBinding.js";
 import type { CheckoutRecord } from "@ezpos/pos-core";
 import type { CartType } from "../types/cart.types.js";
 import type { CreateSalePayload } from "../schemas/cart.schema.js";
+import { checkpointDraft } from "./desktopDraft.js";
 import { destination } from "./continuity.js";
 
 type Draft = {
@@ -36,6 +37,9 @@ export function cancelDraftSave() {
 
 export function persistCartDebounced(cart: CartType[], key: string | null) {
   cancelDraftSave();
+  // Windows acknowledges a durable SQLite write before returning an edit.
+  // Retain the old async bridge and browser debounce for older readers.
+  if(checkpointDraft(cart,key))return;
   // Capture the owner before the delay. Never write into the next cashier's scope.
   const snapshot = draft(cart, key);
   saveTimer = setTimeout(() => {

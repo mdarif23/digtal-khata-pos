@@ -55,6 +55,34 @@ export class Journal {
     return !!(scope ? this.db.prepare("SELECT 1 FROM android_slots WHERE scope=? AND state!='released' LIMIT 1").get(scope)
       : this.db.prepare("SELECT 1 FROM android_slots LIMIT 1").get());
   }
+  // Only project state counts for this cashier. No customer, payment, or
+  // ticket payload leaves SQLite when the toolbar refreshes.
+  recovery(scope:string) {
+    const hasSale=!!this.pending(scope);
+    const status={
+      sale:hasSale, foreignSale:!hasSale&&Number(this.summary().pending)>0,
+      register:!!this.read(scope,"register-history")?.pending,
+      trade:!!this.read(scope,"trade-history")?.pending,
+      stock:!!this.read(scope,"stock-history")?.pending,
+      office:!!this.read(scope,"office-history")?.pending,
+      reserved:0, offline:0,
+    };
+    if(this.hasOffline(scope)){
+      const rows=this.db.prepare(
+        "SELECT state,COUNT(*) AS n FROM android_slots WHERE scope=? AND state NOT IN ('confirmed','released') GROUP BY state"
+      ).all(scope);
+      for(const row of rows) {
+        if(row.state==="ready") status.reserved+=Number(row.n);
+        else status.offline+=Number(row.n);
+      }
+    }
+    return status;
+  }
+  saveDraft(scope:string,cart:unknown[],checkoutIdempotencyKey:string|null){
+    // A later renderer notification cannot replace a frozen payment basket.
+    if(this.pending(scope)||this.read(scope,"trade-history")?.pending)return;
+    this.cache(scope,"cart",{cart,checkoutIdempotencyKey});
+  }
   offlineStorage() {
     return {
       execSync:(sql:string)=>this.db.exec(sql),

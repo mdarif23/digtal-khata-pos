@@ -8,6 +8,7 @@ import pg from "pg";
 import { exerciseBatchCollection } from "./batchCollections.js";
 import { qualifyPriceReview } from "./qualifyPriceReview.js";
 import { qualifyAttribution } from "./qualifyAttribution.js";
+import { qualifyRegisterCounts } from "./qualifyRegisterCounts.js";
 import { qualifyCashierKeys } from "./qualifyCashierKeys.js";
 import { qualifyScans } from "./qualifyScans.js";
 import { qualifyDesk } from "./qualifyDesk.js";
@@ -715,7 +716,11 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       const grants=[req.key];
       for(let n=0;n<4;n++)grants.push((await a.call("reserve",a.request())).data.key);
       assert.equal((await a.call("reserve",a.request(1))).status,409);
+      assert.deepEqual((await a.call("till")).data.blockers,{offline:5,payments:0});
+      assert.deepEqual((await b.call("till")).data.blockers,{offline:0,payments:0});
       assert.equal((await a.call("close",{shiftId:a.shiftId,counted:0,key:randomUUID()})).status,409);
+      // Even an owner closing from web must not strand ready phone stock.
+      assert.equal((await api("sessions/"+a.shiftId+"/close",{countedCash:0,countRequestId:randomUUID()})).status,409);
       for(let n=0;n<4;n++)assert.equal((await b.call("reserve",b.request())).status,200);
       const race=await Promise.all([b.call("reserve",b.request()),c.call("reserve",c.request())]);
       assert.deepEqual(race.map(r=>r.status).sort(),[200,409]);
@@ -754,6 +759,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       assert.equal(await stock(),18);
       assert.equal((await a.call("resolve",{key:req.key,saleId:null})).status,409);
       assert.equal((await review()).data.state,"device_ack");
+      assert.deepEqual((await a.call("till")).data.blockers,{offline:5,payments:0});
       if(process.env.EZPOS_QA_EMULATOR){
         const {runRecoveryEmulator}=await import(new URL("../../../ezPosMobile/test/run-recovery-emulator.mjs",import.meta.url).href);
         await runRecoveryEmulator({ticket:first.data,request:req,payment:op,accepted:result.data,call:a.call});
@@ -778,6 +784,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         assert.equal(await stock(),18);
       }
       for(const key of grants.slice(1))assert.equal((await a.call("resolve",{key,saleId:null})).data.state,"released");
+      assert.deepEqual((await a.call("till")).data.blockers,{offline:0,payments:0});
       assert.equal(await stock(),10);
       // Missing phone, no local evidence. Its outstanding grants survive
       // revocation and cannot be adopted by a replacement counter.
@@ -1739,7 +1746,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         const code=(await claim(terminal)).data.code;
         const token=(await api("auth/device/login",{...device(terminal),code,...credentials,platform})).data.accessToken;
         assert.ok(token);
-        return (cmd:unknown)=>api(path,cmd,token,terminal);
+        return Object.assign((cmd:unknown)=>api(path,cmd,token,terminal),{terminal,token});
       }
       const cashier=(await sql.query("SELECT id FROM roles WHERE business_id=$1 AND slug='cashier'",[businessId])).rows[0].id;
       const staff={email:randomUUID()+"@example.test",password:login.password};
@@ -1831,6 +1838,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         assert.deepEqual(await call(receipt),results[i]);
         assert.equal((await call({...open,key:randomUUID()})).status,403);
         Object.assign(env,{nativeCash:true,nativeCustomers:true,nativeCollections:true});
+        await qualifyRegisterCounts({sql,api,call,other,drawer,platform,businessId});
       }
     }finally{Object.assign(env,flags)}
   });
@@ -2237,6 +2245,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         assert.ok(pending.code);
         assert.equal(amount,(40-pay.cash).toFixed(2));
         assert.equal((await recover(pay.key)).status,"pending");
+        assert.deepEqual((await reg({action:"status"})).data.blockers,{offline:0,payments:1});
         assert.equal((await reg({action:"close",shiftId,key:randomUUID(),amount:145})).status,409);
         assert.equal((await call({...pay,key:randomUUID()})).status,409);
         assert.equal(starts,before+1);
@@ -2244,6 +2253,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         valid=true;
         const done=await recover(pay.key);
         assert.equal(done.status,"completed",JSON.stringify(done));
+        assert.deepEqual((await reg({action:"status"})).data.blockers,{offline:0,payments:0});
         assert.ok(done.invoice);
         assert.deepEqual(await recover(pay.key),done);
         assert.equal(starts,before+1);
@@ -2795,6 +2805,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       assert.equal((await recover(trackedPay.key)).status,"pending");
       failed=true;
       assert.equal((await recover(trackedPay.key)).status,"failed");
+      assert.equal((await reg({action:"status"})).data.blockers.payments,0);
       failed=false;
       assert.equal(await holds(trackedPay.key),0);
       assert.equal(await visibleSerial(),1);
@@ -2807,12 +2818,14 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       await sql.query("UPDATE inventory_batches SET expiry_date=current_date-1 WHERE id=$1",[lot]);
       valid=true;
       assert.equal((await recover(changed.key)).status,"review");
+      assert.equal((await reg({action:"status"})).data.blockers.payments,1);
       assert.equal(await holds(changed.key),0);
       assert.equal((await snState()).status,"in_stock");
       assert.equal(await available(),2);
       const resolved=await api("finance/card-checkout-reviews/"+changed.key+"/external-refund",
         {reference:"LAB-"+randomUUID(),note:"Simulated refund after lot expiry"});
       assert.equal(resolved.status,200,JSON.stringify(resolved));
+      assert.equal((await reg({action:"status"})).data.blockers.payments,0);
       await sql.query("UPDATE inventory_batches SET expiry_date=null WHERE id=$1",[lot]);
 
       for(const action of ["card","bangla_qr"]){

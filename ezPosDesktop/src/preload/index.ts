@@ -24,6 +24,8 @@ if (location.host==="register") {
     cashTools:ipcRenderer.sendSync("cashTools"),
     counter:ipcRenderer.sendSync("counter"),
     terminalId:ipcRenderer.sendSync("terminal"),
+    recovery:()=>call("recovery"),
+    checkpointCart:(cart:unknown[],key:string|null)=>ipcRenderer.sendSync("checkpointCart",cart,key),
     draft:()=>call("draft"),saveCart:(cart:unknown[],key:string|null)=>call("saveCart",cart,key),
     pending:()=>call("pending"),freeze:(order:unknown,cart:unknown[])=>call("freeze",order,cart),
     finish:(id:string,applied:boolean)=>call("finish",id,applied),

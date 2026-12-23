@@ -13,6 +13,7 @@ import {
   ForbiddenError,
 } from "../../utils/handleError.js";
 import { verifyDevice } from "./deviceSessions.js";
+import { countFields, closingFields, registerCountStatus } from "./registerCounts.js";
 import {
   addCashMovement,
   closeSession,
@@ -47,10 +48,10 @@ const input = z.union([
     .strict(),
   z.object({ action: z.literal("recover"), key }).strict(),
   z
-    .object({ action: z.literal("open"), key, drawer: id, amount: cash })
+    .object({ action: z.literal("open"), key, drawer: id, amount: cash, ...countFields })
     .strict(),
   z
-    .object({ action: z.literal("close"), key, shiftId: id, amount: cash })
+    .object({ action: z.literal("close"), key, shiftId: id, amount: cash, ...closingFields })
     .strict(),
   z
     .object({
@@ -196,7 +197,7 @@ export async function registerOperation(
   const cmd = input.parse(body);
   if (cmd.action === "status" || cmd.action === "invoices") {
     if (!actor.active) throw deny();
-    const shift = await getCurrentSession(b, u);
+    const shift = await getCurrentSession(b, u, { includeCloseWindow: true });
     if (shift && (shift.locationId !== l || shift.terminalId !== t))
       throw conflict();
     if (cmd.action === "status") {
@@ -214,6 +215,7 @@ export async function registerOperation(
       return {
         shift,
         drawers,
+        ...await registerCountStatus(b, shift?.id),
         rights: {
           ...rights,
           cash: rights.cash && !approval,
@@ -267,7 +269,7 @@ export async function registerOperation(
         cmd.amount,
         t,
         false,
-        { parent: tx, requestId: cmd.key },
+        { parent: tx, requestId: cmd.key, openingDenominations: cmd.denominations ?? null },
       );
       shiftId = shift.id;
       details = { amount: cmd.amount };
@@ -280,27 +282,15 @@ export async function registerOperation(
       };
       if (cmd.action === "close") {
         if (!rights.close) throw deny();
-        if (
-          (
-            await tx.execute(
-              sql`SELECT to_regclass('android_offline_grants') AS name`,
-            )
-          ).rows[0]?.name &&
-          (
-            await tx.execute(
-              sql`SELECT FROM android_offline_grants WHERE shift_id=${cmd.shiftId} AND state IN ('ready','posted')`,
-            )
-          ).rowCount
-        )
-          throw new ConflictError("Reconcile offline baskets before closing.");
         const closed = await closeSession(
           b,
           u,
           false,
           cmd.shiftId,
           cmd.amount,
-          undefined,
-          { ...options, countRequestId: cmd.key },
+          cmd.notes,
+          { ...options, countRequestId: cmd.key, countedDenominations: cmd.denominations ?? null,
+            nativeCloseWindow: cmd.closeWindow ?? null },
         );
         details = {
           amount: cmd.amount,

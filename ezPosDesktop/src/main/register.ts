@@ -320,6 +320,12 @@ export class Register {
     try {
       const body=post? await req.json():undefined;
       if (scope!==this.scope) throw Error("Register changed.");
+      // A receipt saved on this device can still need acknowledgement while
+      // the server sees only an unused grant or no reservation at all.
+      if(post && ((operations && body.action==="close") || /^\/sessions\/\d+\/close$/.test(path))){
+        const state=this.db.recovery(scope);
+        if(state.offline||state.reserved)return denied("Sync offline cash and return unused baskets before closing.",409);
+      }
       const desk=this.office(scope);
       const officeCheck=office&&body.action==="recover";
       const officeWrite=office&&!["local","menu","list","recover"].includes(body.action);

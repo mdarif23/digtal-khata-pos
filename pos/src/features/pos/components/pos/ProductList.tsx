@@ -53,6 +53,8 @@ type ActiveSerialProduct = {
   variantId: number | undefined;
 };
 
+import { WindowsStockAge } from "./WindowsRecovery.js";
+
 const EMPTY_SERIALS: string[] = [];
 
 async function checkOfflineCart(variantId: number, baseQuantity: number) {
@@ -426,6 +428,8 @@ export function ProductList({
           <h2 className="text-sm font-medium text-muted-foreground">
             Products
           </h2>
+          {window.ezposDesktop && !catalog.isPending &&
+            <WindowsStockAge checkedAt={catalog.checkedAt} failed={catalog.isError} />}
           <span
             className="whitespace-nowrap text-xs text-muted-foreground"
             aria-live="polite"

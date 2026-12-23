@@ -8,7 +8,9 @@ import {
   InstalledSession,
   type DeviceVault,
   type DeviceTransport,
+  type CashCount,
 } from "@ezpos/pos-core";
+import { basketDraft } from "./basketDraft";
 import { counts, countScope, type Product } from "./counts";
 import {
   cashScope,
@@ -321,6 +323,17 @@ export async function connect(choice?: {
       },
       (e) => e instanceof Rejected || e instanceof DeviceAccessDenied,
     );
+    const counter = phoneCounter(
+      db!, scope, () => Crypto.randomUUID(),
+      (body) => {
+        office.clear();
+        stock.clear();
+        trade.clear();
+        return call("assist", body);
+      },
+      (e) => e instanceof Rejected,
+    );
+    const draft = basketDraft(db!, scope);
     if (
       disconnected &&
       !ledger.list().length &&
@@ -401,18 +414,8 @@ export async function connect(choice?: {
       canChooseCustomer: s.permissions.includes("customers.view"),
       current,
       disconnected,
-      counter: phoneCounter(
-        db!,
-        scope,
-        () => Crypto.randomUUID(),
-        (body) => {
-          office.clear();
-          stock.clear();
-          trade.clear();
-          return call("assist", body);
-        },
-        (e) => e instanceof Rejected,
-      ),
+      counter,
+      draft,
       office,
       desk: {key:()=>Crypto.randomUUID(),send:<T>(body:unknown)=>call<T>("desk",body)},
       stock,
@@ -484,29 +487,38 @@ export async function connect(choice?: {
             trade.read().pending || office.read().pending ||
             ledger.list().some(r => r.state !== "confirmed" && r.state !== "ready"))
           throw Error("Reconnect and check pending transactions first.");
+        // Saved baskets own their recovery on the server. Retire a matching
+        // local draft before submitting the first write, even if its reply is lost.
+        if (body && typeof body === "object" && "action" in body &&
+            (body.action === "hold" || body.action === "quote")) draft.clear();
         return call<T>("baskets",body);
       },
-      open: (drawer: number, amount: number) => {
+      open: (drawer: number, amount: number, denominations?: CashCount[]) => {
         if (local.state()) throw Error("Check payment first.");
         office.clear();
         stock.clear();
         trade.clear();
         operations.clear();
         if (registerEnabled)
-          return operations.write({ action: "open", drawer, amount });
-        return call<Shift>("open", { drawer, amount });
+          return operations.write({ action: "open", drawer, amount, ...(denominations && {denominations}) });
+        return call<Shift>("open", { drawer, amount, ...(denominations && {denominations}) });
       },
-      close: (shiftId: number, counted: number) => {
-        if (local.state()) throw Error("Check payment first.");
+      close: (shiftId: number, counted: number, denominations?: CashCount[], note?: string, closeWindow?: string) => {
+        if (local.state() || counter.read().pending) throw Error("Check outstanding activity first.");
         if (ledger.list().some((r) => r.state !== "confirmed"))
           throw Error("Reconcile offline baskets before closing.");
         office.clear();
         stock.clear();
         trade.clear();
         operations.clear();
+        const details = {
+          ...(denominations && {denominations}),
+          ...(note?.trim() && {notes: note.trim()}),
+          ...(closeWindow && {closeWindow}),
+        };
         if (registerEnabled)
           return operations
-            .write({ action: "close", shiftId, amount: counted })
+            .write({ action: "close", shiftId, amount: counted, ...details })
             .then((r) => ({
               countedCash: r.amount!,
               difference: r.difference!,
@@ -514,6 +526,7 @@ export async function connect(choice?: {
         return call<Shift>("close", {
           shiftId,
           counted,
+          ...details,
           key: Crypto.randomUUID(),
         });
       },

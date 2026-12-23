@@ -1,5 +1,6 @@
 import { checkInstalledLines, advancedEnabled, nativeQuantity, nativeOverride, checkPricing, nativeCoupon, nativeDiscount, pricingEnabled, registerBundles } from "./registerPricing.js";
 import { registerCustomer } from "./registerCustomer.js";
+import { countFields, closingFields, registerCountStatus } from "./registerCounts.js";
 import { createHmac, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { sql } from "drizzle-orm";
@@ -144,7 +145,7 @@ export async function till(
 }
 type Till = Awaited<ReturnType<typeof till>>;
 export async function current(s: Till) {
-  const shift = await getCurrentSession(s.businessId, s.userId);
+  const shift = await getCurrentSession(s.businessId, s.userId, { includeCloseWindow: true });
   if (
     shift &&
     (shift.terminalId !== s.terminalId || shift.locationId !== s.locationId)
@@ -182,6 +183,7 @@ export async function status(header?: string) {
     ).rowCount;
   const pricing = !!shift && pricingEnabled() && ["pos.view","pos.create_sale","products.view"].every(p=>s.permissions.includes(p));
   return { shift, drawers, offline, advanced:advancedEnabled(),
+    ...await registerCountStatus(s.businessId, shift?.id),
     quickKeys:!!shift && advancedEnabled() && ["pos.view","products.view","pos.create_sale"].every(p=>s.permissions.includes(p)),
     priceOverride: advancedEnabled() && pricingEnabled() && s.permissions.includes("pricing.price_override"),
     delivery: !!shift && deliveryEnabled(s), tracking: trackingEnabled(s), customerLookup: !!shift && customerEnabled(s),
@@ -189,8 +191,8 @@ export async function status(header?: string) {
 }
 export async function open(header: string | undefined, input: unknown) {
   const s = await till(header, "cash_register.open");
-  const { drawer, amount } = z
-    .object({ drawer: id, amount: money })
+  const { drawer, amount, denominations } = z
+    .object({ drawer: id, amount: money, ...countFields })
     .strict()
     .parse(input);
   if (await current(s)) throw new ConflictError("Refresh your current shift.");
@@ -201,12 +203,14 @@ export async function open(header: string | undefined, input: unknown) {
     drawer,
     amount,
     s.terminalId,
+    false,
+    { openingDenominations: denominations ?? null },
   );
 }
 export async function close(header: string | undefined, input: unknown) {
   const s = await till(header, "cash_register.close");
-  const { shiftId, counted, key } = z
-    .object({ shiftId: id, counted: money, key: z.uuid() })
+  const { shiftId, counted, key, denominations, notes, closeWindow } = z
+    .object({ shiftId: id, counted: money, key: z.uuid(), ...closingFields })
     .strict()
     .parse(input);
   const { rowCount } = await pool.query(
@@ -214,28 +218,15 @@ export async function close(header: string | undefined, input: unknown) {
     [shiftId, s.businessId, s.userId, s.terminalId],
   );
   if (!rowCount) throw new ForbiddenError("Use the original shift.");
-  if (
-    !env.syncEnabled &&
-    (await pool.query("SELECT to_regclass('android_offline_grants') AS name"))
-      .rows[0].name &&
-    (
-      await pool.query(
-        "SELECT FROM android_offline_grants WHERE shift_id=$1 AND state IN ('ready','posted') LIMIT 1",
-        [shiftId],
-      )
-    ).rowCount
-  )
-    throw new ConflictError(
-      "Upload Android receipts and return unused allowances before closing.",
-    );
   return closeSession(
     s.businessId,
     s.userId,
     false,
     shiftId,
     counted,
-    undefined,
-    { allowedLocationIds: [s.locationId], countRequestId: key },
+    notes,
+    { allowedLocationIds: [s.locationId], countRequestId: key, countedDenominations: denominations ?? null,
+      nativeCloseWindow: closeWindow ?? null },
   );
 }
 

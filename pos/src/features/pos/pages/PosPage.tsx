@@ -1,3 +1,5 @@
+import { WindowsRecovery } from "../components/pos/WindowsRecovery.js";
+import { useDesktopDraft } from "../offline/desktopDraft.js";
 import { WindowsCustomer } from "../components/pos/WindowsCustomer";
 import { findCatalogVariant } from "@/features/products/hooks/useCatalogPage.js";
 import { PosCustomerAssistant } from "@/features/customers/intelligence/PosCustomerAssistant";
@@ -124,7 +126,9 @@ function Pos() {
   const recoveryScope = onlineCheckoutScope(sessionLocation);
   const [savedCheckout, setSavedCheckout] = useState<SavedCheckout | null>(null);
   const [checkoutStatus, setCheckoutStatus] = useState<CheckoutStatus | null>(null);
-  const [storageBlocked, setStorageBlocked] = useState(false);
+  const [checkoutStorageBlocked, setStorageBlocked] = useState(false);
+  const draftStatus=useDesktopDraft();
+  const storageBlocked=checkoutStorageBlocked || draftStatus==="failed";
   const [retryingCheckout, setRetryingCheckout] = useState(false);
   const saved = savedCheckout?.scope === recoveryScope ? savedCheckout : null;
   const pendingCheckout = saved?.kind === "sale" ? saved : null;
@@ -773,7 +777,8 @@ function Pos() {
     <main data-pos-register="" className="min-h-dvh bg-muted/40 p-3 sm:p-4 lg:h-dvh lg:min-h-0 lg:overflow-hidden">
       <div className="mx-auto flex min-h-[calc(100dvh-1.5rem)] max-w-[1800px] flex-col gap-3 sm:min-h-[calc(100dvh-2rem)] lg:grid lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1.55fr)_minmax(380px,0.9fr)] lg:gap-4">
         <div className="col-span-full flex flex-wrap items-center justify-between gap-2">
-          {storageBlocked && <p role="alert">Verify local storage and the original checkout destination before collecting payment.</p>}
+          {window.ezposDesktop && <WindowsRecovery/>}
+          {checkoutStorageBlocked && <p role="alert">Verify local storage and the original checkout destination before collecting payment.</p>}
           {checkoutStatus === "pending" && !pendingCheckout && <p role="status">Awaiting sale confirmation…</p>}
           {pendingCheckout && (
             <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border bg-background p-3">
@@ -920,7 +925,7 @@ function Pos() {
         <Button size="sm" onClick={addClearance} disabled={Boolean(cart.length) || !online}>Add clearance stock</Button>
         <Button size="sm" variant="ghost" onClick={() => navigate(route.pathname + route.search, { replace: true, state: null })}>Dismiss</Button>
       </div>}
-      {!pendingCheckout && <PosHotkeyManager canDiscount={hasPermission("pos.apply_discount")} />}
+      {!pendingCheckout && !storageBlocked && <PosHotkeyManager canDiscount={hasPermission("pos.apply_discount")} />}
               <LanguageToggle />
               <ThemeToggle />
             </div>
@@ -936,7 +941,7 @@ function Pos() {
               are up — scans must never edit the cart mid-payment. */}
           <SpeedKeyGrid />
           <ProductList
-            scannerEnabled={!counterOpen && !pendingCheckout && !isPaymentDialogOpen && !isSuccessDialogOpen}
+            scannerEnabled={!storageBlocked && !counterOpen && !pendingCheckout && !isPaymentDialogOpen && !isSuccessDialogOpen}
           />
         </section>
 

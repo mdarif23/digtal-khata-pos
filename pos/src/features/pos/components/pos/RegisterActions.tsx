@@ -9,7 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { planCollection } from "@ezpos/pos-core";
+import { countCash, planCollection } from "@ezpos/pos-core";
 import type {
   InvoiceDue,
   RegisterHistory,
@@ -49,6 +49,8 @@ export function RegisterActions({
     [text, setText] = useState(""),
     [phone, setPhone] = useState("");
   const [drawer, setDrawer] = useState<number>();
+  const [counts, setCounts] = useState<Record<number,string>>();
+  const [notes, setNotes] = useState("");
   const [invoices, setInvoices] = useState<InvoiceDue[]>([]),
     [selected, select] = useState<InvoiceDue[]>([]);
   const [adding, setAdding] = useState(false);
@@ -72,11 +74,24 @@ export function RegisterActions({
   }
   const shift = status?.shift,
     rights = status?.rights;
-  const number = Number(amount),
-    valid = /^\d{1,8}(\.\d{0,2})?$/.test(amount) && number >= 0;
+  const values=status?.denominationCounts ? status.denominationValues : undefined;
+  const sheet=counts && values
+    ? values.filter(value=>counts[value]).map(value=>({value,count:Number(counts[value])}))
+    : undefined;
+  const counted=sheet && counts && Object.values(counts).every(n=>/^\d{0,8}$/.test(n))
+    ? countCash(sheet) : undefined;
+  const number = counts ? counted ?? NaN : Number(amount),
+    valid = counts ? counted!==undefined : /^\d{1,8}(\.\d{0,2})?$/.test(amount) && number >= 0;
+  const blind=!!shift && (shift.blindCount || shift.expectedCash==null);
+  const difference=action==="close" && !blind && shift?.expectedCash!=null && valid
+    ? (Math.round(number*100)-Math.round(shift.expectedCash*100))/100 : undefined;
+  const blockers=status?.blockers;
+  const stopClose=!!(blockers?.offline || blockers?.payments);
   function reset(a?: Action) {
     setError("");
     choose(a);
+    setCounts(undefined);
+    setNotes("");
     setAmount("");
     setText("");
     setPhone("");
@@ -92,6 +107,12 @@ export function RegisterActions({
       return;
     }
     const next = await request<RegisterStatus>({ action: "status" });
+    if (action === "close" && (shift?.id !== next.shift?.id ||
+        shift?.closeWindow !== next.shift?.closeWindow || !next.rights.close)) {
+      // Reopening can keep the same shift ID. Never carry a count across windows.
+      reset();
+      setError("The shift changed. Check the current drawer before counting again.");
+    }
     setStatus(next);
     setDrawer(next.drawers[0]?.id);
   }
@@ -129,7 +150,8 @@ export function RegisterActions({
       : undefined;
   function send() {
     let cmd: RegisterWrite;
-    if (action === "open" && drawer) cmd = { action, drawer, amount: number };
+    if (!ready) return;
+    if (action === "open" && drawer) cmd = { action, drawer, amount: number, ...(sheet && {denominations:sheet}) };
     else if (action && shift) {
       const shiftId = shift.id;
       if (action === "cash_in" || action === "cash_out")
@@ -137,7 +159,11 @@ export function RegisterActions({
       else if (action === "customer")
         cmd = { action, shiftId, name: text.trim(), phone: phone.trim() };
       else if (action === "collect" && collection && !adding) cmd = collection;
-      else if (action === "close") cmd = { action, shiftId, amount: number };
+      else if (action === "close") cmd = {
+        action, shiftId, amount: number, ...(sheet && {denominations:sheet}),
+        ...(shift.closeWindow && {closeWindow:shift.closeWindow}),
+        ...(status?.denominationCounts && notes.trim() && {notes:notes.trim()}),
+      };
       else return;
     } else return;
     void run(async () => {
@@ -157,7 +183,7 @@ export function RegisterActions({
         (action === "open"
           ? !!drawer
           : action === "close"
-            ? true
+            ? !stopClose
             : number > 0 &&
               (action === "collect" ? !!collection && !adding : !!text.trim()));
   const inputClass = "mt-1 block rounded-md border px-3 py-2 w-full";
@@ -271,11 +297,16 @@ export function RegisterActions({
             <>
               {shift && (
                 <p className="rounded-md bg-muted px-3 py-2">
-                  {shift.expectedCash === null
+                  {blind || shift.expectedCash == null
                     ? "Blind count · enter the physical count"
                     : "Expected cash " + format(shift.expectedCash)}
                 </p>
               )}
+              {stopClose && blockers && <div role="alert" className="grid gap-2 text-sm">
+                <p>Closing paused. The server reports {blockers.offline} offline baskets and {blockers.payments} payments to resolve.
+                  These can include items already listed on this counter.</p>
+                <Button disabled={busy} variant="outline" onClick={()=>void run(refresh)}>Refresh register</Button>
+              </div>}
               {blocked ? (
                 <p>
                   Finish the current basket or payment before changing the
@@ -325,7 +356,7 @@ export function RegisterActions({
                       {rights?.close && (
                         <Button
                           variant="outline"
-                          disabled={busy}
+                          disabled={busy || stopClose}
                           onClick={() => reset("close")}
                         >
                           Close shift
@@ -494,7 +525,26 @@ export function RegisterActions({
                           </div>
                         </div>
                       )}
-                      {action !== "customer" && (
+                      {(action==="open" || action==="close") && !!values?.length && <>
+                        <Button variant="outline" disabled={busy} onClick={()=>{
+                          setAmount(""); setCounts(counts ? undefined : {});
+                        }}>
+                          {counts ? "Enter cash total instead" : "Count denominations"}
+                        </Button>
+                        {counts && <fieldset disabled={busy} className="grid gap-2">
+                          <legend className="mb-1">Count notes and coins · leave unused values blank</legend>
+                          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                            {values.map(value=><label key={value} className="text-sm">
+                              Count × {format(value)}
+                              <input inputMode="numeric" className={inputClass}
+                                value={counts[value] ?? ""}
+                                onChange={event=>setCounts({...counts,[value]:event.target.value})}/>
+                            </label>)}
+                          </div>
+                          <p role="status">{valid ? "Sheet total "+format(number) : "Enter whole counts. Enter 0 for an empty drawer."}</p>
+                        </fieldset>}
+                      </>}
+                      {action !== "customer" && !counts && (
                         <label>
                           {action === "close"
                             ? "Counted cash"
@@ -509,6 +559,16 @@ export function RegisterActions({
                           />
                         </label>
                       )}
+                      {action==="close" && <>
+                        {difference!==undefined && <p role="status">
+                          {difference===0 ? "Count matches" : (difference>0?"Over by ":"Short by ")+format(Math.abs(difference))}
+                        </p>}
+                        {status.denominationCounts && <label>
+                          Closing notes (optional)
+                          <input disabled={busy} className={inputClass} maxLength={500}
+                            value={notes} onChange={event=>setNotes(event.target.value)}/>
+                        </label>}
+                      </>}
                       {(action === "cash_in" ||
                         action === "cash_out" ||
                         action === "customer") && (

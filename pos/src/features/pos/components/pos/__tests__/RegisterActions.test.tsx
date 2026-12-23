@@ -12,6 +12,64 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
+async function openCounter(blindCount:boolean, offline = 0) {
+  const user = userEvent.setup();
+  vi.stubGlobal("ezposDesktop", { terminalId: 9 });
+  post.mockImplementation(async (_path, cmd) => {
+    if (cmd.action === "local") return reply({});
+    if (cmd.action === "status") {
+      const blockers = { offline, payments: 0 };
+      offline = 0;
+      return reply({
+        shift: { id: 8, registerName: "Main", expectedCash: 145, blindCount, closeWindow: "2026-12-15T07:20:00.000Z" },
+        rights: { close: true }, drawers: [], blockers,
+        denominationCounts: true, denominationValues: [100, 20, 0.25],
+      });
+    }
+    if (cmd.action === "close") return reply({ ...cmd, expected: 145, difference: cmd.amount - 145 });
+    throw Error("Unexpected operation");
+  });
+  const click = async (name: string) =>
+    user.click(await screen.findByRole("button", { name }));
+  render(<RegisterActions blocked={false} onCustomerSaved={vi.fn()} />);
+  await click("Register");
+  await screen.findByRole("button", { name: "Close shift" });
+  return { click, user };
+}
+
+it("keeps a blind count private until the submitted sheet is acknowledged", async () => {
+  const { click, user } = await openCounter(true);
+  await click("Close shift");
+  await click("Count denominations");
+  const confirm = () => screen.getByRole("button", { name: "Confirm close shift" }) as HTMLButtonElement;
+  const count = screen.getByLabelText("Count × 100.00");
+  expect(confirm().disabled).toBe(true);
+  await user.type(count, "1.2");
+  expect(confirm().disabled).toBe(true);
+  await user.clear(count);
+  await user.type(count, "1");
+  await user.type(screen.getByLabelText("Count × 0.25"), "2");
+  await user.type(screen.getByLabelText("Closing notes (optional)"), " Counted ");
+  expect(screen.getByText("Sheet total 100.50")).toBeTruthy();
+  expect(screen.queryByText(/Expected|145|Short by|Over by/)).toBeNull();
+  await click("Confirm close shift");
+  await screen.findByText("Expected 145.00 · Difference -44.50");
+  expect(post.mock.calls.at(-1)?.[1]).toMatchObject({
+    action: "close", shiftId: 8, amount: 100.5, notes: "Counted", closeWindow: "2026-12-15T07:20:00.000Z",
+    denominations: [{ value: 100, count: 1 }, { value: 0.25, count: 2 }],
+  });
+});
+
+it("rechecks blockers and previews the visible variance", async () => {
+  const { click, user } = await openCounter(false, 2);
+  expect((screen.getByRole("button", { name: "Close shift" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText(/2 offline baskets/)).toBeTruthy();
+  await click("Refresh register");
+  await click("Close shift");
+  await user.type(screen.getByLabelText("Counted cash"), "144.99");
+  expect(screen.getByText("Short by 0.01")).toBeTruthy();
+});
+
 async function chooseDue(batch?: boolean) {
   const user = userEvent.setup();
   vi.stubGlobal("ezposDesktop", { terminalId: 9 });

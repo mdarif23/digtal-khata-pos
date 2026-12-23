@@ -755,7 +755,10 @@ import {
   persistCartDebounced,
 } from "../offline/cartPersistence.js";
 
-useCartStore.subscribe((state) => {
+import { restoredDraft } from "../offline/desktopDraft.js";
+
+useCartStore.subscribe((state,prev) => {
+  if(window.ezposDesktop && state.cart===prev.cart && state.checkoutIdempotencyKey===prev.checkoutIdempotencyKey)return;
   persistCartDebounced(state.cart, state.checkoutIdempotencyKey);
 });
 
@@ -769,6 +772,7 @@ export async function restorePersistedCart(): Promise<void> {
   if (current.cart.length > 0) return;
   const persisted = await loadPersistedCart();
   if (!persisted || persisted.cart.length === 0 || useCartStore.getState().cart.length > 0) return;
+  if(!persisted.checkoutIdempotencyKey)restoredDraft();
   useCartStore.setState({
     cart: persisted.cart,
     checkoutIdempotencyKey: persisted.checkoutIdempotencyKey,

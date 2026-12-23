@@ -129,6 +129,7 @@ export interface SessionSummary {
   openingCash: number;
   expectedCash: number | null;
   blindCount?: boolean;
+  closeWindow?: string;
   countedCash: number | null;
   difference: number | null;
   notes: string | null;
@@ -552,6 +553,7 @@ export async function openSession(
 export async function getCurrentSession(
   businessId: number,
   userId: number,
+  options: { includeCloseWindow?: boolean } = {},
 ): Promise<SessionSummary | null> {
   const [row] = await sessionBaseQuery()
     .where(
@@ -564,14 +566,15 @@ export async function getCurrentSession(
     .limit(1);
   if (!row) return null;
   const policy = await getRegisterReconciliationPolicy(businessId);
-  if (policy?.blindClose) return formatOpenSession(toSummary(row), policy);
-  const expected = await computeExpectedCash(
+  const expected = policy?.blindClose ? undefined : await computeExpectedCash(
     db,
     row.id,
     Number(row.openingCash),
     row.reopenedAt,
   );
-  return toSummary(row, expected);
+  const summary = formatOpenSession(toSummary(row, expected), policy);
+  if (options.includeCloseWindow) summary.closeWindow = shiftStart(row).toISOString();
+  return summary;
 }
 
 function assertSessionMayBeOperated(
@@ -879,6 +882,31 @@ export async function getSessionDetail(
   };
 }
 
+/**
+ * A status read is advisory. At close we repeat it under the shift lock also
+ * taken when reserving offline stock or initiating a native payment. Expose
+ * counts only, so a blind cashier cannot learn the outstanding amounts.
+ */
+export async function getShiftCloseBlockers(
+  businessId: number,
+  shiftId: number,
+  tx: Tx = db,
+) {
+  // Both clients use this optional pilot table. Expired reservations still
+  // own stock until the terminal returns them or acknowledges the receipt.
+  const grants = await tx.execute(sql`SELECT to_regclass('android_offline_grants') AS name`);
+  const offline = grants.rows[0]?.name ? sql`(
+    SELECT count(*)::int FROM android_offline_grants
+    WHERE business_id=${businessId} AND shift_id=${shiftId} AND state IN ('ready','posted')
+  )` : sql`0`;
+  const { rows: [row] } = await tx.execute(sql`
+    SELECT ${offline} AS offline, count(*)::int AS payments
+    FROM pos_card_checkouts
+    WHERE business_id=${businessId} AND status IN ('pending','review')
+      AND payload->>'nativeShift'=${String(shiftId)}`);
+  return { offline: Number(row!.offline), payments: Number(row!.payments) };
+}
+
 /** Closes the drawer: computes expected vs counted and stores the variance. */
 export async function closeSession(
   businessId: number,
@@ -891,6 +919,8 @@ export async function closeSession(
     countedDenominations?: DenominationCount[] | null;
     parent?: Transaction;
     countRequestId?: string | undefined;
+    // Legacy native clients send no token (null). Web close omits this option.
+    nativeCloseWindow?: string | null;
     offline?: { lock(tx: Transaction): Promise<void>; commit(tx: Transaction): Promise<void> };
   } & SessionAuditContext = {},
 ): Promise<SessionSummary> {
@@ -904,6 +934,13 @@ export async function closeSession(
   return (opts.parent ?? db).transaction(async (tx) => {
     await opts.offline?.lock(tx);
     const session = await lockRegisterSession(tx, businessId, sessionId, opts.allowedLocationIds);
+    // A manager can reopen the same session id. A delayed first submission
+    // must never apply its count to the next shift in that drawer.
+    if (opts.nativeCloseWindow !== undefined &&
+      (opts.nativeCloseWindow === null ? session.reopenedAt != null :
+        opts.nativeCloseWindow !== shiftStart(session).toISOString())) {
+      throw new ConflictError("Refresh your shift and count the drawer again.");
+    }
     if (opts.countRequestId) {
       const [prior] = await tx.select().from(registerReconciliations).where(and(
         eq(registerReconciliations.businessId, businessId), eq(registerReconciliations.sessionId, sessionId),
@@ -921,12 +958,9 @@ export async function closeSession(
       }
     }
     assertSessionMayBeOperated(session, callerUserId, callerIsOwner);
-    // A provider callback may still need to post the split's cash leg.
-    // Native checkout starts hold this same shift lock during reservation.
-    const outstanding = await tx.execute(sql`SELECT 1 FROM pos_card_checkouts
-      WHERE business_id=${businessId} AND status IN ('pending','review')
-        AND payload->>'nativeShift'=${String(sessionId)} LIMIT 1`);
-    if (outstanding.rowCount) throw new ConflictError("Check the pending verified payment before closing this shift.");
+    const blockers = await getShiftCloseBlockers(businessId, sessionId, tx);
+    if (blockers.offline) throw new ConflictError("Upload offline receipts and return unused allowances before closing.");
+    if (blockers.payments) throw new ConflictError("Check the pending verified payment before closing this shift.");
     const policy = await getRegisterReconciliationPolicy(businessId, tx);
 
     const expected = await computeExpectedCash(

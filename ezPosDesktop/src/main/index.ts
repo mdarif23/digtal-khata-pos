@@ -162,9 +162,18 @@ async function start() {
   handle("resume",setup,()=>enter());
   handle("lock",pos,lock);
   handle("draft",pos,()=>db.read(register.scope,"cart"));
-  handle("saveCart",pos,(cart,key)=>{
-    if (!db.pending(register.scope)&&!register.tradePending) db.cache(register.scope,"cart",{
-      cart:z.array(z.unknown()).max(1000).parse(cart), checkoutIdempotencyKey:z.string().max(128).nullable().parse(key)});
+  handle("recovery",pos,()=>db.recovery(register.scope));
+  const saveCart=(cart:unknown,key:unknown)=>db.saveDraft(register.scope,
+    z.array(z.unknown()).max(1000).parse(cart),z.string().max(128).nullable().parse(key));
+  handle("saveCart",pos,saveCart);
+  // A completed edit must already be on disk if Windows kills the renderer.
+  // Restrict this synchronous bridge to local SQLite, never a network call.
+  ipcMain.on("checkpointCart",(event,cart,key)=>{
+    try {
+      if (!trusted(event,pos)) throw Error();
+      saveCart(cart,key);
+      event.returnValue=true;
+    } catch { event.returnValue=false; }
   });
   handle("pending",pos,()=>db.pending(register.scope));
   handle("freeze",pos,(order,cart)=>register.freeze(order,z.array(z.unknown()).max(1000).parse(cart)));

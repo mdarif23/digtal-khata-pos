@@ -10,7 +10,10 @@ import type { BasketMenu } from "@ezpos/pos-core";
 import { isStorageError } from "../platform/storageError";
 import { Pad } from "./Pad";
 import type { Slot } from "../platform/allowances";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { Draft } from "../platform/basketDraft";
+import { ShiftCount } from "./ShiftCount";
+import { PendingSummary, StockRefresh, waitingOn } from "./RegisterRecovery";
 import {
   ActivityIndicator,
   Alert,
@@ -67,6 +70,7 @@ type Props = {
 import { RegisterDesk } from "./RegisterDesk";
 
 type Page =
+  | "draft"
   | "desk"
   | "office"
   | "stock"
@@ -115,6 +119,11 @@ export default function Register({
     {},
   );
   const [slots, setSlots] = useState<Slot[]>([]);
+  const [activity, setActivity] = useState<ReturnType<typeof waitingOn>>();
+  const [stockChecked, setStockChecked] = useState<number>();
+  const [draft, setDraft] = useState<Draft>();
+  const draftShift = useRef<number | undefined>(undefined);
+  const [draftStatus, setDraftStatus] = useState<"saved" | "unsupported" | "failed">();
   const [syncMessage, setSyncMessage] = useState("");
   const outstanding = slots.filter(
     (s) => s.state !== "confirmed" && s.state !== "ready",
@@ -181,6 +190,20 @@ export default function Register({
   const camera = useRef(false);
   const [scanning, setScanning] = useState(false);
   const shift = state?.shift;
+  const closingBlocked = !!(state?.blockers?.payments || state?.blockers?.offline ||
+    slots.some(slot=>slot.state!=="confirmed") || (activity && Object.values(activity).some(Boolean)));
+  // Persist immediately after an edit. Never infer a new draft from switching
+  // pages or a pending journal changing state after its submission.
+  useLayoutEffect(()=>{
+    if (!shift || draftShift.current !== shift.id) return;
+    try {
+      const saved=api.draft.save(shift.id,rows,!customer && !hasExtras &&
+        !pricing.discount && !pricing.couponCode,shift.closeWindow);
+      setDraftStatus(saved?"saved":rows.length?"unsupported":undefined);
+    } catch {
+      setDraftStatus("failed");
+    }
+  }, [api,shift?.id,rows,customer,hasExtras,pricing]);
   const change = quote
     ? Math.round(Number(value) * 100) - Math.round(quote.total * 100)
     : 0;
@@ -251,6 +274,7 @@ export default function Register({
     } finally {
       setBusy(false);
       try {
+        setActivity(waitingOn(api));
         setHistory(api.operations.read());
         setCounter(api.counter.read());
         setSlots(api.slots());
@@ -263,6 +287,7 @@ export default function Register({
   async function sync() {
     try {
       await api.sync();
+      setStockChecked(undefined);
       setSyncMessage(t("Queue checked", "সিঙ্ক সম্পন্ন"));
     } catch (e) {
       setSyncMessage(
@@ -281,6 +306,7 @@ export default function Register({
   }
   async function search(q: string, scan = false, after = 0) {
     if (!after) {
+      setStockChecked(undefined);
       setItems([]);
       setMore(false);
     }
@@ -288,12 +314,13 @@ export default function Register({
     if(scan && result.items.length && (result.more || result.items.length!==1 || !scannedUnit(result.items[0])))
       throw Error(t("Check the barcode and unit.","বারকোড ও একক যাচাই করুন।"));
     last.current = { q, scan };
+    if (!after) setStockChecked(Date.now());
     setMore(result.more);
     setItems((old) => (after ? [...old, ...result.items] : result.items));
     if (!result.items.length)
       setError(t("No matching item.", "পণ্য পাওয়া যায়নি।"));
   }
-  async function load() {
+  async function load(fromCounter = false) {
     const p = api.pending();
     setPending(p);
     if (p) {
@@ -331,11 +358,29 @@ export default function Register({
     const status = await api.current();
     setState(status);
     const assistant = api.counter.read();
-    const resumeCounter = !!(assistant.pending || assistant.link);
+    const resumeCounter = !!(assistant.pending || (assistant.link && !fromCounter));
     if (status.shift) {
+      if (!resumeCounter && draftShift.current !== status.shift.id) {
+        const old = api.draft.load(status.shift.id,status.shift.closeWindow);
+        if (old) {
+          // Till access alone does not grant product visibility. Recheck the
+          // live catalog and shift before exposing even unpaid item names.
+          await api.catalog("", false);
+          const current = await api.current();
+          if (current.shift?.id !== status.shift.id || current.shift.closeWindow !== status.shift.closeWindow ||
+              api.draft.load(status.shift.id,status.shift.closeWindow)?.savedAt !== old.savedAt)
+            throw Error(t("Reload this register.","রেজিস্টার পুনরায় খুলুন।"));
+          setState(current);
+          setDraft(old);
+          go("draft");
+          return;
+        }
+        draftShift.current = status.shift.id;
+      }
       go(resumeCounter ? "counter" : "sell");
       if (!resumeCounter) await search("");
     } else {
+      draftShift.current = undefined;
       setDrawer(status.drawers.length === 1 ? status.drawers[0].id : undefined);
       go(resumeCounter ? "counter" : "start");
     }
@@ -347,6 +392,7 @@ export default function Register({
     };
   }, []);
   function confirmed(r: Receipt) {
+    setStockChecked(undefined);
     setRecent([]);
     setReceipt(r);
     setPending(null);
@@ -452,6 +498,12 @@ export default function Register({
   const showQuick=!!(shift && !api.disconnected && state?.quickKeys);
   const catalog = (
     <View style={{ gap: 12 }}>
+      <StockRefresh bn={bn} busy={busy} checked={stockChecked} refresh={()=>run(async()=>{
+        const current=await api.current();
+        if (!current.shift || current.shift.id!==shift?.id) throw Error(t("Reload this register.","রেজিস্টার পুনরায় খুলুন।"));
+        setState(current);
+        await search(text,last.current.scan && last.current.q===text);
+      })}/>
       <View style={ui.row}>
         <View style={{ flex: 1 }}>
           <Field
@@ -583,6 +635,10 @@ export default function Register({
       <Text style={ui.heading}>
         {t("Basket", "ঝুড়ি")} · {rows.length}
       </Text>
+      {!!rows.length && draftStatus && draftStatus!=="failed" && <Text style={ui.detail}>
+        {draftStatus==="saved" ? t("Unpaid draft saved on this register.","বকেয়া ঝুড়ি এই রেজিস্টারে সংরক্ষিত।") :
+          t("Local draft unavailable for this basket. Use Hold before leaving.","এই ঝুড়ি ফোনে সংরক্ষণ করা যায় না। বের হওয়ার আগে হোল্ড করুন।")}
+      </Text>}
       {rows.map((r) => (
         <View style={ui.card} key={r.variantId + ":" + r.unit.id}>
           <Text style={ui.label}>{r.name}</Text>
@@ -718,6 +774,37 @@ export default function Register({
           {button(bn ? "EN" : "বাংলা", changeLanguage, true)}
         </View>
         {busy ? <ActivityIndicator color={teal} /> : null}
+        {draftStatus==="failed" && <Text style={ui.error} accessibilityLiveRegion="assertive">{t(
+          "Draft storage error. Previous edits may remain. Review receipts and storage before continuing.",
+          "খসড়া সংরক্ষণে সমস্যা। আগের তথ্য থাকতে পারে। চালিয়ে যাওয়ার আগে রসিদ ও স্টোরেজ দেখুন।")}</Text>}
+        {page!=="closed" && <PendingSummary bn={bn} activity={activity} slots={slots} blockers={state?.blockers}/>}
+        {page==="draft" && draft && shift && <View style={ui.card}>
+          <Text style={ui.heading}>{t("Unpaid basket found","অপরিশোধিত ঝুড়ি পাওয়া গেছে")}</Text>
+          <Text style={ui.detail}>{new Date(draft.savedAt).toLocaleString()}</Text>
+          {draft.rows.map(r=><Text key={r.variantId} style={ui.label}>{r.name} · {r.quantity} {r.unit.label}</Text>)}
+          <Text style={ui.detail}>{t(
+            "Check receipts before restoring. This draft has no payment, reservation or price guarantee.",
+            "ফেরানোর আগে রসিদ দেখুন। এই খসড়ার জন্য পেমেন্ট, মজুত বা মূল্য নিশ্চিত হয়নি।")}</Text>
+          {button(t("Restore unpaid basket","অপরিশোধিত ঝুড়ি ফেরান"),()=>run(async()=>{
+            await search("");
+            const status = await api.current();
+            if(status.shift?.id!==shift.id || status.shift.closeWindow!==shift.closeWindow ||
+              api.pending() || api.trade.read().pending ||
+              api.draft.load(shift.id,shift.closeWindow)?.savedAt!==draft.savedAt) throw Error(t("Reload this register.","রেজিস্টার পুনরায় খুলুন।"));
+            setState(status);
+            draftShift.current=shift.id;
+            setDraft(undefined);
+            setRows(draft.rows);
+            go("cart");
+          }))}
+          {button(t("Discard unpaid draft","খসড়া মুছুন"),()=>Alert.alert(t("Discard unpaid draft?","খসড়া মুছবেন?"),
+            t("Only the saved local basket will be removed.","শুধু ফোনে রাখা ঝুড়িটি মুছবে।"),[
+              {text:t("Cancel","বাতিল"),style:"cancel"},
+              {text:t("Discard","মুছুন"),style:"destructive",onPress:()=>run(async()=>{
+                api.draft.clear();setDraft(undefined);await load();
+              })},
+            ]),true)}
+        </View>}
         {error ? (
           <View style={ui.card}>
             <Text style={ui.error}>{error}</Text>
@@ -857,6 +944,7 @@ export default function Register({
               })),
             }}
             done={() => {
+              setStockChecked(undefined);
               setRows([]);
               setCustomer(null);
               setQuote(undefined);
@@ -900,8 +988,7 @@ export default function Register({
             run={run}
             permissionDialog={permissionDialog}
             back={() => {
-              go(shift ? "sell" : "start");
-              if (shift && !items.length) void run(() => search(""));
+              void run(()=>load(true));
             }}
           />
         ) : null}
@@ -993,22 +1080,12 @@ export default function Register({
                 {t("No available register here.", "খালি রেজিস্টার নেই।")}
               </Text>
             ) : (
-              <>
-                <Text style={ui.label}>
-                  {t("Opening cash", "শুরুর নগদ")} · {summary.currency}
-                </Text>
-                <Pad value={value} setValue={setValue} />
-                {button(
-                  t("Open register", "রেজিস্টার খুলুন"),
-                  () =>
-                    run(async () => {
-                      await api.open(drawer!, amount(value || "0"));
-                      await load();
-                    }),
-                  false,
-                  !drawer,
-                )}
-              </>
+              <ShiftCount key={drawer} bn={bn} busy={busy} disabled={!drawer}
+                currency={summary.currency} enabled={!!state.denominationCounts} values={state.denominationValues}
+                submit={(total,counts)=>run(async()=>{
+                  await api.open(drawer!,total,counts);
+                  await load();
+                })}/>
             )}
             {button(t("Dashboard", "ড্যাশবোর্ড"), () => go("dashboard"), true)}
             {button(t("Sign out", "সাইন আউট"), onLeave, true)}
@@ -1227,24 +1304,20 @@ export default function Register({
           <>
             <Text style={ui.title}>{t("Close shift", "শিফট বন্ধ")}</Text>
             <Text style={ui.label}>{shift.registerName}</Text>
-            {shift.expectedCash != null ? (
-              <Text style={ui.heading}>
-                {t("Expected cash", "প্রত্যাশিত নগদ")} ·{" "}
-                {money(shift.expectedCash)}
-              </Text>
-            ) : null}
-            <Text style={ui.label}>{t("Counted cash", "গণনা করা নগদ")}</Text>
-            <Pad value={value} setValue={setValue} />
-            {button(
-              t("Confirm closing count", "হিসাব নিশ্চিত করুন"),
-              () =>
-                run(async () => {
-                  setClosed(await api.close(shift.id, amount(value)));
+            {closingBlocked ? button(t("Check pending activity","অসমাপ্ত কাজ দেখুন"),()=>run(load),true) :
+              <ShiftCount bn={bn} busy={busy} shift={shift} currency={summary.currency}
+                enabled={!!state?.denominationCounts} values={state?.denominationValues}
+                submit={(total,counts,notes)=>run(async()=>{
+                  const current=await api.current();
+                  if(!current.shift || current.shift.id!==shift.id || current.shift.closeWindow!==shift.closeWindow)
+                    throw Error(t("The shift was changed or reopened. Reload and recount.","শিফট পরিবর্তিত বা আবার খোলা হয়েছে। রেজিস্টার পুনরায় খুলে গুনুন।"));
+                  setState(current);
+                  if(current.blockers?.offline || current.blockers?.payments) return;
+                  if(current.shift.expectedCash!==shift.expectedCash || !!current.shift.blindCount!==!!shift.blindCount)
+                    throw Error(t("The shift changed. Review the count again.","শিফট পরিবর্তিত হয়েছে। আবার গণনা যাচাই করুন।"));
+                  setClosed(await api.close(shift.id,total,counts,notes,shift.closeWindow));
                   go("closed");
-                }),
-              false,
-              !value,
-            )}
+                })}/>}
             {back}
           </>
         ) : null}

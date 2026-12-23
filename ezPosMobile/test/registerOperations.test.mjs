@@ -124,6 +124,36 @@ test("a failed local write blocks sending, a server rejection allows correction"
   await assert.rejects(api.write(collect));
   assert.equal(count, 1);
 });
+test("lost close retains only the original key and total, never the count sheet or notes", async (t) => {
+  const f = fixture(t);
+  const cmd = {
+    action: "close", shiftId: 5, amount: 13.75,
+    denominations: [{value: 10, count: 1}, {value: 1, count: 3}, {value: 0.25, count: 3}],
+    notes: "Private closing note", closeWindow: "2026-12-23T10:00:00.000Z",
+  };
+  let issued;
+  const first = f.client(async body => {
+    issued = body;
+    throw Error("lost reply");
+  });
+  await assert.rejects(first.write({...cmd,amount:13.76}));
+  assert.equal(issued,undefined);
+  await assert.rejects(first.write(cmd),/lost reply/);
+  assert.deepEqual(issued,{...cmd,key:issued.key});
+  f.restart();
+  const expected = { action:"close", shiftId:5, key:issued.key, amount:13.75 };
+  const response = { ...expected, expected:14, difference:-0.25 };
+  const retry = f.client(async body => {
+    assert.deepEqual(body,{action:"recover",key:issued.key});
+    return { ...response, notes:cmd.notes, denominations:cmd.denominations };
+  });
+  assert.deepEqual(retry.read().pending,expected);
+  assert.deepEqual(f.client(assert.fail,"B").read(),{});
+  await retry.recover();
+  f.restart();
+  assert.deepEqual(retry.read(),{last:response});
+});
+
 test("a wrong closing difference cannot clear the counted shift", async (t) => {
   const f = fixture(t);
   const cmd = { action: "close", shiftId: 5, amount: 144 };

@@ -18,6 +18,11 @@ interface Window {
     readonly terminalId: number;
     draft(): Promise<{cart:import("./features/pos/types/cart.types").CartType[]; checkoutIdempotencyKey:string|null}|null>;
     saveCart(cart:unknown[], key:string|null): Promise<void>;
+    checkpointCart?(cart:unknown[],key:string|null):boolean;
+    recovery?():Promise<{
+      sale:boolean;foreignSale:boolean;register:boolean;trade:boolean;stock:boolean;office:boolean;
+      reserved:number;offline:number;
+    }>;
     pending(): Promise<import("./features/pos/offline/cartPersistence").SavedCheckout|null>;
     freeze(record:unknown, cart:unknown[]): Promise<void>;
     finish(id:string, applied:boolean): Promise<void>;

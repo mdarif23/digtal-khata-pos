@@ -182,7 +182,7 @@ export function RegisterActions({
           <Text style={ui.heading}>
             {shift.registerName} · #{shift.id}
           </Text>
-          {shift.expectedCash !== null ? (
+          {!shift.blindCount && shift.expectedCash != null ? (
             <Text style={ui.label}>
               {t("Expected cash", "প্রত্যাশিত নগদ")} {money(shift.expectedCash)}
             </Text>

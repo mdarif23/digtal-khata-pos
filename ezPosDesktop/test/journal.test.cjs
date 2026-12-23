@@ -14,6 +14,37 @@ function profile(t) {
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   return dir;
 }
+test("scoped recovery exposes only counters and protects the frozen cart",t=>{
+  const journal=new Journal(join(profile(t),"register.sqlite"));
+  try {
+  const cart=[{id:3,quantity:2}];
+  journal.saveDraft("a",cart,null);
+  const storage=journal.offlineStorage();
+  storage.execSync("PRAGMA query_only=ON");
+  assert.throws(()=>journal.saveDraft("a",[],null));
+  storage.execSync("PRAGMA query_only=OFF");
+  assert.deepEqual(journal.read("a","cart"),{cart,checkoutIdempotencyKey:null});
+  journal.cache("a","trade-history",{pending:{key:"sensitive"}});
+  journal.saveDraft("a",[],null);
+  assert.deepEqual(journal.read("a","cart").cart,cart);
+  assert.equal(journal.recovery("a").trade,true);
+  journal.saveTrade("a",{},false);
+  journal.freeze("a",order,cart);
+  journal.saveDraft("a",[],null);
+  assert.deepEqual(journal.read("a","cart").cart,cart);
+  journal.cache("a","register-history",{pending:{key:"sensitive"}});
+  journal.cache("b","stock-history",{pending:{key:"other"}});
+  storage.execSync(`CREATE TABLE android_slots(scope TEXT,state TEXT);
+    INSERT INTO android_slots VALUES ('a','ready'),('a','confirmed'),('a','released'),
+      ('a','pending'),('a','returning'),('a','ack'),('b','ready');`);
+  assert.deepEqual(journal.recovery("a"),{
+    sale:true,foreignSale:false,register:true,trade:false,office:false,stock:false,offline:3,reserved:1,
+  });
+  assert.deepEqual(journal.recovery("b"),{
+    sale:false,foreignSale:true,register:false,trade:false,office:false,stock:true,offline:0,reserved:1,
+  });
+  } finally { journal.close(); }
+});
 test("delivery stays recoverable until the exact fee and charge lines match",t=>{
   const file=join(profile(t),"register.sqlite");
   const journal=new Journal(file);

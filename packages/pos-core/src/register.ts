@@ -13,9 +13,18 @@ type Collection = {
   customerId: number;
 } & (Allocation | { amount: number; allocations: Allocation[] });
 
+export type CashCount = { value: number; count: number };
+
 export type RegisterWrite =
-  | { action: "open"; drawer: number; amount: number }
-  | { action: "close"; shiftId: number; amount: number }
+  | { action: "open"; drawer: number; amount: number; denominations?: CashCount[] }
+  | {
+      action: "close";
+      shiftId: number;
+      amount: number;
+      denominations?: CashCount[];
+      notes?: string;
+      closeWindow?: string;
+    }
   | {
       action: "cash_in" | "cash_out";
       shiftId: number;
@@ -25,9 +34,14 @@ export type RegisterWrite =
   | { action: "customer"; shiftId: number; name: string; phone: string }
   | Collection;
 export type RegisterStatus = {
+  denominationCounts?: boolean;
+  denominationValues?: number[];
+  blockers?: { offline: number; payments: number };
   shift: {
     id: number;
     expectedCash: number | null;
+    blindCount?: boolean;
+    closeWindow?: string;
     registerName: string;
   } | null;
   drawers: { id: number; name: string }[];
@@ -81,6 +95,35 @@ const money = (v: unknown): v is number =>
   Math.abs(v * 100 - cents(v)) < 0.00001;
 const positiveId = (v: unknown) =>
   typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+
+// Work in poisha. A zero count is valid, an absent or invalid sheet is not.
+export function countCash(rows: readonly CashCount[]): number | undefined {
+  if (!Array.isArray(rows) || rows.length < 1 || rows.length > 30) return;
+  const seen = new Set<number>();
+  let total = 0;
+  for (const row of rows) {
+    if (!row || !money(row.value) || row.value <= 0 || row.value > 99_999_999.99 ||
+        !Number.isSafeInteger(row.count) || row.count < 0 || row.count > 99_999_999)
+      return;
+    const unit = cents(row.value);
+    if (unit < 1 || seen.has(unit)) return;
+    seen.add(unit);
+    total += unit * row.count;
+    if (!Number.isSafeInteger(total) || total > 9_999_999_999) return;
+  }
+  return total / 100;
+}
+
+// This indicator applies to a successful stock read. Offline grant expiry,
+// checkout pricing and stock reservations remain server decisions.
+export function stockAge(
+  lastRefresh: number | null | undefined,
+  now = Date.now(),
+): "unknown" | "stale" | "fresh" {
+  if (typeof lastRefresh !== "number" || !Number.isSafeInteger(lastRefresh) ||
+      lastRefresh <= 0 || !Number.isSafeInteger(now) || lastRefresh > now) return "unknown";
+  return now - lastRefresh < 5 * 60_000 ? "fresh" : "stale";
+}
 
 function validAllocations(lines: Allocation[], total: number) {
   return (
@@ -174,14 +217,28 @@ function checkAllocationReceipt(
 // Keep contact data and movement notes out of the local recovery record.
 // Resolve a missing response on the issuing API before allowing another write.
 export function registerJournal(
-  read: () => RegisterHistory,
+  load: () => RegisterHistory,
   save: (state: RegisterHistory) => void,
 ) {
+  function read() {
+    const history = load();
+    // A damaged pending record must never look like an empty register.
+    if (!history || typeof history !== "object" || Array.isArray(history)) throw invalid();
+    const p = history.pending;
+    if (p !== undefined) {
+      if (!p || typeof p.key !== "string" || !p.key.trim() ||
+          !["open", "close", "cash_in", "cash_out", "customer", "collect"].includes(p.action) ||
+          (p.action === "open" ? p.shiftId !== null : !positiveId(p.shiftId)) ||
+          (p.action !== "customer" && (!money(p.amount) || p.amount < 0)))
+        throw invalid();
+    }
+    return history;
+  }
   function start(cmd: RegisterWrite & { key: string }) {
     const old = read();
     if (
       old.pending ||
-      !cmd.key ||
+      typeof cmd.key !== "string" || !cmd.key.trim() ||
       !(
         [
           "open",
@@ -208,6 +265,14 @@ export function registerJournal(
       )
         throw invalid();
       pending.amount = cmd.amount;
+    }
+    if (cmd.action === "open" || cmd.action === "close") {
+      if (cmd.amount > 99_999_999.99 ||
+          (cmd.denominations !== undefined && countCash(cmd.denominations) !== cmd.amount))
+        throw invalid();
+      if (cmd.action === "close" && cmd.notes !== undefined &&
+          (typeof cmd.notes !== "string" || !cmd.notes.trim() || cmd.notes.trim().length > 500))
+        throw invalid();
     }
     if (cmd.action === "collect") {
       if (!positiveId(cmd.customerId) || cmd.amount > 10_000_000)
@@ -243,7 +308,10 @@ export function registerJournal(
         reply.shiftId !== null ||
         reply.amount !== undefined ||
         reply.allocations !== undefined ||
-        reply.paymentId !== undefined
+        reply.paymentId !== undefined ||
+        reply.expected !== undefined || reply.difference !== undefined ||
+        reply.remaining !== undefined || reply.invoice !== undefined ||
+        reply.customerId !== undefined
       )
         throw invalid();
     } else {
@@ -276,7 +344,17 @@ export function registerJournal(
       )
         throw invalid();
     }
-    save({ last: reply });
+    // Do not persist echoed denomination sheets or notes on either success path.
+    if (reply.action === "open" || reply.action === "close") {
+      const { key, shiftId, action, amount, expected, difference } = reply;
+      save({ last: { key, shiftId, action, amount: amount!,
+        ...(action === "close" ? { expected: expected!, difference: difference! } : {}),
+      } });
+    } else if (reply.action === "cancelled") {
+      save({ last: { key: reply.key, shiftId: null, action: "cancelled" } });
+    } else {
+      save({ last: reply });
+    }
   }
   function reject(key: string) {
     const { pending, last } = read();
