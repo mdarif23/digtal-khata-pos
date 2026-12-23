@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
-import { useProductsQuery } from "@/features/products/hooks/useProducts";
+import { useProductsQuery } from "@/features/products/public/catalog";
 import { usePermissions } from "@/hooks/usePermissions";
 import { formatCurrency } from "@/lib/format";
 import { CatalogMultiSelect } from "../components/CatalogMultiSelect";

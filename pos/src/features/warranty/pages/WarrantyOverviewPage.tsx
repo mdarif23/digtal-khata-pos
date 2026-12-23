@@ -21,7 +21,7 @@ import { getErrorMessage } from "@/utils/getErrorMessage";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useWarrantiesList, useWarrantyOverview } from "../hooks/useWarranties";
 import { useWarrantyClaimsList } from "../hooks/useWarrantyClaims";
-import { ReportMetricCard } from "@/features/reports/components/ReportMetricCard";
+import { ReportMetricCard } from "@/components/common/ReportMetricCard";
 import { formatDate, formatDateTime } from "@/lib/format";
 import { WarrantyStatusBadge } from "../components/WarrantyStatusBadge";
 import { OPEN_CLAIM_STATUSES } from "../lib/warranty-format";

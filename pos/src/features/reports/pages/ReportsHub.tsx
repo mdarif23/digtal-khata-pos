@@ -59,8 +59,7 @@ import { SupplierPayablesReport } from "./SupplierPayablesReport";
 import { LocationComparisonReport } from "./LocationComparisonReport";
 import { RegisterSessionsReport } from "./RegisterSessionsReport";
 import { OnlineStoreProfitabilityReport } from "./OnlineStoreProfitabilityReport";
-import { WarrantyExpiryReport } from "@/features/warranty/components/reports/WarrantyExpiryReport";
-import { WarrantyClaimsReport } from "@/features/warranty/components/reports/WarrantyClaimsReport";
+import { WarrantyExpiryReport, WarrantyClaimsReport } from "@/features/warranty/public/reports";
 
 type ReportTabId =
   // Sales

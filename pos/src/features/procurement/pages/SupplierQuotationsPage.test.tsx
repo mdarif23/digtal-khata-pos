@@ -9,7 +9,7 @@ import { SupplierQuotationsPage } from "./SupplierQuotationsPage";
 
 const api = vi.hoisted(() => ({ detail: vi.fn(), prepare: vi.fn(), approve: vi.fn() }));
 vi.mock("../api/supplierQuotation.api", () => ({ quotationApi: api }));
-vi.mock("@/features/purchases/components/details/PurchaseDetailsDrawer", () => ({
+vi.mock("@/features/purchases/public/details", () => ({
   PurchaseDetailsDrawer: ({ purchaseId }: { purchaseId: number }) => <div>Opened purchase {purchaseId}</div>,
 }));
 

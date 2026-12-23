@@ -4,8 +4,8 @@ import api from "@/api/axios";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useSellUnits } from "@/features/pos/hooks/useSellUnits";
-import type { QuoteTotals } from "@/features/pos/quote.api";
+import { useSellUnits } from "@/features/pos/public/sell-units";
+import type { QuoteTotals } from "@/features/pos/public/quote-totals";
 import { formatCurrency } from "@/lib/format";
 import { extractApiError } from "./RuleDialog";
 

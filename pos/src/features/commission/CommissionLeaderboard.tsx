@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "@/api/axios";
 import { hasPermission, useSessionStore } from "@/auth/sessionStore";
 import { Label } from "@/components/ui/label";
-import { formatCurrency } from "@/features/reports/utils/reportUtils";
+import { formatCurrency } from "@/lib/format";
 
 type Metric = "disabled" | "transactions" | "revenue";
 type Leaderboard = { metric: Metric; rows: { userId: number; name: string; score: string }[] };

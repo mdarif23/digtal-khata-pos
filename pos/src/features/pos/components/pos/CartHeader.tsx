@@ -6,9 +6,9 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { CustomerDialog } from "@/features/Contacts/components/customers/CustomerDialog";
+import { CustomerDialog } from "@/features/Contacts/public/customer-dialog";
 import { useCustomerStore } from "@/store/useCustomerStore";
-import { useCustomersQuery } from "@/features/customers/hooks/useCustomers.js";
+import { useCustomersQuery } from "@/features/customers/public/queries.js";
 import type { InputValue } from "@/types/customers.types.js";
 import { useRef, useState } from "react";
 import { useHotkeyAction } from "../../hotkeys/hotkeyBus";

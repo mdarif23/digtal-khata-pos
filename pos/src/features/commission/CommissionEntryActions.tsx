@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { formatCurrency } from "@/features/reports/utils/reportUtils";
+import { formatCurrency } from "@/lib/format";
 import type { CommissionEntryRow } from "./commission.api";
 
 type Settlement = { id: number; amount: string; recoveredAmount: string; reference: string; settledOn: string | null; reversedAt: string | null; createdAt: string };

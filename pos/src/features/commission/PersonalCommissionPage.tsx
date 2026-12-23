@@ -7,7 +7,7 @@ import { CommissionLeaderboard } from "./CommissionLeaderboard";
 import { ClosedCommissionStatements } from "./ClosedCommissionStatements";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
-import { formatCurrency } from "@/features/reports/utils/reportUtils";
+import { formatCurrency } from "@/lib/format";
 import { displayTargetAmount, downloadMyCommission, getMyCommission, getMyPerformance, getMyTargets, targetMetricLabels } from "./commission.api";
 
 const eligibilityLabels = { collection: "When a customer due is collected", paid_at_checkout: "On a sale paid in full at checkout",

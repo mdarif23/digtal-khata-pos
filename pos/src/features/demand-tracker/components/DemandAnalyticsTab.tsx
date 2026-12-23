@@ -13,7 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { formatCurrency, formatDate } from "@/lib/format";
-import { useLocationsQuery } from "@/features/locations/hooks/useLocations.js";
+import { useLocationsQuery } from "@/features/locations";
 import { useDemandAnalytics } from "../hooks/useDemand.js";
 import { StatusBadge } from "@/components/common/StatusBadge";
 

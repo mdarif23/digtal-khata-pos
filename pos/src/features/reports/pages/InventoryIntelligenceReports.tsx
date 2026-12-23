@@ -8,7 +8,7 @@ import {
 } from "@/components/ui/card.js";
 import { Skeleton } from "@/components/ui/skeleton.js";
 import { Badge } from "@/components/ui/badge.js";
-import { ReportHeader } from "../components/ReportHeader";
+import { ReportHeader } from "@/components/common/ReportHeader";
 import { useReportData } from "../hooks/useReportData";
 import { reportsApi } from "../api/reports.api.js";
 

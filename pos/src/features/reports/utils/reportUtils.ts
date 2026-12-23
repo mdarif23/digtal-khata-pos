@@ -11,15 +11,6 @@ export const shortNumber = new Intl.NumberFormat("en-BD", {
   maximumFractionDigits: 0,
 });
 
-// Display formatting is canonical app-wide (৳ + grouped decimals, "14 Nov 2026").
-import {
-  formatCurrency,
-  formatNumber,
-  formatDate,
-  formatDateTime,
-} from "@/lib/format";
-export { formatCurrency, formatNumber, formatDate, formatDateTime };
-
 export function getPeriodDateRange(period: ReportPeriod): DateRange {
   const today = new Date();
   switch (period) {

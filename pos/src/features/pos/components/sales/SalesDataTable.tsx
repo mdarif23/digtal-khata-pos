@@ -17,12 +17,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { DataTableViewOptions } from "@/features/products/components/ProductsPage/Table/data-table-view-options.js";
+import { DataTableViewOptions } from "@/components/common/data-table/data-table-view-options.js";
 import {
   features,
   type DataTableFeatures,
-} from "@/features/products/components/ProductsPage/Table/data-table-features.js";
-import { DataTableColumnHeader } from "@/features/products/components/ProductsPage/Table/data-table-column-header.js";
+} from "@/components/common/data-table/data-table-features.js";
+import { DataTableColumnHeader } from "@/components/common/data-table/data-table-column-header.js";
 import type { AllSoldProduct } from "../../types/sales.types.js";
 
 import { formatCurrency as currencyFormatter } from "@/lib/format";

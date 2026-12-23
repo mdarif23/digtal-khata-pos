@@ -27,7 +27,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { ManagerApprovalDialog } from "@/features/cashRegisters/components/ManagerApprovalDialog";
+import { ManagerApprovalDialog } from "@/features/cashRegisters/public/approval";
 import {
   Select,
   SelectContent,
@@ -57,9 +57,8 @@ import type {
 import { SalesDataTable } from "../components/sales/SalesDataTable.js";
 import { getSaleReceiptApi, voidSaleApi } from "../sales.api.js";
 import type { SaleReceiptData } from "../types/receipt.types.js";
-import { CashReturns } from "@/features/hardware/components/CashReturns";
+import { CashReturns, ReceiptReview } from "@/features/hardware/public/sale-recovery";
 import { getBoundTerminalId, onStoreServer } from "@/api/axios";
-import { ReceiptReview } from "@/features/hardware/components/ReceiptReview";
 import { ReceiptPrintDialog } from "../components/receipt/ReceiptPrintDialog.js";
 import { ExchangeDialog } from "../components/pos/ExchangeDialog.js";
 import { PaymentIntentDialog } from "../components/pos/PaymentIntentDialog.js";

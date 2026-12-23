@@ -24,7 +24,7 @@ import {
   type QuotationRow,
   type QuotationStatus,
 } from "./quotations.api";
-import { formatCurrency } from "@/features/reports/utils/reportUtils";
+import { formatCurrency } from "@/lib/format";
 import { hasPermission } from "@/auth/sessionStore";
 import { quotationKeys, useQuotationsQuery } from "./hooks/useQuotations.js";
 

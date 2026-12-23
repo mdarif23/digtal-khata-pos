@@ -2,8 +2,8 @@ import { useState } from "react";
 import api,{onStoreServer} from "@/api/axios";
 import {CaseIntake} from "./WorkdayReview";
 import { usePermissions } from "@/hooks/usePermissions";
-import { usePrintReceipt } from "@/features/pos/hooks/usePrintReceipt";
-import type { SaleReceiptData } from "@/features/pos/types/receipt.types";
+import { usePrintReceipt } from "@/features/pos/public/printing";
+import type { SaleReceiptData } from "@/features/pos/public/receipt-data";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 

@@ -23,7 +23,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { getErrorMessage } from "@/utils/getErrorMessage";
-import { ReportTrendChart } from "@/features/reports/components/ReportChart";
+import { ReportTrendChart } from "@/components/common/ReportChart";
 import {
   formatCurrency,
   formatDate,

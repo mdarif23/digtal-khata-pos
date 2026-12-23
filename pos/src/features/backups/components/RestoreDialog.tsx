@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { toast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useRestore, useRestoreJob, useRestorePreview } from "../hooks/useBackups";
-import { useOfflineStore } from "../../pos/offline/offlineStore";
+import { assertRestoreReady, useUnsyncedCount } from "../../pos/public/backup";
 import type { BackupRow, RestoreResult } from "../backups.api";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 
@@ -54,7 +54,9 @@ export function RestoreDialog(props: {
   const [mode, setMode] = useState<Mode | null>(null);
   const [confirmText, setConfirmText] = useState("");
   const [jobId, setJobId] = useState<number | null>(null);
-  const pendingCount = useOfflineStore((s) => s.pendingCount);
+  const unsyncedCount = useUnsyncedCount();
+  const [checking, setChecking] = useState(false);
+  const activeCheck = useRef<symbol | null>(null);
   const preview = useRestorePreview({
     backupId: mode ? (props.backup?.id ?? null) : null,
     mode,
@@ -73,11 +75,39 @@ export function RestoreDialog(props: {
   const blockingCheckFailed =
     preview.data && !preview.data.checks.every((c) => c.ok);
 
-  const run = () => {
-    if (!props.backup || !mode) return;
+  const ready = props.open && !!preview.data?.readyForRestore && !preview.isError &&
+    !preview.isFetching && !blockingCheckFailed && !unsyncedCount && confirmText === "RESTORE";
+
+  // An IndexedDB read can outlive the dialog, the selected backup or the
+  // preview. Discard that result even if the user later reopens the dialog.
+  useLayoutEffect(() => {
+    setChecking(false);
+    return () => { activeCheck.current = null; };
+  }, [props.backup?.id, props.open, mode, ready]);
+
+  const run = async () => {
+    if (!props.backup || !mode || !ready || restore.isPending || activeCheck.current) return;
+    const check = Symbol();
+    activeCheck.current = check;
+    setChecking(true);
+    try {
+      await assertRestoreReady();
+    } catch (err) {
+      if (activeCheck.current === check) {
+        activeCheck.current = null;
+        setChecking(false);
+        toast.add({ title: "Restore blocked", description: getErrorMessage(err), type: "error" });
+      }
+      return;
+    }
+    if (activeCheck.current !== check) return;
+    setChecking(false);
     restore.mutate(
       { backupId: props.backup.id, mode },
       {
+        onSettled: () => {
+          if (activeCheck.current === check) activeCheck.current = null;
+        },
         onSuccess: (job) => {
           setJobId(job.id);
           toast.add({
@@ -109,13 +139,12 @@ export function RestoreDialog(props: {
           <RestoreProgress jobId={jobId} onDone={() => props.onOpenChange(false)} />
         ) : (
           <>
-            {pendingCount > 0 && (
+            {unsyncedCount > 0 && (
               <div className="flex items-start gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm">
                 <AlertTriangle className="mt-0.5 h-4 w-4 text-amber-600" />
                 <span>
-                  This device has <strong>{pendingCount} unsynced sale(s)</strong>.
-                  Restore is blocked until they sync — open the POS screen and let
-                  the sync finish, or export them from the sync panel first.
+                  This register has <strong>{unsyncedCount} unsynced {unsyncedCount === 1 ? "record" : "records"}</strong>.
+                  Sync or review these records on the POS screen before restoring.
                 </span>
               </div>
             )}
@@ -199,16 +228,10 @@ export function RestoreDialog(props: {
               </Button>
               <Button
                 variant="destructive"
-                disabled={
-                  !mode ||
-                  !preview.data?.readyForRestore ||
-                  pendingCount > 0 ||
-                  confirmText !== "RESTORE" ||
-                  restore.isPending
-                }
+                disabled={!mode || !ready || checking || restore.isPending}
                 onClick={run}
               >
-                {restore.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {(checking || restore.isPending) && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Restore now
               </Button>
             </DialogFooter>

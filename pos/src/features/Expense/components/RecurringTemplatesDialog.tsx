@@ -26,7 +26,7 @@ import { PermissionButton } from "@/components/common/PermissionGuard";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import { createEntityPromiseToast } from "@/lib/toast-utils";
-import { formatCurrency, formatDate } from "@/features/reports/utils/reportUtils";
+import { formatCurrency, formatDate } from "@/lib/format";
 import {
   useArchiveExpenseTemplate,
   useCreateExpenseTemplate,

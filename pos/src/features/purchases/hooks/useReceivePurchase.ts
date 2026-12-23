@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { usePurchasesStore } from "../usePurchaseStore";
-import { productKeys } from "@/features/products/hooks/useProducts.js";
-import { landedCostKeys } from "@/features/landed-cost/hooks/useLandedCost";
+import { productKeys } from "@/features/products/public/catalog.js";
+import { landedCostKeys } from "@/features/landed-cost";
 import type {
   ReceiveItemsFormValues,
 } from "../schemas/receiveItem.schema";

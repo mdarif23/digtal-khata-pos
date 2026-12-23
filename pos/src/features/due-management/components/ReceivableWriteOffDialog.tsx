@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { usePermissions } from "@/hooks/usePermissions";
-import { useFinancialApproval } from "@/features/finance/components/useFinancialApproval";
+import { useFinancialApproval } from "@/features/finance/public/approval";
 import { createRequestUuid } from "@/lib/createRequestUuid";
 import { formatCurrency, formatDateTime } from "@/lib/format";
 import { getErrorMessage } from "@/utils/getErrorMessage";

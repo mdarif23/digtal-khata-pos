@@ -4,7 +4,7 @@ import api from "@/api/axios";
 import { hasPermission, useSessionStore } from "@/auth/sessionStore";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { formatCurrency } from "@/features/reports/utils/reportUtils";
+import { formatCurrency } from "@/lib/format";
 import type { CommissionRule } from "./commission.api";
 
 type Plan = { id: number; name: string };

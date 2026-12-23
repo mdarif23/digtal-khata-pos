@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router";
 import { useSessionStore } from "@/auth/sessionStore";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { PurchaseDetailsDrawer } from "@/features/purchases/components/details/PurchaseDetailsDrawer";
+import { PurchaseDetailsDrawer } from "@/features/purchases/public/details";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { quotationApi, type Offer, type QuotedTerms, type RfqDetail } from "../api/supplierQuotation.api";
 import { RequestForm, RevisionForm } from "../components/SupplierQuotationForms";

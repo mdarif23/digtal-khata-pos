@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
 import { usePermissions } from "@/hooks/usePermissions";
-import { ReportTable, type ReportColumn } from "@/features/reports/components/ReportTable";
+import { ReportTable, type ReportColumn } from "@/components/common/ReportTable";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { calendarLabels, getCalendar, linkCalendarExpense, updateCalendarDate, type CalendarEvent } from "../finance.calendar.api";
 import { useInvalidateFinance } from "../hooks/useFinance";

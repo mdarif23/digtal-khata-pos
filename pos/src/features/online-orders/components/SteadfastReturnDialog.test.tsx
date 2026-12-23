@@ -8,7 +8,7 @@ import { server } from "@/test/msw/server";
 import type { OrderDetail } from "../types/onlineOrders.types";
 import { SteadfastReturnDialog } from "./SteadfastReturnDialog";
 
-vi.mock("@/features/pos/stores/useSalesStore", () => ({ refreshStockAfterTransaction: vi.fn(async () => undefined) }));
+vi.mock("@/features/pos/public/stock-refresh", () => ({ refreshStockAfterTransaction: vi.fn(async () => undefined) }));
 
 it("records only the inspected units using the refund workflow and a retry key", async () => {
   const businessId = useSessionStore.getState().businessId;

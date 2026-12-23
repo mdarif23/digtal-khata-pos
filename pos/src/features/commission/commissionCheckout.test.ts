@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createSalePayloadSchema } from "@/features/pos/schemas/cart.schema";
+import { createSalePayloadSchema } from "@/features/pos/public/checkout-request";
 
 describe("commission checkout payload", () => {
   it("preserves the invoice split and the item override through client validation", () => {

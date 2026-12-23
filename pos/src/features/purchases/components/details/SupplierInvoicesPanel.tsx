@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { usePermissions } from "@/hooks/usePermissions";
 import { formatCurrency } from "@/lib/format";
-import { useFinancialApproval } from "@/features/finance/components/useFinancialApproval";
+import { useFinancialApproval } from "@/features/finance/public/approval";
 import type { PurchaseDetailItem } from "../../purchase.types";
 
 type Invoice = { id: number; invoiceNumber: string; invoiceDate: string; invoicedTotal: number; reviewedAt: string | null;

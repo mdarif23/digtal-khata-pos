@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import api from "@/api/axios";
-import { getPaymentAccountsApi, getBalancesApi } from "@/features/finance/finance.api";
-import { formatCurrency } from "@/features/reports/utils/reportUtils";
+import { getPaymentAccountsApi, getBalancesApi } from "@/features/finance/public/accounts";
+import { formatCurrency } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";

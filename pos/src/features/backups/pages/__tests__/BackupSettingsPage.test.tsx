@@ -1,9 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import BackupSettingsPage from "../BackupSettingsPage";
 import type { BackupRow } from "../../backups.api";
+import { restoreApi } from "../../backups.api";
+import { assertRestoreReady, exportUnsyncedSales, usePendingExportAvailable, useUnsyncedCount } from "../../../pos/public/backup";
 
 vi.mock("@/api/axios", () => ({ default: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }));
 
@@ -59,9 +61,11 @@ vi.mock("../../backups.api", () => ({
   downloadBackupApi: vi.fn(() => Promise.resolve()),
   presignUploadApi: vi.fn(),
   registerUploadApi: vi.fn(),
-  previewRestoreApi: vi.fn(),
-  restoreApi: vi.fn(),
-  getRestoreJobApi: vi.fn(),
+  previewRestoreApi: vi.fn(async () => ({
+    manifest: backupRow.manifest, readyForRestore: true, checks: [], warnings: [],
+  })),
+  restoreApi: vi.fn(async () => ({ id: 42 })),
+  getRestoreJobApi: vi.fn(async () => ({ id: 42, status: "pending" })),
   getScheduleApi: vi.fn(() =>
     Promise.resolve({
       schedule: {
@@ -79,12 +83,11 @@ vi.mock("../../backups.api", () => ({
   saveScheduleApi: vi.fn(),
 }));
 
-vi.mock("../../../pos/offline/offlineStore", () => ({
-  useOfflineStore: (selector: (s: { pendingCount: number }) => number) =>
-    selector({ pendingCount: 0 }),
-}));
-vi.mock("../../../pos/offline/db", () => ({
-  listOutbox: vi.fn(() => Promise.resolve([])),
+vi.mock("../../../pos/public/backup", () => ({
+  useUnsyncedCount: vi.fn(() => 0),
+  usePendingExportAvailable: vi.fn(() => false),
+  assertRestoreReady: vi.fn(async () => undefined),
+  exportUnsyncedSales: vi.fn(async () => null),
 }));
 
 function renderPage() {
@@ -98,9 +101,79 @@ function renderPage() {
   );
 }
 
+async function prepareRestore() {
+  const user = userEvent.setup();
+  renderPage();
+  await user.click(await screen.findByRole("button", { name: "Restore" }));
+  await user.click(await screen.findByText("Full restore (this business)"));
+  await user.type(await screen.findByPlaceholderText("RESTORE"), "RESTORE");
+  return { user, submit: screen.getByRole("button", { name: "Restore now" }) };
+}
+
 describe("BackupSettingsPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(useUnsyncedCount).mockReturnValue(0);
+    vi.mocked(usePendingExportAvailable).mockReturnValue(false);
+  });
+
+  it("warns about failed-only records without offering a plaintext download", async () => {
+    vi.mocked(useUnsyncedCount).mockReturnValue(2);
+    renderPage();
+    expect(await screen.findByText("2 unsynced records on this register.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "export them as JSON" })).not.toBeInTheDocument();
+    expect(exportUnsyncedSales).not.toHaveBeenCalled();
+  });
+
+  it("blocks a restore for unsynced records before reading the queue", async () => {
+    vi.mocked(useUnsyncedCount).mockReturnValue(1);
+    const { submit } = await prepareRestore();
+    expect(submit).toBeDisabled();
+    expect(assertRestoreReady).not.toHaveBeenCalled();
+    expect(restoreApi).not.toHaveBeenCalled();
+  });
+
+  it("checks fresh local records before submitting and fails closed on a read error", async () => {
+    vi.mocked(assertRestoreReady).mockRejectedValueOnce(Error("Storage unavailable"));
+    const { user, submit } = await prepareRestore();
+    await user.click(submit);
+    expect(assertRestoreReady).toHaveBeenCalledTimes(1);
+    expect(restoreApi).not.toHaveBeenCalled();
+    await user.click(submit);
+    await waitFor(() => expect(restoreApi).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(restoreApi).mock.calls[0]?.[0]).toEqual({ backupId: 11, mode: "full" });
+  });
+
+  it("ignores a second click and a late queue check after cancellation", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    vi.mocked(assertRestoreReady).mockReturnValueOnce(pending);
+    const { user, submit } = await prepareRestore();
+    await user.click(submit);
+    expect(submit).toBeDisabled();
+    await user.click(submit);
+    expect(assertRestoreReady).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => { finish(); await pending; });
+    expect(restoreApi).not.toHaveBeenCalled();
+  });
+
+  it("does not initiate a file download after an empty or failed export", async () => {
+    vi.mocked(useUnsyncedCount).mockReturnValue(1);
+    vi.mocked(usePendingExportAvailable).mockReturnValue(true);
+    vi.mocked(exportUnsyncedSales).mockResolvedValueOnce(null).mockRejectedValueOnce(Error("Counter changed"));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      const user = userEvent.setup();
+      renderPage();
+      const button = await screen.findByRole("button", { name: "export them as JSON" });
+      await user.click(button);
+      await user.click(button);
+      expect(exportUnsyncedSales).toHaveBeenCalledTimes(2);
+      expect(click).not.toHaveBeenCalled();
+    } finally {
+      click.mockRestore();
+    }
   });
 
   it("renders history rows with type, status and actions", async () => {

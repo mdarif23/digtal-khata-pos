@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import axios from "@/api/axios.js";
-import { landedCostKeys } from "@/features/landed-cost/hooks/useLandedCost";
+import { landedCostKeys } from "@/features/landed-cost";
 import type {
   PurchaseDiscrepancyResponse,
   ResolveDiscrepancyInput,

@@ -1,7 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { queryClient } from "@/lib/queryClient.js";
 import api from "@/api/axios.js";
-import { readCatalog, registerScope } from "@/features/pos/offline/db.js";
+import { loadProductsWithCache, readProductSnapshot } from "@/features/pos/public/product-catalog.js";
+import { productCatalogScope } from "@/features/pos/public/catalog-scope.js";
 import { lookupRegisterBarcode, localPage, allMatchingProducts, findCatalogVariant } from "../useCatalogPage.js";
 import { productCatalogActions, readCompleteProductsCache, readProductsCache, productKeys } from "../useProducts.js";
 import type { ProductType } from "../../product.schema.js";
@@ -9,19 +10,27 @@ import type { ProductType } from "../../product.schema.js";
 vi.mock("@/api/axios.js", () => ({
   default: { get: vi.fn() }, getActiveBusinessId: () => 1, getActiveLocationId: () => 2,
 }));
-vi.mock("@/features/pos/offline/db.js", () => ({ registerScope: vi.fn(() => "user1:business1:location2"), readCatalog: vi.fn(), STORE_PRODUCTS: "catalog" }));
-vi.mock("@/features/pos/offline/catalog.js", () => ({
-  loadProductsWithCache: (fetcher: () => Promise<never>) => fetcher(),
+vi.mock("@/features/pos/public/catalog-scope.js", () => ({
+  productCatalogScope: vi.fn(() => "user1:business1:location2"),
 }));
-vi.mock("@/features/pos/stores/useCartStore.js", () => ({
-  useCartStore: { getState: () => ({ cart: [{ quantity: 2, conversionFactor: 3, variants: [{id: 11}] }] }) },
+vi.mock("@/features/pos/public/product-catalog.js", () => ({
+  readProductSnapshot: vi.fn(),
+  loadProductsWithCache: vi.fn((fetcher: () => Promise<never>) => fetcher()),
+}));
+vi.mock("@/features/pos/public/cart-quantities.js", () => ({
+  currentCartQuantities: () => new Map([[11, 6]]),
 }));
 const rows = [1, 2, 3, 4].map(id => ({
   id, name: "Product " + id, categoryId: 3, brandId: 2, status: id === 3 ? "draft" : "active",
   variants: [{ id: id + 10, sku: "XYZ-" + id, quantity: id === 2 ? 1 : 10 }],
 })) as unknown as ProductType[];
 const get = vi.mocked(api.get);
-beforeEach(() => { queryClient.clear(); get.mockReset(); });
+beforeEach(() => {
+  queryClient.clear();
+  get.mockReset();
+  vi.mocked(productCatalogScope).mockReset();
+  vi.mocked(readProductSnapshot).mockReset();
+});
 
 it("filters the complete offline snapshot before advancing the product cursor", () => {
   const filters = { status: "active", search: "xyz", categoryId: "3", brandId: "2" } as const;
@@ -51,16 +60,28 @@ it("exports all matching pages and rejects a non-advancing cursor", async () => 
   await expect(allMatchingProducts({ status: "all" })).rejects.toThrow("Invalid product page");
 });
 
+it("discards a late cached variant after a register change", async () => {
+  const error = new Error("Network Error");
+  get.mockRejectedValueOnce(error);
+  vi.mocked(loadProductsWithCache).mockImplementationOnce(async fetcher => {
+    await expect(fetcher()).rejects.toBe(error);
+    vi.mocked(productCatalogScope).mockReturnValue("different-terminal");
+    return { data: rows, fromCache: true };
+  });
+  await expect(findCatalogVariant(11)).rejects.toBe(error);
+  expect(readProductsCache()).toEqual([]);
+});
+
 it("scans unseen offline SKUs without contacting the server and discards a late snapshot on terminal change", async () => {
   const connection = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
   try {
-    vi.mocked(readCatalog).mockResolvedValue(rows);
+    vi.mocked(readProductSnapshot).mockResolvedValue(rows);
     await lookupRegisterBarcode("XYZ-2");
     const found = await lookupRegisterBarcode("xyz-1");
     expect(found).toMatchObject({ variantId: 11, stockAtLocation: 4 });
     expect(readCompleteProductsCache()).toEqual([]);
-    vi.mocked(readCatalog).mockImplementationOnce(async () => {
-      vi.mocked(registerScope).mockReturnValue("different-terminal");
+    vi.mocked(readProductSnapshot).mockImplementationOnce(async () => {
+      vi.mocked(productCatalogScope).mockReturnValue("different-terminal");
       return rows;
     });
     await expect(lookupRegisterBarcode("xyz-4")).rejects.toThrow("Register changed");
@@ -68,6 +89,5 @@ it("scans unseen offline SKUs without contacting the server and discards a late 
     expect(get).not.toHaveBeenCalled();
   } finally {
     connection.mockRestore();
-    vi.mocked(registerScope).mockReturnValue("user1:business1:location2");
   }
 });

@@ -5,7 +5,7 @@ import { useSessionStore } from "@/auth/sessionStore";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { ReportTable } from "@/features/reports/components/ReportTable";
+import { ReportTable } from "@/components/common/ReportTable";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { fetchPlanningStock, type StockPlanning } from "../finance.planning.api";
 

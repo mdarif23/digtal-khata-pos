@@ -18,11 +18,10 @@ import { Skeleton } from "@/components/ui/skeleton.js";
 import { toast } from "@/components/ui/toast.js";
 import axios from "../../../api/axios.js";
 import { isAxiosError } from "axios";
-import { ManagerApprovalDialog } from "@/features/cashRegisters/components/ManagerApprovalDialog";
-import type { LookupMatch } from "@/features/barcodes/barcode.api.js";
-import { useBarcodeScanner } from "@/features/barcodes/scanning/useBarcodeScanner.js";
-import { BarcodeScannerInput } from "@/features/barcodes/scanning/BarcodeScannerInput.js";
-import { BarcodeScanFeedback } from "@/features/barcodes/scanning/BarcodeScanFeedback.js";
+import { ManagerApprovalDialog } from "@/features/cashRegisters/public/approval";
+import { type LookupMatch, useBarcodeScanner } from "@/features/barcodes/public/scanner.js";
+import { BarcodeScannerInput } from "@/features/barcodes/public/scanner-input.js";
+import { BarcodeScanFeedback } from "@/features/barcodes/public/scan-feedback.js";
 
 const tkCount = (n: number) => (n > 0 ? `+${n}` : `${n}`);
 

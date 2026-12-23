@@ -3,8 +3,8 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { userKeys, useUsersQuery } from "../useUsers.js";
-import { roleKeys, useRolesListQuery } from "@/features/roles/hooks/useRoles.js";
-import { locationKeys, useLocationsQuery } from "@/features/locations/hooks/useLocations.js";
+import { roleKeys, useRolesListQuery } from "@/features/roles";
+import { locationKeys, useLocationsQuery } from "@/features/locations";
 import { queryClient } from "@/lib/queryClient.js";
 
 vi.mock("@/api/axios.js", () => ({

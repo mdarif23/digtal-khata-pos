@@ -1,9 +1,9 @@
-import { findCatalogVariant } from "@/features/products/hooks/useCatalogPage.js";
+import { findCatalogVariant } from "@/features/products/public/register-catalog.js";
 import { useCallback } from "react";
 import { useCartStore } from "../stores/useCartStore.js";
 import {
   productCatalogActions,
-} from "@/features/products/hooks/useProducts.js";
+} from "@/features/products/public/catalog.js";
 import { toast } from "@/components/ui/toast";
 import {
   cartQuantityByVariant,

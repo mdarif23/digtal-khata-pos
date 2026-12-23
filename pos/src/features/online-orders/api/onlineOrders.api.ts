@@ -1,6 +1,6 @@
 import api, { API_BASE_URL } from "@/api/axios";
 import { useSessionStore } from "@/auth/sessionStore";
-import type { SaleRefundRequest } from "@/features/pos/types/sales.types";
+import type { SaleRefundRequest } from "@/features/pos/public/refund-request";
 import type {
   DeliverInput,
   MarkPaidInput,

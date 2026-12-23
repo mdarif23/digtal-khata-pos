@@ -13,14 +13,14 @@ import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
 import { toast } from "@/components/ui/toast.js";
 import { createExchangeApi, type ExchangePayload } from "../../sales.api.js";
-import { ManagerApprovalDialog } from "@/features/cashRegisters/components/ManagerApprovalDialog";
+import { ManagerApprovalDialog } from "@/features/cashRegisters/public/approval";
 import { createRequestUuid } from "@/lib/createRequestUuid";
 import { quoteSaleApi } from "../../quote.api.js";
 import { refreshStockAfterTransaction } from "../../stores/useSalesStore.js";
 import { saleKeys } from "../../hooks/useSales.js";
 import { queryClient } from "@/lib/queryClient.js";
-import { useProductsQuery } from "@/features/products/hooks/useProducts.js";
-import type { ProductType } from "@/features/products/product.types.js";
+import { useProductsQuery } from "@/features/products/public/catalog.js";
+import type { ProductType } from "@/features/products/public/catalog-types.js";
 
 const EMPTY_PRODUCT_LIST: ProductType[] = [];
 import type {
@@ -28,10 +28,9 @@ import type {
   SalesStoreType,
 } from "../../types/sales.types.js";
 import { buildVariantName } from "@/lib/variantDisplay";
-import type { LookupMatch } from "@/features/barcodes/barcode.api.js";
-import { useBarcodeScanner } from "@/features/barcodes/scanning/useBarcodeScanner.js";
-import { BarcodeScannerInput } from "@/features/barcodes/scanning/BarcodeScannerInput.js";
-import { BarcodeScanFeedback } from "@/features/barcodes/scanning/BarcodeScanFeedback.js";
+import { type LookupMatch, useBarcodeScanner } from "@/features/barcodes/public/scanner.js";
+import { BarcodeScannerInput } from "@/features/barcodes/public/scanner-input.js";
+import { BarcodeScanFeedback } from "@/features/barcodes/public/scan-feedback.js";
 
 const tk = (n: number) => `৳${n.toFixed(2)}`;
 

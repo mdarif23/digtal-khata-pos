@@ -1,5 +1,5 @@
 import api from "@/api/axios";
-import type { Member } from "@/features/users/users.api";
+import type { Member } from "@/features/users";
 import type {
   CreateSupplierClaimInput,
   CreateSupplierWarrantyInput,

@@ -14,7 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
 import { Card, CardContent } from "@/components/ui/card";
-import { ContactListLayout } from "@/features/Contacts/components/ContactListLayout";
+import { ContactListLayout } from "@/features/Contacts/public/list";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -23,7 +23,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { exportToCsv } from "@/features/reports/utils/reportUtils";
+import { exportToCsv } from "@/features/reports/public/csv-export";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { formatCurrency } from "@/lib/format";
 import { useSessionStore } from "@/auth/sessionStore";

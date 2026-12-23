@@ -10,7 +10,7 @@ vi.mock("../finance.forecast.api",async (original) => ({
   fetchCashForecast: vi.fn(), fetchForecastSnapshots: vi.fn(), saveForecastSnapshot: vi.fn(),
   compareForecastSnapshot: vi.fn(), fetchForecastSnapshot: vi.fn(),
 }));
-vi.mock("@/features/reports/components/ReportChart", () => ({ ReportTrendChart: () => null }));
+vi.mock("@/components/common/ReportChart", () => ({ ReportTrendChart: () => null }));
 
 it("shows forecast confidence, switches to monthly balances and opens the saved snapshot", async () => {
   const money = { opening:"100.00",inflow:"40.00",outflow:"20.00",net:"20.00",closing:"120.00" };

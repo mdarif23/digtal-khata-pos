@@ -423,7 +423,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
         // Lazy import keeps the offlineStore → catalog → offlineStore cycle
         // broken (the catalog hook module must not load statically here).
         const { readPreparedProducts } = await import(
-          "@/features/products/hooks/useProducts.js"
+          "@/features/products/public/prepared-catalog.js"
         );
         const products = readPreparedProducts();
         const variantIds = products

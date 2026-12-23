@@ -11,7 +11,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
 import { Download, Printer } from "lucide-react";
-import { printHtmlInIframe } from "@/features/pos/hooks/usePrintReceipt.js";
+import { printHtmlInIframe } from "@/features/pos/public/printing.js";
 import {
   downloadPurchaseDocumentPdfApi,
   getPurchaseDocumentHtmlApi,

@@ -1,6 +1,6 @@
 import api from "@/api/axios";
 import { isAxiosError } from "axios";
-import type { StockFilters, StockRow } from "@/features/inventory-health/inventoryHealth.api";
+import type { StockFilters, StockRow } from "@/features/inventory-health/public/stock";
 
 export const planningWindows = [7, 14, 30, 60, 90] as const;
 export type PlanningDays = typeof planningWindows[number];

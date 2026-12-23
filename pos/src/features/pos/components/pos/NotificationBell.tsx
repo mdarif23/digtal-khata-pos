@@ -13,7 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton.js";
 import axios from "@/api/axios";
 import { useSessionStore } from "@/auth/sessionStore";
 import { usePermissions } from "@/hooks/usePermissions";
-import { mySteadfastCodRefundQueuePath, steadfastCodRefundLink } from "@/features/finance/sslcommerzPayouts.api";
+import { mySteadfastCodRefundQueuePath, steadfastCodRefundLink } from "@/features/finance/public/cod-refunds";
 
 /**
  * Notification center bell (Module 14): unread badge refreshed on the

@@ -3,15 +3,12 @@ import { Landmark, ArrowUpRight, ArrowDownLeft, ShieldCheck } from "lucide-react
 import { reportsApi } from "../api/reports.api";
 import { useReportData } from "../hooks/useReportData";
 import type { ReportFilters, DailyVatRow } from "../types/report.types";
-import {
-  exportToCsv,
-  formatCurrency,
-  formatDate,
-} from "../utils/reportUtils";
-import { ReportHeader } from "../components/ReportHeader";
+import { formatCurrency, formatDate } from "@/lib/format";
+import { exportToCsv } from "../utils/reportUtils";
+import { ReportHeader } from "@/components/common/ReportHeader";
 import { ReportDateFilter } from "../components/ReportDateFilter";
-import { ReportMetricCard } from "../components/ReportMetricCard";
-import { ReportTable, type ReportColumn } from "../components/ReportTable";
+import { ReportMetricCard } from "@/components/common/ReportMetricCard";
+import { ReportTable, type ReportColumn } from "@/components/common/ReportTable";
 import { PlanUpgradeCard } from "@/components/common/PlanUpgradeCard";
 
 export function TaxReconciliationReport() {

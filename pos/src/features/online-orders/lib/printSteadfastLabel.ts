@@ -1,4 +1,4 @@
-import { renderBarcodeSvg } from "@/features/barcodes/barcodeRenderer";
+import { renderBarcodeSvg } from "@/features/barcodes/public/render-svg";
 import { formatCurrency } from "@/lib/format";
 import type { OrderDetail, OrderShipment } from "../types/onlineOrders.types";
 

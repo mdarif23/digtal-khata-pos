@@ -6,7 +6,7 @@ import { lookupBarcodeApi } from "../barcode.api.js";
 import type {
   ProductType,
   ProductVariantType,
-} from "@/features/products/product.schema.js";
+} from "@/features/products/public/catalog-types.js";
 
 /**
  * Packaging-unit scans: the backend lookup may attach a sell unit to a

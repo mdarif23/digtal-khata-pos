@@ -34,8 +34,8 @@ import {
 } from "@/components/ui/combobox";
 import { toast } from "@/components/ui/toast.js";
 import { getErrorMessage } from "@/utils/getErrorMessage.js";
-import { useProductsQuery } from "@/features/products/hooks/useProducts.js";
-import { useCustomersQuery } from "@/features/customers/hooks/useCustomers.js";
+import { useProductsQuery } from "@/features/products/public/catalog.js";
+import { useCustomersQuery } from "@/features/customers/public/queries.js";
 import {
   useCreateDemandRequest,
   useDemandSuggestions,

@@ -4,8 +4,8 @@ import { MemoryRouter } from "react-router";
 import { expect, it, vi } from "vitest";
 import { PurchasesOrder } from "./Purchases";
 
-vi.mock("@/features/products/hooks/useProducts.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@/features/products/hooks/useProducts.js")>(),
+vi.mock("@/features/products/public/catalog.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/features/products/public/catalog.js")>(),
   useProductsQuery: () => ({
     data: [{
       id: 1,
@@ -26,7 +26,7 @@ vi.mock("@/features/products/hooks/useProducts.js", async (importOriginal) => ({
     }],
   }),
 }));
-vi.mock("@/features/products/hooks/useProductOptions.js", () => ({
+vi.mock("@/features/products/public/selection-query.js", () => ({
   useProductSelectOptionsQuery: () => ({ data: undefined }),
 }));
 vi.mock("../hooks/usePurchaseUnits", async (importOriginal) => ({

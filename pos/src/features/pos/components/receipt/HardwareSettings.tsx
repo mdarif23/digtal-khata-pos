@@ -9,8 +9,8 @@ import {
   getPreferredTerminalId,
   requestDrawerOpen,
   setPreferredTerminalId,
-} from "@/features/hardware/drawerCommands.js";
-import { useTerminals } from "@/features/hardware/hooks/useTerminals.js";
+} from "@/features/hardware/public/drawer.js";
+import { useTerminals } from "@/features/hardware/public/terminals.js";
 
 /**
  * Hardware settings (Module 9): connection mode, USB printer connection

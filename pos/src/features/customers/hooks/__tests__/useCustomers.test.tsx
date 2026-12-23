@@ -13,24 +13,15 @@ vi.mock("@/api/axios.js", () => ({
   getActiveBusinessId: () => 1,
 }));
 
-vi.mock("@/features/pos/offline/db.js", () => ({
-  bindSessionScope: vi.fn(),
-  cacheCatalog: vi.fn(async () => undefined),
-  idbGet: vi.fn(),
-  idbPut: vi.fn(),
-  readCatalog: vi.fn(async () => null),
-  registerScope: (prefix: string) => prefix,
-  scopeKey: (prefix: string) => prefix,
-  STORE_CUSTOMERS: "catalog_customers",
-  STORE_PRODUCTS: "catalog_products",
-  requestPersistentStorage: vi.fn(async () => undefined),
+vi.mock("@/features/pos/public/customer-catalog", () => ({
+  loadCustomersWithCache: vi.fn(),
 }));
 
 import axios from "@/api/axios.js";
-import { readCatalog } from "@/features/pos/offline/db.js";
+import { loadCustomersWithCache } from "@/features/pos/public/customer-catalog";
 
 const mockedGet = vi.mocked(axios.get);
-const mockedReadCatalog = vi.mocked(readCatalog);
+const mockedCatalog = vi.mocked(loadCustomersWithCache);
 
 function makeClient() {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -54,7 +45,7 @@ function renderProbe(client: QueryClient) {
 describe("useCustomersQuery (Phase 6 Feature 1 — customers domain)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockedReadCatalog.mockResolvedValue(null);
+    mockedCatalog.mockImplementation(async fetcher => ({ data: await fetcher(), fromCache: false }));
   });
 
   it("loads the customers list and renders it", async () => {
@@ -91,19 +82,19 @@ describe("useCustomersQuery (Phase 6 Feature 1 — customers domain)", () => {
     expect(mockedGet).toHaveBeenCalledTimes(2);
   });
 
-  it("falls back to the IndexedDB catalog on a network error (offline path)", async () => {
-    // Network-shaped failure: axios errors carry response: undefined —
-    // exactly what the wrapper's isNetworkError branch keys on.
-    mockedGet.mockRejectedValue(
-      Object.assign(new Error("Network Error"), { response: undefined }),
-    );
-    mockedReadCatalog.mockResolvedValueOnce([
-      { id: 9, name: "Cached Customer", phone: "", address: "" },
-    ]);
-    renderProbe(makeClient());
+  it("renders cached rows while preserving their offline marker for prefetch consumers", async () => {
+    const cached = {
+      data: [{ id: 9, name: "Cached Customer", phone: "", address: "" }],
+      fromCache: true,
+    };
+    mockedCatalog.mockResolvedValueOnce(cached);
+    const client = makeClient();
+    renderProbe(client);
     await waitFor(() =>
       expect(screen.getByText("Cached Customer")).toBeInTheDocument(),
     );
+    expect(client.getQueryData(customerKeys.list())).toEqual(cached);
+    expect(mockedGet).not.toHaveBeenCalled();
   });
 
   it("surfaces non-network failures as the query error state", async () => {

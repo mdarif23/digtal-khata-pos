@@ -31,12 +31,12 @@ import {
 } from "@/components/ui/table";
 import { EmptyState } from "@/components/common/EmptyState";
 import { StatusBadge } from "@/components/common/StatusBadge";
-import { DataTablePagination } from "@/features/products/components/ProductsPage/Table/data-table-pagination.js";
-import { DataTableColumnHeader } from "@/features/products/components/ProductsPage/Table/data-table-column-header.js";
+import { DataTablePagination } from "@/components/common/data-table/data-table-pagination.js";
+import { DataTableColumnHeader } from "@/components/common/data-table/data-table-column-header.js";
 import {
   features,
   type DataTableFeatures,
-} from "@/features/products/components/ProductsPage/Table/data-table-features.js";
+} from "@/components/common/data-table/data-table-features.js";
 import { formatCurrency, formatDate } from "@/lib/format";
 import type { SupplierDueRow } from "../api/dueManagement.api";
 import { statusLabel, statusTone } from "../lib/format";

@@ -19,9 +19,8 @@ vi.mock("@/lib/queryClient", () => ({
   queryClient: { invalidateQueries: invalidateQueries },
 }));
 
-vi.mock("@/features/products/hooks/useProducts.js", () => ({
+vi.mock("@/features/products/public/catalog-keys.js", () => ({
   productKeys: { all: ["products"], catalog: () => ["products", 1, 2, "catalog"] },
-  readProductsCache: () => [],
 }));
 
 vi.mock("../hooks/useSellUnits.js", () => ({

@@ -5,10 +5,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { SummaryCard } from "@/components/common/SummaryCard";
 import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
-import { ReportDateFilter } from "@/features/reports/components/ReportDateFilter";
-import { ReportTrendChart } from "@/features/reports/components/ReportChart";
-import { ReportTable, type ReportColumn } from "@/features/reports/components/ReportTable";
-import type { ReportFilters } from "@/features/reports/types/report.types";
+import { ReportDateFilter, type ReportFilters } from "@/features/reports/public/filters";
+import { ReportTrendChart } from "@/components/common/ReportChart";
+import { ReportTable, type ReportColumn } from "@/components/common/ReportTable";
 import { useActualCashFlow } from "../hooks/useFinance";
 import type { ActualCashFlowResponse, CashFlowTotals } from "../finance.types";
 

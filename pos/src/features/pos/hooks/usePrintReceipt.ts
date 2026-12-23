@@ -6,18 +6,18 @@ import { useHardwareStore, toPrintPayload } from "@/hardware/deviceManager";
 import {
   renderReceiptHtml,
   type ReceiptRenderInput,
-} from "@/features/receipt-settings/renderers/receiptHtml.js";
+} from "@/features/receipt-settings/public/receipt.js";
 import {
   renderInvoiceHtml,
   type InvoiceRenderInput,
-} from "@/features/receipt-settings/renderers/invoiceHtml.js";
+} from "@/features/receipt-settings/public/invoice.js";
 import {
   normalizeInvoiceConfig,
   normalizeReceiptConfig,
   type DocumentBranding,
   type InvoiceConfig,
   type ReceiptConfig,
-} from "@/features/receipt-settings/schemas/documentSettings.schema.js";
+} from "@/features/receipt-settings/public/settings.js";
 
 import {queueReceipt} from "@/hardware/receiptQueue";
 

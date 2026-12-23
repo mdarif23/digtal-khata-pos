@@ -2,15 +2,12 @@ import React, { useState } from "react";
 import { reportsApi } from "../api/reports.api";
 import { useReportData } from "../hooks/useReportData";
 import type { ReportFilters, ProductSalesRow } from "../types/report.types";
-import {
-  exportToCsv,
-  formatCurrency,
-  formatNumber,
-} from "../utils/reportUtils";
-import { ReportHeader } from "../components/ReportHeader";
+import { formatCurrency, formatNumber } from "@/lib/format";
+import { exportToCsv } from "../utils/reportUtils";
+import { ReportHeader } from "@/components/common/ReportHeader";
 import { ReportDateFilter } from "../components/ReportDateFilter";
-import { ReportTable, type ReportColumn } from "../components/ReportTable";
-import { ReportBarChart } from "../components/ReportChart";
+import { ReportTable, type ReportColumn } from "@/components/common/ReportTable";
+import { ReportBarChart } from "@/components/common/ReportChart";
 
 export function ProductSalesReport() {
   const [filters, setFilters] = useState<ReportFilters>({

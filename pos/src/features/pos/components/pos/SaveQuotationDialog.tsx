@@ -13,7 +13,7 @@ import { getErrorMessage } from "@/utils/getErrorMessage";
 import { useCartStore } from "../../stores/useCartStore.js";
 import { useCustomerStore } from "@/store/useCustomerStore.js";
 import type { CartTotalsView } from "../../hooks/useCartTotals.js";
-import { createQuotationApi } from "@/features/quotations/quotations.api.js";
+import { createQuotationApi } from "@/features/quotations";
 
 const tk = (n: number) => `৳${n.toFixed(2)}`;
 

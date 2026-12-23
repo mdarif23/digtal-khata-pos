@@ -1,4 +1,4 @@
-import React from "react";
+import type React from "react";
 import { ChevronDown, ChevronUp, ChevronsUpDown, Loader2 } from "lucide-react";
 import {
   Table,

@@ -18,7 +18,7 @@ import { ConfirmDeleteDialog } from "@/components/common/ConfirmDeleteDialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { createEntityPromiseToast } from "@/lib/toast-utils";
 import { getBudgetUsageApi } from "@/api/expenses.api";
-import { formatCurrency } from "@/features/reports/utils/reportUtils";
+import { formatCurrency } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
   useCreateExpenseBudget,

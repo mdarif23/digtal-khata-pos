@@ -9,7 +9,7 @@ import {
 import { Badge } from "@/components/ui/badge.js";
 import { Input } from "@/components/ui/input.js";
 import { Skeleton } from "@/components/ui/skeleton.js";
-import { ReportHeader } from "../components/ReportHeader";
+import { ReportHeader } from "@/components/common/ReportHeader";
 import { useReportData } from "../hooks/useReportData";
 import { reportsApi } from "../api/reports.api.js";
 

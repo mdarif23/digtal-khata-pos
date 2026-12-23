@@ -14,8 +14,7 @@ import { CommissionBatchDialog } from "./CommissionBatchDialog";
 import { CommissionEntryActions } from "./CommissionEntryActions";
 import { hasPermission, useSessionStore } from "@/auth/sessionStore";
 import { Link } from "react-router";
-import { getPaymentAccountsApi } from "@/features/finance/finance.api";
-import type { PaymentAccount } from "@/features/finance/finance.types";
+import { getPaymentAccountsApi, type PaymentAccount } from "@/features/finance/public/accounts";
 import api from "@/api/axios.js";
 import { toast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
@@ -42,7 +41,7 @@ import {
   type CommissionEntryRow,
   type CommissionRule,
 } from "./commission.api";
-import { formatCurrency } from "@/features/reports/utils/reportUtils";
+import { formatCurrency } from "@/lib/format";
 
 function extractError(error: unknown, fallback: string): string {
   if (

@@ -16,7 +16,7 @@ import {
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { useCustomersQuery } from "@/features/customers/hooks/useCustomers.js";
+import { useCustomersQuery } from "@/features/customers/public/queries.js";
 import type { InputValue } from "@/types/customers.types.js";
 import { Controller, UseFormReturn, useWatch } from "react-hook-form";
 import { CartSchemaType, PaymentSchemaType } from "../../schemas/cart.schema";
@@ -56,6 +56,7 @@ import {
   storeCreditIssue,
 } from "./paymentValidation.js";
 import { useTenderBalances } from "./useTenderBalances.js";
+import { needsSplitReference, splitRow, splitTenderState } from "./splitTender.js";
 import { CounterDeliveryFields } from "./CounterDeliveryFields.js";
 
 export function PaymentModal({
@@ -706,37 +707,21 @@ function SplitPayment({
     return found ? t(found.labelKey, { defaultValue: found.label }) : (method ?? "");
   };
   const payments = useWatch({ control: form.control, name: "payments" }) ?? [];
-  const allocated = money(
-    payments.reduce((acc, p) => acc + money(p?.amount), 0),
-  );
-  const remaining = money(finalTotal - allocated);
+  const { remaining, dueAmount, creditShort, canSelect, fillAmount } =
+    splitTenderState(payments, finalTotal, customerId, creditPaused, tender);
 
   // Put whatever is still unpaid into the given row
   const fill = (index: number) => {
-    const current = money(payments[index]?.amount);
-    form.setValue(`payments.${index}.amount`, Math.max(0, money(current + remaining)));
+    form.setValue(`payments.${index}.amount`, fillAmount(index));
   };
 
   // Next unused method (due/store_credit/loyalty need a customer).
+  const nextMethod = payments.length < SPLIT_METHODS.length
+    ? SPLIT_METHODS.find(m => canSelect(m.value))?.value
+    : undefined;
   const addRow = () => {
-    if (payments.length >= SPLIT_METHODS.length) return;
-    const used = new Set(payments.map((p) => p.method));
-    const next =
-      SPLIT_METHODS.find(
-        (m) =>
-          (!creditPaused || m.value !== "due") && !used.has(m.value) &&
-          (customerId != null || (m.value !== "due" && m.value !== "store_credit" && m.value !== "loyalty_points")),
-      )?.value ?? "cash";
-    form.setValue("payments", [
-      ...payments,
-      {
-        method: next,
-        amount: undefined,
-        ...(next === "bangla_qr" || next === "card" || next === "gift_card"
-          ? { reference: "" }
-          : {}),
-      },
-    ]);
+    if (!nextMethod) return;
+    form.setValue("payments", [...payments, splitRow(nextMethod)]);
   };
 
   const removeRow = (index: number) => {
@@ -748,32 +733,9 @@ function SplitPayment({
   };
 
   const changeRowMethod = (index: number, method: PaymentSchemaType["method"]) => {
-    const rows = payments.map((p, i) =>
-      i === index
-        ? {
-            method,
-            amount: p.amount,
-            ...(method === "bangla_qr" || method === "card" || method === "gift_card"
-              ? { reference: "" }
-              : {}),
-          }
-        : p,
-    );
+    const rows = payments.map((p, i) => i === index ? splitRow(method, p.amount) : p);
     form.setValue("payments", rows);
   };
-
-  // Due rows over the available credit (display-only warning; the backend
-  // authoritatively rejects a sale that exceeds the limit).
-  const dueAmount = money(
-    payments
-      .filter((p) => p.method === "due")
-      .reduce((acc, p) => acc + money(p.amount), 0),
-  );
-  const creditShort =
-    dueAmount > 0 &&
-    tender.creditLimit != null &&
-    tender.creditAvailable != null &&
-    dueAmount > tender.creditAvailable + 0.005;
 
   return (
     <>
@@ -807,10 +769,7 @@ function SplitPayment({
       </Card>
 
       {payments.map((payment, index) => {
-        const needsReference =
-          payment.method === "bangla_qr" ||
-          payment.method === "card" ||
-          payment.method === "gift_card";
+        const needsReference = needsSplitReference(payment.method);
         const isDue = payment.method === "due";
         return (
           <div key={index} className="rounded-lg border p-3">
@@ -833,16 +792,7 @@ function SplitPayment({
                   <option
                     key={m.value}
                     value={m.value}
-                    disabled={
-                      (creditPaused && m.value === "due") ||
-                      // distinct methods (backend constraint) + customer-gated tenders
-                      (m.value !== payment.method &&
-                        payments.some((p) => p.method === m.value)) ||
-                      (customerId == null &&
-                        (m.value === "due" ||
-                          m.value === "store_credit" ||
-                          m.value === "loyalty_points"))
-                    }
+                    disabled={!canSelect(m.value, payment.method)}
                   >
                     {t(m.labelKey, { defaultValue: m.label })}
                   </option>
@@ -923,7 +873,7 @@ function SplitPayment({
         type="button"
         variant="outline"
         onClick={addRow}
-        disabled={payments.length >= SPLIT_METHODS.length}
+        disabled={!nextMethod}
       >
         {t("payment:addMethod", { defaultValue: "+ Add payment method" })}
       </Button>

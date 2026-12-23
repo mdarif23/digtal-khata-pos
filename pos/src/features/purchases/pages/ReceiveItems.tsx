@@ -4,7 +4,7 @@ import { ArrowLeft, PackageCheck, ReceiptText } from "lucide-react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm, useWatch } from "react-hook-form";
 import { Button } from "@/components/ui/button";
-import { useFinancialApproval } from "@/features/finance/components/useFinancialApproval";
+import { useFinancialApproval } from "@/features/finance/public/approval";
 import { createEntityPromiseToast } from "@/lib/toast-utils";
 import { toast } from "@/components/ui/toast";
 import { ItemsReceiveTable } from "../components/purchasesReceiveItems/ItemsReceiveTable";
@@ -38,11 +38,10 @@ import {
   usePurchaseUnitsForVariants,
   type PurchaseUnitOption,
 } from "../hooks/usePurchaseUnits";
-import { useScanFailureToast } from "@/features/barcodes/scanning/useScanFailureToast";
-import type { LookupMatch } from "@/features/barcodes/barcode.api";
-import { useBarcodeScanner } from "@/features/barcodes/scanning/useBarcodeScanner";
-import { BarcodeScannerInput } from "@/features/barcodes/scanning/BarcodeScannerInput";
-import { BarcodeScanFeedback } from "@/features/barcodes/scanning/BarcodeScanFeedback";
+import { useScanFailureToast } from "@/features/barcodes/public/failure-toast";
+import { type LookupMatch, useBarcodeScanner } from "@/features/barcodes/public/scanner";
+import { BarcodeScannerInput } from "@/features/barcodes/public/scanner-input";
+import { BarcodeScanFeedback } from "@/features/barcodes/public/scan-feedback";
 
 
 export const ReceiveItems = () => {

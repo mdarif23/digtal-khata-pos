@@ -8,7 +8,7 @@ vi.mock("../hooks/useDueManagement", () => ({
   useRecordSupplierPayment: () => ({ mutateAsync: submitPayment, isPending: false }),
 }));
 vi.mock("@/components/ui/toast", () => ({ toast: { add: vi.fn() } }));
-vi.mock("@/features/cashRegisters/registers.api", () => ({ verifyPinApi: verifyPin, setManagerPinApi: vi.fn() }));
+vi.mock("@/api/axios.js", () => ({ default: { post: verifyPin } }));
 
 beforeEach(() => { submitPayment.mockReset(); verifyPin.mockReset(); });
 
@@ -39,7 +39,7 @@ it("resubmits the same supplier reference and request after location-scoped mana
   submitPayment.mockRejectedValueOnce({ response: { data: {
     code: "FINANCIAL_APPROVAL_REQUIRED", details: { opType: "purchase.disbursement", reviewKey, locationId: 6 },
   } } }).mockResolvedValueOnce({});
-  verifyPin.mockResolvedValueOnce({ approvalToken });
+  verifyPin.mockResolvedValueOnce({ data: { data: { approvalToken } } });
   const onOpenChange = vi.fn();
   render(<RecordPaymentDialog target={targets[1]} open onOpenChange={onOpenChange} />);
 
@@ -50,7 +50,9 @@ it("resubmits the same supplier reference and request after location-scoped mana
   fireEvent.keyDown(pin, { key: "Enter" });
   await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
 
-  expect(verifyPin).toHaveBeenCalledWith({ pin: "395814", opType: "purchase.disbursement", payload: { reviewKey, locationId: 6 } });
+  expect(verifyPin).toHaveBeenCalledWith("/manager-approval/verify", {
+    pin: "395814", opType: "purchase.disbursement", payload: { reviewKey, locationId: 6 },
+  });
   const [first, approved] = submitPayment.mock.calls;
   expect(first?.[0].externalReference).toBe("BANK-713");
   expect(approved?.[0]).toEqual({ ...first?.[0], approvalToken });

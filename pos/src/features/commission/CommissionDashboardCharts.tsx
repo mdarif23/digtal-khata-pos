@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import api from "@/api/axios";
 import { useSessionStore } from "@/auth/sessionStore";
-import { ReportBarChart, ReportTrendChart } from "@/features/reports/components/ReportChart";
+import { ReportBarChart, ReportTrendChart } from "@/components/common/ReportChart";
 
 type Dashboard = {
   trends: { day: string; revenue: string; grossProfit: string | null; earned: string; expense: string }[];

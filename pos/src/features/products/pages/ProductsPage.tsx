@@ -25,10 +25,9 @@ import { productKeys } from "../hooks/useProducts.js";
 import type { ProductStats } from "../utils/calculateProductStats.js";
 import { buildVariantOptionsLabel } from "@/lib/variantDisplay";
 import { toast } from "@/components/ui/toast";
-import type { LookupMatch } from "@/features/barcodes/barcode.api";
-import { useBarcodeScanner } from "@/features/barcodes/scanning/useBarcodeScanner";
-import { BarcodeScanFeedback } from "@/features/barcodes/scanning/BarcodeScanFeedback";
-import { createCatalogLookup } from "@/features/barcodes/scanning/catalogLookup";
+import { type LookupMatch, useBarcodeScanner } from "@/features/barcodes/public/scanner";
+import { BarcodeScanFeedback } from "@/features/barcodes/public/scan-feedback";
+import { createCatalogLookup } from "@/features/barcodes/public/catalog-lookup";
 
 type ProductStatusFilter = "all" | "active" | "draft" | "inactive";
 type StockFilter = "all" | "in-stock" | "low-stock" | "out-of-stock";

@@ -21,8 +21,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { formatCurrency } from "@/lib/format";
-import { useProductSelectOptionsQuery } from "@/features/products/hooks/useProductOptions.js";
-import { useProductsQuery } from "@/features/products/hooks/useProducts.js";
+import { useProductSelectOptionsQuery } from "@/features/products/public/selection-query.js";
+import { useProductsQuery } from "@/features/products/public/catalog.js";
 import {
   useCreateDemandPurchaseOrder,
   useDemandDetail,

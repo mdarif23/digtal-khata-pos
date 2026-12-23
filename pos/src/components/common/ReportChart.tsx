@@ -14,7 +14,7 @@ import {
   YAxis,
 } from "recharts";
 import { ChartResponsiveContainer } from "@/components/common/ChartResponsiveContainer";
-import { formatCurrency, formatNumber } from "../utils/reportUtils";
+import { formatCurrency, formatNumber } from "@/lib/format";
 
 const COLORS = [
   "#059669", // emerald-600

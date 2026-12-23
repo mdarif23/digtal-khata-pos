@@ -1,4 +1,4 @@
-import {fresh,type Connection} from "@/features/pos/offline/continuity";
+import {fresh,type Connection} from "@/features/pos/public/counter-status";
 export type Health={currency:string;backup:string|null;verified:string|null;sales:string;movements:string;payouts:string;unresolved:number};
 
 export function printerWarning(state:string|null|undefined,bn:boolean){

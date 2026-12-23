@@ -4,7 +4,7 @@ import { ReceiptReview } from "./ReceiptReview";
 const {get,post,print}=vi.hoisted(()=>({get:vi.fn(),post:vi.fn(),print:vi.fn()}));
 vi.mock("@/api/axios",()=>({default:{get,post},onStoreServer:()=>false}));
 vi.mock("@/hooks/usePermissions",()=>({usePermissions:()=>({hasPermission:()=>true})}));
-vi.mock("@/features/pos/hooks/usePrintReceipt",()=>({usePrintReceipt:()=>({printReceipt:print})}));
+vi.mock("@/features/pos/public/printing",()=>({usePrintReceipt:()=>({printReceipt:print})}));
 it("looks up a provisional receipt and prints a marked copy using read requests only",async()=>{
   get.mockResolvedValueOnce({data:{data:[{sale_id:10,origin_uuid:"original",provisional:"OFF-17",
     store_invoice:"LAN-9",confirmed_invoice:"CLOUD-18",delivery_state:"confirmed",currency:"BDT",

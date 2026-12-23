@@ -16,9 +16,9 @@ import { usePermissions } from "@/hooks/usePermissions.js";
 import {
   normalizeInvoiceConfig,
   normalizeReceiptConfig,
-} from "@/features/receipt-settings/schemas/documentSettings.schema.js";
-import { renderReceiptHtml } from "@/features/receipt-settings/renderers/receiptHtml.js";
-import { renderInvoiceHtml } from "@/features/receipt-settings/renderers/invoiceHtml.js";
+} from "@/features/receipt-settings/public/settings.js";
+import { renderReceiptHtml } from "@/features/receipt-settings/public/receipt.js";
+import { renderInvoiceHtml } from "@/features/receipt-settings/public/invoice.js";
 import { resolveBranding, resolveInvoiceConfig, resolveReceiptConfig } from "../../hooks/usePrintReceipt.js";
 
 type PreviewMode = "58mm" | "80mm" | "invoice";

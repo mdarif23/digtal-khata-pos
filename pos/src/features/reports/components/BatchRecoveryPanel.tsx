@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useSessionStore } from "@/auth/sessionStore";
 import api from "@/api/axios";
-import { healthMoney } from "@/features/inventory-health/inventoryHealth.presentation";
+import { healthMoney } from "@/features/inventory-health/public/presentation";
 import { formatQty } from "@/lib/format";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { Button } from "@/components/ui/button";

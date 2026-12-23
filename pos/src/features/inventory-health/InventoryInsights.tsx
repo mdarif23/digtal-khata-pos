@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BatchTraceDialog } from "@/features/reports/components/BatchTraceDialog";
+import { BatchTraceDialog } from "@/features/reports/public/batch-trace";
 import { ChevronLeft, ChevronRight, CircleAlert } from "lucide-react";
 import { Link } from "react-router";
 import { EmptyState } from "@/components/common/EmptyState";

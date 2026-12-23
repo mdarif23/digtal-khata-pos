@@ -4,10 +4,10 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PurchaseDocumentDialog } from "./PurchaseDocumentDialog";
 
-vi.mock("@/features/pos/hooks/usePrintReceipt", () => ({
+vi.mock("@/features/pos/public/printing", () => ({
   printHtmlInIframe: vi.fn(),
 }));
-import { printHtmlInIframe } from "@/features/pos/hooks/usePrintReceipt";
+import { printHtmlInIframe } from "@/features/pos/public/printing";
 
 vi.mock("../../purchaseComms.api", () => ({
   getPurchaseDocumentHtmlApi: vi.fn(),

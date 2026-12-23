@@ -3,14 +3,11 @@ import { Truck, AlertCircle, Phone, Mail } from "lucide-react";
 import { reportsApi } from "../api/reports.api";
 import { useReportData } from "../hooks/useReportData";
 import type { SupplierPayableRow } from "../types/report.types";
-import {
-  exportToCsv,
-  formatCurrency,
-  formatNumber,
-} from "../utils/reportUtils";
-import { ReportHeader } from "../components/ReportHeader";
-import { ReportMetricCard } from "../components/ReportMetricCard";
-import { ReportTable, type ReportColumn } from "../components/ReportTable";
+import { formatCurrency, formatNumber } from "@/lib/format";
+import { exportToCsv } from "../utils/reportUtils";
+import { ReportHeader } from "@/components/common/ReportHeader";
+import { ReportMetricCard } from "@/components/common/ReportMetricCard";
+import { ReportTable, type ReportColumn } from "@/components/common/ReportTable";
 
 export function SupplierPayablesReport() {
   const { data, loading, error, refetch } = useReportData(

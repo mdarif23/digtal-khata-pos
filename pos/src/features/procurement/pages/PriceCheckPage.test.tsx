@@ -14,8 +14,8 @@ vi.mock("../hooks/useProcurement", () => ({
   useDeleteObservation: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
 }));
 
-vi.mock("@/features/Contacts/useContactStore", () => ({
-  useContactStore: () => ({
+vi.mock("@/features/Contacts/public/selection", () => ({
+  useSupplierSelection: () => ({
     suppliers: [{ id: 3, name: "Market Shop B" }],
     getSuppliers: vi.fn(),
   }),
@@ -23,7 +23,7 @@ vi.mock("@/features/Contacts/useContactStore", () => ({
 
 // Phase 6: PriceCheckPage reads the catalog + option groups from TanStack
 // Query hooks — same fixtures, new data sources.
-vi.mock("@/features/products/hooks/useProducts", () => ({
+vi.mock("@/features/products/public/catalog", () => ({
   useProductsQuery: () => ({
     data: [
       {
@@ -37,7 +37,7 @@ vi.mock("@/features/products/hooks/useProducts", () => ({
     error: null,
   }),
 }));
-vi.mock("@/features/products/hooks/useProductOptions", () => ({
+vi.mock("@/features/products/public/selection-query", () => ({
   useProductSelectOptionsQuery: () => ({
     data: {
       units: [{ value: 2, label: "Kg" }],

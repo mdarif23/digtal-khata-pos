@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { usePurchaseUnits } from "@/features/purchases/hooks/usePurchaseUnits";
+import { usePurchaseUnits } from "@/features/purchases/public/units";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { findCatalogVariants } from "../api/supplierCatalog.api";
 import { quotationApi, type Offer, type RevisionInput, type RfqItem, type SupplierChoice, type Tier } from "../api/supplierQuotation.api";

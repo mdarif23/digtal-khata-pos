@@ -21,8 +21,8 @@ import { useSessionStore } from "@/auth/sessionStore";
 import { toast } from "@/components/ui/toast";
 import { extractApiError } from "../components/RuleDialog";
 import { useBulkUpdate } from "../hooks/usePricing";
-import { useProductSelectOptionsQuery } from "@/features/products/hooks/useProductOptions";
-import { useProductsQuery } from "@/features/products/hooks/useProducts";
+import { useProductSelectOptionsQuery } from "@/features/products/public/selection-query";
+import { useProductsQuery } from "@/features/products/public/catalog";
 import type { BulkOperation, BulkRow } from "../pricing.types";
 
 interface BulkFilters {

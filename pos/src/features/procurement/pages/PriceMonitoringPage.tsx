@@ -37,7 +37,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { getErrorMessage } from "@/utils/getErrorMessage";
-import { useProductSelectOptionsQuery } from "@/features/products/hooks/useProductOptions.js";
+import { useProductSelectOptionsQuery } from "@/features/products/public/selection-query.js";
 import {
   formatDate,
   formatNumber,

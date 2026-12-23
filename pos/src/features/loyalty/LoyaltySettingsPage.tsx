@@ -26,7 +26,7 @@ import {
   ComboboxValue,
   useComboboxAnchor,
 } from "@/components/ui/combobox";
-import { useProductsQuery } from "@/features/products/hooks/useProducts.js";
+import { useProductsQuery } from "@/features/products/public/catalog.js";
 import {
   createTierApi,
   deleteTierApi,

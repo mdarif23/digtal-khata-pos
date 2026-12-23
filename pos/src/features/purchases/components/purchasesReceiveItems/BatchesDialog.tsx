@@ -29,8 +29,8 @@ import { BatchDatePicker } from "./BatchDatePicker";
 import { BatchListTable } from "./BatchListTable";
 import { ReceiveItemsFormValues } from "../../schemas/receiveItem.schema";
 import { roundQuantity } from "../../utils/uom";
-import { BarcodeScannerInput } from "@/features/barcodes/scanning/BarcodeScannerInput";
-import { parseGs1BatchLabel } from "@/features/barcodes/scanning/gs1BatchLabel";
+import { BarcodeScannerInput } from "@/features/barcodes/public/scanner-input";
+import { parseGs1BatchLabel } from "@/features/barcodes/public/batch-label";
 
 export function BatchesDialog({
   item,

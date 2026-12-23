@@ -1,14 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { queryClient } from "@/lib/queryClient.js";
-import { getActiveBusinessId, getActiveLocationId } from "@/api/axios.js";
+import { productKeys } from "../public/catalog-keys.js";
 import {
   adjustVariantStockApi,
   createProductApi,
   getProductsApi,
   updateProductApi,
 } from "@/features/products/product.api.js";
-import { registerScope } from "@/features/pos/offline/db.js";
-import { loadProductsWithCache } from "@/features/pos/offline/catalog.js";
+import { loadProductsWithCache } from "@/features/pos/public/product-catalog.js";
+import { productCatalogScope } from "@/features/pos/public/catalog-scope.js";
 import type {
   ProductType,
   StockAdjustmentInput,
@@ -34,30 +34,16 @@ export interface ProductsCache {
   persisted?: boolean;
 }
 
-export const productKeys = {
-  all: ["products"] as const,
-  catalog: () =>
-    [
-      "products",
-      getActiveBusinessId(),
-      getActiveLocationId(),
-      "catalog",
-      registerScope("products"),
-    ] as const,
-  // Aligned with the pre-existing ["product","select-options"] TanStack key
-  // (useProductUom / BarcodeGeneratorPage) — one cache for the same payload
-  // instead of the old Zustand+TQ dual cache.
-  selectOptions: () => ["product", "select-options"] as const,
-  variantOptions: () => ["product", "variant-options"] as const,
-};
+export { productKeys };
 
 /** Shared queryFn — also used by useInitializeApp's warm-start prefetch. */
 export function fetchProductsWithOfflineCache(): Promise<ProductsCache> {
-  const scope = registerScope("products");
+  const scope = productCatalogScope();
   return loadProductsWithCache<ProductType>(getProductsApi).then(result => {
+    if (scope !== productCatalogScope()) throw new Error("Register changed during catalog refresh.");
     // The bootstrap may have run before the first catalog was available.
     if (result.persisted) setTimeout(() => {
-      if (scope === registerScope("products")) window.dispatchEvent(new Event("ezpos:catalog-ready"));
+      if (scope === productCatalogScope()) window.dispatchEvent(new Event("ezpos:catalog-ready"));
     }, 0);
     return result;
   });

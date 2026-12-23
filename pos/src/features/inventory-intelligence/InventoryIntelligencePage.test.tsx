@@ -5,18 +5,18 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { beforeEach, expect, it, vi } from "vitest";
 import api from "@/api/axios";
 import { useSessionStore } from "@/auth/sessionStore";
-import { getStockWorklist, getVariantHealth, type StockPage } from "@/features/inventory-health/inventoryHealth.api";
-import { exportToCsv } from "@/features/reports/utils/reportUtils";
+import { getStockWorklist, getVariantHealth, type StockPage } from "@/features/inventory-health/public/stock";
+import { exportToCsv } from "@/features/reports/public/csv-export";
 import InventoryIntelligencePage from "./InventoryIntelligencePage";
 import type { DemandSeries, Replenishment } from "./inventoryIntelligence.api";
 
-vi.mock("@/features/inventory-health/inventoryHealth.api", async (original) => ({
-  ...await original<typeof import("@/features/inventory-health/inventoryHealth.api")>(),
+vi.mock("@/features/inventory-health/public/stock", async (original) => ({
+  ...await original<typeof import("@/features/inventory-health/public/stock")>(),
   getStockWorklist: vi.fn(),
   getVariantHealth: vi.fn(),
 }));
 vi.mock("@/api/axios", () => ({ default: { get: vi.fn(), head: vi.fn(), post: vi.fn() } }));
-vi.mock("@/features/reports/utils/reportUtils", () => ({ exportToCsv: vi.fn() }));
+vi.mock("@/features/reports/public/csv-export", () => ({ exportToCsv: vi.fn() }));
 vi.mock("@/components/common/ChartResponsiveContainer", () => ({
   ChartResponsiveContainer: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));

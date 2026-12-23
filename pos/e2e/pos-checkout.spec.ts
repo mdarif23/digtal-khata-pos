@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { BACKEND, createStaffUser, injectSession, seedBusiness, seedProduct } from "./helpers";
+import { BACKEND, createSaleViaApi, createStaffUser, injectSession, seedBusiness, seedProduct } from "./helpers";
 import { runE2ESql } from "./global-setup";
 
 // Workflow 3 (core): login → open POS → add product → cart reflects it.
@@ -54,6 +54,98 @@ test("POS boots the session and adds a seeded product to the cart", async ({
   await page.keyboard.press("F6");
   await expect(cash).toHaveValue("");
   await expect(payment.getByRole("button", { name: "Confirm Payment" })).toBeDisabled();
+});
+
+test("restores the edited cart after a refresh before payment without submitting a sale", async ({ page, request }) => {
+  const business = await seedBusiness(request);
+  const name = `Unpaid cart ${Date.now()}`;
+  const { variantId } = await seedProduct(request, business, name);
+  await injectSession(page.context(), business);
+  const submissions: string[] = [];
+  page.on("request", sent => {
+    if (sent.method() === "POST" && sent.url() === `${BACKEND}/api/sales`) submissions.push(sent.url());
+  });
+  await page.goto("/");
+  const setup = page.getByRole("dialog", { name: "Set up this PC as your sales terminal?" });
+  await setup.getByRole("button", { name: "Not now" }).click();
+  await page.getByText(name, { exact: true }).first().click();
+  await page.getByRole("button", { name: "Increase quantity" }).click();
+  const quantity = page.getByRole("spinbutton", { name: "Quantity", exact: true });
+  await expect(quantity).toHaveValue("2");
+
+  // Wait for the debounced write to commit. This read never seeds or changes a draft.
+  await expect.poll(() => page.evaluate(id => new Promise<number | null>((resolve, reject) => {
+    const open = indexedDB.open("ezpos-offline");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const rows = db.transaction("active_cart", "readonly").objectStore("active_cart").getAll();
+      db.close();
+      rows.onerror = () => reject(rows.error);
+      rows.onsuccess = () => {
+        const draft = rows.result.find(row => row.scope.startsWith("cart:") &&
+          row.cart?.length === 1 && row.cart[0].variants[0].id === id);
+        resolve(draft?.cart[0].quantity ?? null);
+      };
+    };
+  }), variantId)).toBe(2);
+
+  await page.reload();
+  await setup.getByRole("button", { name: "Not now" }).click();
+  await expect(quantity).toHaveValue("2");
+  await expect(page.getByRole("button", { name: "Retry checkout" })).toHaveCount(0);
+  await page.getByRole("button", { name: /charge customer/i }).click();
+  await page.getByRole("spinbutton", { name: "Cash Receive" }).fill("200");
+  await expect(page.getByRole("button", { name: "Confirm Payment" })).toBeEnabled();
+  expect(submissions).toEqual([]);
+});
+
+test("a definitive stock rejection keeps the cart without a receipt or a retry", async ({ page, request }) => {
+  const business = await seedBusiness(request);
+  const name = `Last item ${Date.now()}`;
+  const { variantId } = await seedProduct(request, business, name, 1);
+  await injectSession(page.context(), business);
+  await page.goto("/");
+  await page.getByRole("dialog", { name: "Set up this PC as your sales terminal?" })
+    .getByRole("button", { name: "Not now" }).click();
+  await page.getByText(name, { exact: true }).first().click();
+  await page.getByRole("button", { name: /charge customer/i }).click();
+  const payment = page.getByRole("dialog", { name: "Payment" });
+  await payment.getByRole("spinbutton", { name: "Cash Receive" }).fill("100");
+
+  // Let a second authenticated transaction buy the last unit after the browser
+  // has frozen its payment. Forward the original browser request unchanged.
+  const saleUrl = `${BACKEND}/api/sales`;
+  const submitted = Promise.withResolvers<import("@playwright/test").Route>();
+  await page.route(saleUrl, route => {
+    if (route.request().method() !== "POST") return route.continue();
+    submitted.resolve(route);
+  });
+  await payment.getByRole("button", { name: "Confirm Payment" }).click();
+  const browserSale = await submitted.promise;
+  const competitor = await createSaleViaApi(request, business, {
+    variantId, customerId: null, payments: [{ method: "cash", amount: 100 }],
+  });
+  const reply = page.waitForResponse(r => r.url() === saleUrl && r.request().method() === "POST");
+  await browserSale.continue();
+  const rejected = await reply;
+  expect(rejected.status()).toBe(404);
+  const failure = await rejected.json();
+  expect(failure).toMatchObject({ success: false, message: expect.stringContaining("Insufficient stock") });
+  await expect(page.getByText(failure.message, { exact: true }).first()).toBeVisible();
+  await payment.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("spinbutton", { name: "Quantity", exact: true })).toHaveValue("1");
+  await expect(page.getByText("Sale Completed Successfully!")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Retry checkout" })).toHaveCount(0);
+
+  const winnerId = competitor.data.sale.id;
+  for (const id of [business.businessId, winnerId]) expect(Number.isSafeInteger(id) && id > 0).toBe(true);
+  runE2ESql(`DO $$ BEGIN
+    IF current_database() <> 'ezpos_test' THEN RAISE EXCEPTION 'Expected ezpos_test'; END IF;
+    IF (SELECT count(*) FROM sales WHERE business_id = ${business.businessId}) <> 1 OR
+      NOT EXISTS (SELECT 1 FROM sales WHERE business_id = ${business.businessId} AND id = ${winnerId})
+      THEN RAISE EXCEPTION 'Only the competing sale should exist'; END IF;
+  END $$;`);
 });
 
 test("session bootstrap rejects a missing refresh cookie (guarded route)", async ({

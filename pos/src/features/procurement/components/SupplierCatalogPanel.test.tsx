@@ -11,7 +11,7 @@ vi.mock("../api/supplierCatalog.api", () => ({
   saveSupplierProduct: vi.fn(),
 }));
 
-vi.mock("@/features/purchases/hooks/usePurchaseUnits", () => ({
+vi.mock("@/features/purchases/public/units", () => ({
   usePurchaseUnits: () => ({ data: { units: [
     { uomConversionId: null, unitName: "Piece", conversionFactor: 1 },
     { uomConversionId: 42, unitName: "Box", conversionFactor: 12 },

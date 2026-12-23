@@ -6,7 +6,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { getErrorMessage } from "@/utils/getErrorMessage";
-import { healthQuantity, healthMoney, healthTimestamp } from "@/features/inventory-health/inventoryHealth.presentation";
+import { healthQuantity, healthMoney, healthTimestamp } from "@/features/inventory-health/public/presentation";
 import { getForecastPlanning, removeForecastPlanning, saveForecastPlanning, checkStockBalance,
   type AdjustmentInput, type BalanceInput, type PlanningDetails, type PlanningScope } from "./forecastPlanning.api";
 import { addDays, dateLabel } from "./inventoryIntelligence.presentation";

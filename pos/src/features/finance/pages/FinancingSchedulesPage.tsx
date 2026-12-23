@@ -7,7 +7,7 @@ import { PageHeader } from "@/components/common/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { ReportTable } from "@/features/reports/components/ReportTable";
+import { ReportTable } from "@/components/common/ReportTable";
 import { usePermissions } from "@/hooks/usePermissions";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { fetchFinancing, updateFinancing, type FinancingInstallment, type FinancingLoan } from "../finance.intelligence.api";

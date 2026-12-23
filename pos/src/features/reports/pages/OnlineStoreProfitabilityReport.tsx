@@ -1,4 +1,4 @@
-import { StorefrontFilter, type StoreSelection } from "@/features/online-orders/components/StorefrontFilter";
+import { StorefrontFilter, type StoreSelection } from "@/features/online-orders";
 import { useMemo, useState } from "react";
 import {
   BadgePercent,
@@ -10,17 +10,17 @@ import {
   ShoppingBag,
   Truck,
 } from "lucide-react";
-import { ReportHeader } from "../components/ReportHeader";
+import { ReportHeader } from "@/components/common/ReportHeader";
 import { ReportDateFilter } from "../components/ReportDateFilter";
-import { ReportMetricCard } from "../components/ReportMetricCard";
+import { ReportMetricCard } from "@/components/common/ReportMetricCard";
 import { PlanUpgradeCard } from "@/components/common/PlanUpgradeCard";
-import { ReportTable } from "../components/ReportTable";
-import type { ReportColumn } from "../components/ReportTable";
+import { ReportTable } from "@/components/common/ReportTable";
+import type { ReportColumn } from "@/components/common/ReportTable";
 import {
   ReportBarChart,
   ReportPieChart,
   ReportTrendChart,
-} from "../components/ReportChart";
+} from "@/components/common/ReportChart";
 import { useReportData } from "../hooks/useReportData";
 import { onlineProfitabilityApi } from "../api/onlineProfitability.api";
 import type {
@@ -28,12 +28,8 @@ import type {
   ProfitabilityProductRow,
   ReportFilters,
 } from "../types/report.types";
-import {
-  exportToCsv,
-  formatCurrency,
-  formatDate,
-  getPeriodDateRange,
-} from "../utils/reportUtils";
+import { formatCurrency, formatDate } from "@/lib/format";
+import { exportToCsv, getPeriodDateRange } from "../utils/reportUtils";
 
 const CHANNEL_LABELS: Record<string, string> = {
   woocommerce: "WooCommerce",

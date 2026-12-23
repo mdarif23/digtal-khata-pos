@@ -47,7 +47,7 @@ import {
   DenominationSheet,
   sheetToPayload,
 } from "./DenominationSheet";
-import { formatCurrency } from "@/features/reports/utils/reportUtils";
+import { formatCurrency } from "@/lib/format";
 import { createRequestUuid } from "@/lib/createRequestUuid";
 
 function extractError(error: unknown, fallback: string): string {

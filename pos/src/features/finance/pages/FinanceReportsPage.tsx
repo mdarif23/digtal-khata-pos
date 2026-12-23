@@ -7,10 +7,9 @@ import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
-import { ReportDateFilter } from "@/features/reports/components/ReportDateFilter";
-import { ReportTable, type ReportColumn } from "@/features/reports/components/ReportTable";
+import { ReportDateFilter, type ReportFilters } from "@/features/reports/public/filters";
+import { ReportTable, type ReportColumn } from "@/components/common/ReportTable";
 import { formatCurrency } from "@/lib/format";
-import type { ReportFilters } from "@/features/reports/types/report.types";
 import api from "@/api/axios";
 import {
   financeKeys,

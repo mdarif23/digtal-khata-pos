@@ -2,7 +2,7 @@ import { Button } from "@/components/ui/button.js";
 import { Card, CardContent } from "@/components/ui/card.js";
 import { Label } from "@/components/ui/label.js";
 import { PrinterCheck } from "lucide-react";
-import { usePrintReceipt } from "@/features/pos/hooks/usePrintReceipt.js";
+import { usePrintReceipt } from "@/features/pos/public/printing.js";
 import type { DocumentBranding, InvoiceConfig, ReceiptConfig } from "../schemas/documentSettings.schema.js";
 import { SAMPLE_BRANDING, SAMPLE_RECEIPT } from "../renderers/sampleData.js";
 

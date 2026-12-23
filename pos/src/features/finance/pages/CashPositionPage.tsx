@@ -5,7 +5,7 @@ import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
 import { SummaryCard } from "@/components/common/SummaryCard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ReportTable, type ReportColumn } from "@/features/reports/components/ReportTable";
+import { ReportTable, type ReportColumn } from "@/components/common/ReportTable";
 import { useCashPosition } from "../hooks/useFinance";
 import type { CashPositionReport } from "../finance.types";
 

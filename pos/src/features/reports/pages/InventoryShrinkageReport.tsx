@@ -3,17 +3,13 @@ import { AlertOctagon, TrendingDown, Layers, FileWarning } from "lucide-react";
 import { reportsApi } from "../api/reports.api";
 import { useReportData } from "../hooks/useReportData";
 import type { ReportFilters, ShrinkageRow } from "../types/report.types";
-import {
-  exportToCsv,
-  formatCurrency,
-  formatDateTime,
-  formatNumber,
-} from "../utils/reportUtils";
-import { ReportHeader } from "../components/ReportHeader";
+import { formatCurrency, formatDateTime, formatNumber } from "@/lib/format";
+import { exportToCsv } from "../utils/reportUtils";
+import { ReportHeader } from "@/components/common/ReportHeader";
 import { ReportDateFilter } from "../components/ReportDateFilter";
-import { ReportMetricCard } from "../components/ReportMetricCard";
-import { ReportPieChart } from "../components/ReportChart";
-import { ReportTable, type ReportColumn } from "../components/ReportTable";
+import { ReportMetricCard } from "@/components/common/ReportMetricCard";
+import { ReportPieChart } from "@/components/common/ReportChart";
+import { ReportTable, type ReportColumn } from "@/components/common/ReportTable";
 
 export function InventoryShrinkageReport() {
   const [filters, setFilters] = useState<ReportFilters>({

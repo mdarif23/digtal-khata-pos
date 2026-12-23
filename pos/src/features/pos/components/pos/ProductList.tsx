@@ -7,7 +7,7 @@ import { scanUnitConflict, useCartStore } from "@/features/pos/stores/useCartSto
 import {
   useProductSelectOptionsQuery,
   type ProductSelectOptions,
-} from "@/features/products/hooks/useProductOptions.js";
+} from "@/features/products/public/selection-query.js";
 
 const EMPTY_SELECT_OPTIONS: ProductSelectOptions = {
   brands: [],
@@ -17,8 +17,8 @@ const EMPTY_SELECT_OPTIONS: ProductSelectOptions = {
 };
 import {
   productCatalogActions,
-} from "@/features/products/hooks/useProducts.js";
-import { findCatalogVariant, lookupRegisterBarcode, useCatalogPage } from "@/features/products/hooks/useCatalogPage.js";
+} from "@/features/products/public/catalog.js";
+import { findCatalogVariant, lookupRegisterBarcode, useCatalogPage } from "@/features/products/public/register-catalog.js";
 
 const EMPTY_PRODUCT_LIST: ProductType[] = [];
 import { ProductCard } from "../../../../components/common/ProductCard";
@@ -27,22 +27,21 @@ import { SerialPickerDialog } from "./SerialPickerDialog";
 import {
   ProductType,
   ProductVariantType,
-} from "@/features/products/product.schema";
+} from "@/features/products/public/catalog-types";
 import { toast } from "@/components/ui/toast";
 import { cartQuantityByVariant } from "@/features/pos/bundleCart.js";
 import { checkAllowance } from "@/features/pos/offline/allocations.js";
 import { readVariantBatches } from "@/features/pos/offline/catalog.js";
-import type { LookupMatch, LookupResponse } from "@/features/barcodes/barcode.api";
+import { type LookupMatch, type LookupResponse, useBarcodeScanner } from "@/features/barcodes/public/scanner";
 import {
   parseEmbeddedBarcode,
   validateCheckDigit,
   DEFAULT_EMBEDDED_CONFIG,
-} from "@/features/barcodes/scanning/embeddedBarcode";
-import { useBarcodeScanner } from "@/features/barcodes/scanning/useBarcodeScanner";
-import { BarcodeScanFeedback } from "@/features/barcodes/scanning/BarcodeScanFeedback";
+} from "@/features/barcodes/public/embedded-code";
+import { BarcodeScanFeedback } from "@/features/barcodes/public/scan-feedback";
 import {
   getScannedUnit,
-} from "@/features/barcodes/scanning/catalogLookup";
+} from "@/features/barcodes/public/catalog-lookup";
 import {
   resolveDefaultSaleUnit,
 } from "@/features/pos/hooks/useSellUnits";

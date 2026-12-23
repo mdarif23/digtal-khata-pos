@@ -16,9 +16,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { PermissionButton, PermissionGuard } from "@/components/common/PermissionGuard";
-import { formatCurrency } from "@/features/reports/utils/reportUtils.js";
-import { getProductSelectOptionsApi } from "@/features/products/product.api.js";
-import { useReceiptSettingsStore } from "@/features/pos/stores/useReceiptSettingsStore.js";
+import { formatCurrency } from "@/lib/format";
+import { getProductSelectOptionsApi } from "@/features/products/public/selection-api.js";
+import { useReceiptBranding } from "@/features/pos/public/receipt-branding";
 import {
   assignBarcodeApi,
   generateBarcodesApi,
@@ -94,8 +94,7 @@ export function BarcodeGeneratorPage() {
     [size, configOverrides],
   );
 
-  const shopName = useReceiptSettingsStore((state) => state.settings.shopName);
-  const logoUrl = useReceiptSettingsStore((state) => state.settings.logoUrl ?? null);
+  const { shopName, logoUrl } = useReceiptBranding();
   const optionsQuery = useQuery({
     queryKey: ["product", "select-options"],
     queryFn: getProductSelectOptionsApi,

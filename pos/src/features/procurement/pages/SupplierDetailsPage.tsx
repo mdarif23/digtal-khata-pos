@@ -35,7 +35,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { usePermissions } from "@/hooks/usePermissions";
 import { getErrorMessage } from "@/utils/getErrorMessage";
-import { ReportTrendChart } from "@/features/reports/components/ReportChart";
+import { ReportTrendChart } from "@/components/common/ReportChart";
 import {
   formatCurrency,
   formatDate,

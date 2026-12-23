@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { getAccountsApi } from "@/features/finance/finance.api";
+import { getAccountsApi } from "@/features/finance/public/accounts";
 import {
   Archive,
   ArchiveRestore,

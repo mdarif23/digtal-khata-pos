@@ -1,8 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { purchaseReturnApi } from "../purchase.api.js";
-import { productKeys } from "@/features/products/hooks/useProducts.js";
+import { productKeys } from "@/features/products/public/catalog.js";
 import { purchaseDetailKeys } from "./usePurchaseDetail";
-import { landedCostKeys } from "@/features/landed-cost/hooks/useLandedCost";
+import { landedCostKeys } from "@/features/landed-cost";
 import type {
   PurchaseReturnInput,
   PurchaseReturnResponse,

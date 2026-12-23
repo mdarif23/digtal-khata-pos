@@ -3,14 +3,11 @@ import { ArrowDownLeft, ArrowUpRight, RefreshCw } from "lucide-react";
 import { reportsApi } from "../api/reports.api";
 import { useReportData } from "../hooks/useReportData";
 import type { ReportFilters, StockMovementRow } from "../types/report.types";
-import {
-  exportToCsv,
-  formatDateTime,
-  formatNumber,
-} from "../utils/reportUtils";
-import { ReportHeader } from "../components/ReportHeader";
+import { formatDateTime, formatNumber } from "@/lib/format";
+import { exportToCsv } from "../utils/reportUtils";
+import { ReportHeader } from "@/components/common/ReportHeader";
 import { ReportDateFilter } from "../components/ReportDateFilter";
-import { ReportTable, type ReportColumn } from "../components/ReportTable";
+import { ReportTable, type ReportColumn } from "@/components/common/ReportTable";
 
 export function StockMovementReport() {
   const [filters, setFilters] = useState<ReportFilters>({

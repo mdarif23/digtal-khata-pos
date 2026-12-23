@@ -31,7 +31,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { formatCurrency } from "@/features/reports/utils/reportUtils";
+import { formatCurrency } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { ExpenseDialog } from "./ExpenseDialog";
 import { ExpenseDetailsDrawer } from "./ExpenseDetailsDrawer";

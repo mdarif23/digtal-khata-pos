@@ -43,7 +43,7 @@ import { getProductForEditApi,
 } from "../product.api.js";
 import { getErrorMessage } from "@/utils/getErrorMessage.js";
 import { toast } from "@/components/ui/toast.js";
-import { linkDemandProductApi } from "@/features/demand-tracker/api/demand.api.js";
+import { linkDemandProductApi } from "@/features/demand-tracker/public/products.js";
 
 const ProductStockForm = () => {
   const { id: productId } = useParams();

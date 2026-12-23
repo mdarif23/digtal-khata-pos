@@ -10,8 +10,8 @@ const { useCashPosition, useActualCashFlow } = vi.hoisted(() => ({
 }));
 vi.mock("../hooks/useFinance", () => ({ useCashPosition, useActualCashFlow }));
 vi.mock("@/hooks/usePermissions", () => ({ usePermissions: () => ({ hasPermission: () => true }) }));
-vi.mock("@/features/reports/components/ReportDateFilter", () => ({ ReportDateFilter: () => null }));
-vi.mock("@/features/reports/components/ReportChart", () => ({ ReportTrendChart: () => null }));
+vi.mock("@/features/reports/public/filters", () => ({ ReportDateFilter: () => null }));
+vi.mock("@/components/common/ReportChart", () => ({ ReportTrendChart: () => null }));
 
 beforeEach(() => vi.resetAllMocks());
 

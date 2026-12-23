@@ -18,7 +18,7 @@ import axios from "../../../../../api/axios.js";
 
 const mockedPost = vi.mocked(axios.post);
 
-vi.mock("../../../warranty/renderers/warrantyCertificateHtml.js", () => ({
+vi.mock("@/features/warranty/public/certificate.js", () => ({
   printWarrantyCertificate: vi.fn(),
 }));
 

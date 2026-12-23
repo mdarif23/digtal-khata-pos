@@ -56,11 +56,10 @@ import {
   type EntitlementErrorInfo,
 } from "@/hooks/usePlanUpgrade";
 import { PlanUpgradeCard } from "@/components/common/PlanUpgradeCard";
-import type { LookupMatch } from "@/features/barcodes/barcode.api";
-import { useBarcodeScanner } from "@/features/barcodes/scanning/useBarcodeScanner";
-import { BarcodeScannerInput } from "@/features/barcodes/scanning/BarcodeScannerInput";
-import { BarcodeScanFeedback } from "@/features/barcodes/scanning/BarcodeScanFeedback";
-import { useSellUnits } from "@/features/pos/hooks/useSellUnits";
+import { type LookupMatch, useBarcodeScanner } from "@/features/barcodes/public/scanner";
+import { BarcodeScannerInput } from "@/features/barcodes/public/scanner-input";
+import { BarcodeScanFeedback } from "@/features/barcodes/public/scan-feedback";
+import { useSellUnits } from "@/features/pos/public/sell-units";
 import { downloadPackingList } from "../transferDocument";
 import { TransferExpensesPanel, TransferLanesPanel } from "../TransferPlanningControls";
 import { TransferDocumentsPanel } from "../TransferDocumentsPanel";

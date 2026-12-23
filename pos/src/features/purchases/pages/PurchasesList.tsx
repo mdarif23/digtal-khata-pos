@@ -39,7 +39,7 @@ import {
   SUPPLIER_RESPONSE_TONE_CLASS,
 } from "../utils/supplierResponse";
 import { PurchaseDetailsDrawer } from "../components/details/PurchaseDetailsDrawer";
-import { useProductSelectOptionsQuery } from "@/features/products/hooks/useProductOptions.js";
+import { useProductSelectOptionsQuery } from "@/features/products/public/selection-query.js";
 import type { PurchaseListItem } from "../purchase.types";
 
 type PurchaseNoticeState = {

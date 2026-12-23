@@ -6,7 +6,7 @@ import { ContactListLayout } from "../components/ContactListLayout";
 import { CustomersTable } from "../components/customers/CustomersTable";
 import { ContactImportExportButtons } from "../components/ContactImportExportButtons";
 import { CustomerDialog } from "../components/customers/CustomerDialog";
-import { useCustomersQuery } from "@/features/customers/hooks/useCustomers.js";
+import { useCustomersQuery } from "@/features/customers/public/queries.js";
 import { getCustomerDueSummaryApi } from "@/api/customer.api";
 import { formatCurrency } from "@/lib/format";
 import type { CustomerDue } from "@/types/customers.types";

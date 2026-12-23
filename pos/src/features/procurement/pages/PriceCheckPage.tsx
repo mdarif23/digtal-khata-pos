@@ -47,10 +47,10 @@ import { ConfirmDeleteDialog } from "@/components/common/ConfirmDeleteDialog";
 import { EmptyState } from "@/components/common/EmptyState";
 import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
-import { SupplierDialog } from "@/features/Contacts/components/suppliers/SuppliersDialog";
-import { useProductSelectOptionsQuery } from "@/features/products/hooks/useProductOptions.js";
-import { useProductsQuery } from "@/features/products/hooks/useProducts.js";
-import { useContactStore } from "@/features/Contacts/useContactStore";
+import { SupplierDialog } from "@/features/Contacts/public/supplier-dialog";
+import { useProductSelectOptionsQuery } from "@/features/products/public/selection-query.js";
+import { useProductsQuery } from "@/features/products/public/catalog.js";
+import { useSupplierSelection } from "@/features/Contacts/public/selection";
 import { usePermissions } from "@/hooks/usePermissions";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { createEntityPromiseToast } from "@/lib/toast-utils";
@@ -136,7 +136,7 @@ export function PriceCheckPage() {
 
   const products = useProductsQuery().data ?? [];
   const unitOptions = useProductSelectOptionsQuery().data?.units ?? [];
-  const { suppliers, getSuppliers } = useContactStore();
+  const { suppliers, getSuppliers } = useSupplierSelection();
 
   const [variantSearch, setVariantSearch] = useState("");
   const [search, setSearch] = useState("");

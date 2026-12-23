@@ -21,7 +21,7 @@ vi.mock("../usePurchaseStore", () => ({
 }));
 // Phase 6: the catalog refresh is a TanStack invalidateQueries — the real
 // products hook module runs against the harness QueryClient.
-vi.mock("@/features/products/hooks/useProducts", () => ({
+vi.mock("@/features/products/public/catalog", () => ({
   productKeys: { all: ["products"], catalog: () => ["products", 1, 2, "catalog"] },
   readProductsCache: () => [],
 }));

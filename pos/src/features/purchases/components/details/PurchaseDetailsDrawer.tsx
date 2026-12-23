@@ -11,9 +11,9 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { FileText } from "lucide-react";
-import { formatCurrency, formatDate } from "@/features/reports/utils/reportUtils";
+import { formatCurrency, formatDate } from "@/lib/format";
 import { formatQty } from "../../utils/uom";
-import { useLandedCostDocument } from "@/features/landed-cost/hooks/useLandedCost";
+import { useLandedCostDocument } from "@/features/landed-cost";
 import { PurchaseDocumentDialog } from "./PurchaseDocumentDialog";
 import { CommunicationSection } from "../communication/CommunicationSection";
 import { SupplierResponseSection } from "../communication/SupplierResponseSection";

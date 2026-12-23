@@ -6,7 +6,7 @@ import { toast } from "@/components/ui/toast";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { usePermissions } from "@/hooks/usePermissions";
-import { RegisterCountReviewDialog } from "@/features/cashRegisters/components/RegisterCountReviewDialog";
+import { RegisterCountReviewDialog } from "@/features/cashRegisters/public/count-review";
 
 /** Register shift summaries: expected vs counted cash and the variance. */
 export function RegisterSessionsReport() {

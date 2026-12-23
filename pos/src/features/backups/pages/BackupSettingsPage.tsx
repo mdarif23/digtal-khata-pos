@@ -38,8 +38,7 @@ import { BackupNowDialog } from "../components/BackupNowDialog";
 import { BackupScheduleCard } from "../components/BackupScheduleCard";
 import { BackupUploadDialog, downloadBackup } from "../components/BackupUploadDialog";
 import { RestoreDialog } from "../components/RestoreDialog";
-import { useOfflineStore } from "../../pos/offline/offlineStore";
-import { listOutbox } from "../../pos/offline/db";
+import { exportUnsyncedSales, usePendingExportAvailable, useUnsyncedCount } from "../../pos/public/backup";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 
 function formatBytes(bytes: number | null): string {
@@ -69,7 +68,8 @@ export default function BackupSettingsPage() {
   const backups = useBackups({ page: 1, pageSize: 50 });
   const verify = useVerifyBackup();
   const remove = useDeleteBackup();
-  const pendingCount = useOfflineStore((s) => s.pendingCount);
+  const unsyncedCount = useUnsyncedCount();
+  const showExport = usePendingExportAvailable();
 
   const [nowOpen, setNowOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -84,15 +84,17 @@ export default function BackupSettingsPage() {
   const latest = completed[0];
 
   const exportUnsynced = async () => {
-    const entries = await listOutbox();
-    const pending = entries.filter((e) => e.status === "pending" || e.status === "failed");
-    if (pending.length === 0) {
+    let blob: Blob | null;
+    try {
+      blob = await exportUnsyncedSales();
+    } catch (err) {
+      toast.add({ title: "Could not export unsynced sales", description: getErrorMessage(err), type: "error" });
+      return;
+    }
+    if (!blob) {
       toast.add({ title: "No unsynced sales to export", type: "info" });
       return;
     }
-    const blob = new Blob([JSON.stringify(pending, null, 2)], {
-      type: "application/json",
-    });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -122,14 +124,19 @@ export default function BackupSettingsPage() {
         </div>
       </div>
 
-      {pendingCount > 0 && (
+      {unsyncedCount > 0 && (
         <div className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
-          <span className="font-medium">{pendingCount} sale(s) recorded offline are not synced yet.</span>{" "}
-          They live only in this browser — sync from the POS screen, or{" "}
-          <button className="underline" onClick={() => void exportUnsynced()}>
-            export them as JSON
-          </button>{" "}
-          before restoring older data.
+          <span className="font-medium">
+            {unsyncedCount} unsynced {unsyncedCount === 1 ? "record" : "records"} on this register.
+          </span>{" "}
+          Sync or review these records on the POS screen before restoring.
+          {showExport && (
+            <> You can also{" "}
+              <button className="underline" onClick={() => void exportUnsynced()}>
+                export them as JSON
+              </button>. This file is unencrypted.
+            </>
+          )}
         </div>
       )}
 

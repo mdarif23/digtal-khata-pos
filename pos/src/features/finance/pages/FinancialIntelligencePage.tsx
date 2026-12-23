@@ -6,7 +6,7 @@ import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ReportTable } from "@/features/reports/components/ReportTable";
+import { ReportTable } from "@/components/common/ReportTable";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { fetchIntelligence, fetchIntelligenceBacktest, type Intelligence, type IntelligencePeriod } from "../finance.intelligence.api";
 

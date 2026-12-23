@@ -13,7 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { HardwareSettings } from "@/features/pos/components/receipt/HardwareSettings";
+import { HardwareSettings } from "@/features/pos/public/hardware-settings";
 import { DeviceEnrollment } from "../components/DeviceEnrollment";
 import { onStoreServer } from "@/api/axios";
 import { TerminalCard } from "../components/TerminalCard";

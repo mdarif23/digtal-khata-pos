@@ -4,7 +4,7 @@ import { Link } from "react-router";
 import { useSessionStore } from "@/auth/sessionStore";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { formatCurrency } from "@/features/reports/utils/reportUtils";
+import { formatCurrency } from "@/lib/format";
 import { getPerformanceApi } from "./commission.api";
 import { CommissionDashboardCharts } from "./CommissionDashboardCharts";
 

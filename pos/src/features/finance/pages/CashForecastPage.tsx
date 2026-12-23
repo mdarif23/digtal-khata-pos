@@ -6,8 +6,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
-import { ReportTable, type ReportColumn } from "@/features/reports/components/ReportTable";
-import { ReportTrendChart } from "@/features/reports/components/ReportChart";
+import { ReportTable, type ReportColumn } from "@/components/common/ReportTable";
+import { ReportTrendChart } from "@/components/common/ReportChart";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import {
   backtestCashSales, compareForecastSnapshot, fetchCashForecast, fetchForecastSnapshot, fetchForecastSnapshots,

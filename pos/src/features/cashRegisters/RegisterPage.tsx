@@ -22,9 +22,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { PermissionButton } from "@/components/common/PermissionGuard";
-import { formatCurrency, formatDateTime } from "@/features/reports/utils/reportUtils";
+import { formatCurrency, formatDateTime } from "@/lib/format";
 import {onStoreServer} from "@/api/axios";
-import { useOfflineStore } from "@/features/pos/offline/offlineStore.js";
+import { isRegisterOnline, recordDrawerOperation } from "@/features/pos/public/shift-operations";
 import { RegisterCountHistory } from "./components/RegisterCountHistory";
 import { ClosedRegisterReviews } from "./components/ClosedRegisterReviews";
 import { RegisterReconciliationSettings } from "./components/RegisterReconciliationSettings";
@@ -140,7 +140,7 @@ export function RegisterPage() {
         ? crypto.randomUUID()
         : (offlineSessionId ?? crypto.randomUUID());
     if (kind === "drawer.open") setOfflineSessionId(sessionId);
-    await useOfflineStore.getState().recordOfflineOp({
+    await recordDrawerOperation({
       kind,
       payload: { ...payload, clientSessionId: sessionId },
       summary: { total: 0, itemCount: 0, customerName: null },
@@ -154,7 +154,7 @@ export function RegisterPage() {
 
   const openMutation = useMutation({
     mutationFn: async (input: { registerId: number; openingCash: number }) => {
-      if(onStoreServer()&&!useOfflineStore.getState().online) throw new Error("Reconnect to the store server for shift operations.");
+      if (onStoreServer() && !isRegisterOnline()) throw new Error("Reconnect to the store server for shift operations.");
       if (!onStoreServer() && !navigator.onLine) {
         await queueOfflineOp(
           "drawer.open",
@@ -185,7 +185,7 @@ export function RegisterPage() {
       amount: number;
       note?: string;
     }) => {
-      if(onStoreServer()&&!useOfflineStore.getState().online) throw new Error("Reconnect to the store server for shift operations.");
+      if (onStoreServer() && !isRegisterOnline()) throw new Error("Reconnect to the store server for shift operations.");
       if (!onStoreServer() && !navigator.onLine) {
         await queueOfflineOp(
           "drawer.movement",
@@ -220,7 +220,7 @@ export function RegisterPage() {
 
   const closeMutation = useMutation({
     mutationFn: async (input: { sessionId: number; countedCash: number }) => {
-      if(onStoreServer()&&!useOfflineStore.getState().online) throw new Error("Reconnect to the store server for shift operations.");
+      if (onStoreServer() && !isRegisterOnline()) throw new Error("Reconnect to the store server for shift operations.");
       if (!onStoreServer() && !navigator.onLine) {
         await queueOfflineOp(
           "drawer.close",

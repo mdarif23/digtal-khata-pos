@@ -43,7 +43,7 @@ import {
 } from "@/components/ui/table";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { toast } from "@/components/ui/toast";
-import { useProductSelectOptionsQuery } from "@/features/products/hooks/useProductOptions.js";
+import { useProductSelectOptionsQuery } from "@/features/products/public/selection-query.js";
 import {
   formatCurrency,
   formatNumber,

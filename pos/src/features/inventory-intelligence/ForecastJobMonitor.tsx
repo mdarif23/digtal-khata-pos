@@ -6,7 +6,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { StatusBadge } from "@/components/common/StatusBadge";
-import { healthTimestamp } from "@/features/inventory-health/inventoryHealth.presentation";
+import { healthTimestamp } from "@/features/inventory-health/public/presentation";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { forecastAlertKinds, getForecastMonitor, refreshLocationForecast, saveForecastJobSettings,
   type ForecastAlertKind, type ForecastJobSettings, type ForecastMonitor } from "./forecastJobs.api";

@@ -3,17 +3,13 @@ import { DollarSign, FileText, ShoppingBag, TrendingUp } from "lucide-react";
 import { reportsApi } from "../api/reports.api";
 import { useReportData } from "../hooks/useReportData";
 import type { ReportFilters, SalesDailyRow } from "../types/report.types";
-import {
-  exportToCsv,
-  formatCurrency,
-  formatDate,
-  formatNumber,
-} from "../utils/reportUtils";
-import { ReportHeader } from "../components/ReportHeader";
+import { formatCurrency, formatDate, formatNumber } from "@/lib/format";
+import { exportToCsv } from "../utils/reportUtils";
+import { ReportHeader } from "@/components/common/ReportHeader";
 import { ReportDateFilter } from "../components/ReportDateFilter";
-import { ReportMetricCard } from "../components/ReportMetricCard";
-import { ReportTrendChart } from "../components/ReportChart";
-import { ReportTable, type ReportColumn } from "../components/ReportTable";
+import { ReportMetricCard } from "@/components/common/ReportMetricCard";
+import { ReportTrendChart } from "@/components/common/ReportChart";
+import { ReportTable, type ReportColumn } from "@/components/common/ReportTable";
 
 export function SalesSummaryReport() {
   const [filters, setFilters] = useState<ReportFilters>({

@@ -1,5 +1,5 @@
 import QRCode from "qrcode";
-import type { SaleReceiptData } from "../../pos/types/receipt.types.js";
+import type { SaleReceiptData } from "@/features/pos/public/receipt-data.js";
 import type { DocumentBranding, ReceiptConfig } from "../schemas/documentSettings.schema.js";
 import {
   escapeAttr,

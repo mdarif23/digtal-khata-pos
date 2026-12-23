@@ -8,7 +8,7 @@ import { listScenarios, previewScenarios, saveScenario, type SavedScenario, type
 vi.mock("../finance.scenario.api", async (original) => ({
   ...await original<typeof import("../finance.scenario.api")>(), previewScenarios: vi.fn(), listScenarios: vi.fn(), saveScenario: vi.fn(),
 }));
-vi.mock("@/features/reports/components/ReportChart", () => ({
+vi.mock("@/components/common/ReportChart", () => ({
   ReportTrendChart: ({ lines }: { lines: { name: string }[] }) => <output aria-label="Chart series">{lines.map((line) => line.name).join(", ")}</output>,
 }));
 

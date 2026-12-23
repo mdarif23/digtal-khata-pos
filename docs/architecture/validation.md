@@ -25,6 +25,7 @@ npm run build
 ```
 
 - [ ] Confirm `npm run test:shared` builds both packages and runs `npm run check:consumer` against their declarations. Check package boundaries and singleton runtimes. Compare exceptions by exact source and target. A stable count can hide a new violation.
+- [ ] In web features, use named exports at the feature root or a flat `public/<topic>.ts` entry. Keep route trees out of reusable modules. Include lazy imports, test mocks and type imports in boundary checks. Compare the directed runtime targets for each feature, including any new reverse dependency, against the previous report.
 - [ ] Check route navigation, lazy chunks and offline shell references. Confirm every referenced file exists exactly once. Compare bytes, cache refresh and startup behavior with A01. A changed filename or asset count alone does not prove a regression.
 
 ## API
@@ -62,6 +63,13 @@ Run from `ezPosBackend` with a lab-only `DATABASE_URL`, synthetic `AUTH_JWT_SECR
   ```
 
 - [ ] Repeat against compiled API and web inputs using `E2E_API_BUILT=1` and `E2E_POS_BUILT=1`. Include lost response, reload, cash, split tender, basket edits, tracked stock, return and receipt history. Run the broader register, accessibility and merchant journeys with their actual supporting services and flags. Unset POS-only mode for website journeys.
+
+For the A05 web suite, keep POS-only mode enabled with the compiled servers and the loopback settings above. Run this command from the root of a disposable checkout. Playwright sets a test-only session refresh limit for the shared loopback address. Override `REFRESH_RATE_LIMIT_MAX` explicitly when testing throttling itself.
+
+```powershell
+npm run test:e2e -w pos -- pos-checkout.spec.ts queue-recovery.spec.ts products.spec.ts inventory-health.spec.ts workflows.spec.ts core-pos-lifecycle.spec.ts core-pos-followup.spec.ts stock-transfers.spec.ts purchase-retry.spec.ts --workers=1 --timeout=90000
+```
+
 - [ ] For merchant performance tests, prepare the matching built POS preview in `pos/node_modules/.cache/merchant-isolated` with the isolated API origin. Use `E2E_ISOLATED_PORTS=1` and `E2E_CORE_POS_LOAD=1` with `npm run test:merchant -w pos`. Check the [merchant configuration](../../pos/playwright.merchant.config.ts) for port and server prerequisites. Compare the same dataset and concurrency over repeated runs. Report median and p95, error counts, queue drain and stock reconciliation. Set performance tolerances from A01 before refactoring.
 - [ ] Website — install independently, then run `npm run lint -- --max-warnings 0`, `npx next typegen`, `npx tsc --noEmit`, `npm test` and `npm run build` inside the app. Run `node qa/browser.mjs chromium`, then Firefox and WebKit using their lower-case engine names. Include `node qa/browser.mjs chromium --gallery`. These runs share ports 3197 and 3198 and can write screenshot evidence. Use disposable copies.
 - [ ] Storefront — use the CI test-domain and mock renderer configuration. Run `npx tsc --noEmit`, `npm test` and `npm run build` inside the app. Verify hosted purchase, tenant separation and stock reservation against the API.

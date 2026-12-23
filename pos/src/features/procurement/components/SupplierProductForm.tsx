@@ -4,7 +4,7 @@ import { useSessionStore } from "@/auth/sessionStore";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { usePurchaseUnits } from "@/features/purchases/hooks/usePurchaseUnits";
+import { usePurchaseUnits } from "@/features/purchases/public/units";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { findCatalogVariants, saveSupplierProduct, type Availability, type CatalogEntry, type CatalogVariant } from "../api/supplierCatalog.api";
 

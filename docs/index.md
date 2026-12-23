@@ -3,7 +3,8 @@
 Start with the [repository guide](../README.md) for setup and tests.
 See the [repository map](architecture/repository-map.md) for ownership,
 the [A01–A03 record](architecture/a01-a03.md) for baseline and CI results
-and [A04](architecture/a04.md) for shared checkout and native client checks.
+[A04](architecture/a04.md) for shared checkout and native client checks
+and [A05](architecture/a05.md) for web feature interfaces and regression results.
 The [architecture plan](architecture/implementation-plan.md) sets the
 order of changes. Use the [validation guide](architecture/validation.md)
 to check the current revision. Historical results describe earlier builds.

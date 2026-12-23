@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
 import { usePermissions } from "@/hooks/usePermissions";
-import { formatDate } from "@/features/reports/utils/reportUtils";
+import { formatDate } from "@/lib/format";
 import {
   Check,
   ChevronDown,

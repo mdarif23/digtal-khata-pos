@@ -13,14 +13,10 @@ import {
 import { reportsApi } from "../api/reports.api";
 import { useReportData } from "../hooks/useReportData";
 import type { ReportFilters } from "../types/report.types";
-import {
-  formatCurrency,
-  formatDateTime,
-  formatNumber,
-} from "../utils/reportUtils";
-import { ReportHeader } from "../components/ReportHeader";
+import { formatCurrency, formatDateTime, formatNumber } from "@/lib/format";
+import { ReportHeader } from "@/components/common/ReportHeader";
 import { ReportDateFilter } from "../components/ReportDateFilter";
-import { ReportMetricCard } from "../components/ReportMetricCard";
+import { ReportMetricCard } from "@/components/common/ReportMetricCard";
 
 export function RegisterCloseReport() {
   const [filters, setFilters] = useState<ReportFilters>({

@@ -3,16 +3,13 @@ import { CreditCard, Banknote, QrCode, Wallet } from "lucide-react";
 import { reportsApi } from "../api/reports.api";
 import { useReportData } from "../hooks/useReportData";
 import type { ReportFilters, PaymentMethodRow } from "../types/report.types";
-import {
-  exportToCsv,
-  formatCurrency,
-  formatNumber,
-} from "../utils/reportUtils";
-import { ReportHeader } from "../components/ReportHeader";
+import { formatCurrency, formatNumber } from "@/lib/format";
+import { exportToCsv } from "../utils/reportUtils";
+import { ReportHeader } from "@/components/common/ReportHeader";
 import { ReportDateFilter } from "../components/ReportDateFilter";
-import { ReportMetricCard } from "../components/ReportMetricCard";
-import { ReportPieChart } from "../components/ReportChart";
-import { ReportTable, type ReportColumn } from "../components/ReportTable";
+import { ReportMetricCard } from "@/components/common/ReportMetricCard";
+import { ReportPieChart } from "@/components/common/ReportChart";
+import { ReportTable, type ReportColumn } from "@/components/common/ReportTable";
 
 export function PaymentMethodReport() {
   const [filters, setFilters] = useState<ReportFilters>({

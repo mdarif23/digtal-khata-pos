@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { getActiveBusinessId } from "@/api/axios.js";
 import { getCustomersApi } from "@/api/customer.api.js";
-import { loadCustomersWithCache } from "@/features/pos/offline/catalog.js";
+import { loadCustomersWithCache } from "@/features/pos/public/customer-catalog";
 import type { InputValue } from "@/types/customers.types.js";
 
 /**
@@ -10,8 +10,8 @@ import type { InputValue } from "@/types/customers.types.js";
  * useCustomerStore — it is UI state, not data-fetching.
  *
  * The queryFn IS the offline wrapper: on network failure the IndexedDB
- * catalog copy loads exactly as before (loadCustomersWithCache contract:
- * network error → cached rows + offlineMode; cached === null → rethrow).
+ * catalog copy can be returned for the active register. The public
+ * catalog loader rejects when the cache is missing or the register changes.
  *
  * Keys are business-scoped. Location/business switching is a full page
  * reload today (api/axios switchLocation), so keys cannot go stale across

@@ -2,7 +2,7 @@ import { Bar, CartesianGrid, ComposedChart, Line, ReferenceLine, Tooltip, XAxis,
 import { ChartResponsiveContainer } from "@/components/common/ChartResponsiveContainer";
 import { Card } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { healthQuantity } from "@/features/inventory-health/inventoryHealth.presentation";
+import { healthQuantity } from "@/features/inventory-health/public/presentation";
 import type { DemandSeries, Replenishment } from "./inventoryIntelligence.api";
 import { addDays, dateLabel } from "./inventoryIntelligence.presentation";
 

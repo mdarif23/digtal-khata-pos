@@ -12,14 +12,15 @@ import {
 } from "@/components/ui/dialog.js";
 import { Button } from "@/components/ui/button.js";
 import { Kbd } from "@/components/common/Kbd.js";
-import { CheckCircle2, Printer, Eye, PlusCircle, Check, Copy, Link2, ShieldCheck, Send } from "lucide-react";
+import { CheckCircle2, Printer, Eye, PlusCircle, Link2, ShieldCheck, Send } from "lucide-react";
 import axios from "../../../../api/axios.js";
 import type { SaleReceiptData } from "../../types/receipt.types.js";
 import { resolveReceiptConfig, usePrintReceipt } from "../../hooks/usePrintReceipt.js";
+import { ReceiptSummary } from "./ReceiptSummary.js";
 import { ReceiptPrintDialog } from "./ReceiptPrintDialog.js";
-import { printWarrantyCertificate } from "@/features/warranty/renderers/warrantyCertificateHtml.js";
+import { printWarrantyCertificate } from "@/features/warranty/public/certificate.js";
 import { usePermissions } from "@/hooks/usePermissions.js";
-import { sendSaleReceiptApi, type CommChannel, type SendReceiptOutcome } from "@/features/comms/comms.api.js";
+import { sendSaleReceiptApi, type CommChannel, type SendReceiptOutcome } from "@/features/comms";
 import { toast } from "@/components/ui/toast.js";
 
 interface SaleSuccessDialogProps {
@@ -141,79 +142,7 @@ export function SaleSuccessDialog({
               </DialogDescription>
             </DialogHeader>
 
-            {/* Invoice & Total Highlight Box */}
-            <div className="w-full bg-muted/50 rounded-xl p-4 border space-y-2.5 text-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-muted-foreground">
-                  {t("saleSuccess:invoiceNumber", { defaultValue: "Invoice Number:" })}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleCopyInvoice}
-                  className="font-mono font-bold flex items-center gap-1.5 hover:text-primary transition-colors cursor-pointer"
-                  title={t("saleSuccess:clickToCopyInvoice", {
-                    defaultValue: "Click to copy invoice",
-                  })}
-                >
-                  <span>{receipt.invoiceNumber}</span>
-                  {copied ? (
-                    <Check className="size-3.5 text-emerald-600" />
-                  ) : (
-                    <Copy className="size-3.5 text-muted-foreground" />
-                  )}
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between">
-                <span className="text-muted-foreground">
-                  {t("saleSuccess:finalTotal", { defaultValue: "Final Total:" })}
-                </span>
-                <span className="font-mono font-bold text-base text-foreground">
-                  ৳{receipt.finalTotal.toFixed(2)}
-                </span>
-              </div>
-
-              {receipt.deliveryFee !== undefined && (
-                <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <span>{t("payment:delivery.fee")}</span>
-                  <span className="font-mono">৳{receipt.deliveryFee.toFixed(2)}</span>
-                </div>
-              )}
-              <div className="flex items-center justify-between text-xs text-muted-foreground pt-1 border-t">
-                <span>
-                  {t("saleSuccess:amountPaid", { defaultValue: "Amount Paid:" })}
-                </span>
-                <span className="font-mono font-medium text-foreground">
-                  ৳{receipt.paidAmount.toFixed(2)}
-                </span>
-              </div>
-
-              {receipt.change > 0 && (
-                <div className="flex items-center justify-between text-xs text-emerald-600 font-medium">
-                  <span>
-                    {t("saleSuccess:changeDue", {
-                      defaultValue: "Change Due to Customer:",
-                    })}
-                  </span>
-                  <span className="font-mono font-bold">
-                    ৳{receipt.change.toFixed(2)}
-                  </span>
-                </div>
-              )}
-
-              {receipt.dueAmount > 0 && (
-                <div className="flex items-center justify-between text-xs text-red-600 font-semibold">
-                  <span>
-                    {t("saleSuccess:outstandingBalance", {
-                      defaultValue: "Outstanding Balance:",
-                    })}
-                  </span>
-                  <span className="font-mono font-bold">
-                    ৳{receipt.dueAmount.toFixed(2)}
-                  </span>
-                </div>
-              )}
-            </div>
+            <ReceiptSummary receipt={receipt} copied={copied} onCopy={handleCopyInvoice} />
           </div>
 
           <DialogFooter className="flex-col sm:flex-col gap-2 mt-4 pt-2 border-t">

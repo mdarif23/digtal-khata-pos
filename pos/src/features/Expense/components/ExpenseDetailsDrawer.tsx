@@ -12,7 +12,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { PermissionButton } from "@/components/common/PermissionGuard";
 import { ConfirmDeleteDialog } from "@/components/common/ConfirmDeleteDialog";
-import { formatCurrency, formatDate } from "@/features/reports/utils/reportUtils";
+import { formatCurrency, formatDate } from "@/lib/format";
 import {
   getAttachmentUrlApi,
   ATTACHMENT_ACCEPT,

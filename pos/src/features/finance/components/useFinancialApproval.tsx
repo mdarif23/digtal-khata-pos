@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ManagerApprovalDialog } from "@/features/cashRegisters/components/ManagerApprovalDialog";
+import { ManagerApprovalDialog } from "@/features/cashRegisters/public/approval";
 
 export function useFinancialApproval() {
   const [pending, setPending] = useState<{

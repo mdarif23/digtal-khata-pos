@@ -1,6 +1,6 @@
 import React from "react";
 import type { LucideIcon } from "lucide-react";
-import { formatCurrency, formatNumber } from "../utils/reportUtils";
+import { formatCurrency, formatNumber } from "@/lib/format";
 
 interface ReportMetricCardProps {
   title: string;

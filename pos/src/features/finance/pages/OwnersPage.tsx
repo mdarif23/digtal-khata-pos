@@ -31,7 +31,7 @@ import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
 import { createEntityPromiseToast } from "@/lib/toast-utils";
 import { formatCurrency } from "@/lib/format";
-import { ReportTable, type ReportColumn } from "@/features/reports/components/ReportTable";
+import { ReportTable, type ReportColumn } from "@/components/common/ReportTable";
 import {
   createOwnerApi,
   recordCapitalTransactionApi,

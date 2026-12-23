@@ -1,4 +1,4 @@
-import { findCatalogVariant } from "@/features/products/hooks/useCatalogPage.js";
+import { findCatalogVariant } from "@/features/products/public/register-catalog.js";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Pencil, Plus, Trash2 } from "lucide-react";
@@ -21,8 +21,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { productCatalogActions, useProductsQuery } from "@/features/products/hooks/useProducts.js";
-import type { ProductType } from "@/features/products/product.types.js";
+import { productCatalogActions, useProductsQuery } from "@/features/products/public/catalog.js";
+import type { ProductType } from "@/features/products/public/catalog-types.js";
 
 const EMPTY_PRODUCT_LIST: ProductType[] = [];
 import { useCartStore } from "@/features/pos/stores/useCartStore";

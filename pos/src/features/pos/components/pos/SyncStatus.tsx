@@ -13,9 +13,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog.js";
-import {CounterRecovery} from "@/features/hardware/components/CounterRecovery";
+import { CounterRecovery, CounterHealth } from "@/features/hardware/public/counter-status";
 import {destination} from "../../offline/continuity";
-import {CounterHealth} from "@/features/hardware/components/StoreOperations";
 import { confirmationState } from "@ezpos/pos-core";
 import { useOfflineStore } from "../../offline/offlineStore.js";
 import { recoverLegacySale } from "../../offline/db.js";

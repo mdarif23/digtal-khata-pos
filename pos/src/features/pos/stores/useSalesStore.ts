@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { queryClient } from "@/lib/queryClient";
-import { productKeys } from "@/features/products/hooks/useProducts.js";
+import { productKeys } from "@/features/products/public/catalog-keys.js";
 import {
   clearSellUnitsCache,
   sellUnitsKeys,

@@ -1,6 +1,6 @@
 # ezPos commercial architecture implementation plan
 
-**Status — A01–A03 passed all ten hosted checks. A04 passed local validation.** See the [baseline and hosted results](a01-a03.md), [A04 lab record](a04.md) and [repository map](repository-map.md). A05–A10 have not started. The original review used development commit `6d3c28657c19216371916952d40854b7f9782675`. This plan covers software work in an isolated lab. Physical acceptance, production signing, deployment and merchant rollout remain on hold.
+**Status — A01–A04 passed hosted CI. A05 passed local validation.** See the [baseline](a01-a03.md), [A04 hosted results](a04.md#hosted-a04-verification), [A05 lab record](a05.md) and [repository map](repository-map.md). A06–A10 have not started. The original review used development commit `6d3c28657c19216371916952d40854b7f9782675`. This plan covers software work in an isolated lab. Physical acceptance, production signing, deployment and merchant rollout remain on hold.
 
 The goal is to let a team change one business feature without accidentally changing another shop's stock, checkout results or recovery behavior. Keep one modular backend and the existing npm workspaces. Make dependencies explicit before changing where applications live.
 
@@ -130,10 +130,10 @@ Use lower-case kebab-case for new feature directories. A feature exposes only it
 
 Migrate one group of consumers at a time. Assign each caller file to exactly one agent, even if it uses several providers. The coordinator removes resolved entries from [the exception list](../../scripts/existing-feature-imports.txt).
 
-- [ ] **A05.1** — Start with 30 report utility and 17 report table edges. Retain business-specific formatting in reports. Move only generic rendering into shared web UI. Avoid importing the entire reports page tree into checkout.
-- [ ] **A05.2** — Finish remaining reports consumers, then products and barcodes. The original 73, 56 and 40 edges include the first 47. Do not count them twice.
-- [ ] **A05.3** — Replace direct reads of the POS offline database from backups with a tested public operation. Migrate the other POS, inventory health and finance callers. Preserve scope, permission and error handling.
-- [ ] **A05.4** — Resolve remaining edges in small batches. Extract cart editing, tender state and receipt presentation from large components only behind tested interfaces. Keep route URLs, IndexedDB stores, cart keys and service-worker update behavior.
+- [x] **A05.1** — Start with 30 report utility and 17 report table edges. Retain business-specific formatting in reports. Move only generic rendering into shared web UI. Avoid importing the entire reports page tree into checkout.
+- [x] **A05.2** — Finish remaining reports consumers, then products and barcodes. The original 73, 56 and 40 edges include the first 47. Do not count them twice.
+- [x] **A05.3** — Replace direct reads of the POS offline database from backups with a tested public operation. Migrate the other POS, inventory health and finance callers. Preserve scope, permission and error handling.
+- [x] **A05.4** — Resolve remaining edges in small batches. Extract cart editing, tender state and receipt presentation from large components only behind tested interfaces. Keep route URLs, IndexedDB stores, cart keys and service-worker update behavior.
 
 **Exit** — On the reviewed baseline the first batch reduces 309 to at most 262. Target zero private cross-feature imports at phase end. Any remaining edge keeps the phase open until resolved or explicitly accepted with an owner and removal condition. No replacement through a broad re-export, new runtime cycle, broken lazy route or offline asset.
 

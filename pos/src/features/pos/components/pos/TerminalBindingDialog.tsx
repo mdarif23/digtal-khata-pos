@@ -4,7 +4,7 @@ import { usePermissions } from "@/hooks/usePermissions.js";
 import { toast } from "@/components/ui/toast";
 import axios from "../../../../api/axios.js";
 import { bindThisTerminal, getBoundTerminalId } from "../../../../api/axios.js";
-import { createTerminalApi } from "@/features/hardware/terminals.api.js";
+import { createTerminalApi, StationClaim } from "@/features/hardware/public/pairing.js";
 import { Button } from "@/components/ui/button.js";
 import { Spinner } from "@/components/ui/spinner.js";
 import {
@@ -16,7 +16,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog.js";
 
-import { StationClaim } from "@/features/hardware/components/DeviceEnrollment";
 
 interface TerminalOption {
   stationRequired?: boolean;

@@ -48,6 +48,10 @@ function reference(node, verbatim) {
     return [node.moduleReference.expression, node.isTypeOnly];
   if (ts.isCallExpression(node)) {
     const callee = unwrap(node.expression);
+    if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) &&
+        callee.expression.text === "vi" &&
+        /^(?:mock|doMock|unmock|doUnmock|importActual|importMock)$/.test(callee.name.text))
+      return [node.arguments[0], false];
     if (callee.kind === ts.SyntaxKind.ImportKeyword ||
       (ts.isIdentifier(callee) && callee.text === "require") ||
       (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) &&
@@ -81,11 +85,16 @@ function resolve(file, specifier) {
 }
 
 // A type reference and a value import of the same module count as one runtime edge.
-export function imports(file, source) {
+export function imports(file, source, forbidden = []) {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+  const entry = publicEntry.test(file);
   const records = new Map();
   const verbatim = file.startsWith("ezPosBackend/");
   function visit(node) {
+    if (entry && ts.isExportDeclaration(node) &&
+        (!node.exportClause || !ts.isNamedExports(node.exportClause))) {
+      forbidden.push(file + " must name each public export");
+    }
     const ref = reference(node, verbatim);
     const specifier = ref?.[0] && literalString(ref[0]);
     if (specifier !== undefined) {
@@ -102,6 +111,9 @@ export function imports(file, source) {
 const native = /^(ezPosDesktop|ezPosMobile)\//;
 const backendRoot = /^ezPosBackend\/src\/modules\/([^/]+)(?:\/|$)/;
 const featureRoot = /^pos\/src\/features\/([^/]+)(?:\/|$)/;
+// A feature may provide several independent entry points so a query does
+// not import an entire UI. Nested helpers and test files remain private.
+const publicEntry = /^pos\/src\/features\/[^/]+\/public\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.tsx?)?$/;
 const testFile = /(?:\.(?:test|spec)\.|\/(?:__tests__|test)\/)/;
 
 function checkImport({file, target, specifier}, errors) {
@@ -121,7 +133,7 @@ function checkImport({file, target, specifier}, errors) {
   } else {
     const feature = file.match(featureRoot)?.[1];
     const other = target.match(/^pos\/src\/features\/([^/]+)\/(.+)$/);
-    if (feature && other && other[1] !== feature && other[2] !== "index")
+    if (feature && other && other[1] !== feature && other[2] !== "index" && !publicEntry.test(target))
       errors.features.push(file + " -> " + target);
   }
 }
@@ -176,13 +188,21 @@ function graph(root, files) {
   return {cycles, report: {summary, inventory}};
 }
 
-export function review(files) {
+export function review(files, { checkEntries = false } = {}) {
   const errors = {forbidden: [], features: [], native: []};
   const modules = new Map();
   for (const [file, source] of files) {
-    const edges = imports(file, source);
+    const edges = imports(file, source, errors.forbidden);
     if (backendRoot.test(file) || featureRoot.test(file)) modules.set(file, edges);
     for (const edge of edges) checkImport(edge, errors);
+  }
+  if (checkEntries) {
+    for (const edges of modules.values()) {
+      for (const {file, target} of edges) {
+        if (publicEntry.test(target) && !modules.has(target + ".ts") && !modules.has(target + ".tsx"))
+          errors.forbidden.push(file + " -> missing public entry " + target);
+      }
+    }
   }
   const backend = graph(backendRoot, modules);
   const pos = graph(featureRoot, modules);

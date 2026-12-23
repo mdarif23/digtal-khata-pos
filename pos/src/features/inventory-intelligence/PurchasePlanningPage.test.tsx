@@ -4,13 +4,13 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeEach, expect, it, vi } from "vitest";
 import { useSessionStore } from "@/auth/sessionStore";
-import { getStockWorklist } from "@/features/inventory-health/inventoryHealth.api";
+import { getStockWorklist } from "@/features/inventory-health/public/stock";
 import PurchasePlanningPage from "./PurchasePlanningPage";
 import { approveDraft, compareSuppliers, previewDraft, type SupplierComparison } from "./purchasePlanning.api";
 
 vi.mock("@/api/axios", () => ({ default: {}, switchLocation: vi.fn() }));
-vi.mock("@/features/inventory-health/inventoryHealth.api", async (original) => ({
-  ...await original<typeof import("@/features/inventory-health/inventoryHealth.api")>(), getStockWorklist: vi.fn(),
+vi.mock("@/features/inventory-health/public/stock", async (original) => ({
+  ...await original<typeof import("@/features/inventory-health/public/stock")>(), getStockWorklist: vi.fn(),
 }));
 vi.mock("./purchasePlanning.api", async (original) => ({
   ...await original<typeof import("./purchasePlanning.api")>(),

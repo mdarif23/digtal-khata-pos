@@ -1,8 +1,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useCustomerStore } from "@/store/useCustomerStore";
-import { useBundleQuickAdd } from "@/features/pos/hooks/useBundleQuickAdd";
-import type { PosBundle } from "@/features/pos/bundleCart";
+import { useBundleQuickAdd, type PosBundle } from "@/features/pos/public/bundle-quick-add";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useIntelligence, intelligenceError, type BuyAgain } from "./customerIntelligence.api";
 

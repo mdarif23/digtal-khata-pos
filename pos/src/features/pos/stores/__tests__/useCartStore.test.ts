@@ -26,7 +26,7 @@ const catalogState = vi.hoisted(() => ({
 
 // Phase 6: the cart rebuild reads the catalog from the TanStack Query cache
 // (readProductsCache) instead of the removed Zustand products array.
-vi.mock("@/features/products/hooks/useProducts.js", () => ({
+vi.mock("@/features/products/public/catalog.js", () => ({
   readProductsCache: () => catalogState.products,
   productCatalogActions: {
     tryTakeVariantStock: catalogState.tryTakeVariantStock,

@@ -42,7 +42,7 @@ import {
   bundleNormalTotalOf,
   validateBundleForm,
 } from "../bundleForm";
-import { useProductsQuery } from "@/features/products/hooks/useProducts";
+import { useProductsQuery } from "@/features/products/public/catalog";
 import {
   useCampaigns,
   useCreatePromotion,

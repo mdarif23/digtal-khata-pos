@@ -5,11 +5,9 @@ import {Input} from "@/components/ui/input";
 import {usePermissions} from "@/hooks/usePermissions";
 import {getBoundTerminalId,onStoreServer,isOfflineFallbackActive} from "@/api/axios";
 import {useSessionStore} from "@/auth/sessionStore";
-import {useOfflineStore} from "../../pos/offline/offlineStore";
-import {listOutbox,registerScope} from "../../pos/offline/db";
-import {destination} from "../../pos/offline/continuity";
-import {compareQueue,protect,queueCopy,unlock} from "../../pos/offline/protection";
-import {prepareResume} from "../../pos/offline/resume";
+import {
+  compareProtectedQueue, counterRecoveryStatus, exportProtectedQueue, prepareResume,
+} from "../../pos/public/counter-recovery";
 
 export function CounterRecovery(){
   const bn=useTranslation().i18n.language?.startsWith("bn");
@@ -23,9 +21,8 @@ export function CounterRecovery(){
     if(busy)return;
     setBusy(true);setInfo("");
     try{
-      const scope=registerScope("outbox"),target=destination();
-      const state=useOfflineStore.getState();
       if(action==="prepare"){
+        const state=counterRecoveryStatus();
         if(!store||!state.online||state.checkingFailed||!state.checkedAt||Date.now()-state.checkedAt>45000||isOfflineFallbackActive())
           throw Error("Reconnect");
         const end=await prepareResume(phrase,useSessionStore.getState(),state.connection,getBoundTerminalId());
@@ -34,19 +31,15 @@ export function CounterRecovery(){
       }
       if(!manager)throw Error("Manager required.");
       if(action==="export"){
-        const data=queueCopy(await listOutbox(),scope,target);
-        const bytes=await protect(data,phrase,"queue");
-        if(scope!==registerScope("outbox")||target!==destination())throw Error("Changed counter");
+        const bytes=await exportProtectedQueue(phrase);
         const url=URL.createObjectURL(new Blob([bytes],{type:"application/octet-stream"}));
         const link=document.createElement("a");
         link.href=url;link.download="ezpos-queue-"+Date.now()+".bin";link.click();
         setTimeout(()=>URL.revokeObjectURL(url),2000);
         setInfo(bn?"ফাইল যাচাই করুন। মূল রসিদ মুছবেন না।":"Compare the saved file below. Keep the original records.");
       }else{
-        if(!file||file.size>32*1024*1024+44)throw Error("Select a protected copy.");
-        const data=await unlock(new Uint8Array(await file.arrayBuffer()),phrase,"queue");
-        const result=compareQueue(data,await listOutbox(),scope,target);
-        if(scope!==registerScope("outbox")||target!==destination())throw Error("Changed counter");
+        if(!file)throw Error("Select a protected copy.");
+        const result=await compareProtectedQueue(file,phrase);
         setInfo((bn?"মিল / অনুপস্থিত / অমিল":"Matched / missing / conflicting")+" · "+result.matched+" / "+result.missing.length+" / "+result.conflicts.length+
           " · "+[...result.missing,...result.conflicts].slice(0,20).join(", "));
       }

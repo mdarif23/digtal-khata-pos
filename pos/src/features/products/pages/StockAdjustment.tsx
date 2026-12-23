@@ -24,11 +24,10 @@ import {
 } from "@/features/products/hooks/useProducts.js";
 import { queryClient } from "@/lib/queryClient.js";
 import { buildVariantOptionsLabel } from "@/lib/variantDisplay";
-import type { LookupMatch } from "@/features/barcodes/barcode.api";
-import { useBarcodeScanner } from "@/features/barcodes/scanning/useBarcodeScanner";
-import { BarcodeScanFeedback } from "@/features/barcodes/scanning/BarcodeScanFeedback";
-import { createCatalogLookup } from "@/features/barcodes/scanning/catalogLookup";
-import { ManagerApprovalDialog } from "@/features/cashRegisters/components/ManagerApprovalDialog";
+import { type LookupMatch, useBarcodeScanner } from "@/features/barcodes/public/scanner";
+import { BarcodeScanFeedback } from "@/features/barcodes/public/scan-feedback";
+import { createCatalogLookup } from "@/features/barcodes/public/catalog-lookup";
+import { ManagerApprovalDialog } from "@/features/cashRegisters/public/approval";
 import { InventoryAdjustmentApprovalSettings } from "../components/InventoryAdjustmentApprovalSettings";
 import { usePermissions } from "@/hooks/usePermissions";
 

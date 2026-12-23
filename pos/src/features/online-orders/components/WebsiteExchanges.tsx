@@ -3,8 +3,8 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import api from "@/api/axios";
 import { useSessionStore } from "@/auth/sessionStore";
 import { Button } from "@/components/ui/button";
-import { ExchangeDialog } from "@/features/pos/components/pos/ExchangeDialog";
-import type { ExchangePayload } from "@/features/pos/sales.api";
+import { ExchangeDialog } from "@/features/pos/public/exchange-dialog";
+import type { ExchangePayload } from "@/features/pos/public/returns";
 import type { OrderDetail } from "../types/onlineOrders.types";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 

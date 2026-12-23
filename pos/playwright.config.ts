@@ -76,6 +76,9 @@ export default defineConfig({
         DATABASE_URL: testDatabaseUrl,
         BACKEND_URL: apiOrigin,
         AUTH_RATE_LIMIT_MAX: "10000",
+        // All isolated browser contexts share one loopback IP. Keep an explicit
+        // lower ceiling available for rate-limit tests.
+        REFRESH_RATE_LIMIT_MAX: process.env.REFRESH_RATE_LIMIT_MAX ?? "10000",
         PORT: apiPort,
         CORS_ORIGINS: `${posOrigin},${websiteOrigin}`,
       },

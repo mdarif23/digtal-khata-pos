@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useFinancialApproval } from "@/features/finance/components/useFinancialApproval";
+import { useFinancialApproval } from "@/features/finance/public/approval";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Controller, useForm } from "react-hook-form";
 import { z } from "zod";

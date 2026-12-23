@@ -1,7 +1,7 @@
 import {
   ProductType,
   ProductVariantType,
-} from "../products/product.schema";
+} from "@/features/products/public/catalog-types";
 import { ReceiveItemsFormValues } from "./schemas/receiveItem.schema";
 
 export interface PurchaseStoreType {

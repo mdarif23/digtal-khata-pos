@@ -23,7 +23,7 @@ const lists = {
   native: "existing-native-imports.txt",
   backend: "existing-backend-cycles.txt",
 };
-const actual = review(sources());
+const actual = review(sources(), {checkEntries: true});
 const errors = [...actual.forbidden];
 for (const [group, name] of Object.entries(lists)) {
   const approved = read(new URL(name, import.meta.url)).split(/\r?\n/).filter(Boolean);

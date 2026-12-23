@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { TriangleAlert } from "lucide-react";
 import { useSessionStore } from "@/auth/sessionStore";
-import { healthMoney, healthQuantity } from "@/features/inventory-health/inventoryHealth.presentation";
-import { getPurchaseWarnings, type PurchaseWarningLine } from "@/features/inventory-health/inventoryOperations.api";
+import { healthMoney, healthQuantity } from "@/features/inventory-health/public/presentation";
+import { getPurchaseWarnings, type PurchaseWarningLine } from "@/features/inventory-health/public/purchase-warnings";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 
 export function PurchaseInventoryWarnings({ items }: { items: PurchaseWarningLine[] }) {

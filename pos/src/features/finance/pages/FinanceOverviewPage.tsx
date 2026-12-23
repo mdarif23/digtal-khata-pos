@@ -44,8 +44,7 @@ import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
 import { createEntityPromiseToast } from "@/lib/toast-utils";
 import { formatCurrency, formatDate } from "@/lib/format";
-import { ReportDateFilter } from "@/features/reports/components/ReportDateFilter";
-import type { ReportFilters } from "@/features/reports/types/report.types";
+import { ReportDateFilter, type ReportFilters } from "@/features/reports/public/filters";
 import {
   activateFinanceApi,
   getReconciliationApi,

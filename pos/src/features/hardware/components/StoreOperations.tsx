@@ -7,18 +7,17 @@ import {useEffect,useState} from "react";
 import {useTranslation} from "react-i18next";
 import api,{onStoreServer} from "@/api/axios";
 import {usePermissions} from "@/hooks/usePermissions";
-import {useOfflineStore} from "@/features/pos/offline/offlineStore";
-import {fresh,checkOfflineReady} from "@/features/pos/offline/continuity";
+import {useCounterStatus,fresh,checkOfflineReady} from "@/features/pos/public/counter-status";
 import {Button} from "@/components/ui/button";
 import type {TerminalSummary} from "../terminals.api";
 
 export function CounterHealth({compact=false}:{compact?:boolean}){
   const bn=useTranslation().i18n.language?.startsWith("bn");
-  const c=useOfflineStore(s=>s.connection);
-  const failed=useOfflineStore(s=>s.checkingFailed);
-  const checked=useOfflineStore(s=>s.checkedAt);
-  const failedCount=useOfflineStore(s=>s.failedCount);
-  const unsent=useOfflineStore(s=>s.pendingCount);
+  const c=useCounterStatus(s=>s.connection);
+  const failed=useCounterStatus(s=>s.checkingFailed);
+  const checked=useCounterStatus(s=>s.checkedAt);
+  const failedCount=useCounterStatus(s=>s.failedCount);
+  const unsent=useCounterStatus(s=>s.pendingCount);
   const unknown=bn?"অজানা":"Unknown";
   const queue=fresh(c?.bridge??null,90000)?c?.queue:null;
   const printer=printerWarning(queue,!!bn)??(queue==="listed"?(bn?"তালিকায় আছে":"Queue listed"):queue==="missing"?(bn?"পাওয়া যায়নি":"Missing"):queue==="unavailable"?(bn?"যাচাই করা যায়নি":"Check failed"):unknown);
@@ -98,9 +97,9 @@ export function StoreOperations({location,locationId,terminal}:{location:string|
     finally{setBusy(false);refresh(v=>v+1);}
   }
   const store=onStoreServer();
-  const connection=useOfflineStore(s=>s.connection);
-  const checkedAt=useOfflineStore(s=>s.checkedAt);
-  const failed=useOfflineStore(s=>s.checkingFailed);
+  const connection=useCounterStatus(s=>s.connection);
+  const checkedAt=useCounterStatus(s=>s.checkedAt);
+  const failed=useCounterStatus(s=>s.checkingFailed);
   useEffect(()=>{
     setReview(undefined);setFleet(undefined);
     if(!reports)return;

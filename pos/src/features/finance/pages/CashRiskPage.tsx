@@ -7,7 +7,7 @@ import { PageHeader } from "@/components/common/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { ReportTable, type ReportColumn } from "@/features/reports/components/ReportTable";
+import { ReportTable, type ReportColumn } from "@/components/common/ReportTable";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { cashRiskHorizons, fetchCashRisk, saveCashRiskPolicy, type CashRisk, type CashRiskEvent, type CashRiskSettings } from "../finance.cashRisk.api";
 

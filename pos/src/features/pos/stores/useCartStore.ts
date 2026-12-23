@@ -14,7 +14,7 @@ import { HoldCartItems } from "@/features/pos/types/cart.types.js";
 import {
   productCatalogActions,
   readProductsCache,
-} from "@/features/products/hooks/useProducts.js";
+} from "@/features/products/public/catalog.js";
 import { fetchSellUnits } from "../hooks/useSellUnits.js";
 import { useSessionStore } from "@/auth/sessionStore.js";
 
@@ -654,7 +654,7 @@ export async function resumeHeldItems(
     [...new Set(slimItems.map((item) => item.variantId))].map(
       async (variantId) => {
         if (!products.some(row => row.variants.some(v => v.id === variantId))) {
-          const { findCatalogVariant } = await import("@/features/products/hooks/useCatalogPage.js");
+          const { findCatalogVariant } = await import("@/features/products/public/register-catalog.js");
           const product = await findCatalogVariant(variantId).catch(() => undefined);
           if (product) products.push(product);
         }

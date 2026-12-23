@@ -13,7 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { formatDateTime } from "@/features/reports/utils/reportUtils";
+import { formatDateTime } from "@/lib/format";
 import { ConfirmDeleteDialog } from "@/components/common/ConfirmDeleteDialog";
 import { PermissionButton } from "@/components/common/PermissionGuard";
 import {

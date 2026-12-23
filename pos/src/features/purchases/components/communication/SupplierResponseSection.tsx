@@ -21,7 +21,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { usePermissions } from "@/hooks/usePermissions";
-import { formatDate } from "@/features/reports/utils/reportUtils";
+import { formatDate } from "@/lib/format";
 import { ClipboardList } from "lucide-react";
 import type { SupplierResponseStatus } from "../../purchase.types.js";
 import {

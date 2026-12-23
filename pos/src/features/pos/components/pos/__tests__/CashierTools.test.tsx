@@ -11,8 +11,8 @@ import { saveSpeedKeysApi } from "../../../speedKeys/speedKeys.api";
 
 const {post,put}=vi.hoisted(()=>({post:vi.fn(),put:vi.fn()}));
 vi.mock("@/api/axios",()=>({default:{post,put}}));
-vi.mock("@/features/Contacts/components/customers/CustomerDialog",()=>({CustomerDialog:vi.fn()}));
-vi.mock("@/features/customers/hooks/useCustomers",()=>({useCustomersQuery:()=>({data:[]})}));
+vi.mock("@/features/Contacts/public/customer-dialog",()=>({CustomerDialog:vi.fn()}));
+vi.mock("@/features/customers/public/queries",()=>({useCustomersQuery:()=>({data:[]})}));
 
 afterEach(()=>{
   cleanup();

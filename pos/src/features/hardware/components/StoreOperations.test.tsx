@@ -7,7 +7,11 @@ const role=vi.hoisted(()=>({manager:true,language:"en"}));
 vi.mock("@/api/axios",()=>({default:{get:vi.fn(),post:vi.fn()},onStoreServer:()=>true}));
 vi.mock("@/hooks/usePermissions",()=>({usePermissions:()=>({hasPermission:()=>role.manager})}));
 vi.mock("react-i18next",()=>({useTranslation:()=>({i18n:{language:role.language}})}));
-vi.mock("@/features/pos/offline/offlineStore",()=>({useOfflineStore:(selector:(v:object)=>unknown)=>selector({connection:null,checkingFailed:true,pendingCount:2,failedCount:1})}));
+vi.mock("@/features/pos/public/counter-status", async original => ({
+  ...await original<typeof import("@/features/pos/public/counter-status")>(),
+  useCounterStatus: (selector: (v: object) => unknown) =>
+    selector({ connection: null, checkedAt: null, checkingFailed: true, pendingCount: 2, failedCount: 1 }),
+}));
 beforeEach(()=>{
   role.manager=true;role.language="en";
   vi.mocked(api.get).mockImplementation(async path=>({data:{data:path.endsWith("/approvals")?

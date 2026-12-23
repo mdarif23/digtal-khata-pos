@@ -11,8 +11,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import {
   ReportBarChart,
   ReportPieChart,
-} from "@/features/reports/components/ReportChart";
-import { formatCurrency } from "@/features/reports/utils/reportUtils";
+} from "@/components/common/ReportChart";
+import { formatCurrency } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { BudgetsSection } from "./ExpenseBudgets";
 import {

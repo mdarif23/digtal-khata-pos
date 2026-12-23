@@ -42,9 +42,9 @@ import {
   type MemberRole,
 } from "../users.api";
 import { userKeys, useUsersQuery } from "../hooks/useUsers.js";
-import type { RoleSummary } from "@/features/roles/roles.api";
-import { useRolesListQuery } from "@/features/roles/hooks/useRoles.js";
-import { useLocationsQuery } from "@/features/locations/hooks/useLocations.js";
+import type { RoleSummary } from "@/features/roles";
+import { useRolesListQuery } from "@/features/roles";
+import { useLocationsQuery } from "@/features/locations";
 
 const STAFF_PASSWORD_MIN = 8;
 

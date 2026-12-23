@@ -7,7 +7,7 @@ import { fetchPlanningStock, previewPlanning, type Impact, type PlanningPreview,
 import { FinancialPlanningPage } from "./FinancialPlanningPage";
 
 vi.mock("../finance.planning.api", () => ({ fetchPlanningStock: vi.fn(), previewPlanning: vi.fn() }));
-vi.mock("@/features/reports/components/ReportChart", () => ({ ReportTrendChart: () => null }));
+vi.mock("@/components/common/ReportChart", () => ({ ReportTrendChart: () => null }));
 
 const origin = "2026-12-10";
 const due = "2026-12-14";

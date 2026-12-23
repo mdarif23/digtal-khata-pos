@@ -5,18 +5,17 @@ import { expect, it, vi } from "vitest";
 import { WebsiteExchanges } from "./WebsiteExchanges";
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
-vi.mock("@/api/axios", () => ({ default: api }));
+vi.mock("@/api/axios", () => ({
+  default: api, getActiveBusinessId: () => 7, getActiveLocationId: () => 1,
+}));
 vi.mock("@/auth/sessionStore", () => ({ useSessionStore: () => 7 }));
-const settle = vi.hoisted(() => vi.fn());
-vi.mock("@/features/pos/sales.api", () => ({ createExchangeApi: settle }));
-vi.mock("@/features/pos/quote.api", () => ({ quoteSaleApi: async () => ({ finalTotal: 250 }) }));
-vi.mock("@/features/pos/stores/useSalesStore", () => ({ refreshStockAfterTransaction: vi.fn() }));
-vi.mock("@/features/pos/hooks/useSales", () => ({ saleKeys: { list: () => ["sales"] } }));
-vi.mock("@/features/products/hooks/useProducts", () => ({ useProductsQuery: () => ({ data: [] }) }));
-vi.mock("@/features/barcodes/scanning/useBarcodeScanner", () => ({
+vi.mock("@/features/products/public/catalog", () => ({
+  useProductsQuery: () => ({ data: [] }), productKeys: { catalog: () => ["products"] },
+}));
+vi.mock("@/features/barcodes/public/scanner", () => ({
   useBarcodeScanner: () => ({ state: { last: null } }),
 }));
-vi.mock("@/features/cashRegisters/components/ManagerApprovalDialog", () => ({
+vi.mock("@/features/cashRegisters/public/approval", () => ({
   ManagerApprovalDialog: () => null,
 }));
 vi.mock("@/components/ui/toast", () => ({ toast: { add: vi.fn() } }));
@@ -29,6 +28,12 @@ const request = {
 };
 const refresh = vi.fn();
 function show(returnedQuantity = 0) {
+  api.post.mockImplementation(async (path: string) => {
+    if (path === "/sales/quote") return { data: { data: { finalTotal: 250 } } };
+    if (path === "/sales/42/exchange") return { data: { data: { sale: { invoiceNumber: "EX-42" }, difference: 40 } } };
+    if (path.endsWith("/decline")) return { data: {} };
+    throw new Error("Unexpected POST " + path);
+  });
   api.get.mockResolvedValue({ data: { data: [request] } });
   const order = {
     id: 42,
@@ -58,15 +63,14 @@ it("opens the requested invoice and replacements for review", async () => {
   expect(await screen.findByText("Return · Red shirt × 1")).toBeVisible();
   expect(screen.getByText("Replace with · Green shirt × 1")).toBeVisible();
   await userEvent.click(screen.getByText("Review exchange"));
-  settle.mockResolvedValue({ sale: { invoiceNumber: "EX-42" }, difference: 40 });
   const submit = await screen.findByText("Record exchange");
   expect(screen.queryByText("Restock")).toBeNull();
   expect(screen.getByRole("checkbox")).toBeDisabled();
   await waitFor(() => expect(submit).toBeEnabled(), { timeout: 4000 });
   await userEvent.click(submit);
   await waitFor(() =>
-    expect(settle).toHaveBeenCalledWith(
-      42,
+    expect(api.post).toHaveBeenCalledWith(
+      "/sales/42/exchange",
       expect.objectContaining({
         websiteExchangeId: "request-1",
         idempotencyKey: "request-1",

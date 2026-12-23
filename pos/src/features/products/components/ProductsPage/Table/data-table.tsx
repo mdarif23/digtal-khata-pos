@@ -14,9 +14,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { features, type DataTableFeatures } from "./data-table-features";
+import { features, type DataTableFeatures } from "@/components/common/data-table/data-table-features";
 import { Fragment, useEffect, useState } from "react";
-import { DataTableViewOptions } from "./data-table-view-options";
+import { DataTableViewOptions } from "@/components/common/data-table/data-table-view-options";
 import { Check, Download, Pencil, X } from "lucide-react";
 import {
   ProductVariantType,

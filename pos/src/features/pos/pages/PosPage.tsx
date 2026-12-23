@@ -1,8 +1,8 @@
 import { WindowsRecovery } from "../components/pos/WindowsRecovery.js";
 import { useDesktopDraft } from "../offline/desktopDraft.js";
 import { WindowsCustomer } from "../components/pos/WindowsCustomer";
-import { findCatalogVariant } from "@/features/products/hooks/useCatalogPage.js";
-import { PosCustomerAssistant } from "@/features/customers/intelligence/PosCustomerAssistant";
+import { findCatalogVariant } from "@/features/products/public/register-catalog.js";
+import { PosCustomerAssistant } from "@/features/customers/public/checkout-assistant";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useSessionStore } from "@/auth/sessionStore";
@@ -30,18 +30,18 @@ import {
 } from "../schemas/cart.schema.js";
 import { useHotkeyAction } from "../hotkeys/hotkeyBus";
 import { PosHotkeyManager } from "../hotkeys/PosHotkeyManager";
-import { QuickRequestToolbarButton } from "@/features/demand-tracker/components/QuickRequestToolbarButton.js";
+import { QuickRequestToolbarButton } from "@/features/demand-tracker/public/quick-request.js";
 import { usePrintReceipt } from "../hooks/usePrintReceipt";
 import { RegisterDesk } from "../components/pos/RegisterDesk";
 import { CfdManageDialog } from "../cfd/CfdManageDialog";
 import { SalespersonSelect } from "../components/pos/SalespersonSelect";
-import { useCommissionAttributionMode } from "@/features/commission/commission.api";
+import { useCommissionAttributionMode } from "@/features/commission";
 import { pushCfdPayloadApi } from "../cfd/cfd.api";
 import { buildCfdCartPayload, buildCfdPaidPayload } from "../cfd/cfdPayload";
 import { useCartStore } from "@/features/pos/stores/useCartStore.js";
 import { queryClient } from "@/lib/queryClient.js";
-import { customerKeys } from "@/features/customers/hooks/useCustomers.js";
-import { productCatalogActions, productKeys } from "@/features/products/hooks/useProducts.js";
+import { customerKeys } from "@/features/customers/public/queries.js";
+import { productCatalogActions, productKeys } from "@/features/products/public/catalog.js";
 import {
   Card,
   CardContent,
@@ -67,14 +67,14 @@ import {
   type OfflineSaleRecord,
 } from "../components/receipt/OfflineSaleRecordedDialog.js";
 import { LocationBadge } from "@/components/common/LocationBadge";
-import { RegisterDialog } from "@/features/cashRegisters/components/RegisterDialog";
-import { ManagerApprovalDialog } from "@/features/cashRegisters/components/ManagerApprovalDialog";
-import { useFinancialApproval } from "@/features/finance/components/useFinancialApproval";
+import { RegisterDialog } from "@/features/cashRegisters/public/register-dialog";
+import { ManagerApprovalDialog } from "@/features/cashRegisters/public/approval";
+import { useFinancialApproval } from "@/features/finance/public/approval";
 import { usePermissions } from "@/hooks/usePermissions";
 import { SyncStatusIndicator } from "@/features/pos/components/pos/SyncStatus.js";
 import { NotificationBell } from "@/features/pos/components/pos/NotificationBell.js";
 import { useHardwareStore } from "@/hardware/deviceManager.js";
-import { requestDrawerOpen } from "@/features/hardware/drawerCommands";
+import { requestDrawerOpen } from "@/features/hardware/public/drawer";
 import { useOfflineStore } from "@/features/pos/offline/offlineStore.js";
 import { useRealtimeStore } from "@/features/pos/offline/realtime.js";
 import { TerminalBindingDialog } from "@/features/pos/components/pos/TerminalBindingDialog.js";

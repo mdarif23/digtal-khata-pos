@@ -287,6 +287,38 @@ describe("PaymentModal", () => {
     expect(dueOption).toBeDisabled();
   });
 
+  it.each([
+    { scenario: "walk-in", customerId: null, methods: ["cash", "bangla_qr", "card", "gift_card"] },
+    { scenario: "credit paused", customerId: 5, methods: ["cash", "bangla_qr", "card", "store_credit", "loyalty_points", "gift_card"] },
+  ])("stops adding split rows when all eligible methods are used and reopens a freed method ($scenario)", async ({ customerId, methods }) => {
+    const user = userEvent.setup();
+    const paused = customerId !== null;
+    mockedGet.mockImplementation(async (url: string) => ({
+      data: { data: url === "/pos-settings" ? { creditSalesPaused: paused } : { balance: 0 } },
+    }));
+    try {
+      render(<Harness customerId={customerId} />);
+      if (paused) await screen.findByText(/Credit sales are paused/);
+      await user.click(screen.getByRole("button", { name: "Split" }));
+      const add = screen.getByRole("button", { name: "+ Add payment method" });
+      const selected = () => screen.getAllByLabelText<HTMLSelectElement>(/^Tender method \d+$/)
+        .map(row => row.value);
+      for (let i = 2; i < methods.length; i++) await user.click(add);
+      expect(selected()).toEqual(methods);
+      expect(add).toBeDisabled();
+      await user.click(add);
+      expect(selected()).toEqual(methods);
+
+      await user.click(screen.getByRole("button", { name: "Remove Card row" }));
+      expect(add).toBeEnabled();
+      await user.click(add);
+      expect(selected()).toEqual([...methods.filter(method => method !== "card"), "card"]);
+      expect(add).toBeDisabled();
+    } finally {
+      mockBalances();
+    }
+  });
+
   it("disables direct and split due payments on a LAN register with a customer", async () => {
     const user = userEvent.setup();
     mockedGet.mockImplementation(async (url: string) => ({

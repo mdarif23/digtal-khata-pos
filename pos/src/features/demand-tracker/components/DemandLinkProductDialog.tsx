@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
 import { getErrorMessage } from "@/utils/getErrorMessage";
-import { useProductsQuery } from "@/features/products/hooks/useProducts.js";
+import { useProductsQuery } from "@/features/products/public/catalog.js";
 import { useLinkDemandProduct } from "../hooks/useDemand.js";
 import type { DemandListRow } from "../types/demand.types.js";
 

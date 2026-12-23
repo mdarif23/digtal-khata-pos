@@ -21,19 +21,18 @@ import { PurchaseRetryNotice } from "../components/PurchaseRetryNotice";
 import { purchaseWriteWasRejected, usePurchaseWriteRequest } from "../hooks/usePurchaseWriteRequest";
 import type { CreatePurchaseInput } from "../purchase.types";
 import { toast } from "@/components/ui/toast";
-import {
+import type {
   ProductType,
   ProductVariantType,
-} from "@/features/products/product.schema";
-import { useProductSelectOptionsQuery } from "@/features/products/hooks/useProductOptions.js";
+} from "@/features/products/public/catalog-types";
+import { useProductSelectOptionsQuery } from "@/features/products/public/selection-query.js";
 import {
   productKeys,
   readProductsCache,
   useProductsQuery,
-} from "@/features/products/hooks/useProducts.js";
+} from "@/features/products/public/catalog.js";
 import { queryClient } from "@/lib/queryClient.js";
-import type { ProductType as ProductTypeType } from "@/features/products/product.types.js";
-import { getVariantPurchaseCost } from "@/features/products/utils/getVariantPurchaseCost";
+import { getVariantPurchaseCost } from "@/features/products/public/purchase-cost";
 import type { PurchaseCart } from "../purchase.types";
 import { PurchaseInventoryWarnings } from "../components/purchases/PurchaseInventoryWarnings";
 import { PurchaseTable } from "../components/purchases/PurchaseTable";
@@ -44,13 +43,10 @@ import {
   pickDefaultPurchaseUnit,
 } from "../hooks/usePurchaseUnits";
 import { scanStepInLineUnit, unitCostFromBase } from "../utils/uom";
-import {
-  type LookupMatch,
-} from "@/features/barcodes/barcode.api";
-import { useBarcodeScanner } from "@/features/barcodes/scanning/useBarcodeScanner";
-import { useScanFailureToast } from "@/features/barcodes/scanning/useScanFailureToast";
-import { BarcodeScanFeedback } from "@/features/barcodes/scanning/BarcodeScanFeedback";
-import { createCatalogLookup } from "@/features/barcodes/scanning/catalogLookup";
+import { useBarcodeScanner, type LookupMatch } from "@/features/barcodes/public/scanner";
+import { useScanFailureToast } from "@/features/barcodes/public/failure-toast";
+import { BarcodeScanFeedback } from "@/features/barcodes/public/scan-feedback";
+import { createCatalogLookup } from "@/features/barcodes/public/catalog-lookup";
 
 const roundCurrency = (value: number | null | undefined) => {
   const amount = Number(value);
@@ -397,7 +393,7 @@ export function PurchasesOrder() {
   // else resolves against the server (alias barcodes, newer codes).
   const lookup = useCallback(
     createCatalogLookup(
-      (): ProductTypeType[] => toActiveProducts(readProductsCache()),
+      (): ProductType[] => toActiveProducts(readProductsCache()),
     ),
     [],
   );

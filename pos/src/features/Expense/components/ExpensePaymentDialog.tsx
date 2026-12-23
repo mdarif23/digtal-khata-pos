@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactElement } from "react";
-import { useFinancialApproval } from "@/features/finance/components/useFinancialApproval";
+import { useFinancialApproval } from "@/features/finance/public/approval";
 import { createRequestUuid } from "@/lib/createRequestUuid";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -21,7 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { createEntityPromiseToast } from "@/lib/toast-utils";
-import { formatCurrency } from "@/features/reports/utils/reportUtils";
+import { formatCurrency } from "@/lib/format";
 import {
   getCurrentRegisterSessionApi,
   type ExpensePaymentPayload,

@@ -6,8 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { useProductsQuery } from "@/features/products/hooks/useProducts";
-import type { ProductSelectOptions } from "@/features/products/product.types";
+import { useProductsQuery } from "@/features/products/public/catalog";
+import type { ProductSelectOptions } from "@/features/products/public/catalog-types";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 
 const endpoint = "/inventory/expiry-policy";

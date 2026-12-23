@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router";
 import api from "@/api/axios";
 import { useSessionStore } from "@/auth/sessionStore";
-import { formatCurrency } from "@/features/reports/utils/reportUtils";
+import { formatCurrency } from "@/lib/format";
 import type { CommissionEntryRow } from "./commission.api";
 
 type Profile = {

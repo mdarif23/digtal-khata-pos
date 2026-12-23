@@ -38,6 +38,31 @@ test("Vite root URLs obey the same feature boundaries as the @ alias", () => {
   assert.deepEqual(violations(file, 'import("/src/features/pos/index.ts")'), []);
 });
 
+test("feature APIs are flat, named and point to a real module", () => {
+  const file = "pos/src/features/orders/page.tsx";
+  const api = "pos/src/features/products/public/catalog-lookup.ts";
+  const consumer = [file, 'const lookup = () => import("@/features/products/public/catalog-lookup.js");'];
+  const provider = [api, 'export { findVariant } from "../catalog";'];
+  assert.deepEqual(review([consumer, provider], {checkEntries: true}).forbidden, []);
+  assert.equal(review([consumer], {checkEntries: true}).forbidden.length, 1);
+  assert.deepEqual(violations(file, 'import type { Item } from "../products/public/catalog-lookup"'), []);
+  for (const target of ["public", "public/catalog/internal", "public/catalog.test", "public/../hooks/catalog"]) {
+    assert.equal(violations(file, `import "@/features/products/${target}"`).length, 1);
+  }
+  for (const source of ['export * from "../hooks"', 'export * as api from "../hooks"']) {
+    assert.equal(violations(api, source).length, 1);
+  }
+});
+
+test("mocked modules respect the same cross-feature boundaries", () => {
+  const file = "pos/src/features/orders/retry.test.ts";
+  for (const call of ["mock", "doMock", "unmock", "doUnmock", "importActual", "importMock"]) {
+    assert.deepEqual(violations(file, `vi.${call}("@/features/pos/offline/db.js")`),
+      [file + " -> pos/src/features/pos/offline/db"]);
+    assert.deepEqual(violations(file, `vi.${call}("@/features/pos/public/backup")`), []);
+  }
+});
+
 test("workspace links and Windows root casing cannot hide application or package sources", () => {
   const file = "pos/src/features/orders/view.ts";
   for (const specifier of [

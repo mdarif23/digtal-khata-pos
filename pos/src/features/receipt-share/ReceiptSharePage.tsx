@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { publicApi } from "@/api/axios";
 import { Button } from "@/components/ui/button";
-import { renderReceiptHtml } from "@/features/receipt-settings/renderers/receiptHtml";
-import { normalizeReceiptConfig } from "@/features/receipt-settings/schemas/documentSettings.schema";
-import type { SaleReceiptData } from "@/features/pos/types/receipt.types";
-import type { DocumentBranding, ReceiptConfig } from "@/features/receipt-settings/schemas/documentSettings.schema";
+import { renderReceiptHtml } from "@/features/receipt-settings/public/receipt";
+import {
+  normalizeReceiptConfig,
+  type DocumentBranding,
+  type ReceiptConfig,
+} from "@/features/receipt-settings/public/settings";
+import type { SaleReceiptData } from "@/features/pos/public/receipt-data";
 
 /**
  * P3 Phase 4 (N1-10, D12): the PUBLIC receipt-share page — token in the URL,

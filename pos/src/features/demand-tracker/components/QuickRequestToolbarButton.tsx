@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/common/Kbd";
 import { PermissionButton } from "@/components/common/PermissionGuard";
 import { usePermissions } from "@/hooks/usePermissions.js";
-import { useHotkeyAction } from "@/features/pos/hotkeys/hotkeyBus";
+import { useHotkeyAction } from "@/features/pos/public/hotkeys";
 import { QuickRequestDialog } from "./QuickRequestDialog.js";
 
 /**

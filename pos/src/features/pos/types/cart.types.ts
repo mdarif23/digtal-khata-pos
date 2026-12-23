@@ -1,6 +1,5 @@
 import { CartSchemaType } from "@/features/pos/schemas/cart.schema";
-import { ProductType } from "@/features/products/product.schema";
-import { ProductsTypes } from "@/features/products/products.types";
+import { ProductType, ProductsTypes } from "@/features/products/public/catalog-types";
 import type React from "react";
 import { UseFormReturn } from "react-hook-form";
 

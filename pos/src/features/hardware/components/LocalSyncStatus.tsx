@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import api from "../../../api/axios.js";
-import { formatDateTime } from "@/features/reports/utils/reportUtils";
+import { formatDateTime } from "@/lib/format";
 
 interface SyncStatusData {
   lanMode?: boolean;
