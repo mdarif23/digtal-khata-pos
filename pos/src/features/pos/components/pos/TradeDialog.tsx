@@ -17,16 +17,26 @@ import {
   selectReversalLine,
   basketTradeActions,
   trackedReplacements,
+  previewCommand,
+  isExchangePreview,
   tradeCommand,
   redemptionPoints,
   usedBasket,
   type Basket,
+  type ExchangePreview,
   type TradeForm,
   type TradeHistory,
   type TradeRights,
   type TradeReceipt,
   type Original,
 } from "@ezpos/pos-core";
+import {
+  ExchangeSettlement,
+  RefundDestination,
+  StockRouting,
+  exchangeRefunds,
+  reviewMessage,
+} from "./ReversalOptions";
 
 const call = async <T,>(body: unknown) =>
   (await api.post<{ data: T }>("/auth/device/trade", body)).data.data;
@@ -58,6 +68,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
     [rights, allow] = useState<TradeRights>();
   const [invoice, search] = useState(""),
     [original, select] = useState<Original>(),
+    [preview, setPreview] = useState<ExchangePreview>(),
     [history, save] = useState<TradeHistory>({});
   const [error, fail] = useState(""),
     [result, present] = useState<TradeReceipt>(),
@@ -109,6 +120,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
     image("");
     allow(undefined);
     select(undefined);
+    setPreview(undefined);
     search("");
     void run(async () => {
       const h = await call<TradeHistory>({ action: "local" });
@@ -123,7 +135,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
       );
       if (!shift || shift.terminalId !== window.ezposDesktop?.terminalId)
         throw Error("Open a shift on this register first.");
-      setOrder({ ...basket(), shiftId: shift.id });
+      setOrder({ ...structuredClone(basket()), shiftId: shift.id });
       allow(await call<TradeRights>({ action: "status" }));
     });
   }
@@ -133,16 +145,33 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
     handled.current=requested;
     if(!open && !busy && !blocked)start();
   },[requested,blocked,busy,open,start]);
+  function checkReplacement() {
+    if (!order || form?.action !== "exchange") return;
+    // A background refresh or shortcut can change the basket while the
+    // dialog is open. A matching total alone does not identify its contents.
+    try {
+      if (!blocked && JSON.stringify({...basket(),shiftId:order.shiftId}) === JSON.stringify(order)) return;
+    } catch {
+      // The current basket may no longer qualify for an exchange.
+    }
+    resetOriginal();
+    throw Error("The replacement basket changed. Reopen Payments & returns and review the items again.");
+  }
   async function submit(recover: boolean) {
     image("");
     let body: unknown;
     if (recover && pending) body = { action: "recover", key: pending.key };
     else if (form && order) {
+      if (review) throw Error(review);
+      checkReplacement();
+      if (previewRequired && (!preview || form.amount !== String(preview.difference)))
+        throw Error("Preview this exchange again before confirming.");
       body = {
         ...tradeCommand(form, order, original, rights?.redemption),
         key: crypto.randomUUID(),
       };
-      set({ ...form, pin: "" });
+      set({ ...form, pin: "", reference:"", externalConfirmed: false });
+      setPreview(undefined);
     } else return;
     const receipt = await call<TradeReceipt>(body);
     if (usedBasket(receipt)) finish();
@@ -152,8 +181,52 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
     if (receipt.status === "pending" && receipt.code)
       image(await QRCode.toDataURL(receipt.code, { width: 300, margin: 4 }));
   }
-  const patch = (change: Partial<TradeForm>) =>
-    form && set({ ...form, ...change });
+  const options = !!rights?.reversalOptions;
+  const previewRequired = options && form?.action === "exchange";
+  const review = options && original && form ? reviewMessage(original, form.action) : "";
+  function patch(change: Partial<TradeForm>) {
+    if (!form) return;
+    // A change in items or stock routing requires a new calculation.
+    // Changes to settlement or notes only require fresh approval.
+    const edit = previewRequired && Object.keys(change).some(k =>
+      !["pin","reason","refundMethod","collectionMethod","reference","externalConfirmed"].includes(k));
+    if (edit) setPreview(undefined);
+    set({...form, pin:"", ...change, ...(edit && {amount:"", reference:"", externalConfirmed:false})});
+  }
+  function resetOriginal() {
+    setPreview(undefined);
+    select(undefined);
+    if (form) set({...blankTrade, action:form.action});
+  }
+  async function lookup() {
+    if (!form) return;
+    resetOriginal();
+    const sale = await call<Original>({ action: "lookup", invoice });
+    select(sale);
+    if (options && form.action !== "void") {
+      const methods = sale.refundMethods;
+      const refundMethod = methods?.includes("original_tenders") ? "original_tenders" : methods?.[0];
+      set({...blankTrade, action:form.action, category:"customer_request", disposition:"restock",
+        ...(form.action === "return" && refundMethod && {refundMethod})});
+    }
+  }
+  async function calculate() {
+    if (!order || !original || !form) return;
+    checkReplacement();
+    setPreview(undefined);
+    const result = await call<unknown>(previewCommand(form, order, original));
+    if (!isExchangePreview(result, order.total))
+      throw Error("Check the original invoice and refresh replacement prices.");
+    const refundMethod = exchangeRefunds(original)[0];
+    const collectionMethod = original.collectionMethods?.[0];
+    if ((result.difference < 0 && !refundMethod) || (result.difference > 0 && !collectionMethod))
+      throw Error("Ask a manager to review the payment options in the web POS.");
+    const {refundMethod: _oldRefund, collectionMethod: _oldCollection, ...selection} = form;
+    set({...selection, pin:"", amount:String(result.difference), reference:"", externalConfirmed:false,
+      ...(result.difference < 0 && refundMethod && {refundMethod}),
+      ...(result.difference > 0 && collectionMethod && {collectionMethod})});
+    setPreview(result);
+  }
   const filled = !!order?.items.length;
   const tracked = order ? trackedReplacements(order) : [];
   const choices = filled
@@ -161,6 +234,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
     : (["return", "void"] as const);
   const {available,selected,restock,rows,next,editQuantity,toggle,serialChoices} = reversalLines(original,form);
   const reverse = form && ["return", "exchange", "void"].includes(form.action);
+  const approval = reverse && !!original && !review && (!previewRequired || !!preview);
   const r = result ?? (!pending && !form ? history.last : undefined);
   return (
     <>
@@ -228,16 +302,21 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                     : "Provider " + money(r.providerAmount!)}
                 </p>
               )}
-              {r.cashOut != null && (
+              {r.cashOut != null && r.action !== "exchange" && (
                 <p>
                   Cash out {money(r.cashOut)} · Due reduced{" "}
                   {money(r.receivableReduction ?? 0)} · Electronic{" "}
                   {money(r.electronic ?? 0)}
                 </p>
               )}
+              {!!r.storeCredit && <p>Store credit issued {money(r.storeCredit)}</p>}
+              {r.disposition && <p>Stock disposition · {r.disposition}</p>}
               {r.difference != null && (
-                <p>Cash difference {money(r.difference)}</p>
+                r.externalIn ? <p>{r.collectionMethod === "card" ? "External card" : "External Bangla QR"} · {money(r.externalIn)}</p>
+                  : r.electronic ? <p>Electronic refund {money(r.electronic)}</p>
+                  : <p>Cash difference {money(r.difference)}</p>
               )}
+              {r.status === "review" && <p>Ask a manager to check payment status in the web POS before handling money again.</p>}
               {code && pending && (
                 <>
                   <img
@@ -279,6 +358,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                   <Button
                     key={a}
                     onClick={() => {
+                      setPreview(undefined);
                       select(undefined);
                       search("");
                       fail("");
@@ -306,31 +386,29 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                     <input
                       className={input}
                       value={invoice}
+                      maxLength={50}
                       onChange={(e) => {
                         search(e.target.value);
-                        select(undefined);
-                        patch({...selectReversalLine(form.action),savedLines:[]});
+                        resetOriginal();
                       }}
                     />
                   </label>
                   <Button
                     variant="outline"
-                    onClick={() =>
-                      void run(async () =>
-                        select(
-                          await call<Original>({ action: "lookup", invoice }),
-                        ),
-                      )
-                    }
+                    onClick={() => void run(lookup)}
                   >
                     Find sale
                   </Button>
                   {original && (
+                    <p>
+                      {original.invoice} · Total {money(original.total)} · Due{" "}
+                      {money(original.due)}
+                    </p>
+                  )}
+                  {review && <p role="alert" className="rounded border p-3">{review}</p>}
+                  {original && !review && (
                     <>
-                      <p>
-                        {original.invoice} · Total {money(original.total)} · Due{" "}
-                        {money(original.due)}
-                      </p>
+                      {options && form.action !== "void" && <StockRouting form={form} patch={patch}/>}
                       {rows.map(row => (
                         <div key={row.id} className="flex items-center justify-between gap-2">
                           <span>{row.name} #{row.id} × {row.quantity} {row.unit || "base units"}</span>
@@ -373,13 +451,14 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                             </select>
                           </label>}
                           <label>
-                            {form.byPack?"Whole packages to restock":selected?.weighted?"Weight to restock":"Base units to restock"}
+                            {form.byPack?"Whole packages":selected?.weighted?"Weight":"Base units"}
+                            {form.disposition && form.disposition !== "restock" ? " to return" : " to restock"}
                             <input className={input} value={form.quantity} disabled={!selected}
                               inputMode={selected?.weighted?"decimal":"numeric"}
                               onChange={e=>patch({quantity:e.target.value,serialIds:[],amount:"",pin:""})}/>
                           </label>
                           {selected?.weighted && <p>Use up to three decimals in {selected.baseUnit || "the original unit"}.</p>}
-                          {restock && <p>Restock {restock.quantity} {selected?.baseUnit || "base units"}</p>}
+                          {restock && <p>{form.disposition && form.disposition !== "restock" ? "Return" : "Restock"} {restock.quantity} {selected?.baseUnit || "base units"}</p>}
                           {serialChoices && restock && <fieldset className="grid gap-2">
                             <legend>Returned serials · {form.serialIds?.length??0} of {restock.quantity}</legend>
                             <div className="grid max-h-40 gap-2 overflow-y-auto">
@@ -392,7 +471,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                         </div>
                       )}
                       {next && <Button variant="outline" onClick={() => patch(next)}>Add another line</Button>}
-                      {form.action === "exchange" && (
+                      {form.action === "exchange" && !options && (
                         <label>
                           Cash difference (+ collect, − pay)
                           <input
@@ -402,29 +481,38 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                           />
                         </label>
                       )}
-                      <p>
-                        Restock resalable goods only. Check the original payment
-                        and goods before confirming.
-                      </p>
-                      <label>
-                        Reason
-                        <input
-                          className={input}
-                          value={form.reason}
-                          onChange={(e) => patch({ reason: e.target.value })}
-                        />
-                      </label>
-                      <label>
-                        Your manager PIN
-                        <input
-                          className={input}
-                          type="password"
-                          autoComplete="off"
-                          maxLength={8}
-                          value={form.pin}
-                          onChange={(e) => patch({ pin: e.target.value })}
-                        />
-                      </label>
+                      {options && form.action === "return" && <RefundDestination
+                        form={form} patch={patch} methods={original.refundMethods ?? []}/>}
+                      {previewRequired && (preview
+                        ? <ExchangeSettlement original={original} preview={preview} form={form} patch={patch}/>
+                        : <Button onClick={() => void run(calculate)}>Preview exchange</Button>)}
+                      {form.action === "void" ? (
+                        <p>Confirm only to reverse this entire sale, including stock and eligible cash payments.</p>
+                      ) : !options && (
+                        <p>Restock resalable goods only. Check the original payment and goods before confirming.</p>
+                      )}
+                      {approval && <>
+                        <label>
+                          Reason
+                          <input
+                            className={input}
+                            maxLength={180}
+                            value={form.reason}
+                            onChange={(e) => patch({ reason: e.target.value })}
+                          />
+                        </label>
+                        <label>
+                          Your manager PIN
+                          <input
+                            className={input}
+                            type="password"
+                            autoComplete="off"
+                            maxLength={8}
+                            value={form.pin}
+                            onChange={(e) => patch({ pin: e.target.value })}
+                          />
+                        </label>
+                      </>}
                     </>
                   )}
                 </>
@@ -458,8 +546,10 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                   </p>
                 </>
               )}
-              {(!reverse || original) && (
-                <Button onClick={() => void run(() => submit(false))}>
+              {(!reverse || approval) && (
+                <Button onClick={() => void run(() => submit(false))}
+                  disabled={!!preview && preview.difference > 0 && form.collectionMethod !== "cash" &&
+                    (!form.externalConfirmed || (form.reference?.trim().length ?? 0) < 3)}>
                   Confirm {title[form.action].toLowerCase()}
                 </Button>
               )}

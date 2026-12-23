@@ -1479,6 +1479,8 @@ async function authorizeMarginException(
 // Installed operations attach their ownership check and receipt to the same
 // transaction as the stock, payment and drawer writes. Never read from JSON.
 export interface TradeOperation {
+  /** Internal read-only exchange pricing path. Never populated from a request payload. */
+  previewExchange?: true;
   lock(tx: DbTransaction): Promise<void>;
   commit(tx: DbTransaction, result: Record<string, unknown>): Promise<void>;
 }
@@ -3170,7 +3172,7 @@ async function checkCashReservation(tx:DbTransaction,businessId:number,saleId:nu
   if(held.rowCount) throw new ConflictError("The store controls this receipt. Release it there and sync before making a correction.");
 }
 
-async function applySaleRefund(
+async function calculateSaleRefund(
   tx: DbTransaction,
   businessId: number,
   saleId: number,
@@ -3179,7 +3181,7 @@ async function applySaleRefund(
   context: { actorUserId?: number | null; steadfast?: ReceivedSteadfastReturn; request?: RefundRequestIdentity; nativeApproval?: boolean; exchange?: boolean; storePaidAt?: Date } = {},
 ) {
   await checkCashReservation(tx,businessId,saleId);
-  const { steadfast, request, exchange } = context;
+  const { steadfast } = context;
   const reason = options.notes
     ? `${options.reason}: ${options.notes}`
     : options.reason;
@@ -3356,6 +3358,22 @@ async function applySaleRefund(
   if (payoutAmount > 0 && options.refundMethod === "store_credit" && sale.customerId === null) {
     throw new BadRequestError("Store credit refunds require the sale to have a customer.");
   }
+  return { sale, reason, bomByVariant, requestedByItem, serialsByItem, returnedByItem,
+    priorRefunds, refundByItem, refundTotal, receivableReduction, payoutAmount };
+}
+
+async function applySaleRefund(
+  tx: DbTransaction,
+  businessId: number,
+  saleId: number,
+  items: (typeof saleItems.$inferSelect)[],
+  options: SaleRefundRequest,
+  context: Parameters<typeof calculateSaleRefund>[5] = {},
+) {
+  const { steadfast, request, exchange } = context;
+  const { sale, reason, bomByVariant, requestedByItem, serialsByItem, returnedByItem,
+    priorRefunds, refundByItem, refundTotal, receivableReduction, payoutAmount } =
+    await calculateSaleRefund(tx, businessId, saleId, items, options, context);
   const method = !exchange && payoutAmount > 0 ? options.refundMethod ?? "cash" : null;
   let approvalId: number | null = null;
   if (!exchange) {
@@ -4354,7 +4372,13 @@ export async function createMultipleRefunds(
       },
     });
     await offline?.commit(tx, refundId);
-    await native?.commit(tx, { refundId, refundTotal, cashOut, receivableReduction, electronic: roundMoney(payoutAmount - cashOut) });
+    if (native) {
+      const amountFor = (kind: RefundLeg["kind"]) => roundMoney(payoutLegs.filter(leg => leg.kind === kind)
+        .reduce((sum, leg) => sum + leg.amount, 0));
+      const storeCredit = amountFor("store_credit");
+      await native.commit(tx, { refundId, refundTotal, cashOut, receivableReduction,
+        electronic: amountFor("electronic"), ...(storeCredit > 0 && { storeCredit }) });
+    }
     return { message: "Refund created successfully", refundId, refundTotal, payoutAmount, receivableReduction, recordedRefundTotal };
   });
 
@@ -4595,6 +4619,12 @@ export class ExchangeSettlementError extends BadRequestError {
   }
 }
 
+// Like ExchangeSettlementError, unwind the transaction before any post-commit
+// hooks. The read-only preview never mints or consumes a manager approval.
+export class ExchangePreview {
+  constructor(readonly result: {difference:number; returnTotal:number; replacementTotal:number}) {}
+}
+
 export async function createSaleExchange(
   businessId: number,
   saleId: number,
@@ -4675,7 +4705,7 @@ export async function createSaleExchange(
       throw new ConflictError("Settle the original sale's outstanding balance or record a return before exchanging items.");
     }
     await assertNoActiveWriteOff(tx, businessId, saleId);
-    let approvalId = await authorizeRefund(
+    let approvalId = native?.previewExchange ? null : await authorizeRefund(
       tx, businessId, saleId, exchangeLocationId, actorUserId, payload.approvalToken, { exchange: exchangePayload }, !!native,
     );
 
@@ -4733,7 +4763,8 @@ export async function createSaleExchange(
 
     // 3. Refund side: the SAME allocation, ceiling, restock and serial
     // machinery as normal returns — one code path, no drift.
-    const { refundId, refundTotal, restockedCost } = await applySaleRefund(
+    const estimateOrPost = native?.previewExchange ? calculateSaleRefund : applySaleRefund;
+    const refund = await estimateOrPost(
       tx,
       businessId,
       saleId,
@@ -4753,6 +4784,7 @@ export async function createSaleExchange(
       { exchange: true },
     );
 
+    const { refundTotal } = refund;
     // 4. Recheck tracking mode and use the reviewed stock on installed registers.
     const replacementItems = payload.replacements.map((r) => ({
       variantId: r.variantId,
@@ -4879,12 +4911,16 @@ export async function createSaleExchange(
     const replacementTotal = roundMoney(Math.max(0,totals.finalTotal-couponAmount)+chargesTotal);
     if (reviewed && payload.reviewedTotal !== replacementTotal)
       throw new ConflictError("Replacement prices changed. Review the basket before exchanging.");
+    const difference = roundMoney(replacementTotal - refundTotal);
+    if (!("refundId" in refund)) {
+      throw new ExchangePreview({difference, returnTotal:refundTotal, replacementTotal});
+    }
+    const {refundId, restockedCost} = refund;
     await enforceDiscountPolicy(tx, {
       businessId, locationId: exchangeLocationId, actorUserId, customerId: original.customerId, items: trustedReplacements,
       cartDiscount: totals.cartDiscountAmount, finalTotal: replacementTotal, operation: `exchange:${saleId}`,
       token: payload.discountApprovalToken, reason: payload.discountApprovalReason,
     });
-    const difference = roundMoney(replacementTotal - refundTotal);
     if (await refundPolicyRequiresApproval(tx, {
       businessId, saleId, createdAt: original.createdAt, refundTotal,
       payoutAmount: Math.max(0, -difference), method: payload.refundMethod ?? null, notes: payload.notes,
@@ -5255,7 +5291,12 @@ export async function createSaleExchange(
       await recordOrderEventInTx(tx,{businessId,saleId,eventType:"website_exchange_completed",actorType:"user",actorUserId,
         metadata:{requestId:payload.websiteExchangeId,replacementSaleId:exchangeSale.id,refundId,difference,disposition:payload.disposition}});
     }
-    await native?.commit(tx, { refundId, refundTotal, difference, replacementId: exchangeSale.id, replacement: invoiceNumber });
+    await native?.commit(tx, {
+      refundId, refundTotal, difference, replacementId: exchangeSale.id, replacement: invoiceNumber,
+      ...(difference > 0 && {collectionMethod: additionalPayments[0]?.method, cashIn: cashAmount,
+        externalIn: roundMoney(difference - cashAmount)}),
+      ...(difference < 0 && {cashOut: cashSurplusPayout, electronic: providerAmount}),
+    });
     return {
       replayed: false as const,
       sale: exchangeSale,

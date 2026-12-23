@@ -65,8 +65,9 @@ describe("Phase 4 advanced assistant", { skip: !enabled }, () => {
 
   async function demandHistory(businessId: number, loc: number, variantId: number, customerId: number | null) {
     await db.query(`WITH fixture_sales AS (
-      INSERT INTO sales (business_id,location_id,customer_id,status,channel,created_at,final_total)
-      SELECT $1,$2,$3,'completed','pos',now() - (day * interval '1 day'),100 FROM generate_series(1,27) day RETURNING id, created_at
+      -- Keep synthetic history separate from the merchant's checkout invoice sequence.
+      INSERT INTO sales (invoice_number,business_id,location_id,customer_id,status,channel,created_at,final_total)
+      SELECT 'history-'||gen_random_uuid()::text,$1,$2,$3,'completed','pos',now() - (day * interval '1 day'),100 FROM generate_series(1,27) day RETURNING id, created_at
     ), items AS (
       INSERT INTO sale_items (business_id,sale_id,variant_id,quantity,selling_price,cost_at_sale,line_total)
       SELECT $1,id,$4,1,100,40,100 FROM fixture_sales

@@ -29,7 +29,25 @@ export type CustomerTransaction = {
 };
 export type CustomerHistory = { entries: CustomerTransaction[]; more: boolean };
 export type Reversal = "return" | "exchange" | "void";
+export const returnCategories = ["customer_request","wrong_item","damaged","quality_issue","other"] as const;
+export const returnDispositions = ["restock","inspection","damaged"] as const;
+export type ReturnCategory = typeof returnCategories[number];
+export type ReturnDisposition = typeof returnDispositions[number];
+export type RefundMethod = "cash" | "original_tenders" | "store_credit" | "original_payment";
+export type CollectionMethod = "cash" | "card" | "bangla_qr";
+type ReturnOptions = {
+  category?: ReturnCategory;
+  disposition?: ReturnDisposition;
+  refundMethod?: RefundMethod;
+};
+type CollectionOptions = {
+  collectionMethod?: CollectionMethod;
+  externalConfirmed?: boolean;
+  reference?: string;
+};
+export type ExchangePreview = {difference:number;replacementTotal:number;returnTotal:number};
 export type TradeRights = Record<Tender | Reversal | "split", boolean> & {
+  reversalOptions?: boolean;
   redemption?: Redemption | null;
   trackedExchange?: boolean;
   trackedPacks?: boolean;
@@ -41,6 +59,12 @@ export type TradeRights = Record<Tender | Reversal | "split", boolean> & {
   trackedVerifiedPayment?: boolean;
 };
 export type Original = {
+  review?: "delivery" | "allocation" | "tender";
+  canVoid?: boolean;
+  fulfillmentStatus?: string | null;
+  deliveryFee?: number;
+  refundMethods?: RefundMethod[];
+  collectionMethods?: CollectionMethod[];
   multiLine?: boolean;
   saleId: number;
   invoice: string;
@@ -72,8 +96,8 @@ export type TradeWrite = { shiftId: number } & (
       customerId: number | null;
     })
   | ({ saleId: number; invoice: string; pin: string; reason: string } & (
-      | (Restock & { action: "return"; additional?: Restock[] })
-      | {
+      | (Restock & ReturnOptions & { action: "return"; additional?: Restock[] })
+      | ReturnOptions & CollectionOptions & {
           action: "exchange";
           saleItemId: number;
           additional?: number[];
@@ -89,7 +113,15 @@ export type TradeWrite = { shiftId: number } & (
       | { action: "void" }
     ))
 );
+export type ExchangePreviewCommand = Omit<Extract<TradeWrite,{action:"exchange"}>,
+  "pin" | "reason" | "action" | "difference" | "refundMethod" | keyof CollectionOptions> & {action:"previewExchange"};
 export type TradeReceipt = {
+  storeCredit?: number;
+  cashIn?: number;
+  externalIn?: number;
+  collectionMethod?: CollectionMethod;
+  category?: ReturnCategory;
+  disposition?: ReturnDisposition;
   key: string;
   action: Tender | Reversal | "cancelled";
   shiftId: number | null;
@@ -130,6 +162,8 @@ export type TradeHistory = {
     saleId?: number;
     invoice?: string;
     difference?: number;
+    collectionMethod?: CollectionMethod;
+    refundMethod?: RefundMethod;
   };
   last?: TradeReceipt;
 };
@@ -186,7 +220,11 @@ export function tradeJournal(
         throw invalid();
       pending.saleId = cmd.saleId;
       pending.invoice = cmd.invoice;
-      if (cmd.action === "exchange") pending.difference = cmd.difference;
+      if (cmd.action !== "void" && cmd.refundMethod) pending.refundMethod = cmd.refundMethod;
+      if (cmd.action === "exchange") {
+        pending.difference = cmd.difference;
+        if (cmd.collectionMethod) pending.collectionMethod = cmd.collectionMethod;
+      }
     }
     save({ ...read(), pending });
   }
@@ -219,7 +257,7 @@ export function tradeJournal(
         )
           throw invalid();
       } else if (
-        r.action === "return" &&
+        (r.action === "return" || r.action === "exchange") &&
         r.status === "review" &&
         id(r.refundId) &&
         r.electronic
@@ -245,11 +283,11 @@ export function tradeJournal(
           !money(r.refundTotal) ||
           !money(r.cashOut) ||
           !money(r.receivableReduction) ||
-          !money(r.electronic) ||
+          !money(r.electronic) || !money(r.storeCredit ?? 0) ||
           cents(r.refundTotal) !==
             cents(r.cashOut) +
               cents(r.receivableReduction) +
-              cents(r.electronic))
+              cents(r.electronic) + cents(r.storeCredit ?? 0))
       )
         throw invalid();
       if (
@@ -257,9 +295,28 @@ export function tradeJournal(
         (!id(r.refundId) ||
           !id(r.replacementId) ||
           !r.replacement ||
-          p.difference !== r.difference)
+          p.difference !== r.difference ||
+          (p.collectionMethod !== undefined && p.collectionMethod !== r.collectionMethod) ||
+          (r.collectionMethod !== undefined && r.collectionMethod !== "cash" &&
+            (!money(r.externalIn) || r.externalIn !== p.difference || r.cashIn !== 0)))
       )
         throw invalid();
+      // A valid total alone cannot confirm where the money went. Legacy
+      // journal entries omitted these choices and retain their original checks.
+      if (r.action === "return" && p.refundMethod && p.refundMethod !== "original_tenders") {
+        const payout = cents(r.refundTotal!) - cents(r.receivableReduction!);
+        const paid = p.refundMethod === "store_credit" ? r.storeCredit ?? 0
+          : p.refundMethod === "cash" ? r.cashOut! : r.electronic!;
+        if (cents(paid) !== payout) throw invalid();
+      }
+      if (r.action === "exchange") {
+        if (p.collectionMethod === "cash" && (r.cashIn !== p.difference || r.externalIn !== 0))
+          throw invalid();
+        if (p.refundMethod && (!money(r.cashOut) || !money(r.electronic) ||
+            cents(r.cashOut) + cents(r.electronic) !== -cents(p.difference!) ||
+            (p.refundMethod === "cash" ? r.electronic : r.cashOut) !== 0))
+          throw invalid();
+      }
       if (r.action === "void" && !money(r.cashOut)) throw invalid();
     }
     const { code: _code, ...last } = r;
@@ -273,7 +330,7 @@ export function tradeJournal(
   return { read, start, resolve, reject, clear };
 }
 type Selection = { line:number; quantity:string; byPack?:boolean; partial?:boolean; serialIds?:number[] };
-export type TradeForm = Selection & {
+export type TradeForm = Selection & ReturnOptions & CollectionOptions & {
   savedLines?: Selection[];
   action: TradeWrite["action"];
   amount: string;
@@ -417,12 +474,34 @@ export function reversalLines(original: Original | undefined, form?: TradeForm) 
   return {available,selected,restock,next,rows,editQuantity,toggle,serialChoices};
 }
 
-export function tradeCommand(
+export function isExchangePreview(raw:unknown,expectedTotal?:number):raw is ExchangePreview {
+  if (!raw || typeof raw!=="object") return false;
+  const {difference,replacementTotal,returnTotal}=raw as Partial<ExchangePreview>;
+  return money(replacementTotal) && money(returnTotal) && typeof difference==="number" &&
+    money(Math.abs(difference)) && cents(difference)===cents(replacementTotal)-cents(returnTotal) &&
+    (expectedTotal===undefined || (money(expectedTotal) && cents(expectedTotal)===cents(replacementTotal)));
+}
+
+export function previewCommand(form:TradeForm,basket:Basket,original?:Original):ExchangePreviewCommand {
+  if (form.action!=="exchange") throw Error("Choose an exchange.");
+  const cmd=buildTrade({...form,amount:""},basket,original,null,true);
+  if (cmd.action!=="previewExchange") throw invalid();
+  return cmd;
+}
+
+export function tradeCommand(f:TradeForm,basket:Basket,original?:Original,program?:Redemption|null):TradeWrite {
+  const cmd=buildTrade(f,basket,original,program,false);
+  if (cmd.action==="previewExchange") throw invalid();
+  return cmd;
+}
+
+function buildTrade(
   f: TradeForm,
   basket: Basket,
-  original?: Original,
-  program?: Redemption | null,
-): TradeWrite {
+  original: Original | undefined,
+  program: Redemption | null | undefined,
+  preview: boolean,
+): TradeWrite | ExchangePreviewCommand {
   const { action, pin, reason, line } = f;
   const { shiftId, items } = basket;
   const tracked = trackedReplacements(basket);
@@ -474,11 +553,17 @@ export function tradeCommand(
     }
     return { ...basket, action, cash: value };
   }
-  if (!original || !/^\d{4,8}$/.test(pin) || reason.trim().length < 3)
+  if (original?.review || (action==="void" && original?.canVoid===false))
+    throw Error("Ask a manager to review the original invoice.");
+  if (!original || (!preview && (!/^\d{4,8}$/.test(pin) || reason.trim().length < 3)))
     throw Error("Enter the manager PIN and a reason.");
   const { saleId, invoice } = original;
   const base = { saleId, invoice, shiftId, pin, reason };
   if (action === "void") return { ...base, action };
+  const options = {
+    ...(f.category && {category:f.category}),
+    ...(f.disposition && {disposition:f.disposition}),
+  };
   const picks: Selection[] = [...f.savedLines ?? [], ...(line ? [f] : [])];
   if (!picks.length || picks.length > 100 || (picks.length > 1 && !original.multiLine) ||
       new Set(picks.map(p => p.line)).size !== picks.length)
@@ -504,10 +589,8 @@ export function tradeCommand(
     const reviewed = !!charges?.length || overrides || tracked.length > 0 || items.some(i => !Number.isInteger(i.quantity)) || partial.length > 0;
     if (reviewed && (!original.multiLine || !money(basket.total) || basket.total <= 0))
       throw Error("Review the replacement basket on an updated register.");
-    return {
-      ...base,
-      action,
-      saleItemId,
+    const exchange = {
+      shiftId, saleId, invoice, ...options, saleItemId,
       ...(chosen.length > 1 && {additional:chosen.slice(1).map(({item}) => item.saleItemId)}),
       replacements: items,
       ...(charges?.length && {charges}),
@@ -517,13 +600,29 @@ export function tradeCommand(
         ...(basket.discount && {discount:basket.discount}),
         ...(basket.couponCode && {couponCode:basket.couponCode}),
       }),
-      difference: value,
     };
+    if (preview) return {...exchange,action:"previewExchange"};
+    const payout = value<0 ? f.refundMethod : undefined;
+    const collection = value>0 ? f.collectionMethod : undefined;
+    if (payout && (!original.refundMethods?.includes(payout) || (payout!=="cash" && payout!=="original_payment")))
+      throw Error("Choose a valid exchange refund method.");
+    if (collection && !original.collectionMethods?.includes(collection))
+      throw Error("Check the available collection methods.");
+    const external=collection && collection!=="cash";
+    const reference=f.reference?.trim()??"";
+    if (external && (!f.externalConfirmed || !/^[^\u0000-\u001f\u007f]{3,80}$/.test(reference)))
+      throw Error("Confirm the external payment and enter its reference.");
+    return {...exchange,action,pin,reason,difference:value,
+      ...(payout && {refundMethod:payout}),
+      ...(collection && {collectionMethod:collection}),
+      ...(external && {reference,externalConfirmed:true})};
   }
+  if (f.refundMethod && !original.refundMethods?.includes(f.refundMethod))
+    throw Error("Choose an available refund method.");
   const returns = chosen.map(({item,pick}) => {
     const units = selectedReturn(item,pick);
     if (!units) throw Error("Check the return quantity, unit and selected serials.");
     return {saleItemId:item.saleItemId, ...units};
   });
-  return { ...base, action, ...returns[0]!, ...(returns.length > 1 && {additional:returns.slice(1)}) };
+  return { ...base, ...options, ...(f.refundMethod && {refundMethod:f.refundMethod}), action, ...returns[0]!, ...(returns.length > 1 && {additional:returns.slice(1)}) };
 }

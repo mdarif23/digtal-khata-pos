@@ -21,11 +21,12 @@ import {
   createMultipleRefunds,
   cancelSale,
   createSaleExchange,
+  ExchangePreview,
   type TradeOperation,
   type ExchangePayload,
 } from "../sales/sales.service.js";
 import { getRefundPayoutStatus } from "../sales/refundAllocations.service.js";
-import { createSalePayloadSchema } from "../sales/schemas/sales.schema.js";
+import { createSalePayloadSchema, saleRefundRequestSchema } from "../sales/schemas/sales.schema.js";
 import {
   getCardCheckout,
   startCardCheckout,
@@ -53,6 +54,24 @@ const change = {
   pin: z.string().regex(/^\d{4,8}$/),
   reason: z.string().trim().min(3).max(180),
 };
+const reversal = {
+  category: saleRefundRequestSchema.shape.reason.optional(),
+  disposition: saleRefundRequestSchema.shape.disposition.optional(),
+};
+const exchangeSelection = {
+  ...reversal,
+  shiftId:id, saleId:id, invoice:change.invoice,
+  saleItemId: id,
+  additional: z.array(id).min(1).max(99).optional(),
+  partial: z.array(returnLine).min(1).max(100).optional(),
+  replacements: z.array(paymentLine).min(1).max(100),
+  charges:z.array(saleChargeSchema.extend({amount:money.positive()}).strict()).min(1).max(20).optional(),
+  discount: nativeDiscount.optional(),
+  couponCode: nativeCoupon.optional(),
+  reviewedTotal: money.positive().optional(),
+  customerId: id.nullable().optional(),
+};
+// Keep the existing serialized command field order stable for RC.32 retries.
 const schema = z.union([
   z.object({ action: z.literal("status") }).strict(),
   z
@@ -83,6 +102,8 @@ const schema = z.union([
       action: z.literal("return"),
       ...change,
       ...returnLine.shape,
+      ...reversal,
+      refundMethod:saleRefundRequestSchema.shape.refundMethod,
       additional: z.array(returnLine).min(1).max(99).optional(),
     })
     .strict(),
@@ -90,15 +111,11 @@ const schema = z.union([
     .object({
       action: z.literal("exchange"),
       ...change,
-      saleItemId: id,
-      additional: z.array(id).min(1).max(99).optional(),
-      partial: z.array(returnLine).min(1).max(100).optional(),
-      replacements: z.array(paymentLine).min(1).max(100),
-      charges:z.array(saleChargeSchema.extend({amount:money.positive()}).strict()).min(1).max(20).optional(),
-      discount: nativeDiscount.optional(),
-      couponCode: nativeCoupon.optional(),
-      reviewedTotal: money.positive().optional(),
-      customerId: id.nullable().optional(),
+      ...exchangeSelection,
+      refundMethod:z.enum(["cash","original_payment"]).optional(),
+      collectionMethod:z.enum(["cash","card","bangla_qr"]).optional(),
+      reference:z.string().trim().min(3).max(80).regex(/^[^\u0000-\u001f\u007f]+$/).optional(),
+      externalConfirmed:z.literal(true).optional(),
       difference: z
         .number()
         .min(-99999999.99)
@@ -107,8 +124,12 @@ const schema = z.union([
     })
     .strict(),
   z.object({ action: z.literal("void"), ...change }).strict(),
+  z.object({ action:z.literal("previewExchange"), ...exchangeSelection }).strict(),
 ]);
 type Actor = Awaited<ReturnType<typeof registerAccess>>;
+type Command = z.infer<typeof schema>;
+type Exchange = Extract<Command,{action:"exchange"|"previewExchange"}>;
+type Reversal = Extract<Command,{saleId:number}>;
 const deny = () =>
   new ForbiddenError(
     "Check your original cashier, branch and connected operation permissions.",
@@ -160,6 +181,7 @@ export async function tradeRights({ b, can, role, platform }: Actor) {
     bangla_qr: env.nativeQr && sell,
     return: env.nativeReturns && manager && can("sales.return"),
     exchange,
+    reversalOptions:true,
     trackedExchange: exchange && tracking,
     trackedReturns: tracking && (exchange || (env.nativeReturns && manager && can("sales.return"))),
     exchangeCharges: exchange && advancedEnabled() && env.nativeDelivery && can("pos.view"),
@@ -175,7 +197,7 @@ export async function tradeRights({ b, can, role, platform }: Actor) {
 // Use the invoice's saved factor even if the catalog now sells another size.
 // A fractional historical sale must remain returnable after a catalog edit.
 const returnUnits = `
-  i.quantity::float8 AS quantity, base.abbreviation AS "baseUnit",
+  i.quantity::float8 AS quantity, base.abbreviation AS "baseUnit", i.uom_conversion_id IS NULL AS loose,
   coalesce(p.tracking_type,'none') AS tracking,
   (i.uom_conversion_id IS NULL AND coalesce(p.tracking_type,'none')='none'
     AND (coalesce(v.sold_by_weight,false) OR i.quantity<>trunc(i.quantity))) AS weighted,
@@ -190,22 +212,101 @@ const returnTables = `FROM sale_items i
   LEFT JOIN product_unit_conversions c ON c.id=i.uom_conversion_id AND c.business_id=i.business_id
   LEFT JOIN units pack ON pack.id=c.unit_id AND pack.business_id=i.business_id`;
 
-async function lookup({ b, l }: Actor, invoice: string, trackedReturns:boolean) {
+type Rights = Awaited<ReturnType<typeof tradeRights>>;
+
+// Re-read tender provenance under the invoice lock before settling. A prior
+// exchange can supply replacement value but cannot create refundable cash.
+async function reversalTerms(tx: Tx, actor: Actor, rights: Rights, saleId: number) {
+  const {b,l} = actor;
+  const {rows:[s]}=await tx.execute(sql`
+    SELECT s.counter_delivery, s.exchange_of_sale_id, s.customer_id IS NOT NULL AS linked,
+      s.fulfillment_status,s.delivery_fee::float8 AS fee,
+      paid.cash::float8,paid.verified,
+      (paid.unsupported OR paid.verified<>(SELECT count(*) FROM sale_payment_intents i
+        WHERE i.business_id=s.business_id AND i.sale_id=s.id AND i.status='captured')) AS unsupported,
+      paid.electronic>previous.electronic_out AS has_capture_balance,
+      previous.any_return,previous.review,previous.cash_out::float8,previous.unlinked_exchange,
+      (s.exchange_of_sale_id IS NULL AND
+        s.final_total IS DISTINCT FROM paid.cash+paid.electronic+coalesce(s.due_amount,0)+previous.reduced)
+        AS unallocated
+    FROM sales s
+    CROSS JOIN LATERAL (
+      SELECT coalesce(sum(p.amount) FILTER(WHERE p.payment_method='cash'),0) AS cash,
+        coalesce(sum(p.amount) FILTER(WHERE p.payment_method<>'cash'),0) AS electronic,
+        count(*) FILTER(WHERE p.payment_method<>'cash') AS verified,
+        bool_or(p.payment_method<>'cash' AND (p.payment_method NOT IN ('card','bangla_qr') OR
+          1<>(SELECT count(*) FROM sale_payment_intents i WHERE i.business_id=s.business_id
+            AND i.sale_id=s.id AND i.status='captured' AND i.method=p.payment_method
+            AND i.captured_sale_payment_id=p.id AND nullif(trim(i.provider_txn_id),'') IS NOT NULL
+            AND i.amount=p.amount AND i.currency='BDT'))) AS unsupported
+      FROM sale_payments p WHERE p.business_id=s.business_id AND p.sale_id=s.id
+    ) paid
+    CROSS JOIN LATERAL (
+      SELECT count(*)>0 AS any_return,
+        bool_or(legs.review OR legs.total IS DISTINCT FROM r.refund_total OR legs.reduced<>r.receivable_reduction) AS review,
+        coalesce(sum(legs.reduced),0) AS reduced,
+        bool_or(legs.unlinked_exchange) AS unlinked_exchange,
+        coalesce(sum(legs.cash_out),0) AS cash_out,
+        coalesce(sum(legs.electronic_out),0) AS electronic_out
+      FROM sale_refunds r CROSS JOIN LATERAL (
+        SELECT coalesce(sum(a.amount),0) AS total,
+          coalesce(sum(a.amount) FILTER(WHERE a.kind='receivable'),0) AS reduced,
+          sum(a.amount) FILTER(WHERE a.kind='cash') AS cash_out,
+          sum(a.amount) FILTER(WHERE a.kind='electronic') AS electronic_out,
+          bool_or(a.kind='exchange_credit' AND a.source_payment_id IS NULL) AS unlinked_exchange,
+          bool_or(a.status<>'completed' OR a.kind IN ('store_credit','gift_card','loyalty')
+            OR (a.kind='electronic' AND NOT EXISTS (
+              SELECT 1 FROM sale_payment_intents i WHERE i.business_id=r.business_id
+                AND i.sale_id=r.sale_id AND i.id=a.payment_intent_id AND i.status='captured'
+                AND i.captured_sale_payment_id=a.source_payment_id))) AS review
+        FROM sale_refund_allocations a WHERE a.business_id=r.business_id AND a.refund_id=r.id
+      ) legs
+      WHERE r.business_id=s.business_id AND r.sale_id=s.id
+    ) previous
+    WHERE s.business_id=${b} AND s.location_id=${l} AND s.id=${saleId}
+      AND s.channel='pos' AND s.status='completed'`);
+  if (!s) throw conflict();
+  const availableCash=roundMoney(Number(s.cash)-Number(s.cash_out));
+  const captures=Number(s.verified);
+  const review = s.counter_delivery ? "delivery" : s.unsupported ? "tender" :
+    s.review || s.unallocated || availableCash<0 || (s.exchange_of_sale_id && availableCash<=0 && !captures) ||
+    (s.unlinked_exchange && captures) ? "allocation" : undefined;
+  const refundMethods = review ? [] : [
+    ...(!s.unlinked_exchange ? ["original_tenders"] : []),
+    ...(availableCash>0 && !s.unlinked_exchange ? ["cash"] : []),
+    ...(captures===1 && s.has_capture_balance ? ["original_payment"] : []),
+    ...(rights.store_credit && s.linked && !s.unlinked_exchange && !s.exchange_of_sale_id && !captures && availableCash>0 ? ["store_credit"] : []),
+  ];
+  const collectionMethods = review || !rights.exchange ? [] :
+    ["cash",...(rights.card ? ["card"] : []),...(rights.bangla_qr ? ["bangla_qr"] : [])];
+  return {availableCash,options:{
+    ...(review && {review}),
+    ...(s.counter_delivery === true && {fulfillmentStatus:s.fulfillment_status, deliveryFee:Number(s.fee)}),
+    canVoid:rights.void && !review && !s.exchange_of_sale_id && !captures && !s.any_return,
+    refundMethods,collectionMethods,
+  }};
+}
+
+async function lookup(actor: Actor, invoice: string, rights: Rights) {
+  const {b,l}=actor;
+  const {trackedReturns}=rights;
   const {
     rows: [sale],
   } = await pool.query(
     `SELECT s.id AS "saleId",s.invoice_number AS invoice,s.final_total::float8 total,s.due_amount::float8 due,
  NOT EXISTS(SELECT FROM sale_payments p WHERE p.business_id=s.business_id AND p.sale_id=s.id AND p.payment_method<>'cash') AS "cashOnly"
- FROM sales s WHERE business_id=$1 AND location_id=$2 AND invoice_number=$3 AND status='completed' AND channel='pos' AND NOT counter_delivery`,
+ FROM sales s WHERE business_id=$1 AND location_id=$2 AND invoice_number=$3 AND status='completed' AND channel='pos'`,
     [b, l, invoice],
   );
   if (!sale)
     throw new BadRequestError(
       "Enter a completed counter invoice from this branch.",
     );
+  const {options}=await db.transaction(tx=>reversalTerms(tx,actor,rights,sale.saleId));
+  if (options.review) return {...sale,...options,lines:[],multiLine:false};
   const { rows: lines } = await pool.query(
     `SELECT i.id AS "saleItemId",p.name,v.sku,${returnUnits},
- CASE WHEN $3 AND p.tracking_type='serial' AND i.uom_conversion_id IS NOT NULL THEN
+ CASE WHEN $3 AND p.tracking_type='serial' THEN
   (SELECT coalesce(json_agg(json_build_object('id',sn.id,'code',sn.serial_number) ORDER BY sn.id),'[]')
    FROM serial_numbers sn WHERE sn.business_id=i.business_id AND sn.sale_item_id=i.id
      AND sn.variant_id=i.variant_id AND sn.status='sold') END AS "returnSerials",
@@ -214,14 +315,16 @@ async function lookup({ b, l }: Actor, invoice: string, trackedReturns:boolean) 
     [b, sale.saleId,trackedReturns],
   );
   const advanced=advancedEnabled();
-  return { ...sale, multiLine:advanced, lines:lines.map(({tracking,returnSerials,...line})=>{
+  return { ...sale,...options, multiLine:advanced, lines:lines.map(({tracking,returnSerials,loose,...line})=>{
     const trackedPack=trackedReturns && tracking!=="none" && !!line.packFactor;
+    const serials=trackedReturns && tracking==="serial" && (loose || trackedPack) && returnSerials;
     return {...line,weighted:advanced && line.weighted,
-      canExchangePart:advanced && (tracking==="none" || trackedPack),
+      canExchangePart:advanced && (tracking==="none" || trackedPack || !!serials),
       packFactor:advanced && (tracking==="none" || trackedPack) ? line.packFactor : null,
-      ...(trackedPack && returnSerials && {returnSerials})};
+      ...(serials && {returnSerials:serials})};
   }) };
 }
+
 type Saved = {
   key: string;
   action: string;
@@ -290,6 +393,146 @@ export async function verifiedMethods(b:number,allowed:{card:boolean;bangla_qr:b
   };
 }
 
+async function lockReversal(tx: Tx, actor: Actor, allowed: Rights, cmd: Reversal) {
+  const {b,l}=actor;
+  const {rows:[sale]}=await tx.execute(sql`SELECT id FROM sales WHERE business_id=${b} AND location_id=${l}
+    AND id=${cmd.saleId} AND invoice_number=${cmd.invoice}
+    AND channel='pos' AND status='completed' FOR UPDATE`);
+  if(!sale) throw conflict();
+  const {options,availableCash}=await reversalTerms(tx,actor,allowed,cmd.saleId);
+  if (options.review==="delivery")
+    throw new ConflictError("Use Orders & Delivery to review fulfillment, courier returns and delivery fees.");
+  if (options.review)
+    throw new ConflictError("Ask a manager to reconcile this invoice's tenders and exchange credit on the web POS.");
+  if (cmd.action==="void") {
+    if(!options.canVoid) throw new ConflictError("Check prior refunds, replacements and non-cash tenders before voiding.");
+    return availableCash;
+  }
+  if(cmd.category==="damaged" && (cmd.disposition??"restock")==="restock")
+    throw new BadRequestError("Send damaged items to inspection or damaged inventory.");
+  if(cmd.action==="exchange" && cmd.collectionMethod && !options.collectionMethods.includes(cmd.collectionMethod)) throw deny();
+  const method=cmd.action==="return" ? cmd.refundMethod??"original_tenders"
+    :cmd.action==="exchange" && cmd.difference<0 ? cmd.refundMethod??"cash" : undefined;
+  if(method && !options.refundMethods.includes(method)) {
+    if(method==="store_credit" && !allowed.store_credit) throw deny();
+    throw new ConflictError("Review the original tender and any prior exchange credit with a manager on the web POS.");
+  }
+  if (cmd.additional && !advancedEnabled()) throw deny();
+  const ids = [cmd.saleItemId, ...(cmd.action === "return"
+    ? cmd.additional?.map(i => i.saleItemId) ?? []
+    : cmd.additional ?? [])];
+  if (new Set(ids).size !== ids.length)
+    throw new BadRequestError("Select each invoice line only once.");
+  // Verify the selected stock before returning any goods. A serial on
+  // the original invoice cannot be its own in-stock replacement.
+  if (cmd.action !== "return") {
+    for (const item of cmd.replacements) {
+      if (!item.batchId && !item.serialNumbers) continue;
+      if (!allowed.trackedExchange) throw deny();
+      const {uomConversionId, trackedPackSize, ...stock} = item;
+      if (cmd.replacements.filter(r => r.variantId === item.variantId).length !== 1)
+        throw new BadRequestError("Use a single line per tracked replacement.");
+      const selection = {...stock, uomConversionId:uomConversionId??undefined, conversionFactor:trackedPackSize};
+      await resolvePack(tx,b,selection);
+      await resolveSelection(actor, selection, item.batchId ? "batch" : "serial", tx);
+    }
+  }
+  if (cmd.action !== "return" && cmd.partial) {
+    const parts = cmd.partial.map(p => p.saleItemId);
+    if (new Set(parts).size !== parts.length || parts.some(id => !ids.includes(id)))
+      throw new BadRequestError("Check the invoice lines selected for partial exchange.");
+  }
+  const special = cmd.action !== "return" ? cmd.partial ?? [] : [cmd, ...cmd.additional ?? []];
+  if (special.length) {
+    if (!advancedEnabled() && (cmd.action!=="return" ||
+        special.some(i=>i.packFactor || i.serialIds || !Number.isInteger(i.quantity)))) throw deny();
+    const lines = (await tx.execute(sql`SELECT i.id, i.variant_id, ${sql.raw(returnUnits)} ${sql.raw(returnTables)}
+      WHERE i.business_id=${b} AND i.sale_id=${cmd.saleId}
+        AND i.id IN (${sql.join(special.map(i => sql`${i.saleItemId}`), sql`,`)})
+      ORDER BY i.id FOR SHARE OF i,v,p`)).rows;
+    for (const i of special) {
+      const line = lines.find(row => row.id === i.saleItemId);
+      if (!line || (cmd.action !== "return" && line.tracking!=="none" && !line.packFactor && !(line.loose && line.tracking==="serial")) ||
+          (i.serialIds && (line.tracking!=="serial" || (!line.loose && !line.packFactor) || i.serialIds.length!==i.quantity)) ||
+          (i.packFactor ? i.packFactor !== line.packFactor || i.quantity % i.packFactor !== 0
+            : !Number.isInteger(i.quantity) && !line.weighted))
+        throw new BadRequestError("Check the original selling unit and return quantity.");
+      if (line.tracking!=="none" && (line.packFactor || line.tracking==="serial") &&
+          (i.quantity!==Number(line.quantity) || i.serialIds || i.packFactor)) {
+        if(!allowed.trackedReturns) throw deny();
+        if(line.tracking==="serial" && i.quantity!==Number(line.quantity) && !i.serialIds)
+          throw new BadRequestError("Select each serial being returned.");
+        if(i.serialIds){
+          const actualSerials=await tx.execute(sql`SELECT id FROM serial_numbers
+            WHERE business_id=${b} AND sale_item_id=${i.saleItemId} AND status='sold'
+              AND variant_id=${line.variant_id} AND id IN (${sql.join(i.serialIds.map(id=>sql`${id}`),sql`,`)})
+            ORDER BY id FOR UPDATE`);
+          if(actualSerials.rows.length!==i.quantity)
+            throw new ConflictError("Select only serial numbers still sold on this invoice line.");
+        }
+      }
+    }
+  }
+  return availableCash;
+}
+
+function exchangePayload(cmd:Exchange,actor:Actor,allowed:Rights):ExchangePayload {
+  const {can}=actor;
+  checkPricing({...cmd,items:cmd.replacements},can("pos.apply_discount"));
+  checkInstalledLines(cmd.replacements, can("pricing.price_override"));
+  if (cmd.charges && !allowed.exchangeCharges) throw deny();
+  const adjusted = cmd.charges || cmd.partial || cmd.discount || cmd.couponCode ||
+    cmd.replacements.some(i => i.priceOverride || i.discount || i.batchId || i.serialNumbers || !Number.isInteger(i.quantity));
+  if (adjusted && (!cmd.reviewedTotal || cmd.customerId === undefined ||
+      (cmd.customerId && !can("customers.view"))))
+    throw new BadRequestError("Review the replacement basket and customer first.");
+  const selection:ExchangePayload = {
+    returns: [cmd.saleItemId, ...cmd.additional ?? []].map(saleItemId => {
+      const part = cmd.partial?.find(p => p.saleItemId === saleItemId);
+      return part ? {saleItemId, quantity:part.quantity,...(part.serialIds && {serialIds:part.serialIds})} : {saleItemId};
+    }),
+    replacements: cmd.replacements,
+    ...(cmd.charges && {charges:cmd.charges}),
+    ...(cmd.reviewedTotal && {reviewedTotal:cmd.reviewedTotal,customerId:cmd.customerId ?? null}),
+    ...(cmd.discount && {discount:cmd.discount}),
+    ...(cmd.couponCode && {couponCode:cmd.couponCode}),
+    disposition: cmd.disposition??"restock",
+    reason: cmd.category??"customer_request",
+  };
+  if(cmd.action==="previewExchange") return selection;
+  const method=cmd.collectionMethod??"cash";
+  const external=method!=="cash";
+  if((cmd.difference<=0 && cmd.collectionMethod) || (cmd.difference>=0 && cmd.refundMethod) ||
+    (external ? !cmd.externalConfirmed || !cmd.reference : cmd.reference || cmd.externalConfirmed))
+    throw new BadRequestError("Confirm the exact settlement direction and the external payment reference.");
+  // A supervisor records an already collected external tender. It never
+  // creates a provider capture or authorizes an automatic electronic refund.
+  return {...selection,notes:cmd.reason,idempotencyKey:cmd.key,
+    ...(cmd.difference<0 && {refundMethod:cmd.refundMethod??"cash"}),
+    additionalPayments:cmd.difference>0 ? [{method,amount:cmd.difference,
+      ...(external?{reference:cmd.reference}:{tendered:cmd.difference})}] : [],
+  };
+}
+
+async function checkProducts(b:number,items:readonly {variantId:number}[],tracked:boolean) {
+  const ids=[...new Set(items.map(row=>row.variantId))];
+  const valid=await pool.query(
+    `SELECT v.id FROM product_variants v JOIN products p ON p.id=v.product_id AND p.business_id=v.business_id
+     WHERE v.business_id=$1 AND v.id=ANY($2::int[]) AND p.status='active' AND v.status='active'
+       AND (coalesce(p.tracking_type,'none')='none' OR $3::boolean)`,
+    [b,ids,tracked],
+  );
+  if(valid.rowCount!==ids.length)
+    throw new BadRequestError("Check active counter items and stock selection access.");
+}
+
+async function checkPending(tx:Tx,b:number,shiftId:number){
+  if((await tx.execute(sql`SELECT 1 FROM pos_card_checkouts
+    WHERE business_id=${b} AND status IN ('pending','review')
+    AND payload->>'nativeShift'=${String(shiftId)} LIMIT 1`)).rowCount)
+    throw new ConflictError("Check the pending verified payment first.");
+}
+
 export async function tradeOperation(
   header: string | undefined,
   body: unknown,
@@ -304,7 +547,27 @@ export async function tradeOperation(
   }
   if (cmd.action === "lookup") {
     if (!allowed.return && !allowed.exchange && !allowed.void) throw deny();
-    return lookup(actor, cmd.invoice, allowed.trackedReturns);
+    return lookup(actor, cmd.invoice, allowed);
+  }
+  if (cmd.action==="previewExchange") {
+    if (!allowed.exchange) throw deny();
+    await checkProducts(b,cmd.replacements,allowed.trackedExchange);
+    const payload=exchangePayload(cmd,actor,allowed);
+    try {
+      await createSaleExchange(b,cmd.saleId,u,payload,t,[l],{
+        previewExchange:true,
+        async lock(tx){
+          await ownShift(tx,actor,cmd.shiftId);
+          await checkPending(tx,b,cmd.shiftId);
+          await lockReversal(tx,actor,allowed,cmd);
+        },
+        async commit(){throw conflict();},
+      });
+    } catch(error) {
+      if (error instanceof ExchangePreview) return error.result;
+      throw error;
+    }
+    throw conflict();
   }
   const hash = createHmac("sha256", env.jwtSecret)
     .update(JSON.stringify({ ...cmd, pin: undefined }))
@@ -352,6 +615,7 @@ export async function tradeOperation(
   );
   if (prior) return readReceipt(actor, prior, cmd.action === "recover");
   if (cmd.action === "recover" || !allowed[cmd.action]) throw deny();
+  let availableCash=0;
   const operation: TradeOperation = {
     async lock(tx) {
       const replay = await load(tx);
@@ -360,91 +624,20 @@ export async function tradeOperation(
       if (cmd.action === "loyalty_points") {
         await lockRedemption(tx,b,roundMoney(cmd.total-cmd.cash),cmd.points);
       }
-      if (
-        (
-          await tx.execute(sql`SELECT 1 FROM pos_card_checkouts
-        WHERE business_id=${b} AND status IN ('pending','review')
-          AND payload->>'nativeShift'=${String(cmd.shiftId)} LIMIT 1`)
-        ).rowCount
-      )
-        throw new ConflictError("Check the pending verified payment first.");
-      if ("saleId" in cmd) {
-        const {
-          rows: [s],
-        } =
-          await tx.execute(sql`SELECT id FROM sales WHERE business_id=${b} AND location_id=${l} AND id=${cmd.saleId} AND invoice_number=${cmd.invoice}
-        AND channel='pos' AND NOT counter_delivery AND status='completed' FOR UPDATE`);
-        if (!s) throw conflict();
-        if (cmd.action === "return" || cmd.action === "exchange") {
-          if (cmd.additional && !advancedEnabled()) throw deny();
-          const ids = [cmd.saleItemId, ...(cmd.action === "return"
-            ? cmd.additional?.map(i => i.saleItemId) ?? []
-            : cmd.additional ?? [])];
-          if (new Set(ids).size !== ids.length)
-            throw new BadRequestError("Select each invoice line only once.");
-          // Verify the selected stock before returning any goods. A serial on
-          // the original invoice cannot be its own in-stock replacement.
-          if (cmd.action === "exchange") {
-            for (const item of cmd.replacements) {
-              if (!item.batchId && !item.serialNumbers) continue;
-              if (!allowed.trackedExchange) throw deny();
-              const {uomConversionId, trackedPackSize, ...stock} = item;
-              if (cmd.replacements.filter(r => r.variantId === item.variantId).length !== 1)
-                throw new BadRequestError("Use a single line per tracked replacement.");
-              const selection = {...stock, uomConversionId:uomConversionId??undefined, conversionFactor:trackedPackSize};
-              await resolvePack(tx,b,selection);
-              await resolveSelection(actor, selection, item.batchId ? "batch" : "serial", tx);
-            }
-          }
-          if (cmd.action === "exchange" && cmd.partial) {
-            const parts = cmd.partial.map(p => p.saleItemId);
-            if (new Set(parts).size !== parts.length || parts.some(id => !ids.includes(id)))
-              throw new BadRequestError("Check the invoice lines selected for partial exchange.");
-          }
-          const special = cmd.action === "exchange" ? cmd.partial ?? [] : [cmd, ...cmd.additional ?? []];
-          if (special.length) {
-            if (!advancedEnabled() && (cmd.action==="exchange" ||
-                special.some(i=>i.packFactor || i.serialIds || !Number.isInteger(i.quantity)))) throw deny();
-            const lines = (await tx.execute(sql`SELECT i.id, ${sql.raw(returnUnits)} ${sql.raw(returnTables)}
-              WHERE i.business_id=${b} AND i.sale_id=${cmd.saleId}
-                AND i.id IN (${sql.join(special.map(i => sql`${i.saleItemId}`), sql`,`)})
-              ORDER BY i.id FOR SHARE OF i,v,p`)).rows;
-            for (const i of special) {
-              const line = lines.find(row => row.id === i.saleItemId);
-              if (!line || (cmd.action === "exchange" && line.tracking!=="none" && !line.packFactor) ||
-                  (i.serialIds && (line.tracking!=="serial" || !line.packFactor || i.serialIds.length!==i.quantity)) ||
-                  (i.packFactor ? i.packFactor !== line.packFactor || i.quantity % i.packFactor !== 0
-                    : !Number.isInteger(i.quantity) && !line.weighted))
-                throw new BadRequestError("Check the original selling unit and return quantity.");
-              if (line.tracking!=="none" && line.packFactor &&
-                  (i.quantity!==Number(line.quantity) || i.serialIds || i.packFactor)) {
-                if(!allowed.trackedReturns) throw deny();
-                if(line.tracking==="serial" && i.quantity!==Number(line.quantity) && !i.serialIds)
-                  throw new BadRequestError("Select each serial being returned.");
-              }
-            }
-          }
-        }
-        if (
-          (
-            await tx.execute(
-              sql`SELECT FROM sale_payments WHERE business_id=${b} AND sale_id=${cmd.saleId} AND payment_method<>'cash'
-                AND (${cmd.action} <> 'return' OR payment_method NOT IN ('card','bangla_qr'))`,
-            )
-          ).rowCount
-        )
-          throw new ConflictError(
-            cmd.action === "return"
-              ? "Review this tender in the web returns workflow."
-              : "Use an original-tender return for non-cash payments.",
-          );
-      }
+      await checkPending(tx,b,cmd.shiftId);
+      if ("saleId" in cmd) availableCash=await lockReversal(tx,actor,allowed,cmd);
     },
     async commit(tx, values) {
       if (cmd.action === "exchange" && values.difference !== cmd.difference)
         throw new ConflictError(
           "The exchange difference changed. Check the replacement and original invoice.",
         );
+      if (cmd.action==="return" || cmd.action==="exchange") {
+        if (roundMoney(Number(values.cashOut??0)+Number(values.storeCredit??0))>availableCash)
+          throw new ConflictError("Review the remaining tenders and prior exchange credit with a manager on the web POS.");
+        values.category=cmd.category??"customer_request";
+        values.disposition=cmd.disposition??"restock";
+      }
       if (cmd.action === "void") {
         const {
           rows: [paid],
@@ -486,17 +679,7 @@ export async function tradeOperation(
       if ((cmd.delivery || cmd.charges?.length) && !allowed.trackedExtras) throw deny();
       if (cmd.items.some(i => i.priceOverride) && !allowed.trackedPriceOverride) throw deny();
     }
-    if (items.length) {
-      const ids = [...new Set(items.map((row) => row.variantId))];
-      const valid = await pool.query(
-        `SELECT v.id FROM product_variants v JOIN products p ON p.id=v.product_id AND p.business_id=v.business_id
-     WHERE v.business_id=$1 AND v.id=ANY($2::int[]) AND p.status='active' AND v.status='active'
-       AND (coalesce(p.tracking_type,'none')='none' OR $3::boolean)`,
-        [b, ids, trackedPayment || (cmd.action === "exchange" && allowed.trackedExchange)],
-      );
-      if (valid.rowCount !== ids.length)
-        throw new BadRequestError("Check active counter items and stock selection access.");
-    }
+    if (items.length) await checkProducts(b,items,trackedPayment || (cmd.action==="exchange" && allowed.trackedExchange));
     if ("items" in cmd) {
       checkPricing(cmd,can("pos.apply_discount"));
       checkInstalledLines(cmd.items,can("pricing.price_override"));
@@ -554,45 +737,7 @@ export async function tradeOperation(
           native: { operation, shiftId: cmd.shiftId, cash: cmd.cash, canOverride: can("pricing.price_override") },
         });
     } else {
-      if (cmd.action === "exchange") {
-        checkPricing({...cmd,items:cmd.replacements},can("pos.apply_discount"));
-        checkInstalledLines(cmd.replacements, can("pricing.price_override"));
-        if (cmd.charges && !allowed.exchangeCharges) throw deny();
-        const adjusted = cmd.charges || cmd.partial || cmd.discount || cmd.couponCode ||
-          cmd.replacements.some(i => i.priceOverride || i.discount || i.batchId || i.serialNumbers || !Number.isInteger(i.quantity));
-        if (adjusted && (!cmd.reviewedTotal || cmd.customerId === undefined ||
-            (cmd.customerId && !can("customers.view"))))
-          throw new BadRequestError("Review the replacement basket and customer first.");
-      }
-      const exchange: ExchangePayload | undefined =
-        cmd.action === "exchange"
-          ? {
-              returns: [cmd.saleItemId, ...cmd.additional ?? []].map(saleItemId => {
-                const part = cmd.partial?.find(p => p.saleItemId === saleItemId);
-                return part ? {saleItemId, quantity:part.quantity,...(part.serialIds && {serialIds:part.serialIds})} : {saleItemId};
-              }),
-              replacements: cmd.replacements,
-              ...(cmd.charges && {charges:cmd.charges}),
-              ...(cmd.reviewedTotal && {reviewedTotal:cmd.reviewedTotal,customerId:cmd.customerId ?? null}),
-              ...(cmd.discount && {discount:cmd.discount}),
-              ...(cmd.couponCode && {couponCode:cmd.couponCode}),
-              disposition: "restock",
-              reason: "customer_request",
-              notes: cmd.reason,
-              idempotencyKey: cmd.key,
-              refundMethod: "cash",
-              additionalPayments:
-                cmd.difference > 0
-                  ? [
-                      {
-                        method: "cash",
-                        amount: cmd.difference,
-                        tendered: cmd.difference,
-                      },
-                    ]
-                  : [],
-            }
-          : undefined;
+      const exchange=cmd.action==="exchange"?exchangePayload(cmd,actor,allowed):undefined;
       const { token } = await verifyPinAndMintApproval(b, u, {
         pin: cmd.pin,
         opType: cmd.action === "void" ? "sale.cancel" : "sale.refund",
@@ -619,10 +764,10 @@ export async function tradeOperation(
           b,
           cmd.saleId,
           {
-            reason: "customer_request",
+            reason: cmd.category??"customer_request",
             notes: cmd.reason,
-            disposition: "restock",
-            refundMethod: "original_tenders",
+            disposition: cmd.disposition??"restock",
+            refundMethod: cmd.refundMethod??"original_tenders",
             quantities: [cmd, ...cmd.additional ?? []].map(({ saleItemId, quantity }) => ({ saleItemId, quantity })),
             serialIds: [cmd, ...cmd.additional ?? []].flatMap(({saleItemId,serialIds})=>serialIds?[{saleItemId,serialIds}]:[]),
             idempotencyKey: cmd.key,

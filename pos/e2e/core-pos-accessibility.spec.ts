@@ -9,7 +9,16 @@ type Finding = { id: string; impact: string | null; nodes: (Omit<NodeFinding, "f
 type Scan = { label: string; violations: Finding[]; incomplete: Finding[] };
 
 async function keyboardWalk(page: Page, dialog: Locator) {
-  const isInside = () => dialog.evaluate((element) => element.contains(document.activeElement));
+  const isInside = () => dialog.evaluate(async (element) => {
+    // Base UI wraps Tab focus through a hidden sibling and redirects it
+    // on the next frame. Never accept the guard itself as dialog focus.
+    const active = document.activeElement;
+    if (active?.matches('[data-base-ui-focus-guard][data-type="inside"]') &&
+        (active === element.previousElementSibling || active === element.nextElementSibling)) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    }
+    return element.contains(document.activeElement);
+  });
   await expect.poll(isInside, { timeout: 12000 }).toBe(true);
   const focused: string[] = [];
   for (const key of ["Tab", "Shift+Tab"]) {
@@ -65,7 +74,12 @@ test("audits contrast and accessible names on core routes and keyboard focus in 
   }
 
   async function checkDialog(label: string, trigger: Locator, dialog: Locator, namedControl: Locator) {
-    await trigger.press("Enter");
+    // A disabled trigger cannot take focus. Pressing Enter too early
+    // reactivates the previously focused product and adds a second unit.
+    await expect(trigger).toBeEnabled();
+    await trigger.focus();
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press("Enter");
     await expect(dialog).toBeVisible({ timeout: 15000 });
     await expect(namedControl).toBeVisible({ timeout: 15000 });
     await scan(label);
@@ -106,6 +120,7 @@ test("audits contrast and accessible names on core routes and keyboard focus in 
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByText(productName, { exact: true }).first().click();
+    await expect(page.getByRole("spinbutton", { name: "Quantity", exact: true })).toHaveValue("1");
     const payment = page.getByRole("dialog", { name: "Payment", exact: true });
     await checkDialog("Payment, mobile", page.getByRole("button", { name: /charge customer/i }), payment, payment.getByRole("spinbutton", { name: "Cash Receive" }));
 

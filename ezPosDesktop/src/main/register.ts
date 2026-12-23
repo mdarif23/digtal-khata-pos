@@ -341,12 +341,15 @@ export class Register {
         inventory.start(body);
       }
       const check=trade&&body.action==="recover";
-      const submit=trade&&!["local","lookup","status","recover"].includes(body.action);
+      // An exchange preview is read-only. It never takes a PIN or reserves
+      // a recovery key, but it must not bypass an unresolved transaction.
+      const preview=trade&&body.action==="previewExchange";
+      const submit=trade&&!preview&&!["local","lookup","status","recover"].includes(body.action);
       if(trade&&body.action==="local")return json({data:trades.read()});
       if(check&&(!trades.read().pending||trades.read().pending?.key!==body.key))return denied("Check the original payment.",409);
-      if(submit){
+      if(submit||preview){
         if(this.db.summary().pending||history.read().pending||trades.read().pending)return denied("Check the previous transaction.",409);
-        trades.start(body);
+        if(submit)trades.start(body);
       }else if(!trade&&writing&&trades.read().pending)return denied("Check the pending sale or reversal.",409);
       const recovery=operations&&body.action==="recover";
       const journalled=operations&&!["local","status","invoices","recover"].includes(body.action);

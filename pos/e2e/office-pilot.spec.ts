@@ -12,6 +12,7 @@ test("Windows recovers an unpaid expense and reconciles the branch report", asyn
     !process.env.EZPOS_PILOT_EXE ||
       process.env.EZPOS_NATIVE_CASH !== "true" ||
       process.env.EZPOS_NATIVE_DAILY_REPORTS !== "true" ||
+      process.env.EZPOS_NATIVE_EXPENSES !== "true" ||
       process.env.EZPOS_NATIVE_EXPENSE_ENTRY !== "true",
     "Requires Wave D pilot and disposable schema",
   );

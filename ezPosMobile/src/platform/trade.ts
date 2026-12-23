@@ -1,5 +1,7 @@
 import {
+  isExchangePreview,
   tradeJournal,
+  type ExchangePreviewCommand,
   type TradeHistory,
   type TradeWrite,
   type TradeReceipt,
@@ -46,6 +48,14 @@ export function trades(
     clear: journal.clear,
     rights: () => call<TradeRights>({ action: "status" }),
     lookup: (invoice: string) => call<Original>({ action: "lookup", invoice }),
+    async preview(command: ExchangePreviewCommand, replacementTotal: number) {
+      if (blocked()) throw Error("Check the outstanding register action.");
+      journal.clear();
+      const result = await call<unknown>(command);
+      if (!isExchangePreview(result, replacementTotal))
+        throw Error("Review the replacement basket and check the difference again.");
+      return result;
+    },
     async write(cmd: TradeWrite) {
       if (blocked()) throw Error("Check the outstanding register action.");
       const body = { ...cmd, key: uuid() };

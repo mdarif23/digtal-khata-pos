@@ -122,7 +122,7 @@ test("Windows recovers one split sale and approves a partial return", async ({
     await page.getByLabel("Original invoice").fill(invoice);
     await button("Find sale").click();
     await page.getByLabel("Original line").selectOption({ index: 1 });
-    await page.getByLabel("Reason").fill("Unopened");
+    await page.getByLabel("Reason",{exact:true}).fill("Unopened");
     await page.getByLabel("Your manager PIN").fill("142857");
     await button("Confirm return items").click();
     await expect(

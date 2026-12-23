@@ -277,7 +277,10 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
         await originalLine.selectOption({index:1});
         await page.getByLabel("Weight to restock").fill("0.125");
         await expect(page.getByText(/^Restock 0\.125 /)).toBeVisible();
-        await page.getByLabel("Reason").fill("Sealed box and loose tea");
+        await page.getByLabel("Reason category").selectOption("wrong_item");
+        await expect(page.getByLabel("Stock disposition")).toHaveValue("restock");
+        await expect(page.getByLabel("Refund destination")).toHaveValue("original_tenders");
+        await page.getByLabel("Reason",{exact:true}).fill("Sealed box and loose tea");
         await page.getByLabel("Your manager PIN").fill("142857");
         await button("Confirm return items").click();
         await expect(page.getByText("Cash out 171.50 · Due reduced 0.00 · Electronic 0.00")).toBeVisible();
@@ -330,8 +333,11 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
           await expect(weight).toHaveValue("");
           await weight.fill("0.5");
           await expect(page.getByText(/^Restock 0\.5 /)).toBeVisible();
-          await page.getByLabel(/Cash difference/).fill(chargeSwap?"401":trackedSwap?"360":"10");
-          await page.getByLabel("Reason").fill("Exchange loose tea");
+          await expect(button("Confirm exchange")).toHaveCount(0);
+          await button("Preview exchange").click();
+          await expect(page.getByText("Collect "+(chargeSwap?"401.00":trackedSwap?"360.00":"10.00"),{exact:true})).toBeVisible();
+          await expect(page.getByLabel("Collection method")).toHaveValue("cash");
+          await page.getByLabel("Reason",{exact:true}).fill("Exchange loose tea");
           await page.getByLabel("Your manager PIN").fill("142857");
           await button("Confirm exchange").click();
           await expect(page.getByText("Exchange · completed")).toBeVisible();
@@ -364,7 +370,7 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
             await originalLine.selectOption(await mugs.getAttribute("value") as string);
             await page.getByLabel("Base units to restock").fill("1");
             await page.getByRole("checkbox",{name:code}).check();
-            await page.getByLabel("Reason").fill("Single mug");
+            await page.getByLabel("Reason",{exact:true}).fill("Single mug");
             await page.getByLabel("Your manager PIN").fill("142857");
             await button("Confirm return items").click();
             await expect(page.getByText("Cash out 110.00 · Due reduced 0.00 · Electronic 0.00")).toBeVisible();

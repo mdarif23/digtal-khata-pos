@@ -2,21 +2,24 @@ import { useEffect, useMemo, useState } from "react";
 import { View, Text } from "react-native";
 import qr from "qrcode-generator";
 import {
-  blankTrade,
   reversalLines,
   selectReversalLine,
   basketTradeActions,
   trackedReplacements,
+  previewCommand,
   tradeCommand,
   redemptionPoints,
   usedBasket,
   type Basket,
+  type ExchangePreview,
   type TradeForm,
   type Original,
   type TradeReceipt,
   type TradeRights,
 } from "@ezpos/pos-core";
 import { ui, Field, Button } from "./ui";
+import { canApprove, exchangeContext, newTradeForm, quotedExchange, reviseSelection } from "../platform/reversal";
+import { ReversalOptions, reviewNotice } from "./ReversalOptions";
 import type { trades } from "../platform/trade";
 
 export function Code({ value }: { value: string }) {
@@ -88,6 +91,7 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
     [form, set] = useState<TradeForm>(),
     [invoice, search] = useState(""),
     [original, select] = useState<Original>(),
+    [reviewed, setPreview] = useState<{context: string; quote: ExchangePreview}>(),
     [result, show] = useState<TradeReceipt>(),
     [error, fail] = useState("");
   const { pending, last } = api.read();
@@ -125,8 +129,35 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
     if (usedBasket(receipt)) done();
   };
   const patch = (v: Partial<TradeForm>) => form && set({ ...form, ...v });
+  const enhanced = !!rights?.reversalOptions;
+  const stale = !!reviewed && (!original || reviewed.context !== exchangeContext(basket, original));
+  const preview = stale ? undefined : reviewed?.quote;
+  useEffect(() => {
+    if (stale) {
+      setPreview(undefined);
+      set(current => current?.action === "exchange" ? reviseSelection(current, {}) : current);
+    }
+  }, [stale]);
+  const chooseInvoice = (action: TradeForm["action"], sale?: Original) => {
+    setPreview(undefined);
+    select(sale);
+    set(newTradeForm(action, enhanced ? sale : undefined));
+  };
+  const revise = (change: Partial<TradeForm>) => {
+    setPreview(undefined);
+    if (form) set(reviseSelection(form, change));
+  };
+  const checkExchange = () => act(async () => {
+    if (!original || form?.action !== "exchange" || !enhanced) return;
+    revise({});
+    const quote = await api.preview(previewCommand(form, basket, original), basket.total);
+    setPreview({context: exchangeContext(basket, original), quote});
+    set(quotedExchange(form, original, quote));
+  });
   const {available,selected,restock,rows,next,editQuantity,toggle,serialChoices} = reversalLines(original,form);
   const reverse = form && ["return", "exchange", "void"].includes(form.action);
+  const review = enhanced && original && form && reviewNotice(original, form.action, t);
+  const ready = !!original && !!form && (!enhanced || canApprove(form, original, preview));
   const r = result ?? (!pending && !form ? last : undefined);
   const tracked = basket ? trackedReplacements(basket) : [];
   const options = filled
@@ -179,6 +210,11 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
               {t("Difference", "পার্থক্য")} {r.difference.toFixed(2)}
             </Text>
           ) : null}
+          {!!r.storeCredit && <Text style={ui.detail}>{t("Store credit issued", "প্রদত্ত স্টোর ক্রেডিট")} · {r.storeCredit.toFixed(2)}</Text>}
+          {!!r.cashIn && <Text style={ui.detail}>{t("Cash received", "নগদ গ্রহণ")} · {r.cashIn.toFixed(2)}</Text>}
+          {!!r.externalIn && <Text style={ui.detail}>
+            {r.collectionMethod === "card" ? t("External card", "বাহ্যিক কার্ড") : t("External Bangla QR", "বাহ্যিক বাংলা কিউআর")} · {r.externalIn.toFixed(2)}
+          </Text>}
           {r.code && pending ? (
             <>
               <Text style={ui.label}>
@@ -225,6 +261,12 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
               "যাচাই চলছে। আবার টাকা নেবেন বা দেবেন না।",
             )}
           </Text>
+          {r?.status === "review" && (
+            <Text style={ui.detail}>{t(
+              "Ask a manager to review the original payment and transaction key before any further action.",
+              "পরবর্তী পদক্ষেপের আগে ম্যানেজারকে মূল পেমেন্ট ও লেনদেনের কী যাচাই করতে বলুন।",
+            )}</Text>
+          )}
           {button(t("Check original transaction", "মূল লেনদেন যাচাই"), () =>
             act(async () => present(await api.recover())),
           )}
@@ -240,8 +282,7 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
             rights?.[a]
               ? button(labels[a], () => {
                   search("");
-                  select(undefined);
-                  set({ ...blankTrade, action: a });
+                  chooseInvoice(a);
                   fail("");
                 })
               : null,
@@ -270,15 +311,20 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
               <Field
                 label={t("Original invoice", "মূল চালান")}
                 value={invoice}
+                editable={!busy}
+                maxLength={50}
                 onChangeText={(v) => {
                   search(v);
-                  select(undefined);
-                  patch({...selectReversalLine(form.action),savedLines:[]});
+                  chooseInvoice(form.action);
                 }}
               />
               {button(
                 t("Find sale", "বিক্রয় খুঁজুন"),
-                () => act(async () => select(await api.lookup(invoice))),
+                () => act(async () => {
+                  chooseInvoice(form.action);
+                  const sale = await api.lookup(invoice.trim());
+                  chooseInvoice(form.action, sale);
+                }),
                 true,
               )}
               {original ? (
@@ -287,9 +333,20 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                     {original.invoice} · {original.total.toFixed(2)} ·{" "}
                     {t("Due", "বাকি")} {original.due.toFixed(2)}
                   </Text>
+                  {original.review === "delivery" && (
+                    <Text style={ui.detail}>
+                      {t("Delivery", "ডেলিভারি")} · {original.fulfillmentStatus?.replaceAll("_", " ") ?? t("Check status", "অবস্থা যাচাই করুন")}
+                      {original.deliveryFee != null && " · " + t("Fee", "ফি") + " " + original.deliveryFee.toFixed(2)}
+                    </Text>
+                  )}
+                  {review && <Text style={ui.error}>{review}</Text>}
+                </>
+              ) : null}
+              {original && !review ? (
+                <>
                   {rows.map(row => button(
                     t("Remove","বাদ দিন")+" · "+row.name+" #"+row.id+" × "+row.quantity+" "+(row.unit||t("base units","মূল একক")),
-                    () => patch(row.remove), true,
+                    () => revise(row.remove), true,
                   ))}
                   {form.action !== "void"
                     ? available
@@ -304,7 +361,7 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                               (l.packFactor ? " · "+(l.packUnit||t("Pack","প্যাকেট"))+" × "+l.packFactor : "") +
                               " #" +
                               l.saleItemId,
-                            () => patch(selectReversalLine(form.action,l)),
+                            () => revise(selectReversalLine(form.action,l)),
                             form.line !== l.saleItemId,
                           ),
                         )
@@ -312,61 +369,69 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                   {toggle && button(form.partial
                     ? t("Exchange whole line","সম্পূর্ণ লাইন বদল করুন")
                     : t("Exchange part of this line","এই লাইনের কিছু অংশ বদল করুন"),
-                    ()=>patch(toggle),true)}
+                    ()=>revise(toggle),true)}
                   {editQuantity ? (
                     <>
                       {selected?.packFactor && selected.remaining>=selected.packFactor && button(
                         form.byPack?t("Use base units","মূল একক ব্যবহার করুন"):
                           t("Use whole packages","পুরো প্যাকেটে ফেরত")+" × "+selected.packFactor,
-                        ()=>patch({byPack:!form.byPack,quantity:"",serialIds:[],amount:"",pin:""}),true)}
+                        ()=>revise({byPack:!form.byPack,quantity:"",serialIds:[]}),true)}
                       <Field
-                        label={form.byPack?t("Whole packages to restock","ফেরতের পুরো প্যাকেট"):
-                          selected?.weighted?t("Weight to restock (up to 3 decimals)","ফেরতের ওজন (দশমিকের পর ৩ ঘর)"):
-                          t("Base units to restock", "ফেরতের একক")}
-                        editable={!!selected}
+                        label={form.byPack?t("Whole packages to return","ফেরতের পুরো প্যাকেট"):
+                          selected?.weighted?t("Weight to return (up to 3 decimals)","ফেরতের ওজন (দশমিকের পর ৩ ঘর)"):
+                          t("Base units to return", "ফেরতের একক")}
+                        editable={!!selected && !busy}
                         value={form.quantity}
                         keyboardType={selected?.weighted?"decimal-pad":"numeric"}
-                        onChangeText={(quantity) => patch({ quantity, serialIds:[], amount:"", pin:"" })}
+                        onChangeText={(quantity) => revise({ quantity, serialIds:[] })}
                       />
-                      {restock && <Text style={ui.detail}>{t("Restock","মজুদে ফেরত")} · {restock.quantity} {selected?.baseUnit||t("base units","মূল একক")}</Text>}
+                      {restock && <Text style={ui.detail}>{t("Return quantity","ফেরতের পরিমাণ")} · {restock.quantity} {selected?.baseUnit||t("base units","মূল একক")}</Text>}
                       {serialChoices && restock && <>
                         <Text style={ui.label}>{t("Returned serials","ফেরত সিরিয়াল")} · {form.serialIds?.length??0}/{restock.quantity}</Text>
                         <View style={ui.wrap}>{serialChoices.map(s=>
                           <Button key={s.id} title={(s.checked?"✓ ":"")+s.code} disabled={busy}
-                            quiet={!s.checked} onPress={()=>patch(s.change)}/>)}</View>
+                            quiet={!s.checked} onPress={()=>revise(s.change)}/>)}</View>
                       </>}
                     </>
                   ) : null}
-                  {next && button(t("Add another line","আরেকটি লাইন যোগ করুন"),()=>patch(next),true)}
-                  {form.action === "exchange" ? (
+                  {next && button(t("Add another line","আরেকটি লাইন যোগ করুন"),()=>revise(next),true)}
+                  {enhanced && form.action !== "void" && (
+                    <ReversalOptions t={t} form={form} original={original} preview={preview}
+                      busy={busy} patch={patch} revise={revise} check={checkExchange} />
+                  )}
+                  {!enhanced && form.action === "exchange" ? (
                     <Field
                       label={t(
                         "Cash difference (+ collect, − pay)",
                         "নগদ পার্থক্য (+ নিন, − দিন)",
                       )}
                       value={form.amount}
-                      onChangeText={(amount) => patch({ amount })}
+                      editable={!busy}
+                      onChangeText={(amount) => patch({ amount, pin: "" })}
                     />
                   ) : null}
-                  <Text style={ui.detail}>
+                  {(!enhanced || form.action === "void") && <Text style={ui.detail}>
                     {t(
                       "Resalable stock only. Verify goods and cash with the original sale.",
                       "বিক্রয়যোগ্য পণ্য ও নগদ মূল চালানের সাথে মিলিয়ে নিন।",
                     )}
-                  </Text>
+                  </Text>}
                   <Field
                     label={t("Reason", "কারণ")}
                     value={form.reason}
-                    onChangeText={(reason) => patch({ reason })}
+                    maxLength={180}
+                    editable={!busy}
+                    onChangeText={(reason) => patch({ reason, pin: "" })}
                   />
-                  <Field
+                  {ready && <Field
                     label={t("Your manager PIN", "ম্যানেজার পিন")}
                     value={form.pin}
+                    editable={!busy}
                     secureTextEntry
                     keyboardType="number-pad"
                     maxLength={8}
                     onChangeText={(pin) => patch({ pin })}
-                  />
+                  />}
                 </>
               ) : null}
             </>
@@ -396,13 +461,13 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
               ) : null}
             </>
           )}
-          {!reverse || original
+          {!reverse || ready
             ? button(
                 t("Confirm", "নিশ্চিত করুন") + " · " + labels[form.action],
                 () =>
                   act(async () => {
-                    const cmd = tradeCommand(form, basket, original, rights?.redemption);
                     patch({ pin: "" });
+                    const cmd = tradeCommand(form, basket, original, rights?.redemption);
                     present(await api.write(cmd));
                   }),
               )

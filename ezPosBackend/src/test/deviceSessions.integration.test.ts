@@ -2089,6 +2089,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
     await sql.query("INSERT INTO payment_provider_configs(business_id,provider,credentials_encrypted) VALUES($1,'sslcommerz',$2)",[businessId,encryptSecret(JSON.stringify(config))]);
     const real=globalThis.fetch;
     let starts=0,refunds=0,tran="",qr=false,amount="",valid=false,failed=false;
+    let failPayout=false;
     t.mock.method(globalThis,"fetch",async(input:string|URL|Request,init?:RequestInit)=>{
       const url=new URL(input instanceof Request?input.url:input);
       if(url.hostname==="127.0.0.1")return real(input,init);
@@ -2098,6 +2099,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         refunds++;
         assert.equal(form.get("bank_tran_id"),"BANK"+tran);
         assert.equal(form.get("refund_amount"),"30.00");
+        if(failPayout) return Response.json({status:"failed"});
         return Response.json({status:"refunded",refund_ref:"R"+tran,refund_amount:"30.00",bank_tran_id:"BANK"+tran});
       }
       if(url.pathname.startsWith("/gwprocess/")){
@@ -2160,6 +2162,16 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       const credit=await ok({...order,key:randomUUID(),cash:0});
       assert.equal(credit.due,40);
       const cancel={action:"void",key:randomUUID(),shiftId,invoice:credit.invoice,saleId:credit.saleId,pin,reason:"Incorrect sale"};
+      assert.equal((await ok({action:"status"})).reversalOptions,true);
+      assert.equal((await ok({action:"lookup",invoice:credit.invoice})).canVoid,true);
+      const {verifyPinAndMintApproval,consumeApprovalInTx}=await import("../services/managerApproval.js");
+      const {db}=await import("../db/schema/index.js");
+      const scope={opType:"sale.cancel" as const,entityType:"sale",entityId:credit.saleId,locationId};
+      const expired=await verifyPinAndMintApproval(businessId,userId,{...scope,pin,hasRequiredPermission:true,
+        reason:"Expired lab approval",allowedLocationIds:[locationId]});
+      await sql.query("UPDATE manager_approvals SET expires_at=now()-interval '1 minute' WHERE business_id=$1 AND entity_id=$2 AND op_type='sale.cancel' AND consumed_at IS NULL",[businessId,credit.saleId]);
+      await assert.rejects(db.transaction(tx=>consumeApprovalInTx(tx,businessId,{...scope,token:expired.token,actorUserId:userId})),/expir/i);
+      assert.equal((await ok({action:"lookup",invoice:credit.invoice})).canVoid,true);
       const cancelled=await ok(cancel);
       assert.equal(cancelled.receivableReduction,40);
       assert.equal(cancelled.cashOut,0);
@@ -2180,6 +2192,20 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       const original=await ok({action:"lookup",invoice:settled.invoice});
       const exchange={action:"exchange",key:randomUUID(),invoice:settled.invoice,saleId:settled.saleId,shiftId,pin,reason:"Change item",
         saleItemId:original.lines[0].saleItemId,replacements:[{variantId:replacement,quantity:1,uomConversionId:null}],difference:5};
+      const preview={action:"previewExchange",invoice:settled.invoice,saleId:settled.saleId,shiftId,
+        saleItemId:exchange.saleItemId,replacements:exchange.replacements};
+      const effects=async()=>(await sql.query(`SELECT
+        (SELECT count(*) FROM manager_approvals WHERE business_id=$1) approvals,
+        (SELECT count(*) FROM sale_refunds WHERE sale_id=$2) refunds,
+        (SELECT count(*) FROM sales WHERE exchange_of_sale_id=$2) replacements,
+        (SELECT count(*) FROM native_trade_operations WHERE business_id=$1) operations`,[businessId,settled.saleId])).rows[0];
+      const beforePreview=await effects();
+      assert.deepEqual(await ok(preview),{difference:5,replacementTotal:45,returnTotal:40});
+      assert.equal((await call({...preview,pin})).status,400);
+      assert.deepEqual(await effects(),beforePreview);
+      assert.equal(await stock(variantId),initial-2);
+      assert.equal(await stock(replacement),other);
+      assert.notEqual((await call({...exchange,difference:4})).status,200);
       const swapped=await ok(exchange);
       assert.equal(swapped.difference,5);
       assert.deepEqual(await ok(exchange),swapped);
@@ -2324,6 +2350,13 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         valid=true;
         const captured=await recover(request.key);
         assert.equal(captured.status,"completed",JSON.stringify(captured));
+        const dispatch=await ok({action:"lookup",invoice:captured.invoice});
+        assert.equal(dispatch.review,"delivery");
+        assert.equal(dispatch.deliveryFee,10);
+        assert.equal(dispatch.fulfillmentStatus,"confirmed");
+        assert.deepEqual(dispatch.lines,[]);
+        assert.equal(dispatch.canVoid,false);
+        assert.equal((await call({...cancel,invoice:captured.invoice,saleId:captured.saleId,key:randomUUID()})).status,409);
         assert.deepEqual(await recover(request.key),captured);
         assert.equal(starts,count+1);
         await sql.query("UPDATE storefront_delivery_zones SET rate=10 WHERE id=$1",[zoneId]);
@@ -2886,6 +2919,153 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       Object.assign(env,{nativeCustomerPayments:false});
       const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:671.5});
       assert.equal(closed.data.difference,0,JSON.stringify(closed));
+      // Reconcile RC.34 settlement separately from the original pack shift.
+      const nextShift=(await reg({action:"open",drawer,amount:0,key:randomUUID()})).data.shiftId;
+      assert.ok(nextShift);
+      Object.assign(env,{nativeCustomerPayments:true,nativeDue:true});
+      const paidOriginal=async()=>{
+        const paid=await ok({...order,shiftId:nextShift,key:randomUUID(),cash:0});
+        const collected=await reg({action:"collect",key:randomUUID(),shiftId:nextShift,saleId:paid.saleId,
+          customerId:customer.id,amount:40,balance:40});
+        assert.equal(collected.status,200,JSON.stringify(collected));
+        return ok({action:"lookup",invoice:paid.invoice});
+      };
+      const externalReference=randomUUID();
+      for(const collectionMethod of ["card","bangla_qr","card"]){
+        const source=await paidOriginal();
+        const method=collectionMethod;
+        assert.ok(source.collectionMethods.includes(method));
+        const duplicate=method==="card" && (await sql.query("SELECT 1 FROM sale_payments WHERE business_id=$1 AND reference=$2",[businessId,externalReference])).rowCount;
+        const pick={invoice:source.invoice,saleId:source.saleId,saleItemId:source.lines[0].saleItemId,shiftId:nextShift,
+          replacements:exchange.replacements,category:"wrong_item",disposition:"inspection"};
+        const estimate=await ok({...pick,action:"previewExchange"});
+        assert.deepEqual(estimate,{replacementTotal:45,returnTotal:40,difference:5});
+        const external={...pick,action:"exchange",key:randomUUID(),pin,reason:"Wrong size",difference:5,
+          collectionMethod,reference:method==="card"?externalReference:randomUUID(),externalConfirmed:true};
+        assert.equal((await call({...external,externalConfirmed:undefined})).status,400);
+        assert.equal((await call({...external,reference:" "})).status,400);
+        const before=await stock(variantId);
+        if(duplicate){
+          assert.equal((await call(external)).status,409);
+          assert.equal((await sql.query("SELECT 1 FROM sale_refunds WHERE sale_id=$1",[source.saleId])).rowCount,0);
+          assert.equal(await stock(variantId),before);
+          // A legacy partial refund with a missing allocation must never
+          // release a second cash payout or make the invoice voidable.
+          const returned=await ok({...reversal,shiftId:nextShift,saleId:source.saleId,invoice:source.invoice,
+            saleItemId:source.lines[0].saleItemId,key:randomUUID(),refundMethod:"cash"});
+          assert.equal(returned.cashOut,20);
+          const missing=await sql.query("UPDATE sale_refund_allocations SET amount=19 WHERE refund_id=$1 AND kind='cash'",[returned.refundId]);
+          assert.equal(missing.rowCount,1);
+          const ambiguous=await ok({action:"lookup",invoice:source.invoice});
+          assert.equal(ambiguous.review,"allocation");
+          assert.equal(ambiguous.canVoid,false);
+          assert.equal((await call({...reversal,shiftId:nextShift,saleId:source.saleId,invoice:source.invoice,
+            saleItemId:source.lines[0].saleItemId,key:randomUUID()})).status,409);
+          await sql.query("UPDATE sale_refund_allocations SET amount=20 WHERE refund_id=$1 AND kind='cash'",[returned.refundId]);
+          continue;
+        }
+        const receipt=await ok(external);
+        assert.equal(receipt.externalIn,5);
+        assert.equal(receipt.collectionMethod,method);
+        assert.equal(receipt.cashIn,0);
+        assert.equal(receipt.disposition,"inspection");
+        assert.equal(await stock(variantId),before);
+        assert.deepEqual(await recover(external.key),receipt);
+        assert.deepEqual(await ok(external),receipt);
+        assert.equal((await ok({action:"lookup",invoice:receipt.replacement})).review,"tender");
+        const journal=await sql.query("SELECT metadata FROM audit_log WHERE business_id=$1 AND action='sale.native_exchange' AND request_id=$2",[businessId,external.key]);
+        assert.equal(journal.rowCount,1);
+        assert.equal(journal.rows[0].metadata.externalIn,5);
+        assert.ok(!JSON.stringify(journal.rows[0].metadata).includes(external.reference));
+      }
+      const customerSale=await paidOriginal();
+      assert.ok(customerSale.refundMethods.includes("store_credit"));
+      const returnCredit={...reversal,shiftId:nextShift,saleId:customerSale.saleId,invoice:customerSale.invoice,
+        saleItemId:customerSale.lines[0].saleItemId,key:randomUUID(),category:"damaged",
+        disposition:"damaged",refundMethod:"store_credit"};
+      assert.equal((await call({...returnCredit,disposition:"restock"})).status,400);
+      Object.assign(env,{nativeCustomerPayments:false});
+      assert.equal((await call(returnCredit)).status,403);
+      Object.assign(env,{nativeCustomerPayments:true});
+      const beforeCredit=await stock(variantId);
+      const credited=await ok(returnCredit);
+      assert.equal(credited.storeCredit,20);
+      assert.equal(credited.cashOut,0);
+      assert.equal(credited.electronic,0);
+      assert.deepEqual(await recover(returnCredit.key),credited);
+      const creditRows=await sql.query("SELECT amount::float8 FROM customer_credits WHERE business_id=$1 AND customer_id=$2 AND source_type='refund' AND source_id=$3",
+        [businessId,customer.id,credited.refundId]);
+      assert.deepEqual(creditRows.rows,[{amount:20}]);
+      assert.equal(await stock(variantId),beforeCredit);
+      assert.equal((await ok({action:"lookup",invoice:customerSale.invoice})).review,"allocation");
+      assert.equal((await call({...returnCredit,key:randomUUID(),refundMethod:"cash"})).status,409);
+      const loose=await product(20);
+      await sql.query("UPDATE products SET tracking_type='serial' WHERE id=(SELECT product_id FROM product_variants WHERE id=$1)",[loose]);
+      await sql.query("INSERT INTO product_warranty_configs(business_id,product_id,duration) SELECT business_id,product_id,12 FROM product_variants WHERE id=$1",[loose]);
+      const serials=[randomUUID(),randomUUID(),randomUUID()];
+      for(const code of serials) await sql.query(`INSERT INTO serial_numbers (business_id,location_id,variant_id,batch_id,serial_number,status)
+        SELECT business_id,location_id,variant_id,id,$2,'in_stock' FROM inventory_batches WHERE variant_id=$1`,[loose,code]);
+      const serialSale=await ok({...order,shiftId:nextShift,key:randomUUID(),cash:0,total:60,
+        items:[{variantId:loose,quantity:3,serialNumbers:serials,uomConversionId:null}]});
+      const readSerial=()=>ok({action:"lookup",invoice:serialSale.invoice});
+      const looseLine=(await readSerial()).lines[0];
+      assert.equal(looseLine.returnSerials.length,3);
+      assert.equal(looseLine.packFactor,null);
+      const looseReturn={...reversal,shiftId:nextShift,key:randomUUID(),saleId:serialSale.saleId,
+        invoice:serialSale.invoice,saleItemId:looseLine.saleItemId,quantity:1,category:"quality_issue"};
+      assert.notEqual((await call(looseReturn)).status,200);
+      for(const [index,disposition] of ["inspection","damaged","restock"].entries()){
+        const serial=looseLine.returnSerials[index];
+        const piece={...looseReturn,key:randomUUID(),disposition,serialIds:[serial.id]};
+        const refund=await ok(piece);
+        assert.deepEqual(await ok(piece),refund);
+        assert.equal(refund.receivableReduction,20);
+        assert.notEqual((await call({...piece,key:randomUUID()})).status,200);
+        assert.equal(await stock(loose),index===2?58:57);
+        assert.equal((await sql.query("SELECT status FROM serial_numbers WHERE id=$1",[serial.id])).rows[0].status,["returned","damaged","in_stock"][index]);
+        if(index<2) assert.equal((await readSerial()).lines[0].returnSerials.length,2-index);
+        const voided=await sql.query("SELECT 1 FROM customer_warranties WHERE sale_id=$1 AND voided_at IS NOT NULL",[serialSale.saleId]);
+        assert.equal(voided.rowCount,index+1);
+      }
+      assert.equal(Number((await sql.query("SELECT quantity_remaining FROM inventory_batches WHERE variant_id=$1",[loose])).rows[0].quantity_remaining),58);
+      // A cheaper replacement must not turn a provider capture into cash.
+      // Even after a failed payout, recovery only reads the existing refund.
+      const cheaper=await product(10);
+      for(const reject of [false,true]){
+        valid=false;
+        const card={...order,action:"card",key:randomUUID(),shiftId:nextShift,customerId:null,cash:0};
+        assert.equal((await ok(card)).status,"pending");
+        valid=true;
+        const originalSale=await recover(card.key);
+        assert.equal(originalSale.status,"completed");
+        const source=await ok({action:"lookup",invoice:originalSale.invoice});
+        assert.equal(source.canVoid,false);
+        assert.ok(source.refundMethods.includes("original_payment"));
+        assert.ok(!source.refundMethods.includes("cash"));
+        const selection={invoice:source.invoice,saleId:source.saleId,saleItemId:source.lines[0].saleItemId,
+          shiftId:nextShift,replacements:[{variantId:cheaper,quantity:1,uomConversionId:null}]};
+        assert.deepEqual(await ok({...selection,action:"previewExchange"}),
+          {replacementTotal:10,returnTotal:40,difference:-30});
+        const payout={...selection,action:"exchange",key:randomUUID(),difference:-30,pin,reason:"Smaller size",refundMethod:"original_payment"};
+        const previousRefunds=refunds;
+        assert.equal((await call({...payout,refundMethod:"cash"})).status,409);
+        failPayout=reject;
+        const receipt=await ok(payout);
+        failPayout=false;
+        assert.equal(receipt.status,reject?"review":"completed",JSON.stringify(receipt));
+        assert.equal(receipt.electronic,30);
+        assert.equal(receipt.cashOut,0);
+        assert.deepEqual(await recover(payout.key),receipt);
+        assert.deepEqual(await ok(payout),receipt);
+        assert.equal(refunds,previousRefunds+1);
+        const unallocated=await ok({action:"lookup",invoice:receipt.replacement});
+        assert.equal(unallocated.review,"allocation");
+        assert.deepEqual(unallocated.lines,[]);
+        assert.equal((await call({...payout,key:randomUUID(),saleId:receipt.replacementId,invoice:receipt.replacement})).status,409);
+      }
+      const finish=await reg({action:"close",shiftId:nextShift,key:randomUUID(),amount:140});
+      assert.equal(finish.data.difference,0,JSON.stringify(finish));
+      Object.assign(env,{nativeCustomerPayments:false});
     }
     }finally{Object.assign(env,flags)}
   });

@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { trades } from "../src/platform/trade.ts";
 import { cashScope } from "../src/platform/cash.ts";
-import { tradeCommand, blankTrade, usedBasket } from "@ezpos/pos-core";
+import { tradeCommand, blankTrade, previewCommand, usedBasket } from "@ezpos/pos-core";
+import { canApprove, exchangeContext, newTradeForm, quotedExchange, reviseSelection, settlement } from "../src/platform/reversal.ts";
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "wave-b-")),
     path = join(dir, "register.db");
@@ -40,6 +41,130 @@ function fixture(t) {
     },
   };
 }
+const original = {
+  invoice: "INV-34", saleId: 34, multiLine: true, canVoid: true,
+  collectionMethods: ["cash", "card", "bangla_qr"],
+  refundMethods: ["original_tenders", "store_credit", "original_payment", "cash"],
+  lines: [{saleItemId: 17, quantity: 2, remaining: 2, canExchangePart: true,
+    returnSerials: [{id: 7, code: "SN7"}, {id: 8, code: "SN8"}]}],
+};
+const order = {
+  shiftId: 5, customerId: null, total: 25,
+  items: [{variantId: 8, quantity: 1, uomConversionId: null}],
+};
+const selection = {
+  ...newTradeForm("exchange", original), line: 17, quantity: "1", partial: true, serialIds: [8],
+};
+const delta = {returnTotal: 20, replacementTotal: 25, difference: 5};
+
+test("exchange preview validates totals, sends selected loose serials and leaves no pending action", async t => {
+  const f = fixture(t);
+  const command = previewCommand({...selection, pin: "142857", reason: "Private",
+    collectionMethod: "card", reference: "EXT34", externalConfirmed: true}, order, original);
+  assert.equal(command.action, "previewExchange");
+  assert.deepEqual(command.partial, [{saleItemId: 17, quantity: 1, serialIds: [8]}]);
+  for (const field of ["key", "pin", "reason", "collectionMethod", "reference", "externalConfirmed", "difference"])
+    assert.equal(field in command, false);
+  let reply = delta;
+  const client = f.client(async request => {
+    assert.deepEqual(request, command);
+    return reply;
+  });
+  assert.deepEqual(await client.preview(command, 25), delta);
+  for (const invalid of [null, {...delta, difference: -5}, {...delta, returnTotal: 19},
+    {...delta, difference: 6, replacementTotal: 26}]) {
+    reply = invalid;
+    await assert.rejects(client.preview(command, 25), /replacement basket/);
+  }
+  assert.deepEqual(client.read(), {});
+  assert.throws(() => previewCommand({...selection, serialIds: [9]}, order, original));
+});
+
+test("a revised selection invalidates the preview, PIN and external payment confirmation", () => {
+  const form = {...quotedExchange(selection, original, delta), collectionMethod: "card",
+    pin: "142857", reference: "EXT34", externalConfirmed: true};
+  assert.ok(canApprove(form, original, delta));
+  assert.equal(canApprove({...form, externalConfirmed: false}, original, delta), false);
+  assert.equal(canApprove({...form, reference: "X\nY"}, original, delta), false);
+  assert.equal(canApprove(form, {...original, collectionMethods: ["cash"]}, delta), false);
+  for (const change of [{serialIds: [7]}, {category: "damaged"}, {disposition: "inspection"}]) {
+    const revised = reviseSelection(form, change);
+    assert.equal(canApprove(revised, original, delta), false);
+    assert.equal(revised.pin, "");
+    for (const field of ["externalConfirmed", "reference", "collectionMethod"]) assert.equal(field in revised, false);
+    if (change.category === "damaged") assert.equal(revised.disposition, "damaged");
+  }
+  for (const patch of [{items: [{...order.items[0], variantId: 18}]}, {shiftId: 2}, {customerId: 6}])
+    assert.notEqual(exchangeContext(order, original), exchangeContext({...order, ...patch}, original));
+  assert.deepEqual(newTradeForm("exchange"), {...blankTrade, action: "exchange"});
+});
+
+test("review-only invoices and unsupported refund routes cannot be approved", () => {
+  const form = {...newTradeForm("return", original), line: 17};
+  assert.equal(form.refundMethod, "original_tenders");
+  for (const review of ["delivery", "allocation", "tender"])
+    assert.equal(canApprove(form, {...original, review}), false);
+  assert.equal(canApprove(newTradeForm("void"), {...original, canVoid: false}), false);
+  const surplus = {returnTotal: 30, replacementTotal: 25, difference: -5};
+  assert.deepEqual(settlement(original, "exchange", surplus).refunds, ["original_payment", "cash"]);
+  const restricted = {...original, refundMethods: ["store_credit"]};
+  assert.equal(canApprove(quotedExchange(selection, restricted, surplus), restricted, surplus), false);
+  const even = {returnTotal: 25, replacementTotal: 25, difference: 0};
+  assert.ok(canApprove(quotedExchange(selection, original, even), original, even));
+});
+
+test("external exchange recovery keeps the reference private and refuses a different payment", async t => {
+  const f = fixture(t);
+  const form = {...quotedExchange(selection, original, delta), pin: "142857", reason: "Wrong size",
+    collectionMethod: "bangla_qr", reference: "EXT34", externalConfirmed: true};
+  const cmd = tradeCommand(form, order, original);
+  const first = f.client(async request => {
+    assert.equal(request.reference, "EXT34");
+    assert.equal(request.externalConfirmed, true);
+    throw Error("reply lost");
+  });
+  await assert.rejects(first.write(cmd), /reply lost/);
+  const {key} = first.read().pending;
+  f.restart();
+  const receipt = {key, action: "exchange", status: "completed", shiftId: 5, saleId: 34,
+    invoice: "INV-34", refundId: 11, replacementId: 35, replacement: "INV-35",
+    difference: 5, collectionMethod: "bangla_qr", externalIn: 5, cashIn: 0};
+  const retry = f.client(async request => {
+    assert.deepEqual(request, {action: "recover", key});
+    return receipt;
+  });
+  assert.doesNotMatch(JSON.stringify(retry.read()), /142857|Wrong size|EXT34|serialIds/);
+  await assert.rejects(retry.preview(previewCommand(selection, order, original), 25));
+  for (const wrong of [{collectionMethod: "cash"}, {externalIn: 4}, {cashIn: 5}])
+    await assert.rejects(f.client(async () => ({...receipt, ...wrong})).recover());
+  assert.ok(retry.read().pending);
+  assert.deepEqual(await retry.recover(), receipt);
+  assert.deepEqual(retry.read(), {last: receipt});
+});
+
+test("store credit returns reconcile after restart without recording a cash payout", async t => {
+  const f = fixture(t);
+  const form = {...newTradeForm("return", original), line: 17, serialIds: [7], quantity: "1",
+    category: "quality_issue", disposition: "inspection", refundMethod: "store_credit",
+    pin: "142857", reason: "Defective clasp"};
+  const cmd = tradeCommand(form, {...order, items: [], total: 0}, original);
+  const client = f.client(async request => {
+    assert.equal(request.disposition, "inspection");
+    assert.equal(request.refundMethod, "store_credit");
+    assert.deepEqual(request.serialIds, [7]);
+    throw Error("lost");
+  });
+  await assert.rejects(client.write(cmd), /lost/);
+  f.restart();
+  const receipt = {action: "return", shiftId: 5, saleId: 34, invoice: "INV-34", status: "completed",
+    refundId: 11, refundTotal: 20, storeCredit: 20, cashOut: 0, receivableReduction: 0, electronic: 0};
+  await assert.rejects(f.client(async ({key}) => ({key, ...receipt, cashOut: 20})).recover());
+  await assert.rejects(f.client(async ({key}) => ({key, ...receipt, storeCredit: 0, cashOut: 20})).recover());
+  const retry = f.client(async ({key}) => ({key, ...receipt}));
+  assert.equal((await retry.recover()).storeCredit, 20);
+  assert.equal(retry.read().pending, undefined);
+});
+
 test("a two-line exchange survives restart only for the original register and cashier", async t=>{
   const f=fixture(t);
   const identity={platform:"android",installationId:"device",destination:"shop",businessId:1,

@@ -56,3 +56,175 @@ it("loads older Windows customer transactions with the last visible invoice ID",
   expect(post).toHaveBeenLastCalledWith("/auth/device/register/lookup",{action:"customer",customerId:5,before:3},expect.anything());
   expect(screen.queryByText(/INV-3/)).toBeNull();
 });
+
+async function openReversal(
+  action: "Return items" | "Exchange" | "Void sale",
+  overrides: Record<string,unknown> = {},
+  {legacy = false, difference = 5, returnTotal = 15} = {},
+) {
+  vi.stubGlobal("ezposDesktop",{terminalId:9});
+  const user = userEvent.setup();
+  const finish = vi.fn();
+  get.mockResolvedValue(reply({id:7,terminalId:9}));
+  const line = {
+    saleItemId:42, name:"Mug", sku:"M1", quantity:2, remaining:2,
+    returnSerials:[{id:21,code:"A21"},{id:22,code:"A22"}],
+  };
+  post.mockImplementation(async (_path,cmd) => {
+    if(cmd.action === "local") return reply({});
+    if(cmd.action === "status") return reply({return:true,exchange:true,void:true,reversalOptions:!legacy});
+    if(cmd.action === "lookup") return reply({
+      saleId:14, invoice:"INV-14", due:0, total:returnTotal, lines:[line], cashOnly:true, multiLine:true,
+      ...(!legacy && {canVoid:true,refundMethods:["cash","original_tenders","store_credit","original_payment"],
+        collectionMethods:["cash","card","bangla_qr"]}), ...overrides,
+    });
+    if(cmd.action === "previewExchange") return reply({returnTotal,replacementTotal:20,difference});
+    const receipt = {saleId:14,invoice:"INV-14",action:cmd.action,key:cmd.key,shiftId:7,status:"completed"};
+    if(cmd.action === "return") return reply({...receipt,cashOut:0,storeCredit:7.5});
+    if(cmd.action === "exchange") return reply({...receipt,replacement:"INV-15",difference,
+      ...(cmd.collectionMethod && cmd.collectionMethod!=="cash" && {collectionMethod:cmd.collectionMethod,externalIn:difference})});
+    return reply({...receipt,cashOut:15});
+  });
+  const replacement = {variantId:9,quantity:1,uomConversionId:null};
+  render(<TradeDialog blocked={false} finish={finish} basket={() => action === "Exchange"
+    ? {customerId:null,total:20,items:[replacement]}
+    : {customerId:null,total:0,items:[]}}/>);
+  const click = async (name:string) => user.click(await screen.findByRole("button",{name}));
+  await click("Payments & returns");
+  await click(action);
+  await user.type(screen.getByLabelText("Original invoice"),"INV-14");
+  await click("Find sale");
+  await screen.findByText(/INV-14 · Total/);
+  const approve = async () => {
+    await user.type(screen.getByLabelText("Reason"),"Checked");
+    await user.type(screen.getByLabelText("Your manager PIN"),"654321");
+  };
+  return {user,finish,click,approve,replacement};
+}
+
+it("returns the selected loose serial to damaged stock with customer credit", async () => {
+  const {user,click,approve} = await openReversal("Return items");
+  await user.selectOptions(screen.getByLabelText("Original line"),"42");
+  await user.click(screen.getByRole("checkbox",{name:"A22"}));
+  await user.selectOptions(screen.getByLabelText("Reason category"),"damaged");
+  expect((screen.getByLabelText("Stock disposition") as HTMLSelectElement).value).toBe("damaged");
+  expect((screen.getByRole("option",{name:"Restock"}) as HTMLOptionElement).disabled).toBe(true);
+  await user.selectOptions(screen.getByLabelText("Refund destination"),"store_credit");
+  await approve();
+  await click("Confirm return items");
+  expect(await screen.findByText("Store credit issued 7.50")).toBeTruthy();
+  expect(post).toHaveBeenCalledWith("/auth/device/trade",expect.objectContaining({
+    action:"return",saleItemId:42,quantity:1,serialIds:[22],category:"damaged",disposition:"damaged",refundMethod:"store_credit",
+  }));
+});
+
+it("requires a fresh preview and manager confirmation before recording external exchange money", async () => {
+  const {user,click,approve,finish} = await openReversal("Exchange");
+  await user.selectOptions(screen.getByLabelText("Original line"),"42");
+  expect(screen.queryByLabelText("Your manager PIN")).toBeNull();
+  await click("Preview exchange");
+  expect(await screen.findByText("Collect 5.00")).toBeTruthy();
+  const preview = post.mock.calls.find(([,cmd]) => cmd.action === "previewExchange")![1];
+  for (const hidden of ["pin","key","reason","difference","reference"]) expect(preview).not.toHaveProperty(hidden);
+  await approve();
+  await user.selectOptions(screen.getByLabelText("Stock disposition"),"inspection");
+  expect(screen.queryByText("Collect 5.00")).toBeNull();
+  expect(screen.queryByRole("button",{name:"Confirm exchange"})).toBeNull();
+  await click("Preview exchange");
+  await user.selectOptions(await screen.findByLabelText("Collection method"),"card");
+  expect((screen.getByLabelText("Your manager PIN") as HTMLInputElement).value).toBe("");
+  await user.type(screen.getByLabelText("Payment reference"),"CARD-123");
+  const confirm = screen.getByRole("button",{name:"Confirm exchange"});
+  expect(confirm.hasAttribute("disabled") || confirm.getAttribute("aria-disabled") === "true").toBe(true);
+  expect(finish).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("checkbox",{name:/I confirmed receipt/}));
+  await user.type(screen.getByLabelText("Your manager PIN"),"654321");
+  await click("Confirm exchange");
+  expect(await screen.findByText("External card · 5.00")).toBeTruthy();
+  expect(finish).toHaveBeenCalledTimes(1);
+  expect(post).toHaveBeenCalledWith("/auth/device/trade",expect.objectContaining({
+    action:"exchange",difference:5,collectionMethod:"card",reference:"CARD-123",externalConfirmed:true,disposition:"inspection",
+  }));
+});
+
+it("requires renewed confirmation after editing a Bangla QR reference", async () => {
+  const {user,click,approve} = await openReversal("Exchange");
+  await user.selectOptions(screen.getByLabelText("Original line"),"42");
+  await click("Preview exchange");
+  await user.selectOptions(await screen.findByLabelText("Collection method"),"bangla_qr");
+  const input = screen.getByLabelText("Payment reference");
+  await user.type(input,"QR-4");
+  const confirm = screen.getByRole("checkbox",{name:/I confirmed receipt/}) as HTMLInputElement;
+  await user.click(confirm);
+  await user.type(input,"2");
+  expect(confirm.checked).toBe(false);
+  await user.click(confirm);
+  await approve();
+  await click("Confirm exchange");
+  expect(await screen.findByText("External Bangla QR · 5.00")).toBeTruthy();
+  expect(post).toHaveBeenCalledWith("/auth/device/trade",expect.objectContaining({
+    action:"exchange",collectionMethod:"bangla_qr",reference:"QR-42",externalConfirmed:true,
+  }));
+});
+
+it("does not settle a different replacement at the same price", async () => {
+  const {user,click,approve,replacement,finish} = await openReversal("Exchange");
+  await user.selectOptions(screen.getByLabelText("Original line"),"42");
+  await click("Preview exchange");
+  await screen.findByText("Collect 5.00");
+  await approve();
+  replacement.variantId = 10;
+  await click("Confirm exchange");
+  expect(await screen.findByText(/replacement basket changed/)).toBeTruthy();
+  expect(screen.queryByLabelText("Your manager PIN")).toBeNull();
+  expect(post.mock.calls.some(([,cmd]) => cmd.action === "exchange")).toBe(false);
+  expect(finish).not.toHaveBeenCalled();
+});
+
+it("offers only eligible exchange refund methods for a negative difference", async () => {
+  const {user,click,approve} = await openReversal("Exchange",{}, {difference:-4,returnTotal:24});
+  await user.selectOptions(screen.getByLabelText("Original line"),"42");
+  await click("Preview exchange");
+  expect(await screen.findByText("Refund 4.00")).toBeTruthy();
+  expect(screen.queryByRole("option",{name:"Store credit"})).toBeNull();
+  await user.selectOptions(screen.getByLabelText("Refund destination"),"original_payment");
+  await approve();
+  await click("Confirm exchange");
+  expect(post).toHaveBeenCalledWith("/auth/device/trade",expect.objectContaining({
+    action:"exchange",difference:-4,refundMethod:"original_payment",
+  }));
+});
+
+it("rejects inconsistent preview totals without allowing approval", async () => {
+  const {user,click} = await openReversal("Exchange",{}, {difference:6});
+  await user.selectOptions(screen.getByLabelText("Original line"),"42");
+  await click("Preview exchange");
+  expect(await screen.findByText(/refresh replacement prices/)).toBeTruthy();
+  expect(screen.queryByLabelText("Your manager PIN")).toBeNull();
+});
+
+it.each(["delivery","allocation","tender"])("routes %s exceptions to web manager review", async review => {
+  await openReversal("Return items",{review,fulfillmentStatus:"out_for_delivery",deliveryFee:4,lines:[]});
+  expect(screen.getByRole("alert").textContent).toContain("web POS");
+  if (review === "delivery") expect(screen.getByRole("alert").textContent).toContain("out for delivery · Fee 4.00");
+  expect(screen.queryByLabelText("Your manager PIN")).toBeNull();
+  expect(screen.queryByRole("button",{name:"Confirm return items"})).toBeNull();
+});
+
+it("blocks ineligible voids without asking for a PIN", async () => {
+  await openReversal("Void sale",{canVoid:false});
+  expect(screen.getByRole("alert").textContent).toContain("web POS");
+  expect(screen.queryByLabelText("Your manager PIN")).toBeNull();
+  expect(screen.queryByRole("button",{name:"Confirm void sale"})).toBeNull();
+});
+
+it("uses an unextended exchange request with a legacy server", async () => {
+  const {user,click,approve} = await openReversal("Exchange",{}, {legacy:true});
+  await user.selectOptions(screen.getByLabelText("Original line"),"42");
+  await user.type(screen.getByLabelText(/Cash difference/),"5");
+  await approve();
+  await click("Confirm exchange");
+  const write = post.mock.calls.find(([,cmd]) => cmd.action === "exchange")![1];
+  expect(write.difference).toBe(5);
+  for (const extra of ["category","disposition","refundMethod","collectionMethod"]) expect(write).not.toHaveProperty(extra);
+});
