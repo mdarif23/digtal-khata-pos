@@ -10,7 +10,8 @@ import { CustomerDialog } from "@/features/Contacts/components/customers/Custome
 import { useCustomerStore } from "@/store/useCustomerStore";
 import { useCustomersQuery } from "@/features/customers/hooks/useCustomers.js";
 import type { InputValue } from "@/types/customers.types.js";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { useHotkeyAction } from "../../hotkeys/hotkeyBus";
 import { Controller, type UseFormReturn } from "react-hook-form";
 import {
   Tooltip,
@@ -62,11 +63,7 @@ export function CartHeader({
         <Tooltip>
           <TooltipTrigger
             render={
-              <div
-                className="min-w-0 flex-1"
-                data-hotkey-target="customer-search"
-                tabIndex={-1}
-              >
+              <div className="min-w-0 flex-1">
                 <CustomerInputAndSearch form={form} />
               </div>
             }
@@ -98,6 +95,8 @@ export function CustomerInputAndSearch({
 }: {
   form: UseFormReturn<CartSchemaType>;
 }) {
+  const search = useRef<HTMLInputElement>(null);
+  useHotkeyAction("customer", () => search.current?.focus());
   const customers = useCustomersQuery().data ?? EMPTY_CUSTOMER_LIST;
   const setShowCustomerInfo = useCustomerStore(
     (state) => state.setShowCustomerInfo,
@@ -141,6 +140,9 @@ export function CustomerInputAndSearch({
             <ComboboxInput
               className="w-full"
               placeholder="Select a customer"
+              aria-label="Select a customer"
+              aria-keyshortcuts="F5"
+              ref={search}
               showClear
             />
 

@@ -7,6 +7,10 @@ import type { AddressInfo } from "node:net";
 import pg from "pg";
 import { exerciseBatchCollection } from "./batchCollections.js";
 import { qualifyPriceReview } from "./qualifyPriceReview.js";
+import { qualifyAttribution } from "./qualifyAttribution.js";
+import { qualifyCashierKeys } from "./qualifyCashierKeys.js";
+import { qualifyScans } from "./qualifyScans.js";
+import { qualifyDesk } from "./qualifyDesk.js";
 import { qualifyMarkdown } from "./qualifyMarkdown.js";
 import { qualifyTenders } from "./qualifyTenders.js";
 import { ensureTestTrial, selectTestBillingPlan } from "./paid-plan-fixture.js";
@@ -2061,6 +2065,10 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         await qualifyTenders({sql,api,reg,call,drawer,businessId,locationId,platform,env});
         await qualifyPriceReview({sql,api,reg,call,drawer,businessId,locationId,platform,env,userId});
         await qualifyMarkdown({sql,api,reg,call,drawer,businessId,locationId,platform,env});
+        await qualifyDesk({sql,api,businessId,locationId,token,terminal});
+        await qualifyScans({sql,api,reg,drawer,businessId,locationId,platform,env,terminal,token});
+        await qualifyCashierKeys({sql,api,reg,drawer,businessId,locationId,platform,env,token,terminal,userId});
+        await qualifyAttribution({sql,api,reg,call,drawer,businessId,locationId,platform,env,userId});
       } finally {
         await sql.query("DELETE FROM loyalty_programs WHERE business_id=$1",[businessId]);
         Object.assign(env,flags);
@@ -3280,6 +3288,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         androidReads: true,
         androidCheckout: true,
         windowsPilot: true,
+        nativeCash: true,
         nativeDailyReports: true,
         nativeExpenses: true,
         nativeExpenseEntry: true,
@@ -3337,6 +3346,15 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         await api("auth/device/login", { ...device(station), ...reader, code: (await claim(station)).data.code })
       ).data.accessToken;
       assert.ok(token);
+      const desk=(body:unknown)=>api("auth/device/desk",body,token,station);
+      const tools=await desk({action:"status"});
+      assert.equal(tools.status,200);
+      assert.equal(tools.data.manage,false);
+      assert.equal(tools.data.stock,false);
+      assert.equal(tools.data.demand,false);
+      assert.deepEqual(tools.data.alerts,[]);
+      assert.equal((await desk({action:"request",key:randomUUID(),name:"Test",quantity:1})).status,403);
+      assert.equal((await desk({action:"revoke",id:1})).status,403);
       const limited = (body: unknown) => api(route, body, token, station);
       assert.deepEqual((await limited({ action: "menu" })).data.sections, ["day", "orders"]);
       assert.equal((await limited({ action: "list", section: "finance" })).status, 403);

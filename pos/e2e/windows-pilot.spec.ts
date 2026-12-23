@@ -61,7 +61,8 @@ test("Windows pilot launches, pairs and records a connected cash sale", async ({
     await page.getByRole("button",{name:"Keyboard shortcuts",exact:true}).click();
     const help = page.getByRole("dialog",{name:/Keyboard shortcuts/i});
     await expect(help.getByText("F6",{exact:true})).toBeVisible();
-    await expect(help.getByText(/^F[239]$/)).toHaveCount(0);
+    await expect(help.getByText(/^F9$/)).toHaveCount(0);
+    await expect(help.getByText(/^F[23]$/)).toHaveCount(process.env.EZPOS_NATIVE_BASKETS==="true"?2:0);
     await page.keyboard.press("Escape");
     await expect(help).toHaveCount(0);
     await page.getByText(name,{exact:true}).first().click();
@@ -95,8 +96,11 @@ test("Windows pilot launches, pairs and records a connected cash sale", async ({
         EXISTS(SELECT FROM held_sales WHERE business_id=${shop.businessId}) OR
         EXISTS(SELECT FROM sales WHERE business_id=${shop.businessId}) THEN RAISE EXCEPTION 'unexpected basket side effects'; END IF; END $$;`);
     }
-    await page.keyboard.press("F2");
-    await page.keyboard.press("F3");
+    if(process.env.EZPOS_NATIVE_BASKETS!=="true") {
+      await page.keyboard.press("F2");
+      await page.keyboard.press("F3");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+    }
     await expect(page.getByRole("dialog",{name:"Held Carts"})).toHaveCount(0);
     await page.getByRole("button",{name:/charge customer/i}).click();
     await expect(page.getByText(/Reconnect and open your shift/)).toBeVisible();

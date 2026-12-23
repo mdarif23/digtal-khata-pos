@@ -26,6 +26,8 @@ function PaymentCode({value}:{value:string}) {
     src?<img className="mx-auto" src={src} alt="Customer payment QR"/>:null;
 }
 
+import { useHotkeyAction } from "../../hotkeys/hotkeyBus";
+
 type Props = {
   blocked: boolean;
   customerId: number|null;
@@ -173,12 +175,16 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
       setOpen(false);
     });
   }
-  return <>
-    <Button type="button" size="sm" variant="outline" disabled={blocked} onClick={()=>{
+  function openBaskets(){
+      if(blocked || open || lock.current) return;
       setName("");setNotes("");setSearch("");setDetail(undefined);setWaiting(null);setChange(undefined);
       setGateway(undefined);setConfirming(false);setMethod(undefined);setCash("");setReceipt(undefined);setHistory(undefined);setFilters(blankReceiptSearch);setNotice("");
       setOpen(true);load("");
-    }}>Holds and quotations</Button>
+  }
+  useHotkeyAction("hold-sale",openBaskets);
+  useHotkeyAction("retrieve-held",openBaskets);
+  return <>
+    <Button type="button" size="sm" variant="outline" disabled={blocked} aria-keyshortcuts="F2 F3" onClick={openBaskets}>Holds and quotations</Button>
     <Dialog open={open} onOpenChange={next=>{if (!lock.current) setOpen(next);}}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>

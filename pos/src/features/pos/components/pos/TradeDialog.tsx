@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  assignmentReady,
   blankTrade,
   pricingCommand, isPricingPreview, type PricingPreview,
   editTender, reviewedTender, startTender, tenderState, needsPricingReview, hasTenderChoice,
@@ -40,6 +41,7 @@ import {
   reviewMessage,
 } from "./ReversalOptions";
 
+import { SalesCredit } from "./SalesCredit";
 import { TenderOptions } from "./TenderOptions";
 
 const call = async <T,>(body: unknown) =>
@@ -59,13 +61,14 @@ const title = {
 const input = "block w-full rounded-md border px-3 py-2 mt-1";
 const money = (v: number) => v.toFixed(2);
 type Props = {
+  lineNames?:string[];
   requested?:number;
   reviewRequired?:boolean;
   blocked: boolean;
   basket: () => Omit<Basket, "shiftId">;
   finish: () => void;
 };
-export function TradeDialog({ requested, blocked, basket, finish, reviewRequired = false }: Props) {
+export function TradeDialog({ lineNames, requested, blocked, basket, finish, reviewRequired = false }: Props) {
   const [open, show] = useState(false),
     [busy, busySet] = useState(false),
     lock = useRef(false);
@@ -177,6 +180,7 @@ export function TradeDialog({ requested, blocked, basket, finish, reviewRequired
     if (recover && pending) body = {
       action: "recover", key: pending.key,
       ...(pending.action === "tenders" && {tenders: true}),
+      ...(pending.commission && {commission:true}),
     };
     else if (form && order) {
       if (review) throw Error(review);
@@ -566,6 +570,9 @@ export function TradeDialog({ requested, blocked, basket, finish, reviewRequired
                 </>
               ) : (
                 <>
+                  {rights?.commission && <SalesCredit team={rights.commission} choice={form.staff}
+                    disabled={busy} onChange={staff=>patch({staff})}
+                    labels={order.items.map((i,index)=>(index+1)+". "+(lineNames?.[index] ?? "#"+i.variantId)+" × "+i.quantity)}/>}
                   {form.action === "tenders" && order.customerId && (
                     <p>Customer · {customer?.id === order.customerId ? customer?.name : ""} #{order.customerId}</p>
                   )}
@@ -604,7 +611,8 @@ export function TradeDialog({ requested, blocked, basket, finish, reviewRequired
               )}
               {(!reverse || approval) && (
                 <Button onClick={() => void run(() => submit(false))}
-                  disabled={(!!tender && !tender.ready) || !!preview && preview.difference > 0 && form.collectionMethod !== "cash" &&
+                  disabled={(!reverse && !assignmentReady(form.staff,order.items.length,rights?.commission)) ||
+                    (!!tender && !tender.ready) || !!preview && preview.difference > 0 && form.collectionMethod !== "cash" &&
                     (!form.externalConfirmed || (form.reference?.trim().length ?? 0) < 3)}>
                   Confirm {form.action === "tenders" ? "payment" : title[form.action].toLowerCase()}
                 </Button>

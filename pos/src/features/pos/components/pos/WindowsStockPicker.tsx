@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import type { BatchOption } from "./BatchPickerDialog";
 
-type Choice={id:number;code:string;batchId:number;batch:string;expiry:string|null;available:number};
+type Choice={batchScan?:string;expiringSoon?:boolean;id:number;code:string;batchId:number;batch:string;expiry:string|null;available:number};
 type Page={items:Choice[];more:boolean};
 type Props={variantId:number|undefined;close:()=>void} & (
   {kind:"batch";selected:number|null;apply:(batch:BatchOption)=>void} |
@@ -45,7 +45,8 @@ export function WindowsStockPicker(props:Props) {
   function choose(row:Choice){
     if(props.kind==="batch"){
       props.apply({id:row.batchId,batchNumber:row.batch,quantityRemaining:Number(row.available),
-        expiryDate:row.expiry,expiryStatus:row.expiry?"valid":"no_expiry"});
+        ...(row.batchScan && {batchScan:row.batchScan}),
+        expiryDate:row.expiry,expiryStatus:row.expiringSoon?"expiring_soon":row.expiry?"valid":"no_expiry"});
       close();
     }else{
       setPicked(old=>old.includes(row.code)?old.filter(v=>v!==row.code):[...old,row.code]);
@@ -59,6 +60,7 @@ export function WindowsStockPicker(props:Props) {
         <DialogDescription>{enabled?"Connected stock for this branch. Availability is checked again at payment.":"Connected stock selection requires register and inventory access."}</DialogDescription>
       </DialogHeader>
       {enabled && <>
+        {kind==="batch" && <p className="text-sm">Earliest expiry first. Scan the EZB batch label for restricted stock.</p>}
         <div className="flex gap-2">
           <Input aria-label="Stock number" placeholder={kind==="batch"?"Batch number":"Serial number"} maxLength={100}
             value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{
@@ -84,6 +86,7 @@ export function WindowsStockPicker(props:Props) {
             disabled={busy||error||(kind==="serial"&&!selected&&picked.length>=100)} onClick={()=>choose(row)}>
             {row.code} · {kind==="serial"?row.batch:"#"+row.batchId+" · "+row.available+" available"}
             {row.expiry && " · Expires "+row.expiry}
+            {row.expiringSoon && " · Expires soon"}{row.batchScan && " · Label verified"}
           </Button>;
         })}
         {page?.more && last && <Button type="button" disabled={busy||error} variant="outline"

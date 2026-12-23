@@ -55,15 +55,32 @@ export function CfdManageDialog() {
       setPushTargetIdsState(legacy ? [Number(legacy)] : []);
     };
     read();
+    const sync = (event: StorageEvent) => {
+      if (event.key === "ezpos.cfd.pushDisplayIds" || event.key === "ezpos.cfd.pushDisplayId") read();
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
   }, []);
+  const saveTargets = useCallback((next: number[]) => {
+    const key = "ezpos.cfd.pushDisplayIds";
+    localStorage.setItem(key, JSON.stringify(next));
+    localStorage.removeItem("ezpos.cfd.pushDisplayId");
+    setPushTargetIdsState(next);
+    // The browser only emits storage events to other tabs. Notify the cart
+    // in this tab as well so a change takes effect without a reload.
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+  }, []);
+  useEffect(() => {
+    const blocked = new Set(displays.filter(d => d.nativeBound || d.status === "revoked").map(d => d.id));
+    const next = pushTargetIds.filter(id => !blocked.has(id));
+    if (next.length !== pushTargetIds.length) saveTargets(next);
+  }, [displays, pushTargetIds, saveTargets]);
   const isPushTarget = (id: number) => pushTargetIds.includes(id);
   const togglePushTarget = (id: number) => {
     const next = isPushTarget(id)
       ? pushTargetIds.filter((t) => t !== id)
       : [...pushTargetIds, id];
-    localStorage.setItem("ezpos.cfd.pushDisplayIds", JSON.stringify(next));
-    localStorage.removeItem("ezpos.cfd.pushDisplayId");
-    setPushTargetIdsState(next);
+    saveTargets(next);
   };
 
   const load = useCallback(async () => {
@@ -139,10 +156,13 @@ export function CfdManageDialog() {
               displays.map((display) => (
                 <div
                   key={display.id}
-                  className="flex items-center justify-between rounded-md border p-2 text-sm"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2 text-sm"
                 >
                   <div>
-                    <div className="font-medium">{display.name}</div>
+                    <div className="break-all font-medium">{display.name}</div>
+                    {display.nativeBound && display.status === "active" && (
+                      <div className="text-xs">Paired register only</div>
+                    )}
                     <div className="text-xs text-muted-foreground">
                       {display.lastSeenAt
                         ? `last seen ${new Date(display.lastSeenAt).toLocaleString()}`
@@ -150,7 +170,7 @@ export function CfdManageDialog() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    {display.status === "active" ? (
+                    {display.status === "active" && !display.nativeBound ? (
                       <Button
                         variant={isPushTarget(display.id) ? "default" : "outline"}
                         size="sm"

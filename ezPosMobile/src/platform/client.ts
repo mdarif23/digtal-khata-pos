@@ -136,7 +136,7 @@ async function request<T>(
     });
     if (response.status === 429)
       throw new RateLimited(response.headers.get("Retry-After"), response.headers.get("Date"));
-    if ((path === "android/customer" || path === "baskets" || path === "stock" || path === "office" || path === "trade") && response.status === 403)
+    if ((path === "android/customer" || path === "baskets" || path === "stock" || path === "desk" || path === "office" || path === "trade") && response.status === 403)
       throw new Rejected(
         (await response.json()).message || "Check permissions.",
       );
@@ -275,7 +275,7 @@ export async function connect(choice?: {
       if (!token || Date.now() - stored.checked >= 8 * 60_000)
         await session.refresh();
       return request<T>(
-        path === "baskets" || path === "operations" || path === "stock" || path === "office" || path === "trade" ? path : "android/" + path,
+        path === "baskets" || path === "operations" || path === "stock" || path === "desk" || path === "office" || path === "trade" ? path : "android/" + path,
         body,
         token,
       );
@@ -414,6 +414,7 @@ export async function connect(choice?: {
         (e) => e instanceof Rejected,
       ),
       office,
+      desk: {key:()=>Crypto.randomUUID(),send:<T>(body:unknown)=>call<T>("desk",body)},
       stock,
       trade,
       operations,
@@ -521,12 +522,15 @@ export async function connect(choice?: {
       catalog: (q: string, scan = false, after = 0) =>
         call<{ items: Variant[]; more: boolean }>(
           "catalog?" +
-            (scan ? "barcode" : "q") +
+            (scan ? "scan" : "q") +
             "=" +
             encodeURIComponent(q.trim()) +
             "&after=" +
             after + (trackingEnabled ? "&tracked=1" : ""),
         ),
+      quickKeys: (shiftId:number,tiles?:import("./quickKeys").QuickKey[])=>
+        call<import("./quickKeys").QuickKey[]>("quick",tiles ? {action:"saveQuick",shiftId,tiles} : {action:"keys",shiftId}),
+      quickItem: (shiftId:number,variantId:number)=>call<Variant>("quick",{action:"pick",shiftId,variantId}),
       customerDetails: (customerId:number,shiftId:number,before?:number) =>
         call<import("./cash").CustomerDetails>("customer",{customerId,shiftId,before}),
       repeatProduct: (customerId:number,shiftId:number,variantId:number) =>
@@ -549,6 +553,7 @@ export async function connect(choice?: {
             ...(r.priceOverride && {priceOverride:r.priceOverride}),
             ...(r.discount ? {discount:r.discount} : {}),
             ...(r.batchId ? {batchId:r.batchId} : {}),
+            ...(r.batchScan && {batchScan:r.batchScan}),
             ...(r.serialNumbers ? {serialNumbers:r.serialNumbers} : {}),
           })),
         }),

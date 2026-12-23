@@ -28,14 +28,25 @@ export function emitHotkey(action: PosHotkeyAction): void {
   }
 }
 
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
+
+/** Ignore popovers and hidden/closing dialogs left in the DOM by Base UI.
+ * An input in an active dialog must retain focus even during a portal transition. */
+export function dialogBlocksShortcut(target: EventTarget | null): boolean {
+  const focus = target instanceof Element ? target : document.activeElement;
+  if (focus?.closest('[role="dialog"],[role="alertdialog"],[data-state="open"]')) return true;
+  return !!document.querySelector(
+    ':is([role="dialog"],[role="alertdialog"]):is([aria-modal="true"],[data-slot="dialog-content"][data-open]):not([hidden],[inert],[aria-hidden="true"],[data-closed])',
+  );
+}
 
 /** Subscribes a component to a hotkey action for its lifetime. */
 export function useHotkeyAction(
   action: PosHotkeyAction,
   callback: Listener,
 ): void {
-  useEffect(() => {
+  // The first F2 after adding a product must see the same cart as the rendered buttons.
+  useLayoutEffect(() => {
     let set = listeners.get(action);
     if (!set) {
       set = new Set();
@@ -45,7 +56,6 @@ export function useHotkeyAction(
     return () => {
       set.delete(callback);
     };
-    // The bus re-fires on every render's latest callback via the ref below.
   }, [action, callback]);
 }
 

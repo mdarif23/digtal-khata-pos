@@ -17,6 +17,7 @@ if (location.host==="register") {
     delivery:ipcRenderer.sendSync("delivery"),
     pricing:ipcRenderer.sendSync("pricing"),
     baskets:ipcRenderer.sendSync("baskets"),
+    deskTools:ipcRenderer.sendSync("deskTools"),
     officeTools:ipcRenderer.sendSync("officeTools"),
     stockTools:ipcRenderer.sendSync("stockTools"),
     tradeTools:ipcRenderer.sendSync("tradeTools"),

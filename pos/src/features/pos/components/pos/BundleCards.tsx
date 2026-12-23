@@ -61,6 +61,7 @@ export function BundleCards() {
                 size="sm"
                 variant="outline"
                 className="shrink-0"
+                data-register-offer={bundle.id}
                 onClick={() => void quickAdd(bundle)}
               >
                 {t("pos:bundleAdd", { defaultValue: "Add bundle" })}

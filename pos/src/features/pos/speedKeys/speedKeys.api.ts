@@ -22,6 +22,10 @@ export async function getSpeedKeysApi(): Promise<SpeedKeyTile[]> {
 }
 
 export async function saveSpeedKeysApi(tiles: SpeedKeyTile[]): Promise<SpeedKeyTile[]> {
+  if (window.ezposDesktop) {
+    const result = await api.post<{data: SpeedKeyTile[]}>("/auth/device/register/lookup",{action:"saveQuick",tiles});
+    return result.data.data;
+  }
   const res = await api.put<{ success: boolean; data: SpeedKeyTile[] }>(
     "/speed-keys",
     { scopeType: "user", tiles },

@@ -6,7 +6,8 @@ import { getLoyaltyBalance } from "../../services/loyalty.js";
 import { businessLocalDate } from "../../utils/money.js";
 import { getCustomerCreditSummary, getCustomerStoreCredit } from "../customers/customers.service.js";
 import { getProfileCustomer } from "../customerIntelligence/customerAnalytics.js";
-import { getBuyAgain } from "../customerIntelligence/customerProducts.js";
+import { pricingEnabled, registerBundles } from "./registerPricing.js";
+import { getBuyAgain, getMatchingBundles } from "../customerIntelligence/customerProducts.js";
 import { hasPermission } from "../../middleware/permissions.js";
 
 // Keyset pagination keeps newly posted sales from shifting older pages.
@@ -43,5 +44,17 @@ export async function registerCustomer(businessId:number,locationId:number,id:nu
     env.nativeCustomerHistory && ledger && hasPermission(permissions,"sales.view")
       ? transactionHistory(businessId,locationId,id,before) : undefined,
   ]);
-  return {points,credit,storeCredit,products,...(history && {history})};
+  // Match prior purchases against this branch's currently eligible public offers.
+  // The register performs its normal stock and price checks when an offer is used.
+  let suggestedBundles:{id:number;name:string;matches:string[]}[]=[];
+  if(products?.length && pricingEnabled() && !before) {
+    const day=businessLocalDate(new Date(),await getBusinessTimezone(db,businessId));
+    const [matches,offers]=await Promise.all([
+      getMatchingBundles(businessId,locationId,day,customer.canonicalId),
+      registerBundles(businessId,locationId),
+    ]);
+    const available=new Set(offers.map(o=>o.id));
+    suggestedBundles=matches.filter(m=>available.has(m.id)).map(({id,name,matches})=>({id,name,matches}));
+  }
+  return {points,credit,storeCredit,products,...(history && {history}),...(suggestedBundles.length && {suggestedBundles})};
 }

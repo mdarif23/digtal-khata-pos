@@ -1,3 +1,4 @@
+import { installedCommission } from "./registerAttribution.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { saleChargeSchema, saleInputV1 } from "@ezpos/contracts";
@@ -31,7 +32,8 @@ export const installedPriceFields={
 const choice=z.object(installedPriceFields);
 export const pricePreviewSchema=z.object({
   action:z.literal("previewPricing"),shiftId:id,
-  items:z.array(basketLines.element.extend({uomConversionId:id.nullable(),trackedPackSize:id.optional()})).min(1).max(100),
+  commission:installedCommission.optional(),
+  items:z.array(basketLines.element.extend({uomConversionId:id.nullable(),trackedPackSize:id.optional(),batchScan:z.uuid().optional()})).min(1).max(100),
   customerId:id.nullable(),discount:nativeDiscount.optional(),couponCode:nativeCoupon.optional(),
   delivery:saleInputV1.shape.delivery.unwrap().extend({zoneId:id,quotedFee:z.number().nonnegative()}).strict().optional(),
   charges:z.array(saleChargeSchema).max(20).optional(),...options,

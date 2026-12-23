@@ -1,5 +1,6 @@
 import { findCatalogVariant } from "@/features/products/hooks/useCatalogPage.js";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
@@ -55,6 +56,9 @@ function extractError(error: unknown, fallback: string): string {
  * inline (label, color, order, remove).
  */
 export function SpeedKeyGrid() {
+  const { i18n } = useTranslation();
+  const t = (en:string,bn:string) => i18n.language?.startsWith("bn") ? bn : en;
+  const editable = !window.ezposDesktop || !!window.ezposDesktop.advanced;
   const [tiles, setTiles] = useState<SpeedKeyTile[] | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [draft, setDraft] = useState<SpeedKeyTile[]>([]);
@@ -81,7 +85,7 @@ export function SpeedKeyGrid() {
     try {
       setTiles(await getSpeedKeysApi());
     } catch {
-      setTiles([]);
+      setTiles(window.ezposDesktop ? null : []);
     }
   }, []);
 
@@ -100,7 +104,7 @@ export function SpeedKeyGrid() {
         return;
       }
       const variant = product.variants.find((v) => v.id === tile.variantId);
-      if (!variant?.id || product.trackingType === "serial" || (!navigator.onLine && product.trackingType === "batch")) {
+      if (!variant?.id || product.trackingType === "serial" || ((!navigator.onLine || window.ezposDesktop) && product.trackingType === "batch")) {
         toast.add({ title: "Select this item in the product grid to choose its tracking details.", type: "error" });
         return;
       }
@@ -128,8 +132,7 @@ export function SpeedKeyGrid() {
     setSaving(true);
     try {
       const normalized = draft.map((tile, idx) => ({ ...tile, sortOrder: idx }));
-      await saveSpeedKeysApi(normalized);
-      setTiles(normalized);
+      setTiles(await saveSpeedKeysApi(normalized));
       setEditorOpen(false);
       toast.add({ title: "Speed keys saved.", type: "success" });
     } catch (error) {
@@ -144,23 +147,27 @@ export function SpeedKeyGrid() {
   return (
     <div className="grid gap-1.5 px-4 pt-3 sm:px-5">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-medium text-muted-foreground">Speed keys</span>
+        <span className="text-xs font-medium text-muted-foreground">{t("Speed keys","দ্রুত পণ্য")}</span>
         <Button
           type="button"
           variant="ghost"
           size="sm"
           className="h-6 gap-1 px-1.5 text-xs"
+          disabled={!editable || tiles===null}
+          aria-label={t("Edit speed keys","দ্রুত পণ্য সাজান")}
           onClick={openEditor}
         >
-          <Pencil className="size-3" /> Edit
+          <Pencil className="size-3" /> {t("Edit","সাজান")}
         </Button>
       </div>
       {sortedTiles.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          No speed keys yet — add your best sellers.
+          {tiles===null ? t("Speed keys unavailable.","দ্রুত পণ্য পাওয়া যাচ্ছে না।") :
+            editable ? t("Add frequently sold products.","বেশি বিক্রি হয় এমন পণ্য যোগ করুন।") :
+            t("Edit your keys in web POS.","ওয়েব পিওএসে তালিকা সাজান।")}
         </p>
       ) : (
-        <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-6 lg:grid-cols-8">
+        <div className="grid max-h-[20dvh] grid-cols-3 gap-1.5 overflow-y-auto p-1 sm:grid-cols-6 lg:grid-cols-8">
           {sortedTiles.map((tile) => (
             <button
               key={`${tile.variantId}-${tile.sortOrder}`}
@@ -178,10 +185,9 @@ export function SpeedKeyGrid() {
       <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
         <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>Edit speed keys</DialogTitle>
+            <DialogTitle>{t("Edit speed keys","দ্রুত পণ্য সাজান")}</DialogTitle>
             <DialogDescription>
-              Tiles reference your products — reordering here changes the grid
-              for YOUR login only.
+              {t("Only your personal speed keys will change.","শুধু আপনার দ্রুত পণ্যের তালিকা বদলাবে।")}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-2">
@@ -189,6 +195,8 @@ export function SpeedKeyGrid() {
               <div key={`${tile.variantId}-${idx}`} className="flex items-center gap-1.5">
                 <Input
                   className="h-8 flex-1"
+                  aria-label={t("Label ","নাম ")+(idx+1)}
+                  maxLength={40}
                   value={tile.label}
                   onChange={(e) =>
                     setDraft(
@@ -200,6 +208,7 @@ export function SpeedKeyGrid() {
                 />
                 <select
                   className="h-8 rounded-md border bg-background text-xs"
+                  aria-label={t("Color ","রং ")+(idx+1)}
                   value={tile.color}
                   onChange={(e) =>
                     setDraft(
@@ -219,6 +228,7 @@ export function SpeedKeyGrid() {
                   type="button"
                   variant="ghost"
                   size="sm"
+                  aria-label={t("Move up · ","উপরে নিন · ")+tile.label}
                   disabled={idx === 0}
                   onClick={() => {
                     const next = [...draft];
@@ -232,6 +242,7 @@ export function SpeedKeyGrid() {
                   type="button"
                   variant="ghost"
                   size="sm"
+                  aria-label={t("Move down · ","নিচে নিন · ")+tile.label}
                   disabled={idx === draft.length - 1}
                   onClick={() => {
                     const next = [...draft];
@@ -245,6 +256,7 @@ export function SpeedKeyGrid() {
                   type="button"
                   variant="ghost"
                   size="sm"
+                  aria-label={t("Remove · ","সরান · ")+tile.label}
                   onClick={() => setDraft(draft.filter((_, i) => i !== idx))}
                 >
                   <Trash2 className="size-4" />
@@ -253,11 +265,11 @@ export function SpeedKeyGrid() {
             ))}
 
             <div className="mt-1 grid gap-1.5 rounded-md border border-dashed p-2">
-              <Label className="text-xs">Add a variant</Label>
+              <Label className="text-xs">{t("Add a variant","পণ্য যোগ করুন")}</Label>
               <Select
                 onValueChange={(value) => {
                   const variantId = Number(value);
-                  if (!Number.isInteger(variantId) || selectedIds.has(variantId)) return;
+                  if (draft.length>=60 || variantId<=0 || !Number.isInteger(variantId) || selectedIds.has(variantId)) return;
                   const product = products.find((p) =>
                     p.variants.some((v) => v.id === variantId),
                   );
@@ -265,7 +277,7 @@ export function SpeedKeyGrid() {
                     ...draft,
                     {
                       variantId,
-                      label: product?.name ?? `Variant ${variantId}`,
+                      label: product?.name.slice(0,40).replace(/[\uD800-\uDBFF]$/,"") ?? `Variant ${variantId}`,
                       color: TILE_COLORS[draft.length % TILE_COLORS.length]!,
                       sortOrder: draft.length,
                     },
@@ -273,8 +285,8 @@ export function SpeedKeyGrid() {
                 }}
                 items={variantPickerOptions}
               >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Pick a product / variant" />
+                <SelectTrigger className="w-full" aria-label={t("Add a variant","পণ্য যোগ করুন")}>
+                  <SelectValue placeholder={t("Pick a product / variant","পণ্য বাছুন")} />
                 </SelectTrigger>
                 <SelectContent>
                   {variantPickerOptions.map((option) => (
@@ -290,14 +302,14 @@ export function SpeedKeyGrid() {
               </Select>
               {draft.length === 0 ? (
                 <p className="flex items-center gap-1 text-xs text-muted-foreground">
-                  <Plus className="size-3" /> Pick products above to add tiles.
+                  <Plus className="size-3" /> {t("Pick products above to add tiles.","উপর থেকে পণ্য বাছুন।")}
                 </p>
               ) : null}
             </div>
           </div>
           <DialogFooter>
             <Button onClick={() => void saveEditor()} disabled={saving}>
-              {saving ? "Saving…" : "Save layout"}
+              {saving ? t("Saving…","সংরক্ষণ হচ্ছে…") : t("Save layout","তালিকা সংরক্ষণ")}
             </Button>
           </DialogFooter>
         </DialogContent>

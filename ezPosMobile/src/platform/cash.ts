@@ -3,6 +3,7 @@ import type { Database } from "./counts";
 
 export type Unit = { id: number | null; label: string; factor: number };
 export type Variant = {
+  scan?:{unitId:number|null;factor:number;quantity:number;weighted:boolean};
   soldByWeight?:boolean;
   tracking?: "none" | "batch" | "serial";
   id: number;
@@ -16,6 +17,7 @@ export type Variant = {
 };
 export type Customer = { id: number; name: string; suffix: string | null };
 export type CustomerDetails = {
+  suggestedBundles?:{id:number;name:string;matches:string[]}[];
   history?: import("@ezpos/pos-core").CustomerHistory;
   points: number | null;
   storeCredit: number | null;
@@ -27,6 +29,7 @@ export type Row = {
   priceOverride?:{unitPrice:number;reason:string};
   discount?: import("@ezpos/pos-core").BasketDiscount;
   batchId?:number;
+  batchScan?:string;
   batch?:string;
   serialNumbers?:string[];
   variantId: number;
@@ -34,7 +37,7 @@ export type Row = {
   unit: Unit;
   quantity: number;
 };
-export type TrackingChoice={id:number;code:string;batchId:number;batch:string;expiry:string|null;available:number};
+export type TrackingChoice={expiringSoon?:boolean;batchScan?:string;id:number;code:string;batchId:number;batch:string;expiry:string|null;available:number};
 export function hasTracking(r:Row) { return !!(r.batchId || r.serialNumbers?.length); }
 export function trackingLabel(r:Row) {
   return r.serialNumbers?.join(", ") ?? (r.batchId ? (r.batch+" · #"+r.batchId) : "");
@@ -47,7 +50,7 @@ export function trackedRow(v:Variant,serials:string[],lot?:TrackingChoice,quanti
   const item={variantId:v.id,name:v.name+" · "+(v.sku || "#"+v.id),unit};
   if (v.tracking==="batch" && lot && !serials.length && Number.isInteger(quantity) &&
       quantity>0 && quantity<=99999 && quantity*unit.factor<=lot.available)
-    return {...item,batchId:lot.batchId,batch:lot.batch,quantity};
+    return {...item,batchId:lot.batchId,batch:lot.batch,quantity,...(lot.batchScan && {batchScan:lot.batchScan})};
   if (v.tracking==="serial" && !lot && serials.length>0 && serials.length<=100 && serials.length%unit.factor===0 &&
       serials.every(n=>n.trim()) && new Set(serials).size===serials.length)
     return {...item,serialNumbers:[...serials],quantity:serials.length/unit.factor};
@@ -103,6 +106,7 @@ export type Shift = {
   difference: number | null;
 };
 export type Status = {
+  quickKeys?:boolean;
   advanced?:boolean;
   priceOverride?:boolean;
   delivery?:boolean;
@@ -111,6 +115,7 @@ export type Status = {
   customerLookup?:boolean;
   tracking?:boolean;
   baskets?: boolean;
+  deskTools?:boolean;
   officeTools?:boolean;
   stockTools?:boolean;
   trade?: boolean;
@@ -154,6 +159,32 @@ export function basketQuantity(input: string, weighted=false) {
   const digits = input.replace(/[০-৯]/g, (c) => String(c.charCodeAt(0) - 0x09e6));
   if(weighted) return /^\d{1,5}(\.\d{1,3})?$/.test(digits) && Number(digits)>0 && Number(digits)<=99999 ? Number(digits) : null;
   return /^[1-9]\d{0,4}$/.test(digits) ? Number(digits) : null;
+}
+
+// A resolved scan has exactly one permitted variant, selling unit and quantity.
+// Keep the choice explicit so a double camera event cannot double the basket.
+export function scannedUnit(v:Variant): Unit | null {
+  const hit=v.scan;
+  if(!hit || !Number.isSafeInteger(hit.factor) || hit.factor<1) return null;
+  const unit=hit.unitId===null?{id:null,label:v.unit,factor:1}:v.packs.find(p=>p.id===hit.unitId);
+  if(!unit || hit.factor!==unit.factor) return null;
+  if(hit.weighted ? (!v.soldByWeight || hit.unitId!==null || v.tracking!=="none" ||
+      basketQuantity(String(hit.quantity),true)===null) : hit.quantity!==1) return null;
+  return unit;
+}
+
+export function addScanned(rows:Row[],v:Variant) {
+  const unit=scannedUnit(v);
+  if(!unit || !v.scan || v.tracking!=="none" || !canAdd(rows,v.id,unit.id) ||
+     rows.some(r=>r.variantId===v.id && (hasTracking(r) ||
+       (r.unit.id===unit.id && (r.unit.factor!==unit.factor || !!r.soldByWeight!==!!(v.soldByWeight && !unit.id))))))
+    throw Error("Review the scanned product and selling unit.");
+  const row=rows.find(r=>r.variantId===v.id && r.unit.id===unit.id);
+  const quantity=Math.round(((row?.quantity??0)+v.scan.quantity)*1000)/1000;
+  if(quantity>99999) throw Error("Check the scanned quantity.");
+  return row?rows.map(r=>r===row?{...row,quantity}:r):
+    [...rows,{variantId:v.id,name:v.name+" · "+(v.sku || "#"+v.id),unit,quantity,
+      ...(v.soldByWeight && unit.id===null && {soldByWeight:true})}];
 }
 
 export function canAdd(rows: Row[], variantId: number, unitId: number | null) {

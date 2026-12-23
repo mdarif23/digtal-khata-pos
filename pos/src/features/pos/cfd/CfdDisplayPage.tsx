@@ -6,6 +6,7 @@ import { API_BASE_URL } from "@/api/axios";
 import { claimCfdApi } from "./cfd.api";
 
 interface CfdPayload {
+  transient?:boolean;
   status: "idle" | "cart" | "paid";
   businessName: string;
   logoUrl: string | null;
@@ -69,6 +70,7 @@ export function CfdDisplayPage() {
       }, 2000);
     };
     source.onmessage = (event) => {
+      if (sourceRef.current !== source) return;
       try {
         const parsed = JSON.parse(event.data) as {
           type: string;
@@ -86,6 +88,13 @@ export function CfdDisplayPage() {
     if (token) connect(token);
     return () => sourceRef.current?.close();
   }, [token, connect]);
+
+  useEffect(() => {
+    if (!payload?.transient) return;
+    if (!connected) { setPayload(null); return; }
+    const timer = setTimeout(() => setPayload(null), 30000);
+    return () => clearTimeout(timer);
+  }, [payload, connected]);
 
   async function handleClaim() {
     if (!/^[A-Z0-9]{8}$/.test(code.trim().toUpperCase())) return;

@@ -26,6 +26,14 @@ test("Windows recovers a VAT-reviewed gift, store credit and due split without d
   const card = await post("gift-cards", { initialAmount: 140.25 });
   runE2ESql(`INSERT INTO customer_credits(business_id,customer_id,amount,source_type)
     VALUES(${b},${customer},30.75,'manual');`);
+  runE2ESql(`WITH person AS (
+      INSERT INTO users(email,password_hash,full_name) VALUES('commission-${b}@example.test','disabled','Sales colleague') RETURNING id
+    ), member AS (
+      INSERT INTO business_memberships(business_id,user_id,role_id)
+      SELECT ${b},person.id,r.id FROM person CROSS JOIN roles r WHERE r.business_id=${b} AND r.slug='cashier'
+      RETURNING user_id
+    ) INSERT INTO user_location_assignments(business_id,user_id,location_id)
+      SELECT ${b},user_id,${shop.locationId} FROM member;`);
   const terminal = await post("terminals", { name: "Gift counter" });
   await post("registers", { name: "Gift drawer" });
   const { code } = await post("devices/issue", { kind: "station", terminalId: terminal.id, confirmed: true });
@@ -65,6 +73,12 @@ test("Windows recovers a VAT-reviewed gift, store credit and due split without d
     await priced;
     await button("Payments & returns").click();
     await button("Gift card, split and reviewed cash").click();
+    await page.getByText("Salesperson and commission", {exact:true}).click();
+    const primary = page.getByRole("combobox", {name:"Sale salesperson"});
+    await primary.selectOption({index:1});
+    await page.getByRole("combobox", {name:"Share commission with"}).selectOption({index:1});
+    await page.getByLabel("Primary commission %").fill("62.5");
+    await expect(page.getByText("Second share · 37.50%")).toBeVisible();
     await page.getByLabel("Manual VAT % (optional)").fill("5");
     await button("Review prices and VAT").click();
     await expect(page.getByText("Reviewed total 105.00 · VAT 5.00")).toBeVisible();
@@ -116,7 +130,8 @@ test("Windows recovers a VAT-reviewed gift, store credit and due split without d
     runE2ESql(`DO $$ BEGIN IF
       (SELECT count(*) FROM sales WHERE business_id=${b})<>2 OR
       (SELECT count(*) FROM sales WHERE business_id=${b} AND customer_id=${customer}
-        AND final_total=105 AND vat=5 AND due_amount=34 AND status='completed')<>1 OR
+        AND final_total=105 AND vat=5 AND due_amount=34 AND status='completed'
+        AND commission_attribution->0->>'shareBps'='6250' AND commission_attribution->1->>'shareBps'='3750')<>1 OR
       (SELECT count(*) FROM native_trade_operations WHERE business_id=${b} AND action='tenders')<>2 OR
       (SELECT count(*) FROM sale_payments WHERE business_id=${b})<>3 OR
       (SELECT sum(amount) FROM sale_payments WHERE business_id=${b}

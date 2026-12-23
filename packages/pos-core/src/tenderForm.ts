@@ -30,7 +30,7 @@ export function startTender(form: TradeForm, basket: Basket, reviewRequired = fa
 // additionally invalidate both the signed review and the selected amounts.
 export function editTender(form: TradeForm, change: Partial<TradeForm>): TradeForm {
   const next = { ...form, pricingPin: "", ...change };
-  if ("vatPercent" in change || "clearance" in change || "markdownId" in change) {
+  if (("staff" in change && !!form.pricingReview) || "vatPercent" in change || "clearance" in change || "markdownId" in change) {
     delete next.pricingReview;
     delete next.approvedTotal;
     delete next.giftAmount;

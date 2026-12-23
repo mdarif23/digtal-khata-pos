@@ -61,7 +61,7 @@ it.each(["tenders", "due"])("signals a compatible reader only for pending tender
   expect(finish).toHaveBeenCalledTimes(1);
 });
 
-async function openTender(customerId:number|null = 5, split = true) {
+async function openTender(customerId:number|null = 5, split = true, commission = false) {
   vi.stubGlobal("ezposDesktop",{terminalId:9});
   const user=userEvent.setup();
   const finish=vi.fn();
@@ -70,6 +70,7 @@ async function openTender(customerId:number|null = 5, split = true) {
   post.mockImplementation(async (_path,cmd)=>{
     if(cmd.action==="local") return reply({});
     if(cmd.action==="status") return reply({
+      ...(commission && {commission:{required:true,people:[{userId:2,fullName:"Ada"},{userId:8,fullName:"Bela"}]}}),
       split, tenders:true, pricingReview:true, gift_card:true, due:true, store_credit:true, loyalty_points:true,
       redemption:{rate:2,min:1,max:10},
     });
@@ -86,6 +87,26 @@ async function openTender(customerId:number|null = 5, split = true) {
   const type=async(label:string,value:string)=>user.type(await screen.findByLabelText(label),value);
   return {click, type, finish, user, items};
 }
+
+it("checks required salesperson shares before accepting a gift payment", async ()=>{
+  const {type,click,user,finish}=await openTender(null,false,true);
+  await type("Gift card amount","20");
+  await type("Gift card code","ABCD-EFGH-JKLM");
+  const confirm=screen.getByRole("button",{name:"Confirm payment"});
+  expect(confirm.hasAttribute("disabled")).toBe(true);
+  await user.selectOptions(screen.getByRole("combobox",{name:"Sale salesperson"}),"2");
+  await user.selectOptions(screen.getByRole("combobox",{name:"Share commission with"}),"8");
+  const share=screen.getByLabelText("Primary commission %");
+  await user.clear(share);
+  expect(confirm.hasAttribute("disabled")).toBe(true);
+  await user.type(share,"62.5");
+  expect(screen.getByText(/Second share · 37.50%/)).toBeTruthy();
+  await click("Confirm payment");
+  expect(post).toHaveBeenCalledWith("/auth/device/trade",expect.objectContaining({
+    commission:{shares:[{userId:2,shareBps:6250},{userId:8,shareBps:3750}]},
+  }));
+  expect(finish).toHaveBeenCalledTimes(1);
+});
 
 it("redeems a gift card for a walk-in without customer or split access", async ()=>{
   const {type,click,finish}=await openTender(null,false);

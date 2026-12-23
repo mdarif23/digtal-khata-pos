@@ -12,6 +12,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/common/Kbd";
 import {
+  dialogBlocksShortcut,
   emitHotkey,
   SHORTCUT_GROUPS,
   useHotkeyAction,
@@ -42,22 +43,26 @@ function isTypingTarget(target: EventTarget | null): boolean {
   );
 }
 
-function isInsideDialog(target: EventTarget | null): boolean {
-  if (!target || !(target instanceof HTMLElement)) return false;
-  return target.closest("[role='dialog'], [data-state='open']") !== null;
+function available(action: PosHotkeyAction | null, canDiscount: boolean) {
+  if (!window.ezposDesktop) return true;
+  if (action==="discount") return !!window.ezposDesktop.pricing && canDiscount;
+  if (action==="hold-sale" || action==="retrieve-held") return !!window.ezposDesktop.baskets;
+  return action!=="customer-request";
 }
 
-function available(action: PosHotkeyAction | null) {
-  return !window.ezposDesktop ||
-    (action !== "hold-sale" && action !== "retrieve-held" && action !== "customer-request");
-}
-
-export function PosHotkeyManager() {
+export function PosHotkeyManager({canDiscount=false}:{canDiscount?:boolean}) {
   const [helpOpen, setHelpOpen] = useState(false);
   const { t } = useTranslation();
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if(event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+      if (event.key === "?" && helpOpen && !isTypingTarget(event.target)) {
+        event.preventDefault();
+        setHelpOpen(false);
+        return;
+      }
+      if (dialogBlocksShortcut(event.target)) return;
       const action = ((): PosHotkeyAction | null => {
         switch (event.key) {
           case "F1":
@@ -92,19 +97,17 @@ export function PosHotkeyManager() {
         return;
       }
 
-      if (action === null || !available(action)) return;
+      if (action === null || !available(action,canDiscount)) return;
       // Typing guard: never hijack printable typing inside fields; bare
       // function keys remain safe even there (cashier muscle memory).
       if (isTypingTarget(event.target) && !event.key.startsWith("F")) return;
-      // Dialog guard: function keys do not reach into open dialogs.
-      if (isInsideDialog(event.target)) return;
 
       event.preventDefault();
       emitHotkey(action);
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [helpOpen,canDiscount]);
 
   // UI (first-time hint) can open the sheet through the same bus the
   // shortcuts use — no second mechanism to maintain.
@@ -151,17 +154,17 @@ export function PosHotkeyManager() {
                   {t(group.titleKey, { defaultValue: group.title })}
                 </h3>
                 <ul className="divide-y divide-border overflow-hidden rounded-lg border">
-                  {group.items.filter((item) => available(item.action)).map((item) => (
+                  {group.items.filter((item) => available(item.action,canDiscount)).map((item) => (
                     <li
                       key={item.label}
                       className="flex items-center justify-between gap-3 px-3 py-2"
                     >
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-medium">
+                        <p className="break-words text-sm font-medium">
                           {t(item.labelKey, { defaultValue: item.label })}
                         </p>
                         {item.description && item.descriptionKey ? (
-                          <p className="truncate text-xs text-muted-foreground">
+                          <p className="break-words text-xs text-muted-foreground">
                             {t(item.descriptionKey, {
                               defaultValue: item.description,
                             })}

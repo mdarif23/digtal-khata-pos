@@ -143,6 +143,7 @@ export interface CartStore {
     product: ProductType,
     variantId: number | undefined,
     serials: string[],
+    scannedUnit?: SellUnitRef,
   ) => boolean;
   /**
    * Phase 6: sets/clears the price override on one unit line. The caller is

@@ -38,6 +38,7 @@ import {
   applyBasketLines,
   resumeHeldItems,
   restorePersistedCart,
+  scanUnitConflict,
   useCartStore,
 } from "../useCartStore.js";
 import type { CartType } from "../../types/cart.types.js";
@@ -62,6 +63,23 @@ afterEach(() => {
 });
 
 describe("addToCart", () => {
+  it("keeps repeated scale readings at checkout precision", () => {
+    const tea = product(1, [variant(11)]);
+    for (const reading of [0.1, 0.2]) useCartStore.getState().addToCart(tea, undefined, reading);
+    expect(useCartStore.getState().cart[0]).toMatchObject({ quantity: 0.3, enteredQuantity: 0.3 });
+  });
+
+  it("rejects a changed conversion before reserving an ordinary or tracked scan", () => {
+    const pack = { uomConversionId: 5, unitName: "Box", unitAbbreviation: "bx", conversionFactor: 6, salePrice: 100 };
+    useCartStore.getState().addToCart(product(1, [variant(11)]), pack);
+    const { cart } = useCartStore.getState();
+    expect(scanUnitConflict(cart, 11, 5, 6, false)).toBe(false);
+    expect(scanUnitConflict(cart, 11, 5, 12, false)).toBe(true);
+    expect(scanUnitConflict(cart, 11, null, 1, false)).toBe(false);
+    expect(scanUnitConflict(cart, 11, null, 1, true)).toBe(true);
+    expect(scanUnitConflict(cart, 21, 5, 12, true)).toBe(false);
+  });
+
   it("adds a new product as one line with quantity 1 and a single variant", () => {
     const p = product(1, [variant(11), variant(12)]);
     useCartStore.getState().addToCart(p);
@@ -161,6 +179,22 @@ describe("addDiscount and addSerialItem", () => {
       serialNumbers: ["SN-3"],
     });
     expect(catalogState.returnVariantStock).toHaveBeenCalledWith(11, 1);
+  });
+
+  it("reserves scans by serial count, and rejects duplicate, incomplete or changed packs", () => {
+    const p = product(1, [variant(11)]);
+    const pair = { uomConversionId: 3, unitName: "Pair", unitAbbreviation: "pr", conversionFactor: 2, salePrice: 180 };
+    const add = useCartStore.getState().addSerialItem;
+    expect(add(p, 11, ["A", "A"], pair)).toBe(false);
+    expect(add(p, 11, ["A"], pair)).toBe(false);
+    expect(catalogState.tryTakeVariantStock).not.toHaveBeenCalled();
+    expect(add(p, 11, ["A", "B"], pair)).toBe(true);
+    expect(catalogState.tryTakeVariantStock).toHaveBeenCalledWith(11, 2);
+    expect(add(p, 11, ["A", "B", "C"], { ...pair, conversionFactor: 3 })).toBe(false);
+    expect(useCartStore.getState().cart[0]).toMatchObject({
+      quantity: 1, enteredQuantity: 1, conversionFactor: 2, unitPrice: 180,
+      uomConversionId: 3, serialNumbers: ["A", "B"],
+    });
   });
 
   it("does not add serials when stock reservation fails", () => {

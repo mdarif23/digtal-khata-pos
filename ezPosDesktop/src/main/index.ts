@@ -134,6 +134,7 @@ async function start() {
   ipcMain.on("delivery",e=>{e.returnValue=trusted(e,pos)&&register.delivery;});
   ipcMain.on("pricing",e=>{e.returnValue=trusted(e,pos)&&register.pricing;});
   ipcMain.on("baskets",e=>{e.returnValue=trusted(e,pos)&&register.baskets;});
+  ipcMain.on("deskTools",e=>{e.returnValue=trusted(e,pos)&&register.deskTools;});
   ipcMain.on("officeTools",e=>{e.returnValue=trusted(e,pos)&&register.officeTools;});
   ipcMain.on("stockTools",e=>{e.returnValue=trusted(e,pos)&&register.stockTools;});
   ipcMain.on("tradeTools",e=>{e.returnValue=trusted(e,pos)&&register.tradeTools;});

@@ -5,6 +5,7 @@ import { formatCurrency } from "@/lib/format";
 import api from "@/api/axios";
 
 type Summary={
+  suggestedBundles?:{id:number;name:string;matches:string[]}[];
   history?:import("@ezpos/pos-core").CustomerHistory;
   points:number|null;
   storeCredit:number|null;
@@ -54,6 +55,14 @@ function CustomerPanel({customerId,add}:Props & {customerId:number}){
            <Button type="button" size="sm" variant="outline" disabled={adding}
              onClick={()=>{setAdding(true);void add(p.variantId).finally(()=>setAdding(false));}}>Add</Button>
          </div>)}
+        {data.suggestedBundles?.map(o=><div key={o.id} className="flex items-center justify-between gap-2">
+          <span>{o.name} · Bought before · {o.matches.join(", ")}</span>
+          <Button type="button" variant="outline" size="sm" onClick={()=>{
+            const button=document.querySelector<HTMLButtonElement>('[data-register-offer="'+o.id+'"]');
+            if(!button) {setError(true);return;}
+            button.focus();
+          }}>Review bundle</Button>
+        </div>)}
         {data.history && <section className="space-y-2 border-t pt-2">
           <h3 className="font-semibold">Transaction history · This branch</h3>
           {!data.history.entries.length && <p>No counter sales found.</p>}

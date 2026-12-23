@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { PackageSearch } from "lucide-react";
 import { buildVariantName } from "@/lib/variantDisplay";
 import { ProductHeader } from "./ProductHeader";
-import { useCartStore } from "@/features/pos/stores/useCartStore";
+import { scanUnitConflict, useCartStore } from "@/features/pos/stores/useCartStore";
 import {
   useProductSelectOptionsQuery,
   type ProductSelectOptions,
@@ -32,7 +32,7 @@ import { toast } from "@/components/ui/toast";
 import { cartQuantityByVariant } from "@/features/pos/bundleCart.js";
 import { checkAllowance } from "@/features/pos/offline/allocations.js";
 import { readVariantBatches } from "@/features/pos/offline/catalog.js";
-import type { LookupMatch } from "@/features/barcodes/barcode.api";
+import type { LookupMatch, LookupResponse } from "@/features/barcodes/barcode.api";
 import {
   parseEmbeddedBarcode,
   validateCheckDigit,
@@ -48,6 +48,7 @@ import {
 } from "@/features/pos/hooks/useSellUnits";
 
 type ActiveSerialProduct = {
+  scannedUnit?: import("../../types/cart.types").SellUnitRef;
   product: ProductType;
   variantId: number | undefined;
 };
@@ -173,6 +174,12 @@ export function ProductList({
       // its barcode is not the piece barcode.
       const scannedUnit = getScannedUnit(match);
       const baseUnitsPerScan = scannedUnit?.conversionFactor ?? 1;
+      // A register can retain a product page while the owner changes how it is sold.
+      if (window.ezposDesktop && ((embeddedWeightRef.current != null &&
+          (variant.soldByWeight !== true || scannedUnit != null)) ||
+          (match.trackingType ?? "none") !== (product.trackingType ?? "none"))) {
+        throw Error("Product settings changed. Refresh the register before scanning again.");
+      }
       // Phase 4 (Feature 10-A): embedded WEIGHT — the parsed value is the
       // quantity in base units for weight-sold variants.
       const weightQuantity =
@@ -181,9 +188,15 @@ export function ProductList({
           : null;
       const quantity = weightQuantity && weightQuantity > 0 ? weightQuantity : baseUnitsPerScan;
       if (variant.id == null || variant.quantity < quantity) throw new Error(`${product.name} is out of stock.`);
+      if (window.ezposDesktop && scanUnitConflict(useCartStore.getState().cart, variant.id,
+          scannedUnit?.conversionId ?? null, baseUnitsPerScan,
+          product.trackingType === "serial" || product.trackingType === "batch"))
+        throw Error("Review the existing selling unit before scanning another package.");
       if (product.trackingType === "serial") {
         setSearchProducts("");
-        setActiveSerialProduct({ product, variantId: variant.id });
+        setActiveSerialProduct({ product, variantId: variant.id,
+          ...(window.ezposDesktop && scannedUnit && {scannedUnit:{
+            ...scannedUnit,uomConversionId:scannedUnit.conversionId}}) });
         return;
       }
       if (!navigator.onLine) {
@@ -290,6 +303,13 @@ export function ProductList({
       // the built-in default — stores with different prefixes/lengths could
       // never scan their scale labels at all. Throwing surfaces an error
       // scan with the message.
+      if (window.ezposDesktop?.advanced && navigator.onLine) {
+        embeddedWeightRef.current=null;
+        const {data}=await api.post<{data:LookupResponse & {weight?:number}}>("/auth/device/register/lookup",
+          {action:"barcode",barcode});
+        embeddedWeightRef.current=data.data.weight??null;
+        return data.data;
+      }
       const embedded = parseEmbeddedBarcode(barcode, embeddedConfig);
       if (embedded) {
         if (embeddedConfig.mode === "price") {
@@ -524,11 +544,12 @@ export function ProductList({
                 activeSerialProduct.product,
                 activeSerialProduct.variantId,
                 serials,
+                activeSerialProduct.scannedUnit,
               );
             if (!added) {
               toast.add({
                 type: "error",
-                description: "Not enough stock available for this product.",
+                description: activeSerialProduct.scannedUnit ? "Select complete packs and check available stock." : "Not enough stock available for this product.",
                 priority: "high",
               });
               return false;

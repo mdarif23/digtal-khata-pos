@@ -1,15 +1,19 @@
 import { pricingEnabled, registerBundles } from "./registerPricing.js";
 import { registerCustomer } from "./registerCustomer.js";
+import { savePersonalKeys, saveQuick } from "./quickProducts.js";
 import type { Request } from "express";
 import { z } from "zod";
 import { env } from "../../config/env.js";
 import { callerHasPermission } from "../../middleware/permissions.js";
 import { ForbiddenError } from "../../utils/handleError.js";
+import { installedBarcode } from "./installedBarcode.js";
 import { choices } from "./stockChoices.js";
 
 const id=z.number().int().positive().max(2147483647);
 const lookup=z.discriminatedUnion("action",[
+  saveQuick,
   z.object({action:z.literal("bundles")}).strict(),
+  z.object({action:z.literal("barcode"),barcode:z.string().trim().min(1).max(120)}).strict(),
   z.object({action:z.literal("stock"),kind:z.enum(["batch","serial"]),variantId:id,
     after:id.or(z.literal(0)),q:z.string().trim().max(100)}).strict(),
   z.object({action:z.literal("customer"),customerId:id,before:id.optional()}).strict(),
@@ -33,9 +37,17 @@ export async function windowsLookup(req:Request) {
   const input=lookup.parse(req.body);
   const businessId=req.membership!.businessId;
   const locationId=req.location!.locationId;
+  if(input.action==="saveQuick"){
+    if(!features.advanced) throw new ForbiddenError("Connected speed keys unavailable.");
+    return savePersonalKeys(businessId,req.user!.id,input.tiles);
+  }
   if(input.action==="bundles"){
     if(!features.pricing) throw new ForbiddenError("Connected offers unavailable.");
     return registerBundles(businessId,locationId);
+  }
+  if(input.action==="barcode"){
+    if(!features.advanced) throw new ForbiddenError("Connected scanning unavailable.");
+    return installedBarcode(businessId,input.barcode,features.tracking);
   }
   if(input.action==="stock"){
     if(!features.tracking) throw new ForbiddenError("Connected stock selection unavailable.");

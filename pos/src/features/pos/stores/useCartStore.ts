@@ -147,6 +147,15 @@ function unitFieldsFor(unit: SellUnitRef | undefined, fallbackPrice: number) {
 //   )
 // );
 
+// Tracked stock has one line per variant. Ordinary packs can coexist, but
+// each previous conversion must still describe the stock we are about to reserve.
+export function scanUnitConflict(
+  cart: readonly CartType[], variantId: number, unitId: number | null, factor: number, tracked: boolean,
+) {
+  return cart.some(row => row.variants.some(v => v.id === variantId) &&
+    (lineUnitId(row) === unitId ? (row.conversionFactor ?? 1) !== factor : tracked));
+}
+
 export const useCartStore = create<CartStore>((set, get) => ({
   cart: [],
   checkoutIdempotencyKey: null,
@@ -182,13 +191,15 @@ export const useCartStore = create<CartStore>((set, get) => ({
       const step = quantity ?? 1;
 
       if (exists) {
+        // Repeated scale readings must satisfy checkout's three-decimal precision.
+        const combined = Math.round((exists.quantity + step) * 1000) / 1000;
         return {
           cart: state.cart.map((item) =>
             item === exists
               ? {
                   ...item,
-                  quantity: item.quantity + step,
-                  enteredQuantity: item.quantity + step,
+                  quantity: combined,
+                  enteredQuantity: combined,
                 }
               : item,
           ),
@@ -391,7 +402,7 @@ export const useCartStore = create<CartStore>((set, get) => ({
       };
     });
   },
-  addSerialItem: (product, variantId, serials) => {
+  addSerialItem: (product, variantId, serials, scannedUnit) => {
     if (variantId === undefined || serials.length === 0) return false;
     const variant = product.variants.find((v) => v.id === variantId);
     if (!variant || new Set(serials).size !== serials.length) return false;
@@ -401,7 +412,9 @@ export const useCartStore = create<CartStore>((set, get) => ({
     );
     const previousQuantity =
       existing?.serialNumbers?.length ?? existing?.quantity ?? 0;
-    const factor = existing?.uomConversionId ? existing.conversionFactor : 1;
+    if (scannedUnit && existing && (scannedUnit.uomConversionId !== existing.uomConversionId ||
+        scannedUnit.conversionFactor !== existing.conversionFactor)) return false;
+    const factor = scannedUnit?.conversionFactor ?? (existing?.uomConversionId ? existing.conversionFactor : 1);
     if (!factor || !Number.isSafeInteger(factor) || factor<1 || serials.length%factor!==0) return false;
     const quantityDelta = serials.length - previousQuantity;
     if (
@@ -439,8 +452,11 @@ export const useCartStore = create<CartStore>((set, get) => ({
           {
             ...product,
             variants: [variant],
-            quantity: serials.length,
+            quantity: serials.length/factor,
             serialNumbers: serials,
+            ...(scannedUnit && {uomConversionId:scannedUnit.uomConversionId, unitName:scannedUnit.unitName,
+              unitAbbreviation:scannedUnit.unitAbbreviation, enteredQuantity:serials.length/factor,
+              conversionFactor:factor, unitPrice:scannedUnit.salePrice}),
           },
         ],
       };

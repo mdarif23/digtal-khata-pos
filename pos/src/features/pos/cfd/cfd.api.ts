@@ -4,6 +4,7 @@ export interface CfdDisplayRow {
   id: number;
   name: string;
   status: "active" | "revoked";
+  nativeBound?: boolean;
   lastSeenAt: string | null;
   payloadUpdatedAt: string | null;
   createdAt: string;

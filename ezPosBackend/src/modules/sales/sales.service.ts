@@ -1763,7 +1763,7 @@ export async function createSale(
         if (checkSelection || item.uomConversionId) {
           if (data.reviewedTotal == null || bomByVariant.has(item.variantId))
             throw new BadRequestError("Review a standard tracked item before payment.");
-          await checkSelectedStock(tx,businessId,locationId,stockLine);
+          await checkSelectedStock(tx,businessId,locationId,{...stockLine,batchScan:item.batchScan});
           // The installed path permits one tracked line per variant. Only
           // accept its quotation pack after checking the exact pieces.
           if (options.quotationTracking && item.uomConversionId)
@@ -2112,6 +2112,9 @@ export async function createSale(
     // Resolve commission eligibility before locking the invoice sequence.
     const attributionMode = rules?.mode ?? "selected_optional";
     const usesSelection = options.replayCommissionAttribution || attributionMode === "selected_optional" || attributionMode === "selected_required";
+    if (options.desktopShift !== undefined && !usesSelection &&
+        (requestedAttribution.length || items.some(item => item.salespersonUserId != null)))
+      throw new ConflictError("Commission settings changed. Review the salesperson selection.");
     const cashier = !usesSelection && attributionMode === "cashier" && cashierUserId !== null
       ? (await listEligibleSalespeople(tx, businessId, locationId, [cashierUserId]))[0] : undefined;
     const commissionAttribution = usesSelection

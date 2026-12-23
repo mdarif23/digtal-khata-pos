@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { useHotkeyAction } from "../../hotkeys/hotkeyBus";
+import { dialogBlocksShortcut, useHotkeyAction } from "../../hotkeys/hotkeyBus";
 import { Link } from "react-router";
 import { ArrowUpRight, Barcode, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -19,10 +19,15 @@ export function ProductHeader({
 
   // Phase 3 hotkeys: F1 (product search) and F8 (barcode focus) land here.
   useHotkeyAction("product-search", () => searchRef.current?.focus());
-  useHotkeyAction("barcode-focus", () => searchRef.current?.focus());
+  useHotkeyAction("barcode-focus", () => {
+    searchRef.current?.focus();
+    searchRef.current?.select();
+  });
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
+      if(event.defaultPrevented || event.repeat || event.isComposing || event.altKey ||
+          dialogBlocksShortcut(event.target)) return;
       const target = event.target;
       const isTyping =
         target instanceof HTMLElement &&
@@ -87,6 +92,7 @@ export function ProductHeader({
           className="h-11 pl-10 pr-24"
           type="search"
           placeholder="Search products..."
+          aria-keyshortcuts="F1 F8 Control+K Meta+K /"
           aria-label="Search products by name, SKU, or barcode"
         />
         <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center gap-1.5 text-xs text-muted-foreground">

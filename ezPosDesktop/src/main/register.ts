@@ -103,6 +103,7 @@ export class Register {
   get delivery(){return this.identity?.delivery === true;}
   get pricing(){return this.identity?.pricing === true;}
   get baskets(){return this.identity?.baskets === true;}
+  get deskTools(){return this.identity?.deskTools===true;}
   get officeTools(){return !!this.identity && (!!this.identity.officeTools||!!this.office(this.scope).read().pending);}
   private stock(scope:string){
     return stockJournal(()=>this.db.read(scope,"stock-history")??{},state=>this.db.cache(scope,"stock-history",state));
@@ -303,7 +304,7 @@ export class Register {
     const basket=post&&path==="/auth/device/baskets";
     if(basket&&(!this.baskets||history.read().pending||this.db.summary().pending))
       return denied("Check basket access and resolve pending payments first.",409);
-    const allowed=post ? /^\/(auth\/device\/baskets|auth\/device\/office|auth\/device\/stock|auth\/device\/trade|auth\/device\/operations|auth\/device\/register\/(assist|lookup)|sales(\/quote)?|variants\/batch-snapshots|registers\/\d+\/open|sessions\/\d+\/close|hardware\/commands)$/ :
+    const allowed=post ? /^\/(auth\/device\/baskets|auth\/device\/desk|auth\/device\/office|auth\/device\/stock|auth\/device\/trade|auth\/device\/operations|auth\/device\/register\/(assist|lookup)|sales(\/quote)?|variants\/batch-snapshots|registers\/\d+\/open|sessions\/\d+\/close|hardware\/commands)$/ :
       /^\/(products|product\/(select-options|variant-options)|variants|categories|brands|units|tax-rates|customers|pos-settings|receipt-settings|document-settings|speed-keys|registers(\/denominations)?|sessions\/current|sales\/delivery-zones|sync\/operations|hardware\/commands\/(\d+|request\/[a-f0-9-]+))$/;
     const sellingUnits=!post && this.advanced && /^\/variant\/[1-9]\d*\/sell-units$/.test(path);
     if (!sellingUnits && !allowed.test(path)) return denied("This task is unavailable on the Windows pilot.",404);
@@ -313,7 +314,7 @@ export class Register {
       return denied("Check the pending register operation.",409);
     // Quotes and batch lookups use POST but never write a register. A
     // debounced quote must not block opening a shift or release its lock.
-    const writing=post && path!=="/auth/device/register/lookup" && path!=="/sales/quote" && path!=="/variants/batch-snapshots";
+    const writing=post && path!=="/auth/device/desk" && path!=="/auth/device/register/lookup" && path!=="/sales/quote" && path!=="/variants/batch-snapshots";
     if (writing && this.busy) return denied("Check the previous operation.",425);
     if (writing) this.busy=true;
     try {

@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq, gt, isNull } from "drizzle-orm";
 import type { Response } from "express";
-import { db } from "../../db/schema/index.js";
+import { sql } from "drizzle-orm";
+import { db, pool } from "../../db/schema/index.js";
 import { cfdDisplays, cfdPairings } from "../../db/schema/cfd.js";
 import { businesses } from "../../db/schema/businesses.js";
 import {
@@ -26,18 +27,26 @@ function sha256(input: string): string {
   return createHash("sha256").update(input, "utf8").digest("hex");
 }
 
+export async function hasDisplayBindings() {
+  return !!(await pool.query("SELECT to_regclass('native_display_bindings') AS name")).rows[0].name;
+}
+
 /** Creates a one-time pairing code; the raw code is shown exactly once. */
 export async function createPairingCode(
   businessId: number,
   userId: number,
+  binding?: { locationId:number; terminalId:number },
 ): Promise<{ code: string; expiresAt: Date }> {
   const code = randomBytes(4).toString("hex").toUpperCase(); // 8 chars
   const expiresAt = new Date(Date.now() + PAIRING_TTL_MS);
-  await db.insert(cfdPairings).values({
-    businessId,
-    codeHash: sha256(code),
-    expiresAt,
-    createdBy: userId,
+  await db.transaction(async tx => {
+    const [pair] = await tx.insert(cfdPairings).values({
+      businessId, codeHash:sha256(code), expiresAt, createdBy:userId,
+    }).returning({id:cfdPairings.id});
+    if(binding && pair) {
+      await tx.execute(sql`INSERT INTO native_display_bindings(pairing_id,business_id,location_id,terminal_id)
+        VALUES(${pair.id},${businessId},${binding.locationId},${binding.terminalId})`);
+    }
   });
   return { code, expiresAt };
 }
@@ -58,55 +67,66 @@ export async function claimPairing(
   if (!/^[A-Z0-9]{8}$/.test(normalized)) {
     throw new BadRequestError("Pairing codes are 8 characters.");
   }
-  const [pairing] = await db
-    .select()
-    .from(cfdPairings)
-    .where(
-      and(
-        eq(cfdPairings.codeHash, sha256(normalized)),
-        isNull(cfdPairings.usedAt),
-        gt(cfdPairings.expiresAt, new Date()),
-      ),
-    )
-    .for("update");
-  if (!pairing) {
-    throw new NotFoundError("Pairing code is invalid, used or expired.");
-  }
-  const [claimed] = await db
-    .update(cfdPairings)
-    .set({ usedAt: new Date() })
-    .where(and(eq(cfdPairings.id, pairing.id), isNull(cfdPairings.usedAt)))
-    .returning({ id: cfdPairings.id });
-  if (!claimed) {
-    throw new ConflictError("Pairing code was just used by another display.");
-  }
+  const scoped = await hasDisplayBindings();
+  return db.transaction(async tx => {
+    const [pairing] = await tx
+      .select()
+      .from(cfdPairings)
+      .where(
+        and(
+          eq(cfdPairings.codeHash, sha256(normalized)),
+          isNull(cfdPairings.usedAt),
+          gt(cfdPairings.expiresAt, new Date()),
+        ),
+      )
+      .for("update");
+    if (!pairing) {
+      throw new NotFoundError("Pairing code is invalid, used or expired.");
+    }
+    const [claimed] = await tx
+      .update(cfdPairings)
+      .set({ usedAt: new Date() })
+      .where(and(eq(cfdPairings.id, pairing.id), isNull(cfdPairings.usedAt)))
+      .returning({ id: cfdPairings.id });
+    if (!claimed) {
+      throw new ConflictError("Pairing code was just used by another display.");
+    }
 
-  const token = randomBytes(24).toString("hex");
-  const name = displayName.trim().slice(0, 80) || "Customer display";
-  const [display] = await db
-    .insert(cfdDisplays)
-    .values({
-      businessId: pairing.businessId,
+    const token = randomBytes(24).toString("hex");
+    const name = displayName.trim().slice(0, 80) || "Customer display";
+    const [display] = await tx
+      .insert(cfdDisplays)
+      .values({
+        businessId: pairing.businessId,
+        name,
+        tokenHash: sha256(token),
+        createdBy: pairing.createdBy,
+      })
+      .returning({ id: cfdDisplays.id });
+    if (!display) throw new Error("Display insert returned no row.");
+    if(scoped) await tx.execute(sql`UPDATE native_display_bindings SET display_id=${display.id}
+      WHERE pairing_id=${pairing.id} AND business_id=${pairing.businessId}`);
+    return {
+      displayId: display.id,
       name,
-      tokenHash: sha256(token),
-      createdBy: pairing.createdBy,
-    })
-    .returning({ id: cfdDisplays.id });
-  if (!display) throw new Error("Display insert returned no row.");
-  return {
-    displayId: display.id,
-    name,
-    token,
-    businessId: pairing.businessId,
-  };
+      token,
+      businessId: pairing.businessId,
+    };
+  });
 }
 
 export async function listDisplays(businessId: number) {
+  // Web-only installations do not have the optional pilot table.
+  const nativeBound = await hasDisplayBindings()
+    ? sql<boolean>`EXISTS (SELECT FROM native_display_bindings n
+        WHERE n.business_id=${businessId} AND n.display_id=cfd_displays.id)`
+    : sql<boolean>`false`;
   return db
     .select({
       id: cfdDisplays.id,
       name: cfdDisplays.name,
       status: cfdDisplays.status,
+      nativeBound,
       lastSeenAt: cfdDisplays.lastSeenAt,
       payloadUpdatedAt: cfdDisplays.payloadUpdatedAt,
       createdAt: cfdDisplays.createdAt,
@@ -131,6 +151,9 @@ export async function revokeDisplay(
     )
     .returning({ id: cfdDisplays.id });
   if (!row) throw new NotFoundError("Display not found.");
+  for (const client of clients.get(displayId) ?? []) {
+    try { client.end(); } catch { /* already disconnected */ }
+  }
   clients.delete(displayId);
 }
 
@@ -165,6 +188,7 @@ export function isDisplayConnected(displayId: number): boolean {
 
 export interface CfdPayload {
   status: "idle" | "cart" | "paid";
+  transient?: boolean;
   businessName: string;
   logoUrl: string | null;
   idleMessage: string | null;
@@ -189,6 +213,7 @@ export async function pushPayload(
   businessId: number,
   displayId: number,
   payload: CfdPayload,
+  transient = false,
 ): Promise<{ delivered: boolean }> {
   const [display] = await db
     .select({ id: cfdDisplays.id, status: cfdDisplays.status })
@@ -201,10 +226,14 @@ export async function pushPayload(
   if (display.status !== "active") {
     throw new ConflictError("This display has been revoked.");
   }
-  await db
-    .update(cfdDisplays)
-    .set({ lastPayload: payload, payloadUpdatedAt: new Date() })
-    .where(eq(cfdDisplays.id, displayId));
+  if (!transient && await hasDisplayBindings() &&
+      (await pool.query("SELECT FROM native_display_bindings WHERE business_id=$1 AND display_id=$2", [businessId,displayId])).rowCount)
+    throw new ConflictError("Use the paired register to update this display.");
+  const [active] = await db.update(cfdDisplays)
+    .set({ lastPayload: transient ? null : payload, payloadUpdatedAt: new Date() })
+    .where(and(eq(cfdDisplays.id, displayId), eq(cfdDisplays.status,"active")))
+    .returning({id:cfdDisplays.id});
+  if(!active) throw new ConflictError("This display has been revoked.");
 
   const set = clients.get(displayId);
   if (!set || set.size === 0) return { delivered: false };

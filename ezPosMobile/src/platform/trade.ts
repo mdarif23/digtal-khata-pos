@@ -86,6 +86,7 @@ export function trades(
         action: "recover",
         key: pending.key,
         ...(pending.action === "tenders" && {tenders: true}),
+        ...(pending.commission && {commission:true}),
       });
       journal.resolve(reply, true);
       return reply;

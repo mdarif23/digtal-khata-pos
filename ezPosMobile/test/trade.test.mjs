@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { trades } from "../src/platform/trade.ts";
 import { cashScope } from "../src/platform/cash.ts";
-import { tradeCommand, blankTrade, previewCommand, usedBasket,
+import { tradeCommand, blankTrade, previewCommand, usedBasket, assignmentReady,
   startTender, editTender, reviewedTender, tenderState, pricingCommand } from "@ezpos/pos-core";
 import { canApprove, exchangeContext, newTradeForm, quotedExchange, reviseSelection, settlement } from "../src/platform/reversal.ts";
 function fixture(t) {
@@ -60,6 +60,45 @@ const tenderRights = {
 const draft = {...blankTrade, action: "tenders"};
 const gift = {giftAmount: "৫", giftCode: "ABCD-EFGH-JKLM"};
 const quote = {total: 26.25, vat: 1.25, usesTaxRules: false, review: "SIGNED_REVIEW", belowMinimum: true};
+
+test("commission shares use exact basis points and require matching sale and line assignments on recovery", async t => {
+  const f = fixture(t);
+  const team = {required:true,people:[{userId:2,fullName:"Ada"},{userId:8,fullName:"Bela"}]};
+  const staff = {primary:2,secondary:8,primaryPercent:"৬২.৫"};
+  const commission = {shares:[{userId:2,shareBps:6250},{userId:8,shareBps:3750}]};
+  const form = {...draft, staff};
+  assert.equal(assignmentReady(undefined,1,team),false);
+  assert.equal(assignmentReady({lines:[2]},1,team),true);
+  assert.equal(assignmentReady({lines:[2,null]},2,team),false);
+  assert.equal(assignmentReady({primary:3},1,team),false);
+  assert.equal(assignmentReady({...staff,secondary:2},1,team),false);
+  for(const primaryPercent of ["100","0","0.001","-4","1e1",""]) {
+    assert.equal(assignmentReady({...staff,primaryPercent},1,team),false);
+  }
+  assert.deepEqual(pricingCommand(form,order).commission,commission);
+  const selected = {...reviewedTender(form,quote),amount:"26.25"};
+  assert.equal(editTender(selected,{staff:{lines:[2]}}).pricingReview,undefined);
+  const cmd=tradeCommand(selected,order);
+  assert.deepEqual(cmd.commission,commission);
+  let key;
+  await assert.rejects(f.client(async body=>{key=body.key; throw Error("lost");}).write(cmd),/lost/);
+  f.restart();
+  const receipt={action:"tenders",status:"completed",shiftId:5,total:26.25,cash:26.25,due:0,tenders:[],
+    saleId:36,invoice:"INV-36",key};
+  for(const bad of [undefined,{lines:[8]},{shares:[...commission.shares].reverse()}]){
+    const retry=f.client(async body=>{
+      assert.deepEqual(body,{action:"recover",key,tenders:true,commission:true});
+      return {...receipt,commission:bad};
+    });
+    await assert.rejects(retry.recover(), /original transaction/);
+    assert.deepEqual(retry.read().pending.commission,commission);
+  }
+  const recovered=f.client(async ()=>({...receipt,commission}));
+  await recovered.recover();
+  assert.deepEqual(recovered.read().last.commission,commission);
+  assert.equal(recovered.read().pending,undefined);
+  assert.deepEqual(tradeCommand({...blankTrade,action:"card",staff:{lines:[2]}},order).commission,{lines:[2]});
+});
 
 test("pricing preview is read-only and revising the VAT, batch or clearance invalidates a manager review", async t => {
   const f = fixture(t);

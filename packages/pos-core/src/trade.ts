@@ -7,6 +7,7 @@ export type InstalledExtras = {
 export type TradeLine = {
   trackedPackSize?: number;
   batchId?: number;
+  batchScan?: string;
   serialNumbers?: string[];
   markdownId?:number;
   priceOverride?: {unitPrice:number;reason:string;clearance?:boolean};
@@ -20,18 +21,74 @@ export type TenderRow =
   | { method:"store_credit"|"due"; amount:number }
   | { method:"loyalty_points"; amount:number; points:number };
 export type TenderSummary = {method:TenderRow["method"]; amount:number; points?:number};
+export type SalesTeam = {
+  required: boolean;
+  people: {userId:number; fullName:string}[];
+};
+export type SaleCredit = {
+  shares?: {userId:number;shareBps:number}[];
+  lines?: (number|null)[];
+};
+export type StaffChoice = {
+  primary?:number;
+  secondary?:number;
+  primaryPercent?:string;
+  lines?: (number|null)[];
+};
+export function primaryPercentBps(value?:string){
+  const raw=digits(value);
+  if(!/^\d{1,2}(\.\d{1,2})?$/.test(raw)) return 0;
+  return Math.round(Number(raw)*100);
+}
+export function assignmentReady(c:StaffChoice|undefined,count:number,team?:SalesTeam){
+  if(!c) return !team?.required;
+  const available=(v:number)=>id(v) && (!team || team.people.some(p=>p.userId===v));
+  if(c.primary && !available(c.primary)) return false;
+  if(c.secondary && (!c.primary || c.primary===c.secondary || !available(c.secondary) ||
+     !primaryPercentBps(c.primaryPercent))) return false;
+  if(c.lines && (c.lines.length!==count || c.lines.some(v=>v!==null && !available(v)))) return false;
+  return !team?.required || !!c.primary || !!c.lines?.every(Boolean);
+}
+function creditFields(c:StaffChoice|undefined,count:number):{commission?:SaleCredit}{
+  if(!c) return {};
+  if(!assignmentReady(c,count)) throw Error("Choose distinct salespeople and check the commission percentage.");
+  const credit:SaleCredit={};
+  if(c.primary){
+    const bps=c.secondary ? primaryPercentBps(c.primaryPercent) : 10000;
+    credit.shares=[{userId:c.primary,shareBps:bps}];
+    if(c.secondary) credit.shares.push({userId:c.secondary,shareBps:10000-bps});
+  }
+  if(c.lines?.some(Boolean)) credit.lines=c.lines;
+  return credit.shares || credit.lines ? {commission:credit} : {};
+}
+
+// Persist only numeric assignments. Names and staff lists are session data.
+function checkedCredit(c:SaleCredit,count?:number):SaleCredit{
+  const {shares,lines}=c;
+  const valid=(v:number)=>id(v) && v<=2147483647;
+  if(shares && (!Array.isArray(shares) || !shares.length || shares.length>10 ||
+    shares.some(s=>!valid(s.userId) || !id(s.shareBps)) ||
+    new Set(shares.map(s=>s.userId)).size!==shares.length ||
+    shares.reduce((sum,s)=>sum+s.shareBps,0)!==10000)) throw invalid();
+  if(lines && (!Array.isArray(lines) || lines.length>100 || (count!==undefined && lines.length!==count) ||
+    lines.some(n=>n!==null && !valid(n)))) throw invalid();
+  if(!shares && !lines?.some(Boolean)) throw invalid();
+  return {...(shares && {shares:shares.map(({userId,shareBps})=>({userId,shareBps}))}),
+    ...(lines && {lines:[...lines]})};
+}
 type ReviewOptions = {
   vatPercent?:number;
   markdownId?:number;
   clearance?:boolean;
 };
 type ReviewedPayment = ReviewOptions & {
+  commission?: SaleCredit;
   pricingReview?:string;
   pricingManagerId?:number;
   pricingPin?:string;
   pricingReason?:string;
 };
-export type PricingCommand = Omit<Basket,"total"> & ReviewOptions & { action:"previewPricing" };
+export type PricingCommand = Omit<Basket,"total"> & ReviewOptions & { action:"previewPricing"; commission?:SaleCredit };
 export type PricingPreview = {
   total:number; vat:number; usesTaxRules:boolean; review:string; belowMinimum:boolean;
   markdown?:{id:number;price:number};
@@ -82,7 +139,7 @@ export function pricingCommand(f:TradeForm, basket:Basket):PricingCommand {
   if(f.clearance && !items.some(i=>i.priceOverride)) throw Error("Choose a price override for clearance.");
   if(f.markdownId!=null && (!id(f.markdownId) || items.filter(i=>i.batchId).length!==1))
     throw Error("Select a single batch to use the markdown.");
-  return {...base,action:"previewPricing",items:items.map(({markdownId:__,priceOverride,...line})=>({
+  return {...base,...creditFields(f.staff,items.length),action:"previewPricing",items:items.map(({markdownId:__,priceOverride,...line})=>({
     ...line,...(priceOverride && {priceOverride:{unitPrice:priceOverride.unitPrice,reason:priceOverride.reason}}),
   })),...(vatPercent && {vatPercent}),...(f.clearance && {clearance:true}),...(f.markdownId && {markdownId:f.markdownId})};
 }
@@ -135,6 +192,7 @@ export type TradeRights = Record<Tender | Reversal | "split", boolean> & {
   tenders?:boolean;
   gift_card?:boolean;
   trackedTenders?:boolean;
+  commission?: SalesTeam;
   pricingReview?:boolean;
   reversalOptions?: boolean;
   redemption?: Redemption | null;
@@ -206,6 +264,7 @@ export type TradeWrite = { shiftId: number } & (
 export type ExchangePreviewCommand = Omit<Extract<TradeWrite,{action:"exchange"}>,
   "pin" | "reason" | "action" | "difference" | "refundMethod" | keyof CollectionOptions> & {action:"previewExchange"};
 export type TradeReceipt = {
+  commission?:SaleCredit;
   tenders?:TenderSummary[];
   storeCredit?: number;
   cashIn?: number;
@@ -244,6 +303,7 @@ export type TradeReceipt = {
 };
 export type TradeHistory = {
   pending?: {
+    commission?:SaleCredit;
     key: string;
     action: TradeWrite["action"];
     shiftId: number;
@@ -308,6 +368,7 @@ export function tradeJournal(
             cmd.tenders.reduce((sum,t)=>sum+cents(t.amount),cents(cmd.cash))!==cents(cmd.total)) throw invalid();
         pending.tenders=cmd.tenders.map(t=>({method:t.method,amount:t.amount,...(t.method==="loyalty_points" && {points:t.points})}));
       }
+      if(cmd.commission) pending.commission=checkedCredit(cmd.commission,cmd.items.length);
       pending.cash = cmd.cash;
       pending.total = cmd.total;
     } else {
@@ -342,6 +403,11 @@ export function tradeJournal(
         p.cash !== r.cash
       )
         throw invalid();
+      if(p.commission || r.commission) {
+        if(!p.commission || !r.commission ||
+           JSON.stringify(checkedCredit(r.commission))!==JSON.stringify(p.commission)) throw invalid();
+        r={...r,commission:p.commission};
+      }
       if (p.saleId && (r.saleId !== p.saleId || r.invoice !== p.invoice))
         throw invalid();
       if(r.action==="tenders"){
@@ -432,6 +498,7 @@ export function tradeJournal(
       const {key,action,shiftId,status,saleId,invoice,total,cash,due}=r;
       if(!saleId || !invoice || total===undefined || cash===undefined || due===undefined) throw invalid();
       save({last:{key,action,shiftId,status,saleId,invoice,total,cash,due,
+        ...(p.commission && {commission:p.commission}),
         ...(action==="tenders" && p.tenders && {tenders:p.tenders})}});
       return;
     }
@@ -450,6 +517,7 @@ export type TradeForm = Selection & ReturnOptions & CollectionOptions & {
   giftCode?:string; giftAmount?:string; creditAmount?:string; dueAmount?:string; loyaltyAmount?:string;
   vatPercent?:string; pricingManagerId?:string; pricingPin?:string; pricingReason?:string; clearance?:boolean;
   markdownId?:number; approvedTotal?:string; pricingReview?:string;
+  staff?:StaffChoice;
   savedLines?: Selection[];
   action: TradeWrite["action"];
   amount: string;
@@ -613,6 +681,7 @@ export function previewCommand(form:TradeForm,basket:Basket,original?:Original):
 export function tradeCommand(f:TradeForm,basket:Basket,original?:Original,program?:Redemption|null):TradeWrite {
   const cmd=buildTrade(f,basket,original,program,false);
   if (cmd.action==="previewExchange") throw invalid();
+  if("items" in cmd && f.staff) return {...cmd,...creditFields(f.staff,cmd.items.length)};
   return cmd;
 }
 

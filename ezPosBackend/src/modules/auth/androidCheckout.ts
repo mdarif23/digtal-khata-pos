@@ -3,6 +3,7 @@ import { registerCustomer } from "./registerCustomer.js";
 import { createHmac, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { sql } from "drizzle-orm";
+import { installedBarcode } from "./installedBarcode.js";
 import { choices } from "./stockChoices.js";
 import { saleInputV1, saleChargeSchema } from "@ezpos/contracts";
 import { listCounterDeliveryZones } from "../commerce/deliveryZones.service.js";
@@ -181,6 +182,7 @@ export async function status(header?: string) {
     ).rowCount;
   const pricing = !!shift && pricingEnabled() && ["pos.view","pos.create_sale","products.view"].every(p=>s.permissions.includes(p));
   return { shift, drawers, offline, advanced:advancedEnabled(),
+    quickKeys:!!shift && advancedEnabled() && ["pos.view","products.view","pos.create_sale"].every(p=>s.permissions.includes(p)),
     priceOverride: advancedEnabled() && pricingEnabled() && s.permissions.includes("pricing.price_override"),
     delivery: !!shift && deliveryEnabled(s), tracking: trackingEnabled(s), customerLookup: !!shift && customerEnabled(s),
     pricing, manualDiscount: pricing && s.permissions.includes("pos.apply_discount") };
@@ -300,9 +302,21 @@ export async function tracking(header:string|undefined,input:unknown) {
 }
 export async function catalog(header: string | undefined, input: unknown) {
   const s = await till(header, "products.view", "pos.create_sale");
+  if(typeof input==="object" && input && "scan" in input){
+    const {scan,tracked}=z.object({scan:z.string().trim().min(1).max(120),tracked:z.literal("1").optional(),
+      after:z.coerce.number().max(0).min(0).optional()}).strict().parse(input);
+    const match=await installedBarcode(s.businessId,scan,!!tracked && trackingEnabled(s));
+    if(match.matchType==="not_found") return {items:[],more:false};
+    if(match.matchType==="ambiguous") throw new ConflictError(match.detail);
+    const page=await catalogPage(s,{tracked},match.variantId);
+    const item=page.items[0];
+    if(!item) throw new ConflictError("Refresh your catalog and check the selected variant.");
+    return {items:[{...item,scan:{unitId:match.unit?.conversionId??null,
+      factor:match.unit?.conversionFactor??1,quantity:match.weight??1,weighted:!!match.weight}}],more:false};
+  }
   return catalogPage(s,input);
 }
-async function catalogPage(s:Till,input:unknown,exactId?:number) {
+export async function catalogPage(s:Till,input:unknown,exactId?:number) {
   const { q, barcode, after, tracked } = query
     .extend({
       tracked: z.literal("1").optional(),
@@ -383,6 +397,7 @@ const cart = z
             trackedPackSize: id.optional(),
             discount: nativeDiscount.optional(),
             batchId:id.optional(),
+            batchScan:z.uuid().optional(),
             serialNumbers:z.array(z.string().trim().min(1).max(100)).min(1).max(100).optional(),
           })
           .strict(),
@@ -432,6 +447,7 @@ export async function quote(header: string | undefined, input: unknown) {
   const seen=new Set<number>();
   for(const line of order.items) {
     const kind=valid.rows.find(v=>v.id===line.variantId)?.tracking;
+    if(line.batchScan && (!line.batchId || kind!=="batch")) throw new BadRequestError("Select the scanned batch.");
     if(kind==="none" && !line.batchId && !line.serialNumbers) continue;
     const pieces=line.quantity*(line.trackedPackSize??1);
     if(line.uomConversionId && (!advancedEnabled() || !line.trackedPackSize || !(await pool.query(

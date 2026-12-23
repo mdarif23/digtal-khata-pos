@@ -30,6 +30,7 @@ import { useHotkeyAction } from "../hotkeys/hotkeyBus";
 import { PosHotkeyManager } from "../hotkeys/PosHotkeyManager";
 import { QuickRequestToolbarButton } from "@/features/demand-tracker/components/QuickRequestToolbarButton.js";
 import { usePrintReceipt } from "../hooks/usePrintReceipt";
+import { RegisterDesk } from "../components/pos/RegisterDesk";
 import { CfdManageDialog } from "../cfd/CfdManageDialog";
 import { SalespersonSelect } from "../components/pos/SalespersonSelect";
 import { useCommissionAttributionMode } from "@/features/commission/commission.api";
@@ -269,13 +270,7 @@ function Pos() {
   });
   const [isPaymentDialogOpen, setIsPaymentDialogOpen] = useState(false);
 
-  // Phase 3 hotkeys: F6 payment, F7 reprint last receipt, F5 customer
-  // search focus. The manager component renders the ? cheatsheet.
-  useHotkeyAction("customer", () => {
-    document
-      .querySelector<HTMLElement>('[data-hotkey-target="customer-search"]')
-      ?.focus();
-  });
+  // F5 belongs to the cart's customer input. F6 and F7 use the page's checkout state.
   const { printReceipt } = usePrintReceipt();
   useHotkeyAction("print-receipt", () => {
     // F7 reprints the last receipt — online (server receipt) or the last
@@ -806,6 +801,8 @@ function Pos() {
               {/* Demand Tracker Phase 1: record what customers ask for when
                   the shop doesn't have it — F9, never blocks checkout. */}
               {!window.ezposDesktop && <QuickRequestToolbarButton />}
+              {window.ezposDesktop?.deskTools && <RegisterDesk disabled={!online || storageBlocked || !!cardCheckoutId || isPaymentDialogOpen || isSuccessDialogOpen}
+                total={cart.length && totals.quoteCurrent && !totals.cachedDeliveryFee && !totals.marginProtection?.reviewKey ? totals.finalTotal : 0}/> }
               {window.ezposDesktop && <Button type="button" size="sm" variant="outline"
                 disabled={refreshingStock || !!cart.length || !!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || isSuccessDialogOpen}
                 onClick={() => void refreshDesktopStock()}>
@@ -852,7 +849,7 @@ function Pos() {
               />}
               {window.ezposDesktop?.officeTools && <OfficeDialog blocked={!!cart.length || !!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen}/>}
               {window.ezposDesktop?.stockTools && <StockDialog blocked={!!cart.length || !!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen}/>}
-              {window.ezposDesktop?.tradeTools && <TradeDialog requested={tradeRequest} reviewRequired={!!totals.marginProtection?.reviewKey} blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || (!!cart.length && totals.quoteCurrent===false)} basket={()=>{
+              {window.ezposDesktop?.tradeTools && <TradeDialog lineNames={cart.map(i=>i.name)} requested={tradeRequest} reviewRequired={!!totals.marginProtection?.reviewKey} blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || (!!cart.length && totals.quoteCurrent===false)} basket={()=>{
                 const values=form.getValues();
                 if(totals.couponError) throw Error(totals.couponError);
                 if(cart.some(i=>i.markdownId) && cart.length !== 1)
@@ -871,6 +868,7 @@ function Pos() {
                 return {items:cart.map(i=>({variantId:i.variants[0]!.id!,quantity:i.quantity,uomConversionId:i.uomConversionId??null,
                       ...(i.uomConversionId && (i.batchId || i.serialNumbers?.length) && {trackedPackSize:i.conversionFactor!}),
                       ...(i.batchId && {batchId:i.batchId}),
+                      ...(i.batchScan && {batchScan:i.batchScan}),
                       ...(i.markdownId && {markdownId:i.markdownId}),
                       ...(i.serialNumbers?.length && {serialNumbers:i.serialNumbers}),
                       ...(i.priceOverride && {priceOverride:{unitPrice:i.priceOverride.unitPrice,reason:i.priceOverride.reason??"",
@@ -922,7 +920,7 @@ function Pos() {
         <Button size="sm" onClick={addClearance} disabled={Boolean(cart.length) || !online}>Add clearance stock</Button>
         <Button size="sm" variant="ghost" onClick={() => navigate(route.pathname + route.search, { replace: true, state: null })}>Dismiss</Button>
       </div>}
-      {!pendingCheckout && <PosHotkeyManager />}
+      {!pendingCheckout && <PosHotkeyManager canDiscount={hasPermission("pos.apply_discount")} />}
               <LanguageToggle />
               <ThemeToggle />
             </div>

@@ -1,3 +1,4 @@
+import { installedCommission, commissionChoices, checkCommission } from "./registerAttribution.js";
 import { createHmac } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -41,7 +42,8 @@ import { resolveIntentProvider } from "../../services/payments/saleProviders.js"
 const id = z.number().int().positive().max(2147483647),
   key = z.uuid();
 const money = z.number().min(0).max(99999999.99).multipleOf(0.01);
-const paymentLine = basketLines.element.extend({ uomConversionId: id.nullable(), trackedPackSize:id.optional() })
+const paymentLine = basketLines.element.extend({ uomConversionId: id.nullable(), trackedPackSize:id.optional(), batchScan:z.uuid().optional() })
+  .refine(i=>!i.batchScan || (!!i.batchId && !i.serialNumbers),"Scan a label for the selected batch.")
   .refine(i=>!!i.trackedPackSize===!!(i.uomConversionId && (i.batchId || i.serialNumbers)),
     "Review the selected package size.");
 const returnLine = z.object({
@@ -97,6 +99,7 @@ const orderFields = {
   total: money.positive(),
   cash: money,
   ...installedPriceFields,
+  commission: installedCommission.optional(),
 };
 const schema = z.union([
   z.object({ action: z.literal("status") }).strict(),
@@ -106,7 +109,7 @@ const schema = z.union([
       invoice: z.string().trim().min(1).max(50),
     })
     .strict(),
-  z.object({ action: z.literal("recover"), key, tenders: z.literal(true).optional() }).strict(),
+  z.object({ action: z.literal("recover"), key, tenders: z.literal(true).optional(), commission:z.literal(true).optional() }).strict(),
   z
     .object({
       action: z.enum(["due", "card", "bangla_qr", "store_credit", "loyalty_points"]),
@@ -382,6 +385,7 @@ type Saved = {
   key: string;
   action: string;
   shiftId: number | null;
+  commission?: z.infer<typeof installedCommission>;
   refundId?: number;
   electronic?: number;
   transactionId?: string;
@@ -597,7 +601,7 @@ export async function tradeOperation(
   const cmd = schema.parse(body),
     allowed = await tradeRights(actor);
   if (cmd.action === "status") {
-    return {...allowed,...await verifiedMethods(b,allowed)};
+    return {...allowed,...await verifiedMethods(b,allowed),...await commissionChoices(actor)};
   }
   if (cmd.action === "previewPricing") return previewInstalledPricing(cmd, actor);
   if (cmd.action === "lookup") {
@@ -644,7 +648,7 @@ export async function tradeOperation(
       throw conflict();
     return row?.receipt as Saved | undefined;
   };
-  const save = async (tx: Tx, values: Record<string, unknown>) => {
+  const save = async (tx: Tx, values: Record<string, unknown>): Promise<Saved> => {
     const action = cmd.action === "recover" ? "cancelled" : cmd.action;
     const shiftId = cmd.action === "recover" ? null : cmd.shiftId;
     const receipt = { key: cmd.key, action, shiftId, ...values };
@@ -672,6 +676,8 @@ export async function tradeOperation(
   // for this action. Leave the journal pending until a capable reader checks it.
   if (prior?.action === "tenders" && cmd.action === "recover" && !cmd.tenders)
     throw new ConflictError("Recover this split payment with an updated register.");
+  if (prior?.commission && cmd.action === "recover" && !cmd.commission)
+    throw new ConflictError("Recover this salesperson assignment with an updated register.");
   if (prior) return readReceipt(actor, prior, cmd.action === "recover");
   if (cmd.action === "recover" || !allowed[cmd.action]) throw deny();
   let availableCash=0;
@@ -727,6 +733,7 @@ export async function tradeOperation(
           method, amount, ...("points" in details && {points: details.points}),
         }));
       }
+      if ("items" in cmd && cmd.commission) values.commission = cmd.commission;
       await save(tx, {
         ...("saleId" in cmd
           ? { saleId: cmd.saleId, invoice: cmd.invoice }
@@ -772,6 +779,7 @@ export async function tradeOperation(
         throw new BadRequestError(
           "Check the cash portion, customer and payment method.",
         );
+      await checkCommission(actor,cmd.items.length,cmd.commission);
       const noncash = cmd.action === "tenders"
         ? cmd.tenders.map(row => ({
             method: row.method, amount: row.amount,
@@ -784,7 +792,11 @@ export async function tradeOperation(
         ...(cmd.charges?.length && {charges:cmd.charges}),
         idempotencyKey: cmd.key,
         saleDate: new Date().toISOString(),
-        items: cmd.items.map((i) => ({ ...i, unitPrice: 0, discount: i.discount ?? null })),
+        ...(cmd.commission?.shares && {commissionSplit:cmd.commission.shares}),
+        items: cmd.items.map((i,index) => ({
+          ...i, unitPrice: 0, discount: i.discount ?? null,
+          ...(cmd.commission?.lines?.[index] && {salespersonUserId:cmd.commission.lines[index]}),
+        })),
         discount: cmd.discount ?? null,
         ...(cmd.couponCode && {couponCode:cmd.couponCode}),
         vatPercent: 0,

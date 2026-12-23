@@ -11,9 +11,10 @@ type Props = {
   back: () => void;
   refresh: (before?:number) => void;
   buy: (id:number) => void;
+  offers: (id:number)=>void;
 };
 
-export function CustomerPanel({customer,data,currency,bn,busy,back,refresh,buy}:Props) {
+export function CustomerPanel({customer,data,currency,bn,busy,back,refresh,buy,offers}:Props) {
   const t=(en:string, local:string)=>bn?local:en;
   const amount=(n:number)=>currency+" "+Number(n).toFixed(2);
   return <>
@@ -38,6 +39,11 @@ export function CustomerPanel({customer,data,currency,bn,busy,back,refresh,buy}:
       <Text style={ui.label}>{p.name} · {p.sku || "#"+p.variantId}</Text>
       <Text style={ui.detail}>{t("Previous purchases","আগের কেনাকাটা")} · {p.purchases}</Text>
       <Button title={t("Add to basket","ঝুড়িতে যোগ করুন")} disabled={busy} onPress={()=>buy(p.variantId)}/>
+    </View>)}
+    {data.suggestedBundles?.map(o=><View key={o.id} style={ui.card}>
+      <Text style={ui.label}>{t("Matching offer","পছন্দের অফার")} · {o.name}</Text>
+      <Text style={ui.detail}>{t("Bought before","আগে কিনেছেন")} · {o.matches.join(", ")}</Text>
+      <Button title={t("Review bundle","বান্ডেল দেখুন")} disabled={busy} onPress={()=>offers(o.id)}/>
     </View>)}
     {data.history && <>
       <Text style={ui.heading}>{t("Transaction history · This branch","লেনদেনের ইতিহাস · এই শাখা")}</Text>

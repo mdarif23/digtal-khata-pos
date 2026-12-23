@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { View, Text } from "react-native";
 import qr from "qrcode-generator";
 import {
+  assignmentReady,
   reversalLines,
   pricingCommand, type PricingPreview,
   editTender, reviewedTender, startTender, tenderState, needsPricingReview, hasTenderChoice,
@@ -21,6 +22,7 @@ import {
 } from "@ezpos/pos-core";
 import { ui, Field, Button } from "./ui";
 import { canApprove, exchangeContext, newTradeForm, quotedExchange, reviseSelection } from "../platform/reversal";
+import { SalesCredit } from "./SalesCredit";
 import { TenderOptions } from "./TenderOptions";
 import { ReversalOptions, reviewNotice } from "./ReversalOptions";
 import type { trades } from "../platform/trade";
@@ -71,6 +73,7 @@ type Props = {
   api: ReturnType<typeof trades>;
   bn: boolean;
   basket: Basket;
+  lineNames?: string[];
   customerName?: string | undefined;
   reviewRequired?: boolean;
   busy: boolean;
@@ -78,7 +81,7 @@ type Props = {
   done: () => void;
   back: () => void;
 };
-export function Trade({ api, bn, basket, customerName, reviewRequired = false, busy, run, done, back }: Props) {
+export function Trade({ api, bn, basket, lineNames, customerName, reviewRequired = false, busy, run, done, back }: Props) {
   const t = (a: string, b: string) => (bn ? b : a);
   const labels = {
     tenders: t("Gift card, split and reviewed cash", "গিফট কার্ড, ভাগ করে পেমেন্ট ও যাচাইকৃত নগদ"),
@@ -481,6 +484,9 @@ export function Trade({ api, bn, basket, customerName, reviewRequired = false, b
             </>
           ) : (
             <>
+              {rights?.commission && <SalesCredit team={rights.commission} choice={form.staff}
+                t={t} busy={busy} onChange={staff=>patch({staff})}
+                labels={basket.items.map((i,index)=>(index+1)+". "+(lineNames?.[index] ?? "#"+i.variantId)+" × "+i.quantity)}/>}
               {form.action === "tenders" && !!basket.customerId && <Text style={ui.detail}>
                 {t("Customer", "গ্রাহক")} · {customerName} #{basket.customerId}
               </Text>}
@@ -514,7 +520,7 @@ export function Trade({ api, bn, basket, customerName, reviewRequired = false, b
               </>}
             </>
           )}
-          {(!reverse || ready) && !changed && (!tender || tender.ready)
+          {(reverse ? ready : assignmentReady(form.staff,basket.items.length,rights?.commission)) && !changed && (!tender || tender.ready)
             ? button(
                 form.action === "tenders" ? t("Confirm payment","পেমেন্ট নিশ্চিত করুন") :
                   t("Confirm", "নিশ্চিত করুন") + " · " + labels[form.action],

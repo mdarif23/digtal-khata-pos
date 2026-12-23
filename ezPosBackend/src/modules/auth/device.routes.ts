@@ -1,4 +1,5 @@
 import { windowsLookup, windowsFeatures } from "./windowsLookup.js";
+import { registerDesk } from "./desk.js";
 import express, { type Request, type Response } from "express";
 import { z } from "zod";
 import { pool } from "../../db/schema/index.js";
@@ -22,6 +23,7 @@ import { stockEnabled, stockOperation } from "./stockOperations.js";
 import { tradeEnabled, tradeOperation } from "./trade.js";
 import * as counter from "./counter.js";
 import * as phone from "./androidCheckout.js";
+import { quickProducts } from "./quickProducts.js";
 import { basketsEnabled, basketOperation } from "./baskets.js";
 
 const router = express.Router();
@@ -54,21 +56,23 @@ router.get("/register", requireAuth, requireBusinessContext(), requireLocationAc
       businesses: [{businessId:actor.businessId,businessName:business.name,mode:business.mode,
         roleSlug:actor.roleSlug,roleName:actor.roleName,permissions}],
       location:{ id:req.location!.locationId,name:req.location!.name,isDefault:true,status:"active" },
-      ...windowsFeatures(req), offlineCash:env.windowsOffline && await phone.hasOfflineSchema(), baskets:await basketsEnabled(),officeTools:await officeEnabled(),stockTools:await stockEnabled(),trade:await tradeEnabled(),registerOperations:await registerEnabled(),counter:await counter.features(),terminalId:req.desktop.terminalId, accessMode:req.subscriptionAccess?.accessMode };
+      ...windowsFeatures(req), offlineCash:env.windowsOffline && await phone.hasOfflineSchema(), baskets:await basketsEnabled(),officeTools:await officeEnabled(),stockTools:await stockEnabled(),trade:await tradeEnabled(),registerOperations:await registerEnabled(),deskTools:await registerEnabled(),counter:await counter.features(),terminalId:req.desktop.terminalId, accessMode:req.subscriptionAccess?.accessMode };
   }));
 router.post("/register/lookup", requireAuth, requireBusinessContext(), requireLocationAccess(), requireTerminalContext(), handle(windowsLookup));
 router.post("/baskets",handle(req=>basketOperation(req.get("Authorization"),req.body)));
+router.post("/desk",handle(req=>registerDesk(req.get("Authorization"),req.body)));
 router.post("/office",handle(req=>officeOperation(req.get("Authorization"),req.body)));
 router.post("/stock",handle(req=>stockOperation(req.get("Authorization"),req.body)));
 router.post("/trade",handle(req=>tradeOperation(req.get("Authorization"),req.body)));
 router.post("/operations",handle(req=>registerOperation(req.get("Authorization"),req.body)));
 router.post("/register/assist",requireAuth,requireBusinessContext(),requireLocationAccess(),requireTerminalContext(),handle(counter.counter));
+router.post("/android/quick",handle(req=>quickProducts(req.get("Authorization"),req.body)));
 router.post("/android/assist",handle(req=>counter.mobile(req.get("Authorization"),req.body)));
 router.post("/android/branches", authRateLimit, handle(req => androidBranches(req.body)));
 router.get("/android/overview", handle(req => androidOverview(req.get("Authorization"))));
 router.get("/android/products", handle(req => androidProducts(req.get("Authorization"), req.query)));
 router.post("/android/setup", authRateLimit, handle(req => phone.setup(req.body)));
-router.get("/android/till", handle(async req => ({...await phone.status(req.get("Authorization")), ...await counter.features(),baskets:await basketsEnabled(),officeTools:await officeEnabled(),stockTools:await stockEnabled(),trade:await tradeEnabled(),registerOperations:await registerEnabled()})));
+router.get("/android/till", handle(async req => ({...await phone.status(req.get("Authorization")), ...await counter.features(),baskets:await basketsEnabled(),officeTools:await officeEnabled(),stockTools:await stockEnabled(),trade:await tradeEnabled(),registerOperations:await registerEnabled(),deskTools:await registerEnabled()})));
 router.post("/android/open", handle(req => phone.open(req.get("Authorization"),req.body)));
 router.post("/android/close", handle(req => phone.close(req.get("Authorization"),req.body)));
 router.post("/android/tracking",handle(req=>phone.tracking(req.get("Authorization"),req.body)));

@@ -9,6 +9,7 @@ interface Window {
     readonly delivery?:boolean;
     readonly pricing?:boolean;
     readonly baskets?:boolean;
+    readonly deskTools?:boolean;
     readonly officeTools?:boolean;
     readonly stockTools?:boolean;
     readonly tradeTools?:boolean;

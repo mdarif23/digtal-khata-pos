@@ -17,6 +17,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { buildApp } from "../app.js";
 import { ensureRbacSeed } from "../rbac/seed.js";
+import { ensureTestTrial, selectTestBillingPlan } from "./paid-plan-fixture.js";
 import { uniqueEmail } from "./helpers/fixtures.js";
 
 const runIntegration =
@@ -41,6 +42,7 @@ describe("business operating model (Phase 1)", { skip: !runIntegration }, () => 
       );
     }
     pg = client;
+    await ensureTestTrial(client);
     await ensureRbacSeed();
 
     const app = buildApp();
@@ -182,6 +184,9 @@ describe("business operating model (Phase 1)", { skip: !runIntegration }, () => 
   it("limits a WooCommerce operator to assigned stores and immediately denies a suspended membership",async()=>{
     const token=await registerOwner();
     const id=await createBusiness(token,"Assigned branches","omnichannel");
+    // Exercise branch permissions on an entitled shop regardless of test order.
+    await selectTestBillingPlan(pg!,id,{storefrontApi:true,woocommerceIntegration:true,
+      advancedWebhooks:true,multiLocation:true});
     const ownerHeaders={Authorization:"Bearer "+token,"X-Business-Id":String(id),"Content-Type":"application/json"};
     const post=(path:string,data:unknown)=>fetch(baseUrl+path,{method:"POST",headers:ownerHeaders,body:JSON.stringify(data)});
     const role=await post("/api/roles",{name:"Channel operator",permissionKeys:["integrations.manage","storefront.manage","webhooks.view","webhooks.history","webhooks.create"]});

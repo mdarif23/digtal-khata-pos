@@ -1,5 +1,7 @@
 import { BasketEditor } from "./BasketEditor";
 import type { BasketPricing, BundleOffer, BasketDiscount } from "@ezpos/pos-core";
+import { QuickProducts } from "./QuickProducts";
+import type { QuickKey } from "../platform/quickKeys";
 import { CustomerPanel } from "./CustomerPanel";
 import { Allowances } from "./Allowances";
 import { Baskets } from "./Baskets";
@@ -38,6 +40,7 @@ import {
   basketQuantity,
   hasTracking,
   trackingLabel,
+  scannedUnit, addScanned,
   canAdd,
   amount,
   receiptText,
@@ -61,7 +64,10 @@ type Props = {
   onLeave: () => void;
   permissionDialog: (active: boolean) => void;
 };
+import { RegisterDesk } from "./RegisterDesk";
+
 type Page =
+  | "desk"
   | "office"
   | "stock"
   | "trade"
@@ -79,6 +85,7 @@ type Page =
   | "receipts"
   | "customers"
   | "customerDetails"
+  | "quick"
   | "cash"
   | "receipt"
   | "close"
@@ -138,6 +145,10 @@ export default function Register({
     const kind=product.tracking;
     if(kind!=="serial" && kind!=="batch")return;
     void run(async()=>{
+      const seen=rows.find(r=>r.variantId===product.id);
+      const unit=scannedUnit(product);
+      if(product.scan && (!unit || (seen && (seen.unit.id!==unit.id || seen.unit.factor!==unit.factor))))
+        throw Error(t("Review the scanned selling unit.","স্ক্যান করা বিক্রয় একক যাচাই করুন।"));
       const first=await api.tracking(product.id,kind,"",0);
       setSelection({product:state?.advanced?product:{...product,packs:[]},kind,first,original:rows.find(r=>r.variantId===product.id),fromCart:page==="cart"});
       go("tracking");
@@ -146,6 +157,7 @@ export default function Register({
   const [editing, setEditing] = useState<Row>();
   const [recent, setRecent] = useState<Receipt[]>([]);
   const [items, setItems] = useState<Variant[]>([]);
+  const [quick,setQuick]=useState<QuickKey[]>([]);
   const [more, setMore] = useState(false);
   const [text, setText] = useState("");
   const last = useRef({ q: "", scan: false });
@@ -273,6 +285,8 @@ export default function Register({
       setMore(false);
     }
     const result = await api.catalog(q, scan, after);
+    if(scan && result.items.length && (result.more || result.items.length!==1 || !scannedUnit(result.items[0])))
+      throw Error(t("Check the barcode and unit.","বারকোড ও একক যাচাই করুন।"));
     last.current = { q, scan };
     setMore(result.more);
     setItems((old) => (after ? [...old, ...result.items] : result.items));
@@ -384,6 +398,37 @@ export default function Register({
       disabled={busy || disabled}
     />
   );
+  const scannerPanel=(onRead:(value:string)=>Promise<void>)=>scanning ? (
+        <>
+          <CameraView
+            style={{ height: 210 }}
+            onMountError={() => {
+              stop();
+              setError(t("Use search instead.", "নাম দিয়ে খুঁজুন।"));
+            }}
+            barcodeScannerSettings={{
+              barcodeTypes: [
+                "ean13",
+                "ean8",
+                "upc_a",
+                "upc_e",
+                "code128",
+                "code39",
+                "itf14",
+                ...(page==="tracking"?["qr" as const,"datamatrix" as const]:[]),
+              ],
+            }}
+            onBarcodeScanned={({ data }) => {
+              if (!camera.current || lock.current) return;
+              stop();
+              void run(() => onRead(data));
+            }}
+          />
+          {button(t("Cancel scan", "স্ক্যান বন্ধ"), stop, true)}
+        </>
+      ) : (
+        button(t("Scan barcode", "বারকোড স্ক্যান"), () => run(scan), true)
+      );
   const back = button(t("Back", "ফিরুন"), () => go("sell"), true);
   const offerButton = state?.pricing && shift && !api.disconnected ? button(
     t("Bundle offers","বান্ডেল অফার"),()=>run(async()=>{
@@ -404,6 +449,7 @@ export default function Register({
     setEditing(undefined);
     go(wide ? "sell" : "cart");
   }
+  const showQuick=!!(shift && !api.disconnected && state?.quickKeys);
   const catalog = (
     <View style={{ gap: 12 }}>
       <View style={ui.row}>
@@ -419,37 +465,12 @@ export default function Register({
         </View>
         {button(t("Search", "খুঁজুন"), () => run(() => search(text)))}
       </View>
-      {scanning ? (
-        <>
-          <CameraView
-            style={{ height: 210 }}
-            onMountError={() => {
-              stop();
-              setError(t("Use search instead.", "নাম দিয়ে খুঁজুন।"));
-            }}
-            barcodeScannerSettings={{
-              barcodeTypes: [
-                "ean13",
-                "ean8",
-                "upc_a",
-                "upc_e",
-                "code128",
-                "code39",
-                "itf14",
-              ],
-            }}
-            onBarcodeScanned={({ data }) => {
-              if (!camera.current || lock.current) return;
-              stop();
-              setText(data);
-              void run(() => search(data, true));
-            }}
-          />
-          {button(t("Cancel scan", "স্ক্যান বন্ধ"), stop, true)}
-        </>
-      ) : (
-        button(t("Scan barcode", "বারকোড স্ক্যান"), () => run(scan), true)
-      )}
+      {showQuick && !scanning && button(t("Quick products","দ্রুত পণ্য"),()=>run(async()=>{
+        setQuick(await api.quickKeys(shift!.id));
+        go("quick");
+      }),true)}
+      {text.trim() && !scanning ? button(t("Check barcode","বারকোড যাচাই"),()=>run(()=>search(text,true)),true) : null}
+      {scannerPanel(async data=>{ setText(data); await search(data,true); })}
       {rows.length >= 100 ? <Text style={ui.detail}>{t("Basket limit · 100 lines", "ঝুড়ির সীমা · ১০০টি লাইন")}</Text> : null}
       {items.map((v) => (
         <View key={v.id} style={ui.card}>
@@ -467,7 +488,15 @@ export default function Register({
             {v.tracking==="batch" || v.tracking==="serial" ? button(
               v.tracking==="batch" ? t("Choose batch","ব্যাচ বাছুন") : t("Choose serials","সিরিয়াল বাছুন"),
               ()=>pick(v), false, rows.length>=100 && !rows.some(r=>r.variantId===v.id),
-            ) : [{ id: null, label: v.unit, factor: 1 }, ...v.packs].map(
+            ) : v.scan ? button(t("Add scanned","স্ক্যান করা পণ্য যোগ করুন")+" · "+v.scan.quantity+" "+
+                scannedUnit(v)?.label+(v.scan.unitId?" × "+v.scan.factor:""),
+              ()=>run(async()=>{
+                setRows(addScanned(rows,v));
+                setItems([]);
+                setText("");
+                setQuote(undefined);
+                go("cart");
+              }),false,!canAdd(rows,v.id,v.scan.unitId)) : [{ id: null, label: v.unit, factor: 1 }, ...v.packs].map(
               (unit) => (
                 <Button
                   key={unit.id ?? "base"}
@@ -711,6 +740,18 @@ export default function Register({
         {page==="editBasket" && <BasketEditor rows={rows} pricing={pricing} bn={bn} allowed={!!state?.manualDiscount} canOverride={!!state?.priceOverride}
           apply={(next,changes)=>{setRows(next);setPricing(changes);go("cart");}}
           cancel={()=>go("cart")}/>}
+        {page==="quick" && showQuick && <QuickProducts initial={quick} busy={busy} bn={bn} run={run}
+          back={()=>go("sell")} search={(q,after)=>api.catalog(q,false,after)}
+          save={tiles=>run(async()=>{
+            setQuick(await api.quickKeys(shift!.id,tiles));
+            go("sell");
+          })}
+          pick={id=>run(async()=>{
+            const product=await api.quickItem(shift!.id,id);
+            if(product.id!==id) throw Error(t("Refresh speed keys.","দ্রুত পণ্য হালনাগাদ করুন।"));
+            setText(product.sku || product.name);setItems([product]);setMore(false);
+            go("sell");
+          })}/>}
         {page==="offers" && <>
           <Text style={ui.heading}>{t("Bundle offers","বান্ডেল অফার")}</Text>
           <Text style={ui.detail}>{offers.length?t("Add only the missing units. The server confirms savings at checkout.","শুধু বাকি পণ্য যোগ করুন। পেমেন্টের আগে ছাড় যাচাই করুন।"):
@@ -730,7 +771,7 @@ export default function Register({
         </>}
         {page==="sell" && !wide && !rows.length && state?.customerLookup && !api.disconnected &&
           (customer ? button(customer.name+" · "+t("View basket","ঝুড়ি দেখুন"),()=>go("cart"),true) : chooseCustomer)}
-        {page==="tracking" && selection && <Tracking product={selection.product} first={selection.first}
+        {page==="tracking" && selection && <Tracking scannerPanel={scannerPanel} product={selection.product} first={selection.first}
           original={selection.original} bn={bn} busy={busy} run={run}
           search={(q,after)=>api.tracking(selection.product.id,selection.kind,q,after)}
           done={row=>{
@@ -777,6 +818,10 @@ export default function Register({
                 go("receipts");
               }), true)
           : null}
+        {page==="desk" && <RegisterDesk api={api.desk} bn={bn} total={quote && !quote.reviewRequired ? quote.total : 0}
+          back={()=>go(quote && rows.length?"cash":"sell")}/>}
+        {page==="sell" && state?.deskTools && !api.disconnected
+          ? button(t("Requests and displays","অনুরোধ ও ডিসপ্লে"),()=>go("desk"),true):null}
         {page==="office"&&<Office api={api.office} bn={bn} back={()=>run(load)}/>}
         {(page==="sell"||page==="start")&&state?.officeTools&&!rows.length&&!api.disconnected?
           button(t("Reports and orders","রিপোর্ট ও অর্ডার"),()=>go("office"),true):null}
@@ -786,6 +831,7 @@ export default function Register({
         {page === "trade" && (
           <Trade
             api={api.trade}
+            lineNames={rows.map(r=>r.name)}
             reviewRequired={!!quote?.reviewRequired}
             customerName={customer?.name}
             bn={bn}
@@ -804,6 +850,7 @@ export default function Register({
                   uomConversionId: r.unit.id,
                   ...(r.unit.id && hasTracking(r) && {trackedPackSize:r.unit.factor}),
                   ...(r.batchId && {batchId:r.batchId}),
+                  ...(r.batchScan && {batchScan:r.batchScan}),
                   ...(r.serialNumbers?.length && {serialNumbers:r.serialNumbers}),
                   ...(r.discount && {discount:r.discount}),
                   ...(r.priceOverride && {priceOverride:r.priceOverride}),
@@ -1018,7 +1065,13 @@ export default function Register({
         ) : null}
         {page==="customerDetails" && customer && details && <CustomerPanel
           customer={customer} data={details} currency={summary.currency} bn={bn} busy={busy}
-          back={()=>go("cart")} refresh={viewCustomer} buy={buyAgain}/>}
+          back={()=>go("cart")} refresh={viewCustomer} buy={buyAgain}
+          offers={id=>run(async()=>{
+            if(!shift || !state?.pricing || api.disconnected) return;
+            const matching=(await api.bundles(shift.id)).filter(o=>o.id===id);
+            if(!matching.length) throw Error(t("Refresh current offers.","অফার হালনাগাদ করুন।"));
+            setOffers(matching);go("offers");
+          })}/>}
         {page === "customers" ? (
           <>
             <Field
@@ -1058,6 +1111,8 @@ export default function Register({
           </>
         ) : null}
 
+        {page==="cash" && quote && state?.deskTools && !api.disconnected
+          ? button(t("Customer display","ক্রেতার ডিসপ্লে"),()=>go("desk"),true):null}
         {page === "cash" && quote ? (
           <>
             <Text style={ui.heading}>
