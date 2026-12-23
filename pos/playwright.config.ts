@@ -74,6 +74,7 @@ export default defineConfig({
       env: {
         ...process.env,
         DATABASE_URL: testDatabaseUrl,
+        BACKEND_URL: apiOrigin,
         AUTH_RATE_LIMIT_MAX: "10000",
         PORT: apiPort,
         CORS_ORIGINS: `${posOrigin},${websiteOrigin}`,

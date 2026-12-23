@@ -106,13 +106,14 @@ test("audits contrast and accessible names on core routes and keyboard focus in 
     await page.setViewportSize({ width: 1366, height: 768 });
     for (const [label, path, accessibleName] of desktop) {
       await page.goto(path);
-      if (label === "Products") await expect(page.getByRole("textbox", { name: accessibleName })).toBeVisible({ timeout: 20000 });
-      else await expect(page.getByRole("heading", { name: accessibleName, exact: true })).toBeVisible({ timeout: 20000 });
+      // Terminal setup makes the underlying checkout inaccessible until the dialog closes.
       if (label === "Checkout") {
         const setup = page.getByRole("dialog", { name: "Set up this PC as your sales terminal?" });
         await Promise.all([page.waitForEvent("load"), setup.getByRole("button", { name: "Yes, set up this PC" }).click()]);
         await expect(page.getByRole("heading", { name: productName, exact: true })).toBeVisible({ timeout: 15000 });
       }
+      if (label === "Products") await expect(page.getByRole("textbox", { name: accessibleName })).toBeVisible({ timeout: 20000 });
+      else await expect(page.getByRole("heading", { name: accessibleName, exact: true })).toBeVisible({ timeout: 20000 });
       if (label === "Sales") await expect(page.getByRole("row").filter({ hasText: sale.invoiceNumber })).toBeVisible();
       if (label === "Purchase list") await expect(page.getByRole("row").filter({ hasText: order.purchaseOrderNumber })).toBeVisible();
       await scan(`${label}, desktop`);

@@ -148,7 +148,9 @@ test("Product media", async ({ page, request }) => {
   );
   expect(presign.ok(), await presign.text()).toBeTruthy();
   const { objectKey, uploadUrl } = (await presign.json()).data;
+  expect(new URL(uploadUrl).origin).toBe(new URL(BACKEND).origin);
   const uploaded = await request.put(uploadUrl, {
+    maxRedirects: 0,
     headers: { "Content-Type": "image/png" },
     data: bytes,
   });

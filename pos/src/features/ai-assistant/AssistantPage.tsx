@@ -254,14 +254,14 @@ function AssistantWorkspace({ businessId, userId }: { businessId: number; userId
 
         <section aria-label="Assistant chat" className="flex h-[max(30rem,calc(100dvh_-_21rem))] min-w-0 flex-col overflow-hidden rounded-2xl border bg-card shadow-xs lg:h-[max(31rem,calc(100dvh_-_13rem))]">
           <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-4 py-3 sm:px-5">
-            <div className="flex min-w-0 flex-1 items-center gap-1">
+            <div className="flex min-w-0 flex-[1_1_12rem] items-center gap-1">
               <h2 className="truncate text-sm font-semibold">{chat?.title ?? "New chat"}</h2>
               {chat && <div className="flex shrink-0 gap-1">
               <Button type="button" variant="ghost" size="icon-sm" aria-label="Rename chat" disabled={!!pending} onClick={() => setAction("rename")}><Pencil /></Button>
               <Button type="button" variant="ghost" size="icon-sm" aria-label="Delete chat" disabled={!!pending} onClick={() => setAction("delete")}><Trash2 /></Button>
               </div>}
             </div>
-            <div className="flex shrink-0 flex-wrap gap-1.5">
+            <div className="flex max-w-full flex-wrap gap-1.5">
               <Button size="sm" variant="outline" onClick={() => setManualReview(true)}><CalendarDays />Business reviews</Button>
               <Button size="sm" variant="outline" onClick={() => setDraftsOpen("purchase")}><Pencil />Draft proposals</Button>
             </div>
