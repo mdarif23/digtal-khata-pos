@@ -29,6 +29,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Check active links and repository entry points
+        run: |
+          node --test scripts/check-docs.test.mjs
+          node scripts/check-docs.mjs
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -147,7 +151,58 @@ jobs:
         shell: pwsh
         run: |
           $tests = Get-ChildItem ezPosLocalServer -Filter '*.test.mjs' | Select-Object -ExpandProperty FullName
+          if (-not $tests) { throw "No local-server tests found" }
           node --test @tests
+
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ezPosDesktop/package-lock.json
+            ezPosMobile/package-lock.json
+      - run: npm ci
+      - run: npm ci --prefix ezPosDesktop
+      - run: npm run check --prefix ezPosDesktop
+      - run: npm test --prefix ezPosDesktop
+      - name: Build Electron main, preload and embedded web POS
+        run: npm run build --prefix ezPosDesktop
+      # The conformance suite loads the compiled desktop journal and mobile fixture.
+      - run: npm ci --prefix ezPosMobile
+      - name: Compare Windows and Android offline allowance readers
+        run: node --experimental-strip-types --test scripts/allowance-conformance.test.mjs
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: "true"
+      EXPO_NO_TELEMETRY: "1"
+      EXPO_OFFLINE: "1"
+      EXPO_PUBLIC_EZPOS_ORIGIN: https://127.0.0.1:15482
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ezPosMobile/package-lock.json
+      - run: npm ci
+      - run: npm ci --prefix ezPosMobile
+      - run: npm run check --prefix ezPosMobile
+      - run: npm test --prefix ezPosMobile
+      - name: Export the Android bundle with a synthetic origin
+        run: npm run bundle --prefix ezPosMobile
 
   bridge:
     runs-on: ubuntu-latest
@@ -206,5 +261,7 @@ jobs:
           cache: npm
           cache-dependency-path: ezPosWebsite/package-lock.json
       - run: npm ci
+      - run: npm run lint -- --max-warnings 0
+      - run: npm test
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=critical

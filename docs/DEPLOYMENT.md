@@ -1,59 +1,87 @@
 # Deployment Runbook
 
-Target: a single Linux host running Docker Compose with the domain split
-`ezpos.com` (website + portal), `app.ezpos.com` (POS), `api.ezpos.com`
-(backend API). `admin.ezpos.com` resolves to the same website container —
-`/saas-admin` is guarded by platform-admin auth.
+This guide describes the [single-host Compose stack](../docker-compose.yml).
+Production deployment remains on hold. For software checks use the
+[isolated staging instructions](#isolated-docker-staging).
+Resolve the [expense attachment storage risk](SECURITY.md#expense-attachments)
+before enabling uploads or routing merchant traffic.
+
+## Routing and certificates
+
+[Caddy](../caddy/Caddyfile) publishes TCP ports 80 and 443 and UDP port 443.
+It redirects HTTP to HTTPS and manages certificate issuance and renewal.
+
+| Host | Internal destination |
+| --- | --- |
+| `ezpos.com`, `www.ezpos.com` | `website:3001` including the portal and `/saas-admin` |
+| `api.ezpos.com` | `backend:3000` |
+| `app.ezpos.com` | `pos:80` |
+| `cdn.ezpos.com` | `minio:9000` |
+| `ezpos.store`, tenant subdomains and verified custom domains | `storefront:3002` |
+
+The [internal POS Nginx](../pos/nginx-spa.conf) serves static assets and
+falls back to the SPA for client routes. The [legacy edge Nginx
+configuration](../nginx/ezpos.conf) is a rollback reference. Switching back
+requires the matching prior manifest and certificate configuration.
+The current stack has no separate admin host, edge Nginx or certbot service.
 
 ## First deploy
 
-1. **DNS**: A records for `ezpos.com`, `www`, `app`, `api`, `admin` → the host.
-2. **Configure**: `cp .env.production.example .env`, then fill every value
-   (`openssl rand -base64 32` for DB password, `-base64 48` for the JWT
-   secret, `-base64 32` for INTEGRATION_ENCRYPTION_KEY — WooCommerce
-   credentials are encrypted with it). Production refuses
-   `PAYMENT_PROVIDER=mock`.
-3. **Build & start**:
+1. Configure DNS for the hosts above. Follow the [storefront
+   runbook](STOREFRONT-DEPLOYMENT.md) for wildcard DNS challenges, the
+   renderer token, custom domains and media storage.
+2. Provision a private `.env` from the [environment template](../.env.production.example).
+   Use independent secrets. The database password is interpolated into
+   a URL, so use URL-safe random text such as `openssl rand -hex 32`.
+   Keep the integration encryption key available for recovery.
+   The production backend refuses `PAYMENT_PROVIDER=mock`.
+3. From the repository root, validate the approved configuration and build
+   the release. Verify MinIO initialization exits successfully and review
+   the public and private bucket policies before exposing traffic.
    ```bash
+   docker compose config --quiet
    docker compose build
-   docker compose up -d postgres
+   docker compose up -d postgres minio
+   docker compose run --rm minio-init
    docker compose run --rm backend npm run db:migrate
-   docker compose up -d
    ```
-   Seeds (run once, order matters):
+4. On a fresh database, seed the trial before any approved example plans.
+   These examples use the default database and role.
    ```bash
-   docker compose exec postgres psql -U ezpos -d ezpos -f - < ezPosBackend/scripts/seed-trial-plan.sql
-   docker compose exec postgres psql -U ezpos -d ezpos -f - < ezPosBackend/scripts/seed-example-plans.sql
+   docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U ezpos -d ezpos < ezPosBackend/scripts/seed-trial-plan.sql
+   # Optional for installations using the example catalogue
+   docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U ezpos -d ezpos < ezPosBackend/scripts/seed-example-plans.sql
+   docker compose up -d backend storefront website pos caddy
    ```
-4. **TLS**: run certbot against the webroot (`nginx/ezpos.conf` already
-   routes `/.well-known/acme-challenge/`), then uncomment the 443 blocks and
-   `docker compose restart nginx`. Renewal: a monthly cron running
-   `certbot renew --webroot -w <webroot> && docker compose exec nginx nginx -s reload`.
-5. **First admin**: register normally on the website, then
-   `docker compose exec postgres psql -U ezpos -d ezpos -c \
-     "UPDATE users SET platform_role='platform_admin' WHERE email='you@example.com'"`
-6. **Smoke test**: sign up on the website → business + trial created →
-   verification email arrives → POS opens at `app.ezpos.com`.
+5. Verify TLS for each approved host, the API's `/healthz`, a website
+   signup, verification email, trial creation and delegated access to the POS.
+   Bootstrap the first platform admin only for an approved, verified account.
+   The backend supports a temporary `PLATFORM_ADMIN_EMAIL` environment override
+   for an existing account. Compose does not forward it by default. Remove
+   the override and recreate the backend once the role is confirmed.
 
 ## Upgrades
 
+Select the reviewed release and verify a restorable backup **before**
+running these commands. Review all pending entries in the
+[migration journal](../ezPosBackend/drizzle/meta/_journal.json) for
+compatibility with both old and new services.
+
 ```bash
-git pull
+docker compose config --quiet
 docker compose build
 docker compose run --rm backend npm run db:migrate   # apply new migrations
-docker compose up -d                                 # rolling recreate
+docker compose up -d                                 # services may restart
 ```
 Never edit the production schema by hand — every change goes through a
 Drizzle migration (`npx drizzle-kit generate`, review the SQL, commit).
 
-For the Inventory Health release, take a verified backup and apply migrations
-`0131`–`0135` before replacing the running backend. The programmatic migrator
-uses the runtime dependencies shipped in the image. Confirm `/healthz` and the
+Confirm `/healthz` and the
 Inventory Health staging checks before approving production rollout.
 See the [Inventory Health release checklist](inventory-health.md#release-verification).
 
-If the service rollout fails after these additive migrations, restore the prior
-application image and keep the database schema in place. Restore a backup only
+If the service rollout fails after compatible additive migrations, restore the prior
+images and configuration and keep the database schema in place. Restore a backup only
 when incident recovery requires reverting the data, since that also discards
 writes made after the backup.
 
@@ -63,52 +91,80 @@ Compose builds the MinIO community server and client from pinned upstream
 source releases. Both upstream repositories are archived. The storage image
 choice should be reviewed before a production rollout.
 
-Use a separate runner or host and a unique Compose project name. Set
+Use a disposable host with synthetic data, a fresh environment file and
+an unused Compose project name. Allow only approved build dependencies
+and block external service traffic for the smoke test. The
+[staging override](../docker-compose.staging.yml) adds loopback ports
+but retains Caddy's public ports and production hostnames. Start only
+the services listed below. Never run an unqualified `up` in the lab.
+Use dummy values for the required DNS, ACME and renderer settings.
+Set `JOBS_ENABLED=false` and
 `API_ORIGIN=http://localhost:3000`, `SITE_ORIGIN=http://localhost:3001`,
 and `POS_ORIGIN=http://localhost:5173` in a staging-only environment file.
-Set `APP_URL`, `BACKEND_URL`, and `CORS_ORIGINS` to the same staging origins.
+Match `APP_URL` to `SITE_ORIGIN` and `BACKEND_URL` to `API_ORIGIN`.
+Set `CORS_ORIGINS` to the comma-separated website and POS origins.
+Clear inherited production settings before calling Compose. Shell variables
+can override the staging environment file.
 If you override the loopback ports, update these URLs before building the
 images. Use independently generated staging secrets, `EMAIL_PROVIDER=none`,
 and `SSLCOMMERZ_SANDBOX=true`. Production-mode boot still requires
-`PAYMENT_PROVIDER=sslcommerz`. The signup smoke test does not make a payment.
+`PAYMENT_PROVIDER=sslcommerz`. Omit provider credentials and skip payments.
 
 ```bash
-compose=(docker compose --project-name ezpos-staging-smoke --env-file .env.staging
+compose=(docker compose --project-name "ezpos-staging-${RUN_ID:?set a unique lowercase run id}" --env-file .env.staging
          -f docker-compose.yml -f docker-compose.staging.yml)
 "${compose[@]}" config --quiet
-"${compose[@]}" build
+"${compose[@]}" build backend website pos
 "${compose[@]}" up -d postgres
 "${compose[@]}" run --rm backend npm run db:migrate
-"${compose[@]}" exec -T postgres psql -U ezpos -d ezpos -f - < ezPosBackend/scripts/seed-trial-plan.sql
+"${compose[@]}" exec -T postgres psql -X -v ON_ERROR_STOP=1 -U ezpos -d ezpos < ezPosBackend/scripts/seed-trial-plan.sql
 "${compose[@]}" up -d backend website pos
 ```
 
 Use a dummy signup account and check that the app creates a session and opens
 the dashboard. Create a business and confirm its trial and delegated POS access.
 Check the Inventory Health readiness steps using that same staging database.
-Validate the Caddy configuration in its built image. The loopback smoke
-stack starts the application services without issuing public TLS certificates.
+These checks cover the application services. Test Caddy and object storage
+separately with lab-only hostnames and local bindings.
 When verification is complete, stop the staging project with
 `"${compose[@]}" down`. The commands above use a separate project name and
 do not require access to production secrets or data.
 
 ## Backups
 
-Nightly logical backup (add to host cron):
+Schedule a nightly logical backup in a protected directory. Use a script
+with restricted file permissions and check the exit status before retention.
 
 ```bash
-docker compose exec postgres pg_dump -U ezpos -Fc ezpos \
-  > /backups/ezpos-$(date +%F).dump
+set -eu
+umask 077
+run=$(mktemp -d "/backups/ezpos-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX")
+docker compose exec -T postgres pg_dump -U ezpos -Fc ezpos > "$run/database.partial"
+docker compose exec -T postgres pg_restore --list < "$run/database.partial" > "$run/contents.txt"
+mv "$run/database.partial" "$run/database.dump"
+(cd "$run" && sha256sum database.dump > database.dump.sha256)
 ```
 
-Restore drill (verify quarterly on a scratch host):
+Only consider a run for retention after the script succeeds. Save the
+digest separately. A readable table of contents is a preliminary check.
+Verify a complete restore before relying on a backup for recovery.
+
+For a quarterly restore drill, provision an empty database on a disposable
+PostgreSQL instance. Verify the target and backup digest before restoring.
+Use a synthetic dump in the isolated lab.
 
 ```bash
-docker compose exec -T postgres pg_restore -U ezpos -d ezpos --clean < backup.dump
+pg_restore --exit-on-error --no-owner --dbname="${SCRATCH_DATABASE_URL:?set isolated destination}" backup.dump
 ```
 
-Keep 30 days of dumps off-host. The database is the only stateful service
-(no user uploads exist yet); regenerating the stack from git + `.env` is safe.
+Keep 30 days of protected dumps off-host. Capture consistent copies of
+`pgdata` (via the database backup), `product-media`, `minio-data`,
+`caddy-data` and `caddy-config`. Preserve configuration and key material
+separately with restricted access. PostgreSQL dumps omit media, object
+storage and TLS state. Verify database counts, sample image retrieval,
+private bucket access controls and application startup after recovery.
+See the [backup and restore guide](backup-restore/README.md) for
+application-level recovery and limitations.
 
 ## Operational notes
 
@@ -122,9 +178,9 @@ See the [pricing operations and release guide](percentage-pricing/operator-and-r
 - **Rate limiting** is in-memory per process — correct for the single
   backend instance this compose file runs. Add a shared store before running
   multiple backend replicas.
-- **SSLCommerz**: set sandbox `SSLCOMMERZ_SANDBOX=true` first, make one real
-  sandbox payment through the portal, then flip to `false` with production
-  store credentials. The IPN URL the gateway needs is
-  `https://api.ezpos.com/api/payments/ipn`.
-- **Logs**: `docker compose logs -f backend` (errors + email delivery
-  failures are logged, never surfaced to clients).
+- **SSLCommerz** uses separate callback paths for subscriptions
+  (`/api/payments/ipn`) and sale intents (`/api/sales/payment-intents/ipn`).
+  External sandbox verification and live credential activation require
+  separate approval. Leave both disabled in the isolated lab.
+- **Logs** from `docker compose logs -f backend` may contain sensitive data.
+  Redact tokens, identifiers and personal details before sharing.

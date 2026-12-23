@@ -1,8 +1,8 @@
 # Security Model
 
-This document records the security decisions baked into the code so they
-survive team changes. Everything here is enforced server-side; frontend
-gating is UX only.
+This guide covers the hosted stack. Enforce access at the server.
+Frontend gating helps users navigate. Review the [deployment
+runbook](DEPLOYMENT.md) before changing network boundaries or storage.
 
 ## Identity & sessions
 
@@ -26,12 +26,14 @@ gating is UX only.
   (`BUSINESS_SUSPENDED`).
 - Composite foreign keys (`id, business_id`) make cross-tenant row
   references impossible at the schema level.
-- Consolidated cross-tenant probe suite: `src/test/isolation.integration.test.ts`.
+- The [tenant isolation suite](../ezPosBackend/src/test/isolation.integration.test.ts)
+  checks cross-tenant access.
 
 ## Plans & entitlements
 
-- All plan checks flow through `src/services/entitlements.ts` and
-  `src/modules/subscriptions/subscription.service.ts` — limit assertions run
+- See [entitlements](../ezPosBackend/src/services/entitlements.ts) and the
+  [subscription service](../ezPosBackend/src/modules/subscriptions/subscription.service.ts).
+  Limit assertions run
   inside the caller's transaction with a per-business advisory lock.
 - Subscription lifecycle transitions exist in exactly one service; every
   transition writes a `subscription_events` audit row. Admin mutations also
@@ -54,9 +56,16 @@ gating is UX only.
 
 ## Transport & headers
 
-- TLS terminated at the nginx edge (see `nginx/ezpos.conf`); the backend
-  sets `TRUST_PROXY=1` and only then trusts `X-Forwarded-For` for rate-limit
-  keys.
+- [Caddy](../caddy/Caddyfile) terminates TLS. The wildcard certificate uses
+  DNS-01. Custom hostnames must pass the backend's on-demand TLS check.
+  Redact query strings for the ask endpoint because they carry the shared
+  token. Restrict access to DNS credentials and certificate volumes.
+- [Compose](../docker-compose.yml) sets `TRUST_PROXY=1` for the
+  [API](../ezPosBackend/src/server.ts). Keep the API behind one trusted
+  proxy. Direct access could let clients influence IP-based limits.
+  Review forwarding rules when adding a load balancer or CDN.
+- [POS Nginx](../pos/nginx-spa.conf) serves the SPA inside the network.
+  [Legacy edge Nginx](../nginx/ezpos.conf) is retained for rollback.
 - API responses carry `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`.
 
@@ -74,9 +83,9 @@ gating is UX only.
   optionally domain-restricted; secret keys are SHA-256 hashed, shown once,
   and required for order submission. Keys are business-scoped at the query
   level — a catalog never returns another business's products.
-- Order submission computes prices server-side and holds stock
-  transactionally (`FOR UPDATE` on inventory rows) — cross-channel oversell
-  is impossible at the database level.
+- Storefront orders use server-side prices and transactional inventory
+  locks to serialize competing reservations. Offline reconciliation can
+  still produce stock conflicts. See [known limitations](#known-limitations).
 - WooCommerce credentials are AES-256-GCM encrypted
   (`INTEGRATION_ENCRYPTION_KEY`); write-only from the API.
 - Inbound WooCommerce webhooks: HMAC-SHA256 signature over the raw body +
@@ -87,16 +96,45 @@ gating is UX only.
   `advancedWebhooks`, store/webhook limits) are enforced at every entry
   point; expired entitlements pause sync without hiding historical data.
 
-## Known limitations (tracked, not hidden)
+## Uploads and storage
+
+- Keep product media in the backend's private `product-media` volume.
+  Portal storefront uploads use presigned PUTs. Restrict upload CORS
+  to the approved origins and verify object metadata at registration.
+- The MinIO initializer grants anonymous download access to `S3_BUCKET`
+  and removes anonymous access to the separate `S3_BACKUP_BUCKET`.
+  The CDN proxies MinIO with public cache headers. Keep sensitive objects
+  out of public media and use a separate private, non-caching path for
+  evidence. Verify anonymous reads fail for private objects.
+- Protect storage credentials and restore keys. Follow the [backup
+  security review](backup-restore/SECURITY_REVIEW.md) for recovery data.
+
+### Expense attachments
+
+**Rollout blocker for the default Compose configuration.** The
+[expense attachment service](../ezPosBackend/src/modules/expenses/expenses.attachments.service.ts)
+uses the [storage helper](../ezPosBackend/src/services/objectStorage.ts)
+without specifying a private bucket. Its default is the same `S3_BUCKET`
+that [MinIO initialization](../docker-compose.yml) configures for anonymous
+media downloads. A signed link does not restrict an already public object.
+This is a configuration finding. No deployed bucket was inspected.
+
+Keep real attachments out of this configuration. The API and storage
+owners must separate private upload, metadata and download operations
+from public media, review existing object access and cache policies, and
+plan a verified migration for any existing records. Before enabling the
+feature, test synthetic files with the intended policies. Require
+anonymous and unrelated-tenant access to fail, authorized reads to work
+and expired links to fail. Verify storefront images still load publicly.
+
+## Known limitations
 
 - In-memory rate limiting and the in-process scheduler assume a single
   backend instance. Both are documented; fix before scaling horizontally.
-- No file uploads exist yet, so there is no upload surface to secure; the
-  business logo field in the original spec is intentionally unimplemented.
 - Storefront rate limiting is also in-memory (per backend instance).
-- Physical POS can oversell reserved online stock (the counter is master);
-  the affected online order fails confirmation and surfaces for manual
-  resolution — documented trade-off from Phase 9.1.
+- A replay of a previously accepted offline sale can require a negative
+  stock adjustment. Review affected stock and reservations before
+  promising fulfillment. Keep the original receipt for reconciliation.
 - Refund processing through the gateway is not implemented; refunds are a
   Phase-8 reconciliation item.
 - SSLCommerz integration follows the documented sandbox API but must be

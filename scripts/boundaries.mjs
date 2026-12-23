@@ -1,46 +1,211 @@
 import { posix as path } from "node:path";
 import ts from "typescript";
 
-// Parse actual imports, including re-exports, type imports and lazy routes.
-function imports(file, source) {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
-  const names = new Set();
-  function visit(node) {
-    let specifier;
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) specifier = node.moduleSpecifier;
-    if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) specifier = node.argument.literal;
-    if (ts.isExternalModuleReference(node)) specifier = node.expression;
-    if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(node.expression) && node.expression.text === "require"))) {
-      specifier = node.arguments[0];
+const applications = new Map([
+  ["ezPosBackend", "ezposbackend"], ["pos", "pos"], ["ezPosDesktop", "ezpos-desktop"],
+  ["ezPosMobile", "ezpos-mobile"], ["ezPosHardwareBridge", "ezpos-hardware-bridge"],
+  ["ezPosWebsite", "ezposwebsite"], ["ezPosStorefront", "ezposstorefront"],
+]);
+
+function unwrap(node) {
+  while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) ||
+    ts.isTypeAssertionExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node))
+    node = node.expression;
+  return node;
+}
+
+// Evaluate only literal strings. Never execute application code while checking imports.
+function literalString(expression) {
+  const node = unwrap(expression);
+  if (ts.isStringLiteralLike(node)) return node.text;
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = literalString(node.left), right = literalString(node.right);
+    if (left !== undefined && right !== undefined) return left + right;
+  }
+  if (ts.isTemplateExpression(node)) {
+    let value = node.head.text;
+    for (const span of node.templateSpans) {
+      const part = literalString(span.expression);
+      if (part === undefined) return;
+      value += part + span.literal.text;
     }
-    if (specifier && ts.isStringLiteralLike(specifier)) names.add(specifier.text);
+    return value;
+  }
+}
+
+function reference(node, verbatim) {
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+    const clause = ts.isImportDeclaration(node) ? node.importClause : node;
+    const bindings = ts.isImportDeclaration(node) ? clause?.namedBindings : node.exportClause;
+    // Backend tsc enables verbatimModuleSyntax. Inline type-only specifiers
+    // there emit import {} / export {} and still load the target at runtime.
+    const namedTypes = !verbatim && bindings && (ts.isNamedImports(bindings) || ts.isNamedExports(bindings)) &&
+      bindings.elements.length > 0 && bindings.elements.every(e => e.isTypeOnly);
+    return [node.moduleSpecifier, clause?.isTypeOnly || (!clause?.name && namedTypes)];
+  }
+  if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) return [node.argument.literal, true];
+  if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference))
+    return [node.moduleReference.expression, node.isTypeOnly];
+  if (ts.isCallExpression(node)) {
+    const callee = unwrap(node.expression);
+    if (callee.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(callee) && callee.text === "require") ||
+      (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) &&
+        callee.expression.text === "module" && callee.name.text === "require"))
+      return [node.arguments[0], false];
+  }
+}
+
+// Windows resolves workspace directories case-insensitively. Match only the
+// workspace root, preserving the exact path below it for exception checks.
+const appRoots = new Map();
+for (const [dir, pkg] of applications) {
+  appRoots.set(dir.toLowerCase(), dir);
+  appRoots.set(pkg, dir);
+}
+
+function resolve(file, specifier) {
+  const app = file.split("/")[0];
+  const name = specifier.replaceAll("\\", "/").split(/[?#]/)[0];
+  let target = name;
+  if (name.startsWith(".")) target = path.join(path.dirname(file), name);
+  else if (name.startsWith("@/")) target = app + "/src/" + name.slice(2);
+  else if (app === "pos" && /^\/?src\//.test(name)) target = path.join(app, name);
+  target = path.normalize(target).replace(/^\//, "").replace(/\/$|\.[cm]?[jt]sx?$/, "");
+  // A relative path through an npm workspace link can bypass package exports.
+  const installed = target.match(/(?:^|\/)node_modules\/(.+)$/i);
+  if (installed) target = installed[1].replace(/^@ezpos\//i, "packages/");
+  const root = target.split("/")[0];
+  const dir = appRoots.get(root.toLowerCase());
+  return dir ? dir + target.slice(root.length) : target;
+}
+
+// A type reference and a value import of the same module count as one runtime edge.
+export function imports(file, source) {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+  const records = new Map();
+  const verbatim = file.startsWith("ezPosBackend/");
+  function visit(node) {
+    const ref = reference(node, verbatim);
+    const specifier = ref?.[0] && literalString(ref[0]);
+    if (specifier !== undefined) {
+      const typeOnly = Boolean(ref[1]);
+      if (!records.has(specifier) || !typeOnly)
+        records.set(specifier, {file, specifier, target: resolve(file, specifier), typeOnly});
+    }
     ts.forEachChild(node, visit);
   }
   visit(tree);
-  return names;
+  return [...records.values()];
+}
+
+const native = /^(ezPosDesktop|ezPosMobile)\//;
+const backendRoot = /^ezPosBackend\/src\/modules\/([^/]+)(?:\/|$)/;
+const featureRoot = /^pos\/src\/features\/([^/]+)(?:\/|$)/;
+const testFile = /(?:\.(?:test|spec)\.|\/(?:__tests__|test)\/)/;
+
+function checkImport({file, target, specifier}, errors) {
+  const edge = file + " -> " + specifier;
+  const shared = file.match(/^packages\/([^/]+)\/src\//)?.[1];
+  if (shared) {
+    if (shared === "contracts" && specifier === "zod") return;
+    if (!specifier.startsWith(".") || !target.startsWith("packages/" + shared + "/src/"))
+      errors.forbidden.push(edge);
+    return;
+  }
+  const destination = target.split("/")[0];
+  if (applications.has(destination) && destination !== file.split("/")[0]) {
+    errors.forbidden.push(edge);
+  } else if (/^(?:packages|@ezpos\/[^/]+)\//i.test(target)) {
+    (native.test(file) ? errors.native : errors.forbidden).push(edge);
+  } else {
+    const feature = file.match(featureRoot)?.[1];
+    const other = target.match(/^pos\/src\/features\/([^/]+)\/(.+)$/);
+    if (feature && other && other[1] !== feature && other[2] !== "index")
+      errors.features.push(file + " -> " + target);
+  }
+}
+
+// Count all non-test domains, even ones with no outgoing imports. A runtime
+// edge participates in a cycle exactly when its target can reach its source.
+function graph(root, files) {
+  const domains = new Map();
+  const edges = [];
+  for (const [file, imports] of files) {
+    const from = file.match(root)?.[1];
+    if (!from || testFile.test(file)) continue;
+    if (!domains.has(from)) domains.set(from, {runtime: 0, typeOnly: 0, targets: new Set(), typeTargets: new Set()});
+    const domain = domains.get(from);
+    for (const {target, typeOnly} of imports) {
+      const to = target.match(root)?.[1];
+      if (!to || from === to) continue;
+      if (typeOnly) {
+        domain.typeOnly++;
+        domain.typeTargets.add(to);
+      } else {
+        domain.runtime++;
+        domain.targets.add(to);
+        edges.push({file, target, from, to});
+      }
+    }
+  }
+  const reachable = new Map();
+  for (const start of domains.keys()) {
+    const seen = new Set([start]);
+    for (const domain of seen)
+      for (const next of domains.get(domain)?.targets ?? []) seen.add(next);
+    reachable.set(start, seen);
+  }
+  const cycles = edges.filter(({from, to}) => reachable.get(to)?.has(from))
+    .map(({file, target}) => file + " -> " + target);
+  const inventory = {};
+  let runtime = 0, typeOnly = 0, pairs = 0, reciprocalPairs = 0;
+  for (const name of [...domains.keys()].sort()) {
+    const entry = domains.get(name);
+    runtime += entry.runtime;
+    typeOnly += entry.typeOnly;
+    pairs += entry.targets.size;
+    for (const to of entry.targets)
+      if (name < to && domains.get(to)?.targets.has(name)) reciprocalPairs++;
+    inventory[name] = {
+      runtime: entry.runtime, typeOnly: entry.typeOnly,
+      runtimeTargets: [...entry.targets].sort(), typeTargets: [...entry.typeTargets].sort(),
+    };
+  }
+  const summary = {domains: domains.size, runtime, typeOnly, pairs, reciprocalPairs, cycleEdges: cycles.length};
+  return {cycles, report: {summary, inventory}};
+}
+
+export function review(files) {
+  const errors = {forbidden: [], features: [], native: []};
+  const modules = new Map();
+  for (const [file, source] of files) {
+    const edges = imports(file, source);
+    if (backendRoot.test(file) || featureRoot.test(file)) modules.set(file, edges);
+    for (const edge of edges) checkImport(edge, errors);
+  }
+  const backend = graph(backendRoot, modules);
+  const pos = graph(featureRoot, modules);
+  return {...errors, backend: backend.cycles, report: {backend: backend.report, pos: pos.report}};
 }
 
 export function violations(file, source) {
+  const {forbidden, features, native} = review([[file, source]]);
+  return [...forbidden, ...features, ...native];
+}
+
+// Keep each list independent. A deleted or moved import cannot donate its
+// exception to another caller. Newly created cycles fail even for old modules.
+export function compareEdges(actual, approved) {
+  const remaining = new Set();
   const errors = [];
-  const shared = file.match(/^packages\/([^/]+)\/src\//)?.[1];
-  const feature = file.match(/^pos\/src\/features\/([^/]+)\//)?.[1];
-  for (const specifier of imports(file, source)) {
-    const local = specifier.startsWith(".");
-    const target = path.normalize(local ? path.join(path.dirname(file), specifier)
-      : specifier.replace(/^@\//, "pos/src/")).replace(/\.[jt]sx?$/, "");
-    if (shared) {
-      if (shared === "contracts" && specifier === "zod") continue;
-      if (!local || !target.startsWith(`packages/${shared}/src/`)) errors.push(`${file} -> ${specifier}`);
-      continue;
-    }
-    if (target.startsWith("packages/") || /^@ezpos\/[^/]+\//.test(target)) {
-      errors.push(`${file} -> ${specifier}`);
-    }
-    const other = target.match(/^pos\/src\/features\/([^/]+)\/(.+)$/);
-    if (feature && other && other[1] !== feature && other[2] !== "index") {
-      errors.push(`${file} -> ${target}`);
-    }
+  for (const edge of approved) {
+    if (remaining.has(edge)) errors.push("Duplicate exception: " + edge);
+    remaining.add(edge);
   }
+  for (const edge of new Set(actual)) {
+    if (!remaining.delete(edge)) errors.push(edge);
+  }
+  for (const edge of remaining) errors.push("Remove obsolete exception: " + edge);
   return errors;
 }

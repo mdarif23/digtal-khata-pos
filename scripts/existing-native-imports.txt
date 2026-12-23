@@ -1,0 +1,6 @@
+ezPosDesktop/src/main/register.ts -> ../../../packages/pos-core/src/access/installed.js
+ezPosDesktop/src/main/register.ts -> ../../../packages/pos-core/src/checkout/allowances.js
+ezPosDesktop/src/main/register.ts -> ../../../packages/pos-core/src/office.js
+ezPosDesktop/src/main/register.ts -> ../../../packages/pos-core/src/register.js
+ezPosDesktop/src/main/register.ts -> ../../../packages/pos-core/src/stockOperations.js
+ezPosDesktop/src/main/register.ts -> ../../../packages/pos-core/src/trade.js

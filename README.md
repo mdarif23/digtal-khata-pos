@@ -6,6 +6,11 @@ a customer billing portal, and a platform-owner admin panel.
 
 ## Repository layout
 
+Start with the [documentation index](docs/index.md) and [repository map](docs/architecture/repository-map.md).
+The [commercial architecture implementation plan](docs/architecture/implementation-plan.md)
+describes the A01–A10 migration and its [validation guide](docs/architecture/validation.md).
+The table below lists the current paths.
+
 | Path | App | Stack | Dev port |
 |---|---|---|---|
 | `ezPosBackend/` | API (auth, tenancy, subscriptions, payments, jobs) | Express 5, TypeScript, PostgreSQL, Drizzle ORM | 3000 |

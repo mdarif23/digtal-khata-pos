@@ -1,21 +1,34 @@
 import { readFileSync, readdirSync } from "node:fs";
-import { violations } from "./boundaries.mjs";
+import { compareEdges, review } from "./boundaries.mjs";
 
 const read = file => readFileSync(file, "utf8");
-const legacy = new Set(read("scripts/existing-feature-imports.txt").split(/\r?\n/).filter(Boolean));
-const errors = [];
-for (const dir of ["packages/contracts/src", "packages/pos-core/src", "pos/src", "ezPosBackend/src"]) {
-  for (const entry of readdirSync(dir, { recursive: true })) {
-    if (!/\.[cm]?[jt]sx?$/.test(entry)) continue;
-    const file = dir + "/" + entry.replaceAll("\\", "/");
-    const source = read(file);
-    if (dir === "ezPosBackend/src" && !/@ezpos|packages\//.test(source)) continue;
-    for (const edge of violations(file, source)) {
-      if (!legacy.delete(edge)) errors.push(edge);
+function* sources() {
+  const roots = [
+    "packages/contracts/src", "packages/pos-core/src", "pos/src", "ezPosBackend/src",
+    "ezPosDesktop/src", "ezPosMobile/app", "ezPosMobile/src", "ezPosHardwareBridge/src",
+    "ezPosWebsite/src", "ezPosStorefront/src",
+  ];
+  for (const dir of roots) {
+    for (const entry of readdirSync(dir, { recursive: true })) {
+      if (!/\.[cm]?[jt]sx?$/.test(entry)) continue;
+      const file = dir + "/" + entry.replaceAll("\\", "/");
+      yield [file, read(file)];
     }
   }
+  yield ["ezPosMobile/index.ts", read("ezPosMobile/index.ts")];
 }
-for (const edge of legacy) errors.push("Remove obsolete exception: " + edge);
+
+const lists = {
+  features: "existing-feature-imports.txt",
+  native: "existing-native-imports.txt",
+  backend: "existing-backend-cycles.txt",
+};
+const actual = review(sources());
+const errors = [...actual.forbidden];
+for (const [group, name] of Object.entries(lists)) {
+  const approved = read(new URL(name, import.meta.url)).split(/\r?\n/).filter(Boolean);
+  errors.push(...compareEdges(actual[group], approved));
+}
 
 // Check actual lock entries, including nested copies of singleton runtimes.
 const lock = JSON.parse(read("package-lock.json")).packages;
@@ -26,6 +39,8 @@ for (const name of ["react", "react-dom", "zod"]) {
 if (errors.length) {
   console.error(errors.join("\n"));
   process.exitCode = 1;
+} else if (process.argv.includes("--report")) {
+  console.log(JSON.stringify(actual.report, null, 2));
 } else {
-  console.log("Checked package imports, feature boundaries and runtime dependencies.");
+  console.log("Checked shared packages, applications, POS features, backend cycles and runtime dependencies.");
 }
