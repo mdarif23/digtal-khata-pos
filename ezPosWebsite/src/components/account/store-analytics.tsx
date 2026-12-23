@@ -55,7 +55,11 @@ export function StoreAnalytics() {
 
   useEffect(() => {
     const cancel = scheduleLoad(() => load());
-    return () => { request.current++; cancel(); };
+    return () => {
+      // Invalidate in-flight responses as well as canceling a scheduled load.
+      request.current += 1;
+      cancel();
+    };
   }, [load]);
 
   async function toggleTracking() {
