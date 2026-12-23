@@ -63,7 +63,12 @@ const next = spawn(
   },
 );
 const engine = process.argv[2] ?? "chromium";
-const browser = await { chromium, firefox, webkit }[engine].launch();
+const browser = await { chromium, firefox, webkit }[engine].launch(
+  // Windows text scaling can leave Firefox waiting for a fractional viewport.
+  engine === "firefox"
+    ? { firefoxUserPrefs: { "browser.display.os-zoom-behavior": 0 } }
+    : {},
+);
 const p = await browser.newPage(),
   errors = [],
   overflows = [];
