@@ -560,6 +560,17 @@ describe("barcodes integration", { skip: !runIntegration }, () => {
     );
   });
 
+  it("does not acknowledge a print history write that fails", async (t) => {
+    const { db } = await import("../db/schema/index.js");
+    const { logPrintJob } = await import("../modules/barcodes/barcodes.service.js");
+    const failure = new Error("print history write failed");
+    const fail = () => { throw failure; };
+    // Exercise the service alone so the fault cannot affect request authentication.
+    t.mock.method(db, "transaction", fail);
+    t.mock.method(db, "insert", fail);
+    await assert.rejects(logPrintJob(owner.businessId, null, { variantCount: 1, copies: 1 }), failure);
+  });
+
   it("refuses unauthenticated access to barcode endpoints", async () => {
     const res = await fetch(`${baseUrl}/api/barcodes/search`);
     assert.equal(res.status, 401);

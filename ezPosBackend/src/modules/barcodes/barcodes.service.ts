@@ -10,7 +10,7 @@ import { products } from "../../db/schema/products.js";
 import { inventoryBatches } from "../../db/schema/inventoryBatches.js";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";
 import { auditLog } from "../../db/schema/auditLog.js";
-import { recordAudit, recordAuditInTx } from "../../services/audit.js";
+import { recordAuditInTx } from "../../services/audit.js";
 import { nextDocumentNumber } from "../../utils/documentSequence.js";
 import { roundMoney } from "../../utils/roundMoney.js";
 import {
@@ -1047,7 +1047,8 @@ export async function logPrintJob(
   userId: number | null,
   input: { variantCount: number; copies: number; template?: string | undefined },
 ): Promise<void> {
-  recordAudit({
+  // The audit row is the print history itself. Commit it before acknowledging the job.
+  await recordAuditInTx(db, {
     businessId,
     actorUserId: userId,
     action: "barcode.labels_printed",
