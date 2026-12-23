@@ -16,6 +16,7 @@
     "installer:rc": "node scripts/check-nsis.mjs && npm run installer --"
   },
   "devDependencies": {
+    "@ezpos/pos-core": "file:../packages/pos-core",
     "@fontsource-variable/noto-sans-bengali": "5.3.1",
     "@types/node": "^24.10.0",
     "electron": "44.10.1",

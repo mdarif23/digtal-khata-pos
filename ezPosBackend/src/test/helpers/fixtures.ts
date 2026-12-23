@@ -1,14 +1,9 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 
-let counter = 0;
-
-/**
- * Per-run unique email so suites never collide in the shared `ezpos_test`
- * database. Same shape the self-contained suites used before this helper
- * existed: `<prefix>-<timestamp>-<n>@example.test`.
- */
+// Parallel test processes can start in the same millisecond with identical counters.
 export function uniqueEmail(prefix = "test"): string {
-  return `${prefix}-${Date.now()}-${(counter += 1)}@example.test`;
+  return `${prefix}-${randomUUID()}@example.test`;
 }
 
 export interface OwnerCtx {

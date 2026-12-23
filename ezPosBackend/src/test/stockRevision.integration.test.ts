@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { after, before, describe, it } from "node:test";
 import { pool } from "../db/schema/index.js";
 import { backlog } from "../sync/backlog.js";
@@ -30,6 +31,17 @@ describe("managed stock revisions",{skip:!run,concurrency:1},()=>{
   after(async()=>{await reset();await pool.end();});
   const cursor=async()=>Number((await pool.query("SELECT revision FROM store_revision WHERE business_id=-244")).rows[0]?.revision);
   const noCustomers=async()=>{};
+  // Unrelated suites write to the same stock tables. NOWAIT can legitimately
+  // defer the apply step even for an isolated business. Keep every assertion
+  // about intentional deferral on the first attempt, without this helper.
+  async function applyWhenIdle(...args: Parameters<typeof pullRevision>) {
+    const deadline = performance.now() + 5000;
+    while (!await pullRevision(...args)) {
+      if (performance.now() >= deadline) assert.fail("Stock revision stayed deferred for 5s");
+      await delay(25);
+    }
+    return true;
+  }
   it("counts delayed and review sales independently of customer results and other scopes", async () => {
     const c = await pool.connect();
     try {
@@ -68,14 +80,14 @@ describe("managed stock revisions",{skip:!run,concurrency:1},()=>{
       return mock(req);
     },async()=>assert.fail(),noCustomers),/disconnected/);
     assert.equal(await cursor(),0);
-    await assert.rejects(pullRevision(scope,async req=>{fetched.push(req.page);return mock(req);},async(table,_keys,_rows,c)=>{
+    await assert.rejects(applyWhenIdle(scope,async req=>{fetched.push(req.page);return mock(req);},async(table,_keys,_rows,c)=>{
       if(table==="units") throw new Error("interrupted apply");
       await c.query("UPDATE store_revision SET revision=99 WHERE business_id=-244");
       return 1;
     },noCustomers),/interrupted apply/);
     assert.deepEqual(fetched,[0,1,1]);
     assert.equal(await cursor(),0);
-    assert.equal(await pullRevision(scope,async()=>assert.fail(),async()=>1,noCustomers),true);
+    assert.equal(await applyWhenIdle(scope,async()=>assert.fail(),async()=>1,noCustomers),true);
     assert.equal(await cursor(),1);
   });
   it("discards an in-flight revision and gates forced repair behind all 201 receipts",async()=>{
@@ -91,10 +103,10 @@ describe("managed stock revisions",{skip:!run,concurrency:1},()=>{
     assert.equal(await cursor(),1);
     await pool.query("DELETE FROM sync_outbox WHERE business_id=-244");
     await pool.query("INSERT INTO stock_effects(business_id,location_id,variant_id,delta) VALUES(-244,-244,1,-1)");
-    await assert.rejects(pullRevision(scope,async req=>mock(req),async()=>1,noCustomers),/Pending stock effect/);
+    await assert.rejects(applyWhenIdle(scope,async req=>mock(req),async()=>1,noCustomers),/Pending stock effect/);
     assert.equal(await cursor(),1);
     await pool.query("DELETE FROM stock_effects WHERE business_id=-244");
-    assert.equal(await pullRevision(scope,async req=>mock(req),async()=>1,noCustomers),true);
+    assert.equal(await applyWhenIdle(scope,async req=>mock(req),async()=>1,noCustomers),true);
     assert.equal(await cursor(),2);
   });
 
@@ -109,10 +121,17 @@ describe("managed stock revisions",{skip:!run,concurrency:1},()=>{
       if(req.page===1) { firstReady();await blocked; }
       return mock(req);
     },writer,noCustomers);
-    await entered;
     try {
-      assert.equal(await pullRevision(scope,async req=>mock(req),writer,noCustomers),true);
-    } finally { release(); }
+      await Promise.race([
+        entered,
+        delayed.then(() => assert.fail("First worker finished before requesting page 1")),
+      ]);
+      assert.equal(await applyWhenIdle(scope,async req=>mock(req),writer,noCustomers),true);
+    } finally {
+      release();
+      // Even when the competing worker fails, finish before the next fixture.
+      await Promise.allSettled([delayed]);
+    }
     await assert.rejects(delayed,/revision changed/);
     assert.equal(writes,2);
     assert.equal(await cursor(),3);
@@ -120,7 +139,7 @@ describe("managed stock revisions",{skip:!run,concurrency:1},()=>{
 
   it("recovers damaged staging and an evicted cloud publication without moving the safe cursor",async()=>{
     const fail=async()=>{throw new Error("stop before apply");};
-    await assert.rejects(pullRevision(scope,async req=>mock(req),fail,noCustomers),/stop before apply/);
+    await assert.rejects(applyWhenIdle(scope,async req=>mock(req),fail,noCustomers),/stop before apply/);
     await pool.query("UPDATE stock_pages SET contents='[]' WHERE business_id=-244 AND page=1");
     let stale="";
     await assert.rejects(pullRevision(scope,async req=>{
@@ -129,14 +148,14 @@ describe("managed stock revisions",{skip:!run,concurrency:1},()=>{
       throw Object.assign(new Error("evicted"),{status:409});
     },fail,noCustomers),/evicted/);
     assert.equal(await cursor(),3);
-    await assert.rejects(pullRevision(scope,async req=>{
+    await assert.rejects(applyWhenIdle(scope,async req=>{
       assert.notEqual(req.requestId,stale);
       assert.equal(req.cursor,3);
       return mock(req);
     },fail,noCustomers),/stop before apply/);
     await pool.query("DELETE FROM stock_pages WHERE business_id=-244 AND page=0");
     const seen:number[]=[];
-    await assert.rejects(pullRevision(scope,async req=>{
+    await assert.rejects(applyWhenIdle(scope,async req=>{
       seen.push(req.page);
       return mock(req);
     },fail,noCustomers),/stop before apply/);
@@ -159,7 +178,7 @@ describe("managed stock revisions",{skip:!run,concurrency:1},()=>{
       await writer.query("ROLLBACK");
       writer.release();
     }
-    assert.equal(await pullRevision(scope, async req => mock(req), async () => 1, noCustomers), true);
+    assert.equal(await applyWhenIdle(scope, async req => mock(req), async () => 1, noCustomers), true);
     assert.equal(await cursor(), 4);
   });
 });

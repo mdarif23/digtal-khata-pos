@@ -24,7 +24,7 @@ npm test -w pos
 npm run build
 ```
 
-- [ ] Confirm the shared tests include declarations, package boundaries and singleton runtime checks. Compare the exception set by exact source and target. A stable count can hide a new violation.
+- [ ] Confirm `npm run test:shared` builds both packages and runs `npm run check:consumer` against their declarations. Check package boundaries and singleton runtimes. Compare exceptions by exact source and target. A stable count can hide a new violation.
 - [ ] Check route navigation, lazy chunks and offline shell references. Confirm every referenced file exists exactly once. Compare bytes, cache refresh and startup behavior with A01. A changed filename or asset count alone does not prove a regression.
 
 ## API
@@ -80,12 +80,27 @@ npm run build --prefix ezPosDesktop
 npm ci --prefix ezPosMobile
 npm run check --prefix ezPosMobile
 npm test --prefix ezPosMobile
-npm run bundle --prefix ezPosMobile
+npm run bundle --prefix ezPosMobile -- --source-maps
 
 node --experimental-strip-types --test scripts/allowance-conformance.test.mjs
 ```
 
-- [ ] Set `EXPO_PUBLIC_EZPOS_ORIGIN` to the trusted lab HTTPS endpoint before Android export and packaging. Verify its certificate validity. Keep generated Android inputs, credentials and build output out of Git.
+For A04, inspect the unsigned Windows directory and the Expo export before any installer or APK rehearsal. Use a clean output directory and a shell without signing credentials. From the repository root after the builds above, run
+
+```powershell
+Push-Location ezPosDesktop
+try {
+  .\node_modules\.bin\electron-builder.cmd --win --x64 --dir --publish never
+  if ($LASTEXITCODE) { throw "Windows directory build failed" }
+} finally {
+  Pop-Location
+}
+$maps = @(Get-ChildItem ezPosMobile/dist/_expo/static/js/android -File -Filter '*.hbc.map')
+if ($maps.Count -ne 1) { throw "Expected one Android export map" }
+node scripts/check-rc-artifacts.mjs ezPosDesktop/dist/win-unpacked/resources/app.asar $maps[0].FullName
+```
+
+- [ ] Set `EXPO_PUBLIC_EZPOS_ORIGIN` to the trusted lab HTTPS endpoint before Android export and packaging. Verify its certificate validity before connecting. In the export map, check that shared core modules resolve from `packages/pos-core/dist` and React has a single entry. Keep generated Android inputs, credentials and build output out of Git.
 - [ ] Windows x64 — use the project's NSIS configuration and brace-free temporary and build paths. Run `npm run installer:rc --prefix ezPosDesktop` without publishing. Inspect the extracted installer, preload isolation, offline assets, vault and journal recovery.
 - [ ] Android — produce an actual emulator-compatible APK with matching source map using the recorded lab JDK, Android SDK and Expo build recipe. Check package ID, ABI, version code, lab signer, alignment and permissions. Test cold boot, offline sale, process interruption, reconnect and compatible return. Record Expo export and installed APK results separately.
 - [ ] Run `node scripts/check-rc-artifacts.mjs <app.asar> <index.android.bundle.map>` with the paths to the matching candidate files. Record hashes and any packaging warnings. Keep emulator and application profiles separate from the personal demo.

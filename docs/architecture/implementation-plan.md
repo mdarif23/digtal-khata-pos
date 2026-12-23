@@ -1,6 +1,6 @@
 # ezPos commercial architecture implementation plan
 
-**Status — A01 and A02 completed in the lab. A03 has local checks and awaits hosted CI.** See the [results and remaining checks](a01-a03.md) and [repository map](repository-map.md). A04–A10 have not started. The review used development commit `6d3c28657c19216371916952d40854b7f9782675`. This plan covers software work in an isolated lab. Physical acceptance, production signing, deployment and merchant rollout remain on hold.
+**Status — A01–A03 passed all ten hosted checks. A04 passed local validation.** See the [baseline and hosted results](a01-a03.md), [A04 lab record](a04.md) and [repository map](repository-map.md). A05–A10 have not started. The original review used development commit `6d3c28657c19216371916952d40854b7f9782675`. This plan covers software work in an isolated lab. Physical acceptance, production signing, deployment and merchant rollout remain on hold.
 
 The goal is to let a team change one business feature without accidentally changing another shop's stock, checkout results or recovery behavior. Keep one modular backend and the existing npm workspaces. Make dependencies explicit before changing where applications live.
 
@@ -98,7 +98,7 @@ Use lower-case kebab-case for new feature directories. A feature exposes only it
 - [x] Add deliberate failing test fixtures for a private package import, an application-to-application source import, a backend reverse dependency and a deep feature import. Confirm public consumers and lazy routes still pass.
 - [x] Add an ownership table. Use GitHub CODEOWNERS only when real responsible teams or accounts are known.
 
-- [ ] Confirm all ten jobs pass in GitHub Actions on the integrated revision.
+- [x] Confirm all ten jobs pass in GitHub Actions on the integrated revision.
 
 **Exit** — The checker detects all deliberate violations. Clean CI covers both clients. Existing exceptions cannot grow unnoticed. No signing keys, raw lab records or credentials enter CI.
 
@@ -112,9 +112,9 @@ Use lower-case kebab-case for new feature directories. A feature exposes only it
 | 2 | Verify the public exports of `@ezpos/pos-core` against both consumers. Add missing exports and declaration tests before changing imports. |
 | 3 | Migrate Electron consumers after the exports pass. Check Expo resolves the same built package without a second React runtime. |
 
-- [ ] Declare the desktop core dependency explicitly and update its independent lockfile. Replace the six source imports in `ezPosDesktop/src/main/register.ts` with public exports, including the `offlineCash` namespace where needed.
-- [ ] Build from clean source with no pre-existing shared `dist`. Check TypeScript declarations, Electron bundling, Metro resolution and equivalent calculations across clients.
-- [ ] Remove the exact native exceptions as they disappear. Keep existing API wire formats, SQLite schema and web IndexedDB keys unchanged.
+- [x] Declare the desktop core dependency explicitly and update its independent lockfile. Replace the six source imports in `ezPosDesktop/src/main/register.ts` with public exports, including the `offlineCash` namespace where needed.
+- [x] Build from clean source with no pre-existing shared `dist`. Check TypeScript declarations, Electron bundling, Metro resolution and equivalent calculations across clients.
+- [x] Remove the exact native exceptions as they disappear. Keep existing API wire formats, SQLite schema and web IndexedDB keys unchanged.
 
 **Exit** — Zero native imports into shared package internals, successful independent installs and matching totals, operation keys and allowance decisions for the same fixtures.
 

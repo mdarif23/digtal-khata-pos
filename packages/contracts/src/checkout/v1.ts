@@ -26,7 +26,8 @@ export const paymentSchema = z.object({
 export const saleChargeSchema = z.object({
   label: z.string().trim().min(1).max(120),
   amount: z.number().min(0).refine(
-    (v) => Math.round(v * 100) === v * 100,
+    // Compare after converting back to taka. For example, 0.29 * 100 is just below 29.
+    (v) => Math.round(v * 100) / 100 === v,
     "Charge amounts support up to 2 decimals.",
   ),
 });

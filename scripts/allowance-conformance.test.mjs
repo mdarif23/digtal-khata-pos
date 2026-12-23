@@ -1,15 +1,27 @@
 // Run after npm test --prefix ezPosDesktop builds the desktop SQLite journal.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getCartTotals, offlineCash } from "@ezpos/pos-core";
 import desktop from "../ezPosDesktop/build/journal.cjs";
 import {
   open,
   grant,
   receipt,
 } from "../ezPosMobile/test/allowance-fixture.mjs";
+
+test("both independent installs resolve the public core without relying on root hoisting", () => {
+  const core = new URL("../packages/pos-core/", import.meta.url);
+  for (const app of ["ezPosDesktop", "ezPosMobile"]) {
+    const root = new URL(`../${app}/`, import.meta.url);
+    const fromClient = createRequire(new URL("package.json", root));
+    assert.equal(realpathSync(new URL("node_modules/@ezpos/pos-core", root)), realpathSync(core), app);
+    assert.equal(realpathSync(fromClient.resolve("@ezpos/pos-core")), realpathSync(new URL("dist/index.js", core)), app);
+  }
+});
 
 function android(file) {
   const { db, ledger, remaining } = open(file);
@@ -104,4 +116,108 @@ for (const factory of [windows, android]) {
       }
     },
   );
+}
+
+// Version 2 uses the same quoted basket on both platforms. Prices and VAT
+// are in taka, while discounts, the cash payment and receipt use poisha.
+const key = "48e9d806-9077-4dfc-81a5-26809cf31994";
+const priceRef = "981c392f-5993-4550-a733-6daffd5a3419";
+const request = {
+  key, pricingVersion: 2, shiftId: 2,
+  items: [{ variantId: 1, quantity: 2 }, { variantId: 2, quantity: 1 }],
+};
+const quoted = {
+  ...request, priceRef, scope: "register", business: "Demo",
+  issued: 1000, verified: 1000, expires: 2000,
+  names: ["Tea", "Milk"], prices: "[[1,2,23.75],[2,1,12.50]]",
+  subtotal: 6000, savings: 1000, offers: [{ name: "Tea offer", amount: 1000 }],
+  vat: 1.25, poisha: 5125,
+};
+const payment = { key, priceRef, at: 1100, cash: 6000, total: 5125 };
+const posted = { key, invoice: "R-2", saleId: 2, at: 1100, cash: 6000, total: 5125, change: 875 };
+const confirmed = { key, state: "confirmed", saleId: 2 };
+
+test("web totals agree with the discounted cash quote used by both SQLite readers", () => {
+  const cart = offlineCash.priceLines(quoted).map(({ quantity, price }) => ({
+    quantity, variants: [{ sellingPrice: price }],
+  }));
+  const totals = getCartTotals(cart, { type: "fixed", value: 10 }, 2.5);
+  assert.equal(totals.itemsBase * 100, quoted.subtotal);
+  assert.equal(totals.cartDiscountAmount * 100, quoted.savings);
+  assert.equal(totals.vat, quoted.vat);
+  assert.equal(totals.finalTotal * 100, payment.total);
+  assert.equal(payment.cash - payment.total, posted.change);
+});
+
+function pricedLedger(t, platform) {
+  const dir = mkdtempSync(join(tmpdir(), "ezpos-pricing-"));
+  const file = join(dir, "pilot.db");
+  let db;
+  t.after(() => {
+    db?.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  return function restart() {
+    db?.close();
+    db = undefined;
+    if (platform === "windows") {
+      db = new desktop.Journal(file);
+      return offlineCash.allowances(db.offlineStorage(), "a", quoted.scope);
+    }
+    const mobile = open(file);
+    db = mobile.db;
+    return mobile.ledger("a", quoted.scope);
+  };
+}
+
+for (const platform of ["windows", "android"]) {
+  test(platform + " v2 refuses expired cash after restart", t => {
+    const restart = pricedLedger(t, platform);
+    const ledger = restart();
+    ledger.begin(request);
+    ledger.accept(quoted);
+    const reopened = restart();
+    assert.throws(() => reopened.sell(key, payment.cash, () => quoted.expires));
+    assert.deepEqual(reopened.list(), [{ key, request, ticket: quoted, state: "ready" }]);
+  });
+
+  test(platform + " v2 recovers the original discounted payment and receipt exactly once", async t => {
+    const restart = pricedLedger(t, platform);
+    let ledger = restart();
+    ledger.begin(request);
+    assert.throws(() => ledger.accept({ ...quoted, savings: 999 }));
+    ledger.accept(quoted);
+    assert.throws(() => ledger.sell(key, 5124, () => payment.at));
+    ledger.sell(key, payment.cash, () => payment.at);
+
+    ledger = restart();
+    const pending = { key, request, ticket: quoted, payment, state: "pending" };
+    assert.deepEqual(ledger.list(), [pending]);
+    assert.throws(() => ledger.sell(key, payment.cash, () => payment.at));
+    assert.throws(() => ledger.posted({ ...posted, total: 5126, change: 874 }));
+    assert.deepEqual(ledger.list(), [pending]);
+
+    const calls = [];
+    const sync = () => offlineCash.reconcile(ledger, assert.fail, async (path, body) => {
+      calls.push(path);
+      if (path === "upload") {
+        assert.deepEqual(body, payment);
+        return posted;
+      }
+      assert.deepEqual(body, { key, saleId: 2 });
+      if (calls.length === 2) throw Error("lost resolution");
+      return confirmed;
+    }, () => false);
+    await assert.rejects(sync(), /lost resolution/);
+    ledger = restart();
+    const acknowledged = { ...pending, receipt: posted, state: "ack" };
+    assert.deepEqual(ledger.list(), [acknowledged]);
+    await sync();
+    ledger = restart();
+    await sync();
+    assert.deepEqual(calls, ["upload", "resolve", "resolve"]);
+    assert.throws(() => ledger.begin(request));
+    assert.throws(() => ledger.finish(confirmed));
+    assert.deepEqual(ledger.list(), [{ ...acknowledged, state: "confirmed" }]);
+  });
 }

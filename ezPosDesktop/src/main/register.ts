@@ -3,12 +3,10 @@ import { randomBytes,randomUUID } from "node:crypto";
 import { existsSync,readFileSync,writeFileSync,renameSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { InstalledSession,DeviceAccessDenied,type DeviceVault,type DeviceTransport } from "../../../packages/pos-core/src/access/installed.js";
-import {officeJournal} from "../../../packages/pos-core/src/office.js";
-import {stockJournal} from "../../../packages/pos-core/src/stockOperations.js";
-import {tradeJournal,usedBasket} from "../../../packages/pos-core/src/trade.js";
-import {registerJournal} from "../../../packages/pos-core/src/register.js";
-import * as cash from "../../../packages/pos-core/src/checkout/allowances.js";
+import {
+  InstalledSession, DeviceAccessDenied, type DeviceVault, type DeviceTransport,
+  officeJournal, stockJournal, tradeJournal, usedBasket, registerJournal, offlineCash as cash,
+} from "@ezpos/pos-core";
 import { Journal, checkout } from "./journal";
 import { waitForWindowsProfile } from "./profile";
 

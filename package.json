@@ -7,7 +7,8 @@
     "prepare": "node scripts/prepare-workspaces.mjs",
     "build": "npm run build:shared && npm run build -w ezPosBackend && npm run build -w pos",
     "check:boundaries": "node scripts/check-boundaries.mjs",
-    "test:shared": "npm run build:shared && npm run check:boundaries && tsc --ignoreConfig --noEmit --module NodeNext --target ES2022 packages/contracts/dist/index.d.ts packages/pos-core/dist/index.d.ts && node --test scripts/boundaries.test.mjs packages/contracts/test/*.test.mjs packages/pos-core/test/*.test.mjs"
+    "test:shared": "npm run build:shared && npm run check:boundaries && npm run check:consumer && node --test scripts/boundaries.test.mjs packages/contracts/test/*.test.mjs packages/pos-core/test/*.test.mjs",
+    "check:consumer": "tsc --ignoreConfig --strict --noEmit --module NodeNext --target ES2022 scripts/checkout-consumer.mts"
   },
   "devDependencies": {
     "concurrently": "^10.0.7",

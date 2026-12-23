@@ -242,6 +242,46 @@ describe("saleCharges integration", { skip: !runIntegration }, () => {
     assert.equal(itemRows[0]!.n, 1);
   });
 
+  it("preserves whole poisha across a quote, checkout, replay and receipt", async () => {
+    const charges = [{ label: "Packing", amount: 0.29 }, { label: "Service", amount: 1.15 }];
+    const quote = await api(owner, "POST", "/api/sales/quote", {
+      items: [{ variantId, quantity: 2, unitPrice: 100 }],
+      cartDiscount: null, vatPercent: 0, charges,
+    });
+    assert.equal(quote.status, 200, JSON.stringify(quote.body));
+    assert.equal(Number(quote.body.data.finalTotal), 201.44);
+    const request = salePayload({
+      idempotencyKey: `chg-decimal-${stamp}`, charges, reviewedTotal: 201.44,
+      payments: [{ method: "cash", amount: 201.44, tendered: 201.44 }],
+    });
+    const first = await api(owner, "POST", "/api/sales", request);
+    assert.equal(first.status, 201, JSON.stringify(first.body));
+    const { id, finalTotal } = first.body.data.sale;
+    assert.equal(Number(finalTotal), 201.44);
+    const replay = await api(owner, "POST", "/api/sales", request);
+    assert.equal(replay.status, 201);
+    assert.equal(replay.body.data.replayed, true);
+    assert.equal(replay.body.data.sale.id, id);
+    assert.equal(Number(replay.body.data.sale.finalTotal), 201.44);
+    const receipt = await api(owner, "GET", `/api/sales/${id}/receipt`);
+    assert.equal(receipt.status, 200);
+    assert.equal(receipt.body.invoiceNumber, first.body.data.sale.invoiceNumber);
+    assert.equal(replay.body.data.receipt.invoiceNumber, receipt.body.invoiceNumber);
+    assert.equal(Number(receipt.body.chargesTotal), 1.44);
+    assert.deepEqual(receipt.body.charges.map((charge: { amount: number }) => Number(charge.amount)), [0.29, 1.15]);
+  });
+
+  it("rejects fractions of a poisha before recording a payment", async () => {
+    const key = `chg-precision-${stamp}`;
+    const sale = await api(owner, "POST", "/api/sales", salePayload({
+      idempotencyKey: key, charges: [{ label: "Packing", amount: 1.005 }],
+      payments: [{ method: "cash", amount: 201.01, tendered: 201.01 }],
+    }));
+    assert.equal(sale.status, 400);
+    assert.ok(sale.body.errors.fieldErrors.charges.length);
+    assert.deepEqual(await dbQuery("SELECT id FROM sales WHERE idempotency_key = $1", [key]), []);
+  });
+
   it("rejects invalid charge payloads (negative amount, empty label)", async () => {
     const bad = await api(owner, "POST", "/api/sales", salePayload({
       charges: [{ label: "Delivery", amount: -5 }],
