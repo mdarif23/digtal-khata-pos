@@ -125,7 +125,7 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
     if (usedBasket(receipt)) done();
   };
   const patch = (v: Partial<TradeForm>) => form && set({ ...form, ...v });
-  const {available,selected,restock,rows,next,editQuantity,toggle} = reversalLines(original,form);
+  const {available,selected,restock,rows,next,editQuantity,toggle,serialChoices} = reversalLines(original,form);
   const reverse = form && ["return", "exchange", "void"].includes(form.action);
   const r = result ?? (!pending && !form ? last : undefined);
   const tracked = basket ? trackedReplacements(basket) : [];
@@ -318,7 +318,7 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                       {selected?.packFactor && selected.remaining>=selected.packFactor && button(
                         form.byPack?t("Use base units","মূল একক ব্যবহার করুন"):
                           t("Use whole packages","পুরো প্যাকেটে ফেরত")+" × "+selected.packFactor,
-                        ()=>patch({byPack:!form.byPack,quantity:"",amount:"",pin:""}),true)}
+                        ()=>patch({byPack:!form.byPack,quantity:"",serialIds:[],amount:"",pin:""}),true)}
                       <Field
                         label={form.byPack?t("Whole packages to restock","ফেরতের পুরো প্যাকেট"):
                           selected?.weighted?t("Weight to restock (up to 3 decimals)","ফেরতের ওজন (দশমিকের পর ৩ ঘর)"):
@@ -326,9 +326,15 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                         editable={!!selected}
                         value={form.quantity}
                         keyboardType={selected?.weighted?"decimal-pad":"numeric"}
-                        onChangeText={(quantity) => patch({ quantity, amount:"", pin:"" })}
+                        onChangeText={(quantity) => patch({ quantity, serialIds:[], amount:"", pin:"" })}
                       />
                       {restock && <Text style={ui.detail}>{t("Restock","মজুদে ফেরত")} · {restock.quantity} {selected?.baseUnit||t("base units","মূল একক")}</Text>}
+                      {serialChoices && restock && <>
+                        <Text style={ui.label}>{t("Returned serials","ফেরত সিরিয়াল")} · {form.serialIds?.length??0}/{restock.quantity}</Text>
+                        <View style={ui.wrap}>{serialChoices.map(s=>
+                          <Button key={s.id} title={(s.checked?"✓ ":"")+s.code} disabled={busy}
+                            quiet={!s.checked} onPress={()=>patch(s.change)}/>)}</View>
+                      </>}
                     </>
                   ) : null}
                   {next && button(t("Add another line","আরেকটি লাইন যোগ করুন"),()=>patch(next),true)}

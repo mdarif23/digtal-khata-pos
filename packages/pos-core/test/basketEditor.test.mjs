@@ -4,7 +4,7 @@ import { basketTradeActions, selectReversalLine, reversalLines, returnQuantity, 
 
 test("returns use sold factors, exact weight and never carry quantities to a different pack",()=>{
   const pack={saleItemId:3,quantity:12,remaining:7,packFactor:6};
-  assert.deepEqual(selectReturnLine(pack),{line:3,quantity:"",byPack:false});
+  assert.deepEqual(selectReturnLine(pack),{line:3,quantity:"",byPack:false,serialIds:[]});
   assert.deepEqual(returnQuantity(pack,{quantity:"১",byPack:true}),{quantity:6,packFactor:6});
   assert.deepEqual(returnQuantity(pack,{quantity:"7"}),{quantity:7});
   for(const quantity of ["2","0","-1","1.5","1e0",""])assert.equal(returnQuantity(pack,{quantity,byPack:true}),undefined);
@@ -71,7 +71,7 @@ test("partial exchanges preserve stock units, reset settlement and require avail
   const basket={items:[{variantId:7,quantity:1,uomConversionId:null}],total:35,shiftId:4,customerId:null};
   const form={...blankTrade,action:"exchange",line:1,pin:"1234",amount:"10",reason:"Change"};
   const {toggle}=reversalLines(invoice,form);
-  assert.deepEqual(toggle,{partial:true,byPack:false,quantity:"",pin:"",amount:""});
+  assert.deepEqual(toggle,{partial:true,byPack:false,serialIds:[],quantity:"",pin:"",amount:""});
   const part={...form,...toggle,byPack:true,quantity:"১"};
   const {next}=reversalLines(invoice,part);
   assert.equal(next.partial,false);
@@ -172,7 +172,36 @@ test("tracked packages bind whole pieces and the override to reviewed exchanges"
   assert.deepEqual(cmd.replacements,order.items);
   for(const invalid of [{trackedPackSize:1},{trackedPackSize:undefined},{trackedPackSize:2.5},{quantity:2},{uomConversionId:null}])
     assert.throws(()=>tradeCommand(form,{...order,items:[{...serial,...invalid}]},original));
-  assert.throws(()=>tradeCommand(form,{...order,charges:[{label:"Fee",amount:1}]},original));
+  const paid={...order,total:81,charges:[{label:"Fee",amount:1}]};
+  const rights={...old,trackedExtras:true,trackedPacks:true,exchangePriceOverride:true};
+  assert.ok(!basketTradeActions(paid,rights).includes("exchange"));
+  assert.ok(basketTradeActions(paid,{...rights,exchangeCharges:true}).includes("exchange"));
+  assert.deepEqual(tradeCommand(form,paid,original).charges,paid.charges);
+  assert.throws(()=>tradeCommand(form,{...paid,charges:[{label:"",amount:1}]},original));
+});
+
+test("partial tracked packs bind the exact remaining pieces to returns and exchanges",()=>{
+  const box={saleItemId:3,quantity:4,remaining:3,packFactor:2,canExchangePart:true,
+    returnSerials:[1,3,4].map(id=>({id,code:"SN"+id}))};
+  const invoice={saleId:1,invoice:"SN",multiLine:true,lines:[box,{saleItemId:4,quantity:1,remaining:1}]};
+  const basket={items:[],total:0,shiftId:1,customerId:null};
+  const form={...blankTrade,action:"return",line:3,byPack:true,quantity:"1",pin:"1234",reason:"Wrong size"};
+  for(const serialIds of [[],[1],[1,1],[1,2],[1,3,4]]){
+    assert.equal(reversalLines(invoice,{...form,serialIds}).next,undefined);
+    assert.throws(()=>tradeCommand({...form,serialIds},basket,invoice));
+  }
+  const first=reversalLines(invoice,form).serialChoices[2].change;
+  assert.equal(first.pin,"");
+  const second=reversalLines(invoice,{...form,...first}).serialChoices[0].change;
+  const chosen={...form,serialIds:second.serialIds};
+  const {next}=reversalLines(invoice,chosen);
+  assert.deepEqual(next.serialIds,[]);
+  const cmd=tradeCommand({...chosen,...next,line:4,quantity:"1",pin:"1234"},basket,invoice);
+  assert.deepEqual(cmd.serialIds,[4,1]);
+  assert.equal(cmd.quantity,2);
+  const swap=tradeCommand({...chosen,action:"exchange",partial:true,byPack:false,serialIds:[3],amount:"5"},
+    {...basket,items:[{variantId:5,quantity:1}],total:25},invoice);
+  assert.deepEqual(swap.partial,[{saleItemId:3,quantity:1,serialIds:[3]}]);
 });
 
 test("tracked customer payments need a customer and current server support and retain each selection",()=>{

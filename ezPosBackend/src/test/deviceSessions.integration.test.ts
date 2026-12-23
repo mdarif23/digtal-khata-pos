@@ -2609,11 +2609,51 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         FROM sale_items WHERE sale_id=$1 AND quantity=2 AND entered_quantity=1 AND conversion_factor=2
         AND variant_id IN ($2,$3) ORDER BY price`,[swap26.replacementId,batchV,serialV]);
       assert.deepEqual(overrides.rows,[{price:42,reason:"Twin rate"},{price:52,reason:"Pair rate"}]);
-      const sendBack={...reversal,key:randomUUID(),invoice:swap26.replacement,saleId:swap26.replacementId,
-        saleItemId:await item26(serialV),quantity:2,additional:[{saleItemId:await item26(batchV),quantity:2}]};
+      const serialItem=await item26(serialV),batchItem=await item26(batchV);
+      const serialLine=out.find((l:{saleItemId:number})=>l.saleItemId===serialItem);
+      assert.equal(serialLine.packFactor,2);
+      assert.equal(serialLine.canExchangePart,true);
+      const [firstSerial,secondSerial]=serialLine.returnSerials;
+      assert.equal(firstSerial.code,code26);
+      assert.equal(secondSerial.code,code26+"B");
+      const back={invoice:swap26.replacement,saleId:swap26.replacementId,saleItemId:serialItem};
+      const fees32=[{label:"Wrapping",amount:6},{label:"Handling",amount:4}];
+      const pieces=[{saleItemId:serialItem,quantity:1,serialIds:[secondSerial.id]},{saleItemId:batchItem,quantity:1}];
+      const part32={...exchange,...back,key:randomUUID(),additional:[batchItem],partial:pieces,
+        replacements:[packagePick],customerId:customer.id,charges:fees32,difference:3,reviewedTotal:50};
+      Object.assign(env,{nativeDelivery:false});
+      assert.equal((await ok({action:"status"})).exchangeCharges,false);
+      assert.equal((await call(part32)).status,403);
+      Object.assign(env,{nativeDelivery:true,windowsTracking:false,androidTracking:false});
+      assert.equal((await ok({action:"lookup",invoice:back.invoice})).lines.some((l:{saleItemId:number;returnSerials?:unknown[]})=>l.returnSerials),false);
+      assert.equal((await call(part32)).status,403);
+      Object.assign(env,{windowsTracking:platform==="windows",androidTracking:platform==="android"});
+      for(const patch of [{reviewedTotal:undefined},{reviewedTotal:49},{difference:2},
+        {charges:[{label:" ",amount:10}]},{charges:[{label:"Fee",amount:0}]},
+        ...[{serialIds:undefined},{serialIds:[secondSerial.id,secondSerial.id],quantity:2},
+          {serialIds:[99999999]},{packFactor:3}].map(x=>({partial:[{...pieces[0],...x},pieces[1]]}))]){
+        assert.ok([400,409].includes((await call({...part32,...patch})).status),JSON.stringify(patch));
+      }
+      assert.equal(await available(),0);
+      const sendBack={...reversal,...back,key:randomUUID(),quantity:1,serialIds:[secondSerial.id],
+        additional:[{saleItemId:batchItem,quantity:1}]};
+      for(const serialIds of [undefined,[99999999],[firstSerial.id,firstSerial.id]])
+        assert.ok([400,409].includes((await call({...sendBack,serialIds})).status));
       const restored=await ok(sendBack);
-      assert.equal(restored.cashOut,94);
+      assert.equal(restored.cashOut,47);
       assert.deepEqual(await recover(sendBack.key),restored);
+      assert.equal(await available(),1);
+      assert.equal((await snState()).status,"sold");
+      const leftSerial=(await ok({action:"lookup",invoice:back.invoice})).lines.find((l:{saleItemId:number;returnSerials?:unknown[]})=>l.saleItemId===serialItem);
+      assert.equal(leftSerial.remaining,1);
+      assert.deepEqual(leftSerial.returnSerials,[firstSerial]);
+      assert.ok([400,409].includes((await call(part32)).status));
+      const remainingSwap={...part32,partial:[{...pieces[0],serialIds:[firstSerial.id]},pieces[1]]};
+      const partDone=await ok(remainingSwap);
+      assert.deepEqual(await recover(part32.key),partDone);
+      assert.deepEqual(await ok(remainingSwap),partDone);
+      assert.deepEqual((await sql.query("SELECT label,amount::float8 amount FROM sale_charges WHERE sale_id=$1 ORDER BY sort_order",
+        [partDone.replacementId])).rows,fees32);
       assert.equal((await snState()).status,"in_stock");
       assert.equal(await available(),2);
       assert.equal(await stock(batchV),62);
@@ -2725,7 +2765,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       }
       assert.equal(await stock(batchV),60);
       assert.equal(await stock(serialV),58);
-      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:497.5});
+      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:547.5});
       assert.equal(closed.data.difference,0,JSON.stringify(closed));
     }
     }finally{Object.assign(env,flags)}

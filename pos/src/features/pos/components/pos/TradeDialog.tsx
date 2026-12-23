@@ -159,7 +159,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
   const choices = filled
     ? basketTradeActions(order!, rights)
     : (["return", "void"] as const);
-  const {available,selected,restock,rows,next,editQuantity,toggle} = reversalLines(original,form);
+  const {available,selected,restock,rows,next,editQuantity,toggle,serialChoices} = reversalLines(original,form);
   const reverse = form && ["return", "exchange", "void"].includes(form.action);
   const r = result ?? (!pending && !form ? history.last : undefined);
   return (
@@ -365,7 +365,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                           {selected?.packFactor && <label>
                             Return unit
                             <select className={input} value={form.byPack?"pack":"base"}
-                              onChange={e=>patch({byPack:e.target.value==="pack",quantity:"",amount:"",pin:""})}>
+                              onChange={e=>patch({byPack:e.target.value==="pack",quantity:"",serialIds:[],amount:"",pin:""})}>
                               <option value="base">Base units {selected.baseUnit}</option>
                               <option value="pack" disabled={selected.remaining<selected.packFactor}>
                                 {selected.packUnit || "Pack"} × {selected.packFactor}
@@ -376,10 +376,19 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                             {form.byPack?"Whole packages to restock":selected?.weighted?"Weight to restock":"Base units to restock"}
                             <input className={input} value={form.quantity} disabled={!selected}
                               inputMode={selected?.weighted?"decimal":"numeric"}
-                              onChange={e=>patch({quantity:e.target.value,amount:"",pin:""})}/>
+                              onChange={e=>patch({quantity:e.target.value,serialIds:[],amount:"",pin:""})}/>
                           </label>
                           {selected?.weighted && <p>Use up to three decimals in {selected.baseUnit || "the original unit"}.</p>}
                           {restock && <p>Restock {restock.quantity} {selected?.baseUnit || "base units"}</p>}
+                          {serialChoices && restock && <fieldset className="grid gap-2">
+                            <legend>Returned serials · {form.serialIds?.length??0} of {restock.quantity}</legend>
+                            <div className="grid max-h-40 gap-2 overflow-y-auto">
+                              {serialChoices.map(s=><label key={s.id} className="flex items-center gap-2 break-all">
+                                <input type="checkbox" checked={s.checked} onChange={()=>patch(s.change)} />
+                                {s.code}
+                              </label>)}
+                            </div>
+                          </fieldset>}
                         </div>
                       )}
                       {next && <Button variant="outline" onClick={() => patch(next)}>Add another line</Button>}

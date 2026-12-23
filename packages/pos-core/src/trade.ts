@@ -33,6 +33,7 @@ export type TradeRights = Record<Tender | Reversal | "split", boolean> & {
   trackedExchange?: boolean;
   trackedPacks?: boolean;
   exchangePriceOverride?: boolean;
+  exchangeCharges?: boolean;
   trackedExtras?: boolean;
   trackedPriceOverride?: boolean;
   trackedCustomerPayment?: boolean;
@@ -56,9 +57,10 @@ export type Original = {
     baseUnit?: string | null;
     packUnit?: string | null;
     packFactor?: number | null;
+    returnSerials?: {id:number;code:string}[];
   }[];
 };
-type Restock = { saleItemId: number; quantity: number; packFactor?: number };
+type Restock = { saleItemId: number; quantity: number; packFactor?: number; serialIds?:number[] };
 export type TradeWrite = { shiftId: number } & (
   | (BasketPricing & InstalledExtras & {
       action: Tender;
@@ -76,6 +78,7 @@ export type TradeWrite = { shiftId: number } & (
           additional?: number[];
           partial?: Restock[];
           replacements: TradeLine[];
+          charges?: InstalledExtras["charges"];
           discount?: BasketDiscount;
           couponCode?: string;
           reviewedTotal?: number;
@@ -268,7 +271,7 @@ export function tradeJournal(
   }
   return { read, start, resolve, reject, clear };
 }
-type Selection = { line:number; quantity:string; byPack?:boolean; partial?:boolean };
+type Selection = { line:number; quantity:string; byPack?:boolean; partial?:boolean; serialIds?:number[] };
 export type TradeForm = Selection & {
   savedLines?: Selection[];
   action: TradeWrite["action"];
@@ -332,7 +335,8 @@ export function basketTradeActions(basket: Basket, rights?: TradeRights | null) 
     (!hasExtras || !!rights?.trackedExtras);
   return (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
     .filter(action => {
-      if (action === "exchange") return !requiresSale(basket) && (!tracked || !!rights?.trackedExchange) &&
+      if (action === "exchange") return !basket.delivery && (!basket.charges?.length || !!rights?.exchangeCharges) &&
+        (!tracked || !!rights?.trackedExchange) &&
         (!basket.items.some(i=>i.priceOverride) || !!rights?.exchangePriceOverride);
       if (action === "card" || action === "bangla_qr")
         return !tracked || (trackedPayment && !!rights?.trackedVerifiedPayment);
@@ -342,7 +346,7 @@ export function basketTradeActions(basket: Basket, rights?: TradeRights | null) 
 
 export type ReturnLine = Original["lines"][number];
 export function selectReturnLine(line?:ReturnLine) {
-  return {line:line?.saleItemId??0,byPack:false,
+  return {line:line?.saleItemId??0,byPack:false,serialIds:[],
     quantity:line && !line.weighted && !line.packFactor ? "1" : ""};
 }
 
@@ -356,6 +360,17 @@ export function returnQuantity(line:ReturnLine, form:Pick<TradeForm,"quantity"|"
   const quantity=Number(input)*factor;
   if(!Number.isFinite(quantity) || quantity<=0 || quantity>99999 || quantity>line.remaining) return;
   return {quantity,...(form.byPack && {packFactor:factor})};
+}
+function selectedReturn(line:ReturnLine, selection:Selection) {
+  const units=returnQuantity(line,selection);
+  if(!units) return;
+  const ids=selection.serialIds??[];
+  if(line.returnSerials && units.quantity<line.quantity){
+    if(ids.length!==units.quantity || new Set(ids).size!==ids.length ||
+       ids.some(n=>!line.returnSerials!.some(s=>s.id===n))) return;
+    return {...units,serialIds:ids};
+  }
+  if(!ids.length) return units;
 }
 export function selectReversalLine(action: TradeForm["action"], line?: ReturnLine) {
   const partial = action === "exchange" && !!line && line.quantity !== line.remaining;
@@ -376,23 +391,29 @@ export function reversalLines(original: Original | undefined, form?: TradeForm) 
   const exchange = form?.action === "exchange";
   const editQuantity = form?.action === "return" || (exchange && !!form.partial);
   const toggle = exchange && selected?.canExchangePart && selected.quantity === selected.remaining
-    ? {partial:!form.partial, byPack:false, quantity:"", amount:"", pin:""} : undefined;
+    ? {partial:!form.partial, byPack:false, serialIds:[], quantity:"", amount:"", pin:""} : undefined;
   const restock = selected && form && editQuantity ? returnQuantity(selected,form) : undefined;
+  const serials=selected?.returnSerials && restock && restock.quantity<selected.quantity ? selected.returnSerials : undefined;
+  const chosen=form?.serialIds??[];
+  const serialChoices=serials?.map(({id,code})=>{
+    const checked=chosen.includes(id);
+    return {id,code,checked,change:{serialIds:checked?chosen.filter(n=>n!==id):[...chosen,id],amount:"",pin:""}};
+  });
   const canAdd = original?.multiLine && form && selected && available.length > 1 &&
-    saved.length < 99 && (restock || (exchange && !editQuantity));
+    saved.length < 99 && (selectedReturn(selected,form) || (exchange && !editQuantity));
   const next = canAdd ? {
     ...selectReversalLine(form.action),
-    savedLines:[...saved,{line:form.line,quantity:form.quantity,byPack:!!form.byPack,partial:!!form.partial}],
+    savedLines:[...saved,{line:form.line,quantity:form.quantity,byPack:!!form.byPack,partial:!!form.partial,...(chosen.length && {serialIds:chosen})}],
   } : undefined;
   const rows = saved.map(s => {
     const item = original?.lines.find(l => l.saleItemId === s.line);
-    const quantity = item && (exchange && !s.partial ? item.quantity : returnQuantity(item,s)?.quantity);
+    const quantity = item && (exchange && !s.partial ? item.quantity : selectedReturn(item,s)?.quantity);
     return {
       id:s.line, name:item?.name, quantity, unit:item?.baseUnit,
       remove:{savedLines:saved.filter(i => i.line !== s.line),amount:"",pin:""},
     };
   });
-  return {available,selected,restock,next,rows,editQuantity,toggle};
+  return {available,selected,restock,next,rows,editQuantity,toggle,serialChoices};
 }
 
 export function tradeCommand(
@@ -409,25 +430,26 @@ export function tradeCommand(
         !money(basket.total) || basket.total <= 0)
       throw Error("Review the tracked checkout and select an available payment or exchange.");
     checkTrackedLines(basket, tracked);
-    const { delivery, charges } = basket;
-    if (charges && (charges.length > 20 || charges.some(c =>
-      !c.label?.trim() || c.label.trim().length > 120 || !money(c.amount) || c.amount <= 0)))
-      throw Error("Check the charge names and amounts.");
+    const { delivery } = basket;
     if (delivery && (!delivery.name?.trim() || delivery.name.trim().length > 100 ||
         !delivery.phone || !/^(?:\+?88)?01\d{9}$/.test(delivery.phone.replace(/[\s()-]/g,"")) ||
         !delivery.address || delivery.address.trim().length < 5 || delivery.address.trim().length > 250 ||
         (delivery.instructions?.trim().length ?? 0) > 250))
       throw Error("Check the delivery recipient, phone and address.");
   }
+  const {charges}=basket;
+  if ((tracked.length || action==="exchange") && charges && (charges.length>20 || charges.some(c =>
+      !c.label?.trim() || c.label.trim().length>120 || !money(c.amount) || c.amount<=0)))
+    throw Error("Check the charge names and amounts.");
   const overrides = items.some(i=>i.priceOverride);
   if (tracked.length || action==="exchange") for (const {priceOverride: price} of items) {
     if (price && (!money(price.unitPrice) || price.unitPrice <= 0 ||
         !price.reason?.trim() || price.reason.trim().length > 300))
       throw Error("Enter a positive price and a reason for each override.");
   }
-  if((requiresSale(basket) && action==="exchange") ||
+  if((basket.delivery && action==="exchange") ||
      ((requiresSale(basket) || overrides) && (action==="return" || action==="void")))
-    throw Error("Use a new sale for delivery or extra charges.");
+    throw Error("Use a new sale for delivery.");
   if(basket.delivery && (!id(basket.delivery.zoneId) || !money(basket.delivery.quotedFee)))
     throw Error("Review the delivery fee.");
   if (adjustedBasket(basket) && (!money(basket.total) || basket.total <= 0))
@@ -471,14 +493,14 @@ export function tradeCommand(
     const partial: Restock[] = [];
     for (const {item,pick} of chosen) {
       if (pick.partial) {
-        const units = returnQuantity(item,pick);
-        if (!item.canExchangePart || !units) throw Error("Check the exchange quantity and unit.");
+        const units = selectedReturn(item,pick);
+        if (!item.canExchangePart || !units) throw Error("Check the exchange quantity, unit and selected serials.");
         partial.push({saleItemId:item.saleItemId,...units});
       } else if (item.quantity !== item.remaining) {
         throw Error("Enter the remaining quantity to exchange.");
       }
     }
-    const reviewed = overrides || tracked.length > 0 || items.some(i => !Number.isInteger(i.quantity)) || partial.length > 0;
+    const reviewed = !!charges?.length || overrides || tracked.length > 0 || items.some(i => !Number.isInteger(i.quantity)) || partial.length > 0;
     if (reviewed && (!original.multiLine || !money(basket.total) || basket.total <= 0))
       throw Error("Review the replacement basket on an updated register.");
     return {
@@ -487,6 +509,7 @@ export function tradeCommand(
       saleItemId,
       ...(chosen.length > 1 && {additional:chosen.slice(1).map(({item}) => item.saleItemId)}),
       replacements: items,
+      ...(charges?.length && {charges}),
       ...(partial.length > 0 && {partial}),
       ...((adjustedBasket(basket) || reviewed) && {
         reviewedTotal: basket.total, customerId: basket.customerId,
@@ -497,8 +520,8 @@ export function tradeCommand(
     };
   }
   const returns = chosen.map(({item,pick}) => {
-    const units = returnQuantity(item,pick);
-    if (!units) throw Error("Check the return quantity and selling unit.");
+    const units = selectedReturn(item,pick);
+    if (!units) throw Error("Check the return quantity, unit and selected serials.");
     return {saleItemId:item.saleItemId, ...units};
   });
   return { ...base, action, ...returns[0]!, ...(returns.length > 1 && {additional:returns.slice(1)}) };

@@ -43,6 +43,7 @@ const returnLine = z.object({
   saleItemId: id,
   quantity: nativeQuantity,
   packFactor: id.optional(),
+  serialIds: z.array(id).min(1).max(100).refine(ids=>new Set(ids).size===ids.length).optional(),
 }).strict();
 const change = {
   key,
@@ -93,6 +94,7 @@ const schema = z.union([
       additional: z.array(id).min(1).max(99).optional(),
       partial: z.array(returnLine).min(1).max(100).optional(),
       replacements: z.array(paymentLine).min(1).max(100),
+      charges:z.array(saleChargeSchema.extend({amount:money.positive()}).strict()).min(1).max(20).optional(),
       discount: nativeDiscount.optional(),
       couponCode: nativeCoupon.optional(),
       reviewedTotal: money.positive().optional(),
@@ -159,6 +161,8 @@ export async function tradeRights({ b, can, role, platform }: Actor) {
     return: env.nativeReturns && manager && can("sales.return"),
     exchange,
     trackedExchange: exchange && tracking,
+    trackedReturns: tracking && (exchange || (env.nativeReturns && manager && can("sales.return"))),
+    exchangeCharges: exchange && advancedEnabled() && env.nativeDelivery && can("pos.view"),
     trackedPacks: tracking && sell,
     exchangePriceOverride: exchange && advancedEnabled() && pricingEnabled() && can("pricing.price_override"),
     trackedPriceOverride: tracking && sell && pricingEnabled() && can("pricing.price_override"),
@@ -172,12 +176,12 @@ export async function tradeRights({ b, can, role, platform }: Actor) {
 // A fractional historical sale must remain returnable after a catalog edit.
 const returnUnits = `
   i.quantity::float8 AS quantity, base.abbreviation AS "baseUnit",
-  (coalesce(p.tracking_type,'none')='none') AS "canExchangePart",
+  coalesce(p.tracking_type,'none') AS tracking,
   (i.uom_conversion_id IS NULL AND coalesce(p.tracking_type,'none')='none'
     AND (coalesce(v.sold_by_weight,false) OR i.quantity<>trunc(i.quantity))) AS weighted,
   CASE WHEN i.uom_conversion_id IS NOT NULL AND i.conversion_factor BETWEEN 1 AND 99999
     AND i.conversion_factor=trunc(i.conversion_factor) AND i.entered_quantity=trunc(i.entered_quantity)
-    AND i.quantity=i.entered_quantity*i.conversion_factor AND coalesce(p.tracking_type,'none')='none'
+    AND i.quantity=i.entered_quantity*i.conversion_factor
     THEN i.conversion_factor::int END AS "packFactor", pack.abbreviation AS "packUnit"`;
 const returnTables = `FROM sale_items i
   JOIN product_variants v ON v.id=i.variant_id AND v.business_id=i.business_id
@@ -186,7 +190,7 @@ const returnTables = `FROM sale_items i
   LEFT JOIN product_unit_conversions c ON c.id=i.uom_conversion_id AND c.business_id=i.business_id
   LEFT JOIN units pack ON pack.id=c.unit_id AND pack.business_id=i.business_id`;
 
-async function lookup({ b, l }: Actor, invoice: string) {
+async function lookup({ b, l }: Actor, invoice: string, trackedReturns:boolean) {
   const {
     rows: [sale],
   } = await pool.query(
@@ -201,12 +205,22 @@ async function lookup({ b, l }: Actor, invoice: string) {
     );
   const { rows: lines } = await pool.query(
     `SELECT i.id AS "saleItemId",p.name,v.sku,${returnUnits},
+ CASE WHEN $3 AND p.tracking_type='serial' AND i.uom_conversion_id IS NOT NULL THEN
+  (SELECT coalesce(json_agg(json_build_object('id',sn.id,'code',sn.serial_number) ORDER BY sn.id),'[]')
+   FROM serial_numbers sn WHERE sn.business_id=i.business_id AND sn.sale_item_id=i.id
+     AND sn.variant_id=i.variant_id AND sn.status='sold') END AS "returnSerials",
  (i.quantity-coalesce((SELECT sum(r.quantity) FROM sale_refund_items r WHERE r.business_id=i.business_id AND r.sale_item_id=i.id),0))::float8 AS remaining
  ${returnTables} WHERE i.business_id=$1 AND i.sale_id=$2 ORDER BY i.id`,
-    [b, sale.saleId],
+    [b, sale.saleId,trackedReturns],
   );
-  return { ...sale, multiLine:advancedEnabled(), lines:advancedEnabled() ? lines :
-    lines.map(line=>({...line,weighted:false,packFactor:null,canExchangePart:false})) };
+  const advanced=advancedEnabled();
+  return { ...sale, multiLine:advanced, lines:lines.map(({tracking,returnSerials,...line})=>{
+    const trackedPack=trackedReturns && tracking!=="none" && !!line.packFactor;
+    return {...line,weighted:advanced && line.weighted,
+      canExchangePart:advanced && (tracking==="none" || trackedPack),
+      packFactor:advanced && (tracking==="none" || trackedPack) ? line.packFactor : null,
+      ...(trackedPack && returnSerials && {returnSerials})};
+  }) };
 }
 type Saved = {
   key: string;
@@ -290,7 +304,7 @@ export async function tradeOperation(
   }
   if (cmd.action === "lookup") {
     if (!allowed.return && !allowed.exchange && !allowed.void) throw deny();
-    return lookup(actor, cmd.invoice);
+    return lookup(actor, cmd.invoice, allowed.trackedReturns);
   }
   const hash = createHmac("sha256", env.jwtSecret)
     .update(JSON.stringify({ ...cmd, pin: undefined }))
@@ -387,20 +401,27 @@ export async function tradeOperation(
             if (new Set(parts).size !== parts.length || parts.some(id => !ids.includes(id)))
               throw new BadRequestError("Check the invoice lines selected for partial exchange.");
           }
-          const special = cmd.action === "exchange" ? cmd.partial ?? [] :
-            [cmd, ...cmd.additional ?? []].filter(i => i.packFactor || !Number.isInteger(i.quantity));
+          const special = cmd.action === "exchange" ? cmd.partial ?? [] : [cmd, ...cmd.additional ?? []];
           if (special.length) {
-            if (!advancedEnabled()) throw deny();
+            if (!advancedEnabled() && (cmd.action==="exchange" ||
+                special.some(i=>i.packFactor || i.serialIds || !Number.isInteger(i.quantity)))) throw deny();
             const lines = (await tx.execute(sql`SELECT i.id, ${sql.raw(returnUnits)} ${sql.raw(returnTables)}
               WHERE i.business_id=${b} AND i.sale_id=${cmd.saleId}
                 AND i.id IN (${sql.join(special.map(i => sql`${i.saleItemId}`), sql`,`)})
               ORDER BY i.id FOR SHARE OF i,v,p`)).rows;
             for (const i of special) {
               const line = lines.find(row => row.id === i.saleItemId);
-              if (!line || (cmd.action === "exchange" && !line.canExchangePart) ||
+              if (!line || (cmd.action === "exchange" && line.tracking!=="none" && !line.packFactor) ||
+                  (i.serialIds && (line.tracking!=="serial" || !line.packFactor || i.serialIds.length!==i.quantity)) ||
                   (i.packFactor ? i.packFactor !== line.packFactor || i.quantity % i.packFactor !== 0
                     : !Number.isInteger(i.quantity) && !line.weighted))
                 throw new BadRequestError("Check the original selling unit and return quantity.");
+              if (line.tracking!=="none" && line.packFactor &&
+                  (i.quantity!==Number(line.quantity) || i.serialIds || i.packFactor)) {
+                if(!allowed.trackedReturns) throw deny();
+                if(line.tracking==="serial" && i.quantity!==Number(line.quantity) && !i.serialIds)
+                  throw new BadRequestError("Select each serial being returned.");
+              }
             }
           }
         }
@@ -536,7 +557,8 @@ export async function tradeOperation(
       if (cmd.action === "exchange") {
         checkPricing({...cmd,items:cmd.replacements},can("pos.apply_discount"));
         checkInstalledLines(cmd.replacements, can("pricing.price_override"));
-        const adjusted = cmd.partial || cmd.discount || cmd.couponCode ||
+        if (cmd.charges && !allowed.exchangeCharges) throw deny();
+        const adjusted = cmd.charges || cmd.partial || cmd.discount || cmd.couponCode ||
           cmd.replacements.some(i => i.priceOverride || i.discount || i.batchId || i.serialNumbers || !Number.isInteger(i.quantity));
         if (adjusted && (!cmd.reviewedTotal || cmd.customerId === undefined ||
             (cmd.customerId && !can("customers.view"))))
@@ -547,9 +569,10 @@ export async function tradeOperation(
           ? {
               returns: [cmd.saleItemId, ...cmd.additional ?? []].map(saleItemId => {
                 const part = cmd.partial?.find(p => p.saleItemId === saleItemId);
-                return part ? {saleItemId, quantity:part.quantity} : {saleItemId};
+                return part ? {saleItemId, quantity:part.quantity,...(part.serialIds && {serialIds:part.serialIds})} : {saleItemId};
               }),
               replacements: cmd.replacements,
+              ...(cmd.charges && {charges:cmd.charges}),
               ...(cmd.reviewedTotal && {reviewedTotal:cmd.reviewedTotal,customerId:cmd.customerId ?? null}),
               ...(cmd.discount && {discount:cmd.discount}),
               ...(cmd.couponCode && {couponCode:cmd.couponCode}),
@@ -601,6 +624,7 @@ export async function tradeOperation(
             disposition: "restock",
             refundMethod: "original_tenders",
             quantities: [cmd, ...cmd.additional ?? []].map(({ saleItemId, quantity }) => ({ saleItemId, quantity })),
+            serialIds: [cmd, ...cmd.additional ?? []].flatMap(({saleItemId,serialIds})=>serialIds?[{saleItemId,serialIds}]:[]),
             idempotencyKey: cmd.key,
             approvalToken: token,
           },

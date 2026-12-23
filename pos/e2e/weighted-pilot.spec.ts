@@ -35,6 +35,7 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
   const partialExchange=returns && process.env.EZPOS_NATIVE_BASKETS==="true" &&
     process.env.EZPOS_NATIVE_EXCHANGES==="true";
   const trackedSwap=partialExchange && process.env.EZPOS_WINDOWS_TRACKING==="true";
+  const chargeSwap=trackedSwap && process.env.EZPOS_NATIVE_DELIVERY==="true";
   const batchName="Replacement tea", serialName="Replacement mug";
   if(trackedSwap){
     const lot=await seedProduct(request,shop,batchName,5,"batch");
@@ -301,6 +302,13 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
             await button("Change sell unit").filter({hasNotText:"duo"}).click();
             await page.getByRole("button",{name:/Twin pack/}).click();
             await expect(button("Change sell unit").filter({hasText:"duo"})).toHaveCount(2);
+            if(chargeSwap){
+              await button("Add charges").click();
+              await page.locator("#charge-label").fill("Exchange fee");
+              await page.locator("#charge-amount").fill("41");
+              await page.locator("#charge-amount").locator("../..").getByRole("button").click();
+              await button("Done").click();
+            }
           }else await page.getByText(boxed,{exact:true}).first().click();
           await button("Payments & returns").click();
           if(trackedSwap){
@@ -316,16 +324,17 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
           await expect(weight).toHaveValue("");
           await weight.fill("0.5");
           await expect(page.getByText(/^Restock 0\.5 /)).toBeVisible();
-          await page.getByLabel(/Cash difference/).fill(trackedSwap?"360":"10");
+          await page.getByLabel(/Cash difference/).fill(chargeSwap?"401":trackedSwap?"360":"10");
           await page.getByLabel("Reason").fill("Exchange loose tea");
           await page.getByLabel("Your manager PIN").fill("142857");
           await button("Confirm exchange").click();
           await expect(page.getByText("Exchange · completed")).toBeVisible();
-          await expect(page.getByText(trackedSwap?"Cash difference 360.00":"Cash difference 10.00")).toBeVisible();
+          await expect(page.getByText("Cash difference "+(chargeSwap?"401.00":trackedSwap?"360.00":"10.00"))).toBeVisible();
+          const replacement=(await page.getByText(/ → /).innerText()).split(" → ")[1]!;
           await button("Done").click();
           runE2ESql(`DO $$ BEGIN IF
             (SELECT count(*) FROM sale_refund_items WHERE business_id=${b} AND quantity=0.5 AND refund_total=50)<>1 OR
-            (SELECT count(*) FROM sales WHERE business_id=${b} AND exchange_of_sale_id IS NOT NULL AND final_total=${trackedSwap?410:60})<>1 OR
+            (SELECT count(*) FROM sales WHERE business_id=${b} AND exchange_of_sale_id IS NOT NULL AND final_total=${chargeSwap?451:trackedSwap?410:60})<>1 OR
             (SELECT quantity FROM inventory_stock WHERE business_id=${b} AND variant_id=${first.variantId}) IS DISTINCT FROM 8.875
             THEN RAISE EXCEPTION 'Partial exchange mismatch'; END IF; END $$;`);
           if(trackedSwap) runE2ESql(`DO $$ BEGIN IF
@@ -339,6 +348,28 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
             (SELECT count(*) FROM serial_numbers sn JOIN sale_items i ON i.id=sn.sale_item_id JOIN sales s ON s.id=i.sale_id
              WHERE sn.business_id=${b} AND sn.serial_number='EX-SN-2' AND sn.status='sold' AND s.exchange_of_sale_id IS NOT NULL)<>1
             THEN RAISE EXCEPTION 'Tracked exchange mismatch'; END IF; END $$;`);
+          if(chargeSwap){
+            const code=process.env.EZPOS_E2E_GATEWAY_FIXTURE?"EX-SN-5":"EX-SN-3";
+            await button("Payments & returns").click();
+            await button("Return items").click();
+            await page.getByLabel("Original invoice").fill(replacement);
+            await button("Find sale").click();
+            const mugs=originalLine.getByRole("option",{name:/Replacement mug/});
+            await originalLine.selectOption(await mugs.getAttribute("value") as string);
+            await page.getByLabel("Base units to restock").fill("1");
+            await page.getByRole("checkbox",{name:code}).check();
+            await page.getByLabel("Reason").fill("Single mug");
+            await page.getByLabel("Your manager PIN").fill("142857");
+            await button("Confirm return items").click();
+            await expect(page.getByText("Cash out 110.00 · Due reduced 0.00 · Electronic 0.00")).toBeVisible();
+            await button("Done").click();
+            runE2ESql(`DO $$ BEGIN IF
+              (SELECT count(*) FROM sale_charges c JOIN sales s ON s.id=c.sale_id WHERE s.business_id=${b}
+                AND s.exchange_of_sale_id IS NOT NULL AND c.label='Exchange fee' AND c.amount=41)<>1 OR
+              (SELECT status FROM serial_numbers WHERE business_id=${b} AND serial_number='${code}') IS DISTINCT FROM 'in_stock' OR
+              (SELECT status FROM serial_numbers WHERE business_id=${b} AND serial_number='EX-SN-2') IS DISTINCT FROM 'sold'
+              THEN RAISE EXCEPTION 'Partial serial return mismatch'; END IF; END $$;`);
+          }
         }
       }
     }
@@ -429,7 +460,7 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
         }
         await expect(page.getByRole("dialog").getByText("Packing · 5.00",{exact:true})).toBeVisible();
         await expect(page.getByRole("dialog").getByText(/Unit price 110\.00 · Lab rate/)).toBeVisible();
-        await expect(button("Exchange")).toHaveCount(0);
+        await expect(button("Exchange")).toHaveCount(!card && chargeSwap ? 1 : 0);
         await expect(page.getByRole("dialog").getByText(sn+" × 1")).toBeVisible();
         await button(method).click();
         if(card) await page.getByLabel("Cash portion (optional)").fill("15");

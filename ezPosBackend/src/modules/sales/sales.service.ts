@@ -4553,7 +4553,8 @@ export interface ExchangePayload {
   couponCode?: string;
   websiteExchangeId?:string|undefined;
   /** Installed registers can specify stock units. Omitted quantities require an untouched line. */
-  returns: { saleItemId: number; quantity?: number }[];
+  returns: { saleItemId: number; quantity?: number; serialIds?: number[] }[];
+  charges?: {label:string;amount:number}[];
   replacements: {
     variantId: number;
     quantity: number;
@@ -4736,6 +4737,8 @@ export async function createSaleExchange(
         notes: payload.notes,
         disposition: payload.disposition,
         refundMethod: payload.refundMethod,
+        ...(native && partial && {serialIds:payload.returns.flatMap(r=>
+          r.serialIds?[{saleItemId:r.saleItemId,serialIds:r.serialIds}]:[])}),
         ...(partial && { quantities: returnable.map(item => ({
           saleItemId: item.id,
           quantity: payload.returns.find(r => r.saleItemId === item.id)?.quantity ?? item.quantity,
@@ -4863,7 +4866,11 @@ export async function createSaleExchange(
       businessId,code:couponCode,afterDiscountTotal:totals.afterDiscount,customerId:original.customerId,
     }) : null;
     const couponAmount = coupon?.discountAmount ?? 0;
-    const replacementTotal = roundMoney(Math.max(0,totals.finalTotal-couponAmount));
+    // A named exchange fee is added after tax and coupons, outside the
+    // product revenue used for margin checks. Only installed tills submit it.
+    const charges=native && reviewed ? payload.charges??[] : [];
+    const chargesTotal=roundMoney(charges.reduce((sum,c)=>sum+c.amount,0));
+    const replacementTotal = roundMoney(Math.max(0,totals.finalTotal-couponAmount)+chargesTotal);
     if (reviewed && payload.reviewedTotal !== replacementTotal)
       throw new ConflictError("Replacement prices changed. Review the basket before exchanging.");
     await enforceDiscountPolicy(tx, {
@@ -4969,6 +4976,9 @@ export async function createSaleExchange(
     // The replacement is a real sale: batches AND the per-location stock row
     // must both move, plus the sale movement row — omitting the stock
     // decrement desynchronized batches from inventory_stock (audit R1).
+    if(charges.length) await tx.insert(saleCharges).values(charges.map((c,sortOrder)=>({
+      businessId,saleId:exchangeSale.id,label:c.label,amount:c.amount,sortOrder,
+    })));
     const exchangeWarrantyItems: WarrantyGenerationItem[] = [];
     if (coupon) await recordCouponRedemptionInTx(tx,{
       businessId,couponId:coupon.couponId,saleId:exchangeSale.id,customerId:original.customerId,
@@ -5195,6 +5205,7 @@ export async function createSaleExchange(
         refundTotal,
         replacementTotal,
         manualReplacementDiscount: totals.itemDiscount,
+        ...(charges.length && {charges,chargesTotal}),
         difference,
         refundMethod: difference < 0 ? payload.refundMethod : null,
         disposition: payload.disposition,
