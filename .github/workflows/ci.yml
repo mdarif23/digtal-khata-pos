@@ -89,6 +89,16 @@ jobs:
         working-directory: .
       - run: npx tsc --noEmit
       - run: npm run db:migrate
+      - name: Provision native checkout fixtures on the disposable CI database
+        run: |
+          # Device sessions exercise real basket and trade permissions. These
+          # optional pilot tables are deliberately outside production migrations.
+          for pilot in native-register native-trade native-customer-payments \
+                       native-stock native-office native-baskets android-counter \
+                       android-offline native-tenders native-displays; do
+            docker exec -i "${{ job.services.postgres.id }}" psql -X -U postgres \
+              -d ezpos_test -v ON_ERROR_STOP=1 < "drafts/${pilot}-pilot.sql"
+          done
       - name: Tests (unit + integration against the CI ezpos_test)
         run: INTEGRATION_TESTS=1 npm test
       - name: Rehearse optional operation receipts on disposable CI databases

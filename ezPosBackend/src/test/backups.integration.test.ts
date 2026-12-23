@@ -275,6 +275,11 @@ test("backups pipeline", { skip: !canRun }, async (t) => {
     const job = await pollRestore(started.body.data.id);
     assert.equal(job.status, "completed", JSON.stringify(job.error ?? job));
     assert.ok(job.preRestoreBackupId, "safety backup was taken");
+    const safety = await pollBackup(job.preRestoreBackupId);
+    assert.equal(safety.status, "completed");
+    assert.ok(safety.verifiedAt);
+    assert.equal(safety.manifest.recordCounts.customers, customersBefore.length);
+    assert.equal(safety.manifest.businessId, owner.businessId);
     const result = job.result;
     const customerCount = result.counts.find((c: any) => c.table === "customers");
     assert.equal(customerCount.actual, 1);

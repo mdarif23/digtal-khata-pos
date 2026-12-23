@@ -128,18 +128,6 @@ async function exportTable(
   });
 }
 
-async function countTable(
-  spec: BackupTableSpec,
-  businessId: number,
-): Promise<number> {
-  const scope = scopeSql(spec, businessId);
-  const result = await db.execute(
-    sql`SELECT count(*)::int AS count FROM ${spec.table} ${scope ? sql`WHERE ${scope}` : sql``}`,
-  );
-  const rows = (result as unknown as { rows?: Array<{ count: number }> }).rows ?? (result as unknown as Array<{ count: number }>);
-  return Number(rows[0]?.count ?? 0);
-}
-
 function stableStringify(value: unknown): string {
   return JSON.stringify(value);
 }
@@ -178,13 +166,7 @@ export async function buildBackupPackage(opts: {
     );
   }
 
-  opts.onProgress?.("counting", 0, tableNames.length + 2);
-  const recordCounts: Record<string, number> = {};
   let done = 0;
-  for (const name of tableNames) {
-    recordCounts[name] = await countTable(TABLE_SPECS[name]!, businessId);
-    opts.onProgress?.("counting", ++done, tableNames.length + 2);
-  }
 
   const manifest: BackupManifest = {
     formatVersion: BACKUP_FORMAT_VERSION,
@@ -197,7 +179,7 @@ export async function buildBackupPackage(opts: {
     createdAt: new Date().toISOString(),
     type: opts.type,
     modules: groups.map((g) => g.key),
-    recordCounts,
+    recordCounts: {},
     attachmentCounts: Object.fromEntries(
       attachmentSpecs.map((t) => [
         t,
@@ -275,10 +257,13 @@ export async function buildBackupPackage(opts: {
       const spec = TABLE_SPECS[tableName]!;
       opts.onProgress?.(`export:${tableName}`, done, tableNames.length + 2);
       const rows = await exportTable(spec, businessId);
+      // A separate count query can race with writes before this table is read.
+      manifest.recordCounts[tableName] = rows.length;
       const name = `data/${tableName}.json`;
       const content = Buffer.from(stableStringify(rows), "utf8");
       manifest.checksums[name] = createHash("sha256").update(content).digest("hex");
       await addEntry(name, content);
+      done++;
     }
   }
 

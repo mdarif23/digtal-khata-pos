@@ -31,7 +31,7 @@ import {
   type BackupTableSpec,
 } from "./backupModules.js";
 import { readBackupPackage, type BackupManifest, type ParsedPackage } from "./backupPackage.js";
-import { runBackupJob, requestBackup } from "./backups.service.js";
+import { requestBackup } from "./backups.service.js";
 import {
   backupStorageEnabled,
   fetchPackageFile,
@@ -486,7 +486,6 @@ export async function executeRestoreJob(jobId: number): Promise<void> {
         userId: job.actorUserId,
         type: "pre_restore",
       });
-      await runBackupJob(safety.id);
       const [safetyAfter] = await db
         .select({ status: businessBackups.status })
         .from(businessBackups)

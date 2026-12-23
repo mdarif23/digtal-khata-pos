@@ -72,9 +72,9 @@ export async function getActiveBackup(
 }
 
 /**
- * Creates a backup row and starts the job in the background. Concurrent
+ * Creates a backup row and starts one job. Concurrent
  * duplicates are rejected by the partial unique index (and checked here for
- * a friendlier 409). Returns immediately — the row is the progress handle.
+ * a friendlier 409). Only a pre-restore safety copy waits for completion.
  */
 export async function requestBackup(input: {
   businessId: number;
@@ -101,6 +101,9 @@ export async function requestBackup(input: {
     .returning();
   const row = inserted[0];
   if (!row) throw new ConflictError("Could not create the backup job.");
+  // Finish the safety copy and its notification/audit writes before the
+  // restore starts replacing rows. Never launch a second worker for this ID.
+  if (input.type === "pre_restore") return runBackupJob(row.id);
   void runBackupJob(row.id).catch((err) => {
     console.error(`Backup job ${row.id} crashed:`, err);
   });
