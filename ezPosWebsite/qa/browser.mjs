@@ -42,7 +42,7 @@ let unavailable = false,
   scheduleUnavailable = false,
   scheduled = false,
   delivery = "unavailable",
-  confirmedInHistory = false,
+  historyStatus = null,
   verificationRequests = 0,
   contact = 0,
   changes = [];
@@ -173,7 +173,7 @@ try {
     if (path.endsWith("/subscription-plans"))
       return send(
         simulateCheckout
-          ? plans.map((p) => ({ ...p, onlinePayment: true }))
+          ? plans.map((p) => ({ ...p, onlinePayment: true, checkoutMode: "sandbox" }))
           : plans,
       );
     if (path.endsWith("/payments/initiate")) {
@@ -264,6 +264,28 @@ try {
               currency: "BDT",
             },
           });
+    // Workspace requests include permissions alongside the store list.
+    if (path.endsWith("/storefronts") && url.searchParams.get("workspace") === "1") {
+      return send({
+        success: true,
+        data: {
+          stores: [],
+          access: {
+            manage: true,
+            hosted: true,
+            limit: 1,
+            design: true,
+            catalog: true,
+            orders: true,
+            customers: true,
+            marketing: true,
+            reports: true,
+            domains: true,
+            premium: false,
+          },
+        },
+      });
+    }
     if (
       path.endsWith("/storefronts") ||
       path.endsWith("/storefront-themes") ||
@@ -296,13 +318,13 @@ try {
     }
     if (path.endsWith("/payments") && partialHistory)
       return send({ success: true, data: [{ id: 7, status: "succeeded" }] });
-    if (path.endsWith("/payments") && confirmedInHistory)
+    if (path.endsWith("/payments") && historyStatus)
       return send({
         success: true,
         data: [
           {
             id: 7,
-            status: "succeeded",
+            status: historyStatus,
             amount: 500,
             currency: "BDT",
             invoiceNumber: "INV-SAMPLE-001",
@@ -747,7 +769,7 @@ try {
     await p.getByText("INV-SAMPLE-001").first().waitFor();
     simulateCheckout = true;
     await go("/account/billing");
-    await click("Pay now");
+    await click("Test payment");
     await p.getByText(/Checkout details could not be confirmed/).waitFor();
     assert.equal(checkoutCalls, 1);
     assert.equal(p.url(), base + "/account/billing");
@@ -771,7 +793,12 @@ try {
     await go("/payment/failed?businessId=42&paymentId=7");
     assert.match(await text(), /Back to billing/);
     await go("/payment/canceled");
-    assert.match(await text(), /Contact support/);
+    await p.getByRole("heading", { name: "Payment not confirmed" }).waitFor();
+    assert.match(await text(), /This link is missing its payment reference/);
+    assert.equal(
+      await p.getByRole("link", { name: "Back to billing" }).getAttribute("href"),
+      "/account/billing",
+    );
     const beforeVerify = verificationRequests;
     await go("/payment/success?paymentId=7&businessId=77&val_id=sample");
     await p.getByText(/Sign in with an account that has access/).waitFor();
@@ -797,11 +824,16 @@ try {
     assert.deepEqual(await p.evaluate(() => window.observedEvents), []);
     const beforeHistory = verificationRequests;
     await go("/payment/success?paymentId=7&businessId=42&lang=bn");
+    await p.getByText("পেমেন্টের তথ্য পাওয়া যায়নি।", { exact: true }).waitFor();
+    assert.equal(verificationRequests, beforeHistory);
+    assert.deepEqual(await p.evaluate(() => window.observedEvents), []);
+    historyStatus = "pending";
+    await go("/payment/success?paymentId=7&businessId=42&lang=bn");
     await p.getByText("পেমেন্ট প্রক্রিয়াধীন", { exact: true }).waitFor();
     await click("আবার যাচাই করুন");
     await p.getByText("পেমেন্ট প্রক্রিয়াধীন", { exact: true }).waitFor();
     assert.deepEqual(await p.evaluate(() => window.observedEvents), []);
-    confirmedInHistory = true;
+    historyStatus = "succeeded";
     await click("আবার যাচাই করুন");
     await p.getByText("এই পেমেন্ট আগেই যাচাই হয়েছে।").waitFor();
     assert.equal(verificationRequests, beforeHistory);
