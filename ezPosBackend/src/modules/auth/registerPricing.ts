@@ -26,7 +26,7 @@ type InstalledLine = {
   serialNumbers?:string[]|undefined;
   priceOverride?:{unitPrice:number;reason?:string|undefined;clearance?:boolean|undefined}|null|undefined;
 };
-export function checkInstalledLines(items:readonly InstalledLine[], canOverride:boolean) {
+export function checkInstalledLines(items:readonly InstalledLine[], canOverride:boolean, reviewedClearance=false) {
   for(const i of items){
     if (!Number.isInteger(i.quantity)){
       if(!advancedEnabled() || i.batchId || i.serialNumbers?.length || i.uomConversionId ||
@@ -36,7 +36,7 @@ export function checkInstalledLines(items:readonly InstalledLine[], canOverride:
     if(i.priceOverride){
       if(!advancedEnabled() || !pricingEnabled() || !canOverride)
         throw new ForbiddenError("Price override permission required.");
-      if(i.priceOverride.clearance || !nativeOverride.safeParse({
+      if((i.priceOverride.clearance && !reviewedClearance) || !nativeOverride.safeParse({
         unitPrice:i.priceOverride.unitPrice,reason:i.priceOverride.reason,
       }).success) throw new BadRequestError("Enter a positive price and an override reason.");
     }

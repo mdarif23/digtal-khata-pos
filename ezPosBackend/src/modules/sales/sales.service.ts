@@ -1485,6 +1485,8 @@ export interface TradeOperation {
   commit(tx: DbTransaction, result: Record<string, unknown>): Promise<void>;
 }
 export interface CreateSaleOptions {
+  /** Server-only comparison with the installed review before posting. */
+  installedReview?: ((prices?: ReservedPricing, vat?: number, net?: number[]) => void) | undefined;
   nativeCredit?: TradeOperation;
   /** Original installed register shift, shared by Windows and Android. */
   desktopShift?: number;
@@ -1617,7 +1619,7 @@ export async function createSale(
     // Verify the live cashier before accepting a new installed order. Hosted
     // completion uses the already authorized payload and fee from preflight.
     if(options.desktopShift !== undefined && !options.hostedCard)
-      checkInstalledLines(items,options.androidQuote?.canOverride===true || options.installedOverride===true);
+      checkInstalledLines(items,options.androidQuote?.canOverride===true || options.installedOverride===true, !!options.nativeCredit);
     if (options.desktopShift !== undefined && delivery && !options.hostedCard &&
         (!env.nativeDelivery || env.syncEnabled || !delivery.zoneId || delivery.quotedFee == null || data.reviewedTotal == null))
       throw new ConflictError("Review delivery on the connected register.");
@@ -2031,6 +2033,12 @@ export async function createSale(
       .where(eq(businesses.id, businessId));
     const minMarginPercent = rules?.margin == null ? null : Number(rules.margin);
     const revenue = lineNetRevenue(trustedItems, totals, couponDiscount);
+    options.installedReview?.({
+      lines: trustedItems.map(({variantId,quantity,unitPrice,priceListSource,listUnitPrice,uomSnapshot}) =>
+        ({variantId,quantity,unitPrice,priceListSource,listUnitPrice:listUnitPrice ?? null,uomSnapshot})),
+      taxes: [...taxRulesByVariant],
+      promotions: {...promoEvaluation,nearMisses:[]},
+    },totals.vat,revenue);
     const marginScope = { businessId, locationId, customerId, coupon: couponCode, discount, couponDiscount, vat: totals.vat };
     const assess = (costs: (number | null)[]) =>
       assessSaleMargin(marginScope, trustedItems, minimums, costs, revenue, minMarginPercent, finalTotalWithCoupon);
@@ -2986,6 +2994,7 @@ export async function createSale(
       await options.deviceReceipt.commit(tx, { ...review, opId: options.offlineOpId, status: "applied",
         saleId, invoiceNumber: newSale.invoiceNumber });
     }
+    options.installedReview?.();
     await options.nativeCredit?.commit(tx, { saleId, invoice: newSale.invoiceNumber, due: dueAmount });
     return {
       sale: newSale,

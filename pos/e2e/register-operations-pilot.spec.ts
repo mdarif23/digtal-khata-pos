@@ -42,7 +42,9 @@ test("register tools recover a committed due payment and reconcile the counted d
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
   try {
-    await expect(page.getByText(/Local storage ready/)).toBeVisible({ timeout: 25000 });
+    await expect(page.getByText(/Local storage ready/)).toBeVisible({
+      timeout: 25000,
+    });
     for (const [key, value] of Object.entries({
       origin: BACKEND,
       businessId: shop.businessId,
@@ -91,25 +93,27 @@ test("register tools recover a committed due payment and reconcile the counted d
       page.getByText("Take exact cash. Remaining 20.00"),
     ).toBeVisible();
     // Drop the response only after the real API has committed the collection.
-    await app.evaluate(() => {
-      const send = globalThis.fetch;
-      globalThis.fetch = async (...args) => {
-        const res = await send(...args);
-        if (
-          res.url.endsWith("/auth/device/operations") &&
-          res.ok &&
-          JSON.parse(String(args[1]?.body)).action === "collect"
-        ) {
-          await res.json();
-          globalThis.fetch = send;
-          return new Response(JSON.stringify({ message: "Interrupted" }), {
-            status: 503,
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-        return res;
-      };
-    });
+    const dropCollectionReply = () =>
+      app.evaluate(() => {
+        const send = globalThis.fetch;
+        globalThis.fetch = async (...args) => {
+          const res = await send(...args);
+          if (
+            res.url.endsWith("/auth/device/operations") &&
+            res.ok &&
+            JSON.parse(String(args[1]?.body)).action === "collect"
+          ) {
+            await res.json();
+            globalThis.fetch = send;
+            return new Response(JSON.stringify({ message: "Interrupted" }), {
+              status: 503,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return res;
+        };
+      });
+    await dropCollectionReply();
     await button("Confirm collect due").click();
     await expect(button("Check original operation")).toBeVisible();
     await page.reload();
@@ -118,16 +122,53 @@ test("register tools recover a committed due payment and reconcile the counted d
     await expect(page.getByText("DUE-WAVE-A · Remaining 20.00")).toBeVisible();
     await button("Done").click();
     await expect(page.getByText("Expected cash 145.00")).toBeVisible();
+    // Collect two invoices in order, including a partial balance. An existing
+    // single-invoice receipt must survive until the new request resolves.
+    runE2ESql(`INSERT INTO sales(business_id,location_id,customer_id,status,invoice_number,purchase_date,subtotal,final_total,due_amount,payment_status)
+      SELECT business_id,${shop.locationId},id,'completed','DUE-WAVE-B',now(),12.35,12.35,12.35,'unpaid'
+      FROM customers WHERE business_id=${shop.businessId} AND phone='01712345678'`);
+    await button("Collect due").click();
+    await page.getByLabel("Invoice, name or phone").fill("Wave customer");
+    await button("Find invoices").click();
+    await page.getByRole("button", { name: /DUE-WAVE-A.*20.00/ }).click();
+    await button("Add another invoice").click();
+    await button("Add DUE-WAVE-B · Due 12.35").click();
+    await page.getByLabel("Amount", { exact: true }).fill("20");
+    await expect(button("Confirm collect due")).toBeDisabled();
+    await page.getByLabel("Amount", { exact: true }).fill("25");
+    await expect(
+      page.getByText("DUE-WAVE-A · Pay 20.00 · Remaining 0.00"),
+    ).toBeVisible();
+    await expect(
+      page.getByText("DUE-WAVE-B · Pay 5.00 · Remaining 7.35"),
+    ).toBeVisible();
+    await dropCollectionReply();
+    await button("Confirm collect due").click();
+    await expect(button("Check original operation")).toBeVisible();
+    await page.reload();
+    await button("Register").click();
+    await button("Check original operation").click();
+    await expect(
+      page.getByText("DUE-WAVE-A · Paid 20.00 · Remaining 0.00"),
+    ).toBeVisible();
+    await expect(
+      page.getByText("DUE-WAVE-B · Paid 5.00 · Remaining 7.35"),
+    ).toBeVisible();
+    await button("Done").click();
+    await expect(page.getByText("Expected cash 170.00")).toBeVisible();
     await button("Close shift").click();
-    await page.getByLabel("Counted cash").fill("144");
+    await page.getByLabel("Counted cash").fill("169");
     await button("Confirm close shift").click();
     await expect(
-      page.getByText("Expected 145.00 · Difference -1.00"),
+      page.getByText("Expected 170.00 · Difference -1.00"),
     ).toBeVisible();
     runE2ESql(`DO $$ BEGIN
      IF (SELECT COUNT(*) FROM sale_payments p JOIN sales s ON s.id=p.sale_id WHERE s.business_id=${shop.businessId}
-      AND p.amount=40 AND s.due_amount=20)<>1 OR (SELECT COUNT(*) FROM register_transactions WHERE business_id=${shop.businessId}
-      AND reference_type='sale_payment')<>1 THEN RAISE EXCEPTION 'Verify payment and drawer'; END IF;
+      AND s.invoice_number='DUE-WAVE-A' AND p.amount IN (40,20) AND s.due_amount=0)<>2
+      OR (SELECT COUNT(*) FROM sale_payments p JOIN sales s ON s.id=p.sale_id WHERE s.business_id=${shop.businessId}
+      AND s.invoice_number='DUE-WAVE-B' AND p.amount=5 AND s.due_amount=7.35)<>1
+      OR (SELECT COUNT(*) FROM register_transactions WHERE business_id=${shop.businessId}
+      AND reference_type='sale_payment')<>3 THEN RAISE EXCEPTION 'Verify payment and drawer'; END IF;
      END $$;`);
   } finally {
     await app.close();

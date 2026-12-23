@@ -1,5 +1,7 @@
 import {
   isExchangePreview,
+  isPricingPreview,
+  type PricingCommand,
   tradeJournal,
   type ExchangePreviewCommand,
   type TradeHistory,
@@ -48,6 +50,13 @@ export function trades(
     clear: journal.clear,
     rights: () => call<TradeRights>({ action: "status" }),
     lookup: (invoice: string) => call<Original>({ action: "lookup", invoice }),
+    async pricing(command: PricingCommand) {
+      if (blocked()) throw Error("Check the outstanding register action.");
+      journal.clear();
+      const result = await call<unknown>(command);
+      if (!isPricingPreview(result)) throw Error("Review current prices again.");
+      return result;
+    },
     async preview(command: ExchangePreviewCommand, replacementTotal: number) {
       if (blocked()) throw Error("Check the outstanding register action.");
       journal.clear();
@@ -76,6 +85,7 @@ export function trades(
       const reply = await call<TradeReceipt>({
         action: "recover",
         key: pending.key,
+        ...(pending.action === "tenders" && {tenders: true}),
       });
       journal.resolve(reply, true);
       return reply;

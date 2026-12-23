@@ -5,6 +5,10 @@ import { before, after, describe, it } from "node:test";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import pg from "pg";
+import { exerciseBatchCollection } from "./batchCollections.js";
+import { qualifyPriceReview } from "./qualifyPriceReview.js";
+import { qualifyMarkdown } from "./qualifyMarkdown.js";
+import { qualifyTenders } from "./qualifyTenders.js";
 import { ensureTestTrial, selectTestBillingPlan } from "./paid-plan-fixture.js";
 
 const enabled = process.env.INTEGRATION_TESTS === "1" && !!process.env.DATABASE_URL;
@@ -1792,6 +1796,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         const ledger=await api("due-management/customers");
         assert.equal(ledger.status,200);
         assert.equal(ledger.data.find((row:{saleId:number})=>row.saleId===sale.id)?.outstandingAmount,20);
+        await exerciseBatchCollection({call,other,api,sql,businessId,locationId,customerId,shiftId,platform,saleId:sale.id});
         const before=(await sql.query("SELECT approval_required,register_reconciliation_policy FROM pos_settings WHERE business_id=$1",[businessId])).rows[0];
         try{
           await sql.query(`INSERT INTO pos_settings(business_id,approval_required,register_reconciliation_policy)
@@ -1808,7 +1813,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
             [businessId,before.approval_required,before.register_reconciliation_policy]);
           else await sql.query("DELETE FROM pos_settings WHERE business_id=$1",[businessId]);
         }
-        const close={action:"close",key:randomUUID(),shiftId,amount:144};
+        const close={action:"close",key:randomUUID(),shiftId,amount:169};
         const closed=await call(close);
         assert.equal(closed.data.difference,-1,JSON.stringify(closed));
         assert.deepEqual(await call(close),closed);
@@ -1816,7 +1821,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
           ON a.business_id=o.business_id AND a.request_id=o.op::text AND a.actor_user_id=o.user_id
           AND a.entity_id=o.shift_id AND a.action='register.native_'||o.action
           WHERE o.business_id=$1 AND o.shift_id=$2 ORDER BY o.action`,[businessId,shiftId]);
-        assert.deepEqual(audit.rows.map(row=>row.action),["cash_in","cash_out","close","collect","customer","open"]);
+        assert.deepEqual(audit.rows.map(row=>row.action),["cash_in","cash_out","close","collect","collect","customer","open"]);
         assert.equal((await call({...late,key:randomUUID()})).status,409);
         Object.assign(env,{nativeCash:false,nativeCustomers:false,nativeCollections:false});
         assert.deepEqual(await call(receipt),results[i]);
@@ -2053,6 +2058,9 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         assert.deepEqual((await call({action:"recover",key:tracked.key})).data,first.data);
         const close=await reg({action:"close",shiftId,key:randomUUID(),amount:57});
         assert.equal(close.data.difference,0,JSON.stringify(close));
+        await qualifyTenders({sql,api,reg,call,drawer,businessId,locationId,platform,env});
+        await qualifyPriceReview({sql,api,reg,call,drawer,businessId,locationId,platform,env,userId});
+        await qualifyMarkdown({sql,api,reg,call,drawer,businessId,locationId,platform,env});
       } finally {
         await sql.query("DELETE FROM loyalty_programs WHERE business_id=$1",[businessId]);
         Object.assign(env,flags);

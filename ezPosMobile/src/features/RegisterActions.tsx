@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
+import { planCollection } from "@ezpos/pos-core";
 import type {
   InvoiceDue,
   RegisterStatus,
@@ -34,7 +35,21 @@ export function RegisterActions({
     [phone, enter] = useState(""),
     [amount, pad] = useState("");
   const [list, found] = useState<InvoiceDue[]>(),
-    [invoice, select] = useState<InvoiceDue>();
+    [selected, select] = useState<InvoiceDue[]>([]);
+  const [adding, setAdding] = useState(false);
+  const invoice = selected[0];
+  const more = status?.rights.collectBatch
+    ? (list?.filter(
+        (row) =>
+          row.customerId === invoice?.customerId &&
+          !selected.some((line) => line.saleId === row.saleId),
+      ) ?? [])
+    : [];
+  function pick(lines: InvoiceDue[]) {
+    select(lines);
+    setAdding(false);
+    pad("");
+  }
   const [done, finish] = useState(false);
   const titles = {
     open: t("Open shift", "শিফট খোলা"),
@@ -66,6 +81,14 @@ export function RegisterActions({
     />
   );
   const number = Number(amount);
+  const collection =
+    action === "collect" && shift
+      ? planCollection(shift.id, selected, number)
+      : undefined;
+  const allocations =
+    collection && "allocations" in collection
+      ? collection.allocations
+      : undefined;
   function submit() {
     if (!shift || !action) return;
     const shiftId = shift.id;
@@ -73,15 +96,8 @@ export function RegisterActions({
     if (action === "customer")
       cmd = { action, name: text.trim(), phone: phone.trim(), shiftId };
     else if (action === "collect") {
-      if (!invoice) return;
-      cmd = {
-        action,
-        shiftId,
-        saleId: invoice.saleId,
-        customerId: invoice.customerId,
-        balance: invoice.balance,
-        amount: number,
-      };
+      if (!collection || adding) return;
+      cmd = collection;
     } else cmd = { action, note: text.trim(), amount: number, shiftId };
     void run(async () => {
       await api.write(cmd);
@@ -94,9 +110,7 @@ export function RegisterActions({
       ? !!text.trim() && /^\+?\d{7,18}$/.test(phone.trim())
       : /^\d{1,8}(\.\d{0,2})?$/.test(amount) &&
         number > 0 &&
-        (action === "collect"
-          ? !!invoice && number <= invoice.balance
-          : !!text.trim());
+        (action === "collect" ? !!collection && !adding : !!text.trim());
   if (pending)
     return (
       <View style={ui.card}>
@@ -116,6 +130,8 @@ export function RegisterActions({
         {button(t("Check original operation", "আগের অনুরোধ যাচাই করুন"), () =>
           run(async () => {
             await api.recover();
+            set(undefined);
+            pick([]);
             finish(true);
           }),
         )}
@@ -145,6 +161,12 @@ export function RegisterActions({
               {last.invoice} · {t("Remaining", "বাকি")} {money(last.remaining!)}
             </Text>
           ) : null}
+          {last.allocations?.map((line) => (
+            <Text key={line.saleId} style={ui.label}>
+              {line.invoice} · {t("Paid", "আদায়")} {money(line.amount)} ·{" "}
+              {t("Remaining", "বাকি")} {money(line.remaining)}
+            </Text>
+          ))}
           {last.difference != null ? (
             <Text style={ui.label}>
               {t("Difference", "পার্থক্য")} {money(last.difference)}
@@ -192,6 +214,7 @@ export function RegisterActions({
           <Field
             label={t("Invoice, name or phone", "ইনভয়েস, নাম বা ফোন")}
             maxLength={90}
+            editable={!busy}
             value={text}
             onChangeText={(v) => {
               type(v);
@@ -208,6 +231,14 @@ export function RegisterActions({
               {t("No outstanding invoice here.", "এই শাখায় বাকি নেই।")}
             </Text>
           ) : null}
+          {status?.rights.collectBatch ? (
+            <Text style={ui.detail}>
+              {t(
+                "Search by name or phone to collect several invoices for one customer. Select the first invoice to pay.",
+                "একজন গ্রাহকের একাধিক ইনভয়েসের বাকি আদায়ের জন্য নাম বা ফোন দিয়ে খুঁজুন। আগে যে ইনভয়েসের টাকা নেবেন সেটি বাছুন।",
+              )}
+            </Text>
+          ) : null}
           {list?.map((i) => (
             <Button
               key={i.saleId}
@@ -221,7 +252,7 @@ export function RegisterActions({
                 " · " +
                 money(i.balance)
               }
-              onPress={() => select(i)}
+              onPress={() => pick([i])}
             />
           ))}
         </View>
@@ -230,12 +261,70 @@ export function RegisterActions({
           {invoice ? (
             <>
               <Text style={ui.label}>
-                {invoice.invoice} · {invoice.name} · {money(invoice.balance)}
+                {invoice.name} · {invoice.suffix}
               </Text>
-              <Text style={ui.detail}>
-                {t("Exact cash only. Remaining", "শুধু সমপরিমাণ নগদ। বাকি")}{" "}
-                {money(invoice.balance - number)}
-              </Text>
+              {selected.map((line, i) => (
+                <Text key={line.saleId} style={ui.detail}>
+                  {i + 1}. {line.invoice} · {t("Due", "বাকি")}{" "}
+                  {money(line.balance)}
+                </Text>
+              ))}
+              {selected.length === 1 ? (
+                <Text style={ui.detail}>
+                  {t("Exact cash only. Remaining", "শুধু সমপরিমাণ নগদ। বাকি")}{" "}
+                  {money(invoice.balance - (collection?.amount ?? 0))}
+                </Text>
+              ) : (
+                <Text style={ui.detail}>
+                  {t("Total due", "মোট বাকি")}{" "}
+                  {money(selected.reduce((sum, line) => sum + line.balance, 0))}
+                  .{" "}
+                  {t(
+                    "Collect exact cash in this order. Only the last invoice may be partially paid.",
+                    "এই ক্রমে সমপরিমাণ নগদ নিন। শুধু শেষ ইনভয়েসে আংশিক আদায় করা যাবে।",
+                  )}
+                </Text>
+              )}
+              {more.length
+                ? button(
+                    adding
+                      ? t("Cancel adding", "যোগ বাতিল")
+                      : t("Add another invoice", "আরেকটি ইনভয়েস যোগ করুন"),
+                    () => setAdding(!adding),
+                    false,
+                    true,
+                  )
+                : null}
+              {adding &&
+                more.map((line) => (
+                  <Button
+                    key={line.saleId}
+                    quiet
+                    disabled={busy}
+                    title={
+                      t("Add", "যোগ করুন") +
+                      " " +
+                      line.invoice +
+                      " · " +
+                      money(line.balance)
+                    }
+                    onPress={() => pick([...selected, line])}
+                  />
+                ))}
+              {selected.length > 1
+                ? button(
+                    t("Remove last invoice", "শেষ ইনভয়েস সরান"),
+                    () => pick(selected.slice(0, -1)),
+                    false,
+                    true,
+                  )
+                : null}
+              {button(
+                t("Change selection", "নির্বাচন বদলান"),
+                () => pick([]),
+                false,
+                true,
+              )}
             </>
           ) : null}
           {action !== "collect" ? (
@@ -264,6 +353,21 @@ export function RegisterActions({
               <Pad value={amount} setValue={pad} />
             </>
           )}
+          {allocations && !adding ? (
+            <>
+              <Text style={ui.heading}>
+                {t("Review cash allocation", "আদায়ের হিসাব যাচাই করুন")} ·{" "}
+                {money(number)}
+              </Text>
+              {allocations.map((line, i) => (
+                <Text key={line.saleId} style={ui.label}>
+                  {selected[i]?.invoice} · {t("Pay", "আদায়")}{" "}
+                  {money(line.amount)} · {t("Remaining", "বাকি")}{" "}
+                  {money(line.balance - line.amount)}
+                </Text>
+              ))}
+            </>
+          ) : null}
           {button(
             t("Confirm", "নিশ্চিত করুন") + " · " + titles[action],
             submit,

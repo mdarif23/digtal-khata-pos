@@ -6,6 +6,13 @@ export type InvoiceDue = {
   suffix: string | null;
   balance: number;
 };
+type Allocation = { saleId: number; balance: number; amount: number };
+type Collection = {
+  action: "collect";
+  shiftId: number;
+  customerId: number;
+} & (Allocation | { amount: number; allocations: Allocation[] });
+
 export type RegisterWrite =
   | { action: "open"; drawer: number; amount: number }
   | { action: "close"; shiftId: number; amount: number }
@@ -16,14 +23,7 @@ export type RegisterWrite =
       note: string;
     }
   | { action: "customer"; shiftId: number; name: string; phone: string }
-  | {
-      action: "collect";
-      shiftId: number;
-      saleId: number;
-      customerId: number;
-      balance: number;
-      amount: number;
-    };
+  | Collection;
 export type RegisterStatus = {
   shift: {
     id: number;
@@ -37,6 +37,7 @@ export type RegisterStatus = {
     cash: boolean;
     customer: boolean;
     collect: boolean;
+    collectBatch?: boolean;
   };
   approval: boolean;
 };
@@ -46,6 +47,7 @@ export type RegisterPending = {
   shiftId: number | null;
   amount?: number;
   balance?: number;
+  allocations?: Allocation[];
 };
 export type RegisterReceipt = {
   key: string;
@@ -56,6 +58,13 @@ export type RegisterReceipt = {
   invoice?: string;
   paymentId?: number;
   remaining?: number;
+  allocations?: {
+    saleId: number;
+    invoice: string;
+    paymentId: number;
+    amount: number;
+    remaining: number;
+  }[];
   expected?: number;
   difference?: number;
 };
@@ -72,6 +81,95 @@ const money = (v: unknown): v is number =>
   Math.abs(v * 100 - cents(v)) < 0.00001;
 const positiveId = (v: unknown) =>
   typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+
+function validAllocations(lines: Allocation[], total: number) {
+  return (
+    Array.isArray(lines) &&
+    lines.length >= 2 &&
+    lines.length <= 25 &&
+    money(total) &&
+    total > 0 &&
+    total <= 10_000_000 &&
+    lines.every(
+      (line, index) =>
+        positiveId(line?.saleId) &&
+        money(line.balance) &&
+        line.balance <= 99_999_999.99 &&
+        money(line.amount) &&
+        line.amount > 0 &&
+        (index === lines.length - 1
+          ? line.amount <= line.balance
+          : line.amount === line.balance),
+    ) &&
+    new Set(lines.map((line) => line.saleId)).size === lines.length &&
+    lines.reduce((sum, line) => sum + cents(line.amount), 0) === cents(total)
+  );
+}
+
+// The cashier chooses the allocation order. Every selected invoice must
+// receive cash. Only the final one can be partially covered by this preview.
+export function planCollection(
+  shiftId: number,
+  invoices: InvoiceDue[],
+  amount: number,
+): Collection | undefined {
+  const first = invoices[0];
+  if (
+    !first ||
+    !positiveId(shiftId) ||
+    !positiveId(first.customerId) ||
+    invoices.some((line) => line.customerId !== first.customerId) ||
+    !money(amount) ||
+    amount <= 0 ||
+    amount > 10_000_000
+  )
+    return;
+  const customerId = first.customerId;
+  if (invoices.length === 1) {
+    const { saleId, balance } = first;
+    if (!positiveId(saleId) || !money(balance) || amount > balance) return;
+    return { action: "collect", shiftId, customerId, saleId, balance, amount };
+  }
+  let left = cents(amount);
+  const allocations = invoices.map(({ saleId, balance }) => {
+    const paid = Math.min(left, cents(balance));
+    left -= paid;
+    return { saleId, balance, amount: paid / 100 };
+  });
+  if (!left && validAllocations(allocations, amount))
+    return { action: "collect", shiftId, customerId, amount, allocations };
+}
+
+function checkAllocationReceipt(
+  pending: RegisterPending,
+  reply: RegisterReceipt,
+) {
+  const lines = pending.allocations!;
+  const paid = reply.allocations;
+  if (
+    !validAllocations(lines, pending.amount!) ||
+    reply.paymentId !== undefined ||
+    reply.invoice !== undefined ||
+    reply.remaining !== undefined ||
+    !Array.isArray(paid) ||
+    paid.length !== lines.length ||
+    lines.some((line, index) => {
+      const leg = paid[index];
+      return (
+        !leg ||
+        leg.saleId !== line.saleId ||
+        leg.amount !== line.amount ||
+        !positiveId(leg.paymentId) ||
+        typeof leg.invoice !== "string" ||
+        !leg.invoice.trim() ||
+        !money(leg.remaining) ||
+        cents(leg.remaining) !== cents(line.balance) - cents(line.amount)
+      );
+    }) ||
+    new Set(paid.map((leg) => leg.paymentId)).size !== lines.length
+  )
+    throw invalid();
+}
 
 // Keep contact data and movement notes out of the local recovery record.
 // Resolve a missing response on the issuing API before allowing another write.
@@ -112,8 +210,27 @@ export function registerJournal(
       pending.amount = cmd.amount;
     }
     if (cmd.action === "collect") {
-      if (!money(cmd.balance) || cmd.amount > cmd.balance) throw invalid();
-      pending.balance = cmd.balance;
+      if (!positiveId(cmd.customerId) || cmd.amount > 10_000_000)
+        throw invalid();
+      if ("allocations" in cmd) {
+        if (
+          "saleId" in cmd ||
+          "balance" in cmd ||
+          !validAllocations(cmd.allocations, cmd.amount)
+        )
+          throw invalid();
+        pending.allocations = cmd.allocations.map(
+          ({ saleId, balance, amount }) => ({ saleId, balance, amount }),
+        );
+      } else {
+        if (
+          !positiveId(cmd.saleId) ||
+          !money(cmd.balance) ||
+          cmd.amount > cmd.balance
+        )
+          throw invalid();
+        pending.balance = cmd.balance;
+      }
     }
     save({ ...old, pending });
   }
@@ -121,7 +238,14 @@ export function registerJournal(
     const p = read().pending;
     if (!p || !reply || reply.key !== p.key) throw invalid();
     if (reply.action === "cancelled") {
-      if (!recovery || reply.shiftId !== null) throw invalid();
+      if (
+        !recovery ||
+        reply.shiftId !== null ||
+        reply.amount !== undefined ||
+        reply.allocations !== undefined ||
+        reply.paymentId !== undefined
+      )
+        throw invalid();
     } else {
       if (
         reply.action !== p.action ||
@@ -130,12 +254,16 @@ export function registerJournal(
         reply.amount !== p.amount
       )
         throw invalid();
-      if (
-        reply.action === "collect" &&
-        (!positiveId(reply.paymentId) ||
-          !reply.invoice ||
-          !money(reply.remaining) ||
-          cents(reply.remaining) !== cents(p.balance!) - cents(p.amount!))
+      if (p.allocations) {
+        if (reply.action !== "collect") throw invalid();
+        checkAllocationReceipt(p, reply);
+      } else if (
+        reply.allocations !== undefined ||
+        (reply.action === "collect" &&
+          (!positiveId(reply.paymentId) ||
+            !reply.invoice ||
+            !money(reply.remaining) ||
+            cents(reply.remaining) !== cents(p.balance!) - cents(p.amount!)))
       )
         throw invalid();
       if (reply.action === "customer" && !positiveId(reply.customerId))

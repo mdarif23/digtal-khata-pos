@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { trades } from "../src/platform/trade.ts";
 import { cashScope } from "../src/platform/cash.ts";
-import { tradeCommand, blankTrade, previewCommand, usedBasket } from "@ezpos/pos-core";
+import { tradeCommand, blankTrade, previewCommand, usedBasket,
+  startTender, editTender, reviewedTender, tenderState, pricingCommand } from "@ezpos/pos-core";
 import { canApprove, exchangeContext, newTradeForm, quotedExchange, reviseSelection, settlement } from "../src/platform/reversal.ts";
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "wave-b-")),
@@ -52,6 +53,113 @@ const order = {
   shiftId: 5, customerId: null, total: 25,
   items: [{variantId: 8, quantity: 1, uomConversionId: null}],
 };
+const tenderRights = {
+  tenders: true, gift_card: true, split: true, due: true, store_credit: true, loyalty_points: true, pricingReview: true,
+  redemption: { rate: 2, min: 1, max: 30 },
+};
+const draft = {...blankTrade, action: "tenders"};
+const gift = {giftAmount: "৫", giftCode: "ABCD-EFGH-JKLM"};
+const quote = {total: 26.25, vat: 1.25, usesTaxRules: false, review: "SIGNED_REVIEW", belowMinimum: true};
+
+test("pricing preview is read-only and revising the VAT, batch or clearance invalidates a manager review", async t => {
+  const f = fixture(t);
+  const batch = {...order, vatPercent: 5, items: [{...order.items[0], batchId: 20, markdownId: 8}]};
+  const form = startTender(draft, batch);
+  assert.equal(form.markdownId, 8);
+  assert.equal(form.vatPercent, "5");
+  const cmd = pricingCommand({...form, ...gift, pricingPin: "198234", pricingReason: "Private"}, batch);
+  assert.equal(cmd.markdownId, 8);
+  assert.equal(cmd.vatPercent, 5);
+  assert.equal(cmd.action, "previewPricing");
+  for (const key of ["giftCode", "giftAmount", "key", "pricingPin", "pricingReason", "total"])
+    assert.equal(key in cmd, false);
+  let reply = quote;
+  const client = f.client(async c => {
+    assert.deepEqual(c, cmd);
+    return reply;
+  });
+  assert.deepEqual(await client.pricing(cmd), quote);
+  for (const invalid of [{...quote, total: -9}, {...quote, review: ""}, {...quote, vat: "1.25"}]) {
+    reply = invalid;
+    await assert.rejects(client.pricing(cmd), /prices/);
+  }
+  assert.deepEqual(client.read(), {});
+  const reviewed = {...reviewedTender(form, quote), ...gift, amount: "২১.২৫",
+    pricingReason: "Clearance", pricingPin: "১৯৮২৩৪", pricingManagerId: "৫৯"};
+  assert.equal(tenderState(reviewed, batch, tenderRights, quote).ready, true);
+  const result = tradeCommand(reviewed, batch);
+  assert.equal(result.cash, 21.25);
+  assert.equal(result.pricingManagerId, 59);
+  assert.equal(result.pricingPin, "198234");
+  assert.equal(result.total, 26.25);
+  assert.equal(tenderState(reviewed, batch, {...tenderRights, split: false}, quote).ready, false);
+  assert.equal(tenderState(reviewed, batch, {...tenderRights, gift_card: false}, quote).ready, false);
+  for (const change of [{vatPercent: "7"}, {markdownId: 0}, {clearance: true}]) {
+    const next = editTender(reviewed, change);
+    assert.equal(next.pricingPin, "");
+    for (const key of ["pricingReview", "approvedTotal", "giftAmount", "giftCode"])
+      assert.equal(key in next, false);
+    assert.equal(tenderState(next, batch, tenderRights, quote).ready, false);
+  }
+  const edited = editTender(reviewed, {giftCode: "ABCD-EFGH-JKMN"});
+  assert.equal(edited.pricingPin, "");
+  assert.equal(edited.pricingReview, quote.review);
+  assert.equal(tenderState(edited, batch, tenderRights, quote).ready, false);
+});
+
+test("a manager-only quote blocks a second payment route until the current price is reviewed", () => {
+  const start = startTender(draft, order, true);
+  const amount = {...start, giftAmount: "25", giftCode: gift.giftCode};
+  assert.equal(tenderState(amount, order, tenderRights).ready, false);
+  const next = {...reviewedTender(start, quote), amount: "26.25"};
+  assert.equal(tenderState(next, order, tenderRights, quote).ready, false);
+  const approved = {...next, pricingPin: "1234", pricingReason: "Manager review"};
+  assert.equal(tenderState(approved, order, tenderRights, {...quote, review: "new"}).ready, false);
+  assert.equal(tenderState(approved, order, tenderRights, quote).ready, true);
+  const cashOnly = tradeCommand(approved, order);
+  assert.deepEqual(cashOnly.tenders, []);
+  assert.equal(cashOnly.cash, 26.25);
+});
+
+test("a gift and three customer methods recover without cash or a second debit after restart", async t => {
+  const f = fixture(t);
+  const basket = {...order, customerId: 16};
+  const form = {...reviewedTender(draft, quote), ...gift, creditAmount: "7.25", loyaltyAmount: "6", dueAmount: "8",
+    pricingPin: "198234", pricingReason: "Private"};
+  assert.equal(tenderState(form, basket, tenderRights, quote).ready, true);
+  const cmd = tradeCommand(form, basket, undefined, tenderRights.redemption);
+  assert.deepEqual(cmd.tenders, [
+    {method: "gift_card", amount: 5, code: "ABCDEFGHJKLM"},
+    {method: "store_credit", amount: 7.25}, {method: "loyalty_points", amount: 6, points: 3}, {method: "due", amount: 8},
+  ]);
+  assert.equal(cmd.cash, 0);
+  let receipt, posted = 0;
+  const client = f.client(async input => {
+    posted++;
+    receipt = {key: input.key, shiftId: 5, invoice: "INV-35", saleId: 35, status: "completed", action: "tenders",
+      total: 26.25, cash: 0, tenders: input.tenders, due: 8};
+    throw Error("offline");
+  });
+  await assert.rejects(client.write(cmd), /offline/);
+  const secret = /ABCDEFGHJKLM|giftCode|198234|Private|SIGNED_REVIEW/;
+  assert.doesNotMatch(JSON.stringify(client.read()), secret);
+  f.restart();
+  let reply = {...receipt, tenders: [{method: "store_credit", amount: 5}, ...receipt.tenders.slice(1)]};
+  const offline = f.client(async input => {
+    assert.deepEqual(input, {action: "recover", key: receipt.key, tenders: true});
+    return reply;
+  });
+  await assert.rejects(offline.recover(), /original/);
+  assert.ok(offline.read().pending);
+  await assert.rejects(offline.pricing(pricingCommand(draft, basket)), /original/);
+  reply = receipt;
+  assert.equal(usedBasket(await offline.recover()), true);
+  assert.equal(offline.read().pending, undefined);
+  assert.doesNotMatch(JSON.stringify(offline.read()), secret);
+  assert.equal(offline.read().last.due, 8);
+  assert.equal(posted, 1);
+});
+
 const selection = {
   ...newTradeForm("exchange", original), line: 17, quantity: "1", partial: true, serialIds: [8],
 };

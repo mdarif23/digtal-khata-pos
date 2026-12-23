@@ -17,6 +17,10 @@ import {
 } from "../../utils/handleError.js";
 import { registerAccess, ownShift } from "./registerOperations.js";
 import {
+  installedPriceFields, installedPriceRights, applyInstalledPricing,
+  pricePreviewSchema, previewInstalledPricing,
+} from "./reviewPricing.js";
+import {
   createSale,
   createMultipleRefunds,
   cancelSale,
@@ -71,7 +75,29 @@ const exchangeSelection = {
   reviewedTotal: money.positive().optional(),
   customerId: id.nullable().optional(),
 };
+const giftCode = z.string().trim().max(32).regex(/^[A-Za-z0-9 -]+$/)
+  .transform(code => code.replace(/[ -]/g, "").toUpperCase())
+  .pipe(z.string().regex(/^[2-9A-HJ-NP-Z]{12}$/, "Enter the full gift card code."));
+const tender = z.discriminatedUnion("method", [
+  z.object({ method: z.literal("gift_card"), amount: money.positive(), code: giftCode }).strict(),
+  z.object({ method: z.literal("store_credit"), amount: money.positive() }).strict(),
+  z.object({ method: z.literal("due"), amount: money.positive() }).strict(),
+  z.object({ method: z.literal("loyalty_points"), amount: money.positive(), points: money.positive() }).strict(),
+]);
 // Keep the existing serialized command field order stable for RC.32 retries.
+const orderFields = {
+  key,
+  shiftId: id,
+  items: z.array(paymentLine).min(1).max(100),
+  delivery:saleInputV1.shape.delivery.unwrap().extend({zoneId:id,quotedFee:money}).strict().optional(),
+  charges:z.array(saleChargeSchema.extend({amount:money.positive()}).strict()).max(20).optional(),
+  discount: nativeDiscount.optional(),
+  couponCode: nativeCoupon.optional(),
+  customerId: id.nullable(),
+  total: money.positive(),
+  cash: money,
+  ...installedPriceFields,
+};
 const schema = z.union([
   z.object({ action: z.literal("status") }).strict(),
   z
@@ -80,23 +106,20 @@ const schema = z.union([
       invoice: z.string().trim().min(1).max(50),
     })
     .strict(),
-  z.object({ action: z.literal("recover"), key }).strict(),
+  z.object({ action: z.literal("recover"), key, tenders: z.literal(true).optional() }).strict(),
   z
     .object({
       action: z.enum(["due", "card", "bangla_qr", "store_credit", "loyalty_points"]),
       points: z.number().positive().multipleOf(0.01).optional(),
-      key,
-      shiftId: id,
-      items: z.array(paymentLine).min(1).max(100),
-      delivery:saleInputV1.shape.delivery.unwrap().extend({zoneId:id,quotedFee:money}).strict().optional(),
-      charges:z.array(saleChargeSchema.extend({amount:money.positive()}).strict()).max(20).optional(),
-      discount: nativeDiscount.optional(),
-      couponCode: nativeCoupon.optional(),
-      customerId: id.nullable(),
-      total: money.positive(),
-      cash: money,
+      ...orderFields,
     })
     .strict(),
+  z.object({
+    action: z.literal("tenders"),
+    ...orderFields,
+    tenders: z.array(tender).max(4),
+  }).strict(),
+  pricePreviewSchema,
   z
     .object({
       action: z.literal("return"),
@@ -141,10 +164,16 @@ const conflict = () =>
 const installed = async () =>
   !!(await pool.query("SELECT to_regclass('native_trade_operations') AS name"))
     .rows[0].name;
-async function customerPaymentsReady() {
-  return env.nativeCustomerPayments && !!(await pool.query(
-    "SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('native_trade_operations') AND conname='native_trade_customer_action_check' AND convalidated",
-  )).rowCount;
+async function paymentCapabilities() {
+  if (!env.nativeCustomerPayments && !env.nativeCash) return { customer: false, tenders: false };
+  const row = (await pool.query(`
+    SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint
+    WHERE conrelid=to_regclass('native_trade_operations')
+      AND conname='native_trade_customer_action_check' AND convalidated`)).rows[0];
+  return {
+    customer: env.nativeCustomerPayments && !!row,
+    tenders: env.nativeCash && !!row?.definition.includes("'tenders'"),
+  };
 }
 export async function tradeEnabled() {
   return (
@@ -155,15 +184,18 @@ export async function tradeEnabled() {
       env.nativeReturns ||
       env.nativeExchanges ||
       env.nativeVoids ||
-      await customerPaymentsReady()) &&
+      await paymentCapabilities().then(p => p.customer || p.tenders)) &&
     (await installed())
   );
 }
-export async function tradeRights({ b, can, role, platform }: Actor) {
+export async function tradeRights(actor: Actor) {
+  const { b, can, role, platform } = actor;
   const sell = can("pos.create_sale") && can("products.view");
   const manager = (role === "owner" || role === "manager") && can("sales.view");
+  const caps = await paymentCapabilities();
+  const tenders = sell && caps.tenders;
   const payments = sell && role === "owner" && can("customers.view") &&
-    can("customers.view_ledger") && await customerPaymentsReady();
+    can("customers.view_ledger") && caps.customer;
   const program = payments && can("loyalty.view") ? await getLoyaltyProgram(b) : null;
   const redemption = program?.isActive && program.redeemValue > 0
     ? { rate: program.redeemValue, min: program.minRedemptionPoints, max: program.maxRedemptionPointsPerSale }
@@ -172,6 +204,10 @@ export async function tradeRights({ b, can, role, platform }: Actor) {
   const tracking = advancedEnabled() && can("inventory.view") &&
     (platform === "windows" ? env.windowsTracking : env.androidTracking);
   return {
+    tenders,
+    trackedTenders: tracking && tenders,
+    gift_card: tenders && caps.customer,
+    ...installedPriceRights(actor),
     store_credit: payments,
     loyalty_points: !!redemption,
     redemption,
@@ -213,6 +249,23 @@ const returnTables = `FROM sale_items i
   LEFT JOIN units pack ON pack.id=c.unit_id AND pack.business_id=i.business_id`;
 
 type Rights = Awaited<ReturnType<typeof tradeRights>>;
+
+// Only the sale engine sees a gift card code. Native receipts and audit rows
+// contain the applied amounts, never a code or other bearer credential.
+function validateTenders(cmd: Extract<Command, {action: "tenders"}>, allowed: Rights) {
+  const { tenders, cash, total, customerId } = cmd;
+  if (!tenders.length && !cmd.pricingReview)
+    throw new BadRequestError("Review prices before taking a cash-only payment here.");
+  if (new Set(tenders.map(row => row.method)).size !== tenders.length)
+    throw new BadRequestError("Use each payment method only once.");
+  if (tenders.length + Number(cash > 0) > 1 && !allowed.split) throw deny();
+  if (tenders.some(row => !allowed[row.method])) throw deny();
+  if (!customerId && tenders.some(row => row.method !== "gift_card"))
+    throw new BadRequestError("Choose a customer for credit, points or due.");
+  const sum = tenders.reduce((n, row) => n + Math.round(row.amount * 100), Math.round(cash * 100));
+  if (sum !== Math.round(total * 100))
+    throw new BadRequestError("The payment amounts must equal the reviewed total.");
+}
 
 // Re-read tender provenance under the invoice lock before settling. A prior
 // exchange can supply replacement value but cannot create refundable cash.
@@ -376,11 +429,12 @@ async function readReceipt({ b, l, t, u }: Actor, r: Saved, recheck: boolean) {
   return { ...r, status: r.action === "cancelled" ? "cancelled" : "completed" };
 }
 
-export async function lockRedemption(tx:Tx,b:number,amount:number,points?:number) {
+export async function lockRedemption(tx:Tx,b:number,amount:number,points?:number,exactValue = false) {
   const {rows:[program]}=await tx.execute(sql`
     SELECT redeem_value FROM loyalty_programs
     WHERE business_id=${b} AND is_active AND redeem_value>0 FOR SHARE`);
-  if(!program || !points || roundMoney(amount/Number(program.redeem_value))!==points)
+  if(!program || !points || roundMoney(amount/Number(program.redeem_value))!==points ||
+      (exactValue && roundMoney(points*Number(program.redeem_value))!==amount))
     throw new ConflictError("Loyalty rate changed. Review the points before paying.");
 }
 
@@ -545,6 +599,7 @@ export async function tradeOperation(
   if (cmd.action === "status") {
     return {...allowed,...await verifiedMethods(b,allowed)};
   }
+  if (cmd.action === "previewPricing") return previewInstalledPricing(cmd, actor);
   if (cmd.action === "lookup") {
     if (!allowed.return && !allowed.exchange && !allowed.void) throw deny();
     return lookup(actor, cmd.invoice, allowed);
@@ -570,7 +625,7 @@ export async function tradeOperation(
     throw conflict();
   }
   const hash = createHmac("sha256", env.jwtSecret)
-    .update(JSON.stringify({ ...cmd, pin: undefined }))
+    .update(JSON.stringify({ ...cmd, pin: undefined, pricingPin: undefined, pricingReason: undefined }))
     .digest("hex");
   const load = async (tx: Tx) => {
     await tx.execute(
@@ -613,6 +668,10 @@ export async function tradeOperation(
     async (tx) =>
       (await load(tx)) ?? (cmd.action === "recover" ? save(tx, {}) : undefined),
   );
+  // Older readers cannot compare tender allocations or clear a paid basket
+  // for this action. Leave the journal pending until a capable reader checks it.
+  if (prior?.action === "tenders" && cmd.action === "recover" && !cmd.tenders)
+    throw new ConflictError("Recover this split payment with an updated register.");
   if (prior) return readReceipt(actor, prior, cmd.action === "recover");
   if (cmd.action === "recover" || !allowed[cmd.action]) throw deny();
   let availableCash=0;
@@ -623,6 +682,10 @@ export async function tradeOperation(
       await ownShift(tx, actor, cmd.shiftId);
       if (cmd.action === "loyalty_points") {
         await lockRedemption(tx,b,roundMoney(cmd.total-cmd.cash),cmd.points);
+      }
+      if (cmd.action === "tenders") {
+        const points = cmd.tenders.find(row => row.method === "loyalty_points");
+        if (points) await lockRedemption(tx, b, points.amount, points.points, true);
       }
       await checkPending(tx,b,cmd.shiftId);
       if ("saleId" in cmd) availableCash=await lockReversal(tx,actor,allowed,cmd);
@@ -657,6 +720,13 @@ export async function tradeOperation(
         values.redeemed = roundMoney(cmd.total - cmd.cash);
         if (cmd.action === "loyalty_points") values.points = cmd.points;
       }
+      if (cmd.action === "tenders") {
+        const due = cmd.tenders.find(row => row.method === "due")?.amount ?? 0;
+        if (values.due !== due) throw conflict();
+        values.tenders = cmd.tenders.map(({ method, amount, ...details }) => ({
+          method, amount, ...("points" in details && {points: details.points}),
+        }));
+      }
       await save(tx, {
         ...("saleId" in cmd
           ? { saleId: cmd.saleId, invoice: cmd.invoice }
@@ -675,7 +745,8 @@ export async function tradeOperation(
     const trackedPayment = "items" in cmd && cmd.items.some(i => i.batchId || i.serialNumbers);
     if (trackedPayment) {
       const verified = cmd.action === "card" || cmd.action === "bangla_qr";
-      if (!(verified ? allowed.trackedVerifiedPayment : allowed.trackedCustomerPayment)) throw deny();
+      if (!(verified ? allowed.trackedVerifiedPayment :
+        cmd.action === "tenders" ? allowed.trackedTenders : allowed.trackedCustomerPayment)) throw deny();
       if ((cmd.delivery || cmd.charges?.length) && !allowed.trackedExtras) throw deny();
       if (cmd.items.some(i => i.priceOverride) && !allowed.trackedPriceOverride) throw deny();
     }
@@ -687,17 +758,26 @@ export async function tradeOperation(
          (!advancedEnabled() || !env.nativeDelivery || !can("pos.view") || !can("products.view")))
         throw deny();
 
-      if (
+      if (cmd.customerId && !can("customers.view")) throw deny();
+      if ((cmd.action === "card" || cmd.action === "bangla_qr") &&
+        Object.keys(installedPriceFields).some(field => Object.hasOwn(cmd, field)))
+        throw new BadRequestError("Complete this price review with a non-provider payment.");
+      if (cmd.action === "tenders") validateTenders(cmd, allowed);
+      else if (
         cmd.cash >= cmd.total ||
         (cmd.cash > 0 && !allowed.split) ||
-        (cmd.customerId && !can("customers.view")) ||
         (["due", "store_credit", "loyalty_points"].includes(cmd.action) && !cmd.customerId) ||
         ((cmd.action === "loyalty_points") !== (cmd.points !== undefined))
       )
         throw new BadRequestError(
           "Check the cash portion, customer and payment method.",
         );
-      const amount = Math.round((cmd.total - cmd.cash) * 100) / 100;
+      const noncash = cmd.action === "tenders"
+        ? cmd.tenders.map(row => ({
+            method: row.method, amount: row.amount,
+            ...(row.method === "gift_card" && {reference: row.code}),
+          }))
+        : [{ method: cmd.action, amount: roundMoney(cmd.total - cmd.cash) }];
       const data = createSalePayloadSchema.parse({
         customerId: cmd.customerId,
         ...(cmd.delivery && {delivery:cmd.delivery}),
@@ -710,20 +790,21 @@ export async function tradeOperation(
         vatPercent: 0,
         reviewedTotal: cmd.total,
         payments: [
-          { method: cmd.action, amount },
+          ...noncash,
           ...(cmd.cash
             ? [{ method: "cash", amount: cmd.cash, tendered: cmd.cash }]
             : []),
         ],
       });
-      if (cmd.action !== "card" && cmd.action !== "bangla_qr")
-        await createSale(b, l, u, data, t, {
+      if (cmd.action !== "card" && cmd.action !== "bangla_qr") {
+        await applyInstalledPricing(cmd, actor, data, installedReview => createSale(b, l, u, data, t, {
+          installedReview,
           desktopShift: cmd.shiftId,
           installedOverride:can("pricing.price_override"),
           nativeCredit: operation,
           trackedCustomerPayment: trackedPayment,
-        });
-      else
+        }));
+      } else
         await startCardCheckout({
           businessId: b,
           locationId: l,

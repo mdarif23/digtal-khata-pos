@@ -30,6 +30,13 @@ const id = z.number().int().positive().max(2147483647);
 const key = z.uuid();
 const cash = z.number().min(0).max(99999999.99).multipleOf(0.01);
 const amount = cash.positive();
+const allocation = z
+  .object({
+    saleId: id,
+    balance: amount,
+    amount: amount.max(10000000),
+  })
+  .strict();
 const input = z.union([
   z.object({ action: z.literal("status") }).strict(),
   z
@@ -71,10 +78,21 @@ const input = z.union([
       action: z.literal("collect"),
       key,
       shiftId: id,
+      // Preserve the field order used to digest existing single-invoice requests.
       saleId: id,
       customerId: id,
       balance: amount,
       amount: amount.max(10000000),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("collect"),
+      key,
+      shiftId: id,
+      customerId: id,
+      amount: amount.max(10000000),
+      allocations: z.array(allocation).min(2).max(25),
     })
     .strict(),
 ]);
@@ -100,7 +118,10 @@ export async function registerEnabled() {
   );
 }
 
-export async function registerAccess(header: string | undefined, trade = false) {
+export async function registerAccess(
+  header: string | undefined,
+  trade = false,
+) {
   const s = await verifyDevice(header);
   if (
     !s.terminalId ||
@@ -141,7 +162,9 @@ export async function registerAccess(header: string | undefined, trade = false) 
     u,
     owner,
     active,
-    can, platform:s.platform, role: actor.membership.roleSlug,
+    can,
+    platform: s.platform,
+    role: actor.membership.roleSlug,
     rights: {
       open: active && can("cash_register.open"),
       close: active && can("cash_register.close"),
@@ -191,7 +214,11 @@ export async function registerOperation(
       return {
         shift,
         drawers,
-        rights: { ...rights, cash: rights.cash && !approval },
+        rights: {
+          ...rights,
+          cash: rights.cash && !approval,
+          collectBatch: rights.collect,
+        },
         approval,
       };
     }
@@ -309,50 +336,78 @@ export async function registerOperation(
         details = { customerId: customer.id };
       } else if (cmd.action === "collect") {
         if (!rights.collect) throw deny();
-        const {
-          rows: [sale],
-        } =
-          await tx.execute(sql`SELECT due_amount FROM sales WHERE business_id=${b} AND location_id=${l}
-        AND customer_id=${cmd.customerId} AND id=${cmd.saleId} AND status='completed' FOR UPDATE`);
-        if (!sale || Number(sale.due_amount) !== cmd.balance)
-          throw new ConflictError(
-            "Invoice changed. Review the outstanding balance.",
-          );
-        if (cmd.amount > cmd.balance)
-          throw new BadRequestError("Collect at most the outstanding amount.");
-        const payload = customerPaymentSchema.parse({
-          saleId: cmd.saleId,
-          amount: cmd.amount,
-          tendered: cmd.amount,
-          paymentMethod: "cash",
-          idempotencyKey: cmd.key,
-        });
-        // With a parent transaction the caller owns drawer attribution.
-        const payment = await recordCustomerPayment(b, payload, u, [l], tx);
+        const batch = "allocations" in cmd;
+        const lines = batch ? cmd.allocations : [cmd];
+        const cents = (n: number) => Math.round(n * 100);
         if (
-          Math.round(payment.outstandingAfter * 100) !==
-          Math.round(cmd.balance * 100) - Math.round(cmd.amount * 100)
+          new Set(lines.map((line) => line.saleId)).size !== lines.length ||
+          lines.some((line, index) =>
+            index === lines.length - 1
+              ? line.amount > line.balance
+              : line.amount !== line.balance,
+          ) ||
+          lines.reduce((sum, line) => sum + cents(line.amount), 0) !==
+            cents(cmd.amount)
         )
-          throw conflict();
-        await recordDueCollectionInTx(
-          tx,
-          b,
-          u,
-          l,
-          cmd.amount,
-          payment.paymentId,
-          t,
-        );
-        const posted =
-          await tx.execute(sql`SELECT FROM register_transactions WHERE business_id=${b} AND session_id=${cmd.shiftId}
-        AND user_id=${u} AND reference_type='sale_payment' AND reference_id=${payment.paymentId} AND amount=${cmd.amount}`);
-        if (posted.rowCount !== 1) throw conflict();
-        details = {
-          paymentId: payment.paymentId,
-          invoice: payment.invoiceNumber,
-          amount: cmd.amount,
-          remaining: payment.outstandingAfter,
-        };
+          throw new BadRequestError(
+            "Review the invoices and exact cash total.",
+          );
+
+        // Lock all invoices in a stable order before any ledger write. An
+        // invoice changed on another till invalidates the entire collection.
+        for (const line of [...lines].sort((a, b) => a.saleId - b.saleId)) {
+          const {
+            rows: [sale],
+          } = await tx.execute(sql`SELECT due_amount FROM sales
+            WHERE business_id=${b} AND location_id=${l} AND customer_id=${cmd.customerId}
+            AND id=${line.saleId} AND status='completed' FOR UPDATE`);
+          if (!sale || Number(sale.due_amount) !== line.balance)
+            throw new ConflictError(
+              "Invoice changed. Review the outstanding balance.",
+            );
+        }
+        const allocations = [];
+        for (const line of lines) {
+          const payload = customerPaymentSchema.parse({
+            saleId: line.saleId,
+            amount: line.amount,
+            tendered: line.amount,
+            paymentMethod: "cash",
+            // Each payment has its own key, with the outer operation and all
+            // receipts committed in this transaction. Keep legacy keys intact.
+            idempotencyKey: batch ? cmd.key + ":" + line.saleId : cmd.key,
+          });
+          const payment = await recordCustomerPayment(b, payload, u, [l], tx);
+          if (
+            cents(payment.outstandingAfter) !==
+            cents(line.balance) - cents(line.amount)
+          )
+            throw conflict();
+          // A parent transaction owns drawer attribution for each payment.
+          await recordDueCollectionInTx(
+            tx,
+            b,
+            u,
+            l,
+            line.amount,
+            payment.paymentId,
+            t,
+          );
+          const posted = await tx.execute(sql`SELECT FROM register_transactions
+            WHERE business_id=${b} AND session_id=${cmd.shiftId} AND user_id=${u}
+            AND reference_type='sale_payment' AND reference_id=${payment.paymentId}
+            AND amount=${line.amount}`);
+          if (posted.rowCount !== 1) throw conflict();
+          const leg = {
+            paymentId: payment.paymentId,
+            invoice: payment.invoiceNumber,
+            amount: line.amount,
+            remaining: payment.outstandingAfter,
+          };
+          if (batch) allocations.push({ saleId: line.saleId, ...leg });
+          else details = leg;
+        }
+        if (batch) details = { amount: cmd.amount, allocations };
       } else {
         if (!rights.cash) throw deny();
         await addCashMovement(

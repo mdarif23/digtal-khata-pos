@@ -470,14 +470,16 @@ export async function quote(header: string | undefined, input: unknown) {
   if (
     !totals.installedLines ||
     totals.finalTotal <= 0 ||
-    totals.marginProtection.reviewKey
+    (totals.marginProtection.reviewKey && !(advancedEnabled() && pricingEnabled() && env.nativeCash))
   )
     throw new BadRequestError(
       "This cart requires review at a staffed counter.",
     );
   const key = randomUUID();
   const saleDate = new Date().toISOString();
+  const reviewRequired = !!totals.marginProtection.reviewKey;
   const reviewed = {
+    ...(reviewRequired && {reviewRequired}),
     order,
     scope: binding(s),
     saleDate,
@@ -490,6 +492,7 @@ export async function quote(header: string | undefined, input: unknown) {
   if(value.length>50000) throw new BadRequestError("Split the basket before taking payment.");
   return {
     value,
+    ...(reviewRequired && {reviewRequired}),
     signature: signature(value),
     key,
     total: totals.finalTotal,
@@ -518,9 +521,10 @@ export async function pay(header: string | undefined, input: unknown) {
     .parse(input);
   if (signature(proof.value) !== proof.signature)
     throw new BadRequestError("Invalid quote.");
-  const { order, scope, saleDate, key, total, lines, deliveryFee } = z
+  const { order, scope, saleDate, key, total, lines, deliveryFee, reviewRequired } = z
     .object({
       order: cart,
+      reviewRequired:z.boolean().optional(),
       scope: z.string(),
       saleDate: z.iso.datetime(),
       key: z.uuid(),
@@ -529,6 +533,7 @@ export async function pay(header: string | undefined, input: unknown) {
       lines: z.string(),
     })
     .parse(JSON.parse(proof.value));
+  if (reviewRequired) throw new ForbiddenError("Use connected manager review for this basket.");
   if (scope !== binding(s))
     throw new ForbiddenError("Use the original Android till.");
   checkCustomer(s, order.customerId);

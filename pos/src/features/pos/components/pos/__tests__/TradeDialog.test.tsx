@@ -42,6 +42,113 @@ it.each(["loyalty_points","store_credit"])("reviews and confirms a Windows %s sp
   expect(finish).toHaveBeenCalledTimes(1);
 });
 
+it.each(["tenders", "due"])("signals a compatible reader only for pending tenders, recovering %s", async action => {
+  vi.stubGlobal("ezposDesktop",{terminalId:9});
+  const user=userEvent.setup(), finish=vi.fn();
+  const pending={action, key:"pending-35", shiftId:7, cash:0, total:20};
+  let recovered=false;
+  post.mockImplementation(async (_,cmd)=>{
+    if(cmd.action==="local") return reply(recovered ? {} : {pending});
+    recovered=true;
+    return reply({...pending, due:action==="due" ? 20 : 0, saleId:31, invoice:"INV-31", status:"completed"});
+  });
+  render(<TradeDialog blocked finish={finish} basket={()=>({customerId:null,total:0,items:[]})}/>);
+  await user.click(await screen.findByRole("button",{name:"Check original transaction"}));
+  expect(await screen.findByText("INV-31")).toBeTruthy();
+  expect(post).toHaveBeenCalledWith("/auth/device/trade",{
+    action:"recover",key:pending.key,...(action==="tenders" && {tenders:true}),
+  });
+  expect(finish).toHaveBeenCalledTimes(1);
+});
+
+async function openTender(customerId:number|null = 5, split = true) {
+  vi.stubGlobal("ezposDesktop",{terminalId:9});
+  const user=userEvent.setup();
+  const finish=vi.fn();
+  const items=[{variantId:2,quantity:1,uomConversionId:null}];
+  get.mockResolvedValue(reply({id:7,terminalId:9}));
+  post.mockImplementation(async (_path,cmd)=>{
+    if(cmd.action==="local") return reply({});
+    if(cmd.action==="status") return reply({
+      split, tenders:true, pricingReview:true, gift_card:true, due:true, store_credit:true, loyalty_points:true,
+      redemption:{rate:2,min:1,max:10},
+    });
+    if(cmd.action==="previewPricing") return reply({
+      total:21,vat:1,usesTaxRules:false,review:"REVIEW",belowMinimum:true,
+    });
+    return reply({action:cmd.action,invoice:"INV-35",status:"completed",saleId:35,cash:cmd.cash,total:cmd.total,
+      due:cmd.tenders.find((row:{method:string})=>row.method==="due")?.amount ?? 0, tenders:cmd.tenders});
+  });
+  render(<TradeDialog blocked={false} finish={finish} basket={()=>({customerId,total:20,items})}/>);
+  const click=async(name:string)=>user.click(await screen.findByRole("button",{name}));
+  await click("Payments & returns");
+  await click("Gift card, split and reviewed cash");
+  const type=async(label:string,value:string)=>user.type(await screen.findByLabelText(label),value);
+  return {click, type, finish, user, items};
+}
+
+it("redeems a gift card for a walk-in without customer or split access", async ()=>{
+  const {type,click,finish}=await openTender(null,false);
+  for(const label of ["Cash amount","Store credit amount","Loyalty value","Leave due"])
+    expect(screen.queryByLabelText(label)).toBeNull();
+  await type("Gift card amount","20");
+  await type("Gift card code","ABCD-EFGH-JKLM");
+  expect(screen.getByLabelText("Gift card code").getAttribute("type")).toBe("password");
+  await click("Confirm payment");
+  expect(await screen.findByText("Gift card · 20.00")).toBeTruthy();
+  expect(post).toHaveBeenCalledWith("/auth/device/trade",expect.objectContaining({
+    action:"tenders",cash:0,total:20,customerId:null,tenders:[{method:"gift_card",amount:20,code:"ABCDEFGHJKLM"}],
+  }));
+  expect(screen.queryByLabelText("Gift card code")).toBeNull();
+  expect(finish).toHaveBeenCalledTimes(1);
+});
+
+it("prices the split first, clears outdated amounts and requires fresh approval after changing a tender", async ()=>{
+  const {type,click,finish,user}=await openTender();
+  await type("Gift card amount","20");
+  await type("Gift card code","ABCD-EFGH-JKLM");
+  await type("Manual VAT % (optional)","5");
+  expect(screen.queryByLabelText("Gift card code")).toBeNull();
+  await click("Review prices and VAT");
+  expect(await screen.findByText(/Reviewed total 21.00/)).toBeTruthy();
+  expect(screen.getByText(/PIN approves all applicable exceptions.*customers\.manage_credit/)).toBeTruthy();
+  expect(post).toHaveBeenLastCalledWith("/auth/device/trade",{
+    action:"previewPricing",vatPercent:5,customerId:5,shiftId:7,items:[{variantId:2,quantity:1,uomConversionId:null}],
+  });
+  await type("Gift card amount","8");
+  await type("Gift card code","ABCD-EFGH-JKLM");
+  await type("Store credit amount","5");
+  await type("Loyalty value","4");
+  await type("Approval reason","Price match");
+  await type("Manager user ID (blank for current manager)","9");
+  await type("Pricing manager PIN","198234");
+  await type("Leave due","4");
+  expect((screen.getByLabelText("Pricing manager PIN") as HTMLInputElement).value).toBe("");
+  expect((screen.getByRole("button",{name:"Confirm payment"}) as HTMLButtonElement).disabled).toBe(true);
+  await type("Pricing manager PIN","198234");
+  await user.click(screen.getByRole("button",{name:"Confirm payment"}));
+  expect(await screen.findByText("INV-35")).toBeTruthy();
+  expect(post).toHaveBeenCalledWith("/auth/device/trade",expect.objectContaining({
+    action:"tenders",total:21,cash:0,customerId:5,vatPercent:5,pricingReview:"REVIEW",
+    pricingManagerId:9,pricingReason:"Price match",pricingPin:"198234",tenders:[
+      {method:"gift_card",amount:8,code:"ABCDEFGHJKLM"},{method:"store_credit",amount:5},
+      {method:"loyalty_points",amount:4,points:2},{method:"due",amount:4},
+    ],
+  }));
+  expect(finish).toHaveBeenCalledTimes(1);
+});
+
+it("refuses a different same-value basket before sending the gift code", async ()=>{
+  const {type,click,items,finish}=await openTender();
+  await type("Gift card amount","20");
+  await type("Gift card code","ABCD-EFGH-JKLM");
+  items[0]!.variantId=3;
+  await click("Confirm payment");
+  expect(await screen.findByText(/The basket changed/)).toBeTruthy();
+  expect(JSON.stringify(post.mock.calls)).not.toContain("ABCDEFGHJKLM");
+  expect(finish).not.toHaveBeenCalled();
+});
+
 it("loads older Windows customer transactions with the last visible invoice ID",async()=>{
   const user=userEvent.setup();
   post.mockImplementation(async (_path,cmd)=>reply({

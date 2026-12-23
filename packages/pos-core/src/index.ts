@@ -6,6 +6,7 @@ export * from "./checkout/prepare.js";
 export * from "./checkout/workflow.js";
 export * from "./register.js";
 export * from "./trade.js";
+export * from "./tenderForm.js";
 export * from "./stockOperations.js";
 export * from "./baskets.js";
 export * from "./office.js";

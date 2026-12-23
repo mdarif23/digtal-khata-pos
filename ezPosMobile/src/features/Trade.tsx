@@ -3,6 +3,8 @@ import { View, Text } from "react-native";
 import qr from "qrcode-generator";
 import {
   reversalLines,
+  pricingCommand, type PricingPreview,
+  editTender, reviewedTender, startTender, tenderState, needsPricingReview, hasTenderChoice,
   selectReversalLine,
   basketTradeActions,
   trackedReplacements,
@@ -19,6 +21,7 @@ import {
 } from "@ezpos/pos-core";
 import { ui, Field, Button } from "./ui";
 import { canApprove, exchangeContext, newTradeForm, quotedExchange, reviseSelection } from "../platform/reversal";
+import { TenderOptions } from "./TenderOptions";
 import { ReversalOptions, reviewNotice } from "./ReversalOptions";
 import type { trades } from "../platform/trade";
 
@@ -69,14 +72,16 @@ type Props = {
   bn: boolean;
   basket: Basket;
   customerName?: string | undefined;
+  reviewRequired?: boolean;
   busy: boolean;
   run: (work: () => Promise<void>) => Promise<void>;
   done: () => void;
   back: () => void;
 };
-export function Trade({ api, bn, basket, customerName, busy, run, done, back }: Props) {
+export function Trade({ api, bn, basket, customerName, reviewRequired = false, busy, run, done, back }: Props) {
   const t = (a: string, b: string) => (bn ? b : a);
   const labels = {
+    tenders: t("Gift card, split and reviewed cash", "গিফট কার্ড, ভাগ করে পেমেন্ট ও যাচাইকৃত নগদ"),
     due: t("Customer due", "গ্রাহকের বাকি"),
     store_credit: t("Pay with store credit", "স্টোর ক্রেডিট দিয়ে পরিশোধ"),
     loyalty_points: t("Redeem loyalty points", "লয়্যালটি পয়েন্ট ব্যবহার"),
@@ -92,6 +97,8 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
     [invoice, search] = useState(""),
     [original, select] = useState<Original>(),
     [reviewed, setPreview] = useState<{context: string; quote: ExchangePreview}>(),
+    [pricing, setPricing] = useState<PricingPreview>(),
+    [tenderContext, setContext] = useState<string>(),
     [result, show] = useState<TradeReceipt>(),
     [error, fail] = useState("");
   const { pending, last } = api.read();
@@ -128,7 +135,32 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
     set(undefined);
     if (usedBasket(receipt)) done();
   };
-  const patch = (v: Partial<TradeForm>) => form && set({ ...form, ...v });
+  const tender = rights && form && (form.action === "tenders" || form.action === "due")
+    ? tenderState(form, basket, rights, pricing) : undefined;
+  const changed = !!tender && tenderContext !== JSON.stringify(basket);
+  useEffect(() => {
+    if (changed) {
+      set(undefined);
+      setPricing(undefined);
+      fail(t("The basket changed. Review the items again.", "ঝুড়ি পরিবর্তিত হয়েছে। আবার যাচাই করুন।"));
+    }
+  }, [changed]);
+  const patch = (v: Partial<TradeForm>) => {
+    if (!form || busy) return;
+    if (!tender) return set({...form, ...v});
+    const next = editTender(form, v);
+    if (!next.pricingReview) setPricing(undefined);
+    set(next);
+  };
+  const checkPrices = () => act(async () => {
+    if (!form || !tender?.canReview || changed) return;
+    const draft = editTender(form, {vatPercent: form.vatPercent ?? ""});
+    setPricing(undefined);
+    set(draft);
+    const quote = await api.pricing(pricingCommand(draft, basket));
+    setPricing(quote);
+    set(reviewedTender(draft, quote));
+  });
   const enhanced = !!rights?.reversalOptions;
   const stale = !!reviewed && (!original || reviewed.context !== exchangeContext(basket, original));
   const preview = stale ? undefined : reviewed?.quote;
@@ -141,7 +173,9 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
   const chooseInvoice = (action: TradeForm["action"], sale?: Original) => {
     setPreview(undefined);
     select(sale);
-    set(newTradeForm(action, enhanced ? sale : undefined));
+    setPricing(undefined);
+    setContext(JSON.stringify(basket));
+    set(startTender(newTradeForm(action, enhanced ? sale : undefined), basket, reviewRequired));
   };
   const revise = (change: Partial<TradeForm>) => {
     setPreview(undefined);
@@ -161,21 +195,24 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
   const r = result ?? (!pending && !form ? last : undefined);
   const tracked = basket ? trackedReplacements(basket) : [];
   const options = filled
-    ? basketTradeActions(basket!, rights)
+    ? basketTradeActions(basket, rights)
+      .filter(a => a !== "tenders" || hasTenderChoice(basket, rights))
+      .filter(a => !(reviewRequired || needsPricingReview(basket)) ||
+        (rights?.pricingReview && (a === "due" || a === "tenders")))
     : (["return", "void"] as const);
   const cash = Number(form?.amount || 0);
   return (
     <>
       <Text style={ui.title}>
         {form
-          ? labels[form.action]
+          ? form.action === "tenders" ? t("Allocate payment", "পেমেন্ট ভাগ করুন") : labels[form.action]
           : t("Payments and returns", "পেমেন্ট ও ফেরত")}
       </Text>
       {error ? <Text style={ui.error}>{error}</Text> : null}
       {r ? (
         <View style={ui.card}>
           <Text style={ui.heading}>
-            {labels[r.action]} · {r.status}
+            {r.action === "tenders" ? t("Payment", "পেমেন্ট") : labels[r.action]} · {r.status}
           </Text>
           {r.invoice ? (
             <Text selectable style={ui.heading}>
@@ -197,6 +234,10 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                   r.providerAmount?.toFixed(2)}
             </Text>
           ) : null}
+          {r.tenders?.filter(row => row.method !== "due").map(row => <Text style={ui.detail} key={row.method}>
+            {row.method === "gift_card" ? t("Gift card","গিফট কার্ড") :
+              row.method === "store_credit" ? t("Store credit","স্টোর ক্রেডিট") : t("Loyalty","লয়্যালটি")} · {row.amount.toFixed(2)}
+          </Text>)}
           {r.cashOut != null ? (
             <Text style={ui.detail}>
               {t("Cash out", "নগদ প্রদান")} {r.cashOut.toFixed(2)} ·{" "}
@@ -278,9 +319,12 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
               {t("Basket", "ঝুড়ি")} · {basket.total.toFixed(2)}
             </Text>
           ) : null}
+          {reviewRequired && <Text style={ui.detail}>
+            {t("Choose a payment method, then review prices and VAT.", "পেমেন্ট পদ্ধতি বেছে দাম ও ভ্যাট যাচাই করুন।")}
+          </Text>}
           {options.map((a) =>
             rights?.[a]
-              ? button(labels[a], () => {
+              ? button(a === "tenders" && !rights.gift_card ? t("More payment options", "অন্যান্য পেমেন্ট মাধ্যম") : labels[a], () => {
                   search("");
                   chooseInvoice(a);
                   fail("");
@@ -437,6 +481,12 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
             </>
           ) : (
             <>
+              {form.action === "tenders" && !!basket.customerId && <Text style={ui.detail}>
+                {t("Customer", "গ্রাহক")} · {customerName} #{basket.customerId}
+              </Text>}
+              {tender && rights && <TenderOptions t={t} busy={busy} form={form} basket={basket}
+                rights={rights} preview={pricing} patch={patch} check={checkPrices}/>}
+              {form.action !== "tenders" && <>
               {form.action === "store_credit" || form.action === "loyalty_points" ? (
                 <Text style={ui.detail}>{t("Deduct from customer","গ্রাহকের ব্যালেন্স থেকে কাটুন")} · {customerName} #{basket.customerId}</Text>
               ) : null}
@@ -444,12 +494,14 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                 <Field
                   label={t("Cash portion (optional)", "নগদ অংশ (ঐচ্ছিক)")}
                   value={form.amount}
+                  editable={!busy}
                   keyboardType="decimal-pad"
                   onChangeText={(amount) => patch({ amount })}
                 />
               ) : null}
               <Text style={ui.heading}>
-                {labels[form.action]} · {(basket.total - cash).toFixed(2)}
+                {labels[form.action]} · {tender ? (tender.balance == null ? t("Check amounts", "পরিমাণ যাচাই করুন") : tender.balance.toFixed(2)) :
+                  (basket.total - cash).toFixed(2)}
               </Text>
               {form.action === "loyalty_points" && rights?.redemption ? (
                 <Text style={ui.label}>
@@ -459,14 +511,16 @@ export function Trade({ api, bn, basket, customerName, busy, run, done, back }: 
                   {rights.redemption.max != null && " · " + t("Maximum","সর্বোচ্চ") + " " + rights.redemption.max}
                 </Text>
               ) : null}
+              </>}
             </>
           )}
-          {!reverse || ready
+          {(!reverse || ready) && !changed && (!tender || tender.ready)
             ? button(
-                t("Confirm", "নিশ্চিত করুন") + " · " + labels[form.action],
+                form.action === "tenders" ? t("Confirm payment","পেমেন্ট নিশ্চিত করুন") :
+                  t("Confirm", "নিশ্চিত করুন") + " · " + labels[form.action],
                 () =>
                   act(async () => {
-                    patch({ pin: "" });
+                    set({...form, pin: "", giftCode: "", pricingPin: ""});
                     const cmd = tradeCommand(form, basket, original, rights?.redemption);
                     present(await api.write(cmd));
                   }),

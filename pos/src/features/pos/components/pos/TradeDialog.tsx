@@ -13,6 +13,8 @@ import {
 } from "@/components/ui/dialog";
 import {
   blankTrade,
+  pricingCommand, isPricingPreview, type PricingPreview,
+  editTender, reviewedTender, startTender, tenderState, needsPricingReview, hasTenderChoice,
   reversalLines,
   selectReversalLine,
   basketTradeActions,
@@ -38,9 +40,12 @@ import {
   reviewMessage,
 } from "./ReversalOptions";
 
+import { TenderOptions } from "./TenderOptions";
+
 const call = async <T,>(body: unknown) =>
   (await api.post<{ data: T }>("/auth/device/trade", body)).data.data;
 const title = {
+  tenders: "Gift card, split and reviewed cash",
   due: "Customer due",
   store_credit: "Pay with store credit",
   loyalty_points: "Redeem loyalty points",
@@ -55,11 +60,12 @@ const input = "block w-full rounded-md border px-3 py-2 mt-1";
 const money = (v: number) => v.toFixed(2);
 type Props = {
   requested?:number;
+  reviewRequired?:boolean;
   blocked: boolean;
   basket: () => Omit<Basket, "shiftId">;
   finish: () => void;
 };
-export function TradeDialog({ requested, blocked, basket, finish }: Props) {
+export function TradeDialog({ requested, blocked, basket, finish, reviewRequired = false }: Props) {
   const [open, show] = useState(false),
     [busy, busySet] = useState(false),
     lock = useRef(false);
@@ -69,6 +75,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
   const [invoice, search] = useState(""),
     [original, select] = useState<Original>(),
     [preview, setPreview] = useState<ExchangePreview>(),
+    [pricing, setPricing] = useState<PricingPreview>(),
     [history, save] = useState<TradeHistory>({});
   const [error, fail] = useState(""),
     [result, present] = useState<TradeReceipt>(),
@@ -114,6 +121,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
   }
   function start() {
     show(true);
+    setPricing(undefined);
     set(undefined);
     setOrder(undefined);
     present(undefined);
@@ -146,7 +154,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
     if(!open && !busy && !blocked)start();
   },[requested,blocked,busy,open,start]);
   function checkReplacement() {
-    if (!order || form?.action !== "exchange") return;
+    if (!order || !form || form.action === "return" || form.action === "void") return;
     // A background refresh or shortcut can change the basket while the
     // dialog is open. A matching total alone does not identify its contents.
     try {
@@ -155,22 +163,35 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
       // The current basket may no longer qualify for an exchange.
     }
     resetOriginal();
+    setPricing(undefined);
+    if (form.action !== "exchange") {
+      set(undefined);
+      setOrder(undefined);
+      throw Error("The basket changed. Reopen Payments & returns and review the items again.");
+    }
     throw Error("The replacement basket changed. Reopen Payments & returns and review the items again.");
   }
   async function submit(recover: boolean) {
     image("");
     let body: unknown;
-    if (recover && pending) body = { action: "recover", key: pending.key };
+    if (recover && pending) body = {
+      action: "recover", key: pending.key,
+      ...(pending.action === "tenders" && {tenders: true}),
+    };
     else if (form && order) {
       if (review) throw Error(review);
       checkReplacement();
       if (previewRequired && (!preview || form.amount !== String(preview.difference)))
         throw Error("Preview this exchange again before confirming.");
+      if (tender && !tender.ready) throw Error("Check the allocation and review the total.");
+      if (tender) {
+        set({...form, giftCode:"", pricingPin:""});
+      }
       body = {
         ...tradeCommand(form, order, original, rights?.redemption),
         key: crypto.randomUUID(),
       };
-      set({ ...form, pin: "", reference:"", externalConfirmed: false });
+      if (!tender) set({ ...form, pin: "", reference:"", externalConfirmed: false });
       setPreview(undefined);
     } else return;
     const receipt = await call<TradeReceipt>(body);
@@ -181,11 +202,30 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
     if (receipt.status === "pending" && receipt.code)
       image(await QRCode.toDataURL(receipt.code, { width: 300, margin: 4 }));
   }
+  const tender = order && rights && form && (form.action === "tenders" || form.action === "due")
+    ? tenderState(form, order, rights, pricing) : undefined;
+  async function checkPrices() {
+    if (!order || !form || !tender?.canReview) return;
+    checkReplacement();
+    const draft = editTender(form, {vatPercent: form.vatPercent ?? ""});
+    setPricing(undefined);
+    set(draft);
+    const quote = await call<unknown>(pricingCommand(draft, order));
+    if (!isPricingPreview(quote)) throw Error("Review current prices again.");
+    setPricing(quote);
+    set(reviewedTender(draft, quote));
+  }
   const options = !!rights?.reversalOptions;
   const previewRequired = options && form?.action === "exchange";
   const review = options && original && form ? reviewMessage(original, form.action) : "";
   function patch(change: Partial<TradeForm>) {
     if (!form) return;
+    if (tender) {
+      const next = editTender(form, change);
+      if (!next.pricingReview) setPricing(undefined);
+      set(next);
+      return;
+    }
     // A change in items or stock routing requires a new calculation.
     // Changes to settlement or notes only require fresh approval.
     const edit = previewRequired && Object.keys(change).some(k =>
@@ -231,6 +271,9 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
   const tracked = order ? trackedReplacements(order) : [];
   const choices = filled
     ? basketTradeActions(order!, rights)
+      .filter(a => a !== "tenders" || hasTenderChoice(order!, rights))
+      .filter(a => !(reviewRequired || needsPricingReview(order!)) ||
+        (rights?.pricingReview && (a === "due" || a === "tenders")))
     : (["return", "void"] as const);
   const {available,selected,restock,rows,next,editQuantity,toggle,serialChoices} = reversalLines(original,form);
   const reverse = form && ["return", "exchange", "void"].includes(form.action);
@@ -258,12 +301,12 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
         <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
-              {form ? title[form.action] : "Payments & returns"}
+              {form?.action === "tenders" ? "Allocate payment" : form ? title[form.action] : "Payments & returns"}
             </DialogTitle>
             <DialogDescription>
               Counter {window.ezposDesktop?.terminalId}{" "}
               {order ? "· Shift #" + order.shiftId : ""}{" "}
-              {filled ? "· Basket " + money(order!.total) : ""}
+              {filled ? "· Basket " + money(tender?.total ?? order!.total) : ""}
               {!pending && !result && tracked.map(i=><span key={i.variantId} className="block">
                 {i.serialNumbers?.join(", ") ?? "Batch #"+i.batchId} × {i.quantity}
                 {i.trackedPackSize && " × "+i.trackedPackSize+" pieces"}
@@ -284,7 +327,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
           {r && (
             <section className="space-y-2 rounded-lg border bg-muted/40 p-4 text-sm">
               <p className="font-semibold">
-                {title[r.action]} · {r.status}
+                {r.action === "tenders" ? "Payment" : title[r.action]} · {r.status}
               </p>
               {r.invoice && (
                 <p className="font-mono">
@@ -302,6 +345,9 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                     : "Provider " + money(r.providerAmount!)}
                 </p>
               )}
+              {r.tenders?.filter(row => row.method !== "due").map(row => <p key={row.method}>
+                {row.method === "gift_card" ? "Gift card" : row.method === "store_credit" ? "Store credit" : "Loyalty"} · {money(row.amount)}
+              </p>)}
               {r.cashOut != null && r.action !== "exchange" && (
                 <p>
                   Cash out {money(r.cashOut)} · Due reduced{" "}
@@ -352,6 +398,7 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
             <Button onClick={() => show(false)}>Done</Button>
           ) : rights && order && !form ? (
             <>
+              {reviewRequired && <p>Choose a payment method, then review prices and VAT for manager approval.</p>}
               {choices
                 .filter((a) => rights[a])
                 .map((a) => (
@@ -362,10 +409,11 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                       select(undefined);
                       search("");
                       fail("");
-                      set({ ...blankTrade, action: a });
+                      setPricing(undefined);
+                      set(startTender({ ...blankTrade, action: a }, order, reviewRequired));
                     }}
                   >
-                    {title[a]}
+                    {a === "tenders" && !rights.gift_card ? "More payment options" : title[a]}
                   </Button>
                 ))}
               {!choices.some((a) => rights[a]) && (
@@ -518,6 +566,12 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                 </>
               ) : (
                 <>
+                  {form.action === "tenders" && order.customerId && (
+                    <p>Customer · {customer?.id === order.customerId ? customer?.name : ""} #{order.customerId}</p>
+                  )}
+                  {tender && rights && <TenderOptions form={form} basket={order} rights={rights}
+                    preview={pricing} patch={patch} check={() => void run(checkPrices)}/>}
+                  {form.action !== "tenders" && <>
                   {(form.action === "store_credit" || form.action === "loyalty_points") && (
                     <p>Deduct the remaining amount from {customer?.id===order.customerId ? customer?.name : "customer"} #{order.customerId}.</p>
                   )}
@@ -534,7 +588,8 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                   )}
                   <p className="text-lg font-semibold">
                     {title[form.action]} ·{" "}
-                    {money(order.total - Number(form.amount || 0))}
+                    {tender ? (tender.balance == null ? "Check amounts" : money(tender.balance)) :
+                      money(order.total - Number(form.amount || 0))}
                     {form.action === "loyalty_points" && rights?.redemption && (
                       <span className="block text-sm">
                         {redemptionPoints(order.total, Number(form.amount || 0), rights.redemption)} points
@@ -544,13 +599,14 @@ export function TradeDialog({ requested, blocked, basket, finish }: Props) {
                       </span>
                     )}
                   </p>
+                  </>}
                 </>
               )}
               {(!reverse || approval) && (
                 <Button onClick={() => void run(() => submit(false))}
-                  disabled={!!preview && preview.difference > 0 && form.collectionMethod !== "cash" &&
+                  disabled={(!!tender && !tender.ready) || !!preview && preview.difference > 0 && form.collectionMethod !== "cash" &&
                     (!form.externalConfirmed || (form.reference?.trim().length ?? 0) < 3)}>
-                  Confirm {title[form.action].toLowerCase()}
+                  Confirm {form.action === "tenders" ? "payment" : title[form.action].toLowerCase()}
                 </Button>
               )}
               <Button

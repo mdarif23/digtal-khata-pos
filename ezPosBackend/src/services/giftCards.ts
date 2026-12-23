@@ -409,7 +409,8 @@ export async function redeemGiftCardInTx(
   const balance = roundMoney(
     rows.reduce((sum, row) => sum + Number(row.amount), 0),
   );
-  if (balance < amount - 0.01) {
+  // Both values are already rounded. A one-poisha overdraft is still an overdraft.
+  if (balance < amount) {
     throw new ConflictError(
       `Insufficient gift card balance: ৳${balance.toFixed(2)} remaining, ৳${amount.toFixed(2)} requested.`,
     );

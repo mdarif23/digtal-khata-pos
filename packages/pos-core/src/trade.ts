@@ -8,12 +8,97 @@ export type TradeLine = {
   trackedPackSize?: number;
   batchId?: number;
   serialNumbers?: string[];
-  priceOverride?: {unitPrice:number;reason:string};
+  markdownId?:number;
+  priceOverride?: {unitPrice:number;reason:string;clearance?:boolean};
   discount?: BasketDiscount;
   variantId: number;
   quantity: number;
   uomConversionId: number | null;
 };
+export type TenderRow =
+  | { method:"gift_card"; amount:number; code:string }
+  | { method:"store_credit"|"due"; amount:number }
+  | { method:"loyalty_points"; amount:number; points:number };
+export type TenderSummary = {method:TenderRow["method"]; amount:number; points?:number};
+type ReviewOptions = {
+  vatPercent?:number;
+  markdownId?:number;
+  clearance?:boolean;
+};
+type ReviewedPayment = ReviewOptions & {
+  pricingReview?:string;
+  pricingManagerId?:number;
+  pricingPin?:string;
+  pricingReason?:string;
+};
+export type PricingCommand = Omit<Basket,"total"> & ReviewOptions & { action:"previewPricing" };
+export type PricingPreview = {
+  total:number; vat:number; usesTaxRules:boolean; review:string; belowMinimum:boolean;
+  markdown?:{id:number;price:number};
+};
+export function isPricingPreview(v:unknown): v is PricingPreview {
+  const p=v as Partial<PricingPreview> | null;
+  return !!p && money(p.total) && p.total>0 && money(p.vat) && typeof p.usesTaxRules==="boolean" &&
+    typeof p.belowMinimum==="boolean" && typeof p.review==="string" && !!p.review &&
+    (p.markdown===undefined || (!!p.markdown && id(p.markdown.id) && money(p.markdown.price)));
+}
+const digits = (v?:string) => (v??"").trim().replace(/[০-৯]/g,c=>String(c.charCodeAt(0)-0x09e6));
+function entered(v?:string) {
+  const s=digits(v);
+  return !s ? 0 : /^\d+(\.\d{1,2})?$/.test(s) && money(Number(s)) ? Number(s) : NaN;
+}
+export function tenderBalance(f:TradeForm,total:number): number|null {
+  const values=[f.amount,f.giftAmount,f.creditAmount,f.dueAmount,f.loyaltyAmount].map(entered);
+  if(!money(total) || values.some(v=>!money(v))) return null;
+  return (cents(total)-values.reduce((sum,v)=>sum+cents(v),0))/100;
+}
+function allocations(f:TradeForm, basket:Basket, program?:Redemption|null):TenderRow[] {
+  if(tenderBalance(f,basket.total)!==0) throw Error("The payment amounts must match the reviewed total.");
+  const rows:TenderRow[]=[];
+  const gift=entered(f.giftAmount), credit=entered(f.creditAmount), due=entered(f.dueAmount), loyalty=entered(f.loyaltyAmount);
+  const raw=f.giftCode?.trim()??"";
+  if(gift || raw) {
+    const code=raw.replace(/[ -]/g,"").toUpperCase();
+    if(!gift || raw.length>32 || !/^[A-Za-z0-9 -]+$/.test(raw) || !/^[2-9A-HJ-NP-Z]{12}$/.test(code))
+      throw Error("Enter a valid gift card code and amount.");
+    rows.push({method:"gift_card",amount:gift,code});
+  }
+  if((credit || due || loyalty) && !id(basket.customerId)) throw Error("Choose a customer for credit, points or due.");
+  if(credit) rows.push({method:"store_credit",amount:credit});
+  if(loyalty) {
+    const points=redemptionPoints(loyalty,0,program);
+    if(!program || !money(points) || points<=0 || points<program.min ||
+        (program.max!==null && points>program.max) || cents(points*program.rate)!==cents(loyalty))
+      throw Error("Check the loyalty rate and redemption limits.");
+    rows.push({method:"loyalty_points",amount:loyalty,points});
+  }
+  if(due) rows.push({method:"due",amount:due});
+  return rows;
+}
+export function pricingCommand(f:TradeForm, basket:Basket):PricingCommand {
+  const {total:_,vatPercent:prior,items,...base}=basket;
+  const vatPercent=entered(f.vatPercent??String(prior??0));
+  if(!money(vatPercent) || vatPercent>100 || !items.length) throw Error("Check the VAT percentage and basket.");
+  if(f.clearance && !items.some(i=>i.priceOverride)) throw Error("Choose a price override for clearance.");
+  if(f.markdownId!=null && (!id(f.markdownId) || items.filter(i=>i.batchId).length!==1))
+    throw Error("Select a single batch to use the markdown.");
+  return {...base,action:"previewPricing",items:items.map(({markdownId:__,priceOverride,...line})=>({
+    ...line,...(priceOverride && {priceOverride:{unitPrice:priceOverride.unitPrice,reason:priceOverride.reason}}),
+  })),...(vatPercent && {vatPercent}),...(f.clearance && {clearance:true}),...(f.markdownId && {markdownId:f.markdownId})};
+}
+function reviewPayment(f:TradeForm,basket:Basket):Basket & ReviewedPayment {
+  const pin=digits(f.pricingPin),reason=f.pricingReason?.trim(),manager=digits(f.pricingManagerId);
+  if(!f.pricingReview && !f.approvedTotal && !pin && !manager && !reason && !f.clearance && !f.markdownId &&
+      !digits(f.vatPercent) && !basket.vatPercent && !basket.items.some(i=>i.markdownId || i.priceOverride?.clearance)) return basket;
+  const total=entered(f.approvedTotal);
+  if(!f.pricingReview || !money(total) || !total) throw Error("Review current prices before payment.");
+  if((pin || manager || reason) && (!/^\d{4,8}$/.test(pin) || !reason || reason.length<3 || reason.length>180 ||
+      (manager && (!/^\d+$/.test(manager) || !id(Number(manager))))))
+    throw Error("Check the manager ID, PIN and approval reason.");
+  const {action:_,...quote}=pricingCommand(f,basket);
+  return {...quote,total,pricingReview:f.pricingReview,...(pin && reason && {pricingPin:pin,pricingReason:reason}),
+    ...(manager && {pricingManagerId:Number(manager)})};
+}
 export type Tender = "due" | "card" | "bangla_qr" | "store_credit" | "loyalty_points";
 export type Redemption = { rate: number; min: number; max: number | null };
 export type CustomerTransaction = {
@@ -47,6 +132,10 @@ type CollectionOptions = {
 };
 export type ExchangePreview = {difference:number;replacementTotal:number;returnTotal:number};
 export type TradeRights = Record<Tender | Reversal | "split", boolean> & {
+  tenders?:boolean;
+  gift_card?:boolean;
+  trackedTenders?:boolean;
+  pricingReview?:boolean;
   reversalOptions?: boolean;
   redemption?: Redemption | null;
   trackedExchange?: boolean;
@@ -87,7 +176,8 @@ export type Original = {
 };
 type Restock = { saleItemId: number; quantity: number; packFactor?: number; serialIds?:number[] };
 export type TradeWrite = { shiftId: number } & (
-  | (BasketPricing & InstalledExtras & {
+  | (Basket & ReviewedPayment & { action:"tenders"; cash:number; tenders:TenderRow[]; points?:never })
+  | (BasketPricing & InstalledExtras & ReviewedPayment & {
       action: Tender;
       points?: number;
       total: number;
@@ -116,6 +206,7 @@ export type TradeWrite = { shiftId: number } & (
 export type ExchangePreviewCommand = Omit<Extract<TradeWrite,{action:"exchange"}>,
   "pin" | "reason" | "action" | "difference" | "refundMethod" | keyof CollectionOptions> & {action:"previewExchange"};
 export type TradeReceipt = {
+  tenders?:TenderSummary[];
   storeCredit?: number;
   cashIn?: number;
   externalIn?: number;
@@ -123,7 +214,7 @@ export type TradeReceipt = {
   category?: ReturnCategory;
   disposition?: ReturnDisposition;
   key: string;
-  action: Tender | Reversal | "cancelled";
+  action: Tender | Reversal | "cancelled" | "tenders";
   shiftId: number | null;
   status:
     | "pending"
@@ -158,6 +249,7 @@ export type TradeHistory = {
     shiftId: number;
     total?: number;
     cash?: number;
+    tenders?:TenderSummary[];
     points?: number;
     saleId?: number;
     invoice?: string;
@@ -169,7 +261,7 @@ export type TradeHistory = {
 };
 export const usedBasket = (r: TradeReceipt) =>
   r.status === "completed" &&
-  ["due", "card", "bangla_qr", "exchange", "store_credit", "loyalty_points"].includes(r.action);
+  ["due", "card", "bangla_qr", "tenders", "exchange", "store_credit", "loyalty_points"].includes(r.action);
 const cents = (v: number) => Math.round(v * 100);
 const money = (v: unknown): v is number =>
   typeof v === "number" &&
@@ -201,13 +293,21 @@ export function tradeJournal(
       if (
         !money(cmd.cash) ||
         !money(cmd.total) ||
-        cmd.cash >= cmd.total ||
+        (cmd.action==="tenders" ? cmd.total<=0 || cmd.cash>cmd.total : cmd.cash>=cmd.total) ||
         !cmd.items.length ||
         (["due", "store_credit", "loyalty_points"].includes(action) && !id(cmd.customerId)) ||
         (action === "loyalty_points" && (!money(cmd.points) || cmd.points <= 0))
       )
         throw invalid();
       if (action === "loyalty_points" && cmd.points) pending.points = cmd.points;
+      if(cmd.action==="tenders"){
+        if(!Array.isArray(cmd.tenders) || new Set(cmd.tenders.map(t=>t.method)).size!==cmd.tenders.length ||
+            cmd.tenders.some(t=>!money(t.amount) || !t.amount || !["gift_card","due","store_credit","loyalty_points"].includes(t.method) ||
+              (t.method!=="gift_card" && !id(cmd.customerId)) ||
+              (t.method==="loyalty_points" && (!money(t.points) || !t.points))) ||
+            cmd.tenders.reduce((sum,t)=>sum+cents(t.amount),cents(cmd.cash))!==cents(cmd.total)) throw invalid();
+        pending.tenders=cmd.tenders.map(t=>({method:t.method,amount:t.amount,...(t.method==="loyalty_points" && {points:t.points})}));
+      }
       pending.cash = cmd.cash;
       pending.total = cmd.total;
     } else {
@@ -244,6 +344,13 @@ export function tradeJournal(
         throw invalid();
       if (p.saleId && (r.saleId !== p.saleId || r.invoice !== p.invoice))
         throw invalid();
+      if(r.action==="tenders"){
+        const rows=r.tenders;
+        if(!p.tenders || !Array.isArray(rows) || rows.length!==p.tenders.length ||
+            r.due!==(p.tenders.find(t=>t.method==="due")?.amount??0) ||
+            p.tenders.some(t=>!rows.some(v=>v.method===t.method && v.amount===t.amount && v.points===t.points))) throw invalid();
+        r={...r,tenders:p.tenders};
+      }
       if (r.action === "card" || r.action === "bangla_qr") {
         if (
           !r.transactionId ||
@@ -319,6 +426,15 @@ export function tradeJournal(
       }
       if (r.action === "void" && !money(r.cashOut)) throw invalid();
     }
+    // A gateway link, gift code or approval echoed by a misconfigured server
+    // must never become part of a durable receipt.
+    if(r.action==="tenders" || r.action==="due"){
+      const {key,action,shiftId,status,saleId,invoice,total,cash,due}=r;
+      if(!saleId || !invoice || total===undefined || cash===undefined || due===undefined) throw invalid();
+      save({last:{key,action,shiftId,status,saleId,invoice,total,cash,due,
+        ...(action==="tenders" && p.tenders && {tenders:p.tenders})}});
+      return;
+    }
     const { code: _code, ...last } = r;
     save({ last });
   }
@@ -331,6 +447,9 @@ export function tradeJournal(
 }
 type Selection = { line:number; quantity:string; byPack?:boolean; partial?:boolean; serialIds?:number[] };
 export type TradeForm = Selection & ReturnOptions & CollectionOptions & {
+  giftCode?:string; giftAmount?:string; creditAmount?:string; dueAmount?:string; loyaltyAmount?:string;
+  vatPercent?:string; pricingManagerId?:string; pricingPin?:string; pricingReason?:string; clearance?:boolean;
+  markdownId?:number; approvedTotal?:string; pricingReview?:string;
   savedLines?: Selection[];
   action: TradeWrite["action"];
   amount: string;
@@ -346,6 +465,7 @@ export const blankTrade: TradeForm = {
   line: 0,
 };
 export type Basket = BasketPricing & InstalledExtras & {
+  vatPercent?:number;
   items: TradeLine[];
   customerId: number | null;
   total: number;
@@ -391,8 +511,9 @@ export function basketTradeActions(basket: Basket, rights?: TradeRights | null) 
   const hasExtras = !!(basket.delivery || basket.charges?.length);
   const trackedPayment = (!basket.items.some(i=>i.priceOverride) || !!rights?.trackedPriceOverride) &&
     (!hasExtras || !!rights?.trackedExtras);
-  return (["due", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
+  return (["due", "tenders", "store_credit", "loyalty_points", "card", "bangla_qr", "exchange"] as const)
     .filter(action => {
+      if (action === "tenders") return !!rights?.tenders && (!tracked || (trackedPayment && !!rights.trackedTenders));
       if (action === "exchange") return !basket.delivery && (!basket.charges?.length || !!rights?.exchangeCharges) &&
         (!tracked || !!rights?.trackedExchange) &&
         (!basket.items.some(i=>i.priceOverride) || !!rights?.exchangePriceOverride);
@@ -503,6 +624,9 @@ function buildTrade(
   preview: boolean,
 ): TradeWrite | ExchangePreviewCommand {
   const { action, pin, reason, line } = f;
+  if(action==="due" || action==="tenders") basket=reviewPayment(f,basket);
+  else if(basket.vatPercent || basket.items.some(i=>i.markdownId || i.priceOverride?.clearance))
+    throw Error("Use reviewed checkout for manual VAT, markdown or clearance.");
   const { shiftId, items } = basket;
   const tracked = trackedReplacements(basket);
   if (tracked.length) {
@@ -538,6 +662,10 @@ function buildTrade(
   if (!/^-?\d+(\.\d{1,2})?$/.test(amount || "0"))
     throw Error("Check the amount.");
   const value = Number(amount || 0);
+  if(action==="tenders") {
+    if(!items.length || !money(basket.total) || basket.total<=0) throw Error("Review the basket total.");
+    return {...basket,action,cash:entered(f.amount),tenders:allocations(f,basket,program)};
+  }
   if (action === "due" || action === "card" || action === "bangla_qr" ||
       action === "store_credit" || action === "loyalty_points") {
     if (!money(value) || value >= basket.total || !items.length)

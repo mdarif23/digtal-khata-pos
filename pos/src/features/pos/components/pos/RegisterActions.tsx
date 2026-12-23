@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { planCollection } from "@ezpos/pos-core";
 import type {
   InvoiceDue,
   RegisterHistory,
@@ -30,7 +31,13 @@ const title = {
 };
 type Action = RegisterWrite["action"];
 
-export function RegisterActions({ blocked, onCustomerSaved }: { blocked: boolean; onCustomerSaved: () => void }) {
+export function RegisterActions({
+  blocked,
+  onCustomerSaved,
+}: {
+  blocked: boolean;
+  onCustomerSaved: () => void;
+}) {
   const [open, show] = useState(false);
   const [busy, setBusy] = useState(false),
     locked = useRef(false);
@@ -43,7 +50,21 @@ export function RegisterActions({ blocked, onCustomerSaved }: { blocked: boolean
     [phone, setPhone] = useState("");
   const [drawer, setDrawer] = useState<number>();
   const [invoices, setInvoices] = useState<InvoiceDue[]>([]),
-    [invoice, select] = useState<InvoiceDue>();
+    [selected, select] = useState<InvoiceDue[]>([]);
+  const [adding, setAdding] = useState(false);
+  const invoice = selected[0];
+  const more = status?.rights.collectBatch
+    ? invoices.filter(
+        (row) =>
+          row.customerId === invoice?.customerId &&
+          !selected.some((line) => line.saleId === row.saleId),
+      )
+    : [];
+  function pick(lines: InvoiceDue[]) {
+    select(lines);
+    setAdding(false);
+    setAmount("");
+  }
   const [result, setResult] = useState<RegisterReceipt>();
   function showResult(receipt: RegisterReceipt) {
     setResult(receipt);
@@ -59,7 +80,7 @@ export function RegisterActions({ blocked, onCustomerSaved }: { blocked: boolean
     setAmount("");
     setText("");
     setPhone("");
-    select(undefined);
+    pick([]);
     setInvoices([]);
     setResult(undefined);
   }
@@ -98,6 +119,14 @@ export function RegisterActions({ blocked, onCustomerSaved }: { blocked: boolean
       setBusy(false);
     }
   }
+  const collection =
+    action === "collect" && shift && valid
+      ? planCollection(shift.id, selected, number)
+      : undefined;
+  const allocations =
+    collection && "allocations" in collection
+      ? collection.allocations
+      : undefined;
   function send() {
     let cmd: RegisterWrite;
     if (action === "open" && drawer) cmd = { action, drawer, amount: number };
@@ -107,15 +136,7 @@ export function RegisterActions({ blocked, onCustomerSaved }: { blocked: boolean
         cmd = { action, shiftId, amount: number, note: text.trim() };
       else if (action === "customer")
         cmd = { action, shiftId, name: text.trim(), phone: phone.trim() };
-      else if (action === "collect" && invoice)
-        cmd = {
-          action,
-          shiftId,
-          customerId: invoice.customerId,
-          saleId: invoice.saleId,
-          balance: invoice.balance,
-          amount: number,
-        };
+      else if (action === "collect" && collection && !adding) cmd = collection;
       else if (action === "close") cmd = { action, shiftId, amount: number };
       else return;
     } else return;
@@ -138,9 +159,7 @@ export function RegisterActions({ blocked, onCustomerSaved }: { blocked: boolean
           : action === "close"
             ? true
             : number > 0 &&
-              (action === "collect"
-                ? !!invoice && number <= invoice.balance
-                : !!text.trim()));
+              (action === "collect" ? !!collection && !adding : !!text.trim()));
   const inputClass = "mt-1 block rounded-md border px-3 py-2 w-full";
   const pending = history.pending;
   const receipt = (r: RegisterReceipt) => (
@@ -156,6 +175,12 @@ export function RegisterActions({ blocked, onCustomerSaved }: { blocked: boolean
           {r.invoice} · Remaining {format(r.remaining!)}
         </p>
       )}
+      {r.allocations?.map((line) => (
+        <p key={line.saleId}>
+          {line.invoice} · Paid {format(line.amount)} · Remaining{" "}
+          {format(line.remaining)}
+        </p>
+      ))}
       {r.difference != null && (
         <p>
           Expected {format(r.expected!)} · Difference {format(r.difference)}
@@ -348,6 +373,7 @@ export function RegisterActions({ blocked, onCustomerSaved }: { blocked: boolean
                         <input
                           className={inputClass}
                           value={text}
+                          disabled={busy}
                           maxLength={90}
                           onChange={(e) => {
                             setText(e.target.value);
@@ -373,13 +399,19 @@ export function RegisterActions({ blocked, onCustomerSaved }: { blocked: boolean
                       >
                         Find invoices
                       </Button>
+                      {rights?.collectBatch && (
+                        <p className="text-sm text-muted-foreground">
+                          Search by name or phone to collect several invoices
+                          for one customer. Select the invoice to pay first.
+                        </p>
+                      )}
                       {invoices.map((i) => (
                         <Button
                           variant="outline"
                           key={i.saleId}
                           disabled={busy}
                           className="h-auto whitespace-normal"
-                          onClick={() => select(i)}
+                          onClick={() => pick([i])}
                         >
                           {i.invoice} · {i.name} · {i.suffix} · Due{" "}
                           {format(i.balance)}
@@ -390,12 +422,76 @@ export function RegisterActions({ blocked, onCustomerSaved }: { blocked: boolean
                     <>
                       {invoice && (
                         <div className="rounded-md border p-3 text-sm">
-                          {invoice.invoice} · {invoice.name} · Due{" "}
-                          {format(invoice.balance)}
-                          <p>
-                            Take exact cash. Remaining{" "}
-                            {format(invoice.balance - (valid ? number : 0))}
+                          <p className="font-semibold">
+                            {invoice.name} · {invoice.suffix}
                           </p>
+                          {selected.map((line, i) => (
+                            <p key={line.saleId}>
+                              {i + 1}. {line.invoice} · Due{" "}
+                              {format(line.balance)}
+                            </p>
+                          ))}
+                          {selected.length === 1 ? (
+                            <p>
+                              Take exact cash. Remaining{" "}
+                              {format(
+                                invoice.balance - (collection?.amount ?? 0),
+                              )}
+                            </p>
+                          ) : (
+                            <p>
+                              Due{" "}
+                              {format(
+                                selected.reduce(
+                                  (sum, line) => sum + line.balance,
+                                  0,
+                                ),
+                              )}
+                              . Take exact cash in this order. Only the last
+                              invoice may be partially paid.
+                            </p>
+                          )}
+                          <div className="mt-2 grid gap-2">
+                            {!!more.length && (
+                              <Button
+                                disabled={busy}
+                                variant="outline"
+                                onClick={() => setAdding(!adding)}
+                              >
+                                {adding
+                                  ? "Cancel adding"
+                                  : "Add another invoice"}
+                              </Button>
+                            )}
+                            {adding &&
+                              more.map((line) => (
+                                <Button
+                                  variant="outline"
+                                  key={line.saleId}
+                                  disabled={busy}
+                                  onClick={() => pick([...selected, line])}
+                                >
+                                  Add {line.invoice} · Due{" "}
+                                  {format(line.balance)}
+                                </Button>
+                              ))}
+                            {selected.length > 1 && (
+                              <Button
+                                variant="outline"
+                                disabled={busy}
+                                onClick={() => pick(selected.slice(0, -1))}
+                              >
+                                Remove last invoice
+                              </Button>
+                            )}
+                            <Button
+                              variant="outline"
+                              disabled={busy}
+                              onClick={() => pick([])}
+                            >
+                              Change selection
+                            </Button>
+                          </div>
                         </div>
                       )}
                       {action !== "customer" && (
@@ -437,6 +533,22 @@ export function RegisterActions({ blocked, onCustomerSaved }: { blocked: boolean
                             onChange={(e) => setPhone(e.target.value)}
                           />
                         </label>
+                      )}
+                      {allocations && !adding && (
+                        <div
+                          className="grid gap-1 rounded-md border p-3 text-sm"
+                          aria-live="polite"
+                        >
+                          <p className="font-semibold">
+                            Review cash allocation · {format(number)}
+                          </p>
+                          {allocations.map((line, i) => (
+                            <p key={line.saleId}>
+                              {selected[i]?.invoice} · Pay {format(line.amount)}{" "}
+                              · Remaining {format(line.balance - line.amount)}
+                            </p>
+                          ))}
+                        </div>
                       )}
                       <Button disabled={busy || !ready} onClick={send}>
                         Confirm {title[action].toLowerCase()}

@@ -786,6 +786,7 @@ export default function Register({
         {page === "trade" && (
           <Trade
             api={api.trade}
+            reviewRequired={!!quote?.reviewRequired}
             customerName={customer?.name}
             bn={bn}
             busy={busy}
@@ -1097,10 +1098,15 @@ export default function Register({
             {(!(hasExtras || specialLines || tracked) || state?.advanced) && state?.trade &&
               (!tracked || !rows.some(r=>r.priceOverride) || state.priceOverride)
               ? button(
+                  quote.reviewRequired ? t("Continue to manager review", "ম্যানেজারের যাচাইয়ে যান") :
                   extras.delivery ? t("More payments","অন্যান্য পেমেন্ট") : t("More payments and exchange", "অন্যান্য পেমেন্ট ও বদল"),
                   () => go("trade"),
                 )
               : null}
+            {quote.reviewRequired ? <Text style={ui.error}>{t(
+              "Manager review required. Check prices before accepting payment.",
+              "ম্যানেজারের অনুমোদন আবশ্যক। পেমেন্টের আগে দাম যাচাই করুন।",
+            )}</Text> : <>
             <View style={[ui.row, { justifyContent: "space-between" }]}>
               <Text style={ui.label}>{t("Cash received", "নগদ গ্রহণ")}</Text>
               {button(
@@ -1123,6 +1129,7 @@ export default function Register({
               false,
               change < 0 || !value,
             )}
+            </>}
             {button(t("Edit basket", "ঝুড়ি পরিবর্তন"), () => go("cart"), true)}
           </>
         ) : null}

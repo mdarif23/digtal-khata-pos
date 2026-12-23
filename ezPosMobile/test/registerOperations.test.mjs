@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerOperations } from "../src/platform/registerOperations.ts";
+import { planCollection } from "@ezpos/pos-core";
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "wave-a-")),
     path = join(dir, "register.db");
@@ -137,4 +138,120 @@ test("a wrong closing difference cannot clear the counted shift", async (t) => {
   }));
   assert.equal((await valid.recover()).difference, -1);
   valid.clear();
+});
+
+test("multi-invoice cash uses the chosen order and integer cents for partial settlement", () => {
+  const first = { saleId: 12, customerId: 4, balance: 0.1, name: "Private" };
+  const next = { saleId: 10, customerId: 4, balance: 0.25, name: "Private" };
+  assert.deepEqual(planCollection(5, [first, next], 0.3), {
+    action: "collect",
+    shiftId: 5,
+    customerId: 4,
+    amount: 0.3,
+    allocations: [
+      { saleId: 12, balance: 0.1, amount: 0.1 },
+      { saleId: 10, balance: 0.25, amount: 0.2 },
+    ],
+  });
+  assert.deepEqual(planCollection(5, [next], 0.2), {
+    action: "collect",
+    shiftId: 5,
+    customerId: 4,
+    saleId: 10,
+    amount: 0.2,
+    balance: 0.25,
+  });
+  for (const invalid of [0, 0.1, 0.101, 0.36, Infinity]) {
+    assert.equal(planCollection(5, [first, next], invalid), undefined);
+  }
+  assert.equal(planCollection(5, [first, first], 0.2), undefined);
+  assert.equal(
+    planCollection(5, [first, { ...next, customerId: 8 }], 0.2),
+    undefined,
+  );
+  const many = Array.from({ length: 26 }, (_, i) => ({
+    ...first,
+    saleId: i + 1,
+  }));
+  assert.equal(planCollection(5, many, 2.6), undefined);
+  assert.equal(
+    planCollection(5, many.slice(0, 25), 2.5).allocations.length,
+    25,
+  );
+});
+
+test("a lost multi-invoice reply stays blocked until every leg reconciles on the issuing register", async (t) => {
+  const f = fixture(t);
+  const cmd = planCollection(
+    5,
+    [
+      { saleId: 8, customerId: 4, balance: 20 },
+      { saleId: 9, customerId: 4, balance: 12.35 },
+    ],
+    25,
+  );
+  let receipt;
+  let attempts = 0;
+  const api = f.client(async ({ key }) => {
+    attempts++;
+    receipt = {
+      action: "collect",
+      key,
+      shiftId: 5,
+      amount: 25,
+      allocations: [
+        { saleId: 8, paymentId: 21, invoice: "A", amount: 20, remaining: 0 },
+        { saleId: 9, paymentId: 22, invoice: "B", amount: 5, remaining: 7.35 },
+      ],
+    };
+    throw Error("lost reply");
+  });
+  for (const allocations of [
+    [cmd.allocations[0]],
+    [cmd.allocations[1], cmd.allocations[0]],
+    [cmd.allocations[0], { ...cmd.allocations[1], saleId: 8 }],
+    [cmd.allocations[0], { ...cmd.allocations[1], balance: 4 }],
+    [cmd.allocations[0], { ...cmd.allocations[1], amount: 4 }],
+  ]) {
+    await assert.rejects(api.write({ ...cmd, allocations }));
+  }
+  assert.equal(attempts, 0);
+  await assert.rejects(api.write(cmd), /lost reply/);
+  f.restart();
+  assert.equal(attempts, 1);
+  assert.equal(api.read().pending.customerId, undefined);
+  assert.deepEqual(f.client(assert.fail, "B").read(), {});
+  const [a, b] = receipt.allocations;
+  const mixed = f.client(async () => ({
+    ...receipt,
+    shiftId: null,
+    action: "cancelled",
+  }));
+  await assert.rejects(mixed.recover());
+  assert.throws(mixed.clear);
+  for (const allocations of [
+    undefined,
+    [a],
+    [b, a],
+    [a, b, b],
+    [a, { ...b, remaining: 7.36 }],
+    [a, { ...b, paymentId: a.paymentId }],
+    [a, { ...b, saleId: 10 }],
+    [a, { ...b, amount: 4 }],
+    [a, { ...b, invoice: "" }],
+  ]) {
+    const bad = f.client(async () => ({ ...receipt, allocations }));
+    await assert.rejects(bad.recover());
+    assert.throws(bad.clear);
+  }
+  await assert.rejects(api.write(cmd));
+  const retry = f.client(async (body) => {
+    assert.deepEqual(body, { action: "recover", key: receipt.key });
+    return receipt;
+  });
+  assert.deepEqual(await retry.recover(), receipt);
+  assert.equal(attempts, 1);
+  f.restart();
+  assert.deepEqual(retry.read(), { last: receipt });
+  retry.clear();
 });

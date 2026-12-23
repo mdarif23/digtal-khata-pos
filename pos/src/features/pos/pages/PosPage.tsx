@@ -852,11 +852,13 @@ function Pos() {
               />}
               {window.ezposDesktop?.officeTools && <OfficeDialog blocked={!!cart.length || !!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen}/>}
               {window.ezposDesktop?.stockTools && <StockDialog blocked={!!cart.length || !!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen}/>}
-              {window.ezposDesktop?.tradeTools && <TradeDialog requested={tradeRequest} blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || (!!cart.length && totals.quoteCurrent===false)} basket={()=>{
+              {window.ezposDesktop?.tradeTools && <TradeDialog requested={tradeRequest} reviewRequired={!!totals.marginProtection?.reviewKey} blocked={!!saved || !!cardCheckoutId || storageBlocked || !online || isPaymentDialogOpen || (!!cart.length && totals.quoteCurrent===false)} basket={()=>{
                 const values=form.getValues();
                 if(totals.couponError) throw Error(totals.couponError);
-                if(values.vatPercent || cart.some(i=>i.markdownId))
-                  throw Error("Use items without markdowns or manual VAT.");
+                if(cart.some(i=>i.markdownId) && cart.length !== 1)
+                  throw Error("Review one batch offer at a time.");
+                if(cart.some(i=>i.priceOverride?.clearance) && cart.some(i=>i.priceOverride && !i.priceOverride.clearance))
+                  throw Error("Review clearance and regular price overrides separately.");
                 if(cart.some(i=> (i.trackingType==="batch" || i.trackingType==="serial") &&
                   (!window.ezposDesktop?.tracking || !window.ezposDesktop.advanced || !totals.quoteCurrent ||
                     (i.trackingType==="batch" ? !i.batchId : i.serialNumbers?.length!==i.quantity*(i.conversionFactor??1)))))
@@ -869,9 +871,12 @@ function Pos() {
                 return {items:cart.map(i=>({variantId:i.variants[0]!.id!,quantity:i.quantity,uomConversionId:i.uomConversionId??null,
                       ...(i.uomConversionId && (i.batchId || i.serialNumbers?.length) && {trackedPackSize:i.conversionFactor!}),
                       ...(i.batchId && {batchId:i.batchId}),
+                      ...(i.markdownId && {markdownId:i.markdownId}),
                       ...(i.serialNumbers?.length && {serialNumbers:i.serialNumbers}),
-                      ...(i.priceOverride && {priceOverride:{unitPrice:i.priceOverride.unitPrice,reason:i.priceOverride.reason??""}}),
+                      ...(i.priceOverride && {priceOverride:{unitPrice:i.priceOverride.unitPrice,reason:i.priceOverride.reason??"",
+                        ...(i.priceOverride.clearance && {clearance:true})}}),
                       ...(i.discount?.value && {discount:i.discount})})),
+                    ...(values.vatPercent && {vatPercent:Number(values.vatPercent)}),
                     ...(values.delivery && {delivery:{...values.delivery,quotedFee:totals.deliveryFee!}}),
                     ...(values.charges?.length && {charges:values.charges}),
                     ...(values.discount?.value && {discount:values.discount}),

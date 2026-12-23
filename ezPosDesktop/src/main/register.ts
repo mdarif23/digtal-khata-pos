@@ -341,9 +341,8 @@ export class Register {
         inventory.start(body);
       }
       const check=trade&&body.action==="recover";
-      // An exchange preview is read-only. It never takes a PIN or reserves
-      // a recovery key, but it must not bypass an unresolved transaction.
-      const preview=trade&&body.action==="previewExchange";
+      // Previews never reserve a recovery key or bypass an unresolved transaction.
+      const preview=trade&&["previewExchange","previewPricing"].includes(body.action);
       const submit=trade&&!preview&&!["local","lookup","status","recover"].includes(body.action);
       if(trade&&body.action==="local")return json({data:trades.read()});
       if(check&&(!trades.read().pending||trades.read().pending?.key!==body.key))return denied("Check the original payment.",409);

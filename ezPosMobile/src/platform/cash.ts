@@ -61,6 +61,7 @@ export type SaleExtras = {
 };
 type Fees = {charges?:ExtraCharges;deliveryFee?:number};
 export type Quote = Fees & {
+  reviewRequired?: boolean;
   key: string;
   value: string;
   signature: string;
