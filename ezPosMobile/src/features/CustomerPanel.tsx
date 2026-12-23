@@ -43,7 +43,7 @@ export function CustomerPanel({customer,data,currency,bn,busy,back,refresh,buy}:
       <Text style={ui.heading}>{t("Transaction history · This branch","লেনদেনের ইতিহাস · এই শাখা")}</Text>
       {!data.history.entries.length && <Text style={ui.detail}>{t("No counter sales found.","কাউন্টারে কোনো বিক্রয় নেই।")}</Text>}
       {data.history.entries.map(row=><View key={row.id} style={ui.card}>
-        <Text selectable style={ui.label}>{row.invoice} · {row.status}</Text>
+        <Text selectable style={ui.label}>{row.invoice} · {row.status}{row.delivery && t(" · Delivery"," · ডেলিভারি")}</Text>
         <Text style={ui.detail}>{row.date} · {t("Total","মোট")} {amount(row.total)}</Text>
         {row.payments.map((p,i)=><Text key={i} style={ui.detail}>
           {p.method==="store_credit"?t("Store credit","স্টোর ক্রেডিট"):

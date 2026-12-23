@@ -9,7 +9,7 @@ import { heldSales } from "../../db/schema/heldSales.js";
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "../../utils/handleError.js";
 import { registerAccess } from "./registerOperations.js";
 import { findCounterDeliveryFee } from "../commerce/deliveryZones.service.js";
-import { quotationGateways, quotationPayment, quotationMethods, splitPayment, convertNative, receiptPage, receiptDetail, quotationExtras } from "./nativeCheckout.js";
+import { quotationGateways, quotationPayment, quotationMethods, splitPayment, convertNative, receiptLink, receiptPage, receiptDetail, quotationExtras } from "./nativeCheckout.js";
 import { getCurrentSession } from "../cashRegisters/cashRegisters.service.js";
 import { createHeldSale, deleteHeldSale } from "../heldSales/heldSales.service.js";
 import { roundMoney } from "../../utils/roundMoney.js";
@@ -30,7 +30,10 @@ const offer = {
   ...adjustments, ...extrasSchema.shape, ...packageSupport, items: basketEntries, customerId: id.nullable(), notes: z.string().trim().max(500),
 };
 const command = z.discriminatedUnion("action", [
-  z.object({action:z.literal("receipts"),search:z.string().trim().max(80),before:id.optional()}).strict(),
+  z.object({action:z.literal("receipts"),search:z.string().trim().max(80),before:id.optional(),
+    from:z.iso.date().optional(),to:z.iso.date().optional(),
+    refund:z.enum(["all","completed","partial","refunded"]).optional()}).strict(),
+  z.object({action:z.literal("receiptLink"),id}).strict(),
   z.object({action:z.literal("receipt"),id}).strict(),
   z.object({action:z.literal("verified"),...capable,...packageSupport,key,id,version:z.string().min(1).max(64),shiftId:id,
     total:z.number().positive().max(99999999.99).multipleOf(0.01),
@@ -51,7 +54,7 @@ const command = z.discriminatedUnion("action", [
 const hash = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
 const denied = () => new ForbiddenError("Check register and basket permissions.");
 const unavailable = () => new ConflictError("Basket unavailable. Refresh the branch list.");
-const standard = () => new BadRequestError("Use an supported basket and check connected pricing.");
+const standard = () => new BadRequestError("Use a supported basket and check connected pricing.");
 export async function basketsEnabled() {
   return env.nativeBaskets && !env.syncEnabled &&
     !!(await pool.query("SELECT to_regclass('native_basket_operations') AS name")).rows[0].name;
@@ -66,9 +69,13 @@ export async function basketOperation(header: string | undefined, input: unknown
   const view = can("quotations.view"), create = can("quotations.create");
   const convert = env.nativeConversion && view && can("quotations.convert");
   const receipts = env.nativeReceipts && can("sales.view");
-  if (c.action==="receipts" || c.action==="receipt") {
+  if (c.action==="receipts" || c.action==="receipt" || c.action==="receiptLink") {
     if (!receipts) throw denied();
-    if (c.action==="receipts") return receiptPage(actor,c.search,c.before);
+    if (c.action==="receiptLink") return receiptLink(actor,c.id);
+    if (c.action==="receipts") {
+      if(c.from && c.to && c.from>c.to) throw new BadRequestError("Check the receipt date range.");
+      return receiptPage(actor,c);
+    }
     return receiptDetail(actor,c.id);
   }
   if(c.action==="checkPayment") return quotationPayment(actor,c.key,true);
@@ -107,7 +114,12 @@ export async function basketOperation(header: string | undefined, input: unknown
     if (waiting?.action === "convert" && !view) throw denied();
     const holds = (await pool.query(`
       SELECT id,name,created_at AS "createdAt",jsonb_array_length(items) AS count,
-        items->0->'basketContext'->'delivery' IS NOT NULL AS delivery
+        items->0->'basketContext'->'delivery' IS NOT NULL AS delivery,
+        CASE WHEN items->0->>'nativeOnly'='true' THEN 'installed'
+          WHEN EXISTS (SELECT FROM jsonb_array_elements(items) line
+            WHERE line->>'uomConversionId' IS NOT NULL OR line->>'batchId' IS NOT NULL OR
+              line->>'priceOverride' IS NOT NULL OR jsonb_array_length(coalesce(nullif(line->'serialNumbers','null'::jsonb),'[]'::jsonb))>0)
+          THEN 'web' ELSE 'shared' END AS compatibility
       FROM held_sales WHERE business_id=$1 AND location_id=$2 AND name ILIKE $3
         AND ($4 OR items->0->>'nativeOnly' IS DISTINCT FROM 'true')
         AND ($7 OR items->0->>'nativePacks' IS DISTINCT FROM 'true')
@@ -119,7 +131,7 @@ export async function basketOperation(header: string | undefined, input: unknown
       WHERE business_id=$1 AND location_id=$2 AND quote_number ILIKE $3
       ORDER BY id DESC LIMIT 50`, [b,l,q])).rows : [];
     const shift=convert ? await getCurrentSession(b,u) : null;
-    return { packQuotes:!!(c.packs && c.advanced && advancedEnabled() && pricingEnabled()), holds, quotes, waiting, create, view, convert, receipts, handoff:supported,
+    return { receiptFilters:true,packQuotes:!!(c.packs && c.advanced && advancedEnabled() && pricingEnabled()), holds, quotes, waiting, create, view, convert, receipts, handoff:supported,
       methods:convert ? await quotationMethods(actor) : undefined,
       gateways:c.verified && convert ? await quotationGateways(actor) : undefined,
       shiftId:shift?.locationId===l && shift.terminalId===t ? shift.id : null };
@@ -127,9 +139,11 @@ export async function basketOperation(header: string | undefined, input: unknown
   if (c.action === "detail") {
     if (!view) throw denied();
     const row = (await pool.query(`
-      SELECT q.id,q.quote_number AS number,q.status,q.grand_total::float8 AS total,q.updated_at::text AS version,
+      SELECT q.id,q.quote_number AS number,q.status,
+        (SELECT name FROM businesses WHERE id=q.business_id) AS business,
+        (SELECT currency FROM businesses WHERE id=q.business_id) AS currency,q.grand_total::float8 AS total,q.updated_at::text AS version,
         q.converted_sale_id AS "saleId",
-        q.vat_total::float8 AS vat,q.discount_total::float8 AS discount,q.notes,q.valid_until AS "validUntil",
+        q.vat_total::float8 AS vat,q.discount_total::float8 AS discount,q.notes,q.terms,q.valid_until AS "validUntil",
         CASE WHEN $4 THEN q.customer_name_snapshot END AS customer, ($4 AND q.customer_id IS NOT NULL) AS "linkedCustomer",
         (SELECT json_agg(json_build_object('name',i.variant_name_snapshot,'quantity',i.quantity,
           'price',i.unit_price,'total',i.line_total) ORDER BY i.id)
@@ -137,7 +151,13 @@ export async function basketOperation(header: string | undefined, input: unknown
       FROM quotations q WHERE q.business_id=$1 AND q.location_id=$2 AND q.id=$3`,
       [b,l,c.id,can("customers.view")])).rows[0];
     if (!row) throw new NotFoundError("Quotation unavailable.");
-    return {...row,...await quotationExtras(actor,c.id)};
+    const extras=await quotationExtras(actor,c.id);
+    // The counter has one customer-facing text field. Installed delivery
+    // quotes already show their generated fee terms as itemized charges.
+    const {terms,...detail}=row;
+    const itemized=extras.deliveryFee!=null || !!extras.charges?.length;
+    const notes=terms && !itemized ? [terms,detail.notes && "Notes · "+detail.notes].filter(Boolean).join("\n") : detail.notes;
+    return {...detail,notes,...extras};
   }
   if (c.action === "ack") {
     await db.transaction(async tx=>{
@@ -259,8 +279,9 @@ export async function basketOperation(header: string | undefined, input: unknown
       if (!row) throw unavailable();
       const nativeOnly=row.items[0]?.nativeOnly===true;
       if(nativeOnly && !c.advanced) throw standard();
-      if (row.items.some(i => !nativeOnly && (i.uomConversionId || i.serialNumbers?.length) ||
-          (i.discount?.value && !pricingEnabled()))) throw standard();
+      if (!nativeOnly && row.items.some(i=>i.uomConversionId || i.batchId || i.priceOverride || i.serialNumbers?.length))
+        throw new ConflictError("Resume this hold on the web POS to preserve its stock selections.");
+      if (row.items.some(i=>i.discount?.value && !pricingEnabled())) throw standard();
       if(nativeOnly) context=contextSchema.parse(row.items[0]?.basketContext??{});
       pricing = heldPricing.parse(row.items[0]?.basketPricing ?? {});
       const parsed = basketEntries.safeParse(row.items.map(({variantId,quantity,discount,batchId,serialNumbers,priceOverride,uomConversionId,conversionFactor})=>({

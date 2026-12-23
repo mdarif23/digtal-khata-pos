@@ -1726,6 +1726,7 @@ export async function createSale(
       tx,
     );
 
+    const checkedQuotationPacks = new Set<number>();
     if (options.desktopShift !== undefined) {
       const seen = new Set<number>();
       for (const [index,item] of items.entries()) {
@@ -1759,6 +1760,10 @@ export async function createSale(
           if (data.reviewedTotal == null || bomByVariant.has(item.variantId))
             throw new BadRequestError("Review a standard tracked item before payment.");
           await checkSelectedStock(tx,businessId,locationId,stockLine);
+          // The installed path permits one tracked line per variant. Only
+          // accept its quotation pack after checking the exact pieces.
+          if (options.quotationTracking && item.uomConversionId)
+            checkedQuotationPacks.add(item.variantId);
         }
       }
     }
@@ -1862,7 +1867,8 @@ export async function createSale(
     // A total alone cannot detect a pack resized at the same selling price.
     for(const pack of options.quotationPacks??[]) {
       const line=trustedItems[pack.index], unit=line?.uomSnapshot;
-      if(!line || !unit || line.variantId!==pack.variantId || (line.trackingType??"none")!=="none" ||
+      if(!line || !unit || line.variantId!==pack.variantId ||
+        ((line.trackingType??"none")!=="none" && !checkedQuotationPacks.has(line.variantId)) ||
         unit.conversionId!==pack.uomConversionId || unit.conversionFactor!==pack.conversionFactor ||
         unit.enteredQuantity!==pack.quantity || unit.enteredUnitPrice!==pack.unitPrice ||
         line.quantity!==pack.quantity*pack.conversionFactor)

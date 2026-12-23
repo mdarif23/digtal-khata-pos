@@ -965,7 +965,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       assert.equal((await phone(hold)).status,409);
       const id=first.data.id;
       assert.ok((await api("held-sales")).data.some((r:any)=>r.id===id));
-      assert.ok((await win(menu)).data.holds.some((r:any)=>r.id===id));
+      assert.equal((await win(menu)).data.holds.find((r:any)=>r.id===id).compatibility,"shared");
       const take={action:"retrieve",id,key:randomUUID()};
       const [one,two]=await Promise.all([win(take),phone({...take,key:randomUUID()})]);
       assert.deepEqual([one.status,two.status].sort(),[200,409]);
@@ -977,6 +977,13 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       assert.equal((await api("held-sales")).data.some((r:any)=>r.id===id),false);
       const webHold=await api("held-sales",{name:"From browser",items:[{...items[0],productName:"Browser tea"}]});
       assert.equal(webHold.status,201,JSON.stringify(webHold.data));
+      const browserPack=await api("held-sales",{name:"Web pack",items:[{...items[0],productName:"Browser pack",uomConversionId:1,enteredQuantity:2}]});
+      assert.equal(browserPack.status,201,JSON.stringify(browserPack));
+      for(const client of [win,phone]){
+        assert.equal((await client(menu)).data.holds.find((r:any)=>r.id===browserPack.data.id).compatibility,"web");
+        assert.equal((await client({...take,id:browserPack.data.id,key:randomUUID()})).status,409);
+      }
+      assert.ok((await api("held-sales")).data.some((r:any)=>r.id===browserPack.data.id));
       const restored=await phone({...take,id:webHold.data.id,key:randomUUID()});
       assert.equal(restored.data.items[0].productName,"Basket tea");
       await phone({action:"ack",key:restored.data.key});
@@ -998,8 +1005,10 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       assert.equal(saved.status,200,JSON.stringify(saved.data));
       assert.deepEqual((await win(quote)).data,saved.data);
       await win({action:"ack",key:quote.key});
+      await sql.query("UPDATE quotations SET terms='Payment within seven days' WHERE id=$1",[saved.data.id]);
       const detail=await phone({action:"detail",id:saved.data.id});
       assert.equal(detail.status,200,JSON.stringify(detail.data));
+      assert.equal(detail.data.notes,"Payment within seven days\nNotes · Valid at this branch");
       assert.equal(detail.data.status,"draft");
       assert.equal(detail.data.total,26);
       assert.equal(detail.data.items[0].quantity,2);
@@ -1304,6 +1313,8 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         assert.equal(saved.status,200,JSON.stringify(saved));
         await from.call({action:"ack",key:hold.key});
         const old={action:"menu",advanced:true,handoff:true};
+        const compatible=await to.call({...old,packs:true});
+        assert.equal(compatible.data.holds.find((r:any)=>r.id===saved.data.id).compatibility,"installed");
         assert.ok(!(await to.call(old)).data.holds.some((h:any)=>h.id===saved.data.id));
         const get={action:"retrieve",key:randomUUID(),id:saved.data.id,advanced:true};
         assert.equal((await to.call(get)).status,403);
@@ -1459,6 +1470,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         assert.equal(info.total,33);
         assert.equal(info.deliveryFee,10);
         assert.deepEqual(info.charges,draft.charges);
+        assert.equal(info.notes,draft.notes);
         assert.ok(!JSON.stringify(info).includes("Lab street"));
         const accepted=await from.call({action:"transition",key:randomUUID(),id,version:info.version,to:"accepted"});
         await from.call({action:"ack",key:accepted.data.key});
@@ -1515,7 +1527,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
   it("converts exactly once on both registers and validates installed stock selections and receipt history",async(t)=>{
     if(!(await sql.query("SELECT to_regclass('native_basket_operations') AS name")).rows[0].name)
       return t.skip("Requires native-baskets-pilot.sql");
-    const flags={androidReads:env.androidReads,androidCheckout:env.androidCheckout,windowsPilot:env.windowsPilot,
+    const flags={receiptWebOrigin:env.receiptWebOrigin,androidReads:env.androidReads,androidCheckout:env.androidCheckout,windowsPilot:env.windowsPilot,
       nativeBaskets:env.nativeBaskets,nativeConversion:env.nativeConversion,nativeReceipts:env.nativeReceipts,
       nativeCash:env.nativeCash,androidTracking:env.androidTracking,windowsTracking:env.windowsTracking,windowsCustomers:env.windowsCustomers};
     try {
@@ -1586,8 +1598,34 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
           subtotal,final_total) VALUES($1,$2,$3,$4,10,10) RETURNING id`,[businessId,branch,userId,"RC9-"+randomUUID()])).rows[0].id;
         assert.equal((await call({action:"receipt",id:foreignId})).status,404);
         assert.equal((await call({action:"receipts",search:"RC9-"})).data.items.length,0);
+        // Calendar days use the shop timezone, not the phone or PostgreSQL host.
+        const dateFilter={action:"receipts",search:sale.data.invoice,refund:"completed"};
+        const day=(await sql.query(`SELECT to_char((purchase_date AT TIME ZONE 'UTC') AT TIME ZONE b.timezone,'YYYY-MM-DD') AS day
+          FROM sales s JOIN businesses b ON s.business_id=b.id WHERE s.id=$1`,[sale.data.saleId])).rows[0].day;
+        assert.equal((await call({...dateFilter,from:day,to:day})).data.items.length,1);
+        assert.equal((await call({...dateFilter,to:"1999-01-01"})).data.items.length,0);
+        assert.equal((await call({...dateFilter,refund:"partial"})).data.items.length,0);
+        assert.equal((await call({...dateFilter,from:"2025-02-29"})).status,400);
+        assert.equal((await call({...dateFilter,from:"2026-03-13",to:"2026-03-12"})).status,400);
+        const link={action:"receiptLink",id:sale.data.saleId};
+        Object.assign(env,{receiptWebOrigin:"http://localhost:5173"});
+        assert.equal((await call(link)).status,403);
+        Object.assign(env,{receiptWebOrigin:"https://pos.example.test"});
+        assert.equal((await call({...link,id:foreignId})).status,404);
+        assert.equal((await call({...link,url:"https://other.example.test"})).status,400);
+        const shared=await call(link);
+        assert.equal(shared.status,200);
+        assert.match(shared.data.url,/^https:\/\/pos\.example\.test\/receipt\/t\/[a-f0-9]{48}$/);
+        const ttl=Date.parse(shared.data.expiresAt)-Date.now();
+        assert.ok(ttl>23*3600000 && ttl<=24*3600000);
+        const {getPublicReceiptByToken,revokeReceiptShareLink}=await import("../services/receiptShare.js");
+        const linkToken=shared.data.url.split("/").at(-1);
+        assert.equal((await getPublicReceiptByToken(linkToken)).invoiceNumber,sale.data.invoice);
+        await revokeReceiptShareLink(businessId,sale.data.saleId,null,userId,[locationId]);
+        await assert.rejects(()=>getPublicReceiptByToken(linkToken));
         assert.equal(copy.data.total,10);
         Object.assign(env,{nativeReceipts:false});
+        assert.equal((await call(link)).status,403);
         assert.equal((await call({action:"receipt",id:sale.data.saleId})).status,403);
         Object.assign(env,{nativeReceipts:true});
         if(platform==="android"){
@@ -1906,6 +1944,9 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
           assert.deepEqual((await call({action:"recover",key:request.key})).data,receipt.data);
         }
         const balances=(await lookup()).data;
+        assert.deepEqual(balances.history.entries.slice(0,2).map((r:any)=>r.delivery),[true,true]);
+        assert.ok(!JSON.stringify(balances.history).includes("Test recipient"));
+        assert.ok(!JSON.stringify(balances.history).includes("Test address"));
         assert.equal(balances.points,0);
         assert.equal(balances.storeCredit,0);
         assert.equal(Number((await sql.query("SELECT quantity FROM inventory_stock WHERE variant_id=$1 AND location_id=$2",[variantId,locationId])).rows[0].quantity),8);
@@ -2144,6 +2185,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       assert.deepEqual(await ok(exchange),swapped);
       assert.equal(await stock(replacement),other-1);
       assert.equal(await stock(variantId),initial);
+      let refundedInvoice="";
       for(const action of ["card","bangla_qr"]){
         valid=false;
         const before=starts;
@@ -2172,6 +2214,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
           const refund={...reversal,key:randomUUID(),saleId:done.saleId,invoice:done.invoice,saleItemId:line.saleItemId,quantity:2};
           const beforeRefunds=refunds;
           const returned=await ok(refund);
+          refundedInvoice=done.invoice;
           assert.equal(returned.cashOut,10);
           assert.equal(returned.electronic,30);
           assert.equal(returned.status,"completed",JSON.stringify(returned));
@@ -2315,6 +2358,12 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       assert.equal((await api("sessions/current")).data.expectedCash,257.5);
       Object.assign(env,{nativeBaskets:true,nativeConversion:true,nativeReceipts:true});
       const basket=(body:unknown)=>api("auth/device/baskets",body,token,terminal);
+      assert.ok(refundedInvoice);
+      const fullReturn={action:"receipts",search:refundedInvoice};
+      const returnedRows=(await basket({...fullReturn,refund:"refunded"})).data.items;
+      assert.equal(returnedRows.length,1);
+      assert.equal(returnedRows[0].refunded,40);
+      assert.equal((await basket({...fullReturn,refund:"partial"})).data.items.length,0);
       const menu={action:"menu",verified:true};
       const gateways=(await basket(menu)).data.gateways;
       assert.ok(gateways.card && gateways.bangla_qr);
@@ -2648,6 +2697,11 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       assert.equal(leftSerial.remaining,1);
       assert.deepEqual(leftSerial.returnSerials,[firstSerial]);
       assert.ok([400,409].includes((await call(part32)).status));
+      const filtered={action:"receipts",search:back.invoice,refund:"partial"};
+      const partialReceipt=(await basket(filtered)).data.items.find((r:any)=>r.id===back.saleId);
+      assert.equal(partialReceipt.refunded,47);
+      assert.equal(partialReceipt.hasReturns,true);
+      assert.equal((await basket({action:"receipt",id:back.saleId})).data.refunded,47);
       const remainingSwap={...part32,partial:[{...pieces[0],serialIds:[firstSerial.id]},pieces[1]]};
       const partDone=await ok(remainingSwap);
       assert.deepEqual(await recover(part32.key),partDone);
@@ -2765,7 +2819,72 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       }
       assert.equal(await stock(batchV),60);
       assert.equal(await stock(serialV),58);
-      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:547.5});
+      // RC.33: saving tracked packs must not lead to an unpayable quotation.
+      // Use the installed operations on both platforms, including callback replay.
+      Object.assign(env,{nativeCustomerPayments:true});
+      await sql.query("INSERT INTO loyalty_programs(business_id,is_active,earn_rate,redeem_value,min_redemption_points) VALUES($1,true,0,2,1)",[businessId]);
+      await sql.query("INSERT INTO customer_credits(business_id,customer_id,amount,source_type) VALUES($1,$2,60,'manual')",[businessId,customer.id]);
+      await sql.query("INSERT INTO loyalty_ledger(business_id,customer_id,points,source_type) VALUES($1,$2,30,'manual')",[businessId,customer.id]);
+      await sql.query("INSERT INTO loyalty_points_batches(business_id,customer_id,points_original,points_remaining) VALUES($1,$2,30,30)",[businessId,customer.id]);
+      for(const kind of ["serial","batch"]){
+        const v=await product(20), unit=await packFor(v);
+        await sql.query("UPDATE products SET tracking_type=$1 WHERE id=(SELECT product_id FROM product_variants WHERE id=$2)",[kind,v]);
+        const batchId=(await sql.query("SELECT id FROM inventory_batches WHERE variant_id=$1",[v])).rows[0].id;
+        let remaining=60;
+        for(const method of ["cash","card","bangla_qr","due","store_credit","loyalty_points"]){
+          const codes=[randomUUID(),randomUUID()];
+          if(kind==="serial") for(const code of codes)
+            await sql.query(`INSERT INTO serial_numbers(business_id,location_id,variant_id,batch_id,serial_number,status)
+              VALUES($1,$2,$3,$4,$5,'in_stock')`,[businessId,locationId,v,batchId,code]);
+          const offer={customerId:customer.id,notes:"RC33",packs:true,items:[{
+            variantId:v,uomConversionId:unit,conversionFactor:2,quantity:1,
+            priceOverride:{unitPrice:38,reason:"Twin rate"},...(kind==="serial"?{serialNumbers:codes}:{batchId})}]};
+          const preview=await basket({action:"review",...offer});
+          assert.equal(preview.data.total,38,JSON.stringify(preview));
+          const draft=await basket({action:"quote",key:randomUUID(),...offer,review:preview.data.review});
+          assert.equal(draft.status,200,JSON.stringify(draft));
+          await basket({action:"ack",key:draft.data.key});
+          const id=draft.data.id;
+          await sql.query("UPDATE quotations SET status='accepted' WHERE id=$1",[id]);
+          const detail=async()=>(await basket({action:"detail",id})).data;
+          const verified=method==="card" || method==="bangla_qr";
+          const key=randomUUID(),oldStarts=starts;
+          const pay={advanced:true,packs:true,id,shiftId,version:(await detail()).version,total:38,key,
+            ...(verified?{action:"verified",method,cash:0}:method==="cash"?{action:"convert"}:{action:"convert",payment:{method,cash:8,...(method==="loyalty_points" && {points:15})}})};
+          valid=false;
+          await sql.query("UPDATE product_unit_conversions SET conversion_factor=3 WHERE id=$1",[unit]);
+          assert.equal((await basket(pay)).status,409);
+          await sql.query("UPDATE product_unit_conversions SET conversion_factor=2 WHERE id=$1",[unit]);
+          Object.assign(env,{windowsTracking:false,androidTracking:false});
+          assert.equal((await basket(pay)).status,403);
+          Object.assign(env,{windowsTracking:platform==="windows",androidTracking:platform==="android"});
+          assert.equal(starts,oldStarts);
+          const firstTry=await basket(pay);
+          assert.equal(firstTry.status,200,JSON.stringify(firstTry));
+          if(verified){
+            assert.equal(firstTry.data.status,"pending");
+            assert.equal(await stock(v),remaining);
+            assert.equal((await basket(pay)).data.transactionId,firstTry.data.transactionId);
+          }
+          valid=true;
+          const final=verified?await basket({action:"checkPayment",key}):firstTry;
+          if(verified)assert.equal(final.data.status,"completed",JSON.stringify(final));
+          assert.equal(starts,oldStarts+Number(verified));
+          assert.deepEqual((await basket(pay)).data,final.data);
+          assert.ok(final.data.saleId);
+          assert.equal((await detail()).saleId,final.data.saleId);
+          assert.equal((await basket({action:"ack",key})).status,200);
+          assert.equal(await stock(v),remaining-=2);
+          assert.equal(Number((await sql.query("SELECT quantity_remaining FROM inventory_batches WHERE id=$1",[batchId])).rows[0].quantity_remaining),remaining);
+          const receipt=(await basket({action:"receipt",id:final.data.saleId})).data;
+          assert.equal(receipt.items[0].unitPrice,38);
+          assert.equal(receipt.items[0].quantity,1);
+          if(kind==="serial") assert.deepEqual(receipt.items[0].serials.sort(),codes.sort());
+        }
+      }
+      await sql.query("DELETE FROM loyalty_programs WHERE business_id=$1",[businessId]);
+      Object.assign(env,{nativeCustomerPayments:false});
+      const closed=await reg({action:"close",shiftId,key:randomUUID(),amount:671.5});
       assert.equal(closed.data.difference,0,JSON.stringify(closed));
     }
     }finally{Object.assign(env,flags)}

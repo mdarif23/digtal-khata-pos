@@ -26,6 +26,7 @@ if (location.host==="register") {
     draft:()=>call("draft"),saveCart:(cart:unknown[],key:string|null)=>call("saveCart",cart,key),
     pending:()=>call("pending"),freeze:(order:unknown,cart:unknown[])=>call("freeze",order,cart),
     finish:(id:string,applied:boolean)=>call("finish",id,applied),
+    counterDocument:(mode:"copy"|"print",body:string)=>call("counterDocument",mode,body),
     print:(id:number,copy:boolean)=>call("print",id,copy),lock:()=>call("lock")
   });
 }

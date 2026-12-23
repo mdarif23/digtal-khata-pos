@@ -58,7 +58,7 @@ function CustomerPanel({customerId,add}:Props & {customerId:number}){
           <h3 className="font-semibold">Transaction history · This branch</h3>
           {!data.history.entries.length && <p>No counter sales found.</p>}
           {data.history.entries.map(row=><article key={row.id} className="rounded bg-muted/50 p-2">
-            <p className="font-medium">{row.invoice} · {row.status}</p>
+            <p className="font-medium">{row.invoice} · {row.status}{row.delivery && " · Delivery"}</p>
             <p>{row.date} · Total {formatCurrency(row.total)}</p>
             {row.payments.map((p,i)=><p key={i}>{p.method.replaceAll("_"," ")} · {formatCurrency(p.amount)}</p>)}
             {row.due>0 && <p>Due {formatCurrency(row.due)}</p>}

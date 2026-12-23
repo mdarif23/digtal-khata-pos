@@ -1,4 +1,5 @@
 import type { QuotedPack } from "../../db/schema/posCardCheckouts.js";
+import { createReceiptShareLink } from "../../services/receiptShare.js";
 import { env } from "../../config/env.js";
 import { getCardCheckout, reconcileCardCheckout, startCardCheckout } from "../sales/posCardCheckout.service.js";
 import { lockRedemption, tradeEnabled, tradeRights, verifiedMethods } from "./trade.js";
@@ -238,26 +239,57 @@ export async function convertNative(actor:Actor, c:Conversion) {
 
 // Only original counter receipts. No customer contact, processor reference or
 // other cashier's account data is sent to a cashier's device.
-export async function receiptPage({b,l,u,t,role}:Actor,search:string,before?:number) {
+// Use the business calendar for both date bounds. Stored purchase dates
+// are UTC timestamps without a time zone. End dates include the whole day.
+export async function receiptPage({b,l,u,t,role}:Actor, filter:{
+  search:string; before?:number|undefined; from?:string|undefined; to?:string|undefined;
+  refund?:"all"|"completed"|"partial"|"refunded"|undefined;
+}) {
   const branch=role==="owner" || role==="manager";
-  // Match the receipt reader. Drizzle stores this timestamp as UTC without a
-  // zone. An unqualified pg timestamp would use the API host's local zone.
-  const rows=(await pool.query(`SELECT id,invoice_number AS invoice,purchase_date AT TIME ZONE 'UTC' AS date,status,counter_delivery AS delivery,
-      final_total::float8 AS total,due_amount::float8 AS due
-    FROM sales WHERE business_id=$1 AND location_id=$2 AND channel='pos'
-      AND ($3 OR (cashier_user_id=$4 AND terminal_id=$5))
-      AND ($6::int IS NULL OR id<$6) AND strpos(lower(invoice_number),lower($7))>0
-    ORDER BY id DESC LIMIT 21`,[b,l,branch,u,t,before??null,search])).rows;
+  const rows=(await pool.query(`SELECT s.id,s.invoice_number AS invoice,s.purchase_date AT TIME ZONE 'UTC' AS date,
+      s.status,s.counter_delivery AS delivery,s.final_total::float8 AS total,s.due_amount::float8 AS due,
+      refunds.refunded,refunds.records>0 AS "hasReturns"
+    FROM sales s JOIN businesses b ON b.id=s.business_id
+    CROSS JOIN LATERAL (SELECT coalesce(sum(r.refund_total),0)::float8 AS refunded,count(*) AS records
+      FROM sale_refunds r WHERE r.business_id=s.business_id AND r.sale_id=s.id) refunds
+    WHERE s.business_id=$1 AND s.location_id=$2 AND s.channel='pos'
+      AND ($3 OR (s.cashier_user_id=$4 AND s.terminal_id=$5))
+      AND ($6::int IS NULL OR s.id<$6) AND strpos(lower(s.invoice_number),lower($7))>0
+      AND ($8::date IS NULL OR s.purchase_date >= (($8::date::timestamp AT TIME ZONE b.timezone) AT TIME ZONE 'UTC'))
+      AND ($9::date IS NULL OR s.purchase_date < ((($9::date+1)::timestamp AT TIME ZONE b.timezone) AT TIME ZONE 'UTC'))
+      AND ($10='all' OR ($10='refunded' AND s.status='refunded') OR
+        (s.status='completed' AND (($10='partial' AND refunds.records>0) OR ($10='completed' AND refunds.records=0))))
+    ORDER BY s.id DESC LIMIT 21`,[b,l,branch,u,t,filter.before??null,filter.search,filter.from??null,filter.to??null,filter.refund??"all"])).rows;
   return {items:rows.slice(0,20),more:rows.length>20,branch};
 }
+
+// A configured, trusted web origin is required. Never use an origin from
+// the caller or the payment provider to construct a bearer link.
+function receiptOrigin() {
+  try {
+    const url=new URL(env.receiptWebOrigin);
+    if(url.protocol==="https:" && url.origin===env.receiptWebOrigin.replace(/\/$/,"")) return url.origin;
+  } catch { /* Links are optional. */ }
+}
+
+export async function receiptLink(actor:Actor,id:number) {
+  const origin=receiptOrigin();
+  if(!origin || !["owner","manager"].includes(actor.role)) throw new ForbiddenError("Receipt links are unavailable.");
+  const receipt=await receiptDetail(actor,id);
+  if(receipt.status!=="completed") throw new ConflictError("Choose a completed receipt.");
+  const link=await createReceiptShareLink(actor.b,id,actor.u,24,[actor.l]);
+  return {url:origin+link.url,expiresAt:link.expiresAt};
+}
+
 export async function receiptDetail({b,l,u,t,role}:Actor,id:number) {
   const branch=role==="owner" || role==="manager";
-  const row=(await pool.query(`SELECT status FROM sales WHERE business_id=$1 AND location_id=$2 AND id=$3
+  const row=(await pool.query(`SELECT status,(SELECT coalesce(sum(refund_total),0)::float8 FROM sale_refunds WHERE business_id=$1 AND sale_id=$3) AS refunded FROM sales WHERE business_id=$1 AND location_id=$2 AND id=$3
     AND channel='pos' AND ($4 OR (cashier_user_id=$5 AND terminal_id=$6))`,
     [b,l,id,branch,u,t])).rows[0];
   if(!row) throw new NotFoundError("Receipt unavailable.");
   const r=await getSaleReceipt(b,id,[l],{includeCouponInDiscount:true});
-  return {id,invoice:r.invoiceNumber,date:r.saleDate,status:row.status,total:r.finalTotal,due:r.dueAmount,
+  return {id,refunded:row.refunded,linkAvailable:branch && !!receiptOrigin() && row.status==="completed",
+    business:r.business?.name,currency:r.business?.currency,invoice:r.invoiceNumber,date:r.saleDate,status:row.status,total:r.finalTotal,due:r.dueAmount,
     discount:r.discount,vat:r.vat,charges:r.chargesTotal,change:r.change,
     ...(r.counterDelivery && {delivery:true,deliveryFee:r.deliveryFee}),
     chargeLines:r.charges.map(({label,amount})=>({label,amount})),

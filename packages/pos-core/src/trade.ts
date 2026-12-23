@@ -17,6 +17,7 @@ export type TradeLine = {
 export type Tender = "due" | "card" | "bangla_qr" | "store_credit" | "loyalty_points";
 export type Redemption = { rate: number; min: number; max: number | null };
 export type CustomerTransaction = {
+  delivery?: boolean;
   id: number;
   invoice: string;
   date: string;

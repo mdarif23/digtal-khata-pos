@@ -13,7 +13,7 @@ import { hasPermission } from "../../middleware/permissions.js";
 async function transactionHistory(businessId:number,locationId:number,id:number,before?:number) {
   const timezone = await getBusinessTimezone(db,businessId);
   const {rows} = await pool.query(`
-    SELECT s.id, s.invoice_number AS invoice, s.status,
+    SELECT s.id, s.invoice_number AS invoice, s.status, s.counter_delivery AS delivery,
       to_char(s.created_at AT TIME ZONE $5,'YYYY-MM-DD HH24:MI') AS date,
       s.final_total::float8 AS total,
       CASE WHEN s.status='completed' THEN s.due_amount ELSE 0 END::float8 AS due,
@@ -23,7 +23,7 @@ async function transactionHistory(businessId:number,locationId:number,id:number,
         FROM sale_payments p WHERE p.business_id=s.business_id AND p.sale_id=s.id),'[]') AS payments
     FROM sales s
     WHERE s.business_id=$1 AND s.location_id=$2 AND s.customer_id=$3
-      AND s.channel='pos' AND NOT s.counter_delivery AND ($4::int IS NULL OR s.id<$4)
+      AND s.channel='pos' AND ($4::int IS NULL OR s.id<$4)
     ORDER BY s.id DESC LIMIT 11`, [businessId,locationId,id,before ?? null,timezone]);
   return {entries:rows.slice(0,10), more:rows.length>10};
 }

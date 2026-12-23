@@ -44,6 +44,7 @@ export const env = {
     return mode;
   })(),
   nativeConversion: process.env.EZPOS_NATIVE_CONVERSION === "true",
+  receiptWebOrigin: process.env.EZPOS_RECEIPT_WEB_ORIGIN?.trim() ?? "",
   nativeReceipts: process.env.EZPOS_NATIVE_RECEIPTS === "true",
   windowsTracking: process.env.EZPOS_WINDOWS_TRACKING === "true",
   windowsCustomers: process.env.EZPOS_WINDOWS_CUSTOMERS === "true",

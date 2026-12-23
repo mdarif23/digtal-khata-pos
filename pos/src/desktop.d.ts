@@ -20,6 +20,7 @@ interface Window {
     pending(): Promise<import("./features/pos/offline/cartPersistence").SavedCheckout|null>;
     freeze(record:unknown, cart:unknown[]): Promise<void>;
     finish(id:string, applied:boolean): Promise<void>;
+    counterDocument(mode:"copy"|"print",body:string):Promise<void>;
     print(saleId:number,copy:boolean):Promise<void>;
     lock(): Promise<void>;
   };

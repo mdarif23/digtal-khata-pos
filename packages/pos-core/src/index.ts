@@ -10,3 +10,4 @@ export * from "./stockOperations.js";
 export * from "./baskets.js";
 export * from "./office.js";
 export { wholePackages } from "./checkout/units.js";
+export * from "./counterDocuments.js";

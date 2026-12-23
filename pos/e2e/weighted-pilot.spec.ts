@@ -92,7 +92,7 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
       await expect(page.getByText(/Basket held · #/)).toBeVisible();
       await button("Done").click();
       await button("Holds and quotations").click();
-      await page.getByRole("button",{name:/Loose tea · #/}).click();
+      await page.getByRole("button",{name:/Loose tea · Shared · #/}).click();
       await expect(page.getByText(/× 0\.375 /)).toBeVisible();
       await button("Open basket").click();
       await button("Holds and quotations").click();
@@ -112,7 +112,7 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
       await expect(page.getByText(/Basket held · #/)).toBeVisible();
       await button("Done").click();
       await button("Holds and quotations").click();
-      await page.getByRole("button",{name:/Price match · #/}).click();
+      await page.getByRole("button",{name:/Price match · Installed only · #/}).click();
       await expect(page.getByText(/Override 80\.00/)).toBeVisible();
       await button("Open basket").click();
     }
@@ -139,7 +139,7 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
       await expect(page.getByText(/Basket held · #/)).toBeVisible();
       await button("Done").click();
       await button("Holds and quotations").click();
-      await page.getByRole("button",{name:/Tea delivery · #.*Delivery/}).click();
+      await page.getByRole("button",{name:/Tea delivery · Installed only · #.*Delivery/}).click();
       await expect(page.getByText(/Demo recipient · Delivery lab lane/)).toBeVisible();
       await expect(page.getByText(/Credit shopper · #/)).toBeVisible();
       await button("Open basket").click();
@@ -162,7 +162,11 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
     if(process.env.EZPOS_NATIVE_BASKETS==="true" && process.env.EZPOS_NATIVE_RECEIPTS==="true"){
       await button("Holds and quotations").click();
       await button("Receipt history").click();
+      await page.getByLabel("Refund status").selectOption("completed");
+      await button("Find receipts").click();
       await page.getByRole("button",{name:/INV-.*65\.00/}).click();
+      await expect(button("Print receipt")).toBeVisible();
+      await expect(button("Copy receipt")).toBeVisible();
       await expect(page.getByText(/Overridden price · 80\.00/)).toBeVisible();
     }
     runE2ESql(`DO $$ BEGIN IF
@@ -219,7 +223,7 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
       };
       await park("Box for pickup");
       await button("Holds and quotations").click();
-      await page.getByRole("button",{name:/Box for pickup · #/}).click();
+      await page.getByRole("button",{name:/Box for pickup · Installed only · #/}).click();
       await expect(page.getByText(/× 1 bx/)).toBeVisible();
       await button("Open basket").click();
       await expect(button("Change sell unit")).toHaveText("bx");
@@ -234,6 +238,8 @@ test("Windows weighs, overrides, restores packages and settles delivery quotatio
       await button("Holds and quotations").click();
       await page.getByRole("button",{name:/ · draft · 259\.00/}).click();
       await expect(page.getByText(/\[bx × 3\].*1 × 159\.00/)).toBeVisible();
+      await expect(button("Print quotation")).toBeVisible();
+      await expect(button("Copy quotation")).toBeVisible();
       await button("Mark as accepted").click();
       await button("Confirm status").click();
       await button("Done").click();

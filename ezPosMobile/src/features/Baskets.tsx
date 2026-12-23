@@ -1,5 +1,8 @@
+import {blankReceiptSearch,receiptQuery,refundFilters,currentDocument} from "@ezpos/pos-core";
 import { useState } from "react";
-import { Alert, Text, View } from "react-native";
+import * as Print from "expo-print";
+import { documentHtml } from "@ezpos/pos-core";
+import { Alert, Share, Text, View } from "react-native";
 import { type BasketPricing, mayConvert, quoteCapabilities, type ReceiptPage, type CounterReceiptDetail } from "@ezpos/pos-core";
 import { basketLine, type QuotationExtras } from "@ezpos/pos-core";
 import * as Crypto from "expo-crypto";
@@ -29,15 +32,15 @@ export function Baskets({request,initial,rows,pricing,extras,advanced,customer,b
   const [waiting,setWaiting] = useState(initial.waiting);
   const [detail,setDetail] = useState<BranchQuoteDetail>();
   const [history,setHistory]=useState<ReceiptPage>();
-  const [invoice,setInvoice]=useState("");
-  const [term,setTerm]=useState("");
+  const [filters,setFilters]=useState(blankReceiptSearch);
+  const [submitted,setSubmitted]=useState(blankReceiptSearch);
   const [receipt,setReceipt]=useState<CounterReceiptDetail>();
   function lookup(more=false) {
     void run(async()=>{
-      const search=more?term:invoice.trim();
+      const query=more?submitted:filters;
       const before=more && history ? history.items[history.items.length-1].id : undefined;
-      const page=await request<ReceiptPage>({action:"receipts",search,before});
-      setTerm(search);
+      const page=await request<ReceiptPage>(receiptQuery(query,before));
+      setSubmitted(query);
       setHistory({...page,items:more && history?[...history.items,...page.items]:page.items});
     });
   }
@@ -62,6 +65,26 @@ export function Baskets({request,initial,rows,pricing,extras,advanced,customer,b
   const money = (n:number) => currency+" "+n.toFixed(2);
   const button = (title:string,action:()=>void,quiet=false,disabled=false) =>
     <Button title={title} onPress={action} quiet={quiet} disabled={busy||disabled}/>;
+  function outputActions(doc:CounterReceiptDetail|BranchQuoteDetail) {
+    const copy="invoice" in doc;
+    return <>
+      {button(copy?t("Print receipt","রসিদ প্রিন্ট"):t("Print quotation","কোটেশন প্রিন্ট"),()=>run(async()=>{
+        const text=await currentDocument(request,doc);
+        await Print.printAsync({html:documentHtml(text)});
+      }),true)}
+      {button(copy?t("Share receipt","রসিদ শেয়ার"):t("Share quotation","কোটেশন শেয়ার"),()=>run(async()=>{
+        const message=await currentDocument(request,doc);
+        await Share.share({message});
+      }),true)}
+      {copy && doc.linkAvailable && button(t("Share public link","পাবলিক লিংক শেয়ার"),()=>Alert.alert(
+        t("Share this receipt?","এই রসিদটি শেয়ার করবেন?"),
+        t("Anyone with the link can view this receipt for 24 hours.","লিংকটি দিয়ে ২৪ ঘণ্টা রসিদ দেখা যাবে।"),
+        [{text:t("Cancel","বাতিল"),style:"cancel"},{text:t("Create link","লিংক তৈরি"),onPress:()=>run(async()=>{
+          const link=await request<{url:string}>({action:"receiptLink",id:doc.id});
+          await Share.share({message:link.url});
+        })}]),true)}
+    </>;
+  }
   function reload() {
     void run(async()=>{
       const next = await request<BasketMenu>({action:"menu",verified:true,search,...capable});
@@ -161,21 +184,33 @@ export function Baskets({request,initial,rows,pricing,extras,advanced,customer,b
     {receipt.deliveryFee != null && <Text style={ui.label}>{t("Delivery","ডেলিভারি")} · {money(receipt.deliveryFee)}</Text>}
     {receipt.payments.map((p,i)=><Text key={i} style={ui.detail}>{p.method} · {money(p.amount)}</Text>)}
     <Text style={ui.label}>{t("Due","বাকি")} {money(receipt.due)} · {t("Change","ফেরত")} {money(receipt.change)}</Text>
+    {!!receipt.refunded && <Text style={ui.detail}>{t("Refunded","ফেরত")} {money(receipt.refunded)}</Text>}
+    {outputActions(receipt)}
     {button(t("Back to receipts","রসিদে ফিরুন"),()=>setReceipt(undefined),true)}
   </>;
   if (history) return <>
     <Text style={ui.heading}>{history.branch?t("Branch receipts","শাখার রসিদ"):t("My register receipts","আমার রেজিস্টারের রসিদ")}</Text>
     {button(t("Back to list","তালিকায় ফিরুন"),()=>setHistory(undefined),true)}
-    <Field label={t("Invoice number","চালান নম্বর")} maxLength={80} value={invoice} onChangeText={setInvoice}/>
+    <Field label={t("Invoice number","চালান নম্বর")} maxLength={80} value={filters.search} onChangeText={search=>setFilters({...filters,search})}/>
+    {menu.receiptFilters && <>
+      <Field label={t("From · shop date YYYY-MM-DD","শুরু · YYYY-MM-DD")} maxLength={10} value={filters.from} onChangeText={from=>setFilters({...filters,from})}/>
+      <Field label={t("Through · shop date YYYY-MM-DD","শেষ · YYYY-MM-DD")} maxLength={10} value={filters.to} onChangeText={to=>setFilters({...filters,to})}/>
+      <Text style={ui.label}>{t("Refund status","ফেরতের অবস্থা")}</Text>
+      <View style={ui.wrap}>{refundFilters.map((refund,i)=><Button key={refund}
+        title={(filters.refund===refund?"✓ ":"")+(bn?["সব","ফেরত নেই","আংশিক ফেরত","সম্পূর্ণ ফেরত"]:["All","No returns","Partial","Refunded"])[i]}
+        onPress={()=>setFilters({...filters,refund})} quiet disabled={busy}/>)}</View>
+    </>}
     {button(t("Find receipts","রসিদ খুঁজুন"),()=>lookup())}
     {!history.items.length && <Text style={ui.label}>{t("No receipts found","রসিদ পাওয়া যায়নি")}</Text>}
     {history.items.map(r=><Button key={r.id} quiet disabled={busy}
-      title={r.invoice+" · "+money(r.total)+" · "+r.status+"\n"+new Date(r.date).toLocaleString()}
+      title={r.invoice+" · "+money(r.total)+" · "+r.status+(r.hasReturns && r.status==="completed"?t(" · Partial"," · আংশিক"):"")+(r.delivery?t(" · Delivery"," · ডেলিভারি"):"")+"\n"+new Date(r.date).toLocaleString()}
       onPress={()=>run(async()=>setReceipt(await request<CounterReceiptDetail>({action:"receipt",id:r.id})))}/>)}
     {history.more && button(t("Load more","আরও দেখুন"),()=>lookup(true),true)}
   </>;
   if (detail) return <>
     <Text style={ui.title}>{detail.number} · {detail.status}</Text>
+    {detail.validUntil && <Text style={ui.detail}>{t("Valid until","মেয়াদ")} {detail.validUntil.slice(0,10)}</Text>}
+    {outputActions(detail)}
     {detail.customer && <Text style={ui.label}>{detail.customer}</Text>}
     {detail.items.map((i,index)=><Text key={index} style={ui.label}>{i.name} · {i.quantity} × {money(i.price)} · {money(i.total)}
       {detail.selections?.[index]?.overridden?" · "+t("Override","পরিবর্তিত মূল্য"):""}
@@ -259,8 +294,8 @@ export function Baskets({request,initial,rows,pricing,extras,advanced,customer,b
     {!rows.length && <>
       <Text style={ui.heading}>{t("Retrieve a hold","রাখা ঝুড়ি নিন")}</Text>
       {!menu.holds.length && <Text style={ui.detail}>{t("No holds found","কোনো ঝুড়ি পাওয়া যায়নি")}</Text>}
-      {menu.holds.map(h=><Button key={h.id} quiet disabled={busy}
-        title={h.name+" · #"+h.id+" · "+h.count+t(h.count===1?" line":" lines","টি লাইন")+(h.delivery?t(" · Delivery"," · ডেলিভারি"):"")} onPress={()=>write({action:"retrieve",id:h.id,...capable})}/>)}
+      {menu.holds.map(h=><Button key={h.id} quiet disabled={busy || h.compatibility==="web"}
+        title={h.name+(h.compatibility?" · "+({web:t("Web only","শুধু ওয়েব"),installed:t("Installed only","শুধু অ্যাপ"),shared:t("Shared","ওয়েব ও অ্যাপ")})[h.compatibility]:"")+" · #"+h.id+" · "+h.count+t(h.count===1?" line":" lines","টি লাইন")+(h.delivery?t(" · Delivery"," · ডেলিভারি"):"")} onPress={()=>write({action:"retrieve",id:h.id,...capable})}/>)}
     </>}
     {menu.view && <>
       <Text style={ui.heading}>{t("Branch quotations","শাখার কোটেশন")}</Text>

@@ -63,13 +63,15 @@ export type BasketMenu = {
   handoff?:boolean;
   gateways?:Pick<TradeRights,GatewayMethod|"split">;
   methods?:Pick<TradeRights, QuoteMethod|"redemption">;
-  holds:{delivery?:boolean;id:number;name:string;count:number;createdAt:string}[];
+  receiptFilters?:boolean;
+  holds:{compatibility?:"shared"|"installed"|"web";delivery?:boolean;id:number;name:string;count:number;createdAt:string}[];
   quotes:BranchQuote[];
   waiting:BasketResult|null;
   create:boolean;
   view:boolean;
 };
 export type BranchQuoteDetail = BranchQuote & QuotationFees & {
+  business?:string; currency?:string;
   packaged?:boolean;
   linkedCustomer?:boolean;
   advanced?:boolean;
@@ -79,9 +81,10 @@ export type BranchQuoteDetail = BranchQuote & QuotationFees & {
   notes:string|null; customer:string|null; vat:number; discount:number; validUntil:string|null;
   items:{name:string;quantity:number;price:number;total:number}[];
 };
-export type CounterReceipt = {delivery?:boolean;id:number; invoice:string; date:string; status:string; total:number; due:number};
+export type CounterReceipt = {delivery?:boolean;refunded?:number;hasReturns?:boolean;id:number; invoice:string; date:string; status:string; total:number; due:number};
 export type ReceiptPage = {items:CounterReceipt[];more:boolean;branch:boolean};
 export type CounterReceiptDetail = CounterReceipt & {
+  business?:string; currency?:string; linkAvailable?:boolean;
   discount:number; vat:number; charges:number; change:number;
   deliveryFee?:number; chargeLines?:{label:string;amount:number}[];
   items:{name:string;variant:string|null;quantity:number;unit:string;unitPrice?:number;overridden?:boolean;total:number;serials:string[]}[];

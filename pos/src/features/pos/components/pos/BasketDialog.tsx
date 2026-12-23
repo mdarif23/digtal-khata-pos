@@ -1,3 +1,4 @@
+import {blankReceiptSearch,receiptQuery,refundFilters,currentDocument} from "@ezpos/pos-core";
 import { useEffect, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { basketLine, type QuotationExtras, type BasketPricing, mayConvert, quoteCapabilities, type ReceiptPage, type CounterReceiptDetail } from "@ezpos/pos-core";
@@ -52,8 +53,8 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
   const labels={due:"Customer due",store_credit:"Store credit",loyalty_points:"Loyalty points"};
   const [history,setHistory]=useState<ReceiptPage>();
   const [receipt,setReceipt]=useState<CounterReceiptDetail>();
-  const [invoice,setInvoice]=useState("");
-  const [term,setTerm]=useState("");
+  const [filters,setFilters]=useState(blankReceiptSearch);
+  const [submitted,setSubmitted]=useState(blankReceiptSearch);
   const [change,setChange] = useState<QuoteAction>();
   const [review,setReview] = useState<BasketReview>();
   const [name,setName] = useState("");
@@ -90,13 +91,41 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
   }
   function lookup(more=false) {
     void run(async()=>{
-      const search=more?term:invoice.trim();
+      const query=more?submitted:filters;
       // The server only sets more on a full 20-row page.
       const before=more && history ? history.items[history.items.length-1]!.id : undefined;
-      const page=await request<ReceiptPage>({action:"receipts",search,before});
-      setTerm(search);
+      const page=await request<ReceiptPage>(receiptQuery(query,before));
+      setSubmitted(query);
       setHistory({...page,items:more && history?[...history.items,...page.items]:page.items});
     });
+  }
+  const [notice,setNotice]=useState("");
+  function output(doc:CounterReceiptDetail|BranchQuoteDetail,mode:"print"|"copy") {
+    setNotice("");
+    void run(async()=>{
+      const body=await currentDocument(request,doc);
+      await window.ezposDesktop!.counterDocument(mode,body);
+      setNotice(mode==="print"?"Sent to the selected printer.":"Document copied.");
+    });
+  }
+  function actions(doc:CounterReceiptDetail|BranchQuoteDetail) {
+    const label="invoice" in doc?"receipt":"quotation";
+    return <>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" onClick={()=>output(doc,"print")}>Print {label}</Button>
+        <Button type="button" variant="outline" onClick={()=>output(doc,"copy")}>Copy {label}</Button>
+        {"invoice" in doc && doc.linkAvailable && <Button type="button" variant="outline" onClick={()=>{
+          if(!window.confirm("Anyone with the link can view this receipt for 24 hours. Copy a public link?")) return;
+          setNotice("");
+          void run(async()=>{
+            const link=await request<{url:string}>({action:"receiptLink",id:doc.id});
+            await window.ezposDesktop!.counterDocument("copy",link.url);
+            setNotice("Receipt link copied. Expires in 24 hours.");
+          });
+        }}>Copy public link</Button>}
+      </div>
+      {notice && <p role="status">{notice}</p>}
+    </>;
   }
   function copy(id:number) {
     void run(async()=>setReceipt(await request<CounterReceiptDetail>({action:"receipt",id})));
@@ -147,7 +176,7 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
   return <>
     <Button type="button" size="sm" variant="outline" disabled={blocked} onClick={()=>{
       setName("");setNotes("");setSearch("");setDetail(undefined);setWaiting(null);setChange(undefined);
-      setGateway(undefined);setConfirming(false);setMethod(undefined);setCash("");setReceipt(undefined);setHistory(undefined);setInvoice("");
+      setGateway(undefined);setConfirming(false);setMethod(undefined);setCash("");setReceipt(undefined);setHistory(undefined);setFilters(blankReceiptSearch);setNotice("");
       setOpen(true);load("");
     }}>Holds and quotations</Button>
     <Dialog open={open} onOpenChange={next=>{if (!lock.current) setOpen(next);}}>
@@ -204,22 +233,36 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
             {receipt.deliveryFee != null && <p>Delivery · {receipt.deliveryFee.toFixed(2)}</p>}
             <strong>Total {receipt.total.toFixed(2)}</strong>
             {receipt.payments.map((p,i)=><p key={i}>{p.method} · {p.amount.toFixed(2)}</p>)}
+            {receipt.refunded!=null && receipt.refunded>0 && <p>Refunded {receipt.refunded.toFixed(2)}</p>}
+            {actions(receipt)}
             <p>Due {receipt.due.toFixed(2)} · Change {receipt.change.toFixed(2)}</p>
-            <Button type="button" variant="outline" onClick={()=>setReceipt(undefined)}>Back</Button>
+            <Button type="button" variant="outline" onClick={()=>{setNotice("");setReceipt(undefined);}}>Back</Button>
           </> : history ? <>
+            {menu?.receiptFilters && <div className="grid grid-cols-2 gap-2">
+              {(["from","to"] as const).map(key=><label key={key}>{key==="from"?"From":"Through"} (shop date)
+                <Input type="date" value={filters[key]} onChange={e=>setFilters({...filters,[key]:e.target.value})}/>
+              </label>)}
+              <label className="col-span-2">Refund status
+                <select className="ml-2 rounded border p-2" value={filters.refund} onChange={e=>setFilters({...filters,refund:e.target.value as typeof filters.refund})}>
+                  {refundFilters.map((f,i)=><option key={f} value={f}>{["All","Completed, no return","Partial return","Fully refunded"][i]}</option>)}
+                </select>
+              </label>
+            </div>}
             <strong>{history.branch?"Branch receipts":"My register receipts"}</strong>
             <div className="flex gap-2">
-              <Input aria-label="Invoice number" placeholder="Invoice number" maxLength={80} value={invoice} onChange={e=>setInvoice(e.target.value)}/>
+              <Input aria-label="Invoice number" placeholder="Invoice number" maxLength={80} value={filters.search} onChange={e=>setFilters({...filters,search:e.target.value})}/>
               <Button type="button" onClick={()=>lookup()}>Find receipts</Button>
             </div>
             <Button type="button" variant="outline" onClick={()=>setHistory(undefined)}>Back to list</Button>
             {!history.items.length && <p>No receipts found</p>}
             {history.items.map(r=><Button type="button" variant="outline" className="h-auto flex-wrap" key={r.id} onClick={()=>copy(r.id)}>
-              {r.invoice} · {r.total.toFixed(2)} · {r.status} · {new Date(r.date).toLocaleString()}
+              {r.invoice} · {r.total.toFixed(2)} · {r.status}{r.hasReturns && r.status==="completed"?" · Partial return":""}{r.delivery?" · Delivery":""} · {new Date(r.date).toLocaleString()}
             </Button>)}
             {history.more && <Button type="button" onClick={()=>lookup(true)}>Load more</Button>}
           </> : detail ? <>
             <strong>{detail.number} · {detail.status}</strong>
+            {actions(detail)}
+            {detail.validUntil && <p>Valid until {detail.validUntil.slice(0,10)}</p>}
             {detail.customer && <p>{detail.customer}</p>}
             {detail.items.map((i,index)=><p key={index}>{i.name} · {i.quantity} × {i.price.toFixed(2)} · {i.total.toFixed(2)}
               {detail.selections?.[index]?.overridden && " · Override"}
@@ -270,7 +313,7 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
               <Button key={to} type="button" size="sm" variant="outline" onClick={()=>setChange(to)}>
                 {to==="cancelled"?"Cancel quotation":"Mark as "+to}
               </Button>)}</div>)}
-            <Button type="button" variant="outline" onClick={()=>{setGateway(undefined);setConfirming(false);setMethod(undefined);setChange(undefined);setDetail(undefined);}}>Back to list</Button>
+            <Button type="button" variant="outline" onClick={()=>{setGateway(undefined);setConfirming(false);setMethod(undefined);setChange(undefined);setNotice("");setDetail(undefined);}}>Back to list</Button>
           </> : !menu ? <Button type="button" onClick={()=>load(search)}>Check saved baskets</Button> : <>
             {menu.receipts && <Button type="button" variant="outline" onClick={()=>lookup()}>Receipt history</Button>}
             {cart.length>0 && (!basic ? <p>Use connected base units without clearance or manual VAT.</p> : <>
@@ -299,9 +342,10 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
             </div>
             {!cart.length && <>
               <strong>Retrieve a hold</strong>
+              {menu.receiptFilters && <p className="text-sm">Shared holds open on web and installed tills. Use an updated installed till for advanced selections.</p>}
               {!menu.holds.length && <p>No holds found</p>}
               {menu.holds.map(h=><Button type="button" className="h-auto whitespace-normal break-all" variant="outline" key={h.id}
-                onClick={()=>write({action:"retrieve",id:h.id,...capable})}>{h.name} · #{h.id} · {h.count} {h.count===1?"line":"lines"}{h.delivery?" · Delivery":""}</Button>)}
+                disabled={h.compatibility==="web"} onClick={()=>write({action:"retrieve",id:h.id,...capable})}>{h.name}{h.compatibility && (" · "+({web:"Web only",shared:"Shared",installed:"Installed only"})[h.compatibility])} · #{h.id} · {h.count} {h.count===1?"line":"lines"}{h.delivery?" · Delivery":""}</Button>)}
             </>}
             {menu.view && <>
               <strong>Branch quotations</strong>

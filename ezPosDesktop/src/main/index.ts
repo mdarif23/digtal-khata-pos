@@ -1,7 +1,8 @@
-import {app,BrowserWindow,dialog,ipcMain,Menu,protocol,screen,session,type MenuItemConstructorOptions} from "electron";
+import {app,clipboard,BrowserWindow,dialog,ipcMain,Menu,protocol,screen,session,type MenuItemConstructorOptions} from "electron";
 import {existsSync,readFileSync,writeFileSync} from "node:fs";
 import {extname,join,resolve,sep} from "node:path";
 import {z} from "zod";
+import {documentHtml} from "@ezpos/pos-core";
 import {Journal} from "./journal";
 import {Register} from "./register";
 import {paper,printReceipt,showPaper} from "./paper";
@@ -171,6 +172,15 @@ async function start() {
     db.verifyFinish(register.scope,z.string().min(8).max(128).parse(id),z.boolean().parse(applied));
   });
   handle("print",pos,print);
+  handle("counterDocument",pos,async(mode:unknown,body:unknown)=>{
+    if(register.locked || !register.baskets) throw Error("Register unavailable.");
+    const text=z.string().min(1).max(256000).parse(body);
+    if(mode==="copy") return clipboard.writeText(text);
+    if(mode!=="print") throw Error("Invalid output.");
+    const {width,printer}=register.info();
+    const html=documentHtml(text).replace("</style>",`body{margin:0;padding:3mm;box-sizing:border-box;width:${width}mm;font-size:${width===58?11:13}px}</style>`);
+    await printReceipt(html,width,printer);
+  });
   menus();
   await win.loadURL(setup);
 }
