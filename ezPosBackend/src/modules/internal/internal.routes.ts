@@ -339,7 +339,7 @@ router.post(
  * certificates can never be minted for arbitrary hosts.
  *
  * Caddy's ask cannot send custom headers, so the shared token may arrive as
- * a `token` query param (configured in caddy/Caddyfile) or the standard
+ * a `token` query param (configured in infrastructure/caddy/Caddyfile) or the standard
  * x-internal-token header.
  */
 router.get("/api/internal/tls/ask", async (req, res) => {

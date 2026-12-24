@@ -124,12 +124,14 @@ node scripts/check-rc-artifacts.mjs ezPosDesktop/dist/win-unpacked/resources/app
 
 - [ ] Run the developer-guides CI job with Python 3.12 and its requirements. Include all three API generator checks, `node --test docs/developer/example.test.mjs`, `python docs/developer/test_library.py`, `python docs/developer/build.py`, `python docs/developer/inspect_pages.py` and `python docs/developer/build.py --check`. Review source fingerprint changes explicitly.
 - [ ] Search old path literals in tracked files. Classify installed, historical and source references. Check relative Markdown links, generated downloads, Linux case sensitivity, Docker allowlists and root scripts from a clean install.
+For A08, run `node scripts/check-compose-layout.mjs 974ff6a3` against the pre-move revision. Omit the revision for a shallow checkout. The script uses temporary Compose copies and synthetic settings. It accepts an absolute `EZPOS_COMPOSE_EXE` for a standalone Compose binary. Run `node scripts/check-storage-container.mjs --plan` for the configuration checks without starting containers. The separate `--run` policy exercise is opt-in on a GitHub-hosted Linux runner using the repository variable `EZPOS_TEST_MINIO=true`. It uses an internal network and temporary storage with no published ports.
+
 - [ ] With a synthetic environment file, compare base and merged Compose definitions using `docker compose --env-file <lab-env> -p rc-layout-lab -f docker-compose.yml -f docker-compose.staging.yml config --quiet`. Omit the second file for base. Compare `config --services`, `config --volumes`, bindings and contexts. Do not start staging with its public bindings.
 - [ ] Build from repository root with `docker build -f ezPosBackend/Dockerfile -t ezpos-api:layout .` and `docker build -f pos/Dockerfile -t ezpos-pos:layout .`. Check private files are absent. Exercise proxy and object storage with isolated hostnames and local ports only.
 - [ ] Check `openssl version` in the test shell. The HTTPS fixture generates a temporary certificate. On Windows the Git installation may include OpenSSL under `usr/bin`. Add that directory to the test process PATH if needed. Run Windows local-server guard tests and verify the discovered file count is positive. Rehearse staging and restoration on synthetic copies for all affected roles.
 
   ```powershell
-  $tests = Get-ChildItem ezPosLocalServer -Filter '*.test.mjs' | Select-Object -ExpandProperty FullName
+  $tests = Get-ChildItem infrastructure/local-server -Filter '*.test.mjs' | Select-Object -ExpandProperty FullName
   if (-not $tests) { throw "No service tests found" }
   node --test @tests
   ```

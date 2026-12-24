@@ -1,15 +1,13 @@
 // Isolated integration drill only. The generated archives are disposable and the key never leaves this process.
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
+import { backendRequire } from "./common.mjs";
 import { join, isAbsolute } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtemp, unlink } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { backup, protect, restore, qualifyRecovery } from "./recovery.mjs";
-const { Client } = createRequire(
-  new URL("../ezPosBackend/package.json", import.meta.url),
-)("pg");
+const { Client } = backendRequire("pg");
 const { PGHOST, PGPORT, EZPOS_PG_BIN: bin } = process.env;
 if (
   process.env.INTEGRATION_TESTS !== "1" ||

@@ -8,7 +8,7 @@ before enabling uploads or routing merchant traffic.
 
 ## Routing and certificates
 
-[Caddy](../caddy/Caddyfile) publishes TCP ports 80 and 443 and UDP port 443.
+[Caddy](../infrastructure/caddy/Caddyfile) publishes TCP ports 80 and 443 and UDP port 443.
 It redirects HTTP to HTTPS and manages certificate issuance and renewal.
 
 | Host | Internal destination |
@@ -21,7 +21,7 @@ It redirects HTTP to HTTPS and manages certificate issuance and renewal.
 
 The [internal POS Nginx](../pos/nginx-spa.conf) serves static assets and
 falls back to the SPA for client routes. The [legacy edge Nginx
-configuration](../nginx/ezpos.conf) is a rollback reference. Switching back
+configuration](../infrastructure/nginx/ezpos.conf) is a rollback reference. Switching back
 requires the matching prior manifest and certificate configuration.
 The current stack has no separate admin host, edge Nginx or certbot service.
 
@@ -84,6 +84,14 @@ If the service rollout fails after compatible additive migrations, restore the p
 images and configuration and keep the database schema in place. Restore a backup only
 when incident recovery requires reverting the data, since that also discards
 writes made after the backup.
+
+## Storage choices
+
+For local POS development, run the API against a disposable PostgreSQL database and start the POS directly. Checkout does not require MinIO. [Product images](../ezPosBackend/src/modules/productImages/storage.ts) default to local disk. The [manual backup fallback](../ezPosBackend/src/modules/backups/backupStorage.ts) uses the server's temporary directory. Keep an independently protected copy of any backup that must survive cleanup. [Scheduled backups](../ezPosBackend/src/modules/backups/backups.service.ts) stay disabled without object storage credentials.
+
+Storefront uploads and private evidence need configured storage. The API supports S3-compatible endpoints such as Cloudflare R2 and Amazon S3. Test browser uploads, public media URLs, authenticated backup access and blocked anonymous backup reads before changing providers. Keep the backup bucket private and separate. Review the [expense attachment risk](SECURITY.md#expense-attachments) first.
+
+The full bundled Compose stack still declares MinIO, its initializer and its CDN route. Changing the API endpoint alone does not remove these services. Even a partial Compose run can require a synthetic `MINIO_ROOT_PASSWORD` while rendering configuration. The local POS workflow needs no MinIO installation or account.
 
 ## Isolated Docker staging
 

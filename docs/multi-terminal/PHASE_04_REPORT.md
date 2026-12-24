@@ -11,7 +11,7 @@ Keep production rollout on hold pending branch qualification. This work changes 
 - **Internet down, store server reachable.** Authorized cashiers keep using the same LAN server. Its database serializes competing checkouts against the remaining branch grant. The existing verification period still applies.
 - **Store server unreachable.** A browser already open on a verified station can record a cash sale against an unexpired store allowance. The IndexedDB transaction saves both the debit and the queued checkout. The POS rejects a missing or old-format allowance, insufficient quantity, and disconnected batch or serial sales. Preserve the browser profile and sync the original transaction when the server returns. A missing reply after a connected LAN submission stays on the original retry path.
 - **Stock held elsewhere.** Checkout explains when another offline register holds the stock. Reconnect that register and check its outstanding work. Time passing alone never returns its outstanding stock to the pool. An unused hold can still prevent the same till from selling its last units through connected checkout.
-- **Recovery.** Keep receipts, leave data intact and stop selling from a branch showing recovery. Run [stock review](../../ezPosLocalServer/stock-review.sql) and compare the cloud and store after uploads drain. The repair request is a separate, guarded operator action.
+- **Recovery.** Keep receipts, leave data intact and stop selling from a branch showing recovery. Run [stock review](../../infrastructure/local-server/stock-review.sql) and compare the cloud and store after uploads drain. The repair request is a separate, guarded operator action.
 
 ## Implementation against the plan
 
@@ -47,10 +47,10 @@ The final test matrix contains **341 distinct passing automated cases**. Overlap
 
 ## Deployment, review and rollback
 
-1. Follow [deployment section 6](../../ezPosLocalServer/DEPLOYMENT.md). Back up both databases, protect browser queues and reconcile existing holds. Prior releases may have already expired allocations. Migration cannot establish whether a disconnected PC spent them.
+1. Follow [deployment section 6](../../infrastructure/local-server/DEPLOYMENT.md). Back up both databases, protect browser queues and reconcile existing holds. Prior releases may have already expired allocations. Migration cannot establish whether a disconnected PC spent them.
 2. Upgrade cloud schema and service, then the store and POS during a controlled window. Check migrations 0242 through 0244. Keep legacy agents stopped and enrollment disabled until the pilot is ready.
-3. Use [delivery review](../../ezPosLocalServer/delivery-review.sql) and [stock review](../../ezPosLocalServer/stock-review.sql). Confirm generation, outstanding events, pending quantities, active holds and the cloud physical count. Test a real weighed product, purchase batch, unit conversion and scheduled price in the pilot branch.
-4. For a reconciled branch only, [request stock repair](../../ezPosLocalServer/request-stock-repair.sql) requires the current generation and revision. Verify one affected row. It schedules a verified full projection for the next sweep. The script rejects outstanding browser balances, unsynced receipts and unmatched local effects. Recheck the new revision before reopening.
+3. Use [delivery review](../../infrastructure/local-server/delivery-review.sql) and [stock review](../../infrastructure/local-server/stock-review.sql). Confirm generation, outstanding events, pending quantities, active holds and the cloud physical count. Test a real weighed product, purchase batch, unit conversion and scheduled price in the pilot branch.
+4. For a reconciled branch only, [request stock repair](../../infrastructure/local-server/request-stock-repair.sql) requires the current generation and revision. Verify one affected row. It schedules a verified full projection for the next sweep. The script rejects outstanding browser balances, unsynced receipts and unmatched local effects. Recheck the new revision before reopening.
 5. If verification fails, stop checkout and pause the affected service. Preserve the last verified revision, stage and receipt queue. Restore backups into an isolated environment, reconcile all subsequent sales and grants, then plan a coordinated cutover. Avoid running an old sender or dropping the new schema against a live branch.
 
 ## Decisions and remaining limits

@@ -5,8 +5,8 @@ See the [repository map](architecture/repository-map.md) for ownership,
 the [A01–A03 record](architecture/a01-a03.md) for baseline and CI results,
 [A04](architecture/a04.md) for shared checkout and native client checks,
 [A05](architecture/a05.md) for web feature interfaces,
-[A06](architecture/a06.md) for checkout ownership and recovery validation
-and [A07](architecture/a07.md) for Windows and Android feature modules and upgrade tests.
+[A06](architecture/a06.md) for checkout ownership and recovery validation,
+[A07](architecture/a07.md) for Windows and Android feature modules and upgrade tests, and [A08](architecture/a08.md) for infrastructure and recovery.
 The [architecture plan](architecture/implementation-plan.md) sets the
 order of changes. Use the [validation guide](architecture/validation.md)
 to check the current revision. Historical results describe earlier builds.
@@ -16,7 +16,7 @@ to check the current revision. Historical results describe earlier builds.
 | Task | Guide |
 | --- | --- |
 | Configure the hosted stack | [Deployment](DEPLOYMENT.md), [storefront and tenant domains](STOREFRONT-DEPLOYMENT.md), [security](SECURITY.md) |
-| Run a shop server | [Local server](../ezPosLocalServer/README.md), [data ownership](multi-terminal/checkout-ownership.md), [recovery objectives](multi-terminal/phase-12-recovery-and-limits.md) |
+| Run a shop server | [Local server](../infrastructure/local-server/README.md), [data ownership](multi-terminal/checkout-ownership.md), [recovery objectives](multi-terminal/phase-12-recovery-and-limits.md) |
 | Restore shop data | [Backup and restore](backup-restore/README.md), [limitations](backup-restore/KNOWN_LIMITATIONS.md) |
 | Operate a checkout | [Barcodes](barcode-module/README.md), [pricing](percentage-pricing/operator-and-release-guide.md), [shifts](multi-terminal/phase-13-shift-guide.md) |
 | Manage stock | [Inventory health](inventory-health.md), [batches](batch-operator-guide.md), [transfers](stock-transfers.md) |

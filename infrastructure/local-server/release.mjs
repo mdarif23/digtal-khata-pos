@@ -12,6 +12,8 @@ export const roles=["counter","server","combined"];
 const required={
   server:["node.exe","ezpos-service.exe","ezPosBackend/dist/src/server.js","ezPosBackend/dist/src/store/enroll.js","ezPosBackend/scripts/migrate.mjs",
     "ezPosBackend/drizzle/0246_store_operations.sql","ezPosBackend/drizzle/0247_branch_activity.sql","ezPosBackend/drizzle/0248_workday_review.sql","ezPosBackend/drizzle/0249_cash_authority.sql","ezPosBackend/drizzle/0250_store_corrections.sql","ezPosBackend/drizzle/0251_store_work.sql","ezPosBackend/drizzle/0252_store_allowances.sql","ezPosBackend/drizzle/0253_store_team.sql","ezPosBackend/drizzle/0254_store_count_scope.sql","ezPosBackend/drizzle/meta/_journal.json","ezPosBackend/node_modules/pg/package.json",
+    "ezPosLocalServer/common.mjs","ezPosBackend/node_modules/@ezpos/contracts/package.json",
+    "ezPosBackend/node_modules/@ezpos/contracts/dist/index.js",
     "ezPosLocalServer/setup.mjs","pos/dist/index.html","pos/dist/sw.js","pos/dist/offline-shell.json"],
   counter:["node.exe","ezpos-service.exe","bridge/bridge.mjs","bridge/node_modules/koffi/package.json"]
 };
@@ -35,7 +37,8 @@ async function inventory(dir,sub=""){
     const info=await lstat(file);
     if(info.isSymbolicLink())throw Error("Remove symbolic links before packaging");
     if(info.isDirectory()){files.push(...await inventory(dir,path));continue;}
-    if(!info.isFile()||/^(\.env($|\.)|credentials\.json|pgpass|PG_VERSION)|\.(key|pem|pfx|log|dump|bak|sql\.gz)$/i.test(name))
+    if(!info.isFile() || /^(\.env($|\.)|\.npmrc($|\.)|credentials\.json|pgpass|PG_VERSION)/i.test(name) ||
+       /\.(key|pem|pfx|p12|log|dump|bak|sql\.gz|(sqlite3?|db)(-wal|-shm|-journal)?)$/i.test(name))
       throw Error("Unexpected private or non-release file");
     const hash=createHash("sha256");
     for await(const chunk of createReadStream(file))hash.update(chunk);
@@ -56,13 +59,14 @@ async function manifest(dir,role,version){
   for(const component of role==="combined"?["server","counter"]:[role]){
     for(const name of required[component]) if(!files.some(f=>f.path===name))throw Error("Missing "+name);
   }
+  let schema=254; // Counter packages carry no database.
   if(role!=="counter"){
-    verifyMigrations(join(dir,"ezPosBackend"));
+    schema=verifyMigrations(join(dir,"ezPosBackend"));
     const dist=join(dir,"pos","dist");
     verifyShell(files.map(f=>f.path),JSON.parse(await readFile(join(dist,"offline-shell.json"),"utf8")),
       await readFile(join(dist,"index.html"),"utf8"));
   }
-  return {version,role,schema:254,eventProtocol:1,files};
+  return {version,role,schema,eventProtocol:1,files};
 }
 export async function seal(dir,role,version,privatePem){
   const body=await manifest(dir,role,version);

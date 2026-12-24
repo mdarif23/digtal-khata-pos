@@ -6,7 +6,7 @@ import {link,open,unlink,readFile,writeFile} from "node:fs/promises";
 import {spawn} from "node:child_process";
 import {pipeline} from "node:stream/promises";
 import {Writable} from "node:stream";
-import {createRequire} from "node:module";
+import {backendRequire} from "./common.mjs";
 import {join,resolve,isAbsolute} from "node:path";
 import {fileURLToPath} from "node:url";
 
@@ -75,7 +75,7 @@ function authenticate(key,details){
 async function snapshot(database,fn){
   if(!/^[a-z][a-z0-9_]{0,62}$/.test(database)||!["127.0.0.1","::1"].includes(process.env.PGHOST)||
     !isAbsolute(process.env.EZPOS_PG_BIN??""))throw Error("Use a dedicated local cluster.");
-  const {Client}=createRequire(new URL("../ezPosBackend/package.json",import.meta.url))("pg");
+  const {Client}=backendRequire("pg");
   const client=new Client({database,host:process.env.PGHOST,connectionTimeoutMillis:5000});
   await client.connect();
   try{

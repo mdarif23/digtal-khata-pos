@@ -12,7 +12,7 @@ const active = [
   "docs/percentage-pricing/operator-and-release-guide.md", "docs/inventory-health.md",
   "docs/batch-operator-guide.md", "docs/stock-transfers.md",
   "docs/multi-terminal/checkout-ownership.md", "docs/multi-terminal/phase-12-recovery-and-limits.md",
-  "docs/multi-terminal/phase-13-shift-guide.md", "ezPosLocalServer/README.md",
+  "docs/multi-terminal/phase-13-shift-guide.md", "infrastructure/local-server/README.md",
   "examples/nextjs-storefront/README.md", "examples/php-storefront/README.md",
   "docs/roadmap/P3_ADVANCED_FEATURES_PLAN.md", "docs/roadmap/P5_P6_PLAN.md",
   "docs/roadmap/POS_GAP_CLOSURE_TRACKER.md",

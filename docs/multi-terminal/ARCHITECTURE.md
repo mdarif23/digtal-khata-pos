@@ -123,7 +123,7 @@ Refinements locked in during implementation (all covered by integration tests):
   remain local. Legacy bootstrap and stock endpoints return 426.
   Catalog and customer deltas wait for a fresh, empty receipt backlog.
   Only an unused store can seed stock, under a transaction lock. Live
-  quantities stay local. Read [deployment restrictions](../../ezPosLocalServer/DEPLOYMENT.md).
+  quantities stay local. Read [deployment restrictions](../../infrastructure/local-server/DEPLOYMENT.md).
 - **Customer id mapping**: locally-created customers upload first with a
   `client_uuid`; the cloud adopts them and the agent rewrites dependent
   sale payloads to the cloud id on the next sweep (one-sweep latency).
@@ -134,7 +134,7 @@ Refinements locked in during implementation (all covered by integration tests):
 - **Tenancy inside the agent**: every push query is explicitly
   business-scoped (the pushOnce business filter was added after a test
   run proved cross-business leakage on a shared test DB).
-- Windows packaging: `ezPosLocalServer/setup.mjs` + `pair.mjs` +
+- Windows packaging: `infrastructure/local-server/setup.mjs` + `pair.mjs` +
   README/DEPLOYMENT (UNVERIFIED on real hardware, flagged); SPA gains a
   runtime `public/config.js` API-URL override (no rebuild per shop) and a
   Local server sync card at Settings → Hardware.

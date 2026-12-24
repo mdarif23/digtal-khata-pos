@@ -1,6 +1,6 @@
 // Run periodically under a monitor identity. Send state transitions only.
 // The endpoint is configured by the operator, never supplied by a counter.
-import {createRequire} from "node:module";
+import {backendRequire} from "./common.mjs";
 import {fileURLToPath} from "node:url";
 import {resolve} from "node:path";
 import {createHash} from "node:crypto";
@@ -61,7 +61,7 @@ export async function monitor(client,deliver){
 }
 
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
-  const {Client}=createRequire(new URL("../ezPosBackend/package.json",import.meta.url))("pg");
+  const {Client}=backendRequire("pg");
   const env=process.env;
   if(!env.DATABASE_URL||!env.EZPOS_ALERT_URL||!env.EZPOS_ALERT_TOKEN)throw Error("Missing monitor configuration.");
   const client=new Client({connectionString:env.DATABASE_URL,connectionTimeoutMillis:5000});

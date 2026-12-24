@@ -22,7 +22,7 @@
 4. Use the counter’s bridge pairing action for a physical drawer. The installer confirms the business and branch separately. Renew through **Replace or renew bridge**. An end-to-end delivery acknowledgement proves that the simulated printer received bytes. Physical opening requires a supervised hardware check.
 5. If the internet fails, keep using the verified local server within its remaining grant. If the local server fails, stop new store checkout. Preserve pending receipts and browser queues. Reconnect, allow synchronization, compare receipt keys and quantities and investigate any mismatch before resuming.
 
-See the [deployment and recovery procedure](../../ezPosLocalServer/DEPLOYMENT.md) and [read-only identity review](../../ezPosLocalServer/identity-review.sql). The original [Phase 00–01 report](PHASE_00_01_REPORT.md) remains the baseline.
+See the [deployment and recovery procedure](../../infrastructure/local-server/DEPLOYMENT.md) and [read-only identity review](../../infrastructure/local-server/identity-review.sql). The original [Phase 00–01 report](PHASE_00_01_REPORT.md) remains the baseline.
 
 ## Verification
 

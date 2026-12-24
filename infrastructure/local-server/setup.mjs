@@ -58,7 +58,7 @@ function install() {
   const url = new URL(admin || existing);
   databaseOptions(url);
   step = "checking all journaled migrations";
-  verifyMigrations(backendDir);
+  const schema = verifyMigrations(backendDir);
   if (admin) {
     step = "checking for an existing database or role";
     if (sql(url, `SELECT EXISTS(SELECT FROM pg_roles WHERE rolname='${user}')
@@ -74,7 +74,7 @@ function install() {
   if(process.argv.includes("--check")){
     console.log("Installation checks passed. No database, profile or service was created.");
     console.log("Database mode · "+(admin?"new dedicated database":"existing empty database"));
-    console.log("Package · "+(packaged?"prebuilt":"source build")+" · schema 0254");
+    console.log("Package · "+(packaged?"prebuilt":"source build")+" · schema "+String(schema).padStart(4,"0"));
     console.log("Next, repeat without --check, then pair the store before opening counters.");
     return;
   }

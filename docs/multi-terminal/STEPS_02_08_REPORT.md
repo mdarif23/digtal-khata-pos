@@ -36,7 +36,7 @@ The design partitions authority before an outage. Eligible cash sales can be cor
 | Database | [0250 corrections](../../ezPosBackend/drizzle/0250_store_corrections.sql), [0251 work reservations](../../ezPosBackend/drizzle/0251_store_work.sql) and migration journal |
 | Posting and synchronization | [Cash corrections](../../ezPosBackend/src/sync/cash.ts), [reserved work](../../ezPosBackend/src/sync/work.ts), [agent](../../ezPosBackend/src/sync/sync.agent.ts), [shift evidence](../../ezPosBackend/src/sync/operations.ts), [stock controls](../../ezPosBackend/src/store/fence.ts) |
 | POS | [Cash returns](../../pos/src/features/hardware/components/CashReturns.tsx), [reserved work](../../pos/src/features/hardware/components/StoreWork.tsx) |
-| Operations | [Runbook](../../ezPosLocalServer/OPERATIONS.md), [deployment](../../ezPosLocalServer/DEPLOYMENT.md), [recovery](../../ezPosLocalServer/recovery.mjs) |
+| Operations | [Runbook](../../infrastructure/local-server/OPERATIONS.md), [deployment](../../infrastructure/local-server/DEPLOYMENT.md), [recovery](../../infrastructure/local-server/recovery.mjs) |
 | Integration tests | [Two-server scenarios](../../ezPosBackend/src/test/crossMode.integration.test.ts) |
 
 ## Verification
@@ -69,9 +69,9 @@ All reported final runs had zero failures. The skipped expense attachment downlo
 
 ## Deployment and fallback
 
-1. Use the [deployment guide](../../ezPosLocalServer/DEPLOYMENT.md). Keep the pilot isolated. Close the shift, resolve pending receipts and hardware commands, preserve an authenticated backup and verify restore first.
+1. Use the [deployment guide](../../infrastructure/local-server/DEPLOYMENT.md). Keep the pilot isolated. Close the shift, resolve pending receipts and hardware commands, preserve an authenticated backup and verify restore first.
 2. Apply **0250** and **0251** in order to the cloud using the migration runner, then deploy the matching API. Stop the store, migrate through **0251** and deploy the matching server and POS. Verify the active generation, currency, clock, ownership, pairing, permissions, stock publication and capability handshake. Never start an older binary against unverified schema or pending events.
-3. Start with a single counter, synthetic cash and small limits. Follow [the operating procedure](../../ezPosLocalServer/OPERATIONS.md). Verify physical printer and drawer behavior separately. Rehearse power loss during handover, a closed period, role removal, an expired instruction, a lost response, disconnected shift close and a replacement-machine restore.
+3. Start with a single counter, synthetic cash and small limits. Follow [the operating procedure](../../infrastructure/local-server/OPERATIONS.md). Verify physical printer and drawer behavior separately. Rehearse power loss during handover, a closed period, role removal, an expired instruction, a lost response, disconnected shift close and a replacement-machine restore.
 4. On any uncertainty, stop issuing work, preserve the original store database and cloud records, and freeze affected cash and stock. Compare document ID, receipt UUID, event, operator, shift, local movement, remote posting and physical evidence. Do not clear holds or repeat payment. Fence the original machine before recovery. Reconcile every post-backup action before any cutover.
 
 **Outstanding qualification** includes physical hardware, long-running outage and power interruption drills, live object storage, representative store load, a supervised upgrade from installed versions and finance approval of receipts, day boundaries, reversals and shrinkage. No production readiness claim is made for unrestricted independent financial transactions.

@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { createRequire } from "node:module";
+import { backendRequire } from "./common.mjs";
 import { fileURLToPath } from "node:url";
 import {
   archiveWal,
@@ -23,9 +23,7 @@ import {
   recoverFile,
 } from "./archive.mjs";
 
-const { Client } = createRequire(
-  new URL("../ezPosBackend/package.json", import.meta.url),
-)("pg");
+const { Client } = backendRequire("pg");
 export function createPilotCluster() {
   const bin = process.env.EZPOS_PG_BIN,
     port = Number(process.env.EZPOS_PITR_TEST_PORT);

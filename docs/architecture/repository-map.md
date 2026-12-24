@@ -1,6 +1,6 @@
 # Repository map and ownership
 
-The [migration plan](implementation-plan.md) describes future destinations. This map describes the A01 checkout at `6d3c2865`. Owners below are engineering responsibilities. No GitHub team or reviewer account has been assigned.
+The [migration plan](implementation-plan.md) describes future destinations. This map describes the A08 source tree. Owners below are engineering responsibilities. No GitHub team or reviewer account has been assigned.
 
 ## Application and package owners
 
@@ -15,7 +15,7 @@ The [migration plan](implementation-plan.md) describes future destinations. This
 | Website | `ezPosWebsite` | Marketing, billing portal and SaaS admin. The API guide generators and download builders also write website public files. Recheck the three browser engines and the reviewed guide edition. |
 | Storefront | `ezPosStorefront` | Hosted tenant rendering and customer checkout. Preserve renderer authorization, domain selection and merchant fixture paths. |
 | Hardware bridge | `ezPosHardwareBridge` | Owns adapters and the distribution builder targeting API downloads. Only mock adapters are in scope. |
-| Local-server packaging | `ezPosLocalServer` | Owns Windows service staging and release checks. Preserve installed `ezPosBackend`, `ezPosLocalServer`, `pos/dist` and `bridge` paths. |
+| Local-server packaging | `infrastructure/local-server` | Owns Windows service staging and release checks. Preserve installed `ezPosBackend`, `ezPosLocalServer`, `pos/dist` and `bridge` paths. |
 
 The root manifest and lock cover the two shared packages, API and POS. The other six lockfiles belong to desktop, mobile, website, storefront, bridge and the Next.js example. A root install runs `scripts/prepare-workspaces.mjs`. It builds the shared packages before client compilation. Keep the independent React and Expo dependencies in their own install roots.
 
@@ -24,7 +24,7 @@ The root manifest and lock cover the two shared packages, API and POS. The other
 | Class | Paths | Owner and handling |
 | --- | --- | --- |
 | Build and verification | `.github/workflows`, `scripts/`, `.dockerignore`, `.gitattributes` | Platform engineering owns CI, root build inputs, PDF binary treatment, deployment guards and evidence verifiers. Check generated and installed paths separately. |
-| Hosting | `docker-compose.yml`, `docker-compose.staging.yml`, `caddy/`, `minio/`, `nginx/` | Operations owns Compose context, storage volumes and routing. Caddy is the current edge. Root Nginx is the rollback reference. The POS image has its own Nginx configuration. |
+| Hosting | `docker-compose.yml`, `docker-compose.staging.yml`, `infrastructure/caddy/`, `infrastructure/minio/`, `infrastructure/nginx/` | Operations owns Compose context, storage volumes and routing. Caddy is the current edge. Edge Nginx is the rollback reference. The POS image has its own Nginx configuration. |
 | Environment | `.env.production.example`, `.gitignore` | Operations maintains placeholders and ignore rules. Keep actual secrets outside Git. An ignored file can still be read by an overly broad build context. |
 | Guides and examples | `README.md`, `docs/`, `examples/` | Documentation owners maintain [the index](../index.md), generated guides and runnable examples. Preserve reviewed source fingerprints. |
 | Generated output | `node_modules/`, `dist/`, `build/`, `.next/`, `db-migrate.log` | Build owners regenerate dependencies and outputs in disposable copies. Preserve logs that are part of a run record. |

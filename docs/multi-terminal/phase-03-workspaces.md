@@ -20,7 +20,7 @@ docker build -f pos/Dockerfile -t ezpos-pos:check .
 
 The root lockfile covers `ezPosBackend`, `pos`, `@ezpos/contracts` and `@ezpos/pos-core`. Use `npm install -w pos <dependency>` or the corresponding workspace name to change dependencies. Keep the independent projects' own locks. The root install builds the shared packages. After editing shared source, run `npm run build:shared` or keep `npx tsc -b packages/contracts packages/pos-core --watch` running during development. The normal root build rebuilds shared code first.
 
-Both Docker builds use the repository root. The allowlist in `.dockerignore` excludes environment files, local dependency trees and generated output. The API runtime installs the production API dependency tree and copies the compiled contract into its workspace location. The web image serves the built POS assets through nginx. The other Compose contexts stay independent. Windows service staging copies the compiled contract and Zod into the standalone service so the installed app needs no checkout or workspace links. See the [Windows build instructions](../../ezPosLocalServer/DEPLOYMENT.md).
+Both Docker builds use the repository root. The allowlist in `.dockerignore` excludes environment files, local dependency trees and generated output. The API runtime installs the production API dependency tree and copies the compiled contract into its workspace location. The web image serves the built POS assets through nginx. The other Compose contexts stay independent. Windows service staging copies the compiled contract and Zod into the standalone service so the installed app needs no checkout or workspace links. See the [Windows build instructions](../../infrastructure/local-server/DEPLOYMENT.md).
 
 ## Checkout as the first feature
 

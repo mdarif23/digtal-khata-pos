@@ -28,7 +28,7 @@ The [shop](../../ezPosBackend/src/sync/applyStock.ts) verifies the saved prefix 
 
 1. For a stock incident, set `EZPOS_STOCK_REFRESH_PAUSED=true` on the shop and restart. This holds the combined stock, catalog and customer download. Keep the upload worker running. Stop checkout if the existing allocation is suspect.
 2. Preserve the original database and queue. Check the last successful revision and compare stock, receipt UUIDs, both invoice numbers and local effects with cloud records. Reconcile outstanding browser allocations and receipts.
-3. If a full projection is necessary, use the [guarded repair request](../../ezPosLocalServer/request-stock-repair.sql) on the reconciled shop with the expected generation and revision. Check that exactly one row qualified. Resume the download with checkout stopped. Verify the new revision, quantities, batches and serial restrictions before reopening.
+3. If a full projection is necessary, use the [guarded repair request](../../infrastructure/local-server/request-stock-repair.sql) on the reconciled shop with the expected generation and revision. Check that exactly one row qualified. Resume the download with checkout stopped. Verify the new revision, quantities, batches and serial restrictions before reopening.
 4. For a code rollback, drain or reconcile any staged revision with the compatible reader first. Keep receipt mappings and event history. Never replace live shop data with an older snapshot.
 
 ## Verification

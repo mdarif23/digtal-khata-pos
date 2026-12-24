@@ -23,6 +23,8 @@ The table below lists the current paths.
 | `packages/contracts/` | Versioned checkout request, response and error schemas | TypeScript, Zod | — |
 | `packages/pos-core/` | Cart pricing and unit conversions | TypeScript | — |
 
+The [infrastructure sources](docs/architecture/repository-map.md) include the [Windows shop server](infrastructure/local-server/README.md), [Caddy](infrastructure/caddy/Caddyfile), [MinIO](infrastructure/minio/Dockerfile) and [rollback Nginx](infrastructure/nginx/ezpos.conf). Both Compose files stay at the repository root.
+
 ## Development
 
 ```bash

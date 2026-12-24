@@ -33,23 +33,23 @@ The [store health panel](../../pos/src/features/hardware/components/StoreHealth.
 
 ### 13 • Setup and pairing
 
-The [setup check](../../ezPosLocalServer/setup.mjs) accepts `--check` and exits after read-only installation checks. A rehearsal against local PostgreSQL confirmed zero created roles and databases and no profile directory. Device access guides staff through server assignment, counter choice, destination confirmation and supervised drawer verification. PC codes accept spaces and hyphens for readability. No installer or real staff invitation was issued.
+The [setup check](../../infrastructure/local-server/setup.mjs) accepts `--check` and exits after read-only installation checks. A rehearsal against local PostgreSQL confirmed zero created roles and databases and no profile directory. Device access guides staff through server assignment, counter choice, destination confirmation and supervised drawer verification. PC codes accept spaces and hyphens for readability. No installer or real staff invitation was issued.
 
 ### 14 • Managed rollback
 
-The Windows [service administrator](../../ezPosLocalServer/windows/services.ps1) supports an explicit rollback plan for an earlier signed build. The [release verifier](../../ezPosLocalServer/release.mjs) checks both inventories, release numbers, role, schema and event protocol. Existing stopped-service, browser backlog and backup checks remain. Preview tests cover all 15 role and action combinations. Synthetic signatures exercise acceptance and rejection paths. Applying a signed build with real service identities and restarting Windows still need rehearsal.
+The Windows [service administrator](../../infrastructure/local-server/windows/services.ps1) supports an explicit rollback plan for an earlier signed build. The [release verifier](../../infrastructure/local-server/release.mjs) checks both inventories, release numbers, role, schema and event protocol. Existing stopped-service, browser backlog and backup checks remain. Preview tests cover all 15 role and action combinations. Synthetic signatures exercise acceptance and rejection paths. Applying a signed build with real service identities and restarting Windows still need rehearsal.
 
 ### 15 • Multi-branch alerts
 
-The cloud branch view filters to locations needing attention. The [monitor](../../ezPosLocalServer/monitor.mjs) includes printer faults and delayed shift uploads, sends state transitions and retries unacknowledged delivery. Tests use a controlled transport. No external receiver was contacted. A branch without a verified backup is flagged.
+The cloud branch view filters to locations needing attention. The [monitor](../../infrastructure/local-server/monitor.mjs) includes printer faults and delayed shift uploads, sends state transitions and retries unacknowledged delivery. Tests use a controlled transport. No external receiver was contacted. A branch without a verified backup is flagged.
 
 ### 16 • Disaster recovery
 
-The [recovery tool](../../ezPosLocalServer/recovery.mjs) has a drill that checks the expected identity and signed metadata, restores the mirrored encrypted backup into a newly named recovery database and compares evidence. It reports snapshot age and restore duration. The test mirror is a separate local directory. Geographical separation, independent key custody, remote retention, recovery on replacement hardware and a measured production recovery objective remain unverified.
+The [recovery tool](../../infrastructure/local-server/recovery.mjs) has a drill that checks the expected identity and signed metadata, restores the mirrored encrypted backup into a newly named recovery database and compares evidence. It reports snapshot age and restore duration. The test mirror is a separate local directory. Geographical separation, independent key custody, remote retention, recovery on replacement hardware and a measured production recovery objective remain unverified.
 
 ### 17 • Operational qualification
 
-The recovery qualification command checks outstanding work, returns, shifts, cases, cash variances, unbalanced journal entries, work-to-drawer mismatches and missing sale synchronization markers. Exit 2 requests review and leaves the copy quarantined. A historical variance still requires inspection even if already signed off. The Windows CI job now runs the complete local-server test group. Consult the [deployment guide](../../ezPosLocalServer/DEPLOYMENT.md) and [operating guide](../../ezPosLocalServer/OPERATIONS.md) for commands and recovery boundaries.
+The recovery qualification command checks outstanding work, returns, shifts, cases, cash variances, unbalanced journal entries, work-to-drawer mismatches and missing sale synchronization markers. Exit 2 requests review and leaves the copy quarantined. A historical variance still requires inspection even if already signed off. The Windows CI job now runs the complete local-server test group. Consult the [deployment guide](../../infrastructure/local-server/DEPLOYMENT.md) and [operating guide](../../infrastructure/local-server/OPERATIONS.md) for commands and recovery boundaries.
 
 ## Measured results
 

@@ -56,7 +56,7 @@ runbook](DEPLOYMENT.md) before changing network boundaries or storage.
 
 ## Transport & headers
 
-- [Caddy](../caddy/Caddyfile) terminates TLS. The wildcard certificate uses
+- [Caddy](../infrastructure/caddy/Caddyfile) terminates TLS. The wildcard certificate uses
   DNS-01. Custom hostnames must pass the backend's on-demand TLS check.
   Redact query strings for the ask endpoint because they carry the shared
   token. Restrict access to DNS credentials and certificate volumes.
@@ -65,7 +65,7 @@ runbook](DEPLOYMENT.md) before changing network boundaries or storage.
   proxy. Direct access could let clients influence IP-based limits.
   Review forwarding rules when adding a load balancer or CDN.
 - [POS Nginx](../pos/nginx-spa.conf) serves the SPA inside the network.
-  [Legacy edge Nginx](../nginx/ezpos.conf) is retained for rollback.
+  [Legacy edge Nginx](../infrastructure/nginx/ezpos.conf) is retained for rollback.
 - API responses carry `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`.
 

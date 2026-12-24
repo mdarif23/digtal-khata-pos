@@ -47,7 +47,7 @@ For another provider set `CADDY_DNS_PLUGIN` and the matching env token, e.g.:
 | DigitalOcean | `github.com/caddy-dns/digitalocean` | `DO_AUTH_TOKEN` |
 
 Non-Cloudflare providers need a matching `tls dns <provider>` line in
-`caddy/Caddyfile` — adjust it when changing the plugin, and pass the token
+`infrastructure/caddy/Caddyfile` — adjust it when changing the plugin, and pass the token
 env through the `caddy` service in `docker-compose.yml`.
 
 ## 4. Deployment and recovery

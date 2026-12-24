@@ -66,7 +66,7 @@ services:
   # Cloudflare R2 / AWS S3 later by pointing S3_* env vars at the provider.
   minio:
     build:
-      context: ./minio
+      context: ./infrastructure/minio
       target: server
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -83,7 +83,7 @@ services:
   # One-shot bucket bootstrap for public media and private backups/evidence.
   minio-init:
     build:
-      context: ./minio
+      context: ./infrastructure/minio
       target: client
     depends_on:
       - minio
@@ -119,10 +119,10 @@ services:
 
   # Edge: automated TLS for the platform AND every tenant domain
   # (wildcard *.ezpos.store via DNS-01, custom domains via on-demand TLS).
-  # Replaces the nginx+certbot edge; nginx/ezpos.conf is kept for rollback.
+  # Replaces the nginx+certbot edge; infrastructure/nginx/ezpos.conf is kept for rollback.
   caddy:
     build:
-      context: ./caddy
+      context: ./infrastructure/caddy
       args:
         DNS_PLUGIN: ${CADDY_DNS_PLUGIN:-github.com/caddy-dns/cloudflare}
     restart: unless-stopped

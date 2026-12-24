@@ -21,7 +21,7 @@ and attached bridge each have separate credentials. Existing LAN credentials req
 
 ## Data flows
 
-See the [checkout sync assessment](../docs/multi-terminal/checkout-sync-assessment.md) and [ownership decisions](../docs/multi-terminal/checkout-ownership.md) before rollout. To hold stock replacement while preserving uploads, set `EZPOS_STOCK_REFRESH_PAUSED=true` and restart. The combined revision also holds catalog and customer downloads. Keep the full recovery switch for uncertain store ownership or unsafe local balances.
+See the [checkout sync assessment](../../docs/multi-terminal/checkout-sync-assessment.md) and [ownership decisions](../../docs/multi-terminal/checkout-ownership.md) before rollout. To hold stock replacement while preserving uploads, set `EZPOS_STOCK_REFRESH_PAUSED=true` and restart. The combined revision also holds catalog and customer downloads. Keep the full recovery switch for uncertain store ownership or unsafe local balances.
 
 | Direction | What | How |
 |---|---|---|
@@ -48,7 +48,7 @@ as the reviewed install. The server entry point is `ezPosBackend/dist/src/server
 
 ## Access and recovery
 
-- Use Hardware settings to issue single-use codes. Enter the server code with `node ezPosLocalServer/pair.mjs` from the repository root. Check the branch before confirming.
+- Use Hardware settings to issue single-use codes. Enter the server code with `node infrastructure/local-server/pair.mjs` from the repository root. Check the branch before confirming.
 - Set up staff under `/?store-login`. The cloud supplies eligibility and identity. The separate password stays local. Access expires after 24 hours. Grants are replaced on sync and changed sessions expire.
 - Use a PC code on the target browser and a separate bridge pairing code on Windows. Switch cashiers by signing out. A shared browser retains only its station assignment across shifts.
 - Stop checkout when recovery is shown. Keep all original databases, browser queues, keys and device configuration for reconciliation. Cloud revocation can only reach a disconnected server on reconnection. Isolate the previous host before replacement.

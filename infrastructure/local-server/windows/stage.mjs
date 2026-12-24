@@ -7,11 +7,17 @@ import {resolve,join,basename} from "node:path";
 import {fileURLToPath} from "node:url";
 
 import {verifyMigrations} from "../common.mjs";
+import {hoistedRuntime,verifyStageLocation} from "./runtime.mjs";
 
-const [backend,pos,bridge,out]=process.argv.slice(2);
+const [backend,pos,bridge,out]=process.argv.slice(2).map(value=>resolve(value));
 if(!out || process.platform!=="win32" || process.arch!=="x64")
   throw Error("Use stage.mjs <clean-backend> <pos-dist> <unpacked-bridge> <new-stage> on Windows x64.");
+verifyStageLocation(out);
 verifyMigrations(backend);
+const root=resolve(backend,"..");
+const readPackages=async file=>JSON.parse(await readFile(join(root,file),"utf8")).packages;
+const modules=hoistedRuntime(await readPackages("node_modules/.package-lock.json"),
+  await readPackages("package-lock.json"),basename(backend));
 const local=fileURLToPath(new URL("../",import.meta.url));
 const target=resolve(out);
 const hash=async file=>createHash("sha256").update(await readFile(file)).digest("hex");
@@ -40,14 +46,25 @@ for(const part of ["package.json","node_modules","drizzle","scripts/migrate.mjs"
   await copy(join(backend,part),join(app,part));
 // The installed store has no workspace parent. Materialize the shared runtime
 // without traversing npm's workspace junctions or shipping development tools.
-const root=resolve(backend,"..");
 await copy(join(root,"package-lock.json"),join(app,"package-lock.json"));
-await copy(join(root,"node_modules","zod"),join(app,"node_modules","zod"));
+// Keep the original resolution order. Root and backend can carry different
+// versions of the same package (e.g. string-width). The installed contracts
+// package and Zod retain their existing location inside the API directory.
+for(const part of modules) {
+  const owner=part==="node_modules/zod" ? app : server;
+  await copy(join(root,part),join(owner,part));
+}
 for(const part of ["package.json","dist"])
   await copy(join(root,"packages","contracts",part),join(app,"node_modules","@ezpos","contracts",part),
     path=>!/[.](?:d[.]ts|tsbuildinfo|map)$/.test(path));
-execFileSync(process.execPath,["--input-type=module","-e","import { saleInputV1 } from '@ezpos/contracts'; import 'pg'"],
-  {cwd:app,windowsHide:true});
+// Loading only pg and the workspace package missed broken transitive
+// dependencies of Express, ExcelJS, Puppeteer and Sharp in standalone roles.
+execFileSync(process.execPath,["--no-global-search-paths","--input-type=module","-e",`
+  import { saleInputV1 } from "@ezpos/contracts";
+  import { readFileSync } from "node:fs";
+  const { dependencies } = JSON.parse(readFileSync("package.json","utf8"));
+  for (const name of Object.keys(dependencies)) await import(name);
+`],{cwd:app,windowsHide:true});
 await copy(join(backend,"dist","src"),join(app,"dist","src"),path=>
   !["test","tests","__tests__"].includes(basename(path)) && !/\.(test|spec)\.js$|\.map$|\.d\.ts$/i.test(path));
 await copy(pos,join(server,"pos","dist"));

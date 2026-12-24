@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import {readFileSync, lstatSync} from "node:fs";
+import {readFileSync, lstatSync, readdirSync} from "node:fs";
+import {createRequire} from "node:module";
 
 // Check the entire ordered journal before provisioning any database or role.
 // Merged migrations may have non-monotonic timestamps.
@@ -19,9 +20,26 @@ export function verifyMigrations(backend) {
     const info=lstatSync(path.join(dir,row.tag+".sql"),{throwIfNoEntry:false});
     if(!info?.isFile()||!info.size)throw Error("Missing or empty migration "+row.tag);
   }
+  // Only ordered, journaled migrations may enter a staged release.
+  for(const file of readdirSync(dir)){
+    if(/\.sql$/i.test(file) && !names.has(file.slice(0,-4)))
+      throw Error("Unjournaled migration "+file);
+  }
+  return entries.at(-1).idx;
 }
 
-export const backendDir = fileURLToPath(new URL("../ezPosBackend/", import.meta.url));
+// Source checkouts and installed roles have intentionally different layouts.
+// Never search the caller's working directory or fall back to another install.
+export function resolveBackend(localServer) {
+  const parent = path.dirname(localServer);
+  if (path.basename(localServer) === "ezPosLocalServer")
+    return path.join(parent, "ezPosBackend");
+  if (path.basename(localServer) === "local-server" && path.basename(parent) === "infrastructure")
+    return path.join(path.dirname(parent), "ezPosBackend");
+  throw Error("Unknown local server layout.");
+}
+export const backendDir = resolveBackend(path.dirname(fileURLToPath(import.meta.url)));
+export const backendRequire = createRequire(path.join(backendDir, "package.json"));
 // Keep writable files outside the signed installation when using services.
 const serviceProfile=process.env.EZPOS_STORE_PROFILE_DIR;
 if(serviceProfile&&!path.isAbsolute(serviceProfile))throw Error("Use an absolute profile directory.");

@@ -1,6 +1,6 @@
 # ezPos commercial architecture implementation plan
 
-**Status — A01–A06 passed hosted CI. A07 passed local validation.** See the [baseline](a01-a03.md), [A04 hosted results](a04.md#hosted-a04-verification), [A05 hosted results](a05.md#hosted-a05-verification), [A06 hosted results](a06.md#hosted-a06-verification), [A07 lab record](a07.md) and [repository map](repository-map.md). A08–A10 have not started. The original review used development commit `6d3c28657c19216371916952d40854b7f9782675`. This plan covers software work in an isolated lab. Physical acceptance, production signing, deployment and merchant rollout remain on hold.
+**Status — A01–A07 passed hosted CI. A08 awaits Linux image validation.** See the [baseline](a01-a03.md), [A04 hosted results](a04.md#hosted-a04-verification), [A05 hosted results](a05.md#hosted-a05-verification), [A06 hosted results](a06.md#hosted-a06-verification), [A07 hosted results](a07.md#hosted-a07-verification), [A08 lab record](a08.md) and [repository map](repository-map.md). A09 and A10 have not started. The original review used development commit `6d3c28657c19216371916952d40854b7f9782675`. This plan covers software work in an isolated lab. Physical acceptance, production signing, deployment and merchant rollout remain on hold.
 
 The goal is to let a team change one business feature without accidentally changing another shop's stock, checkout results or recovery behavior. Keep one modular backend and the existing npm workspaces. Make dependencies explicit before changing where applications live.
 
@@ -181,10 +181,12 @@ Migrate one group of consumers at a time. Assign each caller file to exactly one
 | 2 | Separate Windows source lookup from installed paths in staging, release checks and service scripts. Test server, counter and combined layouts. |
 | 3 | Compare rendered service definitions, volume names, environment lookup, exposed ports, build inputs, backup paths and operating instructions before and after each move. |
 
-- [ ] Keep both Compose entry points at root. Preserve defaults, environment lookup and service identities. Keep the POS SPA configuration with its image.
-- [ ] Introduce explicit source path resolution in build tools. Verify it from outside the working directory. Move `ezPosLocalServer` source to `infrastructure/local-server` only after staging tests pass. Update CI discovery and docs at the same time.
-- [ ] Preserve required installed paths including `ezPosBackend`, `ezPosLocalServer`, `pos/dist` and `bridge`. Compare staged file inventories with [the release requirements at the starting revision](../../ezPosLocalServer/release.mjs). Do not use symlinks.
-- [ ] Validate migration coverage from the actual Drizzle journal. Keep optional pilot SQL outside production migrations. Rehearse restore into fresh lab destinations.
+- [x] Keep both Compose entry points at root. Preserve defaults, environment lookup and service identities. Keep the POS SPA configuration with its image.
+- [x] Introduce explicit source path resolution in build tools. Verify it from outside the working directory. Move `ezPosLocalServer` source to `infrastructure/local-server` only after staging tests pass. Update CI discovery and docs at the same time.
+- [x] Preserve required installed paths including `ezPosBackend`, `ezPosLocalServer`, `pos/dist` and `bridge`. Compare staged file inventories with [the release requirements at the starting revision](https://github.com/mdarif23/digtal-khata-pos/blob/974ff6a3ae26abcb5502267f14881c942a8cc03e/ezPosLocalServer/release.mjs). Do not use symlinks.
+- [x] Validate migration coverage from the actual Drizzle journal. Keep optional pilot SQL outside production migrations. Rehearse restore into fresh lab destinations.
+
+- [ ] Run the A08 API and POS image builds and filesystem checks on a Linux Docker runner.
 
 **Exit** — Source paths change while installed paths, service identities, volume references and access controls stay compatible. Both workspace images and Windows role previews pass. No live services or volumes moved.
 

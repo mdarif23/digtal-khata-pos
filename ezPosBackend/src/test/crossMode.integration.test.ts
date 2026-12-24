@@ -68,7 +68,7 @@ if (linkRequested && (!runIntegration || !process.env.EZPOS_PITR_TEST_PORT || st
   throw new Error("Run the network exercise alone with the disposable test cluster");
 }
 const cluster = runIntegration && process.env.EZPOS_PITR_TEST_PORT
-  ? (await import(new URL("../../../ezPosLocalServer/pilot-pitr.mjs",import.meta.url).href)).createPilotCluster()
+  ? (await import(new URL("../../../infrastructure/local-server/pilot-pitr.mjs",import.meta.url).href)).createPilotCluster()
   : undefined;
 const pitr = linkRequested ? undefined : cluster;
 const BASE_DB:string = cluster?.url ?? process.env.DATABASE_URL!;

@@ -1,6 +1,6 @@
 # ezPos edge — automated TLS for the platform AND every tenant domain.
 #
-# Replaces nginx/ezpos.conf (kept in the repo for rollback). Certificate
+# Replaces infrastructure/nginx/ezpos.conf (kept in the repo for rollback). Certificate
 # strategy:
 #   - Platform hosts: automatic HTTPS (HTTP-01 / TLS-ALPN).
 #   - *.ezpos.store + ezpos.store: one wildcard certificate via DNS-01
