@@ -122,7 +122,7 @@ POST   …/:orderId/returns          (wraps applySaleRefund with online semantic
 GET    /api/reports/online-profitability/{summary,trends,products,channels,expenses}
 ```
 
-## 5. Frontend plan (`pos/`)
+## 5. Frontend plan (`apps/web-pos/`)
 
 - `features/online-orders/` — `api/`, `hooks/` (query-key factory + `keepPreviousData`), `components/`, `pages/`, `types/` following the procurement convention; colocated vitest tests.
 - Routes: `/online-orders` (list + KPI dashboard) and `/online-orders/:orderId` (details: overview, customer, items with availability, payments, packages, shipment, timeline) — `RequirePermission orders.view`.

@@ -3,7 +3,7 @@
 This guide covers the three omnichannel features of ezPos on a single
 development PC:
 
-1. **Online Store** — the hosted storefront (`ezPosStorefront`, port 3002)
+1. **Online Store** — the hosted storefront (`apps/storefront`, port 3002)
    that shoppers browse and order from.
 2. **Integrations** — WooCommerce connection (product/order sync).
 3. **Webhooks** — outbound, HMAC-signed order events delivered to any URL.
@@ -34,7 +34,7 @@ ALLOW_PRIVATE_STORE_URLS=1
 
 ## 1. Online Store (hosted storefront)
 
-**Apps:** backend :3000 + `ezPosStorefront` renderer :3002.
+**Apps:** backend :3000 + `apps/storefront` renderer :3002.
 
 ### Steps
 
@@ -43,7 +43,7 @@ ALLOW_PRIVATE_STORE_URLS=1
 2. **Publish** — the storefront only resolves for shoppers once published
    (the backend keeps draft and published versions separate; publish
    snapshots are re-validated at publish time).
-3. **Run the renderer** — in `ezPosStorefront/`:
+3. **Run the renderer** — in `apps/storefront/`:
 
    ```bash
    npm install
@@ -162,7 +162,7 @@ the online-order lifecycle: `order.created`, `order.paid`, `order.cancelled`.
 | `change-plan`/`renew` 404 on Account → Subscription | The subscription was swept to `expired`/`canceled` and is no longer "open" | Fixed in the current code — the lapsed-recovery path raises the invoice and reactivates on payment. If you still see 404, the backend hasn't reloaded |
 | WooCommerce connect fails with "must point at a public host" | SSRF guard rejects private/loopback hosts by default | Set `ALLOW_PRIVATE_STORE_URLS=1` on the backend (dev only) |
 | WooCommerce connect fails with DNS/resolve errors | WordPress container not reachable at the URL you entered | Use the Docker network name (`http://ezpos-woo:80`) or `http://localhost:8080` as appropriate |
-| Storefront shows the parked page | Host not resolved, or store not published | Publish the store; set `STOREFRONT_DEV_SUBDOMAIN` in `ezPosStorefront/.env`; check the backend is on :3000 |
+| Storefront shows the parked page | Host not resolved, or store not published | Publish the store; set `STOREFRONT_DEV_SUBDOMAIN` in `apps/storefront/.env`; check the backend is on :3000 |
 | Storefront checkout fails on availability | No batches for batch-tracked products, or no stock | Give the variant opening stock or batches via POS |
 | Webhook deliveries dead-letter | Receiver not answering 2xx | Check the receiver; deliveries retry 5× then dead-letter (visible in the endpoint view) |
 

@@ -8,7 +8,7 @@ import { normalize, resolve } from "node:path";
 
 const [archive, sourceMap] = process.argv.slice(2);
 assert(archive && sourceMap, "Expected app.asar and index.android.bundle.map");
-const desktop = createRequire(new URL("../ezPosDesktop/package.json", import.meta.url));
+const desktop = createRequire(new URL("../apps/desktop/package.json", import.meta.url));
 const asar = desktop("@electron/asar");
 const file = resolve(archive);
 const names = asar.listPackage(file).map((p) => p.replaceAll("\\", "/").slice(1));

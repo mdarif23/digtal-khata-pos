@@ -64,8 +64,8 @@ Use local PostgreSQL with the guarded test database, the normal seed data and th
 | Working directory | Check | Scope |
 | --- | --- | --- |
 | ezPosBackend | `node --import tsx scripts/channel-browser-check.mjs` | A new local test business, real Express requests, PostgreSQL, one stock source, three switches, issue, resume, revoke and six receipts |
-| ezPosWebsite | `node integrations.browser.cjs` | Isolated component with synthetic responses, keyboard selection, six transitions, failure and recovery, mobile layout, English and Bangla |
-| ezPosWebsite | `npm test` | Client data contracts, errors, auth refresh and recovery after a lost response |
+| apps/website | `node integrations.browser.cjs` | Isolated component with synthetic responses, keyboard selection, six transitions, failure and recovery, mobile layout, English and Bangla |
+| apps/website | `npm test` | Client data contracts, errors, auth refresh and recovery after a lost response |
 | pos | `npm test -- --maxWorkers=2` | POS suite including the review, cancellation, restricted mode controls and terminal confirmation |
 
 The browser scripts substitute business selection and navigation. They do not use a merchant session. The backend integration suites exercise WooCommerce with a controlled receiver. Complete the [bilingual merchant pilot](INTEGRATIONS-PILOT.md) before claiming usability sign-off.

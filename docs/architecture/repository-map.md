@@ -1,6 +1,6 @@
 # Repository map and ownership
 
-The [migration plan](implementation-plan.md) describes future destinations. This map describes the A08 source tree. Owners below are engineering responsibilities. No GitHub team or reviewer account has been assigned.
+The [migration plan](implementation-plan.md) describes future destinations. This map describes the current A09 source tree. Owners below are engineering responsibilities. No GitHub team or reviewer account has been assigned.
 
 ## Application and package owners
 
@@ -8,13 +8,13 @@ The [migration plan](implementation-plan.md) describes future destinations. This
 | --- | --- | --- |
 | Shared contracts | `packages/contracts/src/checkout/v1.ts` | The API and web POS depend on the wire format. Keep old payload and error fixtures. |
 | Register rules | `packages/pos-core/src/index.ts` | Web, Windows and Android consume portable pricing and register rules. Keep React, storage and platform APIs in the adapters. |
-| API | `ezPosBackend/src` and its Drizzle journal | Owns business, location and register authorization, trusted prices, transactions, outbox and replication. Test cloud and shop modes together. |
-| Web register | `pos/src/routes/AppRoutes.tsx` and `pos/src/features` | Owns browser sessions, UI and offline cache. The Electron build consumes compiled POS output. Test the browser and packaged UI. |
-| Windows | `ezPosDesktop/src/main`, `preload` and `shell` | Owns IPC, protected credentials and the SQLite journal. Preserve application ID and profile layout across upgrades. |
-| Android | `ezPosMobile/index.ts`, `app/App.tsx`, `src/features` and `src/platform` | Owns navigation, SecureStore and SQLite. Metro watches the local core package. Check Android export separately from APK acceptance. |
-| Website | `ezPosWebsite` | Marketing, billing portal and SaaS admin. The API guide generators and download builders also write website public files. Recheck the three browser engines and the reviewed guide edition. |
-| Storefront | `ezPosStorefront` | Hosted tenant rendering and customer checkout. Preserve renderer authorization, domain selection and merchant fixture paths. |
-| Hardware bridge | `ezPosHardwareBridge` | Owns adapters and the distribution builder targeting API downloads. Only mock adapters are in scope. |
+| API | `apps/api/src` and its Drizzle journal | Owns business, location and register authorization, trusted prices, transactions, outbox and replication. Test cloud and shop modes together. |
+| Web register | `apps/web-pos/src/routes/AppRoutes.tsx` and `apps/web-pos/src/features` | Owns browser sessions, UI and offline cache. The Electron build consumes compiled POS output. Test the browser and packaged UI. |
+| Windows | `apps/desktop/src/main`, `preload` and `shell` | Owns IPC, protected credentials and the SQLite journal. Preserve application ID and profile layout across upgrades. |
+| Android | `apps/mobile/index.ts`, `app/App.tsx`, `src/features` and `src/platform` | Owns navigation, SecureStore and SQLite. Metro watches the local core package. Check Android export separately from APK acceptance. |
+| Website | `apps/website` | Marketing, billing portal and SaaS admin. The API guide generators and download builders also write website public files. Recheck the three browser engines and the reviewed guide edition. |
+| Storefront | `apps/storefront` | Hosted tenant rendering and customer checkout. Preserve renderer authorization, domain selection and merchant fixture paths. |
+| Hardware bridge | `apps/hardware-bridge` | Owns adapters and the distribution builder targeting API downloads. Only mock adapters are in scope. |
 | Local-server packaging | `infrastructure/local-server` | Owns Windows service staging and release checks. Preserve installed `ezPosBackend`, `ezPosLocalServer`, `pos/dist` and `bridge` paths. |
 
 The root manifest and lock cover the two shared packages, API and POS. The other six lockfiles belong to desktop, mobile, website, storefront, bridge and the Next.js example. A root install runs `scripts/prepare-workspaces.mjs`. It builds the shared packages before client compilation. Keep the independent React and Expo dependencies in their own install roots.
@@ -34,10 +34,10 @@ The root manifest and lock cover the two shared packages, API and POS. The other
 
 ## Follow a sale
 
-1. [Application routes](../../pos/src/routes/AppRoutes.tsx) import the [register routes](../../pos/src/features/pos/routes.tsx). The register at `/` checks `pos.view` and selling mode before loading the page. The public `/payment/return` route relies on server verification.
-2. The browser prepares checkout through the shared rules. Its [offline adapter](../../pos/src/features/pos/offline/db.ts) uses `ezpos-offline` IndexedDB version 4. The Windows and Android readers have independent journals. Android uses `ezpos-counts.db`. Preserve the original operation key, cashier, terminal and destination on replay.
-3. The API authenticates the caller and scopes access to the business and branch. Device route adapters also check installation, grants and session authority. The [Android adapter](../../ezPosBackend/src/modules/auth/androidCheckout.ts) calls sales. Sales currently calls back into pricing, pack and stock policies under auth. A06 owns this dependency.
-4. [Sale creation](../../ezPosBackend/src/modules/sales/sales.service.ts) runs checkout coordination and a single database transaction. It verifies trusted values and records the sale, stock, tenders, register effects and audit data. When enabled, sync capture and device receipt commitment participate in this transaction.
+1. [Application routes](../../apps/web-pos/src/routes/AppRoutes.tsx) import the [register routes](../../apps/web-pos/src/features/pos/routes.tsx). The register at `/` checks `pos.view` and selling mode before loading the page. The public `/payment/return` route relies on server verification.
+2. The browser prepares checkout through the shared rules. Its [offline adapter](../../apps/web-pos/src/features/pos/offline/db.ts) uses `ezpos-offline` IndexedDB version 4. The Windows and Android readers have independent journals. Android uses `ezpos-counts.db`. Preserve the original operation key, cashier, terminal and destination on replay.
+3. The API authenticates the caller and scopes access to the business and branch. Device route adapters also check installation, grants and session authority. The [Android adapter](../../apps/api/src/modules/auth/androidCheckout.ts) calls sales. Sales currently calls back into pricing, pack and stock policies under auth. A06 owns this dependency.
+4. [Sale creation](../../apps/api/src/modules/sales/sales.service.ts) runs checkout coordination and a single database transaction. It verifies trusted values and records the sale, stock, tenders, register effects and audit data. When enabled, sync capture and device receipt commitment participate in this transaction.
 5. Receipt rendering follows the commit. A retry with the original key must return the recorded outcome. Keep the queue visible through uncertain responses. The [drill matrix](../multi-terminal/rc38-failure-drills.md) identifies the replay, restart, concurrency and storage cases.
 
 ## Reproduce the dependency inventory

@@ -17,7 +17,7 @@ This history covers the selected customer's counter sales at the assigned branch
 ## Lab setup and controls
 
 - Use the connected [native trade pilot](phase-11-2-payments-and-reversals.md) with the appropriate Windows or Android installation and customer lookup switch. Enable `EZPOS_WINDOWS_CUSTOMERS` or `EZPOS_ANDROID_CUSTOMERS` for the customer panel.
-- Apply [native-customer-payments-pilot.sql](../../ezPosBackend/drafts/native-customer-payments-pilot.sql) **only in the isolated lab** after [native-trade-pilot.sql](../../ezPosBackend/drafts/native-trade-pilot.sql). The draft widens the receipt action constraint while preserving existing receipts. It stays outside regular migrations.
+- Apply [native-customer-payments-pilot.sql](../../apps/api/drafts/native-customer-payments-pilot.sql) **only in the isolated lab** after [native-trade-pilot.sql](../../apps/api/drafts/native-trade-pilot.sql). The draft widens the receipt action constraint while preserving existing receipts. It stays outside regular migrations.
 - The new switches `EZPOS_NATIVE_CUSTOMER_PAYMENTS` and `EZPOS_NATIVE_CUSTOMER_HISTORY` both default off. The payment switch also requires the validated draft constraint. Exact cash splits require `EZPOS_NATIVE_SPLIT`.
 - The initial pilot limits spending to owners with full access and current register, POS, sale, product, customer and ledger permissions. Redemption also requires loyalty viewing permission and an active program with a positive rate. History requires owner-level financial access and sales visibility. Staff do not receive the transaction list. No new offline allowance or shop replication capability was added.
 - Windows and Android use the existing web sale transaction. It verifies the current price, stock and customer. The native operation checks the assigned shift and binds the reviewed point quantity to the program rate under a database lock. The transaction commits the payment, ledger, stock, drawer, audit and recovery receipt together. SQLite keeps the scoped operation key without storing the customer ID or item list in the trade journal.
@@ -43,7 +43,7 @@ The Android 36 x86_64 emulator started with 35 points, BDT 20.50 credit and 30 u
 
 ### Packaged Windows rehearsal
 
-The [customer payments test](../../pos/e2e/customer-payments-pilot.spec.ts) launched the executable extracted from the verified RC.12 installer with a fresh temporary profile. It used a loopback API, the disposable PostgreSQL database and the same customer payment rules as Android. The test paired a new counter, opened with BDT 100 and checked that a new customer had no branch sales.
+The [customer payments test](../../apps/web-pos/e2e/customer-payments-pilot.spec.ts) launched the executable extracted from the verified RC.12 installer with a fresh temporary profile. It used a loopback API, the disposable PostgreSQL database and the same customer payment rules as Android. The test paired a new counter, opened with BDT 100 and checked that a new customer had no branch sales.
 
 1. On a BDT 100 sale, the operator selected 40 points worth BDT 80 plus BDT 20 cash. The test discarded the successful API response after the sale committed and interrupted Electron. The reopened register resumed its protected session, recovered the original receipt and cleared the basket.
 2. **Buy again** added the same item. The operator paid BDT 100 from BDT 120.50 of store credit. The history listed both invoices, newest first, with all three tender amounts.

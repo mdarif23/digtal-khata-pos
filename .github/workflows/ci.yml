@@ -21,8 +21,8 @@ jobs:
       - run: npm run test:shared
       - name: Check Compose paths and staging bindings
         run: node scripts/check-storage-container.mjs --plan
-      - run: docker build -f ezPosBackend/Dockerfile -t ezpos-api:ci .
-      - run: docker build -f pos/Dockerfile -t ezpos-pos:ci .
+      - run: docker build -f apps/api/Dockerfile -t ezpos-api:ci .
+      - run: docker build -f apps/web-pos/Dockerfile -t ezpos-pos:ci .
       - name: Inspect the API and web POS images without starting services
         run: |
           docker run --rm --network none --entrypoint sh ezpos-api:ci -ec '
@@ -66,7 +66,7 @@ jobs:
           PUPPETEER_SKIP_DOWNLOAD: "true"
         run: |
           npm ci
-          cd ezPosBackend
+          cd apps/api
           node scripts/storefront-reference.mjs
           node --import tsx scripts/webhook-docs.ts --check
           node scripts/channel-starters.mjs --check
@@ -86,7 +86,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: ezPosBackend
+        working-directory: apps/api
     services:
       postgres:
         image: postgres:16
@@ -143,7 +143,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: pos
+        working-directory: apps/web-pos
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -191,16 +191,16 @@ jobs:
           cache: npm
           cache-dependency-path: |
             package-lock.json
-            ezPosDesktop/package-lock.json
-            ezPosMobile/package-lock.json
+            apps/desktop/package-lock.json
+            apps/mobile/package-lock.json
       - run: npm ci
-      - run: npm ci --prefix ezPosDesktop
-      - run: npm run check --prefix ezPosDesktop
-      - run: npm test --prefix ezPosDesktop
+      - run: npm ci --prefix apps/desktop
+      - run: npm run check --prefix apps/desktop
+      - run: npm test --prefix apps/desktop
       - name: Build Electron main, preload and embedded web POS
-        run: npm run build --prefix ezPosDesktop
+        run: npm run build --prefix apps/desktop
       # The conformance suite loads the compiled desktop journal and mobile fixture.
-      - run: npm ci --prefix ezPosMobile
+      - run: npm ci --prefix apps/mobile
       - name: Compare Windows and Android offline allowance readers
         run: node --experimental-strip-types --test scripts/allowance-conformance.test.mjs
 
@@ -220,28 +220,28 @@ jobs:
           cache: npm
           cache-dependency-path: |
             package-lock.json
-            ezPosMobile/package-lock.json
+            apps/mobile/package-lock.json
       - run: npm ci
-      - run: npm ci --prefix ezPosMobile
-      - run: npm run check --prefix ezPosMobile
-      - run: npm test --prefix ezPosMobile
+      - run: npm ci --prefix apps/mobile
+      - run: npm run check --prefix apps/mobile
+      - run: npm test --prefix apps/mobile
       - name: Export the Android bundle with a synthetic origin
-        run: npm run bundle --prefix ezPosMobile
+        run: npm run bundle --prefix apps/mobile
 
   bridge:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: ezPosHardwareBridge
+        working-directory: apps/hardware-bridge
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: ezPosHardwareBridge/package-lock.json
+          cache-dependency-path: apps/hardware-bridge/package-lock.json
       # koffi is optional (Windows-only winspool binding) — Linux CI skips it.
-      - run: npm install
+      - run: npm ci
       - run: npm run typecheck
       - name: Tests (mock adapters + mock backend)
         run: npm test
@@ -250,7 +250,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: ezPosStorefront
+        working-directory: apps/storefront
     env:
       NEXT_PUBLIC_STOREFRONT_BASE_DOMAIN: ezpos.store
       STOREFRONT_RENDERER_TOKEN: ci-only-renderer-token-not-used-in-production-0123456789
@@ -261,7 +261,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: ezPosStorefront/package-lock.json
+          cache-dependency-path: apps/storefront/package-lock.json
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm test
@@ -272,7 +272,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: ezPosWebsite
+        working-directory: apps/website
     env:
       NEXT_PUBLIC_SITE_URL: http://localhost:3001
       NEXT_PUBLIC_POS_URL: http://localhost:5173
@@ -283,7 +283,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: ezPosWebsite/package-lock.json
+          cache-dependency-path: apps/website/package-lock.json
       - run: npm ci
       - run: npm run lint -- --max-warnings 0
       - run: npm test

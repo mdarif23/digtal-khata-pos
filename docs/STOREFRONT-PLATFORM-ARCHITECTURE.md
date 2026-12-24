@@ -35,7 +35,7 @@ Approved platform decisions:
 ```
 
 - Existing apps are untouched apart from additive backend modules and a new
-  "Online Store" section in the customer portal (`ezPosWebsite`).
+  "Online Store" section in the customer portal (`apps/website`).
 - The renderer never touches Postgres and never holds customer credentials. It
   calls backend **internal endpoints** authenticated by a shared secret
   (`STOREFRONT_RENDERER_TOKEN`). No per-tenant API keys to manage in the renderer.

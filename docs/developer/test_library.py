@@ -5,8 +5,8 @@ import copy
 import json
 from pathlib import Path
 from unittest.mock import patch
-from build import generate, release, compare, topics, check_links
-from model import audit, EVENTS, OPS, EXAMPLES, read, GUIDES
+from build import generate, release, compare, topics, check_links, fingerprint, input_fingerprint
+from model import audit, EVENTS, OPS, EXAMPLES, read, GUIDES, HERE, PUBLIC
 from render import render
 from chapters import topic, code
 
@@ -53,6 +53,28 @@ class LibraryTests(unittest.TestCase):
             if verb=='POST':
                 schema=operation['requestBody']['content']['application/json']['schema']
                 validate(schema,schema['example'])
+
+    def test_relocation_is_specific_to_the_reviewed_edition(self):
+        record = read(HERE/'relocation-1.0.0.json')
+        archived = '6a11e340459215663aa7f077071b7b8dbff1e4e4510df674a68bb483224c323b'
+        self.assertEqual(record['archived'], archived)
+        self.assertNotEqual(record['relocated'], archived)
+        with patch('build.input_fingerprint', return_value=record['relocated']):
+            with patch('build.VERSION', '1.0.0'):
+                self.assertEqual(fingerprint(), archived)
+            with patch('build.VERSION', '1.0.1'):
+                self.assertEqual(fingerprint(), record['relocated'])
+
+    def test_relocation_does_not_hide_input_changes(self):
+        original = Path.read_bytes
+        baseline = input_fingerprint()
+        for file in (HERE/'build.py', HERE/'model.py', PUBLIC/'ezpos-storefront.mjs'):
+            def modified(path):
+                return original(path) + (b' changed' if path == file else b'')
+            with self.subTest(file=file), patch.object(Path, 'read_bytes', modified), patch('build.VERSION', '1.0.0'):
+                changed = input_fingerprint()
+                self.assertNotEqual(changed, baseline)
+                self.assertEqual(fingerprint(), changed)
 
     def test_archive_and_drift(self):
         with tempfile.TemporaryDirectory() as root:

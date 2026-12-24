@@ -7,7 +7,7 @@
 
 ## 1. Executive summary
 
-- **Greenfield confirmed.** Case-insensitive search of `ezPosBackend/src` and `pos/src` for "warrant" finds only two unrelated string matches (a comment in `pricing.apply.service.ts:461`, a theme placeholder in `themes.catalog.ts:128`). No schema fields, no UI, no prior work.
+- **Greenfield confirmed.** Case-insensitive search of `ezPosBackend/src` and `apps/web-pos/src` for "warrant" finds only two unrelated string matches (a comment in `pricing.apply.service.ts:461`, a theme placeholder in `themes.catalog.ts:128`). No schema fields, no UI, no prior work.
 - **The architecture is ready for warranty as an additive module.** Every integration point already exists:
   - Sale-time generation hooks inside `createSale`'s single transaction (`sales.service.ts:847-1599`), idempotency already solved.
   - Return invalidation inside `applySaleRefund` (`sales.service.ts:1600-2069`) — all refund paths funnel through it.
@@ -78,7 +78,7 @@
 | Receive goods | `purchases.service.ts:642-1094` | One tx: UOM normalize → per-line validation → `updatePurchaseItems` → `incrementStockForReceive` + movement → `insertInventoryBatches` (`receive.service.ts:67-129`, auto batch `AUTO-{purchaseItemId}-{ts}`) → `insertSerialNumbers` (`:130-151`, sets purchaseItemId+batchId+locationId) → receiving records + discrepancies → landed-cost delta → payments → GL. **Supplier-warranty capture inserts here** (per line at `:741-793` where acceptedQuantity and session cost are known). |
 | Purchase returns | `purchaseReturn.service.ts:50-573` | Returns at the purchase's receiving location; batch pool FIFO per PO (never crosses POs); explicit serial selection; `markSerialsReturned`; stock decrement + `adjustment` movement; supplierLedger credit `PURCHASE_RETURN`; GL DR 2010/CR 1050. |
 | Inventory primitives | `inventory.service.ts` | `recordStockMovement`, `incrementStockForReceive`, `decrementStockGuarded` (guarded upsert, never negative), `markSerialsReturned`. Movement enum has no `warranty` value → use `adjustment`/`return` + polymorphic `referenceType: 'warranty_replacement'` (deliberately FK-less). |
-| Permission seeding | `rbac/permissions.ts:18-205`, `rbac/seed.ts` | `PERMISSION_CATALOG` is the single source of truth; `ensureRbacSeed()` inserts keys at startup (idempotent) but **never grants** — grants for existing roles must come from the migration (0063:343-384 pattern). Frontend mirror: `pos/src/lib/rbac.ts` must be updated in lockstep. |
+| Permission seeding | `rbac/permissions.ts:18-205`, `rbac/seed.ts` | `PERMISSION_CATALOG` is the single source of truth; `ensureRbacSeed()` inserts keys at startup (idempotent) but **never grants** — grants for existing roles must come from the migration (0063:343-384 pattern). Frontend mirror: `apps/web-pos/src/lib/rbac.ts` must be updated in lockstep. |
 | Middleware wiring | `expenses.routes.ts:11-18` is the modern template | `read = [requireAuth, requireBusinessContext(), requireLocationAccess()]`; `write = [...read, requireFullAccess]`; per-route `requirePermission("...")`. |
 
 ---
@@ -87,7 +87,7 @@
 
 | Area | Files | Notes |
 |---|---|---|
-| Product form | `pos/src/features/products/pages/AddProductPage.tsx` (RHF+zod+useFieldArray), cards in `components/addProductPage/` | Left column card list (GeneralInfo → Shipping → Variants → UnitsPackaging) — a `WarrantyInfoCard` slots after ShippingInfoCard. Variant-override manager precedent: `UnitsPackagingCard.tsx` (post-create, per-variant rows). Schemas mirrored in `product.schema.ts` (frontend) + `addProduct/schemas/product.schema.ts` (backend). |
+| Product form | `apps/web-pos/src/features/products/pages/AddProductPage.tsx` (RHF+zod+useFieldArray), cards in `components/addProductPage/` | Left column card list (GeneralInfo → Shipping → Variants → UnitsPackaging) — a `WarrantyInfoCard` slots after ShippingInfoCard. Variant-override manager precedent: `UnitsPackagingCard.tsx` (post-create, per-variant rows). Schemas mirrored in `product.schema.ts` (frontend) + `addProduct/schemas/product.schema.ts` (backend). |
 | POS checkout | `features/pos/pages/PosPage.tsx` (`onSubmit :92-231`), `stores/useCartStore.ts` | Serial entry already exists and only fires for `trackingType === "serial"` (`ProductList.tsx:133-137` opens `SerialPickerDialog` before the line is added; cart shows a "Serials (n)" button). **Non-serial products already have zero serial steps — directive #1 requires no checkout change.** Idempotency key claimed via `beginCheckout()`. |
 | Sale success | `features/pos/components/receipt/SaleSuccessDialog.tsx` | Natural home for "Print Warranty Certificate". |
 | Receipt/invoice renderers | `features/receipt-settings/renderers/receiptHtml.ts` (itemSubLines slot `:102-120`), `invoiceHtml.ts`; printing via `usePrintReceipt.ts` iframe pattern | Per-line warranty text renders in `itemSubLines`; a certificate is a new sibling renderer consuming documentSettings config (logo/contact already embedded server-side). ESC/POS hardware path prints a field subset only — certificate uses the browser render path. |
@@ -100,7 +100,7 @@
 ## 6. Reusable functionality (do not rebuild)
 
 1. `nextDocumentNumber(tx, businessId, key)` — warranty/claim numbering.
-2. `PERMISSION_CATALOG` + `ensureRbacSeed` + migration grant pattern + `pos/src/lib/rbac.ts` matrix.
+2. `PERMISSION_CATALOG` + `ensureRbacSeed` + migration grant pattern + `apps/web-pos/src/lib/rbac.ts` matrix.
 3. `notifyInTx` + notification reads/prefs endpoints (add `warranty_*` kinds to the `NotificationKind` union and prefs list).
 4. `recordOrderEventInTx`-style append-only event tables → claim history.
 5. `recordAuditInTx` for audit actions (`warranty.claim.create` etc.).
@@ -140,7 +140,7 @@
 9. **Serial re-receive uniqueness** — a repaired unit returning from a supplier keeps its original `serial_numbers` row (status flips `in_repair → in_stock`), so the per-business serial uniqueness constraint is never violated. Replacement units (different physical unit) enter via stock adjustment or PO receive, never by re-inserting the same serial.
 10. **Archived products** — products are never deleted (status only; FK RESTRICT everywhere), so historical warranties always resolve; the warranty config UI must tolerate inactive products.
 11. **Envelope drift** — list endpoints disagree on pagination shapes; warranty endpoints standardize on the newest (expenses) convention: `page`/`page_size` query params → `{ success, data, meta: { page, pageSize, total, totalPages } }`.
-12. **Frontend rbac mirror drift** — `pos/src/lib/rbac.ts` must gain the warranty keys or the Roles matrix misses them.
+12. **Frontend rbac mirror drift** — `apps/web-pos/src/lib/rbac.ts` must gain the warranty keys or the Roles matrix misses them.
 13. **Test infra** — integration suites need `INTEGRATION_TESTS=1` + a valid `DATABASE_URL` against `ezpos_test` (the checked-in `.env` has been broken before); frontend gate is `vite build` with 4 known pre-existing `terminalBinding` failures.
 
 ---
@@ -165,7 +165,7 @@
 - **Invalidation:** in `applySaleRefund` — serial rows whose `serialId ∈ options.serialIds` → `voided` (reason `sale_return:<refundId>`); quantity rows: `returnedQuantity += k`, `voided` when exhausted; on full-return (`status → 'refunded'`) every remaining warranty of the sale is voided. Claims block on voided warranties; rejected claims do **not** void warranties; a warranty keeps accepting claims while units remain covered and unexpired (multi-claim allowed).
 - **Claim state machine (enforced map in service):** `submitted → under_inspection → (approved → repairing ⇄ waiting_parts → ready_for_pickup → closed) | rejected` plus `replaced → closed`; `cancelled` from any non-terminal state. Each transition writes a `warranty_claim_events` row + audit entry; per-action permission checks. Under repair, a serial-tracked unit's serial flips to `in_repair`, restored on resolution. Replacement: decrements replacement stock via `decrementStockGuarded` + `adjustment` movement (`referenceType 'warranty_replacement'`), links the replacement serial (if any) to the original sale item, and creates a **new** `customer_warranties` row for the replacement inheriting the original `expiryDate` (linked via `replacedFromWarrantyId`) — never a sale, never a financial posting.
 - **Supplier subsystem:** capture (optional per-line fields) inside `createReceivePurchase`'s tx → one `supplier_warranties` row per purchase item (start = first receive date; serials identified at claim time, not per-serial rows); retroactive manual creation for historical POs. Supplier claims are fully separate: own numbers (`SWC-…`), own statuses (`submitted → sent_to_supplier → under_repair | replaced | rejected | closed/cancelled`), own events, explicit `defectiveQuantity`, `replacementQuantity`/`replacementSerialNumbers`, `recoveryAmount` + `recoveryMethod` (credit_note | replacement | cash | none). Optional `customerWarrantyClaimId` link gives claim-to-supplier traceability. Repaired units: serial status flips back (no re-receive); brand-new replacement units: stock adjustment intake linked to the claim (no payable distortion) or receive into the PO while it still has outstanding quantity.
-- **Frontend** — `pos/src/features/warranty/` (pages/components/hooks/api/types) + `WarrantyInfoCard` in the product form + receipt/certificate renderer + nav group.
+- **Frontend** — `apps/web-pos/src/features/warranty/` (pages/components/hooks/api/types) + `WarrantyInfoCard` in the product form + receipt/certificate renderer + nav group.
 
 ---
 

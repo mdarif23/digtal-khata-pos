@@ -30,7 +30,7 @@ npm run build
 
 ## API
 
-Run from `ezPosBackend` with a lab-only `DATABASE_URL`, synthetic `AUTH_JWT_SECRET`, `AUTH_RATE_LIMIT_MAX=10000`, `NODE_ENV=test`, `JOBS_ENABLED=false` and `PAYMENT_PROVIDER=mock`. Use the fixture definitions in the CI backend job.
+Run from `apps/api` with a lab-only `DATABASE_URL`, synthetic `AUTH_JWT_SECRET`, `AUTH_RATE_LIMIT_MAX=10000`, `NODE_ENV=test`, `JOBS_ENABLED=false` and `PAYMENT_PROVIDER=mock`. Use the fixture definitions in the CI backend job.
 
 1. Run `npx tsc --noEmit` then `npm run db:migrate`. On the disposable cluster only, load each `drafts/<name>-pilot.sql` with `psql -X -v ON_ERROR_STOP=1` against the verified target, in this order.
 
@@ -70,25 +70,25 @@ For the A05 web suite, keep POS-only mode enabled with the compiled servers and 
 npm run test:e2e -w pos -- pos-checkout.spec.ts queue-recovery.spec.ts products.spec.ts inventory-health.spec.ts workflows.spec.ts core-pos-lifecycle.spec.ts core-pos-followup.spec.ts stock-transfers.spec.ts purchase-retry.spec.ts --workers=1 --timeout=90000
 ```
 
-- [ ] For merchant performance tests, prepare the matching built POS preview in `pos/node_modules/.cache/merchant-isolated` with the isolated API origin. Use `E2E_ISOLATED_PORTS=1` and `E2E_CORE_POS_LOAD=1` with `npm run test:merchant -w pos`. Check the [merchant configuration](../../pos/playwright.merchant.config.ts) for port and server prerequisites. Compare the same dataset and concurrency over repeated runs. Report median and p95, error counts, queue drain and stock reconciliation. Set performance tolerances from A01 before refactoring.
-- [ ] Website — install independently, then run `npm run lint -- --max-warnings 0`, `npx next typegen`, `npx tsc --noEmit`, `npm test` and `npm run build` inside the app. Run `node qa/browser.mjs chromium`, then Firefox and WebKit using their lower-case engine names. Include `node qa/browser.mjs chromium --gallery`. These runs share ports 3197 and 3198 and can write screenshot evidence. Use disposable copies.
-- [ ] Storefront — use the CI test-domain and mock renderer configuration. Run `npx tsc --noEmit`, `npm test` and `npm run build` inside the app. Verify hosted purchase, tenant separation and stock reservation against the API.
-- [ ] Bridge — run `npm run typecheck`, `npm test` and `npm run build` inside the independent project. Use mock adapters only. Inspect the distribution destination in the disposable tree.
+- [ ] For merchant performance tests, prepare the matching built POS preview in `apps/web-pos/node_modules/.cache/merchant-isolated` with the isolated API origin. Use `E2E_ISOLATED_PORTS=1` and `E2E_CORE_POS_LOAD=1` with `npm run test:merchant -w pos`. Check the [merchant configuration](../../apps/web-pos/playwright.merchant.config.ts) for port and server prerequisites. Compare the same dataset and concurrency over repeated runs. Report median and p95, error counts, queue drain and stock reconciliation. Set performance tolerances from A01 before refactoring.
+- [ ] Website — install independently in [apps/website](../../apps/website), then run `npm run lint -- --max-warnings 0`, `npx next typegen`, `npx tsc --noEmit`, `npm test` and `npm run build` inside the app. Run `node qa/browser.mjs chromium`, then Firefox and WebKit using their lower-case engine names. Include `node qa/browser.mjs chromium --gallery`. These runs share ports 3197 and 3198 and can write screenshot evidence. Use disposable copies.
+- [ ] Storefront — install from the [storefront lock](../../apps/storefront/package-lock.json). Use the same isolated base domain in the renderer build (`NEXT_PUBLIC_STOREFRONT_BASE_DOMAIN`) and API runtime (`STOREFRONT_BASE_DOMAIN`). Supply a matching synthetic renderer token, loopback API URL and a published test subdomain. Run `npx tsc --noEmit`, `npm test` and `npm run build` inside the app. Verify hosted purchase, tenant separation and stock reservation against the API.
+- [ ] Bridge — run `npm run typecheck`, `npm test` and `npm run build` inside [apps/hardware-bridge](../../apps/hardware-bridge). Use mock adapters only. Inspect the distribution destination in the disposable tree.
 
 ## Native and packages
 
 Build shared packages first. Run each platform's steps in order. Independent Windows and Android jobs can run in parallel. Run the cross-reader test in a combined checkout with both dependencies installed and the compiled desktop journal present.
 
 ```powershell
-npm ci --prefix ezPosDesktop
-npm run check --prefix ezPosDesktop
-npm test --prefix ezPosDesktop
-npm run build --prefix ezPosDesktop
+npm ci --prefix apps/desktop
+npm run check --prefix apps/desktop
+npm test --prefix apps/desktop
+npm run build --prefix apps/desktop
 
-npm ci --prefix ezPosMobile
-npm run check --prefix ezPosMobile
-npm test --prefix ezPosMobile
-npm run bundle --prefix ezPosMobile -- --source-maps
+npm ci --prefix apps/mobile
+npm run check --prefix apps/mobile
+npm test --prefix apps/mobile
+npm run bundle --prefix apps/mobile -- --source-maps
 
 node --experimental-strip-types --test scripts/allowance-conformance.test.mjs
 ```
@@ -96,20 +96,20 @@ node --experimental-strip-types --test scripts/allowance-conformance.test.mjs
 For A04, inspect the unsigned Windows directory and the Expo export before any installer or APK rehearsal. Use a clean output directory and a shell without signing credentials. From the repository root after the builds above, run
 
 ```powershell
-Push-Location ezPosDesktop
+Push-Location apps/desktop
 try {
   .\node_modules\.bin\electron-builder.cmd --win --x64 --dir --publish never
   if ($LASTEXITCODE) { throw "Windows directory build failed" }
 } finally {
   Pop-Location
 }
-$maps = @(Get-ChildItem ezPosMobile/dist/_expo/static/js/android -File -Filter '*.hbc.map')
+$maps = @(Get-ChildItem apps/mobile/dist/_expo/static/js/android -File -Filter '*.hbc.map')
 if ($maps.Count -ne 1) { throw "Expected one Android export map" }
-node scripts/check-rc-artifacts.mjs ezPosDesktop/dist/win-unpacked/resources/app.asar $maps[0].FullName
+node scripts/check-rc-artifacts.mjs apps/desktop/dist/win-unpacked/resources/app.asar $maps[0].FullName
 ```
 
 - [ ] Set `EXPO_PUBLIC_EZPOS_ORIGIN` to the trusted lab HTTPS endpoint before Android export and packaging. Verify its certificate validity before connecting. In the export map, check that shared core modules resolve from `packages/pos-core/dist` and React has a single entry. Keep generated Android inputs, credentials and build output out of Git.
-- [ ] Windows x64 — use the project's NSIS configuration and brace-free temporary and build paths. Run `npm run installer:rc --prefix ezPosDesktop` without publishing. Inspect the extracted installer, preload isolation, offline assets, vault and journal recovery.
+- [ ] Windows x64 — use the project's NSIS configuration and brace-free temporary and build paths. Run `npm run installer:rc --prefix apps/desktop` without publishing. Inspect the extracted installer, preload isolation, offline assets, vault and journal recovery.
 - [ ] Android — produce an actual emulator-compatible APK with matching source map using the recorded lab JDK, Android SDK and Expo build recipe. Check package ID, ABI, version code, lab signer, alignment and permissions. Test cold boot, offline sale, process interruption, reconnect and compatible return. Record Expo export and installed APK results separately.
 - [ ] Run `node scripts/check-rc-artifacts.mjs <app.asar> <index.android.bundle.map>` with the paths to the matching candidate files. Record hashes and any packaging warnings. Keep emulator and application profiles separate from the personal demo.
 
@@ -127,7 +127,7 @@ node scripts/check-rc-artifacts.mjs ezPosDesktop/dist/win-unpacked/resources/app
 For A08, run `node scripts/check-compose-layout.mjs 974ff6a3` against the pre-move revision. Omit the revision for a shallow checkout. The script uses temporary Compose copies and synthetic settings. It accepts an absolute `EZPOS_COMPOSE_EXE` for a standalone Compose binary. Run `node scripts/check-storage-container.mjs --plan` for the configuration checks without starting containers. The separate `--run` policy exercise is opt-in on a GitHub-hosted Linux runner using the repository variable `EZPOS_TEST_MINIO=true`. It uses an internal network and temporary storage with no published ports.
 
 - [ ] With a synthetic environment file, compare base and merged Compose definitions using `docker compose --env-file <lab-env> -p rc-layout-lab -f docker-compose.yml -f docker-compose.staging.yml config --quiet`. Omit the second file for base. Compare `config --services`, `config --volumes`, bindings and contexts. Do not start staging with its public bindings.
-- [ ] Build from repository root with `docker build -f ezPosBackend/Dockerfile -t ezpos-api:layout .` and `docker build -f pos/Dockerfile -t ezpos-pos:layout .`. Check private files are absent. Exercise proxy and object storage with isolated hostnames and local ports only.
+- [ ] Build from repository root with `docker build -f apps/api/Dockerfile -t ezpos-api:layout .` and `docker build -f apps/web-pos/Dockerfile -t ezpos-pos:layout .`. Check private files are absent. Exercise proxy and object storage with isolated hostnames and local ports only.
 - [ ] Check `openssl version` in the test shell. The HTTPS fixture generates a temporary certificate. On Windows the Git installation may include OpenSSL under `usr/bin`. Add that directory to the test process PATH if needed. Run Windows local-server guard tests and verify the discovered file count is positive. Rehearse staging and restoration on synthetic copies for all affected roles.
 
   ```powershell

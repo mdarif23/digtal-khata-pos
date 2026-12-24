@@ -20,7 +20,7 @@
    ```
 
 3. **Apply migration 0047** on every machine that pulls this branch:
-   `cd ezPosBackend && DATABASE_URL=<connection string> npm run db:migrate`.
+   `cd apps/api && DATABASE_URL=<connection string> npm run db:migrate`.
    (The user's Windows dev box: set `DATABASE_URL` in the same PowerShell
    session or `.env` first — drizzle-kit silently exits when it is missing.)
    Success signature: `[✓] migrations applied successfully!` with 0047 in the
@@ -38,7 +38,7 @@
 
 ## Frontend
 
-`pos/` builds are unchanged apart from the new route/nav; pull + `npm ci`
+`apps/web-pos/` builds are unchanged apart from the new route/nav; pull + `npm ci`
 is only needed if dependencies changed (none were added for this feature).
 
 ## Disaster-recovery runbook (platform level — operators only)

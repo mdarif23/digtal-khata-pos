@@ -32,7 +32,7 @@ The Phase 0 AUD-05 issue was an incomplete checklist and an overly broad interpr
 
 ### Queue rules
 
-The account and POS use the same SQL conditions in [storefrontScope.ts](../ezPosBackend/src/modules/commerce/storefrontScope.ts). All store links use the original hosted store attribution.
+The account and POS use the same SQL conditions in [storefrontScope.ts](../apps/api/src/modules/commerce/storefrontScope.ts). All store links use the original hosted store attribution.
 
 | Queue | Included orders |
 | --- | --- |
@@ -60,10 +60,10 @@ Use storefront.view for the account workspace. Financial reporting and publishin
 
 ## Architecture and compatibility
 
-- [Workspace aggregation](../ezPosBackend/src/modules/storefronts/workspace.ts) reuses the subscription, RBAC, sellability and branch access services. The existing list API keeps its array response for POS consumers. The account requests an expanded workspace response. Readiness work is batched across three stores at a time. Large multi-store catalogs still need load testing.
-- [Store shell](../ezPosWebsite/src/components/account/store-shell.tsx) scopes the mounted workspace to business and store. It verifies response identity and rejects stale requests. The existing business switch reload remains in place.
-- [Overview](../ezPosWebsite/src/components/account/store-dashboard.tsx) shares the shell detail and the existing [readiness panel](../ezPosWebsite/src/components/account/store-readiness.tsx). The analytics endpoint accepts an optional previous-period selection.
-- [POS orders](../pos/src/features/online-orders/pages/OnlineOrdersPage.tsx) carries store and queue in the URL. Search and detailed filters stay in browser history state, keeping the search text out of shared URLs. Changing stores or channels clears the previous queue.
+- [Workspace aggregation](../apps/api/src/modules/storefronts/workspace.ts) reuses the subscription, RBAC, sellability and branch access services. The existing list API keeps its array response for POS consumers. The account requests an expanded workspace response. Readiness work is batched across three stores at a time. Large multi-store catalogs still need load testing.
+- [Store shell](../apps/website/src/components/account/store-shell.tsx) scopes the mounted workspace to business and store. It verifies response identity and rejects stale requests. The existing business switch reload remains in place.
+- [Overview](../apps/website/src/components/account/store-dashboard.tsx) shares the shell detail and the existing [readiness panel](../apps/website/src/components/account/store-readiness.tsx). The analytics endpoint accepts an optional previous-period selection.
+- [POS orders](../apps/web-pos/src/features/online-orders/pages/OnlineOrdersPage.tsx) carries store and queue in the URL. Search and detailed filters stay in browser history state, keeping the search text out of shared URLs. Changing stores or channels clears the previous queue.
 - No schema migration, permission grant to a real user, payment transaction, real store publication or production deployment was performed.
 
 ## Tests
@@ -81,7 +81,7 @@ TypeScript checks passed in ezPosBackend, ezPosWebsite and the POS application p
 
 The backend run used an isolated ezpos_test database with mock payments and console email. It exercised real HTTP routes, custom staff accounts and database writes. It compared queue counts to POS lists, checked previous-day separation, tested a simulated failed session, verified draft detection after save and publish, checked cancellation and fulfillment regressions and tested denied staff actions. The packing user successfully started processing. The shared fulfillment suite separately covered shipment and courier workflows.
 
-The [POS navigation tests](../pos/src/features/online-orders/pages/StoreQueue.test.tsx) exercised mismatched business IDs, malformed links, queue clearing and returning from an order with the original search and page. The [Chromium smoke test](../pos/store-workspace-smoke.mjs) ran against the local website with synthetic authentication and API responses at 1360 × 900 and 375 × 810. It checked plan limit, direct link, live layout, tracking off, retry, packing controls, optional progress after reload, publish refresh, Bangla, suspension and business switch. Run it from pos with `node store-workspace-smoke.mjs` while the website is listening on localhost port 3001.
+The [POS navigation tests](../apps/web-pos/src/features/online-orders/pages/StoreQueue.test.tsx) exercised mismatched business IDs, malformed links, queue clearing and returning from an order with the original search and page. The [Chromium smoke test](../apps/web-pos/store-workspace-smoke.mjs) ran against the local website with synthetic authentication and API responses at 1360 × 900 and 375 × 810. It checked plan limit, direct link, live layout, tracking off, retry, packing controls, optional progress after reload, publish refresh, Bangla, suspension and business switch. Run it from pos with `node store-workspace-smoke.mjs` while the website is listening on localhost port 3001.
 
 ## Before wider rollout
 

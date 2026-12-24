@@ -17,8 +17,8 @@ Date: 2026-11-08 · Approved design: [phase-0-audit-and-architecture.md](./phase
 
 ## Files changed
 
-**New:** `pos/src/features/pricing/pages/{PriceHistoryPage,CustomerGroupsPage,PromotionsPage,PricingReportsPage}.tsx`, `src/test/pricingReports.integration.test.ts`.
-**Modified:** `modules/reports/reports.service.ts` (+2 report functions), `reports.controller.ts` (+2 handlers), `reports.routes.ts` (+2 routes), `pos/src/config/navigation.ts` (+4 items), `pos/src/routes/AppRoutes.tsx` (+4 routes), `pos/src/features/pricing/pricing.{api,types}.ts` + `hooks/usePricing.ts` (+groups/promotions/reports surfaces), `pricing.wiring.test.ts` (nav parity).
+**New:** `apps/web-pos/src/features/pricing/pages/{PriceHistoryPage,CustomerGroupsPage,PromotionsPage,PricingReportsPage}.tsx`, `src/test/pricingReports.integration.test.ts`.
+**Modified:** `modules/reports/reports.service.ts` (+2 report functions), `reports.controller.ts` (+2 handlers), `reports.routes.ts` (+2 routes), `apps/web-pos/src/config/navigation.ts` (+4 items), `apps/web-pos/src/routes/AppRoutes.tsx` (+4 routes), `apps/web-pos/src/features/pricing/pricing.{api,types}.ts` + `hooks/usePricing.ts` (+groups/promotions/reports surfaces), `pricing.wiring.test.ts` (nav parity).
 
 ## Database changes
 

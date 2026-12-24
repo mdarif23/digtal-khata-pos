@@ -41,7 +41,7 @@ Each defect was reproduced with a failing integration test. All five cases passe
 | Counter card reservations and stock transfer holds did not notify online stores | New triggers publish reservation changes. Observed available units went from 9 to 7 to 9 to 6 to 9 through the two holds and releases. |
 | Nightly store reconciliation reported failed samples and archived endpoints as live issues | The reconciliation query checks business and store ownership and excludes test deliveries, non-live endpoints and archived endpoints. Only the genuine live failure remained. |
 
-The corrective migration is [0241](../ezPosBackend/drizzle/0241_webhook_stock_scope.sql). It must be present for the updated [delivery worker](../ezPosBackend/src/modules/webhooks/webhookDelivery.service.ts). The other change is in [nightly reconciliation](../ezPosBackend/src/modules/integrations/nightly.ts). Regression coverage lives in the [webhook](../ezPosBackend/src/test/webhooks.integration.test.ts) and [storefront](../ezPosBackend/src/test/storefront.integration.test.ts) suites.
+The corrective migration is [0241](../apps/api/drizzle/0241_webhook_stock_scope.sql). It must be present for the updated [delivery worker](../apps/api/src/modules/webhooks/webhookDelivery.service.ts). The other change is in [nightly reconciliation](../apps/api/src/modules/integrations/nightly.ts). Regression coverage lives in the [webhook](../apps/api/src/test/webhooks.integration.test.ts) and [storefront](../apps/api/src/test/storefront.integration.test.ts) suites.
 
 ## Cross-module acceptance
 

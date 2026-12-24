@@ -45,7 +45,7 @@ The results support keeping the moving average as the benchmark for evaluating a
 
 Download and verify the public files in a temporary directory. The M5 archive listed above has MD5 `86f57416a314197f40a17cc6fc60cbb4`. FreshRetailNet revision `01a4be6` has SHA-256 `6706832db892bbae4969c19d87e07975d2543d2ba7d7d4756360654785de5a3d` for `train.parquet` and `1b118840664280c6b88bffc84c80ee1f54c05d911e354b7599e5da10995e960e` for `eval.parquet`.
 
-From `ezPosBackend`, with the existing Node dependencies installed and DuckDB 1.5.0 available in an isolated Python environment, run the following commands with the dataset paths substituted.
+From `apps/api`, with the existing Node dependencies installed and DuckDB 1.5.0 available in an isolated Python environment, run the following commands with the dataset paths substituted.
 
 ```text
 node --import tsx scripts/validate-retail-forecasts.ts <extracted-m5-directory> <m5-results.json>

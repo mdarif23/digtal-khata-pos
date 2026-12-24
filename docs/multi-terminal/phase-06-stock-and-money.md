@@ -6,7 +6,7 @@ This change uses the existing web POS, cloud API and paired shop API. The [data 
 
 ## What can be sold
 
-For each business, location and variant, convert demand to base units and add repeated lines. Lock the stock rows in order, then reread claims that may have changed while waiting. [Free stock](../../ezPosBackend/src/modules/inventory/stockAvailability.ts) is the lower of physical and eligible stock, less other commitments, floored at zero. Weights keep three decimals.
+For each business, location and variant, convert demand to base units and add repeated lines. Lock the stock rows in order, then reread claims that may have changed while waiting. [Free stock](../../apps/api/src/modules/inventory/stockAvailability.ts) is the lower of physical and eligible stock, less other commitments, floored at zero. Weights keep three decimals.
 
 | Claim | How the check treats it |
 |---|---|
@@ -29,18 +29,18 @@ The sale, lines, batch costs, stock movements, tenders, customer due, register e
 
 ## Acceptance evidence
 
-* [Last unit](../../ezPosBackend/src/test/offlineTerminal.integration.test.ts) — Three races between two counters, a storefront reservation and an offline grant each produced one claimant. The expiry test blocked both terminals, then accepted the original pre-expiry receipt once. [Transfers](../../ezPosBackend/src/test/stockTransfers.integration.test.ts) also respected expired outstanding grants.
-* [Unit conversion](../../ezPosBackend/src/test/crossMode.integration.test.ts) — A box of 12, two individual pieces and 1.125 weighted units consumed 14 pieces and 1.125 weight units. Both servers saw BDT 1,512.50 revenue and cash, zero due, BDT 605 cost and BDT 907.50 margin. The shop started with 30 of each and retained 16 and 28.875. Cloud physical balances moved from 60 each to 46 and 58.875. Both recorded the same remaining shop budget.
+* [Last unit](../../apps/api/src/test/offlineTerminal.integration.test.ts) — Three races between two counters, a storefront reservation and an offline grant each produced one claimant. The expiry test blocked both terminals, then accepted the original pre-expiry receipt once. [Transfers](../../apps/api/src/test/stockTransfers.integration.test.ts) also respected expired outstanding grants.
+* [Unit conversion](../../apps/api/src/test/crossMode.integration.test.ts) — A box of 12, two individual pieces and 1.125 weighted units consumed 14 pieces and 1.125 weight units. Both servers saw BDT 1,512.50 revenue and cash, zero due, BDT 605 cost and BDT 907.50 margin. The shop started with 30 of each and retained 16 and 28.875. Cloud physical balances moved from 60 each to 46 and 58.875. Both recorded the same remaining shop budget.
 * The same basket with BDT 1,000 cash and BDT 512.50 credit was rejected on the cash-only shop. Connected cloud checkout accepted it once at the same cost and margin. Cloud physical balances became 32 and 57.75. Shop balances and the reserved budget stayed unchanged. This tests the authorization boundary. Mixed tender replication remains outside the approved scope.
-* [Posting interruptions](../../ezPosBackend/src/test/salesUom.integration.test.ts) — Failures at ten writes covering sales, lines, batch consumption, batches, stock, movements, tenders, register, journal and receipt left no partial sale. A retry succeeded with the original key. The paired suite separately covers outbox failure, duplicate delivery and refund replay. A one-day VAT rate in Asia/Dhaka changed a BDT 130 invoice to 143 at midnight and back to 130 the next midnight. Receipt and journal dates agreed.
-* [Verified payments](../../ezPosBackend/src/test/saleIntents.integration.test.ts) — Exercised lost sessions, an early callback, duplicated confirmations, concurrent recovery, changed due, the last poisha and a posting failure after validation. Provider responses were simulated.
-* [Browser recovery](../../pos/e2e/core-pos-lifecycle.spec.ts) — The cashier collected BDT 40 against a BDT 100 invoice. The test dropped the reply after creating the gateway session for the remaining BDT 60, reloaded Sales, checked status, resumed the original session and reloaded the return page. The second verification recognized the existing payment. One initiation, zero due.
+* [Posting interruptions](../../apps/api/src/test/salesUom.integration.test.ts) — Failures at ten writes covering sales, lines, batch consumption, batches, stock, movements, tenders, register, journal and receipt left no partial sale. A retry succeeded with the original key. The paired suite separately covers outbox failure, duplicate delivery and refund replay. A one-day VAT rate in Asia/Dhaka changed a BDT 130 invoice to 143 at midnight and back to 130 the next midnight. Receipt and journal dates agreed.
+* [Verified payments](../../apps/api/src/test/saleIntents.integration.test.ts) — Exercised lost sessions, an early callback, duplicated confirmations, concurrent recovery, changed due, the last poisha and a posting failure after validation. Provider responses were simulated.
+* [Browser recovery](../../apps/web-pos/e2e/core-pos-lifecycle.spec.ts) — The cashier collected BDT 40 against a BDT 100 invoice. The test dropped the reply after creating the gateway session for the remaining BDT 60, reloaded Sales, checked status, resumed the original session and reloaded the return page. The second verification recognized the existing payment. One initiation, zero due.
 
 ## Verification record
 
 | Check | Result |
 |---|---|
-| API regression selection | 219 passed across 22 files. The courier report fixture requires the Professional plan from the [example catalog](../../ezPosBackend/scripts/seed-example-plans.sql). The full selection passed after seeding the disposable test database. |
+| API regression selection | 219 passed across 22 files. The courier report fixture requires the Professional plan from the [example catalog](../../apps/api/scripts/seed-example-plans.sql). The full selection passed after seeding the disposable test database. |
 | Optional receipt writer | 23 passed separately with the draft table on the disposable database. |
 | Web POS and shared packages | 655 web tests and 7 shared checks passed. |
 | Paired cloud and two shops | 31 passed with the default writer off and no draft table, before the final invoice collection refinements. All 10 selected recovery and accounting tests passed again on the final build. |

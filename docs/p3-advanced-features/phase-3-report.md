@@ -8,7 +8,7 @@
 ## 1. Implemented functionality
 
 ### Permission (G.1)
-- New **`sales.void`** added to the backend catalog + the `pos/src/lib/rbac.ts` mirror + `DEFAULT_ROLE_PERMISSIONS.manager` (NOT cashier). Enforced by `requirePermission("sales.void")` on the route — UI visibility is not authorization.
+- New **`sales.void`** added to the backend catalog + the `apps/web-pos/src/lib/rbac.ts` mirror + `DEFAULT_ROLE_PERMISSIONS.manager` (NOT cashier). Enforced by `requirePermission("sales.void")` on the route — UI visibility is not authorization.
 - `POST /api/sales/:id/cancel` body `{ reason: string(3..500), approvalToken? }` — route stack `write` + `requirePermission("sales.void")`.
 
 ### Business rules (G.2, D11)

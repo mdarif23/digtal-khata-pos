@@ -30,7 +30,7 @@ Scope = Phase 2 of the approved plan: full list + filters, dashboard stats, deta
 - **Level crossing:** when a request pushes a demand into High (warning) / Very high (critical), one notification per level **per day** (per-day dedupe key `demand.level:{id}:{level}`), gated by `ownerNotificationsEnabled`.
 - **Stale review:** `runDemandStaleSweep()` registered in the scheduler — demands sitting in new/under_review past the business's `staleReviewDays` (default 7, 0 = off) get one reminder per day (`demand.stale:{id}`).
 
-## 3. Frontend (`pos/src/features/demand-tracker/`)
+## 3. Frontend (`apps/web-pos/src/features/demand-tracker/`)
 
 | Piece | File(s) |
 |---|---|

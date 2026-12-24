@@ -25,7 +25,7 @@ This report builds on [Phase 9](ONLINE-STORE-PHASE-9-REPORT.md). See [selected t
 
 The original API accepted cash without a drawer even when the business had enabled mandatory drawers. The failing test got HTTP 200 instead of 409. This could leave a paid invoice and a short drawer report.
 
-The [register service](../ezPosBackend/src/modules/cashRegisters/cashRegisters.service.ts) now uses the same payment reference and transaction for staff cash collections. The [delivery service](../ezPosBackend/src/modules/commerce/fulfillment.service.ts), [pickup service](../ezPosBackend/src/modules/commerce/pickup.service.ts) and [order payment path](../ezPosBackend/src/modules/commerce/orders.service.ts) reuse it. A missing mandatory drawer rolls the transaction back. Where drawers are optional, an unmatched staff cash collection creates an audit entry. Online-only businesses retain their existing drawer exemption. Noncash tender does not enter the drawer.
+The [register service](../apps/api/src/modules/cashRegisters/cashRegisters.service.ts) now uses the same payment reference and transaction for staff cash collections. The [delivery service](../apps/api/src/modules/commerce/fulfillment.service.ts), [pickup service](../apps/api/src/modules/commerce/pickup.service.ts) and [order payment path](../apps/api/src/modules/commerce/orders.service.ts) reuse it. A missing mandatory drawer rolls the transaction back. Where drawers are optional, an unmatched staff cash collection creates an audit entry. Online-only businesses retain their existing drawer exemption. Noncash tender does not enter the drawer.
 
 | Scenario | Opening | Cash in | Cash refunded | Expected | Counted | Difference | Final stock |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -37,11 +37,11 @@ The third case collected ৳75 twice as two separate cash installments, ৳50 by
 
 **API compatibility.** The POS supplies a UUID in `idempotencyKey` for COD collection. A partial hosted COD payment now requires one. Integrations sending partial COD amounts must generate a fresh UUID for a new installment and reuse the same UUID and details on a retry. An identical replay returns success. A changed payment with the same key is rejected. Existing full-payment clients can still submit without a key. The payment table already had the necessary columns. No migration was added.
 
-**Delivery-refund decision.** The original ৳240 order included two ৳100 products, a ৳20 discount and ৳60 delivery. The existing proportional refund pays ৳120 per returned unit. That includes ৳30 of delivery. After one return the report shows ৳60 gross shipping and ৳60 net merchandise. After both it can show negative ৳60 net merchandise offset by ৳60 gross shipping. The combined amount reconciles to the cash retained. The [POS dialog](../pos/src/features/online-orders/components/SteadfastReturnDialog.tsx) and [merchant report](../ezPosWebsite/src/components/account/store-analytics.tsx) now explain the allocation. No refund amount or accounting rule changed. Decide whether to retain this policy before selling to customers.
+**Delivery-refund decision.** The original ৳240 order included two ৳100 products, a ৳20 discount and ৳60 delivery. The existing proportional refund pays ৳120 per returned unit. That includes ৳30 of delivery. After one return the report shows ৳60 gross shipping and ৳60 net merchandise. After both it can show negative ৳60 net merchandise offset by ৳60 gross shipping. The combined amount reconciles to the cash retained. The [POS dialog](../apps/web-pos/src/features/online-orders/components/SteadfastReturnDialog.tsx) and [merchant report](../apps/website/src/components/account/store-analytics.tsx) now explain the allocation. No refund amount or accounting rule changed. Decide whether to retain this policy before selling to customers.
 
 ## Performance
 
-The [receiving query](../ezPosBackend/src/modules/inventory/batchExpiry.ts) now skips three correlated policy lookups when the joined product has no batch tracking. On the same 12,000-line fixture, separate SQL plans recorded 144,725 shared buffer hits and 167.545 ms before, then 725 hits and 44.756 ms after. These warm plan timings do not isolate all causes of the original cold HTTP timeout. Batch expiry and purchase receiving tests passed.
+The [receiving query](../apps/api/src/modules/inventory/batchExpiry.ts) now skips three correlated policy lookups when the joined product has no batch tracking. On the same 12,000-line fixture, separate SQL plans recorded 144,725 shared buffer hits and 167.545 ms before, then 725 hits and 44.756 ms after. These warm plan timings do not isolate all causes of the original cold HTTP timeout. Batch expiry and purchase receiving tests passed.
 
 The burst used 10,000 seeded catalog products plus one selling product, 6,000 historical sales, 18,000 sale lines, 2,000 purchase orders and 12,000 purchase lines. Eight cashiers each submitted ten sales against the same stocked variant. The test checked 80 distinct sales, ৳8,000 in payments and 420 units remaining from 500. Five 80-line purchase orders also reconciled to 400 receiving records and 800 units.
 
@@ -86,12 +86,12 @@ The final selections contained **279 backend checks** and **135 frontend checks*
 | Storefront | 19 |
 | Merchant portal | 47 |
 
-Backend TypeScript passed with a 6144 MiB heap limit. POS app TypeScript and the merchant test harness passed separately. Both Next.js builds, Vite production build and whitespace checks passed. The [shopper fixture](../pos/store-shopper-smoke.mjs) completed all ten checks. Simulated provider responses in that fixture are independent of the real local checkout journeys.
+Backend TypeScript passed with a 6144 MiB heap limit. POS app TypeScript and the merchant test harness passed separately. Both Next.js builds, Vite production build and whitespace checks passed. The [shopper fixture](../apps/web-pos/store-shopper-smoke.mjs) completed all ten checks. Simulated provider responses in that fixture are independent of the real local checkout journeys.
 
 ### What was corrected during testing
 
-- A manager assignment test expected success with no assigned branch. The fixture now explicitly grants the right location. The revised [role tests](../ezPosBackend/src/test/orderAssignment.integration.test.ts) check both the positive case and a different branch. The [service](../ezPosBackend/src/modules/commerce/orders.service.ts) enforces the location check on writes, independently of the POS picker.
-- The first cash test demonstrated the missing drawer check. The final [cross-channel tests](../ezPosBackend/src/test/storefrontPlatform.integration.test.ts) also cover split retries and a held unit racing a queued sale.
+- A manager assignment test expected success with no assigned branch. The fixture now explicitly grants the right location. The revised [role tests](../apps/api/src/test/orderAssignment.integration.test.ts) check both the positive case and a different branch. The [service](../apps/api/src/modules/commerce/orders.service.ts) enforces the location check on writes, independently of the POS picker.
+- The first cash test demonstrated the missing drawer check. The final [cross-channel tests](../apps/api/src/test/storefrontPlatform.integration.test.ts) also cover split retries and a held unit racing a queued sale.
 - The first large fixture timed out on the receiving list. The revised run used the same 12-second request limit. A POS dialog test initially put the example fee on the wrong order. Correcting that test fixture made the hosted policy assertion exercise the actual displayed fee.
 - An earlier smoke command returned success before the final checks appeared. Its error handler referenced a page variable outside its scope. The test now sets failure status before diagnostics and tolerates an unavailable page. The evidence includes the final recovery check.
 
@@ -99,11 +99,11 @@ Backend TypeScript passed with a 6144 MiB heap limit. POS app TypeScript and the
 
 Use a **new disposable** PostgreSQL cluster with psql on PATH. Install the repository dependencies and Playwright Chromium. Set DATABASE_URL and E2E_DATABASE_URL to the same local PostgreSQL URL with host 127.0.0.1, an explicit port and database ezpos_test. Use isolated local media and secrets, NODE_ENV=test, INTEGRATION_TESTS=1, mock payment, console email and disabled jobs and external sync. These suites seed and update test subscriptions and create substantial synthetic history. Never use the normal merchant database.
 
-From ezPosBackend run the migrations and the shared free-trial fixture before running the three test groups serially. The following PowerShell commands describe the selections.
+From apps/api run the migrations and the shared free-trial fixture before running the three test groups serially. The following PowerShell commands describe the selections.
 
 ```powershell
 node scripts/migrate.mjs
-node --import tsx --input-type=module -e "import setup from '../pos/e2e/global-setup.ts';setup()"
+node --import tsx --input-type=module -e "import setup from '../web-pos/e2e/global-setup.ts';setup()"
 function Invoke-LocalStoreChecks([string]$Names) {
   $files = foreach ($name in $Names.Split(" ")) {
     if ($name -eq "storefrontScheduler") { "src/test/$name.test.ts" }
@@ -115,10 +115,10 @@ function Invoke-LocalStoreChecks([string]$Names) {
 Invoke-LocalStoreChecks "storefrontPlatform cashRegisters onlineOrderLedger onlineOrderFulfillment orderAssignment"
 Invoke-LocalStoreChecks "cashManagement commerce exchanges locations offlineReplay offlineTerminal onlineProfitability rbac stockTransfers storefront storefrontScheduler financeLedger financeOverview financeReports"
 Invoke-LocalStoreChecks "batchFefo purchaseList purchasesReceive purchaseLifecycle"
-node --max-old-space-size=6144 node_modules/typescript/bin/tsc --noEmit
+node --max-old-space-size=6144 ../../node_modules/typescript/bin/tsc --noEmit
 ```
 
-Run Vitest in each Next app. From pos use `node node_modules/vitest/vitest.mjs run --maxWorkers=2 src/features/online-orders offline PermissionGuard register delivery receipt` and `node node_modules/typescript/bin/tsc -p tsconfig.app.json --noEmit`. Use the [Phase 9 build recipe](ONLINE-STORE-PHASE-9-REPORT.md) for isolated production builds. Leave ports 3000, 3001, 3002 and 5173 free. Run [the merchant configuration](../pos/playwright.merchant.config.ts) from pos with the same E2E_DATABASE_URL. No deployed server is needed.
+Run Vitest in each Next app. From apps/web-pos use `npm test -- --maxWorkers=2 src/features/online-orders offline PermissionGuard register delivery receipt` and `node ../../node_modules/typescript/bin/tsc -p tsconfig.app.json --noEmit`. Use the [Phase 9 build recipe](ONLINE-STORE-PHASE-9-REPORT.md) for isolated production builds. Leave ports 3000, 3001, 3002 and 5173 free. Run [the merchant configuration](../apps/web-pos/playwright.merchant.config.ts) from apps/web-pos with the same E2E_DATABASE_URL. No deployed server is needed.
 
 ```powershell
 $env:MERCHANT_GUEST = "1"

@@ -2,7 +2,7 @@
 
 15 December 2026 · Development and isolated rehearsal only
 
-The [Phase 03 container builds](phase-03-workspaces.md) still need a Docker runner. The new receipt table is a [draft outside the Drizzle journal](../../ezPosBackend/drafts/offline-operation-receipts.sql). Review the schema and the [ownership decisions](checkout-ownership.md) before any deployment. No native checkout or pilot allowance is enabled by this work.
+The [Phase 03 container builds](phase-03-workspaces.md) still need a Docker runner. The new receipt table is a [draft outside the Drizzle journal](../../apps/api/drafts/offline-operation-receipts.sql). Review the schema and the [ownership decisions](checkout-ownership.md) before any deployment. No native checkout or pilot allowance is enabled by this work.
 
 ## Compatibility fixes
 

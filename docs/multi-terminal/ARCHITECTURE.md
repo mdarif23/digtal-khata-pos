@@ -141,7 +141,7 @@ Refinements locked in during implementation (all covered by integration tests):
 
 ## 5. Phase 3 — Full offline per-terminal (outline; separate approval required — includes the inventory-allocation design the user flagged as the hard problem)
 
-Extend the **existing** browser engine (`pos/src/features/pos/offline/`) rather than adding a framework: IndexedDB stays, add Dexie only if raw-IDB maintenance cost proves it (audit: deliberately dependency-free today).
+Extend the **existing** browser engine (`apps/web-pos/src/features/pos/offline/`) rather than adding a framework: IndexedDB stays, add Dexie only if raw-IDB maintenance cost proves it (audit: deliberately dependency-free today).
 
 **5.1 The disconnected-terminals problem, stated honestly:** two PCs offline cannot know each other's sales; any scheme is a policy, not a fix. Design — three explicit modes per product (business setting, default conservative):
 1. **Allocated (default):** when a terminal goes offline it receives a server-computed **offline allowance** per sellable variant: `min(policyCap, stock − Σ(active allowances) − safetyBuffer)`. Allowances are server-side ledger rows (`offline_allocations`: terminal, variant, qty, TTL, unique per terminal+variant) — **enforced by the authoritative server, non-reusable by two terminals**. The terminal may sell up to its allowance offline; the allowance refreshes on every connectivity window and expires (TTL, default 24 h). Sales beyond allowance are blocked at add-to-cart time offline.

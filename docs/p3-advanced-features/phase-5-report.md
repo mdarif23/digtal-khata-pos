@@ -6,7 +6,7 @@ Executed 2026-11-15 on the Windows checkout `D:\ezposzcode\digtal-khata-pos`, br
 
 ## 1. Summary
 
-- `i18next` ^27.1.2 + `react-i18next` ^18.0.1 added (no language detector, no HTTP backend — hand-managed). Init at `pos/src/i18n/index.ts`: `fallbackLng: "en"`, `defaultNS: "common"`, `interpolation.escapeValue: false`, `returnNull: false`, `react.useSuspense: false`.
+- `i18next` ^27.1.2 + `react-i18next` ^18.0.1 added (no language detector, no HTTP backend — hand-managed). Init at `apps/web-pos/src/i18n/index.ts`: `fallbackLng: "en"`, `defaultNS: "common"`, `interpolation.escapeValue: false`, `returnNull: false`, `react.useSuspense: false`.
 - EN + বাংলা resources for five namespaces (`common`, `pos`, `payment`, `saleSuccess`, `register`), statically imported so Vite hashes them into `/assets/*` and the PWA SW v2 cache-first asset rule auto-busts them on deploy. **No `sw.js` change.**
 - All five screens localized: PosPage (checkout toasts + topbar), CartItems (full cart surface), PaymentModal (all tender methods + validation strings), SaleSuccessDialog (summary/share/e-receipt), RegisterDialog (open/close/movements/blind count/reopen + toasts), plus the hotkey cheatsheet (`hotkeyBus` + `PosHotkeyManager`).
 - Language toggle (`LanguageToggle.tsx`) in the POS topbar right cluster (between `SyncStatusIndicator` and `RegisterDialog`); persisted at `localStorage["ezpos.lang"]`; applies immediately without reload; cross-tab sync via the native `storage` event (useCfdDisplayIds precedent).
@@ -37,7 +37,7 @@ Gates were run before every commit (backend tsc, frontend tsc worktree-diff norm
 
 ## 4. Terminology table (user review requested before any push)
 
-Anchors per master §5.5 applied consistently across all five screens; the **full bn string surface (261 keys) lives in `pos/src/i18n/locales/bn/*.json`** — review there (en mirrors define every defaultValue).
+Anchors per master §5.5 applied consistently across all five screens; the **full bn string surface (261 keys) lives in `apps/web-pos/src/i18n/locales/bn/*.json`** — review there (en mirrors define every defaultValue).
 
 | EN | বাংলা | Note |
 |---|---|---|
@@ -84,7 +84,7 @@ Anchors per master §5.5 applied consistently across all five screens; the **ful
 | Frontend Vitest (`--no-file-parallelism`) | **318/318 pass, 51/51 files** at program end. Progression: 303 (infra: 290 passing baseline + 4 terminalBinding restored by the storage shim + 9 new i18n tests) → 307 (commit 2) → 311 (commit 3) → 313 (commit 4) → 318 (commit 5). New tests: i18n init/fallback/persistence (6), LanguageToggle (3), POS-screen bn renders incl. no-raw-key DOM scan (4), checkout bn renders incl. mid-checkout switch + no-raw-key scan (4), RegisterDialog bn + shared key set (2), format locale (5) |
 | Backend full suite (`INTEGRATION_TESTS=1`, Node **v26.13.0** — this machine has no Node 22; `.nvmrc` says 22) | **1106 tests recorded, 1104 pass, 1 fail, 1 skipped, 159 suites**. The single failure is the documented pre-existing `expensesPhase6` budget-scope test (fails standalone too — attribution confirmed at a clean backend tree; backend files were never touched by Phase 5). Recorded counts differ from the handoff's "1083" because this run's runner recorded more suites (the documented suite-omission flake runs the other way); nothing was skipped or hidden |
 
-**Test-setup shim disclosure**: Node ≥22.4 declares a global `localStorage` *property* even when web storage is disabled (no `--localstorage-file`), which blocks vitest from populating jsdom's Storage — on this machine bare `localStorage` was `undefined` and the four documented `terminalBinding` failures crashed on `localStorage.clear()`. An in-memory Storage shim was added to `pos/src/test/setup.ts` (conditional — installs only when the global is missing). This restored those 4 tests to passing (294-equivalent baseline) and is required infrastructure for the language-persistence tests. It is an environment fix, not a test change; on the Node 22 machine the branch never triggers.
+**Test-setup shim disclosure**: Node ≥22.4 declares a global `localStorage` *property* even when web storage is disabled (no `--localstorage-file`), which blocks vitest from populating jsdom's Storage — on this machine bare `localStorage` was `undefined` and the four documented `terminalBinding` failures crashed on `localStorage.clear()`. An in-memory Storage shim was added to `apps/web-pos/src/test/setup.ts` (conditional — installs only when the global is missing). This restored those 4 tests to passing (294-equivalent baseline) and is required infrastructure for the language-persistence tests. It is an environment fix, not a test change; on the Node 22 machine the branch never triggers.
 
 ## 7. Known limitations (accepted, per master §5.6)
 

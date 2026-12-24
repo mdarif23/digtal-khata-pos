@@ -35,7 +35,7 @@ export function resolveBackend(localServer) {
   if (path.basename(localServer) === "ezPosLocalServer")
     return path.join(parent, "ezPosBackend");
   if (path.basename(localServer) === "local-server" && path.basename(parent) === "infrastructure")
-    return path.join(path.dirname(parent), "ezPosBackend");
+    return path.join(path.dirname(parent), "apps", "api");
   throw Error("Unknown local server layout.");
 }
 export const backendDir = resolveBackend(path.dirname(fileURLToPath(import.meta.url)));

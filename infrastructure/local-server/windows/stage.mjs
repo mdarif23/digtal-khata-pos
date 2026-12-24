@@ -14,10 +14,12 @@ if(!out || process.platform!=="win32" || process.arch!=="x64")
   throw Error("Use stage.mjs <clean-backend> <pos-dist> <unpacked-bridge> <new-stage> on Windows x64.");
 verifyStageLocation(out);
 verifyMigrations(backend);
-const root=resolve(backend,"..");
+const root=resolve(backend,"../..");
+const api="apps/api";
+if(resolve(root,api)!==backend)throw Error("Stage the clean apps/api workspace.");
 const readPackages=async file=>JSON.parse(await readFile(join(root,file),"utf8")).packages;
 const modules=hoistedRuntime(await readPackages("node_modules/.package-lock.json"),
-  await readPackages("package-lock.json"),basename(backend));
+  await readPackages("package-lock.json"),api);
 const local=fileURLToPath(new URL("../",import.meta.url));
 const target=resolve(out);
 const hash=async file=>createHash("sha256").update(await readFile(file)).digest("hex");

@@ -2,7 +2,7 @@
 
 14 December 2026 · Local engineering results · Production rollout on hold
 
-[Merchant and API instructions](INTEGRATIONS-COMMERCE.md) · [OpenAPI](../ezPosWebsite/public/storefront.openapi.json) · [Load results](INTEGRATIONS-LOAD-17.json)
+[Merchant and API instructions](INTEGRATIONS-COMMERCE.md) · [OpenAPI](../apps/website/public/storefront.openapi.json) · [Load results](INTEGRATIONS-LOAD-17.json)
 
 ## Changes and evidence
 
@@ -27,7 +27,7 @@
 
 ## Reproduce the checks
 
-From `ezPosBackend` use a fully migrated and seeded disposable PostgreSQL database named `ezpos_test` on loopback. Set the guarded integration environment described in the merchant guide. Keep secrets in the environment.
+From `apps/api` use a fully migrated and seeded disposable PostgreSQL database named `ezpos_test` on loopback. Set the guarded integration environment described in the merchant guide. Keep secrets in the environment.
 
 ```powershell
 node scripts/storefront-reference.mjs

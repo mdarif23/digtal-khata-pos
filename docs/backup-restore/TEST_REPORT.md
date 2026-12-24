@@ -26,7 +26,7 @@
 - Unit-level smoke (in-session): package build → read-back → tamper detect
   round-trip against real data in `ezpos_test`.
 
-## Frontend (`pos/`)
+## Frontend (`apps/web-pos/`)
 
 - **New suite** `BackupSettingsPage.test.tsx` — 4/4: history rows + actions,
   empty state, backup-now dialog start flow, details dialog with record

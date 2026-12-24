@@ -1,6 +1,6 @@
 # Commercial website checkout and operations
 
-Use [Account → Integrations](http://localhost:3001/account/integrations) to manage sites, [/developers](http://localhost:3001/developers) for examples and [OpenAPI](../ezPosWebsite/public/storefront.openapi.json) for the route reference. The local links assume the website runs on port 3001. API requests go to your backend origin.
+Use [Account → Integrations](http://localhost:3001/account/integrations) to manage sites, [/developers](http://localhost:3001/developers) for examples and [OpenAPI](../apps/website/public/storefront.openapi.json) for the route reference. The local links assume the website runs on port 3001. API requests go to your backend origin.
 
 For connection, stock, payment and delivery problems, see [Store checks in English and Bangla](INTEGRATIONS-STORE-CHECKS.md).
 
@@ -40,7 +40,7 @@ Each key pair shares a minute window. The dashboard shows requests counted in th
 
 ### Developer downloads
 
-Use the [Node.js server client](../ezPosWebsite/public/ezpos-storefront.mjs) or [Postman sandbox collection](../ezPosWebsite/public/ezpos-sandbox.postman_collection.json). Both send `X-Ezpos-Environment: sandbox` by default. This backend rejects keys from a different environment. The interactive preview at [/developers](http://localhost:3001/developers) runs offline. Use the sandbox collection with a dedicated sandbox key to test the backend. Define `backend` as the API origin without a trailing slash and keep `sandboxKey` in your private environment. Never publish a populated environment. Use a new reference only for a new purchase.
+Use the [Node.js server client](../apps/website/public/ezpos-storefront.mjs) or [Postman sandbox collection](../apps/website/public/ezpos-sandbox.postman_collection.json). Both send `X-Ezpos-Environment: sandbox` by default. This backend rejects keys from a different environment. The interactive preview at [/developers](http://localhost:3001/developers) runs offline. Use the sandbox collection with a dedicated sandbox key to test the backend. Define `backend` as the API origin without a trailing slash and keep `sandboxKey` in your private environment. Never publish a populated environment. Use a new reference only for a new purchase.
 
 ## 1. Prepare a website
 
@@ -181,7 +181,7 @@ Run the worker with `JOBS_ENABLED`. It checks each minute for connected sites du
 Apply the reviewed schema through `0235_website_payment_accounts` before running the new worker or API. In a disposable, seeded PostgreSQL database named `ezpos_test` on loopback use the backend integration test environment with `NODE_ENV=test`, `INTEGRATION_TESTS=1` and `PAYMENT_PROVIDER=mock`. Use throwaway credentials and encryption keys. The test creates synthetic businesses.
 
 ```powershell
-# From ezPosBackend with the isolated test environment already selected
+# From apps/api with the isolated test environment already selected
 node scripts/storefront-reference.mjs
 node --import tsx scripts/channel-browser-check.mjs
 $env:CHANNEL_LOAD="1"

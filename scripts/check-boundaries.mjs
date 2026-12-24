@@ -1,12 +1,12 @@
 import { readFileSync, readdirSync } from "node:fs";
-import { compareEdges, review } from "./boundaries.mjs";
+import { applicationRoots, compareEdges, review } from "./boundaries.mjs";
 
 const read = file => readFileSync(file, "utf8");
 function* sources() {
+  const mobile = applicationRoots["ezpos-mobile"];
   const roots = [
-    "packages/contracts/src", "packages/pos-core/src", "pos/src", "ezPosBackend/src",
-    "ezPosDesktop/src", "ezPosMobile/app", "ezPosMobile/src", "ezPosHardwareBridge/src",
-    "ezPosWebsite/src", "ezPosStorefront/src",
+    "packages/contracts/src", "packages/pos-core/src",
+    ...Object.values(applicationRoots).map(dir => dir + "/src"), mobile + "/app",
   ];
   for (const dir of roots) {
     for (const entry of readdirSync(dir, { recursive: true })) {
@@ -15,7 +15,7 @@ function* sources() {
       yield [file, read(file)];
     }
   }
-  yield ["ezPosMobile/index.ts", read("ezPosMobile/index.ts")];
+  yield [mobile + "/index.ts", read(mobile + "/index.ts")];
 }
 
 const lists = {

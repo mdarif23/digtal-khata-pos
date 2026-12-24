@@ -69,6 +69,6 @@ calls remains permission-gated.
 
 Automated: backend suite 531 tests (incl. terminals, cash-management,
 reporting-consistency, isolation suites) · bridge 21 tests · POS 125 unit
-tests. End-to-end: `ezPosHardwareBridge/scripts/e2e-check.mts` exercises the
+tests. End-to-end: `apps/hardware-bridge/scripts/e2e-check.mts` exercises the
 full chain (pair → authorize → claim → physical bytes → ack → audit) and
 asserts a forged secret is rejected — all green (2026-11-05).

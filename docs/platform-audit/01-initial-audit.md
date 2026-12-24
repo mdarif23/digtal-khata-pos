@@ -9,7 +9,7 @@
 
 | App | Scale | Verdict |
 |---|---|---|
-| **POS frontend** (`pos/`) | **67 routes, ~75 page components, 28 report components, ~84 distinct mutation operations** | Feature-complete; no stubs, no TODO markers; every module wired to real APIs |
+| **POS frontend** (`apps/web-pos/`) | **67 routes, ~75 page components, 28 report components, ~84 distinct mutation operations** | Feature-complete; no stubs, no TODO markers; every module wired to real APIs |
 | **Website + SaaS admin** (`ezPosWebsite/`) | ~40 routes (marketing, auth, onboarding, /account portal ×9 areas, /saas-admin ×8, payment returns) | All 90+ frontend API calls resolve to real backend endpoints — **zero path mismatches** |
 | **Backend** (`ezPosBackend/`) | **~370 endpoints** across 60 routers; **162 tables**, 64 migrations; 8 scheduled job sweeps | Uniform tenancy, permission and subscription middleware |
 | **Tests** | Backend: 963/964 pass incl. all 94 integration suites (fixed this session); POS: 265 vitest + Playwright e2e; Website: 3 unit test files | Backend coverage strong; POS e2e covers checkout/workflows; website tests minimal |
@@ -107,7 +107,7 @@ POS findings (not yet fixed): hardcoded QR number in PaymentModal · "Clear Hold
 11. Website dead link + payment outcome reporting + business switcher decision; POS PermissionButton consistency + confirm dialogs + QR setting.
 
 **Wave 5 — regression + reports**
-12. Full automated suite re-run, update `pos/e2e` for new flows, deliver Reports 1–10 (final readiness decision).
+12. Full automated suite re-run, update `apps/web-pos/e2e` for new flows, deliver Reports 1–10 (final readiness decision).
 
 ---
 

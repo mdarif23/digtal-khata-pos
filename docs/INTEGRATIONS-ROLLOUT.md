@@ -2,7 +2,7 @@
 
 See the [final local audit covering phases 1–35](INTEGRATIONS-FINAL-AUDIT.md) for the latest fixes, regression results and open release checks.
 
-**Local engineering evidence only.** No production site, live payment account, public callback or merchant pilot has been approved here. The existing [Phase 1 guide](INTEGRATIONS-PHASE-1.md) explains business modes. See the [developer guide](STOREFRONT_API_GUIDE.md), [OpenAPI reference](../ezPosWebsite/public/storefront.openapi.json) and [merchant pilot](INTEGRATIONS-PILOT.md).
+**Local engineering evidence only.** No production site, live payment account, public callback or merchant pilot has been approved here. The existing [Phase 1 guide](INTEGRATIONS-PHASE-1.md) explains business modes. See the [developer guide](STOREFRONT_API_GUIDE.md), [OpenAPI reference](../apps/website/public/storefront.openapi.json) and [merchant pilot](INTEGRATIONS-PILOT.md).
 
 Read the [Phase 10 audit and verification record](INTEGRATIONS-PHASE-10.md) before testing a merchant account or rolling out a site.
 
@@ -41,7 +41,7 @@ Outbound notifications are independent of inbound Woo order webhooks. Choose bus
 
 ## Operator rehearsal
 
-* Use a restricted read connection. Run [integration-safety-review.sql](../ezPosBackend/scripts/integration-safety-review.sql) and, after migration 0233, [channel-rollout-review.sql](../ezPosBackend/scripts/channel-rollout-review.sql). Both finish with rollback. Keep the reports internal. Assign a reviewer to each site, historical order discrepancy, stale lease, unlinked sale and excess hold. Investigate offline allocations before considering any correction.
+* Use a restricted read connection. Run [integration-safety-review.sql](../apps/api/scripts/integration-safety-review.sql) and, after migration 0233, [channel-rollout-review.sql](../apps/api/scripts/channel-rollout-review.sql). Both finish with rollback. Keep the reports internal. Assign a reviewer to each site, historical order discrepancy, stale lease, unlinked sale and excess hold. Investigate offline allocations before considering any correction.
 * Confirm the migration journal on each environment. Apply the normal reviewed migrations in order on a fresh database. Do not infer migration coverage from the highest number. Preserve the additive schema, operation receipts, webhook IDs and order checkpoints on application rollback.
 * Enable JOBS_ENABLED only in the designated worker deployment. Order recovery, exports and outbound events run on separate 15-second ticks. Holds run every minute. A tick is a scheduling interval, not a delivery guarantee. Check oldest due work and lease expiry across worker restarts. Stock, optional price and optional customer exports share an export worker. New catalog publication requires a manual action.
 * Each Woo scan overlaps the previous checkpoint by a minute and covers up to one hour at a time. A legacy store starts with an hour of lookback. A scan that fills 50 pages of 100 orders stops for review without advancing its checkpoint. Always compare historical Woo IDs against mapped sales before launch, including deleted orders, partial refunds and outages beyond the lookback.

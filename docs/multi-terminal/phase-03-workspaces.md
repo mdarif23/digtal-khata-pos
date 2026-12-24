@@ -14,11 +14,11 @@ npm run test:shared
 npm run typecheck -w pos
 npm test -w pos
 npm run build
-docker build -f ezPosBackend/Dockerfile -t ezpos-api:check .
-docker build -f pos/Dockerfile -t ezpos-pos:check .
+docker build -f apps/api/Dockerfile -t ezpos-api:check .
+docker build -f apps/web-pos/Dockerfile -t ezpos-pos:check .
 ```
 
-The root lockfile covers `ezPosBackend`, `pos`, `@ezpos/contracts` and `@ezpos/pos-core`. Use `npm install -w pos <dependency>` or the corresponding workspace name to change dependencies. Keep the independent projects' own locks. The root install builds the shared packages. After editing shared source, run `npm run build:shared` or keep `npx tsc -b packages/contracts packages/pos-core --watch` running during development. The normal root build rebuilds shared code first.
+The root lockfile covers `apps/api`, `apps/web-pos`, `@ezpos/contracts` and `@ezpos/pos-core`. Use `npm install -w pos <dependency>` or the corresponding workspace name to change dependencies. Keep the independent projects' own locks. The root install builds the shared packages. After editing shared source, run `npm run build:shared` or keep `npx tsc -b packages/contracts packages/pos-core --watch` running during development. The normal root build rebuilds shared code first.
 
 Both Docker builds use the repository root. The allowlist in `.dockerignore` excludes environment files, local dependency trees and generated output. The API runtime installs the production API dependency tree and copies the compiled contract into its workspace location. The web image serves the built POS assets through nginx. The other Compose contexts stay independent. Windows service staging copies the compiled contract and Zod into the standalone service so the installed app needs no checkout or workspace links. See the [Windows build instructions](../../infrastructure/local-server/DEPLOYMENT.md).
 
@@ -28,10 +28,10 @@ Both Docker builds use the repository root. The allowlist in `.dockerignore` exc
 |---|---|
 | `packages/contracts/src/checkout/v1.ts` | Sale JSON request, success and error shapes. The API adapter also accepts legacy dates and coerces the input to a Date. |
 | `packages/pos-core/src/checkout/` | Pure line prices, cart discounts, VAT, post-tax charges and conversion to whole packages. The server still resolves trusted prices, stock, permissions and payments. |
-| `pos/src/features/pos/index.ts` and `routes.tsx` | Public checkout and gateway return routes. The register retains its permission and business mode guards. |
-| `pos/src/features/pos/schemas/` | Web form validation and the pre-serialization model. Cashier input, Date values and web-only validation stay here. The adjacent test compares the wire payload and parsed server input. |
-| `pos/src/features/pos/hooks/useCartTotals.ts` | React form state, offline delivery fees and reconciliation with the API quote. |
-| `pos/src/features/pos/stores/` and `components/pos/` | Cart state and checkout UI. The old cart pricing module re-exports pure functions for existing callers. |
+| `apps/web-pos/src/features/pos/index.ts` and `routes.tsx` | Public checkout and gateway return routes. The register retains its permission and business mode guards. |
+| `apps/web-pos/src/features/pos/schemas/` | Web form validation and the pre-serialization model. Cashier input, Date values and web-only validation stay here. The adjacent test compares the wire payload and parsed server input. |
+| `apps/web-pos/src/features/pos/hooks/useCartTotals.ts` | React form state, offline delivery fees and reconciliation with the API quote. |
+| `apps/web-pos/src/features/pos/stores/` and `components/pos/` | Cart state and checkout UI. The old cart pricing module re-exports pure functions for existing callers. |
 
 Import the shared packages by name. Both compile against the ES library with no browser or Node globals. The import checker parses TypeScript imports, re-exports and literal dynamic imports. Shared source may use its own files and contracts may use Zod. A feature may reference another feature through its public entry. The 309 pre-existing private import pairs in `scripts/existing-feature-imports.txt` are temporary exceptions. The check rejects new pairs and stale exceptions. Remove individual entries when migrating their callers. Purchase returns and customers stay in place until their next changes.
 

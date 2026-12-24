@@ -45,7 +45,7 @@ Method: 8 parallel read-only auditors covered the master-prompt areas A–G plus
 - **Tables:** `products` (no SKU/barcode/price/stock at product level), `product_variants` (SKU NOT NULL, barcode, `selling_price`, `reorder_point`/`reorder_quantity`/`alert_quantity`, `status active|inactive`), `categories` (hierarchical, guarded deletes), `brands`, `units` + `product_unit_conversions`, `product_images`/`variant_images` (two-phase post-create upload), `variant_barcode_aliases`, `product_taxes`. All business-scoped with composite `(id, business_id)` FK targets.
 - **Status model:** product `draft|active|inactive` (zod-enforced; no `discontinued` value); no product delete endpoint — status patch is the lifecycle lever (`PATCH /api/products/updated_product/:id`).
 - **Search:** POS loads the **whole catalog once** (`useProductsQuery` → `GET /api/products`, IndexedDB offline cache) and filters client-side (`ProductList.tsx:76-103`). Server search exists at `GET /api/barcodes/search` (ILIKE across name/SKU/barcode). **No trigram, no fuzzy, no Bangla name field anywhere** (grep `nameBn|bangla` → only `bangla_qr` payment method).
-- **Frontend:** Add Product is a **full page**, not a wizard: `pos/src/features/products/pages/AddProductPage.tsx` at routes `/product/addproduct` + `/product/:id/edit`; friendly defaults live in `features/products/constants/form-defaults.ts` (`productType:"physical"`, `status:"active"`, `source:"purchase"`, one zero-priced default variant).
+- **Frontend:** Add Product is a **full page**, not a wizard: `apps/web-pos/src/features/products/pages/AddProductPage.tsx` at routes `/product/addproduct` + `/product/:id/edit`; friendly defaults live in `features/products/constants/form-defaults.ts` (`productType:"physical"`, `status:"active"`, `source:"purchase"`, one zero-priced default variant).
 
 ### Consequences for the tracker
 
@@ -95,7 +95,7 @@ Method: 8 parallel read-only auditors covered the master-prompt areas A–G plus
 
 ## 5. Area D — POS and customers (audit)
 
-- **POS screen:** `pos/src/features/pos/pages/PosPage.tsx`, route `/`, **standalone full-screen** (outside `AppLayout`). Layout: toolbar row (`PosPage.tsx:406-439`) — `LocationBadge` left; right cluster `NotificationBell + SyncStatusIndicator | RegisterDialog + SalespersonSelect + CfdManageDialog | PosHotkeyManager + LanguageToggle + ThemeToggle`. **This toolbar is the home for "Customer Requested Product".** Below: `BundleCards`; left `SpeedKeyGrid + ProductList`; right cart form (`CartHeader` with customer combobox, `CartItems`, `CartCalculation`).
+- **POS screen:** `apps/web-pos/src/features/pos/pages/PosPage.tsx`, route `/`, **standalone full-screen** (outside `AppLayout`). Layout: toolbar row (`PosPage.tsx:406-439`) — `LocationBadge` left; right cluster `NotificationBell + SyncStatusIndicator | RegisterDialog + SalespersonSelect + CfdManageDialog | PosHotkeyManager + LanguageToggle + ThemeToggle`. **This toolbar is the home for "Customer Requested Product".** Below: `BundleCards`; left `SpeedKeyGrid + ProductList`; right cart form (`CartHeader` with customer combobox, `CartItems`, `CartCalculation`).
 - **Hotkeys:** semantic bus `features/pos/hotkeys/hotkeyBus.ts` (`PosHotkeyAction` union + `useHotkeyAction`), translated by `PosHotkeyManager.tsx`, cheatsheet from `SHORTCUT_GROUPS` (each has i18n `labelKey`). Taken: F1–F8, Ctrl/Cmd+K, `/`, `?`. New action = extend union + manager switch + groups entry; dialog marks `data-hotkey-ignore`.
 - **Product autocomplete source:** the client-cached catalog (whole-catalog query with offline cache) — the quick-request dialog can offer name suggestions from the same array plus previously-requested demand names (server `GET /api/product-demands/suggest?q=`), no new search endpoint needed.
 - **Customers:** `customers` table has `phone`, `email`, **consent fields `marketing_opt_in` (default false) and `transactional_opt_out` (default false)**. `POST /api/customers` hard-requires `name` + `phone` — **anonymous/phoneless requesters cannot become customer rows**; walk-in requests use `customer_id = null` + typed contact fields on the request row (mirrors sales walk-in `customerId: null`).
@@ -238,7 +238,7 @@ demandTracker/
 
 **Mounting:** `app.use("/", demandRouter)` like warranty (full `/api/...` paths in the router).
 
-**Frontend feature:** `pos/src/features/demand-tracker/` (kebab-case, recent convention)
+**Frontend feature:** `apps/web-pos/src/features/demand-tracker/` (kebab-case, recent convention)
 
 ```
 demand-tracker/

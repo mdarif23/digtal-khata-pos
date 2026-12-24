@@ -23,7 +23,7 @@ The cloud API is the only issuer. A paired shop API can still run its connected 
 ## Enable only in an isolated pilot
 
 1. Follow the [Android setup](phase-10-android-reader.md) and [connected register guide](phase-10-2-android-checkout.md) with a disposable cloud database, a fixed API origin and a test business. Enable `EZPOS_NATIVE_ENROLLMENT=true`, `EZPOS_ANDROID_READS=true` and `EZPOS_ANDROID_CHECKOUT=true`. Bind the terminal and verify a connected shift.
-2. Apply the [optional SQL draft](../../ezPosBackend/drafts/android-offline-pilot.sql) to the isolated pilot database after its regular migrations. This adds approval, cancellation and grant records and protects outstanding units and shift closure. It is outside automatic migrations. Keep production unchanged.
+2. Apply the [optional SQL draft](../../apps/api/drafts/android-offline-pilot.sql) to the isolated pilot database after its regular migrations. This adds approval, cancellation and grant records and protects outstanding units and shift closure. It is outside automatic migrations. Keep production unchanged.
 3. A trusted pilot administrator must record a specific authorization in `android_offline_approvals`. Match `business_id`, `location_id`, `terminal_id`, `user_id` and `installation_id` to the verified assignment. Record the approving manager or owner in `approved_by` and an explicit end time in `valid_until`. The installed session label contains `ezPos android` followed by the installation UUID. Never copy tokens or installation keys. There is no general self-approval screen.
 4. Set `EZPOS_ANDROID_OFFLINE=true` on the pilot cloud API and restart it. Reconnect the approved phone to refresh the register. A missing approval or schema leaves the connected flow available without a reservation button.
 
@@ -36,7 +36,7 @@ The cloud API is the only issuer. A paired shop API can still run its connected 
 
 ## Recovery and rollback
 
-- The [SQLite journal](../../ezPosMobile/src/platform/allowances.ts) records the reservation request before sending it. If the reply is lost, the [API](../../ezPosBackend/src/modules/auth/androidOffline.ts) returns the original grant without extending its deadline or records a cancellation that blocks late delivery. No new price or allowance is substituted.
+- The [SQLite journal](../../apps/mobile/src/platform/allowances.ts) records the reservation request before sending it. If the reply is lost, the [API](../../apps/api/src/modules/auth/androidOffline.ts) returns the original grant without extending its deadline or records a cancellation that blocks late delivery. No new price or allowance is substituted.
 - A single immediate SQLite transaction consumes the units and integer poisha allowance and saves the payment and pending state. Insufficient storage, an invalid clock or missing access blocks new sales. A cold process requires online time and shift verification before new payments. It can recover saved payments with a valid cached session. Otherwise sign back in on the original installation with the same account, branch, terminal and server.
 - A payment recorded before expiry can upload later. The server checks the original scope and reviewed basket. Stock debit, sale, accounting and grant posting share one transaction. Expiry, logout and process restart never free outstanding allocations. The server protects the open drawer while receipts or unused reservations remain unresolved.
 - For a pricing conflict, failed verification or unexpected receipt, keep the key, cash and original device for manager reconciliation. Review the recorded basket, sale and shift on the original server before retrying. Never clear app data, overwrite a payment, replace the terminal or release disputed stock. Freeze a missing device and quarantine any unproven allocation.
@@ -50,18 +50,18 @@ The emulator run exposed reservation-order replay. The final journal orders by c
 
 | Check | Result |
 |---|---|
-| [Android SQLite tests](../../ezPosMobile/test/allowances.test.mjs) and existing mobile tests | 23 passed, including five abrupt process exits, storage denial, clock rollback, mismatched receipts, scope changes and lost replies |
-| [Windows journal](../../ezPosDesktop/test/journal.test.cjs) and [cross-platform checks](../../scripts/allowance-conformance.test.mjs) | 6 desktop and 4 shared checks passed |
-| [Backend integration](../../ezPosBackend/src/test/deviceSessions.integration.test.ts) | 82 passed across installed sessions, offline terminals, registers, multiple tills, terminal controls and sale intents. The optional draft was installed. Concurrent requests for the final branch allowance produced one winner. |
+| [Android SQLite tests](../../apps/mobile/test/allowances.test.mjs) and existing mobile tests | 23 passed, including five abrupt process exits, storage denial, clock rollback, mismatched receipts, scope changes and lost replies |
+| [Windows journal](../../apps/desktop/test/journal.test.cjs) and [cross-platform checks](../../scripts/allowance-conformance.test.mjs) | 6 desktop and 4 shared checks passed |
+| [Backend integration](../../apps/api/src/test/deviceSessions.integration.test.ts) | 82 passed across installed sessions, offline terminals, registers, multiple tills, terminal controls and sale intents. The optional draft was installed. Concurrent requests for the final branch allowance produced one winner. |
 | Existing web POS | 669 unit tests, 43 browser checks and a separate two-process checkout race passed |
 | Builds | Mobile, backend and POS TypeScript checks, workspace boundaries and Android Hermes export passed |
 
 Run the following from the repository root after installing the separate pilot dependencies. The desktop test builds the journal used by the shared checks.
 
 ```powershell
-npm run check --prefix ezPosMobile
-npm test --prefix ezPosMobile
-npm test --prefix ezPosDesktop
+npm run check --prefix apps/mobile
+npm test --prefix apps/mobile
+npm test --prefix apps/desktop
 node --experimental-strip-types --test scripts/allowance-conformance.test.mjs
 node scripts/check-boundaries.mjs
 ```

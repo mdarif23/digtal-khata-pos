@@ -24,7 +24,7 @@ The initial check at 12:47 local verified all 2,728 RC.6 hashes, both sealed pro
 | #35 · Repeat sales | Eligible branch purchases and available public bundles with permission and plan checks. | Requires connectivity. Restricted financial history stays private. |
 | #45 · Sales credit | Payments & returns on Windows and More payments on Android support an eligible salesperson, a two-person split totaling 100%, or single-person item overrides. Supported reviews include cash, gift and split tenders, due, verified QR/card, store credit and loyalty. | Manual attribution does not extend to quick cash, offline checkout, direct quotation conversion or reversals. Administration remains on web. Resolve pending reviewed sales before downgrade. |
 
-Use [the display draft](../../ezPosBackend/drafts/native-displays-pilot.sql) only on the isolated pilot database after prior pilot prerequisites. The native display controls depend on this table. Retain mappings even after revocation. No production migrations were applied.
+Use [the display draft](../../apps/api/drafts/native-displays-pilot.sql) only on the isolated pilot database after prior pilot prerequisites. The native display controls depend on this table. Retain mappings even after revocation. No production migrations were applied.
 
 ## Validation
 

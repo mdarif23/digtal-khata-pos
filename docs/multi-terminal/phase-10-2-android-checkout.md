@@ -4,7 +4,7 @@
 
 For reserved offline cash and reconnection recovery, see [Phase 10.3](phase-10-3-android-offline.md). This report covers the connected register.
 
-An owner can provision a phone, open a shift, take a connected cash payment, issue a receipt, count the drawer and check the dashboard. The [React Native register](../../ezPosMobile/src/features/Register.tsx) uses the [installed-session client](../../ezPosMobile/src/platform/client.ts), a [local SQLite journal](../../ezPosMobile/src/platform/cash.ts) and the [Android checkout API](../../ezPosBackend/src/modules/auth/androidCheckout.ts). No new PostgreSQL migration is required. Existing web checkout and Windows installation controls remain separate.
+An owner can provision a phone, open a shift, take a connected cash payment, issue a receipt, count the drawer and check the dashboard. The [React Native register](../../apps/mobile/src/features/Register.tsx) uses the [installed-session client](../../apps/mobile/src/platform/client.ts), a [local SQLite journal](../../apps/mobile/src/platform/cash.ts) and the [Android checkout API](../../apps/api/src/modules/auth/androidCheckout.ts). No new PostgreSQL migration is required. Existing web checkout and Windows installation controls remain separate.
 
 ## Pilot setup
 
@@ -24,7 +24,7 @@ An owner can provision a phone, open a shift, take a connected cash payment, iss
 
 ## Recovery and fallback
 
-The server signs the branch, operator, installation, terminal, shift, selected customer, lines, total and operation key. A quote expires after five minutes. The existing [sale transaction](../../ezPosBackend/src/modules/sales/sales.service.ts) checks for a committed operation before checking expiry. New charges revalidate the reviewed price, base quantities, total, stock and open shift. A replay of the original payment retrieves the original invoice.
+The server signs the branch, operator, installation, terminal, shift, selected customer, lines, total and operation key. A quote expires after five minutes. The existing [sale transaction](../../apps/api/src/modules/sales/sales.service.ts) checks for a committed operation before checking expiry. New charges revalidate the reviewed price, base quantities, total, stock and open shift. A replay of the original payment retrieves the original invoice.
 
 SQLite stores the exact proof and cash received before sending. Only one unresolved tender can exist on this installation. The accepted receipt replaces the pending record in one statement. Local receipts and drafts are sensitive business records without separate database encryption. Protect the device. Credentials use SecureStore.
 
@@ -51,9 +51,9 @@ The test used disposable PostgreSQL data and an Android 36 emulator running an e
 | Receipt | Bangla receipt opened in the Android share sheet. Cancelling returned to the register with the saved invoice available. |
 | Interrupted payment | The test API withheld a successful response after commit. The app was force-stopped. After restart the original pending key recovered the receipt. PostgreSQL held one row for that key. |
 | Tablet-sized emulator | 840 logical pixels wide. Catalog and basket appeared side by side. A second shift closed at 65 with zero difference. |
-| [Mobile tests](../../ezPosMobile/test/register.test.mjs) | 10 passed across the reader and register suites, including database reopen, scope mismatch, invalid responses and failed storage writes. |
-| [Backend tests](../../ezPosBackend/src/test/deviceSessions.integration.test.ts) | 33 passed across device sessions, cash registers and sale intents. Includes concurrent replay, a different terminal, changed pricing and pack size, tampered quotes, access gates and expiry. |
+| [Mobile tests](../../apps/mobile/test/register.test.mjs) | 10 passed across the reader and register suites, including database reopen, scope mismatch, invalid responses and failed storage writes. |
+| [Backend tests](../../apps/api/src/test/deviceSessions.integration.test.ts) | 33 passed across device sessions, cash registers and sale intents. Includes concurrent replay, a different terminal, changed pricing and pack size, tampered quotes, access gates and expiry. |
 | Web POS | 669 unit tests, 43 browser checks and one checkout concurrency test across two API processes passed. |
 | Build | Backend, POS and mobile TypeScript checks and an Android Hermes export passed. |
 
-Run `npm test --prefix ezPosMobile` and `npm run check --prefix ezPosMobile` after workspace setup. Use a disposable `ezpos_test` database for backend integration runs. The emulator exercised phone and tablet sizes. A physical phone, tablet, camera barcode recognition, native APK installation and real shop-server network remain unqualified. This is a development bundle, with no signed APK or release deployment.
+Run `npm test --prefix apps/mobile` and `npm run check --prefix apps/mobile` after workspace setup. Use a disposable `ezpos_test` database for backend integration runs. The emulator exercised phone and tablet sizes. A physical phone, tablet, camera barcode recognition, native APK installation and real shop-server network remain unqualified. This is a development bundle, with no signed APK or release deployment.

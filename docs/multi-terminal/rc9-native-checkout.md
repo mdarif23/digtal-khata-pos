@@ -13,7 +13,7 @@ RC.9 extends [RC.8](rc8-holds-and-quotations.md). The connected Windows and Andr
 
 ## Controls
 
-The lab used the [RC.8 basket schema](../../ezPosBackend/drafts/native-baskets-pilot.sql) and native prerequisites. The new switches `EZPOS_NATIVE_CONVERSION`, `EZPOS_NATIVE_RECEIPTS` and `EZPOS_ANDROID_TRACKING` default off. No new migration, change to offline allowances or production configuration was required.
+The lab used the [RC.8 basket schema](../../apps/api/drafts/native-baskets-pilot.sql) and native prerequisites. The new switches `EZPOS_NATIVE_CONVERSION`, `EZPOS_NATIVE_RECEIPTS` and `EZPOS_ANDROID_TRACKING` default off. No new migration, change to offline allowances or production configuration was required.
 
 Conversion requires quotation view and conversion rights alongside register, product and sale permissions. Customer quotations require customer viewing permission. The sale transaction checks shift, quotation version, status, expiration, total and inventory. It commits the sale, stock, drawer entry, quotation link, audit and recoverable result together. Receipt reads require sales viewing rights and omit contact details and payment references. Android binds selected stock to the reviewed payment and checks it again on sale.
 

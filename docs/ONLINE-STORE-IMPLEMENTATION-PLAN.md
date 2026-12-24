@@ -193,8 +193,8 @@ Run these checks at each gate. Do not wait until the end to begin regression tes
 
 ## 5. Repository starting points
 
-- Account UI in [online-store-center](../ezPosWebsite/src/components/account/online-store-center.tsx), [store-dashboard](../ezPosWebsite/src/components/account/store-dashboard.tsx), [products-publisher](../ezPosWebsite/src/components/account/products-publisher.tsx), [customize-editor](../ezPosWebsite/src/components/account/customize-editor.tsx) and [store-settings](../ezPosWebsite/src/components/account/store-settings.tsx).
-- Customer experience in [storefront components](../ezPosStorefront/src/components) and [checkout route](../ezPosStorefront/src/app/api/checkout/route.ts).
-- Publication and reporting in [storefront services](../ezPosBackend/src/modules/storefronts), [catalog](../ezPosBackend/src/modules/storefront/storefront.catalog.service.ts) and [checkout controller](../ezPosBackend/src/modules/internal/storefront.controller.ts).
-- Transactional operations in [commerce](../ezPosBackend/src/modules/commerce), [finance](../ezPosBackend/src/modules/finance), [sales schema](../ezPosBackend/src/db/schema/sales.ts) and [POS online orders](../pos/src/features/online-orders).
-- Regression starting point in [storefront platform tests](../ezPosBackend/src/test/storefrontPlatform.integration.test.ts) and [storefront API tests](../ezPosBackend/src/test/storefront.integration.test.ts).
+- Account UI in [online-store-center](../apps/website/src/components/account/online-store-center.tsx), [store-dashboard](../apps/website/src/components/account/store-dashboard.tsx), [products-publisher](../apps/website/src/components/account/products-publisher.tsx), [customize-editor](../apps/website/src/components/account/customize-editor.tsx) and [store-settings](../apps/website/src/components/account/store-settings.tsx).
+- Customer experience in [storefront components](../apps/storefront/src/components) and [checkout route](../apps/storefront/src/app/api/checkout/route.ts).
+- Publication and reporting in [storefront services](../apps/api/src/modules/storefronts), [catalog](../apps/api/src/modules/storefront/storefront.catalog.service.ts) and [checkout controller](../apps/api/src/modules/internal/storefront.controller.ts).
+- Transactional operations in [commerce](../apps/api/src/modules/commerce), [finance](../apps/api/src/modules/finance), [sales schema](../apps/api/src/db/schema/sales.ts) and [POS online orders](../apps/web-pos/src/features/online-orders).
+- Regression starting point in [storefront platform tests](../apps/api/src/test/storefrontPlatform.integration.test.ts) and [storefront API tests](../apps/api/src/test/storefront.integration.test.ts).

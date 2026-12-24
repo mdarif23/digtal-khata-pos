@@ -100,7 +100,7 @@ ascending (cheapest comparable source first); `records` is the paginated
 received-purchase-line list `{ data, total, page, limit }`. Unknown variant
 (outside business) → 404.
 
-### Frontend (new feature `pos/src/features/procurement/`)
+### Frontend (new feature `apps/web-pos/src/features/procurement/`)
 
 - `api/procurement.api.ts`, `hooks/useProcurement.ts` (query-key factory +
   `keepPreviousData` pagination).
@@ -184,7 +184,7 @@ received-purchase-line list `{ data, total, page, limit }`. Unknown variant
 - RBAC: new key `purchases.price_check` (module `purchases`) added to the
   catalog and to the **manager** default template; owner covers it via
   wildcard; accountant/cashier do not have it. Frontend mirror added in
-  `pos/src/lib/rbac.ts`. Existing businesses' staff roles receive the key
+  `apps/web-pos/src/lib/rbac.ts`. Existing businesses' staff roles receive the key
   only via the Roles UI (established template behavior).
 
 ### API

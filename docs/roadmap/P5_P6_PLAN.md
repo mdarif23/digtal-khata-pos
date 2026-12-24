@@ -41,24 +41,24 @@ Per-file tsc error distribution inside files this program touches (from the reco
 
 | Phase 5 screen | Lines | Phase 6 file | Lines |
 |---|---|---|---|
-| `pos/src/features/pos/pages/PosPage.tsx` | **460** | `pos/src/pages/Dashboard/Dashboard.tsx` | **1398** |
-| `pos/src/features/pos/components/pos/CartItems.tsx` | **1259** | `pos/src/features/pos/pages/Sales.tsx` | **1056** |
-| `pos/src/features/pos/components/pos/PaymentModal.tsx` | **1046** | `pos/src/features/pos/components/pos/PaymentModal.tsx` | **1046** |
-| `pos/src/features/pos/components/receipt/SaleSuccessDialog.tsx` | **461** | `pos/src/pages/PurchasesOrder/PurchasesReturn.tsx` | **811** |
-| `pos/src/features/cashRegisters/components/RegisterDialog.tsx` | **613** | | |
+| `apps/web-pos/src/features/pos/pages/PosPage.tsx` | **460** | `apps/web-pos/src/pages/Dashboard/Dashboard.tsx` | **1398** |
+| `apps/web-pos/src/features/pos/components/pos/CartItems.tsx` | **1259** | `apps/web-pos/src/features/pos/pages/Sales.tsx` | **1056** |
+| `apps/web-pos/src/features/pos/components/pos/PaymentModal.tsx` | **1046** | `apps/web-pos/src/features/pos/components/pos/PaymentModal.tsx` | **1046** |
+| `apps/web-pos/src/features/pos/components/receipt/SaleSuccessDialog.tsx` | **461** | `apps/web-pos/src/pages/PurchasesOrder/PurchasesReturn.tsx` | **811** |
+| `apps/web-pos/src/features/cashRegisters/components/RegisterDialog.tsx` | **613** | | |
 
 (Note: master §1.2's "PosPage" inventory matches; the pricing path is confirmed string-free — quote/checkout math lives in cart store + server quote.)
 
 ### 0.4 Architecture facts verified
 
-- **No i18n exists anywhere** (`grep i18next|react-i18next|useTranslation` over `pos/src` = zero hits; no deps in package.json). Greenfield.
+- **No i18n exists anywhere** (`grep i18next|react-i18next|useTranslation` over `apps/web-pos/src` = zero hits; no deps in package.json). Greenfield.
 - **date-fns 4.4.0 ships the `bn` locale** (`node_modules/date-fns/locale/bn.*` verified). `formatDate`/`formatDateTime` currently pass no locale arg.
 - **localStorage conventions** (verified inventory): `ezpos-kebab` and `ezpos.dotted` styles coexist; `ezpos.lang` does **not** exist — free for the language key. Cross-tab precedent: `useCfdDisplayIds` (`PosPage.tsx:423-460`) — read on mount + `window` `storage` event filtered by key.
-- **PWA SW v2** (`pos/public/sw.js`): `ezpos-shell-v2`; navigations network-first; **only content-hashed `/assets/*` cache-first**. Statically imported i18n resources become hashed assets → auto-bust on deploy. **No SW change needed.**
-- **queryClient defaults** (`pos/src/lib/queryClient.ts`): `staleTime 30s, retry 1, refetchOnWindowFocus false`.
-- **Offline**: `loadProductsWithCache`/`loadCustomersWithCache` (`pos/src/features/pos/offline/catalog.ts:44,63`) wrap the two catalog fetches; IDB `ezpos-offline` v3, stores `catalog_products, catalog_customers, active_cart, outbox, offline_grants, sync_log`, scoped per user+business. Exactly **two call sites** to preserve: `useProductStore.ts:50-55`, `store/useCustomerStore.ts:83-87`.
-- **Realtime** (`pos/src/features/pos/offline/realtime.ts` — only SSE subscriber): `sale.created`/`product.changed` → `stockRevision`+`productRevision` → PosPage refetches products; `customer.changed` → `customerRevision` → PosPage refetches customers; `held_sales.changed` → holds refresh; `register.changed`/`terminal.changed` → unconsumed counters; `notification.created` → bell. **Realtime never invalidates a TanStack query today** — the one precedent of a Zustand store invalidating TQ is `useSalesStore.ts:31` (`sellUnitsKeys.all`).
-- **Bootstrap** (`pos/src/hooks/useInitializeApp.ts:43-62`): after `bootstrapSession()` (session → first business → locations → IDB scope → terminal binding → cart restore), fires 8 store loads. **Business/location switching = `window.location.reload()`** (`axios.ts:160-177`) — there is no business switcher; location switch is full reload.
+- **PWA SW v2** (`apps/web-pos/public/sw.js`): `ezpos-shell-v2`; navigations network-first; **only content-hashed `/assets/*` cache-first**. Statically imported i18n resources become hashed assets → auto-bust on deploy. **No SW change needed.**
+- **queryClient defaults** (`apps/web-pos/src/lib/queryClient.ts`): `staleTime 30s, retry 1, refetchOnWindowFocus false`.
+- **Offline**: `loadProductsWithCache`/`loadCustomersWithCache` (`apps/web-pos/src/features/pos/offline/catalog.ts:44,63`) wrap the two catalog fetches; IDB `ezpos-offline` v3, stores `catalog_products, catalog_customers, active_cart, outbox, offline_grants, sync_log`, scoped per user+business. Exactly **two call sites** to preserve: `useProductStore.ts:50-55`, `store/useCustomerStore.ts:83-87`.
+- **Realtime** (`apps/web-pos/src/features/pos/offline/realtime.ts` — only SSE subscriber): `sale.created`/`product.changed` → `stockRevision`+`productRevision` → PosPage refetches products; `customer.changed` → `customerRevision` → PosPage refetches customers; `held_sales.changed` → holds refresh; `register.changed`/`terminal.changed` → unconsumed counters; `notification.created` → bell. **Realtime never invalidates a TanStack query today** — the one precedent of a Zustand store invalidating TQ is `useSalesStore.ts:31` (`sellUnitsKeys.all`).
+- **Bootstrap** (`apps/web-pos/src/hooks/useInitializeApp.ts:43-62`): after `bootstrapSession()` (session → first business → locations → IDB scope → terminal binding → cart restore), fires 8 store loads. **Business/location switching = `window.location.reload()`** (`axios.ts:160-177`) — there is no business switcher; location switch is full reload.
 - **D5 duplicate fetching** (dedupe candidates, Phase 6 requirement #4): `/due_by_customers` fetched twice (CustomersPage API + CartItems raw axios); product select-options in **two caches** (Zustand `productSelectOptions` + TQ `["product","select-options"]`); roles fetched independently by UsersPage and RolesPage; locations fetched by UsersPage though the session already holds them.
 - Payments method labels and register movement labels are **duplicated literals** inside the frontend (PaymentModal L450-459 vs L733-741; RegisterDialog L379-384 vs `registers.api.ts:12-19`) — i18n will collapse each pair onto one key set.
 
@@ -82,11 +82,11 @@ Per-file tsc error distribution inside files this program touches (from the reco
 ### 2.1 Dependencies
 
 - `i18next` **^27.1.2**, `react-i18next` **^18.0.1** (current stable majors verified via npm registry today). No `i18next-browser-languagedetector`, no HTTP backend, no plugins — language is hand-managed.
-- Installed via `npm install` in `pos/` (package-lock updated; no other deps).
+- Installed via `npm install` in `apps/web-pos/` (package-lock updated; no other deps).
 
 ### 2.2 i18n architecture
 
-**Init — `pos/src/i18n/index.ts`** (imported once from `pos/src/main.tsx` before App render):
+**Init — `apps/web-pos/src/i18n/index.ts`** (imported once from `apps/web-pos/src/main.tsx` before App render):
 
 ```ts
 import i18next from "i18next";
@@ -106,7 +106,7 @@ void i18next.use(initReactI18next).init({
 });
 ```
 
-**Namespaces & resource files** — `pos/src/i18n/locales/{en,bn}/{common,pos,payment,saleSuccess,register}.json`, statically imported (hashed by Vite → SW cache-first picks them up automatically; documented per master §5.2.3). Keys are camelCase, nested one level by section (e.g. `payment.cash.receive`).
+**Namespaces & resource files** — `apps/web-pos/src/i18n/locales/{en,bn}/{common,pos,payment,saleSuccess,register}.json`, statically imported (hashed by Vite → SW cache-first picks them up automatically; documented per master §5.2.3). Keys are camelCase, nested one level by section (e.g. `payment.cash.receive`).
 
 | Namespace | Backs | Approx. keys |
 |---|---|---|
@@ -132,7 +132,7 @@ Total ≈ 320 keys. Key inventory is built **per file during the extraction pass
 
 ### 2.3 Language selection & persistence
 
-- New `pos/src/i18n/LanguageToggle.tsx`: compact EN / বাংলা toolbar toggle, inserted in the PosPage topbar right cluster (`PosPage.tsx:345`) between `SyncStatusIndicator` and `RegisterDialog` — a one-line insertion into an existing `flex-wrap` row; zero layout risk (verified against the recon of the topbar structure).
+- New `apps/web-pos/src/i18n/LanguageToggle.tsx`: compact EN / বাংলা toolbar toggle, inserted in the PosPage topbar right cluster (`PosPage.tsx:345`) between `SyncStatusIndicator` and `RegisterDialog` — a one-line insertion into an existing `flex-wrap` row; zero layout risk (verified against the recon of the topbar structure).
 - Click → `i18n.changeLanguage(lang)` + `localStorage.setItem("ezpos.lang", lang)`; init reads the key. Switch applies immediately, no reload, no re-mount of dialogs (`useSuspense: false`).
 - Cross-tab sync: copy the `useCfdDisplayIds` pattern — `window` `storage` listener filtered to `ezpos.lang` inside the toggle (optional per master §5.3.3; included).
 - **Checkout-safety argument (verified in recon)**: cart/quote/payment state lives in `useCartStore` + react-hook-form + the server quote (`POST /api/sales/quote` is authoritative; PaymentModal charges only `quotedFinalTotal`). The language layer only re-renders labels; it never touches cart state, the quote payload, or payment math. Covered by a dedicated test (§2.6).
@@ -140,7 +140,7 @@ Total ≈ 320 keys. Key inventory is built **per file during the extraction pass
 ### 2.4 Formatting rules (minimal, additive — no consolidation rework)
 
 - **Money untouched**: `formatCurrency` stays deterministic `Intl.NumberFormat("en-US")` + `৳` — BDT semantics, Latin digits. Bangla numerals explicitly deferred (till UI digit-system mixing is a correctness risk — documented per master §5.4.1).
-- **Dates**: `formatDate`/`formatDateTime` in `pos/src/lib/format.ts` gain an **optional `locale?: "en" | "bn"` parameter**, defaulting to a module-level active locale that the language layer sets on switch (`setActiveFormatLocale("bn")`). Default (en) output is byte-identical to today for all 81 existing importing files — this only ADDs a locale parameter to the consolidated formatters, exactly as master PART 5 permits; no signature breaks, no reorganization. Implementation: pass `bn` (from `date-fns/locale`, statically imported, few KB) as date-fns' third arg; en keeps current behavior (no locale arg).
+- **Dates**: `formatDate`/`formatDateTime` in `apps/web-pos/src/lib/format.ts` gain an **optional `locale?: "en" | "bn"` parameter**, defaulting to a module-level active locale that the language layer sets on switch (`setActiveFormatLocale("bn")`). Default (en) output is byte-identical to today for all 81 existing importing files — this only ADDs a locale parameter to the consolidated formatters, exactly as master PART 5 permits; no signature breaks, no reorganization. Implementation: pass `bn` (from `date-fns/locale`, statically imported, few KB) as date-fns' third arg; en keeps current behavior (no locale arg).
 - Numbers/quantities stay Latin digits via `formatNumber`/`formatQty` — untouched.
 
 ### 2.5 Translation quality (acceptance-critical)
@@ -212,7 +212,7 @@ New vitest files (mirroring the existing harness patterns — `PaymentModal.test
 
 | # | Commit | Contents |
 |---|---|---|
-| 1 | `feat(pos): i18n infrastructure — react-i18next init, en/bn resources, language toggle` | deps, `pos/src/i18n/*`, main.tsx import, LanguageToggle + persistence + cross-tab, init/persistence tests |
+| 1 | `feat(pos): i18n infrastructure — react-i18next init, en/bn resources, language toggle` | deps, `apps/web-pos/src/i18n/*`, main.tsx import, LanguageToggle + persistence + cross-tab, init/persistence tests |
 | 2 | `feat(pos): bangla localization — PosPage, CartItems` | both files + `pos`/`common` keys + hotkey labels + bn render tests |
 | 3 | `feat(pos): bangla localization — PaymentModal, SaleSuccessDialog` | both files + `payment`/`saleSuccess` keys (incl. validator factories, method-label dedup) + bn render + mid-checkout tests |
 | 4 | `feat(pos): bangla localization — RegisterDialog` | dialog + `register` keys (incl. MOVEMENT_LABELS dedup) + bn render tests |

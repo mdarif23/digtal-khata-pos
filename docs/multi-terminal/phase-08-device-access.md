@@ -4,7 +4,7 @@
 
 ## What ships in this phase
 
-The [web checkout](phase-07-web-checkout.md) retains its existing HttpOnly refresh cookie. The [installed app API](../../ezPosBackend/src/modules/auth/device.routes.ts) authenticates against the same user, membership and subscription. Installed access tokens are accepted only by the installed status and reporting endpoints. They cannot post a sale or open a drawer. No billing changes, database migrations, production enrollment or native sales were enabled.
+The [web checkout](phase-07-web-checkout.md) retains its existing HttpOnly refresh cookie. The [installed app API](../../apps/api/src/modules/auth/device.routes.ts) authenticates against the same user, membership and subscription. Installed access tokens are accepted only by the installed status and reporting endpoints. They cannot post a sale or open a drawer. No billing changes, database migrations, production enrollment or native sales were enabled.
 
 | Identity | Lifetime and controls |
 |---|---|
@@ -43,9 +43,9 @@ Tests used disposable PostgreSQL databases, simulated payments and local cloud a
 
 | Check | Result |
 |---|---|
-| Backend regression and installed access | 140 regression tests and 6 [device tests](../../ezPosBackend/src/test/deviceSessions.integration.test.ts) passed. The mode-switch test verifies the manager review and preserves the same product ID. |
+| Backend regression and installed access | 140 regression tests and 6 [device tests](../../apps/api/src/test/deviceSessions.integration.test.ts) passed. The mode-switch test verifies the manager review and preserves the same product ID. |
 | Paired servers | 31 passed across cloud and two shop databases, including permission removal, expiry, revocation, interrupted uploads and recovery. |
 | Shared, POS and website | 17 shared checks, 669 POS tests and 55 website tests passed. Backend compilation and both web TypeScript checks passed. |
-| Browser | 43 checkout, queue and SaaS checks passed with shared checkout, plus one competing-cart check across two API processes and one [installed session revocation check](../../pos/e2e/device-access.spec.ts). The bound-register offline test also passed with installed sign-in enabled. |
+| Browser | 43 checkout, queue and SaaS checks passed with shared checkout, plus one competing-cart check across two API processes and one [installed session revocation check](../../apps/web-pos/e2e/device-access.spec.ts). The bound-register offline test also passed with installed sign-in enabled. |
 
 The installed client contract has been exercised in software. Actual desktop and mobile secure storage, real hardware and disconnected native checkout remain unverified. Phase 09 has not started.

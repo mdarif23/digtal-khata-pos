@@ -8,10 +8,10 @@
 
 | Finding | Change | Evidence |
 | --- | --- | --- |
-| A cash checkout on the development tenant sent an HTTP redirect origin. The backend rejected the order before price review. | [Checkout](../ezPosStorefront/src/components/checkout-form.tsx) sends the return origin only for delivery with SSLCommerz. The gateway still requires a valid origin. | The first submission prompts the buyer to review the discount. No sale exists until confirmation. Cash requests omit the redirect field. |
-| POS sent an empty date when the operator supplied only the required manual courier details. The server responded with HTTP 400 even with a valid tracking number. | [Shipment form](../pos/src/features/online-orders/components/ShippingSection.tsx) sends an explicit null for a blank optional date. This matches the existing API for creation and editing. | Chromium dispatched a package with the optional date blank. The test checks the outgoing null and successful response. |
-| Order tracking used a storefront ID from the customer request without the tenant check used by checkout. | The [proxy](../ezPosStorefront/src/proxy.ts) resolves the tracking route and the [handler](../ezPosStorefront/src/app/api/track/route.ts) requires a matching tenant. | Mismatched store rejected. Wrong phone returns no result. Matching details show delivered status. Preview requests are blocked in the separate shopper smoke test. |
-| A partial return changed a previously delivered session from 100% delivered conversion to 0%. | [Store analytics](../ezPosBackend/src/modules/storefronts/analytics.controller.ts) consults the existing order timeline for returned orders. A return alone is insufficient evidence of delivery. | The session remains delivered after the refund. The backend suite checks both delivery and pickup history, including orders without a handoff event. |
+| A cash checkout on the development tenant sent an HTTP redirect origin. The backend rejected the order before price review. | [Checkout](../apps/storefront/src/components/checkout-form.tsx) sends the return origin only for delivery with SSLCommerz. The gateway still requires a valid origin. | The first submission prompts the buyer to review the discount. No sale exists until confirmation. Cash requests omit the redirect field. |
+| POS sent an empty date when the operator supplied only the required manual courier details. The server responded with HTTP 400 even with a valid tracking number. | [Shipment form](../apps/web-pos/src/features/online-orders/components/ShippingSection.tsx) sends an explicit null for a blank optional date. This matches the existing API for creation and editing. | Chromium dispatched a package with the optional date blank. The test checks the outgoing null and successful response. |
+| Order tracking used a storefront ID from the customer request without the tenant check used by checkout. | The [proxy](../apps/storefront/src/proxy.ts) resolves the tracking route and the [handler](../apps/storefront/src/app/api/track/route.ts) requires a matching tenant. | Mismatched store rejected. Wrong phone returns no result. Matching details show delivered status. Preview requests are blocked in the separate shopper smoke test. |
+| A partial return changed a previously delivered session from 100% delivered conversion to 0%. | [Store analytics](../apps/api/src/modules/storefronts/analytics.controller.ts) consults the existing order timeline for returned orders. A return alone is insufficient evidence of delivery. | The session remains delivered after the refund. The backend suite checks both delivery and pickup history, including orders without a handoff event. |
 
 No schema change or new business service was required. Historical returned orders without a recorded handoff remain uncounted.
 
@@ -36,11 +36,11 @@ No schema change or new business service was required. Historical returned order
 | Cash retained | ৳120 |
 | Final inventory | 9 of 10 |
 
-**Policy to confirm before launch.** The refund service allocates the full paid amount proportionally. The returned unit therefore includes ৳90 of merchandise and ৳30 of delivery. The [shared profitability report](../ezPosBackend/src/modules/reports/onlineProfitability.service.ts) retains gross shipping of ৳60 and deducts the full ৳120 refund from merchandise, leaving ৳60 of net product sales. Combined income still equals the ৳120 retained. These are two distinct classifications. Confirm how merchants want delivery refunds described and displayed before changing either rule. This run preserved the existing accounting behavior.
+**Policy to confirm before launch.** The refund service allocates the full paid amount proportionally. The returned unit therefore includes ৳90 of merchandise and ৳30 of delivery. The [shared profitability report](../apps/api/src/modules/reports/onlineProfitability.service.ts) retains gross shipping of ৳60 and deducts the full ৳120 refund from merchandise, leaving ৳60 of net product sales. Combined income still equals the ৳120 retained. These are two distinct classifications. Confirm how merchants want delivery refunds described and displayed before changing either rule. This run preserved the existing accounting behavior.
 
 ## Verification
 
-See [selected test output](ONLINE-STORE-PHASE-9-TESTS.txt) and the [browser scenario](../pos/e2e/hosted-merchant.qualification.ts).
+See [selected test output](ONLINE-STORE-PHASE-9-TESTS.txt) and the [browser scenario](../apps/web-pos/e2e/hosted-merchant.qualification.ts).
 
 | Check | Result |
 | --- | --- |
@@ -60,7 +60,7 @@ Use a clean disposable loopback PostgreSQL cluster, separate from development. T
 
 1. In the backend set DATABASE_URL and E2E_DATABASE_URL to that same disposable database and run `node scripts/migrate.mjs`. The platform suite additionally requires NODE_ENV=test, INTEGRATION_TESTS=1, PAYMENT_PROVIDER=mock, local media, console email and test secrets. Run `node --import tsx --test --test-force-exit --test-concurrency=1 src/test/storefrontPlatform.integration.test.ts` separately from the browser runs.
 2. In each Next app build using `EZPOS_QUALIFICATION_BUILD=1` and `npm run build`. Use local portal public origins for the API on port 3000 and the POS on 5173. In pos set VITE_API_URL to `http://localhost:3000/api` and VITE_WEBSITE_URL to `http://localhost:3001`, then run `npm run build -- --outDir node_modules/.cache/merchant-pos`.
-3. From pos with E2E_DATABASE_URL still set, run `npm run test:merchant` first with MERCHANT_GUEST=1 and then with MERCHANT_GUEST=0. Use separate commands. The [Playwright configuration](../pos/playwright.merchant.config.ts) starts the four apps using a new test subdomain and refuses existing servers. The [test server](../ezPosBackend/scripts/merchant-test-server.mjs) uses the existing application and permission seed. Stop the scratch database after checking the results.
+3. From pos with E2E_DATABASE_URL still set, run `npm run test:merchant` first with MERCHANT_GUEST=1 and then with MERCHANT_GUEST=0. Use separate commands. The [Playwright configuration](../apps/web-pos/playwright.merchant.config.ts) starts the four apps using a new test subdomain and refuses existing servers. The [test server](../apps/api/scripts/merchant-test-server.mjs) uses the existing application and permission seed. Stop the scratch database after checking the results.
 
 ## Remaining decisions and limits
 

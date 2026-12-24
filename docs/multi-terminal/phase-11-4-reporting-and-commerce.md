@@ -6,7 +6,7 @@ Open **Reports** on a paired Windows register or **Reports and orders** on the p
 
 ## Test setup
 
-Use an isolated, migrated cloud database with installed sign-in and the corresponding [Windows](phase-09-windows-pilot.md) or [Android](phase-10-2-android-checkout.md) checkout settings. Apply [native-office-pilot.sql](../../ezPosBackend/drafts/native-office-pilot.sql) only on the pilot database. This optional receipt table is separate from automatic migrations, the previous waves and the integration job queue.
+Use an isolated, migrated cloud database with installed sign-in and the corresponding [Windows](phase-09-windows-pilot.md) or [Android](phase-10-2-android-checkout.md) checkout settings. Apply [native-office-pilot.sql](../../apps/api/drafts/native-office-pilot.sql) only on the pilot database. This optional receipt table is separate from automatic migrations, the previous waves and the integration job queue.
 
 Enable the desired environment switches with `true`, restart the test API and sign in again. A paired terminal, full access, active membership, `pos.view` and `cash_register.view` are required. A cash shift is unnecessary for these functions.
 
@@ -60,10 +60,10 @@ Disable the affected write switch first. Keep its read switch, the paired server
 
 ## Verification record
 
-- [Device integration tests](../../ezPosBackend/src/test/deviceSessions.integration.test.ts) use the same branch fixture for web, Windows and Android. They compare sales, discounts, refunds, expenses, stock, drawer cash, customer receivables and supplier payables. A restricted reader sees only allowed measures. Another branch cannot see the order or expense.
+- [Device integration tests](../../apps/api/src/test/deviceSessions.integration.test.ts) use the same branch fixture for web, Windows and Android. They compare sales, discounts, refunds, expenses, stock, drawer cash, customer receivables and supplier payables. A restricted reader sees only allowed measures. Another branch cannot see the order or expense.
 - The integration test races submissions with different request keys for one external order, retries after dispatch and rejects a changed payload. It checks one sale, one stock deduction, one package, one shipment, a single shipped event and the operation audit trail.
-- [Packaged Windows](../../pos/e2e/office-pilot.spec.ts) loses a response after the expense commits. Recovery returns the one original bill and the daily total agrees. With finance enabled, the API test verifies one balanced journal entry and no payment.
-- [Android SQLite tests](../../ezPosMobile/test/office.test.mjs) cover restart, scoped recovery, incorrect acknowledgements, review, decimal input and storage failure. An API 36 emulator also processed, packed and dispatched one fixture order. Four receipts referenced one sale with one package, one shipment and an unchanged amount due.
+- [Packaged Windows](../../apps/web-pos/e2e/office-pilot.spec.ts) loses a response after the expense commits. Recovery returns the one original bill and the daily total agrees. With finance enabled, the API test verifies one balanced journal entry and no payment.
+- [Android SQLite tests](../../apps/mobile/test/office.test.mjs) cover restart, scoped recovery, incorrect acknowledgements, review, decimal input and storage failure. An API 36 emulator also processed, packed and dispatched one fixture order. Four receipts referenced one sale with one package, one shipment and an unchanged amount due.
 - The isolated run covered 156 backend integration tests across 18 suites, including the optional reporting consistency test rerun with its mock enabled. Web verification covered 669 unit tests, 43 browser cases and a separate two-API concurrency case. The Windows package passed six unit tests and six end-to-end cases. The Android project passed 43 tests and exported a Hermes bundle.
 
 The pilot used test data and manual tracking. No real courier, merchant database or production integration delivery was used. Physical-device validation and production rollout remain outstanding.

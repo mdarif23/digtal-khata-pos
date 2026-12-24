@@ -27,7 +27,7 @@ The ten-minute preview binds the normalized payload and evidence to its actor, b
 - Migrations `0204_ai_briefing_preferences.sql` and `0205_ai_action_proposals.sql` add per-user preferences and assistant-owned proposal records. Existing assistant installs also depend on `0202_ai_usage_requests.sql` and `0203_ai_conversations.sql`. Use the standard backend migration runner for an approved environment.
 - Scheduled delivery uses the existing jobs switch and interval. A due notification can arrive on the next sweep. A missed calendar day is not delivered retroactively. Expired unconfirmed previews are removed by the scheduler after a one-day grace period. Confirmed proposals follow the database's normal tenant and user lifecycle. Recent drafts display the latest twenty authorized records.
 - Assistant evidence exports are CSV and Excel. Free-form SQL, arbitrary report dimensions, unsupported simulations, and financial estimates without source evidence have no execution path. Product help is limited to the documented catalog.
-- Relevant implementation is under `ezPosBackend/src/modules/aiAssistant`, `ezPosBackend/src/jobs/scheduler.ts`, the existing notifications service, and `pos/src/features/ai-assistant`. Backend approval and data parity tests use the existing local integration fixtures. Browser verification is in `pos/e2e/assistant.spec.ts`.
+- Relevant implementation is under `ezPosBackend/src/modules/aiAssistant`, `ezPosBackend/src/jobs/scheduler.ts`, the existing notifications service, and `apps/web-pos/src/features/ai-assistant`. Backend approval and data parity tests use the existing local integration fixtures. Browser verification is in `apps/web-pos/e2e/assistant.spec.ts`.
 
 ### Evaluation
 

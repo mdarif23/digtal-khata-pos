@@ -6,6 +6,20 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
+import { sourceBuild } from "./setup.mjs";
+
+test("source setup installs and compiles from the workspace above apps/api", () => {
+  const root = path.join(tmpdir(), "local server checkout");
+  const plan = sourceBuild(path.join(root, "apps", "api"), false);
+  assert.deepEqual(plan.npmArgs, ["--prefix", root, "ci", "--include=dev"]);
+  assert.equal(plan.compiler, path.join(root, "node_modules", "typescript", "bin", "tsc"));
+});
+
+test("installed roles skip source tools and cannot install into an ancestor", () => {
+  const installed = path.join(tmpdir(), "service", "ezPosBackend");
+  assert.equal(sourceBuild(installed, true), null);
+  assert.throws(() => sourceBuild(installed, false), /prebuilt installer/);
+});
 
 function fixture(t) {
   const root = mkdtempSync(path.join(tmpdir(), "ezpos setup test-"));

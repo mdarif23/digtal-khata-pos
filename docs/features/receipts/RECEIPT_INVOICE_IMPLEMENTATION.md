@@ -50,7 +50,7 @@ defaults / PUT receipt / PUT invoice / invalid-config 400s / unknown docType / b
 
 ## Phase 2 — Receipt Customization (frontend) ✅ (2026-11-04)
 
-- `pos/src/features/receipt-settings/` new feature:
+- `apps/web-pos/src/features/receipt-settings/` new feature:
   - `schemas/documentSettings.schema.ts` — Zod mirror of the backend contract (hand-synced, repo convention), `normalizeReceiptConfig/InvoiceConfig` for untrusted stored configs.
   - `api/receiptSettings.api.ts` — settings CRUD + business profile + logo upload/remove.
   - `hooks/useDocumentSettings.ts` — TanStack Query (`documentSettingsKeys` factory), toast-wrapped mutations, invalidation.
@@ -59,7 +59,7 @@ defaults / PUT receipt / PUT invoice / invalid-config 400s / unknown docType / b
   - `renderers/sampleData.ts` — clearly-labeled SAMPLE transaction (never hits the API).
 - `/settings/receipt` page (route + sidebar entry "Receipt & Invoice" gated `receipt_settings.view`): Tabs — Business Info / Receipt Design / Invoice Design / Printing — with a sticky **Live Preview** rendered by the same renderer as printing (iframe srcDoc, true paper width, auto-height). Drafts are local; Save commits per card; dirty detection; reset-to-defaults.
 - `BusinessInfoCard` (RHF+Zod, saves to existing business profile endpoint) + `LogoUploader` (client type/size validation → server validation; preview, replace, remove).
-- New UI primitive `pos/src/components/ui/tabs.tsx` (Base UI Tabs, kit style). `qrcode` + `@types/qrcode` added to pos (only new dependency).
+- New UI primitive `apps/web-pos/src/components/ui/tabs.tsx` (Base UI Tabs, kit style). `qrcode` + `@types/qrcode` added to pos (only new dependency).
 
 ## Phase 3 — Invoice Customization ✅ (2026-11-04)
 

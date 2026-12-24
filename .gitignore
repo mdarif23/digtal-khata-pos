@@ -7,6 +7,10 @@ node_modules/
 !.env.example
 !.env.production.example
 
+# Keep former website-local files private in existing checkouts.
+/ezPosWebsite/.env.example
+/ezPosWebsite/next-env.d.ts
+
 # Generated PDF previews and local print proofs
 /output/pdf/
 /tmp/pdfs/
@@ -36,7 +40,25 @@ Thumbs.db
 !.vscode/extensions.json
 
 # Bridge distribution zips (build artifacts served by the backend)
-ezPosBackend/public/downloads/*.zip
+/ezPosBackend/public/downloads/*.zip
+/apps/api/public/downloads/*.zip
+
+# Existing developer checkouts may retain local sessions after an app moves.
+/ezPosBackend/cj-*.txt
+/ezPosBackend/*cookies*.txt
+/pos/cj-*.txt
+/pos/*cookies*.txt
+/pos/*.local
+/pos/playwright-report/
+/pos/test-results/
+/pos/coverage/
+/ezPosWebsite/*.pem
+/ezPosMobile/android/
+/ezPosMobile/ios/
+/ezPosMobile/.expo/
+/ezPosMobile/*.keystore
+/ezPosMobile/*.jks
+/ezPosHardwareBridge/data/
 
 # Local QA reports, screenshots and regression evidence
 /EZPOS_END_TO_END_QA_REPORT.md

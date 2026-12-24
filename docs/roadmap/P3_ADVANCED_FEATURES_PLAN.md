@@ -41,7 +41,7 @@ Everything below was re-verified on this machine today; none of it is taken from
 | Frontend Vitest | `npx vitest run` (pos) | **24 failed / 269 passed (293)** while the full backend integration suite ran concurrently — durations up to 80 s indicate timeout pressure, not product defects. A clean serial re-run is required before implementation; the exact failing list will be recorded then (§L.4). |
 | Backend suite | `npm test` + `INTEGRATION_TESTS=1`, Node 22, `ezpos_test` (migrated 64→80 first) | **1035/1035 pass, 0 fail, 0 skipped, 152 suites** — fully green baseline; the prompt's historical "1057/1058 with 1 skip" no longer reflects this tree. |
 
-Backend test harness facts: node:test via tsx (`"test": "tsx --test --test-force-exit \"src/**/*.test.ts\""`), 106 suite files, integration suites self-skip unless `INTEGRATION_TESTS=1 && DATABASE_URL`, and `src/test/helpers/db.ts` **fails closed** unless `current_database() == "ezpos_test"`. Frontend: vitest + jsdom + MSW (`pos/vitest.config.ts`, `pos/src/test/setup.ts`).
+Backend test harness facts: node:test via tsx (`"test": "tsx --test --test-force-exit \"src/**/*.test.ts\""`), 106 suite files, integration suites self-skip unless `INTEGRATION_TESTS=1 && DATABASE_URL`, and `src/test/helpers/db.ts` **fails closed** unless `current_database() == "ezpos_test"`. Frontend: vitest + jsdom + MSW (`pos/vitest.config.ts`, `apps/web-pos/src/test/setup.ts`).
 
 ### 0.4 The P0/P1 base the program builds on (verified in code)
 
@@ -65,7 +65,7 @@ Five independent features; **no sale void in this phase**.
 
 Shared Phase-1 touchpoints (verified):
 
-- Pricing choke point (both sides must stay in lockstep): `pos/src/features/pos/cartPricing.ts:41-77` (client fallback) and `ezPosBackend/src/modules/sales/utils/cartPricing.ts:94-213, 325-519` (authoritative). Server evaluator returns `finalTotal` used by `validatePayments` (`ezPosBackend/src/modules/sales/sales.validation.ts:163-259` — paid + due must equal final total in poisha).
+- Pricing choke point (both sides must stay in lockstep): `apps/web-pos/src/features/pos/cartPricing.ts:41-77` (client fallback) and `ezPosBackend/src/modules/sales/utils/cartPricing.ts:94-213, 325-519` (authoritative). Server evaluator returns `finalTotal` used by `validatePayments` (`ezPosBackend/src/modules/sales/sales.validation.ts:163-259` — paid + due must equal final total in poisha).
 - Quote endpoint: `POST /api/sales/quote` → `salesExchangeController.quote` (`sales.routes.ts:39-44`) → `salesService.quoteSaleTotals` (`sales.service.ts:3569`), which mirrors `createSale` (`sales.service.ts:938`) evaluator-for-evaluator. Quote schema lives in `salesExchange.controller.ts:93-137`; create schema in `sales.schema.ts:74-110`.
 - PaymentModal consumes **only** `finalTotal` (`quotedFinalTotal` prop, `PaymentModal.tsx:253-268`) and never re-prices client-side — the architecture the prompt mandates is already in place and will be preserved.
 - Refund engine: `applySaleRefund` (`sales.service.ts:2004-2542`) already pro-rata-allocates the header-vs-lines delta (VAT − cart discount) by line total (`2044-2057`); a header-level charge automatically falls into this delta. This is the hook Phase 1 F1 uses for refund shares.
@@ -146,8 +146,8 @@ Report/status-predicate review for §3.4 will enumerate every sale-status filter
 
 Verified infrastructure:
 
-- `renderReceiptHtml` (`pos/src/features/receipt-settings/renderers/receiptHtml.ts:44`) is **frontend-only**; backend `getSaleReceipt` (`sales.service.ts:574-796`) supplies `SaleReceiptData`. Branding via `DocumentBranding` + `documentSettings` config. Print = iframe `window.print()` (`usePrintReceipt.ts:92-128`); client PDF today exists only for barcode labels (jsPDF, `pos/src/features/barcodes/labelPdf.ts:30`).
-- ESC/POS non-ASCII → `?` mapping is explicit at `pos/src/hardware/escpos.ts:42-52` (comment even says Bengali stays on browser-print fallback). Transport is **WebUSB only** (`pos/src/hardware/usb.ts`, printer class code 7); hardware store `useHardwareStore` (`deviceManager.ts:39-69`).
+- `renderReceiptHtml` (`apps/web-pos/src/features/receipt-settings/renderers/receiptHtml.ts:44`) is **frontend-only**; backend `getSaleReceipt` (`sales.service.ts:574-796`) supplies `SaleReceiptData`. Branding via `DocumentBranding` + `documentSettings` config. Print = iframe `window.print()` (`usePrintReceipt.ts:92-128`); client PDF today exists only for barcode labels (jsPDF, `apps/web-pos/src/features/barcodes/labelPdf.ts:30`).
+- ESC/POS non-ASCII → `?` mapping is explicit at `apps/web-pos/src/hardware/escpos.ts:42-52` (comment even says Bengali stays on browser-print fallback). Transport is **WebUSB only** (`apps/web-pos/src/hardware/usb.ts`, printer class code 7); hardware store `useHardwareStore` (`deviceManager.ts:39-69`).
 - CFD: pairing = one-time 8-char code (SHA-256 hashed, 10-min TTL) → 48-hex display token stored hashed in `cfd_displays` (`cfd.service.ts:30-102`); SSE at `GET /api/cfd/stream?token=` (`cfd.routes.ts:106-136`); **in-memory fan-out registry holds ONE client per displayId** (`cfd.service.ts:139-147`) — multi-display needs a registry keyed to allow several streams per display (or several displays registered per register); POS target stored in localStorage `"ezpos.cfd.pushDisplayId"` (`CfdManageDialog.tsx:36`, read in `PosPage.tsx:412-423`). Push schema `discountTotal/vatTotal/grandTotal/paidTotal/dueTotal` (`cfd.routes.ts:140-159`).
 - Realtime module precedent for multi-client SSE + one-time 30-second tickets: `realtime.service.ts:36-67` — reusable for the receipt-share token design.
 
@@ -156,11 +156,11 @@ Verified infrastructure:
 | Item | Notes |
 |---|---|
 | Dependency | `react-i18next` + `i18next` (no backend change) |
-| Files | `pos/src/i18n/index.ts` (init), `pos/src/i18n/locales/{en,bn}/{common,pos,payment,saleSuccess,register}.json` — resource-per-feature namespaces |
+| Files | `apps/web-pos/src/i18n/index.ts` (init), `apps/web-pos/src/i18n/locales/{en,bn}/{common,pos,payment,saleSuccess,register}.json` — resource-per-feature namespaces |
 | Screens (initial scope only) | `PosPage`, `CartItems`, `PaymentModal`, `SaleSuccessDialog`, register (open/close drawer) dialog |
 | Language control | persisted localStorage key `"ezpos.lang"` (matches existing `ezpos.*` key precedents); selector in header/settings |
-| Formatting | money stays `formatCurrency` (`pos/src/lib/format.ts:23`, deterministic `Intl.NumberFormat("en-US")` + `৳` — BDT semantics preserved); dates via `formatDate/formatDateTime` (`format.ts:42-49`) with locale-aware option; receipt formatters stay as-is in Phase 5 |
-| SW interaction | `pos/public/sw.js` v2 is network-first for navigations and cache-first only for hashed `/assets/*` — translation JSON imported through the bundle (hashed) automatically busts cache; no SW change needed (verified `sw.js:16-67`) |
+| Formatting | money stays `formatCurrency` (`apps/web-pos/src/lib/format.ts:23`, deterministic `Intl.NumberFormat("en-US")` + `৳` — BDT semantics preserved); dates via `formatDate/formatDateTime` (`format.ts:42-49`) with locale-aware option; receipt formatters stay as-is in Phase 5 |
+| SW interaction | `apps/web-pos/public/sw.js` v2 is network-first for navigations and cache-first only for hashed `/assets/*` — translation JSON imported through the bundle (hashed) automatically busts cache; no SW change needed (verified `sw.js:16-67`) |
 | Fallback | `fallbackLng: "en"`; `react-i18next` returns the English string for missing keys — no raw key paths can render (dev-only `saveMissing`/console logging during the program) |
 
 No i18n machinery exists today (verified: no i18next deps, no locale files, ~340 .tsx files with inline English literals).
@@ -202,7 +202,7 @@ Rejected alternative: a jsonb `charges` column on `sales` — simpler migration 
 
 1. `charges?: [{ label: string(1..120), amount: number(>=0) }]` added to **both** `quoteSchema` (`salesExchange.controller.ts:93-137`) and `createSalePayloadSchema` (`sales.schema.ts:74-110`), and to the frontend `cartSchema` (`cart.schema.ts:20-63`) + cart store. Zod: label trimmed non-empty, amount finite ≥ 0, max 20 charges, max total charge sanity cap (e.g. ≤ final base — enforced server-side during evaluation, not by magic constant).
 2. Server evaluation (single choke point): `chargesTotal = roundMoney(Σ amounts)`; `finalTotal = roundMoney(afterDiscount + vat + chargesTotal)` in **both** `getCartTotals` (`utils/cartPricing.ts:211`) and `getCartTotalsWithTaxRules` (`utils/cartPricing.ts:516`). The quote response gains `chargesTotal` and per-charge echo. `validatePayments` is untouched — paid + due still must equal `finalTotalWithCoupon` (charges are inside it).
-3. Client evaluator (`pos/src/features/pos/cartPricing.ts:41-77`) gets the identical formula so the offline/fallback display matches; the server remains authoritative (existing convention, `quote.api.ts:4-9`).
+3. Client evaluator (`apps/web-pos/src/features/pos/cartPricing.ts:41-77`) gets the identical formula so the offline/fallback display matches; the server remains authoritative (existing convention, `quote.api.ts:4-9`).
 4. **Quote equals checkout** is preserved by construction: `quoteSaleTotals` and `createSale` share the same evaluators; PaymentModal keeps charging `quotedFinalTotal` only.
 5. Persistence: sale header insert gains no new money column; `sale_charges` rows are inserted in the sale transaction; `deliveryFee` stays untouched (storefront-only semantics — POS charges must **not** be written into `deliveryFee`, which online profitability treats as shipping income).
 
@@ -408,14 +408,14 @@ Multi-batch FEFO ordering; manual selection honored; expired blocked (or approva
 
 ### G.1 Permission and API
 
-- New permission `sales.void` (backend `PERMISSION_CATALOG` under a `// Sales` group, `permissions.ts:18-232`; mirror in `pos/src/lib/rbac.ts`; added to `DEFAULT_ROLE_PERMISSIONS.manager` — following the landed-cost template commit `ed304294`). Enforced with `requirePermission("sales.void")` on the route — UI visibility is not authorization.
+- New permission `sales.void` (backend `PERMISSION_CATALOG` under a `// Sales` group, `permissions.ts:18-232`; mirror in `apps/web-pos/src/lib/rbac.ts`; added to `DEFAULT_ROLE_PERMISSIONS.manager` — following the landed-cost template commit `ed304294`). Enforced with `requirePermission("sales.void")` on the route — UI visibility is not authorization.
 - `POST /api/sales/:id/cancel` body `{ reason: string(3..500), approvalToken? }`, route stack `write` + `requireLocationAccess` + `requirePermission("sales.void")` (mirrors refund routes, `sales.routes.ts:52-63`).
 
 ### G.2 Business rules
 
 - Only `status = "completed"` sales with **zero existing `sale_refunds` rows** may be voided (decision D11 — voiding partially-refunded sales composes badly with refund-derived credit/loyalty reversals; v1 blocks it with a clear 409). `held`/`pending`/`refunded`/already-`cancelled` are rejected.
 - Void is same-business + same-location enforced (the sale row is fetched with both predicates).
-- Approval: `isApprovalRequired(businessId, "sale_cancel")` from `approval_required` config (key already typed, `posSettings.ts:18-23`) + `approvalToken` verification via `managerApproval.ts` (refund-path precedent). Wiring needed: `CONFIG_KEY_BY_OP` (`managerApproval.ts:317-324`) gains `"sale.cancel" → "sale_cancel"`, and `APPROVAL_OPS` (`:37-42`) maps the op to the approver permission (`sales.void`). Frontend reuses the existing PIN dialog `ManagerApprovalDialog.tsx` (`pos/src/features/cashRegisters/components/`, `verifyPinApi`) — note refunds today don't yet pass `approvalToken` from the UI; void ships with it wired from day one.
+- Approval: `isApprovalRequired(businessId, "sale_cancel")` from `approval_required` config (key already typed, `posSettings.ts:18-23`) + `approvalToken` verification via `managerApproval.ts` (refund-path precedent). Wiring needed: `CONFIG_KEY_BY_OP` (`managerApproval.ts:317-324`) gains `"sale.cancel" → "sale_cancel"`, and `APPROVAL_OPS` (`:37-42`) maps the op to the approver permission (`sales.void`). Frontend reuses the existing PIN dialog `ManagerApprovalDialog.tsx` (`apps/web-pos/src/features/cashRegisters/components/`, `verifyPinApi`) — note refunds today don't yet pass `approvalToken` from the UI; void ships with it wired from day one.
 - Reason required; recorded on new columns `sales.cancel_reason`, `sales.cancelled_by_user_id`, `sales.cancelled_at` (migration J.6) — plus the existing audit service records the operation.
 - Status flips to `cancelled` (enum value already exists, `sales.ts:30-36`); `invoiceNumber` is preserved forever (per-business unique index keeps the number reserved — `sales.ts:206-209`).
 - Double-void protection: status check + sale-row `.for("update")` lock inside the transaction (prevents simultaneous duplicate voids — second transaction sees `cancelled` and fails, the `applySaleRefund:2032` locking precedent). Also note: the terminal/offline client cannot void — no offline op type is added.
@@ -482,8 +482,8 @@ Void cash sale / split-payment sale / loyalty sale / coupon+promotion sale / bat
 ## I. Bangla localization — design
 
 - Dependencies: `i18next`, `react-i18next` (frontend only; no backend change, no schema change).
-- Init: `pos/src/i18n/index.ts` — `fallbackLng: "en"`, `interpolation.escapeValue: false`, resources bundled (imported JSON → hashed assets → SW-cache-safe, verified §Phase 5 row), `returnNull: false`, dev-only `saveMissing` + missing-key console logger during the program; **`parseMissingKeyHandler` falls back to the key's English default via `defaultValue` in `t()` calls** — no raw key path can ever render (belt: `fallbackLng`; suspenders: every `t()` call passes a `defaultValue` equal to the current English string).
-- Keys: stable, feature-scoped — `pos.cart.*`, `pos.payment.*`, `pos.success.*`, `pos.register.*`, `common.*` — organized under `pos/src/i18n/locales/{en,bn}/`. The five initial screens get `t()` with preserved English as `defaultValue` (zero visual change in `en`).
+- Init: `apps/web-pos/src/i18n/index.ts` — `fallbackLng: "en"`, `interpolation.escapeValue: false`, resources bundled (imported JSON → hashed assets → SW-cache-safe, verified §Phase 5 row), `returnNull: false`, dev-only `saveMissing` + missing-key console logger during the program; **`parseMissingKeyHandler` falls back to the key's English default via `defaultValue` in `t()` calls** — no raw key path can ever render (belt: `fallbackLng`; suspenders: every `t()` call passes a `defaultValue` equal to the current English string).
+- Keys: stable, feature-scoped — `pos.cart.*`, `pos.payment.*`, `pos.success.*`, `pos.register.*`, `common.*` — organized under `apps/web-pos/src/i18n/locales/{en,bn}/`. The five initial screens get `t()` with preserved English as `defaultValue` (zero visual change in `en`).
 - Language control: header/settings control writing `"ezpos.lang"`; `i18next-browser-languagedetector` **not** added (one manual reader/writer matches the codebase's minimal-dependency style — existing `ezpos.*` localStorage keys are hand-managed).
 - Numbers/money/dates: money keeps `formatCurrency` (deterministic, `৳`, `format.ts:23`) — **BDT semantics and digit grouping stay Latin** in Phase 5 (Bangla numerals are a later approved phase; mixing digit systems in a till UI is a correctness risk, flagged in the report). Dates: `formatDate/formatDateTime` gain an optional locale parameter fed from the active language (`date-fns` supports `bn` locale; `format.ts:42-49`).
 - Checkout safety: language switch re-renders labels only; PaymentModal math and quote consumption are language-independent (no strings in the pricing path — verified). Acceptance: switch en→bn→en, complete a sale in both, verify dialogs/errors/dates/amounts, zero raw key paths visible, all checkout controls operable.
@@ -515,7 +515,7 @@ Tenant/location implications: every new table carries `business_id` with FK + in
 
 ## K. Permission proposal
 
-| Permission | Backend `permissions.ts` | Frontend `pos/src/lib/rbac.ts` | `DEFAULT_ROLE_PERMISSIONS` | Enforced at |
+| Permission | Backend `permissions.ts` | Frontend `apps/web-pos/src/lib/rbac.ts` | `DEFAULT_ROLE_PERMISSIONS` | Enforced at |
 |---|---|---|---|---|
 | `sales.void` | new key (module `sales`) | mirror | `manager` (NOT cashier) | `POST /api/sales/:id/cancel` route + UI gating |
 | expired-batch override | **no new permission** (D7: approval-token flow via `approval_required.sale_expired_batch`) | n/a | n/a | `createSale` approval check |

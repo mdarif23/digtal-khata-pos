@@ -31,7 +31,7 @@ The project base was `506c0c58` with local changes. The Windows archives are pin
 
 ## Support incident rehearsal
 
-The [integration test](../../ezPosBackend/src/test/internalPilot.integration.test.ts) used the same recovery API as **Settings → Hardware → Receipt and payment recovery**. The operator was simulated. The [cashier guide](phase-13-shift-guide.md) still needs a supervised walkthrough with a person.
+The [integration test](../../apps/api/src/test/internalPilot.integration.test.ts) used the same recovery API as **Settings → Hardware → Receipt and payment recovery**. The operator was simulated. The [cashier guide](phase-13-shift-guide.md) still needs a supervised walkthrough with a person.
 
 | Observed state | Response and evidence |
 |---|---|
@@ -49,7 +49,7 @@ Use [the isolated lab setup](phase-13-pilot.md#repeat-in-the-isolated-lab), disp
 
 1. From the root, run `node scripts/verify-phase12.mjs --check LAB_DIR ANDROID_DIR` and `node scripts/reconcile-phase13.mjs --check LAB_DIR lab-20261216-1305` before the exercise.
 2. For `handover134windows.log`, use the candidate-first [Windows drill](phase-13-pilot.md#repeat-in-the-isolated-lab) with no Android operation switches. From `pos` run `npm run test:e2e -- windows-upgrade pos-checkout queue-recovery --workers=1 --reporter=list`.
-3. For `handover134groups.log`, from `ezPosBackend` enable `EZPOS_INTERNAL_PILOT=1` and `EZPOS_HANDOVER_TEST=1` for this process only. Leave `EZPOS_RECONCILIATION_RUN` unset. Run `node --import tsx --test --test-force-exit --test-reporter=spec --test-name-pattern="controlled groups" src/test/internalPilot.integration.test.ts`. The test restores its in-process switches on exit.
+3. For `handover134groups.log`, from `apps/api` enable `EZPOS_INTERNAL_PILOT=1` and `EZPOS_HANDOVER_TEST=1` for this process only. Leave `EZPOS_RECONCILIATION_RUN` unset. Run `node --import tsx --test --test-force-exit --test-reporter=spec --test-name-pattern="controlled groups" src/test/internalPilot.integration.test.ts`. The test restores its in-process switches on exit.
 4. For `handover134off.log`, clear native switches and run `npm run test:e2e -- pos-checkout queue-recovery --workers=1 --reporter=list` from `pos`. For `handover134units.log`, run `npm test -- --maxWorkers=3 --testTimeout=15000` there.
 5. From the root run `node --test scripts/verify-phase13-handover.test.mjs` and `node scripts/verify-phase13-handover.mjs LAB_DIR`. Compare the original captures using `node scripts/verify-phase13-handover.mjs --check LAB_DIR`. Review fresh results separately because timings change the digests. Stop the lab services.
 

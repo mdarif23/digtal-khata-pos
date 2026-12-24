@@ -53,7 +53,7 @@ Backfill only links evidenced by receipts or transfer provenance. Keep ambiguous
 
 ### Foundation rollout
 
-Apply migrations `0208_inventory_expiry_policies` and `0209_manufacturer_lot_provenance` with `npm run db:migrate` from `ezPosBackend` before deploying the matching API and POS. The migrations add empty policy and identity tables and a nullable link to existing layers. There is no inferred historical lot backfill. Production migration and rollout require approval. Confirm the business timezone, exercise a split receipt, review one short-date rejection, and verify a mixed-layer test sale and the report from an assigned branch before scaling rollout.
+Apply migrations `0208_inventory_expiry_policies` and `0209_manufacturer_lot_provenance` with `npm run db:migrate` from `apps/api` before deploying the matching API and POS. The migrations add empty policy and identity tables and a nullable link to existing layers. There is no inferred historical lot backfill. Production migration and rollout require approval. Confirm the business timezone, exercise a split receipt, review one short-date rejection, and verify a mixed-layer test sale and the report from an assigned branch before scaling rollout.
 
 For a configuration rollback, set the override fields to inherit and retain the recorded lot identities. Before any code rollback to a release that honors the legacy expired-sale override, set and verify the older `block` setting. A code rollback also restores the older date comparison and report behavior. Preserve both migrations and any receiving records made with them.
 

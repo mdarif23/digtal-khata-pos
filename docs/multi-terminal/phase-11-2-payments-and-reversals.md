@@ -6,7 +6,7 @@ This wave extends the [Windows pilot](phase-09-windows-pilot.md) and [Android ch
 
 ## Test setup
 
-Apply [native-trade-pilot.sql](../../ezPosBackend/drafts/native-trade-pilot.sql) manually to an isolated migrated test database. Keep the existing installed-device and platform settings from [Phase 11.1](phase-11-1-register-operations.md). The register operations draft and switches are needed for the Phase 11.1 drawer and collection functions. The trade table is separate. No receipt backfill is required.
+Apply [native-trade-pilot.sql](../../apps/api/drafts/native-trade-pilot.sql) manually to an isolated migrated test database. Keep the existing installed-device and platform settings from [Phase 11.1](phase-11-1-register-operations.md). The register operations draft and switches are needed for the Phase 11.1 drawer and collection functions. The trade table is separate. No receipt backfill is required.
 
 The trade table records the operation UUID, business, location, terminal, user, shift, keyed owner and request digests, action, receipt and creation time. The existing verified checkout JSON stores the original native shift ID for callback validation. Upgrade the API and all callback workers together before enabling split card or QR payments. An older finalizer cannot process the cash part. Keep the updated readers during rollback.
 
@@ -44,9 +44,9 @@ Both clients write a scoped UUID to SQLite before sending. The local journal exc
 
 ## Evidence
 
-The [device integration suite](../../ezPosBackend/src/test/deviceSessions.integration.test.ts) exercises both device identities, concurrent retries, disabled features, stale requests, PIN enforcement, original-invoice links, partial return limits, stock, drawer totals and simulated SSLCommerz verification. The test sends BDT 30 to the simulated provider for a BDT 40 sale with BDT 10 cash. A full return issues one BDT 30 card refund and records BDT 10 cash out. Checking the receipt again keeps the refund count at one. A separate BDT 40 Bangla QR sale verifies the full electronic amount.
+The [device integration suite](../../apps/api/src/test/deviceSessions.integration.test.ts) exercises both device identities, concurrent retries, disabled features, stale requests, PIN enforcement, original-invoice links, partial return limits, stock, drawer totals and simulated SSLCommerz verification. The test sends BDT 30 to the simulated provider for a BDT 40 sale with BDT 10 cash. A full return issues one BDT 30 card refund and records BDT 10 cash out. Checking the receipt again keeps the refund count at one. A separate BDT 40 Bangla QR sale verifies the full electronic amount.
 
-The [packaged Windows scenario](../../pos/e2e/trade-pilot.spec.ts) drops a committed split-sale response, reloads and checks one invoice, one return, BDT 50 remaining due and the restored quantity. [Mobile SQLite tests](../../ezPosMobile/test/trade.test.mjs) cover restart, incorrect acknowledgements, failed storage, confidential fields and pending refunds.
+The [packaged Windows scenario](../../apps/web-pos/e2e/trade-pilot.spec.ts) drops a committed split-sale response, reloads and checks one invoice, one return, BDT 50 remaining due and the restored quantity. [Mobile SQLite tests](../../apps/mobile/test/trade.test.mjs) cover restart, incorrect acknowledgements, failed storage, confidential fields and pending refunds.
 
 On the Android API 36 emulator, a BDT 20 split sale posted BDT 5 cash and BDT 15 due. A manager-approved void returned BDT 5, removed BDT 15 from outstanding credit, restored the two items and closed with zero drawer variance. The original cancelled invoice retains its historical amount. The web customer due list excludes it.
 

@@ -25,8 +25,8 @@ Date: 2026-11-08 · Approved design: [phase-0-audit-and-architecture.md](./phase
 
 ## Files changed
 
-**New:** `src/modules/pricing/pricing.apply.service.ts`, `src/test/pricingApply.integration.test.ts`, `pos/src/features/pricing/pages/{PriceProposalsPage,BulkUpdatePage}.tsx`.
-**Modified:** `pricing.validation.ts` (+bulk/proposal schemas), `pricing.controller.ts` (+6 handlers), `pricing.routes.ts` (+6 routes), `pos/src/features/pricing/pricing.{api,types}.ts` + `hooks/usePricing.ts`, `pricing.wiring.test.ts`.
+**New:** `src/modules/pricing/pricing.apply.service.ts`, `src/test/pricingApply.integration.test.ts`, `apps/web-pos/src/features/pricing/pages/{PriceProposalsPage,BulkUpdatePage}.tsx`.
+**Modified:** `pricing.validation.ts` (+bulk/proposal schemas), `pricing.controller.ts` (+6 handlers), `pricing.routes.ts` (+6 routes), `apps/web-pos/src/features/pricing/pricing.{api,types}.ts` + `hooks/usePricing.ts`, `pricing.wiring.test.ts`.
 
 ## Database changes
 

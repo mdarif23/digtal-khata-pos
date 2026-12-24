@@ -42,9 +42,9 @@ what the codebase already does at checkout:
 | Layer | Tech | Notes |
 |---|---|---|
 | Backend | Express 5 + TS + Drizzle + PostgreSQL | `ezPosBackend/src`, modules pattern `schema zod → service → controller → routes`, mounted under `/api/*` in `app.ts` |
-| POS frontend | React 19 + Vite + Tailwind v4 + Zustand + TanStack Query | `pos/src`, feature dirs `features/<domain>/{api,types,hooks,pages,components}` |
+| POS frontend | React 19 + Vite + Tailwind v4 + Zustand + TanStack Query | `apps/web-pos/src`, feature dirs `features/<domain>/{api,types,hooks,pages,components}` |
 | Storefront | Next.js (`ezPosStorefront`) | Reads catalog via backend service; sells at `product_variants.sellingPrice` (`ezPosBackend/src/modules/storefront/storefront.catalog.service.ts:96`) |
-| Tenancy | `business_id` everywhere; `X-Business-Id` header verified server-side (`pos/src/api/axios.ts`); location scoping via `requireLocationAccess()` |
+| Tenancy | `business_id` everywhere; `X-Business-Id` header verified server-side (`apps/web-pos/src/api/axios.ts`); location scoping via `requireLocationAccess()` |
 | RBAC | `src/rbac/permissions.ts` catalog → `DEFAULT_ROLE_PERMISSIONS` (owner, manager, cashier, accountant + custom roles, wildcard `*`) → `ensureRbacSeed()` upserts at boot (`src/rbac/seed.ts`) → `requirePermission()` middleware |
 
 **Baseline health:** branch is clean at the UOM merge (PR #71). Backend suite was 864/864 green on the merged tree per the UOM program record. Migration numbering: next free is **0063**.
@@ -129,7 +129,7 @@ POS cart (client)                    quote POST /sales/quote          createSale
 5. **Held carts** (`src/db/schema/heldSales.ts`) store a slim snapshot (variantId, qty, discount, serials, UOM ids) under an explicit **not-trusted-prices contract**: resume re-resolves prices/stock live. Compatible with this system by construction.
 6. **Refunds/exchanges** work from immutable `sale_items` snapshots; exchange replacement lines go through the same normalization (`sales.service.ts:2508`).
 7. **Sale header snapshots** (`src/db/schema/sales.ts`): `subtotal`, `discount` (**conflates line + cart discounts** — see risk §12.1), `vat`, `finalTotal`, `dueAmount`, `paymentStatus`, invoice number from `document_sequences`. **Sale-item snapshots** (`saleItems.ts`): `selling_price` (14,6 per-base), `discount`, `cost_at_sale`, `tax_amount` + `tax_detail` jsonb, UOM snapshot columns.
-8. **Customer change repricing plumbing already exists:** `quoteSaleApi` payload already carries `customerId` (`pos/src/features/pos/quote.api.ts:39`), so "recalculate when customer changes" rides the existing quote loop.
+8. **Customer change repricing plumbing already exists:** `quoteSaleApi` payload already carries `customerId` (`apps/web-pos/src/features/pos/quote.api.ts:39`), so "recalculate when customer changes" rides the existing quote loop.
 
 ### 4.2 VAT/tax flow
 
@@ -182,15 +182,15 @@ System roles per business: **owner, manager, cashier, accountant** (`src/rbac/pe
 
 - Route chains: `requireAuth → requireBusinessContext() → requireLocationAccess() → [requireFullAccess] → requirePermission(key)` (`modules/products/products.routes.ts:15-21` pattern).
 - **Cost sanitization exists:** `stripCostData()` (`src/rbac/sanitize.ts`) strips cost fields from catalog payloads for callers without `products.view_cost`. The pricing UI reuses this — cost columns in Pricing pages are permission-controlled, and the PricingCostProvider's output must never be serialized to a caller lacking the cost permission.
-- Adding a permission end-to-end (verified procedure): (1) append the key to `PERMISSION_CATALOG` **and** to the relevant role arrays in `DEFAULT_ROLE_PERMISSIONS` (`src/rbac/permissions.ts`) — but note roles are created per business, so this only affects *future* businesses; (2) **the migration must retro-grant** the key to existing businesses' roles via `INSERT INTO role_permissions … SELECT … JOIN permissions` — exact precedent `drizzle/0039_expense_payments_foundation.sql:136-161`, because `ensureRbacSeed()` (`src/rbac/seed.ts`, called at `server.ts:18`) inserts *keys only*, never grants; (3) enforce with `requirePermission(key)` after the read/write chain (`middleware/permissions.ts` — wildcard-aware, 403 constant body); (4) mirror the key in the frontend catalog `pos/src/lib/rbac.ts` (feeds the Roles matrix) + nav `permission:` fields + `<RequirePermission>` route wrappers.
+- Adding a permission end-to-end (verified procedure): (1) append the key to `PERMISSION_CATALOG` **and** to the relevant role arrays in `DEFAULT_ROLE_PERMISSIONS` (`src/rbac/permissions.ts`) — but note roles are created per business, so this only affects *future* businesses; (2) **the migration must retro-grant** the key to existing businesses' roles via `INSERT INTO role_permissions … SELECT … JOIN permissions` — exact precedent `drizzle/0039_expense_payments_foundation.sql:136-161`, because `ensureRbacSeed()` (`src/rbac/seed.ts`, called at `server.ts:18`) inserts *keys only*, never grants; (3) enforce with `requirePermission(key)` after the read/write chain (`middleware/permissions.ts` — wildcard-aware, 403 constant body); (4) mirror the key in the frontend catalog `apps/web-pos/src/lib/rbac.ts` (feeds the Roles matrix) + nav `permission:` fields + `<RequirePermission>` route wrappers.
 
 ---
 
 ## 8. Frontend architecture (audit area G)
 
-- **Nav:** `pos/src/config/navigation.ts` — sectioned sidebar, each item with `permission:`/`anyPermission:`; sections include Dashboard, POS, Reports, Inventory, Sales, Contacts, Expenses, **Finance & Growth** (the newest exemplar), Procurement, Promotions, Locations, Attendance, Users, Roles, Taxes, Backups, Receipt settings. A new **Pricing** section slots beside Promotions/Taxes.
-- **Routes:** `pos/src/routes/AppRoutes.tsx` (flat route list, permission-wrapped).
-- **API layer:** `pos/src/api/axios.ts` (in-memory access token, `X-Business-Id` + location + terminal headers, silent refresh). Feature pattern: `features/<domain>/xxx.api.ts` + `xxx.types.ts` + `hooks/useXxx.ts` (TanStack Query key factories) + `pages/` — the finance feature (`features/finance/`) is the canonical exemplar, including `finance.wiring.test.ts` vitest wiring tests.
+- **Nav:** `apps/web-pos/src/config/navigation.ts` — sectioned sidebar, each item with `permission:`/`anyPermission:`; sections include Dashboard, POS, Reports, Inventory, Sales, Contacts, Expenses, **Finance & Growth** (the newest exemplar), Procurement, Promotions, Locations, Attendance, Users, Roles, Taxes, Backups, Receipt settings. A new **Pricing** section slots beside Promotions/Taxes.
+- **Routes:** `apps/web-pos/src/routes/AppRoutes.tsx` (flat route list, permission-wrapped).
+- **API layer:** `apps/web-pos/src/api/axios.ts` (in-memory access token, `X-Business-Id` + location + terminal headers, silent refresh). Feature pattern: `features/<domain>/xxx.api.ts` + `xxx.types.ts` + `hooks/useXxx.ts` (TanStack Query key factories) + `pages/` — the finance feature (`features/finance/`) is the canonical exemplar, including `finance.wiring.test.ts` vitest wiring tests.
 - **POS cart:** `features/pos/stores/useCartStore.ts`; totals via quote endpoint with local-math fallback (`features/pos/quote.api.ts`).
 - **Existing pricing-adjacent UI:** product table price columns, product form price fields, Coupons page (`/coupons`), Tax Rates page (`/tax-rates`), procurement price monitoring (supplier-side). No pricing-rules UI exists.
 
@@ -213,7 +213,7 @@ New schema `src/db/schema/pricing.ts`; new migrations `drizzle/0063_pricing_foun
 - `app.ts` — mount `/api/pricing/*`
 - `modules/productImport/importSession.service.ts` — optional: record history on import-driven price writes (decision point, §17)
 
-**New frontend** `pos/src/features/pricing/` + edits to `config/navigation.ts`, `routes/AppRoutes.tsx`, product pages (pricing-source column), POS cart (discount breakdown display; price-override UI for permitted roles), receipt/invoice rendering of adjustment breakdown.
+**New frontend** `apps/web-pos/src/features/pricing/` + edits to `config/navigation.ts`, `routes/AppRoutes.tsx`, product pages (pricing-source column), POS cart (discount breakdown display; price-override UI for permitted roles), receipt/invoice rendering of adjustment breakdown.
 
 **Not modified:** `inventoryBatches`/landed-cost/purchase modules (cost consumed read-only via provider), reports formulas, tax engine, refund/exchange math, storefront pricing (inherits effective price automatically).
 
@@ -323,7 +323,7 @@ Envelope/pagination conventions (verified mixed codebase): new-module reads retu
 
 ## 15. Proposed frontend module
 
-`pos/src/features/pricing/` (finance-feature pattern): `pricing.api.ts`, `pricing.types.ts`, `hooks/usePricing.ts`, `pages/` — Pricing Dashboard, Settings, Rules (global/category), Product & Variant Pricing matrix (cost column behind `products.view_cost`, pricing-source badge "inherited from category X" / "override", preview on entry), Customer Groups, Promotions, Price History, Proposals review (Mode A), Bulk Update wizard (filter → preview table → apply).
+`apps/web-pos/src/features/pricing/` (finance-feature pattern): `pricing.api.ts`, `pricing.types.ts`, `hooks/usePricing.ts`, `pages/` — Pricing Dashboard, Settings, Rules (global/category), Product & Variant Pricing matrix (cost column behind `products.view_cost`, pricing-source badge "inherited from category X" / "override", preview on entry), Customer Groups, Promotions, Price History, Proposals review (Mode A), Bulk Update wizard (filter → preview table → apply).
 Nav: new **Pricing** section in `config/navigation.ts`; routes in `AppRoutes.tsx`. POS cart: show per-line adjustment breakdown from quote response; customer switch already triggers re-quote; price-override UI (long-press/context menu on line) visible only with `pricing.price_override`, reason prompt when below minimum.
 Conventions verified: query-key factory per feature (`financeKeys` pattern in `features/finance/hooks/useFinance.ts`), `@tanstack/react-table` data-tables, react-hook-form + zodResolver dialogs, `toast.add`/`createEntityPromiseToast`, `PermissionGuard`/`PermissionButton`/`RequirePermission` (`components/common/PermissionGuard.tsx`), a **pricing wiring test** asserting backend↔frontend key parity + nav gates (template `features/finance/finance.wiring.test.ts`). **Caveat:** do not copy `features/finance/finance.api.ts`'s import — it uses bare `axios` instead of the shared instance (`@/api/axios`); use the shared instance. A shared `formatCurrency` util does not exist (per-feature `Intl.NumberFormat("en-BD")` helpers) — the pricing feature should add one small helper rather than another local copy.
 
@@ -334,7 +334,7 @@ Conventions verified: query-key factory per feature (`financeKeys` pattern in `f
 **Unit (`pricing.engine.test.ts`)** — the 20 mandated cases: markups 10/20/30%; margins 20/50%; margin ≥ 100 rejected; fixed price; category inheritance; product override; variant override; global fallback; customer percentage discount; fixed discount; stacking order; max-discount cap; each rounding mode; minimum-price warning/block; negative-profit flag; missing-cost → explicit unavailable; decimal precision (poisha/micros invariants).
 **Backend integration (Node built-in test runner via `tsx --test`, suites in `src/test/*.integration.test.ts`)** — double guard `INTEGRATION_TESTS=1` + `DATABASE_URL` with fail-closed `ezpos_test` assertion; fixtures `src/test/helpers/fixtures.ts` (`createOwnerCtx`, `authHeaders`, `postJson/getJson`), ephemeral-port `buildApp().listen(0)`; auth rate limits auto-relax under `INTEGRATION_TESTS=1` (`config/env.ts:55-62`):
 `pricingApi.integration.test.ts` (rules CRUD, partial-unique conflicts, tenant isolation, RBAC matrix incl. retro-grant verification), `pricingPos.integration.test.ts` (quote+createSale with group discount, promotion stacking configs, price-override permission matrix, below-minimum block/override-audit, customer change repricing, UOM line + group discount combined, coupon interplay), `pricingApply.integration.test.ts` (materialize→history, bulk, proposals approve→apply, Mode-B sweep + duplicate-run prevention, purchase-cost change → proposal), `pricingReports.integration.test.ts` (group profitability + promotion performance from snapshots; profit report unchanged vs pre-feature fixtures).
-**Regression:** full backend suite must stay green (864 baseline); POS vitest (vitest + MSW setup, `pos/src/test/`) + existing quote/coupon suites keep semantics; new frontend wiring tests mirroring `finance.wiring.test.ts`.
+**Regression:** full backend suite must stay green (864 baseline); POS vitest (vitest + MSW setup, `apps/web-pos/src/test/`) + existing quote/coupon suites keep semantics; new frontend wiring tests mirroring `finance.wiring.test.ts`.
 
 ---
 

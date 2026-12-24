@@ -19,7 +19,7 @@ services:
   backend:
     build:
       context: .
-      dockerfile: ezPosBackend/Dockerfile
+      dockerfile: apps/api/Dockerfile
     restart: unless-stopped
     depends_on:
       postgres:
@@ -104,7 +104,7 @@ services:
   # Hosted storefront renderer (tenant websites).
   storefront:
     build:
-      context: ./ezPosStorefront
+      context: ./apps/storefront
       args:
         BACKEND_URL: http://backend:3000
         NEXT_PUBLIC_STOREFRONT_BASE_DOMAIN: ${STOREFRONT_BASE_DOMAIN:-ezpos.store}
@@ -146,7 +146,7 @@ services:
 
   website:
     build:
-      context: ./ezPosWebsite
+      context: ./apps/website
       args:
         NEXT_PUBLIC_API_BASE_URL: ${API_ORIGIN:-https://api.ezpos.com}
         NEXT_PUBLIC_POS_URL: ${POS_ORIGIN:-https://app.ezpos.com}
@@ -162,7 +162,7 @@ services:
   pos:
     build:
       context: .
-      dockerfile: pos/Dockerfile
+      dockerfile: apps/web-pos/Dockerfile
       args:
         VITE_API_URL: ${API_ORIGIN:-https://api.ezpos.com}/api
         VITE_WEBSITE_URL: ${SITE_ORIGIN:-https://ezpos.com}

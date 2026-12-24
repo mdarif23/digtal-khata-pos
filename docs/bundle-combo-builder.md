@@ -110,7 +110,7 @@ Rollback: drop the new table / restore the previous CHECK / drop the column.
 
 - `src/test/promotionsBundles.integration.test.ts` — engine + CRUD + campaigns (22 tests)
 - `src/test/bundleE2eScenarios.integration.test.ts` — master-prompt scenarios 1–5, F1 composite symmetry, concurrency race (8 tests)
-- `pos/src/features/pricing/bundleForm.test.ts` + `pos/src/features/pos/bundleCart.test.ts` — form/feed math (22 tests)
+- `apps/web-pos/src/features/pricing/bundleForm.test.ts` + `apps/web-pos/src/features/pos/bundleCart.test.ts` — form/feed math (22 tests)
 
 Known scope limits: storefront/online checkout does not evaluate promotions
 (pre-existing — POS/quote only); the POS bundle feed is server-fetched

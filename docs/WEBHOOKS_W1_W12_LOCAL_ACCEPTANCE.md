@@ -16,7 +16,7 @@ The actual Next.js sign-in and account pages ran in Chromium. The browser routed
 - Created a storefront order, returned HTTP 503 on five attempts, inspected the delivery, filtered by status and event ID and replayed successfully. The event ID remained stable and the order count remained one.
 - Checked metrics, saved weekly summary preferences, read the replay and preference audit entries, edited settings, paused and resumed delivery, promoted a new key, verified overlap and retired the old key.
 - Checked the mobile layout, integrations summary, archive history and developer simulator. Fixed the transient empty filter result and same-second refresh issue. The one-time key panel now receives focus for keyboard users.
-- The regression harness lives in ezPosBackend/scripts/webhook-browser-e2e.mjs. Use a disposable migrated database named wh_rehearsal on 127.0.0.1 with an empty pending queue, jobs off, mock payments, email disabled, private test secrets and a test-only certificate trusted by the Node process. Start the website at localhost port 3001 and run the harness via node --import tsx from ezPosBackend. Never run it on an application database.
+- The regression harness lives in apps/api/scripts/webhook-browser-e2e.mjs. Use a disposable migrated database named wh_rehearsal on 127.0.0.1 with an empty pending queue, jobs off, mock payments, email disabled, private test secrets and a test-only certificate trusted by the Node process. Start the website at localhost port 3001 and run the harness via node --import tsx from apps/api. Never run it on an application database.
 
 ## Merchant guide
 
@@ -83,9 +83,9 @@ Measured on this Windows development machine with PostgreSQL 18. Other tests wer
 
 Use an isolated ezpos_test database with generated test credentials, local providers and no real destinations. Run the integration harness with INTEGRATION_TESTS=1, NODE_ENV=test, a test-only DATABASE_URL and a disposable INTEGRATION_ENCRYPTION_KEY. Use the same key for a dump and restore drill. Do not set these flags on a normal application instance.
 
-- From ezPosBackend run node scripts/migrate.mjs and node --import tsx scripts/seed-plans.ts. Run node --import tsx --test --test-concurrency=1 --test-force-exit src/test/webhooks.integration.test.ts. This suite clears existing test delivery rows.
+- From apps/api run node scripts/migrate.mjs and node --import tsx scripts/seed-plans.ts. Run node --import tsx --test --test-concurrency=1 --test-force-exit src/test/webhooks.integration.test.ts. This suite clears existing test delivery rows.
 - Run node --import tsx scripts/webhook-docs.ts --check and node scripts/test-webhook-examples.mjs with Node, PHP including PDO SQLite and Python available. PYTHON may specify the interpreter path. The generator without --check refreshes the site catalog and JSON files from the backend.
-- From ezPosWebsite run node webhooks.browser.cjs and node integrations.browser.cjs with the workspace Puppeteer browser and axe-core installed. Run the website tests, TypeScript and targeted lint separately.
+- From apps/website run node webhooks.browser.cjs and node integrations.browser.cjs with the workspace Puppeteer browser and axe-core installed. Run the website tests, TypeScript and targeted lint separately.
 - For a fresh disposable load lab only, run scripts/webhook-load.mjs via node --import tsx after the webhook suite. Set WEBHOOK_LOAD_LAB to disposable and WEBHOOK_LAB_ID to a new private 32-character lowercase hex identifier, with no unrelated pending queue. Snapshot after loading. Restore only to a separate ezpos_restore database. Run the same command with --restore using the lab's original key and identifier. That command redirects the synthetic pending event to a newly started loopback receiver.
 
 ## Remaining validation and limits

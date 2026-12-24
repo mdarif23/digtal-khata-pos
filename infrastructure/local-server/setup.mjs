@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { backendDir, cloudOrigin, envPath, option, verifyMigrations } from "./common.mjs";
 
 const dataDir = process.env.EZPOS_LOCAL_DATA_DIR || (process.env.EZPOS_STORE_PROFILE_DIR ? path.join(process.env.EZPOS_STORE_PROFILE_DIR,"data") : path.join(homedir(), ".ezpos-local"));
@@ -37,6 +38,17 @@ function sql(url, statement) {
   return run(process.env.EZPOS_PSQL_PATH || (process.platform==="win32"?"psql.exe":"psql"), ["-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1"], databaseOptions(url), statement + "\n");
 }
 
+export function sourceBuild(backend, packaged) {
+  if (packaged) return null;
+  const root = path.resolve(backend, "../..");
+  if (path.join(root, "apps", "api") !== backend)
+    throw Error("Use the prebuilt installer for the installed service.");
+  return {
+    npmArgs: ["--prefix", root, "ci", "--include=dev"],
+    compiler: path.join(root, "node_modules", "typescript", "bin", "tsc"),
+  };
+}
+
 function install() {
   if (existsSync(envPath) || existsSync(dataDir)) {
     console.error("Existing installation detected. Setup stopped. Preserve the data directory and .env.");
@@ -57,6 +69,8 @@ function install() {
   if (![name, user].every(x => /^[a-z_][a-z0-9_]{0,62}$/.test(x))) throw new Error("Invalid database name.");
   const url = new URL(admin || existing);
   databaseOptions(url);
+  step = "checking the source workspace";
+  const build = sourceBuild(backendDir, packaged);
   step = "checking all journaled migrations";
   const schema = verifyMigrations(backendDir);
   if (admin) {
@@ -116,9 +130,9 @@ function install() {
   delete child.EZPOS_LOCAL_DATABASE_URL;
   delete child.EZPOS_PAIR_SECRET;
   step = "installing backend dependencies";
-  if (!packaged) {
+  if (build) {
     const npm = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
-    const args = ["--prefix", path.dirname(backendDir), "ci", "--include=dev"];
+    const args = build.npmArgs;
     if (process.platform === "win32") run(process.execPath, [npm, ...args], child);
     else run("npm", args, child);
   }
@@ -128,15 +142,18 @@ function install() {
   if (!/^[0-9a-f-]{36}$/.test(fingerprint)) throw new Error("Store profile not initialized.");
   writeFileSync(envPath, "EZPOS_DATABASE_FINGERPRINT=" + fingerprint + "\n", { flag: "a", mode: 0o600 });
   step = "building the backend";
-  if(!packaged) run(process.execPath, ["--max-old-space-size=5120", "../node_modules/typescript/bin/tsc"], child);
+  if (build) run(process.execPath, ["--max-old-space-size=5120", build.compiler], child);
   console.log("Setup complete. Sync remains paused. Protect .env and review DEPLOYMENT.md before starting.");
-  if (option("--service") === "nssm") console.log("NSSM application arguments should point to dist/src/server.js in ezPosBackend.");
-  if (option("--service") === "task") console.log("Use Task Scheduler with the ezPosBackend working directory and npm start.");
+  const directory = build ? "apps/api" : "ezPosBackend";
+  if (option("--service") === "nssm") console.log("NSSM application arguments should point to dist/src/server.js in " + directory + ".");
+  if (option("--service") === "task") console.log("Use Task Scheduler with the " + directory + " working directory and npm start.");
 }
 
-try {
-  install();
-} catch {
-  console.error("Setup stopped while " + step + ". Preserve any files created and contact support before retrying.");
-  process.exitCode = 1;
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    install();
+  } catch {
+    console.error("Setup stopped while " + step + ". Preserve any files created and contact support before retrying.");
+    process.exitCode = 1;
+  }
 }

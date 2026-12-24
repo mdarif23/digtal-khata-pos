@@ -1,6 +1,6 @@
 # ezPos commercial architecture implementation plan
 
-**Status — A01–A07 passed hosted CI. A08 awaits Linux image validation.** See the [baseline](a01-a03.md), [A04 hosted results](a04.md#hosted-a04-verification), [A05 hosted results](a05.md#hosted-a05-verification), [A06 hosted results](a06.md#hosted-a06-verification), [A07 hosted results](a07.md#hosted-a07-verification), [A08 lab record](a08.md) and [repository map](repository-map.md). A09 and A10 have not started. The original review used development commit `6d3c28657c19216371916952d40854b7f9782675`. This plan covers software work in an isolated lab. Physical acceptance, production signing, deployment and merchant rollout remain on hold.
+**Status — A01–A08 passed hosted CI. A09 is in progress in the isolated lab.** See the [baseline](a01-a03.md), [A04 hosted results](a04.md#hosted-a04-verification), [A05 hosted results](a05.md#hosted-a05-verification), [A06 hosted results](a06.md#hosted-a06-verification), [A07 hosted results](a07.md#hosted-a07-verification), [A08 lab record](a08.md) and [repository map](repository-map.md). See the [A09 batch record](a09.md) for verified moves. A10 has not started. The original review used development commit `6d3c28657c19216371916952d40854b7f9782675`. This plan covers software work in an isolated lab. Physical acceptance, production signing, deployment and merchant rollout remain on hold.
 
 The goal is to let a team change one business feature without accidentally changing another shop's stock, checkout results or recovery behavior. Keep one modular backend and the existing npm workspaces. Make dependencies explicit before changing where applications live.
 
@@ -33,13 +33,13 @@ Use three parallel sub-agents plus the coordinator, the maximum concurrency avai
 
 | Destination | Current source and responsibility |
 | --- | --- |
-| `apps/api` | `ezPosBackend` owns trusted authorization, tenant isolation, stock, payments and transaction commits |
+| `apps/api` | `apps/api` owns trusted authorization, tenant isolation, stock, payments and transaction commits |
 | `apps/web-pos` | `pos` owns web routes, register UI, browser storage and offline shell |
-| `apps/desktop` | `ezPosDesktop` owns Electron main, preload, shell, device vault and SQLite adapters |
-| `apps/mobile` | `ezPosMobile` owns Expo navigation, React Native UI, SecureStore and SQLite adapters |
-| `apps/website` | `ezPosWebsite` owns marketing, customer portal and SaaS administration |
-| `apps/storefront` | `ezPosStorefront` owns hosted shop rendering and customer purchasing |
-| `apps/hardware-bridge` | `ezPosHardwareBridge` owns device adapters, simulated during this project |
+| `apps/desktop` | The desktop app owns Electron main, preload, shell, device vault and SQLite adapters |
+| `apps/mobile` | The mobile app owns Expo navigation, React Native UI, SecureStore and SQLite adapters |
+| `apps/website` | The website owns marketing, customer portal and SaaS administration |
+| `apps/storefront` | The storefront owns hosted shop rendering and customer purchasing |
+| `apps/hardware-bridge` | The hardware bridge owns device adapters, simulated during this project |
 | `packages/contracts`, `packages/pos-core` | Keep versioned wire schemas and portable business rules in their current packages |
 | `infrastructure/` | Source for Caddy, rollback Nginx, MinIO and Windows local-server packaging |
 | `docs/`, `examples/`, `scripts/` | Maintained guides, runnable integration examples and repository automation respectively |
@@ -186,7 +186,7 @@ Migrate one group of consumers at a time. Assign each caller file to exactly one
 - [x] Preserve required installed paths including `ezPosBackend`, `ezPosLocalServer`, `pos/dist` and `bridge`. Compare staged file inventories with [the release requirements at the starting revision](https://github.com/mdarif23/digtal-khata-pos/blob/974ff6a3ae26abcb5502267f14881c942a8cc03e/ezPosLocalServer/release.mjs). Do not use symlinks.
 - [x] Validate migration coverage from the actual Drizzle journal. Keep optional pilot SQL outside production migrations. Rehearse restore into fresh lab destinations.
 
-- [ ] Run the A08 API and POS image builds and filesystem checks on a Linux Docker runner.
+- [x] Run the A08 API and POS image builds and filesystem checks on a Linux Docker runner.
 
 **Exit** — Source paths change while installed paths, service identities, volume references and access controls stay compatible. Both workspace images and Windows role previews pass. No live services or volumes moved.
 
@@ -206,10 +206,12 @@ Migrate one group of consumers at a time. Assign each caller file to exactly one
 | A09.6 | `ezPosBackend` → `apps/api` | Root workspace, TypeScript references, Docker inputs, SQL paths, web servers, downloads, docs and service staging |
 | A09.7 | `pos` → `apps/web-pos` | Workspace, Vite, Playwright, desktop UI output, website QA, boundary paths, offline shell and installer |
 
-- [ ] Before each move, search tracked consumers and read applicable application instructions. Confirm the previous batch's tests are green. Use a tracked-file move in a clean checkout, leaving generated output and private data behind.
-- [ ] Preserve package names. Update affected root scripts, workspace preparation, lock paths, TypeScript configs, Dockerfiles, `.dockerignore` allowlist, `.gitignore`, CI caches, generators and public onboarding links. Recheck desktop output paths before allowing Vite to empty a build directory.
-- [ ] Keep independent package locks. Review dependency versions for accidental changes. Verify Linux casing and Windows path behavior. Reclassify historical and installed literals instead of performing global search-and-replace.
-- [ ] Run all affected checks, including web checkout after each move. Record the revision, remaining old-path matches and reasons. Update both this guide's active links and the validation commands as paths change.
+- [x] Before each move, search tracked consumers and read applicable application instructions. Confirm the previous batch's tests are green. Use a tracked-file move in a clean checkout, leaving generated output and private data behind.
+- [x] Preserve package names. Update affected root scripts, workspace preparation, lock paths, TypeScript configs, Dockerfiles, `.dockerignore` allowlist, `.gitignore`, CI caches, generators and public onboarding links. Recheck desktop output paths before allowing Vite to empty a build directory.
+- [x] Keep independent package locks. Review dependency versions for accidental changes. Verify Linux casing and Windows path behavior. Reclassify historical and installed literals instead of performing global search-and-replace.
+- [x] Run all affected checks, including web checkout after each move. Record the revision, remaining old-path matches and reasons. Update both this guide's active links and the validation commands as paths change.
+
+[Local validation](a09.md) covers all seven moves. Hosted checks for the relocated applications remain pending.
 
 **Exit** — All seven apps install from clean source. No active source lookup depends on the old root names. Intentional installed and historical literals are documented. No symlink aliases, missing build inputs or package identity changes.
 

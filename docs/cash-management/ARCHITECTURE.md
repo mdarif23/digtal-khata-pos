@@ -120,7 +120,7 @@ Full formulas and edge cases: [CASH_CALCULATIONS.md](CASH_CALCULATIONS.md).
 | Terminal auth | `ezPosBackend/src/middleware/terminalAuth.ts` |
 | Refund/due integration | `src/modules/sales/sales.service.ts`, `src/modules/dueManagement/` |
 | Z-report | `GET /api/reports/financial/register-close` |
-| POS register UI | `pos/src/features/cashRegisters/RegisterPage.tsx` (+ header dialog) |
-| POS hardware UI | `pos/src/features/hardware/` |
-| Windows bridge | `ezPosHardwareBridge/` (see its README) |
-| E2E chain check | `ezPosHardwareBridge/scripts/e2e-check.mts` (`npm run e2e`) |
+| POS register UI | `apps/web-pos/src/features/cashRegisters/RegisterPage.tsx` (+ header dialog) |
+| POS hardware UI | `apps/web-pos/src/features/hardware/` |
+| Windows bridge | `apps/hardware-bridge/` (see its README) |
+| E2E chain check | `apps/hardware-bridge/scripts/e2e-check.mts` (`npm run e2e`) |

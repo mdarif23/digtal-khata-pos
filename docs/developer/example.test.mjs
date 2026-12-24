@@ -10,7 +10,7 @@ test("printed Node demo uses a sandbox quote, exact reviewed fields and order re
   t.after(() => rm(dir, { recursive: true, force: true }));
   await copyFile(new URL("./checkout.mjs", import.meta.url), join(dir, "checkout.mjs"));
   await copyFile(
-    new URL("../../ezPosWebsite/public/ezpos-storefront.mjs", import.meta.url),
+    new URL("../../apps/website/public/ezpos-storefront.mjs", import.meta.url),
     join(dir, "ezpos-storefront.mjs"),
   );
   process.env.EZPOS_KEY = "fixture-only";

@@ -1,0 +1,71 @@
+{
+  "name": "ezpos-desktop",
+  "productName": "ezPos Pilot",
+  "version": "0.9.0",
+  "private": true,
+  "description": "Windows pilot register for ezPos",
+  "author": "ezPos",
+  "main": "build/main.cjs",
+  "scripts": {
+    "compile": "node scripts/compile.mjs",
+    "check": "tsc --noEmit",
+    "build": "npm run build:shared --prefix ../.. && npm run compile && npm run build --prefix ../web-pos -- --outDir ../desktop/build/ui --emptyOutDir && node scripts/stage.mjs",
+    "test": "npm run compile && node --test test/*.test.cjs",
+    "start": "electron .",
+    "installer": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "installer:rc": "node scripts/check-nsis.mjs && npm run installer --"
+  },
+  "devDependencies": {
+    "@ezpos/pos-core": "file:../../packages/pos-core",
+    "@fontsource-variable/noto-sans-bengali": "5.3.1",
+    "@types/node": "^24.10.0",
+    "electron": "44.10.1",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "typescript": "6.0.3",
+    "zod": "^4.3.5"
+  },
+  "build": {
+    "appId": "com.ezpos.pilot",
+    "asar": true,
+    "files": [
+      "build/**/*",
+      "!build/journal.cjs",
+      "!build/ui/sw.js",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "nsis",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": false,
+      "runAfterFinish": false
+    },
+    "protocols": [
+      {
+        "name": "ezPos Register",
+        "schemes": [
+          "ezpos-pilot"
+        ]
+      }
+    ]
+  },
+  "overrides": {
+    "app-builder-lib": {
+      "tar": "8.1.9",
+      "semver@~7.7.3": "7.8.6"
+    },
+    "minimatch@^9.0.3": "11.0.12",
+    "minimatch@^10.2.5": "11.0.12",
+    "@electron/asar": "4.3.4",
+    "plist": "5.0.1"
+  }
+}

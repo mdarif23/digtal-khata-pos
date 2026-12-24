@@ -1,22 +1,22 @@
-// Run after npm test --prefix ezPosDesktop builds the desktop SQLite journal.
+// Run after npm test --prefix apps/desktop builds the desktop SQLite journal.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getCartTotals, offlineCash } from "@ezpos/pos-core";
-import desktop from "../ezPosDesktop/build/journal.cjs";
+import desktop from "../apps/desktop/build/journal.cjs";
 import {
   open,
   grant,
   receipt,
-} from "../ezPosMobile/test/allowance-fixture.mjs";
+} from "../apps/mobile/test/allowance-fixture.mjs";
 
 test("both independent installs resolve the public core without relying on root hoisting", () => {
   const core = new URL("../packages/pos-core/", import.meta.url);
-  for (const app of ["ezPosDesktop", "ezPosMobile"]) {
+  for (const app of ["apps/desktop", "apps/mobile"]) {
     const root = new URL(`../${app}/`, import.meta.url);
     const fromClient = createRequire(new URL("package.json", root));
     assert.equal(realpathSync(new URL("node_modules/@ezpos/pos-core", root)), realpathSync(core), app);
@@ -156,9 +156,12 @@ const current = { desktop, open, offlineCash };
 // readers in both directions. Never open a real installed profile here.
 async function priorReaders(root) {
   const load = file => import(pathToFileURL(join(root, file)).href);
-  const oldDesktop = (await load("ezPosDesktop/build/journal.cjs")).default;
-  const oldMobile = await load("ezPosMobile/test/allowance-fixture.mjs");
-  const fromPrior = createRequire(join(root, "ezPosDesktop/package.json"));
+  // Prior builds can predate the move to apps/desktop.
+  const desktopDir = existsSync(join(root, "apps/desktop/package.json")) ? "apps/desktop" : "ezPosDesktop";
+  const oldDesktop = (await load(join(desktopDir, "build/journal.cjs"))).default;
+  const mobileDir = existsSync(join(root, "apps/mobile/package.json")) ? "apps/mobile" : "ezPosMobile";
+  const oldMobile = await load(join(mobileDir, "test/allowance-fixture.mjs"));
+  const fromPrior = createRequire(join(root, desktopDir, "package.json"));
   const core = await import(pathToFileURL(fromPrior.resolve("@ezpos/pos-core")).href);
   assert.notEqual(oldDesktop.Journal, desktop.Journal);
   assert.notEqual(oldMobile.open, open);

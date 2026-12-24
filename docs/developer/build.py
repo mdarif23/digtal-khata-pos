@@ -20,7 +20,7 @@ def topics():
     return [*quick_start(), *api(), *hooks(), *woo(), *checklist()]
 
 
-def fingerprint():
+def input_fingerprint():
     files = [*(p for p in HERE.glob('*.py') if p.name not in ('test_library.py','inspect_pages.py')), HERE/'release.json', HERE/'checkout.mjs', *HERE.glob('images/*.png'),
              PUBLIC/'storefront.openapi.json', *PUBLIC.glob('webhooks/*.*'),
              PUBLIC/'ezpos-storefront.mjs', PUBLIC/'ezpos-sandbox.postman_collection.json',
@@ -32,6 +32,16 @@ def fingerprint():
             data = data.replace(b'\r\n',b'\n')
         pairs.append(path.relative_to(ROOT).as_posix()+' '+digest(data))
     return digest('\n'.join(pairs).encode())
+
+
+def fingerprint():
+    """Keep the printed source ID only for the exact reviewed 1.0.0 relocation."""
+    revision = input_fingerprint()
+    if VERSION == '1.0.0':
+        relocation = read(HERE/'relocation-1.0.0.json')
+        if revision == relocation['relocated']:
+            return relocation['archived']
+    return revision
 
 
 def check_links(chapters):

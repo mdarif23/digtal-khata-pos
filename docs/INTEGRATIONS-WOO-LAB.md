@@ -3,7 +3,7 @@
 This exercise uses a disposable WordPress directory, the WooCommerce REST controllers and synthetic POS data. It has no HTTP listener for WordPress. Start with a fresh extraction outside the repository, never a merchant site. Keep a separate temporary directory for each installation.
 
 1. Extract WordPress into a directory called `wordpress`. Unzip WooCommerce and the WordPress SQLite Database Integration plugin into its `wp-content/plugins` directory. The tested versions were WordPress 7.2 and WooCommerce 11.3.2. Use CLI PHP with PDO SQLite, JSON and cURL.
-2. From `ezPosBackend` in a PowerShell session with the [isolated test environment](INTEGRATIONS-PHASES-20-25.md), run the commands below. Substitute the absolute path of your new extraction. The installation refuses a preconfigured site. It creates a local SQLite shop with BDT pricing, disables outgoing email and cron, and generates a random administrator password. The configuration refuses web requests.
+2. From `apps/api` in a PowerShell session with the [isolated test environment](INTEGRATIONS-PHASES-20-25.md), run the commands below. Substitute the absolute path of your new extraction. The installation refuses a preconfigured site. It creates a local SQLite shop with BDT pricing, disables outgoing email and cron, and generates a random administrator password. The configuration refuses web requests.
 3. Each test creates synthetic orders and catalog records. Use a new directory for a clean installation. The test checks the marker inside the CLI-only configuration and requires a separate local PostgreSQL database named `ezpos_test`.
 
 ```powershell

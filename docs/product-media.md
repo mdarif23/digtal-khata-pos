@@ -10,7 +10,7 @@ The system keeps those tables and catalog paths. The media_assets ledger records
 
 ## Local setup and changes
 
-1. Use the Node version for each project. Install locked dependencies with npm ci in ezPosBackend, pos, ezPosWebsite and ezPosStorefront. Sharp needs the native optional dependencies for the runtime OS.
+1. Use the Node version for each project. Install locked dependencies with npm ci in ezPosBackend, pos, apps/website and apps/storefront. Sharp needs the native optional dependencies for the runtime OS.
 2. Back up PostgreSQL and existing media. Verify DATABASE_URL. In ezPosBackend run npm run db:migrate for 0213_product_media and 0214_media_upload_sessions. The first adds the ledger, association metadata, option key, indexes, view and revision. The second adds the short-lived legacy upload handshake. No existing files or legacy rows are removed. Scripts are journaled. Avoid schema push because the custom view and partial indexes are SQL migrations.
 3. For local work set STORAGE_PROVIDER=local and MEDIA_LOCATION=default. MEDIA_ROOT defaults to the service account's .ezpos/media directory. Use a private persistent volume outside the application checkout and static roots. Mount the same volume on every API instance and worker. Only the service account should be able to write here, including symlinks. Set BACKEND_URL to the API origin without /api and CORS_ORIGINS to the allowed app origins. Run npm run dev in each app. Configure the hosted renderer's existing token and tenant settings when using it.
 4. The Products screen uses the POS API origin for authenticated blobs. On Add or Edit, choose photos, paste or drag files, or enter direct HTTPS links you have permission to copy. Choose the product, an option or a variant from the gallery selector. Share one gallery with multiple variants. Removing a link leaves the asset in the library. Save commits gallery edits together with the product. Successful uploads remain in the library after cancellation or refresh. A refresh cannot restore unsubmitted form edits or browser File objects.
@@ -60,7 +60,7 @@ The product.media.updated event is added to the existing signed delivery outbox 
 
 ## Migration and rollback
 
-Run commands from ezPosBackend with controlled operator access. Keep the database and both profile credentials private. Do not change the destination of an existing location name.
+Run commands from apps/api with controlled operator access. Keep the database and both profile credentials private. Do not change the destination of an existing location name.
 
 - Inventory legacy rows with npx tsx scripts/media-legacy.ts BUSINESS_ID. Review rights, quotas and network costs. For approved HTTPS imports supply MEDIA_OPERATOR_ID and add --import-https. Each product commits independently with revision checking. Failures and duplicates retain their legacy link. Rerun for outstanding links. Local paths and non-HTTPS hosts require manual review. Export the old associations before importing for rollback.
 - Set MEDIA_OTHER_LOCATIONS to include the target profile, for example {"archive":{"provider":"local","root":"D:/ezpos-media-archive"}}. Use npx tsx scripts/media-storage.ts default archive for counts, transfer bytes and IDs. Append --verify to check source sizes and hashes or --apply to copy and verify before switching each row. Capture JSON lines to a protected log. Conflicting destination data is never overwritten. Failures are retried three times. Rerun to resume. Source files are retained.

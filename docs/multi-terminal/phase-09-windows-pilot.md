@@ -10,13 +10,13 @@ Use Windows x64 with Node 24 or later and npm. Install the root dependencies and
 
 ```powershell
 npm ci
-npm ci --prefix ezPosDesktop
-npm run check --prefix ezPosDesktop
-npm test --prefix ezPosDesktop
-npm run installer --prefix ezPosDesktop
+npm ci --prefix apps/desktop
+npm run check --prefix apps/desktop
+npm test --prefix apps/desktop
+npm run installer --prefix apps/desktop
 ```
 
-The build uses the Vite POS entry and places the packaged UI under `ezPosDesktop/build/ui`. Output is `ezPosDesktop/dist/ezPos Pilot Setup 0.9.0.exe`. Check the distributed binary with `Get-FileHash -Algorithm SHA256`. The SHA-256 of this development build is `4146F505BF735E15C8D7C4D3AFEFB7DDCB893FE82612C589FEA4ADA7AA282A36`. A rebuild can produce a different hash.
+The build uses the Vite POS entry and places the packaged UI under `apps/desktop/build/ui`. Output is `apps/desktop/dist/ezPos Pilot Setup 0.9.0.exe`. Check the distributed binary with `Get-FileHash -Algorithm SHA256`. The SHA-256 of this development build is `4146F505BF735E15C8D7C4D3AFEFB7DDCB893FE82612C589FEA4ADA7AA282A36`. A rebuild can produce a different hash.
 
 ## Counter setup
 
@@ -30,9 +30,9 @@ The build uses the Vite POS entry and places the packaged UI under `ezPosDesktop
 
 ## Storage and recovery
 
-[Main process](../../ezPosDesktop/src/main/index.ts) owns the local scheme, menus, profile and device actions. A sandboxed [preload](../../ezPosDesktop/src/preload/index.ts) gives the React UI a small set of actions. Installed sign-in and refresh credentials remain in a Windows-protected file. [Register transport](../../ezPosDesktop/src/main/register.ts) uses a fixed API surface and selects the verified business, branch and terminal. The [server](../../ezPosBackend/src/middleware/auth.ts) independently validates installed sessions. Web access tokens and cookies use the existing browser integration.
+[Main process](../../apps/desktop/src/main/index.ts) owns the local scheme, menus, profile and device actions. A sandboxed [preload](../../apps/desktop/src/preload/index.ts) gives the React UI a small set of actions. Installed sign-in and refresh credentials remain in a Windows-protected file. [Register transport](../../apps/desktop/src/main/register.ts) uses a fixed API surface and selects the verified business, branch and terminal. The [server](../../apps/api/src/middleware/auth.ts) independently validates installed sessions. Web access tokens and cookies use the existing browser integration.
 
-The [SQLite journal](../../ezPosDesktop/src/main/journal.ts) in the Electron user-data directory uses WAL, full synchronization, a schema version guard and a startup consistency check. It retains catalog pages with revision digests, cart drafts, frozen sale requests, grants, pending operations and confirmed receipts. Treat this database as sensitive business data. It is not independently encrypted. Protect the Windows account, disk and backups. Do not delete the profile, copy an open database without its WAL, or move a protected credential file between machines.
+The [SQLite journal](../../apps/desktop/src/main/journal.ts) in the Electron user-data directory uses WAL, full synchronization, a schema version guard and a startup consistency check. It retains catalog pages with revision digests, cart drafts, frozen sale requests, grants, pending operations and confirmed receipts. Treat this database as sensitive business data. It is not independently encrypted. Protect the Windows account, disk and backups. Do not delete the profile, copy an open database without its WAL, or move a protected credential file between machines.
 
 | Situation | Operator response |
 |---|---|
@@ -54,12 +54,12 @@ To pause the pilot, stop new enrollment, keep the original API available for out
 
 ## Verification and release hold
 
-- Six [journal tests](../../ezPosDesktop/test/journal.test.cjs) passed. Child processes exited before, during and after the transaction and after simulated acceptance. Tests cover exact payload recovery, grant rollback, duplicate protection, printer failures and uncertain drawer requests.
-- The [Windows test](../../pos/e2e/windows-pilot.spec.ts) passed against the extracted installer payload. It checked setup with browser networking disabled, the support export field list, closed-shift refusal, connected payment, missing printer, no drawer command on reprint, restart and forced termination after a real API commit. Replaying the original request produced exactly one row for its key.
-- The [paired-server test](../../ezPosBackend/src/test/crossMode.integration.test.ts) ran two packaged tills in separate Electron data directories under one Windows account with separate operators and shifts. Both sold while the cloud was stopped. A shop outage failed API requests without switching destinations. After both servers restarted, the two cloud receipt identities and digests matched the original shop receipts.
+- Six [journal tests](../../apps/desktop/test/journal.test.cjs) passed. Child processes exited before, during and after the transaction and after simulated acceptance. Tests cover exact payload recovery, grant rollback, duplicate protection, printer failures and uncertain drawer requests.
+- The [Windows test](../../apps/web-pos/e2e/windows-pilot.spec.ts) passed against the extracted installer payload. It checked setup with browser networking disabled, the support export field list, closed-shift refusal, connected payment, missing printer, no drawer command on reprint, restart and forced termination after a real API commit. Replaying the original request produced exactly one row for its key.
+- The [paired-server test](../../apps/api/src/test/crossMode.integration.test.ts) ran two packaged tills in separate Electron data directories under one Windows account with separate operators and shifts. Both sold while the cloud was stopped. A shop outage failed API requests without switching destinations. After both servers restarted, the two cloud receipt identities and digests matched the original shop receipts.
 - All 79 targeted backend tests passed across device sessions, terminals, multiple tills, offline terminals, sale intents and cash registers. These include six device session tests covering Windows flag enforcement, terminal mismatch, restricted actions and role changes.
 - The web POS suite passed 669 tests and the shared suite passed 17 checks. All 43 browser tests passed, plus a checkout concurrency test across two API processes. The backend, POS and desktop TypeScript checks passed.
 
-Use disposable databases only. For the Windows Playwright case, configure the normal isolated POS E2E environment, enable both pilot flags and set `EZPOS_PILOT_EXE` to the absolute executable path. Run `npm run test:e2e -w pos -- windows-pilot --workers=1`. For the dedicated paired run, set `INTEGRATION_TESTS=1`, `EZPOS_DESKTOP_LAN_TEST=1`, both pilot flags and the executable path. From `ezPosBackend`, use `node --import tsx --test --test-force-exit --test-name-pattern="cloud boots|rotates the stopped|cloud→LAN|Windows tills" src/test/crossMode.integration.test.ts`. This fixture resets the named stage databases and starts its own API processes. Keep it separate from the ordinary cross-mode run.
+Use disposable databases only. For the Windows Playwright case, configure the normal isolated POS E2E environment, enable both pilot flags and set `EZPOS_PILOT_EXE` to the absolute executable path. Run `npm run test:e2e -w pos -- windows-pilot --workers=1`. For the dedicated paired run, set `INTEGRATION_TESTS=1`, `EZPOS_DESKTOP_LAN_TEST=1`, both pilot flags and the executable path. From `apps/api`, use `node --import tsx --test --test-force-exit --test-name-pattern="cloud boots|rotates the stopped|cloud→LAN|Windows tills" src/test/crossMode.integration.test.ts`. This fixture resets the named stage databases and starts its own API processes. Keep it separate from the ordinary cross-mode run.
 
 **Required on the target equipment before rollout** — clean installation and registration of launch links, reboot, in-place update and rollback with preserved data, two physical PCs, a real scanner, the authorized cash drawer, paper-out and disconnected-printer recovery on 58 mm and 80 mm printers, Bangla alignment and the second display. No machine-wide installation, actual reboot, live cash or physical hardware action was performed during software verification.

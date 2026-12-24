@@ -6,9 +6,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-WEB = ROOT / 'ezPosWebsite'
+WEB = ROOT / 'apps' / 'website'
 PUBLIC = WEB / 'public'
-BACK = ROOT / 'ezPosBackend'
+BACK = ROOT / 'apps' / 'api'
 
 
 def read(path):

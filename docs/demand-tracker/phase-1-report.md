@@ -38,7 +38,7 @@ Application record:
 
 Wiring: `src/db/schema/productDemands.ts` (schema), `src/rbac/permissions.ts` (catalog + role defaults: manager = all 7, cashier = view+create, accountant = view+analytics), `src/app.ts` (mount).
 
-## 4. Frontend (feature `pos/src/features/demand-tracker/`)
+## 4. Frontend (feature `apps/web-pos/src/features/demand-tracker/`)
 
 | File | Purpose |
 |---|---|

@@ -26,13 +26,13 @@ runbook](DEPLOYMENT.md) before changing network boundaries or storage.
   (`BUSINESS_SUSPENDED`).
 - Composite foreign keys (`id, business_id`) make cross-tenant row
   references impossible at the schema level.
-- The [tenant isolation suite](../ezPosBackend/src/test/isolation.integration.test.ts)
+- The [tenant isolation suite](../apps/api/src/test/isolation.integration.test.ts)
   checks cross-tenant access.
 
 ## Plans & entitlements
 
-- See [entitlements](../ezPosBackend/src/services/entitlements.ts) and the
-  [subscription service](../ezPosBackend/src/modules/subscriptions/subscription.service.ts).
+- See [entitlements](../apps/api/src/services/entitlements.ts) and the
+  [subscription service](../apps/api/src/modules/subscriptions/subscription.service.ts).
   Limit assertions run
   inside the caller's transaction with a per-business advisory lock.
 - Subscription lifecycle transitions exist in exactly one service; every
@@ -61,10 +61,10 @@ runbook](DEPLOYMENT.md) before changing network boundaries or storage.
   Redact query strings for the ask endpoint because they carry the shared
   token. Restrict access to DNS credentials and certificate volumes.
 - [Compose](../docker-compose.yml) sets `TRUST_PROXY=1` for the
-  [API](../ezPosBackend/src/server.ts). Keep the API behind one trusted
+  [API](../apps/api/src/server.ts). Keep the API behind one trusted
   proxy. Direct access could let clients influence IP-based limits.
   Review forwarding rules when adding a load balancer or CDN.
-- [POS Nginx](../pos/nginx-spa.conf) serves the SPA inside the network.
+- [POS Nginx](../apps/web-pos/nginx-spa.conf) serves the SPA inside the network.
   [Legacy edge Nginx](../infrastructure/nginx/ezpos.conf) is retained for rollback.
 - API responses carry `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`.
@@ -112,8 +112,8 @@ runbook](DEPLOYMENT.md) before changing network boundaries or storage.
 ### Expense attachments
 
 **Rollout blocker for the default Compose configuration.** The
-[expense attachment service](../ezPosBackend/src/modules/expenses/expenses.attachments.service.ts)
-uses the [storage helper](../ezPosBackend/src/services/objectStorage.ts)
+[expense attachment service](../apps/api/src/modules/expenses/expenses.attachments.service.ts)
+uses the [storage helper](../apps/api/src/services/objectStorage.ts)
 without specifying a private bucket. Its default is the same `S3_BUCKET`
 that [MinIO initialization](../docker-compose.yml) configures for anonymous
 media downloads. A signed link does not restrict an already public object.

@@ -2,10 +2,10 @@
   "name": "digital-khata-pos",
   "private": true,
   "scripts": {
-    "dev": "concurrently -n BACKEND,FRONTEND,WEBSITE,STOREFRONT -c blue,green,magenta,yellow \"npm run dev -w ezPosBackend\" \"npm run dev -w pos\" \"npm run dev --prefix ezPosWebsite\" \"npm run dev --prefix ezPosStorefront\"",
+    "dev": "concurrently -n BACKEND,FRONTEND,WEBSITE,STOREFRONT -c blue,green,magenta,yellow \"npm run dev -w apps/api\" \"npm run dev -w apps/web-pos\" \"npm run dev --prefix apps/website\" \"npm run dev --prefix apps/storefront\"",
     "build:shared": "tsc -b packages/contracts packages/pos-core",
     "prepare": "node scripts/prepare-workspaces.mjs",
-    "build": "npm run build:shared && npm run build -w ezPosBackend && npm run build -w pos",
+    "build": "npm run build:shared && npm run build -w apps/api && npm run build -w apps/web-pos",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "test:shared": "npm run build:shared && npm run check:boundaries && npm run check:consumer && node --test scripts/boundaries.test.mjs packages/contracts/test/*.test.mjs packages/pos-core/test/*.test.mjs",
     "check:consumer": "tsc --ignoreConfig --strict --noEmit --module NodeNext --target ES2022 scripts/checkout-consumer.mts"
@@ -17,8 +17,8 @@
   "workspaces": [
     "packages/contracts",
     "packages/pos-core",
-    "ezPosBackend",
-    "pos"
+    "apps/api",
+    "apps/web-pos"
   ],
   "overrides": {
     "exceljs-community": {

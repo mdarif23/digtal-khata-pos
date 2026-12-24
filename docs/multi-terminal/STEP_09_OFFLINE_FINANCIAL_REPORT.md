@@ -39,11 +39,11 @@ The important change from steps 02–08 is that the store can enter the actual p
 
 | Area | Source |
 |---|---|
-| Database | [Migration 0252](../../ezPosBackend/drizzle/0252_store_allowances.sql) and migration journal |
-| Policy, search and posting | [Allowances](../../ezPosBackend/src/sync/allowances.ts), [store decisions](../../ezPosBackend/src/sync/work.ts) and [shift evidence](../../ezPosBackend/src/sync/operations.ts) |
-| Stock and account posting | [Purchase orders](../../ezPosBackend/src/modules/purchases/purchases.service.ts), [expenses](../../ezPosBackend/src/modules/expenses/expenses.service.ts), [transfers](../../ezPosBackend/src/modules/stockTransfers/stockTransfers.service.ts) |
-| User interface | [Allowance forms](../../pos/src/features/hardware/components/StoreAllowances.tsx), [work history](../../pos/src/features/hardware/components/StoreWork.tsx) |
-| Verification | [Cloud and LAN integration](../../ezPosBackend/src/test/crossMode.integration.test.ts), [POS component tests](../../pos/src/features/hardware/components/StoreWork.test.tsx) |
+| Database | [Migration 0252](../../apps/api/drizzle/0252_store_allowances.sql) and migration journal |
+| Policy, search and posting | [Allowances](../../apps/api/src/sync/allowances.ts), [store decisions](../../apps/api/src/sync/work.ts) and [shift evidence](../../apps/api/src/sync/operations.ts) |
+| Stock and account posting | [Purchase orders](../../apps/api/src/modules/purchases/purchases.service.ts), [expenses](../../apps/api/src/modules/expenses/expenses.service.ts), [transfers](../../apps/api/src/modules/stockTransfers/stockTransfers.service.ts) |
+| User interface | [Allowance forms](../../apps/web-pos/src/features/hardware/components/StoreAllowances.tsx), [work history](../../apps/web-pos/src/features/hardware/components/StoreWork.tsx) |
+| Verification | [Cloud and LAN integration](../../apps/api/src/test/crossMode.integration.test.ts), [POS component tests](../../apps/web-pos/src/features/hardware/components/StoreWork.test.tsx) |
 
 ## Verification and defects found
 

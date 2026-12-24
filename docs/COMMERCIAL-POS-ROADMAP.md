@@ -6,9 +6,9 @@ The first release should let a cashier take a verified card or Bangla QR payment
 
 ## Existing foundations
 
-- The [sale payment intent service](../ezPosBackend/src/modules/sales/saleIntents.service.ts) verifies payments against an existing sale's outstanding balance. The [SSLCommerz adapter](../ezPosBackend/src/services/payments/sslcommerzProvider.ts) supports the hosted card and Bangla QR paths. The live [checkout](../pos/src/features/pos/pages/PosPage.tsx) and [payment modal](../pos/src/features/pos/components/pos/PaymentModal.tsx) are the entry points for new-sale payment.
+- The [sale payment intent service](../apps/api/src/modules/sales/saleIntents.service.ts) verifies payments against an existing sale's outstanding balance. The [SSLCommerz adapter](../apps/api/src/services/payments/sslcommerzProvider.ts) supports the hosted card and Bangla QR paths. The live [checkout](../apps/web-pos/src/features/pos/pages/PosPage.tsx) and [payment modal](../apps/web-pos/src/features/pos/components/pos/PaymentModal.tsx) are the entry points for new-sale payment.
 - Reuse the sale quote, inventory, refund, audit and finance logic. Offline checkout already records cash and customer dues. The hardware bridge and customer display are already separate from payment processing.
-- Build on the [online-order shipping screen](../pos/src/features/online-orders/components/ShippingSection.tsx), [WooCommerce routes](../ezPosBackend/src/modules/integrations/integrations.routes.ts), and [attendance screen](../pos/src/features/pos/pages/AttendancePage.tsx) for later phases.
+- Build on the [online-order shipping screen](../apps/web-pos/src/features/online-orders/components/ShippingSection.tsx), [WooCommerce routes](../apps/api/src/modules/integrations/integrations.routes.ts), and [attendance screen](../apps/web-pos/src/features/pos/pages/AttendancePage.tsx) for later phases.
 
 ## Phase 1 · Electronic checkout and payout reconciliation
 

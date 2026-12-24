@@ -33,11 +33,11 @@ The design partitions authority before an outage. Eligible cash sales can be cor
 
 | Area | Files |
 |---|---|
-| Database | [0250 corrections](../../ezPosBackend/drizzle/0250_store_corrections.sql), [0251 work reservations](../../ezPosBackend/drizzle/0251_store_work.sql) and migration journal |
-| Posting and synchronization | [Cash corrections](../../ezPosBackend/src/sync/cash.ts), [reserved work](../../ezPosBackend/src/sync/work.ts), [agent](../../ezPosBackend/src/sync/sync.agent.ts), [shift evidence](../../ezPosBackend/src/sync/operations.ts), [stock controls](../../ezPosBackend/src/store/fence.ts) |
-| POS | [Cash returns](../../pos/src/features/hardware/components/CashReturns.tsx), [reserved work](../../pos/src/features/hardware/components/StoreWork.tsx) |
+| Database | [0250 corrections](../../apps/api/drizzle/0250_store_corrections.sql), [0251 work reservations](../../apps/api/drizzle/0251_store_work.sql) and migration journal |
+| Posting and synchronization | [Cash corrections](../../apps/api/src/sync/cash.ts), [reserved work](../../apps/api/src/sync/work.ts), [agent](../../apps/api/src/sync/sync.agent.ts), [shift evidence](../../apps/api/src/sync/operations.ts), [stock controls](../../apps/api/src/store/fence.ts) |
+| POS | [Cash returns](../../apps/web-pos/src/features/hardware/components/CashReturns.tsx), [reserved work](../../apps/web-pos/src/features/hardware/components/StoreWork.tsx) |
 | Operations | [Runbook](../../infrastructure/local-server/OPERATIONS.md), [deployment](../../infrastructure/local-server/DEPLOYMENT.md), [recovery](../../infrastructure/local-server/recovery.mjs) |
-| Integration tests | [Two-server scenarios](../../ezPosBackend/src/test/crossMode.integration.test.ts) |
+| Integration tests | [Two-server scenarios](../../apps/api/src/test/crossMode.integration.test.ts) |
 
 ## Verification
 

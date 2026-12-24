@@ -3,7 +3,7 @@
 ## 1. Backend (ezPos)
 
 ```bash
-cd ezPosBackend
+cd apps/api
 npm ci
 npm run build          # optional for tsx-based dev start
 DATABASE_URL=<prod-url> npm run db:migrate    # applies 0042 + 0043 (additive)
@@ -23,7 +23,7 @@ npm run start          # or your process manager (docker-compose exists)
 ## 2. Web POS (pos)
 
 ```bash
-cd pos
+cd apps/web-pos
 npm ci
 npm run build          # static bundle → your CDN/nginx
 ```
@@ -32,9 +32,9 @@ New routes: `/register`, `/settings/hardware`. No breaking API changes;
 existing screens keep working (the drawer kick now prefers terminal relay,
 falling back to WebUSB exactly as before).
 
-## 3. Windows hardware bridge (ezPosHardwareBridge)
+## 3. Windows hardware bridge (apps/hardware-bridge)
 
-First install per terminal (details: `ezPosHardwareBridge/README.md`):
+First install per terminal (details: `apps/hardware-bridge/README.md`):
 
 ```powershell
 # Node 22 LTS required

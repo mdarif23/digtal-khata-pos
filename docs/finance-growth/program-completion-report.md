@@ -70,7 +70,7 @@ Accounting invariants under continuous test: every posted entry balances; idempo
 5. Inventory turnover/ROIC use point-in-time valuations (documented in the growth report).
 6. Bank/MFS reconciliation is variance-reporting only — statement matching is manual.
 7. Journal lines carry an optional location dimension, but Stage 6 statements are business-level (the operational reports module covers location views).
-8. The `pos/` frontend section (Finance & Growth navigation, payroll UI, report pages) is the next workstream — all endpoints are ready.
+8. The `apps/web-pos/` frontend section (Finance & Growth navigation, payroll UI, report pages) is the next workstream — all endpoints are ready.
 
 ## 7. Pre-existing problems surfaced by Phase 0 (not fixed here — tracked separately)
 

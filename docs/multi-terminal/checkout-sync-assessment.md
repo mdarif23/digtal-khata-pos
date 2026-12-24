@@ -36,7 +36,7 @@ The test cluster listened on loopback port 58643. Existing local databases were 
 
 ### Repeat the checks
 
-Use a disposable loopback cluster only. Set DATABASE_URL and E2E_DATABASE_URL to its ezpos_test database, DOTENV_CONFIG_PATH to an isolated test file, a temporary AUTH_JWT_SECRET, INTEGRATION_TESTS=1, EZPOS_RUNTIME=cloud, EMAIL_PROVIDER=none and PAYMENT_PROVIDER=mock. Verify the server port, database and profile before applying the existing journal. Never point the suites at a merchant database. Run npm ci at the repository root. From ezPosBackend run npm run db:migrate, then run the following with PowerShell.
+Use a disposable loopback cluster only. Set DATABASE_URL and E2E_DATABASE_URL to its ezpos_test database, DOTENV_CONFIG_PATH to an isolated test file, a temporary AUTH_JWT_SECRET, INTEGRATION_TESTS=1, EZPOS_RUNTIME=cloud, EMAIL_PROVIDER=none and PAYMENT_PROVIDER=mock. Verify the server port, database and profile before applying the existing journal. Never point the suites at a merchant database. Run npm ci at the repository root. From apps/api run npm run db:migrate, then run the following with PowerShell.
 
 ```powershell
 $cases = 'salesUom salesReportingAmounts saleCharges saleIntents saleVoid heldSales cashRegisters offlineReplay offlineTerminal multiTerminal terminals syncAgent lanSync stockRevision saasAdmin'.Split(' ')
@@ -68,7 +68,7 @@ The follow-up used a fresh password-protected PostgreSQL cluster on 127.0.0.1 po
 To reproduce, use the disposable test environment above with PostgreSQL tools on PATH. Use an explicit 127.0.0.1 database URL with a port and no query string. Reserve ports 3100 and 3200 first. The paired suite recreates ezpos_stage_cloud and ezpos_stage_lan and may reclaim listeners on these ports. Run only in a dedicated test environment.
 
 ```powershell
-# From ezPosBackend after migrating ezpos_test
+# From apps/api after migrating ezpos_test
 node node_modules/tsx/dist/cli.mjs --test --test-force-exit src/test/crossMode.integration.test.ts
 if ($LASTEXITCODE) { throw 'Paired test failed' }
 Set-Location ../pos

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
 const contexts = {
-  backend: "", pos: "", website: "ezPosWebsite", storefront: "ezPosStorefront",
+  backend: "", pos: "", website: "apps/website", storefront: "apps/storefront",
   caddy: "infrastructure/caddy", minio: "infrastructure/minio", "minio-init": "infrastructure/minio",
 };
 const mounts = {
@@ -90,7 +90,7 @@ function verify({ name, services, volumes }, project, staging, custom) {
 // developer settings. The storage probe uses the verified custom base model.
 export function checkComposeLayout(revision) {
   const reference = revision && git("rev-parse", "--verify", "--end-of-options", revision + "^{commit}").trim();
-  for (const file of ["infrastructure/caddy/Caddyfile", "infrastructure/nginx/ezpos.conf", "pos/nginx-spa.conf"]) {
+  for (const file of ["infrastructure/caddy/Caddyfile", "infrastructure/nginx/ezpos.conf", "apps/web-pos/nginx-spa.conf"]) {
     assert(lstatSync(join(root, file)).isFile(), file);
   }
   const sandbox = mkdtempSync(join(tmpdir(), "ezpos-compose-"));
@@ -105,11 +105,18 @@ export function checkComposeLayout(revision) {
       if (custom && !staging) storage = { server: model.services.minio, client: model.services["minio-init"] };
       if (reference) {
         const expected = render(sandbox, project, staging, reference);
-        for (const service of ["caddy", "minio", "minio-init"]) {
+        const previous = {
+          caddy: "caddy", minio: "minio", "minio-init": "minio", storefront: "ezPosStorefront",
+          website: "ezPosWebsite",
+        };
+        for (const [service, folder] of Object.entries(previous)) {
           const { build } = expected.services[service];
-          assert.equal(build.context, join(project, service === "caddy" ? "caddy" : "minio"));
-          build.context = join(project, contexts[service]);
+          if (build.context === join(project, folder)) build.context = join(project, contexts[service]);
         }
+        if (expected.services.backend.build.dockerfile === "ezPosBackend/Dockerfile")
+          expected.services.backend.build.dockerfile = "apps/api/Dockerfile";
+        if (expected.services.pos.build.dockerfile === "pos/Dockerfile")
+          expected.services.pos.build.dockerfile = "apps/web-pos/Dockerfile";
         assert.deepEqual(model, expected);
       }
     }

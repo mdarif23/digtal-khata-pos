@@ -7,7 +7,7 @@ Date: 2026-11-08 · Approved design: [phase-0-audit-and-architecture.md](./phase
 ### Backend (small polish)
 - **Variant labels in the rules list** — `listRules` now resolves "Product (Option, Option)" labels via the shared `variant_values`/`variant_options` aggregation, so variant-scope rules display as `Football — SKU (Small)` rather than bare SKU. Product/variant rule CRUD required **no new backend work**: the Phase-2 endpoints, validation, conflict handling and materialization already accept every scope (the resolution arms were live from Phase 2; their CRUD is simply reachable now).
 
-### Frontend — the Pricing module (`pos/src/features/pricing/`)
+### Frontend — the Pricing module (`apps/web-pos/src/features/pricing/`)
 - **`pricing.types.ts` / `pricing.api.ts` / `hooks/usePricing.ts`** — typed client over the seven `/api/pricing/*` endpoints through the **shared axios instance** (deliberately not the finance.api bare-axios pattern), `{success, data}` unwrapping, `pricingKeys` query-key factory (stable sorted-ids preview keys), mutations invalidating the `all` root — the finance-feature pattern.
 - **Product Pricing matrix** (`/pricing/products`) — per-variant: effective price, **inheritance-source badge** (Variant override / Product rule / Category rule / Global rule / Business default), active rule summary (markup % / margin % / fixed), cost column shown only with `products.view_cost`, recommendation after settings rounding, minimum-violation badges, search + pagination (25/page) with a batched preview per page. Actions: **Apply** (`pricing.product.manage` — the audited materialization, with success toast showing old → new and a no-op toast on unchanged), **Override** (`pricing.manage` — creates a variant-scope rule via the shared dialog, pre-scoped to the row's variant), **Clear override** (deletes the variant rule → the variant inherits again).
 - **Pricing Rules** (`/pricing/rules`) — scope/method rule table with scope labels, edit dialog (scope chips locked when editing), activate/deactivate, delete-with-history note; server 409 conflicts surface verbatim as toasts ("An active rule already exists for this scope…").
@@ -18,7 +18,7 @@ Date: 2026-11-08 · Approved design: [phase-0-audit-and-architecture.md](./phase
 ## Files changed
 
 **Backend:** `pricing.rules.service.ts` (variant label aggregation in `listRules`).
-**Frontend new:** `pos/src/features/pricing/{pricing.types.ts, pricing.api.ts, hooks/usePricing.ts, components/RuleDialog.tsx, pages/{ProductPricingPage,PricingRulesPage,PricingSettingsPage}.tsx, pricing.wiring.test.ts}`.
+**Frontend new:** `apps/web-pos/src/features/pricing/{pricing.types.ts, pricing.api.ts, hooks/usePricing.ts, components/RuleDialog.tsx, pages/{ProductPricingPage,PricingRulesPage,PricingSettingsPage}.tsx, pricing.wiring.test.ts}`.
 **Frontend modified:** `lib/rbac.ts`, `config/navigation.ts`, `routes/AppRoutes.tsx`.
 
 ## Database changes

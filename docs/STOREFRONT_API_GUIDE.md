@@ -1,6 +1,6 @@
 # Using the ezPos Storefront API from a Custom Website
 
-**New integrations** should start with [v2 commercial checkout](INTEGRATIONS-COMMERCE.md), the [OpenAPI reference](../ezPosWebsite/public/storefront.openapi.json) and the examples at `/developers`. V2 adds reviewed quotes, SSLCommerz payments, delivery zones, split COD and per-shipment payments, returns and exchanges. Keep your secret on the server.
+**New integrations** should start with [v2 commercial checkout](INTEGRATIONS-COMMERCE.md), the [OpenAPI reference](../apps/website/public/storefront.openapi.json) and the examples at `/developers`. V2 adds reviewed quotes, SSLCommerz payments, delivery zones, split COD and per-shipment payments, returns and exchanges. Keep your secret on the server.
 
 ## Legacy v1
 
@@ -30,7 +30,7 @@ Everything here is verified against the backend code
 
 **Browser access.** Use a publishable key with the Authorization header and omit cookies. Catalog, category, brand and stock GET requests accept preflight from a browser. A restricted key must match the approved hostname or its subdomains. Keep checkout, status and after-sales calls on your backend.
 
-**New websites** should use the [v2 instructions](../ezPosWebsite/src/app/developers/page.tsx) at /developers and the [OpenAPI contract](../ezPosWebsite/public/storefront.openapi.json). Request a quote, show the buyer the BDT total and send quoteToken within ten minutes, reviewedTotal, paymentMethod cod and a unique Idempotency-Key on checkout. Retry the identical payload with the same reference. Keep the order ID inside a trusted buyer session. The separate orders:manage scope allows a reasoned cancellation or a staff-reviewed return request. Choose New website and a branch on live issuance. Reuse the website ID to rotate its keys. Shared keys share orders. No v1 sunset date has been set.
+**New websites** should use the [v2 instructions](../apps/website/src/app/developers/page.tsx) at /developers and the [OpenAPI contract](../apps/website/public/storefront.openapi.json). Request a quote, show the buyer the BDT total and send quoteToken within ten minutes, reviewedTotal, paymentMethod cod and a unique Idempotency-Key on checkout. Retry the identical payload with the same reference. Keep the order ID inside a trusted buyer session. The separate orders:manage scope allows a reasoned cancellation or a staff-reviewed return request. Choose New website and a branch on live issuance. Reuse the website ID to rotate its keys. Shared keys share orders. No v1 sunset date has been set.
 
 The following guide covers v1 compatibility. Unknown order fields generate a warning in v1. V2 rejects them. Inventory requests beyond 200 unique IDs are truncated and flagged in v1 and rejected in v2.
 

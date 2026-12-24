@@ -6,7 +6,9 @@ the [A01–A03 record](architecture/a01-a03.md) for baseline and CI results,
 [A04](architecture/a04.md) for shared checkout and native client checks,
 [A05](architecture/a05.md) for web feature interfaces,
 [A06](architecture/a06.md) for checkout ownership and recovery validation,
-[A07](architecture/a07.md) for Windows and Android feature modules and upgrade tests, and [A08](architecture/a08.md) for infrastructure and recovery.
+[A07](architecture/a07.md) for Windows and Android feature modules and upgrade tests,
+[A08](architecture/a08.md) for infrastructure and recovery, and
+[A09](architecture/a09.md) for application moves.
 The [architecture plan](architecture/implementation-plan.md) sets the
 order of changes. Use the [validation guide](architecture/validation.md)
 to check the current revision. Historical results describe earlier builds.

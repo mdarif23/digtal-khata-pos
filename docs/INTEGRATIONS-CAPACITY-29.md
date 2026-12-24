@@ -1,6 +1,6 @@
 # Phase 29 · Local capacity and recovery checks
 
-These exercises create synthetic data. Use a disposable PostgreSQL database named `ezpos_test` on 127.0.0.1. Apply migrations and seed plans there first. Keep the backend and website packages installed. Run commands from ezPosBackend with the isolated test shell used by the [local pilot](INTEGRATIONS-PHASES-20-25.md). Keep all provider credentials out of the shell. Use Node with TypeScript support from tsx and PowerShell 7.
+These exercises create synthetic data. Use a disposable PostgreSQL database named `ezpos_test` on 127.0.0.1. Apply migrations and seed plans there first. Keep the backend and website packages installed. Run commands from apps/api with the isolated test shell used by the [local pilot](INTEGRATIONS-PHASES-20-25.md). Keep all provider credentials out of the shell. Use Node with TypeScript support from tsx and PowerShell 7.
 
 ## Large catalog
 
@@ -53,4 +53,4 @@ node --import tsx --test --test-force-exit --test-name-pattern "recovers multipl
 
 The local WooCommerce fixture simulates eighty expired leases across multiple claim batches and one unexpired lease. Two workers compete. One safe stock job finishes, 49 retired exports are cancelled, 30 uncertain refund jobs remain for review and one current job stays with the worker that owns it. No remote write is allowed in this fixture. The test advances the lease state using database timestamps without waiting for a real outage.
 
-For order write traffic, run the separate [mixed checkout pilot](../ezPosBackend/scripts/channel-local-pilot.mjs). It checks stock conflicts, reservation totals and idempotent retries using the normal per-key limit.
+For order write traffic, run the separate [mixed checkout pilot](../apps/api/scripts/channel-local-pilot.mjs). It checks stock conflicts, reservation totals and idempotent retries using the normal per-key limit.

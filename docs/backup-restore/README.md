@@ -6,7 +6,7 @@ integrity verification, and safe restore (full / new-business / selective).
 
 Program delivered 2026-11-05 on branch `feature/backup-restor`.
 Backend: `ezPosBackend/src/modules/backups/`. Frontend: `/settings/backup`
-(`pos/src/features/backups/`). Migration: `0047_backup_restore` (additive —
+(`apps/web-pos/src/features/backups/`). Migration: `0047_backup_restore` (additive —
 three tables + five enum types; no existing table was altered).
 
 ## What business owners get

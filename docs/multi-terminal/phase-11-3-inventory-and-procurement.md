@@ -6,7 +6,7 @@ The [Windows register](phase-09-windows-pilot.md) and [Android phone register](p
 
 ## Test configuration
 
-Use a migrated, disposable cloud test database with installed sign-in and a paired terminal. Apply the optional [stock receipt table](../../ezPosBackend/drafts/native-stock-pilot.sql) to that database. This script is outside automatic migrations. Enable installed enrollment and the appropriate Windows pilot or Android reads and checkout flags. Set only the required switches below to `true`, restart the test API and sign in again.
+Use a migrated, disposable cloud test database with installed sign-in and a paired terminal. Apply the optional [stock receipt table](../../apps/api/drafts/native-stock-pilot.sql) to that database. This script is outside automatic migrations. Enable installed enrollment and the appropriate Windows pilot or Android reads and checkout flags. Set only the required switches below to `true`, restart the test API and sign in again.
 
 A full-access subscription, active membership, assigned terminal, `pos.view` and `cash_register.view` are required. Stock and order lines also require `products.view` and `inventory.view`. Both purchase operations require `purchases.view` and `products.view_cost`. The API checks current permissions for each request. These operations have no cash payment and do not require a drawer shift.
 
@@ -37,6 +37,6 @@ Disable only the affected switch and restart the API. Keep the receipt table, in
 
 ## Verification
 
-The [device integration tests](../../ezPosBackend/src/test/deviceSessions.integration.test.ts) require `ezpos_test` with the optional pilot tables. They cover retries, late delivery, branch isolation, switch shutdown, shop-mode rejection, movement counts, audit correlation, unit conversions, posted freight, expired batches, serial ownership and a two-part destination receipt. The [packaged Windows test](../../pos/e2e/stock-pilot.spec.ts) interrupts a committed adjustment and checks count approval against PostgreSQL. [Android SQLite tests](../../ezPosMobile/test/stock.test.mjs) exercise draft review, restart, invalid acknowledgements and storage failure.
+The [device integration tests](../../apps/api/src/test/deviceSessions.integration.test.ts) require `ezpos_test` with the optional pilot tables. They cover retries, late delivery, branch isolation, switch shutdown, shop-mode rejection, movement counts, audit correlation, unit conversions, posted freight, expired batches, serial ownership and a two-part destination receipt. The [packaged Windows test](../../apps/web-pos/e2e/stock-pilot.spec.ts) interrupts a committed adjustment and checks count approval against PostgreSQL. [Android SQLite tests](../../apps/mobile/test/stock.test.mjs) exercise draft review, restart, invalid acknowledgements and storage failure.
 
 On an Android emulator, receiving four units against an eight-unit test order raised on-hand quantity from 30 to 34. Returning one reduced it to 33 and reduced the supplier amount due from 40 to 35. PostgreSQL recorded two movements and two receipts. Physical barcode hardware and production rollout remain outside this verification.

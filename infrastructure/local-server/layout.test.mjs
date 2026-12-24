@@ -25,9 +25,9 @@ test("source and installed roles locate only their own backend and profile from 
     ["combined", "ezPosLocalServer"],
   ]) {
     const local = join(root, role, ...parts);
-    const backend = join(root, role, "ezPosBackend");
+    const backend = role === "source" ? join(root, role, "apps", "api") : join(root, role, "ezPosBackend");
     await mkdir(local, { recursive: true });
-    await mkdir(backend);
+    await mkdir(backend, { recursive: true });
     await writeFile(join(backend, "package.json"), JSON.stringify({ name: role }));
     await copyFile(new URL("common.mjs", import.meta.url), join(local, "common.mjs"));
     await writeFile(join(local, "probe.mjs"), [
@@ -60,9 +60,9 @@ test("the release schema follows the actual ordered journal and excludes extra S
 
 test("standalone staging includes only reachable hoists and rejects incomplete or changed installs", () => {
   const installed = {
-    api: { dependencies: { express: "1", "@ezpos/contracts": "1" } },
-    "api/node_modules/express": { dependencies: { debug: "1", local: "1" } },
-    "api/node_modules/express/node_modules/local": {},
+    "apps/api": { dependencies: { express: "1", "@ezpos/contracts": "1" } },
+    "apps/api/node_modules/express": { dependencies: { debug: "1", local: "1" } },
+    "apps/api/node_modules/express/node_modules/local": {},
     "node_modules/local": {},
     "node_modules/debug": { version: "1", dependencies: { ms: "1" } },
     "node_modules/ms": { optionalDependencies: { absent: "1" } },
@@ -72,16 +72,16 @@ test("standalone staging includes only reachable hoists and rejects incomplete o
     "node_modules/typescript": {},
   };
   const locked = structuredClone(installed);
-  assert.deepEqual(hoistedRuntime(installed, locked, "api"), [
+  assert.deepEqual(hoistedRuntime(installed, locked, "apps/api"), [
     "node_modules/debug", "node_modules/ms", "node_modules/zod",
   ]);
   installed["node_modules/@ezpos/contracts"].resolved = "outside";
-  assert.throws(() => hoistedRuntime(installed, locked, "api"), /workspace link/);
+  assert.throws(() => hoistedRuntime(installed, locked, "apps/api"), /workspace link/);
   installed["node_modules/@ezpos/contracts"].resolved = "packages/contracts";
   installed["node_modules/debug"].version = "2";
-  assert.throws(() => hoistedRuntime(installed, locked, "api"), /locked production/);
+  assert.throws(() => hoistedRuntime(installed, locked, "apps/api"), /locked production/);
   delete installed["node_modules/debug"];
-  assert.throws(() => hoistedRuntime(installed, locked, "api"), /Missing runtime dependency debug/);
+  assert.throws(() => hoistedRuntime(installed, locked, "apps/api"), /Missing runtime dependency debug/);
 });
 
 

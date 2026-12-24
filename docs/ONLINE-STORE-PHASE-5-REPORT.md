@@ -82,13 +82,13 @@ The first shopper browser run failed during hydration. Next.js reported an unsta
 
 ## Deployment scope and residual risk
 
-1. Apply [migration 0218](../ezPosBackend/drizzle/0218_storefront_merchandising.sql) before deploying dependent backend and UI versions. Keep backups of existing versions. Confirm the backfilled page set on a populated staging tenant. The local merchant database had no live storefront.
+1. Apply [migration 0218](../apps/api/drizzle/0218_storefront_merchandising.sql) before deploying dependent backend and UI versions. Keep backups of existing versions. Confirm the backfilled page set on a populated staging tenant. The local merchant database had no live storefront.
 2. Review a staging publish and restore, including both policies and menus. Check embedded preview with real merchant and store domains and browser third-party cookie restrictions. The local preview tests used a first-party session.
 3. Verify DNS and HTTPS on an actual custom domain, then switch primary and confirm the hosted address redirects. No real DNS changes, certificate requests, payments or outbound email were performed here.
 4. Rehearse a serial sale and return with real branch data and staff permissions before enabling that capability. Monitor bulk operations on heavily populated catalogs. Availability filtering scans all matching offers and export pagination assumes a stable result set.
 
 ## Code and repeatable checks
 
-- [Catalog API](../ezPosBackend/src/modules/storefronts/merchandising.ts), [sellability](../ezPosBackend/src/modules/storefronts/sellability.ts), [order processing](../ezPosBackend/src/modules/commerce/orders.service.ts) and [version service](../ezPosBackend/src/modules/storefronts/storefronts.service.ts)
-- [Product management](../ezPosWebsite/src/components/account/products-publisher.tsx), [visual editor](../ezPosWebsite/src/components/account/customize-editor.tsx), [POS fulfillment](../pos/src/features/online-orders/pages/OnlineOrderDetailsPage.tsx) and [renderer proxy](../ezPosStorefront/src/proxy.ts)
-- [Backend integration scenarios](../ezPosBackend/src/test/storefrontPlatform.integration.test.ts), [merchant browser script](../pos/store-editor-smoke.mjs) and [shopper browser script](../pos/store-shopper-smoke.mjs). Run the browser scripts with Node from the pos directory. The merchant script expects the local website on port 3001. Backend integration tests require a disposable test database.
+- [Catalog API](../apps/api/src/modules/storefronts/merchandising.ts), [sellability](../apps/api/src/modules/storefronts/sellability.ts), [order processing](../apps/api/src/modules/commerce/orders.service.ts) and [version service](../apps/api/src/modules/storefronts/storefronts.service.ts)
+- [Product management](../apps/website/src/components/account/products-publisher.tsx), [visual editor](../apps/website/src/components/account/customize-editor.tsx), [POS fulfillment](../apps/web-pos/src/features/online-orders/pages/OnlineOrderDetailsPage.tsx) and [renderer proxy](../apps/storefront/src/proxy.ts)
+- [Backend integration scenarios](../apps/api/src/test/storefrontPlatform.integration.test.ts), [merchant browser script](../apps/web-pos/store-editor-smoke.mjs) and [shopper browser script](../apps/web-pos/store-shopper-smoke.mjs). Run the browser scripts with Node from the pos directory. The merchant script expects the local website on port 3001. Backend integration tests require a disposable test database.

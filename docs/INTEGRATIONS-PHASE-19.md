@@ -43,7 +43,7 @@ The configured development database was inspected read-only. Migrations 0226–0
 | 0228 | Both history search indexes are ready after 0226. |
 | 0229 | New sale payment dates default to UTC. Historical dates are left untouched. |
 
-From ezPosBackend, run `node scripts/channel-readiness.mjs` against the intended database using a read-only account. The report checks migration hashes for 0226–0235, the extension, index readiness on the expected tables and the timestamp default. It continues to report channel health when only these earlier migrations are missing. Exit code 2 means review is required. The isolated database passed the schema checks. Synthetic merchants and simulated provider settings still trigger release warnings.
+From apps/api, run `node scripts/channel-readiness.mjs` against the intended database using a read-only account. The report checks migration hashes for 0226–0235, the extension, index readiness on the expected tables and the timestamp default. It continues to report channel health when only these earlier migrations are missing. Exit code 2 means review is required. The isolated database passed the schema checks. Synthetic merchants and simulated provider settings still trigger release warnings.
 
 **Next release step** is a staging rehearsal. Confirm a restorable backup, extension permissions and the write impact of index creation on representative tables. Keep the credential encryption key stable. Use an isolated WooCommerce shop, a public HTTPS callback, SSLCommerz sandbox credentials and a courier test account. Check two branches, duplicate webhooks, partial shipments, refunds and a complete nightly reconciliation cycle. Compare invoices, stock and provider records before a merchant pilot.
 

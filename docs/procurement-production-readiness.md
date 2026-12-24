@@ -34,7 +34,7 @@ The procurement integration checks exercised conflicting and repeated approvals,
 | Drizzle migration history | Hashes for `0146`–`0152` matched the prior disposable database journal. The release rerun applied no migrations. |
 | Dependency advisory audit | Pending. The approval reviewer blocked sending dependency names and versions to the public npm registry. |
 
-From `ezPosBackend`, run the local benchmark with a loopback disposable database named `ezpos_test`. Pass the business, branch, active supplier, and purchasable variant IDs from a fixture.
+From `apps/api`, run the local benchmark with a loopback disposable database named `ezpos_test`. Pass the business, branch, active supplier, and purchasable variant IDs from a fixture.
 
 ```text
 node --import tsx scripts/benchmark-procurement.ts <businessId> <locationId> <supplierId> <variantId>

@@ -17,7 +17,7 @@ The phase numbers below follow the remaining release checks from the [Phase 19 a
 
 ## Data integrity
 
-The read-only [fixture fingerprint tool](../ezPosBackend/scripts/channel-fixture-fingerprint.mjs) compared ordered row contents and counts before migration, after restore and after upgrade. All 11 tables matched. This covers the tracked tables only.
+The read-only [fixture fingerprint tool](../apps/api/scripts/channel-fixture-fingerprint.mjs) compared ordered row contents and counts before migration, after restore and after upgrade. All 11 tables matched. This covers the tracked tables only.
 
 | Fixture | Row counts |
 | --- | --- |
@@ -38,7 +38,7 @@ Each round used 240 reads, 100 quotes, 100 checkouts against 80 available units 
 
 ## Repeat the automated pilot
 
-From [ezPosBackend](../ezPosBackend) use a disposable PostgreSQL cluster on 127.0.0.1 with the database name `ezpos_test`, migrations already applied and the test plan catalog seeded. Install the backend and website dependencies including Chromium for Puppeteer. Set `DATABASE_URL` in the test shell to that database. The pilot writes synthetic businesses and orders, so keep it separate from other tests.
+From [apps/api](../apps/api) use a disposable PostgreSQL cluster on 127.0.0.1 with the database name `ezpos_test`, migrations already applied and the test plan catalog seeded. Install the backend and website dependencies including Chromium for Puppeteer. Set `DATABASE_URL` in the test shell to that database. The pilot writes synthetic businesses and orders, so keep it separate from other tests.
 
 ```powershell
 $env:NODE_ENV = "test"
@@ -48,9 +48,9 @@ $env:CHANNEL_LOAD_CONCURRENCY = "24"
 node scripts/channel-local-pilot.mjs
 ```
 
-The [pilot command](../ezPosBackend/scripts/channel-local-pilot.mjs) checks the target before running. It supplies fresh test secrets, a mock payment provider and a clean child environment. A nonzero exit stops the sequence. Progress goes to standard error and a successful run prints the load report to standard output. Omit both load variables for a shorter three-round run with 16 clients.
+The [pilot command](../apps/api/scripts/channel-local-pilot.mjs) checks the target before running. It supplies fresh test secrets, a mock payment provider and a clean child environment. A nonzero exit stops the sequence. Progress goes to standard error and a successful run prints the load report to standard output. Omit both load variables for a shorter three-round run with 16 clients.
 
-For independent checks, use the [read-only readiness script](../ezPosBackend/scripts/channel-readiness.mjs) with the intended environment. Exit code 2 means review is required. It does not contact any provider. The test database includes deliberate failures, disconnected shops, missing provider settings, an unreachable webhook and offline overages. Both read-only SQL reviews ran to completion. The reports found two negative inventory rows in the offline scenario and one pending delivery in the retry scenario. No automated inventory adjustment or repeated payment was made.
+For independent checks, use the [read-only readiness script](../apps/api/scripts/channel-readiness.mjs) with the intended environment. Exit code 2 means review is required. It does not contact any provider. The test database includes deliberate failures, disconnected shops, missing provider settings, an unreachable webhook and offline overages. Both read-only SQL reviews ran to completion. The reports found two negative inventory rows in the offline scenario and one pending delivery in the retry scenario. No automated inventory adjustment or repeated payment was made.
 
 ## Decision
 

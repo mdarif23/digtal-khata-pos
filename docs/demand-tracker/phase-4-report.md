@@ -31,7 +31,7 @@ Interest is no longer frozen at recording time: the drawer lets staff update a r
 - `skipped: no_contact_for_channel` → unmarked, reported.
 - Recipients: linked customer's phone (SMS/WhatsApp) or email, else the typed contact on the request row (anonymous fallback). Audit `demand.customers.notified` with counts.
 
-## 3. Frontend (`pos/src/features/demand-tracker/`)
+## 3. Frontend (`apps/web-pos/src/features/demand-tracker/`)
 
 - Drawer: **Notify customers** button (`demand.notify.manage`, only when status is `available` and there is confirmed interest) → `DemandNotifyDialog` with channel picker and a per-recipient outcome list (sent / skipped — reason in plain English / failed — retryable note).
 - Drawer request rows: **Notified** chip with timestamp when `notificationSentAt` is set; staff (`demand.manage`) get an inline interest-status dropdown per request.

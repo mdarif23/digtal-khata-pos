@@ -19,7 +19,7 @@ It redirects HTTP to HTTPS and manages certificate issuance and renewal.
 | `cdn.ezpos.com` | `minio:9000` |
 | `ezpos.store`, tenant subdomains and verified custom domains | `storefront:3002` |
 
-The [internal POS Nginx](../pos/nginx-spa.conf) serves static assets and
+The [internal POS Nginx](../apps/web-pos/nginx-spa.conf) serves static assets and
 falls back to the SPA for client routes. The [legacy edge Nginx
 configuration](../infrastructure/nginx/ezpos.conf) is a rollback reference. Switching back
 requires the matching prior manifest and certificate configuration.
@@ -64,7 +64,7 @@ The current stack has no separate admin host, edge Nginx or certbot service.
 
 Select the reviewed release and verify a restorable backup **before**
 running these commands. Review all pending entries in the
-[migration journal](../ezPosBackend/drizzle/meta/_journal.json) for
+[migration journal](../apps/api/drizzle/meta/_journal.json) for
 compatibility with both old and new services.
 
 ```bash
@@ -87,7 +87,7 @@ writes made after the backup.
 
 ## Storage choices
 
-For local POS development, run the API against a disposable PostgreSQL database and start the POS directly. Checkout does not require MinIO. [Product images](../ezPosBackend/src/modules/productImages/storage.ts) default to local disk. The [manual backup fallback](../ezPosBackend/src/modules/backups/backupStorage.ts) uses the server's temporary directory. Keep an independently protected copy of any backup that must survive cleanup. [Scheduled backups](../ezPosBackend/src/modules/backups/backups.service.ts) stay disabled without object storage credentials.
+For local POS development, run the API against a disposable PostgreSQL database and start the POS directly. Checkout does not require MinIO. [Product images](../apps/api/src/modules/productImages/storage.ts) default to local disk. The [manual backup fallback](../apps/api/src/modules/backups/backupStorage.ts) uses the server's temporary directory. Keep an independently protected copy of any backup that must survive cleanup. [Scheduled backups](../apps/api/src/modules/backups/backups.service.ts) stay disabled without object storage credentials.
 
 Storefront uploads and private evidence need configured storage. The API supports S3-compatible endpoints such as Cloudflare R2 and Amazon S3. Test browser uploads, public media URLs, authenticated backup access and blocked anonymous backup reads before changing providers. Keep the backup bucket private and separate. Review the [expense attachment risk](SECURITY.md#expense-attachments) first.
 

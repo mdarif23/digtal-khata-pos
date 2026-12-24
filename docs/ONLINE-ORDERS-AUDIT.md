@@ -8,7 +8,7 @@
 > inventory reservations, FIFO costing and SSLCommerz/COD payments. The POS frontend has **nothing**
 > for online orders, and profitability reporting beyond per-channel revenue does not exist.
 
-Repo layout note: the POS frontend lives at `pos/` (package name `pos`), not `ezPosFrontend/`.
+Repo layout note: the POS frontend lives at `apps/web-pos/` (package name `pos`), not `ezPosFrontend/`.
 
 ---
 
@@ -101,7 +101,7 @@ Repo layout note: the POS frontend lives at `pos/` (package name `pos`), not `ez
 
 ---
 
-## 3. Frontend inventory (`pos/`)
+## 3. Frontend inventory (`apps/web-pos/`)
 
 - **Routes:** single `src/routes/AppRoutes.tsx` (react-router v7, no lazy loading); `RequirePermission`/`anyPermission`/`allPermissions` guards → `/403`; `REPORTS_PERMISSIONS` array precedent (AppRoutes.tsx:41-48)
 - **Nav:** `src/config/navigation.ts` — "Sales" is a flat leaf (navigation.ts:104-109); "Reports" is a group of `?tab=` links (navigation.ts:42-87); renderer filters by permission (`app-sidebar.tsx:62-88`)

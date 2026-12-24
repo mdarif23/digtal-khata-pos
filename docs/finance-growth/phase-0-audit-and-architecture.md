@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-07 · **Branch:** `feature/finance-growth` · **Status: AWAITING APPROVAL — no code, schema, or data changed.**
 
-**Audited:** `ezPosBackend/` (Express 5 + TypeScript + Drizzle + PostgreSQL, migrations 0000–0052), `pos/` (React 19 SPA). All findings carry `file:line` references (paths relative to the repo root).
+**Audited:** `ezPosBackend/` (Express 5 + TypeScript + Drizzle + PostgreSQL, migrations 0000–0052), `apps/web-pos/` (React 19 SPA). All findings carry `file:line` references (paths relative to the repo root).
 
 ---
 
@@ -29,7 +29,7 @@ What does **not** exist anywhere: a general ledger, chart of accounts, journal, 
 
 ## 1. Method
 
-Read-only inspection: Drizzle schema (110 files), all 53 migrations, the sales/purchases/expenses/dueManagement/cashRegisters/reports/landed-cost/stockCount services, middleware, RBAC catalog, jobs, test infrastructure, and the `pos/` frontend (routing, nav, API layer, reports, expense/due/register UI). Cross-verified by six independent audit passes; load-bearing schema facts re-verified directly.
+Read-only inspection: Drizzle schema (110 files), all 53 migrations, the sales/purchases/expenses/dueManagement/cashRegisters/reports/landed-cost/stockCount services, middleware, RBAC catalog, jobs, test infrastructure, and the `apps/web-pos/` frontend (routing, nav, API layer, reports, expense/due/register UI). Cross-verified by six independent audit passes; load-bearing schema facts re-verified directly.
 
 ---
 
@@ -50,7 +50,7 @@ Read-only inspection: Drizzle schema (110 files), all 53 migrations, the sales/p
 - **RBAC:** permission catalog `src/rbac/permissions.ts:18-165`; namespaces include `sales.*, purchases.*, expenses.*, reports.* (incl. reports.financial.view), attendance.*, landed_cost.*`. **No `finance.*` / `payroll.*` namespace yet.** Owner role = wildcard `*` (`:170`). Adding catalog keys + `DEFAULT_ROLE_PERMISSIONS` entries auto-seeds (idempotent `ensureRbacSeed()` at boot).
 - **Audit:** `audit_log` + `recordAuditInTx(tx, …)` (`src/services/audit.ts:28-37`), ~90 action verbs, write-only (no reader API yet).
 
-### 2.3 Frontend (`pos/`)
+### 2.3 Frontend (`apps/web-pos/`)
 
 - Router: flat `createBrowserRouter` in `src/routes/AppRoutes.tsx:61-451`; every route wrapped in `<RequirePermission>` → `/403`. Nav declared in `src/config/navigation.ts:25-205` (sections with permission gates), rendered by `src/components/app-sidebar.tsx` with `usePermissions()` (`src/hooks/usePermissions.ts:13-14`).
 - API: shared axios with `Authorization / X-Business-Id / X-Location-Id / X-Terminal-Id` interceptors + 401 refresh-retry (`src/api/axios.ts:422-464`); TanStack Query key-factory hooks (e.g. `expenseKeys`, `src/features/Expense/hooks/useExpenses.ts:46-61`).
@@ -143,7 +143,7 @@ Read-only inspection: Drizzle schema (110 files), all 53 migrations, the sales/p
 16. `paymentStatus='paid'` overloaded (returns/cancellations can mark purchases "paid" with `paidAmount < totalAmount`).
 17. `getSalesByInvoiceReport` includes pending/cancelled rows; other summaries exclude them.
 18. Expense module has no approval workflow (statuses are settlement-only) — relevant for payroll-style approvals later.
-19. `pos/` frontend has no shared currency util (4 duplicate formatters) and ignores `businesses.currency`.
+19. `apps/web-pos/` frontend has no shared currency util (4 duplicate formatters) and ignores `businesses.currency`.
 
 **Security note:** working-tree `.env` is now gitignored (only `*.env.example` tracked) — the previously identified "git-tracked .env" risk is resolved on HEAD; **git-history purge and `AUTH_JWT_SECRET` rotation remain outstanding** (tracked separately from this program).
 
