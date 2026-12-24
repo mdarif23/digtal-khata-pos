@@ -13,6 +13,7 @@
  */
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 
 const runIntegration =
@@ -57,6 +58,7 @@ describe("expenses phase 4 integration", { skip: !runIntegration }, () => {
     const { presignObjectUrl } = await import("../services/objectStorage.js");
     try {
       const probe = await fetch(presignObjectUrl("HEAD", "probe.txt"), {
+        method: "HEAD",
         signal: AbortSignal.timeout(2000),
       });
       storageReachable = true;
@@ -70,8 +72,9 @@ describe("expenses phase 4 integration", { skip: !runIntegration }, () => {
     const appModule = await import("../app.js");
     application = appModule.buildApp();
 
-    server = application.listen(0);
-    const address = server!.address() as AddressInfo;
+    server = application.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address() as AddressInfo;
     baseUrl = `http://127.0.0.1:${address.port}`;
   });
 
@@ -274,7 +277,7 @@ describe("expenses phase 4 integration", { skip: !runIntegration }, () => {
     );
   });
 
-  it("guards registration behind a storage existence check", async () => {
+  it("guards registration behind a storage existence check", async (t) => {
     const presign = await api(
       owner,
       "POST",
@@ -290,6 +293,8 @@ describe("expenses phase 4 integration", { skip: !runIntegration }, () => {
     const objectKey = (presign.body as { data?: { objectKey?: string } }).data
       ?.objectKey as string;
 
+    // Verify the actual HTTP method even when CI has no object store.
+    const requests = t.mock.method(globalThis, "fetch");
     const res = await api(
       owner,
       "POST",
@@ -302,12 +307,13 @@ describe("expenses phase 4 integration", { skip: !runIntegration }, () => {
       },
       locationA,
     );
-    if (storageReachable) {
-      // A live store answers the HEAD with 404 → the guard still rejects.
-      assert.equal(res.status, 400);
-    } else {
-      assert.equal(res.status, 400);
-    }
+    const methods = requests.mock.calls
+      .filter(({ arguments: [url] }) =>
+        new URL(String(url)).pathname.endsWith(`/${objectKey}`),
+      )
+      .map(({ arguments: [, init] }) => init?.method);
+    assert.deepEqual(methods, ["HEAD"]);
+    assert.equal(res.status, 400);
     assert.match(
       String((res.body as { message?: string }).message),
       /upload not found/i,

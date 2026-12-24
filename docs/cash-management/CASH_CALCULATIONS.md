@@ -20,7 +20,7 @@ expected = opening_cash
 ```
 
 Implementation: `computeExpectedCash` in
-`ezPosBackend/src/modules/cashRegisters/cashRegisters.service.ts` — a single
+`apps/api/src/modules/cashRegisters/cashRegisters.service.ts` — a single
 SQL SUM over the session's ledger with a direction CASE. The same rule is
 duplicated *deliberately* in the Z-report SQL (open-session live expected)
 and both are covered by the reporting-consistency test.

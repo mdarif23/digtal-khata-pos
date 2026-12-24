@@ -392,7 +392,14 @@ test(`merchant publishes, ${member ? "member" : "guest"} orders and staff reconc
       });
       expect(denied.status()).toBe(403);
       const grants = await second.post("/offline/allocations", { variantIds: [variantId], requestedOnly: true });
-      expect(grants[0].remainingQty).toBe(4);
+      // Browser preparation reserves a quarter of the four transferred units.
+      expect(grants).toHaveLength(1);
+      expect(grants[0]).toMatchObject({ variantId, remainingQty: 1 });
+      const stockAfterGrant = query(
+        `select quantity, browser_held_quantity(id) held, quantity - browser_held_quantity(id) available
+          from inventory_stock where business_id=${b} and variant_id=${variantId} and location_id=${branch}`,
+      );
+      expect(stockAfterGrant).toEqual({ quantity: 4, held: 1, available: 3 });
       const sale = () => ({
         saleDate: new Date().toISOString(), customerId: null, discount: null, vatPercent: null, reviewedTotal: 100,
         payments: [{ method: "cash", amount: 100, tendered: 100 }], idempotencyKey: crypto.randomUUID(),

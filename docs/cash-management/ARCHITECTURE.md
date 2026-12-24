@@ -113,12 +113,12 @@ Full formulas and edge cases: [CASH_CALCULATIONS.md](CASH_CALCULATIONS.md).
 
 | Area | Files |
 |---|---|
-| Register/session engine | `ezPosBackend/src/modules/cashRegisters/` |
-| Drawer movement schema | `ezPosBackend/src/db/schema/registers.ts` (+ migration 0042) |
-| Terminal/command schema | `ezPosBackend/src/db/schema/posTerminals.ts` (+ migration 0043) |
-| Terminal management + relay | `ezPosBackend/src/modules/hardware/` |
-| Terminal auth | `ezPosBackend/src/middleware/terminalAuth.ts` |
-| Refund/due integration | `src/modules/sales/sales.service.ts`, `src/modules/dueManagement/` |
+| Register/session engine | `apps/api/src/modules/cashRegisters/` |
+| Drawer movement schema | `apps/api/src/db/schema/registers.ts` (+ migration 0042) |
+| Terminal/command schema | `apps/api/src/db/schema/posTerminals.ts` (+ migration 0043) |
+| Terminal management + relay | `apps/api/src/modules/hardware/` |
+| Terminal auth | `apps/api/src/middleware/terminalAuth.ts` |
+| Refund/due integration | `apps/api/src/modules/sales/sales.service.ts`, `apps/api/src/modules/dueManagement/` |
 | Z-report | `GET /api/reports/financial/register-close` |
 | POS register UI | `apps/web-pos/src/features/cashRegisters/RegisterPage.tsx` (+ header dialog) |
 | POS hardware UI | `apps/web-pos/src/features/hardware/` |

@@ -122,7 +122,10 @@ export async function registerExpenseAttachment(
 
   // Confirm the bytes actually landed in storage before keeping metadata.
   try {
-    const head = await fetch(presignObjectUrl("HEAD", input.objectKey));
+    const head = await fetch(presignObjectUrl("HEAD", input.objectKey), {
+      method: "HEAD",
+      signal: AbortSignal.timeout(8000),
+    });
     if (!head.ok) {
       throw new Error("not-found");
     }

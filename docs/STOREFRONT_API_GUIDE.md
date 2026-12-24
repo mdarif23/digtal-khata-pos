@@ -9,7 +9,7 @@ storefront) to ezPos: show products, check stock, and submit orders through
 the public Storefront API v1, and receive order events via webhooks.
 
 Everything here is verified against the backend code
-(`ezPosBackend/src/modules/storefront/`, `src/modules/webhooks/`).
+(`apps/api/src/modules/storefront/`, `apps/api/src/modules/webhooks/`).
 
 ---
 

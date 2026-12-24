@@ -1,6 +1,6 @@
 # ezPos commercial architecture implementation plan
 
-**Status — A01–A08 passed hosted CI. A09 is in progress in the isolated lab.** See the [baseline](a01-a03.md), [A04 hosted results](a04.md#hosted-a04-verification), [A05 hosted results](a05.md#hosted-a05-verification), [A06 hosted results](a06.md#hosted-a06-verification), [A07 hosted results](a07.md#hosted-a07-verification), [A08 lab record](a08.md) and [repository map](repository-map.md). See the [A09 batch record](a09.md) for verified moves. A10 has not started. The original review used development commit `6d3c28657c19216371916952d40854b7f9782675`. This plan covers software work in an isolated lab. Physical acceptance, production signing, deployment and merchant rollout remain on hold.
+**Status — A01–A09 passed hosted CI. The A10 software baseline is identified by the annotated Git tag `architecture-a10` once qualification passes.** See the [baseline](a01-a03.md), [A04 hosted results](a04.md#hosted-a04-verification), [A05 hosted results](a05.md#hosted-a05-verification), [A06 hosted results](a06.md#hosted-a06-verification), [A07 hosted results](a07.md#hosted-a07-verification), [A08 lab record](a08.md) and [repository map](repository-map.md). See the [A09 batch record](a09.md) for verified moves. The [A10 qualification record](a10.md) separates results for the hosted base from the corrected lab candidate. The original review used development commit `6d3c28657c19216371916952d40854b7f9782675`. This plan covers software work in an isolated lab. Physical acceptance, production signing, deployment and merchant rollout remain on hold.
 
 The goal is to let a team change one business feature without accidentally changing another shop's stock, checkout results or recovery behavior. Keep one modular backend and the existing npm workspaces. Make dependencies explicit before changing where applications live.
 
@@ -211,7 +211,7 @@ Migrate one group of consumers at a time. Assign each caller file to exactly one
 - [x] Keep independent package locks. Review dependency versions for accidental changes. Verify Linux casing and Windows path behavior. Reclassify historical and installed literals instead of performing global search-and-replace.
 - [x] Run all affected checks, including web checkout after each move. Record the revision, remaining old-path matches and reasons. Update both this guide's active links and the validation commands as paths change.
 
-[Local validation](a09.md) covers all seven moves. Hosted checks for the relocated applications remain pending.
+[Local validation](a09.md) covers all seven moves. All ten [hosted jobs](https://github.com/mdarif23/digtal-khata-pos/actions/runs/51561725410) passed on `754360c8`.
 
 **Exit** — All seven apps install from clean source. No active source lookup depends on the old root names. Intentional installed and historical literals are documented. No symlink aliases, missing build inputs or package identity changes.
 
@@ -227,8 +227,10 @@ Migrate one group of consumers at a time. Assign each caller file to exactly one
 
 - [ ] Select one candidate revision. Rebuild from clean source. Match each result to its revision, inputs and artifact hashes. Record actual GitHub run IDs where available. Local results alone cannot establish hosted CI success.
 - [ ] Compare A01 and A10 results under equivalent conditions. Investigate every missing test, new skip, unexplained slowdown or new dependency finding. Repeat the affected runs on the corrected candidate.
-- [ ] Rehearse reversal on a separate synthetic environment. Check old clients, pending operations and first new acknowledged sale after recovery.
-- [ ] Publish a redacted internal summary in the repository when authorized. Keep raw manifests, logs and artifacts restricted. Record open exceptions, deferred physical tests and rollout hold explicitly.
+- [x] Rehearse reversal on a separate synthetic environment. Check old clients, pending operations and first new acknowledged sale after recovery.
+- [x] Publish a redacted internal summary in the repository when authorized. Keep raw manifests, logs and artifacts restricted. Record open exceptions, deferred physical tests and rollout hold explicitly.
+
+**Final verification** — The two candidate checks are recorded in the annotated tag after CI finishes. Verify the tag and CI run against the same commit using the [qualification record](a10.md).
 
 **Exit** — Every applicable check has evidence on the candidate revision. All critical scenarios pass. No unexplained balance, inventory, authorization or recovery regressions remain. The result is a software qualification decision only.
 

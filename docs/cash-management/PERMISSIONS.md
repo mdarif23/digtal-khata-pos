@@ -1,7 +1,7 @@
 # Permission documentation — cash management & hardware
 
 Naming convention: `<module>[.<submodule>].<action>`, seeded idempotently at
-startup from `PERMISSION_CATALOG` (`ezPosBackend/src/rbac/permissions.ts`).
+startup from `PERMISSION_CATALOG` (`apps/api/src/rbac/permissions.ts`).
 The business owner always holds the wildcard (`*`).
 
 ## New keys (this program)

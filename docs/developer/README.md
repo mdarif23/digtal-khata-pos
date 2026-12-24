@@ -4,7 +4,7 @@ The six PDFs are static site assets. A visitor does not need an account, databas
 
 ## Work locally
 
-Use the repository root, Python 3.12 or newer with a virtual environment, Node.js 22.13 or newer and the website and backend dependencies. On Windows the Python command may be `py` or a full path. The normal website build uses the files in the repository and does not require Python.
+Use Python 3.12 or newer in a virtual environment and Node.js 22.13 or newer. Run `npm ci` at the repository root for the API and web POS, then `npm ci --prefix apps/website` for the website. On Windows the Python command may be `py` or a full path. The normal website build uses the files in the repository and does not require Python.
 
 ```sh
 python -m pip install -r docs/developer/requirements.txt
@@ -12,7 +12,7 @@ cd apps/api
 node scripts/storefront-reference.mjs
 node --import tsx scripts/webhook-docs.ts --check
 node scripts/channel-starters.mjs --check
-cd ..
+cd ../..
 node --test docs/developer/example.test.mjs
 python docs/developer/test_library.py
 python docs/developer/build.py
@@ -24,7 +24,7 @@ The default build writes a candidate set into `output/pdf`. Review sheets go int
 
 ## Update the documentation
 
-1. For API changes, update the backend generator and operation-specific implementation notes together. Run `npm run docs:storefront` in `ezPosBackend`. For webhook changes run `node --import tsx scripts/webhook-docs.ts` from that folder. Review generated public examples before release. The API explorer and reference consume the same OpenAPI file. The event reference, receiver explorer and event samples come from the same catalog.
+1. For API changes, update the backend generator and operation-specific implementation notes together. Run `npm run docs:storefront` in `apps/api`. For webhook changes run `node --import tsx scripts/webhook-docs.ts` from that folder. Review generated public examples before release. The API explorer and reference consume the same OpenAPI file. The event reference, receiver explorer and event samples come from the same catalog.
 2. Check behavioral changes against the storefront, permissions, connector and webhook source files. Run `python docs/developer/build.py --review`. Review the affected workflow and its tests before replacing that group's fingerprint in `release.json`. These fingerprints flag a subset of implementation files for review. Changes in payment providers, job scheduling, policy, database rules and the surrounding UI also require editorial review.
 3. Edit shared topics in `merchant.py`, `commerce.py`, `reference.py`, `events.py` and `stores.py`. Each topic supplies a printed page, a bookmark and the website search index. Avoid personal information, production account details, secrets and local addresses. Keep a topic within one physical page or split it into two. The layout fails on overflow. Internal code examples use fabricated data.
 4. Refresh screenshots only with the intercepted integration fixture. In PowerShell from `apps/website` set `$env:EZPOS_GUIDE_IMAGES="1"`, run `node integrations.browser.cjs` and then `Remove-Item Env:EZPOS_GUIDE_IMAGES`. Review the blank sandbox and connection forms before including them.

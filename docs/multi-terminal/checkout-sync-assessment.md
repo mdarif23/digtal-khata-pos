@@ -41,9 +41,9 @@ Use a disposable loopback cluster only. Set DATABASE_URL and E2E_DATABASE_URL to
 ```powershell
 $cases = 'salesUom salesReportingAmounts saleCharges saleIntents saleVoid heldSales cashRegisters offlineReplay offlineTerminal multiTerminal terminals syncAgent lanSync stockRevision saasAdmin'.Split(' ')
 $files = @($cases | ForEach-Object { "src/test/$_.integration.test.ts" }) + 'src/test/eventProtocol.test.ts'
-node ../node_modules/typescript/bin/tsc --noEmit
+node ../../node_modules/typescript/bin/tsc --noEmit
 if ($LASTEXITCODE) { throw 'Type check failed' }
-node ../node_modules/typescript/bin/tsc --outDir dist/rehearsal --noCheck --declaration false --declarationMap false --sourceMap false
+node ../../node_modules/typescript/bin/tsc --outDir dist/rehearsal --noCheck --declaration false --declarationMap false --sourceMap false
 if ($LASTEXITCODE) { throw 'Compilation failed' }
 foreach ($file in $files) {
   node --test-force-exit ("dist/rehearsal/" + $file.Replace('.ts','.js'))
@@ -71,7 +71,7 @@ To reproduce, use the disposable test environment above with PostgreSQL tools on
 # From apps/api after migrating ezpos_test
 node node_modules/tsx/dist/cli.mjs --test --test-force-exit src/test/crossMode.integration.test.ts
 if ($LASTEXITCODE) { throw 'Paired test failed' }
-Set-Location ../pos
+Set-Location ../web-pos
 npm run typecheck
 npm test -- src/i18n/__tests__/ src/features/pos/offline/ src/features/hardware/components/StoreOperations.test.tsx src/features/pos/components/pos/__tests__/PaymentModal.test.tsx
 $env:E2E_API_ORIGIN = 'http://localhost:15301'

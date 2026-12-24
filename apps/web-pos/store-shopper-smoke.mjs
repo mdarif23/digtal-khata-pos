@@ -277,6 +277,9 @@ try {
   assert.equal(order.reviewedTotal, 120);
   console.log("PASS mobile checkout routing, pickup switch and free-threshold surcharge");
   await page.goBack();
+  // Wait for the cart provider to restore the completed order's empty cart
+  // before seeding a different basket for the next checkout.
+  await page.getByRole("heading", { name: "Your cart is empty", exact: true }).waitFor();
   await page.evaluate((value) => localStorage.setItem("ezpos-cart-1", value), cart);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Network.enable");

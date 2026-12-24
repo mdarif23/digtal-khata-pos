@@ -48,9 +48,9 @@ The current stack has no separate admin host, edge Nginx or certbot service.
 4. On a fresh database, seed the trial before any approved example plans.
    These examples use the default database and role.
    ```bash
-   docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U ezpos -d ezpos < ezPosBackend/scripts/seed-trial-plan.sql
+   docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U ezpos -d ezpos < apps/api/scripts/seed-trial-plan.sql
    # Optional for installations using the example catalogue
-   docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U ezpos -d ezpos < ezPosBackend/scripts/seed-example-plans.sql
+   docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U ezpos -d ezpos < apps/api/scripts/seed-example-plans.sql
    docker compose up -d backend storefront website pos caddy
    ```
 5. Verify TLS for each approved host, the API's `/healthz`, a website
@@ -125,7 +125,7 @@ compose=(docker compose --project-name "ezpos-staging-${RUN_ID:?set a unique low
 "${compose[@]}" build backend website pos
 "${compose[@]}" up -d postgres
 "${compose[@]}" run --rm backend npm run db:migrate
-"${compose[@]}" exec -T postgres psql -X -v ON_ERROR_STOP=1 -U ezpos -d ezpos < ezPosBackend/scripts/seed-trial-plan.sql
+"${compose[@]}" exec -T postgres psql -X -v ON_ERROR_STOP=1 -U ezpos -d ezpos < apps/api/scripts/seed-trial-plan.sql
 "${compose[@]}" up -d backend website pos
 ```
 

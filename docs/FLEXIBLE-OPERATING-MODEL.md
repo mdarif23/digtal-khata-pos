@@ -132,8 +132,8 @@ Online orders post to the **same double-entry GL** as POS (Phase 4):
 | C/D — transitions | `PATCH /mode` tests incl. integration-block downgrade + idempotent provisioning |
 | E — omnichannel + concurrency | `commerce` (reservations vs confirm), `batchFefo`, `crossMode` |
 
-Integration suites require `INTEGRATION_TESTS=1` + `DATABASE_URL` at `ezpos_test`
-(`ezPosBackend/.env`).
+Run integration suites from `apps/api` with `INTEGRATION_TESTS=1` and
+`DATABASE_URL` pointing to the isolated `ezpos_test` database.
 
 ## Deliberately deferred (documented, not forgotten)
 

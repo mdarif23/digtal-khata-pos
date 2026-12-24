@@ -32,7 +32,7 @@ covered every change here — nothing was modified without approval.
 ## Architecture
 
 ```
-pos/src/features/barcodes/
+apps/web-pos/src/features/barcodes/
 ├── barcodeFormats.ts      # validation mirror of the backend rules (UX only)
 ├── barcodeRenderer.ts     # JsBarcode → SVG strings + QR (qrcode)
 ├── labelTemplates.ts      # sizes, defaults, copies expansion, page layout
@@ -43,7 +43,7 @@ pos/src/features/barcodes/
 ├── components/            # BarcodeLabelPreview, BarcodePrintDialog
 └── pages/BarcodeGeneratorPage.tsx
 
-ezPosBackend/src/modules/barcodes/
+apps/api/src/modules/barcodes/
 ├── barcodes.validation.ts # authoritative format/check-digit validation
 ├── barcodes.service.ts    # assign/generate/lookup/validate/history
 ├── barcodes.controller.ts # Zod → rules → transactions

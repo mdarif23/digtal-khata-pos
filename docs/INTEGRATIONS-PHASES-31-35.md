@@ -53,7 +53,7 @@ The phase counts overlap. Do not sum them to estimate unique tests. The checks u
 
 ### Repeat locally
 
-Use the disposable environment in the [local pilot guide](INTEGRATIONS-PHASES-20-25.md). Use a new database for each independent rehearsal. Avoid production environment files and never point these scripts at a merchant store. Run backend commands from the ezPosBackend directory.
+Use the disposable environment in the [local pilot guide](INTEGRATIONS-PHASES-20-25.md). Use a new database for each independent rehearsal. Avoid production environment files and never point these scripts at a merchant store. Run backend commands from `apps/api`.
 
 1. Install the Next.js sample with `npm ci` and run `npm run build` in [the sample folder](../examples/nextjs-storefront). Install the PHP dependencies with `composer install` in [the PHP folder](../examples/php-storefront). Use PHP CLI with cURL and include it on PATH.
 2. Run `node scripts/channel-starters.mjs --check`. If you intentionally edited a starter, omit `--check` once to rebuild the ZIP files, then check them again.

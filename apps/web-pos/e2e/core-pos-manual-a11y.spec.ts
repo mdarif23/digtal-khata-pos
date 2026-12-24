@@ -68,6 +68,8 @@ test("reviews purchase tab contrast and keyboard navigation outside dialogs", as
   await injectSession(page.context(), business);
 
   await page.goto("/purchases-list");
+  // Let the first authenticated render finish before reloading for the theme change.
+  await expect(page.getByRole("textbox", { name: "Search purchase orders" })).toBeVisible({ timeout: 15_000 });
   const measurements = [];
   for (const theme of ["light", "dark"]) {
     await page.evaluate((value) => localStorage.setItem("ezpos.theme", value), theme);

@@ -2,12 +2,14 @@
 
 ## 1. Backend (ezPos)
 
+Verify `DATABASE_URL` in the deployment environment before running migrations.
+
 ```bash
-cd apps/api
+# From the repository root, install the API and web POS workspaces together.
 npm ci
-npm run build          # optional for tsx-based dev start
-DATABASE_URL=<prod-url> npm run db:migrate    # applies 0042 + 0043 (additive)
-npm run start          # or your process manager (docker-compose exists)
+npm run build -w apps/api          # optional for tsx-based dev start
+npm run db:migrate -w apps/api    # applies 0042 + 0043 (additive)
+npm run start -w apps/api  # or your process manager (docker-compose exists)
 ```
 
 - Migrations 0042/0043 are **additive** (enum values, new tables, one
@@ -23,9 +25,8 @@ npm run start          # or your process manager (docker-compose exists)
 ## 2. Web POS (pos)
 
 ```bash
-cd apps/web-pos
-npm ci
-npm run build          # static bundle → your CDN/nginx
+# From the repository root after the shared install above
+npm run build -w apps/web-pos          # static bundle → your CDN/nginx
 ```
 
 New routes: `/register`, `/settings/hardware`. No breaking API changes;
@@ -38,10 +39,11 @@ First install per terminal (details: `apps/hardware-bridge/README.md`):
 
 ```powershell
 # Node 22 LTS required
-npm install            # includes koffi on Windows
+Set-Location apps/hardware-bridge  # from the repository root
+npm ci                              # includes koffi on Windows
 npm run pair -- --backend https://api.your-ezpos.com --name "Front Counter"
 # paste the one-time code from ezPos → Hardware → Pair a terminal
-notepad %USERPROFILE%\.ezpos-bridge\config.json   # printer config
+notepad "$env:USERPROFILE\.ezpos-bridge\config.json"   # printer config
 npm run doctor         # verify backend + adapter
 npm start              # or install as a Task Scheduler / NSSM service
 ```
@@ -49,8 +51,8 @@ npm start              # or install as a Task Scheduler / NSSM service
 Update procedure:
 
 ```powershell
-git pull (or redeploy the bundle)
-npm install
+# From apps/hardware-bridge after updating the checkout
+npm ci
 npm run build
 nssm restart ezpos-bridge      # or restart the scheduled task
 npm run doctor                 # post-update check
