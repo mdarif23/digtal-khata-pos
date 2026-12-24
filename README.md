@@ -37,6 +37,14 @@ npm run db:migrate -w apps/api  # use a development database
 npm run dev                        # API, POS, website and storefront
 ```
 
+Keep that terminal open and visit http://localhost:5173. The launcher runs
+all four services with `concurrently`. Starting it again in the same checkout
+reports the existing session. Use Ctrl+C in the original terminal or run
+`npm run dev:stop` from a second terminal. Use `npm run dev:status` to check
+port usage and `npm run dev:restart` to restart in the current terminal.
+These commands only stop services launched together by this checkout.
+If a port is occupied by a different process, stop it in its own terminal.
+
 When upgrading an existing checkout, stop its development servers before moving files. Keep local settings private and configure them in each new app directory. Run the clean installs above to refresh workspace links. The [A09 move record](docs/architecture/a09.md) lists the unchanged installed paths.
 
 The workspaces use one root lockfile. Run `npm run build` at the root to build
