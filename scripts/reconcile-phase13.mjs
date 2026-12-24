@@ -59,13 +59,15 @@ function readRows(log, groups, tests) {
     });
 }
 
-export function report(run, read) {
+export function report(run, read, { current = false } = {}) {
   check(/^lab-\d{8}-\d{4}$/.test(run), "Expected a lab-YYYYMMDD-HHMM run ID");
   const sources = [],
     rows = [];
+  // Historical handover checks must still require their original captures.
+  // Current runs add two browser cases and the three-register stock race.
   for (const [name, groups, tests] of [
-    ["close133windows.log", ["windows"], 11],
-    ["close133pilot.log", ["phone", "mixed"], 2],
+    ["close133windows.log", ["windows"], current ? 13 : 11],
+    ["close133pilot.log", ["phone", "mixed"], current ? 3 : 2],
     ["close133lan.log", ["lan"], 4],
   ]) {
     const bytes = read(name);
@@ -180,9 +182,10 @@ if (import.meta.main) {
   try {
     const args = process.argv.slice(2);
     const compare = args[0] === "--check";
-    if (compare) args.shift();
-    check(args.length === 2, "Usage: node scripts/reconcile-phase13.mjs [--check] LAB_DIR RUN_ID");
-    const result = report(args[1], (name) => readFileSync(join(args[0], name)));
+    const current = args[0] === "--current";
+    if (compare || current) args.shift();
+    check(args.length === 2, "Usage: node scripts/reconcile-phase13.mjs [--check|--current] LAB_DIR RUN_ID");
+    const result = report(args[1], (name) => readFileSync(join(args[0], name)), { current });
     if (compare) {
       const file = new URL("../docs/multi-terminal/phase-13-3-reconciliation.md", import.meta.url);
       check(

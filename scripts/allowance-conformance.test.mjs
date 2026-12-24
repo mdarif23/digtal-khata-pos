@@ -5,6 +5,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { getCartTotals, offlineCash } from "@ezpos/pos-core";
 import desktop from "../ezPosDesktop/build/journal.cjs";
 import {
@@ -149,6 +150,22 @@ test("web totals agree with the discounted cash quote used by both SQLite reader
   assert.equal(payment.cash - payment.total, posted.change);
 });
 
+const current = { desktop, open, offlineCash };
+
+// Supply a trusted, separately built checkout to exercise the previous
+// readers in both directions. Never open a real installed profile here.
+async function priorReaders(root) {
+  const load = file => import(pathToFileURL(join(root, file)).href);
+  const oldDesktop = (await load("ezPosDesktop/build/journal.cjs")).default;
+  const oldMobile = await load("ezPosMobile/test/allowance-fixture.mjs");
+  const fromPrior = createRequire(join(root, "ezPosDesktop/package.json"));
+  const core = await import(pathToFileURL(fromPrior.resolve("@ezpos/pos-core")).href);
+  assert.notEqual(oldDesktop.Journal, desktop.Journal);
+  assert.notEqual(oldMobile.open, open);
+  assert.notEqual(core.offlineCash, offlineCash);
+  return { desktop: oldDesktop, open: oldMobile.open, offlineCash: core.offlineCash };
+}
+
 function pricedLedger(t, platform) {
   const dir = mkdtempSync(join(tmpdir(), "ezpos-pricing-"));
   const file = join(dir, "pilot.db");
@@ -157,20 +174,85 @@ function pricedLedger(t, platform) {
     db?.close();
     rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   });
-  return function restart() {
+  return function restart(reader = current, scope = "a", queryOnly = false) {
     db?.close();
     db = undefined;
+    let ledger;
     if (platform === "windows") {
-      db = new desktop.Journal(file);
-      return offlineCash.allowances(db.offlineStorage(), "a", quoted.scope);
+      db = new reader.desktop.Journal(file);
+      const storage = db.offlineStorage();
+      ledger = reader.offlineCash.allowances(storage, scope, quoted.scope);
+      if (queryOnly) storage.execSync("PRAGMA query_only=ON");
+    } else {
+      const mobile = reader.open(file);
+      db = mobile.db;
+      db.exec("PRAGMA journal_mode=WAL");
+      ledger = mobile.ledger(scope, quoted.scope);
+      if (queryOnly) db.exec("PRAGMA query_only=ON");
     }
-    const mobile = open(file);
-    db = mobile.db;
-    return mobile.ledger("a", quoted.scope);
+    return ledger;
   };
 }
 
 for (const platform of ["windows", "android"]) {
+  const priorRoot = process.env.EZPOS_PRIOR_READER_ROOT;
+  const route = priorRoot ? "upgrade and compatible return" : "restart";
+  test(platform + " " + route + " keeps cash and unused stock distinct after a failed receipt write", async t => {
+    const previous = priorRoot ? await priorReaders(realpathSync(priorRoot)) : current;
+    const restart = pricedLedger(t, platform);
+    const unused = "d6c15cc9-e25c-45c8-a45a-6ab52ac40b2d";
+    const original = restart(previous);
+    original.begin(request);
+    original.accept(quoted);
+    original.sell(key, payment.cash, () => payment.at);
+    original.begin({ ...request, key: unused });
+    original.accept({ ...quoted, key: unused });
+    const saved = original.list();
+    assert.deepEqual(saved[0], { key, request, ticket: quoted, payment, state: "pending" });
+    assert.equal(saved[1].state, "ready");
+    assert.deepEqual(restart(current, "other-register").list(), []);
+
+    const calls = [];
+    const sync = (reader, ledger) => reader.offlineCash.reconcile(ledger, assert.fail, async (path, body) => {
+      calls.push(path);
+      if (path === "upload") {
+        assert.deepEqual(body, payment);
+        return posted;
+      }
+      assert.equal(path, "resolve");
+      if (body.key === unused) {
+        assert.deepEqual(body, { key: unused, saleId: null });
+        return { ...body, state: "released" };
+      }
+      assert.deepEqual(body, { key, saleId: posted.saleId });
+      if (calls.length === 3) throw Error("lost confirmation");
+      return confirmed;
+    }, () => false);
+
+    // The server accepted the upload, but this SQLite connection cannot
+    // record its receipt. A restart must retry the exact original payment.
+    const readOnly = restart(current, "a", true);
+    await assert.rejects(sync(current, readOnly), { errcode: 8 });
+    const upgraded = restart();
+    assert.deepEqual(upgraded.list(), saved);
+    assert.throws(() => upgraded.sell(key, payment.cash, () => payment.at));
+    upgraded.surrender(unused);
+    await assert.rejects(sync(current, upgraded), /lost confirmation/);
+
+    const returned = restart(previous);
+    assert.deepEqual(returned.list(), [
+      { ...saved[0], state: "ack", receipt: posted },
+      { ...saved[1], state: "returning" },
+    ]);
+    await sync(previous, returned);
+    const reopened = restart();
+    await sync(current, reopened);
+    assert.deepEqual(calls, ["upload", "upload", "resolve", "resolve", "resolve"]);
+    assert.deepEqual(reopened.list(), [{ ...saved[0], state: "confirmed", receipt: posted }]);
+    assert.throws(() => reopened.begin(request));
+    assert.throws(() => reopened.begin({ ...request, key: unused }));
+  });
+
   test(platform + " v2 refuses expired cash after restart", t => {
     const restart = pricedLedger(t, platform);
     const ledger = restart();

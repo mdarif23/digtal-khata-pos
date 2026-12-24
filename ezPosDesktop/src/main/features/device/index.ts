@@ -1,0 +1,143 @@
+import { DeviceAccessDenied, InstalledSession, offlineCash, type DeviceSnapshot, type DeviceTransport } from "@ezpos/pos-core";
+import { z } from "zod";
+import type { Journal } from "../../journal";
+import { WindowsProfile } from "./vault";
+
+const id = z.number().int().positive().max(2147483647);
+export const login = z.object({
+  origin: z.string().url().max(256), businessId: id, locationId: id, terminalId: id,
+  email: z.string().email(), password: z.string().min(1).max(128), code: z.string().regex(/^[a-f0-9]{20}$/i).optional(),
+  reconciled: z.literal(true)
+}).strict();
+
+export function validOrigin(input: string) {
+  const url = new URL(input);
+  if (url.username || url.password || url.pathname !== "/" || url.search || url.hash ||
+    !(url.protocol === "https:" || (url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))))
+    throw Error("Use the approved HTTPS server origin.");
+  return url.origin;
+}
+
+type Identity = {
+  user: { id: number };
+  location: { id: number };
+  terminalId: number;
+  businesses: { businessId: number; permissions: readonly string[] }[];
+  accessMode: string;
+  counter?: unknown;
+  tracking?: boolean;
+  customerLookup?: boolean;
+  advanced?: boolean;
+  delivery?: boolean;
+  pricing?: boolean;
+  baskets?: boolean;
+  deskTools?: boolean;
+  officeTools?: boolean;
+  stockTools?: boolean;
+  trade?: boolean;
+  registerOperations?: boolean;
+  offlineCash?: boolean;
+};
+
+// Authentication and refresh happen in main. Consumers may send a scoped
+// request or inspect the verified snapshot without handling bearer tokens.
+export class RegisterSession {
+  private readonly profile: WindowsProfile;
+  private client?: InstalledSession;
+  private refreshing?: Promise<void>;
+  private current?: Identity;
+  readonly clock = offlineCash.trustedClock();
+
+  constructor(folder: string, db: Pick<Journal, "summary">) {
+    this.profile = new WindowsProfile(folder, db);
+    if (this.profile.target) this.client = this.connect(this.profile.target.origin);
+  }
+
+  get ready() { return this.profile.ready; }
+  get identity() { return this.current; }
+  get authenticated() { return !!this.current && !!this.profile.session; }
+  get snapshot() {
+    if (!this.current || !this.profile.session) throw Error("Sign in to the original counter.");
+    return this.profile.session.snapshot;
+  }
+  get scope() {
+    const s = this.snapshot;
+    return JSON.stringify([this.profile.target!.origin, s.destination, s.businessId, s.locationId, s.terminalId, s.installationId, s.userId]);
+  }
+  get terminal() { return this.profile.target?.terminalId; }
+  info() { return this.profile.info(); }
+  setPrinter(printer: string, width: 58 | 80) { return this.profile.setPrinter(printer, width); }
+  offline(snapshot: DeviceSnapshot) { return this.client!.offline(snapshot); }
+  send(path: string, body?: unknown, shift?: number) {
+    if (!this.current || !this.profile.target || !this.profile.session) throw new DeviceAccessDenied();
+    return this.request(this.profile.target.origin, path, body, this.profile.session.accessToken, shift);
+  }
+
+  private async request(origin: string, path: string, body?: unknown, token?: string, shift?: number) {
+    const target = this.profile.target;
+    return fetch(origin + "/api" + path, {
+      method: body === undefined ? "GET" : "POST", redirect: "error",
+      signal: AbortSignal.timeout(15000),
+      headers: {
+        "Content-Type": "application/json", ...(shift ? { "X-Register-Session-Id": String(shift) } : {}), ...(token && target ? {
+          Authorization: "Bearer " + token, "X-Business-Id": String(target.businessId),
+          "X-Location-Id": String(target.locationId), "X-Terminal-Id": String(target.terminalId)
+        } : {})
+      }, ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    });
+  }
+  private connect(origin: string) {
+    const auth = async (path: string, body: unknown) => {
+      const r = await this.request(origin, "/auth/device/" + path, body);
+      if (r.status === 401 || r.status === 403) throw new DeviceAccessDenied();
+      if (!r.ok) throw Error("Verify the server, counter and pairing code.");
+      return (await r.json()).data;
+    };
+    const transport: DeviceTransport = { origin, login: v => auth("login", v), refresh: v => auth("refresh", v), logout: v => auth("logout", v) };
+    return new InstalledSession(this.profile, transport, Date.now);
+  }
+  private async identify() {
+    const target = this.profile.target!, s = this.profile.session!;
+    const r = await this.request(target.origin, "/auth/device/register", undefined, s.accessToken);
+    if (!r.ok) throw new DeviceAccessDenied();
+    const profile = (await r.json()).data;
+    if (profile.user.id !== s.snapshot.userId || profile.location.id !== target.locationId ||
+      profile.terminalId !== target.terminalId || profile.businesses[0].businessId !== target.businessId)
+      throw new DeviceAccessDenied();
+    this.current = profile;
+  }
+
+  async unlock(raw?: unknown) {
+    const start = performance.now();
+    if (raw) {
+      const { origin: input, businessId, locationId, terminalId, email, password, code } = login.parse(raw);
+      const origin = validOrigin(input);
+      const target = { origin, businessId, locationId, terminalId };
+      if (this.profile.target && JSON.stringify(target) !== JSON.stringify(this.profile.target))
+        throw Error("Return to the original counter.");
+      const profile = await this.request(origin, "/store/profile");
+      if (!profile.ok || !(await profile.json()).windowsPilot) throw Error("Windows sign-in is paused.");
+      if (this.profile.session) await this.client!.logout().catch(() => { });
+      this.client = this.connect(origin);
+      await this.client.signIn({ businessId, locationId, terminalId }, { email, password, ...(code ? { code } : {}) });
+      this.profile.setTarget(target);
+    } else await this.client!.refresh();
+    await this.identify();
+    const s = this.profile.session!.snapshot;
+    this.clock.anchor(start, s.issuedAt, s.expiresAt);
+  }
+
+  async refresh() {
+    if (!this.refreshing) this.refreshing = (async () => {
+      await this.client!.refresh();
+      await this.identify();
+    })().finally(() => { this.refreshing = undefined; });
+    await this.refreshing;
+  }
+
+  async lock() {
+    this.clock.reset();
+    this.current = undefined;
+    if (this.profile.session) await this.client?.logout().catch(() => { });
+  }
+}

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { report } from "./reconcile-phase13.mjs";
 
 const run = "lab-20261216-1000";
-function example(edit = () => {}) {
+function example(edit = () => {}, { windowsTests = 11, pilotTests = 2 } = {}) {
   const records = [];
   for (const group of ["windows", "phone", "lan", "mixed"]) {
     const mixed = group === "mixed";
@@ -44,9 +44,9 @@ function example(edit = () => {}) {
   return (name) => {
     const windows = name === "close133windows.log";
     const groups = windows ? ["windows"] : name === "close133lan.log" ? ["lan"] : ["phone", "mixed"];
-    const tests = groups.length === 2 ? 2 : 4;
+    const tests = groups.length === 2 ? pilotTests : 4;
     const summary = windows
-      ? [...Array.from({ length: 11 }, (_, i) => "ok " + (i + 1) + " case"), "11 passed (1m)"]
+      ? [...Array.from({ length: windowsTests }, (_, i) => "ok " + (i + 1) + " case"), windowsTests + " passed (1m)"]
       : ["ℹ tests " + tests, "ℹ pass " + tests, "ℹ fail 0", "ℹ cancelled 0", "ℹ skipped 0", "ℹ todo 0"];
     return [
       "PRIVATE_LOG_LINE",
@@ -72,6 +72,18 @@ test("prints only daily changes, closing balances and redacted evidence", () => 
     /shopBudget/,
   );
   assert.equal(result.match(/\b[a-f0-9]{64}\b/g)?.length, 3);
+});
+
+test("requires the full current suites and keeps historical checks separate", () => {
+  const current = { current: true };
+  const read = example(undefined, { windowsTests: 13, pilotTests: 3 });
+  const result = report(run, read, current);
+  assert.match(result, /close133windows\.log \| 13 \|/);
+  assert.match(result, /close133pilot\.log \| 3 \|/);
+  assert.throws(() => report(run, read), /Incomplete Windows/);
+  assert.throws(() => report(run, example(), current), /Incomplete Windows/);
+  assert.throws(() => report(run, example(undefined, { windowsTests: 13 }), current), /Invalid test summary/);
+  assert.throws(() => report(run, name => read(name).replace("ℹ skipped 0", "ℹ skipped 1"), current));
 });
 
 test("refuses missing, repeated, reordered or stale closes", () => {

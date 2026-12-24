@@ -1,6 +1,6 @@
 # ezPos commercial architecture implementation plan
 
-**Status — A01–A05 passed hosted CI. A06 passed local validation.** See the [baseline](a01-a03.md), [A04 hosted results](a04.md#hosted-a04-verification), [A05 hosted results](a05.md#hosted-a05-verification), [A06 lab record](a06.md) and [repository map](repository-map.md). A07–A10 have not started. The original review used development commit `6d3c28657c19216371916952d40854b7f9782675`. This plan covers software work in an isolated lab. Physical acceptance, production signing, deployment and merchant rollout remain on hold.
+**Status — A01–A06 passed hosted CI. A07 passed local validation.** See the [baseline](a01-a03.md), [A04 hosted results](a04.md#hosted-a04-verification), [A05 hosted results](a05.md#hosted-a05-verification), [A06 hosted results](a06.md#hosted-a06-verification), [A07 lab record](a07.md) and [repository map](repository-map.md). A08–A10 have not started. The original review used development commit `6d3c28657c19216371916952d40854b7f9782675`. This plan covers software work in an isolated lab. Physical acceptance, production signing, deployment and merchant rollout remain on hold.
 
 The goal is to let a team change one business feature without accidentally changing another shop's stock, checkout results or recovery behavior. Keep one modular backend and the existing npm workspaces. Make dependencies explicit before changing where applications live.
 
@@ -164,10 +164,10 @@ Migrate one group of consumers at a time. Assign each caller file to exactly one
 | 2 | Android — split `Register.tsx`, `Trade.tsx`, `Baskets.tsx` and `platform/client.ts` into feature UI, operations and platform adapters. Keep navigation and trusted origin behavior. |
 | 3 | Exercise shared fixtures on both clients. Cover offline limits, interrupted payments, storage failure, receipt recovery and upgrade compatibility. |
 
-- [ ] Begin with read-only history and lookup. Then migrate baskets and tender entry. Move offline writes last. Run storage and retry tests after each step.
-- [ ] Preserve `com.ezpos.pilot`, Electron user data, Local State, protected device data, SQLite and WAL files. Keep `build/main.cjs`, preload, shell and embedded web UI entry points.
-- [ ] Preserve `com.ezpos.mobile.pilot`, signer lineage, `index.ts` → `app/App.tsx`, SecureStore keys `ezpos.reader.device.v1` and `ezpos.reader.session.v1`, and `ezpos-counts.db`.
-- [ ] Verify the existing clients against the refactored API first. Then run new clients on the same supported contract. Compare each platform's supported features with the [feature review](../multi-terminal/rc38-feature-review.md).
+- [x] Begin with read-only history and lookup. Then migrate baskets and tender entry. Move offline writes last. Run storage and retry tests after each step.
+- [x] Preserve `com.ezpos.pilot`, Electron user data, Local State, protected device data, SQLite and WAL files. Keep `build/main.cjs`, preload, shell and embedded web UI entry points.
+- [x] Preserve `com.ezpos.mobile.pilot`, signer lineage, `index.ts` → `app/App.tsx`, SecureStore keys `ezpos.reader.device.v1` and `ezpos.reader.session.v1`, and `ezpos-counts.db`.
+- [x] Verify the existing clients against the refactored API first. Then run new clients on the same supported contract. Compare each platform's supported features with the [feature review](../multi-terminal/rc38-feature-review.md).
 
 **Exit** — Packaged Windows and emulator builds reopen pending cash on isolated profiles. Upgrade, interrupted replay and compatible return paths preserve the register, shift and original keys. Closed shifts reconcile with no unexplained differences.
 

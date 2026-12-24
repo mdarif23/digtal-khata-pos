@@ -1,14 +1,63 @@
 import { test, expect, _electron } from "@playwright/test";
 import { runE2ESql } from "./global-setup";
 import { interruptRegister } from "./windows-interruption";
-import { mkdtempSync,readFileSync,statSync,existsSync } from "node:fs";
+import { constants,copyFileSync,lstatSync,mkdtempSync,readFileSync,realpathSync,statSync,existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname,isAbsolute,join } from "node:path";
 import { authHeaders, BACKEND, seedBusiness, seedProduct, createCustomer } from "./helpers";
+
+function packageDigest(exe:string) {
+  expect(isAbsolute(exe)).toBe(true);
+  return createHash("sha256").update(readFileSync(join(dirname(exe),"resources","app.asar"))).digest("hex");
+}
+
+// Only called with Electron stopped. SQLite backup includes committed WAL
+// frames without copying Chromium locks, transient files or a live database.
+async function interruptedJournal(profile:string,copyTo?:string) {
+  const {DatabaseSync,backup}=await import("node:sqlite");
+  const file=join(profile,"register.sqlite");
+  expect(lstatSync(file).isFile()).toBe(true);
+  const db=new DatabaseSync(file,{readOnly:true});
+  try {
+    expect(db.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toHaveLength(0);
+    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(1);
+    const operations=db.prepare("SELECT * FROM operations ORDER BY rowid").all();
+    const receipts=db.prepare("SELECT * FROM receipts ORDER BY rowid").all();
+    expect(operations.map(row=>row.state)).toEqual(["applied","sent"]);
+    expect(receipts.map(row=>row.id)).toEqual([operations[0]!.id]);
+    const sent=operations[1]!;
+    if(typeof sent.scope!=="string" || !sent.scope) throw Error("Missing interrupted register scope");
+    const pending=JSON.parse(String(sent.record));
+    expect(pending.payload.idempotencyKey).toBe(sent.id);
+    const shift=Number(db.prepare("SELECT body FROM cache WHERE scope=? AND name='shift'").get(sent.scope)?.body);
+    expect(Number.isSafeInteger(shift)&&shift>0).toBe(true);
+    if(copyTo) {
+      expect(dirname(realpathSync(profile))).toBe(realpathSync(tmpdir()));
+      expect(dirname(realpathSync(copyTo))).toBe(realpathSync(tmpdir()));
+      expect(realpathSync(copyTo)).not.toBe(realpathSync(profile));
+      for(const name of ["Local State","device.bin"]) {
+        const source=join(profile,name);
+        expect(lstatSync(source).isFile()).toBe(true);
+        copyFileSync(source,join(copyTo,name),constants.COPYFILE_EXCL);
+      }
+      const target=join(copyTo,"register.sqlite");
+      expect(existsSync(target)).toBe(false);
+      await backup(db,target);
+    }
+    return {operations,receipts,pending,shift};
+  } finally {db.close();}
+}
 
 test("Windows pilot launches, pairs and records a connected cash sale", async ({ request }) => {
   test.skip(!process.env.EZPOS_PILOT_EXE || process.env.EZPOS_WINDOWS_PILOT!=="true", "Packaged test build only");
-  test.setTimeout(135000);
+  const prior=process.env.EZPOS_PRIOR_PILOT_EXE || undefined;
+  test.setTimeout(prior?210000:135000);
+  if(prior) {
+    expect(["localhost","127.0.0.1","[::1]"]).toContain(new URL(BACKEND).hostname);
+    expect(packageDigest(prior)).not.toBe(packageDigest(process.env.EZPOS_PILOT_EXE!));
+  }
   const shop=await seedBusiness(request);
   const name="Pilot product "+Date.now();
   const replacement=process.env.EZPOS_REPLACEMENT_DRILL==="1";
@@ -22,12 +71,28 @@ test("Windows pilot launches, pairs and records a connected cash sale", async ({
   const drawer=await post("registers",{name:"Test shift"});
   const claim=await post("devices/issue",{kind:"station",terminalId:terminal.id,confirmed:true});
   const dir=mkdtempSync(join(tmpdir(),"ezpos-till-"));
-  const launch=async(profile=dir)=>{
-    const app=await _electron.launch({executablePath:process.env.EZPOS_PILOT_EXE!,args:["--user-data-dir="+profile],timeout:20000});
-    const page=await app.firstWindow();
-    return {app,page};
+  const launch=async(profile=dir,executablePath=process.env.EZPOS_PILOT_EXE!,offlineCopy=false)=>{
+    const app=await _electron.launch({executablePath,args:["--user-data-dir="+profile],timeout:20000});
+    try {
+      if(offlineCopy) {
+        await app.evaluate(()=>{
+          Reflect.set(globalThis,"returnRequests",0);
+          globalThis.fetch=async()=>{
+            Reflect.set(globalThis,"returnRequests",Reflect.get(globalThis,"returnRequests")+1);
+            throw Error("The return profile is offline.");
+          };
+        });
+        await app.context().setOffline(true);
+      }
+      if(prior) expect(await app.evaluate(({app})=>app.getPath("userData"))).toBe(profile);
+      const page=await app.firstWindow();
+      return {app,page};
+    } catch(error) {
+      await app.close().catch(()=>{});
+      throw error;
+    }
   };
-  const {app,page}=await launch();
+  const {app,page}=await launch(dir,prior);
   try {
     await expect(page.getByText(/Local storage ready/)).toBeVisible({timeout:25000});
     const file=join(dir,"support.json");
@@ -132,7 +197,7 @@ test("Windows pilot launches, pairs and records a connected cash sale", async ({
       THEN RAISE EXCEPTION 'Unexpected drawer command on reprint'; END IF; END $$;`);
   } finally { await app.close(); }
   let interrupted=0,reconciled=0;
-  const again=await launch();
+  const again=await launch(dir,prior);
   try {
     await expect(again.page.getByText("0 pending · 1 saved receipts")).toBeVisible();
     await again.page.getByText("Resume protected session").click();
@@ -159,6 +224,42 @@ test("Windows pilot launches, pairs and records a connected cash sale", async ({
     interrupted=performance.now();
     await interruptRegister(again.app);
   } finally {await again.app.close().catch(()=>{});}
+  const frozen=prior?await interruptedJournal(dir):undefined;
+  const verifyLedger=()=>{
+    if(!frozen)return;
+    runE2ESql(`DO $$ BEGIN IF
+      (SELECT count(*) FROM sales WHERE business_id=${shop.businessId})<>2 OR
+      (SELECT count(*) FROM sale_payments WHERE business_id=${shop.businessId})<>2 OR
+      (SELECT sum(amount) FROM sale_payments WHERE business_id=${shop.businessId}) IS DISTINCT FROM 200 OR
+      (SELECT count(*) FROM register_transactions WHERE business_id=${shop.businessId} AND type='sale')<>2 OR
+      (SELECT sum(amount) FROM register_transactions WHERE business_id=${shop.businessId}
+        AND session_id=${frozen.shift} AND type='sale') IS DISTINCT FROM 200
+      THEN RAISE EXCEPTION 'Unexpected upgrade ledger or shift'; END IF; END $$;`);
+  };
+  if(prior && frozen) {
+    verifyLedger();
+    const upgraded=await launch();
+    try {
+      await expect(upgraded.page.getByText("1 pending · 1 saved receipts")).toBeVisible();
+      await upgraded.page.getByText("Resume protected session").click();
+      await expect(upgraded.page.getByRole("button",{name:"Retry checkout"})).toBeVisible({timeout:15000});
+      expect(await upgraded.page.evaluate(()=>window.ezposDesktop!.pending())).toEqual(frozen.pending);
+    } finally {await upgraded.app.close();}
+    const copy=mkdtempSync(join(tmpdir(),"ezpos-till-return-"));
+    expect(await interruptedJournal(dir,copy)).toEqual(frozen);
+    expect(await interruptedJournal(copy)).toEqual(frozen);
+    // Setup reads the protected vault and journal locally. Never resume the
+    // duplicate installation: doing so would rotate the original session.
+    const returned=await launch(copy,prior,true);
+    try {
+      await expect(returned.page.getByText("1 pending · 1 saved receipts")).toBeVisible();
+      await expect(returned.page.getByRole("button",{name:"Resume protected session"})).toBeEnabled();
+      await expect(returned.page.locator('input[name="terminalId"]')).toHaveValue(String(terminal.id));
+      expect(await returned.app.evaluate(()=>Reflect.get(globalThis,"returnRequests"))).toBe(0);
+    } finally {await returned.app.close();}
+    expect(await interruptedJournal(copy)).toEqual(frozen);
+    verifyLedger();
+  }
   const recovered=await launch();
   try {
     const {page}=recovered;
@@ -168,6 +269,17 @@ test("Windows pilot launches, pairs and records a connected cash sale", async ({
     await expect(retry).toBeVisible({timeout:15000});
     const original=await page.evaluate(()=>window.ezposDesktop!.pending());
     expect(original?.payload.idempotencyKey).toMatch(/^[a-f0-9-]{36}$/i);
+    if(frozen) {
+      expect(original).toEqual(frozen.pending);
+      await recovered.app.evaluate(()=>{
+        const send=globalThis.fetch;
+        globalThis.fetch=async (...args)=>{
+          if(String(args[0]).endsWith("/api/sales"))
+            Reflect.set(globalThis,"retryShift",new Headers(args[1]?.headers).get("X-Register-Session-Id"));
+          return send(...args);
+        };
+      });
+    }
     const reply=page.waitForResponse(res=>res.url().endsWith("/api/sales"),{timeout:12000});
     await retry.click();
     const replay=await reply;
@@ -179,6 +291,11 @@ test("Windows pilot launches, pairs and records a connected cash sale", async ({
         (SELECT count(*) FROM sales WHERE business_id=${shop.businessId} AND idempotency_key='${original!.payload.idempotencyKey}')<>1
         THEN RAISE EXCEPTION 'Unexpected payment count'; END IF;
     END $$;`);
+    if(frozen) {
+      expect(await recovered.app.evaluate(()=>Reflect.get(globalThis,"retryShift"))).toBe(String(frozen.shift));
+      verifyLedger();
+      console.log("WINDOWS_UPGRADE",JSON.stringify({pendingBefore:1,pendingAfter:0,returnRequests:0,shiftPreserved:true,sales:2}));
+    }
     if(replacement){
       const tooSoon=await request.post(BACKEND+"/api/devices/issue",{headers:authHeaders(shop),
         data:{kind:"station",terminalId:terminal.id,confirmed:true}});
