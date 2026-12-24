@@ -19,6 +19,7 @@ import {
   closeSession,
   getCurrentSession,
   listRegisters,
+  lockRegisterIdentity,
   openSession,
   recordDueCollectionInTx,
 } from "../cashRegisters/cashRegisters.service.js";
@@ -274,6 +275,8 @@ export async function registerOperation(
       shiftId = shift.id;
       details = { amount: cmd.amount };
     } else if (cmd.action !== "recover") {
+      // ownShift locks the session before the nested register transaction.
+      await lockRegisterIdentity(tx);
       await ownShift(tx, actor, cmd.shiftId);
       const options = {
         parent: tx,

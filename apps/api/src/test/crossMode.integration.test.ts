@@ -137,6 +137,41 @@ async function dbQuery(db: string, text: string, params: unknown[] = []) {
   }
 }
 
+// Hold the same exclusive lock as pullBootstrap. Observe the close waiting for
+// its shared lock, then prove it has not yet locked the session. A fixed sleep
+// could let an unguarded close pass simply because the HTTP handler ran late.
+async function closeDuringBootstrap(sessionId: number, submit: () => Promise<{ status: number; json: unknown }>) {
+  const { Client } = await import("pg");
+  const bootstrap = new Client({ connectionString: LAN_URL });
+  await bootstrap.connect();
+  try {
+    await bootstrap.query("BEGIN");
+    await bootstrap.query("SET LOCAL lock_timeout = '15s'");
+    await bootstrap.query("SELECT pg_advisory_xact_lock(242, 2)");
+    const pending = submit();
+    let settled = false;
+    const markSettled = () => { settled = true; };
+    void pending.then(markSettled, markSettled);
+    await waitFor("register close to wait for identity bootstrap", async () => {
+      assert.equal(settled, false, "register close finished while bootstrap held the identity lock");
+      const waiting = await bootstrap.query(`SELECT FROM pg_locks
+        WHERE locktype='advisory' AND classid=242 AND objid=2 AND objsubid=2
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+          AND mode='ShareLock' AND NOT granted
+          AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+      return waiting.rows.length > 0;
+    }, 15_000, 25);
+    const session = await bootstrap.query(
+      "SELECT status FROM register_sessions WHERE id=$1 FOR UPDATE NOWAIT", [sessionId],
+    );
+    assert.equal(session.rows[0]?.status, "open");
+    return pending;
+  } finally {
+    // Disconnecting releases both locks, including on timeout or assertion failure.
+    await bootstrap.end();
+  }
+}
+
 async function serverUp(port: number): Promise<boolean> {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/auth/me`);
@@ -973,12 +1008,16 @@ describe("Stage 5 — cross-mode integration (real cloud + LAN topology)", { ski
       assert.equal(reply.status,200,JSON.stringify(reply.json));
       assert.equal((await post(path+"/cash-movement",movement)).status,409);
     }
-    const close=await post(path+"/close",{countedCash:129,notes:"test variance"});
+    const close = await closeDuringBootstrap(id, () =>
+      post(path + "/close", { countedCash: 129, notes: "test variance" }),
+    );
     assert.equal(close.status,200,JSON.stringify(close.json));
     const changes=async(db:string)=>(await dbQuery(db,"SELECT event_id,category,evidence FROM shift_history WHERE session_id=$1 ORDER BY sequence",[id])).rows;
     const rows=await changes(LAN_DB);
     assert.equal(rows.filter(r=>r.category==="movement").length,2);
-    const closed=rows.find(r=>r.evidence.status==="closed");
+    const closures = rows.filter(r => r.category === "session" && r.evidence.status === "closed");
+    assert.equal(closures.length, 1);
+    const closed = closures[0];
     assert.equal(Number(closed?.evidence.difference),-1);
     await waitFor("shift receipt",async()=>(await changes(CLOUD_DB)).length===rows.length);
     assert.deepEqual(await changes(CLOUD_DB),rows);

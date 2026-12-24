@@ -1,5 +1,6 @@
 import { lockCounterMode } from "../businesses/checkoutAccess.js";
 import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { env } from "../../config/env.js";
 import { publishRealtime } from "../realtime/realtime.service.js";
 import { notifyRegisterDiscrepancy } from "../../services/notifications.js";
 import { recordAuditInTx, recordAudit, type Tx as Transaction } from "../../services/audit.js";
@@ -41,7 +42,15 @@ interface SessionAuditContext {
   allowedLocationIds?: number[] | null;
 }
 
-async function lockRegisterSession(tx: Tx, businessId: number, sessionId: number, scope?: number[] | null) {
+// Bootstrap writes users before businesses, while register foreign keys can
+// lock the same rows in reverse. Share its transaction fence before taking
+// any drawer locks so unrelated register operations can still run together.
+export async function lockRegisterIdentity(tx: Transaction) {
+  if (env.syncEnabled) await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(242,2)`);
+}
+
+async function lockRegisterSession(tx: Transaction, businessId: number, sessionId: number, scope?: number[] | null) {
+  await lockRegisterIdentity(tx);
   const [session] = await tx
     .select({ ...getTableColumns(registerSessions), locationId: registers.locationId })
     .from(registerSessions)
@@ -418,6 +427,7 @@ export async function openSession(
     openingCash,
   );
   const summary = await (opts.parent ?? db).transaction(async (tx) => {
+    await lockRegisterIdentity(tx);
     await lockCounterMode(tx,businessId);
     const [register] = await tx
       .select()
