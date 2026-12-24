@@ -1,6 +1,6 @@
 # ezPos commercial architecture implementation plan
 
-**Status — A01–A04 passed hosted CI. A05 passed local validation.** See the [baseline](a01-a03.md), [A04 hosted results](a04.md#hosted-a04-verification), [A05 lab record](a05.md) and [repository map](repository-map.md). A06–A10 have not started. The original review used development commit `6d3c28657c19216371916952d40854b7f9782675`. This plan covers software work in an isolated lab. Physical acceptance, production signing, deployment and merchant rollout remain on hold.
+**Status — A01–A05 passed hosted CI. A06 passed local validation.** See the [baseline](a01-a03.md), [A04 hosted results](a04.md#hosted-a04-verification), [A05 hosted results](a05.md#hosted-a05-verification), [A06 lab record](a06.md) and [repository map](repository-map.md). A07–A10 have not started. The original review used development commit `6d3c28657c19216371916952d40854b7f9782675`. This plan covers software work in an isolated lab. Physical acceptance, production signing, deployment and merchant rollout remain on hold.
 
 The goal is to let a team change one business feature without accidentally changing another shop's stock, checkout results or recovery behavior. Keep one modular backend and the existing npm workspaces. Make dependencies explicit before changing where applications live.
 
@@ -147,10 +147,10 @@ Migrate one group of consumers at a time. Assign each caller file to exactly one
 | 2 | Extract read-only invoice, receipt and dashboard queries from `sales.service.ts`. Keep writes unchanged until the coordinator integrates the read split. |
 | 3 | Build compatibility fixtures for authorization, branch isolation, multi-unit stock, overrides, refunds and interrupted payments. Review transaction boundaries and reverse imports. |
 
-- [ ] **A06.1** — Freeze examples of old request bodies, HTTP status codes, response fields, receipts and resulting ledger entries. Run old and new code on separate equivalent fixtures. Never send duplicate writes to the same register.
-- [ ] **A06.2** — Move read queries and pure policies. Keep temporary forwarding functions. Route both web and device adapters through the same trusted checkout decisions.
-- [ ] **A06.3** — The coordinator alone edits sale creation and reversal orchestration. Pass the existing transaction to stock, payment and ledger operations. Preserve lock order, tax rounding, FIFO, batch and serial checks, idempotency and post-commit notifications.
-- [ ] **A06.4** — Remove the reverse dependency from sales into authentication policy files. Verify rejected and interrupted sales leave no partial effects. Run multi-counter races, retries and paired-server tests.
+- [x] **A06.1** — Freeze examples of old request bodies, HTTP status codes, response fields, receipts and resulting ledger entries. Run old and new code on separate equivalent fixtures. Never send duplicate writes to the same register.
+- [x] **A06.2** — Move read queries and pure policies. Keep temporary forwarding functions. Route both web and device adapters through the same trusted checkout decisions.
+- [x] **A06.3** — The coordinator alone edits sale creation and reversal orchestration. Pass the existing transaction to stock, payment and ledger operations. Preserve lock order, tax rounding, FIFO, batch and serial checks, idempotency and post-commit notifications.
+- [x] **A06.4** — Remove the reverse dependency from sales into authentication policy files. Verify rejected and interrupted sales leave no partial effects. Run multi-counter races, retries and paired-server tests.
 
 **Exit** — No authentication↔sales policy cycle. Unauthorized cross-business and cross-branch attempts fail. One accepted operation produces one invoice and exactly its intended tenders, stock movements and ledger effects. Retries produce no new effects. No database migration or protocol change.
 

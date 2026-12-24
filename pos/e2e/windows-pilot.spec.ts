@@ -97,9 +97,15 @@ test("Windows pilot launches, pairs and records a connected cash sale", async ({
         EXISTS(SELECT FROM sales WHERE business_id=${shop.businessId}) THEN RAISE EXCEPTION 'unexpected basket side effects'; END IF; END $$;`);
     }
     if(process.env.EZPOS_NATIVE_BASKETS!=="true") {
-      await page.keyboard.press("F2");
-      await page.keyboard.press("F3");
-      await expect(page.getByRole("dialog")).toHaveCount(0);
+      // Stock refresh notifications also have role="dialog". Exclude only
+      // those non-modal toasts and check each shortcut independently.
+      const dialogs = page.getByRole("dialog").and(page.locator(':not([data-slot="toast"][aria-modal="false"])'));
+      await expect(page.getByRole("button",{name:"Holds and quotations",exact:true})).toHaveCount(0);
+      for (const key of ["F2", "F3"]) {
+        await page.keyboard.press(key);
+        await expect(dialogs).toHaveCount(0);
+        await expect(refresh).toBeDisabled();
+      }
     }
     await expect(page.getByRole("dialog",{name:"Held Carts"})).toHaveCount(0);
     await page.getByRole("button",{name:/charge customer/i}).click();

@@ -116,8 +116,14 @@ const featureRoot = /^pos\/src\/features\/([^/]+)(?:\/|$)/;
 const publicEntry = /^pos\/src\/features\/[^/]+\/public\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.tsx?)?$/;
 const testFile = /(?:\.(?:test|spec)\.|\/(?:__tests__|test)\/)/;
 
-function checkImport({file, target, specifier}, errors) {
+function checkImport({file, target, specifier, typeOnly}, errors) {
   const edge = file + " -> " + specifier;
+  // Device session adapters may call sales. Checkout policy must stay usable
+  // without importing those adapters, even if the cycle baseline changes.
+  if (!typeOnly && !testFile.test(file) && file.startsWith("ezPosBackend/src/modules/sales/") &&
+      /^ezPosBackend\/src\/modules\/auth(?:\/|$)/i.test(target)) {
+    errors.forbidden.push(edge);
+  }
   const shared = file.match(/^packages\/([^/]+)\/src\//)?.[1];
   if (shared) {
     if (shared === "contracts" && specifier === "zod") return;

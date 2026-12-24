@@ -14,6 +14,9 @@ import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
 import { buildApp } from "../app.js";
 import { ensureRbacSeed } from "../rbac/seed.js";
+import { publishRealtime } from "../modules/realtime/realtime.service.js";
+import { cancelSale } from "../modules/sales/sales.service.js";
+import { ensureTestTrial } from "./paid-plan-fixture.js";
 
 const runIntegration =
   process.env.INTEGRATION_TESTS === "1" && Boolean(process.env.DATABASE_URL);
@@ -37,6 +40,7 @@ describe("saleVoid integration", { skip: !runIntegration }, () => {
       );
     }
     pg = client;
+    await ensureTestTrial(client);
     await ensureRbacSeed();
 
     const app = buildApp();
@@ -771,5 +775,72 @@ describe("saleVoid integration", { skip: !runIntegration }, () => {
       approvalRequired: { sale_cancel: false },
     });
     assert.equal(restore.status, 200);
+  });
+
+  it("publishes stock.changed only after a native void commits", async (t) => {
+    const { businessId, userId } = owner;
+    const sale = await api(owner, "POST", "/api/sales", salePayload([{ variantId: plainVariantId, quantity: 1 }]));
+    assert.equal(sale.status, 201);
+    const saleId = sale.body.data.sale.id as number;
+    const pin = "135711";
+    assert.equal((await api(owner, "POST", "/api/manager-approval/pin", { pin })).status, 200);
+    const reason = "Correct the duplicate checkout";
+    const approval = await api(owner, "POST", "/api/manager-approval/verify", {
+      pin, opType: "sale.cancel", entityType: "sale", entityId: saleId, reason,
+    });
+    assert.equal(approval.status, 200);
+    const request = { reason, approvalToken: approval.body.data.approvalToken };
+    const snapshot = async () => {
+      const [row] = await dbQuery(
+        `SELECT s.status, i.quantity::int AS stock,
+          (SELECT count(*)::int FROM inventory_movements
+           WHERE business_id = s.business_id AND reference_type = 'sale_cancel' AND reference_id = s.id) AS reversals
+         FROM sales s JOIN inventory_stock i ON i.business_id = s.business_id AND i.location_id = s.location_id
+         WHERE s.business_id = $1 AND s.id = $2 AND i.variant_id = $3`,
+        [businessId, saleId, plainVariantId],
+      );
+      return row;
+    };
+    const before = await snapshot();
+    assert.equal(before.status, "completed");
+    assert.equal(before.reversals, 0);
+    const ticket = await api(owner, "POST", "/api/realtime/ticket");
+    assert.equal(ticket.status, 200);
+    const stream = await fetch(`${baseUrl}/api/realtime/stream?ticket=${ticket.body.data.ticket}`, {
+      signal: AbortSignal.timeout(15_000),
+    });
+    assert.equal(stream.status, 200);
+    const reader = stream.body!.getReader();
+    t.after(() => reader.cancel());
+
+    // An ordered SSE marker lets the test prove absence without a sleep.
+    async function stockEvents() {
+      const marker = { kind: "order.updated" as const, saleId };
+      publishRealtime(businessId, locationId, marker);
+      let text = "";
+      const decoder = new TextDecoder();
+      while (!text.includes(`data: ${JSON.stringify(marker)}\n\n`)) {
+        const { value, done } = await reader.read();
+        assert.equal(done, false, "register stream closed before the marker");
+        text += decoder.decode(value, { stream: true });
+      }
+      return text.split("\n").filter(line => line.startsWith("data: "))
+        .map(line => JSON.parse(line.slice(6))).filter(event => event.kind === "stock.changed");
+    }
+
+    await assert.rejects(cancelSale(businessId, saleId, locationId, userId, request, null, {
+      async lock() {},
+      async commit() { throw new Error("native receipt interrupted"); },
+    }), /native receipt interrupted/);
+    assert.deepEqual(await snapshot(), before);
+    assert.deepEqual(await stockEvents(), []);
+
+    // The rolled-back attempt did not consume the one-time approval.
+    await cancelSale(businessId, saleId, locationId, userId, request, null, {
+      async lock() {},
+      async commit() { assert.deepEqual(await stockEvents(), []); },
+    });
+    assert.deepEqual(await snapshot(), { status: "cancelled", stock: before.stock + 1, reversals: 1 });
+    assert.deepEqual(await stockEvents(), [{ kind: "stock.changed", locationId }]);
   });
 });

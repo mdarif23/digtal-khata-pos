@@ -18,7 +18,7 @@ import { buildApp } from "../app.js";
 import { computeReorderRows } from "../modules/procurement/reorderPlanning.service.js";
 import { readProjectionInventory } from "../modules/replenishment/replenishment.query.js";
 import { db } from "../db/schema/index.js";
-import { selectTestBillingPlan } from "./paid-plan-fixture.js";
+import { ensureTestTrial, selectTestBillingPlan } from "./paid-plan-fixture.js";
 import { ensureRbacSeed } from "../rbac/seed.js";
 
 const runIntegration =
@@ -43,6 +43,7 @@ describe("batchFefo integration", { skip: !runIntegration }, () => {
       );
     }
     pg = client;
+    await ensureTestTrial(client);
     await ensureRbacSeed();
 
     const app = buildApp();

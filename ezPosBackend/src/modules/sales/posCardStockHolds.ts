@@ -1,5 +1,5 @@
 import { and, asc, eq, inArray, lte, sql } from "drizzle-orm";
-import { checkSelectedStock } from "../auth/stockChoices.js";
+import { checkSelectedStock } from "./stockChoices.js";
 import type { CreateSalePayload } from "./schemas/sales.schema.js";
 import { db } from "../../db/schema/index.js";
 import { inventoryStock } from "../../db/schema/inventoryStock.js";

@@ -700,6 +700,18 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         return {call,request,shiftId,terminalId,drawer,credentials};
       }
       const a=await phone(1),b=await phone(2),c=await phone(3);
+      // A separate one-poisha item lets us challenge each ceiling without
+      // changing the price of any product already reserved by a register.
+      const {rows:[penny]}=await sql.query(`INSERT INTO product_variants(business_id,product_id,sku,status,selling_price)
+        SELECT business_id,product_id,'limit-'||id,'active',0.01 FROM product_variants
+        WHERE business_id=$1 AND id=$2 RETURNING id`,[businessId,variant.id]);
+      await sql.query("INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity) VALUES($1,$2,$3,3)",[businessId,locationId,penny.id]);
+      await sql.query(`INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining)
+        VALUES($1,$2,$3,'LIMIT-1',0.01,3,3)`,[businessId,locationId,penny.id]);
+      const extra={variantId:penny.id,quantity:1};
+      const overBasket=await a.call("reserve",{...a.request(),items:[...a.request().items,extra]});
+      assert.equal(overBasket.status,400);
+      assert.match(overBasket.data.message,/Limit each basket/);
       assert.equal((await a.call("reserve",a.request(3))).status,400);
       assert.equal((await a.call("reserve",a.request(0.5))).status,400);
       const missing=a.request();
@@ -715,6 +727,9 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         [a.terminalId,variant.id]),/Reconcile outstanding Android stock/);
       const grants=[req.key];
       for(let n=0;n<4;n++)grants.push((await a.call("reserve",a.request())).data.key);
+      const overDevice=await a.call("reserve",{...a.request(),items:[extra]});
+      assert.equal(overDevice.status,409);
+      assert.match(overDevice.data.message,/allowance is fully reserved/);
       assert.equal((await a.call("reserve",a.request(1))).status,409);
       assert.deepEqual((await a.call("till")).data.blockers,{offline:5,payments:0});
       assert.deepEqual((await b.call("till")).data.blockers,{offline:0,payments:0});
@@ -724,6 +739,10 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       for(let n=0;n<4;n++)assert.equal((await b.call("reserve",b.request())).status,200);
       const race=await Promise.all([b.call("reserve",b.request()),c.call("reserve",c.request())]);
       assert.deepEqual(race.map(r=>r.status).sort(),[200,409]);
+      // C has at most BDT 2,000 reserved, so only the branch limit can reject this.
+      const overBranch=await c.call("reserve",{...c.request(),items:[extra]});
+      assert.equal(overBranch.status,409);
+      assert.match(overBranch.data.message,/allowance is fully reserved/);
       const stock=async()=>Number((await sql.query("SELECT browser_held_quantity(id) AS held FROM inventory_stock WHERE variant_id=$1",[variant.id])).rows[0].held);
       assert.equal(await stock(),20);
       const op={key:req.key,at:first.data.issued+10,cash:200000};

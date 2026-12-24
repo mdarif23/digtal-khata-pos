@@ -1,11 +1,12 @@
-import { resolvePack } from "../auth/advancedBaskets.js";
-import { advancedEnabled, checkInstalledLines, checkPricing, pricingEnabled } from "../auth/registerPricing.js";
-import { checkSelectedStock } from "../auth/stockChoices.js";
+import { decrementSaleStockInTx } from "./saleStock.js";
+import { postTendersInTx } from "./saleTenders.js";
+import { resolvePack } from "../uom/resolvePack.js";
+import { advancedEnabled, checkInstalledLines, checkPricing, pricingEnabled } from "../pricing/registerPricing.js";
+import { checkSelectedStock } from "./stockChoices.js";
 import { heldBatchUnits, serialNotHeld } from "./verifiedSelections.js";
 import { lockCounterMode } from "../businesses/checkoutAccess.js";
 import { containsText, matchingVariants } from "../products/catalogSearch.js";
 import { runCheckout } from "./checkoutQueue.js";
-import type { ReportLocationScope } from "../../utils/reportLocationScope.js";
 import {
   and,
   asc,
@@ -23,12 +24,9 @@ import { layerAvailability, lockLotsAgainstRecall } from "../inventory/batchAvai
 import { batchSaleEligible, businessExpiryDateSql, expiryPolicyField } from "../inventory/batchExpiry.js";
 import { db } from "../../db/schema/index.js";
 import { products } from "../../db/schema/products.js";
-import { categories } from "../../db/schema/categories.js";
 import { saleItems } from "../../db/schema/saleItems.js";
 import { sales } from "../../db/schema/sales.js";
 import { productVariants } from "../../db/schema/productVariants.js";
-import { variantOptions } from "../../db/schema/variantOptions.js";
-import { variantValues } from "../../db/schema/variantValues.js";
 import type { saleDataInput } from "../../types/sales-types.js";
 import { DELIVERY_FEE_REFUND_METHOD, MANUAL_COD_COLLECTION_NOTE, salePayments } from "../../db/schema/salePayments.js";
 import { saleCharges } from "../../db/schema/saleCharges.js";
@@ -48,26 +46,10 @@ import {
   postRefundLedgerEntry,
   postSaleLedgerEntry,
 } from "./sales.ledger.js";
-import {
-  type DashboardPeriod,
-  getExpensesSummary,
-  getInvoiceDues,
-  getLowStockSummary,
-  getNetProfit,
-  getPaymentBreakdown,
-  getProductsSummary,
-  getProfitByCategory,
-  getPurchasesSummary,
-  getRecentSalesSummary,
-  getReturnSummary,
-  getSalesOverview,
-  getSalesActivity,
-  getSalesSummary,
-  getStaleStockSummary,
-  getTopCategories,
-  getTopItemsByGross,
-  getTopSellingProducts,
-} from "./dashboardMatrix.service.js";
+import { readSalesData, type SalesHistoryOptions } from "./queries/invoices.js";
+import { readSaleReceipt } from "./queries/receipt.js";
+import { readDashboardSummary } from "./queries/dashboard.js";
+import { readAvailableBatches, readAvailableSerials, readBatchSnapshots } from "./queries/availability.js";
 import type { CancelSaleRequest, CreateSalePayload } from "./schemas/sales.schema.js";
 import { createHmac } from "node:crypto";
 import { captureSale } from "../../sync/capture.js";
@@ -91,12 +73,6 @@ import { posCardCheckouts, type VerifiedCheckoutMethod } from "../../db/schema/p
 import { releaseCardStockInTx } from "./posCardStockHolds.js";
 import { receiptShareTokens } from "../../db/schema/receiptShare.js";
 import { resolveRefundProvider as resolveIntentProvider } from "./refundProvider.js";
-import {
-  buildVariantOptionsLabel,
-  foldVariantOptionRows,
-  variantNameFromMap,
-  variantOptionsFromMap,
-} from "../../utils/variantDisplay.js";
 import {
   consumeStoreCreditInTx,
   grantStoreCreditInTx,
@@ -167,17 +143,7 @@ import {
   getRequireOpenDrawer,
   getStoreCreditExpiryMonths,
 } from "../posSettings/posSettings.service.js";
-import { units } from "../../db/schema/units.js";
-import { alias } from "drizzle-orm/pg-core";
-import { productUnitConversions } from "../../db/schema/productUnitConversions.js";
 
-/** The units table aliased for the ENTERED unit join on UOM sale lines. */
-const enteredUnits = alias(units, "entered_units");
-import { users } from "../../db/schema/users.js";
-import {
-  getDocumentBranding,
-  getDocumentSettings,
-} from "../documentSettings/documentSettings.service.js";
 import {
   getCartTotals,
   getCartTotalsWithTaxRules,
@@ -214,10 +180,6 @@ import {
   type WarrantyGenerationItem,
 } from "../warranty/warrantyEngine.service.js";
 import {
-  getSerialsForSale,
-  getWarrantiesForSale,
-} from "../warranty/warranty.service.js";
-import {
   formatSaleInvoiceNumber,
   nextDocumentNumber,
 } from "../../utils/documentSequence.js";
@@ -239,168 +201,11 @@ function isDuplicatePaymentReferenceError(error: unknown): boolean {
   );
 }
 
-export async function getSalesData(
-  businessId: number,
-  opts: { page?: import("./historyPage.js").HistoryPage | undefined; accessibleLocationIds?: number[] | null } = {},
-) {
-  // L1-2: location-restricted staff must not read sales from locations they
-  // are not assigned to — the route checked ACCESS but never applied it to
-  // the query. Null = unrestricted caller (owner wildcard) sees all
-  // locations; an empty assignment list yields no rows, never all rows.
-  // `undefined` (not an empty fragment!) — and() skips undefined entries;
-  // an empty sql`` emits a dangling "and" and 500s the query.
-  const locationScope =
-    opts.accessibleLocationIds === undefined || opts.accessibleLocationIds === null
-      ? undefined
-      : opts.accessibleLocationIds.length === 0
-        ? sql`1 = 0`
-        : inArray(sales.locationId, opts.accessibleLocationIds);
-
-  return db.transaction(async (tx) => {
-    // A newly imported tenant can have thousands of invoices while the
-    // planner still estimates one. Avoid a nested scan of all its lines per
-    // invoice. Qualify invoices by access first and assemble one snapshot.
-    const { page } = opts;
-    const search = page?.search.toLowerCase();
-    const term = search && containsText(search);
-    const matched = term ? sql`${sales.id} IN (
-      SELECT h.id FROM sales h WHERE h.business_id = ${businessId}
-        AND lower(h.invoice_number) LIKE lower(${term}) ESCAPE '!'
-      ${search && /^\d+$/.test(search) ? sql`
-        UNION ALL SELECT h.id FROM sales h WHERE h.business_id = ${businessId}
-          AND strpos(h.id::text, ${search}) > 0
-      ` : sql``}
-      UNION ALL
-      SELECT i.sale_id FROM sale_items i WHERE i.business_id = ${businessId}
-        AND i.variant_id IN (${matchingVariants(businessId, term, { barcode: false, option: true })})
-    )` : undefined;
-    const returned = sql`${sales.id} IN (SELECT sale_id FROM sale_refunds WHERE business_id = ${businessId})`;
-    const refundFilter = page?.refund === "refunded" ? eq(sales.status, "refunded")
-      : page?.refund === "partial" ? sql`${sales.status} <> 'refunded' AND ${returned}`
-      : page?.refund === "completed" ? sql`${sales.status} <> 'refunded' AND NOT (${returned})` : undefined;
-    const invoiceQuery = tx.select({
-        saleId: sales.id,
-        invoiceNumber: sales.invoiceNumber,
-        saleTotal: sales.finalTotal,
-        paymentStatus: sales.paymentStatus,
-        saleStatus: sales.status,
-        customerName: customers.name,
-        createdAt: sales.createdAt,
-      })
-      .from(sales)
-      .leftJoin(customers, eq(sales.customerId, customers.id))
-      .where(and(
-        eq(sales.businessId, businessId),
-        inArray(sales.status, ["completed", "refunded", "cancelled"]),
-        locationScope, matched, refundFilter,
-        page?.from ? sql`${sales.createdAt} >= ${page.from}::timestamptz` : undefined,
-        page?.until ? sql`${sales.createdAt} < ${page.until}::timestamptz` : undefined,
-      ));
-    const invoices = await (page ? invoiceQuery.orderBy(desc(sales.createdAt), desc(sales.id))
-      .limit(page.pageSize + 1).offset((page.page - 1) * page.pageSize) : invoiceQuery);
-    const hasMore = !!page && invoices.length > page.pageSize;
-    if (hasMore) invoices.pop();
-    if (!invoices.length) return { items: [], hasMore };
-    const byInvoice = new Map(invoices.map(invoice => [invoice.saleId, invoice]));
-    const lines = await tx.select({
-        saleId: saleItems.saleId,
-        saleItemsId: saleItems.id,
-        id: products.id,
-        variantId: productVariants.id,
-        productName: products.name,
-        // Returned to the frontend so the partial-return UI can keep serial
-        // lines whole (a partial serial return requires a serial selection).
-        trackingType: products.trackingType,
-        sku: productVariants.sku,
-        barcode: productVariants.barcode,
-        category: categories.name,
-        cost: saleItems.costAtSale,
-        price: productVariants.sellingPrice,
-        soldQuantity: saleItems.quantity,
-        soldPrice: saleItems.sellingPrice,
-        lineTotal: saleItems.lineTotal,
-        // UOM snapshot (migration 0062): sold-products can show "2 Box"
-        // instead of "24 pcs" for packaging-unit lines.
-        enteredQuantity: saleItems.enteredQuantity,
-        enteredUnitPrice: saleItems.enteredUnitPrice,
-        conversionFactor: saleItems.conversionFactor,
-        unitAbbreviation: units.abbreviation,
-      })
-      .from(saleItems)
-      .innerJoin(productVariants, eq(saleItems.variantId, productVariants.id))
-      .innerJoin(products, eq(productVariants.productId, products.id))
-      .leftJoin(units, eq(products.unitId, units.id))
-      .leftJoin(categories, eq(products.categoryId, categories.id))
-      .where(and(
-        eq(saleItems.businessId, businessId),
-        sql`${saleItems.saleId} = ANY(${sql.param([...byInvoice.keys()])}::int[])`,
-      ));
-    const rows = lines.map(line => ({ ...line, ...byInvoice.get(line.saleId)! }));
-
-    if (rows.length === 0) return { items: [], hasMore };
-
-    // Variant option labels (one batched query for every variant on the page —
-    // joining variant_values directly would fan the item rows out per option).
-    const variantIds = [...new Set(rows.map((row) => row.variantId))];
-    const optRows = await tx
-      .select({
-        variantId: variantValues.variantId,
-        value: variantOptions.value,
-      })
-      .from(variantValues)
-      .innerJoin(variantOptions, eq(variantValues.optionId, variantOptions.id))
-      .where(sql`${variantValues.variantId} = ANY(${sql.param(variantIds)}::int[])`)
-      .orderBy(asc(variantValues.optionId));
-    const optionsByVariant = foldVariantOptionRows(optRows);
-
-    const returnedRows = await tx
-      .select({
-        saleItemId: saleRefundItems.saleItemId,
-        quantity: saleRefundItems.quantity,
-        reason: saleRefunds.reason,
-        disposition: saleRefunds.status,
-      })
-      .from(saleRefundItems)
-      .innerJoin(saleRefunds, eq(saleRefundItems.refundId, saleRefunds.id))
-      .where(
-        and(
-          eq(saleRefundItems.businessId, businessId),
-          sql`${saleRefundItems.saleItemId} = ANY(${sql.param(rows.map(row => row.saleItemsId))}::int[])`,
-        ),
-      );
-
-    const returnsByItem = new Map<
-      number,
-      { quantity: number; reasons: string[]; dispositions: string[] }
-    >();
-    for (const returned of returnedRows) {
-      if (returned.saleItemId === null) continue;
-      const current = returnsByItem.get(returned.saleItemId) ?? {
-        quantity: 0,
-        reasons: [],
-        dispositions: [],
-      };
-      current.quantity += returned.quantity ?? 0;
-      if (returned.reason) current.reasons.push(returned.reason);
-      if (returned.disposition) current.dispositions.push(returned.disposition);
-      returnsByItem.set(returned.saleItemId, current);
-    }
-
-    const items = rows.map((row) => {
-      const returned = returnsByItem.get(row.saleItemsId);
-      return {
-        ...row,
-        variantOptions: variantOptionsFromMap(optionsByVariant, row.variantId),
-        variantName: variantNameFromMap(optionsByVariant, row.variantId, row.productName),
-        returnedQuantity: returned?.quantity ?? 0,
-        returnReason: returned?.reasons.join(", ") ?? null,
-        returnDisposition: returned?.dispositions.at(-1) ?? null,
-        trackingType: row.trackingType,
-      };
-    });
-    return { items, hasMore };
-  }, { isolationLevel: "repeatable read", accessMode: "read only" });
+// Keep the existing service API while the query modules own the read models.
+export function getSalesData(businessId: number, opts: SalesHistoryOptions = {}) {
+  return readSalesData({ containsText, matchingVariants }, businessId, opts);
 }
+
 export async function calculateSubtotals(
   existingVariants: {
     id: number;
@@ -937,265 +742,10 @@ export async function reviewOfflineDeliveryFeeInTx(
   return { locationId, before, after, journalEntryId, paymentId, payment };
 }
 
-/** Per-line warranty summary embedded in the receipt payload. */
-export interface WarrantyReceiptSummary {
-  warrantyNumber: string;
-  provider: string;
-  warrantyType: string;
-  duration: number;
-  durationUnit: string;
-  startDate: Date;
-  validUntil: Date;
-}
+export type { WarrantyReceiptSummary } from "./queries/receipt.js";
 
-export async function getSaleReceipt(businessId: number, saleId: number, allowedLocationIds?: number[] | null,
-  options: { includeCouponInDiscount?: boolean } = {}) {
-  const [sale] = await db
-    .select({
-      id: sales.id,
-      invoiceNumber: sales.invoiceNumber,
-      counterDelivery: sales.counterDelivery,
-      locationId: sales.locationId,
-      deliveryFee: sales.deliveryFee,
-      saleDate: sales.saleDate,
-      createdAt: sales.createdAt,
-      subtotal: sales.subtotal,
-      // Installed receipts show one savings total. The sale ledger stores coupons separately.
-      discount: options.includeCouponInDiscount
-        ? sql<number>`coalesce(${sales.discount},0) + coalesce((
-            SELECT cr.discount_amount FROM coupon_redemptions cr
-            WHERE cr.business_id=${sales.businessId} AND cr.sale_id=${sales.id}
-          ),0)`
-        : sales.discount,
-      vat: sales.vat,
-      finalTotal: sales.finalTotal,
-      dueAmount: sales.dueAmount,
-      paymentStatus: sales.paymentStatus,
-      note: sales.note,
-      customerId: sales.customerId,
-      customerName: customers.name,
-      customerPhone: customers.phone,
-      customerAddress: customers.address,
-      cashierName: users.fullName,
-      charges: sql<{ id: number; label: string; amount: number }[]>`COALESCE((
-        SELECT json_agg(json_build_object('id', sc.id, 'label', sc.label, 'amount', sc.amount)
-                        ORDER BY sc.sort_order, sc.id)
-        FROM sale_charges sc WHERE sc.business_id = ${sales.businessId} AND sc.sale_id = ${sales.id}
-      ), '[]'::json)`,
-    })
-    .from(sales)
-    .leftJoin(customers, eq(sales.customerId, customers.id))
-    .leftJoin(users, eq(sales.cashierUserId, users.id))
-    .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)))
-    .limit(1);
-
-  if (!sale) {
-    throw new NotFoundError(`Sale #${saleId} not found`);
-  }
-
-  assertLocationInScope(sale.locationId, allowedLocationIds);
-
-  // Scope checks precede both independent receipt reads. Limit the fan-out to two.
-  const [items, payments] = await Promise.all([
-    db
-      .select({
-        id: saleItems.id,
-        variantId: saleItems.variantId,
-        productName: products.name,
-        sku: productVariants.sku,
-        optionValues: sql<string[]>`ARRAY(
-          SELECT coalesce(vo.value, '') FROM variant_values vv
-          JOIN variant_options vo ON vo.id = vv.option_id AND vo.business_id = vv.business_id
-          WHERE vv.variant_id = ${saleItems.variantId} AND vv.business_id = ${saleItems.businessId}
-          ORDER BY vv.option_id
-        )`,
-        barcode: productVariants.barcode,
-        quantity: saleItems.quantity,
-        unitPrice: saleItems.sellingPrice,
-        discount: saleItems.discount,
-        lineTotal: saleItems.lineTotal,
-        taxAmount: saleItems.taxAmount,
-        taxDetail: saleItems.taxDetail,
-        // Discount attribution snapshots (Phases 4-6): the receipt/invoice
-        // renders the automatic group + promotion lines and override notes.
-        priceAdjustments: saleItems.priceAdjustments,
-        unitName: units.abbreviation,
-        // UOM snapshot (migration 0062): receipts can show "1 Box" instead of
-        // "12 pcs" when the line was sold in a packaging unit.
-        enteredQuantity: saleItems.enteredQuantity,
-        enteredUnitPrice: saleItems.enteredUnitPrice,
-        conversionFactor: saleItems.conversionFactor,
-        enteredUnitAbbreviation: enteredUnits.abbreviation,
-      })
-      .from(saleItems)
-      .innerJoin(productVariants, eq(saleItems.variantId, productVariants.id))
-      .innerJoin(products, eq(productVariants.productId, products.id))
-      .leftJoin(units, eq(products.unitId, units.id))
-      .leftJoin(
-        productUnitConversions,
-        and(
-          eq(productUnitConversions.id, saleItems.uomConversionId),
-          eq(productUnitConversions.businessId, saleItems.businessId),
-        ),
-      )
-      .leftJoin(
-        enteredUnits,
-        eq(enteredUnits.id, productUnitConversions.unitId),
-      )
-      .where(
-        and(
-          eq(saleItems.saleId, saleId),
-          eq(saleItems.businessId, businessId),
-        ),
-      )
-      .orderBy(asc(saleItems.id)),
-    db
-      .select({
-        id: salePayments.id,
-        method: salePayments.paymentMethod,
-        amount: salePayments.amount,
-        tendered: salePayments.tendered,
-        reference: salePayments.reference,
-        paymentDate: salePayments.paymentDate,
-      })
-      .from(salePayments)
-      .where(
-        and(
-          eq(salePayments.saleId, saleId),
-          eq(salePayments.businessId, businessId),
-        ),
-      )
-      .orderBy(asc(salePayments.id)),
-  ]);
-
-  const totalPaid = payments.reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
-  const change = payments.reduce((max, p) => {
-    if (p.method === 'cash' && p.tendered != null) {
-      const diff = Number(p.tendered) - Number(p.amount);
-      return diff > 0 ? diff : max;
-    }
-    return max;
-  }, 0);
-
-  // P3 Phase 1 (F1): named sale-level charges ride along for the receipt /
-  // invoice renderers and the CFD paid screen.
-  const chargeRows = sale.charges;
-  const chargesTotal = roundMoney(
-    chargeRows.reduce((sum, c) => sum + Number(c.amount), 0),
-  );
-
-  // Document branding + active templates ride along with every receipt, so
-  // the printed output always matches the business's saved customization.
-  // Financial values above stay sourced from the immutable sale rows.
-  const [branding, documentSettings] = await Promise.all([
-    getDocumentBranding(businessId),
-    getDocumentSettings(businessId),
-  ]);
-
-  // Warranty enrichment (migration 0064): per-line serial texts + warranty
-  // snapshots so receipts/invoices can print warranty sub-lines. Additive —
-  // consumers that don't know the fields ignore them.
-  const [serialRows, warrantyRows] = await Promise.all([
-    getSerialsForSale(businessId, saleId),
-    getWarrantiesForSale(businessId, saleId),
-  ]);
-  const serialsByItem = new Map<number, string[]>();
-  for (const row of serialRows) {
-    if (row.saleItemId == null) continue;
-    const list = serialsByItem.get(row.saleItemId) ?? [];
-    list.push(row.serialNumber);
-    serialsByItem.set(row.saleItemId, list);
-  }
-  const warrantyByItem = new Map<number, WarrantyReceiptSummary>();
-  for (const row of warrantyRows) {
-    // First warranty per line is the display row (quantity lines have one;
-    // serial lines share the same terms per unit).
-    if (!warrantyByItem.has(row.saleItemId)) {
-      warrantyByItem.set(row.saleItemId, {
-        warrantyNumber: row.warrantyNumber,
-        provider: row.provider,
-        warrantyType: row.warrantyType,
-        duration: row.duration,
-        durationUnit: row.durationUnit,
-        startDate: row.startDate,
-        validUntil: row.expiryDate,
-      });
-    }
-  }
-
-  return {
-    saleId: sale.id,
-    ...(sale.counterDelivery && { counterDelivery: true }),
-    invoiceNumber: sale.invoiceNumber,
-    saleDate: sale.saleDate,
-    createdAt: sale.createdAt,
-    cashierName: sale.cashierName ?? null,
-    customer: sale.customerId
-      ? {
-          id: sale.customerId,
-          name: sale.customerName ?? 'Customer',
-          phone: sale.customerPhone ?? null,
-          address: sale.customerAddress ?? null,
-        }
-      : null,
-    business: branding,
-    documentSettings,
-    items: items.map((item) => {
-      const optLabel = buildVariantOptionsLabel(item.optionValues);
-      const variantName = optLabel !== "" ? optLabel : (item.sku || null);
-      return {
-        id: item.id,
-        variantId: item.variantId,
-        productName: item.productName,
-        variantName,
-        sku: item.sku,
-        barcode: item.barcode,
-        unitName: item.unitName ?? null,
-        quantity: Number(item.quantity),
-        unitPrice: Number(item.unitPrice),
-        discount: Number(item.discount),
-        lineTotal: Number(item.lineTotal),
-        taxAmount: Number(item.taxAmount),
-        taxDetail: item.taxDetail,
-        // Attribution snapshots for the receipt breakdown (Phases 4-6).
-        priceAdjustments: item.priceAdjustments ?? [],
-        // UOM snapshot (migration 0062): receipts can show "1 Box" instead
-        // of "12 pcs" when the line was sold in a packaging unit.
-        enteredQuantity: item.enteredQuantity == null ? null : Number(item.enteredQuantity),
-        enteredUnitPrice: item.enteredUnitPrice == null ? null : Number(item.enteredUnitPrice),
-        conversionFactor: item.conversionFactor == null ? null : Number(item.conversionFactor),
-        enteredUnitAbbreviation: item.enteredUnitAbbreviation ?? null,
-        serialNumbers: serialsByItem.get(item.id) ?? undefined,
-        warranty: warrantyByItem.get(item.id) ?? undefined,
-      };
-    }),
-    subtotal: Number(sale.subtotal ?? 0),
-    discount: Number(sale.discount ?? 0),
-    vat: Number(sale.vat ?? 0),
-    ...(sale.counterDelivery || Number(sale.deliveryFee) > 0
-      ? { deliveryFee: Number(sale.deliveryFee ?? 0) }
-      : {}),
-    charges: chargeRows.map((c) => ({
-      id: c.id,
-      label: c.label,
-      amount: Number(c.amount),
-    })),
-    chargesTotal,
-    finalTotal: Number(sale.finalTotal ?? 0),
-    dueAmount: Number(sale.dueAmount ?? 0),
-    paidAmount: Number(totalPaid),
-    change: Number(change),
-    paymentStatus: sale.paymentStatus,
-    note: sale.note,
-    payments: payments.map((p) => ({
-      id: p.id,
-      method: p.method,
-      amount: Number(p.amount),
-      tendered: p.tendered != null ? Number(p.tendered) : null,
-      reference: p.reference,
-      paymentDate: p.paymentDate,
-    })),
-  };
+export function getSaleReceipt(...args: Parameters<typeof readSaleReceipt>) {
+  return readSaleReceipt(...args);
 }
 
 /**
@@ -2519,55 +2069,7 @@ export async function createSale(
             );
         }
       } else {
-      // Online sales: the row was locked+validated, so a plain decrement
-      // is safe. Offline-originated sales may reference a variant with NO
-      // stock row at this location — the atomic upsert creates it at the
-      // negative delta.
-      updatedRows = options.allowNegativeStock
-        ? await tx
-            .insert(inventoryStock)
-            .values({
-              businessId,
-              variantId: item.variantId,
-              locationId,
-              quantity: -item.quantity,
-            })
-            .onConflictDoUpdate({
-              target: [
-                inventoryStock.businessId,
-                inventoryStock.variantId,
-                inventoryStock.locationId,
-              ],
-              set: {
-                quantity: sql`${inventoryStock.quantity} - ${item.quantity}`,
-              },
-            })
-            .returning({
-              variantId: inventoryStock.variantId,
-              quantity: inventoryStock.quantity,
-            })
-        : await tx
-            .update(inventoryStock)
-            .set({
-              quantity: sql`${inventoryStock.quantity} - ${item.quantity}`,
-            })
-            .where(
-              and(
-                eq(inventoryStock.variantId, item.variantId),
-                eq(inventoryStock.businessId, businessId),
-                eq(inventoryStock.locationId, locationId),
-              ),
-            )
-            .returning({
-              variantId: inventoryStock.variantId,
-              quantity: inventoryStock.quantity,
-            });
-
-      if (updatedRows.length !== 1) {
-        throw new Error(
-          `Failed to update stock for variant ${item.variantId}.`,
-        );
-      }
+        updatedRows = await decrementSaleStockInTx(tx, businessId, locationId, item, !!options.allowNegativeStock);
       } // end non-composite decrement
 
       // Stock alerts (Module 14): deduped per variant+location per day.
@@ -2695,64 +2197,9 @@ export async function createSale(
 
     if (receivedPayments.length > 0) {
       try {
-        const paymentInsert = tx.insert(salePayments).values(
-          receivedPayments.map((payment) => {
-            if (payment.amount === undefined) {
-              throw new NotFoundError("payment amount not found");
-            }
-            return {
-              businessId,
-              saleId,
-              customerId,
-              amount: payment.amount,
-              paymentMethod: payment.method,
-              reference:
-                payment.method === "cash" || payment.method === "gift_card"
-                  ? null
-                  : payment.reference?.trim() || null,
-              tendered:
-                payment.method === "cash" ? (payment.tendered ?? null) : null,
-            };
-          }),
-        );
-
-        if (options.hostedCard) {
-          const card = options.hostedCard;
-          const inserted = await paymentInsert.returning({ id: salePayments.id, method: salePayments.paymentMethod });
-          const payment = inserted.find(row => row.method === card.paymentMethod);
-          if (!payment) throw new ConflictError("The verified card payment could not be recorded.");
-          await tx.insert(salePaymentIntents).values({
-            businessId,
-            saleId,
-            provider: "sslcommerz",
-            method: card.paymentMethod,
-            amount: card.amount,
-            status: "captured",
-            idempotencyKey: card.transactionId,
-            providerTxnId: card.bankReference,
-            providerSessionId: card.providerInvoiceId,
-            capturedSalePaymentId: payment.id,
-          });
-          await tx.update(posCardCheckouts)
-            .set({
-              saleId, status: "completed", gatewayUrl: null, qrPayload: null,
-              ...(card.reviewActorId ? { reviewedBy: card.reviewActorId, reviewedAt: new Date() } : {}),
-            })
-            .where(and(
-              eq(posCardCheckouts.businessId, businessId),
-              eq(posCardCheckouts.checkoutId, card.checkoutId),
-            ));
-          await recordAuditInTx(tx, {
-            businessId,
-            actorUserId: card.reviewActorId ?? cashierUserId,
-            action: card.reviewActorId ? "sale.card_checkout_review_completed" : "sale.card_checkout_completed",
-            entityType: "sale",
-            entityId: saleId,
-            metadata: { checkoutId: card.checkoutId, transactionId: card.transactionId, amount: card.amount },
-          });
-        } else {
-          await paymentInsert;
-        }
+        await postTendersInTx(tx, {
+          businessId, saleId, customerId, cashierUserId, receivedPayments, hostedCard: options.hostedCard,
+        });
 
         // Store credit spends: locked against the customer's ledger inside
         // this transaction — insufficient balance aborts the whole sale.
@@ -4121,6 +3568,31 @@ export async function postHeldCashInTx(tx:DbTransaction,businessId:number,locati
   return refundId;
 }
 
+// Single-line and whole-sale returns settle in the same order after stock is
+// restored. A drawer or journal failure must roll back the original refund.
+async function settleRefundInTx(
+  tx: DbTransaction,
+  businessId: number,
+  saleId: number,
+  actorUserId: number | null,
+  terminalId: number | null,
+  refund: Awaited<ReturnType<typeof applySaleRefund>>,
+) {
+  const { refundId, refundTotal, restockedCost, locationId, receivableReduction, method, payoutLegs } = refund;
+  const cashOut = roundMoney(payoutLegs.filter(leg => leg.kind === "cash").reduce((sum, leg) => sum + leg.amount, 0));
+  if (cashOut > 0) {
+    if (actorUserId !== null && locationId !== null && await getRequireOpenDrawer(businessId, tx)) {
+      await assertOpenDrawerForCashInTx(tx, businessId, actorUserId, locationId, terminalId);
+    }
+    await recordCashRefundInTx(tx, businessId, actorUserId, locationId, cashOut, refundId, terminalId);
+  }
+  await postRefundLedgerEntry(tx, {
+    businessId, saleId, refundId, refundTotal, cashOut, receivableReduction,
+    nonCashMethod: method, payoutLegs, restockedCost, locationId, actorUserId,
+  });
+  return cashOut;
+}
+
 export async function createSingleRefund(
   businessId: number,
   id: number,
@@ -4156,38 +3628,10 @@ export async function createSingleRefund(
     }
     // Fully-returned lines are rejected inside applySaleRefund's returned
     // ledger (partial returns may still refund the remainder).
-    const { refundId, refundTotal, recordedRefundTotal, restockedCost, locationId: refundLocationId, payoutAmount, receivableReduction, method, payoutLegs, approvalId } =
-      await applySaleRefund(tx, businessId, saleItem.saleId, [saleItem], options, { actorUserId, ...(request && { request }) });
-    const cashOut = roundMoney(payoutLegs.filter((leg) => leg.kind === "cash").reduce((sum, leg) => sum + leg.amount, 0));
-    if (cashOut > 0) {
-      if (actorUserId !== null && refundLocationId !== null && await getRequireOpenDrawer(businessId, tx)) {
-        await assertOpenDrawerForCashInTx(tx, businessId, actorUserId, refundLocationId, terminalId);
-      }
-      await recordCashRefundInTx(
-        tx,
-        businessId,
-        actorUserId,
-        refundLocationId,
-        cashOut,
-        refundId,
-        terminalId,
-      );
-    }
-    // Finance & Growth: post the refund to the ledger (no-op before
-    // activation; idempotent per refund).
-    await postRefundLedgerEntry(tx, {
-      businessId,
-      saleId: saleItem.saleId,
-      refundId,
-      refundTotal,
-      cashOut,
-      receivableReduction,
-      nonCashMethod: method,
-      payoutLegs,
-      restockedCost,
-      locationId: refundLocationId,
-      actorUserId,
-    });
+    const refund = await applySaleRefund(tx, businessId, saleItem.saleId, [saleItem], options, { actorUserId, ...(request && { request }) });
+    const { refundId, refundTotal, recordedRefundTotal, locationId: refundLocationId,
+      payoutAmount, receivableReduction, method, approvalId } = refund;
+    await settleRefundInTx(tx, businessId, saleItem.saleId, actorUserId, terminalId, refund);
     await recordAuditInTx(tx, {
       businessId,
       actorUserId,
@@ -4325,44 +3769,15 @@ export async function createMultipleRefunds(
       if (refundableItems.length !== ids.size) throw new ConflictError("One or more inspected items are no longer returnable.");
     }
 
-    const { refundId, refundTotal, recordedRefundTotal, restockedCost, locationId: refundLocationId, payoutAmount, receivableReduction, method, payoutLegs, approvalId } =
-      await applySaleRefund(tx, businessId, id, refundableItems, options, {
+    const refund = await applySaleRefund(tx, businessId, id, refundableItems, options, {
         actorUserId,
         ...(request && { request }),
         ...(receivedReturn && { steadfast: receivedReturn }),
         nativeApproval: !!native,
       });
-    const cashOut = roundMoney(payoutLegs.filter((leg) => leg.kind === "cash").reduce((sum, leg) => sum + leg.amount, 0));
-    // Counter payout (see createSingleRefund): cash refunds leave the
-    // drawer transactionally; original_payment/store_credit never do.
-    if (cashOut > 0) {
-      if (actorUserId !== null && refundLocationId !== null && await getRequireOpenDrawer(businessId, tx)) {
-        await assertOpenDrawerForCashInTx(tx, businessId, actorUserId, refundLocationId, terminalId);
-      }
-      await recordCashRefundInTx(
-        tx,
-        businessId,
-        actorUserId,
-        refundLocationId,
-        cashOut,
-        refundId,
-        terminalId,
-      );
-    }
-    // Finance & Growth: post the refund to the ledger (see createSingleRefund).
-    await postRefundLedgerEntry(tx, {
-      businessId,
-      saleId: id,
-      refundId,
-      refundTotal,
-      cashOut,
-      receivableReduction,
-      nonCashMethod: method,
-      payoutLegs,
-      restockedCost,
-      locationId: refundLocationId,
-      actorUserId,
-    });
+    const { refundId, refundTotal, recordedRefundTotal, locationId: refundLocationId,
+      payoutAmount, receivableReduction, method, payoutLegs, approvalId } = refund;
+    const cashOut = await settleRefundInTx(tx, businessId, id, actorUserId, terminalId, refund);
     await recordAuditInTx(tx, {
       businessId,
       actorUserId,
@@ -4402,156 +3817,31 @@ export async function createMultipleRefunds(
   }
   return { ...result, replayed: false as const, providerPayout };
 }
-export async function getDashboardSummary(
-  businessId: number,
-  period: DashboardPeriod = "today",
-  staleDays = 60,
-  staleLimit = 10,
-  locationId?: ReportLocationScope,
-) {
-  const [
-    salesOverview,
-    top_sold_products_by_category,
-    profitByCategory,
-    topItemsByGross,
-    productsSummary,
-    salesSummary,
-    salesActivity,
-    paymentBreakdown,
-    netProfit,
-    invoiceDue,
-    expensesSummary,
-    purchasesSummary,
-    return_summary,
-    recentSalesSummary,
-    lowStockSummary,
-    staleStockSummary,
-    topSellingProducts,
-  ] = await Promise.all([
-    getSalesOverview(businessId, period, locationId),
-    getTopCategories(businessId, period, locationId),
-    getProfitByCategory(businessId, period, locationId),
-    getTopItemsByGross(businessId, period, locationId),
-    getProductsSummary(businessId, locationId),
-    getSalesSummary(businessId, period, locationId),
-    getSalesActivity(businessId, period, locationId),
-    getPaymentBreakdown(businessId, period, locationId),
-    getNetProfit(businessId, period, locationId),
-    getInvoiceDues(businessId, locationId),
-    getExpensesSummary(businessId, period, locationId),
-    getPurchasesSummary(businessId, period, locationId),
-    getReturnSummary(businessId, period, locationId),
-    getRecentSalesSummary(businessId, period, locationId),
-    getLowStockSummary(businessId, locationId),
-    getStaleStockSummary(businessId, staleDays, staleLimit, locationId),
-    getTopSellingProducts(businessId, period, locationId),
-  ]);
-  return {
-    salesOverview: salesOverview.rows,
-    top_sold_products_by_category: top_sold_products_by_category.rows,
-    profitByCategory: profitByCategory.rows,
-    topItemsByGross: topItemsByGross.rows,
-    productsSummary: productsSummary.rows,
-    salesSummary: salesSummary.rows,
-    salesActivity: salesActivity.rows,
-    paymentBreakdown: paymentBreakdown.rows,
-    netProfit: netProfit.rows,
-    invoiceDue: invoiceDue.rows,
-    expensesSummary: expensesSummary.rows,
-    purchasesSummary: purchasesSummary.rows,
-    return_summary: return_summary.rows,
-    recentSalesSummary: recentSalesSummary.rows,
-    lowStockSummary: lowStockSummary.rows,
-    staleStockSummary: staleStockSummary.rows,
-    topSellingProducts: topSellingProducts.rows,
-  };
-}
-// GET /variants/:variantId/serials
-export async function getAvailableSerials(
-  businessId: number,
-  variantId: number,
-) {
-  const rows = await db
-    .select({ serialNumber: serialNumbers.serialNumber })
-    .from(serialNumbers)
-    .where(
-      and(
-        eq(serialNumbers.variantId, variantId),
-        eq(serialNumbers.businessId, businessId),
-        eq(serialNumbers.status, "in_stock"),
-      ),
-    )
-    .orderBy(asc(serialNumbers.id));
-  return rows.map((r) => r.serialNumber);
+
+export function getDashboardSummary(...args: Parameters<typeof readDashboardSummary>) {
+  return readDashboardSummary(...args);
 }
 
-/** Location-scoped, eligible layers in checkout allocation order. */
-export async function getAvailableBatches(
-  businessId: number,
-  locationId: number,
-  variantId: number,
-): Promise<
-  {
-    id: number;
-    batchNumber: string;
-    quantityRemaining: number;
-    requiresConnectedCheckout: boolean;
-    sellableUntil: number | null;
-    expiryDate: string | null;
-    expiryStatus: "valid" | "expiring_soon" | "expired" | "no_expiry";
-  }[]
-> {
-  const rows = await getBatchSnapshots(businessId, locationId, [variantId]);
-  return rows.map(({ variantId: _variant, ...row }) => row);
+export function getAvailableSerials(businessId: number, locationId: number, variantId: number) {
+  return readAvailableSerials(businessId, locationId, variantId);
 }
 
-export async function getBatchSnapshots(businessId: number, locationId: number, variantIds: number[]) {
-  // Correlate policies to the outer batch, including when the policy uses its own variant alias.
-  const variantId = sql`inventory_batches.variant_id`;
-  const today = businessExpiryDateSql(businessId);
-  const freeQuantity = layerAvailability(businessId);
-  const rows = await db
-    .select({
-      variantId: inventoryBatches.variantId,
-      id: inventoryBatches.id,
-      batchNumber: inventoryBatches.batchNumber,
-      scanCode: inventoryBatches.scanCode,
-      quantityRemaining: freeQuantity,
-      markdown: sql<{ id: number; price: number } | null>`(SELECT jsonb_build_object('id',m.id,'price',m.offer_price)
-        FROM inventory_batch_markdowns m JOIN product_variants v ON v.business_id=m.business_id AND v.id=${variantId}
-        WHERE m.business_id=${businessId} AND m.batch_id=inventory_batches.id AND m.state='approved'
-          AND m.list_price=v.selling_price AND ${today} BETWEEN m.starts_on AND m.ends_on LIMIT 1)`,
-      requiresConnectedCheckout: sql<boolean>`COALESCE(${expiryPolicyField(businessId, variantId, "require_exact_batch")}, false)`,
-      sellableUntil: sql<number | null>`(SELECT EXTRACT(epoch FROM (
-        (${inventoryBatches.expiryDate} + 1 - COALESCE(${expiryPolicyField(businessId, variantId, "min_sale_days")}, 0))
-          ::timestamp AT TIME ZONE biz.timezone
-        ))::float8 * 1000 FROM businesses biz WHERE biz.id = ${businessId})`,
-      expiryDate: sql<string | null>`${inventoryBatches.expiryDate}::text`,
-      daysRemaining: sql<number | null>`${inventoryBatches.expiryDate} - ${today}`,
-    })
-    .from(inventoryBatches)
-    .where(
-      and(
-        eq(inventoryBatches.businessId, businessId),
-        inArray(inventoryBatches.variantId, variantIds),
-        eq(inventoryBatches.locationId, locationId),
-        gt(inventoryBatches.quantityRemaining, 0),
-        sql`(${freeQuantity}) > 0`,
-        batchSaleEligible(businessId, variantId, sql`${inventoryBatches.expiryDate}`),
-      ),
-    )
-    .orderBy(
-      sql`inventory_batches.expiry_date ASC NULLS LAST`,
-      asc(inventoryBatches.id),
-    );
-  return rows.map(({ daysRemaining, ...row }) => ({
-    ...row,
-    expiryStatus: daysRemaining === null ? "no_expiry" as const : daysRemaining <= 30 ? "expiring_soon" as const : "valid" as const,
-  }));
+// Both stock views use the same inventory policy as checkout allocation.
+function batchReadPolicy() {
+  return { layerAvailability, batchSaleEligible, businessExpiryDateSql, expiryPolicyField };
+}
+
+export function getAvailableBatches(businessId: number, locationId: number, variantId: number) {
+  return readAvailableBatches(batchReadPolicy(), businessId, locationId, variantId);
+}
+
+export function getBatchSnapshots(businessId: number, locationId: number, variantIds: number[]) {
+  return readBatchSnapshots(batchReadPolicy(), businessId, locationId, variantIds);
 }
 
 export async function updateAvailableSerial(
   businessId: number,
+  locationId: number,
   variantId: number,
   currentSerial: string,
   serialNumber: string,
@@ -4564,6 +3854,7 @@ export async function updateAvailableSerial(
         and(
           eq(serialNumbers.variantId, variantId),
           eq(serialNumbers.businessId, businessId),
+          eq(serialNumbers.locationId, locationId),
           eq(serialNumbers.serialNumber, currentSerial),
           eq(serialNumbers.status, "in_stock"),
         ),
@@ -5672,12 +4963,14 @@ export async function cancelSale(
   terminalId: number | null = null,
   native?: TradeOperation,
 ): Promise<{ saleId: number; invoiceNumber: string; status: string }> {
-  return db.transaction(async tx => {
+  const cancelled = await db.transaction(async tx => {
     await native?.lock(tx);
     const result = await cancelInTx(tx,businessId,saleId,locationId,actorUserId,request,terminalId,undefined,!!native);
     await native?.commit(tx, {saleId});
     return result;
   });
+  publishRealtime(businessId, locationId, { kind: "stock.changed", locationId });
+  return cancelled;
 }
 
 async function cancelInTx(tx:DbTransaction,businessId:number,saleId:number,locationId:number,
@@ -6301,7 +5594,6 @@ async function cancelInTx(tx:DbTransaction,businessId:number,saleId:number,locat
       },
     });
 
-    publishRealtime(businessId, locationId, { kind: "stock.changed", locationId });
     return {
       saleId,
       invoiceNumber: sale.invoiceNumber,

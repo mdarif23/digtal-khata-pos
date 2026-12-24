@@ -2,7 +2,7 @@ import { pool } from "../../db/schema/index.js";
 import { BadRequestError, ConflictError, ForbiddenError } from "../../utils/handleError.js";
 import { lookupBarcode } from "../barcodes/barcodes.service.js";
 import { getPosSettings, type EmbeddedBarcodeConfig } from "../posSettings/posSettings.service.js";
-import { advancedEnabled } from "./registerPricing.js";
+import { advancedEnabled } from "../pricing/registerPricing.js";
 
 const defaultScale:EmbeddedBarcodeConfig={
   prefixes:["20","21"],pluLength:5,valueLength:5,decimals:3,mode:"weight",hasCheckDigit:true,

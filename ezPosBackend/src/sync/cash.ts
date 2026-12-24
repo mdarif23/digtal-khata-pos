@@ -14,6 +14,7 @@ import { storeIdentity } from "../store/runtime.js";
 import { env } from "../config/env.js";
 import { ConflictError } from "../utils/handleError.js";
 import { sendSafeError } from "../utils/safeError.js";
+import { publishRealtime } from "../modules/realtime/realtime.service.js";
 
 const id=z.number().int().positive();
 const money=z.number().positive().max(50000).refine(v=>Number(v.toFixed(2))===v);
@@ -198,6 +199,16 @@ async function post(tx:Tx,scope:Scope,actor:number,input:z.infer<typeof local>,t
   return {origin,event,amount,reason,refund,voidSale,replay:false};
 }
 
+// A held void is not final until the outer transaction records the outcome.
+function notifyCommittedVoid(
+  { businessId, locationId }: Pick<Scope, "businessId" | "locationId">,
+  result: Awaited<ReturnType<typeof post>>,
+) {
+  if (!result.replay && result.voidSale != null) {
+    publishRealtime(businessId, locationId, { kind: "stock.changed", locationId });
+  }
+}
+
 export async function cashAction(req:Request,res:Response){
   const scope=storeIdentity(),terminal=req.terminal?.terminalId;
   const input=local.safeParse(req.body);
@@ -209,6 +220,7 @@ export async function cashAction(req:Request,res:Response){
       await useBudget(tx,scope.businessId,scope.locationId,undefined,[]);
       return post(tx,scope,req.user!.id,input.data,terminal);
     });
+    notifyCommittedVoid(scope, data);
     return res.json({data});
   }catch(error){return sendSafeError(res,error,"Check return history before handling any cash.");}
 }
@@ -222,6 +234,7 @@ export async function receiveCash(req:Request,res:Response){
       await checkWriter(tx,a.businessId,a.locationId,{...a,events:true});
       return post(tx,{...a,generation},input.data.actor,{...input.data,confirm:true},null,input.data);
     });
+    notifyCommittedVoid(a, result);
     return res.json(result);
   }catch(error){return sendSafeError(res,error,"Reconcile this return with its store receipt.");}
 }

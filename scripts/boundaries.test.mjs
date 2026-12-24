@@ -141,6 +141,19 @@ test("runtime reverse dependencies create cycles, type references and test calle
   assert.equal(after.report.backend.summary.reciprocalPairs, 1);
 });
 
+test("sales cannot load authentication adapters even without a reverse edge", () => {
+  const file = "ezPosBackend/src/modules/sales/queries/register.ts";
+  for (const statement of [
+    'import { pay } from "../../auth/counter.js"',
+    'export { resolvePack } from "../../auth/advancedBaskets.js"',
+    'await import("../../auth/registerPricing.js")',
+    'require("../../auth/stockChoices.js")',
+  ]) {
+    assert.equal(review([[file, statement]]).forbidden.length, 1);
+  }
+  assert.deepEqual(review([[file, 'import { resolvePack } from "../../uom/resolvePack.js"']]).forbidden, []);
+});
+
 test("longer cycles include lazy imports and re-exports, excluding one-way dependencies", () => {
   const base = "ezPosBackend/src/modules/";
   const result = review([

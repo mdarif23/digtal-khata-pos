@@ -1,11 +1,12 @@
-import { checkInstalledLines, advancedEnabled, nativeQuantity, nativeOverride, checkPricing, nativeCoupon, nativeDiscount, pricingEnabled, registerBundles } from "./registerPricing.js";
+import { checkInstalledLines, advancedEnabled, nativeQuantity, nativeOverride, checkPricing, nativeCoupon, nativeDiscount, pricingEnabled } from "../pricing/registerPricing.js";
+import { registerBundles } from "../pricing/registerBundles.js";
 import { registerCustomer } from "./registerCustomer.js";
 import { countFields, closingFields, registerCountStatus } from "./registerCounts.js";
 import { createHmac, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { sql } from "drizzle-orm";
 import { installedBarcode } from "./installedBarcode.js";
-import { choices } from "./stockChoices.js";
+import { choices } from "../sales/stockChoices.js";
 import { saleInputV1, saleChargeSchema } from "@ezpos/contracts";
 import { listCounterDeliveryZones } from "../commerce/deliveryZones.service.js";
 import { env } from "../../config/env.js";

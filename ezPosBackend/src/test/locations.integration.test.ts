@@ -291,6 +291,45 @@ describe("locations integration", { skip: !runIntegration }, () => {
     assert.equal(ownerIds.length, 2);
   });
 
+  it("scopes serial lookups and corrections to the active branch", async () => {
+    // One variant is stocked at two branches. A legacy serial with no
+    // assigned location must not be claimed by either branch.
+    const { pool } = await import("../db/schema/index.js");
+    const { rows } = await pool.query<{ variant_id: number }>(
+      `WITH product AS (
+         INSERT INTO products (business_id, name, status, tracking_type)
+         SELECT $1, 'Branch serials', 'active', 'serial' WHERE current_database() = 'ezpos_test'
+         RETURNING id
+       ), variant AS (
+         INSERT INTO product_variants (business_id, product_id, sku, status, selling_price)
+         SELECT $1, id, 'BRANCH-SERIAL', 'active', 100 FROM product RETURNING id
+       )
+       INSERT INTO serial_numbers (business_id, variant_id, location_id, serial_number)
+       SELECT $1, variant.id, s.location_id, s.code FROM variant
+       CROSS JOIN (VALUES ($2::int, 'SN-A'), ($3::int, 'SN-B'), (NULL, 'SN-LEGACY')) AS s(location_id, code)
+       RETURNING variant_id`,
+      [owner.businessId, locationA, locationB],
+    );
+    assert.equal(rows.length, 3);
+    const path = `/api/variants/${rows[0]!.variant_id}/serials`;
+    const rename = (actor: Ctx, locationId: number, currentSerial: string) =>
+      api(actor, "PATCH", path, { currentSerial, serialNumber: "SN-CORRECTED" }, locationId);
+
+    assert.deepEqual(await api(cashier, "GET", path), { status: 200, body: ["SN-A"] });
+    assert.equal((await api(cashier, "GET", path, undefined, locationB)).status, 403);
+    assert.equal((await rename(cashier, locationA, "SN-A")).status, 403);
+    assert.equal((await rename(owner, locationA, "SN-B")).status, 409);
+    assert.equal((await rename(owner, locationA, "SN-LEGACY")).status, 409);
+    assert.deepEqual(await api(owner, "GET", path, undefined, locationB), {
+      status: 200, body: ["SN-B"],
+    });
+    assert.deepEqual(await rename(owner, locationB, "SN-B"), {
+      status: 200, body: { serialNumber: "SN-CORRECTED" },
+    });
+    assert.deepEqual((await api(owner, "GET", path, undefined, locationB)).body, ["SN-CORRECTED"]);
+    assert.deepEqual((await api(owner, "GET", path, undefined, locationA)).body, ["SN-A"]);
+  });
+
   it("deactivated locations cannot be used", async () => {
     const patched = await api(owner, "PATCH", `/api/locations/${locationB}`, {
       status: "inactive",

@@ -1,12 +1,11 @@
 import { saleChargeSchema, saleInputV1 } from "@ezpos/contracts";
 import { z } from "zod";
-import { sql } from "drizzle-orm";
 import { env } from "../../config/env.js";
-import type { DbTransaction } from "../purchases/purchase.types.js";
-import { BadRequestError, ConflictError, ForbiddenError } from "../../utils/handleError.js";
-import { advancedEnabled, checkInstalledLines, nativeDiscount, nativeOverride, nativeQuantity, pricingEnabled } from "./registerPricing.js";
+import type { Tx } from "../../services/audit.js";
+import { ForbiddenError } from "../../utils/handleError.js";
+import { advancedEnabled, checkInstalledLines, nativeDiscount, nativeOverride, nativeQuantity, pricingEnabled } from "../pricing/registerPricing.js";
 import type { registerAccess } from "./registerOperations.js";
-import { choices } from "./stockChoices.js";
+import { resolveSelection as resolveStock } from "../sales/stockChoices.js";
 
 const id=z.number().int().positive().max(2147483647);
 export const basketLines=z.array(z.object({
@@ -21,22 +20,8 @@ export const basketEntries=z.array(basketLines.element.extend({
   (!i.uomConversionId || Number.isInteger(i.quantity)),
   "Use a whole package with its reviewed size.")).min(1).max(100);
 
-export async function resolvePack(tx:DbTransaction,businessId:number,line:{variantId:number;uomConversionId?:number|undefined;conversionFactor?:number|undefined}){
-  if(!line.uomConversionId) return;
-  const [pack]=(await tx.execute(sql`
-    SELECT u.abbreviation FROM product_unit_conversions c
-      JOIN product_variants v ON v.business_id=c.business_id AND v.product_id=c.product_id
-      JOIN units u ON u.business_id=c.business_id AND u.id=c.unit_id
-    WHERE c.business_id=${businessId} AND c.id=${line.uomConversionId} AND v.id=${line.variantId}
-      AND (c.variant_id IS NULL OR c.variant_id=v.id)
-      AND c.status='active' AND c.is_sale_enabled AND c.conversion_factor=${line.conversionFactor}
-      AND NOT EXISTS (SELECT 1 FROM product_unit_conversions other WHERE other.business_id=c.business_id
-        AND other.product_id=c.product_id AND other.unit_id=c.unit_id AND other.variant_id=v.id
-        AND other.status='active' AND other.is_sale_enabled AND c.variant_id IS NULL)
-    FOR SHARE OF c,u`)).rows;
-  if(!pack) throw new ConflictError("Package or size changed. Check the selling unit before resuming.");
-  return String(pack.abbreviation);
-}
+// Keep the old entry point while register adapters migrate.
+export { resolvePack } from "../uom/resolvePack.js";
 
 export const extrasSchema=z.object({
   delivery:saleInputV1.shape.delivery.unwrap().omit({quotedFee:true}).extend({zoneId:id}).strict().optional(),
@@ -63,18 +48,7 @@ export function checkBasketAccess(actor:Actor, items:Line[], extras:Extras) {
     throw new ForbiddenError("Check connected stock selection permissions.");
 }
 
-// A hold does not reserve stock. Resolve identifiers again at each handoff.
-export async function resolveSelection(actor:Actor,line:Line,kind:unknown,tx:DbTransaction) {
-  if(kind==="none" && !line.batchId && !line.serialNumbers) return {};
-  const pieces=line.quantity*(line.conversionFactor??1);
-  if(!Number.isInteger(line.quantity) || !Number.isSafeInteger(pieces) || !(
-    kind==="batch" && line.batchId && !line.serialNumbers ||
-    kind==="serial" && !line.batchId && line.serialNumbers?.length===pieces &&
-    new Set(line.serialNumbers).size===pieces
-  )) throw new BadRequestError("Choose the exact batch or distinct serial numbers.");
-  const rows=await choices({businessId:actor.b,locationId:actor.l},line.variantId,kind,"",0,line,tx);
-  if(rows.length!==(line.serialNumbers?.length??1) ||
-    rows.some(r=>Number(r.available)<(kind==="batch"?pieces:rows.filter(x=>x.batchId===r.batchId).length)))
-    throw new ConflictError("Selected stock is unavailable. Check the batch or serial numbers.");
-  return kind==="batch"?{batch:String(rows[0]!.batch)}:{};
+// Only the verified branch identifiers cross into the selection policy.
+export function resolveSelection(actor: Actor, line: Line, kind: unknown, tx: Tx) {
+  return resolveStock({ businessId: actor.b, locationId: actor.l }, line, kind, tx);
 }

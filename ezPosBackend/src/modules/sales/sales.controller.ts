@@ -1,4 +1,4 @@
-import { windowsFeatures } from "../auth/windowsLookup.js";
+import { windowsFeatures } from "./windowsFeatures.js";
 import { historyPage } from "./historyPage.js";
 import { readBulkList } from "../sales/checkoutQueue.js";
 import type { Request, Response } from "express";
@@ -115,7 +115,7 @@ export async function createSale(req: Request, res: Response) {
       return res.status(400).json({message:"Review the current prices, quantities and fees before taking cash."});
     }
     const sale = payload.idempotencyKey?.startsWith("counter-v1-")
-      ? await (await import("../auth/counter.js")).pay(req,payload)
+      ? await (await import("./counterPayment.js")).pay(req,payload)
       : await salesService.createSale(
       getBusinessId(req),
       getLocationId(req),
@@ -251,6 +251,7 @@ export async function getAvailableSerials(req: Request, res: Response) {
     }
     const availableSerials = await salesService.getAvailableSerials(
       getBusinessId(req),
+      getLocationId(req),
       variantId,
     );
 
@@ -309,6 +310,7 @@ export async function updateAvailableSerial(req: Request, res: Response) {
 
     const serialNumber = await salesService.updateAvailableSerial(
       getBusinessId(req),
+      getLocationId(req),
       variantId,
       result.data.currentSerial,
       result.data.serialNumber,

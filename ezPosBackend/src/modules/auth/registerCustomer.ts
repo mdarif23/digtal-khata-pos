@@ -6,7 +6,8 @@ import { getLoyaltyBalance } from "../../services/loyalty.js";
 import { businessLocalDate } from "../../utils/money.js";
 import { getCustomerCreditSummary, getCustomerStoreCredit } from "../customers/customers.service.js";
 import { getProfileCustomer } from "../customerIntelligence/customerAnalytics.js";
-import { pricingEnabled, registerBundles } from "./registerPricing.js";
+import { pricingEnabled } from "../pricing/registerPricing.js";
+import { registerBundles } from "../pricing/registerBundles.js";
 import { getBuyAgain, getMatchingBundles } from "../customerIntelligence/customerProducts.js";
 import { hasPermission } from "../../middleware/permissions.js";
 

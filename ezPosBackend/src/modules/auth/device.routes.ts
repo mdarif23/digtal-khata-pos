@@ -1,4 +1,5 @@
-import { windowsLookup, windowsFeatures } from "./windowsLookup.js";
+import { windowsLookup } from "./windowsLookup.js";
+import { windowsFeatures } from "../sales/windowsFeatures.js";
 import { registerDesk } from "./desk.js";
 import express, { type Request, type Response } from "express";
 import { z } from "zod";

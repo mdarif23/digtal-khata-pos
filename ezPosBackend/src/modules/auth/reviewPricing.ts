@@ -13,7 +13,7 @@ import { getBatchSnapshots, quoteSaleTotals, type CreateSaleOptions, type Reserv
 import { DiscountLimitError } from "../sales/salesPolicies.js";
 import type { CreateSalePayload } from "../sales/schemas/sales.schema.js";
 import { basketLines } from "./advancedBaskets.js";
-import { advancedEnabled, checkInstalledLines, checkPricing, nativeCoupon, nativeDiscount, pricingEnabled } from "./registerPricing.js";
+import { advancedEnabled, checkInstalledLines, checkPricing, nativeCoupon, nativeDiscount, pricingEnabled } from "../pricing/registerPricing.js";
 import { ownShift, type registerAccess } from "./registerOperations.js";
 
 const id=z.number().int().positive().max(2147483647);

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { pool } from "../../db/schema/index.js";
 import { BadRequestError, ConflictError, ForbiddenError } from "../../utils/handleError.js";
 import { resolveLayout, saveLayout } from "../speedKeys/speedKeys.service.js";
-import { advancedEnabled } from "./registerPricing.js";
+import { advancedEnabled } from "../pricing/registerPricing.js";
 import { catalogPage, current, till } from "./androidCheckout.js";
 
 const id = z.number().int().positive().max(2147483647);
