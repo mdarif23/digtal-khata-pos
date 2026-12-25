@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { authHeaders, BACKEND, createCustomer, createSaleViaApi, injectSession, seedBusiness, seedProduct } from "./helpers";
 import { runE2ESql } from "./global-setup";
 
@@ -504,6 +504,37 @@ test("manages a packaging unit and locks its factor after a package sale", async
   checkBoundStock(business.businessId, variantId, 12, 6, baseUnit.availablePackages);
 });
 
+test("register shows its name and updates cash and refunds without a reload", async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const business = await seedBusiness(request);
+  const headers = authHeaders(business);
+  const { variantId } = await seedProduct(request, business, "Drawer sale");
+  const name = "Main counter";
+  const created = await request.post(`${BACKEND}/api/registers`, { headers, data: { name } });
+  expect(created.ok(), await created.text()).toBe(true);
+  await injectSession(page.context(), business);
+  await page.goto("/register");
+  const selector = page.getByRole("combobox").filter({ hasText: "Choose a register" });
+  await selector.click();
+  await page.getByRole("option", { name }).click();
+  await expect(page.getByRole("combobox").filter({ hasText: name })).toBeVisible();
+  await page.getByLabel("Opening cash").fill("0");
+  await page.getByRole("button", { name: "Open register", exact: true }).click();
+  const drawer = page.getByText("Expected drawer cash", { exact: true }).locator("..");
+  await expect(drawer).toBeVisible();
+  const { data } = await createSaleViaApi(request, business, {
+    variantId, customerId: null, payments: [{ method: "cash", amount: 100 }],
+  });
+  await expect(drawer).toContainText("100", { timeout: 22_000 });
+  const refund = await request.post(`${BACKEND}/api/sold_products/refunds_all/${data.sale.id}`, {
+    headers, data: { reason: "customer_request", disposition: "restock", refundMethod: "original_tenders" },
+  });
+  expect(refund.ok(), await refund.text()).toBe(true);
+  await expect(page.getByText("cash_refund", { exact: true })).toBeVisible({ timeout: 22_000 });
+  await expect(drawer).not.toContainText("100");
+  await expect(drawer).toContainText("0");
+});
+
 test("holds a cart, resumes it, records a due sale and takes a partial collection", async ({ page, request }) => {
   test.setTimeout(100_000);
   page.setDefaultTimeout(12_000);
@@ -607,7 +638,7 @@ test("switching branches changes the stock shown in Products and the register", 
   await expect(page.getByRole("button", { name: /charge customer/i })).toBeDisabled();
 });
 
-test("receives two serials, sells the selected serial, and restocks it on refund", async ({ page, request }) => {
+async function sellSerials(page: Page, request: APIRequestContext, both: boolean) {
   test.setTimeout(100_000);
   page.setDefaultTimeout(20_000);
   const business = await seedBusiness(request);
@@ -635,25 +666,32 @@ test("receives two serials, sells the selected serial, and restocks it on refund
   await page.getByText(name, { exact: true }).first().click();
   const picker = page.getByRole("dialog", { name: "Select serial numbers" });
   await picker.getByRole("checkbox", { name: "BROWSER-SERIAL-002" }).check();
-  await picker.getByRole("button", { name: "Confirm (1)" }).click();
+  if (both) await picker.getByRole("checkbox", { name: "BROWSER-SERIAL-001" }).check();
+  await picker.getByRole("button", { name: both ? "Confirm (2)" : "Confirm (1)" }).click();
   await page.getByRole("button", { name: /charge customer/i }).click();
-  await page.getByRole("spinbutton", { name: "Cash Receive" }).fill("100");
+  await page.getByRole("spinbutton", { name: "Cash Receive" }).fill(both ? "200" : "100");
   const sold = writeResponse(page, "/sales");
   await page.getByRole("button", { name: "Confirm Payment" }).click();
   const sale = await sold;
   expect(sale.status(), await sale.text()).toBe(201);
-  expect(sale.request().postDataJSON().items[0].serialNumbers).toEqual(["BROWSER-SERIAL-002"]);
+  expect(sale.request().postDataJSON().items[0].serialNumbers.sort()).toEqual(both ? ["BROWSER-SERIAL-001", "BROWSER-SERIAL-002"] : ["BROWSER-SERIAL-002"]);
   await expect(page.getByText("Sale Completed Successfully!")).toBeVisible();
   const available = await request.get(`${BACKEND}/api/variants/${variantId}/serials`, { headers });
   expect(available.ok()).toBe(true);
-  expect(await available.json()).toEqual(["BROWSER-SERIAL-001"]);
+  expect(await available.json()).toEqual(both ? [] : ["BROWSER-SERIAL-001"]);
 
   const { data: { sale: completed } } = await sale.json();
+  return { completed, headers, variantId };
+}
+
+async function refundSerial(page: Page, completed: { id: number; invoiceNumber: string }, firstOfTwo = false) {
   await page.goto("/sales");
   await page.getByRole("textbox", { name: "Search sales" }).fill(completed.invoiceNumber);
   await page.getByRole("row").filter({ hasText: completed.invoiceNumber }).getByRole("button", { name: "Details" }).click();
   await page.getByRole("button", { name: "Refund entire sale" }).click();
   await expect(page.getByRole("spinbutton", { name: /return quantity for/i })).toBeDisabled();
+  if (firstOfTwo) await page.getByRole("checkbox", { name: "BROWSER-SERIAL-002" }).uncheck();
+  await expect(page.getByRole("spinbutton", { name: /return quantity for/i })).toHaveValue("1");
   await page.getByRole("combobox", { name: "Return reason" }).click();
   await page.getByRole("option", { name: "Customer changed their mind" }).click();
   await page.getByRole("combobox", { name: "Stock disposition" }).click();
@@ -662,6 +700,22 @@ test("receives two serials, sells the selected serial, and restocks it on refund
   await page.getByRole("button", { name: "Record return" }).click();
   const refund = await refunded;
   expect(refund.ok(), await refund.text()).toBe(true);
+}
+
+test("returns two serials from one sale in separate refunds", async ({ page, request }) => {
+  const { completed, headers, variantId } = await sellSerials(page, request, true);
+  await refundSerial(page, completed, true);
+  const first = await request.get(`${BACKEND}/api/variants/${variantId}/serials`, { headers });
+  expect(await first.json()).toEqual(["BROWSER-SERIAL-001"]);
+  await refundSerial(page, completed);
+  const restored = await request.get(`${BACKEND}/api/variants/${variantId}/serials`, { headers });
+  expect(restored.ok()).toBe(true);
+  expect(await restored.json()).toEqual(["BROWSER-SERIAL-001", "BROWSER-SERIAL-002"]);
+});
+
+test("receives two serials, sells the selected serial, and restocks it on refund", async ({ page, request }) => {
+  const { completed, headers, variantId } = await sellSerials(page, request, false);
+  await refundSerial(page, completed);
   const restored = await request.get(`${BACKEND}/api/variants/${variantId}/serials`, { headers });
   expect(restored.ok()).toBe(true);
   expect(await restored.json()).toEqual(["BROWSER-SERIAL-001", "BROWSER-SERIAL-002"]);

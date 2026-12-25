@@ -15,9 +15,6 @@ const EMPTY_SELECT_OPTIONS: ProductSelectOptions = {
   suppliers: [],
   units: [],
 };
-import {
-  productCatalogActions,
-} from "@/features/products/public/catalog.js";
 import { findCatalogVariant, lookupRegisterBarcode, useCatalogPage } from "@/features/products/public/register-catalog.js";
 
 const EMPTY_PRODUCT_LIST: ProductType[] = [];
@@ -29,9 +26,7 @@ import {
   ProductVariantType,
 } from "@/features/products/public/catalog-types";
 import { toast } from "@/components/ui/toast";
-import { cartQuantityByVariant } from "@/features/pos/bundleCart.js";
-import { checkAllowance } from "@/features/pos/offline/allocations.js";
-import { readVariantBatches } from "@/features/pos/offline/catalog.js";
+import { addCatalogItem, registerOffline } from "../../addCatalogItem.js";
 import { type LookupMatch, type LookupResponse, useBarcodeScanner } from "@/features/barcodes/public/scanner";
 import {
   parseEmbeddedBarcode,
@@ -42,9 +37,6 @@ import { BarcodeScanFeedback } from "@/features/barcodes/public/scan-feedback";
 import {
   getScannedUnit,
 } from "@/features/barcodes/public/catalog-lookup";
-import {
-  resolveDefaultSaleUnit,
-} from "@/features/pos/hooks/useSellUnits";
 
 type ActiveSerialProduct = {
   scannedUnit?: import("../../types/cart.types").SellUnitRef;
@@ -56,11 +48,6 @@ import { WindowsStockAge } from "./WindowsRecovery.js";
 
 const EMPTY_SERIALS: string[] = [];
 
-async function checkOfflineCart(variantId: number, baseQuantity: number) {
-  const alreadyHeld = cartQuantityByVariant(useCartStore.getState().cart).get(variantId) ?? 0;
-  return checkAllowance(variantId, alreadyHeld + baseQuantity);
-}
-
 export function ProductList({
   scannerEnabled = true,
 }: {
@@ -68,7 +55,6 @@ export function ProductList({
 }) {
   // P3-002: selector subscription — the whole-grid form re-renders on
   // every cart keystroke otherwise.
-  const addToCart = useCartStore((s) => s.addToCart);
   const productSelectOptions =
     useProductSelectOptionsQuery().data ?? EMPTY_SELECT_OPTIONS;
   const [searchProducts, setSearchProducts] = useState("");
@@ -83,72 +69,13 @@ export function ProductList({
     (category) => category.status === "active",
   );
 
-  /**
-   * Grid click → default sale unit. A plain click adds the server's
-   * default sale unit (often the base unit — identical to the old
-   * behavior); sell-units are fetched lazily here and cached. When they
-   * cannot be fetched (offline), the base-unit line is added exactly as
-   * before packaging-unit selling existed.
-   */
-  const handleAdd = useCallback(
-    async (product: ProductType) => {
-      const variant = product.variants[0];
-      if (!variant || variant.id === undefined) {
-        return false;
-      }
-      const unit = await resolveDefaultSaleUnit(variant.id);
-      const baseQuantity = unit?.conversionFactor ?? 1;
-      if (!navigator.onLine) {
-        const allowance = await checkOfflineCart(variant.id, baseQuantity);
-        if (!allowance.allowed) {
-          toast.add({ type: "error", description: allowance.reason, priority: "high" });
-          return false;
-        }
-      }
-      // P3 Phase 2 (D10): offline batch selling requires cached batch truth —
-      // a batch line without it is blocked (mirrors the serial hard block).
-      // The FEFO-first cached batch attaches automatically; the cashier can
-      // re-pick from the cached list on the cart line.
-      if (!navigator.onLine && product.trackingType === "batch") {
-        const cached = await readVariantBatches(variant.id ?? 0);
-        if (!cached || cached.length === 0) {
-          toast.add({
-            type: "error",
-            description: `${product.name}: no cached batch info offline.`,
-            priority: "high",
-          });
-          return false;
-        }
-        if (
-          !productCatalogActions.tryTakeVariantStock(variant.id, baseQuantity)
-        ) {
-          toast.add({
-            type: "error",
-            description: `${product.name}: not enough stock available.`,
-            priority: "high",
-          });
-          return false;
-        }
-        addToCart(product, unit ?? undefined);
-        const first = cached[0]!;
-        useCartStore
-          .getState()
-          .setLineBatch(variant.id, { id: first.id, batchNumber: first.batchNumber });
-        return true;
-      }
-      if (!productCatalogActions.tryTakeVariantStock(variant.id, baseQuantity)) {
-        toast.add({
-          type: "error",
-          description: `${product.name}: not enough stock available.`,
-          priority: "high",
-        });
-        return false;
-      }
-      addToCart(product, unit ?? undefined);
-      return true;
-    },
-    [addToCart],
-  );
+  const handleAdd = useCallback(async (product: ProductType) => {
+    const result = await addCatalogItem(product);
+    if (result !== true) {
+      toast.add({ type: "error", title: product.name, description: result.error, priority: "high" });
+    }
+    return result;
+  }, []);
 
   /**
    * Module scan handler — the scanner service only IDENTIFIES a barcode;
@@ -194,81 +121,30 @@ export function ProductList({
           product.trackingType === "serial" || product.trackingType === "batch"))
         throw Error("Review the existing selling unit before scanning another package.");
       if (product.trackingType === "serial") {
+        if (registerOffline()) throw Error("Reconnect to select serial numbers.");
         setSearchProducts("");
         setActiveSerialProduct({ product, variantId: variant.id,
           ...(window.ezposDesktop && scannedUnit && {scannedUnit:{
             ...scannedUnit,uomConversionId:scannedUnit.conversionId}}) });
         return;
       }
-      if (!navigator.onLine) {
-        const allowance = await checkOfflineCart(variant.id, quantity);
-        if (!allowance.allowed) throw new Error(allowance.reason);
-      }
-      const reserve = () => {
-        if (!productCatalogActions.tryTakeVariantStock(match.variantId, quantity)) {
-          throw new Error(`${product.name} is out of stock.`);
-        }
-      };
-      // P3 Phase 2 (D10): offline batch scans need cached batch truth and
-      // auto-attach the FEFO-first cached batch (server re-validates at sync).
-      if (!navigator.onLine && product.trackingType === "batch") {
-        const cached = await readVariantBatches(variant.id ?? 0);
-        if (!cached || cached.length === 0) {
-          setSearchProducts("");
-          throw new Error(
-            `${product.name}: no cached batch info offline.`,
-          );
-        }
-        reserve();
-        const batchVariantName = buildVariantName(product.name, variant.options);
-        addToCart(
-          { ...product, name: batchVariantName, variants: [variant] },
-          scannedUnit
-            ? {
-                uomConversionId: scannedUnit.conversionId,
-                unitName: scannedUnit.unitName,
-                unitAbbreviation: scannedUnit.unitAbbreviation,
-                conversionFactor: scannedUnit.conversionFactor,
-                salePrice: scannedUnit.salePrice,
-              }
-            : undefined,
-          weightQuantity && weightQuantity > 0 ? weightQuantity : undefined,
-        );
-        useCartStore
-          .getState()
-          .setLineBatch(variant.id ?? 0, { id: cached[0]!.id, batchNumber: cached[0]!.batchNumber });
-        setSearchProducts("");
-        toast.add({
-          description: `${batchVariantName} ← batch ${cached[0]!.batchNumber} added.`,
-        });
-        return;
-      }
-
       const variantName = buildVariantName(product.name, variant.options);
-      reserve();
-      if (weightQuantity !== null && weightQuantity > 0) {
-        addToCart({ ...product, name: variantName, variants: [variant] }, undefined, weightQuantity);
-        embeddedWeightRef.current = null;
-        setSearchProducts("");
-        toast.add({ description: `${variantName} × ${weightQuantity} added.` });
-        return;
-      }
-      addToCart(
+      const enteredQuantity = weightQuantity && weightQuantity > 0 ? weightQuantity : 1;
+      embeddedWeightRef.current = null;
+      const result = await addCatalogItem(
         { ...product, name: variantName, variants: [variant] },
-        scannedUnit
-          ? {
-              uomConversionId: scannedUnit.conversionId,
-              unitName: scannedUnit.unitName,
-              unitAbbreviation: scannedUnit.unitAbbreviation,
-              conversionFactor: scannedUnit.conversionFactor,
-              salePrice: scannedUnit.salePrice,
-            }
-          : undefined,
+        {
+          enteredQuantity,
+          unit: scannedUnit ? { ...scannedUnit, uomConversionId: scannedUnit.conversionId } : null,
+        },
       );
+      if (result !== true) throw Error(result.error);
       setSearchProducts("");
-      toast.add({ description: `${variantName} added to cart.` });
+      toast.add({ description: weightQuantity && weightQuantity > 0
+        ? `${variantName} × ${weightQuantity} added.`
+        : `${variantName} added to cart.` });
     },
-    [addToCart],
+    [],
   );
 
   const lookup = lookupRegisterBarcode;

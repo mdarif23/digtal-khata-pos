@@ -41,10 +41,7 @@ import { CLAIM_TRANSITION_LABELS } from "../lib/warranty-format";
 const actionFormSchema = z
   .object({
     inspectionNotes: z.string().trim().max(2000).optional(),
-    receivedDate: z
-      .string()
-      .regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a valid date.")
-      .optional(),
+    receivedDate: z.iso.date("Pick a valid date.").or(z.literal("")).optional(),
     assignedUserId: z.string().optional(),
     note: z.string().trim().max(500).optional(),
     resolutionNotes: z.string().trim().max(2000).optional(),

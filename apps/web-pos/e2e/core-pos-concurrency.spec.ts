@@ -113,11 +113,12 @@ test("resolves an off-page barcode, reserves once and recovers from a failed pag
   await expect(page.getByRole("button", {name: /charge customer/i})).toBeEnabled();
   expect(exactLookups).toBe(1);
   await search.fill(code);
-  await expect(page.getByText("Out of stock", {exact: true}).first()).toBeVisible();
+  await expect(page.getByText("All in cart", {exact: true}).first()).toBeVisible();
   await search.fill("interrupt");
   await expect(page.getByText("Catalog unavailable. Retry")).toBeVisible();
   await search.fill("Scan exactly once");
-  await expect(page.getByText("Out of stock", {exact: true}).first()).toBeVisible();
+  await expect(page.getByText("All in cart", {exact: true}).first()).toBeVisible();
+  await expect(page.getByText("1 in cart · 0 available", {exact: true}).first()).toBeVisible();
   await expect(page.getByRole("button", {name: /charge customer/i})).toBeEnabled();
 });
 

@@ -46,7 +46,7 @@ import {
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { toast } from "@/components/ui/toast";
 import { usePermissions } from "@/hooks/usePermissions";
-import { useSalesStore } from "../stores/useSalesStore.js";
+import { refreshStockAfterTransaction, useSalesStore } from "../stores/useSalesStore.js";
 import { saleKeys, useInvoicePage } from "../hooks/useSales.js";
 import { queryClient } from "@/lib/queryClient.js";
 import type {
@@ -79,6 +79,8 @@ import {
   REFUND_FILTERS,
   REFUND_REASONS,
   REFUND_REASON_LABELS,
+  REFUND_METHOD_LABELS,
+  serialReturnSelection,
   remainingOf,
   summarizeSales,
   type DateRange,
@@ -117,6 +119,7 @@ export function Sales() {
     SaleRefundRequest["disposition"] | null
   >(null);
   const [refundNotes, setRefundNotes] = useState("");
+  const [selectedSerials, setSelectedSerials] = useState<Record<number, number[]>>({});
   const refundRequestKey = useRef<string | null>(null);
   const [refundMethod, setRefundMethod] = useState<
     NonNullable<SaleRefundRequest["refundMethod"]>
@@ -192,6 +195,7 @@ export function Sales() {
   );
 
   const openSaleRefund = (sale: AllSoldProduct) => {
+    setSelectedSerials({});
     refundRequestKey.current = null;
     setApprovalToken(null);
     setActionError(null);
@@ -221,6 +225,7 @@ export function Sales() {
     setVoidError(null);
     try {
       await voidSaleApi(voidTarget.id, voidReason.trim(), approvalToken ?? undefined);
+      await refreshStockAfterTransaction();
       toast.add({
         title: "Sale voided",
         description: `${voidTarget.invoiceNumber} reversed — stock, drawer, loyalty and ledger updated.`,
@@ -247,6 +252,7 @@ export function Sales() {
   };
 
   const openItemRefund = (item: SalesStoreType) => {
+    setSelectedSerials({});
     refundRequestKey.current = null;
     setApprovalToken(null);
     setActionError(null);
@@ -283,18 +289,22 @@ export function Sales() {
       setActionError("Set a return quantity on at least one line.");
       return;
     }
+
     const isWholeSaleReturn =
       chosen.length === targetLines.length &&
       chosen.every((entry) => entry.quantity === remainingOf(entry.item));
     setActionError(null);
     setBusySaleId(saleId);
     try {
+      const serialIds = chosen.flatMap(({ item, quantity }) =>
+        serialReturnSelection(item, quantity, selectedSerials[item.saleItemsId]));
       const options: SaleRefundRequest = {
         idempotencyKey: refundRequestKey.current ??= createRequestUuid(),
         reason,
         disposition,
         ...(refundNotes.trim() ? { notes: refundNotes.trim() } : {}),
         refundMethod,
+        ...(serialIds.length > 0 && { serialIds }),
         // E3-009: consumed by the sale.refund approval policy on retry.
         ...(approvalToken ? { approvalToken } : {}),
       };
@@ -330,15 +340,7 @@ export function Sales() {
             if (!picked || picked.quantity <= 0) {
               return { saleItemId: item.saleItemsId, quantity: 0 };
             }
-            // Serial lines are effectively whole — partial serial returns
-            // need a serial selection the sales list doesn't provide.
-            return {
-              saleItemId: item.saleItemsId,
-              quantity:
-                item.trackingType === "serial"
-                  ? remainingOf(item)
-                  : picked.quantity,
-            };
+            return { saleItemId: item.saleItemsId, quantity: picked.quantity };
           }),
         });
         setSelectedSaleId((current) =>
@@ -810,7 +812,7 @@ export function Sales() {
           if (!open && busySaleId === null) setRefundTarget(null);
         }}
       >
-        <DialogContent finalFocus={refundTrigger}>
+        <DialogContent finalFocus={refundTrigger} className="max-h-[95dvh] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>
               {refundTarget?.type === "sale"
@@ -819,7 +821,7 @@ export function Sales() {
             </DialogTitle>
             <DialogDescription>
               Set how many units of each line come back, then choose a reason
-              and stock disposition. Serial-tracked lines are returned whole.
+              and stock disposition. Select the serial numbers being returned.
             </DialogDescription>
           </DialogHeader>
           {refundTarget && (
@@ -837,7 +839,7 @@ export function Sales() {
                       <TableHeader>
                         <TableRow>
                           <TableHead>Item</TableHead>
-                          <TableHead className="text-right">Sold</TableHead>
+                          <TableHead className="text-right">Returnable</TableHead>
                           <TableHead className="text-right">
                             Return qty
                           </TableHead>
@@ -855,11 +857,26 @@ export function Sales() {
                                 <div className="font-medium">
                                   {item.variantName || item.productName}
                                 </div>
-                                {isSerial && (
-                                  <div className="text-xs text-muted-foreground">
-                                    Serial-tracked — returned whole
+                                {isSerial && (item.returnableSerials?.length === remaining ? (
+                                  <div className="mt-1 max-h-36 space-y-1 overflow-y-auto">
+                                    {item.returnableSerials.map(serial => {
+                                      const ids = selectedSerials[item.saleItemsId] ?? item.returnableSerials!.map(s => s.id);
+                                      return (
+                                        <label key={serial.id} className="flex items-center gap-2 text-xs">
+                                          <input type="checkbox" checked={ids.includes(serial.id)}
+                                            disabled={busySaleId !== null}
+                                            onChange={event => {
+                                              const next = event.target.checked ? [...ids, serial.id] : ids.filter(id => id !== serial.id);
+                                              setSelectedSerials(current => ({ ...current, [item.saleItemsId]: next }));
+                                              setRefundQuantities(current => ({ ...current, [item.saleItemsId]: next.length }));
+                                              setActionError(null);
+                                            }} />
+                                          {serial.serialNumber}
+                                        </label>
+                                      );
+                                    })}
                                   </div>
-                                )}
+                                ) : <p className="text-xs text-muted-foreground">Whole line only. Refresh to check serials.</p>)}
                               </TableCell>
                               <TableCell className="text-right">
                                 {remaining}
@@ -903,6 +920,7 @@ export function Sales() {
                 </label>
                 <Select
                   value={refundReason}
+                  items={REFUND_REASONS.map(value => ({ value, label: REFUND_REASON_LABELS[value] }))}
                   onValueChange={(value) => {
                     if (isRefundReason(value)) setRefundReason(value);
                   }}
@@ -928,6 +946,7 @@ export function Sales() {
                 </label>
                 <Select
                   value={refundDisposition}
+                  items={REFUND_DISPOSITIONS.map(value => ({ value, label: REFUND_DISPOSITION_LABELS[value] }))}
                   onValueChange={(value) => {
                     if (isRefundDisposition(value)) {
                       setRefundDisposition(value);
@@ -951,6 +970,7 @@ export function Sales() {
                   Refund method
                 </label>
                 <Select
+                  items={REFUND_METHOD_LABELS}
                   value={refundMethod}
                   onValueChange={(value) => {
                     if (
@@ -967,16 +987,9 @@ export function Sales() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="original_tenders">
-                      Original tenders (including split payments)
-                    </SelectItem>
-                    <SelectItem value="cash">Cash (counter payout)</SelectItem>
-                    <SelectItem value="store_credit">
-                      Store credit (customer account)
-                    </SelectItem>
-                    <SelectItem value="original_payment">
-                      Original payment (provider refund)
-                    </SelectItem>
+                    {Object.entries(REFUND_METHOD_LABELS).map(([method, label]) => (
+                      <SelectItem key={method} value={method}>{label}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>

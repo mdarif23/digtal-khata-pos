@@ -77,6 +77,8 @@ export type SwitchUnitResult =
 
 export interface CartStore {
   cart: CartType[];
+  /** A server hold being claimed. Reserve stock, but don't persist or sell these lines yet. */
+  pendingHold: CartType[] | null;
   /**
    * Client-generated key for the checkout currently in flight. Created once
    * per checkout attempt and reused across retries (double-click, network
@@ -131,7 +133,7 @@ export interface CartStore {
     unit: SellUnitRef,
   ) => void;
   resetCart: (options?: { restoreStock?: boolean }) => void;
-  addHoldItemsToCart: (holdItems: CartType[]) => void;
+  addHoldItemsToCart: (holdItems: CartType[], claim: () => Promise<void>) => Promise<void>;
   addDiscount: (
     variantId: number,
     discountValue: number,

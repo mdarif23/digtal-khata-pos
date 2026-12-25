@@ -1,5 +1,6 @@
 import { recordCollectionCommissionInTx, releaseEligibleInvoiceCommissionInTx } from "../commission/commission.service.js";
-import { and, desc, eq, gte, ilike, inArray, lte, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, ne, or, sql } from "drizzle-orm";
+import { getBusinessTimezone } from "../../services/ledger.js";
 import { db } from "../../db/schema/index.js";
 import { readSupplierLedgerEvents } from "./supplierLedgerFacts.js";
 import { customers } from "../../db/schema/customers.js";
@@ -26,7 +27,7 @@ import { recordDueCollectionInTx, recordPurchasePaymentCashOutInTx } from "../ca
 import { postDueCollectionLedgerEntry } from "../sales/sales.ledger.js";
 import { postPurchasePaymentLedgerEntry } from "../purchases/purchases.ledger.js";
 import { assertNewSupplierReference, assertReviewedInvoiceCoverage, financialLossPolicy, requireFinancialApproval } from "../finance/financialLossPolicy.js";
-import { activeWriteOffTotalSql, getActiveWriteOffTotal } from "../finance/receivableWriteOffs.service.js";
+import { invoiceReceivableSql } from "../../utils/invoiceReceivable.js";
 import {
   calculatePaymentStatus,
   calculatePayments,
@@ -67,12 +68,22 @@ function paymentStatusFromRemaining(
   return "unpaid";
 }
 
-function endOfDay(dateString: string): Date {
-  return new Date(`${dateString}T23:59:59.999`);
+function businessTimezoneSql(businessId: number) {
+  return sql<string>`(SELECT timezone FROM businesses WHERE id = ${businessId})`;
 }
 
-function startOfDay(dateString: string): Date {
-  return new Date(`${dateString}T00:00:00.000`);
+// The payment columns contain UTC wall times without a zone. A selected
+// calendar date belongs to the business, even on a remote cashier's PC.
+function paymentTimestamp(businessId: number, day?: string | null) {
+  if (!day) return sql`now() AT TIME ZONE 'UTC'`;
+  return sql`(SELECT CASE WHEN ${day}::date = (now() AT TIME ZONE timezone)::date
+    THEN now() AT TIME ZONE 'UTC'
+    ELSE ((${day}::date + (now() AT TIME ZONE timezone)::time) AT TIME ZONE timezone) AT TIME ZONE 'UTC'
+    END FROM businesses WHERE id = ${businessId})`;
+}
+
+function businessMidnightUtc(businessId: number, day: string, next = false) {
+  return sql`((${day}::date + ${next ? 1 : 0}::int)::timestamp AT TIME ZONE ${businessTimezoneSql(businessId)}) AT TIME ZONE 'UTC'`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -81,7 +92,7 @@ function startOfDay(dateString: string): Date {
 
 /**
  * Outstanding balances are always computed from transaction history
- * (invoice totals - payments - refunds/returns), never from amounts
+ * (invoice totals less payments, receivable reductions and write-offs), never from amounts
  * submitted by the frontend. `sales.due_amount` / `purchases.due_amount`
  * are maintained as denormalized copies for the POS flows.
  *
@@ -94,7 +105,7 @@ export async function getDueManagementSummary(
 ) {
   const overdueDays = query.overdueDays ?? 30;
 
-  const [customerResult, supplierResult, collectedToday, paidToday] =
+  const [customerResult, supplierResult, today] =
     await Promise.all([
       db.execute(sql`
         WITH sale_balance AS (
@@ -102,13 +113,7 @@ export async function getDueManagementSummary(
             s.id,
             s.customer_id,
             s.purchase_date AS invoice_date,
-            ROUND(
-              COALESCE(s.final_total, 0)
-              - COALESCE((SELECT SUM(sp.amount) FROM sale_payments sp WHERE sp.sale_id = s.id), 0)
-              - COALESCE((SELECT SUM(sr.refund_total) FROM sale_refunds sr WHERE sr.sale_id = s.id), 0)
-              - ${activeWriteOffTotalSql(sql`s.id`, sql`s.business_id`)},
-              2
-            )::float8 AS outstanding
+            ${invoiceReceivableSql("s").outstanding} AS outstanding
           FROM sales s
           WHERE s.status IN ('completed', 'refunded')
             AND s.business_id = ${businessId}
@@ -165,18 +170,7 @@ export async function getDueManagementSummary(
           COUNT(*) FILTER (WHERE balance > 0 AND supplier_id IS NOT NULL)::int AS parties_with_due
         FROM supplier_balance
       `),
-      db.execute(sql`
-        SELECT COALESCE(SUM(amount), 0)::float8 AS total
-        FROM sale_payments
-        WHERE payment_date >= CURRENT_DATE
-          AND business_id = ${businessId}
-      `),
-      db.execute(sql`
-        SELECT COALESCE(SUM(amount), 0)::float8 AS total
-        FROM purchase_payments
-        WHERE payment_date >= CURRENT_DATE
-          AND business_id = ${businessId}
-      `),
+      getDueManagementTrend(businessId, 1),
     ]);
 
   const customerRow = (
@@ -204,12 +198,8 @@ export async function getDueManagementSummary(
     supplierOutstanding: toNumber(supplierRow?.total_outstanding),
     supplierOverdue: toNumber(supplierRow?.total_overdue),
     suppliersWithPayable: toNumber(supplierRow?.parties_with_due),
-    amountCollectedToday: toNumber(
-      (collectedToday.rows as Array<{ total: number }>)[0]?.total,
-    ),
-    amountPaidToSuppliersToday: toNumber(
-      (paidToday.rows as Array<{ total: number }>)[0]?.total,
-    ),
+    amountCollectedToday: today.points[0]?.collected ?? 0,
+    amountPaidToSuppliersToday: today.points[0]?.paidToSuppliers ?? 0,
     overdueDays,
   };
 }
@@ -225,13 +215,7 @@ export async function getCustomerDueBalances(businessId: number) {
         s.id,
         s.customer_id,
         s.purchase_date AS invoice_date,
-        ROUND(
-          COALESCE(s.final_total, 0)
-          - COALESCE((SELECT SUM(sp.amount) FROM sale_payments sp WHERE sp.sale_id = s.id), 0)
-          - COALESCE((SELECT SUM(sr.refund_total) FROM sale_refunds sr WHERE sr.sale_id = s.id), 0)
-          - ${activeWriteOffTotalSql(sql`s.id`, sql`s.business_id`)},
-          2
-        )::float8 AS outstanding
+        ${invoiceReceivableSql("s").outstanding} AS outstanding
       FROM sales s
       WHERE s.status IN ('completed', 'refunded')
         AND s.business_id = ${businessId}
@@ -283,12 +267,9 @@ export async function getCustomerDueRows(
   const overdueDays = query.overdueDays ?? 30;
   const status = query.status ?? "all";
 
-  // Operands must stay numeric: ROUND(x, 2) does not exist for float8.
-  const paidAmountSql = sql<number>`COALESCE((SELECT SUM(${salePayments.amount}) FROM ${salePayments} WHERE ${salePayments.saleId} = ${sales.id}), 0)::numeric`;
-  const refundAmountSql = sql<number>`COALESCE((SELECT SUM(${saleRefunds.refundTotal}) FROM ${saleRefunds} WHERE ${saleRefunds.saleId} = ${sales.id}), 0)::numeric`;
-  const writeOffAmountSql = activeWriteOffTotalSql(sql`sales.id`, sql`sales.business_id`);
-  const outstandingSql = sql<number>`ROUND(COALESCE(${sales.finalTotal}, 0) - ${paidAmountSql} - ${refundAmountSql}
-    - ${writeOffAmountSql}, 2)::float8`;
+  const invoice = invoiceReceivableSql("sales");
+  const refundAmountSql = sql<number>`COALESCE((SELECT SUM(sr.refund_total) FROM sale_refunds sr
+    WHERE sr.sale_id = sales.id AND sr.business_id = sales.business_id), 0)`;
 
   const conditions = [
     eq(sales.businessId, businessId),
@@ -315,10 +296,10 @@ export async function getCustomerDueRows(
     conditions.push(eq(sales.customerId, query.customerId));
   }
   if (query.from !== undefined) {
-    conditions.push(gte(sales.saleDate, startOfDay(query.from)));
+    conditions.push(sql`${sales.saleDate} >= ${businessMidnightUtc(businessId, query.from)}`);
   }
   if (query.to !== undefined) {
-    conditions.push(lte(sales.saleDate, endOfDay(query.to)));
+    conditions.push(sql`${sales.saleDate} < ${businessMidnightUtc(businessId, query.to, true)}`);
   }
 
   const rows = await db
@@ -329,11 +310,12 @@ export async function getCustomerDueRows(
       phone: customers.phone,
       invoiceNumber: sales.invoiceNumber,
       invoiceDate: sales.saleDate,
+      timezone: businessTimezoneSql(businessId),
       totalAmount: sales.finalTotal,
-      paidAmount: paidAmountSql,
+      paidAmount: invoice.paid,
       refundAmount: refundAmountSql,
-      writeOffAmount: writeOffAmountSql,
-      outstandingAmount: outstandingSql,
+      writeOffAmount: invoice.writtenOff,
+      outstandingAmount: invoice.outstanding,
     })
     .from(sales)
     .leftJoin(customers, eq(customers.id, sales.customerId))
@@ -359,6 +341,7 @@ export async function getCustomerDueRows(
         phone: row.phone ?? null,
         isWalkIn: row.customerId === null,
         invoiceNumber: row.invoiceNumber,
+        timezone: row.timezone,
         invoiceDate: row.invoiceDate
           ? new Date(row.invoiceDate).toISOString()
           : null,
@@ -438,10 +421,10 @@ export async function getSupplierDueRows(
     conditions.push(eq(purchases.supplierId, query.supplierId));
   }
   if (query.from !== undefined) {
-    conditions.push(gte(purchases.purchaseDate, startOfDay(query.from)));
+    conditions.push(sql`${purchases.purchaseDate} >= ${businessMidnightUtc(businessId, query.from)}`);
   }
   if (query.to !== undefined) {
-    conditions.push(lte(purchases.purchaseDate, endOfDay(query.to)));
+    conditions.push(sql`${purchases.purchaseDate} < ${businessMidnightUtc(businessId, query.to, true)}`);
   }
 
   const rows = await db
@@ -452,6 +435,7 @@ export async function getSupplierDueRows(
       phone: suppliers.phone,
       purchaseInvoice: purchases.purchaseOrderNumber,
       purchaseDate: purchases.purchaseDate,
+      timezone: businessTimezoneSql(businessId),
       purchaseStatus: purchases.status,
       totalAmount: purchases.totalAmount,
       paidAmount: paidAmountSql,
@@ -482,6 +466,7 @@ export async function getSupplierDueRows(
         supplierName: row.supplierName ?? null,
         phone: row.phone ?? null,
         purchaseInvoice: row.purchaseInvoice,
+        timezone: row.timezone,
         purchaseDate: row.purchaseDate
           ? new Date(row.purchaseDate).toISOString()
           : null,
@@ -584,33 +569,11 @@ export async function recordCustomerPayment(
       );
     }
 
-    const paidRows = await tx
-        .select({
-          paidTotal: sql<number>`COALESCE(SUM(${salePayments.amount}), 0)::float8`,
-        })
-        .from(salePayments)
-        .where(
-          and(
-            eq(salePayments.saleId, saleId),
-            eq(salePayments.businessId, businessId),
-          ),
-        );
-    const refundRows = await tx
-        .select({
-          refundTotal: sql<number>`COALESCE(SUM(${saleRefunds.refundTotal}), 0)::float8`,
-        })
-        .from(saleRefunds)
-        .where(
-          and(
-            eq(saleRefunds.saleId, saleId),
-            eq(saleRefunds.businessId, businessId),
-          ),
-        );
-
+    // Re-read after the invoice lock so a concurrent collection is visible.
+    const [balance] = await tx.select({ outstanding: invoiceReceivableSql("sales").outstanding })
+      .from(sales).where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)));
     const finalTotal = roundMoney(toNumber(sale.finalTotal));
-    const paid = roundMoney(toNumber(paidRows[0]?.paidTotal));
-    const refunded = roundMoney(toNumber(refundRows[0]?.refundTotal));
-    const outstanding = roundMoney(finalTotal - paid - refunded - await getActiveWriteOffTotal(tx, businessId, saleId));
+    const outstanding = roundMoney(toNumber(balance?.outstanding));
 
     if (outstanding <= EPSILON) {
       throw new BadRequestError(
@@ -641,9 +604,7 @@ export async function recordCustomerPayment(
     };
     const [inserted] = await tx.insert(salePayments).values({
       businessId, saleId, customerId: sale.customerId, amount, paymentMethod, reference, tendered, notes,
-      paymentDate: payload.paymentDate
-        ? `${payload.paymentDate}T${new Date().toTimeString().slice(0, 8)}`
-        : new Date().toISOString(),
+      paymentDate: paymentTimestamp(businessId, payload.paymentDate),
       ...(idempotencyKey && { idempotencyKey, requestHash, responseSnapshot: snapshot }),
     }).onConflictDoNothing({
       target: [salePayments.businessId, salePayments.paymentMethod, salePayments.reference],
@@ -675,7 +636,7 @@ export async function recordCustomerPayment(
     // Finance & Growth: post the collection to the double-entry ledger
     // (DR cash/bank/instrument, CR receivable; no-op before activation).
     await postDueCollectionLedgerEntry(tx, {
-      ...(storeTx && payload.paymentDate && {entryDate:payload.paymentDate}),
+      ...(payload.paymentDate && { entryDate: payload.paymentDate }),
       businessId, paymentId: inserted.id, amount, method: paymentMethod, locationId: sale.locationId, actorUserId,
     });
     await recordCollectionCommissionInTx(tx, {
@@ -813,9 +774,7 @@ export async function recordSupplierPayment(
         method,
         notes,
         externalReference,
-        paymentDate: payload.paymentDate
-          ? new Date(`${payload.paymentDate}T00:00:00`)
-          : new Date(),
+        paymentDate: paymentTimestamp(businessId, payload.paymentDate),
         ...(idempotencyKey && { idempotencyKey, requestHash, responseSnapshot: snapshot }),
       })
       .returning({ id: purchasePayments.id });
@@ -838,7 +797,7 @@ export async function recordSupplierPayment(
     // payable / CR cash-bank; no-op before activation; idempotent).
     await postPurchasePaymentLedgerEntry(tx, {
       businessId, paymentId: inserted.id, purchaseId, amount, method, locationId: storeTx?purchase.locationId:null, actorUserId,
-      ...(storeTx && payload.paymentDate && {entryDate:payload.paymentDate}),
+      ...(payload.paymentDate && { entryDate: payload.paymentDate }),
     });
     if (!storeTx && actorUserId != null) {
       await recordPurchasePaymentCashOutInTx(tx, {
@@ -863,56 +822,47 @@ export async function recordSupplierPayment(
 export async function getDueManagementTrend(businessId: number, days: number) {
   const safeDays = Math.min(Math.max(1, Math.floor(days) || 14), 90);
 
-  const [collections, supplierPayments] = await Promise.all([
-    db.execute(sql`
-      SELECT
-        to_char(payment_date::date, 'YYYY-MM-DD') AS day,
-        COALESCE(SUM(amount), 0)::float8 AS total
-      FROM sale_payments
-      WHERE payment_date >= CURRENT_DATE - (${safeDays - 1} * INTERVAL '1 day')
-        AND business_id = ${businessId}
-      GROUP BY 1
-    `),
-    db.execute(sql`
-      SELECT to_char(posted_on, 'YYYY-MM-DD') AS day, coalesce(sum(amount), 0)::float8 AS total
-      FROM (
-        SELECT payment_date::date AS posted_on, amount FROM purchase_payments
-        WHERE business_id = ${businessId} AND NOT is_advance_allocation
-          AND payment_date >= CURRENT_DATE - (${safeDays - 1} * INTERVAL '1 day')
-        UNION ALL
-        SELECT j.entry_date, a.amount FROM supplier_advances a
-          JOIN journal_entries j ON j.id = a.journal_id AND j.business_id = a.business_id
-        WHERE a.business_id = ${businessId} AND j.entry_date >= CURRENT_DATE - (${safeDays - 1})::integer
-        UNION ALL
-        SELECT j.entry_date, -a.amount FROM supplier_advances a
-          JOIN journal_entries j ON j.id = a.reversal_journal_id AND j.business_id = a.business_id
-        WHERE a.business_id = ${businessId} AND j.entry_date >= CURRENT_DATE - (${safeDays - 1})::integer
-      ) outflows
-      GROUP BY 1
-    `),
-  ]);
-
-  const collectedByDay = new Map<string, number>();
-  for (const row of collections.rows as Array<{ day: string; total: number }>) {
-    collectedByDay.set(row.day, toNumber(row.total));
-  }
-  const paidByDay = new Map<string, number>();
-  for (const row of supplierPayments.rows as Array<{ day: string; total: number }>) {
-    paidByDay.set(row.day, toNumber(row.total));
-  }
-
-  const points: Array<{ date: string; collected: number; paidToSuppliers: number }> = [];
-  const today = new Date();
-  for (let offset = safeDays - 1; offset >= 0; offset -= 1) {
-    const day = new Date(today);
-    day.setDate(day.getDate() - offset);
-    const key = day.toISOString().slice(0, 10);
-    points.push({
-      date: key,
-      collected: roundMoney(collectedByDay.get(key) ?? 0),
-      paidToSuppliers: roundMoney(paidByDay.get(key) ?? 0),
-    });
-  }
+  // Do all day arithmetic on business-local dates. Convert only the bounds
+  // to UTC so payment_date stays indexable. Journal entry_date is already local.
+  const result = await db.execute<{ date: string; collected: number; paidToSuppliers: number }>(sql`
+    WITH calendar AS (
+      SELECT timezone AS tz, (now() AT TIME ZONE timezone)::date AS today
+      FROM businesses WHERE id = ${businessId}
+    ), bounds AS (
+      SELECT tz, today - ${safeDays - 1}::int AS first_day, today,
+        ((today - ${safeDays - 1}::int)::timestamp AT TIME ZONE tz) AT TIME ZONE 'UTC' AS lo,
+        ((today + 1)::timestamp AT TIME ZONE tz) AT TIME ZONE 'UTC' AS hi
+      FROM calendar
+    ), payments AS (
+      SELECT ((payment_date AT TIME ZONE 'UTC') AT TIME ZONE tz)::date AS day,
+             amount AS collected, 0 AS paid
+      FROM sale_payments CROSS JOIN bounds
+      WHERE business_id = ${businessId} AND payment_date >= lo AND payment_date < hi
+      UNION ALL
+      SELECT ((payment_date AT TIME ZONE 'UTC') AT TIME ZONE tz)::date, 0, amount
+      FROM purchase_payments CROSS JOIN bounds
+      WHERE business_id = ${businessId} AND NOT is_advance_allocation
+        AND payment_date >= lo AND payment_date < hi
+      UNION ALL
+      SELECT j.entry_date, 0, a.amount FROM supplier_advances a
+        JOIN journal_entries j ON j.id = a.journal_id AND j.business_id = a.business_id
+        CROSS JOIN bounds
+      WHERE a.business_id = ${businessId} AND j.entry_date BETWEEN first_day AND today
+      UNION ALL
+      SELECT j.entry_date, 0, -a.amount FROM supplier_advances a
+        JOIN journal_entries j ON j.id = a.reversal_journal_id AND j.business_id = a.business_id
+        CROSS JOIN bounds
+      WHERE a.business_id = ${businessId} AND j.entry_date BETWEEN first_day AND today
+    ), days AS (
+      SELECT first_day + n AS day FROM bounds, generate_series(0, today - first_day) n
+    )
+    SELECT to_char(days.day, 'YYYY-MM-DD') AS date,
+           COALESCE(sum(collected), 0)::float8 AS collected,
+           COALESCE(sum(paid), 0)::float8 AS "paidToSuppliers"
+    FROM days LEFT JOIN payments USING(day)
+    GROUP BY days.day ORDER BY days.day
+  `);
+  const points = result.rows;
 
   return { days: safeDays, points };
 }
@@ -923,7 +873,8 @@ export async function getDueManagementTrend(businessId: number, days: number) {
 
 export async function getSalePayments(businessId: number, saleId: number, allowedLocationIds?: number[] | null) {
   const [sale] = await db
-    .select({ id: sales.id, invoiceNumber: sales.invoiceNumber, locationId: sales.locationId })
+    .select({ id: sales.id, invoiceNumber: sales.invoiceNumber, locationId: sales.locationId,
+      timezone: businessTimezoneSql(businessId) })
     .from(sales)
     .where(and(eq(sales.id, saleId), eq(sales.businessId, businessId)))
     .limit(1);
@@ -939,7 +890,7 @@ export async function getSalePayments(businessId: number, saleId: number, allowe
       paymentMethod: salePayments.paymentMethod,
       reference: salePayments.reference,
       tendered: salePayments.tendered,
-      paymentDate: salePayments.paymentDate,
+      paymentDate: sql`${salePayments.paymentDate}`.mapWith(purchasePayments.paymentDate),
       notes: salePayments.notes,
     })
     .from(salePayments)
@@ -953,12 +904,13 @@ export async function getSalePayments(businessId: number, saleId: number, allowe
 
   return {
     invoiceNumber: sale.invoiceNumber,
+    timezone: sale.timezone,
     payments: payments.map((payment) => ({
       ...payment,
       amount: roundMoney(toNumber(payment.amount)),
       tendered:
         payment.tendered === null ? null : roundMoney(toNumber(payment.tendered)),
-      paymentDate: payment.paymentDate,
+      paymentDate: payment.paymentDate.toISOString(),
     })),
   };
 }
@@ -973,6 +925,7 @@ export async function getPurchasePayments(
       id: purchases.id,
       purchaseOrderNumber: purchases.purchaseOrderNumber,
       locationId: purchases.locationId,
+      timezone: businessTimezoneSql(businessId),
     })
     .from(purchases)
     .where(and(eq(purchases.id, purchaseId), eq(purchases.businessId, businessId)))
@@ -1003,6 +956,7 @@ export async function getPurchasePayments(
 
   return {
     purchaseOrderNumber: purchase.purchaseOrderNumber,
+    timezone: purchase.timezone,
     payments: payments.map((payment) => ({
       ...payment,
       amount: roundMoney(toNumber(payment.amount)),
@@ -1025,25 +979,41 @@ type LedgerTransactionRow = {
 };
 
 function buildLedger(
-  openingBalance: number,
-  rows: LedgerTransactionRow[],
+  allRows: LedgerTransactionRow[],
+  query: LedgerQuery,
+  timezone: string,
 ): {
   openingBalance: number;
   transactions: Array<LedgerTransactionRow & { runningBalance: number }>;
   totals: { debit: number; credit: number; closing: number };
 } {
-  const sorted = [...rows].sort((a, b) => {
-    const aTime = a.transactionDate ? new Date(a.transactionDate).getTime() : 0;
-    const bTime = b.transactionDate ? new Date(b.transactionDate).getTime() : 0;
-    if (aTime !== bTime) return aTime - bTime;
-    return (a.relatedId ?? 0) - (b.relatedId ?? 0);
-  });
+  // Supplier invoice dates are day selections. List those before payments
+  // on the same business day, including legacy payments saved at midnight.
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone: timezone,
+    year: "numeric", month: "2-digit", day: "2-digit" });
+  let openingBalance = 0;
+  const sorted: { row: LedgerTransactionRow; day: string; time: number }[] = [];
+  for (const row of allRows) {
+    if (!row.transactionDate) continue;
+    const time = new Date(row.transactionDate).getTime();
+    const key = day.format(time);
+    if (query.from && key < query.from) {
+      openingBalance += toNumber(row.debit) - toNumber(row.credit);
+    } else if (!query.to || key <= query.to) {
+      sorted.push({ row, day: key, time });
+    }
+  }
+  sorted.sort((a, b) =>
+    a.day.localeCompare(b.day) ||
+    Number(b.row.type === "purchase") - Number(a.row.type === "purchase") ||
+    a.time - b.time ||
+    (a.row.relatedId ?? 0) - (b.row.relatedId ?? 0));
 
   let runningBalance = roundMoney(openingBalance);
   let totalDebit = 0;
   let totalCredit = 0;
 
-  const transactions = sorted.map((row) => {
+  const transactions = sorted.map(({ row }) => {
     const debit = roundMoney(toNumber(row.debit));
     const credit = roundMoney(toNumber(row.credit));
     runningBalance = roundMoney(runningBalance + debit - credit);
@@ -1091,16 +1061,15 @@ export async function getCustomerLedger(
     throw new NotFoundError("Customer not found.");
   }
 
-  // Customer ledger direction: invoices/refunds-adjustments are charges
-  // (debit), payments received reduce what the customer owes (credit).
+  const invoice = invoiceReceivableSql("sales");
   const saleRows = await db
     .select({
       type: sql<"invoice">`'invoice'`,
       transactionDate: sales.saleDate,
       reference: sales.invoiceNumber,
-      description: sql<string>`'Sale invoice'`,
+      description: sql<string>`CASE WHEN ${sales.exchangeOfSaleId} IS NULL THEN 'Sale invoice' ELSE 'Replacement invoice with exchange credit' END`,
       debit: sql<number>`COALESCE(${sales.finalTotal}, 0)`,
-      credit: sql<number>`0`,
+      credit: invoice.exchangeCredit,
       relatedId: sales.id,
     })
     .from(sales)
@@ -1115,7 +1084,7 @@ export async function getCustomerLedger(
   const paymentRows = await db
     .select({
       type: sql<"payment">`'payment'`,
-      transactionDate: salePayments.paymentDate,
+      transactionDate: sql`${salePayments.paymentDate}`.mapWith(purchasePayments.paymentDate),
       reference: sql<string>`COALESCE(${salePayments.reference}, 'PAY-' || ${salePayments.id})`,
       description: sql<string>`'Payment received (' || ${salePayments.paymentMethod} || ')'`,
       debit: sql<number>`0`,
@@ -1123,11 +1092,12 @@ export async function getCustomerLedger(
       relatedId: salePayments.id,
     })
     .from(salePayments)
-    .innerJoin(sales, eq(salePayments.saleId, sales.id))
+    .innerJoin(sales, and(eq(salePayments.saleId, sales.id), eq(salePayments.businessId, sales.businessId)))
     .where(
       and(
         eq(sales.customerId, customerId),
         eq(sales.businessId, businessId),
+        inArray(sales.status, ["completed", "refunded"]),
       ),
     );
 
@@ -1136,17 +1106,18 @@ export async function getCustomerLedger(
       type: sql<"refund">`'refund'`,
       transactionDate: saleRefunds.createdAt,
       reference: sql<string>`'REF-' || ${saleRefunds.id}`,
-      description: sql<string>`'Refund / credit adjustment'`,
+      gross: saleRefunds.refundTotal,
       debit: sql<number>`0`,
-      credit: sql<number>`COALESCE(${saleRefunds.refundTotal}, 0)`,
+      credit: invoice.refundCredit("sale_refunds"),
       relatedId: saleRefunds.id,
     })
     .from(saleRefunds)
-    .innerJoin(sales, eq(saleRefunds.saleId, sales.id))
+    .innerJoin(sales, and(eq(saleRefunds.saleId, sales.id), eq(saleRefunds.businessId, sales.businessId)))
     .where(
       and(
         eq(sales.customerId, customerId),
         eq(sales.businessId, businessId),
+        inArray(sales.status, ["completed", "refunded"]),
       ),
     );
 
@@ -1164,34 +1135,16 @@ export async function getCustomerLedger(
   const allRows: LedgerTransactionRow[] = [
     ...saleRows,
     ...paymentRows,
-    ...refundRows,
+    ...refundRows.map(({ gross, ...row }) => ({
+      ...row,
+      description: Number(row.credit) > 0
+        ? `Return (${toNumber(gross).toFixed(2)}) · due reduced`
+        : `Return (${toNumber(gross).toFixed(2)}) · no change to due`,
+    })),
     ...writeOffEntries,
   ];
 
-  // Opening balance = net movement strictly before the start date, so no
-  // transaction is ever counted twice.
-  const hasFrom = query.from !== undefined;
-  const fromDate = hasFrom ? startOfDay(query.from!).getTime() : 0;
-  const toDate = query.to !== undefined ? endOfDay(query.to!).getTime() : Infinity;
-
-  const previousRows = hasFrom
-    ? allRows.filter(
-        (row) =>
-          row.transactionDate &&
-          new Date(row.transactionDate).getTime() < fromDate,
-      )
-    : [];
-
-  const openingBalance = previousRows.reduce(
-    (balance, row) => balance + toNumber(row.debit) - toNumber(row.credit),
-    0,
-  );
-
-  const inRangeRows = allRows.filter((row) => {
-    if (!row.transactionDate) return false;
-    const time = new Date(row.transactionDate).getTime();
-    return time >= fromDate && time <= toDate;
-  });
+  const timezone = await getBusinessTimezone(db, businessId);
 
   return {
     party: {
@@ -1203,7 +1156,8 @@ export async function getCustomerLedger(
     },
     from: query.from ?? null,
     to: query.to ?? null,
-    ...buildLedger(openingBalance, inRangeRows),
+    timezone,
+    ...buildLedger(allRows, query, timezone),
   };
 }
 
@@ -1228,29 +1182,7 @@ export async function getSupplierLedger(
   }
 
   const allRows = await readSupplierLedgerEvents(db, businessId, supplierId);
-
-  const hasFrom = query.from !== undefined;
-  const fromDate = hasFrom ? startOfDay(query.from!).getTime() : 0;
-  const toDate = query.to !== undefined ? endOfDay(query.to!).getTime() : Infinity;
-
-  const previousRows = hasFrom
-    ? allRows.filter(
-        (row) =>
-          row.transactionDate &&
-          new Date(row.transactionDate).getTime() < fromDate,
-      )
-    : [];
-
-  const openingBalance = previousRows.reduce(
-    (balance, row) => balance + toNumber(row.debit) - toNumber(row.credit),
-    0,
-  );
-
-  const inRangeRows = allRows.filter((row) => {
-    if (!row.transactionDate) return false;
-    const time = new Date(row.transactionDate).getTime();
-    return time >= fromDate && time <= toDate;
-  });
+  const timezone = await getBusinessTimezone(db, businessId);
 
   return {
     party: {
@@ -1262,6 +1194,7 @@ export async function getSupplierLedger(
     },
     from: query.from ?? null,
     to: query.to ?? null,
-    ...buildLedger(openingBalance, inRangeRows),
+    timezone,
+    ...buildLedger(allRows, query, timezone),
   };
 }

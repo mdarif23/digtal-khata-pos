@@ -99,11 +99,15 @@ export const warrantyLookupQuerySchema = z.object({
 // ---------------------------------------------------------------------------
 // Warranty claims
 // ---------------------------------------------------------------------------
+// Browser date controls submit a business calendar day. Older API clients
+// can still supply an exact instant.
+const receivedDateSchema = z.union([z.iso.date(), z.iso.datetime()]).optional();
+
 export const warrantyClaimCreateSchema = z.object({
   warrantyId: idSchema,
   claimType: z.enum(WARRANTY_CLAIM_TYPES).default("repair"),
   reportedProblem: z.string().trim().min(3).max(3000),
-  receivedDate: z.iso.datetime().optional(),
+  receivedDate: receivedDateSchema,
 });
 export type WarrantyClaimCreate = z.infer<typeof warrantyClaimCreateSchema>;
 
@@ -121,7 +125,7 @@ export type WarrantyClaimListQuery = z.infer<typeof warrantyClaimListQuerySchema
 
 export const claimInspectionSchema = z.object({
   inspectionNotes: z.string().trim().max(5000).optional(),
-  receivedDate: z.iso.datetime().optional(),
+  receivedDate: receivedDateSchema,
 });
 
 export const claimApprovalSchema = z.object({

@@ -1532,6 +1532,7 @@
     {"idx":251,"version":"7","when":1797120041000,"tag":"0251_store_work","breakpoints":true},
     {"idx":252,"version":"7","when":1797120042000,"tag":"0252_store_allowances","breakpoints":true},
     {"idx":253,"version":"7","when":1797120043000,"tag":"0253_store_team","breakpoints":true},
-    {"idx":254,"version":"7","when":1797120044000,"tag":"0254_store_count_scope","breakpoints":true}
+    {"idx":254,"version":"7","when":1797120044000,"tag":"0254_store_count_scope","breakpoints":true},
+    {"idx":255,"version":"7","when":1797120045000,"tag":"0255_default_trial_plan","breakpoints":true}
   ]
 }

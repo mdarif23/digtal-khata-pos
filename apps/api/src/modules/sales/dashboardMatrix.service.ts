@@ -1,5 +1,6 @@
 import { reportLocationFilter, type ReportLocationScope } from "../../utils/reportLocationScope.js";
 import { sql } from "drizzle-orm";
+import { merchandiseEvents } from "../../utils/salesReportingAmounts.js";
 import { db } from "../../db/schema/index.js";
 import { variantOptionsJoinSql, variantNameSql } from "../../utils/variantDisplay.js";
 
@@ -60,7 +61,10 @@ function getCurrentPeriodEnd(period: DashboardPeriod, businessId: number) {
     period === "yesterday"
       ? localToday(businessId)
       : sql`${localToday(businessId)} + INTERVAL '1 day'`;
-  return sql`(${localEnd}) AT TIME ZONE ${tz}`;
+  // Yesterday's upper bound is a date. Cast to local midnight explicitly:
+  // PostgreSQL otherwise promotes a date to timestamptz in the session zone
+  // and converts in the opposite direction, counting today's early hours.
+  return sql`(${localEnd})::timestamp AT TIME ZONE ${tz}`;
 }
 
 function getPreviousPeriodStart(period: DashboardPeriod, businessId: number) {
@@ -168,37 +172,15 @@ export function getTopCategories(businessId: number, period: DashboardPeriod, lo
 
 
 export function getProfitByCategory(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
-  // Refund netting (refund-date attribution, same policy as getNetProfit):
-  // the profit of refunded units is subtracted for refunds that HAPPENED in
-  // the window, so this widget reconciles with the net-profit card instead of
-  // counting refunded sales at full profit.
   return db.execute(sql`
-    SELECT
-      COALESCE(c.name, 'Uncategorized') AS category,
-      COALESCE(SUM((si.selling_price - si.cost_at_sale) * si.quantity), 0)
-        - COALESCE(refund_effect.refund_profit, 0)
-        AS current_month_profit
-    FROM sale_items si
-    INNER JOIN sales s ON s.id = si.sale_id
-    INNER JOIN product_variants pv ON pv.id = si.variant_id
-    INNER JOIN products p ON p.id = pv.product_id
+    SELECT COALESCE(c.name, 'Uncategorized') AS category,
+      SUM(e.revenue - e.cost - e.refunded + e.restocked) AS current_month_profit
+    FROM (${merchandiseEvents(businessId, locationId, getCurrentPeriodStart(period, businessId),
+      getCurrentPeriodEnd(period, businessId))}) e
+    LEFT JOIN product_variants pv ON pv.id = e.variant_id
+    LEFT JOIN products p ON p.id = pv.product_id
     LEFT JOIN categories c ON c.id = p.category_id
-    LEFT JOIN (
-      SELECT sri.sale_item_id,
-             SUM(sri.quantity * (si2.selling_price - si2.cost_at_sale)) AS refund_profit
-      FROM sale_refund_items sri
-      INNER JOIN sale_refunds sr ON sr.id = sri.refund_id
-      INNER JOIN sale_items si2 ON si2.id = sri.sale_item_id
-      WHERE sr.business_id = ${businessId}
-        AND sr.created_at >= ${getCurrentPeriodStart(period, businessId)}
-        AND sr.created_at < ${getCurrentPeriodEnd(period, businessId)}
-      GROUP BY sri.sale_item_id
-    ) refund_effect ON refund_effect.sale_item_id = si.id
-    WHERE s.business_id = ${businessId}${locFilter("s", locationId)}
-      AND s.status IN ('completed', 'refunded')
-      AND s.created_at >= ${getCurrentPeriodStart(period, businessId)}
-      AND s.created_at < ${getCurrentPeriodEnd(period, businessId)}
-    GROUP BY c.name, refund_effect.refund_profit
+    GROUP BY c.id, c.name
     ORDER BY current_month_profit DESC
     LIMIT 5
   `);
@@ -425,85 +407,20 @@ export function getPaymentBreakdown(businessId: number, period: DashboardPeriod,
 
 export function getNetProfit(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
   return db.execute(sql`
-    WITH monthly_sales_profit AS (
-      SELECT
-        COALESCE(SUM(
-          CASE
-            WHEN s.created_at >= ${getCurrentPeriodStart(period, businessId)}
-              AND s.created_at < ${getCurrentPeriodEnd(period, businessId)}
-            THEN (si.selling_price - si.cost_at_sale) * si.quantity
-            ELSE 0
-          END
-        ), 0) AS current_profit,
-        COALESCE(SUM(
-          CASE
-            WHEN s.created_at >= ${getPreviousPeriodStart(period, businessId)}
-              AND s.created_at < ${getCurrentPeriodStart(period, businessId)}
-            THEN (si.selling_price - si.cost_at_sale) * si.quantity
-            ELSE 0
-          END
-        ), 0) AS previous_profit
-      FROM sale_items si
-      INNER JOIN sales s ON s.id = si.sale_id
-      WHERE s.business_id = ${businessId}${locFilter("s", locationId)}
-        AND s.status IN ('completed', 'refunded')
-        AND s.created_at >= ${getPreviousPeriodStart(period, businessId)}
-        AND s.created_at < ${getCurrentPeriodEnd(period, businessId)}
-    ),
-    monthly_refund_profit AS (
-      -- Identical definition to the Profit report: subtract the refund
-      -- money actually paid out, add back the COGS of goods that returned
-      -- to inventory (restocked). Non-restocked refunds keep their cost
-      -- consumed (shrinkage), so only the refund money is removed.
-      SELECT
-        COALESCE(SUM(
-          CASE
-            WHEN sr.created_at >= ${getCurrentPeriodStart(period, businessId)}
-              AND sr.created_at < ${getCurrentPeriodEnd(period, businessId)}
-            THEN sri.refund_total - (CASE WHEN sr.status = 'restock'
-              THEN si.cost_at_sale * sri.quantity ELSE 0 END)
-            ELSE 0
-          END
-        ), 0) AS current_refund_profit,
-        COALESCE(SUM(
-          CASE
-            WHEN sr.created_at >= ${getPreviousPeriodStart(period, businessId)}
-              AND sr.created_at < ${getCurrentPeriodStart(period, businessId)}
-            THEN sri.refund_total - (CASE WHEN sr.status = 'restock'
-              THEN si.cost_at_sale * sri.quantity ELSE 0 END)
-            ELSE 0
-          END
-        ), 0) AS previous_refund_profit
-      FROM sale_refunds sr
-      INNER JOIN sale_refund_items sri ON sri.refund_id = sr.id
-      INNER JOIN sale_items si ON si.id = sri.sale_item_id
-      WHERE sr.business_id = ${businessId}${locFilter("sr", locationId)}
-        AND sr.created_at >= ${getPreviousPeriodStart(period, businessId)}
-        AND sr.created_at < ${getCurrentPeriodEnd(period, businessId)}
-    ),
-    monthly_expenses AS (
-      SELECT
-        COALESCE(SUM(amount) FILTER (
-          WHERE expense_date >= (${getCurrentPeriodStart(period, businessId)})::date
-            AND expense_date < (${getCurrentPeriodEnd(period, businessId)})::date
-        ), 0) AS current_expenses,
-        COALESCE(SUM(amount) FILTER (
-          WHERE expense_date >= (${getPreviousPeriodStart(period, businessId)})::date
-            AND expense_date < (${getCurrentPeriodStart(period, businessId)})::date
-        ), 0) AS previous_expenses
-      FROM expenses
-      WHERE business_id = ${businessId}
-        AND deleted_at IS NULL${locFilter("expenses", locationId)}
-    ),
+    WITH events AS (
+      ${merchandiseEvents(businessId, locationId, getPreviousPeriodStart(period, businessId),
+        getCurrentPeriodEnd(period, businessId))}
+    ), gross AS (
+      SELECT COALESCE(SUM(revenue - cost - refunded + restocked)
+               FILTER (WHERE created_at >= ${getCurrentPeriodStart(period, businessId)}), 0) AS current_profit,
+             COALESCE(SUM(revenue - cost - refunded + restocked)
+               FILTER (WHERE created_at < ${getCurrentPeriodStart(period, businessId)}), 0) AS previous_profit
+      FROM events
+    ), expenses_by_period AS (${expensesByPeriod(businessId, period, locationId)}),
     net_profit AS (
-      SELECT
-        sales_profit.current_profit - refund_profit.current_refund_profit -
-          expenses.current_expenses AS current_net_profit,
-        sales_profit.previous_profit - refund_profit.previous_refund_profit -
-          expenses.previous_expenses AS previous_net_profit
-      FROM monthly_sales_profit sales_profit
-      CROSS JOIN monthly_refund_profit refund_profit
-      CROSS JOIN monthly_expenses expenses
+      SELECT current_profit - current_expenses AS current_net_profit,
+             previous_profit - previous_expenses AS previous_net_profit
+      FROM gross CROSS JOIN expenses_by_period
     )
     SELECT
       current_net_profit,
@@ -532,22 +449,23 @@ export function getInvoiceDues(businessId: number, locationId?: ReportLocationSc
 }
 
 
+// expense_date is a calendar date. Casting a UTC instant to date would
+// select yesterday for positive UTC offsets, including Asia/Dhaka.
+function expensesByPeriod(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
+  const end = sql`(${localToday(businessId)} + ${period === "yesterday" ? 0 : 1}::int)`;
+  const start = sql`(${end} - ${getPeriodDays(period)}::int)`;
+  return sql`
+    SELECT COALESCE(SUM(amount) FILTER (WHERE expense_date >= ${start}), 0) AS current_expenses,
+           COALESCE(SUM(amount) FILTER (WHERE expense_date < ${start}), 0) AS previous_expenses
+    FROM expenses
+    WHERE business_id = ${businessId} AND deleted_at IS NULL${locFilter("expenses", locationId)}
+      AND expense_date >= ${start} - ${getPeriodDays(period)}::int AND expense_date < ${end}
+  `;
+}
+
 export function getExpensesSummary(businessId: number, period: DashboardPeriod, locationId?: ReportLocationScope) {
   return db.execute(sql`
-    WITH monthly_expenses AS (
-      SELECT
-        COALESCE(SUM(amount) FILTER (
-          WHERE expense_date >= (${getCurrentPeriodStart(period, businessId)})::date
-            AND expense_date < (${getCurrentPeriodEnd(period, businessId)})::date
-        ), 0) AS current_expenses,
-        COALESCE(SUM(amount) FILTER (
-          WHERE expense_date >= (${getPreviousPeriodStart(period, businessId)})::date
-            AND expense_date < (${getCurrentPeriodStart(period, businessId)})::date
-        ), 0) AS previous_expenses
-      FROM expenses
-      WHERE business_id = ${businessId}
-        AND deleted_at IS NULL${locFilter("expenses", locationId)}
-    )
+    WITH monthly_expenses AS (${expensesByPeriod(businessId, period, locationId)})
     SELECT
       current_expenses,
       CASE

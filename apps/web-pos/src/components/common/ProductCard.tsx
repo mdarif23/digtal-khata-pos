@@ -10,7 +10,7 @@ import {
   ProductVariantType,
 } from "@/features/products/product.schema";
 import { toast } from "../ui/toast";
-import { useProductSelectOptionsQuery } from "@/features/products/hooks/useProductOptions.js";
+import { useProductSelectOptionsQuery } from "@/features/products/public/selection-query.js";
 import { getVariantPurchaseCost } from "@/features/products/utils/getVariantPurchaseCost";
 
 export interface ProductCardProps {
@@ -23,9 +23,10 @@ export interface ProductCardProps {
 
 import { formatCurrency as currency } from "@/lib/format";
 
+type ProductAddResult = void | boolean | { error: string };
 export type ProductAddHandler = (
   product: ProductType,
-) => void | boolean | Promise<void | boolean>;
+) => ProductAddResult | Promise<ProductAddResult>;
 
 export function ProductImage({
   src,
@@ -48,6 +49,7 @@ export function ProductCard({
 }: ProductCardProps) {
   const categories = useProductSelectOptionsQuery().data?.categories ?? [];
   const [serialDialogOpen, setSerialDialogOpen] = useState(false);
+  const [addError, setAddError] = useState("");
   const cartSerials = useCartStore(
     (state) =>
       state.cart.find((item) =>
@@ -55,6 +57,10 @@ export function ProductCard({
       )?.serialNumbers,
   );
   const addSerialItem = useCartStore((state) => state.addSerialItem);
+  const inCart = useCartStore(state => type !== "sale" ? 0 : state.cart.reduce((sum, item) =>
+    product.variants.some(v => v.id === item.variants[0]?.id)
+      ? sum + item.quantity * (item.conversionFactor ?? 1)
+      : sum, 0));
 
   const totalQuantity = product.variants.reduce(
     (total, variant) => total + variant.quantity,
@@ -66,7 +72,7 @@ export function ProductCard({
   );
   const outOfStock = totalQuantity <= 0;
   const lowStock =
-    totalQuantity > 0 && totalQuantity <= totalAlertQuantity;
+    totalQuantity > 0 && totalQuantity + inCart <= totalAlertQuantity;
   const isSale = type === "sale";
   const isUnavailable = isSale && outOfStock;
   const categoryName = categories.find(
@@ -99,7 +105,12 @@ export function ProductCard({
       return;
     }
 
+    setAddError("");
     const added = await handleAdd({ ...product, variants: [defaultVariant] });
+    if (added && typeof added === "object") {
+      setAddError(added.error);
+      return;
+    }
     if (isSale && added !== false) {
       toast.add({ description: `${product.name} added to cart.` });
     }
@@ -138,8 +149,8 @@ export function ProductCard({
             </span>
           )}
           {isUnavailable ? (
-            <span className="absolute inset-x-0 bottom-0 bg-destructive/90 px-2 py-1.5 text-center text-xs font-semibold text-white">
-              Out of stock
+            <span className={`absolute inset-x-0 bottom-0 px-2 py-1.5 text-center text-xs font-semibold ${inCart > 0 ? "bg-primary text-primary-foreground" : "bg-destructive/90 text-white"}`}>
+              {inCart > 0 ? "All in cart" : "Out of stock"}
             </span>
           ) : lowStock ? (
             <span className="absolute bottom-2 left-2 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-950 dark:text-amber-200">
@@ -162,7 +173,7 @@ export function ProductCard({
           </p>
         </div>
 
-        <div className="mt-2 flex items-end justify-between gap-2">
+        <div className="mt-2 flex flex-wrap items-end justify-between gap-x-2">
           <span className="min-w-0 truncate text-sm font-semibold tracking-tight sm:text-base">
             {priceLabel}
           </span>
@@ -171,9 +182,12 @@ export function ProductCard({
               lowStock ? "font-medium text-amber-700 dark:text-amber-300" : "text-muted-foreground"
             }`}
           >
-            {totalQuantity} in stock
+            {inCart > 0
+              ? `${Number(inCart.toFixed(3))} in cart · ${Number(totalQuantity.toFixed(3))} available`
+              : `${Number(totalQuantity.toFixed(3))} in stock`}
           </span>
         </div>
+        {addError && <p role="alert" className="mt-1 text-xs text-destructive">{addError}</p>}
       </Card>
 
       {isSerial && !onSerialClick && (

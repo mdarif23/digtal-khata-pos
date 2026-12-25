@@ -1,4 +1,4 @@
-import { and, asc, count, eq, gte, ilike, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, gte, ilike, lt, or, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { customers } from "../../db/schema/customers.js";
 import { locations } from "../../db/schema/locations.js";
@@ -25,6 +25,10 @@ import type { WarrantyListQuery } from "./warranty.schemas.js";
  */
 
 const EXPIRING_SOON_DAYS = 30;
+
+function storeTimezone(businessId: number) {
+  return sql<string>`(SELECT timezone FROM businesses WHERE id = ${businessId})`;
+}
 
 /** SQL CASE producing the derived display status of a warranty row. */
 const derivedStatusSql = sql<string>`CASE
@@ -79,11 +83,11 @@ function buildWarrantyFilters(businessId: number, filters: WarrantyListQuery) {
     conditions.push(eq(customerWarranties.provider, filters.provider));
   if (filters.dateFrom)
     conditions.push(
-      gte(customerWarranties.startDate, new Date(`${filters.dateFrom}T00:00:00.000Z`)),
+      gte(customerWarranties.startDate, sql`${filters.dateFrom}::date::timestamp AT TIME ZONE ${storeTimezone(businessId)}`),
     );
   if (filters.dateTo)
     conditions.push(
-      lte(customerWarranties.startDate, new Date(`${filters.dateTo}T23:59:59.999Z`)),
+      lt(customerWarranties.startDate, sql`(${filters.dateTo}::date + 1)::timestamp AT TIME ZONE ${storeTimezone(businessId)}`),
     );
   return and(...conditions);
 }
@@ -115,6 +119,7 @@ export async function listWarranties(
       id: customerWarranties.id,
       warrantyNumber: customerWarranties.warrantyNumber,
       status: derivedStatusSql,
+      timezone: storeTimezone(businessId),
       storedStatus: customerWarranties.status,
       provider: customerWarranties.provider,
       warrantyType: customerWarranties.warrantyType,
@@ -167,6 +172,8 @@ export async function getWarrantyDetail(businessId: number, warrantyId: number) 
   const [warranty] = await db
     .select({
       warranty: customerWarranties,
+      displayStatus: derivedStatusSql,
+      timezone: storeTimezone(businessId),
       invoiceNumber: sales.invoiceNumber,
       saleDate: sales.saleDate,
       customerName: customers.name,
@@ -251,6 +258,7 @@ export async function lookupWarranties(
       id: customerWarranties.id,
       warrantyNumber: customerWarranties.warrantyNumber,
       status: derivedStatusSql,
+      timezone: storeTimezone(businessId),
       storedStatus: customerWarranties.status,
       expiryDate: customerWarranties.expiryDate,
       startDate: customerWarranties.startDate,
@@ -311,6 +319,8 @@ export async function getWarrantiesForSale(
     .select({
       saleItemId: customerWarranties.saleItemId,
       warrantyNumber: customerWarranties.warrantyNumber,
+      terms: customerWarranties.terms,
+      timezone: storeTimezone(businessId),
       provider: customerWarranties.provider,
       warrantyType: customerWarranties.warrantyType,
       duration: customerWarranties.duration,

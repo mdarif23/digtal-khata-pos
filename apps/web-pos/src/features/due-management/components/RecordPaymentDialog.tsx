@@ -32,6 +32,7 @@ import { todayInputValue } from "../lib/format";
 import { formatCurrency } from "@/lib/format";
 
 export type CustomerPaymentTarget = {
+  timezone?: string | undefined;
   kind: "customer";
   saleId: number;
   customerName: string;
@@ -40,6 +41,7 @@ export type CustomerPaymentTarget = {
 };
 
 export type SupplierPaymentTarget = {
+  timezone?: string | undefined;
   kind: "supplier";
   purchaseId: number;
   supplierName: string;
@@ -106,6 +108,12 @@ const SUPPLIER_METHOD_LABELS: Record<SupplierFormValues["method"], string> = {
 
 type FormFieldError = { message?: string } | undefined;
 
+function paymentError(error: unknown) {
+  const message = (error as { response?: { data?: { message?: unknown } } } | null)?.response?.data?.message;
+  return typeof message === "string" ? message :
+    error instanceof Error ? error.message : "Could not record payment.";
+}
+
 function newPaymentKey() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, "0"),
@@ -134,6 +142,11 @@ function OutstandingSummary({
         <span className="text-muted-foreground">After this payment</span>
         <span className="font-semibold tabular-nums">{formatCurrency(remainingAfter)}</span>
       </div>
+      {parsed > outstanding && (
+        <p role="alert" className="text-destructive">
+          Payment exceeds the outstanding balance of {formatCurrency(outstanding)}.
+        </p>
+      )}
     </div>
   );
 }
@@ -160,7 +173,7 @@ function CustomerPaymentForm({
         : {}),
       paymentMethod: "cash",
       reference: "",
-      paymentDate: todayInputValue(),
+      paymentDate: todayInputValue(target.timezone),
       notes: "",
     },
   });
@@ -187,13 +200,13 @@ function CustomerPaymentForm({
       });
       onDone();
     } catch (error) {
-      setServerError(
-        (error as { response?: { data?: { message?: string } } })?.response
-          ?.data?.message ??
-          (error instanceof Error
-            ? error.message
-            : "Could not record payment."),
-      );
+      // Another cashier may have collected part of the displayed amount.
+      const message = paymentError(error);
+      if (message.includes("exceeds the outstanding balance")) {
+        form.setError("amount", { type: "server", message });
+        return;
+      }
+      setServerError(message);
     }
   }
 
@@ -328,7 +341,7 @@ function CustomerPaymentForm({
         </Button>
         <SubmitButton
           isPending={mutation.isPending}
-          disabled={target.outstandingAmount <= 0}
+          disabled={target.outstandingAmount <= 0 || amount > target.outstandingAmount}
           label="Record payment"
         />
       </DialogFooter>
@@ -357,7 +370,7 @@ function SupplierPaymentForm({
         ? { amount: target.outstandingAmount }
         : {}),
       method: "cash",
-      paymentDate: todayInputValue(),
+      paymentDate: todayInputValue(target.timezone),
       notes: "",
     },
   });
@@ -384,13 +397,14 @@ function SupplierPaymentForm({
       onDone();
     } catch (error) {
       if (requestApproval(error, "supplier payment", (token) => { void onSubmit(values, token); })) return;
-      setServerError(
-        (error as { response?: { data?: { message?: string } } })?.response
-          ?.data?.message ??
-          (error instanceof Error
-            ? error.message
-            : "Could not record payment."),
-      );
+      // The receipted value can be lower than the invoice balance. Clear
+      // that field error on correction, leaving unrelated server errors intact.
+      const message = paymentError(error);
+      if (message.includes("available received balance")) {
+        form.setError("amount", { type: "server", message });
+        return;
+      }
+      setServerError(message);
     }
   }
 
@@ -512,7 +526,7 @@ function SupplierPaymentForm({
         </Button>
         <SubmitButton
           isPending={mutation.isPending}
-          disabled={target.outstandingAmount <= 0}
+          disabled={target.outstandingAmount <= 0 || amount > target.outstandingAmount}
           label="Record payment"
         />
       </DialogFooter>

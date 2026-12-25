@@ -114,10 +114,11 @@ export function HardwareSettings() {
   return (
     <div className="space-y-2 rounded-md border bg-background p-2">
       <div className="font-semibold">Hardware</div>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <span>Receipt printer</span>
         <select
-          className="rounded-md border bg-background p-1 text-xs"
+          aria-label="Receipt printer"
+          className="min-w-0 max-w-full rounded-md border bg-background p-1 text-xs"
           value={mode}
           onChange={(e) => setMode(e.target.value as "browser" | "usb")}
         >
@@ -152,7 +153,7 @@ export function HardwareSettings() {
         )}
       </div>
       {lastError && <div className="text-[11px] text-destructive">{lastError}</div>}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Switch
           disabled={!paired.length}
           checked={paired.length > 0 && autoDrawerKick}
@@ -181,10 +182,11 @@ export function HardwareSettings() {
           <Button type="button" disabled={busy} variant="outline" onClick={()=>setObserve(undefined)}>{bn?"দেখিনি":"Did not observe"}</Button>
         </>}
       </div>
-      <div className="flex items-center gap-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className="text-muted-foreground">Drawer terminal</span>
         <select
-          className="rounded-md border bg-background p-1 text-xs"
+          aria-label="Drawer terminal"
+          className="min-w-0 max-w-full rounded-md border bg-background p-1 text-xs"
           value={preferredId ?? ""}
           onChange={(event) => {
             const value = event.target.value;

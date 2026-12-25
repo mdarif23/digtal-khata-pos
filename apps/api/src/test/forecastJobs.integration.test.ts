@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import pg from "pg";
-import { db } from "../db/schema/index.js";
+import { db, pool } from "../db/schema/index.js";
 import { ensureRbacSeed } from "../rbac/seed.js";
 import { runForecastJob } from "../modules/demandAnalytics/forecastJobs.service.js";
 import { persistForecastAlerts, readJobLocations, type ForecastAlert } from "../modules/demandAnalytics/forecastJobs.store.js";
@@ -94,8 +94,18 @@ describe("Forecast scheduling and notifications", { skip: !enabled }, () => {
         jsonb_build_object('source','scheduled','slot',$3::text,'attempt',1),
         '{"scanned":15,"forecasted":13,"stockouts":8,"replenishment":4,"supplierDelays":2}'::jsonb,$4::date)`,
     [owner.businessId, branch, `${prior}T06`, prior]);
-    const outcomes = await Promise.all([runForecastJob(owner.businessId, branch), runForecastJob(owner.businessId, branch)]);
-    assert.deepEqual(outcomes.sort(), ["busy", "completed"]);
+    // Each job may acquire only its own lock connection. Nested checkouts
+    // leave both workers blocked if the pool has just two free slots.
+    let acquired = 0;
+    const record = () => { acquired++; };
+    pool.on("acquire", record);
+    try {
+      const outcomes = await Promise.all([runForecastJob(owner.businessId, branch), runForecastJob(owner.businessId, branch)]);
+      assert.deepEqual(outcomes.sort(), ["busy", "completed"]);
+      assert.equal(acquired, 2);
+    } finally {
+      pool.off("acquire", record);
+    }
     assert.equal(await runForecastJob(owner.businessId, branch), "not_due");
     const monitor = await getJson(server.baseUrl, owner, path, headers());
     assert.equal(monitor.status, 200, JSON.stringify(monitor.body));

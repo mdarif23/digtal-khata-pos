@@ -136,21 +136,35 @@ export type AllowanceCheck =
   | { allowed: true }
   | { allowed: false; reason: string };
 
+export function describeAllowances(grants: GrantAllocation[], variantIds: number[], store: boolean) {
+  const requested = new Set(variantIds);
+  const current = grants.filter(grant => requested.has(grant.variantId) && Date.parse(grant.expiresAt) > Date.now());
+  const positive = current.filter(grant => grant.remainingQty > 0 && grant.policy !== "blocked" && (!store || grant.storeHeld)).length;
+  return `Offline allowances refreshed. ${positive} of ${requested.size} variants have a positive allowance. ` +
+    `${current.length - positive} have no usable units and ${requested.size - current.length} have no grant.`;
+}
+
 /** Gate an offline add-to-cart against the cached allowance. */
 export async function checkAllowance(
   variantId: number,
   quantity: number,
 ): Promise<AllowanceCheck> {
+  if (getBoundTerminalId() === null || getActiveLocationId() === null) {
+    return { allowed: false, reason: "Connect and set up this PC as a terminal before selling offline." };
+  }
   const grants = await getGrants(variantId);
   const grant = grants.find((g) => g.variantId === variantId);
-  if (!grant) return { allowed: false, reason: "Reconnect to refresh the offline allowance for this product." };
+  if (!grant) return { allowed: false, reason: "No offline allowance for this product. Reconnect to sell it." };
+  if (onStoreServer() && !grant.storeHeld) {
+    return { allowed: false, reason: "Reconnect to the store server to reserve this item for offline checkout." };
+  }
   if (grant.policy === "blocked") {
     return { allowed: false, reason: "This product cannot be sold offline." };
   }
-  if (!Number.isFinite(quantity) || quantity <= 0 || quantity > grant.remainingQty) {
+  if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(grant.remainingQty) || quantity > grant.remainingQty + 1e-8) {
     return {
       allowed: false,
-      reason: `Offline allowance reached — ${grant.remainingQty} unit(s) left for this product until sync.`,
+      reason: `Offline allowance reached. This terminal can sell ${grant.remainingQty} unit(s) before sync, including the cart. Reconnect or reduce the quantity.`,
     };
   }
   return { allowed: true };

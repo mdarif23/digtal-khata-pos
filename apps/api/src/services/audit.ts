@@ -9,8 +9,8 @@ import { and, eq, sql } from "drizzle-orm";
 type RequestActor = { businessId: number; userId: number; membershipId: number; roleName: string };
 const auditRequest = new AsyncLocalStorage<{ id: string; actor: () => RequestActor | null }>();
 
-export function runAuditRequest(actor: () => RequestActor | null, next: () => void) {
-  auditRequest.run({ id: randomUUID(), actor }, next);
+export function runAuditRequest(actor: () => RequestActor | null, next: () => void, id: string = randomUUID()) {
+  auditRequest.run({ id, actor }, next);
 }
 
 /**

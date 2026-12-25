@@ -112,8 +112,8 @@ export function ReceiptPrintDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[95dvh] w-[95vw] max-w-2xl overflow-hidden flex flex-col p-0">
-        <DialogHeader className="p-4 border-b shrink-0 flex flex-row items-center justify-between space-y-0">
+      <DialogContent className="max-h-[95dvh] w-[95vw] sm:max-w-2xl overflow-y-auto flex flex-col gap-0 p-0">
+        <DialogHeader className="p-4 pr-14 border-b shrink-0 flex flex-row flex-wrap items-center justify-between space-y-0">
           <div>
             <DialogTitle className="text-lg font-bold">
               Document Preview & Print
@@ -142,8 +142,8 @@ export function ReceiptPrintDialog({
         </DialogHeader>
 
         {/* Document mode tabs */}
-        <div className="px-4 py-2 bg-muted/40 border-b flex items-center justify-between text-xs">
-          <div className="flex items-center gap-1.5">
+        <div className="px-4 py-2 bg-muted/40 border-b flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-muted-foreground font-medium">Document:</span>
             {(["58mm", "80mm", "invoice"] as PreviewMode[]).map((m) => (
               <Button
@@ -170,12 +170,12 @@ export function ReceiptPrintDialog({
         </div>
 
         {/* Scrollable Preview Area */}
-        <div className="flex-1 overflow-y-auto p-4 bg-zinc-100 flex justify-center">
+        <div className="min-h-48 flex-auto overflow-auto p-4 bg-zinc-100 flex">
           {previewHtml ? (
             <iframe
               title="Receipt preview"
               srcDoc={previewHtml}
-              className="rounded-sm border border-zinc-300 bg-white shadow-lg"
+              className="mx-auto shrink-0 rounded-sm border border-zinc-300 bg-white shadow-lg"
               style={{ width: paperWidthCss, minHeight: "320px", height: "60vh" }}
               sandbox="allow-same-origin"
             />
@@ -193,7 +193,7 @@ export function ReceiptPrintDialog({
               ? "Rendering…"
               : "Prints via the browser dialog to your configured printer"}
           </div>
-          <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
             <Button
               type="button"
               variant="outline"

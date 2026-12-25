@@ -22,8 +22,8 @@ function parseSettings(raw: unknown) {
   return parsed.success ? parsed.data : defaultForecastJobSettings;
 }
 
-export async function readJobLocations(businessId?: number, locationId?: number) {
-  const { rows } = await db.execute<Omit<JobLocation, "settings"> & { settings: unknown }>(sql`
+export async function readJobLocations(businessId?: number, locationId?: number, executor: Pick<typeof db, "execute"> = db) {
+  const { rows } = await executor.execute<Omit<JobLocation, "settings"> & { settings: unknown }>(sql`
     SELECT b.id AS "businessId", l.id AS "locationId", b.timezone, s.settings->'forecastJobs' AS settings
     FROM locations l JOIN businesses b ON b.id=l.business_id AND b.status='active'
     LEFT JOIN inventory_health_monitor_settings s ON s.business_id=b.id
@@ -53,8 +53,9 @@ export async function writeJobSettings(businessId: number, userId: number, setti
   });
 }
 
-export async function readLatestRuns(businessId: number | undefined, source: JobRun["source"], locationId?: number) {
-  const { rows } = await db.execute<JobRun & { locationId: number }>(sql`
+export async function readLatestRuns(businessId: number | undefined, source: JobRun["source"], locationId?: number,
+  executor: Pick<typeof db, "execute"> = db) {
+  const { rows } = await executor.execute<JobRun & { locationId: number }>(sql`
     SELECT DISTINCT ON (location_id) location_id AS "locationId", replace(action,'forecast_job.','') AS status,
       created_at::text AS at, metadata->>'slot' AS slot, (metadata->>'attempt')::int AS attempt,
       request_id AS "runId", metadata->>'source' AS source, after_state AS counts

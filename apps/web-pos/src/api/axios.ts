@@ -72,7 +72,7 @@ function requestedShop(userId?: number) {
 
 export class SessionPaused extends Error {
   constructor(public readonly seconds: number) {
-    super("Session temporarily rate limited");
+    super("Session temporarily unavailable");
   }
 }
 const OFFLINE_SESSION_KEY = "ezpos-offline-session";
@@ -256,8 +256,9 @@ function resetMemory(){
  * already enforces it per request).
  */
 export async function refreshSessionContext(): Promise<void> {
-  bootstrapPromise = loadSession();
-  await bootstrapPromise;
+  if (bootstrapPromise) return bootstrapPromise;
+  if (accessToken && activeBusinessId) accessToken = null;
+  return bootstrapSession();
 }
 
 /**
@@ -361,6 +362,12 @@ async function loadSession(reconnecting = false): Promise<void> {
     if (reconnecting && (!res || res.status >= 500)) {
       throw new OfflineReconnectError("The server is still unavailable.");
     }
+    // The store runtime has a separate prepared-counter sign-in path when
+    // unreachable. An unavailable cloud API says nothing about the cookie.
+    if ((!res && !storeRuntime) || res?.status >= 500 || res?.status === 408 ||
+        (res?.status === 200 && !accessToken)) {
+      throw new SessionPaused(5);
+    }
     redirectToSignIn(`refresh_failed_${res?.status ?? "network"}`);
   }
 
@@ -377,7 +384,8 @@ async function loadSession(reconnecting = false): Promise<void> {
         roles?: { id: number; name: string; slug: string }[];
         permissions?: string[];
       }[];
-    }>("/auth/me");
+    }>("/auth/me", { timeout: 10_000 });
+    if (!me.data?.user?.id || !Array.isArray(me.data.businesses)) throw new SessionPaused(5);
     const first = selectBusiness(me.data.businesses ?? [], requestedShop(me.data.user?.id));
     if (!first || (sessionUser?.id && me.data.user?.id !== sessionUser.id)) {
       window.location.replace(WEBSITE_URL + "/dashboard");
@@ -414,17 +422,15 @@ async function loadSession(reconnecting = false): Promise<void> {
     // 3. Location context: the server-verified list of accessible locations.
     //    The persisted selection is a convenience — the backend validates it
     //    on every request regardless.
-    let locations: SessionLocation[] = [];
-    try {
-      const locsRes = await api.get<{ success: boolean; data: SessionLocation[] }>(
-        "/accessible-locations",
-      );
-      locations = locsRes.data.data ?? [];
-    } catch {
-      // A failed location fetch must not kill the session; location-scoped
-      // endpoints will surface a clear error instead.
-      locations = [];
-    }
+    // A 401 here must not enter the normal retry interceptor: that would
+    // await this very bootstrap promise and leave the UI stuck forever.
+    const locsRes = await api.get<{ success: boolean; data: SessionLocation[] }>(
+      "/accessible-locations", { timeout: 10_000, validateStatus: status => status === 401 ||
+        status === 403 || (status >= 200 && status < 300) },
+    );
+    if (locsRes.status === 401) redirectToSignIn("locations_unauthorized");
+    const locations = locsRes.status === 403 ? [] : locsRes.data?.data;
+    if (!Array.isArray(locations)) throw new SessionPaused(5);
     const persisted = readPersistedLocation(me.data.user?.id, activeBusinessId);
     const persistedLocation = locations.find((l) => l.id === persisted);
     const defaultLocation =
@@ -444,6 +450,9 @@ async function loadSession(reconnecting = false): Promise<void> {
     }
     if (reconnecting && (typeof status !== "number" || status >= 500)) {
       throw new OfflineReconnectError("The server is still unavailable.");
+    }
+    if (typeof status !== "number" || status === 408 || status === 429 || status >= 500) {
+      throw new SessionPaused(5);
     }
     redirectToSignIn(`me_failed_${status}`);
   }
@@ -546,23 +555,28 @@ export async function refreshLocationContext(): Promise<void> {
  * a completed bootstrap short-circuits.
  */
 export function bootstrapSession(): Promise<void> {
+  // A token can arrive before memberships and locations. Callers must wait
+  // for the whole session even if the previous business is still in memory.
+  if (bootstrapPromise) return bootstrapPromise;
   if(offlineFallbackActive&&storeRuntime&&resumeUntil){
     if(Date.now()>=resumeUntil){clearSession();redirectToSignIn("expired");}
     return Promise.resolve();
   }
   const reconnecting = offlineFallbackActive && navigator.onLine;
   if (offlineFallbackActive) {
-    if (!navigator.onLine) return bootstrapPromise ?? Promise.resolve();
+    if (!navigator.onLine) return Promise.resolve();
     offlineFallbackActive = false;
-    bootstrapPromise = null;
   }
   if (accessToken && activeBusinessId) return Promise.resolve();
-  if (!bootstrapPromise) {
-    bootstrapPromise = loadSession(reconnecting).catch((err) => {
+  const pending: Promise<void> = loadSession(reconnecting)
+    .catch((err) => {
       if (err instanceof OfflineReconnectError) {
         accessToken = null;
         offlineFallbackActive = true;
-        bootstrapPromise = null;
+      } else if (err instanceof SessionPaused) {
+        // Keep the register identity and offline credentials, but require
+        // the next online bootstrap to finish before using a new token.
+        accessToken = null;
       } else if(err instanceof StoreNetworkRedirect){
         // An unreachable store must not erase the prepared operator on reload.
         resetMemory();
@@ -570,9 +584,12 @@ export function bootstrapSession(): Promise<void> {
         clearSession();
       }
       throw err;
+    })
+    .finally(() => {
+      if (bootstrapPromise === pending) bootstrapPromise = null;
     });
-  }
-  return bootstrapPromise;
+  bootstrapPromise = pending;
+  return pending;
 }
 
 api.interceptors.request.use((config) => {
@@ -627,9 +644,8 @@ api.interceptors.response.use(
       original._retried = true;
       // Deduplicated: this waits on the in-flight bootstrap instead of
       // starting a second refresh rotation with the same cookie.
-      if (accessToken && original.headers?.Authorization === "Bearer " + accessToken) {
+      if (!bootstrapPromise && accessToken && original.headers?.Authorization === "Bearer " + accessToken) {
         accessToken = null;
-        bootstrapPromise = null;
       }
       await bootstrapSession();
       if (accessToken !== null && activeBusinessId !== null) {

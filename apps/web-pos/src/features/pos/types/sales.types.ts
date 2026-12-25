@@ -29,8 +29,7 @@ export interface SalesStoreType {
   returnedQuantity: number;
   returnReason: string | null;
   returnDisposition: "restock" | "inspection" | "damaged" | null;
-  /** Serial-tracked lines cannot be partially returned without selecting
-   *  serials — the return dialog keeps them whole. */
+  returnableSerials?: { id: number; serialNumber: string }[];
   trackingType?: "none" | "batch" | "serial" | null;
 }
 export interface SaleRefundRequest {
@@ -45,8 +44,8 @@ export interface SaleRefundRequest {
   disposition: "restock" | "inspection" | "damaged";
   /** Per-line partial returns: how many units of each sale item come back.
    *  Omitted = the full remaining quantity of every listed line (legacy
-   *  whole-sale behavior). Serial-tracked lines can't be partially returned
-   *  without a serial selection, so the UI keeps those lines whole. */
+   *  whole-sale behavior). */
+  serialIds?: { saleItemId: number; serialIds: number[] }[];
   quantities?: { saleItemId: number; quantity: number }[];
   refundMethod?: "cash" | "store_credit" | "original_payment" | "original_tenders";
   /** E3-009: manager approval token (sale.refund policy) — minted by the

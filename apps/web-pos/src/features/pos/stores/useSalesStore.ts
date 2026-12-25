@@ -27,8 +27,13 @@ import type { SaleRefundRequest } from "../types/sales.types.js";
  * actions let a failed list refresh REJECT (the caller surfaced it) even
  * though the refund itself had already succeeded.
  */
-async function refreshSalesListStrict(): Promise<void> {
-  await queryClient.invalidateQueries({ queryKey: saleKeys.list() });
+async function refreshAfterRefund(): Promise<void> {
+  // A committed refund changes all of these views even if refreshing the
+  // sales list is slow or fails. Keep the list's strict error contract.
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: saleKeys.list() }),
+    refreshStockAfterTransaction(),
+  ]);
 }
 
 /**
@@ -38,6 +43,11 @@ async function refreshSalesListStrict(): Promise<void> {
  * stays frozen until a reload.
  */
 export async function refreshStockAfterTransaction(): Promise<void> {
+  // Sales, refunds, exchanges, voids and replay can also move drawer cash
+  // and change invoice balances. Invalidate inactive views before navigation.
+  for (const key of ["register", "due-management"]) {
+    void queryClient.invalidateQueries({ queryKey: [key] }).catch(() => undefined);
+  }
   try {
     await queryClient.invalidateQueries({ queryKey: productKeys.catalog() });
   } catch {
@@ -62,14 +72,12 @@ export const useSalesStore = create<SalesStore>(() => ({
   },
   returnSingleItems: async (item, options: SaleRefundRequest) => {
     const transaction = await createSingleReturnApi(item, options);
-    await refreshSalesListStrict();
-    await refreshStockAfterTransaction();
+    await refreshAfterRefund();
     return transaction.data;
   },
   returnProducts: async (id, options: SaleRefundRequest) => {
     const transaction = await createFullReturnApi(id, options);
-    await refreshSalesListStrict();
-    await refreshStockAfterTransaction();
+    await refreshAfterRefund();
     return transaction.data;
   },
 }));

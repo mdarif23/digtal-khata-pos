@@ -9,10 +9,12 @@ import { Spinner } from "@/components/ui/spinner";
 export function SaveAndUpdateActionsCard({
   form,
   isEditing,
+  readOnly = false,
   onCancel,
 }: {
   form: UseFormReturn<ProductTypeInput>;
   isEditing: boolean;
+  readOnly?: boolean;
   onCancel: () => void;
 }) {
   const isSubmitting = form.formState.isSubmitting
@@ -25,7 +27,7 @@ export function SaveAndUpdateActionsCard({
           Cancel
         </Button>
         <Button
-          disabled={isSubmitting || !form.formState.isDirty}
+          disabled={readOnly || isSubmitting || !form.formState.isDirty}
           type="submit"
           className="flex-1"
         >
@@ -36,7 +38,7 @@ export function SaveAndUpdateActionsCard({
           ) : (
             <>
               <Save />
-              {isEditing ? "Update Product" : "Create Product"}
+              {readOnly ? "Read-only" : isEditing ? "Update Product" : "Create Product"}
             </>
           )}
         </Button>

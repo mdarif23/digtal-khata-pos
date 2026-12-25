@@ -8,7 +8,8 @@ import { runTransferDraftSweeps } from "../modules/stockTransfers/transferAutoma
 import { expireTransferReservations } from "../modules/stockTransfers/stockTransfers.service.js";
 import { env } from "../config/env.js";
 import { runSubscriptionSweeps } from "./subscriptionJobs.js";
-import { independentSweep } from "./independentSweep.js";
+import { pool } from "../db/schema/index.js";
+import { SweepQueue } from "./independentSweep.js";
 import { sweepExpiredPickups } from "../modules/commerce/pickup.service.js";
 import { sweepExpiredReservations, runCommerceSweeps } from "./commerceJobs.js";
 import { processSyncJobs } from "../modules/integrations/integrations.service.js";
@@ -38,136 +39,108 @@ import { runCommissionAlertSweep } from "../modules/commission/commission.alerts
 import { runAssistantBriefings } from "../modules/aiAssistant/aiBriefings.js";
 import { expireDraftPreviews } from "../modules/aiAssistant/aiDrafts.js";
 
-/**
- * In-process scheduler: sweeps subscription lifecycle jobs on a fixed
- * interval. Fine for a single instance; before horizontal scaling, move to
- * a dedicated worker (the sweeps themselves are SKIP LOCKED-safe already).
- */
-let timer: NodeJS.Timeout | null = null;
-let running = false;
-const storeTasks = [
- [60000,independentSweep("webhook monitoring",monitorWebhooks)],
- [3600000,independentSweep("webhook retention",webhookRetention)],
- [60000,independentSweep("nightly reconciliation",async()=>{await scheduleNightly();await processSyncJobs(new Date(),"nightly");})],
-  [15000, independentSweep("outgoing events", () => processWebhookDeliveries())],
-  [15000, independentSweep("WooCommerce exports", () => runIntegrationSweeps())],
-  [15000, independentSweep("WooCommerce order recovery", () => processSyncJobs(new Date(), "orders"))],
-  [60000, independentSweep("channel holds", () => sweepExpiredReservations(new Date()))],
-  [60_000, independentSweep("hosted deadlines", () => sweepExpiredReservations(new Date(), true))],
-  [60_000, independentSweep("pickup deadlines", () => sweepExpiredPickups(new Date()))],
-  [60_000, independentSweep("store notices", sendStorefrontNotices)],
-  [300_000, independentSweep("store alerts", () => storeAlerts())],
-  [300_000, independentSweep("store conversions", conversions)],
-  [300_000, independentSweep("store retention", retention)],
-] as const;
-let storeTimers: NodeJS.Timeout[] = [];
-let lossPreventionTimer: NodeJS.Timeout | null = null;
-let lossPreventionRunning = false;
+// Six concurrent top-level sweeps at the default ten-connection pool, fewer
+// on smaller installations. Some sweeps use multiple connections, so this is
+// a limit on launched tasks, not a reservation of database connections.
+const max = pool.options.max;
+const deadlines = new SweepQueue(max >= 5 ? 2 : 1);
+const sync = new SweepQueue(max >= 7 ? 2 : 1);
+const maintenance = new SweepQueue(max >= 9 ? 2 : 1);
+const timers: NodeJS.Timeout[] = [];
+const periodicMs = env.jobsIntervalMinutes * 60_000;
+
+export function schedulerStats() {
+  return {
+    enabled: timers.length > 0,
+    deadlines: deadlines.stats(),
+    sync: sync.stats(),
+    maintenance: maintenance.stats(),
+  };
+}
+
+// Retain the original sweep counters without waiting for unrelated jobs.
+function counted<T extends object>(name: string, job: () => Promise<T>) {
+  return async () => {
+    const counts = await job();
+    if (Object.values(counts).some(value => typeof value === "number" && value > 0)) {
+      console.info("Scheduled sweeps:", { name, counts });
+    }
+  };
+}
+
+// Boot catch-up and periodic ticks share the same registration. Keep these
+// callbacks across restarts so an unfinished sweep cannot run twice.
+const schedules: { ms: number; run: () => Promise<void>; catchUp: boolean }[] = [];
+function schedule(queue: SweepQueue, ms: number, name: string, job: () => Promise<unknown>, catchUp = false) {
+  schedules.push({ ms, run: queue.register(name, job), catchUp });
+}
+
+// Deadline jobs do not wait behind slow external providers. Expiry also runs
+// in the ordinary commerce sweep as a fallback, protected by SKIP LOCKED.
+schedule(deadlines, 60_000, "hosted deadlines", () => sweepExpiredReservations(new Date(), true), true);
+schedule(deadlines, 60_000, "pickup deadlines", () => sweepExpiredPickups(new Date()), true);
+schedule(deadlines, 60_000, "channel holds", () => sweepExpiredReservations(new Date()), true);
+schedule(deadlines, env.lossPreventionIntervalSeconds * 1000, "loss prevention", () => runLossPreventionSweep());
+
+schedule(sync, 15_000, "outgoing events", () => processWebhookDeliveries(), true);
+schedule(sync, 15_000, "WooCommerce exports", () => runIntegrationSweeps(), true);
+schedule(sync, 15_000, "WooCommerce order recovery", () => processSyncJobs(new Date(), "orders"), true);
+schedule(sync, 60_000, "store notices", sendStorefrontNotices, true);
+schedule(sync, 60_000, "webhook monitoring", monitorWebhooks, true);
+schedule(sync, 60_000, "nightly reconciliation", async () => {
+  await scheduleNightly();
+  await processSyncJobs(new Date(), "nightly");
+}, true);
+schedule(sync, 300_000, "store alerts", () => storeAlerts(), true);
+
+function periodic(name: string, job: () => Promise<unknown>, catchUp = false) {
+  schedule(maintenance, periodicMs, name, job, catchUp);
+}
+periodic("subscriptions", counted("subscriptions", runSubscriptionSweeps));
+periodic("commerce", counted("commerce", runCommerceSweeps));
+periodic("expense templates", counted("expense templates", generateDueExpensesForAllBusinesses), true);
+periodic("pricing schedules", () => runPriceScheduleSweep(), true);
+periodic("refund reminders", () => runSteadfastRefundReminderSweep(), true);
+periodic("inventory forecasts", () => runInventoryForecastSweeps(), true);
+periodic("backups", counted("backups", runBackupSweeps));
+periodic("budget alerts", counted("budget alerts", runBudgetAlertSweeps));
+periodic("asset depreciation", () => runAssetDepreciationSweeps());
+periodic("loyalty expiry", () => runLoyaltyExpirySweep(null));
+periodic("store credit expiry", () => runStoreCreditExpirySweep(null));
+periodic("quotation expiry", () => runQuotationExpirySweep());
+periodic("due reminders", () => runDueReminderSweep());
+periodic("communications", () => runCommsRetrySweep());
+periodic("campaigns", () => runCampaignDispatch());
+periodic("stale demand", () => runDemandStaleSweep());
+periodic("inventory health", () => runInventoryHealthSweeps());
+periodic("transfer drafts", () => runTransferDraftSweeps());
+periodic("transfer reservations", () => expireTransferReservations());
+periodic("refund payouts", () => runRefundPayoutSweep());
+periodic("supplier risk", () => runSupplierRiskSweep());
+periodic("supplier quotations", () => runSupplierQuotationExpiryAlerts());
+periodic("cash risk", () => runCashRiskSweep());
+periodic("commission alerts", () => runCommissionAlertSweep());
+periodic("assistant briefings", () => runAssistantBriefings());
+periodic("media cleanup", () => sweepMedia());
+if (env.aiAssistantMockEnabled) periodic("draft previews", () => expireDraftPreviews());
+schedule(maintenance, 3_600_000, "webhook retention", webhookRetention, true);
+schedule(maintenance, 300_000, "store conversions", conversions, true);
+schedule(maintenance, 300_000, "store retention", retention, true);
 
 export function startScheduler(): void {
   if (!env.jobsEnabled) {
     console.info("Background jobs disabled (JOBS_ENABLED=false).");
     return;
   }
-  if (timer) return;
-  // Catch up after restarts. Deadline sweeps take sale locks with SKIP LOCKED,
-  // including when the ordinary commerce sweep or admin catch-up is in progress.
-  storeTimers = storeTasks.map(([ms, run]) => {
-    void run();
-    return setInterval(run, ms);
-  });
-  const intervalMs = env.jobsIntervalMinutes * 60 * 1000;
-  timer = setInterval(() => {
-    if (running) return; // never overlap sweeps
-    running = true;
-    const jobs = [
-      runSubscriptionSweeps(),
-      runCommerceSweeps(),
-      generateDueExpensesForAllBusinesses(),
-      runBackupSweeps(),
-      runBudgetAlertSweeps(),
-      runAssetDepreciationSweeps(),
-      runLoyaltyExpirySweep(null),
-      runStoreCreditExpirySweep(null),
-      runQuotationExpirySweep(),
-      runDueReminderSweep(),
-      runCommsRetrySweep(),
-      runCampaignDispatch(),
-      runDemandStaleSweep(),
-      runInventoryHealthSweeps(),
-      runInventoryForecastSweeps(),
-      runTransferDraftSweeps(),
-      expireTransferReservations(),
-      runSteadfastRefundReminderSweep(),
-      runPriceScheduleSweep(),
-      runRefundPayoutSweep(),
-      runSupplierRiskSweep(),
-      runSupplierQuotationExpiryAlerts(),
-      runCashRiskSweep(),
-      runCommissionAlertSweep(),
-      runAssistantBriefings(),
-      sweepMedia(),
-      ...(env.aiAssistantMockEnabled ? [expireDraftPreviews()] : []),
-    ] as const;
-    // Keep the overlap guard until every job settles, even if a provider fails early.
-    void Promise.allSettled(jobs)
-      .then(() => Promise.all(jobs))
-      .then(([sub, commerce, expenses, backups, budget]) => {
-        const total =
-          sub.expiredTrials +
-          sub.trialReminders +
-          sub.renewalReminders +
-          sub.graceSuspensions +
-          commerce.reservationsExpired +
-          commerce.heldSalesExpired +
-          commerce.expiryNotifications +
-          expenses.expensesGenerated +
-          backups.backupsStarted +
-          backups.expiredDeleted;
-        if (total > 0) {
-          console.info("Scheduled sweeps:", { ...sub, ...commerce, expenses, backups, budget });
-        }
-      })
-      .catch((err) => console.error("Scheduled sweeps failed:", err))
-      .finally(() => {
-        running = false;
-      });
-  }, intervalMs);
-  lossPreventionTimer = setInterval(() => {
-    if (lossPreventionRunning) return;
-    lossPreventionRunning = true;
-    void runLossPreventionSweep()
-      .catch((err) => console.error("Scheduled loss prevention sweep failed:", err))
-      .finally(() => {
-        lossPreventionRunning = false;
-      });
-  }, env.lossPreventionIntervalSeconds * 1000);
-  // Boot catch-up: templates that came due while the server was down are
-  // generated immediately (idempotent — safe across restarts).
-  void generateDueExpensesForAllBusinesses().catch((err) =>
-    console.error("Expense template boot catch-up failed:", err),
-  );
-  void runSteadfastRefundReminderSweep().catch((err) =>
-    console.error("Steadfast refund reminder boot catch-up failed:", err),
-  );
-  void runInventoryForecastSweeps().catch((err) =>
-    console.error("Inventory forecast boot catch-up failed:", err),
-  );
-  void runPriceScheduleSweep().catch((err) =>
-    console.error("Pricing schedule boot catch-up failed:", err),
-  );
+  if (timers.length) return;
+  for (const { ms, run, catchUp } of schedules) {
+    timers.push(setInterval(run, ms));
+    if (catchUp) void run();
+  }
   console.info(`Background jobs scheduled every ${env.jobsIntervalMinutes} minute(s).`);
 }
 
 export function stopScheduler(): void {
-  storeTimers.forEach((timer) => clearInterval(timer));
-  storeTimers = [];
-  if (timer) {
-    clearInterval(timer);
-    timer = null;
-  }
-  if (lossPreventionTimer) {
-    clearInterval(lossPreventionTimer);
-    lossPreventionTimer = null;
-  }
+  for (const timer of timers.splice(0)) clearInterval(timer);
+  for (const queue of [deadlines, sync, maintenance]) queue.cancelQueued();
 }

@@ -368,10 +368,33 @@ describe("saas admin integration", { skip: !runIntegration }, () => {
     );
     assert.equal(cancel.status, 200);
 
+    const beforeGrant = await api(owner, "GET", "/api/auth/me");
+    assert.equal(beforeGrant.body.businesses[0].subscription.status, "canceled");
+    assert.equal(beforeGrant.body.businesses[0].subscription.accessMode, "read_only");
+    const adminStatus = async () => {
+      const result = await api(admin, "GET", "/api/saas/businesses?search=Grant+Trial+Co");
+      const rows = result.body.data.filter((item: { id: number }) => item.id === owner.businessId);
+      assert.equal(rows.length, 1);
+      return rows[0].subscriptionStatus;
+    };
+    assert.equal(await adminStatus(), "canceled");
     const granted = await api(admin, "POST", `/api/saas/businesses/${owner.businessId}/grant-trial`, {
       days: 7,
     });
     assert.equal(granted.status, 200);
+    const afterGrant = await api(owner, "GET", "/api/auth/me");
+    assert.equal(afterGrant.body.businesses[0].subscription.status, "trialing");
+    assert.equal(afterGrant.body.businesses[0].subscription.accessMode, "full");
+    assert.equal(await adminStatus(), "trialing");
+    const previous = await pg!.query(
+      "SELECT id FROM subscriptions WHERE business_id=$1 AND status='canceled'",
+      [owner.businessId],
+    );
+    const stale = await api(admin, "POST", `/api/saas/subscriptions/${previous.rows[0].id}/cancel`);
+    assert.equal(stale.status, 409);
+    const listed = await api(admin, "GET", "/api/saas/subscriptions");
+    const history = listed.body.data.filter((item: { businessId: number }) => item.businessId === owner.businessId);
+    assert.deepEqual(history.map((item: { superseded: boolean }) => item.superseded), [false, true]);
 
     const open = await api(owner, "GET", `/api/businesses/${owner.businessId}/subscription/open`);
     assert.equal(open.status, 200);
@@ -382,6 +405,35 @@ describe("saas admin integration", { skip: !runIntegration }, () => {
       [open.body.data.id],
     );
     assert.equal(event.rows.length, 1);
+  });
+
+  it("rejects an extension that would leave an expired subscription read-only", async () => {
+    const owner = await createOwnerCtx("Expired extension");
+    const admin = await createOwnerCtx("Extension Admin");
+    await makeAdmin(admin);
+    const expired = await pg!.query("UPDATE subscriptions SET status='expired' WHERE business_id=$1 RETURNING id", [owner.businessId]);
+    const result = await api(admin, "POST", `/api/saas/subscriptions/${expired.rows[0].id}/extend`, { days: 7 });
+    assert.equal(result.status, 400);
+    assert.match(result.body.message, /expired/i);
+  });
+
+  it("checks the actual period end before extending a trial awaiting expiry processing", async () => {
+    const owner = await createOwnerCtx("Overdue trial");
+    const admin = await createOwnerCtx("Overdue Trial Admin");
+    await makeAdmin(admin);
+    const expired = await pg!.query(
+      `UPDATE subscriptions SET starts_at=now()-interval '30 days',
+       current_period_start=now()-interval '30 days', current_period_end=now()-interval '16 days'
+       WHERE business_id=$1 AND status='trialing' RETURNING id`,
+      [owner.businessId],
+    );
+    const path = `/api/saas/subscriptions/${expired.rows[0].id}/extend`;
+    const result = await api(admin, "POST", path, { days: 7 });
+    assert.equal(result.status, 400);
+    assert.match(result.body.message, /read-only/i);
+    assert.equal((await api(admin, "POST", path, { days: 17 })).status, 200);
+    const me = await api(owner, "GET", "/api/auth/me");
+    assert.equal(me.body.businesses[0].subscription.accessMode, "full");
   });
 
   it("admin support: lists all tickets, replies, and changes status", async () => {

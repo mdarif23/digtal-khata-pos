@@ -49,7 +49,7 @@ export function InputField({
                 placeholder={placeholder}
                 type={type}
                 min={0}
-                step={numberFormat === "quantity" ? 1 : "any"}
+                step={numberFormat === "quantity" ? 1 : numberFormat === "weight" ? "0.0001" : "any"}
               />
               {numberFormat === "currency" && (
                 <InputGroupAddon align="inline-end">

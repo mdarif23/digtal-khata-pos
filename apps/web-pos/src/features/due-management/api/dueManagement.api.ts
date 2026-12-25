@@ -34,6 +34,7 @@ export type DueRowFilter = {
 };
 
 export type CustomerDueRow = {
+  timezone?: string;
   saleId: number;
   customerId: number | null;
   customerName: string | null;
@@ -51,6 +52,7 @@ export type CustomerDueRow = {
 };
 
 export type SupplierDueRow = {
+  timezone?: string;
   purchaseId: number;
   supplierId: number | null;
   supplierName: string | null;
@@ -148,6 +150,7 @@ export type LedgerTransaction = {
 };
 
 export type LedgerStatement = {
+  timezone?: string;
   party: LedgerParty;
   from: string | null;
   to: string | null;
@@ -223,6 +226,7 @@ export async function recordSupplierPaymentApi(
 
 export async function getSalePaymentsApi(saleId: number) {
   const { data } = await api.get<{
+    timezone?: string;
     invoiceNumber: string;
     payments: SalePayment[];
   }>(`/due-management/sales/${saleId}/payments`);
@@ -231,6 +235,7 @@ export async function getSalePaymentsApi(saleId: number) {
 
 export async function getPurchasePaymentsApi(purchaseId: number) {
   const { data } = await api.get<{
+    timezone?: string;
     purchaseOrderNumber: string;
     payments: PurchasePayment[];
   }>(`/due-management/purchases/${purchaseId}/payments`);

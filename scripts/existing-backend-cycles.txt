@@ -40,20 +40,12 @@ apps/api/src/modules/commerce/reservations.service.ts -> apps/api/src/modules/sa
 apps/api/src/modules/commerce/storefrontOperations.ts -> apps/api/src/modules/inventory/batchAvailability
 apps/api/src/modules/commerce/storefrontOperations.ts -> apps/api/src/modules/sales/posCardStockHolds
 apps/api/src/modules/commission/commission.referral.ts -> apps/api/src/modules/customerIntelligence/customerAnalytics
-apps/api/src/modules/commission/commission.referral.ts -> apps/api/src/modules/sales/sales.reportingAmounts
 apps/api/src/modules/commission/commission.routes.ts -> apps/api/src/modules/lossPrevention/rules
 apps/api/src/modules/commission/commission.routes.ts -> apps/api/src/modules/purchaseComms/pdf.service
 apps/api/src/modules/commission/commission.routes.ts -> apps/api/src/modules/sales/schemas/sales.schema
 apps/api/src/modules/commission/commission.service.ts -> apps/api/src/modules/customerIntelligence/customerAnalytics
-apps/api/src/modules/customerIntelligence/customerActivity.ts -> apps/api/src/modules/finance/receivableWriteOffs.service
-apps/api/src/modules/customerIntelligence/customerAnalytics.ts -> apps/api/src/modules/sales/sales.reportingAmounts
-apps/api/src/modules/customerIntelligence/customerCampaignDispatch.ts -> apps/api/src/modules/customers/customers.service
-apps/api/src/modules/customerIntelligence/customerEngagement.ts -> apps/api/src/modules/customers/customers.service
-apps/api/src/modules/customerIntelligence/customerEngagement.ts -> apps/api/src/modules/sales/sales.reportingAmounts
-apps/api/src/modules/customerIntelligence/customerIntelligence.routes.ts -> apps/api/src/modules/customers/customers.service
 apps/api/src/modules/customerIntelligence/customerIntelligence.routes.ts -> apps/api/src/modules/exports/exports.service
 apps/api/src/modules/customerIntelligence/customerProducts.ts -> apps/api/src/modules/pricing/promotions.service
-apps/api/src/modules/customers/customers.service.ts -> apps/api/src/modules/finance/receivableWriteOffs.service
 apps/api/src/modules/demandAnalytics/demandAnalytics.routes.ts -> apps/api/src/modules/replenishment/replenishment.service
 apps/api/src/modules/demandAnalytics/demandAnalytics.routes.ts -> apps/api/src/modules/replenishment/stockBalancing.service
 apps/api/src/modules/demandAnalytics/forecastJobs.service.ts -> apps/api/src/modules/inventory/inventoryPlanningFacts
@@ -68,7 +60,6 @@ apps/api/src/modules/demandTracker/demandPurchaseBridge.ts -> apps/api/src/modul
 apps/api/src/modules/dueManagement/dueManagement.service.ts -> apps/api/src/modules/cashRegisters/cashRegisters.service
 apps/api/src/modules/dueManagement/dueManagement.service.ts -> apps/api/src/modules/commission/commission.service
 apps/api/src/modules/dueManagement/dueManagement.service.ts -> apps/api/src/modules/finance/financialLossPolicy
-apps/api/src/modules/dueManagement/dueManagement.service.ts -> apps/api/src/modules/finance/receivableWriteOffs.service
 apps/api/src/modules/dueManagement/dueManagement.service.ts -> apps/api/src/modules/purchases/outstandingResolution.service
 apps/api/src/modules/dueManagement/dueManagement.service.ts -> apps/api/src/modules/purchases/purchases.ledger
 apps/api/src/modules/dueManagement/dueManagement.service.ts -> apps/api/src/modules/purchases/receive/receive.calculations
@@ -140,7 +131,6 @@ apps/api/src/modules/lossPrevention/investigation.service.ts -> apps/api/src/mod
 apps/api/src/modules/pricing/pricing.apply.service.ts -> apps/api/src/modules/sales/sales.service
 apps/api/src/modules/pricing/pricing.profitability.ts -> apps/api/src/modules/reports/reports.service
 apps/api/src/modules/pricing/pricing.profitability.ts -> apps/api/src/modules/reports/reports.validation
-apps/api/src/modules/pricing/pricing.profitability.ts -> apps/api/src/modules/sales/sales.reportingAmounts
 apps/api/src/modules/pricing/pricing.recommendations.ts -> apps/api/src/modules/demandAnalytics/forecastSummary.service
 apps/api/src/modules/pricing/pricing.recommendations.ts -> apps/api/src/modules/sales/sales.service
 apps/api/src/modules/pricing/pricing.salePricing.ts -> apps/api/src/modules/sales/utils/cartPricing
@@ -219,7 +209,6 @@ apps/api/src/modules/replenishment/stockBalancing.service.ts -> apps/api/src/mod
 apps/api/src/modules/replenishment/stockBalancing.service.ts -> apps/api/src/modules/demandAnalytics/forecastPlanning.store
 apps/api/src/modules/replenishment/stockBalancing.service.ts -> apps/api/src/modules/purchasePlanning/purchasePlanning.service
 apps/api/src/modules/reports/onlineProfitability.controller.ts -> apps/api/src/modules/commerce/storefrontScope
-apps/api/src/modules/reports/onlineProfitability.service.ts -> apps/api/src/modules/sales/sales.reportingAmounts
 apps/api/src/modules/reports/reports.controller.ts -> apps/api/src/modules/inventoryHealth/inventoryHealth.service
 apps/api/src/modules/reports/reports.controller.ts -> apps/api/src/modules/inventoryHealth/inventoryHealth.validation
 apps/api/src/modules/reports/reports.service.ts -> apps/api/src/modules/dueManagement/supplierLedgerFacts
@@ -235,7 +224,6 @@ apps/api/src/modules/sales/sales.service.ts -> apps/api/src/modules/commerce/ord
 apps/api/src/modules/sales/sales.service.ts -> apps/api/src/modules/commerce/steadfast.client
 apps/api/src/modules/sales/sales.service.ts -> apps/api/src/modules/commission/commission.attribution
 apps/api/src/modules/sales/sales.service.ts -> apps/api/src/modules/commission/commission.service
-apps/api/src/modules/sales/sales.service.ts -> apps/api/src/modules/customers/customers.service
 apps/api/src/modules/sales/sales.service.ts -> apps/api/src/modules/finance/financialLossPolicy
 apps/api/src/modules/sales/sales.service.ts -> apps/api/src/modules/finance/receivableWriteOffs.service
 apps/api/src/modules/sales/sales.service.ts -> apps/api/src/modules/integrations/integrations.service

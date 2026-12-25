@@ -15,11 +15,11 @@ export const SelectOptions = ({
   form,
   name,
 }: SelectOptionsProps) => {
+  const required = name === "trackingType" || name === "unitId";
   const items =
     name === "productType" ||
     name === "status" ||
-    name === "trackingType" ||
-    name === "unitId"
+    required
       ? options
       : [{ label: `Select ${label}`, value: null }, ...options];
   return (
@@ -28,7 +28,10 @@ export const SelectOptions = ({
       control={form.control}
       render={({ field, fieldState }) => (
         <Field data-invalid={fieldState.invalid}>
-          <FieldLabel htmlFor={field.name}>{label}</FieldLabel>
+          <FieldLabel htmlFor={field.name}>
+            {label}
+            {required && <span aria-hidden="true" className="text-destructive">*</span>}
+          </FieldLabel>
 
           <Select
             items={items}
@@ -38,12 +41,13 @@ export const SelectOptions = ({
           >
             <SelectTrigger
               id={field.name}
+              aria-required={required}
               aria-invalid={fieldState.invalid}
               className="w-full"
             >
               <SelectValue
                 placeholder={
-                  name === "trackingType" || name === "unitId"
+                  required
                     ? `Select ${label}`
                     : ""
                 }

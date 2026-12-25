@@ -27,6 +27,12 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
 import { buildApp } from "../app.js";
+import { pool } from "../db/schema/index.js";
+import { repairDuePaymentDates } from "../../scripts/repair-due-payment-dates.js";
+import { businessLocalDate } from "../utils/money.js";
+import { getPaymentMethodReport, getRegisterCloseReport } from "../modules/reports/reports.service.js";
+import { getPaymentBreakdown } from "../modules/sales/dashboardMatrix.service.js";
+import { dateRangeSchema } from "../modules/reports/reports.validation.js";
 
 const runIntegration =
   process.env.INTEGRATION_TESTS === "1" && Boolean(process.env.DATABASE_URL);
@@ -544,5 +550,91 @@ describe("due-management integration", { skip: !runIntegration }, () => {
     const pointsA = (trendA as { points: Array<{ collected: number }> }).points;
     const totalA = pointsA.reduce((sum, p) => sum + p.collected, 0);
     assert.equal(totalA, 80);
+  });
+
+  it("uses the business day for dated payments, history, ledger filters, summaries and reports", async () => {
+    const tz = "Asia/Dhaka";
+    const day = businessLocalDate(new Date(), tz);
+    const start = Date.now();
+    const collection = await api(tokenA, businessA, "POST", "/api/due-management/customer-payment", {
+      saleId: dueSaleId, amount: 10, paymentMethod: "cash", paymentDate: day,
+      idempotencyKey: "dated-collection",
+    });
+    assert.equal(collection.status, 201);
+    const supplier = await api(tokenA, businessA, "POST", "/api/due-management/supplier-payment", {
+      purchaseId: unpaidPurchaseId, amount: 10, method: "cash", paymentDate: day,
+      externalReference: "PAY-123", notes: "test only",
+    });
+    assert.equal(supplier.status, 201);
+
+    for (const resource of [`sales/${dueSaleId}`, `purchases/${unpaidPurchaseId}`]) {
+      const history = await (await api(tokenA, businessA, "GET", `/api/due-management/${resource}/payments`)).json() as {
+        timezone: string; payments: Array<{ paymentDate: string; amount: number; notes: string; externalReference: string }>;
+      };
+      assert.equal(history.timezone, tz);
+      const payment = history.payments.find(p => p.amount === 10)!;
+      assert.ok(Date.parse(payment.paymentDate) >= start && Date.parse(payment.paymentDate) <= Date.now());
+      if (resource.startsWith("purchases")) {
+        assert.equal(payment.externalReference, "PAY-123");
+        assert.equal(payment.notes, "test only");
+      }
+    }
+    // Simulate the original same-day local-midnight supplier payment.
+    await pool.query("UPDATE purchase_payments SET payment_date = ($1::date::timestamp AT TIME ZONE 'Asia/Dhaka') AT TIME ZONE 'UTC' WHERE business_id=$2 AND purchase_id=$3 AND amount=10",
+      [day, businessA, unpaidPurchaseId]);
+    const statement = await (await api(tokenA, businessA, "GET",
+      `/api/due-management/supplier-ledger/${supplierId}?from=${day}&to=${day}`)).json() as {
+        transactions: { type: string; credit: number }[];
+      };
+    assert.ok(statement.transactions.some(t => t.type === "payment" && t.credit === 10));
+    if (statement.transactions.some(t => t.type === "purchase")) assert.equal(statement.transactions[0]?.type, "purchase");
+    const summary = await (await api(tokenA, businessA, "GET", "/api/due-management/summary")).json() as {
+      amountCollectedToday: number; amountPaidToSuppliersToday: number;
+    };
+    assert.equal(summary.amountCollectedToday, 90);
+    assert.equal(summary.amountPaidToSuppliersToday, 60);
+    const trend = await (await api(tokenA, businessA, "GET", "/api/due-management/trend?days=2")).json() as { points: unknown[] };
+    assert.deepEqual(trend.points.at(-1), { date: day, collected: 90, paidToSuppliers: 60 });
+    const report = await getPaymentMethodReport(businessA, dateRangeSchema.parse({ period: "today" }));
+    assert.equal(Number(report[0]?.totalAmount), 90);
+  });
+
+  it("only repairs confirmed legacy payments after explicit selection, once, with audit", async () => {
+    const tz = "Asia/Dhaka";
+    const { rows: [payment] } = await pool.query<{ id: number }>(
+      `UPDATE sale_payments p SET payment_date = date_trunc('second', a.created_at AT TIME ZONE 'Asia/Dhaka')
+       FROM audit_log a WHERE p.business_id=$1 AND p.idempotency_key='dated-collection'
+       AND a.business_id=p.business_id AND a.action='sale.due_payment_recorded' AND a.entity_id=p.id RETURNING p.id`,
+      [businessA]);
+    assert.ok(payment);
+    const preview = await repairDuePaymentDates(businessA, tz);
+    assert.deepEqual(preview.map(p => p.id), [payment.id]);
+    assert.deepEqual(await repairDuePaymentDates(businessA, "UTC"), []);
+    assert.deepEqual(await repairDuePaymentDates(businessB, tz), []);
+    await assert.rejects(repairDuePaymentDates(businessA, tz, [payment.id, payment.id + 1]), /ineligible/);
+    assert.deepEqual(await repairDuePaymentDates(businessA, tz, [payment.id]), preview);
+    assert.deepEqual(await repairDuePaymentDates(businessA, tz), []);
+    await assert.rejects(repairDuePaymentDates(businessA, tz, [payment.id]), /ineligible/);
+    const { rows } = await pool.query(
+      `SELECT p.payment_date::text AS corrected, a.before_state->>'paymentDate' AS old FROM sale_payments p
+       JOIN audit_log a ON a.entity_id=p.id AND a.business_id=p.business_id
+       WHERE p.business_id=$1 AND p.id=$2 AND a.action='sale.due_payment_timestamp_corrected'`,
+      [businessA, payment.id]);
+    assert.deepEqual(rows, [{ old: preview[0]?.old, corrected: preview[0]?.corrected }]);
+  });
+
+  it("keeps the first minutes of the business day out of yesterday's dashboard", async () => {
+    await pool.query(`UPDATE sale_payments SET payment_date =
+      (((now() AT TIME ZONE 'Asia/Dhaka')::date::timestamp AT TIME ZONE 'Asia/Dhaka') AT TIME ZONE 'UTC')
+      + CASE WHEN amount=80 THEN -interval '1 minute' ELSE interval '1 minute' END
+      WHERE business_id=$1 AND sale_id=$2`, [businessA, dueSaleId]);
+    for (const [period, expected] of [["yesterday", 80], ["today", 10]] as const) {
+      const payments = await getPaymentBreakdown(businessA, period);
+      assert.equal(Number(payments.rows[0]?.amount), expected, period);
+      const report = await getPaymentMethodReport(businessA, dateRangeSchema.parse({ period }));
+      assert.equal(Number(report[0]?.totalAmount), expected, period);
+      const register = await getRegisterCloseReport(businessA, dateRangeSchema.parse({ period }));
+      assert.equal(Number(register.cashSales.cashAmount), expected, period);
+    }
   });
 });

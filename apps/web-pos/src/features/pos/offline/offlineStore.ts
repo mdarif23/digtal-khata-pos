@@ -419,7 +419,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
       // Phase 3: keep this terminal's offline allowances fresh WHILE online
       // so they are in place the moment the connection drops.
       try {
-        const { prepareOffline } = await import("./allocations.js");
+        const { prepareOffline, describeAllowances } = await import("./allocations.js");
         // Lazy import keeps the offlineStore → catalog → offlineStore cycle
         // broken (the catalog hook module must not load statically here).
         const { readPreparedProducts } = await import(
@@ -458,7 +458,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
           at: new Date().toISOString(),
           kind: "recorded_offline",
           clientSaleId: "allocations",
-          detail: `Offline allowances refreshed (${grants.length} grants for ${variantIds.length} variants).`,
+          detail: describeAllowances(grants, variantIds, onStoreServer()),
         });
         await get().refresh();
       } catch {

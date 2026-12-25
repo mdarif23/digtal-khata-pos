@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { writeEvent } from "../../services/eventStreams.js";
 import { and, desc, eq, gt, isNull } from "drizzle-orm";
 import type { Response } from "express";
 import { sql } from "drizzle-orm";
@@ -241,12 +242,8 @@ export async function pushPayload(
   const dead: Response[] = [];
   const frame = `data: ${JSON.stringify({ type: "payload", payload })}\n\n`;
   for (const client of set) {
-    try {
-      client.write(frame);
-      delivered += 1;
-    } catch {
-      dead.push(client);
-    }
+    if (writeEvent(client, frame)) delivered++;
+    else dead.push(client);
   }
   for (const client of dead) set.delete(client);
   if (set.size === 0) clients.delete(displayId);

@@ -194,6 +194,9 @@ export async function createMultipleRefunds(req: Request, res: Response) {
   }
 }
 export async function getDashboardSummary(req: Request, res: Response) {
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  res.once("close", stop);
   try {
     const period = req.query.period;
     const selectedPeriod = period === undefined ? "today" : period;
@@ -231,16 +234,20 @@ export async function getDashboardSummary(req: Request, res: Response) {
     // Optional location scope (?locationId) — validated against the
     // caller's server-side location assignments (403 when unauthorized).
     const locationId = await resolveReportLocationScope(req);
+    if (res.destroyed) return;
     const summary = await salesService.getDashboardSummary(
       getBusinessId(req),
       selectedPeriod,
       staleDays,
       staleLimit,
       locationId,
+      controller.signal,
     );
-    res.status(200).json(summary);
+    if (!res.destroyed) res.status(200).json(summary);
   } catch (err) {
-    sendSafeError(res, err, "Unable to load the dashboard summary.");
+    if (!res.destroyed) sendSafeError(res, err, "Unable to load the dashboard summary.");
+  } finally {
+    res.off("close", stop);
   }
 }
 export async function getAvailableSerials(req: Request, res: Response) {

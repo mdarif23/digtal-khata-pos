@@ -29,8 +29,12 @@ const OPERATING_MODES: { value: BusinessMode; label: string }[] = [
 function subscriptionLabel(
   status: string,
   trial: boolean,
+  accessMode: "full" | "read_only",
   bn: boolean,
 ): string {
+  if (status === "past_due" && accessMode === "full")
+    return bn ? "বিল বাকি, গ্রেস পিরিয়ড চলছে" : "Payment due — access during grace period";
+  if (status === "suspended") return bn ? "স্থগিত, শুধু দেখতে পারবেন" : "Suspended — read-only";
   if (trial && status === "trialing")
     return bn ? "ফ্রি ট্রায়াল চলছে, পূর্ণ সুবিধা" : "Free trial — full access";
   if (trial && status === "expired")
@@ -50,6 +54,13 @@ function DashboardContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { status, user, businesses, refresh, onSignedOut } = useAuth();
+  useEffect(() => {
+    if (status !== "authenticated") return;
+    // Trial grants and payment confirmations may come from another browser.
+    const update = () => { if (!document.hidden) void refresh(); };
+    const timer = setInterval(update, 60_000);
+    return () => clearInterval(timer);
+  }, [status, refresh]);
   const [businessName, setBusinessName] = useState(
     () =>
       searchParams.get("create") ??
@@ -216,6 +227,7 @@ function DashboardContent() {
                           {subscriptionLabel(
                             business.subscription.status,
                             business.subscription.trial,
+                            business.subscription.accessMode,
                             bn,
                           )}
                           {business.subscription.currentPeriodEnd

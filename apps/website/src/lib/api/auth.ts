@@ -59,6 +59,7 @@ export function getAccessToken(): string | null {
 
 export function clearAccessToken(): void {
   accessToken = null;
+  resumeAt = 0;
 }
 
 /** Shown whenever the backend cannot be reached at all (server down, wrong URL). */
@@ -89,6 +90,7 @@ async function request<T>(
       signal: AbortSignal.timeout(AUTH_FETCH_TIMEOUT_MS),
     });
   } catch {
+    if (init.method && init.method !== "GET") return { status: 0, body: null };
     // Network-level failure (backend down, CORS, DNS, timeout) — never an
     // HTTP error. One short retry absorbs dev-mode backend restarts (tsx
     // watch refuses connections for a second or two while reloading).
@@ -124,14 +126,18 @@ export async function refreshSession(): Promise<boolean> {
         if (res.status === 429) {
           resumeAt = Date.now() + (Number(res.headers.get("Retry-After")) || 60) * 1000;
         }
-        if (!res.ok || res.status === 204) return null;
+        if (res.status === 204 || res.status === 401 || res.status === 403) return null;
+        if (!res.ok) throw new Error("Session unavailable");
         const body = (await res.json()) as { accessToken?: string };
-        return body.accessToken ?? null;
+        if (!body.accessToken) throw new Error("Incomplete session");
+        return body.accessToken;
       } catch {
-        return null;
+        if (!refreshDelay()) resumeAt = Date.now() + 5000;
+        return undefined;
       }
     };
     const token = await attempt();
+    if (token === undefined) return false;
     // A login can finish while the initial refresh is in flight.
     if (accessToken === before) accessToken = token;
     return Boolean(accessToken);
@@ -207,14 +213,16 @@ export async function signOut(): Promise<void> {
   }
 }
 
-export async function fetchMe(): Promise<MeResponse | null> {
+/** null means access ended. undefined means the server could not verify it yet. */
+export async function fetchMe(): Promise<MeResponse | null | undefined> {
   let { status, body } = await request<MeResponse>("/api/auth/me");
   if (status === 401) {
     const refreshed = await refreshSession();
-    if (!refreshed) return null;
+    if (!refreshed) return refreshDelay() ? undefined : null;
     ({ status, body } = await request<MeResponse>("/api/auth/me"));
   }
-  if (status !== 200 || !body) return null;
+  if (status === 401 || status === 403) return null;
+  if (status !== 200 || !body?.user || !Array.isArray(body.businesses)) return undefined;
   return body;
 }
 

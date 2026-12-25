@@ -93,6 +93,11 @@ async function insertClaimEvent(
   });
 }
 
+function receivedAt(businessId: number, value: string) {
+  if (value.includes("T")) return new Date(value);
+  return sql<Date>`(${value}::date::timestamp AT TIME ZONE (SELECT timezone FROM businesses WHERE id = ${businessId}))`;
+}
+
 export async function createClaim(
   businessId: number,
   actorUserId: number,
@@ -147,7 +152,7 @@ export async function createClaim(
         claimType: payload.claimType,
         status: "submitted",
         reportedProblem: payload.reportedProblem,
-        receivedDate: payload.receivedDate ? new Date(payload.receivedDate) : new Date(),
+        receivedDate: payload.receivedDate ? receivedAt(businessId, payload.receivedDate) : new Date(),
       })
       .returning();
     if (!claim) throw new Error("Failed to create warranty claim.");
@@ -269,6 +274,9 @@ export async function getClaimDetail(businessId: number, claimId: number) {
   const [claim] = await db
     .select({
       claim: warrantyClaims,
+      timezone: sql<string>`(SELECT timezone FROM businesses WHERE id = ${businessId})`,
+      receivedDay: sql<string | null>`to_char(${warrantyClaims.receivedDate} AT TIME ZONE
+        (SELECT timezone FROM businesses WHERE id = ${businessId}), 'YYYY-MM-DD')`,
       warrantyNumber: warrantiesTable.warrantyNumber,
       warrantyExpiryDate: warrantiesTable.expiryDate,
       warrantyStartDate: warrantiesTable.startDate,
@@ -387,7 +395,7 @@ export async function updateClaimInspection(
       .set({
         status: "under_inspection",
         inspectionNotes: data.inspectionNotes ?? claim.inspectionNotes,
-        receivedDate: data.receivedDate ? new Date(data.receivedDate) : claim.receivedDate,
+        receivedDate: data.receivedDate ? receivedAt(businessId, data.receivedDate) : claim.receivedDate,
         updatedAt: new Date(),
       })
       .where(eq(warrantyClaims.id, claim.id))

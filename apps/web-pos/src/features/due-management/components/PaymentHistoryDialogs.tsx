@@ -20,7 +20,8 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/common/EmptyState";
 import { History } from "lucide-react";
-import { formatCurrency, formatDate } from "@/lib/format";
+import { formatCurrency } from "@/lib/format";
+import { formatBusinessDate } from "../lib/format";
 
 function HistorySkeleton() {
   return (
@@ -56,7 +57,7 @@ export function SalePaymentHistoryDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>
             Payment history — {historyQuery.data?.invoiceNumber ?? "invoice"}
@@ -81,18 +82,22 @@ export function SalePaymentHistoryDialog({
                   <TableHead>Date</TableHead>
                   <TableHead>Method</TableHead>
                   <TableHead>Reference</TableHead>
+                  <TableHead>Notes</TableHead>
                   <TableHead className="text-right">Amount</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {payments.map((payment) => (
                   <TableRow key={payment.id}>
-                    <TableCell>{formatDate(payment.paymentDate)}</TableCell>
+                    <TableCell>{formatBusinessDate(payment.paymentDate, historyQuery.data?.timezone)}</TableCell>
                     <TableCell className="capitalize">
                       {payment.paymentMethod.replace("_", " ")}
                     </TableCell>
-                    <TableCell className="font-mono text-xs">
+                    <TableCell className="max-w-40 whitespace-normal break-all font-mono text-xs">
                       {payment.reference ?? "—"}
+                    </TableCell>
+                    <TableCell className="max-w-56 whitespace-pre-wrap break-words text-xs">
+                      {payment.notes ?? "—"}
                     </TableCell>
                     <TableCell className="text-right font-medium tabular-nums">
                       {formatCurrency(payment.amount)}
@@ -122,7 +127,7 @@ export function PurchasePaymentHistoryDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>
             Payment history —{" "}
@@ -147,6 +152,7 @@ export function PurchasePaymentHistoryDialog({
                 <TableRow>
                   <TableHead>Date</TableHead>
                   <TableHead>Method</TableHead>
+                  <TableHead>Reference</TableHead>
                   <TableHead>Notes</TableHead>
                   <TableHead className="text-right">Amount</TableHead>
                 </TableRow>
@@ -154,12 +160,15 @@ export function PurchasePaymentHistoryDialog({
               <TableBody>
                 {payments.map((payment) => (
                   <TableRow key={payment.id}>
-                    <TableCell>{formatDate(payment.paymentDate)}</TableCell>
+                    <TableCell>{formatBusinessDate(payment.paymentDate, historyQuery.data?.timezone)}</TableCell>
                     <TableCell className="capitalize">
                       {payment.isAdvanceAllocation ? (payment.amount < 0 ? "Advance reversed" : "Advance applied") : payment.method.replace("_", " ")}
                     </TableCell>
-                    <TableCell className="max-w-40 truncate text-xs">
-                      {payment.externalReference ?? payment.notes ?? "—"}
+                    <TableCell className="max-w-40 whitespace-normal break-all font-mono text-xs">
+                      {payment.externalReference ?? "—"}
+                    </TableCell>
+                    <TableCell className="max-w-56 whitespace-pre-wrap break-words text-xs">
+                      {payment.notes ?? "—"}
                     </TableCell>
                     <TableCell className="text-right font-medium tabular-nums">
                       {formatCurrency(payment.amount)}

@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Button } from "@/components/ui/button";
 import { SummaryCard } from "@/components/common/SummaryCard";
 import { useDueSummary, useDueTrend } from "../hooks/useDueManagement";
 import { formatCurrency } from "@/lib/format";
@@ -73,8 +74,23 @@ export function DueSummaryCards() {
     (point) => point.collected > 0 || point.paidToSuppliers > 0,
   );
 
+  if (!summary && (summaryQuery.isError || summaryQuery.isPaused)) {
+    return (
+      <div role="alert" className="flex flex-wrap items-center gap-3">
+        Unable to load the current balances. Check your connection.
+        <Button variant="outline" onClick={() => void summaryQuery.refetch()}>Retry balances</Button>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
+      {summary && (summaryQuery.isError || summaryQuery.isPaused) && (
+        <div role="alert" className="flex flex-wrap items-center gap-3">
+          Balances could not be refreshed. Showing the last available totals.
+          <Button variant="outline" onClick={() => void summaryQuery.refetch()}>Retry balances</Button>
+        </div>
+      )}
       {/* Receivables and payables are deliberately kept in separate groups;
           never merge them into a single net number. */}
       <div>
@@ -158,6 +174,11 @@ export function DueSummaryCards() {
         <CardContent>
           {trendQuery.isLoading ? (
             <Skeleton className="h-56 w-full" />
+          ) : trendQuery.isError || trendQuery.isPaused ? (
+            <div role="alert" className="flex flex-wrap items-center gap-3">
+              Unable to refresh the payment trend.
+              <Button variant="outline" onClick={() => void trendQuery.refetch()}>Retry trend</Button>
+            </div>
           ) : !hasTrendActivity ? (
             <p className="py-10 text-center text-sm text-muted-foreground">
               No payments recorded in this period yet.

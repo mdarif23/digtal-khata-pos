@@ -144,9 +144,10 @@ export function ProductInfoInput({
         form={form}
       />
       <div>
-        <FieldLabel className="text-sm">Weight</FieldLabel>
+        <FieldLabel htmlFor={`variants.${variantIndex}.weight`} className="text-sm">Weight</FieldLabel>
         <div className="mt-1 flex gap-2">
           <InputField
+            numberFormat="weight"
             placeholder="0.0000"
             label=""
             type="number"

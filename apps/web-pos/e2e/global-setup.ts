@@ -1,8 +1,7 @@
 import { execFileSync } from "node:child_process";
 
-// The free-trial plan row is NOT part of migrations — the integration suites
-// seed it themselves (tenancy.integration.test.ts) and so must E2E: without
-// it, every new business gets 403 SUBSCRIPTION_REQUIRED on writes.
+// Override the default trial limits and features in the disposable database
+// so the E2E fixtures can exercise all enabled modules.
 const DB_URL =
   process.env.E2E_DATABASE_URL ??
   "postgresql://postgres@localhost:5433/ezpos_test";

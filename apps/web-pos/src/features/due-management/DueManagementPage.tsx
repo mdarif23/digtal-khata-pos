@@ -120,6 +120,7 @@ export function DueManagementPage() {
       setPaymentTarget({
         kind: "customer",
         saleId: row.saleId,
+        timezone: row.timezone,
         customerName: row.customerName ?? "Walk-in customer",
         invoiceNumber: row.invoiceNumber,
         outstandingAmount: row.outstandingAmount,
@@ -152,6 +153,7 @@ export function DueManagementPage() {
       setPaymentTarget({
         kind: "supplier",
         purchaseId: row.purchaseId,
+        timezone: row.timezone,
         supplierName: row.supplierName ?? "Supplier",
         purchaseInvoice: row.purchaseInvoice,
         outstandingAmount: row.outstandingAmount,

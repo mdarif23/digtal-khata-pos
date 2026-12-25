@@ -353,6 +353,8 @@ describe("reporting consistency integration", { skip: !runIntegration }, () => {
       `/api/reports/sales/summary?${RANGE}`,
     );
     assert.equal(report.status, 200, "summary status");
+    assert.equal(typeof report.body.data.periodBounds.start, "string");
+    assert.equal(typeof report.body.data.periodBounds.end, "string");
     const reportData = (
       report.body as {
         data?: { totals?: { total_net_sales?: number } };
@@ -367,10 +369,10 @@ describe("reporting consistency integration", { skip: !runIntegration }, () => {
   });
 
   it("refunds do not inflate profit (discounted restock + non-restock)", async () => {
-    // Item profit: S1 300 + S2 180 + S3 120 + S4 60 = 660.
+    // Item profit: S1 300 + S2 180 + S3 100 + S4 60 = 640.
     // Refund money: 180 + 100 = 280. Restocked cost back: 80 (S3 only).
-    // Consistent profit: 660 − 280 + 80 = 460. (The old formula would have
-    // reported 660 — refunds inflating profit.)
+    // S3's BDT 20 discount must reduce profit once. Its restocked return
+    // removes exactly the remaining margin, leaving zero contribution.
     const profit = await api(
       owner,
       "GET",
@@ -387,10 +389,10 @@ describe("reporting consistency integration", { skip: !runIntegration }, () => {
         };
       };
     }>(profit).data.totals;
-    assert.equal(Number(totals.totalGrossProfit), 660);
+    assert.equal(Number(totals.totalGrossProfit), 640);
     assert.equal(Number(totals.totalRefundMoney), 280);
     assert.equal(Number(totals.totalRestockedCost), 80);
-    assert.equal(Number(totals.adjustedGrossProfit), 460);
+    assert.equal(Number(totals.adjustedGrossProfit), 440);
 
     // Dashboard net profit = profit report − expenses (no expenses here).
     const dashboard = await api(owner, "GET", "/api/dashboard_summary?period=365d");
@@ -402,7 +404,51 @@ describe("reporting consistency integration", { skip: !runIntegration }, () => {
       (dashboard.body as { expensesSummary: { current_expenses: string }[] })
         .expensesSummary[0]!.current_expenses,
     );
-    assert.equal(netProfit + expenses, 460);
+    assert.equal(netProfit + expenses, 440);
+  });
+
+  it("keeps inclusive VAT out of product discounts and reconciles profit after returns", async () => {
+    const { connectTestDb } = await import("./helpers/db.js");
+    const client = await connectTestDb();
+    // Model the same 500 net sale as five VAT-inclusive units at 102.
+    try {
+      const changed = await client.query(`UPDATE sale_items
+        SET selling_price=102, tax_detail='[{"isInclusive":true,"amount":10}]', tax_amount=10
+        WHERE business_id=$1 AND variant_id=$2 AND quantity=5`, [owner.businessId, variantId]);
+      assert.equal(changed.rowCount, 1);
+      const products = await api(owner, "GET", `/api/reports/sales/products?${RANGE}`);
+      assert.equal(products.status, 200);
+      const [product] = products.body.data.data;
+      assert.equal(Number(product.totalDiscount), 20);
+      assert.equal(Number(product.netSales), 800);
+      assert.equal(Number(product.grossProfit), 440);
+    } finally {
+      await client.query(`UPDATE sale_items SET selling_price=100, tax_detail='[]', tax_amount=0
+        WHERE business_id=$1 AND variant_id=$2 AND quantity=5`, [owner.businessId, variantId]);
+      await client.end();
+    }
+  });
+
+  it("counts unpaid expenses on the business calendar day in both dashboard cards", async () => {
+    const { connectTestDb } = await import("./helpers/db.js");
+    const client = await connectTestDb();
+    let id: number | undefined;
+    try {
+      const inserted = await client.query(`INSERT INTO expenses
+        (business_id,location_id,title,amount,paid_amount,expense_date,payment_status)
+        SELECT id,$2,'Unpaid expense',100,0,(now() AT TIME ZONE timezone)::date,'unpaid'
+        FROM businesses WHERE id=$1 RETURNING id`, [owner.businessId, locationA]);
+      id = inserted.rows[0].id;
+      const today = await api(owner, "GET", "/api/dashboard_summary?period=today");
+      assert.equal(today.status, 200);
+      assert.equal(Number(today.body.expensesSummary[0].current_expenses), 100);
+      assert.equal(Number(today.body.netProfit[0].current_net_profit), 340);
+      const yesterday = await api(owner, "GET", "/api/dashboard_summary?period=yesterday");
+      assert.equal(Number(yesterday.body.expensesSummary[0].current_expenses), 0);
+    } finally {
+      if (id !== undefined) await client.query("DELETE FROM expenses WHERE business_id=$1 AND id=$2", [owner.businessId, id]);
+      await client.end();
+    }
   });
 
   it("location comparison totals match the consolidated reports", async () => {

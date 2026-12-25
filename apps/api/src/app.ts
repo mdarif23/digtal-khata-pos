@@ -104,8 +104,8 @@ import {
   NotFoundError,
 } from "./utils/handleError.js";
 import { env } from "./config/env.js";
-import { db } from "./db/schema/index.js";
-import { sql } from "drizzle-orm";
+import { databasePoolStats, pool, isDatabaseUnavailable } from "./db/schema/index.js";
+import { createApiDiagnostics, noteApiFailure, readinessProbe } from "./services/apiDiagnostics.js";
 
 /**
  * Builds the fully-wired Express app (routes + error handling) without
@@ -114,8 +114,9 @@ import { sql } from "drizzle-orm";
 import { storeBoundary, storeIdentity, storeReady } from "./store/runtime.js";
 import deviceRouter from "./store/devices.routes.js";
 
-export function buildApp() {
+export function buildApp(diagnostics = createApiDiagnostics({ pool: databasePoolStats })) {
   const app = express();
+  app.use(diagnostics.middleware);
   // middleware
   // Preflight carries no Bearer key. The actual GET may expose catalog data
   // only after the publishable key has passed its origin and scope checks.
@@ -126,7 +127,7 @@ export function buildApp() {
   app.use(
     cors({
       origin: env.corsOrigins,
-      exposedHeaders: ["Retry-After", "X-Ezpos-Runtime"],
+      exposedHeaders: ["Retry-After", "X-Ezpos-Runtime", "X-Request-Id"],
       credentials: true,
     }),
   );
@@ -162,11 +163,12 @@ export function buildApp() {
   });
   app.use(storeBoundary);
 
-  app.use((req, _res, next) => runAuditRequest(
+  app.use((req, res, next) => runAuditRequest(
     () => req.membership && req.user
       ? { businessId: req.membership.businessId, membershipId: req.membership.membershipId, userId: req.user.id, roleName: req.membership.roleName }
       : null,
     next,
+    res.get("X-Request-Id"),
   ));
 
   // Baseline security headers (kept dependency-free; a CSP belongs to the
@@ -179,15 +181,15 @@ export function buildApp() {
     next();
   });
 
-  // Liveness/readiness probe for load balancers and container runtimes.
+  // Keep process liveness independent from database readiness.
+  app.get("/livez", (_req, res) => res.set("Cache-Control", "no-store").json({ status: "ok" }));
+  // The pg client deadline also releases a half-open socket if the server
+  // never replies. Limit it to this read-only probe, never ordinary writes.
+  const readinessQuery = { text: "SELECT 1", query_timeout: 1_800 };
+  const ready = readinessProbe(() => pool.query(readinessQuery));
   app.get("/healthz", async (_req: Request, res: Response) => {
-    try {
-      await db.execute(sql`SELECT 1`);
-      res.status(200).json({ status: "ok" });
-    } catch (err) {
-      console.error("Health check failed:", err);
-      res.status(503).json({ status: "unhealthy" });
-    }
+    const ok = await ready();
+    res.set("Cache-Control", "no-store").status(ok ? 200 : 503).json({ status: ok ? "ok" : "unhealthy" });
   });
 
   // The bridge installer must be available before the first sign-in.
@@ -297,7 +299,12 @@ export function buildApp() {
 
   // error handling
   app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
-    console.error(err);
+    if (res.headersSent) return next(err);
+    if (isDatabaseUnavailable(err)) {
+      noteApiFailure(res, err, true);
+      return res.status(503).json({ success: false, code: "DATABASE_UNAVAILABLE",
+        message: "Database temporarily unavailable. Verify any pending operation before retrying." });
+    }
 
     if (err instanceof BadRequestError) {
       return res.status(400).json({ success: false, message: err.message });
@@ -338,7 +345,8 @@ export function buildApp() {
 
     // Fallback for standard Errors or unknown issues. Never return err.message
     // here — it can contain SQL fragments, driver messages, or internal paths.
-    // Detailed errors stay in the server log above only.
+    // The diagnostics middleware records the failed route and request ID.
+    noteApiFailure(res, err);
     return res
       .status(500)
       .json({ success: false, message: "An unexpected server error occurred." });

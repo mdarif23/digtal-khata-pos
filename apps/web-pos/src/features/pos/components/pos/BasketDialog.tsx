@@ -157,13 +157,14 @@ export function BasketDialog({blocked,customerId,pricing,extras,unsupported,rest
         })) throw Error("The package has changed. Check the catalog before opening this hold.");
         if (missing.length || lines.length!==result.items.length || useCartStore.getState().cart.length)
           throw Error("Check the catalog and retry. The retrieved basket is still saved.");
-        await request({action:"ack",key:result.key});
-        reset();
-        store.addHoldItemsToCart(lines.map((line,index)=>{
+        await store.addHoldItemsToCart(lines.map((line,index)=>{
           const saved=result.items[index]!;
           return {...line,...(saved.priceOverride && {priceOverride:saved.priceOverride}),
             ...(saved.batch && {batchNumber:saved.batch})};
-        }));
+        }), async () => {
+          await request({action:"ack",key:result.key});
+          reset();
+        });
         restore(result);
       } else {
         await request({action:"ack",key:result.key});

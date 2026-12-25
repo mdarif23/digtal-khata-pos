@@ -21,6 +21,7 @@ import type { AddressInfo } from "node:net";
 import { ensureRbacSeed } from "../rbac/seed.js";
 import { env } from "../config/env.js";
 import { buildApp } from "../app.js";
+import { db } from "../db/schema/index.js";
 
 const runIntegration =
   process.env.INTEGRATION_TESTS === "1" && Boolean(process.env.DATABASE_URL);
@@ -139,6 +140,53 @@ describe("auth + business integration", { skip: !runIntegration }, () => {
     assert.equal(body.message, "Invalid email or password.");
   });
 
+  it("keeps preflight available and returns 503 instead of a false logout on a failed lookup", async (t) => {
+    const query = t.mock.method(db, "select", () => {
+      throw Object.assign(new Error("simulated checkout timeout"), { code: "EZPOS_DB_ACQUIRE_TIMEOUT" });
+    });
+    const preflight = await fetch(`${baseUrl}/api/auth/me`, {
+      method: "OPTIONS",
+      headers: { Origin: env.corsOrigins[0]!, "Access-Control-Request-Method": "GET" },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(query.mock.callCount(), 0);
+    const me = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    assert.equal(me.status, 503);
+    assert.equal(query.mock.callCount(), 1);
+    assert.equal((await me.json() as { code: string }).code, "DATABASE_UNAVAILABLE");
+    const refresh = await fetch(`${baseUrl}/api/auth/refresh`, {
+      method: "POST", headers: { Cookie: refreshTokenCookie },
+    });
+    assert.equal(refresh.status, 503);
+    assert.equal(refresh.headers.get("set-cookie"), null);
+  });
+
+  it("rolls back the old refresh credential if saving its replacement fails", async (t) => {
+    const transaction = db.transaction.bind(db);
+    let interrupted = false;
+    t.mock.method(db, "transaction", (callback: Parameters<typeof db.transaction>[0]) =>
+      transaction(async tx => {
+        t.mock.method(tx, "insert", () => {
+          interrupted = true;
+          throw Object.assign(new Error("simulated statement timeout"), { code: "57014" });
+        });
+        return callback(tx);
+      }));
+    const refresh = () => fetch(`${baseUrl}/api/auth/refresh`, {
+      method: "POST", headers: { Cookie: refreshTokenCookie },
+    });
+    const failure = await refresh();
+    assert.equal(interrupted, true);
+    assert.equal(failure.status, 503);
+    assert.equal(failure.headers.get("set-cookie"), null);
+    t.mock.restoreAll();
+    const retry = await refresh();
+    assert.equal(retry.status, 200);
+    refreshTokenCookie = (retry.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  });
+
   it("rotates the refresh token and invalidates the previous one", async () => {
     const first = await fetch(`${baseUrl}/api/auth/refresh`, {
       method: "POST",
@@ -154,6 +202,7 @@ describe("auth + business integration", { skip: !runIntegration }, () => {
       headers: { Cookie: refreshTokenCookie },
     });
     assert.equal(reuse.status, 401);
+    assert.equal(reuse.headers.get("set-cookie"), null, "a losing tab must not delete the winner's cookie");
 
     // ...while the NEW token keeps working.
     const second = await fetch(`${baseUrl}/api/auth/refresh`, {

@@ -16,6 +16,8 @@
   "storeCredit": "Store credit",
   "creditAvailable": "Credit available",
   "couponPlaceholder": "Coupon code (optional)",
+  "couponAndCharges": "Coupon and charges",
+  "linePricing": "Discount and pricing for {{name}}",
   "enterChargeLabel": "Enter a charge label.",
   "enterValidAmount": "Enter a valid amount.",
   "maxCharges": "Up to 20 charges per sale.",

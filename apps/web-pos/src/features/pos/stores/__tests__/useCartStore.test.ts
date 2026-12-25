@@ -265,6 +265,21 @@ describe("checkout idempotency key", () => {
 });
 
 describe("resumeHeldItems", () => {
+  it("keeps a deactivated pack and loose pieces on one editable stock reservation", async () => {
+    catalogState.products = [product(1, [variant(11)])];
+    const loose = { variantId: 11, quantity: 1, productName: "Rice" };
+    const pack = { ...loose, uomConversionId: 9001, conversionFactor: 6 };
+    const { lines } = await resumeHeldItems([pack, loose]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ quantity: 7, enteredQuantity: 7, uomConversionId: null });
+    await useCartStore.getState().addHoldItemsToCart(lines, async () => {});
+    expect(catalogState.tryTakeVariantStock).toHaveBeenCalledWith(11, 7);
+    useCartStore.getState().addCartQuantity(11, null);
+    expect(useCartStore.getState().cart[0]?.quantity).toBe(8);
+    await expect(resumeHeldItems([pack, { ...loose, discount: { type: "fixed", value: 5 } }]))
+      .rejects.toThrow(/still on hold/);
+  });
+
   it("rebuilds lines from the live catalog and reports missing products", async () => {
     const live = product(1, [variant(11)]);
     catalogState.products = [live];

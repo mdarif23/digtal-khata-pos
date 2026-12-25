@@ -13,6 +13,7 @@ import {
 import {
   API_BASE,
   getAccessToken,
+  sendPortalRequest,
   SERVER_UNREACHABLE_MESSAGE,
 } from "@/lib/api/auth";
 
@@ -37,11 +38,14 @@ async function request<T>(
   }
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, {
+    const send = () => fetch(`${API_BASE}${path}`, {
       ...rest,
       headers,
       signal: rest.signal ?? AbortSignal.timeout(20000),
     });
+    res = businessId === undefined
+      ? await send()
+      : await sendPortalRequest(send, rest.method, headers, token);
   } catch {
     return { ok: false, status: 0, message: SERVER_UNREACHABLE_MESSAGE };
   }

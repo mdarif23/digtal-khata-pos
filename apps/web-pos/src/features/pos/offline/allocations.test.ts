@@ -1,11 +1,20 @@
 import { expect, it, vi } from "vitest";
-import { debitGrants } from "./allocations.js";
+import { debitGrants, describeAllowances } from "./allocations.js";
 vi.mock("../../../api/axios.js",()=>({default:{}}));
 
 const grant={variantId:7,policy:"allocated" as const,remainingQty:1.125,allocatedQty:1.125,consumedQty:0,
   expiresAt:"2026-12-14T06:00:00Z"};
 const now=Date.parse(grant.expiresAt)-1;
 const cart=[{variantId:7,baseQty:1},{variantId:7,baseQty:0.125}];
+it("distinguishes zero, missing and positive allowances in readiness feedback", () => {
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  const grants = [7, 8, 9, 12].map(variantId => ({ ...grant, variantId, expiresAt, remainingQty: 0 }));
+  const ids = [7, 8, 9, 10, 11, 12];
+  expect(describeAllowances(grants, ids, false)).toContain("0 of 6 variants have a positive allowance. 4 have no usable units and 2 have no grant.");
+  grants[0]!.remainingQty = 1;
+  expect(describeAllowances(grants, ids, false)).toContain("1 of 6");
+  expect(describeAllowances(grants, ids, true)).toContain("0 of 6");
+});
 it("requires an explicit store hold and checks expiry after combining base units",()=>{
   expect(()=>debitGrants([grant],cart,now,true)).toThrow(/reserve/);
   const held={...grant,storeHeld:true};

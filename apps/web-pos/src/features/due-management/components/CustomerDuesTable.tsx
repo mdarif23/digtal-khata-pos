@@ -36,9 +36,9 @@ import {
   features,
   type DataTableFeatures,
 } from "@/components/common/data-table/data-table-features.js";
-import { formatCurrency, formatDate } from "@/lib/format";
+import { formatCurrency } from "@/lib/format";
 import type { CustomerDueRow } from "../api/dueManagement.api";
-import { statusLabel, statusTone } from "../lib/format";
+import { formatBusinessDate, statusLabel, statusTone } from "../lib/format";
 
 /** Money columns render right-aligned with aligned digits. */
 const MONEY_COLUMNS = new Set(["totalAmount", "paidAmount", "outstandingAmount"]);
@@ -88,7 +88,7 @@ function createColumns(
       ),
       cell: ({ row }) => (
         <div>
-          <p>{formatDate(row.original.invoiceDate)}</p>
+          <p>{formatBusinessDate(row.original.invoiceDate, row.original.timezone)}</p>
           {row.original.isOverdue ? (
             <StatusBadge tone="danger" className="mt-1">
               Overdue

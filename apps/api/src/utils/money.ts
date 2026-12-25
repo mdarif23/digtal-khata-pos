@@ -105,7 +105,9 @@ function tzOffsetMs(utcMs: number, timezone: string): number {
     const asUtc = Date.parse(
       `${parts.year}-${parts.month}-${parts.day}T${parts.hour === "24" ? "00" : parts.hour}:${parts.minute}:${parts.second}Z`,
     );
-    return asUtc - utcMs;
+    // Intl formatted the local side only to the second. Compare like
+    // precision so an inclusive .999 boundary stays on its original day.
+    return asUtc - Math.floor(utcMs / 1000) * 1000;
   } catch {
     return 0; // invalid timezone — treat as UTC
   }
@@ -125,8 +127,13 @@ export function businessLocalToUtcWall(
 ): string {
   const guess = Date.parse(`${dateStr}T${timeStr}Z`);
   if (Number.isNaN(guess)) return `${dateStr} ${timeStr}`;
-  const offset = tzOffsetMs(guess, timezone);
-  return new Date(guess - offset)
+  const candidate = guess - tzOffsetMs(guess, timezone);
+  // The UTC guess and the intended local time may straddle a DST change.
+  // Keep the initial mapping for nonexistent local times in a spring gap.
+  const corrected = guess - tzOffsetMs(candidate, timezone);
+  const utc = corrected === candidate || corrected + tzOffsetMs(corrected, timezone) === guess
+    ? corrected : candidate;
+  return new Date(utc)
     .toISOString()
     .slice(0, timeStr.length === 8 ? 19 : 23)
     .replace("T", " ");

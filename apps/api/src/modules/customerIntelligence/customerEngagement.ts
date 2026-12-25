@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { recordAuditInTx } from "../../services/audit.js";
-import { merchandiseRevenueSql, netRefundSql } from "../sales/sales.reportingAmounts.js";
+import { merchandiseRevenueSql, netRefundSql } from "../../utils/salesReportingAmounts.js";
 import { BadRequestError, ConflictError, NotFoundError } from "../../utils/handleError.js";
 import { lockCustomerMarketing } from "../customers/customers.service.js";
 import { allowedChannelSql, campaignContactDigest, unsubscribeUrl } from "./customerCampaignDispatch.js";

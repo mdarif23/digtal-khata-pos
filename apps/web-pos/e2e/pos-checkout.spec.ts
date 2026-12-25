@@ -56,6 +56,86 @@ test("POS boots the session and adds a seeded product to the cart", async ({
   await expect(payment.getByRole("button", { name: "Confirm Payment" })).toBeDisabled();
 });
 
+test("dashboard times out a stalled refresh and never exports another period's figures", async ({ page, request }) => {
+  test.setTimeout(65_000);
+  const business = await seedBusiness(request);
+  await injectSession(page.context(), business);
+  await page.goto("/dashboard");
+  const download = page.getByRole("button", { name: "Export report" });
+  await expect(download).toBeEnabled({ timeout: 20_000 });
+  // Let the client's timeout cancel this request. The retry goes to the API.
+  await page.route("**/api/dashboard_summary**", () => {}, { times: 1 });
+  await page.getByLabel("Dashboard date range").selectOption("yesterday");
+  await expect(download).toBeDisabled();
+  await expect(page.getByText(/Dashboard data could not be refreshed/)).toBeVisible({ timeout: 21_000 });
+  await expect(page.getByRole("region", { name: /financial summary/i })).toHaveCount(0);
+  await expect(download).toBeDisabled();
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("region", { name: "Yesterday financial summary" })).toBeVisible();
+  await expect(download).toBeEnabled();
+});
+
+test("receipt printer controls fit narrow previews for both thermal sizes and A4", async ({ page, request }) => {
+  const business = await seedBusiness(request);
+  const name = "Receipt width test";
+  await seedProduct(request, business, name);
+  await injectSession(page.context(), business);
+  await page.addInitScript(() => {
+    if (!("usb" in navigator)) Object.defineProperty(navigator, "usb", { value: {} });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Not now" }).click();
+  await page.getByText(name, { exact: true }).first().click();
+  await page.getByRole("button", { name: /charge customer/i }).click();
+  await page.getByRole("spinbutton", { name: "Cash Receive" }).fill("100");
+  await page.getByRole("button", { name: "Confirm Payment" }).click();
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Document Preview & Print" });
+  await dialog.getByLabel("Receipt printer").selectOption("usb");
+  for (const width of [1440, 640, 375, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const paper of [/80mm/i, /58mm/i, /Invoice \(A4\)/i]) {
+      await dialog.getByRole("button", { name: paper }).click();
+      const connect = dialog.getByRole("button", { name: "Connect printer" });
+      await connect.scrollIntoViewIfNeeded();
+      await expect(connect).toBeInViewport({ ratio: 1 });
+      await expect.poll(() => dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    }
+  }
+});
+
+test("laptop cart keeps five lines and checkout visible after creating a customer", async ({ page, request }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const business = await seedBusiness(request);
+  const names = Array.from({ length: 8 }, (_, i) => `Cart test item ${i + 1}`);
+  for (const name of names) await seedProduct(request, business, name);
+  await injectSession(page.context(), business);
+  await page.goto("/");
+  const setup = page.getByRole("dialog", { name: "Set up this PC as your sales terminal?" });
+  await setup.getByRole("button", { name: "Not now" }).click();
+  const cart = page.locator("#cart-form");
+  const charge = cart.getByRole("button", { name: /Charge customer/i });
+  for (const name of names) {
+    await page.getByText(name, { exact: true }).first().click();
+    await expect(cart.getByText(name, { exact: true })).toHaveCount(1);
+  }
+  await cart.getByRole("button", { name: "Add a new customer" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add customer" });
+  await dialog.getByLabel("Name", { exact: true }).fill("New shopper");
+  await dialog.getByLabel("Phone", { exact: true }).fill("01712345678");
+  await dialog.getByRole("button", { name: "Save customer" }).click();
+  await expect(cart.getByLabel("Select a customer", { exact: true })).toHaveValue("New shopper");
+  await expect(cart.locator("summary").filter({ hasText: "New shopper" })).toBeInViewport();
+  const rows = cart.getByTestId("cart-line");
+  await expect(rows).toHaveCount(8);
+  await expect(rows.nth(4)).toBeInViewport({ ratio: 1 });
+  await expect(charge).toBeInViewport({ ratio: 1 });
+  await rows.last().scrollIntoViewIfNeeded();
+  await expect(rows.last()).toBeInViewport({ ratio: 1 });
+  await expect(charge).toBeInViewport({ ratio: 1 });
+  await expect(cart.getByText("Total due", { exact: true })).toBeInViewport();
+});
+
 test("restores the edited cart after a refresh before payment without submitting a sale", async ({ page, request }) => {
   const business = await seedBusiness(request);
   const name = `Unpaid cart ${Date.now()}`;

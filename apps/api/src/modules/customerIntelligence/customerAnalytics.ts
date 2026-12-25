@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
-import { merchandiseRevenueSql, netRefundSql } from "../sales/sales.reportingAmounts.js";
+import { merchandiseRevenueSql, netRefundSql } from "../../utils/salesReportingAmounts.js";
 import { BadRequestError, NotFoundError } from "../../utils/handleError.js";
 import { addDays, daysBetween, backtestCadence, buildCohorts, matchesSegment, rankScores, summarizePurchases, type Purchase, type SegmentFilter } from "./customerMetrics.js";
 

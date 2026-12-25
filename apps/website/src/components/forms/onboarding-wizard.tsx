@@ -110,7 +110,7 @@ function OnboardingContent() {
   const [planFailed, fail] = useState(false);
   const [planAttempt, retryPlan] = useState(0);
 
-  const [step, setStep] = useState<Step>(0);
+  const [step, changeStep] = useState<Step>(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -137,6 +137,11 @@ function OnboardingContent() {
   } | null>(null);
 
   const membership = businesses.find((b) => b.businessId === businessId);
+  const readOnly = membership?.subscription.accessMode === "read_only";
+  function setStep(next: Step) {
+    setError(null);
+    changeStep(next);
+  }
 
   useEffect(() => {
     if (status === "anonymous") router.replace("/sign-in");
@@ -154,13 +159,11 @@ function OnboardingContent() {
       if (result.ok && result.data?.business.mode) {
         const loadedMode = result.data.business.mode;
         setMode(loadedMode);
-        if (loadedMode === "online_only" && locationName === "Main Store") {
-          setLocationName("Online Store");
+        if (loadedMode === "online_only") {
+          setLocationName((current) => current === "Main Store" ? "Online Store" : current);
         }
       }
     })();
-    // Run once per business; locationName is read for the untouched default.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [businessId]);
 
   useEffect(() => {
@@ -184,7 +187,7 @@ function OnboardingContent() {
     return () => {
       stale = true;
     };
-  }, [step, businessId, planAttempt]);
+  }, [step, businessId, planAttempt, membership?.subscription.status, membership?.subscription.accessMode, membership?.subscription.currentPeriodEnd]);
 
   if (status !== "authenticated") {
     return (
@@ -333,6 +336,18 @@ function OnboardingContent() {
         )}
       </div>
 
+      {readOnly && step < 3 && (
+        <div className="mt-6">
+          <Alert tone="warning" title={bn ? "ব্যবসাটি এখন শুধু দেখা যাবে" : "This business is read-only"}>
+            <p>{bn ? "পরিবর্তন সংরক্ষণ করতে একটি প্ল্যান সক্রিয় করুন। এরপর সেটআপে ফিরে আসুন।"
+              : "Activate a plan to save changes. You can return to setup after activation."}</p>
+            <Button className="mt-3" onClick={() => {
+              localStorage.setItem("ezpos-active-business", String(businessId));
+              router.push("/account/subscription");
+            }}>{bn ? "প্ল্যান দেখুন" : "Review subscription"}</Button>
+          </Alert>
+        </div>
+      )}
       {error ? (
         <div className="mt-6">
           <Alert tone="warning" title={t(bn, "Please check")} role="alert">
@@ -403,7 +418,7 @@ function OnboardingContent() {
             autoComplete="street-address"
           />
           <div className="flex gap-3">
-            <Button className="flex-1" onClick={step1} disabled={busy}>
+            <Button className="flex-1" onClick={step1} disabled={busy || readOnly}>
               {busy ? t(bn, "Saving…") : t(bn, "Continue")}
             </Button>
             <Button
@@ -440,7 +455,7 @@ function OnboardingContent() {
             onChange={(event) => setLocationAddress(event.target.value)}
           />
           <div className="flex gap-3">
-            <Button className="flex-1" onClick={step2} disabled={busy}>
+            <Button className="flex-1" onClick={step2} disabled={busy || readOnly}>
               {busy ? t(bn, "Saving…") : t(bn, "Continue")}
             </Button>
             <Button
@@ -497,7 +512,7 @@ function OnboardingContent() {
             </select>
           </div>
           <div className="flex gap-3">
-            <Button className="flex-1" onClick={step3} disabled={busy}>
+            <Button className="flex-1" onClick={step3} disabled={busy || readOnly}>
               {busy ? t(bn, "Saving…") : t(bn, "Continue")}
             </Button>
             <Button

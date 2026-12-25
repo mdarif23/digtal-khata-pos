@@ -55,6 +55,7 @@ export function ShowVariants({
   type,
 }: ShowVariantsProps) {
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [addError, setAddError] = useState("");
   const [serialDialogOpen, setSerialDialogOpen] = useState(false);
   const [selectedOptions, setSelectedOptions] = useState<
     Record<string, string>
@@ -122,6 +123,7 @@ export function ShowVariants({
   };
 
   const handleOptionChange = (typeName: string, value: string) => {
+    setAddError("");
     setSelectedOptions((current) => {
       const next = { ...current };
       if (value) {
@@ -160,7 +162,12 @@ export function ShowVariants({
       return;
     }
 
+    setAddError("");
     const added = await handleAdd(selectedProduct);
+    if (added && typeof added === "object") {
+      setAddError(added.error);
+      return;
+    }
     if (added === false) return;
     if (isSale) {
       toast.add({ description: `${variantName} added to cart.` });
@@ -174,6 +181,7 @@ export function ShowVariants({
         open={dialogOpen}
         onOpenChange={(open) => {
           setDialogOpen(open);
+          setAddError("");
           if (open) setSelectedOptions({});
         }}
       >
@@ -335,10 +343,10 @@ export function ShowVariants({
                 className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground"
                 aria-live="polite"
               >
-                {selectedVariant
+                {addError ? <span role="alert" className="text-destructive">{addError}</span> : selectedVariant
                   ? canSelectVariant
                     ? `Ready to add ${variantName}.`
-                    : "This option is out of stock. Choose another combination."
+                    : "No more units available. Check your cart or choose another combination."
                   : "Choose one option from each group."}
               </div>
             </div>

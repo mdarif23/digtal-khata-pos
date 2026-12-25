@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
 import { getErrorMessage } from "@/utils/getErrorMessage";
-import { formatDate } from "@/lib/format";
+import { formatBusinessDate } from "@/lib/businessDay";
 import { useWarrantyCertificate } from "../hooks/useWarranties";
 import { printWarrantyCertificate } from "../lib/printWarrantyCertificate";
 import { durationLabel } from "../lib/warranty-format";
@@ -59,7 +59,7 @@ export function WarrantyCertificateDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Warranty certificate</DialogTitle>
           <DialogDescription>
@@ -97,8 +97,8 @@ export function WarrantyCertificateDialog({
                 <Fact
                   label="Customer"
                   value={
-                    warranty.customerName
-                      ? `${warranty.customerName}${warranty.customerPhone ? ` · ${warranty.customerPhone}` : ""}`
+                    data.warranty.customerName
+                      ? `${data.warranty.customerName}${data.warranty.customerPhone ? ` · ${data.warranty.customerPhone}` : ""}`
                       : "—"
                   }
                 />
@@ -106,9 +106,9 @@ export function WarrantyCertificateDialog({
                 <Fact
                   label="Product"
                   value={
-                    warranty.variantOptionLabel
-                      ? `${warranty.productName} (${warranty.variantOptionLabel})`
-                      : warranty.productName
+                    data.warranty.variantOptionLabel
+                      ? `${data.warranty.productName} (${data.warranty.variantOptionLabel})`
+                      : data.warranty.productName
                   }
                 />
                 <Fact label="Serial" value={warranty.serialNumber ?? "—"} />
@@ -117,12 +117,18 @@ export function WarrantyCertificateDialog({
                   value={`${durationLabel(warranty.duration, warranty.durationUnit)} · ${warranty.warrantyType}`}
                 />
                 <Fact label="Provider" value={warranty.provider ?? "Shop warranty"} />
-                <Fact label="Starts" value={formatDate(warranty.startDate)} />
-                <Fact label="Expires" value={formatDate(warranty.expiryDate)} />
+                <Fact label="Starts" value={formatBusinessDate(warranty.startDate, data?.warranty.timezone)} />
+                <Fact label="Expires" value={formatBusinessDate(warranty.expiryDate, data?.warranty.timezone)} />
                 <Fact
                   label="Covered quantity"
                   value={`${warranty.quantity}${warranty.returnedQuantity ? ` (returned ${warranty.returnedQuantity})` : ""}`}
                 />
+                {warranty.terms?.trim() && (
+                  <div className="mt-3 border-t pt-3 text-sm">
+                    <h3 className="font-semibold">Warranty terms</h3>
+                    <p className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{warranty.terms}</p>
+                  </div>
+                )}
               </div>
             </div>
 

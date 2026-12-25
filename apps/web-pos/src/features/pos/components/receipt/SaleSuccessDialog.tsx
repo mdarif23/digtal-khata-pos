@@ -91,6 +91,7 @@ export function SaleSuccessDialog({
       warranty: {
         warranty: {
           warrantyNumber: itemWarranty.warrantyNumber,
+          timezone: itemWarranty.timezone,
           customerName: receipt.customer?.name || "Walk-in Customer",
           customerPhone: receipt.customer?.phone ?? null,
           productName: line.productName,
@@ -102,7 +103,7 @@ export function SaleSuccessDialog({
           durationUnit: itemWarranty.durationUnit,
           startDate: itemWarranty.startDate,
           expiryDate: itemWarranty.validUntil,
-          terms: null,
+          terms: itemWarranty.terms ?? null,
           invoiceNumber: receipt.invoiceNumber,
         },
         claims: [],

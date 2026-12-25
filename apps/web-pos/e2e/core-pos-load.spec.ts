@@ -516,7 +516,7 @@ test("measures large catalogs, histories and orders alongside concurrent cashier
     await pages.getByText("Previous", {exact: true}).click();
     await expect(result).toBeVisible();
     const remaining = initialStock - cashierCount * salesPerCashier - 1;
-    await expect(checkout.getByRole("button", { name: new RegExp("Cashier load item.*" + remaining + " in stock") })).toBeVisible();
+    await expect(checkout.getByRole("button", { name: new RegExp("Cashier load item.*1 in cart · " + remaining + " available") })).toBeVisible();
     await expect(checkout.getByRole("button", {name: /charge customer/i})).toBeEnabled();
     if (scans.length) {
       // Send real browser key events with focus outside the search field.
@@ -698,6 +698,16 @@ test("a bound register records cash offline and replays once after a tab closes"
     await expect(page.getByRole("dialog", { name: "Payment" })).toHaveCount(0);
     const less = page.getByRole("button", { name: "Decrease quantity" });
     await less.click();
+    await less.click();
+    // With one unit left on this terminal, an offline product click must
+    // succeed once. The next click must explain why the cart did not grow.
+    const quantity = page.getByRole("spinbutton", { name: "Quantity", exact: true });
+    await expect(quantity).toHaveValue("1");
+    await item.click();
+    await expect(quantity).toHaveValue("2");
+    await item.click();
+    await expect(page.getByText(/Offline allowance reached/).first()).toBeVisible();
+    await expect(quantity).toHaveValue("2");
     await less.click();
     await charge.click();
     await page.getByRole("spinbutton", { name: "Cash Receive" }).fill("100");

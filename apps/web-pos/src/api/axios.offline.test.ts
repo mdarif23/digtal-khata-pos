@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useSessionStore } from "../auth/sessionStore.js";
 import { persistTerminalBinding } from "../auth/terminalBinding.js";
 import { server } from "../test/msw/server.js";
-import { bootstrapSession, clearSession, getAccessToken, getBoundTerminalId } from "./axios.js";
+import { bootstrapSession, clearSession, getAccessToken, getBoundTerminalId, refreshSessionContext, SessionPaused } from "./axios.js";
 
 const { bindOfflineSession, startWatchers } = vi.hoisted(() => ({
   bindOfflineSession: vi.fn(),
@@ -19,6 +19,70 @@ afterEach(() => {
   clearSession();
   localStorage.clear();
   vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
+
+it.each(["refresh", "profile", "locations"])("recovers from a transient %s outage without signing out", async failed => {
+  let down = true;
+  let refreshes = 0;
+  const reply = (stage: string, payload: object) => down && stage === failed
+    ? HttpResponse.json({ code: "DATABASE_UNAVAILABLE" }, { status: 503 })
+    : HttpResponse.json(payload);
+  server.use(
+    http.post("*/api/auth/refresh", () => {
+      refreshes++;
+      return reply("refresh", { accessToken: "valid" });
+    }),
+    http.get("*/api/auth/me", () => reply("profile", { user: { id: 7 }, businesses: [{ businessId: 8 }] })),
+    http.get("*/api/accessible-locations", () => reply("locations", { data: [{ id: 9, isDefault: true }] })),
+  );
+  const first = bootstrapSession();
+  expect(bootstrapSession()).toBe(first);
+  await expect(first).rejects.toBeInstanceOf(SessionPaused);
+  expect(getAccessToken()).toBeNull();
+  expect(startWatchers).not.toHaveBeenCalled();
+  down = false;
+  await bootstrapSession();
+  expect(refreshes).toBe(2);
+  expect(getAccessToken()).toBe("valid");
+  expect(useSessionStore.getState().activeLocationId).toBe(9);
+});
+
+it("shares a role refresh until the new location context is ready", async () => {
+  let rotations = 0;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const locations = vi.fn(async () => {
+    if (rotations > 1) await gate;
+    return HttpResponse.json({ data: [{ id: rotations, isDefault: true }] });
+  });
+  server.use(
+    http.post("*/api/auth/refresh", () => HttpResponse.json({ accessToken: String(++rotations) })),
+    http.get("*/api/auth/me", () => HttpResponse.json({ user: { id: 7 }, businesses: [{ businessId: 8 }] })),
+    http.get("*/api/accessible-locations", locations),
+  );
+  await bootstrapSession();
+  const first = refreshSessionContext();
+  await vi.waitFor(() => expect(locations).toHaveBeenCalledTimes(2));
+  const read = bootstrapSession().then(() => useSessionStore.getState().activeLocationId);
+  const other = refreshSessionContext();
+  await Promise.resolve();
+  release();
+  await Promise.all([first, other]);
+  expect(await read).toBe(2);
+  expect(rotations).toBe(2);
+});
+
+it("does not deadlock on a location authorization failure during bootstrap", async () => {
+  const refresh = vi.fn(() => HttpResponse.json({ accessToken: "token" }));
+  server.use(
+    http.post("*/api/auth/refresh", refresh),
+    http.get("*/api/auth/me", () => HttpResponse.json({ user: { id: 7 }, businesses: [{ businessId: 8 }] })),
+    http.get("*/api/accessible-locations", () => HttpResponse.json({}, { status: 401 })),
+  );
+  await expect(bootstrapSession()).rejects.toThrow("session_redirect: locations_unauthorized");
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(getAccessToken()).toBeNull();
 });
 
 it("restores the offline register and reauthenticates on reconnect before syncing", async () => {

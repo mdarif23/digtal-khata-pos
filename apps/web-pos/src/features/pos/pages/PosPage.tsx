@@ -951,8 +951,8 @@ function Pos() {
           onSubmit={form.handleSubmit((data) => onSubmit(data))}
           className="flex min-h-[620px] flex-col lg:min-h-0"
         >
-          <Card className="flex min-h-0 flex-1 flex-col overflow-hidden shadow-sm">
-            <CardHeader className="shrink-0 border-b bg-muted/20 p-3">
+          <Card className="flex min-h-0 flex-1 flex-col gap-0 overflow-hidden py-0 shadow-sm [--card-spacing:--spacing(2)]">
+            <CardHeader className="shrink-0 border-b bg-muted/20 px-3 py-2">
               <CartHeader form={form} cartItemCount={cart.length} />
               {window.ezposDesktop?.customerLookup && online && !cardCheckoutId && !isPaymentDialogOpen && !pendingCheckout &&
                 <WindowsCustomer add={addBuyAgain}/>}
@@ -997,11 +997,11 @@ function Pos() {
                 </div>
               )}
             </CardHeader>
-            <CardContent className="flex min-h-0 flex-1 flex-col overflow-hidden p-0">
-              <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+            <CardContent className="flex min-h-0 flex-1 flex-col gap-0 overflow-hidden p-0">
+              <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
                 <CartItems prices={totals.prices} />
               </div>
-              <div className="shrink-0 border-t bg-background p-3 sm:p-4">
+              <div className="shrink-0 border-t bg-background px-3 py-2">
                 <CartCalculation
                   isPaymentDialogOpen={isPaymentDialogOpen}
                   setIsPaymentDialogOpen={togglePayment}

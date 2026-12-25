@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useSessionStore } from "@/auth/sessionStore";
 import type { SaleReceiptData } from "../../../types/receipt.types.js";
 import { SaleSuccessDialog } from "../SaleSuccessDialog.js";
+import { printWarrantyCertificate } from "@/features/warranty/public/certificate.js";
 
 // P0 fix #6: the sale success dialog offers a manual e-receipt send through
 // the comms module. The action is gated by comms.manage (the permission the
@@ -68,16 +69,27 @@ function loginAs(permissions: string[]) {
   });
 }
 
-function renderDialog() {
+function renderDialog(data = receipt) {
   return render(
     <SaleSuccessDialog
-      receipt={receipt}
+      receipt={data}
       open
       onOpenChange={() => {}}
       onNewSale={() => {}}
     />,
   );
 }
+
+it("passes the issued warranty terms from the receipt to certificate printing", async () => {
+  loginAs([]);
+  renderDialog({ ...receipt, items: [{ ...receipt.items[0]!, warranty: {
+    warrantyNumber: "WRN-1", provider: "seller", warrantyType: "comprehensive",
+    duration: 12, durationUnit: "months", startDate: "2026-12-24", validUntil: "2027-12-24",
+    terms: "Use original parts",
+  } }] });
+  await userEvent.click(screen.getByRole("button", { name: /print warranty certificate/i }));
+  expect(vi.mocked(printWarrantyCertificate).mock.calls[0]?.[0].warranty.warranty.terms).toBe("Use original parts");
+});
 
 describe("SaleSuccessDialog — Send Receipt (P0 fix #6)", () => {
   beforeEach(() => {

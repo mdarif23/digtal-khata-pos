@@ -17,7 +17,7 @@ import {
   ConflictError,
   NotFoundError,
 } from "../../utils/handleError.js";
-import { addDays, computeUpgradeCharge } from "../../utils/subscription.js";
+import { addDays, computeSubscriptionState, computeUpgradeCharge } from "../../utils/subscription.js";
 import {
   notifySubscriptionActivated,
   notifySubscriptionCanceled,
@@ -1197,7 +1197,17 @@ export async function extendSubscription(
     if (subscription.status === "canceled") {
       throw new BadRequestError("Cannot extend a canceled subscription.");
     }
+    if (subscription.status === "expired") {
+      throw new BadRequestError("This subscription has expired. Renew it or grant a trial to restore access.");
+    }
     const newEnd = addDays(subscription.currentPeriodEnd, days);
+    // The expiry job can lag the actual access decision. A stored trialing
+    // or active status does not mean that another week restores access.
+    if (subscription.status !== "suspended" && computeSubscriptionState({
+      status: subscription.status, currentPeriodEnd: newEnd,
+    }).accessMode === "read_only") {
+      throw new BadRequestError("This extension would still leave the subscription read-only. Renew it or choose a longer extension.");
+    }
     await tx
       .update(subscriptions)
       .set({ currentPeriodEnd: newEnd, updatedAt: new Date() })
@@ -1233,10 +1243,10 @@ export async function grantTrial(
     const [trialPlan] = await tx
       .select({ id: subscriptionPlans.id })
       .from(subscriptionPlans)
-      .where(eq(subscriptionPlans.slug, "free-trial"));
+      .where(and(eq(subscriptionPlans.slug, env.trialPlanSlug), eq(subscriptionPlans.isActive, true)));
     if (!trialPlan) {
       throw new NotFoundError(
-        'No "free-trial" plan row exists — seed it before granting trials.',
+        `Create or activate the "${env.trialPlanSlug}" plan before granting trials.`,
       );
     }
     const now = new Date();

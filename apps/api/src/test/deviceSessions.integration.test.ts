@@ -479,7 +479,13 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
   });
 
   it("runs a phone-only shift, checks the reviewed pack and recovers one cash receipt",async(t)=>{
-    const flags={androidReads:env.androidReads,androidCheckout:env.androidCheckout,androidCustomers:env.androidCustomers};
+    const flags={androidReads:env.androidReads,androidCheckout:env.androidCheckout,androidCustomers:env.androidCustomers,
+      nativeCustomerHistory:env.nativeCustomerHistory,nativeCustomerPayments:env.nativeCustomerPayments};
+    // Standard migrations support the phone shift without the optional
+    // native pilots. Verify the disabled endpoints reject requests there.
+    const {rows:[pilot]}=await sql.query(`SELECT
+      to_regclass('native_basket_operations') IS NOT NULL AS baskets,
+      to_regclass('native_trade_operations') IS NOT NULL AS trade`);
     const path="auth/device/android/";
     const {terminalId:_,...install}={...device(),platform:"android",...login};
     try{
@@ -630,24 +636,30 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
         assert.equal((await api("auth/device/baskets",hold,staffLogin.data.accessToken,limited)).status,403);
         await sql.query("INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE key='pricing.price_override'",[role]);
         const parked=await api("auth/device/baskets",hold,staffLogin.data.accessToken,limited);
-        assert.equal(parked.status,200,JSON.stringify(parked));
-        await api("auth/device/baskets",{action:"ack",key:hold.key},staffLogin.data.accessToken,limited);
+        assert.equal(parked.status,pilot.baskets ? 200 : 403,JSON.stringify(parked));
+        if (pilot.baskets) await api("auth/device/baskets",{action:"ack",key:hold.key},staffLogin.data.accessToken,limited);
         const priced=await staff("quote",request);
         assert.equal(priced.status,200,JSON.stringify(priced));
         Object.assign(env,{androidTracking:true,nativeCard:true});
         await sql.query("INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE key='inventory.view'",[role]);
         const tillTrade=(cmd:unknown)=>api("auth/device/trade",cmd,staffLogin.data.accessToken,limited);
-        assert.equal((await tillTrade({action:"status"})).data.trackedPriceOverride,true);
+        const allowed=await tillTrade({action:"status"});
+        if (pilot.trade) assert.equal(allowed.data.trackedPriceOverride,true);
+        else assert.equal(allowed.status,403);
         await sql.query("DELETE FROM role_permissions WHERE role_id=$1 AND permission_id IN (SELECT id FROM permissions WHERE key='pricing.price_override')",[role]);
-        const revoked=(await tillTrade({action:"status"})).data;
-        assert.equal(revoked.trackedVerifiedPayment,true);
-        assert.equal(revoked.trackedPriceOverride,false);
+        const revoked=await tillTrade({action:"status"});
+        if (pilot.trade) {
+          assert.equal(revoked.data.trackedVerifiedPayment,true);
+          assert.equal(revoked.data.trackedPriceOverride,false);
+        } else assert.equal(revoked.status,403);
         assert.equal((await tillTrade({...request,action:"card",key:randomUUID(),total:9,cash:0,
           items:[{...request.items[0],batchId:1}]})).status,403);
         assert.equal((await staff("pay",{value:priced.data.value,signature:priced.data.signature,cash:10})).status,403);
-        const retrieve={action:"retrieve",id:parked.data.id,advanced:true,key:randomUUID()};
-        assert.equal((await api("auth/device/baskets",retrieve,staffLogin.data.accessToken,limited)).status,403);
-        assert.equal((await sql.query("SELECT id FROM held_sales WHERE id=$1",[parked.data.id])).rowCount,1);
+        if (pilot.baskets) {
+          const retrieve={action:"retrieve",id:parked.data.id,advanced:true,key:randomUUID()};
+          assert.equal((await api("auth/device/baskets",retrieve,staffLogin.data.accessToken,limited)).status,403);
+          assert.equal((await sql.query("SELECT id FROM held_sales WHERE id=$1",[parked.data.id])).rowCount,1);
+        }
       } finally {Object.assign(env,priorPricing);}
       Object.assign(env,{nativeCustomerHistory:true,nativeCustomerPayments:true});
       const restricted=await staff("customer",{...identity,shiftId:staffShift});

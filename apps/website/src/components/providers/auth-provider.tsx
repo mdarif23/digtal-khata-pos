@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -41,9 +42,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [businesses, setBusinesses] = useState<BusinessMembership[]>([]);
   const [paused, setPaused] = useState(false);
+  const requestId = useRef(0);
+  const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const cancelMembershipCheck = useCallback(() => {
+    requestId.current++;
+    clearTimeout(retry.current);
+  }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async function refreshMembership() {
+    const id = ++requestId.current;
+    clearTimeout(retry.current);
     const me = await fetchMe();
+    if (id !== requestId.current) return;
+    if (me === undefined) {
+      setPaused(true);
+      retry.current = setTimeout(refreshMembership, Math.max(refreshDelay(), 5000));
+      return;
+    }
+    setPaused(false);
     if (me) {
       setUser(me.user);
       setBusinesses(me.businesses);
@@ -57,14 +73,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
-    let retry: ReturnType<typeof setTimeout> | undefined;
+    const initialId = requestId.current;
     async function restore() {
       // Restore the session from the HttpOnly refresh cookie on first load.
       const restored = await refreshSession();
-      if (cancelled) return;
+      if (cancelled || initialId !== requestId.current) return;
       if (!restored && refreshDelay()) {
         setPaused(true);
-        retry = setTimeout(restore, refreshDelay() + 100);
+        retry.current = setTimeout(restore, refreshDelay() + 100);
         return;
       }
       setPaused(false);
@@ -74,15 +90,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void restore();
     return () => {
       cancelled = true;
-      clearTimeout(retry);
+      cancelMembershipCheck();
     };
-  }, [refresh]);
+  }, [refresh, cancelMembershipCheck]);
+
+  useEffect(() => {
+    if (status !== "authenticated") return;
+    const revalidate = () => { if (!document.hidden) void refresh(); };
+    window.addEventListener("focus", revalidate);
+    window.addEventListener("online", revalidate);
+    window.addEventListener("ezpos:subscription-changed", revalidate);
+    return () => {
+      window.removeEventListener("focus", revalidate);
+      window.removeEventListener("online", revalidate);
+      window.removeEventListener("ezpos:subscription-changed", revalidate);
+    };
+  }, [status, refresh]);
 
   const onSignedIn = useCallback(async () => {
     await refresh();
   }, [refresh]);
 
   const onSignedOut = useCallback(() => {
+    cancelMembershipCheck();
+    setPaused(false);
     sessionStorage.removeItem("ez-new-business");
     sessionStorage.removeItem("ez-mode");
     localStorage.removeItem("ez-plan");
@@ -92,7 +123,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
     setBusinesses([]);
     setStatus("anonymous");
-  }, []);
+  }, [cancelMembershipCheck]);
 
   const value = useMemo(
     () => ({ status, user, businesses, refresh, onSignedIn, onSignedOut }),

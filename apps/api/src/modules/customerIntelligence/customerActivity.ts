@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
-import { activeWriteOffTotalSql } from "../finance/receivableWriteOffs.service.js";
+import { invoiceReceivableSql } from "../../utils/invoiceReceivable.js";
 import { attributedCustomerSql, identityJoinsSql } from "./customerAnalytics.js";
 
 export async function getPaymentEvidence(businessId: number, locationId: number, customerId: number, timezone: string, today: string) {
@@ -10,10 +10,7 @@ export async function getPaymentEvidence(businessId: number, locationId: number,
   }>(sql`
     WITH customer_sales AS MATERIALIZED (
       SELECT s.id, s.collection_due_date, s.purchase_date, s.final_total,
-        greatest(s.final_total
-          - coalesce((SELECT sum(p.amount) FROM sale_payments p WHERE p.business_id=s.business_id AND p.sale_id=s.id), 0)
-          - coalesce((SELECT sum(r.refund_total) FROM sale_refunds r WHERE r.business_id=s.business_id AND r.sale_id=s.id), 0)
-          - ${activeWriteOffTotalSql(sql`s.id`, sql`s.business_id`)}, 0) AS outstanding
+        greatest(${invoiceReceivableSql("s").outstanding}, 0) AS outstanding
       FROM sales s WHERE s.business_id=${businessId} AND s.location_id=${locationId}
         AND s.customer_id=${customerId} AND s.status IN ('completed', 'refunded')
     ), collection_evidence AS (

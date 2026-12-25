@@ -1,4 +1,5 @@
 import express from "express";
+import { trackEventStream } from "../../services/eventStreams.js";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { requireAuth } from "../../middleware/auth.js";
@@ -121,18 +122,8 @@ router.get("/api/cfd/stream", async (req: Request, res: Response) => {
   if (display.payload) {
     res.write(`data: ${JSON.stringify({ type: "payload", payload: display.payload })}\n\n`);
   }
-  const heartbeat = setInterval(() => {
-    try {
-      res.write(`: heartbeat\n\n`);
-    } catch {
-      // cleaned up on close
-    }
-  }, 25_000);
   attachStream(display.displayId, res);
-  req.on("close", () => {
-    clearInterval(heartbeat);
-    detachStream(display.displayId, res);
-  });
+  trackEventStream(res, () => detachStream(display.displayId, res));
 });
 
 // ---- POS push (authenticated) -------------------------------------------

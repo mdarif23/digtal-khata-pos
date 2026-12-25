@@ -136,6 +136,28 @@ export function refundStateOf(sale: AllSoldProduct): Exclude<RefundFilter, "all"
 }
 
 /** Units still returnable on a line: sold − already returned. */
+export const REFUND_METHOD_LABELS: Record<NonNullable<SaleRefundRequest["refundMethod"]>, string> = {
+  original_tenders: "Original tenders (including split payments)",
+  cash: "Cash (counter payout)",
+  store_credit: "Store credit (customer account)",
+  original_payment: "Original payment (provider refund)",
+};
+
+export function serialReturnSelection(
+  item: Pick<SalesStoreType, "trackingType" | "soldQuantity" | "saleItemsId" | "returnableSerials">,
+  quantity: number,
+  selected?: number[],
+): NonNullable<SaleRefundRequest["serialIds"]> {
+  // The API considers even the final unit a partial return when an earlier
+  // refund has already taken other serials off this line.
+  if (item.trackingType !== "serial" || quantity === Number(item.soldQuantity)) return [];
+  const serialIds = selected ?? item.returnableSerials?.map(serial => serial.id);
+  if (!serialIds || serialIds.length !== quantity) {
+    throw new Error("Refresh the sale and select the serial numbers to return.");
+  }
+  return [{ saleItemId: item.saleItemsId, serialIds }];
+}
+
 export function remainingOf(item: SalesStoreType): number {
   return Math.max(
     0,

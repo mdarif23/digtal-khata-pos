@@ -1,3 +1,4 @@
+import { pool } from "../../../db/schema/index.js";
 import type { ReportLocationScope } from "../../../utils/reportLocationScope.js";
 import {
   type DashboardPeriod,
@@ -26,61 +27,54 @@ export async function readDashboardSummary(
   staleDays = 60,
   staleLimit = 10,
   locationId?: ReportLocationScope,
+  signal?: AbortSignal,
 ) {
-  const [
-    salesOverview,
-    top_sold_products_by_category,
-    profitByCategory,
-    topItemsByGross,
-    productsSummary,
-    salesSummary,
-    salesActivity,
-    paymentBreakdown,
-    netProfit,
-    invoiceDue,
-    expensesSummary,
-    purchasesSummary,
-    return_summary,
-    recentSalesSummary,
-    lowStockSummary,
-    staleStockSummary,
-    topSellingProducts,
-  ] = await Promise.all([
-    getSalesOverview(businessId, period, locationId),
-    getTopCategories(businessId, period, locationId),
-    getProfitByCategory(businessId, period, locationId),
-    getTopItemsByGross(businessId, period, locationId),
-    getProductsSummary(businessId, locationId),
-    getSalesSummary(businessId, period, locationId),
-    getSalesActivity(businessId, period, locationId),
-    getPaymentBreakdown(businessId, period, locationId),
-    getNetProfit(businessId, period, locationId),
-    getInvoiceDues(businessId, locationId),
-    getExpensesSummary(businessId, period, locationId),
-    getPurchasesSummary(businessId, period, locationId),
-    getReturnSummary(businessId, period, locationId),
-    getRecentSalesSummary(businessId, period, locationId),
-    getLowStockSummary(businessId, locationId),
-    getStaleStockSummary(businessId, staleDays, staleLimit, locationId),
-    getTopSellingProducts(businessId, period, locationId),
-  ]);
-  return {
-    salesOverview: salesOverview.rows,
-    top_sold_products_by_category: top_sold_products_by_category.rows,
-    profitByCategory: profitByCategory.rows,
-    topItemsByGross: topItemsByGross.rows,
-    productsSummary: productsSummary.rows,
-    salesSummary: salesSummary.rows,
-    salesActivity: salesActivity.rows,
-    paymentBreakdown: paymentBreakdown.rows,
-    netProfit: netProfit.rows,
-    invoiceDue: invoiceDue.rows,
-    expensesSummary: expensesSummary.rows,
-    purchasesSummary: purchasesSummary.rows,
-    return_summary: return_summary.rows,
-    recentSalesSummary: recentSalesSummary.rows,
-    lowStockSummary: lowStockSummary.rows,
-    staleStockSummary: staleStockSummary.rows,
-    topSellingProducts: topSellingProducts.rows,
-  };
+  return readDashboardSections({
+    salesOverview: () => getSalesOverview(businessId, period, locationId),
+    top_sold_products_by_category: () => getTopCategories(businessId, period, locationId),
+    profitByCategory: () => getProfitByCategory(businessId, period, locationId),
+    topItemsByGross: () => getTopItemsByGross(businessId, period, locationId),
+    productsSummary: () => getProductsSummary(businessId, locationId),
+    salesSummary: () => getSalesSummary(businessId, period, locationId),
+    salesActivity: () => getSalesActivity(businessId, period, locationId),
+    paymentBreakdown: () => getPaymentBreakdown(businessId, period, locationId),
+    netProfit: () => getNetProfit(businessId, period, locationId),
+    invoiceDue: () => getInvoiceDues(businessId, locationId),
+    expensesSummary: () => getExpensesSummary(businessId, period, locationId),
+    purchasesSummary: () => getPurchasesSummary(businessId, period, locationId),
+    return_summary: () => getReturnSummary(businessId, period, locationId),
+    recentSalesSummary: () => getRecentSalesSummary(businessId, period, locationId),
+    lowStockSummary: () => getLowStockSummary(businessId, locationId),
+    staleStockSummary: () => getStaleStockSummary(businessId, staleDays, staleLimit, locationId),
+    topSellingProducts: () => getTopSellingProducts(businessId, period, locationId),
+  }, signal);
+}
+
+/** Lazy queries keep one dashboard from exhausting the entire checkout
+ * pool. Skip unstarted work after a disconnect or the first failed read.
+ * The pool's own timeout still applies to statements already running. */
+export async function readDashboardSections<Key extends string, Row>(
+  sections: Record<Key, () => PromiseLike<{ rows: Row[] }>>,
+  signal?: AbortSignal,
+  maxConnections = pool.options.max,
+): Promise<Record<Key, Row[]>> {
+  const keys = Object.keys(sections) as Key[];
+  const result = {} as Record<Key, Row[]>;
+  const workers = Math.min(3, Math.max(1, Math.floor(maxConnections / 3)));
+  let next = 0;
+  let failed = false;
+  async function readNext() {
+    while (!failed && next < keys.length) {
+      signal?.throwIfAborted();
+      const key = keys[next++]!;
+      try {
+        result[key] = (await sections[key]()).rows;
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: workers }, readNext));
+  return result;
 }

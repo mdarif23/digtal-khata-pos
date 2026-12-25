@@ -1,9 +1,7 @@
 // ============================================================================
 // SUBSCRIPTION-PLAN SEED (cross-platform replacement for the psql seeds)
 // ============================================================================
-// A fresh database ships with ZERO subscription plans, which silently breaks
-// the product: business creation skips the trial ("no active plan record")
-// and every write then 403s with SUBSCRIPTION_REQUIRED. This script inserts
+// Migration 0255 bootstraps the default free trial only. This script inserts
 // the plan catalog idempotently (matches scripts/seed-trial-plan.sql +
 // scripts/seed-example-plans.sql) and backfills trials for businesses that
 // predate the seed.

@@ -17,6 +17,32 @@ const targets = [
   { kind: "supplier", purchaseId: 43, supplierName: "Supplier", purchaseInvoice: "P-43", outstandingAmount: 100 },
 ] as const satisfies readonly PaymentTarget[];
 
+it.each(targets)("updates the $kind overpayment warning when the amount changes", (target) => {
+  render(<RecordPaymentDialog target={target} open onOpenChange={vi.fn()} />);
+  const amount = screen.getByLabelText("Amount");
+  const submit = screen.getByRole("button", { name: "Record payment" });
+  fireEvent.change(amount, { target: { value: "101" } });
+  expect(screen.getByText(/exceeds the outstanding balance/)).toBeVisible();
+  expect(submit).toBeDisabled();
+  fireEvent.change(amount, { target: { value: "100" } });
+  expect(screen.queryByText(/exceeds the outstanding balance/)).toBeNull();
+  expect(submit).toBeEnabled();
+  expect(submitPayment).not.toHaveBeenCalled();
+});
+
+it.each([
+  [targets[0], "Payment of 100.00 exceeds the outstanding balance of 50.00 on invoice S-42."],
+  [targets[1], "Payment cannot be greater than the available received balance (50.00)."],
+] as const)("clears a server amount limit warning when correcting a %o payment", async (target, message) => {
+  submitPayment.mockRejectedValueOnce({ response: { data: { message } } });
+  render(<RecordPaymentDialog target={target} open onOpenChange={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Record payment" }));
+  await screen.findByText(message);
+  fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "50" } });
+  await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+  expect(submitPayment).toHaveBeenCalledTimes(1);
+});
+
 it.each(targets)("reuses the $kind payment key after a lost response", async (target) => {
   submitPayment.mockRejectedValueOnce(new Error("Response lost")).mockResolvedValueOnce({});
   const onOpenChange = vi.fn();

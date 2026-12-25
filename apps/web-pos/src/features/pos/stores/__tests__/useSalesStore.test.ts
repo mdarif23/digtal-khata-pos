@@ -68,12 +68,23 @@ describe("useSalesStore (actions after the list moved to TanStack Query)", () =>
     });
   });
 
-  it("returnProducts keeps the strict refresh: a failed invalidate rejects (as the old list refetch did)", async () => {
+  it("invalidates both the drawer and receivables after a committed refund", async () => {
+    mockedPost.mockResolvedValueOnce({ data: {} } as never);
+    await useSalesStore.getState().returnProducts(5, {} as never);
+    for (const key of ["register", "due-management"]) {
+      expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: [key] });
+    }
+  });
+
+  it("a failed sales-list refresh still invalidates stock, drawer and due balances", async () => {
     mockedPost.mockResolvedValueOnce({ data: {} } as never);
     invalidateQueries.mockRejectedValueOnce(new Error("network down"));
     await expect(
       useSalesStore.getState().returnProducts(5, {} as never),
     ).rejects.toThrow("network down");
+    for (const queryKey of [["products", 1, 2, "catalog"], ["register"], ["due-management"]]) {
+      expect(invalidateQueries).toHaveBeenCalledWith({ queryKey });
+    }
     expect(invalidateQueries).toHaveBeenCalledWith({
       queryKey: saleKeys.list(),
     });
