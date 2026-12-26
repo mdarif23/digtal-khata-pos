@@ -7,6 +7,22 @@ node_modules/
 !.env.example
 !.env.production.example
 
+# Native signing credentials and local distribution packages
+*.pfx
+*.p12
+*.jks
+*.keystore
+*.key
+*.pem
+*.apk
+*.aab
+*.idsig
+ezPos-D0*-lab-*.exe
+ezPos-D0*-lab-*.exe.blockmap
+/apps/desktop/dist-*/
+/apps/desktop/release/
+/apps/mobile/release/
+
 # Keep former website-local files private in existing checkouts.
 /ezPosWebsite/.env.example
 /ezPosWebsite/next-env.d.ts

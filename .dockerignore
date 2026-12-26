@@ -30,3 +30,12 @@
 **/*.tsbuildinfo
 **/*.pem
 **/*.key
+**/*.pfx
+**/*.p12
+**/*.jks
+**/*.keystore
+**/*.apk
+**/*.aab
+**/*.idsig
+**/ezPos-D0*-lab-*.exe
+**/ezPos-D0*-lab-*.exe.blockmap
