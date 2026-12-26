@@ -3,6 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { SaleReceiptData } from "../../../types/receipt.types";
 import { ReceiptPrintDialog } from "../ReceiptPrintDialog";
+import { usesReceiptPrinter } from "@/features/hardware/public/printing";
+
+vi.mock("@/features/hardware/public/printing", () => ({ usesReceiptPrinter: vi.fn(() => false) }));
+vi.mock("@/features/hardware/public/receipt-paper", () => ({ ReceiptPaperControl: () => null, useReceiptPaused: () => false }));
 
 vi.mock("../../../hooks/usePrintReceipt.js", () => ({
   usePrintReceipt: () => ({}),
@@ -19,7 +23,18 @@ vi.mock("@/hardware/deviceManager.js", () => {
   return { useHardwareStore: (select: (state: typeof hardware) => unknown) => select(hardware) };
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.mocked(usesReceiptPrinter).mockReturnValue(false);
+});
+
+it("distinguishes the fixed Windows receipt route from browser preview widths", () => {
+  vi.mocked(usesReceiptPrinter).mockReturnValue(true);
+  const receipt = { saleId: 7, invoiceNumber: "INV-7", finalTotal: 15 } as SaleReceiptData;
+  render(<ReceiptPrintDialog open receipt={receipt} onOpenChange={vi.fn()} />);
+  expect(screen.getByText(/Windows bridge uses 80 mm/)).toBeInTheDocument();
+  expect(screen.queryByText(/Prints via the browser dialog/)).toBeNull();
+});
 
 it("keeps USB controls on a wrapping row separate from the selected receipt paper width", async () => {
   const user = userEvent.setup();

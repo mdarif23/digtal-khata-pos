@@ -1,4 +1,8 @@
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import "@/i18n/index.js";
+import { usesReceiptPrinter } from "@/features/hardware/public/printing";
+import { ReceiptPaperControl, useReceiptPaused } from "@/features/hardware/public/receipt-paper";
 import {
   Dialog,
   DialogContent,
@@ -31,8 +35,8 @@ interface ReceiptPrintDialogProps {
 
 /**
  * Preview & print dialog used from the sales history and the post-sale
- * success dialog. The preview is rendered by the SAME HTML renderer the
- * printer receives (shared with /settings/receipt), so they cannot drift.
+ * success dialog. The preview shows the browser template. Bridge receipts
+ * use a compact 80 mm raster, regardless of the browser preview width.
  */
 export function ReceiptPrintDialog({
   receipt,
@@ -40,6 +44,7 @@ export function ReceiptPrintDialog({
   onOpenChange,
 }: ReceiptPrintDialogProps) {
   const { printReceipt, printInvoice } = usePrintReceipt();
+  const { t } = useTranslation();
   const { hasPermission } = usePermissions();
   const canCustomize = hasPermission("receipt_settings.view");
   const [mode, setMode] = useState<PreviewMode>("80mm");
@@ -97,7 +102,9 @@ export function ReceiptPrintDialog({
     };
   }, [open, receipt, mode]);
 
+  const receiptsPaused = useReceiptPaused();
   if (!receipt) return null;
+  const bridge = open && mode !== "invoice" && !window.ezposDesktop && receipt.saleId > 0 && (receiptsPaused || usesReceiptPrinter());
 
   const handlePrint = () => {
     if (mode === "invoice") {
@@ -159,9 +166,9 @@ export function ReceiptPrintDialog({
             ))}
           </div>
 
-          <span className="text-muted-foreground hidden sm:inline">
+          {!bridge && <span className="text-muted-foreground hidden sm:inline">
             Same layout as your saved template
-          </span>
+          </span>}
         </div>
 
         {/* Hardware settings (USB printer mode) */}
@@ -188,8 +195,10 @@ export function ReceiptPrintDialog({
         </div>
 
         <DialogFooter className="p-3 border-t bg-background shrink-0 flex sm:justify-between items-center gap-2">
-          <div className="text-xs text-muted-foreground hidden sm:block">
-            {rendering
+          <div className={bridge ? "text-sm" : "text-xs text-muted-foreground hidden sm:block"}>
+            {bridge && receiptsPaused ? <ReceiptPaperControl /> : bridge ? t("saleSuccess:receiptBridgeRoute", {
+              defaultValue: "The Windows bridge uses 80 mm paper. Check the queue and printout before making a copy.",
+            }) : rendering
               ? "Rendering…"
               : "Prints via the browser dialog to your configured printer"}
           </div>
@@ -207,6 +216,7 @@ export function ReceiptPrintDialog({
               size="sm"
               className="gap-1.5"
               onClick={handlePrint}
+              disabled={bridge && receiptsPaused}
             >
               <Printer className="size-4" />
               {mode === "invoice" ? "Print Invoice" : "Print Receipt"}

@@ -173,6 +173,8 @@ export function createBarcodeScanner(
         lastArrival !== null &&
         lastArrival.scope === scope &&
         code === lastArrival.code &&
+        // A backward clock correction must not suppress every subsequent rescan.
+        now >= lastArrival.at &&
         now - lastArrival.at < (options.dedupeMs ?? DEFAULTS.dedupeMs)
       ) {
         pushEvent({ code, status: "duplicate" });

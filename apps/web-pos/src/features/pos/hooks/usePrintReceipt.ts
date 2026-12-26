@@ -1,4 +1,6 @@
 import { useCallback, useRef } from "react";
+import i18next from "i18next";
+import "@/i18n/index.js";
 import type { SaleReceiptData } from "../types/receipt.types.js";
 import { useReceiptSettingsStore } from "../stores/useReceiptSettingsStore.js";
 import { toast } from "@/components/ui/toast";
@@ -19,7 +21,7 @@ import {
   type ReceiptConfig,
 } from "@/features/receipt-settings/public/settings.js";
 
-import {queueReceipt} from "@/hardware/receiptQueue";
+import { dispatchReceipt } from "@/hardware/receiptQueue";
 import { currentTerminalId } from "@/auth/terminalBinding";
 import { sendPrintJob, usesReceiptPrinter } from "@/features/hardware/public/printing";
 import { receiptBitmap } from "../receiptBitmap";
@@ -143,6 +145,15 @@ export interface PrintReceiptOptions {
   copies?: number;
   isAutoPrint?: boolean;
   reprint?: boolean;
+  /** Return true when the visible dialog announced the result. */
+  onBridgeNotice?: (notice: ReceiptBridgeNotice) => boolean;
+}
+
+export interface ReceiptBridgeNotice {
+  saleId: number;
+  type: "info" | "warning";
+  title: string;
+  description: string;
 }
 
 export function usePrintReceipt() {
@@ -172,6 +183,9 @@ export function usePrintReceipt() {
           return false;
         }
       }
+      const key = JSON.stringify([receipt.saleId, receipt.invoiceNumber, receipt.createdAt ?? receipt.saleDate]);
+      const terminal = currentTerminalId();
+      const bridge = usesReceiptPrinter();
       if (options?.reprint) receipt={...receipt,invoiceNumber:"COPY "+receipt.invoiceNumber};
       const dispatch=async()=>{
       if (isPrintingRef.current && !options?.isAutoPrint) return false;
@@ -198,18 +212,44 @@ export function usePrintReceipt() {
           config.print.copies = options.copies;
         }
 
-        if (usesReceiptPrinter() && receipt.saleId > 0 && !options?.config) {
-          const terminal = currentTerminalId();
+        if (terminal !== currentTerminalId() || bridge !== usesReceiptPrinter()) {
+          toast.add({title: "Printer assignment changed. Verify the counter before printing.", type: "warning"});
+          return false;
+        }
+        if (bridge && receipt.saleId > 0 && !options?.config) {
+          const notify = (type: ReceiptBridgeNotice["type"], title: string, description: string) => {
+            // Keep the outcome visible in the sale dialog. A delayed result
+            // still needs an invoice reference after the cashier moves on.
+            if (options?.onBridgeNotice?.({ saleId: receipt.saleId, type, title, description })) return;
+            toast.add({ title, description, type, priority: type === "warning" ? "high" : "low",
+              timeout: type === "warning" ? 12000 : 7000 });
+          };
+          let bitmap: string;
           try {
-            const bitmap = await receiptBitmap(receipt, branding.name, config.text.footerMessage ?? "");
-            await sendPrintJob({ type: "print_receipt", saleId: receipt.saleId,
-              automatic: !!options?.isAutoPrint, bitmap }, terminal);
-            return true;
+            bitmap = await receiptBitmap(receipt, branding.name, config.text.footerMessage ?? "");
+            if (!usesReceiptPrinter()) throw new Error("Printer assignment changed.");
           } catch (error) {
-            toast.add({title: "Check the receipt printer before making a copy",
-              description: error instanceof Error ? error.message : "Check terminal history.", type:"warning"});
+            toast.add({title: "Receipt could not be rendered. Nothing was sent to the printer.",
+              description: error instanceof Error ? error.message : "Check receipt settings.", type:"warning"});
             return false;
           }
+          try {
+            await sendPrintJob({ type: "print_receipt", saleId: receipt.saleId,
+              automatic: !!options?.isAutoPrint, bitmap }, terminal);
+          } catch (error) {
+            notify("warning", i18next.t("saleSuccess:receiptWarning", {
+              invoice: receipt.invoiceNumber, defaultValue: "Check receipt {{invoice}}. Do not take payment again.",
+            }), error instanceof Error && error.message ? error.message : i18next.t("saleSuccess:receiptUncertain", {
+              defaultValue: "The receipt may still print. Check the Windows queue and paper before making a copy.",
+            }));
+            return false;
+          }
+          notify("info", i18next.t("saleSuccess:receiptQueued", {
+            invoice: receipt.invoiceNumber, defaultValue: "Windows queued receipt {{invoice}}",
+          }), i18next.t("saleSuccess:receiptCheck", {
+            defaultValue: "Check the printout and Windows queue before making a copy. Do not take payment again.",
+          }));
+          return true;
         }
 
         // Hardware path (Module 9): a connected USB thermal printer prints
@@ -270,9 +310,7 @@ export function usePrintReceipt() {
         isPrintingRef.current=false;
       }
       };
-      if(!options?.isAutoPrint)return dispatch();
-      const key=JSON.stringify([receipt.saleId,receipt.invoiceNumber,receipt.createdAt??receipt.saleDate]);
-      return queueReceipt(key,dispatch).catch(()=>{
+      return dispatchReceipt(key, !!options?.isAutoPrint, dispatch).catch(()=>{
         toast.add({title:"Check the last receipt before making a copy",type:"warning"});
         return false;
       });

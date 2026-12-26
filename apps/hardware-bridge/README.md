@@ -125,6 +125,57 @@ outcome. A completed job means Windows accepted the job. Inspect the actual
 paper before reprinting a job whose outcome is uncertain. Never repeat a sale
 to recover a missing printout.
 
+Windows can keep a USB queue in the Normal state after its printer loses
+power. For ports such as USB001, the bridge checks the USB monitor's
+`Device Id` against the connected Plug and Play device before submitting
+a receipt, label or drawer job. The hub's `Parent Device Id` cannot confirm
+printer presence. Missing device information or insufficient access under
+the bridge account blocks that USB route. Check the cable, power, selected
+queue, port mapping and account permissions before retrying.
+
+The presence check cannot detect every paper fault or prevent a disconnect
+after dispatch. Inspect pending Windows jobs before reconnecting a printer.
+Keep the drawer clear. A queued job can run when the printer reconnects.
+Check the physical output and queue again before requesting a copy.
+
+### Optional receipt roll sensor
+
+The attended RONGTA lab verified the following fields in a disposable bridge
+configuration. These are example fields to merge into an existing lab profile.
+Keep the existing backend, drawer and label assignments.
+
+```json
+{
+  "receiptQueue": "RONGTA 80mm Series Printer",
+  "receiptPaperSensor": {
+    "queue": "RONGTA 80mm Series Printer",
+    "port": "USB001",
+    "usbModel": "VID_0FE6&PID_811E"
+  }
+}
+```
+
+The sensor is off by default. Enable it only for a verified ESC/POS printer
+on the exact Windows queue, port and USB model. A matching drawer uses the
+same check. Queue reassignment through the printer setup clears this option.
+The binding identifies a model and port. Requalify after replacing equipment.
+
+Immediately before dispatch, the bridge checks for a healthy idle queue and
+queries the roll using [ESC/POS DLE EOT 4](https://download4.epson.biz/sec_pubs/pos/reference_en/escpos/dle_eot.html).
+A paper-out response, busy queue, mismatched binding, unavailable device,
+invalid response or timeout stops dispatch. The bridge does not enable driver
+bidirectional support. Background polling, diagnostics, label jobs and network
+drawers do not send this sensor query.
+
+For a reported empty roll, the web POS pauses new bridge receipts at that
+counter in the current browser. The cashier can also pause them manually in
+Hardware settings or on the completed sale. Check the paper, warning light,
+last printout and Windows queue, then choose **Resume receipts**. Resuming
+does not resubmit earlier jobs. Request one copy of the saved sale if needed.
+The browser pause leaves label and drawer requests independent. The bridge
+still checks the sensor before opening a drawer on the same receipt queue.
+An already accepted Windows job may print later. Never repeat payment.
+
 ## Run
 
 ```powershell

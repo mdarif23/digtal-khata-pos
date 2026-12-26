@@ -275,7 +275,7 @@ describe("command loop", () => {
 
   it("reports queue visibility without sending a signal or a printer name",()=>{
     const probe=(name:string)=>routeHealth({...config(),printers:[{name:"primary",kind:"spooler",printerName:name}]},()=>["দোকান"]);
-    assert.deepEqual(probe("দোকান"),{route:"spooler",version:"0.1.0",queue:"listed"});
+    assert.deepEqual(probe("দোকান"),{route:"spooler",version:"0.1.0",queue:"unknown"});
     assert.equal(probe("renamed").queue,"missing");
     assert.equal(routeHealth({...config(),printers:[]}).route,"unassigned");
     assert.equal(routeHealth(config()).queue,"unknown");

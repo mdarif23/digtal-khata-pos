@@ -255,10 +255,12 @@ export async function logPrintJobApi(input: {
   variantCount: number;
   copies: number;
   template?: string;
-}): Promise<void> {
+}): Promise<boolean> {
   try {
-    await axios.post("/barcodes/print-history", input);
+    await axios.post("/barcodes/print-history", input, { timeout: 6000 });
+    return true;
   } catch {
     // Print logging is best-effort — never block printing on it.
+    return false;
   }
 }

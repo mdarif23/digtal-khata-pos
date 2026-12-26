@@ -529,6 +529,51 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
     assert.equal(JSON.stringify(status.body).includes(job.bitmap), false);
   });
 
+  it("clears expired print data and never reissues a claimed job after a lost response", async () => {
+    const headers = { "X-Terminal-Id": String(bridge.terminalId) };
+    const submit = (requestId: string) => api(owner, "POST", "/api/hardware/print", {
+      terminalId: bridge.terminalId, type: "print_label", requestId,
+      bitmap: Buffer.alloc(49 * 296, 3).toString("base64"), copies: 1,
+    }, headers);
+    const claim = () => bridgeCall(bridge, "POST", "/api/bridge/commands/claim");
+    const claimedKey = crypto.randomUUID();
+    const expiredKey = crypto.randomUUID();
+    const claimed = (await submit(claimedKey)).body.data.id;
+    const claims = await Promise.all([claim(), claim()]);
+    assert.deepEqual(claims.flatMap(r => r.body.data.map((job: { id: number }) => job.id)), [claimed]);
+    const ack = (status: string) => bridgeCall(bridge, "POST", "/api/bridge/commands/" + claimed + "/ack", { status });
+    assert.equal((await ack("validated")).status, 200);
+    assert.equal((await ack("executing")).status, 200);
+    const pending = (await submit(expiredKey)).body.data.id;
+    const { default: pg } = await import("pg");
+    const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await client.connect();
+    try {
+      const cleared = async () => (await client.query(
+        "SELECT bitmap IS NULL AS cleared FROM hardware_print_jobs WHERE command_id IN ($1,$2) ORDER BY command_id",
+        [claimed, pending],
+      )).rows.map(row => row.cleared);
+      assert.deepEqual(await cleared(), [true, false]);
+      await client.query("UPDATE hardware_commands SET expires_at = now() - interval '1 second' WHERE id IN ($1,$2)",
+        [claimed, pending]);
+      // The bridge can still be offline when the cashier repeats a lost POST.
+      assert.equal((await submit(expiredKey)).body.data.status, "expired");
+      assert.deepEqual(await cleared(), [true, true]);
+    } finally {
+      await client.end();
+    }
+    for (const [key, id, status] of [[claimedKey, claimed, "unknown_outcome"], [expiredKey, pending, "expired"]] as const) {
+      const retry = await submit(key);
+      assert.equal(retry.body.data.id, id);
+      assert.equal(retry.body.data.status, status);
+    }
+    assert.equal((await ack("executing")).status, 409);
+    assert.equal((await ack("completed")).status, 200);
+    assert.equal((await ack("completed")).status, 200);
+    assert.equal((await ack("failed")).status, 409);
+    assert.deepEqual((await claim()).body.data, []);
+  });
+
   it("runs the drawer command lifecycle: create → claim → execute → complete", async () => {
     // Owner (wildcard) may open the drawer without a sale.
     const created = await api(owner, "POST", "/api/hardware/commands", {
@@ -698,10 +743,12 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
   });
 
   it("expired commands never reach the bridge and cannot be settled", async () => {
-    const created = await api(owner, "POST", "/api/hardware/commands", {
+    const job = {
+      requestId: crypto.randomUUID(),
       terminalId: bridge.terminalId,
       type: "drawer_open",reason:"Manager expiry check",
-    });
+    };
+    const created = await api(owner, "POST", "/api/hardware/commands", job);
     assert.equal(created.status, 201);
     const commandId = payload<{ data: { id: number } }>(created).data.id;
 
@@ -715,6 +762,9 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
     );
     await client.end();
 
+    const retry = await api(owner, "POST", "/api/hardware/commands", job);
+    assert.equal(retry.body.data.id, commandId);
+    assert.equal(retry.body.data.status, "expired");
     const claimed = await bridgeCall(bridge, "POST", "/api/bridge/commands/claim");
     const ids = payload<{ data: { id: number }[] }>(claimed).data.map((c) => c.id);
     assert.equal(ids.includes(commandId), false, "expired commands are not delivered");

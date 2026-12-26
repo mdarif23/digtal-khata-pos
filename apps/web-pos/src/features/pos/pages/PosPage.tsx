@@ -74,7 +74,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { SyncStatusIndicator } from "@/features/pos/components/pos/SyncStatus.js";
 import { NotificationBell } from "@/features/pos/components/pos/NotificationBell.js";
 import { useHardwareStore } from "@/hardware/deviceManager.js";
-import { requestDrawerOpen } from "@/features/hardware/public/drawer";
+import { requestDrawerOpen, saleDrawerNotice } from "@/features/hardware/public/drawer";
 import { currentTerminalId } from "@/auth/terminalBinding";
 import { useOfflineStore } from "@/features/pos/offline/offlineStore.js";
 import { useRealtimeStore } from "@/features/pos/offline/realtime.js";
@@ -181,6 +181,7 @@ function Pos() {
   const setShowCustomerInfo = useCustomerStore((s) => s.setShowCustomerInfo);
   const createSale = useSalesStore((s) => s.createSale);
   const [lastReceipt, setLastReceipt] = useState<SaleReceiptData | null>(null);
+  const [drawerWarning, setDrawerWarning] = useState<{ saleId: number; message: string } | null>(null);
   const [isSuccessDialogOpen, setIsSuccessDialogOpen] = useState(false);
   const [refreshingStock, setRefreshingStock] = useState(false);
   async function refreshDesktopStock() {
@@ -754,10 +755,15 @@ function Pos() {
     },
     drawer(saleId) {
       if (!useHardwareStore.getState().autoDrawerKick || !currentTerminalId() || !hasPermission("cash_drawer.open")) return;
+      setDrawerWarning({ saleId, message: "" });
       void requestDrawerOpen({ saleId }).then(result => {
-        if (!result.opened && result.error) {
-          toast.add({ title: "Check the cash drawer", description: result.error, type: "info" });
+        const notice = saleDrawerNotice(saleId, result);
+        if (!notice) return;
+        // A slow acknowledgement must never replace the next sale's warning.
+        if (notice.type === "warning") {
+          setDrawerWarning(current => current?.saleId === saleId ? { saleId, message: notice.description } : current);
         }
+        toast.add(notice);
       }).catch(() => undefined);
     },
     present(receipt) {
@@ -1078,6 +1084,7 @@ function Pos() {
       )}
       <SaleSuccessDialog
         receipt={lastReceipt}
+        drawerWarning={drawerWarning && drawerWarning.saleId === lastReceipt?.saleId ? drawerWarning.message : undefined}
         open={isSuccessDialogOpen}
         onOpenChange={setIsSuccessDialogOpen}
         onNewSale={() => {

@@ -31,3 +31,16 @@ export function queueReceipt(key:string, dispatch:()=>Promise<boolean>) {
   tail=result.then(()=>undefined,()=>undefined);
   return result;
 }
+
+// The success dialog, receipt preview and F7 shortcut each mount their own
+// hook. Reserve the sale before an automatic job waits its turn in the queue.
+const inFlight = new Set<string>();
+export async function dispatchReceipt(key: string, automatic: boolean, dispatch: () => Promise<boolean>) {
+  if (inFlight.has(key)) return false;
+  inFlight.add(key);
+  try {
+    return await (automatic ? queueReceipt(key, dispatch) : dispatch());
+  } finally {
+    inFlight.delete(key);
+  }
+}

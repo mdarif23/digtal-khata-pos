@@ -48,6 +48,49 @@ test("only positive cash opens the drawer once per confirmed split", async () =>
   }
 });
 
+test("cash drawer follows confirmed cash only, including split and due sales", async () => {
+  const cash = { method: "cash", amount: 10 };
+  const due = { method: "due", amount: 90 };
+  for (const [payments, opens] of [
+    ...["card", "bangla_qr", "due", "store_credit", "gift_card", "loyalty_points"]
+      .map(method => [[{ method, amount: 100 }], false]),
+    [[{ method: "card", amount: 10 }, due], false],
+    [[{ method: "cash", amount: 0, tendered: 10 }, due], false],
+    [[cash, due], true],
+    [[cash, { method: "bangla_qr", amount: 90 }], true],
+    [[cash, { method: "cash", amount: 90 }], true],
+  ]) {
+    const { events, services, checkout } = setup();
+    services.transport.submit = async () => ({ saleId: 18, invoiceNumber: "S18" });
+    await checkout.submit({ ...record, payload: { ...payload, payments } });
+    assert.deepEqual(events, ["save", "pending", "commit", "applied", ...(opens ? ["drawer 18"] : [])],
+      JSON.stringify(payments));
+  }
+});
+
+test("a failed local commit and subsequent recovery never signal the drawer", async () => {
+  const { events, services, checkout } = setup();
+  const finish = services.operations.finish;
+  services.operations.finish = async () => { throw new Error("storage unavailable"); };
+  await assert.rejects(checkout.submit(record), /storage unavailable/);
+  assert.deepEqual(events, ["save", "pending", "submit"]);
+  services.operations.finish = finish;
+  await checkout.submit(record, true);
+  await assert.rejects(checkout.submit(record, true), /saved operation/);
+  assert.deepEqual(events.slice(3), ["pending", "submit", "commit", "applied", "receipt S18"]);
+});
+
+test("confirmation after a register change cannot signal the new drawer", async () => {
+  const { events, services, checkout } = setup();
+  const transmit = services.transport.submit;
+  services.transport.submit = async p => {
+    services.session = () => ({ scope: "B", destination: "shop" });
+    return transmit(p);
+  };
+  await checkout.submit(record);
+  assert.deepEqual(events, ["save", "pending", "submit", "commit"]);
+});
+
 test("lost reply recovers the durable request without kicking the drawer", async () => {
   const { events, services, checkout } = setup();
   const transmit = services.transport.submit;

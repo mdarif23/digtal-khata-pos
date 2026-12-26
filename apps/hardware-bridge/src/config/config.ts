@@ -55,13 +55,20 @@ const configSchema = z.object({
   pollIntervalMs: z.number().int().min(500).max(60_000).default(2_000),
   drawerPrinter:z.string().trim().min(1).optional(),
   receiptQueue: z.string().trim().min(1).max(256).optional(),
+  receiptPaperSensor: z.object({
+    queue: z.string().min(1).max(256),
+    port: z.string().regex(/^USB\d+$/),
+    usbModel: z.string().regex(/^VID_[0-9a-f]{4}&PID_[0-9a-f]{4}(&MI_[0-9a-f]{2})?$/i),
+  }).strict().optional(),
   labelQueue: z.string().trim().min(1).max(256).optional(),
   printers: z.array(printerSchema).max(10).default([]),
 }).refine(config => {
   const label = config.labelQueue?.toLowerCase();
   return !label || (config.receiptQueue?.toLowerCase() !== label &&
     !config.printers.some(p => p.printerName?.toLowerCase() === label));
-}, "The label printer must be separate from the drawer and receipt queues.");
+}, "The label printer must be separate from the drawer and receipt queues.")
+  .refine(config => !config.receiptPaperSensor || config.receiptPaperSensor.queue === config.receiptQueue,
+    "Bind the paper sensor to the exact receipt queue.");
 
 export function dataDir(): string {
   return (

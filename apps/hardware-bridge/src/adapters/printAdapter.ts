@@ -1,7 +1,7 @@
 import { drawerPrinter } from "../config/config.js";
 import { printerStates } from "../diagnostics/printerHealth.js";
-import { DrawerKickError, type BridgeCommand, type BridgeConfig, type DrawerAdapter } from "../types.js";
-import { listSpoolerPrinters, spoolDocument } from "./spoolerAdapter.js";
+import type { BridgeCommand, BridgeConfig, DrawerAdapter } from "../types.js";
+import { listSpoolerPrinters, requireReadyQueue, spoolDocument } from "./spoolerAdapter.js";
 
 // Fixed raster geometry only. Queue names, control bytes and cut policy are
 // local to the bridge and cannot be supplied in a POS request.
@@ -39,13 +39,12 @@ export function printAdapter(config: BridgeConfig, command: BridgeCommand,
   return {
     printer: { name: queue, kind: "spooler", printerName: queue },
     async kick(deadline = 0) {
-      if (enumerate().filter(name => name === queue).length !== 1 ||
-          (await health()).get(queue) !== "listed" || Date.now() >= deadline) {
-        throw new DrawerKickError("Check the assigned queue, paper and deadline.", false);
-      }
+      const sensor = command.type === "print_receipt" ? config.receiptPaperSensor : undefined;
+      await requireReadyQueue(queue, deadline, enumerate, health, sensor);
       const sent = spool(queue, "ezPos " + command.type + " #" + command.id, bytes, deadline);
       return { sent, detail: { adapter: "spooler", route: command.type, copies: command.print!.copies,
-        note: "Accepted by the Windows queue. Check physical output." } };
+        note: sent ? "Accepted by the Windows queue. Check physical output."
+          : "Queue submission uncertain. Check physical output before printing another copy." } };
     },
     dispose() {},
   };

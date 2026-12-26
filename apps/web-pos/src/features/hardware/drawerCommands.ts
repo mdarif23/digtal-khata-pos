@@ -8,6 +8,8 @@ import {
 import { onStoreServer } from "../../api/axios";
 import { currentTerminalId } from "../../auth/terminalBinding";
 import { useHardwareStore } from "../../hardware/deviceManager";
+import { getStoredLanguage } from "../../i18n/language";
+import { queueFaultMessage } from "./public/queueFault";
 
 /**
  * Drawer-open orchestration for the web POS.
@@ -54,6 +56,21 @@ export interface DrawerOpenOutcome {
   error?: string | undefined;
 }
 
+/** The cashier may already be serving the next customer when a command settles. */
+export function saleDrawerNotice(saleId: number, outcome: DrawerOpenOutcome) {
+  if (outcome.opened || !outcome.error) return null;
+  const title = getStoredLanguage() === "bn"
+    ? `বিক্রয় #${saleId} · ক্যাশ ড্রয়ার দেখুন`
+    : `Sale #${saleId} · Check the cash drawer`;
+  return {
+    title,
+    description: outcome.error,
+    ...(outcome.commandStatus === "completed"
+      ? { type: "info" as const }
+      : { type: "warning" as const, priority: "high" as const, timeout: 12000 }),
+  };
+}
+
 /** Fetches the location's paired, active terminals. */
 export async function listPairedTerminals(): Promise<TerminalSummary[]> {
   const terminals = await getTerminalsApi();
@@ -78,27 +95,44 @@ export async function resolveDrawerTerminal(): Promise<TerminalSummary | null> {
   throw new Error("Select an active drawer in Hardware settings.");
 }
 
+function matchesDrawer(command: HardwareCommand, terminalId: number, saleId: number | null) {
+  return Number.isSafeInteger(command.id) && command.id > 0 &&
+    command.type === "drawer_open" && command.terminalId === terminalId && command.saleId === saleId;
+}
+
+function drawerFailureMessage(command: HardwareCommand) {
+  const bn = getStoredLanguage() === "bn";
+  const fault = queueFaultMessage(command.result?.queue);
+  const message = fault
+    ? (bn ? "ড্রয়ারে সংকেত পাঠানো হয়নি। " : "Drawer signal blocked. ") + fault
+    : (bn ? "ড্রয়ারের অনুরোধ ব্যর্থ হয়েছে। ড্রয়ার ও কমান্ডের ইতিহাস দেখুন।"
+      : "Drawer request failed. Check the drawer and command history.");
+  if (command.saleId === null) return message;
+  return message + (bn ? " বিক্রয় সংরক্ষিত হয়েছে। আবার পেমেন্ট নেবেন না।"
+    : " Sale saved. Do not take payment again.");
+}
+
 async function pollCommand(
-  commandId: number,
+  command: HardwareCommand,
   timeoutMs = 16_000,
 ): Promise<HardwareCommand> {
-  const deadline = Date.now() + timeoutMs;
-  let last: HardwareCommand | null = null;
-  while (Date.now() < deadline) {
+  // Keep the wait bounded even if the register clock is corrected mid-poll.
+  const deadline = performance.now() + timeoutMs;
+  let last: HardwareCommand | undefined;
+  while (performance.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 700));
     try {
-      last = await getCommandStatusApi(commandId);
-      if (SETTLED.has(last.status)) return last;
+      const update = await getCommandStatusApi(command.id);
+      if (update.id !== command.id || !matchesDrawer(update, command.terminalId, command.saleId)) {
+        return { ...command, status: "unknown_outcome" };
+      }
+      if (SETTLED.has(update.status)) return update;
+      last = update;
     } catch {
       // Status polling is best-effort; the backend ledger holds the truth.
     }
   }
-  return (
-    last ?? {
-      id: commandId,
-      status: "unknown_outcome",
-    } as HardwareCommand
-  );
+  return last ?? { ...command, status: "unknown_outcome" };
 }
 
 /** Authors a drawer-open command and waits for the bridge's outcome. */
@@ -122,8 +156,11 @@ export async function openDrawerViaTerminal(
       try {command=await findDrawerRequest(requestId);}
       catch {throw new Error("No confirmation. Check drawer history before taking any further action.");}
     }
+    if (!command || !matchesDrawer(command, terminalId, saleId ?? null)) {
+      throw new Error("No matching confirmation. Check drawer history before taking any further action.");
+    }
     const remaining=Date.parse(command.expiresAt)-Date.now();
-    const settled = SETTLED.has(command.status) ? command : await pollCommand(command.id,
+    const settled = SETTLED.has(command.status) ? command : await pollCommand(command,
       Number.isFinite(remaining)?Math.min(61000,Math.max(700,remaining+900)):16000);
     return {
       opened: false,
@@ -133,7 +170,7 @@ export async function openDrawerViaTerminal(
         settled.status === "completed"
           ? "Signal sent. Check the drawer in person."
           : settled.status === "failed"
-            ? "The bridge could not open the drawer."
+            ? drawerFailureMessage(settled)
             : settled.status === "expired"
               ? "No bridge claimed the drawer command in time."
               : "The drawer outcome is unknown — check the bridge.",

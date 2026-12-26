@@ -16,6 +16,7 @@ import {
 import { HardwareSettings } from "@/features/pos/public/hardware-settings";
 import { DeviceEnrollment } from "../components/DeviceEnrollment";
 import { getPrintRoute, setPrintRoute, type PrintRoute } from "../public/printing";
+import { ReceiptPaperControl } from "../components/ReceiptPaperControl";
 import { onStoreServer } from "@/api/axios";
 import { TerminalCard } from "../components/TerminalCard";
 import { TerminalPairDialog } from "../components/TerminalPairDialog";
@@ -229,6 +230,7 @@ export function HardwareSettingsPage() {
           Bridge jobs need a connection. Use the browser or PDF for other label sizes.
           Turn off driver drawer kicks when ezPos opens the drawer.
         </p>
+        <ReceiptPaperControl />
       </section>
       <StoreOperations key={"setup-"+activeLocationId+"-"+boundId} locationId={activeLocationId} location={activeLocationName} terminal={boundTerminal}/>
       <DeviceEnrollment key={activeLocationName} terminals={terminals.data ?? []} branch={activeLocationName ?? "Active location"} />

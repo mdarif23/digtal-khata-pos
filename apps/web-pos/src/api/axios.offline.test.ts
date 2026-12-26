@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useSessionStore } from "../auth/sessionStore.js";
 import { persistTerminalBinding } from "../auth/terminalBinding.js";
 import { server } from "../test/msw/server.js";
-import { bootstrapSession, clearSession, getAccessToken, getBoundTerminalId, refreshSessionContext, SessionPaused } from "./axios.js";
+import api, { bootstrapSession, clearSession, getAccessToken, getBoundTerminalId, refreshSessionContext, SessionPaused } from "./axios.js";
 
 const { bindOfflineSession, startWatchers } = vi.hoisted(() => ({
   bindOfflineSession: vi.fn(),
@@ -21,6 +21,44 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
+
+for (const path of ["/hardware/commands", "/hardware/print"]) {
+  it.each(["location", "terminal", "unchanged"])(
+    `guards ${path} on a 401 refresh with %s register context`,
+    async change => {
+      let rotations = 0;
+      const submissions: string[] = [];
+      persistTerminalBinding(7, 8, 10);
+      server.use(
+        http.post("*/api/auth/refresh", () => {
+          rotations++;
+          if (rotations === 2 && change === "terminal") persistTerminalBinding(7, 8, 11);
+          return HttpResponse.json({ accessToken: "token-" + rotations });
+        }),
+        http.get("*/api/auth/me", () => HttpResponse.json({ user: { id: 7 }, businesses: [{ businessId: 8 }] })),
+        http.get("*/api/accessible-locations", () => HttpResponse.json({
+          data: [{ id: rotations === 2 && change === "location" ? 12 : 9, isDefault: true }],
+        })),
+        http.post("*/api" + path, async ({ request }) => {
+          submissions.push(await request.text());
+          return HttpResponse.json({}, { status: submissions.length === 1 ? 401 : 201 });
+        }),
+        http.all("*", () => HttpResponse.error()),
+      );
+      await bootstrapSession();
+      const body = { requestId: "same-request", terminalId: 10 };
+      const result = api.post(path, body);
+      if (change === "unchanged") {
+        await expect(result).resolves.toMatchObject({ status: 201 });
+        expect(submissions).toEqual([JSON.stringify(body), JSON.stringify(body)]);
+      } else {
+        await expect(result).rejects.toMatchObject({ code: "ERR_CANCELED" });
+        expect(submissions).toEqual([JSON.stringify(body)]);
+      }
+      expect(rotations).toBe(2);
+    },
+  );
+}
 
 it.each(["refresh", "profile", "locations"])("recovers from a transient %s outage without signing out", async failed => {
   let down = true;

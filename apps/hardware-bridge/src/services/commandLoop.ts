@@ -5,14 +5,14 @@ import type {
   DrawerAdapter,
   TerminalCredentials,
 } from "../types.js";
-import { DrawerKickError } from "../types.js";
+import { DrawerKickError, isQueueFault } from "../types.js";
 import {
   ackCommand,
   claimCommands,
   AuthError,
 } from "./bridgeClient.js";
 import {printerStates} from "../diagnostics/printerHealth.js";
-import {listSpoolerPrinters} from "../adapters/spoolerAdapter.js";
+import {hasUniqueQueue, listSpoolerPrinters} from "../adapters/spoolerAdapter.js";
 import {executionLog} from "./execution.js";
 import {drawerPrinter} from "../config/config.js";
 import { createDrawerAdapter } from "../adapters/index.js";
@@ -45,7 +45,8 @@ export interface LoopHooks {
  * adapters (master prompt §17: hardware tests run on mock adapters).
  */
 let lastQueueCheck:{name:string;at:number;queue:string}|undefined;
-export function routeHealth(config:BridgeConfig,enumerate=listSpoolerPrinters){
+export function routeHealth(config:BridgeConfig, enumerate=listSpoolerPrinters,
+  health=enumerate===listSpoolerPrinters ? printerStates : undefined){
   const output=drawerPrinter(config);
   const version="0.1.0";
   if(!output)return {version,route:"unassigned",queue:"unknown"};
@@ -53,12 +54,14 @@ export function routeHealth(config:BridgeConfig,enumerate=listSpoolerPrinters){
   const name=output.printerName??"";
   if(!lastQueueCheck||lastQueueCheck.name!==name||Date.now()<lastQueueCheck.at||Date.now()-lastQueueCheck.at>=30000){
     let queue="unavailable";
-    try{queue=enumerate().filter(n=>n===name).length===1?"listed":"missing";}catch{/* No probe transmission. */}
+    try{queue=hasUniqueQueue(enumerate(),name)?"unknown":"missing";}catch{/* No probe transmission. */}
     const sample={name,at:Date.now(),queue};
     lastQueueCheck=sample;
-    if(enumerate===listSpoolerPrinters && queue==="listed"){
+    if(health && queue==="unknown"){
       // Poll asynchronously so an unresponsive driver cannot delay command acknowledgement.
-      void printerStates().then(states=>{sample.queue=states.get(name)??"listed";}).catch(()=>{});
+      void Promise.resolve().then(()=>health(name)).then(states=>{
+        sample.queue=states.get(name)??"unknown";
+      }).catch(()=>{sample.queue="unavailable";});
     }
   }
   return {version,route:"spooler",queue:lastQueueCheck.queue};
@@ -68,7 +71,7 @@ export async function runOnce(
   config: BridgeConfig,
   credentials: TerminalCredentials,
   hooks: LoopHooks = {},
-  adapterFactory: (printer: BridgeConfig["printers"][number]) => DrawerAdapter = createDrawerAdapter,
+  adapterFactory: typeof createDrawerAdapter = createDrawerAdapter,
 ): Promise<number> {
   const journal=executionLog(config,credentials);
   for(const result of journal.pending()){
@@ -89,7 +92,7 @@ export async function executeCommand(
   credentials: TerminalCredentials,
   command: BridgeCommand,
   hooks: LoopHooks = {},
-  adapterFactory: (printer: BridgeConfig["printers"][number]) => DrawerAdapter = createDrawerAdapter,
+  adapterFactory: typeof createDrawerAdapter = createDrawerAdapter,
   documentFactory: typeof printAdapter = printAdapter,
 ): Promise<void> {
   const log = hooks.log ?? (() => undefined);
@@ -177,7 +180,10 @@ export async function executeCommand(
     if(outcomeRecorded||!dispatchStarted)throw error;
     if (error instanceof DrawerKickError && !error.bytesSent) {
       // Nothing left this machine — a plain, retryable failure.
-      await settle("failed", { adapter: adapter.printer.kind, error: error.message });
+      await settle("failed", {
+        adapter: adapter.printer.kind, error: error.message,
+        ...(isQueueFault(error.queue) && { queue: error.queue }),
+      });
       onError(`Command #${command.id}: ${error.message}`);
       return;
     }
@@ -192,12 +198,14 @@ export async function executeCommand(
 /** A stale or ambiguous assignment must never fall back to another queue. */
 function pickAdapter(
   config: BridgeConfig,
-  factory: (printer: BridgeConfig["printers"][number]) => DrawerAdapter,
+  factory: typeof createDrawerAdapter,
 ): DrawerAdapter | null {
   const printer = drawerPrinter(config);
   if (!printer) return null;
   try {
-    return factory(printer);
+    const sensor = printer.kind === "spooler" && printer.printerName === config.receiptQueue
+      ? config.receiptPaperSensor : undefined;
+    return factory(printer, sensor);
   } catch (error) {
     // Config/adapter construction errors are reported per-command; the
     // loop stays alive so a fix takes effect without a bridge restart.

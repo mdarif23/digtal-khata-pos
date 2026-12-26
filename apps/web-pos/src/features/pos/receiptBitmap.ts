@@ -13,6 +13,8 @@ export async function receiptBitmap(receipt: SaleReceiptData, shop: string, foot
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = "black";
   let y = 8;
+  const graphemes = typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
   const line = (text: string, amount?: number, bold = false) => {
     ctx.font = (bold ? "bold 28px" : "24px") + " 'Segoe UI', sans-serif";
     const value = amount === undefined ? "" : Number(amount).toFixed(2);
@@ -20,12 +22,15 @@ export async function receiptBitmap(receipt: SaleReceiptData, shop: string, foot
     if (width < 120) throw new Error("Amount too wide for the thermal printer.");
     const row = (s: string, last: boolean) => {
       y += 36;
-      if (y > 980) throw new Error("Receipt too long. Use the browser print route.");
+      if (y > 980) throw new Error("Receipt too long for the bridge. Choose browser / USB printing in Hardware settings and print a copy.");
       ctx.fillText(s, 12, y, width);
       if (last && value) ctx.fillText(value, 564 - ctx.measureText(value).width, y);
     };
     let part = "";
-    for (const c of text.replace(/\s+/g, " ")) {
+    // A line break before a Bangla vowel sign changes what the customer sees.
+    const normalized = text.replace(/\s+/g, " ");
+    for (const unit of graphemes?.segment(normalized) ?? normalized) {
+      const c = typeof unit === "string" ? unit : unit.segment;
       if (ctx.measureText(part + c).width > width) {
         row(part, false);
         part = "";

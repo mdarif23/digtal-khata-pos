@@ -208,6 +208,7 @@ async function selectPrinter(){
     }
     console.log("Receipt:",receiptQueue??"disabled","Labels:",labelQueue??"disabled");
     if(await prompt("Type SELECT to save without printing: ")==="SELECT"){
+      if (receiptQueue !== config.receiptQueue) delete config.receiptPaperSensor;
       saveConfig({...config,receiptQueue,labelQueue});
       console.log("Saved. Restart the bridge.");
     }

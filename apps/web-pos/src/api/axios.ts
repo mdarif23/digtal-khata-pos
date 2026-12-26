@@ -593,9 +593,9 @@ export function bootstrapSession(): Promise<void> {
 }
 
 api.interceptors.request.use((config) => {
-  // A cookie refresh may establish a different cashier. Never automatically
-  // replay a POS write using the replacement session's headers.
-  if (config.method === "post" && /^\/(?:sales(?:\/card-checkout(?:\/.*)?)?|offline\/(?:sync|allocations))$/.test(config.url ?? "")) {
+  // A cookie refresh may change the register context. Never replay checkout
+  // or printer and drawer commands using the replacement session's headers.
+  if (config.method === "post" && /^\/(?:sales(?:\/card-checkout(?:\/.*)?)?|offline\/(?:sync|allocations)|hardware\/(?:print|commands))$/.test(config.url ?? "")) {
     const write = config as typeof config & { checkoutOwner?: string };
     const owner = JSON.stringify([sessionUser?.id, activeBusinessId, activeLocationId, currentTerminalId(), baseURL]);
     if (write.checkoutOwner && write.checkoutOwner !== owner) {

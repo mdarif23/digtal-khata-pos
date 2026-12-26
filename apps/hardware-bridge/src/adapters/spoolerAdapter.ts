@@ -1,7 +1,8 @@
 import { createRequire } from "node:module";
-import { DrawerKickError } from "../types.js";
-import type { DrawerAdapter, DrawerKickResult, PrinterConfig } from "../types.js";
+import { DrawerKickError, isQueueFault } from "../types.js";
+import type { DrawerAdapter, DrawerKickResult, PrinterConfig, ReceiptPaperSensor } from "../types.js";
 import { buildDrawerKick } from "../protocols/escpos/commands.js";
+import { printerStates, type QueueState } from "../diagnostics/printerHealth.js";
 
 /**
  * Windows spooler adapter: submits the drawer-kick bytes as a RAW print
@@ -51,11 +52,37 @@ function loadKoffi(): KoffiLike {
   return require_("koffi") as KoffiLike;
 }
 
+export function hasUniqueQueue(names: string[], queue: string) {
+  return names.includes(queue) &&
+    names.filter(name => name.toLowerCase() === queue.toLowerCase()).length === 1;
+}
+
+// Polling health is cached. Always probe again before a physical action.
+export async function requireReadyQueue(queue: string, deadline: number,
+  enumerate: typeof listSpoolerPrinters, health: typeof printerStates, sensor?: ReceiptPaperSensor) {
+  if (!(deadline > Date.now())) throw new DrawerKickError("Expired before queue check.", false);
+  if (sensor && sensor.queue !== queue) {
+    throw new DrawerKickError("Check the assigned paper sensor.", false, "unknown");
+  }
+  let state: QueueState;
+  try {
+    state = hasUniqueQueue(enumerate(), queue) ? (await health(queue, sensor)).get(queue) ?? "unknown" : "missing";
+  } catch {
+    throw new DrawerKickError("Could not check the Windows print queue.", false, "unavailable");
+  }
+  if (state !== "listed") {
+    throw new DrawerKickError("Check the assigned printer and paper.", false, isQueueFault(state) ? state : "unknown");
+  }
+  if (Date.now() >= deadline) throw new DrawerKickError("Expired during queue check.", false);
+}
+
+const windowsQueue = { enumerate: listSpoolerPrinters, health: printerStates, spool: spoolDocument };
+
 export class SpoolerAdapter implements DrawerAdapter {
   readonly printer: PrinterConfig;
 
-  constructor(printer: PrinterConfig) {
-    if (process.platform !== "win32") {
+  constructor(printer: PrinterConfig, private readonly io = windowsQueue, private readonly sensor?: ReceiptPaperSensor) {
+    if (io === windowsQueue && process.platform !== "win32") {
       throw new Error(
         `Printer "${printer.name}" uses the spooler adapter, which is Windows-only.`,
       );
@@ -66,35 +93,30 @@ export class SpoolerAdapter implements DrawerAdapter {
     this.printer = printer;
   }
 
-  async kick(deadline=Infinity): Promise<DrawerKickResult> {
+  async kick(deadline=0): Promise<DrawerKickResult> {
     const bytes = buildDrawerKick({
       pin: this.printer.pin ?? 2,
       onMs: this.printer.onMs,
       offMs: this.printer.offMs,
     });
     const printerName = this.printer.printerName!;
-    if(!listSpoolerPrinters().includes(printerName)) throw new DrawerKickError("Assigned printer unavailable",false);
+    await requireReadyQueue(printerName, deadline, this.io.enumerate, this.io.health, this.sensor);
     const jobName = `ezPos drawer kick (${new Date().toISOString()})`;
 
-    const winspool = loadWinspool();
-    const handle = winspool.openPrinter(printerName);
-    try {
-      const accepted = winspool.writeRawJob(handle, jobName, bytes,deadline);
-      return {
-        sent: accepted,
-        detail: {
-          adapter: "spooler",
-          printerName,
-          pin: this.printer.pin ?? 2,
-          onMs: this.printer.onMs ?? 50,
-          offMs: this.printer.offMs ?? 500,
-          bytes: bytes.length,
-          note: "RAW job accepted by the Windows spooler; no open-sensor feedback",
-        },
-      };
-    } finally {
-      winspool.closePrinter(handle);
-    }
+    const accepted = this.io.spool(printerName, jobName, bytes, deadline);
+    return {
+      sent: accepted,
+      detail: {
+        adapter: "spooler",
+        printerName,
+        pin: this.printer.pin ?? 2,
+        onMs: this.printer.onMs ?? 50,
+        offMs: this.printer.offMs ?? 500,
+        bytes: bytes.length,
+        note: accepted ? "Windows accepted the RAW job. No open-sensor feedback."
+          : "Drawer submission uncertain. Verify the drawer before another request.",
+      },
+    };
   }
 
   dispose(): void {
@@ -102,9 +124,17 @@ export class SpoolerAdapter implements DrawerAdapter {
   }
 }
 
-export function spoolDocument(queue: string, title: string, bytes: Uint8Array, deadline: number) {
-  const winspool = loadWinspool();
-  const handle = winspool.openPrinter(queue);
+export function spoolDocument(queue: string, title: string, bytes: Uint8Array, deadline: number,
+  load = loadWinspool) {
+  let winspool: WinspoolLike;
+  let handle: number;
+  try {
+    winspool = load();
+    handle = winspool.openPrinter(queue);
+  } catch {
+    // No job exists until the queue has opened and writeRawJob starts.
+    throw new DrawerKickError("Could not open the assigned Windows print queue.", false);
+  }
   try {
     return winspool.writeRawJob(handle, title, bytes, deadline);
   } finally {
@@ -181,7 +211,7 @@ function loadWinspool(): WinspoolLike {
       if (!written || writtenOut[0] !== buffer.length || !ended) {
         // The job exists in the spooler — bytes may still print.
         throw new DrawerKickError(
-          "WritePrinter did not accept the full drawer-kick payload.",
+          "Windows could not confirm the full RAW print job.",
           true,
         );
       }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import "@/i18n/index.js";
@@ -15,7 +15,8 @@ import { Kbd } from "@/components/common/Kbd.js";
 import { CheckCircle2, Printer, Eye, PlusCircle, Link2, ShieldCheck, Send } from "lucide-react";
 import axios from "../../../../api/axios.js";
 import type { SaleReceiptData } from "../../types/receipt.types.js";
-import { resolveReceiptConfig, usePrintReceipt } from "../../hooks/usePrintReceipt.js";
+import { resolveReceiptConfig, usePrintReceipt, type ReceiptBridgeNotice } from "../../hooks/usePrintReceipt.js";
+import { ReceiptPaperControl, useReceiptPaused } from "@/features/hardware/public/receipt-paper";
 import { ReceiptSummary } from "./ReceiptSummary.js";
 import { ReceiptPrintDialog } from "./ReceiptPrintDialog.js";
 import { printWarrantyCertificate } from "@/features/warranty/public/certificate.js";
@@ -25,6 +26,7 @@ import { toast } from "@/components/ui/toast.js";
 
 interface SaleSuccessDialogProps {
   receipt: SaleReceiptData | null;
+  drawerWarning?: string | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onNewSale: () => void;
@@ -32,12 +34,15 @@ interface SaleSuccessDialogProps {
 
 export function SaleSuccessDialog({
   receipt,
+  drawerWarning,
   open,
   onOpenChange,
   onNewSale,
 }: SaleSuccessDialogProps) {
   const { t } = useTranslation();
   const { printReceipt } = usePrintReceipt();
+  const receiptsPaused = useReceiptPaused();
+  const [receiptNotice, setReceiptNotice] = useState<ReceiptBridgeNotice | null>(null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const { hasPermission } = usePermissions();
@@ -48,21 +53,28 @@ export function SaleSuccessDialog({
   // legacy/offline receipts).
   const autoPrintOnSale = receipt ? resolveReceiptConfig(receipt).print.autoPrintOnSale : false;
 
-  // StrictMode / Remount safe ref guard for auto-printing
-  const autoPrintedRef = useRef<number | null>(null);
+  const attemptedSale = useRef<number | null>(null);
+  const visibleSale = useRef<number | null>(null);
+  useEffect(() => {
+    visibleSale.current = open && !isPreviewOpen ? receipt?.saleId ?? null : null;
+    return () => { visibleSale.current = null; };
+  }, [open, isPreviewOpen, receipt?.saleId]);
+
+  const onBridgeNotice = useCallback((notice: ReceiptBridgeNotice) => {
+    if (visibleSale.current !== notice.saleId) return false;
+    setReceiptNotice(notice);
+    return true;
+  }, []);
 
   useEffect(() => {
-    if (open && receipt && autoPrintOnSale) {
-      if (autoPrintedRef.current !== receipt.saleId) {
-        // Schedule print after dialog mounts
-        const timer = setTimeout(() => {
-          autoPrintedRef.current = receipt.saleId;
-          void printReceipt(receipt, { isAutoPrint: true });
-        }, 300);
-        return () => clearTimeout(timer);
-      }
+    if (open && receipt && autoPrintOnSale && attemptedSale.current !== receipt.saleId) {
+      // Consume this sale's automatic attempt before the serialized queue.
+      // Resuming must never release a receipt from a sale made while paused.
+      attemptedSale.current = receipt.saleId;
+      if (receiptsPaused) return;
+      void printReceipt(receipt, { isAutoPrint: true, onBridgeNotice });
     }
-  }, [open, receipt, autoPrintOnSale, printReceipt]);
+  }, [open, receipt, autoPrintOnSale, receiptsPaused, printReceipt, onBridgeNotice]);
 
   if (!receipt) return null;
 
@@ -73,7 +85,9 @@ export function SaleSuccessDialog({
   };
 
   const handleDirectPrint = () => {
-    printReceipt(receipt);
+    const reprint = attemptedSale.current === receipt.saleId;
+    attemptedSale.current = receipt.saleId;
+    void printReceipt(receipt, { reprint, onBridgeNotice });
   };
 
   // Warranty certificate (migration 0064): offered only when the receipt
@@ -124,7 +138,7 @@ export function SaleSuccessDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-md p-6 overflow-hidden">
+        <DialogContent className="sm:max-w-md max-h-[95dvh] overflow-y-auto p-4 sm:p-6">
           <div className="flex flex-col items-center text-center space-y-3">
             <div className="size-14 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center animate-in zoom-in-75 duration-200">
               <CheckCircle2 className="size-9" />
@@ -143,7 +157,20 @@ export function SaleSuccessDialog({
               </DialogDescription>
             </DialogHeader>
 
+            {drawerWarning && (
+              <p role="alert" className="w-full rounded-md border border-amber-500 bg-amber-50 p-2 text-left text-sm text-amber-950">
+                {drawerWarning}
+              </p>
+            )}
             <ReceiptSummary receipt={receipt} copied={copied} onCopy={handleCopyInvoice} />
+            {receiptNotice?.saleId === receipt.saleId && (
+              <div role={receiptNotice.type === "warning" ? "alert" : "status"} aria-atomic="true"
+                className="w-full rounded-md border bg-muted p-2 text-left text-sm wrap-anywhere">
+                <p className="font-medium">{receiptNotice.title}</p>
+                <p>{receiptNotice.description}</p>
+              </div>
+            )}
+            <ReceiptPaperControl />
           </div>
 
           <DialogFooter className="flex-col sm:flex-col gap-2 mt-4 pt-2 border-t">
@@ -152,6 +179,7 @@ export function SaleSuccessDialog({
                 type="button"
                 className="w-full gap-2"
                 onClick={handleDirectPrint}
+                disabled={receiptsPaused}
               >
                 <Printer className="size-4" />
                 {t("saleSuccess:printReceipt", { defaultValue: "Print Receipt" })}

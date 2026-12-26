@@ -12,7 +12,7 @@ import { callerHasPermission } from "../../middleware/permissions.js";
 import { recordAuditInTx } from "../../services/audit.js";
 import { BadRequestError, ConflictError, NotFoundError } from "../../utils/handleError.js";
 import { sendSafeError } from "../../utils/safeError.js";
-import { assertExecutableTerminal, expireStaleCommands } from "./commands.service.js";
+import { assertExecutableTerminal, expireStaleCommands, sweepCommands } from "./commands.service.js";
 import { toCommandView } from "./terminals.service.js";
 
 const common = {
@@ -60,6 +60,7 @@ export async function submitPrint(req: Request, res: Response) {
       const existing = (await tx.execute(sql`SELECT command_id,fingerprint FROM hardware_print_jobs
         WHERE business_id=${businessId} AND request_key=${key}`)).rows[0];
       if (existing) {
+        await sweepCommands(tx, terminalId);
         const [prior] = await tx.select().from(hardwareCommands).where(eq(hardwareCommands.id, Number(existing.command_id)));
         if (!prior || prior.requestedBy !== user || existing.fingerprint !== fingerprint)
           throw new ConflictError("Print already requested. Check the printer before making a copy.");

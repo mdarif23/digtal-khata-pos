@@ -24,7 +24,8 @@ test("print commands route by role, regardless of the order of Windows queues", 
   assert.deepEqual(targets, ["Receipt", "Label"]);
 });
 test("an unavailable queue cannot fall through to the default or similar queue", async () => {
-  const adapter = printAdapter(config, label, () => ["Label (Copy 1)", "Receipt"], () => assert.fail());
+  const adapter = printAdapter(config, label, () => ["Label (Copy 1)", "Receipt"],
+    () => assert.fail(), async () => new Map());
   assert.ok(adapter);
   await assert.rejects(adapter.kick(Date.now()+10000));
   assert.throws(() => parseConfig({ ...config, receiptQueue: "label" }));

@@ -74,7 +74,8 @@ export function BarcodePrintDialog(props: PrintDialogProps) {
       if (bridge) {
         const terminal = currentTerminalId();
         if (props.size.id !== "50x38") throw new Error("Select 50 × 38 mm for this label queue or download a PDF.");
-        if (!props.items.length || props.items.length > 50 || props.copiesPerItem > 50) {
+        if (!props.items.length || props.items.length > 50 || !Number.isInteger(props.copiesPerItem)
+          || props.copiesPerItem < 1 || props.copiesPerItem > 50) {
           throw new Error("Print up to 50 products and 50 copies per product at a time.");
         }
         const images = await Promise.all(props.items.map(item =>
@@ -82,23 +83,37 @@ export function BarcodePrintDialog(props: PrintDialogProps) {
         let completed = 0;
         try {
           for (const bitmap of images) {
+            if (!usesLabelPrinter()) throw new Error("Label printer assignment changed.");
             await sendPrintJob({ type: "print_label", bitmap, copies: props.copiesPerItem }, terminal);
             completed++;
           }
         } catch (error) {
-          throw new Error(`${completed} of ${images.length} jobs accepted. Check labels before retrying. ${getErrorMessage(error)}`);
+          throw new Error(
+            `Windows acknowledged ${completed} of ${images.length} label jobs. ` +
+            "Queued labels may print when the printer reconnects. " +
+            `Check the Windows queue and printed labels before retrying. ${getErrorMessage(error)}`,
+          );
         }
       } else {
         const built = await buildHtml();
         if (!built) return;
         printLabelHtml(withPageSize(built.html, built.width, built.height));
       }
-      await logPrintJobApi({
+      const logged = await logPrintJobApi({
         variantCount: props.items.length,
         copies: props.copiesPerItem,
         template: props.size.id,
       });
+      if (!logged) {
+        // A failed history write must not invite a second physical dispatch.
+        toast.add({
+          title: "Labels sent to print, but history was not saved",
+          description: "Check the labels before printing again.",
+          type: "warning",
+        });
+      }
       props.onPrinted?.();
+      if (bridge) props.onOpenChange(false);
     } catch (error) {
       toast.add({
         title: getErrorMessage(error),
