@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { queueCheck } from "@ezpos/windows-printer";
 import { printAdapter } from "../src/adapters/printAdapter.js";
 import { SpoolerAdapter } from "../src/adapters/spoolerAdapter.js";
 import { parseConfig } from "../src/config/config.js";
@@ -11,6 +12,24 @@ import { executeCommand, routeHealth } from "../src/services/commandLoop.js";
 import { DrawerKickError, type ReceiptPaperSensor } from "../src/types.js";
 
 const sensor = { queue: "Receipt", port: "USB002", usbModel: "VID_1234&PID_5678" };
+test("shared Windows preflight is passive unless explicitly bound to a single exact queue", () => {
+  for (const target of [undefined, "Labels", sensor.queue]) {
+    const passive = queueCheck(target)!;
+    assert.equal(passive.env.EZPOS_PAPER_PORT, "");
+    assert.doesNotMatch(passive.script, /PaperSensor|WriteFile/);
+  }
+  for (const wrong of [undefined, "", "receipt", "Labels"]) assert.equal(queueCheck(wrong, sensor), null);
+  assert.equal(queueCheck(sensor.queue, {...sensor, port:"USB002;"}), null);
+  assert.equal(queueCheck(sensor.queue, {...sensor, usbModel:"USB"}), null);
+  const check = queueCheck(sensor.queue, sensor)!;
+  const row = {Name:sensor.queue, Port:sensor.port, Usb:"present", State:"Normal", Roll:18};
+  assert.equal(check.read(JSON.stringify([row])).get(sensor.queue), "listed");
+  assert.equal(check.read(JSON.stringify([{...row, Roll:126}])).get(sensor.queue), "paper_out");
+  for (const raw of ["", "{}", "[]", JSON.stringify([row,row]), JSON.stringify([{...row,Name:"Labels"}])]) {
+    assert.equal(check.read(raw).size, 0);
+  }
+  assert.equal(check.read(JSON.stringify([{...row,State:"Busy"}])).get(sensor.queue), "unknown");
+});
 const drawer = { name: "cash", kind: "spooler", printerName: sensor.queue } as const;
 const config = parseConfig({
   backendUrl: "https://example.invalid", printers: [drawer], receiptQueue: sensor.queue,

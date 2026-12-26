@@ -2,16 +2,32 @@ import { safeStorage } from "electron";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 import type { DeviceVault } from "@ezpos/pos-core";
 import { waitForWindowsProfile } from "../../profile";
 import type { Journal } from "../../journal";
 
 type Stored = Awaited<ReturnType<DeviceVault["read"]>>;
 type Target = { origin: string; businessId: number; locationId: number; terminalId: number };
+export const receiptPaperSensor = z.object({
+  queue: z.string().min(1).max(512),
+  port: z.string().max(32).regex(/^USB\d+$/),
+  usbModel: z.string().regex(/^VID_[0-9a-f]{4}&PID_[0-9a-f]{4}(&MI_[0-9a-f]{2})?$/i),
+}).strict();
+export type ReceiptPaperSensor = z.infer<typeof receiptPaperSensor>;
 type Secrets = {
   device: { installationId: string; installationKey: string; platform: "windows" };
-  target?: Target; session: Stored; printer?: string; width?: 58 | 80;
+  target?: Target; session: Stored; printer?: string; width?: 58 | 80; labelPrinter?: string;
+  receiptPaperSensor?: ReceiptPaperSensor;
+  autoDrawer?: boolean;
 };
+
+// Compare without changing the exact device names used for routing.
+export function distinctPrinters(printer?: string, labelPrinter?: string): boolean {
+  return typeof printer === "string" && !!printer.trim() &&
+    typeof labelPrinter === "string" && !!labelPrinter.trim() &&
+    printer.trim().toLowerCase() !== labelPrinter.trim().toLowerCase();
+}
 
 // Only the Electron main process can open this installation. No printer,
 // device or session update may replace the in-memory state before disk commit.
@@ -55,12 +71,26 @@ export class WindowsProfile implements DeviceVault {
   async replace(session: Stored) { this.persist({ ...this.data, session }); }
 
   info() {
-    const { target, session, printer, width } = this.data;
-    return { target, canResume: !!session, printer, width: width ?? 80 };
+    const { target, session, printer, width, labelPrinter, receiptPaperSensor } = this.data;
+    return { target, canResume: !!session, printer, width: width ?? 80, labelPrinter, receiptPaperSensor,
+      autoDrawer: this.data.autoDrawer === true };
   }
 
-  async setPrinter(printer: string, width: 58 | 80) {
+  async setPrinter(printer: string, width: 58 | 80, labelPrinter?: string, sensor?: ReceiptPaperSensor | null, autoDrawer?: boolean) {
     if (!await this.ready) throw Error("Check protected storage.");
-    this.persist({ ...this.data, printer, width });
+    // Older receipt-only callers omit the third argument. Only an explicit
+    // empty selection clears the saved label queue.
+    const label = labelPrinter === undefined ? this.data.labelPrinter : labelPrinter;
+    if (!printer.trim() || (width !== 58 && width !== 80)) throw Error("Check the receipt printer and width.");
+    if (label !== undefined && label !== "" && !distinctPrinters(printer, label)) {
+      throw Error("Choose separate receipt and label printers.");
+    }
+    // An older caller can preserve an existing opt-in on this exact queue.
+    // Changing queues always drops that binding unless explicitly set anew.
+    const binding = sensor === undefined && printer === this.data.printer ? this.data.receiptPaperSensor : sensor;
+    const checked = receiptPaperSensor.nullish().parse(binding);
+    if (checked && checked.queue !== printer) throw Error("Check the receipt paper sensor assignment.");
+    this.persist({ ...this.data, printer, width, labelPrinter: label || undefined, receiptPaperSensor: checked ?? undefined,
+      autoDrawer: autoDrawer ?? (printer === this.data.printer && this.data.autoDrawer === true) });
   }
 }

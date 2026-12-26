@@ -174,16 +174,30 @@ export function usePrintReceipt() {
         return false;
       }
 
-      if (window.ezposDesktop) {
-        try {
-          await window.ezposDesktop.print(receipt.saleId,!!options?.reprint);
-          return true;
-        } catch {
-          toast.add({title:"Check the printer and paper. The sale is saved. Reprint from the register menu.", type:"warning"});
-          return false;
-        }
-      }
       const key = JSON.stringify([receipt.saleId, receipt.invoiceNumber, receipt.createdAt ?? receipt.saleDate]);
+      const notify = (type: ReceiptBridgeNotice["type"], title: string, description: string) => {
+        // A delayed result still needs an invoice reference after the cashier moves on.
+        if (options?.onBridgeNotice?.({ saleId: receipt.saleId, type, title, description })) return;
+        toast.add({ title, description, type, priority: type === "warning" ? "high" : "low",
+          timeout: type === "warning" ? 12000 : 7000 });
+      };
+      const desktop = window.ezposDesktop;
+      if (desktop) {
+        const invoice = options?.reprint ? "COPY " + receipt.invoiceNumber : receipt.invoiceNumber;
+        return dispatchReceipt(`desktop:${desktop.terminalId}:${key}`, !!options?.isAutoPrint, async () => {
+          try {
+            await desktop.print(receipt.saleId, !!options?.reprint);
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : "";
+            const detail = reason.includes("PAPER_OUT") ? "receiptPaperOut"
+              : reason.includes("UNAVAILABLE") ? "receiptUnavailable" : "receiptUncertain";
+            notify("warning", i18next.t("saleSuccess:receiptWarning", { invoice }), i18next.t(`saleSuccess:${detail}`));
+            return false;
+          }
+          notify("info", i18next.t("saleSuccess:receiptQueued", { invoice }), i18next.t("saleSuccess:receiptCheck"));
+          return true;
+        });
+      }
       const terminal = currentTerminalId();
       const bridge = usesReceiptPrinter();
       if (options?.reprint) receipt={...receipt,invoiceNumber:"COPY "+receipt.invoiceNumber};
@@ -217,13 +231,6 @@ export function usePrintReceipt() {
           return false;
         }
         if (bridge && receipt.saleId > 0 && !options?.config) {
-          const notify = (type: ReceiptBridgeNotice["type"], title: string, description: string) => {
-            // Keep the outcome visible in the sale dialog. A delayed result
-            // still needs an invoice reference after the cashier moves on.
-            if (options?.onBridgeNotice?.({ saleId: receipt.saleId, type, title, description })) return;
-            toast.add({ title, description, type, priority: type === "warning" ? "high" : "low",
-              timeout: type === "warning" ? 12000 : 7000 });
-          };
           let bitmap: string;
           try {
             bitmap = await receiptBitmap(receipt, branding.name, config.text.footerMessage ?? "");

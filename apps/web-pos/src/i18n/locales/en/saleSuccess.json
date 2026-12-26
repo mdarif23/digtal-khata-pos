@@ -13,6 +13,8 @@
   "receiptCheck": "Check the printout and Windows queue before making a copy. Do not take payment again.",
   "receiptWarning": "Check receipt {{invoice}}. Do not take payment again.",
   "receiptUncertain": "The receipt may still print. Check the Windows queue and paper before making a copy.",
+  "receiptPaperOut": "The receipt printer is out of paper. Reload it and check the Windows queue before making a copy.",
+  "receiptUnavailable": "Check the assigned receipt printer in Windows and register setup. The sale is saved.",
   "receiptBridgeRoute": "The Windows bridge uses 80 mm paper. Check the queue and printout before making a copy.",
   "printWarrantyCertificate": "Print Warranty Certificate",
   "newSale": "New Sale",

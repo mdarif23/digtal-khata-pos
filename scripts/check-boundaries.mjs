@@ -5,7 +5,7 @@ const read = file => readFileSync(file, "utf8");
 function* sources() {
   const mobile = applicationRoots["ezpos-mobile"];
   const roots = [
-    "packages/contracts/src", "packages/pos-core/src",
+    "packages/contracts/src", "packages/pos-core/src", "packages/windows-printer/src",
     ...Object.values(applicationRoots).map(dir => dir + "/src"), mobile + "/app",
   ];
   for (const dir of roots) {

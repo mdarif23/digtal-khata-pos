@@ -54,6 +54,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   useCartStore.getState().resetCart();
   queryClient.clear();
   vi.resetAllMocks();
@@ -68,6 +69,30 @@ function burst(target: HTMLElement, suffix = "Enter") {
   }
   return fireEvent.keyDown(target, { key: suffix });
 }
+
+it("isolates the Windows label chooser from checkout and resumes scanning on close", async () => {
+  const printLabel = vi.fn();
+  const { rerender } = render(register());
+  expect(screen.queryByRole("button", { name: "Print label" })).toBeNull();
+  vi.stubGlobal("ezposDesktop", { terminalId: 1 });
+  rerender(register());
+  expect(screen.queryByRole("button", { name: "Print label" })).toBeNull();
+  vi.stubGlobal("ezposDesktop", { terminalId: 1, printLabel });
+  rerender(register(false));
+  expect(screen.getByRole("button", { name: "Print label" })).toBeDisabled();
+  rerender(register());
+  fireEvent.click(screen.getByRole("button", { name: "Print label" }));
+  const dialog = await screen.findByRole("dialog");
+  burst(dialog);
+  burst(document.body);
+  expect(mocks.lookup).not.toHaveBeenCalled();
+  expect(printLabel).not.toHaveBeenCalled();
+  expect(cart()).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  burst(document.body);
+  await waitFor(() => expect(mocks.lookup).toHaveBeenCalledExactlyOnceWith(barcode));
+});
 
 it("accepts the wireless label via F8, suppresses double emits, and increments a deliberate rescan", async () => {
   render(register());

@@ -4,8 +4,8 @@ import {extname,join,resolve,sep} from "node:path";
 import {z} from "zod";
 import {documentHtml} from "@ezpos/pos-core";
 import {Journal} from "./journal";
-import {Register} from "./register";
-import {paper,printReceipt,showPaper} from "./paper";
+import {Register,receiptPaperSensor} from "./register";
+import {paper,printLabel,printReceipt,showPaper} from "./paper";
 
 const setup="ezpos://setup/",pos="ezpos://register/";
 let win:BrowserWindow, display:BrowserWindow|undefined, register:Register, db:Journal;
@@ -47,11 +47,30 @@ function trusted(event:Electron.IpcMainInvokeEvent | Electron.IpcMainEvent,origi
   return event.sender===win.webContents && event.senderFrame===win.webContents.mainFrame &&
     event.senderFrame.url.startsWith(origin);
 }
+// Expose only known output states. Never forward an OS, profile or API error to the renderer.
+class OutputError extends Error {}
+async function output(run:()=>Promise<void>) {
+  try { await run(); }
+  catch (error) {
+    switch (error instanceof Error ? error.message : "") {
+      case "Printer is out of paper.": throw new OutputError("PAPER_OUT");
+      case "Receipt output busy.": throw new OutputError("BUSY");
+      case "Check the selected receipt printer.":
+      case "Check the selected label printer.":
+      case "Check printer and paper.":
+      case "Invalid label bitmap or copies.": throw new OutputError("UNAVAILABLE");
+      default: throw new OutputError("UNCERTAIN");
+    }
+  }
+}
 function handle(name:string,origin:string,run:(...args:any[])=>unknown) {
   ipcMain.handle(name, async(e,...args)=>{
     if (!trusted(e,origin)) throw Error("Untrusted frame.");
     try {return await run(...args);}
-    catch {throw Error("Check the register, permissions and connection. Keep pending receipts.");}
+    catch (error) {
+      if (error instanceof OutputError) throw error;
+      throw Error("Check the register, permissions and connection. Keep pending receipts.");
+    }
   });
 }
 function inform(message:string) {void dialog.showMessageBox(win,{type:"warning",message});}
@@ -63,8 +82,9 @@ async function lock() {
 }
 async function print(id:number,copy:boolean) {
   const r=db.saved(register.scope,z.number().int().positive().parse(id));
-  const {width,printer}=register.info();
-  await printReceipt(paper(r,width,z.boolean().parse(copy)),width,printer);
+  const {width,printer,receiptPaperSensor:sensor}=register.info();
+  const html=paper(r,width,z.boolean().parse(copy));
+  await output(()=>printReceipt(html,width,printer,sensor));
 }
 function menus() {
   const items:MenuItemConstructorOptions[]=[];
@@ -82,7 +102,9 @@ function menus() {
       }},
       {label:"Reprint a saved receipt",submenu:db.latest(register.scope).map(row=>({
         label:String(db.saved(register.scope,Number(row.sale)).invoiceNumber).replaceAll("&","&&"),
-        click:()=>void print(Number(row.sale),true).catch(()=>inform("Check printer and paper. The sale is saved."))}))},
+        click:()=>void print(Number(row.sale),true).catch(error=>inform(
+          error.message==="PAPER_OUT" ? "Load paper, then check the queue before making a copy." :
+          "Check the printer, queue and last receipt before making another copy. The sale is saved."))}))},
       {label:"Sign out",click:()=>void lock().catch(()=>inform("Wait for checkout to finish."))});
   }
   items.push({label:"Export support summary",click:()=>void support()},{role:"quit"});
@@ -92,7 +114,8 @@ async function support() {
   const choice=await dialog.showSaveDialog(win,{defaultPath:"ezpos-support.json",filters:[{name:"JSON",extensions:["json"]}]});
   if (!choice.canceled && choice.filePath) writeFileSync(choice.filePath,JSON.stringify({
     version:app.getVersion(),os:process.platform,architecture:process.arch,storage:"SQLite",...db.summary(),
-    screens:screen.getAllDisplays().length, printerConfigured:!!register.info().printer},null,2));
+    screens:screen.getAllDisplays().length, printerConfigured:!!register.info().printer,
+    labelPrinterConfigured:!!register.info().labelPrinter},null,2));
 }
 async function start() {
   const folder=app.getPath("userData");
@@ -141,15 +164,24 @@ async function start() {
   ipcMain.on("cashTools",e=>{e.returnValue=trusted(e,pos)&&register.cashTools;});
   ipcMain.on("counter",e=>{e.returnValue=trusted(e,pos)?register.counter??null:null;});
   ipcMain.on("terminal",e=>{e.returnValue=trusted(e,pos)?register.terminal:null;});
+  ipcMain.on("canPrintLabels",e=>{e.returnValue=trusted(e,pos)&&register.canPrintLabels;});
+  ipcMain.on("autoDrawer",e=>{e.returnValue=trusted(e,pos)&&register.autoDrawer;});
   handle("info",setup,async()=>{
     if (!await register.ready) throw Error("Check protected storage.");
     return {...register.info(),version:app.getVersion(),
       printers:(await win.webContents.getPrintersAsync().catch(()=>[])).map(p=>p.name)};
   });
   handle("support",setup,support);
-  handle("printer",setup,async(name,width)=>{
-    if (!(await win.webContents.getPrintersAsync()).some(p=>p.name===name)) throw Error("Unknown printer.");
-    await register.setPrinter(name,z.union([z.literal(58),z.literal(80)]).parse(width));
+  handle("printer",setup,async(name,width,label,rawSensor,rawDrawer)=>{
+    const queue=z.string().max(512);
+    const receipt=queue.min(1).parse(name);
+    const labelPrinter=queue.optional().parse(label) ?? register.info().labelPrinter;
+    const sensor=receiptPaperSensor.nullish().parse(rawSensor);
+    const autoDrawer=z.boolean().optional().parse(rawDrawer);
+    if (sensor && sensor.queue!==receipt) throw Error("Check the receipt printer.");
+    const available=new Set((await win.webContents.getPrintersAsync()).map(p=>p.name));
+    if (!available.has(receipt) || (labelPrinter && !available.has(labelPrinter))) throw Error("Unknown printer.");
+    await register.setPrinter(receipt,z.union([z.literal(58),z.literal(80)]).parse(width),labelPrinter,sensor,autoDrawer);
   });
   const enter=async(raw?:unknown)=>{
     await register.unlock(raw);
@@ -182,14 +214,25 @@ async function start() {
     db.verifyFinish(register.scope,z.string().min(8).max(128).parse(id),z.boolean().parse(applied));
   });
   handle("print",pos,print);
+  let labelBusy=false;
+  handle("printLabel",pos,async(bitmap:unknown)=>{
+    if (labelBusy) throw new OutputError("BUSY");
+    if (!register.canPrintLabels || typeof bitmap!=="string" || bitmap.length>20000)
+      throw new OutputError("UNAVAILABLE");
+    labelBusy=true;
+    try {
+      const printer=await register.authorizedLabelPrinter().catch(()=>{throw new OutputError("UNAVAILABLE");});
+      await output(()=>printLabel(bitmap,1,printer));
+    } finally {labelBusy=false;}
+  });
   handle("counterDocument",pos,async(mode:unknown,body:unknown)=>{
     if(register.locked || !register.baskets) throw Error("Register unavailable.");
     const text=z.string().min(1).max(256000).parse(body);
     if(mode==="copy") return clipboard.writeText(text);
     if(mode!=="print") throw Error("Invalid output.");
-    const {width,printer}=register.info();
+    const {width,printer,receiptPaperSensor:sensor}=register.info();
     const html=documentHtml(text).replace("</style>",`body{margin:0;padding:3mm;box-sizing:border-box;width:${width}mm;font-size:${width===58?11:13}px}</style>`);
-    await printReceipt(html,width,printer);
+    await output(()=>printReceipt(html,width,printer,sensor));
   });
   menus();
   await win.loadURL(setup);

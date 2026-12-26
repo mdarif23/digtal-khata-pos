@@ -16,3 +16,11 @@ input:read-only{background:#e2eae7}.row{display:flex;gap:14px}.row label{flex:1;
 button{border:0;cursor:pointer;font:600 15px 'Segoe UI';border-radius:8px;padding:13px;width:100%;background:#00654b;color:white}
 button:hover{filter:brightness(1.14)}button:disabled{opacity:.55}aside button,#resume{background:#d5f1e0;color:#064535}
 #message{color:#992d18;margin:9px 0}summary{cursor:pointer;color:#245a4b;font-weight:600}details{margin-top:18px}details p{margin:12px 0 0}
+#hardware .row label:last-child{flex:0 0 120px}
+#hardware select{min-width:0;text-overflow:ellipsis}
+#sensorSettings{border-block:1px solid #baccc6;padding:12px 0}
+#sensorSettings .consent{margin:12px 0 0}
+#sensorSettings p{font-size:14px}
+#save{margin-top:14px}
+#printerStatus{margin-top:8px;color:#00654b;overflow-wrap:anywhere}
+#printerStatus[data-error]{color:#992d18}

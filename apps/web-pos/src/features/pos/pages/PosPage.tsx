@@ -754,7 +754,8 @@ function Pos() {
       form.reset();
     },
     drawer(saleId) {
-      if (!useHardwareStore.getState().autoDrawerKick || !currentTerminalId() || !hasPermission("cash_drawer.open")) return;
+      const enabled = window.ezposDesktop ? window.ezposDesktop.autoDrawer : useHardwareStore.getState().autoDrawerKick;
+      if (!enabled || !currentTerminalId() || !hasPermission("cash_drawer.open")) return;
       setDrawerWarning({ saleId, message: "" });
       void requestDrawerOpen({ saleId }).then(result => {
         const notice = saleDrawerNotice(saleId, result);

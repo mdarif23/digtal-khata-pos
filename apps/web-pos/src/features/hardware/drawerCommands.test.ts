@@ -30,6 +30,21 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+it("uses only the opted-in Windows counter without listing terminals or falling back to USB", async () => {
+  bound.mockReturnValue(1);
+  for (const desktop of [{ terminalId: 1 }, { terminalId: 2, autoDrawer: true }]) {
+    vi.stubGlobal("ezposDesktop", desktop);
+    expect(await requestDrawerOpen({ saleId: 42 })).toMatchObject({ via: "none" });
+  }
+  expect(create).not.toHaveBeenCalled();
+  vi.stubGlobal("ezposDesktop", { terminalId: 1, autoDrawer: true });
+  create.mockResolvedValue(command);
+  expect(await requestDrawerOpen({ saleId: 42 })).toMatchObject({ via: "terminal", commandStatus: "completed" });
+  expect(create).toHaveBeenCalledExactlyOnceWith(1, 42, undefined, expect.any(String));
+  expect(list).not.toHaveBeenCalled();
+  expect(kick).not.toHaveBeenCalled();
+});
+
 it.each(["permission denied", "response lost"])("never pulses USB after %s", async message => {
   bound.mockReturnValue(1);
   create.mockRejectedValue(new Error(message));

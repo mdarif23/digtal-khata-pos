@@ -2,9 +2,9 @@ import type { Journal } from "./journal";
 import { journals } from "./features/history";
 import { checkoutRoute, freezePayment } from "./features/checkout";
 import { denied, json } from "./response";
-import { RegisterSession } from "./features/device";
+import { distinctPrinters, labelAccess, RegisterSession, type ReceiptPaperSensor } from "./features/device";
 import { offlineOperation } from "./features/offline-cash";
-export { login, validOrigin } from "./features/device";
+export { login, validOrigin, receiptPaperSensor, type ReceiptPaperSensor } from "./features/device";
 
 // One instance per installation. Connected and offline writes share the
 // same lock, including through the last journal update after a network call.
@@ -17,7 +17,40 @@ export class Register {
 
   get ready() { return this.session.ready; }
   info() { return { ...this.session.info(), ...this.db.summary() }; }
-  setPrinter(printer: string, width: 58 | 80) { return this.session.setPrinter(printer, width); }
+  setPrinter(printer: string, width: 58 | 80, labelPrinter?: string, sensor?: ReceiptPaperSensor | null, autoDrawer?: boolean) {
+    return this.session.setPrinter(printer, width, labelPrinter, sensor, autoDrawer);
+  }
+  get autoDrawer() {
+    return this.session.authenticated && this.session.info().autoDrawer && this.identity?.accessMode === "full" &&
+      this.identity.businesses[0]?.permissions.includes("cash_drawer.open") === true;
+  }
+  get canPrintLabels() {
+    if (!this.session.authenticated || !labelAccess.safeParse(this.identity).success) return false;
+    const { printer, labelPrinter } = this.session.info();
+    return distinctPrinters(printer, labelPrinter);
+  }
+  async authorizedLabelPrinter(): Promise<string> {
+    if (!this.canPrintLabels) throw Error("Check label permissions and printer assignments.");
+    const identity = this.identity, scope = this.scope;
+    const { userId, businessId, locationId, terminalId } = this.session.snapshot;
+    if (!identity || identity.user.id !== userId || identity.businesses[0].businessId !== businessId ||
+        identity.location.id !== locationId || identity.terminalId !== terminalId) {
+      throw Error("Verify the signed-in cashier and counter.");
+    }
+    const { printer, labelPrinter } = this.session.info();
+    // A cached register session alone must never authorize a label run.
+    const response = await this.session.send("/auth/device/register");
+    if (!response.ok) throw Error("Connect to verify label printing access.");
+    const access = labelAccess.safeParse((await response.json())?.data);
+    const current = this.session.info();
+    if (!access.success || access.data.user.id !== userId || access.data.location.id !== locationId ||
+        access.data.terminalId !== terminalId || access.data.businesses[0].businessId !== businessId ||
+        identity !== this.identity || !this.canPrintLabels || scope !== this.scope ||
+        !labelPrinter || labelPrinter !== current.labelPrinter || printer !== current.printer) {
+      throw Error("Verify the signed-in cashier, counter and label printer.");
+    }
+    return labelPrinter;
+  }
   private get identity() { return this.session.identity; }
   get scope() { return this.session.scope; }
   get terminal() { return this.session.terminal; }

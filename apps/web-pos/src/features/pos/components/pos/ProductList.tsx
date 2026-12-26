@@ -47,6 +47,7 @@ type ActiveSerialProduct = {
 };
 
 import { WindowsStockAge } from "./WindowsRecovery.js";
+import { WindowsLabelDialog } from "./WindowsLabelDialog.js";
 
 const EMPTY_SERIALS: string[] = [];
 
@@ -65,7 +66,8 @@ export function ProductList({
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [activeSerialProduct, setActiveSerialProduct] =
     useState<ActiveSerialProduct | null>(null);
-  const scanning = scannerEnabled && !activeSerialProduct;
+  const [labelOpen, setLabelOpen] = useState(false);
+  const scanning = scannerEnabled && !activeSerialProduct && !labelOpen;
   // A delayed lookup from before payment must never enter the next cart,
   // even if the payment dialog has closed by the time the request finishes.
   const scanSession = useRef({ active: false, generation: 0 });
@@ -324,12 +326,26 @@ export function ProductList({
         className="shrink-0 px-4 pt-2 sm:px-5"
       />
       <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
-        <div className="mb-2 flex items-center justify-between gap-3">
+        <div className={`mb-2 flex items-center justify-between gap-3${window.ezposDesktop?.printLabel ? " flex-wrap" : ""}`}>
           <h2 className="text-sm font-medium text-muted-foreground">
             Products
           </h2>
           {window.ezposDesktop && !catalog.isPending &&
             <WindowsStockAge checkedAt={catalog.checkedAt} failed={catalog.isError} />}
+          {window.ezposDesktop?.printLabel && (
+            <button type="button" className="rounded border px-3 py-2 text-sm disabled:opacity-50"
+              disabled={!scanning || scanner.state.pending > 0}
+              onClick={() => { if (!scanner.scanner.getState().pending) setLabelOpen(true); }}>
+              Print label
+            </button>
+          )}
+          {labelOpen && (
+            <WindowsLabelDialog
+              products={filteredProducts}
+              checkedAt={scannerEnabled && !catalog.isError && !catalog.isFetching ? catalog.checkedAt : undefined}
+              close={() => setLabelOpen(false)}
+            />
+          )}
           <span
             className="whitespace-nowrap text-xs text-muted-foreground"
             aria-live="polite"

@@ -17,6 +17,7 @@
   },
   "devDependencies": {
     "@ezpos/pos-core": "file:../../packages/pos-core",
+    "@ezpos/windows-printer": "file:../../packages/windows-printer",
     "@fontsource-variable/noto-sans-bengali": "5.3.1",
     "@types/node": "^24.10.0",
     "electron": "44.10.1",

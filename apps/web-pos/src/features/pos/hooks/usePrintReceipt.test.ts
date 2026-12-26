@@ -31,10 +31,32 @@ beforeEach(() => {
   } as unknown as CanvasRenderingContext2D);
 });
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await i18next.changeLanguage("en");
   Reflect.deleteProperty(document, "fonts");
   vi.restoreAllMocks();
   vi.clearAllMocks();
+});
+
+it("keeps Windows receipt failures on the original sale and allows only an explicit copy after paper out", async () => {
+  const print = vi.fn().mockRejectedValueOnce(new Error("IPC error PAPER_OUT")).mockResolvedValue(undefined);
+  vi.stubGlobal("ezposDesktop", { terminalId: 4, print });
+  const hook = renderHook(usePrintReceipt);
+  const onBridgeNotice = vi.fn().mockReturnValue(true);
+  const options = { isAutoPrint: true, onBridgeNotice };
+  const first = hook.result.current.printReceipt(receipt, options);
+  expect(await hook.result.current.printReceipt(receipt, { reprint: true })).toBe(false);
+  expect(await first).toBe(false);
+  expect(await hook.result.current.printReceipt(receipt, options)).toBe(false);
+  expect(print.mock.calls).toEqual([[64, false]]);
+  expect(onBridgeNotice).toHaveBeenCalledWith(expect.objectContaining({
+    saleId: 64, type: "warning", title: expect.stringContaining("INV-64"), description: expect.stringContaining("out of paper"),
+  }));
+  expect(await hook.result.current.printReceipt(receipt, { reprint: true, onBridgeNotice })).toBe(true);
+  expect(print.mock.calls).toEqual([[64, false], [64, true]]);
+  expect(onBridgeNotice).toHaveBeenLastCalledWith(expect.objectContaining({ title: "Windows queued receipt COPY INV-64" }));
+  expect(sendPrintJob).not.toHaveBeenCalled();
+  expect(toast.add).not.toHaveBeenCalled();
 });
 
 it("does not race an automatic print, retry lost output, or use a fallback printer", async () => {

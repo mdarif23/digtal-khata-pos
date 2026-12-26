@@ -212,6 +212,14 @@ export async function requestDrawerOpen(options: {
       if (!counter) {
         return { opened: false, via: "none", error: "Bind this computer to a paired drawer before opening a shift." };
       }
+      // Installed registers cannot enumerate other terminals. Main reserves
+      // the saved sale once and the API checks the live bridge and shift.
+      if (window.ezposDesktop) {
+        if (!window.ezposDesktop.autoDrawer || window.ezposDesktop.terminalId !== counter) {
+          return { opened: false, via: "none", error: "Check this register’s drawer assignment." };
+        }
+        return await openDrawerViaTerminal(counter, options.saleId);
+      }
       const assigned = (await listPairedTerminals()).find(terminal => terminal.id === counter);
       if (!assigned || currentTerminalId() !== counter) {
         return { opened: false, via: "none", error: "The assigned drawer is unavailable. Check Hardware settings." };

@@ -163,6 +163,7 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
       const register = await api("auth/device/register",undefined,accessToken,terminalId);
       assert.equal(register.status,200);
       assert.equal(register.data.terminalId,terminalId);
+      assert.ok(register.data.businesses[0].permissions.includes("products.print_labels"));
       assert.equal((await api("auth/device/register",undefined,accessToken,terminalId+1)).status,403);
       assert.equal((await api("auth/me",undefined,accessToken,terminalId)).status,401);
       assert.equal((await api("offline/sync",{ops:[]},accessToken,terminalId)).status,401);

@@ -31,11 +31,30 @@
   <label class="consent"><input type="checkbox" name="reconciled" required> I checked the old browser for pending receipts and stopped using it for this counter.</label>
   <button type="submit" disabled>Open register</button>
   <div id="message" role="alert"></div>
-  <details><summary>Scanner and receipt printer</summary>
-    <p>Use a USB keyboard scanner with Enter as its suffix. Scan into the product search box.</p>
-    <div class="row"><label>Printer<select id="printers"><option value="">Select a printer</option></select></label>
-    <label>Paper<select id="width"><option>80</option><option>58</option></select> mm</label></div>
-    <button type="button" id="save" disabled>Save printer</button>
+  <details id="hardware"><summary>Scanner and printers</summary>
+    <p>Use a USB or wireless scanner in keyboard mode with Enter as its suffix. Scan into the product search box.</p>
+    <div class="row">
+      <label>Receipt printer<select id="printers" disabled><option value="">Select a printer</option></select></label>
+      <label>Receipt paper<select id="width" disabled><option value="80">80 mm</option><option value="58">58 mm</option></select></label>
+    </div>
+    <label>Label printer · 50 × 38 mm <em>Optional</em>
+      <select id="labelPrinter" disabled><option value="">No label printer</option></select>
+    </label>
+    <p>Use a separate Windows printer for labels. Saving these settings does not print anything.</p>
+    <details id="sensorSettings">
+      <summary>Advanced · Receipt paper sensor</summary>
+      <p>Only enable this for a verified ESC/POS printer connected directly by USB. Before printing, the register will query the roll and stop if it cannot confirm paper is loaded.</p>
+      <label class="consent"><input type="checkbox" id="paperSensor" disabled> I verified this receipt printer supports the paper sensor query. Enable it for this queue.</label>
+      <div id="sensorFields" hidden>
+        <label>Windows USB port<input id="paperPort" placeholder="USB followed by digits" maxlength="32" autocomplete="off" spellcheck="false" disabled></label>
+        <label>USB model ID<input id="paperModel" placeholder="VID_xxxx&amp;PID_xxxx" maxlength="23" autocomplete="off" spellcheck="false" disabled></label>
+        <p>Include the &amp;MI_xx suffix if present. Recheck these values after replacing the printer or changing USB ports.</p>
+      </div>
+    </details>
+    <label class="consent"><input type="checkbox" id="autoDrawer" disabled> Request one drawer opening from this counter’s paired hardware bridge after a confirmed cash sale.</label>
+    <p>Enable only after verifying the bridge assignment. Turn off any printer driver setting that opens the drawer on every print.</p>
+    <button type="button" id="save" disabled>Save printers</button>
+    <div id="printerStatus" role="status" aria-atomic="true"></div>
   </details>
 </form>
 </main></body></html>

@@ -16,6 +16,7 @@ interface Window {
     readonly cashTools?:boolean;
     readonly counter?:{handoff:boolean;scanner:boolean};
     readonly terminalId: number;
+    readonly autoDrawer?: boolean;
     draft(): Promise<{cart:import("./features/pos/types/cart.types").CartType[]; checkoutIdempotencyKey:string|null}|null>;
     saveCart(cart:unknown[], key:string|null): Promise<void>;
     checkpointCart?(cart:unknown[],key:string|null):boolean;
@@ -28,6 +29,7 @@ interface Window {
     finish(id:string, applied:boolean): Promise<void>;
     counterDocument(mode:"copy"|"print",body:string):Promise<void>;
     print(saleId:number,copy:boolean):Promise<void>;
+    printLabel?(bitmap:string):Promise<void>;
     lock(): Promise<void>;
   };
 }

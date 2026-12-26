@@ -19,6 +19,7 @@
     "dist:zip": "node scripts/build-dist.mjs"
   },
   "dependencies": {
+    "@ezpos/windows-printer": "file:../../packages/windows-printer",
     "zod": "^4.6.7"
   },
   "optionalDependencies": {
