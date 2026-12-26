@@ -1,5 +1,6 @@
 import { Views } from "@/components/marketing/views";
 import { language } from "@/lib/language";
+import { downloadPreview } from "@/lib/download-preview";
 import { Locale } from "@/components/locale";
 import type { Metadata } from "next";
 import { Suspense } from "react";
@@ -120,7 +121,7 @@ async function LocalizedLayout({ children }: { children: React.ReactNode }) {
             <main id="main-content" className="flex-1">
               {children}
             </main>
-            <SiteFooter />
+            <SiteFooter showDownloads={downloadPreview((await headers()).get("host"))} />
           </AuthProvider>
         </Locale>
       </body>

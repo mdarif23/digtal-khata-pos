@@ -1,5 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { downloadPreview } from "./lib/download-preview";
 export function proxy(req: NextRequest) {
+  // Return the status before React can start streaming a 200 response.
+  const download = /^\/download\/?$/.test(req.nextUrl.pathname);
+  const previewHeaders = { "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow" };
+  if (download && !downloadPreview(req.headers.get("host"))) {
+    return new NextResponse("Not found", { status: 404, headers: previewHeaders });
+  }
   const lang = req.nextUrl.searchParams.get("lang");
   const selected = lang === "bn" || lang === "en";
   const headers = new Headers(req.headers);
@@ -13,6 +20,9 @@ export function proxy(req: NextRequest) {
         : "en",
   );
   const res = NextResponse.next({ request: { headers } });
+  if (download) {
+    for (const [name, value] of Object.entries(previewHeaders)) res.headers.set(name, value);
+  }
   if (selected && !req.headers.has("next-router-prefetch"))
     res.cookies.set("ez-language", lang, {
       sameSite: "lax",

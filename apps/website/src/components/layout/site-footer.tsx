@@ -4,7 +4,7 @@ import { Brand } from "./site-header";
 import { links } from "@/lib/directory";
 import { Language, useBn } from "../locale";
 import { useSignedIn } from "../providers/auth-provider";
-export function SiteFooter() {
+export function SiteFooter({ showDownloads = false }: { showDownloads?: boolean }) {
   const bn = useBn();
   return (
     <footer className="foot">
@@ -12,6 +12,7 @@ export function SiteFooter() {
         <div>
           <Brand />
           <a href="/pricing">{bn ? "মূল্য তালিকা" : "Pricing"}</a>
+          {showDownloads && <a href="/download">{bn ? "ডাউনলোড" : "Downloads"}</a>}
           <AccountLinks />
           <Language />
         </div>
