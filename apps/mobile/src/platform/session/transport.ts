@@ -39,7 +39,7 @@ export async function request<T>(
     });
     if (response.status === 429)
       throw new RateLimited(response.headers.get("Retry-After"), response.headers.get("Date"));
-    if ((path === "android/customer" || path === "baskets" || path === "stock" || path === "desk" || path === "office" || path === "trade") && response.status === 403)
+    if ((path === "android/customer" || path === "android/hardware" || path === "baskets" || path === "stock" || path === "desk" || path === "office" || path === "trade") && response.status === 403)
       throw new Rejected(
         (await response.json()).message || "Check permissions.",
       );

@@ -34,19 +34,28 @@ export async function submitPrint(req: Request, res: Response) {
     if (!callerHasPermission(req, receipt ? "pos.create_sale" : "products.print_labels")) {
       return res.status(403).json({ success: false, message: "Printing permission required." });
     }
+    const terminalId = getTerminalId(req);
+    if (!terminalId || terminalId !== job.terminalId) throw new BadRequestError("Bind this counter first.");
+    const data = await queuePrint(job, getBusinessId(req), getLocationId(req), req.user!.id);
+    return res.status(201).json({success: true, data});
+  } catch (error) {
+    return sendSafeError(res, error, "Cannot queue print job.");
+  }
+}
+
+// Both callers authenticate the actor and enforce permissions and terminal
+// binding before using the same transactional queue and deduplication keys.
+export async function queuePrint(job: z.infer<typeof printJob>, businessId: number, locationId: number, user: number) {
+    const receipt = job.type === "print_receipt";
+    const terminalId = job.terminalId;
     const pixels = Buffer.from(job.bitmap, "base64");
     if (pixels.toString("base64") !== job.bitmap || (receipt
       ? pixels.length === 0 || pixels.length % 72 !== 0
       : pixels.length !== 49 * 296)) throw new BadRequestError("Check the paper size and image.");
-    const businessId = getBusinessId(req);
-    const locationId = getLocationId(req);
-    const user = req.user!.id;
-    const terminalId = getTerminalId(req);
-    if (!terminalId || terminalId !== job.terminalId) throw new BadRequestError("Bind this counter first.");
     const saleId = receipt ? job.saleId : null;
     const key = receipt && job.automatic ? "sale:" + saleId : job.requestId;
     const fingerprint = createHash("sha256").update(JSON.stringify({ ...job, requestId: key })).digest("hex");
-    const data = await db.transaction(async tx => {
+    return db.transaction(async tx => {
       const terminal = await assertExecutableTerminal(tx, businessId, terminalId);
       if (terminal.locationId !== locationId) throw new NotFoundError("Terminal not found.");
       if (saleId) {
@@ -80,10 +89,6 @@ export async function submitPrint(req: Request, res: Response) {
       });
       return toCommandView(row);
     });
-    return res.status(201).json({success: true, data});
-  } catch (error) {
-    return sendSafeError(res, error, "Cannot queue print job.");
-  }
 }
 
 export async function printStatus(req: Request, res: Response) {

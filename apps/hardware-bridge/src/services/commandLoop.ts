@@ -38,12 +38,13 @@ export interface LoopHooks {
   onError?: (message: string) => void;
 }
 
-/**
- * Executes one claim/execute/ack cycle. Returns the number of commands
- * handled. `adapterFactory` is a test seam — real deployments use the
- * configured-printer factory, automated tests inject scripted mock
- * adapters (master prompt §17: hardware tests run on mock adapters).
- */
+/** Override all three together so a simulated poll never queries a live queue. */
+export interface LoopIO {
+  health: (config: BridgeConfig) => ReturnType<typeof routeHealth>;
+  drawer: typeof createDrawerAdapter;
+  document: typeof printAdapter;
+}
+
 let lastQueueCheck:{name:string;at:number;queue:string}|undefined;
 export function routeHealth(config:BridgeConfig, enumerate=listSpoolerPrinters,
   health=enumerate===listSpoolerPrinters ? printerStates : undefined){
@@ -67,12 +68,16 @@ export function routeHealth(config:BridgeConfig, enumerate=listSpoolerPrinters,
   return {version,route:"spooler",queue:lastQueueCheck.queue};
 }
 
+/** Execute one claim/execute/ack cycle. The factory form supports drawer-only tests. */
 export async function runOnce(
   config: BridgeConfig,
   credentials: TerminalCredentials,
   hooks: LoopHooks = {},
-  adapterFactory: typeof createDrawerAdapter = createDrawerAdapter,
+  io: LoopIO | typeof createDrawerAdapter = createDrawerAdapter,
 ): Promise<number> {
+  const { health, drawer, document } = typeof io === "function"
+    ? { health: routeHealth, drawer: io, document: printAdapter }
+    : io;
   const journal=executionLog(config,credentials);
   for(const result of journal.pending()){
     try{
@@ -80,9 +85,9 @@ export async function runOnce(
       if(ack.id===result.id && ack.status===result.status && ack.terminalId===credentials.terminalId) journal.confirmed(result.id);
     }catch(error){ if(error instanceof AuthError) throw error; }
   }
-  const commands = await claimCommands(config.backendUrl, credentials,routeHealth(config));
+  const commands = await claimCommands(config.backendUrl, credentials, health(config));
   for (const command of commands) {
-    await executeCommand(config, credentials, command, hooks, adapterFactory);
+    await executeCommand(config, credentials, command, hooks, drawer, document);
   }
   return commands.length;
 }
@@ -225,6 +230,7 @@ function pickAdapter(
 
 export interface RunLoopOptions {
   hooks?: LoopHooks;
+  io?: LoopIO;
   /** Maximum backoff between failed cycles (ms). */
   maxBackoffMs?: number;
   /** Injected clock/sleep for tests. */
@@ -251,7 +257,7 @@ export async function runLoop(
 
   while (options.shouldStop?.() !== true) {
     try {
-      const handled = await runOnce(config, credentials, options.hooks ?? {});
+      const handled = await runOnce(config, credentials, options.hooks ?? {}, options.io);
       backoff = config.pollIntervalMs;
       if (handled > 0) {
         log(`Handled ${handled} command(s).`);

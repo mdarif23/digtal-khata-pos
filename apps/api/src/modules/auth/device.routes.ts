@@ -2,6 +2,7 @@ import { windowsLookup } from "./windowsLookup.js";
 import { windowsFeatures } from "../sales/windowsFeatures.js";
 import { registerDesk } from "./desk.js";
 import express, { type Request, type Response } from "express";
+import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { pool } from "../../db/schema/index.js";
 import { requireBusinessContext } from "../../middleware/business.js";
@@ -24,6 +25,7 @@ import { stockEnabled, stockOperation } from "./stockOperations.js";
 import { tradeEnabled, tradeOperation } from "./trade.js";
 import * as counter from "./counter.js";
 import * as phone from "./androidCheckout.js";
+import { androidHardware } from "./androidHardware.js";
 import { quickProducts } from "./quickProducts.js";
 import { basketsEnabled, basketOperation } from "./baskets.js";
 
@@ -84,6 +86,22 @@ router.post("/android/bundles", handle(req => phone.bundles(req.get("Authorizati
 router.post("/android/delivery-zones", handle(req => phone.deliveryZones(req.get("Authorization"),req.body)));
 router.post("/android/quote", handle(req => phone.quote(req.get("Authorization"),req.body)));
 router.post("/android/pay", handle(req => phone.pay(req.get("Authorization"),req.body)));
+const hardwareLimit = rateLimit({
+  windowMs: 60_000,
+  limit: req => req.body?.action === "drawer" ? 30 : req.body?.action === "status" ? 600 : 60,
+  keyGenerator: (req, res) => res.locals.hardwareTill.userId + ":" +
+    (req.body?.action === "drawer" ? "drawer" : req.body?.action === "status" ? "status" : "print"),
+});
+router.post("/android/hardware", async (req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    if (!env.androidHardware) throw new ForbiddenError("Android hardware is paused.");
+    res.locals.hardwareTill = await phone.till(req.get("Authorization"));
+    next();
+  } catch (error) {
+    sendSafeError(res, error, "Unable to verify this register.");
+  }
+}, hardwareLimit, handle(req => androidHardware(req.res!.locals.hardwareTill, req.body)));
 router.post("/android/reserve", handle(req => disconnected.reserve(req.get("Authorization"),req.body)));
 router.post("/android/recover", handle(req => disconnected.recover(req.get("Authorization"),req.body)));
 router.post("/android/upload", handle(req => disconnected.upload(req.get("Authorization"),req.body)));

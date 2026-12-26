@@ -14,6 +14,7 @@ import { PhoneScanner } from "./PhoneScanner";
 import { OverviewPanel } from "./Overview";
 import { RegisterDesk } from "./RegisterDesk";
 import { Catalog } from "./register/Catalog";
+import { KeyboardScanner } from "./register/KeyboardScanner";
 import { Cart } from "./register/Cart";
 import { CustomerPages } from "./register/CustomerPages";
 import { CashReview } from "./register/CashReview";
@@ -74,7 +75,12 @@ export default function Register(props: RegisterProps) {
           {button(t("Cancel scan", "স্ক্যান বন্ধ"), stop, true)}
         </>
       ) : (
-        button(t("Scan barcode", "বারকোড স্ক্যান"), () => run(scan), true)
+        <>
+          {button(t("Scan barcode", "বারকোড স্ক্যান"), () => run(scan), true)}
+          <KeyboardScanner bn={bn} busy={busy} target={page === "tracking" ? "tracking" : "product"}
+            onRead={code => void run(() => onRead(code))}
+          />
+        </>
       );
   const back = button(t("Back", "ফিরুন"), () => go("sell"), true);
   const offerButton = state?.pricing && shift && !api.disconnected ? button(
@@ -347,7 +353,8 @@ export default function Register(props: RegisterProps) {
         <CustomerPages model={model} button={button} />
         <CashReview model={model} button={button} />
         {(page === "receipts" || (page === "receipt" && receipt)) && (
-          <CashReceipts bn={bn} busy={busy} recent={recent} receipt={page === "receipt" ? receipt! : undefined}
+          <CashReceipts bn={bn} busy={busy} recent={recent} readRecent={api.recent} receipt={page === "receipt" ? receipt! : undefined}
+            bridge={!api.disconnected && state?.hardware?.receipt ? api.hardware.receipt : undefined}
             open={r => { setReceipt(r); go("receipt"); }} list={() => go("receipts")}
             back={page === "receipts" ? () => go(shift ? "sell" : "start") : () => run(load)}
             run={run}/>

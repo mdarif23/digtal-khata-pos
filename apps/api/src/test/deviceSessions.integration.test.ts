@@ -322,6 +322,105 @@ describe("Installed sessions and existing web access", { skip: !enabled }, () =>
     }
   });
 
+  it("routes Android hardware to the paired counter once after a connected cash sale",async t=>{
+    const flags={...env};
+    const { updateTerminal } = await import("../modules/hardware/terminals.service.js");
+    // Other scenarios exercise the same shop with smaller terminal limits.
+    const addCounter=async(name:string)=>{
+      const created=await api("terminals",{name:name+" "+randomUUID()});
+      assert.equal(created.status,201);
+      const id=created.data.id as number;
+      t.after(async()=>{await updateTerminal(businessId,id,null,{status:"inactive"},userId);});
+      return id;
+    };
+    try {
+      Object.assign(env,{androidReads:true,androidCheckout:true,nativeCash:true,androidHardware:false,drawerPaused:false});
+      await setCap(64);
+      const terminal=await addCounter("Android bridge");
+      const code=(await claim(terminal)).data.code;
+      const token=(await api("auth/device/login",{...device(terminal),code,...login,platform:"android"})).data.accessToken;
+      assert.ok(token);
+      const call=(path:string,body?:unknown)=>api("auth/device/android/"+path,body,token);
+      const hardware=(body:unknown)=>call("hardware",body);
+      assert.equal((await hardware({action:"status",id:1})).status,403);
+      Object.assign(env,{androidHardware:true});
+      assert.deepEqual((await call("till")).data.hardware,{receipt:true,label:true,drawer:true});
+      const drawer=(await api("registers",{name:"Android hardware shift"})).data.id;
+      const shiftId=(await call("open",{drawer,amount:0})).data.id;
+      assert.ok(shiftId);
+      const barcode="50381241";
+      const variantId=(await sql.query(`WITH p AS (INSERT INTO products(business_id,name,status) VALUES($1,'H09 <Tea>','active') RETURNING id)
+        INSERT INTO product_variants(business_id,product_id,sku,barcode,status,selling_price)
+        SELECT $1,p.id,'android-'||p.id,$2,'active',100 FROM p RETURNING id`,[businessId,barcode])).rows[0].id;
+      await sql.query("INSERT INTO inventory_stock(business_id,location_id,variant_id,quantity) VALUES($1,$2,$3,10)",[businessId,locationId,variantId]);
+      await sql.query(`INSERT INTO inventory_batches(business_id,location_id,variant_id,batch_number,purchase_price,quantity_received,quantity_remaining)
+        VALUES($1,$2,$3,'H09',5,10,10)`,[businessId,locationId,variantId]);
+      const label={action:"label",variantId,barcode,requestId:randomUUID()};
+      assert.equal((await hardware(label)).status,409);
+      const ticket=await api("terminals/"+terminal+"/pairing-code",{});
+      const pairing=await api("bridge/pair",{code:ticket.data.code,deviceName:"Lab bridge"},"");
+      assert.equal(pairing.data.terminalId,terminal);
+      const bridge=(path:string,body:unknown={})=>api("bridge/commands/"+path,body,pairing.data.secret,terminal);
+      assert.equal((await hardware(label)).status,409);
+      assert.deepEqual((await bridge("claim")).data,[]);
+      // Recent browser traffic must not make a disconnected bridge look live.
+      await sql.query(`UPDATE pos_terminals SET last_seen_at=now(), device_info=jsonb_build_object(
+        'bridgeContact',to_char((clock_timestamp()-interval '2 minutes') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+        WHERE id=$1`,[terminal]);
+      assert.equal((await hardware(label)).status,409);
+      assert.deepEqual((await bridge("claim")).data,[]);
+      assert.ok([401,403].includes((await api("auth/device/android/hardware",label,web,terminal)).status));
+      assert.equal((await hardware({...label,terminalId:terminal+1})).status,400);
+      assert.equal((await hardware({...label,bitmap:"AAAA"})).status,400);
+      assert.equal((await hardware({...label,barcode:"wrong"})).status,409);
+      const queued=await hardware(label);
+      assert.equal(queued.status,200,JSON.stringify(queued));
+      assert.equal((await hardware(label)).data.id,queued.data.id);
+      const other=await addCounter("Other Android");
+      const otherToken=(await api("auth/device/login",{...device(other),code:(await claim(other)).data.code,...login,platform:"android"})).data.accessToken;
+      assert.ok(otherToken);
+      assert.equal((await api("auth/device/android/hardware",{action:"status",id:queued.data.id},otherToken,terminal)).status,404);
+      const quote=await call("quote",{shiftId,customerId:null,items:[{variantId,quantity:1,uomConversionId:null}]});
+      const proof={value:quote.data.value,signature:quote.data.signature,cash:110};
+      const paid=await call("pay",proof);
+      assert.equal(paid.status,200,JSON.stringify(paid));
+      const key=paid.data.key;
+      const pulse={action:"drawer",key};
+      assert.equal((await hardware({...pulse,key:randomUUID()})).status,404);
+      Object.assign(env,{drawerPaused:true});
+      assert.equal((await hardware(pulse)).status,409);
+      Object.assign(env,{drawerPaused:false});
+      const [first,second]=await Promise.all([hardware(pulse),hardware(pulse)]);
+      assert.equal(first.status,200,JSON.stringify(first));
+      assert.equal(second.data.id,first.data.id);
+      const original={action:"receipt",key,requestId:randomUUID(),copy:false};
+      const print=await hardware(original);
+      assert.equal(print.status,200,JSON.stringify(print));
+      assert.equal((await hardware({...original,requestId:randomUUID()})).data.id,print.data.id);
+      assert.equal((await call("pay",proof)).data.invoice,paid.data.invoice);
+      const jobs=(await bridge("claim")).data;
+      assert.deepEqual(jobs.map((j:any)=>j.type),["print_label","drawer_open","print_receipt"]);
+      assert.equal(Buffer.from(jobs[0].print.bitmap,"base64").length,49*296);
+      assert.ok(Buffer.from(jobs[2].print.bitmap,"base64").length>0);
+      assert.equal(Buffer.from(jobs[2].print.bitmap,"base64").length%72,0);
+      assert.equal(jobs[1].saleId,jobs[2].saleId);
+      for(const j of jobs) {
+        for(const status of ["validated","executing","completed"])
+          assert.equal((await bridge(j.id+"/ack",{status})).data.status,status);
+        const check=await hardware({action:"status",id:j.id});
+        assert.deepEqual(check.data,{id:j.id,type:j.type,terminalId:terminal,status:"completed"});
+      }
+      assert.equal((await hardware(pulse)).data.id,first.data.id);
+      assert.deepEqual((await bridge("claim")).data,[]);
+      const copy=await hardware({...original,requestId:randomUUID(),copy:true});
+      assert.equal(copy.status,200);
+      assert.deepEqual((await bridge("claim")).data.map((j:any)=>j.type),["print_receipt"]);
+      await bridge(copy.data.id+"/ack",{status:"failed",detail:{queue:"paper_out"}});
+      assert.equal((await hardware({action:"status",id:copy.data.id})).data.queue,"paper_out");
+      assert.equal((await call("close",{shiftId,counted:100,key:randomUUID()})).data.difference,0);
+    } finally { Object.assign(env,flags); }
+  });
+
   it("prices native edits, coupons and eligible bundles and recovers one adjusted receipt",async()=>{
     const flags={...env};
     try {

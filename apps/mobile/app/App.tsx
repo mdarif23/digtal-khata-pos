@@ -9,6 +9,7 @@ import {
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { DeviceAccessDenied } from "@ezpos/pos-core";
+import { endHardwareSession } from "../src/platform/register/hardware";
 import {
   branches,
   connect,
@@ -95,6 +96,7 @@ export default function App() {
       // Android's permission sheet can pause the Activity without leaving the app.
       if (requestingCamera.current) return;
       if (state === "background") {
+        endHardwareSession();
         suspended.current = true;
         setReader(null);
         setPassword("");

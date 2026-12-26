@@ -1,5 +1,6 @@
 import { Pad } from "../Pad";
-import { Text, View } from "react-native";
+import { Switch, Text, View } from "react-native";
+import { hardwareNotice } from "./hardwareNotice";
 import { hasTracking, trackingLabel, amount } from "../../platform/cash";
 import { ui } from "../ui";
 import type { RegisterView } from "./view";
@@ -7,7 +8,7 @@ import type { RegisterView } from "./view";
 export function CashReview({ model, button }: RegisterView) {
   const {
     api, summary, t, page, state, value, setValue, rows, extras, hasExtras, specialLines,
-    tracked, customer, quote, change, go, run, confirmed, money,
+    tracked, customer, quote, change, go, run, confirmed, money, bn, autoDrawer, setDrawerShift, busy, shift, mounted,
   } = model;
   return (
     <>
@@ -75,11 +76,26 @@ export function CashReview({ model, button }: RegisterView) {
             {change < 0 ? t("Remaining", "বাকি") : t("Change", "ফেরত")} ·{" "}
             {money(Math.abs(change) / 100)}
           </Text>
+          {!api.disconnected && state?.hardware?.drawer && shift && quote.total > 0 && (
+            <View style={ui.card}>
+              <View style={ui.row}>
+                <Text style={[ui.label,{flex:1}]}>{t("Open drawer after cash payment this shift", "এই শিফটে নগদ পেমেন্টের পরে ড্রয়ার খুলুন")}</Text>
+                <Switch disabled={busy} value={autoDrawer} onValueChange={on => setDrawerShift(on ? shift.id : undefined)}
+                  accessibilityLabel={t("Automatic cash drawer", "স্বয়ংক্রিয় ক্যাশ ড্রয়ার")} />
+              </View>
+              {autoDrawer && <Text style={ui.detail}>{t("Keep the drawer area clear before confirming.", "নিশ্চিত করার আগে ড্রয়ারের সামনে খালি রাখুন।")}</Text>}
+            </View>
+          )}
           {button(
             t("Confirm cash payment", "নগদ পেমেন্ট নিশ্চিত করুন"),
             () =>
               run(async () => {
-                confirmed(await api.charge(quote, amount(value)));
+                const paid = await api.charge(quote, amount(value));
+                if (!mounted.current) return;
+                confirmed(paid);
+                if (autoDrawer && paid.total > 0) {
+                  await hardwareNotice(bn, paid.invoice, api.hardware.drawer(paid), true);
+                }
               }),
             false,
             change < 0 || !value,

@@ -9,11 +9,13 @@ import { stocks } from "../stock";
 import { trades } from "../trade";
 import { registerOperations } from "../registerOperations";
 import { phoneCounter } from "../counter";
-import { syncThrottle } from "../syncThrottle";
+import { RateLimited, syncThrottle } from "../syncThrottle";
 import { active, registerCall } from "../session/device";
 import { clock, Rejected, Unreachable } from "../session/transport";
 import { registerLookup } from "./lookup";
 import { registerTenders } from "./tenders";
+import { endHardwareSession, hardwareSession, registerHardware } from "./hardware";
+import { AppState } from "react-native";
 import { registerOffline } from "./offline";
 
 export function openRegister(
@@ -32,7 +34,11 @@ export function openRegister(
     active.shift = 0;
     clock.anchor(started, s.issuedAt, s.expiresAt);
   }
-  const call = registerCall(scope);
+  endHardwareSession();
+  const sameSession = hardwareSession();
+  const hardwareReady = () => sameSession() && !disconnected && active.scope === scope &&
+    AppState.currentState === "active" && !local.state();
+  const call = registerCall(scope, hardwareReady);
   const office = offices(
     db, scope, () => Crypto.randomUUID(),
     <T>(body:unknown)=>call<T>("office",body),
@@ -112,6 +118,9 @@ export function openRegister(
   };
   return {
     terminalId: s.terminalId!,
+    hardware: registerHardware(call, s.terminalId!, () => Crypto.randomUUID(),
+      hardwareReady, local.recent, undefined,
+      error => error instanceof Rejected || error instanceof DeviceAccessDenied || error instanceof RateLimited),
     canChooseCustomer: s.permissions.includes("customers.view"),
     current,
     disconnected,

@@ -141,6 +141,10 @@ export function useRegister({
   const camera = useRef(false);
   const [scanning, setScanning] = useState(false);
   const shift = state?.shift;
+  const [drawerShift, setDrawerShift] = useState<number>();
+  const mounted = useRef(false);
+  const autoDrawer = !!shift && drawerShift === shift.id && !!state?.hardware?.drawer && !api.disconnected;
+  useEffect(() => { setDrawerShift(undefined); }, [api, shift?.id, state?.hardware?.drawer]);
   const closingBlocked = !!(state?.blockers?.payments || state?.blockers?.offline ||
     slots.some(slot=>slot.state!=="confirmed") || (activity && Object.values(activity).some(Boolean)));
   // Persist immediately after an edit. Never infer a new draft from switching
@@ -321,8 +325,10 @@ export function useRegister({
     }
   }
   useEffect(() => {
+    mounted.current = true;
     void run(load);
     return () => {
+      mounted.current = false;
       camera.current = false;
     };
   }, []);
@@ -417,7 +423,7 @@ export function useRegister({
     setRecent, quick, setQuick, customer, setCustomer, chooseBuyer, details, customers,
     setCustomers, name, setName, quote, setQuote, pending, receipt, setReceipt, closed,
     setClosed, history, camera, scanning, shift, closingBlocked, change, stop, go, run, sync,
-    load, confirmed, scan, finishEdit, viewCustomer, buyAgain, showQuick, money,
+    load, confirmed, scan, finishEdit, viewCustomer, buyAgain, showQuick, money, autoDrawer, setDrawerShift, mounted,
   };
 }
 

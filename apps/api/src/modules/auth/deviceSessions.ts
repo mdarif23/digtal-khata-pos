@@ -127,6 +127,7 @@ async function rights(scope: Scope, pairing = false) {
     ...binding.parse(scope), userId, destination: scope.destination, issuedAt, expiresAt,
     accessMode: plan.accessMode, subscription: plan.status,
     permissions: phoneTill ? [...readerPermissions, ...["pos.view","pos.create_sale","cash_register.view",
+      ...(env.androidHardware ? ["cash_drawer.open","products.print_labels"] : []),
       "cash_register.open","cash_register.close","customers.view","pos.apply_discount","pricing.price_override"].filter(can)] : android ? readerPermissions : reports ? ["reports.sales.view"] : ["pos.view", "products.view", "inventory.view", "pos.create_sale", "cash_register.view", "cash_register.open"].filter(can),
     // Native checkout requires stock, value budgets and a verified shift in a later phase.
     canSell: false as const,

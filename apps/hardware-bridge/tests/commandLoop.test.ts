@@ -273,6 +273,58 @@ describe("command loop", () => {
     assert.ok(cycles >= 1);
   });
 
+  it("backs off on repeated failures and resets the delay after a successful poll", async () => {
+    let poll = 0;
+    const delays: number[] = [];
+    await runLoop(config(), credentials, {
+      io: {
+        health: () => {
+          if (++poll !== 4) throw Error("Simulated poll failure");
+          return { version: "test", route: "spooler", queue: "listed" };
+        },
+        drawer: () => assert.fail("Unexpected drawer request"),
+        document: () => assert.fail("Unexpected print request"),
+      },
+      maxBackoffMs: 30,
+      sleep: async ms => { delays.push(ms); },
+      shouldStop: () => poll >= 5,
+    });
+    assert.deepEqual(delays, [10, 20, 30, 10, 10]);
+  });
+
+  it("recovers an unconfirmed drawer result on the next poll without repeating any output", async () => {
+    const drawer = issueCommand();
+    const receipt = issueCommand("print_receipt");
+    const writes: string[] = [];
+    const send = (type: string) => makeAdapter(async () => {
+      writes.push(type);
+      return { sent: true, detail: {} };
+    });
+    let polls = 0;
+    backend.state.failAck = "completed";
+    try {
+      await runLoop(config(), credentials, {
+        io: {
+          health: () => ({ version: "test", route: "spooler", queue: "listed" }),
+          drawer: send("drawer"),
+          document: (_, command) => send(command.type)(config().printers[0]!),
+        },
+        sleep: async () => {
+          polls++;
+          delete backend.state.failAck;
+        },
+        shouldStop: () => polls >= 3,
+      });
+    } finally {
+      delete backend.state.failAck;
+    }
+    assert.deepEqual(writes, ["drawer", "print_receipt"]);
+    for (const id of [drawer, receipt]) {
+      assert.deepEqual(acksFor(id), ["validated", "executing", "completed", "completed"]);
+      assert.equal(backend.state.acks.find(ack => ack.commandId === id && ack.detail?.recovered)?.status, "completed");
+    }
+  });
+
   it("reports queue visibility without sending a signal or a printer name",()=>{
     const probe=(name:string)=>routeHealth({...config(),printers:[{name:"primary",kind:"spooler",printerName:name}]},()=>["দোকান"]);
     assert.deepEqual(probe("দোকান"),{route:"spooler",version:"0.1.0",queue:"unknown"});
