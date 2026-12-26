@@ -36,7 +36,7 @@ export class WindowsProfile implements DeviceVault {
   private readonly file: string;
   private data: Secrets;
 
-  constructor(folder: string, db: Pick<Journal, "summary">) {
+  constructor(folder: string, db: Pick<Journal, "summary">, startup?: AbortSignal) {
     if (!safeStorage.isEncryptionAvailable()) throw Error("Windows protected storage is unavailable.");
     this.file = join(folder, "device.bin");
     if (existsSync(this.file)) {
@@ -45,16 +45,17 @@ export class WindowsProfile implements DeviceVault {
     } else {
       if (db.summary().recorded) throw Error("Recover the original installation before pairing.");
       this.data = { device: { installationId: randomUUID(), installationKey: randomBytes(32).toString("base64url"), platform: "windows" }, session: null };
-      this.ready = this.prepareVault(folder).then(() => true, () => false);
+      this.ready = this.prepareVault(folder, startup).then(() => true, () => false);
     }
   }
 
-  private async prepareVault(folder: string) {
+  private async prepareVault(folder: string, startup?: AbortSignal) {
     if (process.platform === "win32") {
       // Initialize encryption without committing a device identity yet.
       safeStorage.encryptString("ezPos profile check");
-      await waitForWindowsProfile(folder);
+      await waitForWindowsProfile(folder, 20000, startup);
     }
+    startup?.throwIfAborted();
     this.persist(this.data);
   }
   private persist(next: Secrets) {

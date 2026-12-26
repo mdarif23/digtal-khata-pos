@@ -13,12 +13,13 @@ if (process.platform === "win32" && app.isPackaged) {
   if (metadata.ezposAppId) app.setAppUserModelId(metadata.ezposAppId);
 }
 let win:BrowserWindow, display:BrowserWindow|undefined, register:Register, db:Journal;
+const startup = new AbortController();
 let landing=process.argv.includes("ezpos-pilot://shift")? "register":"";
 protocol.registerSchemesAsPrivileged([{scheme:"ezpos",privileges:{standard:true,secure:true,supportFetchAPI:true,corsEnabled:true}}]);
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance",(_,argv)=>{
-    if (!win) return;
+    if (!win || win.isDestroyed() || startup.signal.aborted) return;
     if (win.isMinimized()) win.restore();
     win.focus();
     if (!register.locked && !db.pending(register.scope)) {
@@ -27,12 +28,13 @@ else {
     }
   });
   app.whenReady().then(start).catch(()=>{
+    if (startup.signal.aborted) return;
     dialog.showErrorBox("ezPos recovery","Cannot open the protected register. Keep the existing profile and contact support. No database was reset.");
     app.quit();
   });
 }
 app.on("window-all-closed",()=>app.quit());
-app.on("will-quit",()=>db?.close());
+app.on("will-quit",()=>{ startup.abort(); db?.close(); });
 
 const types:Record<string,string>={".html":"text/html",".js":"text/javascript",".css":"text/css",".svg":"image/svg+xml",
   ".png":"image/png",".woff2":"font/woff2",".webmanifest":"application/manifest+json",".json":"application/json"};
@@ -124,7 +126,9 @@ async function support() {
 async function start() {
   const folder=app.getPath("userData");
   db=Journal.openProfile(folder);
-  register=new Register(folder,db);
+  register=new Register(folder,db,startup.signal);
+  let preparingProfile = true;
+  void register.ready.then(() => { preparingProfile = false; });
   session.defaultSession.setPermissionRequestHandler((_wc,_permission,done)=>done(false));
   session.defaultSession.setPermissionCheckHandler(()=>false);
   session.defaultSession.on("will-download",event=>event.preventDefault());
@@ -145,14 +149,17 @@ async function start() {
       return asset(url);
     } catch { return Response.json({message:"Reconnect to the original register. Check the original receipt before retrying."},{status:503}); }
   });
-  win=new BrowserWindow({width:1380,height:900,minWidth:980,minHeight:680,backgroundColor:"#f6f8f7",
+  win=new BrowserWindow({show:false,width:1380,height:900,minWidth:980,minHeight:680,backgroundColor:"#f6f8f7",
     webPreferences:{preload:join(__dirname,"preload.cjs"),sandbox:true,contextIsolation:true,nodeIntegration:false,
       webSecurity:true,devTools:!app.isPackaged,partition:""}});
   win.webContents.setWindowOpenHandler(()=>({action:"deny"}));
   win.webContents.on("will-navigate",(event,url)=>{
     if (!url.startsWith(pos) || register.locked) event.preventDefault();
   });
-  win.on("closed",()=>display?.destroy());
+  // Cancel first-run polling at the close request, before renderer teardown.
+  // A paired register retains its normal close and payment recovery behavior.
+  win.on("close",()=>{ if (preparingProfile) startup.abort(); });
+  win.on("closed",()=>{ startup.abort(); display?.destroy(); });
   ipcMain.on("tracking",e=>{e.returnValue=trusted(e,pos)&&register.tracking;});
   ipcMain.on("customerLookup",e=>{e.returnValue=trusted(e,pos)&&register.customerLookup;});
   ipcMain.on("offlineEnabled",e=>{e.returnValue=trusted(e,pos)&&register.offlineEnabled;});
@@ -171,7 +178,9 @@ async function start() {
   ipcMain.on("canPrintLabels",e=>{e.returnValue=trusted(e,pos)&&register.canPrintLabels;});
   ipcMain.on("autoDrawer",e=>{e.returnValue=trusted(e,pos)&&register.autoDrawer;});
   handle("info",setup,async()=>{
-    if (!await register.ready) throw Error("Check protected storage.");
+    const ready = await register.ready;
+    if (startup.signal.aborted) return;
+    if (!ready) throw Error("Check protected storage.");
     return {...register.info(),version:app.getVersion(),
       printers:(await win.webContents.getPrintersAsync().catch(()=>[])).map(p=>p.name)};
   });
@@ -240,4 +249,5 @@ async function start() {
   });
   menus();
   await win.loadURL(setup);
+  if (!startup.signal.aborted) win.show();
 }

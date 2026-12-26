@@ -9,7 +9,8 @@ module.exports = {
   ...build,
   appId: lab.desktopId,
   productName,
-  extraMetadata: { productName, version: lab.desktopVersion, ezposAppId: lab.desktopId, description: name + " Windows register · D01 Lab" },
+  // NSIS derives its updater directory from package name, independently of appId.
+  extraMetadata: { name: "ezpos-desktop-d01-lab", productName, version: lab.desktopVersion, ezposAppId: lab.desktopId, description: name + " Windows register · D01 Lab" },
   win: { ...build.win, icon, signAndEditExecutable: true, signExecutable: false },
   nsis: { ...build.nsis, installerIcon: icon, uninstallerIcon: icon, installerHeaderIcon: icon },
   protocols: [],

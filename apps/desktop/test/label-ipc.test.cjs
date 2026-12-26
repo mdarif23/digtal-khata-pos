@@ -1,26 +1,30 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { runInNewContext } = require("node:vm");
 
 // Run the compiled main and preload together. Only synthetic Electron objects,
 // a temporary register and a fixed allowlist of Node modules are reachable.
-test("only a signed-in, authorized register can send one label to its assigned queue", async t => {
+test("only a signed-in, authorized register can send one label to its assigned queue", t => runRegister(t, false));
+test("closing first setup settles info without a vault write or printer discovery", t => runRegister(t, true));
+
+async function runRegister(t, earlyClose) {
   const dir = mkdtempSync(join(tmpdir(), "ezpos-label-ipc-"));
-  writeFileSync(join(dir, "Local State"), JSON.stringify({ os_crypt: { encrypted_key: "test" } }));
+  if (!earlyClose) writeFileSync(join(dir, "Local State"), JSON.stringify({ os_crypt: { encrypted_key: "test" } }));
+  let printerQueries = 0, quitRequested = false;
   const build = join(__dirname, "../build");
   const loaded = Promise.withResolvers();
   const events = {}, handles = {}, sync = {}, output = [], probes = [];
   const frame = { url: "" };
   const sender = { mainFrame: frame, setWindowOpenHandler() {}, on() {},
-    getPrintersAsync: async () => [{name:"Receipt"}, {name:"Labels"}] };
+    getPrintersAsync: async () => { printerQueries++; return [{name:"Receipt"}, {name:"Labels"}]; } };
   const event = () => ({ sender, senderFrame: frame });
   const app = {
     requestSingleInstanceLock: () => true, whenReady: async () => {},
     getPath: () => dir, getVersion: () => "lab", on: (name, fn) => events[name] = fn,
-    quit: () => loaded.reject(Error("Startup failed")),
+    quit: () => { quitRequested = true; loaded.reject(Error("Startup failed")); },
   };
   t.after(() => {
     events["will-quit"]?.();
@@ -35,13 +39,14 @@ test("only a signed-in, authorized register can send one label to its assigned q
     dialog: { showErrorBox: (_, text) => loaded.reject(Error(text)) },
     Menu: { buildFromTemplate() {}, setApplicationMenu() {} },
     BrowserWindow: class {
-      constructor({show}) {
-        this.webContents = show === false ? {
+      constructor({show, webPreferences}) {
+        this.webContents = show === false && !webPreferences?.preload ? {
           ...sender, executeJavaScript: async () => true,
           print(options, done) { output.push(options); done(true); },
         } : sender;
       }
-      on() {}
+      on(name, fn) { if (this.webContents === sender) events[name] = fn; }
+      show() {}
       destroy() {}
       async loadURL(url) {
         if (this.webContents === sender) { frame.url = url; loaded.resolve(); }
@@ -75,7 +80,7 @@ test("only a signed-in, authorized register can send one label to its assigned q
   }
   function run(file) {
     runInNewContext(readFileSync(join(build, file + ".cjs"), "utf8"), {
-      __dirname:build, Buffer, URL, Response, Request, Headers, fetch, AbortSignal, performance, structuredClone, setTimeout, clearTimeout,
+      __dirname:build, Buffer, URL, Response, Request, Headers, fetch, AbortController, AbortSignal, performance, structuredClone, setTimeout, clearTimeout,
       process:{ argv:[], platform:"win32", env:{SystemRoot:"synthetic"} }, location:new URL(frame.url || "about:blank"),
       require(name) {
         if (name === "electron") return electron;
@@ -95,6 +100,17 @@ test("only a signed-in, authorized register can send one label to its assigned q
   await loaded.promise;
   run("preload");
   const setup = api;
+  if (earlyClose) {
+    const pending = setup.info();
+    events.close();
+    assert.equal(await pending, undefined);
+    assert.equal(printerQueries, 0);
+    assert.equal(existsSync(join(dir, "device.bin")), false);
+    assert.equal(existsSync(join(dir, "device.bin.tmp")), false);
+    events["window-all-closed"]();
+    assert.equal(quitRequested, true);
+    return;
+  }
   await setup.info();
   await setup.printer("Receipt", 58);
   assert.equal((await setup.info()).autoDrawer, false);
@@ -150,4 +166,7 @@ test("only a signed-in, authorized register can send one label to its assigned q
   status="ready";
   await api.counterDocument("print","test");
   assert.equal(output[1].deviceName,"Receipt");
-});
+  events.close();
+  events["window-all-closed"]();
+  assert.equal(quitRequested, true);
+}

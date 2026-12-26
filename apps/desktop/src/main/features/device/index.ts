@@ -59,8 +59,8 @@ export class RegisterSession {
   private current?: Identity;
   readonly clock = offlineCash.trustedClock();
 
-  constructor(folder: string, db: Pick<Journal, "summary">) {
-    this.profile = new WindowsProfile(folder, db);
+  constructor(folder: string, db: Pick<Journal, "summary">, startup?: AbortSignal) {
+    this.profile = new WindowsProfile(folder, db, startup);
     if (this.profile.target) this.client = this.connect(this.profile.target.origin);
   }
 

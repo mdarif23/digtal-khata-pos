@@ -30,3 +30,14 @@ test("missing, partial or empty Windows key data cannot authorize pairing", asyn
     await assert.rejects(waitForWindowsProfile(dir, 0), /not ready/);
   }
 });
+
+test("closing during first setup cancels the pending key check and permits a clean restart", async t => {
+  const { dir, file } = profile(t);
+  const startup = new AbortController();
+  const waiting = waitForWindowsProfile(dir, 20000, startup.signal);
+  setTimeout(() => startup.abort(), 30);
+  await assert.rejects(waiting, { name: "AbortError" });
+  writeFileSync(file, JSON.stringify({ os_crypt: { encrypted_key: "wrapped" } }));
+  await assert.rejects(waitForWindowsProfile(dir, 0, startup.signal), { name: "AbortError" });
+  await waitForWindowsProfile(dir, 0);
+});
