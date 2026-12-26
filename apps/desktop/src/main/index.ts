@@ -8,6 +8,10 @@ import {Register,receiptPaperSensor} from "./register";
 import {paper,printLabel,printReceipt,showPaper} from "./paper";
 
 const setup="ezpos://setup/",pos="ezpos://register/";
+if (process.platform === "win32" && app.isPackaged) {
+  const metadata = JSON.parse(readFileSync(join(app.getAppPath(), "package.json"), "utf8"));
+  if (metadata.ezposAppId) app.setAppUserModelId(metadata.ezposAppId);
+}
 let win:BrowserWindow, display:BrowserWindow|undefined, register:Register, db:Journal;
 let landing=process.argv.includes("ezpos-pilot://shift")? "register":"";
 protocol.registerSchemesAsPrivileged([{scheme:"ezpos",privileges:{standard:true,secure:true,supportFetchAPI:true,corsEnabled:true}}]);

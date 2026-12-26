@@ -2,7 +2,7 @@
 main{display:grid;grid-template-columns:38% 1fr;min-height:100vh}
 aside{display:flex;flex-direction:column;justify-content:space-between;gap:42px;background:#063c32;color:white;padding:clamp(32px,5vw,88px)}
 .brand{font-weight:650;font-size:27px;letter-spacing:-1px;display:flex;align-items:center;gap:12px}
-.brand span{background:#bef2bc;color:#063c32;border-radius:12px;width:41px;text-align:center;font-size:28px;font-weight:800}
+.brand img{display:block;border-radius:11px;box-shadow:0 0 0 1px #ffffff38}
 small{letter-spacing:2px;font-weight:600;color:#a9dabe}
 h1{font-size:clamp(44px,4vw,68px);font-weight:600;line-height:1.05;letter-spacing:-2px;margin:18px 0 24px}
 aside p{color:#c0dad2;max-width:340px}aside section{border-top:1px solid #376259;padding-top:21px;font-size:14px}

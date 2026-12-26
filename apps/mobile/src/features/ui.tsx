@@ -23,7 +23,7 @@ export const ui = StyleSheet.create({
   wrap: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
   title: { fontSize: 26, fontWeight: "700", color: ink, letterSpacing: -0.6 },
   heading: { fontSize: 18, fontWeight: "700", color: ink },
-  brand: { fontSize: 23, fontWeight: "900", color: teal, letterSpacing: -0.6 },
+  brand: { fontSize: 23, fontWeight: "900", color: "#16663d", letterSpacing: -0.6 },
   label: { fontSize: 14, fontWeight: "600", color: muted },
   detail: { fontSize: 14, lineHeight: 20, color: muted },
   error: { color: "#972912", lineHeight: 21, fontSize: 15 },

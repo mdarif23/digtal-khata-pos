@@ -1,0 +1,13 @@
+{
+  "name": "ezPos",
+  "brandColor": "#16663d",
+  "desktopId": "com.ezpos.desktop",
+  "androidId": "com.ezpos.mobile",
+  "lab": {
+    "name": "ezPos D01 Lab",
+    "desktopId": "com.ezpos.pilot.d01",
+    "desktopVersion": "0.9.1-d01.2",
+    "androidId": "com.ezpos.mobile.pilot.d01",
+    "androidVersionCode": 2
+  }
+}
