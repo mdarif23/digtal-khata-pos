@@ -2,6 +2,7 @@ import { CashReceipts } from "./receipts/CashReceipts";
 import type { BasketMenu } from "@ezpos/pos-core";
 import { ShiftCount } from "./ShiftCount";
 import { PendingSummary } from "./RegisterRecovery";
+import { UpdateNotice } from "./UpdateNotice";
 import { ActivityIndicator, Alert, ScrollView, Text, View } from "react-native";
 import { CameraView } from "expo-camera";
 import { basketQuantity, hasTracking } from "../platform/cash";
@@ -124,6 +125,9 @@ export default function Register(props: RegisterProps) {
           {button(bn ? "EN" : "বাংলা", changeLanguage, true)}
         </View>
         {busy ? <ActivityIndicator color={teal} /> : null}
+        <UpdateNotice bn={bn} idle={!busy && !error && page==="start" && !draft && !rows.length &&
+          !outstanding && !closingBlocked && !scanning && draftStatus!=="failed"}
+          clear={()=>api.updateClear(state)} />
         {draftStatus==="failed" && <Text style={ui.error} accessibilityLiveRegion="assertive">{t(
           "Draft storage error. Previous edits may remain. Review receipts and storage before continuing.",
           "খসড়া সংরক্ষণে সমস্যা। আগের তথ্য থাকতে পারে। চালিয়ে যাওয়ার আগে রসিদ ও স্টোরেজ দেখুন।")}</Text>}

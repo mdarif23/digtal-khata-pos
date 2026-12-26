@@ -13,3 +13,5 @@ export * from "./office.js";
 export { wholePackages } from "./checkout/units.js";
 export * from "./counterDocuments.js";
 export * from "./desk.js";
+export * from "./updateNotice.js";
+export { labCatalog } from "./labCatalog.js";

@@ -9,8 +9,11 @@ const { runInNewContext } = require("node:vm");
 // a temporary register and a fixed allowlist of Node modules are reachable.
 test("only a signed-in, authorized register can send one label to its assigned queue", t => runRegister(t, false));
 test("closing first setup settles info without a vault write or printer discovery", t => runRegister(t, true));
+test("packaged lab menu gates notices by catalog, supports snooze and stops polling on close", async t => {
+  for (const cpus of [1,2]) await runRegister(t, false, cpus);
+});
 
-async function runRegister(t, earlyClose) {
+async function runRegister(t, earlyClose, cpus) {
   const dir = mkdtempSync(join(tmpdir(), "ezpos-label-ipc-"));
   if (!earlyClose) writeFileSync(join(dir, "Local State"), JSON.stringify({ os_crypt: { encrypted_key: "test" } }));
   let printerQueries = 0, quitRequested = false;
@@ -21,9 +24,14 @@ async function runRegister(t, earlyClose) {
   const sender = { mainFrame: frame, setWindowOpenHandler() {}, on() {},
     getPrintersAsync: async () => { printerQueries++; return [{name:"Receipt"}, {name:"Labels"}]; } };
   const event = () => ({ sender, senderFrame: frame });
+  let menu, poll;
+  if (cpus) writeFileSync(join(dir,"package.json"), JSON.stringify({
+    name:"ezpos-desktop-d01-lab", ezposAppId:"com.ezpos.pilot.d01",
+  }));
   const app = {
+    isPackaged: !!cpus, getAppPath: () => dir, setAppUserModelId() {},
     requestSingleInstanceLock: () => true, whenReady: async () => {},
-    getPath: () => dir, getVersion: () => "lab", on: (name, fn) => events[name] = fn,
+    getPath: () => dir, getVersion: () => cpus ? "0.9.1-d01.3" : "lab", on: (name, fn) => events[name] = fn,
     quit: () => { quitRequested = true; loaded.reject(Error("Startup failed")); },
   };
   t.after(() => {
@@ -37,7 +45,7 @@ async function runRegister(t, earlyClose) {
     safeStorage: { isEncryptionAvailable: () => true, encryptString: text => Buffer.from(text),
       decryptString: data => data.toString() },
     dialog: { showErrorBox: (_, text) => loaded.reject(Error(text)) },
-    Menu: { buildFromTemplate() {}, setApplicationMenu() {} },
+    Menu: { buildFromTemplate: items => items, setApplicationMenu(items) { menu=items; } },
     BrowserWindow: class {
       constructor({show, webPreferences}) {
         this.webContents = show === false && !webPreferences?.preload ? {
@@ -81,9 +89,11 @@ async function runRegister(t, earlyClose) {
   function run(file) {
     runInNewContext(readFileSync(join(build, file + ".cjs"), "utf8"), {
       __dirname:build, Buffer, URL, Response, Request, Headers, fetch, AbortController, AbortSignal, performance, structuredClone, setTimeout, clearTimeout,
-      process:{ argv:[], platform:"win32", env:{SystemRoot:"synthetic"} }, location:new URL(frame.url || "about:blank"),
+      process:{ argv:[], platform:"win32", arch:"x64", env:{SystemRoot:"synthetic"} }, location:new URL(frame.url || "about:blank"),
+      setInterval(fn) { poll=fn; return 1; }, clearInterval() { poll=undefined; },
       require(name) {
         if (name === "electron") return electron;
+        if (name === "node:os") return { availableParallelism: () => cpus };
         if (name === "node:child_process") return { execFile(_path, _args, opts, callback) {
           const {EZPOS_HEALTH_QUEUE:Name,EZPOS_PAPER_PORT:port}=opts.env;
           probes.push(Name);
@@ -98,6 +108,20 @@ async function runRegister(t, earlyClose) {
   }
   run("main");
   await loaded.promise;
+  if (cpus) {
+    const { labCatalog } = await import("@ezpos/pos-core");
+    const candidate=labCatalog.find(row=>row.platform==="windows-x64");
+    if (candidate && candidate.expires>Date.now()) {
+      assert.equal(menu.at(-1).label, cpus===1 ? "One CPU · experimental" : "Lab update deferred");
+      menu.at(-1).submenu[1].click();
+      poll();
+    }
+    assert.equal(menu.length,3);
+    events.closed();
+    assert.equal(poll,undefined);
+    assert.equal(printerQueries,0);
+    return;
+  }
   run("preload");
   const setup = api;
   if (earlyClose) {

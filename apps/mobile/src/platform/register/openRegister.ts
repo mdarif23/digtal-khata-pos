@@ -1,5 +1,5 @@
 import * as Crypto from "expo-crypto";
-import { DeviceAccessDenied, type DeviceSnapshot, type CashCount } from "@ezpos/pos-core";
+import { DeviceAccessDenied, updateJournalClear, type DeviceSnapshot, type CashCount } from "@ezpos/pos-core";
 import { basketDraft } from "../basketDraft";
 import type { Database } from "../counts";
 import { journal, type Shift, type Status } from "../cash";
@@ -103,8 +103,16 @@ export function openRegister(
     throw new Unreachable("Reconnect to your assigned server.");
   let registerEnabled = false;
   let trackingEnabled = false;
+  let lastClosed: Status | undefined;
+  let closedAt = 0;
   const current = async () => {
+    lastClosed = undefined;
     const status = await call<Status>("till");
+    if (status.shift === null && Array.isArray(status.drawers) &&
+        (status.blockers === undefined || (status.blockers?.offline === 0 && status.blockers?.payments === 0))) {
+      lastClosed = status;
+      closedAt = Date.now();
+    }
     registerEnabled = !!status.registerOperations;
     trackingEnabled = !!status.tracking;
     if (active.scope === scope) active.shift = status.shift?.id ?? 0;
@@ -123,6 +131,9 @@ export function openRegister(
       error => error instanceof Rejected || error instanceof DeviceAccessDenied || error instanceof RateLimited),
     canChooseCustomer: s.permissions.includes("customers.view"),
     current,
+    updateClear: (status?: Status) => !!status && status === lastClosed && !disconnected &&
+      active.scope === scope && active.shift === 0 && Date.now() >= closedAt && Date.now() - closedAt < 60000 &&
+      updateJournalClear(db, "android-arm64"),
     disconnected,
     counter,
     draft,
@@ -147,6 +158,7 @@ export function openRegister(
       return call<T>("baskets",body);
     },
     open: (drawer: number, amount: number, denominations?: CashCount[]) => {
+      lastClosed = undefined;
       if (local.state()) throw Error("Check payment first.");
       clear();
       if (registerEnabled)

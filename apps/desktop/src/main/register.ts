@@ -68,6 +68,7 @@ export class Register {
   get cashTools() { return !!this.identity && (!!this.identity.registerOperations || !!journals(this.db, this.scope).operations.read().pending); }
   get counter() { return this.identity?.counter; }
   get locked() { return !this.identity; }
+  get idleForReview() { return !this.locked && this.session.authenticated && !this.busy; }
 
   async unlock(raw?: unknown) {
     if (!await this.ready) throw Error("Check protected storage.");

@@ -2,15 +2,21 @@ import {app,clipboard,BrowserWindow,dialog,ipcMain,Menu,protocol,screen,session,
 import {existsSync,readFileSync,writeFileSync} from "node:fs";
 import {extname,join,resolve,sep} from "node:path";
 import {z} from "zod";
-import {documentHtml} from "@ezpos/pos-core";
+import {availableParallelism} from "node:os";
+import {documentHtml,labCatalog,updateJournalClear} from "@ezpos/pos-core";
+import {WindowsNotice} from "./updateNotice";
 import {Journal} from "./journal";
 import {Register,receiptPaperSensor} from "./register";
 import {paper,printLabel,printReceipt,showPaper} from "./paper";
 
 const setup="ezpos://setup/",pos="ezpos://register/";
+let updates:WindowsNotice|undefined;
 if (process.platform === "win32" && app.isPackaged) {
   const metadata = JSON.parse(readFileSync(join(app.getAppPath(), "package.json"), "utf8"));
   if (metadata.ezposAppId) app.setAppUserModelId(metadata.ezposAppId);
+  const offer=labCatalog.find(row=>row.platform==="windows-x64");
+  if (offer && process.arch==="x64" && metadata.name==="ezpos-desktop-d01-lab")
+    updates=new WindowsNotice(offer,metadata.ezposAppId,app.getVersion(),availableParallelism());
 }
 let win:BrowserWindow, display:BrowserWindow|undefined, register:Register, db:Journal;
 const startup = new AbortController();
@@ -81,6 +87,7 @@ function handle(name:string,origin:string,run:(...args:any[])=>unknown) {
 }
 function inform(message:string) {void dialog.showMessageBox(win,{type:"warning",message});}
 async function lock() {
+  updates?.invalidate();
   await register.lock();
   display?.destroy();
   menus();
@@ -91,6 +98,13 @@ async function print(id:number,copy:boolean) {
   const {width,printer,receiptPaperSensor:sensor}=register.info();
   const html=paper(r,width,z.boolean().parse(copy));
   await output(()=>printReceipt(html,width,printer,sensor));
+}
+let lastNotice:string|null=null;
+function noticeLabel() {
+  return updates?.label(register.idleForReview,()=>updateJournalClear(db.offlineStorage(),"windows-x64")) ?? null;
+}
+function refreshNotice() {
+  if (updates && !startup.signal.aborted && noticeLabel()!==lastNotice) menus();
 }
 function menus() {
   const items:MenuItemConstructorOptions[]=[];
@@ -114,7 +128,18 @@ function menus() {
       {label:"Sign out",click:()=>void lock().catch(()=>inform("Wait for checkout to finish."))});
   }
   items.push({label:"Export support summary",click:()=>void support()},{role:"quit"});
-  Menu.setApplicationMenu(Menu.buildFromTemplate([{label:"Register",submenu:items},{role:"editMenu"},{role:"windowMenu"}]));
+  const menu:MenuItemConstructorOptions[]=[{label:"Register",submenu:items},{role:"editMenu"},{role:"windowMenu"}];
+  lastNotice=noticeLabel();
+  if (lastNotice) menu.push({label:lastNotice,submenu:[
+    {label:"Review status",click:()=>{
+      const status=noticeLabel();
+      refreshNotice();
+      if (status) void dialog.showMessageBox(win,{type:"info",message:status,
+        detail:"Lab only. Finish checkout and sync every cashier before review. Installation and public downloads are disabled."});
+    }},
+    {label:"Remind me in one hour",click:()=>{updates?.later();refreshNotice();}},
+  ]});
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menu));
 }
 async function support() {
   const choice=await dialog.showSaveDialog(win,{defaultPath:"ezpos-support.json",filters:[{name:"JSON",extensions:["json"]}]});
@@ -136,7 +161,11 @@ async function start() {
     try {
       const url=new URL(req.url);
       if (url.host==="register" && url.pathname.startsWith("/api/")) {
+        const sessionCheck=req.method==="GET" && url.pathname==="/api/sessions/current";
+        const generation=updates && (sessionCheck || req.method==="POST") ? updates.invalidate() : undefined;
         const res=await register.api(req,url);
+        if (updates && sessionCheck && generation!==undefined)
+          void updates.observe(generation,res).then(refreshNotice);
         if (url.pathname==="/api/sales" && res.status===201) {
           menus();
           if (display) {
@@ -160,6 +189,11 @@ async function start() {
   // A paired register retains its normal close and payment recovery behavior.
   win.on("close",()=>{ if (preparingProfile) startup.abort(); });
   win.on("closed",()=>{ startup.abort(); display?.destroy(); });
+  if (updates) {
+    const poll=setInterval(refreshNotice,15000);
+    startup.signal.addEventListener("abort",()=>clearInterval(poll),{once:true});
+    win.on("focus",refreshNotice);
+  }
   ipcMain.on("tracking",e=>{e.returnValue=trusted(e,pos)&&register.tracking;});
   ipcMain.on("customerLookup",e=>{e.returnValue=trusted(e,pos)&&register.customerLookup;});
   ipcMain.on("offlineEnabled",e=>{e.returnValue=trusted(e,pos)&&register.offlineEnabled;});
@@ -197,6 +231,7 @@ async function start() {
     await register.setPrinter(receipt,z.union([z.literal(58),z.literal(80)]).parse(width),labelPrinter,sensor,autoDrawer);
   });
   const enter=async(raw?:unknown)=>{
+    updates?.invalidate();
     await register.unlock(raw);
     menus();
     const page=db.pending(register.scope)?"":landing;
