@@ -19,6 +19,7 @@ import { PermissionButton, PermissionGuard } from "@/components/common/Permissio
 import { formatCurrency } from "@/lib/format";
 import { getProductSelectOptionsApi } from "@/features/products/public/selection-api.js";
 import { useReceiptBranding } from "@/features/pos/public/receipt-branding";
+import { usesLabelPrinter } from "@/features/hardware/public/printing";
 import {
   assignBarcodeApi,
   generateBarcodesApi,
@@ -63,7 +64,9 @@ export function BarcodeGeneratorPage() {
   const [brandId, setBrandId] = useState<number | undefined>(undefined);
   const [page, setPage] = useState(1);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
-  const [sizeId, setSizeId] = useState(DEFAULT_LABEL_SIZE_ID);
+  const [sizeId, setSizeId] = useState(() =>
+    usesLabelPrinter() ? "50x38" : DEFAULT_LABEL_SIZE_ID,
+  );
   const [copies, setCopies] = useState(1);
   const [configOverrides, setConfigOverrides] = useState<Partial<LabelConfig>>({});
   const [manualBarcode, setManualBarcode] = useState("");
@@ -613,7 +616,7 @@ export function BarcodeGeneratorPage() {
             <Label className="font-semibold">Label configuration</Label>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <Label className="text-xs">Label size</Label>
+                <Label className="text-xs" htmlFor="barcode-label-size">Label size</Label>
                 <Select
                   items={LABEL_SIZES.map((labelSize) => ({
                     value: labelSize.id,
@@ -622,7 +625,7 @@ export function BarcodeGeneratorPage() {
                   value={sizeId}
                   onValueChange={(value) => { if (value) { setSizeId(value); setConfigOverrides({}); } }}
                 >
-                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectTrigger id="barcode-label-size" className="w-full"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {LABEL_SIZES.map((labelSize) => (
                       <SelectItem key={labelSize.id} value={labelSize.id}>
@@ -633,16 +636,17 @@ export function BarcodeGeneratorPage() {
                 </Select>
               </div>
               <div>
-                <Label className="text-xs">Copies per item</Label>
+                <Label className="text-xs" htmlFor="barcode-label-copies">Copies per item</Label>
                 <Input
+                  id="barcode-label-copies"
                   type="number"
                   min={1}
                   max={1000}
                   value={copies}
                   onChange={(event) => {
-                  const parsed = Number(event.target.value);
-                  setCopies(Number.isFinite(parsed) ? Math.max(1, parsed) : 1);
-                }}
+                    const parsed = event.target.valueAsNumber;
+                    setCopies(Number.isFinite(parsed) ? Math.min(1000, Math.max(1, Math.trunc(parsed))) : 1);
+                  }}
                 />
               </div>
               <div>

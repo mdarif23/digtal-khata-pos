@@ -18,7 +18,7 @@ export function registerOffline() {
 // the reason inline, even while a modal covers the toast viewport.
 export async function addCatalogItem(
   product: ProductType,
-  scan?: { unit: SellUnitRef | null; enteredQuantity: number },
+  scan?: { unit: SellUnitRef | null; enteredQuantity: number; canAdd?: () => boolean },
 ): Promise<true | { error: string }> {
   const variantId = product.variants[0]?.id;
   if (!variantId) return { error: "Refresh the catalog to check this product." };
@@ -57,7 +57,8 @@ export async function addCatalogItem(
       return { error: "Could not read offline stock on this PC. Reconnect and refresh the catalog." };
     }
   }
-  if (scope !== productCatalogScope()) return { error: "Register changed. Select this item again." };
+  if (scope !== productCatalogScope() || scan?.canAdd?.() === false)
+    return { error: "Register changed. Select this item again." };
   const store = useCartStore.getState();
   if (store.pendingHold) return { error: "Wait for the held basket to finish loading." };
   if (!productCatalogActions.tryTakeVariantStock(variantId, quantity))

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { checkoutDecision, confirmationState, createCheckout, offlineDemand } from "../dist/index.js";
 
-const payload = { idempotencyKey: "original-key", payments: [{ method: "cash" }] };
+const payload = { idempotencyKey: "original-key", payments: [{ method: "cash", amount: 100 }] };
 const record = { version: 1, kind: "sale", scope: "A", destination: "shop", payload };
 function setup() {
   const events = [];
@@ -35,6 +35,17 @@ test("confirmation precedes drawer and final receipt", async () => {
   const { events, checkout } = setup();
   await checkout.submit(record);
   assert.deepEqual(events, ["save","pending","submit","commit","applied","drawer 18","receipt S18"]);
+});
+
+test("only positive cash opens the drawer once per confirmed split", async () => {
+  for (const amount of [undefined, 0, -1, NaN, Infinity, 30]) {
+    const { events, services, checkout } = setup();
+    services.transport.submit = async () => ({ saleId: 18, invoiceNumber: "S18", receipt: "S18" });
+    const payments = [{ method: "card", amount: 70 }, { method: "cash", amount }];
+    await checkout.submit({ ...record, payload: { ...payload, payments } });
+    assert.deepEqual(events.filter(event => event.startsWith("drawer")), amount === 30 ? ["drawer 18"] : []);
+    assert.equal(events.at(-1), "receipt S18");
+  }
 });
 
 test("lost reply recovers the durable request without kicking the drawer", async () => {

@@ -43,7 +43,7 @@ export function canAck(from: string, to: string): boolean {
   return (ACK_TRANSITIONS[from] ?? []).includes(to);
 }
 
-async function assertExecutableTerminal(
+export async function assertExecutableTerminal(
   tx: Tx,
   businessId: number,
   terminalId: number,
@@ -221,7 +221,7 @@ export async function createCommand(
  */
 export async function expireStaleCommands(terminalId: number): Promise<void> {
   const now = new Date();
-  await db
+  const expired = await db
     .update(hardwareCommands)
     .set({ status: "expired", settledAt: now })
     .where(
@@ -230,7 +230,12 @@ export async function expireStaleCommands(terminalId: number): Promise<void> {
         eq(hardwareCommands.status, "pending"),
         lt(hardwareCommands.expiresAt, now),
       ),
-    );
+    ).returning({id: hardwareCommands.id, type: hardwareCommands.type});
+  for (const job of expired) {
+    if (job.type !== "drawer_open") {
+      await db.execute(sql`UPDATE hardware_print_jobs SET bitmap=NULL WHERE command_id=${job.id}`);
+    }
+  }
   await db
     .update(hardwareCommands)
     .set({ status: "unknown_outcome" })
@@ -252,7 +257,6 @@ export async function claimPendingCommands(
   limit = 10,
 ): Promise<HardwareCommandView[]> {
   await expireStaleCommands(terminalId);
-  if (env.drawerPaused) return [];
   const claimed = await db.transaction(async (tx) => {
     const pending = await tx
       .select({ id: hardwareCommands.id })
@@ -261,6 +265,7 @@ export async function claimPendingCommands(
         and(
           eq(hardwareCommands.terminalId, terminalId),
           eq(hardwareCommands.status, "pending"),
+          env.drawerPaused ? sql`${hardwareCommands.type}::text <> 'drawer_open'` : undefined,
           sql`${hardwareCommands.expiresAt}>clock_timestamp()`,
         ),
       )
@@ -274,9 +279,16 @@ export async function claimPendingCommands(
       .set({ status: "received", claimedAt: new Date() })
       .where(inArray(hardwareCommands.id, ids))
       .returning();
-    return rows;
+    return Promise.all(rows.map(async row => {
+      const view = toCommandView(row);
+      if (row.type === "drawer_open") return view;
+      const job = await tx.execute(sql`SELECT bitmap,copies FROM hardware_print_jobs
+        WHERE command_id=${row.id} AND business_id=${row.businessId} FOR UPDATE`);
+      await tx.execute(sql`UPDATE hardware_print_jobs SET bitmap=NULL WHERE command_id=${row.id}`);
+      return { ...view, print: job.rows[0] };
+    }));
   });
-  return claimed.map(toCommandView);
+  return claimed;
 }
 
 export interface AckInput {
@@ -310,7 +322,7 @@ export async function ackCommand(input: AckInput): Promise<HardwareCommandView> 
     if ((input.status === "validated" || input.status === "executing") && command.expiresAt.getTime() <= Date.now()) {
       throw new ConflictError("The drawer command has expired.");
     }
-    if(input.status==="executing"){
+    if(input.status==="executing" && command.type==="drawer_open"){
       if(env.drawerPaused) throw new ConflictError("Drawer commands are paused.");
       if(command.saleId!=null){
         const current=await tx.execute(sql`SELECT 1 FROM drawer_requests d

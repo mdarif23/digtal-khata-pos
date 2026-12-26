@@ -332,6 +332,7 @@ export const EXCLUDED_TABLES: string[] = [
   "pos_terminals",
   "terminal_pairing_codes",
   "hardware_commands",
+  "hardware_print_jobs",
   "shopper_sessions",
   "notification_reads",
   "notification_prefs",

@@ -25,6 +25,8 @@ export const terminalStatusEnum = pgEnum("terminal_status", [
 
 export const hardwareCommandTypeEnum = pgEnum("hardware_command_type", [
   "drawer_open",
+  "print_receipt",
+  "print_label",
 ]);
 
 /**

@@ -45,7 +45,11 @@ class EscPosBuilder {
     // renders full Unicode; the USB path is for quick English tickets).
     for (const char of value) {
       const code = char.charCodeAt(0);
-      this.bytes.push(code > 0xff ? 0x3f : code);
+      // A receipt or reprint must never turn text into a drawer pulse, cut
+      // or another printer command. Preserve ordinary multiline footers.
+      if (code === LF) this.bytes.push(LF);
+      else if (code === 0x0d || code === 0x09) this.bytes.push(0x20);
+      else this.bytes.push(code < 0x20 || (code >= 0x7f && code < 0xa0) || code > 0xff ? 0x3f : code);
     }
     this.bytes.push(LF);
     return this;

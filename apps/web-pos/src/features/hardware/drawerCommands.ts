@@ -16,8 +16,8 @@ import { useHardwareStore } from "../../hardware/deviceManager";
  * manual request with a successful empty pairing lookup may use WebUSB.
  *
  * The chosen terminal is remembered per browser ("this counter's drawer").
- * When the location has exactly one paired terminal it is used without
- * configuration; multi-terminal locations pick explicitly in settings.
+ * For a sale, only the terminal bound to this register can be used.
+ * A manual action on an unbound PC can select a paired terminal.
  *
  * Note for the bridge phase: an HTTPS POS page fetching the LOCAL bridge
  * directly would hit Chrome's Local Network Access permission prompt —
@@ -168,9 +168,22 @@ export async function requestDrawerOpen(options: {
   reason?: string;
 } = {}): Promise<DrawerOpenOutcome> {
   try {
+    if (options.saleId !== undefined) {
+      // The API authorizes the bound counter, shift, cashier and accepted cash
+      // sale atomically. Never select another drawer or retry with WebUSB.
+      const counter = currentTerminalId();
+      if (!counter) {
+        return { opened: false, via: "none", error: "Bind this computer to a paired drawer before opening a shift." };
+      }
+      const assigned = (await listPairedTerminals()).find(terminal => terminal.id === counter);
+      if (!assigned || currentTerminalId() !== counter) {
+        return { opened: false, via: "none", error: "The assigned drawer is unavailable. Check Hardware settings." };
+      }
+      return await openDrawerViaTerminal(counter, options.saleId);
+    }
     const terminal = await resolveDrawerTerminal();
-    if (terminal) return await openDrawerViaTerminal(terminal.id, options.saleId, options.reason);
-    if (options.saleId === undefined && options.reason?.trim() && !onStoreServer() && !currentTerminalId()) {
+    if (terminal) return await openDrawerViaTerminal(terminal.id, undefined, options.reason);
+    if (options.reason?.trim() && !onStoreServer() && !currentTerminalId()) {
       const hardware = useHardwareStore.getState();
       if (hardware.mode === "usb" && hardware.connected) return await openDrawerViaUsb();
     }

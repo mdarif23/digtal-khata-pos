@@ -12,6 +12,8 @@ vi.mock("../../hardware/deviceManager", () => ({
 }));
 
 const storeRuntime = vi.hoisted(() => vi.fn(() => false));
+const bound = vi.hoisted(() => vi.fn<() => number | null>(() => null));
+vi.mock("../../auth/terminalBinding", () => ({ currentTerminalId: bound }));
 vi.mock("../../api/axios",()=>({onStoreServer:storeRuntime}));
 const counter = { id: 1, paired: true, status: "active" };
 beforeEach(() => {
@@ -27,9 +29,38 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 it.each(["permission denied", "response lost"])("never pulses USB after %s", async message => {
+  bound.mockReturnValue(1);
   create.mockRejectedValue(new Error(message));
   expect(await requestDrawerOpen({ saleId: 9 })).toMatchObject({ via: "terminal", opened: false });
   expect(create).toHaveBeenCalledTimes(1);
+  expect(kick).not.toHaveBeenCalled();
+});
+
+it("requires a bound active paired counter even if there is only one available", async () => {
+  setPreferredTerminalId(1);
+  expect((await requestDrawerOpen({ saleId: 42 })).via).toBe("none");
+  bound.mockReturnValue(2);
+  expect((await requestDrawerOpen({ saleId: 42 })).via).toBe("none");
+  bound.mockReturnValue(1);
+  list.mockResolvedValueOnce([{ ...counter, paired: false }]);
+  expect((await requestDrawerOpen({ saleId: 42 })).via).toBe("none");
+  list.mockResolvedValueOnce([{ ...counter, status: "inactive" }]);
+  expect((await requestDrawerOpen({ saleId: 42 })).via).toBe("none");
+  bound.mockReturnValueOnce(1).mockReturnValue(2);
+  expect((await requestDrawerOpen({ saleId: 42 })).via).toBe("none");
+  expect(create).not.toHaveBeenCalled();
+  expect(kick).not.toHaveBeenCalled();
+});
+
+it("sends a sale command to the bound drawer only and never infers a physical opening", async () => {
+  setPreferredTerminalId(1);
+  bound.mockReturnValue(2);
+  list.mockResolvedValue([counter, { ...counter, id: 2 }]);
+  create.mockResolvedValue({ id: 8, status: "completed" });
+  expect(await requestDrawerOpen({ saleId: 42 })).toMatchObject({
+    via: "terminal", opened: false, commandStatus: "completed", commandId: 8,
+  });
+  expect(create).toHaveBeenCalledExactlyOnceWith(2, 42, undefined, expect.any(String));
   expect(kick).not.toHaveBeenCalled();
 });
 

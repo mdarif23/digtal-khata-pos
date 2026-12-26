@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
-import { useStore, type StoreApi } from "zustand";
+import { useStore } from "zustand";
 import {
   createBarcodeScanner,
   type BarcodeScanner,
@@ -21,6 +21,7 @@ export interface UseBarcodeScannerOptions extends BarcodeScannerOptions {
    */
   capture?: "input" | "window" | undefined;
   enabled?: boolean | undefined;
+  windowBlocked?: (target: EventTarget | null) => boolean;
   /** Wedge tuning (window capture only). */
   wedge?: WedgeDetectorOptions | undefined;
 }
@@ -56,35 +57,43 @@ export function useBarcodeScanner(
   // different product's suffix when the cart or price quote refreshes.
   const minBarcodeLength = options.wedge?.minBarcodeLength;
   const maxCharDelayMs = options.wedge?.maxCharDelayMs;
+  const acceptTab = options.wedge?.acceptTab ?? false;
+  const windowBlocked = options.windowBlocked;
   useEffect(() => {
     if (capture !== "window" || !enabled) return;
     const wedge = createWedgeDetector({
       ...(minBarcodeLength !== undefined ? { minBarcodeLength } : {}),
       ...(maxCharDelayMs !== undefined ? { maxCharDelayMs } : {}),
+      acceptTab,
     });
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.ctrlKey || event.metaKey || event.altKey) {
+      if (event.defaultPrevented || event.repeat || event.isComposing ||
+          event.ctrlKey || event.metaKey || event.altKey ||
+          (event.shiftKey && (event.key === "Tab" || event.key === "Enter"))) {
         wedge.reset();
         return;
       }
-      if (isEditableTarget(event.target)) {
+      if (isEditableTarget(event.target) || windowBlocked?.(event.target)) {
         // Focused inputs handle their own scanning — never intercept typing.
         wedge.reset();
         return;
       }
-      if (event.key === "Enter") {
-        const decision = wedge.feed("Enter", event.timeStamp);
-        if (decision.action === "scan") {
-          event.preventDefault();
-          scanner.handleScan(decision.code);
-        }
-        return;
+      const decision = wedge.feed(event.key, event.timeStamp);
+      if (decision.action === "scan") {
+        event.preventDefault();
+        scanner.handleScan(decision.code);
       }
-      wedge.feed(event.key, event.timeStamp);
     };
+    const reset = () => wedge.reset();
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [capture, enabled, scanner, minBarcodeLength, maxCharDelayMs]);
+    window.addEventListener("blur", reset);
+    window.addEventListener("focusin", reset);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", reset);
+      window.removeEventListener("focusin", reset);
+    };
+  }, [capture, enabled, scanner, minBarcodeLength, maxCharDelayMs, acceptTab, windowBlocked]);
 
   const state = useStore(scanner);
 

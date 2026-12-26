@@ -16,6 +16,7 @@ import {listSpoolerPrinters} from "../adapters/spoolerAdapter.js";
 import {executionLog} from "./execution.js";
 import {drawerPrinter} from "../config/config.js";
 import { createDrawerAdapter } from "../adapters/index.js";
+import { printAdapter } from "../adapters/printAdapter.js";
 
 /**
  * The command loop: claim → validate → execute → acknowledge.
@@ -89,6 +90,7 @@ export async function executeCommand(
   command: BridgeCommand,
   hooks: LoopHooks = {},
   adapterFactory: (printer: BridgeConfig["printers"][number]) => DrawerAdapter = createDrawerAdapter,
+  documentFactory: typeof printAdapter = printAdapter,
 ): Promise<void> {
   const log = hooks.log ?? (() => undefined);
   const onError = hooks.onError ?? log;
@@ -120,7 +122,8 @@ export async function executeCommand(
     onError("Ignoring an unclaimed command or a command for another terminal.");
     return;
   }
-  if (command.type !== "drawer_open") {
+  const document = command.type === "print_label" || command.type === "print_receipt";
+  if (!document && command.type !== "drawer_open") {
     await ack("failed", { reason: `unsupported command type ${command.type}` });
     return;
   }
@@ -131,9 +134,9 @@ export async function executeCommand(
   }
   if (!await ack("validated")) return;
 
-  const adapter: DrawerAdapter | null = pickAdapter(config, adapterFactory);
+  const adapter = document ? documentFactory(config, command) : pickAdapter(config, adapterFactory);
   if (adapter === null) {
-    await ack("failed", { reason: "Select one drawer printer on this bridge" });
+    await ack("failed", { reason: document ? "Check the assigned print queue and paper format" : "Select one drawer printer on this bridge" });
     return;
   }
 
@@ -166,7 +169,7 @@ export async function executeCommand(
     // Bytes were handed to the printer/spooler — report completed with the
     // honest caveat that no drawer-open sensor confirms the physics.
     if (!await settle("completed", result.detail)) return;
-    log(`Command #${command.id}: drawer kick delivered via ${String(result.detail.adapter)}.`);
+    log(`Command #${command.id}: ${document ? command.type : "drawer kick"} delivered via ${String(result.detail.adapter)}.`);
   } catch (error) {
     if (error instanceof AuthError) throw error;
     // A storage or reporting failure cannot change the physical outcome.

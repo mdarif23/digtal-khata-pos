@@ -86,6 +86,45 @@ Advanced configuration in `~\.ezpos-bridge\config.json`:
 
 The selected name must identify one configured output. A single output still works without a saved selection. Ambiguous or missing selections block dispatch.
 
+## Separate receipt and label queues in the Windows lab
+
+Use a disposable test shop and the matching API, web POS and bridge builds.
+Apply migration `0256_terminal_printing` to the lab database before enabling
+print routing. Keep the original terminal pairing and execution journals when
+upgrading. Leave production settings unchanged until acceptance.
+
+1. Pair the Windows bridge to the test location. In the web POS hardware
+   settings, bind that terminal to this computer before opening the shift.
+2. Stop the bridge. Run `printer.cmd` (or `npx --no-install tsx src/index.ts printer`
+   from this directory). Use option 1 for a drawer connected to the receipt
+   printer. Run it again and use option 3 to assign the two queues by number.
+   Verify the names before entering SELECT. A zero disables that print route.
+3. The attended lab used `RONGTA 80mm Series Printer` on USB001 for receipts
+   and the drawer, and `RP4xx Series 200DPI TSPL` on USB002 for labels.
+   Do not choose a duplicate queue or a second name for the same device.
+   Check with `npm run doctor` and start the bridge. The Windows default
+   printer does not select either destination.
+4. Choose **Printer routing on this computer** in Hardware settings. The
+   default preserves browser and USB behavior. The bridge option sends one
+   compact 80 mm receipt per print request and supports 50 × 38 mm TSPL
+   labels only. Use browser printing for custom receipt layouts or long
+   receipts, and PDF for other label sizes. A4 invoices remain separate.
+5. Enable automatic receipt printing in the saved receipt template and
+   automatic drawer opening in Hardware settings if wanted. Disable any
+   automatic kick on the printer driver. A completed sale needs a positive
+   cash payment, the bound counter, an active shift and drawer permission.
+   Reprints, payment retries and recovered sales must not reopen the drawer.
+6. Use keyboard mode with Enter or rapid Tab on a wireless scanner. Press
+   F8 to focus product search. Verify the variant and quantity before paying.
+   Select the product in Barcode Generator to print a label separately.
+
+The bridge uses exact queue names and locally generated ESC/POS or TSPL
+commands. The API accepts bounded monochrome bitmaps. It clears the image
+on claim or when it sweeps an expired job. Print history stores the command
+outcome. A completed job means Windows accepted the job. Inspect the actual
+paper before reprinting a job whose outcome is uncertain. Never repeat a sale
+to recover a missing printout.
+
 ## Run
 
 ```powershell
@@ -128,7 +167,7 @@ user-visible command.
 
 ## Hardware qualification
 
-All printer models and sensors remain unverified. Capture model, firmware, Windows build, service identity, driver, media width, languages and results. Test at least 100 attended or instrumented operations per route, including network loss, queued jobs, power loss, paper-out and restart. Stop on unexpected activity. The bridge never infers an open drawer from successful transmission.
+One attended checkout does not establish field acceptance. Capture model, firmware, Windows build, service identity, driver, media width, languages and results. Test at least 100 attended or instrumented operations per route, including network loss, queued jobs, power loss, paper-out and restart. Stop on unexpected activity. The bridge never infers an open drawer from successful transmission.
 
 ## Security model
 
@@ -136,8 +175,8 @@ All printer models and sensors remain unverified. Capture model, firmware, Windo
 - Terminal secrets are hashed on the server and protected on Windows. Rotate by pairing again. Access is revoked
   immediately on terminal deactivation/deletion (per-request re-read).
 - Commands: authorized server-side per request; the bridge executes only
-  what the backend delivers, only through fixed, validated ESC/POS builders
-  (never arbitrary bytes), and reports outcome truthfully.
+  validated drawer or fixed-size raster jobs. The server cannot choose an
+  arbitrary Windows queue or supply a printer command string.
 - Logs: secrets are never logged (redacted to prefix + last 4).
 
 ## Development & testing

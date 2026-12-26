@@ -102,6 +102,16 @@ export class SpoolerAdapter implements DrawerAdapter {
   }
 }
 
+export function spoolDocument(queue: string, title: string, bytes: Uint8Array, deadline: number) {
+  const winspool = loadWinspool();
+  const handle = winspool.openPrinter(queue);
+  try {
+    return winspool.writeRawJob(handle, title, bytes, deadline);
+  } finally {
+    winspool.closePrinter(handle);
+  }
+}
+
 interface WinspoolLike {
   openPrinter(name: string): number;
   closePrinter(handle: number): void;

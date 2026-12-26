@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { HardwareSettings } from "@/features/pos/public/hardware-settings";
 import { DeviceEnrollment } from "../components/DeviceEnrollment";
+import { getPrintRoute, setPrintRoute, type PrintRoute } from "../public/printing";
 import { onStoreServer } from "@/api/axios";
 import { TerminalCard } from "../components/TerminalCard";
 import { TerminalPairDialog } from "../components/TerminalPairDialog";
@@ -204,6 +205,31 @@ export function HardwareSettingsPage() {
         </div>
       </div>
 
+      <section className="space-y-2 rounded-xl border border-border p-4">
+        <Label htmlFor="counter-print">Printer routing on this computer</Label>
+        <select id="counter-print" className="block w-full rounded-md border bg-background p-2 text-sm"
+          key={String(boundId)} disabled={!boundTerminal?.paired || boundTerminal.status !== "active"}
+          defaultValue={getPrintRoute()}
+          onChange={e => {
+            try {
+              setPrintRoute(e.target.value as PrintRoute);
+              toast.add({title:"Printer routing saved on this computer",type:"success"});
+            } catch {
+              e.target.value=getPrintRoute();
+              toast.add({title:"Unable to save. Check the terminal binding and browser storage.",type:"error"});
+            }
+          }}>
+          <option value="browser">Existing browser / USB printing</option>
+          <option value="receipt">Bridge · 80 mm receipts only</option>
+          <option value="label">Bridge · 50 × 38 mm labels only</option>
+          <option value="both">Bridge · separate receipt and label printers</option>
+        </select>
+        <p className="text-sm text-muted-foreground">
+          Bind a paired terminal here and assign both Windows queues in the bridge printer setup.
+          Bridge jobs need a connection. Use the browser or PDF for other label sizes.
+          Turn off driver drawer kicks when ezPos opens the drawer.
+        </p>
+      </section>
       <StoreOperations key={"setup-"+activeLocationId+"-"+boundId} locationId={activeLocationId} location={activeLocationName} terminal={boundTerminal}/>
       <DeviceEnrollment key={activeLocationName} terminals={terminals.data ?? []} branch={activeLocationName ?? "Active location"} />
       {!onStoreServer() && <>

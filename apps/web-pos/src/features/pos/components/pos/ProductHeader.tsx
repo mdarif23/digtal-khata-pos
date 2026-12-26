@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createWedgeDetector } from "@/features/barcodes/public/scanner";
 import { dialogBlocksShortcut, useHotkeyAction } from "../../hotkeys/hotkeyBus";
 import { Link } from "react-router";
 import { ArrowUpRight, Barcode, Search } from "lucide-react";
@@ -13,9 +14,10 @@ export function ProductHeader({
 }: {
   searchProducts: string;
   setSearchProducts: (value: string) => void;
-  onScan: (code: string) => void;
+  onScan: (code: string, burst: boolean) => void;
 }) {
   const searchRef = useRef<HTMLInputElement>(null);
+  const [wedge] = useState(() => createWedgeDetector({ acceptTab: true }));
 
   // Phase 3 hotkeys: F1 (product search) and F8 (barcode focus) land here.
   useHotkeyAction("product-search", () => searchRef.current?.focus());
@@ -58,7 +60,7 @@ export function ProductHeader({
               Point of sale
             </h1>
             <p className="hidden text-xs text-muted-foreground sm:block">
-              Find a product or scan its barcode
+              Find a product or press F8 to scan a barcode
             </p>
           </div>
         </div>
@@ -82,11 +84,24 @@ export function ProductHeader({
         <Input
           ref={searchRef}
           value={searchProducts}
+          onBlur={() => wedge.reset()}
           onChange={(event) => setSearchProducts(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && searchProducts.trim()) {
+            if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing ||
+                event.ctrlKey || event.metaKey || event.altKey ||
+                (event.shiftKey && (event.key === "Tab" || event.key === "Enter")) ||
+                dialogBlocksShortcut(event.target)) {
+              wedge.reset();
+              return;
+            }
+            const decision = wedge.feed(event.key, event.timeStamp);
+            const text = event.currentTarget.value.trim();
+            const burst = decision.action === "scan" && decision.code === text;
+            // Plain Tab and Shift+Tab remain navigation keys. Manual Entry
+            // and slower wireless readers can always submit via Enter.
+            if (text && (event.key === "Enter" || (event.key === "Tab" && burst))) {
               event.preventDefault();
-              onScan(searchProducts.trim());
+              onScan(text, burst);
             }
           }}
           className="h-11 pl-10 pr-24"

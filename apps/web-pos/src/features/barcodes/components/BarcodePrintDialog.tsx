@@ -21,6 +21,9 @@ import {
 import { printLabelHtml, renderLabelPagesHtml, withPageSize } from "../labelRenderer.js";
 import { downloadLabelsPdf } from "../labelPdf.js";
 import { logPrintJobApi } from "../barcode.api.js";
+import { labelBitmap } from "../labelBitmap.js";
+import { sendPrintJob, usesLabelPrinter } from "@/features/hardware/public/printing";
+import { currentTerminalId } from "@/auth/terminalBinding";
 
 interface PrintDialogProps {
   open: boolean;
@@ -42,6 +45,7 @@ interface PrintDialogProps {
  */
 export function BarcodePrintDialog(props: PrintDialogProps) {
   const [busy, setBusy] = useState<"print" | "pdf" | null>(null);
+  const bridge = usesLabelPrinter();
 
   async function buildHtml(): Promise<{ html: string; width: number; height: number; count: number } | null> {
     if (props.items.length === 0) {
@@ -67,9 +71,28 @@ export function BarcodePrintDialog(props: PrintDialogProps) {
   async function onPrint() {
     setBusy("print");
     try {
-      const built = await buildHtml();
-      if (!built) return;
-      printLabelHtml(withPageSize(built.html, built.width, built.height));
+      if (bridge) {
+        const terminal = currentTerminalId();
+        if (props.size.id !== "50x38") throw new Error("Select 50 × 38 mm for this label queue or download a PDF.");
+        if (!props.items.length || props.items.length > 50 || props.copiesPerItem > 50) {
+          throw new Error("Print up to 50 products and 50 copies per product at a time.");
+        }
+        const images = await Promise.all(props.items.map(item =>
+          labelBitmap(item, props.config, props.shopName ?? "", props.logoDataUrl ?? undefined)));
+        let completed = 0;
+        try {
+          for (const bitmap of images) {
+            await sendPrintJob({ type: "print_label", bitmap, copies: props.copiesPerItem }, terminal);
+            completed++;
+          }
+        } catch (error) {
+          throw new Error(`${completed} of ${images.length} jobs accepted. Check labels before retrying. ${getErrorMessage(error)}`);
+        }
+      } else {
+        const built = await buildHtml();
+        if (!built) return;
+        printLabelHtml(withPageSize(built.html, built.width, built.height));
+      }
       await logPrintJobApi({
         variantCount: props.items.length,
         copies: props.copiesPerItem,
@@ -122,8 +145,8 @@ export function BarcodePrintDialog(props: PrintDialogProps) {
           <DialogTitle>Print labels</DialogTitle>
           <DialogDescription>
             {props.items.length} item(s) × {props.copiesPerItem} copy/copies on{" "}
-            {props.size.label}. Print at <strong>100% scale ("Actual size")</strong>{" "}
-            — browser scaling distorts barcodes and breaks scannability.
+            {props.size.label}. {bridge ? "The bridge will use the assigned 50 × 38 mm label printer." :
+              "Use 100% scale (Actual size) for scannable barcodes."}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter className="gap-2">

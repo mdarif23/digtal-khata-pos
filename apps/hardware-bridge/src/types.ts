@@ -34,6 +34,8 @@ export interface BridgeConfig {
   pollIntervalMs: number;
   printers: PrinterConfig[];
   drawerPrinter?:string|undefined;
+  receiptQueue?: string | undefined;
+  labelQueue?: string | undefined;
 }
 
 export interface TerminalCredentials {
@@ -46,6 +48,7 @@ export interface TerminalCredentials {
 
 /** Terminal command as delivered by the backend claim endpoint. */
 export interface BridgeCommand {
+  print?: { bitmap: string; copies: number };
   id: number;
   terminalId: number;
   type: string;

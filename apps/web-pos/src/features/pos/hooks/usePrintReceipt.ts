@@ -20,6 +20,9 @@ import {
 } from "@/features/receipt-settings/public/settings.js";
 
 import {queueReceipt} from "@/hardware/receiptQueue";
+import { currentTerminalId } from "@/auth/terminalBinding";
+import { sendPrintJob, usesReceiptPrinter } from "@/features/hardware/public/printing";
+import { receiptBitmap } from "../receiptBitmap";
 
 const FALLBACK_BRANDING: DocumentBranding = {
   name: "ezPos Store",
@@ -193,6 +196,20 @@ export function usePrintReceipt() {
         }
         if (options?.copies) {
           config.print.copies = options.copies;
+        }
+
+        if (usesReceiptPrinter() && receipt.saleId > 0 && !options?.config) {
+          const terminal = currentTerminalId();
+          try {
+            const bitmap = await receiptBitmap(receipt, branding.name, config.text.footerMessage ?? "");
+            await sendPrintJob({ type: "print_receipt", saleId: receipt.saleId,
+              automatic: !!options?.isAutoPrint, bitmap }, terminal);
+            return true;
+          } catch (error) {
+            toast.add({title: "Check the receipt printer before making a copy",
+              description: error instanceof Error ? error.message : "Check terminal history.", type:"warning"});
+            return false;
+          }
         }
 
         // Hardware path (Module 9): a connected USB thermal printer prints

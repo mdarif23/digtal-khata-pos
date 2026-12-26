@@ -28,7 +28,8 @@ async function collect(
   let adapterMessage = "";
 
   if (config) {
-    const states=config.printers.some(p=>p.kind==="spooler")?await printerStates():new Map<string,"listed">();
+    const states = config.receiptQueue || config.labelQueue || config.printers.some(p => p.kind === "spooler")
+      ? await printerStates() : new Map<string, "listed">();
     for (const printer of config.printers) {
       const state=states.get(printer.printerName??"");
       printers.push(
@@ -63,6 +64,25 @@ async function collect(
         adapter.dispose();
       } catch (error) {
         adapterMessage = `Adapter error: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+    if (config.receiptQueue || config.labelQueue) {
+      let queues: string[] = [];
+      try { queues = listSpoolerPrinters(); } catch { /* Unavailable queues fail closed. */ }
+      const problems: string[] = [];
+      for (const [role, name] of [["Receipt", config.receiptQueue], ["Label", config.labelQueue]] as const) {
+        if (!name) continue;
+        const state = queues.filter(q => q === name).length === 1 ? states.get(name) ?? "unknown" : "missing";
+        printers.push(`${role} → ${name} · ${state} · ${printerAdvice(state)}`);
+        if (state !== "listed") problems.push(role);
+      }
+      if (!config.printers.length) {
+        adapterOk = true;
+        adapterMessage = "Print queues only. Drawer disabled.";
+      }
+      if (problems.length) {
+        adapterOk = false;
+        adapterMessage += " Check the configured queues for " + problems.join(", ") + ".";
       }
     }
   }

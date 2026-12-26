@@ -13,6 +13,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
+import { once } from "node:events";
 import { buildApp } from "../app.js";
 import { ensureRbacSeed } from "../rbac/seed.js";
 
@@ -45,7 +46,8 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
     await client.end();
     await ensureRbacSeed();
     const app = buildApp();
-    server = app.listen(0);
+    server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
     const address = server!.address() as AddressInfo;
     baseUrl = `http://127.0.0.1:${address.port}`;
   });
@@ -494,6 +496,39 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
     assert.equal(foreignCommandPost.status, 404);
   });
 
+  it("routes one bounded label to the bound bridge and keeps its pixels out of history", async () => {
+    const headers = { "X-Terminal-Id": String(bridge.terminalId) };
+    const job = {
+      terminalId: bridge.terminalId, type: "print_label", requestId: crypto.randomUUID(),
+      bitmap: Buffer.alloc(49 * 296, 4).toString("base64"), copies: 1,
+    };
+    const print = (body: unknown) => api(owner, "POST", "/api/hardware/print", body, headers);
+    assert.equal((await api(owner, "POST", "/api/hardware/print", job)).status, 400);
+    assert.equal((await print({ ...job, terminalId: job.terminalId + 1 })).status, 400);
+    assert.equal((await print({ ...job, printerName: "other" })).status, 400);
+    assert.equal((await print({ ...job, bitmap: "AAAA" })).status, 400);
+    assert.equal((await print({ ...job, copies: 51 })).status, 400);
+    const [first, again] = await Promise.all([print(job), print(job)]);
+    assert.equal(first.status, 201);
+    assert.equal(first.body.data.id, again.body.data.id);
+    assert.equal((await print({ ...job, copies: 2 })).status, 409);
+    const id = first.body.data.id;
+    const claim = () => bridgeCall(bridge, "POST", "/api/bridge/commands/claim");
+    const received = payload<{ data: { id: number; print: { bitmap: string } }[] }>(await claim()).data;
+    assert.equal(received.length, 1);
+    assert.equal(received[0]?.id, id);
+    assert.equal(received[0]?.print.bitmap, job.bitmap);
+    assert.deepEqual((await claim()).body.data, []);
+    for (const status of ["validated", "executing", "completed"]) {
+      const response = await bridgeCall(bridge, "POST", "/api/bridge/commands/" + id + "/ack", { status });
+      assert.equal(response.status, 200);
+    }
+    const status = await api(owner, "GET", "/api/hardware/print/" + id, undefined, headers);
+    assert.equal(status.body.data.status, "completed");
+    assert.equal(status.body.data.print, undefined);
+    assert.equal(JSON.stringify(status.body).includes(job.bitmap), false);
+  });
+
   it("runs the drawer command lifecycle: create → claim → execute → complete", async () => {
     // Owner (wildcard) may open the drawer without a sale.
     const created = await api(owner, "POST", "/api/hardware/commands", {
@@ -588,6 +623,22 @@ describe("pos terminals integration", { skip: !runIntegration }, () => {
     },headers);
     assert.equal(sale.status, 201, JSON.stringify(sale.body));
     const saleId = (sale.body as { data: { sale: { id: number } } }).data.sale.id;
+    const receipt = {
+      terminalId: bridge.terminalId, type: "print_receipt", automatic: true, saleId,
+      bitmap: Buffer.alloc(72 * 40, 3).toString("base64"),
+    };
+    const autoPrint = () => api(owner, "POST", "/api/hardware/print",
+      { ...receipt, requestId: crypto.randomUUID() }, headers);
+    const [original, replay] = await Promise.all([autoPrint(), autoPrint()]);
+    assert.equal(original.status, 201, JSON.stringify(original.body));
+    assert.equal(original.body.data.id, replay.body.data.id);
+    const printClaim = await bridgeCall(bridge, "POST", "/api/bridge/commands/claim");
+    assert.equal(printClaim.body.data.length, 1);
+    assert.equal(printClaim.body.data[0].type, "print_receipt");
+    for (const status of ["validated", "executing", "completed"]) {
+      assert.equal((await bridgeCall(bridge, "POST",
+        "/api/bridge/commands/" + original.body.data.id + "/ack", { status })).status, 200);
+    }
     const noncash = await api(cashier,"POST","/api/sales",{
       saleDate:new Date().toISOString(),customerId:null,discount:null,vatPercent:0,
       payments:[{method:"card",amount:100,reference:"test-counter-slip"}],

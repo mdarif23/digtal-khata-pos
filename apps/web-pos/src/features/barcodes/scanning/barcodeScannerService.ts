@@ -47,6 +47,8 @@ export interface ScanState {
 }
 
 export interface BarcodeScannerOptions {
+  /** A stable register identity while scanning is allowed. Null suspends scans. */
+  captureScope?: () => string | null;
   /** Backend identification. Override in tests. */
   lookup?: (code: string) => Promise<LookupResponse>;
   /**
@@ -102,17 +104,19 @@ export function createBarcodeScanner(
   // Serialized queue: lookups and handlers run one at a time, in scan
   // order — no overlapping cart updates, no lost scans, no reordering.
   let chain: Promise<void> = Promise.resolve();
-  let lastArrival: { code: string; at: number } | null = null;
+  let lastArrival: { code: string; at: number; scope: string | undefined } | null = null;
 
-  function enqueue(code: string) {
+  function enqueue(code: string, scope: string | undefined) {
     store.setState((state) => ({ pending: state.pending + 1 }));
     const run = async () => {
       try {
+        if (options.captureScope?.() !== scope) return;
         const lookup = options.lookup ?? lookupBarcodeApi;
         let response: LookupResponse;
         try {
           response = await lookup(code);
         } catch (error) {
+          if (options.captureScope?.() !== scope) return;
           pushEvent({
             code,
             status: "error",
@@ -124,6 +128,7 @@ export function createBarcodeScanner(
           return;
         }
 
+        if (options.captureScope?.() !== scope) return;
         if (response.matchType === "not_found") {
           pushEvent({ code, status: "not_found" });
           return;
@@ -156,6 +161,8 @@ export function createBarcodeScanner(
   const scanner: BarcodeScanner = {
     ...store,
     handleScan: (raw: string) => {
+      const scope = options.captureScope?.();
+      if (scope === null) return;
       const code = normalizeBarcode(raw);
       if (code === "") return;
       const now = clock();
@@ -164,14 +171,15 @@ export function createBarcodeScanner(
       // twice once the queue drains.
       if (
         lastArrival !== null &&
+        lastArrival.scope === scope &&
         code === lastArrival.code &&
         now - lastArrival.at < (options.dedupeMs ?? DEFAULTS.dedupeMs)
       ) {
         pushEvent({ code, status: "duplicate" });
         return;
       }
-      lastArrival = { code, at: now };
-      enqueue(code);
+      lastArrival = { code, at: now, scope };
+      enqueue(code, scope);
     },
     setOptions: (next: BarcodeScannerOptions) => {
       options = next;

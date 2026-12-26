@@ -4,6 +4,8 @@ import { Switch } from "@/components/ui/switch.js";
 import { Badge } from "@/components/ui/badge.js";
 import { toast } from "@/components/ui/toast.js";
 import { useHardwareStore } from "@/hardware/deviceManager.js";
+import { currentTerminalId } from "@/auth/terminalBinding";
+import { usePermissions } from "@/hooks/usePermissions";
 import {
   openDrawerViaTerminal,type DrawerOpenOutcome,
   getPreferredTerminalId,
@@ -56,7 +58,12 @@ export function HardwareSettings() {
   const paired = (terminals.data ?? []).filter(
     (t) => t.paired && t.status === "active",
   );
-  const preferredId = getPreferredTerminalId();
+  const { hasPermission } = usePermissions();
+  const counterId = currentTerminalId();
+  const preferredId = counterId ?? getPreferredTerminalId();
+  const boundDrawer = paired.find(terminal => terminal.id === counterId);
+  const canAutoOpen = !!boundDrawer && hasPermission("cash_drawer.open");
+  const autoLabel = bn ? "নগদ বিক্রিতে স্বয়ংক্রিয়ভাবে ড্রয়ার খুলুন" : "Auto-open paired drawer on cash sales";
 
   useEffect(() => {
     refresh();
@@ -155,11 +162,12 @@ export function HardwareSettings() {
       {lastError && <div className="text-[11px] text-destructive">{lastError}</div>}
       <div className="flex flex-wrap items-center gap-2">
         <Switch
-          disabled={!paired.length}
-          checked={paired.length > 0 && autoDrawerKick}
+          aria-label={autoLabel}
+          disabled={!canAutoOpen}
+          checked={canAutoOpen && autoDrawerKick}
           onCheckedChange={setAutoDrawerKick}
         />
-        <span>Auto-open paired drawer on cash sales</span>
+        <span>{autoLabel}</span>
         <Button
           size="sm"
           variant="outline"
@@ -186,6 +194,7 @@ export function HardwareSettings() {
         <span className="text-muted-foreground">Drawer terminal</span>
         <select
           aria-label="Drawer terminal"
+          disabled={counterId !== null}
           className="min-w-0 max-w-full rounded-md border bg-background p-1 text-xs"
           value={preferredId ?? ""}
           onChange={(event) => {
@@ -194,6 +203,9 @@ export function HardwareSettings() {
             setTerminalsVersion((version) => version + 1);
           }}
         >
+          {counterId !== null && !boundDrawer && (
+            <option value={counterId}>{bn ? "সংযুক্ত কাউন্টারে ড্রয়ার নেই" : "Bound counter has no active paired drawer"}</option>
+          )}
           <option value="">
             {paired.length === 1
               ? `Auto — ${paired[0]!.name}`
@@ -211,6 +223,15 @@ export function HardwareSettings() {
           <Badge variant="outline">Bridge relays drawer commands</Badge>
         ) : null}
       </div>
+      {paired.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          {!hasPermission("cash_drawer.open")
+            ? (bn ? "ড্রয়ার খোলার অনুমতি প্রয়োজন।" : "Drawer permission is required for cash sales.")
+            : !boundDrawer
+              ? (bn ? "শিফট শুরুর আগে এই কম্পিউটারটি পেয়ার করা কাউন্টারের সাথে যুক্ত করুন।" : "Bind this computer to a paired counter before opening a shift.")
+              : (bn ? "সক্রিয় শিফটে নগদ বিক্রি নিশ্চিত হলে একবার সংকেত পাঠানো হয়।" : "One signal per confirmed cash sale on this counter’s open shift. Reprints do not open it.")}
+        </p>
+      )}
       <div className="text-[11px] text-muted-foreground">
         Device failures never block a sale — printing falls back to the
         browser automatically.

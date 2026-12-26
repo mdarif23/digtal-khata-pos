@@ -75,6 +75,7 @@ import { SyncStatusIndicator } from "@/features/pos/components/pos/SyncStatus.js
 import { NotificationBell } from "@/features/pos/components/pos/NotificationBell.js";
 import { useHardwareStore } from "@/hardware/deviceManager.js";
 import { requestDrawerOpen } from "@/features/hardware/public/drawer";
+import { currentTerminalId } from "@/auth/terminalBinding";
 import { useOfflineStore } from "@/features/pos/offline/offlineStore.js";
 import { useRealtimeStore } from "@/features/pos/offline/realtime.js";
 import { TerminalBindingDialog } from "@/features/pos/components/pos/TerminalBindingDialog.js";
@@ -273,6 +274,7 @@ function Pos() {
     },
   });
   const [isPaymentDialogOpen, setIsPaymentDialogOpen] = useState(false);
+  const pendingScan = useRef<(() => boolean) | null>(null);
 
   // F5 belongs to the cart's customer input. F6 and F7 use the page's checkout state.
   const { printReceipt } = usePrintReceipt();
@@ -291,10 +293,16 @@ function Pos() {
   const cartValue = useCartStore((state) => state.cart);
   const cfdDisplayIds = useCfdDisplayIds();
   const totals = useCartTotals(form);
+  function cartReadyForPayment() {
+    if (!pendingScan.current?.() && cart === useCartStore.getState().cart) return true;
+    toast.add({ type: "warning", title: "Wait for scanning to finish and check the cart before payment." });
+    return false;
+  }
   async function togglePayment(next: React.SetStateAction<boolean>) {
     const open = typeof next === "function" ? next(isPaymentDialogOpen) : next;
     if (!open) return setIsPaymentDialogOpen(false);
     if (storageBlocked || cardCheckoutId || pendingCheckout || checkoutInFlight.current) return;
+    if (!cartReadyForPayment()) return;
     if (window.ezposDesktop) {
       try {
         const {data:{data:shift}} = await api.get<{data:{status:string;terminalId:number|null}|null}>("/sessions/current",{timeout:5000});
@@ -303,10 +311,11 @@ function Pos() {
         toast.add({type:"warning",title:"Reconnect and open your shift on this counter before taking cash."});
         return;
       }
+      if (!cartReadyForPayment()) return;
     }
     if (useOfflineStore.getState().online && !totals.cachedDeliveryFee) return setIsPaymentDialogOpen(true);
     void preflightOffline(cart).then(() => {
-      if (session().scope === recoveryScope && cart === useCartStore.getState().cart) setIsPaymentDialogOpen(true);
+      if (session().scope === recoveryScope && cartReadyForPayment()) setIsPaymentDialogOpen(true);
     }).catch(error => toast.add({ type: "error", title: error instanceof Error ? error.message : t("pos:checkoutStorageUnavailable") }));
   }
   useHotkeyAction("payment", () => {
@@ -744,7 +753,7 @@ function Pos() {
       form.reset();
     },
     drawer(saleId) {
-      if (!useHardwareStore.getState().autoDrawerKick) return;
+      if (!useHardwareStore.getState().autoDrawerKick || !currentTerminalId() || !hasPermission("cash_drawer.open")) return;
       void requestDrawerOpen({ saleId }).then(result => {
         if (!result.opened && result.error) {
           toast.add({ title: "Check the cash drawer", description: result.error, type: "info" });
@@ -941,7 +950,9 @@ function Pos() {
               are up — scans must never edit the cart mid-payment. */}
           <SpeedKeyGrid />
           <ProductList
-            scannerEnabled={!storageBlocked && !counterOpen && !pendingCheckout && !isPaymentDialogOpen && !isSuccessDialogOpen}
+            pendingScanRef={pendingScan}
+            scannerEnabled={!storageBlocked && !counterOpen && !pendingCheckout && !cardCheckoutId &&
+              !isPaymentDialogOpen && !isSuccessDialogOpen && !isOfflineDialogOpen}
           />
         </section>
 

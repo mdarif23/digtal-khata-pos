@@ -1,5 +1,7 @@
 import api from "@/api/axios.js";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { dialogBlocksShortcut } from "../../hotkeys/hotkeyBus";
+import { productCatalogScope } from "../../public/catalog-scope";
 import { PackageSearch } from "lucide-react";
 import { buildVariantName } from "@/lib/variantDisplay";
 import { ProductHeader } from "./ProductHeader";
@@ -50,8 +52,10 @@ const EMPTY_SERIALS: string[] = [];
 
 export function ProductList({
   scannerEnabled = true,
+  pendingScanRef,
 }: {
   scannerEnabled?: boolean;
+  pendingScanRef?: Ref<() => boolean>;
 }) {
   // P3-002: selector subscription — the whole-grid form re-renders on
   // every cart keystroke otherwise.
@@ -61,6 +65,20 @@ export function ProductList({
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [activeSerialProduct, setActiveSerialProduct] =
     useState<ActiveSerialProduct | null>(null);
+  const scanning = scannerEnabled && !activeSerialProduct;
+  // A delayed lookup from before payment must never enter the next cart,
+  // even if the payment dialog has closed by the time the request finishes.
+  const scanSession = useRef({ active: false, generation: 0 });
+  useLayoutEffect(() => {
+    const session = scanSession.current;
+    session.active = scanning;
+    session.generation++;
+    return () => { session.active = false; };
+  }, [scanning]);
+  const scanScope = useCallback(() =>
+    scanSession.current.active && !dialogBlocksShortcut(null)
+      ? `${scanSession.current.generation}:${productCatalogScope()}`
+      : null, []);
 
   const catalog = useCatalogPage({ search: searchProducts, categoryId: selectedCategory, status: "active" }, true);
   const products = catalog.data ?? EMPTY_PRODUCT_LIST;
@@ -84,6 +102,8 @@ export function ProductList({
    */
   const handleResolved = useCallback(
     async (match: LookupMatch) => {
+      const scope = scanScope();
+      const canAdd = () => scope !== null && scope === scanScope();
       const findRow = (catalog: ProductType[]) =>
         catalog
           .flatMap((product) =>
@@ -92,6 +112,7 @@ export function ProductList({
           .find(({ variant }) => variant.id === match.variantId);
 
       const matchProduct = await findCatalogVariant(match.variantId);
+      if (!canAdd()) throw new Error("Register changed. Scan this item again.");
       const row = findRow(matchProduct ? [matchProduct] : []);
       if (!row) {
         throw new Error(`${match.productName} is not in the loaded catalog.`);
@@ -122,7 +143,6 @@ export function ProductList({
         throw Error("Review the existing selling unit before scanning another package.");
       if (product.trackingType === "serial") {
         if (registerOffline()) throw Error("Reconnect to select serial numbers.");
-        setSearchProducts("");
         setActiveSerialProduct({ product, variantId: variant.id,
           ...(window.ezposDesktop && scannedUnit && {scannedUnit:{
             ...scannedUnit,uomConversionId:scannedUnit.conversionId}}) });
@@ -135,16 +155,16 @@ export function ProductList({
         { ...product, name: variantName, variants: [variant] },
         {
           enteredQuantity,
+          canAdd,
           unit: scannedUnit ? { ...scannedUnit, uomConversionId: scannedUnit.conversionId } : null,
         },
       );
       if (result !== true) throw Error(result.error);
-      setSearchProducts("");
       toast.add({ description: weightQuantity && weightQuantity > 0
         ? `${variantName} × ${weightQuantity} added.`
         : `${variantName} added to cart.` });
     },
-    [],
+    [scanScope],
   );
 
   const lookup = lookupRegisterBarcode;
@@ -216,10 +236,16 @@ export function ProductList({
 
   const scanner = useBarcodeScanner({
     capture: "window",
-    enabled: scannerEnabled,
+    enabled: scanning,
+    captureScope: scanScope,
+    windowBlocked: dialogBlocksShortcut,
+    wedge: { acceptTab: true },
     lookup: resolveScan,
     onResolve: handleResolved,
   });
+  // F6 may follow the scan terminator before React commits a new render.
+  // Read directly from the queue when opening payment.
+  useImperativeHandle(pendingScanRef, () => () => scanner.scanner.getState().pending > 0, [scanner.scanner]);
 
   // Scan outcome → toast (spec §16: never silently ignore failed scans).
   const lastHandledEventId = useRef(0);
@@ -250,9 +276,9 @@ export function ProductList({
   // Search-box Enter: exact codes go straight to the scanner; product-name
   // searches stay a filter (typing search + Enter must not error-toast when
   // the as-you-type list already shows results).
-  const handleSearchEnter = (text: string) => {
+  const handleSearchEnter = (text: string, burst: boolean) => {
     const query = text.trim().toLowerCase();
-    if (!query) return;
+    if (!query || !scanScope()) return;
     const isExactCode = products.some((product) =>
       product.variants.some(
         (variant) =>
@@ -260,14 +286,13 @@ export function ProductList({
           variant.sku.trim().toLowerCase() === query,
       ),
     );
-    if (isExactCode) {
-      scanner.handleScan(text);
-      return;
-    }
     const nameHits = products.some((product) =>
       product.name.toLowerCase().includes(query),
     );
-    if (nameHits && filteredProducts.length > 0) return;
+    if (!burst && !isExactCode && nameHits && filteredProducts.length > 0) return;
+    // Clear as soon as a code is submitted. Waiting for the network would
+    // concatenate rapid scans or erase a new search when the first resolves.
+    setSearchProducts("");
     scanner.handleScan(text);
   };
 

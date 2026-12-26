@@ -1,6 +1,13 @@
 export type CheckoutMode = "legacy" | "compare" | "shared";
 export type CheckoutStatus = "pending" | "unknown" | "applied" | "applied-review" | "rejected";
-export type CheckoutRequest = { idempotencyKey?: string | undefined; payments: readonly { method: string }[] };
+export type CheckoutRequest = { idempotencyKey?: string | undefined; payments: readonly { method: string; amount?: number | undefined }[] };
+
+/** Only a positive applied cash leg can trigger a drawer, even in a split. */
+export function hasCashTender(payload: CheckoutRequest) {
+  return payload.payments.some(({ method, amount }) =>
+    method === "cash" && typeof amount === "number" && Number.isFinite(amount) && amount > 0,
+  );
+}
 export type CheckoutRecord<P> = {
   scope: string;
   destination: string;
@@ -79,7 +86,7 @@ export function createCheckout<P extends CheckoutRequest, R, O>(ports: CheckoutS
     await ports.operations.finish(record, true);
     if (!matches(record)) return;
     ports.status("applied");
-    if (!recovery && record.payload.payments.some(row => row.method === "cash")) ports.drawer.open(reply.saleId);
+    if (!recovery && hasCashTender(record.payload)) ports.drawer.open(reply.saleId);
     if (reply.receipt) ports.printing.present(reply.receipt);
   }
 

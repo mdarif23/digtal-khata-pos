@@ -54,8 +54,14 @@ const configSchema = z.object({
   backendUrl: z.string().url().max(300).refine(isBackendOrigin, "Use an HTTPS backend origin."),
   pollIntervalMs: z.number().int().min(500).max(60_000).default(2_000),
   drawerPrinter:z.string().trim().min(1).optional(),
+  receiptQueue: z.string().trim().min(1).max(256).optional(),
+  labelQueue: z.string().trim().min(1).max(256).optional(),
   printers: z.array(printerSchema).max(10).default([]),
-});
+}).refine(config => {
+  const label = config.labelQueue?.toLowerCase();
+  return !label || (config.receiptQueue?.toLowerCase() !== label &&
+    !config.printers.some(p => p.printerName?.toLowerCase() === label));
+}, "The label printer must be separate from the drawer and receipt queues.");
 
 export function dataDir(): string {
   return (

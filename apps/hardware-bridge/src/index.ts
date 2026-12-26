@@ -190,7 +190,29 @@ async function commandDoctor(args: string[]): Promise<void> {
 
 async function selectPrinter(){
   const config=loadConfig();
-  const mode=await prompt("Drawer printer connection · 1 Windows queue / 2 network printer: ");
+  const mode=await prompt("1 Windows drawer / 2 network drawer / 3 receipt and label queues: ");
+  if(mode==="3"){
+    const names=listSpoolerPrinters();
+    names.forEach((name,i)=>console.log(i+1,name));
+    const pick=async(label:string)=>{
+      const n=Number(await prompt(label+" queue number (0 to disable): "));
+      if(n===0)return undefined;
+      const name=names[n-1];
+      if(!name || names.filter(v=>v===name).length!==1)throw Error("Select an exact queue.");
+      return name;
+    };
+    const receiptQueue=await pick("80mm ESC/POS");
+    const labelQueue=await pick("50 × 38 mm TSPL");
+    if(labelQueue && (labelQueue===receiptQueue || config.printers.some(p=>p.printerName===labelQueue))){
+      throw Error("Keep the label queue separate from receipt and drawer queues.");
+    }
+    console.log("Receipt:",receiptQueue??"disabled","Labels:",labelQueue??"disabled");
+    if(await prompt("Type SELECT to save without printing: ")==="SELECT"){
+      saveConfig({...config,receiptQueue,labelQueue});
+      console.log("Saved. Restart the bridge.");
+    }
+    return;
+  }
   let choice:BridgeConfig["printers"][number];
   if(mode==="1"){
     const names=listSpoolerPrinters();
@@ -198,6 +220,7 @@ async function selectPrinter(){
     names.forEach((name,i)=>console.log(i+1,name));
     const printerName=names[Number(await prompt("Queue number: "))-1];
     if(!printerName || names.filter(n=>n===printerName).length!==1)throw Error("Select a unique queue.");
+    if(printerName===config.labelQueue)throw Error("A label printer cannot operate the drawer.");
     choice={kind:"spooler",name:"",printerName};
   }else if(mode==="2"){
     const host=await prompt("Printer IPv4 address: ");
