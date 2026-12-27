@@ -46,6 +46,7 @@
       "oneClick": false,
       "perMachine": false,
       "allowElevation": false,
+      "packElevateHelper": false,
       "deleteAppDataOnUninstall": false,
       "createDesktopShortcut": false,
       "runAfterFinish": false

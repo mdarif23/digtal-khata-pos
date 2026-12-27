@@ -1,10 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtempSync, rmSync } from "node:fs";
 import { updateDecision, updateJournalClear } from "@ezpos/pos-core";
-import { open, grant } from "./allowance-fixture.mjs";
+import { open, grant, receipt } from "./allowance-fixture.mjs";
+import { reconcile } from "../src/platform/allowances.ts";
 import { journal } from "../src/platform/cash.ts";
 import { basketDraft } from "../src/platform/basketDraft.ts";
 import { phoneCounter } from "../src/platform/counter.ts";
@@ -34,7 +37,47 @@ function fixture(t) {
     return { ...store, cash, draft };
   }
   const check = () => updateDecision(offer, local, () => updateJournalClear(store.sqlite, local.platform), 50);
-  return { restart, check };
+  return { restart, check, file: join(dir, "register.db") };
+}
+
+for (const stage of ["pending", "ack"]) {
+  test("an interrupted " + stage + " sale blocks update review until one resolution survives restart", async t => {
+    const { restart, check, file } = fixture(t);
+    const child = spawnSync(process.execPath, ["--experimental-strip-types",
+      fileURLToPath(new URL("./allowance-crash.mjs", import.meta.url)), file, stage]);
+    assert.equal(child.status, 42, child.stderr.toString());
+    const first = restart();
+    assert.equal(first.ledger().list()[0].state, stage);
+    assert.equal(check(), "deferred");
+    assert.equal(first.remaining(), 0);
+
+    const calls = [];
+    const sync = (store, drop) => reconcile(store.ledger(), async () => assert.fail(),
+      async (path, body) => {
+        calls.push(path);
+        if (path === "upload") {
+          assert.deepEqual(body, { key: "slot", cash: 6000, at: 1100 });
+          return receipt;
+        }
+        assert.equal(path, "resolve");
+        assert.deepEqual(body, { key: "slot", saleId: receipt.saleId });
+        if (drop) throw Error("lost resolution");
+        return { ...body, state: "confirmed" };
+      }, () => false);
+    await assert.rejects(sync(first, true), /lost resolution/);
+    const next = restart();
+    assert.equal(check(), "deferred");
+    assert.equal(next.ledger().list()[0].state, "ack");
+    await sync(next, false);
+    const final = restart();
+    await sync(final, false);
+    assert.deepEqual(calls, stage === "pending" ? ["upload", "resolve", "resolve"] : ["resolve", "resolve"]);
+    assert.equal(check(), "review");
+    assert.equal(final.remaining(), 0);
+    assert.equal(final.db.prepare("SELECT COUNT(*) n FROM android_sales").get().n, 1);
+    assert.equal(final.db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+    assert.deepEqual(final.db.prepare("PRAGMA foreign_key_check").all(), []);
+  });
 }
 
 test("Android defers across restart with a frozen payment, then preserves the confirmed receipt", t => {

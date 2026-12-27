@@ -5,6 +5,9 @@ on:
     branches: [main, code-review, development]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   workspace:
     runs-on: ubuntu-latest
@@ -19,6 +22,10 @@ jobs:
         env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
       - run: npm run test:shared
+      - name: Check signing material and public download exclusions
+        run: |
+          node --test scripts/d06-release-guard.test.mjs
+          node scripts/d06-release-guard.mjs
       - name: Check Compose paths and staging bindings
         run: node scripts/check-storage-container.mjs --plan
       - run: docker build -f apps/api/Dockerfile -t ezpos-api:ci .
