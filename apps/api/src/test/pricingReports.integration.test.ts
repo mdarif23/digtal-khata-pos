@@ -4,8 +4,7 @@
  * snapshot + sale_items.price_adjustments (group/promotion layers attributed,
  * walk-in bucket, snapshot independence from live membership changes),
  * promotion performance per promotion (incl. the removed-promotion fallback),
- * and the pre-existing profit report regression (sale snapshots unchanged by
- * the pricing program).
+ * and financial profit after discounts with the original prices preserved.
  *
  * Double-guarded: INTEGRATION_TESTS=1 AND DATABASE_URL at ezpos_test.
  */
@@ -307,23 +306,27 @@ describe("pricing reports integration", { skip: !runIntegration }, () => {
     assert.equal(orphan.totalDiscount, 15);
   });
 
-  it("keeps the pre-existing profit report on sale snapshots (regression)", async () => {
+  it("preserves list prices and counts both discounts once in financial profit", async () => {
+    // List-price profit remains 150 for the member and 50 for the walk-in.
+    const snapshots = await pgClient!.query(
+      `SELECT SUM((selling_price - cost_at_sale) * quantity) AS list_profit,
+              SUM(commission_revenue) AS net_revenue
+       FROM sale_items WHERE business_id = $1 AND sale_id IN ($2, $3)`,
+      [businessId, memberSaleId, walkinSaleId],
+    );
+    assert.equal(Number(snapshots.rows[0].list_profit), 200);
+    assert.equal(Number(snapshots.rows[0].net_revenue), 355);
+
     const res = await api(
       "GET",
       `/api/reports/financial/profit?period=custom&startDate=${new Date(Date.now() - 86400000).toISOString().slice(0, 10)}&endDate=${new Date(Date.now() + 86400000).toISOString().slice(0, 10)}`,
     );
     assert.equal(res.status, 200, JSON.stringify(res.json));
-    // The profit formula reads sale_items snapshots (selling_price −
-    // cost_at_sale) — the automatic discount layers live in
-    // price_adjustments and NEVER rewrite those snapshots. Both sales:
-    // (100−50) + (200−100) = 150 member + 50 walk-in = 200 gross profit.
-    const data = res.json.data as {
-      totals?: { adjustedGrossProfit?: number; totalGrossProfit?: number };
-    };
-    const grossProfit =
-      data.totals?.adjustedGrossProfit ?? data.totals?.totalGrossProfit;
-    assert.equal(Number(grossProfit), 200);
-    void memberSaleId;
-    void walkinSaleId;
+    // Member 300 - 30 - 15 plus walk-in 100, less 200 cost. No refunds.
+    const { totals } = res.json.data;
+    assert.equal(Number(totals.totalNetSales), 355);
+    assert.equal(Number(totals.totalCost), 200);
+    assert.equal(Number(totals.totalGrossProfit), 155);
+    assert.equal(Number(totals.adjustedGrossProfit), 155);
   });
 });
